@@ -251,6 +251,7 @@ def test_profiles_list_discovered_rows_keep_the_profiles_own_metadata(tmp_path, 
         'description: Writes the release notes\n'
         'display_name: Writer Bot\n'
         'ui_meta:\n  hermes-bots:\n    title: Writer\n'
+        'previous_names:\n- scribe\n'
         '_ui_meta_revisions:\n  hermes-bots: 3\n')
     (writer / 'assets').mkdir()
     (writer / 'assets' / 'avatar.png').write_bytes(b'\x89PNG\r\n\x1a\n')
@@ -262,6 +263,9 @@ def test_profiles_list_discovered_rows_keep_the_profiles_own_metadata(tmp_path, 
     assert rows['writer']['display_name'] == 'Writer Bot'
     assert rows['writer']['has_avatar'] is True
     assert rows['writer']['ui_meta_revisions'] == {'hermes-bots': 3}
+    # Desktop's classic-chat mirror reads an old name as proof that this gateway runs the member,
+    # and would copy a private room here.
+    assert not any('previous_names' in row for row in rows.values())
     # No ``display_name`` in profile.yaml means no override at all: Desktop title-cases the
     # handle itself only while the field is empty.
     assert rows['helper']['display_name'] == ''

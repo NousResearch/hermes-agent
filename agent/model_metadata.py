@@ -1998,12 +1998,12 @@ def _catalog_or_fallback(model: str, base_url: str) -> int:
 
 def _resolve_custom_codex_route_context_length(model: str, base_url: str, api_key: str, provider: str) -> int:
     """Step 2 for a custom ``api_mode: codex_responses`` route — a Codex proxy on a generic URL.
-    The Codex OAuth table (with the opted-in ``-900k`` bump) answers first: the proxy's own /models
-    and the direct-API catalog both advertise the 1.05M direct window that Codex does not honour.
-    The proxy's context_window is never trusted; only an opted-in ``-900k`` variant asks the route's own
-    catalog (with the route's own key), and only for its max_context_window cap. Slugs the table does
-    not know take the ordinary endpoint probes."""
+    The Codex OAuth table (with the opted-in ``-900k`` bump) answers first: the proxy's own /models and the
+    direct-API catalog advertise the 1.05M direct window Codex does not honour. Only a ``-900k`` variant asks
+    the route's own catalog, for its max_context_window cap. Unknown slugs take the ordinary endpoint probes."""
     ctx, _source = _resolve_codex_oauth_context_length_with_source(model)
+    if ctx and model_metadata_http.is_offline() and is_codex_context_variant(model):
+        mark_context_unconfirmed(defaulted=True)  # that cap was not asked for
     if ctx and api_key and is_codex_context_variant(model):
         # The -900k bump is an account-level assumption; a gateway whose own catalog publishes a
         # Codex-shaped max_context_window caps it, as the native provider's live catalog does.
@@ -2077,9 +2077,7 @@ def _resolve_provider_aware_context_length(model: str, base_url: str, api_key: s
     with contextlib.suppress(Exception):  # fall through to models.dev
         if profile is not None and (ctx := model_metadata_http.offline_skip()(profile.live_context_length)(model, api_key=api_key or "", base_url=base_url or "")):
             return ctx
-    # 5b/5c. Nous portal and Codex OAuth (lower limits than the direct API for the same slug; its
-    # own /models is authoritative). Persist ONLY the authoritative source ("portal" / "live"): an
-    # OR-fallback or static-table value cached on a blip would be frozen in by step 1 forever.
+    # 5b/5c. Nous portal and Codex OAuth: only an authoritative source ("portal" / "live") may be persisted.
     sourced = {
         "nous": lambda: _resolve_nous_context_length(model, base_url=base_url or "", api_key=api_key or "") + ("portal",),
         "openai-codex": lambda: _resolve_codex_oauth_context_length_with_source(model, access_token=api_key or "", base_url=base_url or "") + ("live",),
@@ -2089,6 +2087,8 @@ def _resolve_provider_aware_context_length(model: str, base_url: str, api_key: s
         if ctx:
             if base_url and source == persist_on:
                 save_context_length(model, base_url, ctx)
+            if source != persist_on and model_metadata_http.is_offline():  # the account's own catalog, not asked, decides
+                mark_context_unconfirmed(defaulted=is_codex_context_variant(model))  # no alias names the extended cap
             return ctx
     if effective_provider in {"gmi", "commandcode", "commandcode-anthropic"} and base_url:
         # GMI and CommandCode expose authoritative context_length via /models (e.g. muse-spark 1M) but are

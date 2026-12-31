@@ -105,9 +105,14 @@ export function isDoubtAnswered(heard: string, spoken: string, answersCard?: boo
   return !isTtsEcho(heard, said) && (answersCard || !spokenWords(said).includes(words))
 }
 
+/** Whether words are Hermes' own voice after all, given that they are close to what it just said
+ *  (`likeReply`): the card it was reading takes its own words as answers (voice-conversation-card.ts). */
+export type HearsItself = (words: string, likeReply: boolean) => boolean
+
 interface ClosedTake {
   /** The user ended the take themselves: its length judges nothing. */
   forced: boolean
+  itself: HearsItself
   result: MicRecording
   take: ListenTake | null
   takeEndedAt: number
@@ -116,16 +121,17 @@ interface ClosedTake {
 
 /** What the user said in a listening take: '' for silence, a caption made up for a noise, or the
  *  reply's own tail heard by a take that opened right after it finished playing over speakers. */
-export function takenWords({ forced, result, take, takeEndedAt, transcript }: ClosedTake): string {
+export function takenWords({ forced, itself, result, take, takeEndedAt, transcript }: ClosedTake): string {
   const nobody =
     transcript &&
-    ((!forced && heardNobody(transcript, result, take)) || heardOwnReply(transcript, result, takeEndedAt))
+    ((!forced && heardNobody(transcript, result, take)) ||
+      itself(transcript, heardOwnReply(transcript, result, takeEndedAt)))
 
   return nobody ? '' : transcript
 }
 
 /** What the user said in an interruption: '' when it is the reply `spoken` then, bleeding from the
  *  speakers into the microphone (fail-closed, speech/voice_mode_transcript.is_tts_echo). */
-export function capturedWords(transcript: string, spoken: string): string {
-  return !alwaysCounts(transcript) && isTtsEcho(transcript, spoken) ? '' : transcript
+export function capturedWords(transcript: string, spoken: string, itself: HearsItself): string {
+  return !alwaysCounts(transcript) && itself(transcript, isTtsEcho(transcript, spoken)) ? '' : transcript
 }

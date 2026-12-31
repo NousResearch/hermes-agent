@@ -284,6 +284,9 @@ export function allFixedAbsorberIndex(
   return -1
 }
 
+const holdsMain = (id: string, ctx: TrackContext): boolean =>
+  paneChrome(ctx.paneFor(id)).placement === 'main' && !ctx.dockedSide?.(id)
+
 export function fixedTrackSize(node: LayoutNode, axis: 'row' | 'column', ctx: TrackContext): string | null {
   if (node.type === 'group') {
     // Ancestor splits must size a minimized zone as its strip, not as its
@@ -355,6 +358,13 @@ export function fixedTrackSize(node: LayoutNode, axis: 'row' | 'column', ctx: Tr
     return sizes.length === 1 ? sizes[0] : `calc(${sizes.join(' + ')})`
   }
 
+  // The chat's own column takes what the side columns leave, whatever is docked above or below the
+  // chat: a tool under it declares the side panel's width, which pinned the chat to that width and
+  // left the divider between them nothing to move.
+  if (visible.some(child => allPaneIds(child).some(id => !ctx.paneGone(id) && holdsMain(id, ctx)))) {
+    return null
+  }
+
   // Across the axis a flex child just stretches; the fixed ones set the size.
   return cssMax(sizes) ?? null
 }
@@ -382,7 +392,7 @@ export function subtreeGone(node: LayoutNode, ctx: TrackContext): boolean {
     return false
   }
 
-  return !ids.some(id => paneChrome(ctx.paneFor(id)).placement === 'main' && !ctx.dockedSide?.(id))
+  return !ids.some(id => holdsMain(id, ctx))
 }
 
 /**

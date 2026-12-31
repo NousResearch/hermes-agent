@@ -417,7 +417,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
       )
 
       if (stopHoldNotStored(reply)) {
-        notify({ kind: 'warning', message: copy.stopHoldNotStored })
+        notify({ kind: 'warning', durationMs: 0, message: copy.stopHoldNotStored })
       }
 
       // A new send while the Stop was pending owns the tile now: leave its panels.
@@ -831,7 +831,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
 
       if (!plan) {
         // The edited turn moved while the confirm was open: nothing was sent.
-        notify({ kind: 'warning', message: copy.editFailed })
+        notify({ kind: 'warning', durationMs: 0, message: copy.editFailed })
 
         return
       }
@@ -875,7 +875,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
         }))
 
         if (!isDeepTruncateRefusal(err) || plan.confirmDeepTruncate) {
-          notifyError(err, copy.editFailed)
+          notifyError(err, copy.editFailed, { durationMs: 0 })
         } else if ((await confirmDeep()) && runtimeIdRef.current === sessionId) {
           // Re-run from the top: the session is re-read and re-validated after this wait. The answer
           // belongs to this runtime: a rebind during the dialog drops it.

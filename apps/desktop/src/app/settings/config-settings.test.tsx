@@ -190,7 +190,7 @@ describe.each([false, true])('ConfigSettings autosave, simplified mode %s', simp
       const toggle = await screen.findByRole('switch', CHECKPOINTS)
       fireEvent.click(toggle)
       await vi.advanceTimersByTimeAsync(700)
-      await vi.waitFor(() => expect(notifyError).toHaveBeenCalledWith(failure, expect.any(String)))
+      await vi.waitFor(() => expect(notifyError).toHaveBeenCalledWith(failure, expect.any(String), { durationMs: 0 }))
       expect(toggle.getAttribute('aria-checked')).toBe('true')
 
       fireEvent.click(toggle)
@@ -249,7 +249,7 @@ describe.each([false, true])('ConfigSettings autosave, simplified mode %s', simp
     cleanup()
 
     await waitFor(() => expect(saveHermesConfig).toHaveBeenCalledWith({ command_allowlist: [] }, 'default'))
-    await waitFor(() => expect(notifyError).toHaveBeenCalledWith(failure, expect.any(String)))
+    await waitFor(() => expect(notifyError).toHaveBeenCalledWith(failure, expect.any(String), { durationMs: 0 }))
   })
 
   it('sends a later revert instead of diffing it away against the stale page-load baseline', async () => {

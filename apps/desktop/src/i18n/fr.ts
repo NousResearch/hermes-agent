@@ -416,6 +416,7 @@ export const frOverrides = {
     send: 'Envoyer',
     set: 'Définir',
     skip: 'Ignorer',
+    suggestions: 'Suggestions',
     update: 'Mettre à jour',
     tryHint: term => `Essayez « ${term} »`,
     on: 'Activé',
@@ -551,6 +552,7 @@ export const frOverrides = {
       ackWeb: 'Je vérifie tout de suite.',
       promptApproval: what => `Hermes veut ${what}. Il continue ? Dites oui ou non.`,
       promptChoices: list => `Vos options : ${list}.`,
+      promptNotChosen: 'Je n’ai rien choisi.',
       fullAnswerInChat: 'La réponse complète est dans le chat.',
       progressCode: 'Je suis toujours dessus, je regarde les détails.',
       progressCodeLater: 'Je continue, je rassemble le tout.',
@@ -781,6 +783,10 @@ export const frOverrides = {
       'composer.help': 'Aide rapide',
       'composer.history': 'Parcourir le popover / historique',
       'composer.cancel': "Fermer le popover · annuler l'exécution",
+      'browser.reload': 'Page du navigateur : recharger',
+      'browser.hardReload': 'Page du navigateur : recharger sans le cache',
+      'browser.address': 'Page du navigateur : aller à l’adresse',
+      'browser.print': 'Page du navigateur : imprimer en PDF',
       'editor.save': 'Enregistrer le fichier',
       'editor.comment': 'Commenter ou décommenter les lignes',
       'editor.indent': 'Augmenter le retrait',
@@ -1147,6 +1153,9 @@ export const frOverrides = {
       reasoningCollapsedTitle: 'Réduire le raisonnement par défaut',
       reasoningCollapsedDesc:
         "Conserver le raisonnement diffusé en continu sans le développer tant que vous ne l'ouvrez pas.",
+      turnWorkFoldTitle: 'Réduire les tours terminés en une ligne',
+      turnWorkFoldDesc:
+        'Quand un tour se termine, ses lignes d’outils et les notes entre elles sont regroupées en une seule ligne « A travaillé ». Désactivez cette option pour garder le journal du travail dans la conversation.',
       uiScaleTitle: "Échelle de l'interface",
       uiScaleDesc: (percent: number) =>
         `Redimensionne le texte et les contrôles dans toute l'application. Cmd/Ctrl avec +, - et 0 fonctionne aussi. Actuel : ${percent}%.`,
@@ -4595,6 +4604,8 @@ export const frOverrides = {
       continuationBusy:
         "Objectif repris — session occupée, arrêtez d'abord la réponse en cours (bouton Stop ou Échap) pour poursuivre",
       controlUnavailable: msg => `Commandes de session indisponibles : ${msg}`,
+      mustUsePlatform: platform => `C'est une discussion ${platform}. Faites-le dans ${platform}.`,
+      cannotControl: 'Cette discussion ne peut pas être contrôlée depuis ici.',
       dismissError: "Masquer l'erreur",
       add: 'Ajouter'
     },
@@ -5321,8 +5332,12 @@ export const frOverrides = {
       'Cette passerelle n’offre pas d’accès shell ; ce terminal ne peut pas être rouvert. Fermez cet onglet.',
     terminalGatewayTooOldBody: 'Le Hermes de cette gateway est trop ancien pour les terminaux distants. Mettez Hermes à jour là-bas, puis ouvrez un nouveau terminal.',
     terminalGatewayUnresolvedBody: 'Desktop n’a pas pu charger ses gateways enregistrées ; ce terminal ne peut pas encore s’ouvrir. Il s’ouvrira dès leur chargement.',
+    terminalPasteRefused:
+      'Votre navigateur a bloqué le collage. Appuyez sur Maj+Inser, ou autorisez le collage dans les réglages du navigateur et réessayez.',
     terminalDisconnectedBody:
       'Terminal déconnecté. Appuyez sur Entrée pour démarrer un nouveau shell ; l’historique est conservé.',
+    terminalExitedBody: (code: null | number, signal: null | string) =>
+      `Le shell s’est arrêté (${code ? `code de sortie ${code}` : `signal ${signal}`}). Appuyez sur Entrée pour démarrer un nouveau shell ; l’historique est conservé.`,
     addToChat: 'Ajouter à la conversation'
   },
   preview: {
@@ -5487,6 +5502,8 @@ export const frOverrides = {
     },
     page: {
       copyPageUrl: "Copier l'URL de la page",
+      print: 'Imprimer en PDF…',
+      saveAs: 'Enregistrer la page sous…',
       inspectElement: "Inspecter l'élément"
     }
   },

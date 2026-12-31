@@ -10,6 +10,7 @@ import threading
 import time
 
 from agent.i18n import t
+from hermes_cli.cli_stream_mixin import expand_paste_references
 from hermes_cli.gateway_client import GatewayClientError
 from rich.markup import escape as _escape
 from session_rules.automation import DEFAULT_MAX_TURNS
@@ -67,6 +68,18 @@ def queued_text(text, source=None, *, literal=False):
         item.typed = origin.typed
         return item
     return SubmittedPrompt(text, submitted_at=getattr(origin, "submitted_at", None), literal=literal)
+
+
+def queue_slash_turn(cli, msg, *, in_place=True) -> None:
+    """Queue the agent turn a slash command asks for, with the images submitted on the same Enter (the
+    first queued turn takes them). ``in_place``: when the input loop runs the command (it sets the list,
+    maybe empty), that turn runs where the command stood, before what waits behind."""
+    images, cli._slash_submit_images = getattr(cli, "_slash_submit_images", None), None
+    entry = (msg, list(images)) if images else msg
+    if in_place and images is not None and not cli._pending_input.empty():
+        cli._mutate_pending_input(lambda items: [entry, *items])
+    else:
+        cli._pending_input.put(entry)
 
 
 class GoalReminder(AutomaticPrompt):
@@ -251,7 +264,7 @@ class CLILoopsMixin:
             else:
                 _cprint(f"  {t('cli.title.none_set_usage')}")
             return
-        raw_title = parts[1].strip()
+        raw_title = expand_paste_references(parts[1].strip())
         if not raw_title:
             _cprint(f"  {t('cli.title.usage')}")
             return
@@ -291,7 +304,7 @@ class CLILoopsMixin:
         # Strip inline-skip tokens (now/--yes/-y) before deriving the title so
         # "/new now My Session" yields title="My Session". See _split_destructive_skip.
         _new_args, _ = self._split_destructive_skip(cmd_original)
-        title = _new_args.strip() or None
+        title = expand_paste_references(_new_args.strip()) or None  # after the split: a pasted "now" is title text
         if self._confirm_destructive_slash(
             "new",
             "This starts a fresh session.\n"
@@ -486,7 +499,7 @@ class CLILoopsMixin:
                 _cprint(f"  {t('cli.queue.gateway_refused', error=exc)}")
                 return
         else:
-            self._pending_input.put(payload)
+            queue_slash_turn(self, payload, in_place=False)
         key = "cli.queue.queued_next_turn" if self._agent_running else "cli.queue.queued"
         _cprint(f"  {t(key, preview=_preview(payload))}")
 
@@ -667,7 +680,7 @@ class CLILoopsMixin:
                 else:  # provably not taken (the turn is past its last tool call): runs as the next message
                     self._queue_enqueue(payload)
         else:
-            self._pending_input.put(queued_text(payload))
+            queue_slash_turn(self, queued_text(payload), in_place=False)
             _cprint(f"  {t('cli.steer.no_agent_queued', preview=_preview(payload))}")
 
     # ────────────────────────────────────────────────────────────────
@@ -988,8 +1001,10 @@ class CLILoopsMixin:
         # empty stream): judging would say "continue" and trip the parse-failure backstop.
         # A failed turn (a refused one: its folder is gone) or a cut-off one has no answer of its own, so
         # the judge would grade the previous reply or a fragment and burn the whole budget.
-        last_response = "" if getattr(self, "_last_turn_failed", False) else self._last_assistant_response_text()
-        if not last_response.strip():
+        # A turn the model ended with no reply goes to the manager as "": it pauses the goal and says so.
+        no_reply = getattr(self, "_last_turn_no_reply", False) and mgr.is_active()
+        last_response = "" if no_reply or getattr(self, "_last_turn_failed", False) else self._last_assistant_response_text()
+        if not last_response.strip() and not no_reply:
             if verify_at and not mgr.is_active():
                 _print_decision_message(mgr.abandon_blocker_verify(verify_at=verify_at))
             return

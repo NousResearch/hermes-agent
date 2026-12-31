@@ -150,6 +150,7 @@ export const zhOverrides = {
     send: '发送',
     set: '设置',
     skip: '跳过',
+    suggestions: '建议',
     update: '更新',
     tryHint: term => `试试“${term}”`,
     on: '开',
@@ -343,6 +344,7 @@ export const zhOverrides = {
       ackWeb: '我这就查一下。',
       promptApproval: what => `Hermes 想要${what}。要继续吗？请说是或否。`,
       promptChoices: list => `选项：${list}。`,
+      promptNotChosen: '我还没有选择任何选项。',
       fullAnswerInChat: '完整回答在聊天里。',
       progressCode: '还在处理，正在看细节。',
       progressCodeLater: '还在处理，正在整理到一起。',
@@ -561,6 +563,10 @@ export const zhOverrides = {
       'composer.help': '快速帮助',
       'composer.history': '切换弹窗/历史',
       'composer.cancel': '关闭弹窗·取消运行',
+      'browser.reload': '浏览器页面：重新加载',
+      'browser.hardReload': '浏览器页面：忽略缓存重新加载',
+      'browser.address': '浏览器页面：转到地址栏',
+      'browser.print': '浏览器页面：打印为 PDF',
       'editor.save': '保存文件',
       'editor.comment': '注释或取消注释行',
       'editor.indent': '增加缩进',
@@ -885,6 +891,8 @@ export const zhOverrides = {
       hideThreadTimelineDesc: '隐藏每个对话右侧边缘的导航条。',
       reasoningCollapsedTitle: '默认折叠推理过程',
       reasoningCollapsedDesc: '保留流式推理内容，但在您打开前保持折叠。',
+      turnWorkFoldTitle: '将已结束的回合折叠为一行',
+      turnWorkFoldDesc: '回合结束后，把它的工具调用行和其中的说明折叠为一行“已工作”。关闭后，工作记录会保留在对话中。',
       uiScaleTitle: '界面缩放',
       uiScaleDesc: (percent: number) =>
         `缩放整个应用的文字和界面。也可使用 Cmd/Ctrl 加 +、- 或 0 调整。当前：${percent}%`,
@@ -4032,6 +4040,8 @@ export const zhOverrides = {
       continuationQueued: '目标已恢复 — 后续内容已排队，将在当前回合结束后发送',
       continuationBusy: '目标已恢复 — 会话正忙，请先停止当前回复（Stop 按钮或 Esc）以继续',
       controlUnavailable: msg => `会话控制不可用: ${msg}`,
+      mustUsePlatform: platform => `这是 ${platform} 对话。请在 ${platform} 中执行此操作。`,
+      cannotControl: '无法从这里控制此对话。',
       dismissError: '关闭错误',
       add: '添加'
     },
@@ -4712,7 +4722,10 @@ export const zhOverrides = {
     terminalGatewayNoShellBody: '此网关不提供 Shell 访问，此终端无法重新打开。请关闭此标签页。',
     terminalGatewayTooOldBody: '此网关上的 Hermes 版本太旧，不支持远程终端。请在那里更新 Hermes，然后打开新终端。',
     terminalGatewayUnresolvedBody: 'Desktop 未能加载已保存的网关，此终端暂时无法打开。加载完成后会自动打开。',
+    terminalPasteRefused: '浏览器阻止了粘贴。请按 Shift+Insert，或在浏览器设置中允许粘贴后重试。',
     terminalDisconnectedBody: '终端已断开。按 Enter 启动新的 shell；滚动记录会保留。',
+    terminalExitedBody: (code: null | number, signal: null | string) =>
+      `Shell 已结束（${code ? `退出码 ${code}` : `信号 ${signal}`}）。按 Enter 启动新的 shell；滚动记录会保留。`,
     addToChat: '添加到对话'
   },
 
@@ -4875,6 +4888,8 @@ export const zhOverrides = {
     },
     page: {
       copyPageUrl: '复制页面 URL',
+      print: '打印为 PDF…',
+      saveAs: '页面另存为…',
       inspectElement: '检查元素'
     }
   },

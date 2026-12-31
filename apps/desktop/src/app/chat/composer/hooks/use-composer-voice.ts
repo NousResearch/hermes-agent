@@ -324,11 +324,16 @@ export function useComposerVoice({
     answer: answerVoicePrompt,
     readAnswer: readCardAnswer,
     pending: () => pendingVoicePrompt(sessionId),
-    speech: prompt =>
-      voicePromptSpeech(prompt, {
-        approval: t.notifications.voice.promptApproval,
-        choices: t.notifications.voice.promptChoices
-      })
+    speech: (prompt, again) =>
+      voicePromptSpeech(
+        prompt,
+        {
+          approval: t.notifications.voice.promptApproval,
+          choices: t.notifications.voice.promptChoices,
+          notChosen: t.notifications.voice.promptNotChosen
+        },
+        again
+      )
   }
 
   /** How far the running turn has got, for the live voice's status notes. */

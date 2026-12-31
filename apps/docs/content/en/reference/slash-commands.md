@@ -89,7 +89,7 @@ Type `/` in the CLI to open the autocomplete menu. Built-in commands are case-in
 | `/backup import <archive.tar.gz> [--name <name>]` | **CLI only.** Install an agent archive as a new agent, inferring the name from the archive unless `--name` is given. Refuses to overwrite an existing agent and cannot import as `default`. Creates a shell wrapper when the name is free. See [Export and import an agent file](../user-guide/profile-distributions.md#export-and-import-a-profile-file). |
 | `/statusbar` (alias: `/sb`) | Toggle the context/model status bar on or off. `/statusbar battery [on\|off\|status]` toggles a color-coded battery read-out as the first status-bar element (off by default; no-op without a battery). `/statusbar indicator [kaomoji\|emoji\|unicode\|ascii]` (CLI-only) picks the TUI busy-indicator style. |
 | `/voice [on\|off\|tts\|status]` | Toggle CLI voice mode and spoken playback. Recording uses `voice.record_key` (default: `Ctrl+B`). |
-| `/yolo` | Toggle YOLO mode — skip all dangerous command approval prompts. |
+| `/yolo [on\|off]` | Toggle YOLO mode — skip all dangerous command approval prompts. |
 | `/approvals [manual\|smart\|off\|preapproved]` | Show or set the persistent dangerous-command approval mode. `preapproved` applies to this chat only: prompts are refused at once and listed (see [Preapproved-only chats](../user-guide/security.md#preapproved-only-chats-approvals-preapproved)). |
 | `/footer [on\|off\|status]` | Toggle the gateway runtime-metadata footer on final replies (shows model, context %, and cwd). |
 | `/busy [queue\|steer\|interrupt\|status]` | Control what happens when you message while Hermes is working — queue the new message, steer mid-turn, or interrupt immediately. Works in the CLI and messaging gateway. |
@@ -292,7 +292,7 @@ The messaging gateway supports the following built-in commands inside Telegram, 
 | `/platforms [list\|pause <name>\|resume <name>]` | Status of every adapter (bare or `list`); `pause <name>` stops retrying an adapter that is already failing, `resume <name>` re-queues a paused one. A connected adapter cannot be paused. |
 | `/reload mcp` | Reload MCP servers from config and re-probe tool availability (asks first: it invalidates the prompt cache). Bare `/reload` lists both subcommands. |
 | `/verbose [off\|new\|all\|verbose\|log]` | Cycle tool progress display, or set it with a mode word. **Off by default on messaging** — enable with `display.tool_progress_command: true` in `config.yaml`. |
-| `/yolo` | Toggle YOLO mode — skip all dangerous command approval prompts. Turning it on takes a gateway admin in a DM or per-user session; it is refused in shared chats and threads. |
+| `/yolo [on\|off]` | Toggle YOLO mode — skip all dangerous command approval prompts. Turning it on takes a gateway admin in a DM or per-user session; it is refused in shared chats and threads. |
 | `/approve [N\|all] [session\|always]` | Approve and execute a pending dangerous command. `session` approves for this session only; `always` adds to permanent allowlist. With several commands waiting, a plain `/approve` approves none of them: it answers with a numbered list, and `/approve 2` or `/approve all` picks from it. |
 | `/deny [all] [reason]` | Reject the oldest pending dangerous command; `/deny all` rejects every pending one. An optional one-line reason is relayed back to the agent. |
 | `/update` | Update Hermes Agent to the latest version. |

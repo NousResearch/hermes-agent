@@ -9,6 +9,7 @@ import { cachedVoiceAck, warmVoiceAcks } from '@/lib/voice-ack-cache'
 import { audibleSpeechBetween } from '@/lib/voice-audible-speech'
 import { monitorSpeechDuringPlayback } from '@/lib/voice-barge-in'
 import { fetchVoiceClientConfigFor } from '@/lib/voice-client-direct'
+import { cancelsTaskElsewhere } from '@/lib/voice-fixed-phrases'
 import {
   isVoiceReplyAudible,
   markVoicePlaybackInterrupted,
@@ -20,7 +21,8 @@ import {
   takeVoicePlaybackInterrupted
 } from '@/lib/voice-playback'
 import { clearVoiceSpeechFailure, reportVoiceSpeechUnavailable } from '@/lib/voice-speech-failure'
-import { isVoiceStopCommand, isVoiceTaskCancel } from '@/lib/voice-stop-word'
+import type { SpokenLines } from '@/lib/voice-spoken-lines'
+import { isVoiceTaskCancel } from '@/lib/voice-stop-word'
 import { createVoiceTurnClock, type VoiceTurnClock } from '@/lib/voice-timing'
 import { notify, notifyError } from '@/store/notifications'
 import { $voicePlayback } from '@/store/voice-playback'
@@ -31,7 +33,9 @@ import { useComposerScope } from '../scope'
 
 import { type MicRecording, useMicRecorder } from './use-mic-recorder'
 import { useVoiceAcknowledgement, useVoiceThinkingSound } from './use-voice-acknowledgement'
-import { capturedWords, isDoubtAnswered, takenWords } from './voice-conversation-heard'
+import { type AskedCard, askedPrompt, cardToRead, hearsItself, readCard, stopsChat } from './voice-conversation-card'
+import { capturedWords, type HearsItself, isDoubtAnswered, takenWords } from './voice-conversation-heard'
+import { firstAcks, useConversationLanguage } from './voice-conversation-language'
 import {
   type ConversationListener,
   createConversationListener,
@@ -77,7 +81,7 @@ interface VoiceConversationOptions {
   beginSpokenLine?: () => null | ((text: string) => void)
   /** A clarify question or approval the turn is blocked on: asked aloud, the next words answer it. */
   voicePrompts?: VoicePrompts
-  onTranscribeAudio?: (audio: Blob, owner?: ResolvedOwner) => Promise<string>
+  onTranscribeAudio?: (audio: Blob, owner?: ResolvedOwner, handsFree?: boolean) => Promise<string>
   pendingResponse: () => PendingVoiceResponse | null
   consumePendingResponse: () => void
   /** Surface a transcript that cannot be delivered as a turn (live busy never
@@ -130,8 +134,8 @@ const BARGE_ECHO_WINDOW_MS = 5_000
 
 /** What the user said in an interruption, '' when it was the reply's own echo: that interrupted nothing,
  *  so a later real turn is not annotated with it. */
-function interruptingWords(captured: string, spoken: string): string {
-  const words = capturedWords(captured, spoken)
+function interruptingWords(captured: string, spoken: string, itself: HearsItself): string {
+  const words = capturedWords(captured, spoken, itself)
 
   if (captured && !words) {
     takeVoicePlaybackInterrupted()
@@ -196,10 +200,8 @@ async function whileBusy(busy: { current: boolean }, timeoutMs: number): Promise
   }
 }
 
-type VoiceCopy = ReturnType<typeof useI18n>['t']['notifications']['voice']
-
 /** The progress lines said while a long tool runs, by kind: its first line and the one after it. */
-const voiceProgressCopy = (voiceCopy: VoiceCopy) =>
+const voiceProgressCopy = (voiceCopy: SpokenLines) =>
   ({
     code: [voiceCopy.progressCode, voiceCopy.progressCodeLater],
     default: [voiceCopy.progressDefault, voiceCopy.progressDefaultLater],
@@ -207,14 +209,14 @@ const voiceProgressCopy = (voiceCopy: VoiceCopy) =>
     search: [voiceCopy.progressSearch, voiceCopy.progressSearchLater]
   }) as const
 
-const voiceAckCopy = (voiceCopy: VoiceCopy) => ({
+const voiceAckCopy = (voiceCopy: SpokenLines) => ({
   code: voiceCopy.ackCode,
   default: voiceCopy.ackDefault,
   web: voiceCopy.ackWeb
 })
 
 /** Every cached line: the acknowledgements, the long-tool progress lines and the steer confirm. */
-const voiceAckLines = (voiceCopy: VoiceCopy) => [
+const voiceAckLines = (voiceCopy: SpokenLines) => [
   ...Object.values(voiceAckCopy(voiceCopy)),
   ...Object.values(voiceProgressCopy(voiceCopy)).flat(),
   voiceCopy.ackSteer
@@ -288,11 +290,13 @@ export function useVoiceConversation({
   beforeMicOpen,
   callOwner
 }: VoiceConversationOptions) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const voiceCopy = t.notifications.voice
+  // What Hermes says around the answer is in the language the user speaks, not the interface's.
+  const { heard: heardLanguage, lines: spokenLines, reset: resetLanguage } = useConversationLanguage(voiceCopy, locale)
   const { handle, levelStore } = useMicRecorder(voiceCopy)
   // What is spoken of the reply, and the answer an aside's follow-up may say again (useSpokenReply).
-  const spokenSources = { activeToolLabel, asideRows, busy, pendingReply, voiceCopy }
+  const spokenSources = { activeToolLabel, asideRows, busy, pendingReply, voiceCopy: spokenLines }
   const { held, holdForAside, pendingResponse } = useSpokenReply(spokenSources)
   // One shared mic + live-STT plumbing for the hook's lifetime; each
   // conversation opens the mic on its first listen and releases it at End.
@@ -358,19 +362,28 @@ export function useVoiceConversation({
   onAsideRef.current = onAside
   const voicePromptsRef = useRef(voicePrompts)
   voicePromptsRef.current = voicePrompts
-  // The card asked aloud (its key): the next utterance answers it.
-  const askedPromptRef = useRef<null | string>(null)
+  // The card asked aloud: the next utterance answers it.
+  const askedPromptRef = useRef<AskedCard>({ again: false, key: null })
+  const stops = (words: string) => stopsChat(words, voicePromptsRef.current, askedPromptRef.current)
+  const itself: HearsItself = (words, like) => hearsItself(words, like, voicePromptsRef.current, askedPromptRef.current)
 
   /** The utterance answers the card asked aloud: true when it did (nothing else may use it). */
   const answerAskedPrompt = useCallback(async (transcript: string): Promise<boolean> => {
     const prompts = voicePromptsRef.current
-    const prompt = prompts?.pending() ?? null
+    const prompt = askedPrompt(prompts, askedPromptRef.current)
 
-    if (!prompts || !prompt || prompt.key !== askedPromptRef.current) {
+    if (!prompts || !prompt) {
       return false
     }
 
-    return prompts.answer(prompt, transcript).catch(() => false)
+    const answered = await prompts.answer(prompt, transcript).catch(() => false)
+
+    // Not when the next card was read meanwhile.
+    if (answered === 'again' && askedPromptRef.current.key === prompt.key) {
+      askedPromptRef.current = { again: true, key: prompt.key }
+    }
+
+    return answered !== false
   }, [])
   // The barge capture tripped while the turn was still running: its words go to that turn.
   const bargedMidTurnRef = useRef(false)
@@ -388,11 +401,11 @@ export function useVoiceConversation({
   // The lines are pre-synthesized at start() and played from memory (lib/voice-ack-cache.ts).
   const { gate: ackGate, $phase: $ackPhase } = useVoiceAcknowledgement({
     activeTool: () => activeToolLabel?.() ?? null,
-    copy: () => voiceAckCopy(voiceCopy),
-    progressCopy: () => voiceProgressCopy(voiceCopy),
-    steerCopy: () => voiceCopy.ackSteer,
+    copy: () => voiceAckCopy(spokenLines),
+    progressCopy: () => voiceProgressCopy(spokenLines),
+    steerCopy: () => spokenLines.ackSteer,
     hasReplyText: () => responseIdRef.current !== null || pendingResponse() !== null,
-    speak: text => speakVoiceAck(text, ownerRef.current, voiceAckLines(voiceCopy), timing, beginSpokenLine?.() ?? null)
+    speak: text => speakVoiceAck(text, ownerRef.current, voiceAckLines(spokenLines), timing, beginSpokenLine?.() ?? null)
   })
 
   const beforeMicOpenRef = useRef(beforeMicOpen)
@@ -506,9 +519,9 @@ export function useVoiceConversation({
    */
   const consumeStopPhrase = useCallback(
     (transcript: string, isNext = false): boolean => {
-      const stops = isVoiceStopCommand(transcript)
+      const ends = stops(transcript)
 
-      if (stops && !isNext) {
+      if (ends && !isNext) {
         saidRef.current = [] // it wins over what was said before
       } else if (saidRef.current.length && !isNext) {
         saidRef.current.push({ reply: null, text: transcript })
@@ -517,7 +530,7 @@ export function useVoiceConversation({
         return true
       }
 
-      if (!stops) {
+      if (!ends) {
         stopPendingRef.current = false
 
         return false
@@ -544,17 +557,18 @@ export function useVoiceConversation({
   /** The take's transcript: the live-STT final when it streamed, else the
    *  recorded clip through batch STT. null = the conversation ended meanwhile. */
   const transcribeTake = useCallback(
-    (audio: Blob, take: ListenTake | null, conversation: Conversation, live: () => boolean, heard?: string) =>
-      transcribeListenTake({ audio, conversation, heard, listener, live, onTranscribeAudio, take, timing }),
+    (
+      audio: Blob,
+      take: ListenTake | null,
+      conversation: Conversation,
+      live: () => boolean,
+      { heard, sent }: { heard?: string; sent?: boolean } = {}
+    ) => transcribeListenTake({ audio, conversation, heard, listener, live, onTranscribeAudio, sent, take, timing }),
     [listener, onTranscribeAudio, timing]
   )
 
   /** The card asked aloud, while it is still pending. */
-  const askedCard = () => {
-    const prompt = voicePromptsRef.current?.pending() ?? null
-
-    return prompt?.key === askedPromptRef.current ? prompt : null
-  }
+  const askedCard = () => askedPrompt(voicePromptsRef.current, askedPromptRef.current)
 
   /** A take with nothing to submit: a pending stop phrase had no follow-up
    *  (end the chat); otherwise listen again when `rearm`. */
@@ -602,7 +616,7 @@ export function useVoiceConversation({
       }
 
       meterFailuresRef.current = 0
-      notifyError(new Error(voiceCopy.recordingFailed), voiceCopy.microphoneFailed)
+      notifyError(new Error(voiceCopy.recordingFailed), voiceCopy.microphoneFailed, { durationMs: 0 })
       pendingStartRef.current = false
       setStatus('idle')
       onFatalError?.()
@@ -613,7 +627,7 @@ export function useVoiceConversation({
   )
 
   const handleTurn = useCallback(
-    async (forceTranscribe = false) => {
+    async (forceTranscribe = false, sent = forceTranscribe) => {
       if (turnClosingRef.current) {
         return
       }
@@ -664,7 +678,7 @@ export function useVoiceConversation({
         }
 
         try {
-          const heard = await transcribeTake(result.audio, take, conversation, live)
+          const heard = await transcribeTake(result.audio, take, conversation, live, { sent })
 
           if (heard === null) {
             return
@@ -673,7 +687,8 @@ export function useVoiceConversation({
           // Silence, a caption made up for a noise, or the reply's own tail heard by a take that opened right
           // after it finished playing over speakers (same echo guard as a barge
           // capture): re-listen instead of submitting.
-          const transcript = takenWords({ forced: forceTranscribe, result, take, takeEndedAt, transcript: heard })
+          const said = { forced: forceTranscribe, itself, result, take, takeEndedAt, transcript: heard }
+          const transcript = takenWords(said)
 
           if (!transcript) {
             resumeAfterEmptyTake(enabledRef.current)
@@ -683,6 +698,7 @@ export function useVoiceConversation({
 
           // Someone spoke.
           quietRef.current.since = null
+          heardLanguage(transcript, conversation.owner)
 
           if (consumeStopPhrase(transcript)) {
             return
@@ -724,7 +740,7 @@ export function useVoiceConversation({
             quietRef.current.since = null
           }
 
-          notifyError(error, voiceCopy.transcriptionFailed)
+          notifyError(error, voiceCopy.transcriptionFailed, { durationMs: 0 })
 
           // Also when a typed turn is running: the listen waits for that work to be done.
           if (enabledRef.current && !mutedRef.current) {
@@ -750,6 +766,7 @@ export function useVoiceConversation({
       consumePendingResponse,
       consumeStopPhrase,
       handle,
+      heardLanguage,
       listener,
       meterGaveUp,
       onSubmit,
@@ -831,7 +848,7 @@ export function useVoiceConversation({
         onSpeechStart: take.speechStarted,
         onPcm: take.pushPcm,
         onError: error => {
-          notifyError(error, voiceCopy.microphoneFailed)
+          notifyError(error, voiceCopy.microphoneFailed, { durationMs: 0 })
           pendingStartRef.current = false
           onFatalError?.()
         },
@@ -947,6 +964,10 @@ export function useVoiceConversation({
       const echoSource = bargeEchoTextRef.current
       const conversation = conversationRef.current
 
+      /** A card still open: "Abbrechen" may be about it. */
+      const cancelsTask = (transcript: string) =>
+        isVoiceTaskCancel(transcript) || (!voicePromptsRef.current?.pending() && cancelsTaskElsewhere(transcript))
+
       /** Words that belong to the running turn: the answer to the card just asked aloud, or (mid-turn)
        *  an aside the turn takes ("what's twelve squared?"). Only a cancel or a refused aside falls
        *  through to interrupt. True when the turn took them. */
@@ -955,7 +976,7 @@ export function useVoiceConversation({
           return live()
         }
 
-        if (!midTurn || isVoiceTaskCancel(transcript)) {
+        if (!midTurn || cancelsTask(transcript)) {
           return false
         }
 
@@ -1022,13 +1043,13 @@ export function useVoiceConversation({
         // Same readiness barrier as handleTurn (inside transcribeTake): the
         // barge capture transcribes with the warm-up issued when this
         // conversation last started listening.
-        const captured = await transcribeTake(audio, take, conversation, live, heard)
+        const captured = await transcribeTake(audio, take, conversation, live, { heard, sent: mutedRef.current })
 
         if (captured === null) {
           return
         }
 
-        const transcript = interruptingWords(captured, echoSource)
+        const transcript = interruptingWords(captured, echoSource, itself)
 
         if (!transcript) {
           resumeListening()
@@ -1038,6 +1059,7 @@ export function useVoiceConversation({
 
         // Someone spoke.
         quietRef.current.since = null
+        heardLanguage(transcript, conversation.owner)
 
         const trippedMidTurn = bargedMidTurnRef.current
         const midTurn = trippedMidTurn && busyRef.current
@@ -1051,8 +1073,11 @@ export function useVoiceConversation({
           }
         }
 
+        /** "Cancel that." stops the task, if it still runs, and is no request of its own. */
+        const cancelled = () => trippedMidTurn && cancelsTask(transcript)
+
         // A stop command said mid-task stops the task even when it also ends the chat.
-        if (isVoiceStopCommand(transcript)) {
+        if (stops(transcript)) {
           interruptTurn()
         }
 
@@ -1074,6 +1099,19 @@ export function useVoiceConversation({
         }
 
         if (!live()) {
+          return
+        }
+
+        if (cancelled()) {
+          interruptTurn()
+          owedRef.current.aside = false
+          awaitingSpokenResponseRef.current = false
+          takeVoicePlaybackInterrupted()
+          consumePendingResponse()
+          dropSpeechSession()
+          ackGate.reset()
+          resumeListening()
+
           return
         }
 
@@ -1116,7 +1154,7 @@ export function useVoiceConversation({
         }
       } catch (error) {
         if (live()) {
-          notifyError(error, voiceCopy.transcriptionFailed)
+          notifyError(error, voiceCopy.transcriptionFailed, { durationMs: 0 })
           resumeListening()
         }
       } finally {
@@ -1135,6 +1173,7 @@ export function useVoiceConversation({
       consumePendingResponse,
       consumeStopPhrase,
       focusInput,
+      heardLanguage,
       holdForAside,
       onTranscribeAudio,
       parkText,
@@ -1276,7 +1315,7 @@ export function useVoiceConversation({
 
       const mine: SaidWords = { reply, text: null }
       saidRef.current.push(mine)
-      const heard = await onTranscribeAudio(audio, conversation.owner).catch(() => '')
+      const heard = await onTranscribeAudio(audio, conversation.owner, !mutedRef.current).catch(() => '')
       const at = saidRef.current.indexOf(mine)
 
       if (at < 0) {
@@ -1290,7 +1329,7 @@ export function useVoiceConversation({
       if (isDoubtAnswered(heard, spoken, question || answer ? Boolean(answer) : undefined)) {
         mine.text = heard.trim()
         mine.approves = answer === 'approves' ? card?.key : null
-        saidRef.current.splice(0, isVoiceStopCommand(heard) ? at : 0)
+        saidRef.current.splice(0, stops(heard) ? at : 0)
       } else {
         saidRef.current.splice(at, 1)
         conversation.misheardCard = card?.key
@@ -1709,7 +1748,8 @@ export function useVoiceConversation({
     quietRef.current.since = null
     listener.probeStreaming(owner)
     whenCallCannotSpeak(conversationRef)
-    void warmVoiceAcks([voiceCopy.ackCode, voiceCopy.ackDefault, voiceCopy.ackWeb], owner, { fresh: true })
+    resetLanguage()
+    void warmVoiceAcks(firstAcks(voiceCopy), owner, { fresh: true })
 
     pendingStartRef.current = true
     await startListening()
@@ -1719,12 +1759,9 @@ export function useVoiceConversation({
     listener,
     onFatalError,
     onTranscribeAudio,
+    resetLanguage,
     startListening,
-    voiceCopy.ackCode,
-    voiceCopy.ackDefault,
-    voiceCopy.ackWeb,
-    voiceCopy.configureSpeechToText,
-    voiceCopy.unavailable
+    voiceCopy
   ])
 
   const end = useCallback(async () => {
@@ -1774,7 +1811,7 @@ export function useVoiceConversation({
     } else if (takeRef.current) {
       // Also one opened a moment ago, before the status says so.
       listener.setMicEnabled(false)
-      void handleTurn()
+      void handleTurn(false, true)
     } else if (turnClosingRef.current) {
       // The take is closing already; cancelling the recorder here would lose the question.
       listener.releaseMic()
@@ -1836,23 +1873,18 @@ export function useVoiceConversation({
   useVoiceThinkingSound($ackPhase, enabled, status)
 
   // A card the turn is blocked on is asked out loud once, between other speech.
-  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- records which card was asked (a key), not an atom mirror
   useEffect(() => {
     if (!enabled) {
       return undefined
     }
 
     const timer = window.setInterval(() => {
-      const prompts = voicePromptsRef.current
-      const prompt = prompts?.pending() ?? null
+      const speech = $voicePlayback.get().status === 'speaking' ? null : cardToRead(voicePromptsRef.current, askedPromptRef)
 
-      if (!prompts || !prompt || prompt.key === askedPromptRef.current || $voicePlayback.get().status === 'speaking') {
-        return
+      if (speech !== null) {
+        ackGate.stopWatching()
+        void readCard(speech, ownerRef.current)
       }
-
-      askedPromptRef.current = prompt.key
-      ackGate.stopWatching()
-      void playSpeechText(prompts.speech(prompt), { ...ownerRef.current, source: 'voice-conversation' })
     }, VOICE_PROMPT_POLL_MS)
 
     return () => window.clearInterval(timer)

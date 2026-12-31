@@ -918,7 +918,9 @@ def _tail_server_stderr(server_name: str, *, max_bytes: int = 8192, max_lines: i
         return ""
 
 
-_SAFE_ENV_KEYS = frozenset({"PATH", "HOME", "USER", "LANG", "LC_ALL", "TERM", "SHELL", "TMPDIR"})
+# NODE_EXTRA_CA_CERTS only adds roots, so a Node server behind TLS inspection works. SSL_CERT_FILE and its kin
+# replace the roots a server trusts today, and a proxy address may hold a password: a server's own ``env`` names those.
+_SAFE_ENV_KEYS = frozenset({"PATH", "HOME", "USER", "LANG", "LC_ALL", "TERM", "SHELL", "TMPDIR", "NODE_EXTRA_CA_CERTS"})
 
 # Windows process/location vars needed by launcher-style tools (e.g. Docker Desktop's MCP plugin discovery).
 _SAFE_ENV_KEYS_CASE_INSENSITIVE = frozenset({

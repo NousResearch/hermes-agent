@@ -80,6 +80,7 @@ from session_rules.turns import (
     _LENGTH_CONTINUATION_NETWORK_STUB,
     _LENGTH_CONTINUATION_OUTPUT_LIMIT,
 )
+from session_rules.user_provenance import LENGTH_CONTINUATION_REPEATED
 
 logger = logging.getLogger(__name__)
 
@@ -1002,7 +1003,9 @@ def _stored_prompt_matches_runtime(agent, prompt: str) -> bool:
     return True
 
 
-def _get_continuation_prompt(is_partial_stub: bool, dropped_tools: Optional[list[str]] = None) -> str:
+def _get_continuation_prompt(
+    is_partial_stub: bool, dropped_tools: Optional[list[str]] = None, attempt: int = 1,
+) -> str:
     if is_partial_stub and dropped_tools:
         tool_list = ", ".join(dropped_tools[:3])
         return (
@@ -1013,7 +1016,9 @@ def _get_continuation_prompt(is_partial_stub: bool, dropped_tools: Optional[list
             "arguments must be under ~8K tokens to avoid stream timeouts. The cut was a transport "
             "interruption, not a capability change — your tools remain fully available.]"
         )
-    return _LENGTH_CONTINUATION_NETWORK_STUB if is_partial_stub else _LENGTH_CONTINUATION_OUTPUT_LIMIT
+    if is_partial_stub:
+        return _LENGTH_CONTINUATION_NETWORK_STUB
+    return _LENGTH_CONTINUATION_OUTPUT_LIMIT if attempt < 2 else LENGTH_CONTINUATION_REPEATED
 
 
 # Memo for send-path tool-call argument canonicalization (re-run on every historical call

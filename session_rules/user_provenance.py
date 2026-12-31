@@ -15,7 +15,17 @@ from session_rules.display_kinds import (
 
 MERGED_TURN_PREFIX = "_merged_turn_prefix"
 MERGED_TURN_SPANS = "_merged_turn_spans"
+# Used once a continuation has already failed to finish the reply. Asking for "the rest" again
+# invites another full-length answer, which hits the limit again until the attempts run out.
+LENGTH_CONTINUATION_REPEATED = (
+    "[System: Your previous response was truncated by the output length limit, and an earlier "
+    "continuation did not finish it. Another long answer will be cut off too. Do not restart or "
+    "repeat prior text. If a lot of content remains and you have a tool that can write files, "
+    "write it to a file and give the path. Then finish with a short closing answer of at most "
+    "20 lines.]"
+)
 EXTRA_RUNTIME_USER_PREFIXES = (
+    LENGTH_CONTINUATION_REPEATED,
     "[System: The active model for this chat has changed to ",
     "Cronjob Response: ",
     "[System note: the language server reported problems in files you edited this turn,",

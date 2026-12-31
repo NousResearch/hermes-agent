@@ -20,12 +20,15 @@ LISTINGS = [
     "diff <(ps aux) old.txt", "ssh -p 22 host ps aux", "ssh host 'date; ps aux | grep tool'", "bash -lc \"ps aux\"", "docker exec app ps aux",
     "docker compose exec -T app sh -c 'ps aux'", "kubectl exec pod -- ps aux", "watch -n 5 ps aux", "if true; then ps aux; fi",
     "pgrep x | xargs ps -fp", "timeout 5 ps aux", "command ps aux", "pgrep -a tool", "pgrep -lf tool", "pgrep --list-full tool",
+    "docker-compose exec app ps aux", "docker run --rm --pid=host alpine ps aux", "sudo docker exec app ps aux", "sudo -u git ps aux",
+    "OUT=$(ps -fp $(pgrep tool)); echo \"$OUT\"", "echo \"$(ps aux | grep -E '(a|b)')\"", "OUT=`ps aux`; echo \"$OUT\"", "echo $(ps)",
+    "tr '\\0' ' ' < /proc/$(pgrep -f tool | head -1)/cmdline", "cat /proc/`pgrep -f tool | head -1`/cmdline | tr '\\0' ' '",
     "cat /proc/42/cmdline", "tr '\\0' ' ' < /proc/$(pgrep -f tool)/cmdline", "xargs -0 < /proc/$PID/cmdline",
     "for p in /proc/[0-9]*; do\n  tr '\\0' ' ' < \"$p/cmdline\"\n  echo\ndone",
 ]
 FLAGS = [
     "--docker-password {}", "--docker-password={}", "--network-secret {}", "--network-secret={}", "-db-password {}", "--smtp-pass {}",
-    "--smtp-pass={}", "--registry-token {}", "--openai-api-key={}", "--aws-secret-access-key {}", "--s3-secret-key {}",
+    "--smtp-pass={}", "--registry-token {}", "--openai-api-key={}", "--aws-secret-access-key {}", "--s3-secret-key {}", "--secret-key {}", "--secret-key={}",
     "--azure-account-key {}", "--vpn-passphrase {}", "--db-passwd {}", "--api-bearer {}", "--smtp-credentials {}",
     "--db_password={}", "--DB-Password {}", "-Dspring.datasource.password={}", "--ServerApp.token={}", "--with-db-password {}",
     "--db-password '{} x'", "--db-password=\"{}\\\" x\"", "--password {}", "--ask-password --docker-password {}",
@@ -68,7 +71,7 @@ def test_a_match_that_grep_coloured_is_masked():
     "nginx-ingress -default-server-tls-secret=nginx-ingress/default-server-secret -v=1", "bench --cost-per-token 0.002",
     "docker build --secret id=npmrc,src=/home/bob/.npmrc -t app .", "podman run --build-secret id=npmrc,src=.npmrc app",
     "bash -c tool --db-password=\"$DB_PASSWORD\"", "bash -c tool --db-password ${PW}", "tool --docker-password", "tool --tokenizer bert",
-    "bash -c mysql --password=$pw --user=root", "tool --db-password --port 80", "apiserver --service-account-key-file=/etc/sa.pub",
+    "bash -c mysql --password=$pw --user=root", "bash -c tool --docker-password=$password; echo", "tool --db-password --port 80", "apiserver --service-account-key-file=/etc/sa.pub",
     "helm repo add --pass-credentials bitnami https://charts.example.com",
 ])
 def test_other_arguments_stay(arguments, command):
@@ -79,7 +82,8 @@ def test_other_arguments_stay(arguments, command):
 @pytest.mark.parametrize("command", [
     "cat deploy.sh", "tool --help", "grep -rn password .", "cat /proc/cmdline", "git log -- ps", "ls /usr/share/ps", "cat ps.txt", "", None,
     "grep -rnE \"docker|ps\" src", "rg 'ps -ef' src", "LC_ALL=C grep -rn ps docs", "sudo grep ps run.php", "find . -name '*.sh' | xargs grep ps",
-    "xargs grep 'ps aux' < files", "git log -p --grep=\"ps\"", "git commit -m \"ps output\"", "docker ps", "docker compose ps",
+    "xargs grep 'ps aux' < files", "git log -p --grep=\"ps\"", "git commit -m \"ps output\"", "docker ps", "docker compose ps", "sudo docker ps", "sudo docker compose ps",
+    "cat > watch.sh <<'EOF'\nPID=$(ps aux | grep tool)\nEOF\ncat docs.md",
     "kubectl logs -n ps app", "grep -rn \"/proc/1/cmdline\" src", "kill $(pgrep tool); cat run.php", "cat $dir/cmdline",
     "cat > a.py <<EOF\nps = argparse.ArgumentParser()\nEOF\ncat run.php",
 ])
@@ -96,3 +100,8 @@ def test_the_setting_is_respected(monkeypatch):
     line = f"{PS}tool --docker-password {SECRET}"
     assert redact_terminal_output(line, "ps aux") == line
     assert SECRET not in redact_terminal_output(line, "ps aux", force=True)
+
+
+def test_an_open_quote_is_read_in_one_pass():
+    line = PS + 'bash -c tool --tls-secret "BEGIN' + r"\nAb1" * 5_000
+    assert len(redact_terminal_output(line, "ps aux")) < len(PS) + 60  # masked, and in no more than linear time

@@ -88,6 +88,16 @@ def test_a_temporary_402_expires_and_a_plan_refusal_waits_for_the_config(agent, 
     assert _turn(agent) == [a]
 
 
+def test_a_turn_that_starts_on_a_fallback_still_has_the_others(agent):
+    """The primary is benched, so the turn starts on b, past a in the chain."""
+    assert agent._try_activate_fallback(FailoverReason.rate_limit)
+    assert agent._try_activate_fallback(FailoverReason.billing)
+    release_answering_fallback(agent)
+    assert not agent._restore_primary_runtime() and agent.base_url == B["base_url"]
+    assert agent._try_activate_fallback(FailoverReason.billing) and agent.base_url == A["base_url"]
+    assert not agent._try_activate_fallback(FailoverReason.billing), "each entry once per turn"
+
+
 @pytest.mark.parametrize("cycles", [0, 1])
 def test_a_held_fallback_answers_before_the_turn_fails(agent, clock, cycles):
     """b is down for the whole turn; a recovered while on hold. b's retries and recovery waits run first."""

@@ -108,12 +108,13 @@ def fallback_candidates(agent, reason: FailoverReason | None, last_resort: bool 
             yield passed.pop(0)
 
 
-def reopen_walk_from_failed_fallback(agent) -> None:
-    """Turn start with the primary still benched: a fallback that ended the last turn in failure may hand this one to
-    the other entries, or the chat stays on it until the primary returns."""
+def reopen_walk_behind_active_fallback(agent) -> None:
+    """Turn start with the primary still benched: the turn begins on the active fallback, so the entries before it in
+    the chain get their try if it fails, or the chat stays on it until the primary returns."""
     entry = _active_fallback_entry(agent)
-    if entry is not None and agent._fallback_index >= len(agent._fallback_chain) and _is_on_hold(agent, entry):
-        agent._fallback_passed_over = [fb for fb in agent._fallback_chain if _hold_key(fb) != _hold_key(entry)]
+    if entry is not None:
+        agent._fallback_passed_over = [
+            fb for fb in agent._fallback_chain[:agent._fallback_index] if _hold_key(fb) != _hold_key(entry)]
 
 
 def _fallback_chain_exhausted(agent, reason: FailoverReason | None) -> bool:

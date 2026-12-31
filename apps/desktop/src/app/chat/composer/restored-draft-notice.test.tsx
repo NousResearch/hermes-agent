@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/context'
 import { en } from '@/i18n/en'
+import { agentKey } from '@/store/agent-key'
 import {
   $freshDraftKey,
   announceGoneSessionDraft,
@@ -15,8 +16,9 @@ import {
   stashSessionDraft,
   takeSessionDraft
 } from '@/store/composer'
-import { agentKey } from '@/store/new-chat-agent'
 import { $newChatRoute } from '@/store/profile'
+import { $connection } from '@/store/session'
+import { dropTilesForProfile, migrateTilesForProfile } from '@/store/session-states'
 
 import { composerPlainText } from './rich-editor'
 import type { ChatBarState } from './types'
@@ -29,6 +31,7 @@ const LOCAL = { connectionId: 'local', profile: 'default' }
 afterEach(() => {
   cleanup()
   $newChatRoute.set(null)
+  $connection.set(null)
   clearSessionDraft('session-gone')
   clearSessionDraft(null)
   mainComposerScope.clear()
@@ -70,6 +73,14 @@ function Harness({ storedSessionId }: { storedSessionId: null | string }) {
     </AssistantRuntimeProvider>
   )
 }
+
+const openNewChat = (agent: typeof LOCAL) =>
+  act(() => {
+    $newChatRoute.set(agent)
+    rotateFreshDraftKey()
+  })
+
+const connect = () => $connection.set({ connectionId: 'local' } as never)
 
 const typed = () => composerPlainText(screen.getByRole('textbox'))
 
@@ -119,12 +130,6 @@ it('the next new chat starts empty and without the notice (#179235)', () => {
 })
 
 it("unsent text of one agent's gone chat never enters another agent's new chat, and comes back in its own (#179235)", () => {
-  const openNewChat = (agent: typeof LOCAL) =>
-    act(() => {
-      $newChatRoute.set(agent)
-      rotateFreshDraftKey()
-    })
-
   // The deleted Studio chat's link, opened while new chats go to the agent on this machine.
   $newChatRoute.set(LOCAL)
   stashSessionDraft('session-gone', 'a note for Studio', [])
@@ -140,6 +145,7 @@ it("unsent text of one agent's gone chat never enters another agent's new chat, 
   expect(screen.getByText(en.composer.restoredDraftNotice)).toBeTruthy()
 
   // The open new chat is re-pointed: untouched text leaves with its agent.
+  act(connect)
   act(() => $newChatRoute.set(LOCAL))
   expect(typed()).toBe('')
   openNewChat(LOCAL)
@@ -148,5 +154,35 @@ it("unsent text of one agent's gone chat never enters another agent's new chat, 
   openNewChat(STUDIO)
   expect(typed()).toBe('a note for Studio')
   openNewChat(STUDIO)
+  expect(typed()).toBe('')
+})
+
+it('restored text keeps its agent after the notice is closed, a relaunch and a rename (#179235)', async () => {
+  const work = { connectionId: 'local', profile: 'work' }
+  const renamed = { connectionId: 'local', profile: 'renamed' }
+  stashSessionDraft('session-gone', 'a note for Work', [])
+  announceGoneSessionDraft('session-gone', agentKey(work))
+  $newChatRoute.set(work)
+  const view = render(<Harness storedSessionId={null} />)
+  expect(typed()).toBe('a note for Work')
+  fireEvent.click(screen.getByRole('button', { name: en.common.close }))
+  view.unmount()
+
+  // Relaunched: the new chat's agent is a guess until the window connects, then it is another one.
+  $newChatRoute.set(LOCAL)
+  render(<Harness storedSessionId={null} />)
+  expect(typed()).toBe('a note for Work')
+  act(connect)
+  expect(typed()).toBe('')
+
+  await act(() => migrateTilesForProfile('work', 'renamed'))
+  openNewChat(renamed)
+  expect(typed()).toBe('a note for Work')
+
+  // A deleted agent's waiting text goes with it.
+  act(() => $newChatRoute.set(LOCAL))
+  expect(typed()).toBe('')
+  act(() => dropTilesForProfile('renamed'))
+  openNewChat(renamed)
   expect(typed()).toBe('')
 })

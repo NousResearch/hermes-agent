@@ -5,7 +5,7 @@ import type { HermesStagedUpload } from '@/global'
 import { deriveDraftTitle } from '@/lib/draft-title'
 import { triggerHaptic } from '@/lib/haptics'
 import { forgetSentImageSource } from '@/lib/sent-image-sources'
-import { persistString, storedString } from '@/lib/storage'
+import { persistString, persistStringRecord, storedString, storedStringRecord } from '@/lib/storage'
 
 import {
   adoptLegacyEdits,
@@ -295,6 +295,10 @@ export interface SessionDraft {
 // cannot bleed into the next lifecycle.
 const FRESH_DRAFT_STORAGE_KEY = 'hermes.desktop.freshDraftKey'
 
+// Whose text the fresh draft holds, when a gone chat's was restored into it. Kept apart from the
+// notice: closing that, or a relaunch, must not turn the text into anyone's.
+const RESTORED_DRAFT_OWNER_KEY = 'hermes.desktop.restoredDraftOwner'
+
 const createFreshDraftKey = (): string => `__new__:${randomUuid()}`
 
 export const $freshDraftKey = atom<string>(storedString(FRESH_DRAFT_STORAGE_KEY) ?? NEW_SESSION_DRAFT_KEY)
@@ -307,6 +311,7 @@ export const rotateFreshDraftKey = (): string => {
   persistString(FRESH_DRAFT_STORAGE_KEY, key)
   // The restored text stays with the new chat that got it; the next one starts without the notice.
   $restoredDraftNotice.set(null)
+  persistString(RESTORED_DRAFT_OWNER_KEY, null)
   heldGoneDraftsDue = true
 
   return key
@@ -327,8 +332,6 @@ export const draftKey = (scope: string | null | undefined) => scope?.trim() || f
 /** Inline "Restored your unsent message" notice for the fresh draft (see
  *  `adoptGoneSessionDraft`). `null` = nothing to show. */
 export interface RestoredDraftNotice {
-  /** The agent the text was written for (`agentKey`), when the announcement named one. */
-  agent?: string
   /** The dead stored-session key the text came from. */
   fromKey: string
   /** The text as restored — Undo only applies while the draft still equals it. */
@@ -584,6 +587,10 @@ export function stashSessionDraft(scope: string | null | undefined, text: string
     // The fresh draft was sent or emptied — a restore notice has nothing left
     // to undo.
     $restoredDraftNotice.set(null)
+
+    if (key === freshDraftScope()) {
+      persistString(RESTORED_DRAFT_OWNER_KEY, null)
+    }
   }
 
   const saved = draftsBySession.get(key)?.text || null
@@ -778,7 +785,16 @@ export function adoptGoneSessionDraft(agent?: string): boolean {
   const { attachments, text } = source
   stashSessionDraft(null, text, attachments)
   clearSessionDraft(gone.from)
-  $restoredDraftNotice.set({ agent: gone.agent, fromKey: gone.key, text })
+  $restoredDraftNotice.set({ fromKey: gone.key, text })
+
+  if (gone.agent) {
+    persistStringRecord(RESTORED_DRAFT_OWNER_KEY, {
+      agent: gone.agent,
+      fromKey: gone.key,
+      scope: freshDraftScope(),
+      text
+    })
+  }
 
   return true
 }
@@ -786,15 +802,32 @@ export function adoptGoneSessionDraft(agent?: string): boolean {
 /** The open new chat now belongs to `agent`: untouched restored text written for another agent goes
  *  back to waiting for its own. Returns whether the fresh draft was emptied (the caller repaints). */
 export function releaseRestoredDraft(agent: string, liveText: string): boolean {
-  const notice = $restoredDraftNotice.get()
+  const owner = storedStringRecord(RESTORED_DRAFT_OWNER_KEY)
 
-  if (!notice?.agent || notice.agent === agent || liveText !== notice.text) {
+  if (!owner.agent || owner.agent === agent || owner.scope !== freshDraftScope() || owner.text !== liveText) {
     return false
   }
 
-  $restoredDraftNotice.set(null)
+  return holdGoneDraft(owner.agent, owner.fromKey, null)
+}
 
-  return holdGoneDraft(notice.agent, notice.fromKey, null)
+/** An agent was renamed (`to`) or deleted (null): the texts waiting for it follow, or go with it. */
+export function rekeyGoneDrafts(agent: string, to: string | null): void {
+  const prefix = heldGoneDraftPrefix(agent)
+
+  for (const key of [...draftsBySession.keys()].filter(held => held.startsWith(prefix))) {
+    if (to) {
+      migrateSessionDraft(key, heldGoneDraftPrefix(to) + key.slice(prefix.length))
+    } else {
+      clearSessionDraft(key)
+    }
+  }
+
+  const owner = storedStringRecord(RESTORED_DRAFT_OWNER_KEY)
+
+  if (to && owner.agent === agent) {
+    persistStringRecord(RESTORED_DRAFT_OWNER_KEY, { ...owner, agent: to })
+  }
 }
 
 export function dismissRestoredDraftNotice(): void {

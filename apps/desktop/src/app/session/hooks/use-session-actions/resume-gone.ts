@@ -1,7 +1,7 @@
+import { agentKey } from '@/store/agent-key'
 import { announceGoneSessionDraft } from '@/store/composer'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import { $gatewaySwitching } from '@/store/gateway-switch'
-import { agentKey } from '@/store/new-chat-agent'
 import { $activeGatewayProfile, $gatewaySwapTarget, normalizeProfileKey } from '@/store/profile'
 import { setResumeFailedSessionId } from '@/store/session'
 import type { SessionOwnerRoute } from '@/store/session-request-router'

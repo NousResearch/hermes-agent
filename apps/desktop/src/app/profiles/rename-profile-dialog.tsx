@@ -19,8 +19,10 @@ import { useI18n } from '@/i18n'
 import { AlertTriangle } from '@/lib/icons'
 import { slug } from '@/lib/sanitize'
 import { announceAgentChange } from '@/store/agent-change'
+import { agentKey } from '@/store/agent-key'
 import { migrateAgentSidebarPreferences } from '@/store/agent-sidebar-preferences'
 import { moveRecentPages, recentPagesOwner } from '@/store/browser-recents'
+import { rekeyGoneDrafts } from '@/store/composer'
 import { retireLocalProfileGateways } from '@/store/gateway'
 import { readableError } from '@/store/notifications'
 import { rekeyPortalAgentProjects } from '@/store/portal-projects'
@@ -51,6 +53,7 @@ async function migrateRenamedProfileState(
   }
 
   const from = { connectionId, profile: currentName }
+  rekeyGoneDrafts(agentKey(from), agentKey({ connectionId, profile: nextName }))
   migrateAgentSidebarPreferences(from, nextName)
   rekeyPortalAgentProjects(from, { connectionId, profile: nextName })
   migrateRemoteAgentTabs({ connectionId, from: currentName, to: nextName })

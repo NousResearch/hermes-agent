@@ -954,8 +954,9 @@ export function useComposerDraft({
 
   useLayoutEffect(() => {
     const scope = draftScopeRef.current
+    const fresh = !scope || isFreshDraftScope(scope)
 
-    if ((!scope || isFreshDraftScope(scope)) && releaseRestoredDraft(newChatAgent, syncDraftFromEditor())) {
+    if (newChatAgent && fresh && releaseRestoredDraft(newChatAgent, syncDraftFromEditor())) {
       loadIntoComposer('', [])
     }
   }, [newChatAgent]) // eslint-disable-line react-hooks/exhaustive-deps

@@ -51,9 +51,6 @@ import {
   withBotChatScope
 } from './bot-chat-scope-storage'
 import { bindClosedTabScope, dropClosedTabs, pushClosedTab, renameClosedTabs, reopenLastClosedTab } from './closed-tabs'
-import { migrateQueuedLaunchPicksForProfile } from './composer-queued-pick'
-import { migrateComposerReasoningForProfile } from './composer-reasoning-effort'
-import { composerSpeed } from './composer-speed'
 import { dropStatusDrawersForProfile, migrateStatusDrawersForProfile } from './composer-status-drawer'
 import { registryConnectionKind } from './connection-registry-state'
 import { dropDesktopMetricsForProfile, migrateDesktopMetricsForProfile } from './desktop-metrics'
@@ -72,7 +69,7 @@ import { forgetPendingRuntimeTabs } from './preview-ownership'
 import { watchPreviewScope } from './preview-rail-scope'
 import { dropPreviewArtifactsForProfile, migratePreviewArtifactsForProfile } from './preview-status'
 import { $activeGatewayProfile, $profiles, $sessionListProfileScope, ALL_PROFILES, normalizeProfileKey } from './profile'
-import { dropProfileKeyedFamilies } from './profile-keyed-families'
+import { dropProfileKeyedFamilies, migrateProfileKeyedFamilies } from './profile-keyed-families'
 import {
   $agentRenamed,
   agentOwnerKey,
@@ -85,7 +82,6 @@ import {
 import { $projectTree, allProjectTreeSessions } from './project-tree'
 import { clearAllProviderWaits, clearSessionProviderWait } from './provider-wait'
 import { matchesReconnectScope, type ReconcileBusyReconnectScope } from './reconnect-scope'
-import { migrateResumeLastSessionForProfile } from './resume-last-session'
 import { roomMemberStoredId } from './room-views'
 import { projectRuntimeStatus, type RuntimeStatus } from './runtime-status'
 import {
@@ -2562,10 +2558,7 @@ export async function migrateTilesForProfile(oldProfile: string, newProfile: str
   // Redesign projects live under the same agent key: a rename carries them, or the
   // renamed profile opens with an empty project list while the old name keeps them.
   rekeyPortalAgentProjects({ connectionId: null, profile: from }, { connectionId: null, profile: to })
-  migrateQueuedLaunchPicksForProfile(from, to)
-  migrateComposerReasoningForProfile(from, to)
-  composerSpeed.migrate(from, to)
-  migrateResumeLastSessionForProfile(from, to)
+  migrateProfileKeyedFamilies(from, to)
   $agentRenamed.set(rename)
 }
 

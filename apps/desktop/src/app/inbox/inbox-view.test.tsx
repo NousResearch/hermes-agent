@@ -6,7 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import type { HermesConnection } from '@/global'
 import { I18nProvider } from '@/i18n'
 import * as Gateway from '@/store/gateway'
-import { _resetInboxForTests } from '@/store/inbox'
+import { _resetInboxForTests, refreshInbox } from '@/store/inbox'
 import { $profiles, $showAllProfiles } from '@/store/profile'
 import {
   $connection,
@@ -265,3 +265,67 @@ it.each([false, true])(
     expect(screen.getByText('No results yet')).toBeTruthy()
   }
 )
+
+/** jsdom has no layout: stack the rows 100px apart in a box whose top edge is y=0, and follow its scroll. */
+function layOutRows() {
+  const offsets = new WeakMap<Element, number>()
+  vi.spyOn(HTMLElement.prototype, 'scrollTop', 'get').mockImplementation(function (this: HTMLElement) {
+    return offsets.get(this) ?? 0
+  })
+  vi.spyOn(HTMLElement.prototype, 'scrollTop', 'set').mockImplementation(function (this: HTMLElement, top: number) {
+    offsets.set(this, top)
+  })
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const list = this.closest('ul')
+    const index = list ? [...list.children].indexOf(this) : -1
+
+    return new DOMRect(0, index < 0 ? 0 : index * 100 - (offsets.get(list!.parentElement!) ?? 0), 0, 100)
+  })
+  HTMLElement.prototype.scrollIntoView ??= () => {}
+}
+
+const results = (...ids: string[]) => ({
+  items: ids.map((id, index) => ({
+    delivered_at: 1_000 - index,
+    job_id: 'job',
+    job_name: id,
+    preview: 'Done',
+    running: false,
+    session_id: id,
+    unread: false
+  })),
+  unread_count: 0
+})
+
+const scroller = () => screen.getAllByRole('listitem')[0].parentElement!.parentElement!
+
+it('comes back to the row you were reading, with keyboard focus on the result you opened', async () => {
+  layOutRows()
+
+  try {
+    vi.mocked(Gateway.requestGatewayForAgent).mockResolvedValue(results('a', 'b', 'c', 'd', 'e'))
+    await renderInbox(true)
+    scroller().scrollTop = 230
+    const opener = screen.getByRole('button', { name: /^d/ })
+    fireEvent.keyDown(opener, { key: 'Enter' })
+    fireEvent.click(opener)
+    cleanup()
+
+    // One arrived above while the list was away; the store hears of it before the page is back.
+    vi.mocked(Gateway.requestGatewayForAgent).mockResolvedValue(results('new', 'a', 'b', 'c', 'd', 'e'))
+    await act(() => refreshInbox())
+    await renderInbox(true)
+
+    expect(scroller().scrollTop).toBe(330)
+    expect(screen.getByRole('button', { name: /^d/ }).matches(':focus')).toBe(true)
+    cleanup()
+
+    // Another agent's results share no row with the ones left behind.
+    vi.mocked(Gateway.requestGatewayForAgent).mockResolvedValue(results('v', 'w', 'x', 'y', 'z'))
+    await act(() => refreshInbox())
+    await renderInbox(true)
+    expect(scroller().scrollTop).toBe(0)
+  } finally {
+    vi.restoreAllMocks()
+  }
+})

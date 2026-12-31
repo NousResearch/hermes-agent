@@ -39,6 +39,7 @@ import { PageHeader } from '../redesign/page-header'
 import { CRON_ROUTE } from '../routes'
 
 import { InboxRowCard } from './inbox-row'
+import { InboxScroller, rememberOpenedResult } from './inbox-scroller'
 
 type InboxRun = Pick<
   SessionInfo,
@@ -121,6 +122,7 @@ export function InboxView(props: InboxViewProps) {
         forgetSessionOwnerHintsForSession(id)
       }
 
+      rememberOpenedResult(item.key)
       requestSessionResume(id, ownerRoute)
       openSession(id, navigate, 'in-place', { ownerRoute, workspaceMode: 'sessions' })
     })
@@ -172,10 +174,10 @@ export function InboxView(props: InboxViewProps) {
         />
       </div>
     ) : (
-      <div className="h-full overflow-y-auto [scrollbar-gutter:stable]">
+      <InboxScroller>
         <ul className="mx-auto flex max-w-3xl flex-col gap-2 px-3 pt-1 pb-3">
           {items.map(item => (
-            <li key={item.key}>
+            <li data-inbox-key={item.key} key={item.key}>
               <InboxRowCard
                 agentLabel={labels.get(item.profile) ?? profileLabel({ name: item.profile })}
                 item={item}
@@ -185,7 +187,7 @@ export function InboxView(props: InboxViewProps) {
             </li>
           ))}
         </ul>
-      </div>
+      </InboxScroller>
     )
 
   // The redesign's routed page: the same H1, description and rows as Library and Routines. Classic

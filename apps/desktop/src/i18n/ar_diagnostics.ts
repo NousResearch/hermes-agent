@@ -25,6 +25,9 @@ export const arDiagnostics = {
   },
   notifications: {
     region: 'الإشعارات',
+    providerAuth: {
+      signInExpired: provider => `انتهت صلاحية تسجيل الدخول إلى ${provider}. سجّل الدخول مرة أخرى.`
+    },
     hide: 'إخفاء',
     show: 'إظهار',
     more: count => `${count} إشعار إضافي`,

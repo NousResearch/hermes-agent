@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron'
 
 import { unwrapCloudSignInIpc } from '../../shared/src/cloud-signin-ipc'
 
+import type { AppQuestionEvent } from './app-question'
 import type { DesktopDefaultProfileChange, DesktopProfileRoute } from './desktop-profile'
 import type { LaunchFacts, RemoteLaunchTarget } from './feature-flags'
 import type { GatewayServiceBridge, GatewayServiceStatus } from './gateway-service-types'
@@ -526,6 +527,13 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   watchDirectory: dir => ipcRenderer.invoke('hermes:watchDirectory', dir),
   stopPreviewFileWatch: id => ipcRenderer.invoke('hermes:stopPreviewFileWatch', id),
   setActiveWork: payload => ipcRenderer.send('hermes:active-work', payload),
+  onAppQuestion: callback => {
+    const listener = (_event: Electron.IpcRendererEvent, question: AppQuestionEvent) => callback(question)
+    ipcRenderer.on('hermes:app-question', listener)
+
+    return () => ipcRenderer.removeListener('hermes:app-question', listener)
+  },
+  replyToAppQuestion: (id, reply) => ipcRenderer.send('hermes:app-question:reply', id, reply),
   scheduleStreamWorkWake: (token, delayMs) => ipcRenderer.send('hermes:stream-work-wake', { token, delayMs }),
   onStreamWorkWake: callback => {
     const listener = (_event, token) => callback(token)

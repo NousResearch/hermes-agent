@@ -51,6 +51,9 @@ A small, deterministic Electron suite that guards three issue classes end to end
   `linux-session-end.spec.ts`: a system shutdown or a logout mid-reply closes
   the app without the active-work question and leaves a clean run state. A signal
   to the Wayland launcher alone, or one Ctrl-C in a terminal, also quits cleanly.
+  `quit-questions.spec.ts`: quitting mid-reply asks nothing and the reply is there
+  on the next launch; an unsaved file edit holds a quit or a close in Hermes's own
+  dialog; a hung window falls back to the native box.
 
 - **Session lineage** — `lineage-sidebar.spec.ts`: a branch child is born
   titled (#121062) and is its own sidebar row; switching branch ↔ parent (3

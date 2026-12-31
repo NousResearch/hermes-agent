@@ -13,6 +13,10 @@ export interface ConfirmRequest {
   onConfirm?: () => Promise<void>
   cancelLabel?: string
   destructive?: boolean
+  /** Open on Cancel in the classic shell too (ConfirmDialog's safeDefault). */
+  safeDefault?: boolean
+  /** Over every other surface: the app waits for this answer (ConfirmDialog's overEverything). */
+  overEverything?: boolean
   /** A third, non-destructive way out beside Cancel (ConfirmDialog's
    *  secondaryAction), so niche flows keep their escape hatch in the shared
    *  dialog instead of mounting a sidebar-local copy that unmounts on resize. */

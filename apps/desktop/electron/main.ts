@@ -64,6 +64,7 @@ import {
 } from './api-transport'
 import { installAppEntryNavigationGuard } from './app-entry-navigation'
 import { appIconCandidates, resolveAppIcon, shouldOverrideDockIcon } from './app-icon'
+import { createAppPrompts } from './app-question'
 import { createAppRelauncher, relaunchApp } from './app-relaunch'
 import {
   appVersionInfo,
@@ -4126,7 +4127,7 @@ async function releaseBackendLock(updateRoot: string, tag: string): Promise<{ un
 const unsavedEditsWindow = () => revealUnsavedWindow(BrowserWindow.getAllWindows(), activeWorkByWebContents)
 
 const declinedRestartForUnsavedEdits = (action: UnsavedEditsAction = 'update') =>
-  confirmUpdateDiscardsUnsaved(activeWorkByWebContents.values(), focusedAppWindow() ?? unsavedEditsWindow(), dialog, action)
+  confirmUpdateDiscardsUnsaved(activeWorkByWebContents.values(), focusedAppWindow() ?? unsavedEditsWindow(), appPrompts, action)
 
 // applyUpdates — hand off to the installer's --update flow, then exit.
 //
@@ -10751,7 +10752,7 @@ function wireCommonWindowHandlers(win, { zoom = true, appMenu = zoom }: { appMen
   installContextMenuBridge(win)
   if (appMenu) { installDragAreaMenu(win) } // only where the page has a menu of its own to open instead
   const unsavedFiles = () => activeWorkByWebContents.get(win.webContents.id)?.unsavedFiles ?? []
-  installUnsavedEditsUnloadGuard(win, { allowUnload: () => SKIP_QUIT_CONFIRM || quitInProgress || isQuittingForHandoff, host: dialog, onStay: () => { appQuitting = false }, unsavedFiles })
+  installUnsavedEditsUnloadGuard(win, { allowUnload: () => SKIP_QUIT_CONFIRM || quitInProgress || isQuittingForHandoff, host: appPrompts, onStay: () => { appQuitting = false }, unsavedFiles })
   // Always deny, never open as a side effect: GHSA-9f4c-93c8-jc8g. Trusted
   // links arrive via `hermes:openExternal`, not here. See window-open-policy.ts.
   win.webContents.setWindowOpenHandler(createWindowOpenHandler(origin => rememberLog(`[window-open] denied: ${origin}`)))
@@ -14988,6 +14989,13 @@ const activeWorkCache = createActiveWorkCache()
 // last-window close guard below is installed centrally for all of them.
 const chatWindows = new Set<BrowserWindow>()
 
+const appPrompts = createAppPrompts({
+  dialog,
+  ipc: ipcMain,
+  isLeaving: () => quitInProgress,
+  showsQuestions: window => chatWindows.has(window)
+})
+
 function hasOtherChatWindows(window: BrowserWindow): boolean {
   return [...chatWindows].some(candidate => candidate !== window && !candidate.isDestroyed())
 }
@@ -16521,9 +16529,8 @@ const quitHold = createQuitHold({
   mustGo: () => SKIP_QUIT_CONFIRM || isQuittingForHandoff,
   ownsBackend: quitStopsBackendWork,
   pages: () => (quitInProgress ? [] : allPreviewGuests()),
-  prompts: dialog,
+  prompts: appPrompts,
   quit: () => app.quit(),
-  // A tray quit with live work still needs the ordinary visible confirmation.
   restoreFromTray: () => {
     if (minimizeToTray.status().available) {
       minimizeToTray.restore()
@@ -16542,14 +16549,7 @@ const quitHold = createQuitHold({
   work: () => mergeActiveWork([...activeWorkByWebContents.values(), activeWorkCache.current()])
 })
 
-// Intercept the close of the LAST chat window while the window and its
-// active-work report are still alive. On Windows/Linux the primary quit
-// gesture is the title-bar close button: closing the final window destroys
-// its webContents (clearing the active-work map) BEFORE window-all-closed
-// reactively calls app.quit() — by the time before-quit runs, quitHold
-// finds nothing and the app exits silently (#96139). Running the same guard
-// here, on the close event itself, catches it in time; "Quit Anyway" re-enters
-// before-quit with the latch set and falls through.
+// Closing the last chat window quits on Windows/Linux, and before-quit is too late to see its work (#96139).
 // Browser pages count only where this close ends the app: a popped-out Browser window keeps it running.
 const endsWithChatWindow = () => browserWindows.size === 0 && quitHold.hasPages()
 

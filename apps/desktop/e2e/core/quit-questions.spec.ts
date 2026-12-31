@@ -1,0 +1,234 @@
+/**
+ * Core: quitting or closing asks only about what would be lost, in Hermes's own dialog.
+ *
+ * A chat goes on running on its gateway after the app is gone, so it is no reason to ask. An unsaved file edit is.
+ * The native box is left for a window that cannot show the question.
+ */
+
+import fs from 'node:fs'
+import path from 'node:path'
+
+import { type ElectronApplication, expect, type Page, test } from '@playwright/test'
+
+import {
+  coreAppEnv,
+  type CoreSandbox,
+  createCoreSandbox,
+  launchCoreApp,
+  recordWebSockets,
+  sandboxProcesses,
+  send,
+  stopSandboxGateway,
+  waitForInteractive,
+  writeProviderHome
+} from './harness'
+import { gate, type ScriptedProvider, startScriptedProvider } from './provider'
+
+const SAVED = 'saved text\n'
+
+interface Journey {
+  /** What the native box was asked. It answers yes. */
+  nativeQuestions: () => string[]
+  open: () => Promise<{ app: ElectronApplication; hasExited: () => Promise<void>; page: Page }>
+  provider: ScriptedProvider
+  sandbox: CoreSandbox
+}
+
+async function journey(label: string, body: (journey: Journey) => Promise<void>) {
+  const provider = await startScriptedProvider()
+  const sandbox = createCoreSandbox(label)
+  const asked = path.join(sandbox.root, 'native-questions')
+  const launched: { closed: Promise<unknown>; electron: ReturnType<ElectronApplication['process']> }[] = []
+  writeProviderHome(sandbox.hermesHome, provider.url)
+
+  const open: Journey['open'] = async () => {
+    const { app, page } = await launchCoreApp(coreAppEnv(sandbox, { HERMES_DESKTOP_SKIP_QUIT_CONFIRM: '0' }))
+    const electron = app.process()
+    launched.push({ closed: app.waitForEvent('close', { timeout: 0 }), electron })
+    await app.evaluate(({ dialog }, file) => {
+      const record = (args: unknown[]) => {
+        const { message } = args.at(-1) as { message: string }
+        process.getBuiltinModule('node:fs').appendFileSync(file, `${message}\n`)
+      }
+
+      dialog.showMessageBox = (async (...args: unknown[]) => {
+        record(args)
+
+        return { checkboxChecked: false, response: 1 }
+      }) as typeof dialog.showMessageBox
+      dialog.showMessageBoxSync = ((...args: unknown[]) => {
+        record(args)
+
+        return 1
+      }) as typeof dialog.showMessageBoxSync
+    }, asked)
+    await waitForInteractive(app, page)
+
+    return {
+      app,
+      hasExited: () =>
+        expect
+          .poll(() => electron.exitCode ?? electron.signalCode, { timeout: 30_000, message: 'Hermes has quit' })
+          .toBe(0),
+      page
+    }
+  }
+
+  try {
+    await body({
+      nativeQuestions: () =>
+        fs.existsSync(asked) ? fs.readFileSync(asked, 'utf8').trim().split('\n').filter(Boolean) : [],
+      open,
+      provider,
+      sandbox
+    })
+  } finally {
+    for (const { closed, electron } of launched) {
+      electron.kill('SIGKILL')
+      // Playwright's next test trips over a context that is still closing.
+      await closed
+    }
+
+    stopSandboxGateway(sandbox, { interrupt: true })
+
+    for (const proc of sandboxProcesses(sandbox)) {
+      try {
+        process.kill(proc.pid, 'SIGKILL')
+      } catch {
+        /* already gone */
+      }
+    }
+
+    await provider.close()
+    sandbox.cleanup()
+  }
+}
+
+const quit = (app: ElectronApplication) => app.evaluate(({ app: hermes }) => void setImmediate(() => hermes.quit()))
+
+const closeWindow = (app: ElectronApplication, page: Page) =>
+  app
+    .browserWindow(page)
+    .then(window => window.evaluate((one: { close: () => void }) => void setImmediate(() => one.close())))
+
+/** Has the agent link a file, opens it from the chat and types in it without saving. */
+async function editFile({ provider, sandbox }: Journey, page: Page): Promise<string> {
+  const file = path.join(sandbox.home, 'notes.md')
+  const marker = `U1-${Math.random().toString(36).slice(2, 8).padEnd(6, 'q')}`
+  fs.writeFileSync(file, SAVED)
+  provider.script(marker, [{ text: [`Here it is:\n\n- [notes.md](${file})`] }])
+  await send(page, `${marker} where are my notes?`, 'Enter', recordWebSockets(page))
+  const edit = page.getByRole('button', { exact: true, name: 'Edit' })
+  // The row is replaced when the reply settles, and a click just before that opens nothing.
+  await expect(async () => {
+    await page.getByRole('button', { name: 'Open preview' }).first().click({ timeout: 2_000 })
+    await expect(edit).toBeVisible({ timeout: 5_000 })
+  }).toPass()
+  await edit.click()
+  const editor = page.locator('.cm-content').first()
+  await editor.click()
+  await editor.pressSequentially('unsaved words ')
+
+  return file
+}
+
+test('quitting mid-reply asks nothing, and the reply is there on the next launch', async () => {
+  await journey('quit-mid-reply', async one => {
+    const marker = `U1-${Math.random().toString(36).slice(2, 8).padEnd(6, 'q')}`
+    const hold = gate()
+    one.provider.script(marker, [{ holdAfterFirstChunk: hold, text: ['The first half', ' and the second half.'] }])
+
+    const first = await one.open()
+    await send(first.page, `${marker} take your time`, 'Enter', recordWebSockets(first.page))
+    await one.provider.streamStarted(marker)
+    await expect(first.page.getByText('The first half').filter({ visible: true }).first()).toBeVisible()
+    await quit(first.app)
+    await first.hasExited()
+    expect(one.nativeQuestions()).toEqual([])
+
+    hold.open()
+    const second = await one.open()
+    await second.page.getByText(marker).filter({ visible: true }).first().click()
+    await expect(
+      second.page.getByText('The first half and the second half.').filter({ visible: true }).first()
+    ).toBeVisible()
+  })
+})
+
+test('an unsaved edit holds up a quit and a close in the app itself, until the user lets it go', async () => {
+  await journey('quit-unsaved', async one => {
+    const { app, hasExited, page } = await one.open()
+    const file = await editFile(one, page)
+    const question = page.getByRole('dialog').filter({ hasText: 'You have unsaved changes in 1 file.' })
+
+    for (const leave of [quit, closeWindow]) {
+      await leave(app, page)
+      await expect(question).toContainText('notes.md')
+      await expect(question.getByRole('button', { name: 'Cancel' })).toBeFocused()
+      await page.keyboard.press('Enter')
+      await expect(question).toHaveCount(0)
+      await expect(page.locator('.cm-content').first()).toContainText('unsaved words')
+    }
+
+    // Search, and a full-screen state such as "connecting", may be up: the question is still in reach.
+    await page.keyboard.press('Control+k')
+    await expect(page.getByPlaceholder('Search chats, views, and actions')).toBeVisible()
+    await page.evaluate(() => {
+      const cover = document.createElement('div')
+      cover.style.cssText = 'position: fixed; inset: 0; z-index: var(--z-crash)'
+      document.body.append(cover)
+    })
+    await quit(app)
+    await question.getByRole('heading').click({ trial: true })
+    await question.getByRole('button', { name: 'Quit Without Saving' }).click()
+    await hasExited()
+    expect(one.nativeQuestions()).toEqual([])
+    expect(fs.readFileSync(file, 'utf8')).toBe(SAVED)
+  })
+})
+
+test('closing one of two windows asks about its own edit and leaves the other open', async () => {
+  await journey('close-unsaved', async one => {
+    const { app, page } = await one.open()
+    await editFile(one, page)
+    const opened = app.waitForEvent('window')
+    await page.evaluate(
+      () => void (window as unknown as { hermesDesktop: { openWindow: () => void } }).hermesDesktop.openWindow()
+    )
+    const other = await opened
+    await other.waitForLoadState('domcontentloaded')
+
+    const question = page.getByRole('dialog').filter({ hasText: 'You have unsaved changes in 1 file.' })
+    await closeWindow(app, page)
+    await question.getByRole('button', { name: 'Keep Editing' }).click()
+    await expect(question).toHaveCount(0)
+    expect(page.isClosed()).toBe(false)
+
+    await closeWindow(app, page)
+    const closed = page.waitForEvent('close')
+    await question.getByRole('button', { name: 'Discard Changes' }).click()
+    await closed
+    expect(other.isClosed()).toBe(false)
+    expect(one.nativeQuestions()).toEqual([])
+  })
+})
+
+test('a window too busy to show the question leaves it to the native box', async () => {
+  await journey('quit-busy', async one => {
+    const { app, hasExited, page } = await one.open()
+    await editFile(one, page)
+    await page.evaluate(
+      () =>
+        void setTimeout(() => {
+          const until = performance.now() + 8_000
+
+          while (performance.now() < until) {
+            /* hang */
+          }
+        }, 0)
+    )
+    await quit(app)
+    await hasExited()
+    expect(one.nativeQuestions()).toEqual(['You have unsaved changes in 1 file.'])
+  })
+})

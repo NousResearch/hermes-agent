@@ -23,7 +23,9 @@ import { type ActiveWork, mergeActiveWork, type QuitPrompt, type UnsavedEditsAct
 
 export const UNSAVED_EDITS_ERROR = 'unsaved-edits'
 
-interface PromptHost {
+export interface PromptHost {
+  /** Hermes's own dialog (app-question.ts). Null, now or later: this window cannot show it. */
+  askInApp?: (parent: BrowserWindow, prompt: QuitPrompt, onShown: () => void) => null | Promise<boolean | null>
   showMessageBox: {
     (options: MessageBoxOptions): Promise<{ response: number }>
     (parent: BrowserWindow, options: MessageBoxOptions): Promise<{ response: number }>
@@ -55,6 +57,13 @@ export async function confirmQuit(
   noteShown?: (isShown: boolean) => void
 ): Promise<boolean> {
   try {
+    const inApp = parent && host.askInApp?.(parent, prompt, () => noteShown?.(true))
+    const answered = inApp ? await inApp : null
+
+    if (answered !== null) {
+      return answered
+    }
+
     const options = promptDialogOptions(prompt, 'question')
     const answer = parent ? host.showMessageBox(parent, options) : host.showMessageBox(options)
     noteShown?.(true)
@@ -107,16 +116,54 @@ export interface UnloadGuardOptions {
   unsavedFiles: () => readonly string[]
 }
 
+/**
+ * A close can wait for Hermes's own dialog, because it can be done again. A reload cannot: nothing says here
+ * where the page was going, so it keeps the native box, which answers at once.
+ */
 export function installUnsavedEditsUnloadGuard(win: BrowserWindow, options: UnloadGuardOptions): void {
+  let closing: Electron.Event | undefined
+  let isAsking = false
+  let mayClose = false
+
+  win.on('close', event => {
+    closing = event
+  })
+
+  const askToClose = async (prompt: QuitPrompt): Promise<void> => {
+    isAsking = true
+    const leaves = await confirmQuit(prompt, win, options.host, true)
+    isAsking = false
+
+    if (leaves && !win.isDestroyed()) {
+      mayClose = true
+      win.close()
+    }
+  }
+
   win.webContents.on('will-prevent-unload', event => {
+    const isClose = closing !== undefined && !closing.defaultPrevented
+    const isAnswered = isClose && mayClose
+    closing = undefined
+    mayClose = false
+
     // preventDefault() here means "ignore the page's beforeunload and unload".
-    if (options.allowUnload() || win.isDestroyed()) {
+    if (options.allowUnload() || win.isDestroyed() || isAnswered) {
       event.preventDefault()
 
       return
     }
 
     const prompt = unsavedEditsPrompt(options.unsavedFiles(), 'leave')
+
+    if (isClose && options.host.askInApp) {
+      options.onStay?.()
+
+      if (!isAsking) {
+        void askToClose(prompt)
+      }
+
+      return
+    }
 
     if (options.host.showMessageBoxSync(win, promptDialogOptions(prompt)) === 1) {
       event.preventDefault()

@@ -14,9 +14,10 @@ import {
 } from './unsaved-edits-guard'
 
 function fakeWindow() {
-  const webContents = new EventEmitter()
-
-  return { isDestroyed: () => false, webContents } as unknown as BrowserWindow & { webContents: EventEmitter }
+  return Object.assign(new EventEmitter(), {
+    isDestroyed: () => false,
+    webContents: new EventEmitter()
+  }) as unknown as BrowserWindow & { webContents: EventEmitter }
 }
 
 function unload(win: BrowserWindow & { webContents: EventEmitter }): boolean {
@@ -99,4 +100,76 @@ test('no window on screen, or a dialog that fails, never counts as consent to lo
   assert.equal((await confirmUpdateDiscardsUnsaved([dirty], editing, broken))?.error, UNSAVED_EDITS_ERROR)
   assert.equal((await confirmUpdateDiscardsUnsaved([dirty], undefined, broken))?.error, UNSAVED_EDITS_ERROR)
   assert.equal(await confirmUpdateDiscardsUnsaved([], undefined, broken), null)
+})
+
+/** As Electron runs a close: the `close` event, then the page's say, then the window goes. */
+function closable(askInApp: () => null | Promise<boolean | null>, native = 0) {
+  const win = fakeWindow()
+  const state = { closed: false, native: 0, stays: 0 }
+
+  win.close = () => {
+    const event = { defaultPrevented: false }
+    win.emit('close', event as never)
+
+    if (!event.defaultPrevented) {
+      state.closed = unload(win)
+    }
+  }
+
+  const box = () => {
+    state.native++
+
+    return native
+  }
+
+  installUnsavedEditsUnloadGuard(win, {
+    allowUnload: () => false,
+    host: { askInApp, showMessageBox: async () => ({ response: box() }), showMessageBoxSync: box },
+    onStay: () => void state.stays++,
+    unsavedFiles: () => ['notes.md']
+  })
+
+  return { state, win }
+}
+
+const answered = () => new Promise(resolve => setImmediate(resolve))
+
+test('closing a window asks in the app, once, and closes only on Discard', async () => {
+  const questions: ((leaves: boolean) => void)[] = []
+  const { state, win } = closable(() => new Promise(resolve => questions.push(resolve)))
+
+  win.close()
+  win.close()
+  assert.deepEqual([questions.length, state.closed, state.native], [1, false, 0])
+  assert.equal(state.stays, 2, 'a window that waits for an answer is not on its way out')
+
+  questions[0](false)
+  await answered()
+  assert.equal(state.closed, false)
+
+  win.close()
+  questions[1](true)
+  await answered()
+  assert.equal(state.closed, true)
+  assert.deepEqual([questions.length, state.native], [2, 0])
+})
+
+test('a window that cannot show the question still asks in the native box', async () => {
+  for (const askInApp of [() => null, async () => null]) {
+    for (const [native, closes] of [[0, false], [1, true]] as const) {
+      const { state, win } = closable(askInApp, native)
+      win.close()
+      await answered()
+      assert.deepEqual([state.native, state.closed], [1, closes])
+    }
+  }
+})
+
+test('a reload, and one after a close that was called off, answers at once in the native box', () => {
+  const { state, win } = closable(() => assert.fail('a reload cannot wait for the app'))
+
+  assert.equal(unload(win), false)
+  win.emit('close', { defaultPrevented: true } as never)
+  assert.equal(unload(win), false)
+  assert.equal(state.native, 2)
 })

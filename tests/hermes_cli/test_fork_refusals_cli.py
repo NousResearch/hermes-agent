@@ -111,6 +111,39 @@ def test_an_absent_or_oversized_through_row_exits_1_with_nothing_written(home, c
         rc = cmd_sessions(Namespace(sessions_action="fork", session_id=PARENT, after_turn=None, through_row=bad,
                                     title=None, label=None, summary=None)) or 0
         assert rc == 1, bad
-        assert "could not fork" in capsys.readouterr().out or "not a row" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "could not fork" in out and "not a row" in out
     assert _rows(home, PARENT) == before
     assert [s for s, _ in _sessions(home)] == [PARENT]
+
+
+def test_a_fork_past_a_started_admission_retries_once_with_the_closure_row(home):
+    """F04: a started admission's watermark ends on the tool result while the newer transcript ends on a user
+    prompt, so the CLI computes no closure; the store asks for one and the CLI retries ONCE with the canonical
+    closure row under a fresh child id."""
+    _seed(home, unfinished_tail=True)
+    db = open_persistence(profile_scope(home=home))
+    epoch = db.runtime.begin_epoch(instance_id="a")
+    db.admissions.admit(epoch=epoch, principal_id="p", session_id=PARENT, request_id="r", payload={"text": "x"})
+    claim = db.admissions.claim(epoch=epoch, session_id=PARENT)
+    tool_row = _rows(home, PARENT)[-1]
+    assert tool_row[0] == "tool" and claim.transcript_mark == 7     # the watermark is the tool result row
+    db.messages.append_batch(SessionId(PARENT), [NewMessage(role="user", content="prompt 4", timestamp=5.0)])
+    db.close()
+    before = _rows(home, PARENT)
+    assert _fork(PARENT) == 0
+    children = [s for s, parent in _sessions(home) if parent == PARENT]
+    assert len(children) == 1
+    child_rows = _rows(home, children[0])
+    assert [r[0] for r in child_rows[:7]] == ["user", "assistant", "user", "assistant", "user", "assistant", "tool"]
+    assert len(child_rows) == 8 and child_rows[7][2] == "hidden"      # exactly one closure row, hidden
+    assert _child_finish_reasons(home, children[0])[7] == "interrupted"
+    assert _rows(home, PARENT) == before
+
+
+def _child_finish_reasons(root, session_id):
+    db = open_persistence(profile_scope(home=root))
+    try:
+        return [r.finish_reason for r in db.messages.read_transcript(SessionId(session_id), TranscriptRead(view=TranscriptView.ALL))]
+    finally:
+        db.close()

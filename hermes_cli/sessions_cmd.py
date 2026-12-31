@@ -988,6 +988,18 @@ def _fork_closure_rows(persistence, session_id, through_row_id):
                        display_metadata=row.get("display_metadata")) for row in appended]
 
 
+def _canonical_closure_rows():
+    """The canonical interrupted closure row ``close_forked_prefix`` produces, as ``NewMessage`` rows the verb
+    accepts (content-independent: built from a one-row synthetic tool tail, converted exactly as
+    ``_fork_closure_rows`` converts)."""
+    from agent.message_sanitization import close_forked_prefix
+    from persistence.conversation.messages import NewMessage
+    appended = close_forked_prefix([{"role": "tool", "content": ""}])
+    return [NewMessage(role=row["role"], content=row["content"], api_content=row.get("api_content"),
+                       display_kind=row.get("display_kind"), finish_reason=row.get("finish_reason"),
+                       display_metadata=row.get("display_metadata")) for row in appended]
+
+
 def _cmd_fork(args, *, persistence=None):
     """``hermes sessions fork``: a branch child through the store verb, which copies the parent's rows through
     the boundary and never writes the parent (unlike /branch, the parent stays open). A raw tool tail is
@@ -1013,12 +1025,21 @@ def _cmd_fork(args, *, persistence=None):
         try:
             result = persistence.sessions.fork_from_turn(resolved_session_id, closure_rows=closure_rows, **fork_args)
         except AuthorityRefusal as refusal:
-            if not (closure_rows and refusal.field == "closure_rows" and "does not end on a tool row" in (refusal.detail or "")):
+            # ONE structured retry in both directions of the closure mismatch (the refused call wrote nothing):
+            if refusal.field != "closure_rows":
                 raise
-            # The store copied only to its pre-turn ceiling (a started turn holds the tail back), so the copied prefix
-            # is finished: ONE retry without closure rows, with a fresh child id (the refused call wrote nothing).
+            detail = refusal.detail or ""
+            if closure_rows and "does not end on a tool row" in detail:
+                retry_rows = ()                  # the store copied only to its pre-turn ceiling: a finished prefix
+            elif not closure_rows and "ends on an unfinished tool turn" in detail:
+                retry_rows = _canonical_closure_rows()   # the watermark ended on the tool result: the canonical closure
+            else:
+                raise
+        else:
+            retry_rows = None
+        if retry_rows is not None:               # outside the inner try: a refusal on the retry propagates (exit 1)
             fork_args["child_session_id"] = new_session_id(datetime.now())
-            result = persistence.sessions.fork_from_turn(resolved_session_id, closure_rows=(), **fork_args)
+            result = persistence.sessions.fork_from_turn(resolved_session_id, closure_rows=retry_rows, **fork_args)
     except NotFound:
         return _not_found(args.session_id)
     except AuthorityRefusal as exc:

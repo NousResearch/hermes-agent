@@ -122,7 +122,8 @@ export function createQuickEntryWindowPicker(deps: PickerDependencies) {
     }
 
     const changed = [
-      (!hasIdentity(current) || current.pid !== expected.pid || current.x11ParentId !== expected.x11ParentId) && 'owner',
+      (!hasIdentity(current) || current.pid !== expected.pid || current.x11ParentId !== expected.x11ParentId) &&
+        'owner',
       current.app !== expected.app && 'app',
       current.title !== expected.title && 'title',
       (current.bounds.width <= 0 || current.bounds.height <= 0) && 'size'

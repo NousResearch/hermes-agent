@@ -14,13 +14,7 @@ import {
   watchContributedPanes
 } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
-import {
-  $previewTabs,
-  closeRightRail,
-  openPreview,
-  openUrlInNewBrowserTab,
-  setPreviewTabPinned
-} from '@/store/preview'
+import { $previewTabs, closeRightRail, openPreview, openUrlInNewBrowserTab, setPreviewTabPinned } from '@/store/preview'
 import { openTabFromPage, pageIsInFront } from '@/store/preview-page-tab'
 import { $selectedStoredSessionId } from '@/store/session'
 

@@ -33,7 +33,8 @@ export function installCaptureStatus(bridge: MainWorldBridge, { ask, onChanged }
   bridge.executeInMainWorld({
     args: [ask, onChanged],
     func: (askMain: CaptureStatusHost['ask'], listen: CaptureStatusHost['onChanged']) => {
-      const query = typeof Permissions === 'undefined' ? undefined : Object.getOwnPropertyDescriptor(Permissions.prototype, 'query')
+      const query =
+        typeof Permissions === 'undefined' ? undefined : Object.getOwnPropertyDescriptor(Permissions.prototype, 'query')
 
       if (!query) {
         return

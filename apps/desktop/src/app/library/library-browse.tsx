@@ -98,11 +98,8 @@ export function scopedChats(items: readonly ArtifactRecord[], chats: Record<stri
 }
 
 /** Everything every chat names; a saved list only the chat's saved items. */
-export const browseChatsFor = (
-  view: string,
-  chats: Record<string, IndexedChat>,
-  scoped: Record<string, IndexedChat>
-) => (view === 'all' ? chats : scoped)
+export const browseChatsFor = (view: string, chats: Record<string, IndexedChat>, scoped: Record<string, IndexedChat>) =>
+  view === 'all' ? chats : scoped
 
 /** Everything keeps each chat's own mentions, but never an item Hidden leaves out. */
 export function chatsWithoutHidden(chats: Record<string, IndexedChat>, hidden: KeepList) {

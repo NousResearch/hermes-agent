@@ -81,7 +81,13 @@ async function compose({ attached = '', canonical = true, dashboard = false, han
 
   const file = join(home, '.hermes_history')
 
-  return { asked, load, push, quit, written: () => (existsSync(file) ? readFileSync(file, 'utf8').match(/^\+.*$/gm) : null) }
+  return {
+    asked,
+    load,
+    push,
+    quit,
+    written: () => (existsSync(file) ? readFileSync(file, 'utf8').match(/^\+.*$/gm) : null)
+  }
 }
 
 it('leaves saving to the gateway on this machine, and saves with the same check what it could not take', async () => {
@@ -96,19 +102,22 @@ it('leaves saving to the gateway on this machine, and saves with the same check 
 })
 
 // Canonical: a gateway that hangs. Not yet: one that never finished starting.
-it.each([true, false])('quitting on a gateway that hangs saves every ordinary prompt (attached: %s)', async canonical => {
-  const { push, quit, written } = await compose({ canonical, hangs: true })
+it.each([true, false])(
+  'quitting on a gateway that hangs saves every ordinary prompt (attached: %s)',
+  async canonical => {
+    const { push, quit, written } = await compose({ canonical, hangs: true })
 
-  for (const prompt of ['a cleared draft', secret, 'the last prompt']) {
-    push(prompt)
+    for (const prompt of ['a cleared draft', secret, 'the last prompt']) {
+      push(prompt)
+    }
+
+    const started = performance.now()
+
+    expect(await quit()).toBe(true)
+    expect(performance.now() - started).toBeLessThan(2000) // the exit limit is 1500 ms
+    await vi.waitFor(() => expect(written()).toEqual(['+a cleared draft', '+the last prompt']), 5000)
   }
-
-  const started = performance.now()
-
-  expect(await quit()).toBe(true)
-  expect(performance.now() - started).toBeLessThan(2000) // the exit limit is 1500 ms
-  await vi.waitFor(() => expect(written()).toEqual(['+a cleared draft', '+the last prompt']), 5000)
-})
+)
 
 it('quits at once when nothing is left to save', async () => {
   const { quit } = await compose({ canonical: false })

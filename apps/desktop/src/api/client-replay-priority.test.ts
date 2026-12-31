@@ -10,14 +10,21 @@ async function startPagingServer(handler: (peer: any, req: any, peerIndex: numbe
   await new Promise<void>(resolve => server.once('listening', resolve))
   const peers: any[] = []
   const calls: Array<{ peerIndex: number; req: any }> = []
-  const push = (peer: any, event: unknown) => peer.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: event }))
+  const push = (peer: any, event: unknown) =>
+    peer.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: event }))
 
   server.on('connection', (peer: any) => {
     const peerIndex = peers.length
     peers.push(peer)
     push(peer, {
       type: 'gateway.ready',
-      payload: { replay_epoch: 'gw-epoch', replay_paging: true, resumed_handshake: true, session_authority: true, skin: {} }
+      payload: {
+        replay_epoch: 'gw-epoch',
+        replay_paging: true,
+        resumed_handshake: true,
+        session_authority: true,
+        skin: {}
+      }
     })
     peer.on('message', (bytes: Buffer) => {
       const req = JSON.parse(bytes.toString())
@@ -43,7 +50,14 @@ test('reconnect replay prioritizes focusedRuntimeId over a later background resu
     }
     if (req.method === 'session.resume') {
       const sid = req.params.session_id
-      return { session_id: sid, revision: 1, execution_generation: 1, replay_epoch: `ep-${sid}`, last_sequence: 1, prompts: [] }
+      return {
+        session_id: sid,
+        revision: 1,
+        execution_generation: 1,
+        replay_epoch: `ep-${sid}`,
+        last_sequence: 1,
+        prompts: []
+      }
     }
     return {}
   })
@@ -54,10 +68,22 @@ test('reconnect replay prioritizes focusedRuntimeId over a later background resu
     await client.connect(srv.url)
     await vi.waitFor(() => expect(srv.calls.some(c => c.peerIndex === 0 && c.req.method === 'client.hello')).toBe(true))
     await client.request('session.resume', { session_id: 'screen' })
-    srv.push(srv.peers[0], { type: 'message.delta', session_id: 'screen', seq: 1, replay_epoch: 'ep-screen', payload: { text: 'a' } })
+    srv.push(srv.peers[0], {
+      type: 'message.delta',
+      session_id: 'screen',
+      seq: 1,
+      replay_epoch: 'ep-screen',
+      payload: { text: 'a' }
+    })
     // Background resume finishes AFTER screen while screen stays focused.
     await client.request('session.resume', { session_id: 'busy' })
-    srv.push(srv.peers[0], { type: 'message.delta', session_id: 'busy', seq: 1, replay_epoch: 'ep-busy', payload: { text: 'b' } })
+    srv.push(srv.peers[0], {
+      type: 'message.delta',
+      session_id: 'busy',
+      seq: 1,
+      replay_epoch: 'ep-busy',
+      payload: { text: 'b' }
+    })
     await vi.waitFor(() => expect(client.getSeqWatermarks()).toEqual({ screen: 1, busy: 1 }))
 
     // Reconnect 1: screen must come before busy despite busy resuming last.
@@ -88,63 +114,97 @@ test('reconnect replay prioritizes focusedRuntimeId over a later background resu
   }
 })
 
-test.each(['refusal', 'hello snapshot', 'page snapshot'] as const)('routes replay gap to sibling profile: %s', async mode => {
-  const snapshot = { events: [], latest_seq: 5, replay_epoch: 'ep-work-new', snapshot_required: true, truncated: true }
-  const srv = await startPagingServer((_peer, req, peerIndex) => {
-    if (req.method === 'session.resume') {
-      return { session_id: 'work-chat', revision: 1, execution_generation: 1, replay_epoch: 'ep-work', last_sequence: 1, prompts: [] }
+test.each(['refusal', 'hello snapshot', 'page snapshot'] as const)(
+  'routes replay gap to sibling profile: %s',
+  async mode => {
+    const snapshot = {
+      events: [],
+      latest_seq: 5,
+      replay_epoch: 'ep-work-new',
+      snapshot_required: true,
+      truncated: true
     }
-    if (req.method === 'client.hello' && peerIndex === 1) {
-      return {
-        capabilities_result: { server_requests: true },
-        per_session_replay: [{
+    const srv = await startPagingServer((_peer, req, peerIndex) => {
+      if (req.method === 'session.resume') {
+        return {
           session_id: 'work-chat',
+          revision: 1,
+          execution_generation: 1,
           replay_epoch: 'ep-work',
-          latest_seq: 5,
-          more: mode !== 'hello snapshot',
-          events: [{ type: 'message.delta', session_id: 'work-chat', seq: 2, replay_epoch: 'ep-work', payload: { text: 'p1' } }],
-          ...(mode === 'hello snapshot' ? snapshot : {})
-        }]
+          last_sequence: 1,
+          prompts: []
+        }
       }
-    }
-    if (req.method === 'session.events.since') {
-      return mode === 'page snapshot' ? snapshot : { __error: { code: 5001, message: 'boom' } }
-    }
-    return { capabilities_result: { server_requests: true }, per_session_replay: [] }
-  })
-
-  const client = new HermesGateway()
-  const gaps: Array<{ session_id?: string; profile?: string; replay_epoch?: string; payload_epoch?: unknown }> = []
-  client.onAny(ev => {
-    if (ev.type === 'session.replay_gap') {
-      gaps.push({
-        session_id: ev.session_id,
-        profile: ev.profile,
-        replay_epoch: ev.replay_epoch,
-        payload_epoch: (ev.payload as { replay_epoch?: unknown } | undefined)?.replay_epoch
-      })
-    }
-  })
-
-  try {
-    await client.connect(srv.url)
-    await vi.waitFor(() => expect(srv.calls.some(c => c.peerIndex === 0 && c.req.method === 'client.hello')).toBe(true))
-    await client.request('session.resume', { session_id: 'work-chat', profile: 'work' })
-    srv.push(srv.peers[0], { type: 'message.delta', session_id: 'work-chat', seq: 1, replay_epoch: 'ep-work', payload: { text: 'a' } })
-    await vi.waitFor(() => expect(client.getSeqWatermarks()).toEqual({ 'work-chat': 1 }))
-
-    // Recovery must reach work before the new socket reattaches the chat, keeping the server's epoch in payload.
-    client.invalidate('drop')
-    await client.connect(srv.url)
-    await vi.waitFor(() => expect(gaps).toHaveLength(1))
-    expect(gaps[0]).toEqual({
-      session_id: 'work-chat',
-      profile: 'work',
-      replay_epoch: 'ep-work',
-      payload_epoch: mode === 'refusal' ? 'ep-work' : 'ep-work-new'
+      if (req.method === 'client.hello' && peerIndex === 1) {
+        return {
+          capabilities_result: { server_requests: true },
+          per_session_replay: [
+            {
+              session_id: 'work-chat',
+              replay_epoch: 'ep-work',
+              latest_seq: 5,
+              more: mode !== 'hello snapshot',
+              events: [
+                {
+                  type: 'message.delta',
+                  session_id: 'work-chat',
+                  seq: 2,
+                  replay_epoch: 'ep-work',
+                  payload: { text: 'p1' }
+                }
+              ],
+              ...(mode === 'hello snapshot' ? snapshot : {})
+            }
+          ]
+        }
+      }
+      if (req.method === 'session.events.since') {
+        return mode === 'page snapshot' ? snapshot : { __error: { code: 5001, message: 'boom' } }
+      }
+      return { capabilities_result: { server_requests: true }, per_session_replay: [] }
     })
-  } finally {
-    client.close()
-    await srv.close()
+
+    const client = new HermesGateway()
+    const gaps: Array<{ session_id?: string; profile?: string; replay_epoch?: string; payload_epoch?: unknown }> = []
+    client.onAny(ev => {
+      if (ev.type === 'session.replay_gap') {
+        gaps.push({
+          session_id: ev.session_id,
+          profile: ev.profile,
+          replay_epoch: ev.replay_epoch,
+          payload_epoch: (ev.payload as { replay_epoch?: unknown } | undefined)?.replay_epoch
+        })
+      }
+    })
+
+    try {
+      await client.connect(srv.url)
+      await vi.waitFor(() =>
+        expect(srv.calls.some(c => c.peerIndex === 0 && c.req.method === 'client.hello')).toBe(true)
+      )
+      await client.request('session.resume', { session_id: 'work-chat', profile: 'work' })
+      srv.push(srv.peers[0], {
+        type: 'message.delta',
+        session_id: 'work-chat',
+        seq: 1,
+        replay_epoch: 'ep-work',
+        payload: { text: 'a' }
+      })
+      await vi.waitFor(() => expect(client.getSeqWatermarks()).toEqual({ 'work-chat': 1 }))
+
+      // Recovery must reach work before the new socket reattaches the chat, keeping the server's epoch in payload.
+      client.invalidate('drop')
+      await client.connect(srv.url)
+      await vi.waitFor(() => expect(gaps).toHaveLength(1))
+      expect(gaps[0]).toEqual({
+        session_id: 'work-chat',
+        profile: 'work',
+        replay_epoch: 'ep-work',
+        payload_epoch: mode === 'refusal' ? 'ep-work' : 'ep-work-new'
+      })
+    } finally {
+      client.close()
+      await srv.close()
+    }
   }
-})
+)

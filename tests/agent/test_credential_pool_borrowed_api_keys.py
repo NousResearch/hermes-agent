@@ -111,3 +111,22 @@ def test_a_changed_env_key_of_the_default_does_not_make_a_borrower_copy_its_past
     assert _rows(work) == []
     assert _rows(root)[0]["last_status"] == "exhausted"
     assert _rows(root)[2:] == changed
+
+
+def test_round_robin_over_env_keys_both_profiles_have_keeps_the_defaults_order(homes, monkeypatch):
+    """Two keys from the shared environment: the default stores only references, and still owns their order."""
+    from agent.credential_pool import load_pool
+    root, work = homes
+    for n, name in enumerate(("OPENROUTER_API_KEY", "OPENROUTER_API_KEY_2")):
+        monkeypatch.setenv(name, f"fixture-shared-{n}")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    load_pool(PROVIDER)
+    order = [(r["source"], r["priority"]) for r in _rows(root)]
+    assert order == [("env:OPENROUTER_API_KEY", 0), ("env:OPENROUTER_API_KEY_2", 1)]
+
+    monkeypatch.setenv("HERMES_HOME", str(work))
+    (work / "config.yaml").write_text(json.dumps({"credential_pool_strategies": {PROVIDER: "round_robin"}}))
+    pool = load_pool(PROVIDER)
+    first = pool.select().id
+    assert [(r["source"], r["priority"]) for r in _rows(root)] == order  # a second turn would restore it by itself
+    assert pool.select().id != first

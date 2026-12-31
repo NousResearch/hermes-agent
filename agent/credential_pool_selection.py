@@ -172,10 +172,17 @@ class CredentialPoolSelectionMixin:
             return list(self._candidates())
 
     def _borrows_api_keys(self) -> bool:
-        """Whether this pool holds keys of the default profile: their order is its owner's, so this profile's own
-        round-robin turns stay in memory. Single-use logins still take turns through the default profile's store."""
+        """Whether a runtime save of this pool goes to the default profile's API keys: their order is its owner's, so
+        this profile's round-robin turns stay in memory. Single-use logins still take turns through that store."""
         from hermes_cli.auth_oauth_grants import uses_single_use_refresh_grants
-        return bool(self._lent_ids) and not uses_single_use_refresh_grants(self.provider)  # ty: ignore[unresolved-attribute]
+        provider: str = self.provider  # ty: ignore[unresolved-attribute]
+        return (self._store_seen is None and not uses_single_use_refresh_grants(provider)
+                and borrowed_pool_root(provider, [e.to_dict() for e in self._runtime_rows()]) is not None)
+
+    def _runtime_rows(self) -> list[PooledCredential]:
+        """The rows a runtime save writes: not a default profile's env key this one has no value for (a bare reference)."""
+        rows = self._savable_rows()
+        return [e for e in rows if e.access_token or not e.source.startswith("env:")] if self._lent_ids else rows
 
     def _savable_rows(self) -> list[PooledCredential]:
         """The rows a save writes. Once this profile stopped inheriting, none of the default profile's, nor an own

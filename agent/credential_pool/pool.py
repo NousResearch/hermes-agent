@@ -566,9 +566,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         # Self-locking: snapshotting self._entries must not race a rotation; the store's own changes since this pool's
         # last look (removals, benches) are taken first, and its order unless this write is a deliberate reorder.
         with self._lock, self._store_synced(counters=preserve_disk_order):
-            rows = self._savable_rows()
-            if self._lent_ids and not own_list:  # the default's env key this profile has no value for: only a reference
-                rows = [e for e in rows if e.access_token or not e.source.startswith("env:")]
+            rows = self._savable_rows() if own_list else self._runtime_rows()
             if self._entries and not rows and not removed_ids:
                 return
             written = persist_pool_entries(

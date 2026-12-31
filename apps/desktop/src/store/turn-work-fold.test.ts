@@ -38,15 +38,15 @@ describe('the finished-turn fold preference', () => {
     expect($turnWorkFold.get()).toBe(false)
   })
 
-  it('does not write the adopted value back when a peer removes the key', () => {
-    // A peer’s "back to default" is a removal; echoing the fallback here would re-create
-    // a stored record the peer deliberately deleted.
-    setTurnWorkFold(false)
-    window.localStorage.removeItem(KEY)
-    window.dispatchEvent(new StorageEvent('storage', { key: KEY, newValue: null, oldValue: 'false' }))
+  it('rejects valid non-boolean JSON values and falls back without overwriting storage', () => {
+    for (const raw of ['"false"', '0', 'null']) {
+      setTurnWorkFold(false)
+      window.localStorage.setItem(KEY, raw)
+      window.dispatchEvent(new StorageEvent('storage', { key: KEY, newValue: raw, oldValue: 'false' }))
 
-    expect($turnWorkFold.get()).toBe(true)
-    expect(window.localStorage.getItem(KEY)).toBeNull()
+      expect($turnWorkFold.get()).toBe(true)
+      expect(window.localStorage.getItem(KEY)).toBe(raw)
+    }
   })
 
   it('persists a real change made here', () => {

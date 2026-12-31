@@ -1,4 +1,4 @@
-import { persistentAtom } from '@/lib/persisted'
+import { Codecs, persistentAtom } from '@/lib/persisted'
 
 /** Registered in `lib/ui-preferences/keys.ts` as a shared key, which is what makes
  *  `persistentAtom` follow this preference live across windows instead of at reload. */
@@ -21,7 +21,11 @@ const TURN_WORK_FOLD_STORAGE_KEY = 'hermes.desktop.turnWorkFold.v1'
  * The fold is a summary of the work. Some readers read the work rather than a summary of it, and
  * for them the summary is exactly what removes the thing they came to read.
  */
-export const $turnWorkFold = persistentAtom<boolean>(TURN_WORK_FOLD_STORAGE_KEY, true)
+export const $turnWorkFold = persistentAtom<boolean>(
+  TURN_WORK_FOLD_STORAGE_KEY,
+  true,
+  Codecs.json<boolean>(value => (typeof value === 'boolean' ? value : true))
+)
 
 export function setTurnWorkFold(value: boolean): void {
   $turnWorkFold.set(value)

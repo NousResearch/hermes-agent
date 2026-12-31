@@ -131,6 +131,18 @@ def _owner_process_gone(receipt) -> bool:
     return birth is not None and current != birth
 
 
+def _independent_loss(receipt, lost) -> bool:
+    """Only the admitting incarnation's own non-shutdown loss proves independence.
+
+    Legacy/missing identity or a successor owner cannot prove it, so the restart
+    heuristic may also suppress genuine systemic trips in those cases.
+    """
+    owner = lost.get('owner')
+    birth = receipt.get('birth')
+    return (lost.get('owner_stopping') is False and isinstance(owner, dict)
+            and birth is not None and (owner.get('pid'), owner.get('birth')) == (receipt['pid'], birth))
+
+
 def _run_worker_pids(conn, task_row, task_id):
     """Every worker pid recorded for the task's current run, with its spawn fingerprint."""
     recorded = [(task_row['worker_pid'], task_row['worker_started_at'])]
@@ -231,8 +243,15 @@ def apply_attempt_note(conn, task_id, pid, dead) -> None:
     lost reads as a protocol violation. The owner's ``worker_lost`` evidence outranks it: the
     turn never finished, so it books as a crash and charges the breaker, and the
     protocol-violation streak (which reads the persisted payload) does not count it.
+    ``owner_gone`` describes the admitting process at sweep time; only an inferred owner-exit
+    loss is excluded from the systemic same-error trip. Both still charge the run's breaker.
     """
     lost = _latest_run_event(conn, task_id, "worker_lost")
+    receipt = _owner_receipt(conn, task_id)
+    if receipt and _owner_process_gone(receipt):
+        dead.event_payload["owner_gone"] = True
+        if not _independent_loss(receipt, lost):
+            dead.owner_exit_ended_run = dead.event_payload["owner_exit_ended_run"] = True
     note = owner_attempt_note(conn, task_id, lost)
     if not note:
         return

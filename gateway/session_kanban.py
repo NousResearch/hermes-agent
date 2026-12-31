@@ -1,6 +1,7 @@
 """Trusted dispatcher claims enter the ordinary owner's durable admission queue."""
 import asyncio
 import contextlib
+import logging
 from contextlib import closing
 from dataclasses import asdict, replace
 import threading
@@ -117,9 +118,6 @@ async def run_task(connection, params):
                                    trusted_policy=policy, trusted_secrets=private)
     from hermes_cli.kanban_db_connect import connect_closing
     from hermes_cli import kanban_db as kb
-    import os
-    import psutil
-    from hermes_cli.process_identity import worker_birth
     context = json.loads(policy.kanban_json)
 
     def admit_claim():
@@ -140,7 +138,7 @@ async def run_task(connection, params):
                     raise AuthorityRefusal('stale_kanban_claim')
                 kb._append_event(conn, task.id, 'owner_admitted',
                     {'db': owner_db, 'session_id': ref.session_id,
-                     'request_id': request_id, 'pid': os.getpid(), 'birth': worker_birth(psutil.Process())},
+                     'request_id': request_id, **_owner_identity()},
                     run_id=task.current_run_id)
     from gateway.session_runtime_workers import tracked_write
     await tracked_write(authority, admit_claim)
@@ -408,7 +406,15 @@ def _record_worker_result(
             kb._append_event(conn, context['task_id'], 'worker_result', payload, run_id=context['run_id'])
 
 
-def record_worker_loss(policy, reason, *, pid=None, bound=False):
+def _owner_identity():
+    import os
+    import psutil
+    from hermes_cli.process_identity import worker_birth
+
+    return {'pid': os.getpid(), 'birth': worker_birth(psutil.Process())}
+
+
+def record_worker_loss(policy, reason, *, pid=None, bound=False, owner_stopping=False):
     """Append a run-scoped ``worker_lost`` event for this attempt to the card's board.
 
     Dropped when the card has moved past the run (it says nothing about the current attempt).
@@ -421,6 +427,13 @@ def record_worker_loss(policy, reason, *, pid=None, bound=False):
         from hermes_cli.kanban_db_connect import connect_closing
         from hermes_cli import kanban_db as kb
         run_id = int(context['run_id'])
+        try:
+            owner = _owner_identity()
+        except Exception:
+            import os
+            # A missing birth cannot prove independence, but the loss itself still matters.
+            owner = {'pid': os.getpid(), 'birth': None}
+            logging.getLogger(__name__).debug('kanban worker_lost owner identity unavailable', exc_info=True)
         with connect_closing(Path(context['db'])) as conn, kb.write_txn(conn):
             row = conn.execute('SELECT status, current_run_id FROM tasks WHERE id=?',
                                (context['task_id'],)).fetchone()
@@ -428,10 +441,10 @@ def record_worker_loss(policy, reason, *, pid=None, bound=False):
                 return
             kb._append_event(conn, context['task_id'], 'worker_lost',
                              {'reason': str(reason)[:200], 'claim_lock': context['claim_lock'],
-                              'run_id': run_id, 'pid': pid, 'bound': bool(bound)},
+                              'run_id': run_id, 'pid': pid, 'bound': bool(bound),
+                              'owner': owner, 'owner_stopping': bool(owner_stopping)},
                              run_id=run_id)
     except Exception:
-        import logging
         logging.getLogger(__name__).exception('kanban worker_lost record failed')
 
 

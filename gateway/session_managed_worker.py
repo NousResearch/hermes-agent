@@ -755,8 +755,11 @@ def _record_lost_attempt(authority, policy, exc, reason, scope):
         return None
     from gateway.session_kanban import record_worker_loss
     from gateway.session_runtime_workers import track_mutation
+    owner_stopping = bool(getattr(authority, 'retiring', False)
+                          or getattr(getattr(authority, 'runner', None), '_draining', False))
     return track_mutation(authority, asyncio.to_thread(partial(record_worker_loss, policy, reason,
-                                                               pid=(scope or {}).get('pid'), bound=scope is not None)))
+                                                               pid=(scope or {}).get('pid'), bound=scope is not None,
+                                                               owner_stopping=owner_stopping)))
 
 
 async def _settle_lost(authority, row, scope, recording):

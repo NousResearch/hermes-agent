@@ -252,13 +252,14 @@ class GatewayAuthorizationMixin:
     def _shared_bot_target_allowed(self, platform: Platform, profile: Optional[str], chat_id,
                                    thread_id=None) -> bool:
         """Whether *profile* may send to a caller-chosen target through the adapter
-        ``_adapters_for_profile`` gave it. A shared-bot satellite's map borrows the primary's bots
+        ``_adapters_for_profile`` gave it, or the primary's that it borrows for this *platform* alone. A shared-bot satellite's map borrows the primary's bots
         unscoped (restored sources need that), so a target it picks itself — config- or
         payload-rendered — must be one an enabled default-bot route maps to it: the cron rule
         (``SharedRouteAdapters``). Its own adapter, the primary and every non-satellite pass. The
         target only exists at send time, so this check cannot move into the adapter map."""
         profile_name = (profile or "").strip()
-        if not profile_name or profile_name == "default" or not self._is_shared_bot_satellite(profile_name):
+        if not profile_name or profile_name == "default" or not self._is_shared_bot_satellite(
+                profile_name, platform):
             return True
         if platform in (self._profile_adapters_map().get(profile_name) or {}):
             return True

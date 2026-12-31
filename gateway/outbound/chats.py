@@ -69,6 +69,10 @@ def _route(owner: "BasePlatformAdapter", platform_name: str) -> _Route | None:
     transport = resolve_delivery_transport(platform, config, adapters)
     if transport is None and (native := adapters.get(platform)) is not None:
         transport = DeliveryTransport(native, None, platform)  # a borrowed bot this profile does not configure
+    if transport is None and profile and runner._is_shared_bot_satellite(profile, platform):
+        # The asking transport is itself a bot of the profile, so its adapter map borrows nothing. ``allows``
+        # keeps the default bot to the chats routed here.
+        transport = resolve_delivery_transport(platform, runner.config, runner._primary_adapters())
     return None if transport is None else _Route(runner, platform, profile, config, transport)
 
 

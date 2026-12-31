@@ -324,6 +324,37 @@ async def test_a_secondary_profile_uses_its_own_home_chat_and_bot(load, monkeypa
     await adapter.disconnect()
 
 
+@pytest.mark.asyncio
+async def test_a_profile_with_its_own_transport_borrows_the_default_bot_for_routed_chats_only(load, monkeypatch):
+    home = load()
+    work = home / "profiles" / "work"
+    work.mkdir(parents=True)
+    (work / "config.yaml").write_text("{}\n")
+    primary = _Chat()
+    runner = _runner(primary, home_channel=_HOME, routes=[
+        {"name": "r", "platform": "telegram", "profile": "work", "chat_id": "300"}])
+    monkeypatch.setattr("gateway.run._gateway_runner_ref", lambda: runner)
+    adapter = platform_registry.create_adapter("alarm", PlatformConfig(enabled=True))
+    adapter.gateway_runner = runner
+    adapter.set_owner_profile("work")
+    # As in a running gateway: the transport that asks is itself a live adapter of its profile.
+    runner._profile_adapters = {"work": {adapter.platform: adapter}}
+    runner._profile_bot_platforms = {"work": {adapter.platform}}
+    with _profile_runtime_scope(work):
+        assert await adapter.connect()
+    assert (await _ask(adapter, platform="telegram", chat="300", text="hi")).success
+    assert (await _ask(adapter, platform="telegram", chat="100", text="hi")).error == "no target"
+    assert not (await _ask(adapter, platform="telegram", force="100", text="hi")).success
+    assert [row[0] for row in primary.sent] == ["300"]
+
+    # A bot of its own that is down is never replaced by the default one.
+    runner._profile_bot_platforms["work"].add(Platform.TELEGRAM)
+    assert (await _ask(adapter, platform="telegram", chat="300", text="hi")).error == "no target"
+    assert not (await _ask(adapter, platform="telegram", force="300", text="hi")).success
+    assert len(primary.sent) == 1
+    await adapter.disconnect()
+
+
 class _Connector(_Chat):
     """A relay adapter that carries Telegram for this gateway."""
 

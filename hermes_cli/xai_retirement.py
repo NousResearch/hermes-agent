@@ -13,7 +13,6 @@ RETIREMENT_DATE = "May 15, 2026"
 
 # Official mapping per xAI migration guide. ``grok-4.3`` reasons by default, so ``*-non-reasoning``
 # variants need ``reasoning_effort="none"`` to emulate their behavior.
-# Rows default to the May 15 retirement; later ones carry their own ``retires_on`` / ``guide_url``.
 _RETIRED_MODELS: dict[str, dict[str, Optional[str]]] = {
     "grok-4-0709":                  {"replacement": "grok-4.3", "reasoning_effort": None,  "note": None},
     "grok-4-fast-reasoning":        {"replacement": "grok-4.3", "reasoning_effort": None,  "note": None},
@@ -23,11 +22,15 @@ _RETIRED_MODELS: dict[str, dict[str, Optional[str]]] = {
     # The guide names grok-build-0.1, which itself reached end of life on November 19, 2026.
     "grok-code-fast-1":             {"replacement": "grok-4.3", "reasoning_effort": None,  "note": None},
     "grok-3":                       {"replacement": "grok-4.3", "reasoning_effort": None,  "note": None},
-    # pro already redirected to quality, so it follows quality to 2.0.
-    "grok-imagine-image-pro":       {"replacement": "grok-imagine-image-2.0", "reasoning_effort": None, "note": None},
-    "grok-imagine-image-quality":   {"replacement": "grok-imagine-image-2.0", "reasoning_effort": None, "note": None,
-                                     "retires_on": "November 2, 2026",
-                                     "guide_url": "https://docs.x.ai/developers/migration/imagine-image-quality-nov-2"},
+    "grok-imagine-image-pro":       {"replacement": "grok-imagine-image-quality", "reasoning_effort": None, "note": None},
+}
+
+# The keys image generation reads (the legacy ``plugins.image_gen.xai.model`` is read by nothing). Quality
+# retired in turn, and xAI now serves both ids as 2.0.
+_IMAGE_GUIDE_URL = "https://docs.x.ai/developers/migration/imagine-image-quality-nov-2"
+_RETIRED_IMAGE_PICKS: dict[str, dict[str, Optional[str]]] = {
+    model: {"replacement": "grok-imagine-image-2.0", "retires_on": retires_on, "guide_url": _IMAGE_GUIDE_URL}
+    for model, retires_on in (("grok-imagine-image-pro", RETIREMENT_DATE), ("grok-imagine-image-quality", "November 2, 2026"))
 }
 
 
@@ -70,8 +73,8 @@ def find_retired_xai_refs(config: dict[str, Any]) -> list[RetirementIssue]:
     if not isinstance(config, dict):
         return issues
 
-    def _check(path: str, model: Any) -> None:
-        entry = _RETIRED_MODELS.get(_normalize(model)) if _looks_like_xai(model) else None
+    def _check(path: str, model: Any, table: dict[str, dict[str, Optional[str]]] = _RETIRED_MODELS) -> None:
+        entry = table.get(_normalize(model)) if _looks_like_xai(model) else None
         if entry is not None:
             issues.append(RetirementIssue(
                 config_path=path,
@@ -128,10 +131,12 @@ def find_retired_xai_refs(config: dict[str, Any]) -> list[RetirementIssue]:
     for slot_name, slot_cfg in (_section("auxiliary") or {}).items():
         if isinstance(slot_cfg, dict):
             _check(f"auxiliary.{slot_name}.model", slot_cfg.get("model"))
-    for path in (("delegation",), ("tts", "xai"), ("image_gen", "xai"), ("plugins", "image_gen", "xai")):
+    for path in (("delegation",), ("tts", "xai"), ("plugins", "image_gen", "xai")):
         _check_section(*path)
-    if str((_section("image_gen") or {}).get("provider") or "").strip().lower() == "xai":
-        _check_section("image_gen")
+    image_gen = _section("image_gen") or {}
+    _check("image_gen.xai.model", (_section("image_gen", "xai") or {}).get("model"), _RETIRED_IMAGE_PICKS)
+    if str(image_gen.get("provider") or "").strip().lower() == "xai":
+        _check("image_gen.model", image_gen.get("model"), _RETIRED_IMAGE_PICKS)
     return issues
 
 

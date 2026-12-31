@@ -483,7 +483,7 @@ it.each<[string, boolean, null | string[], string[], boolean]>([
   }
 })
 
-it.each([true, false])('marks every unread result read from the header (redesign: %s)', async redesign => {
+it('marks every unread result read from the redesign header, and offers it only while something is unread', async () => {
   const items = ['run-1', 'run-2', 'run-3'].map((id, index) => ({
     delivered_at: 1_800_000_000,
     job_id: id,
@@ -494,20 +494,23 @@ it.each([true, false])('marks every unread result read from the header (redesign
     unread: index !== 1
   }))
 
-  _resetInboxForTests()
   vi.mocked(Gateway.requestGatewayForAgent).mockResolvedValueOnce({ items, unread_count: 2 })
-  await renderInbox(redesign)
+  await renderInbox(true)
+  const saved: Array<() => void> = []
   vi.mocked(Gateway.requestGatewayForAgent).mockClear()
+  vi.mocked(Gateway.requestGatewayForAgent).mockImplementation(() => new Promise(resolve => saved.push(() => resolve({}))))
 
-  await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'Mark all as read' }))
-  })
+  const button = () => screen.queryByRole<HTMLButtonElement>('button', { name: 'Mark all as read' })
+  fireEvent.click(button()!)
+  expect(button()!.disabled).toBe(true)
+  expect(screen.queryByRole('status', { name: 'Unread' })).toBeNull()
+  expect(screen.queryByRole('status', { name: '2 unread' })).toBeNull()
 
+  await act(async () => saved.forEach(save => save()))
   const reads = vi.mocked(Gateway.requestGatewayForAgent).mock.calls.filter(call => call[2] === 'inbox.read')
   expect(reads.map(call => call[3])).toEqual([
     { read: true, session_id: 'run-1' },
     { read: true, session_id: 'run-3' }
   ])
-  expect(screen.queryByRole('status', { name: 'Unread' })).toBeNull()
-  expect(screen.queryByRole('button', { name: 'Mark all as read' })).toBeNull()
+  expect(button()).toBeNull()
 })

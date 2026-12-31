@@ -41,6 +41,7 @@ import { CRON_ROUTE } from '../routes'
 
 import { InboxRowCard } from './inbox-row'
 import { InboxScroller } from './inbox-scroller'
+import { MarkAllReadButton } from './mark-all-read-button'
 
 type InboxRun = Pick<
   SessionInfo,
@@ -149,33 +150,6 @@ export function InboxView(props: InboxViewProps) {
     </Tip>
   )
 
-  const unread = items.filter(item => item.unread)
-
-  const markAllRead = () => {
-    Promise.all(unread.map(item => markInboxItemRead(item))).catch(error =>
-      notifyError(error, copy.markReadFailed)
-    )
-  }
-
-  const headerActions = (
-    <>
-      {unread.length > 0 && (
-        <Tip label={t.sidebar.markAllRead}>
-          <Button
-            aria-label={t.sidebar.markAllRead}
-            className="text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground"
-            onClick={markAllRead}
-            size="icon-titlebar"
-            variant="ghost"
-          >
-            <TitlebarIcon name="check-all" />
-          </Button>
-        </Tip>
-      )}
-      {refreshControl}
-    </>
-  )
-
   const body =
     unsupported || (loadError && items.length === 0) ? (
       <div className="grid h-full place-items-center px-6">
@@ -224,7 +198,12 @@ export function InboxView(props: InboxViewProps) {
       <section {...props} aria-label={copy.title} className={cn('inbox-page', props.className)} data-page-surface="">
         <div className="inbox-stage page-stage">
           <PageHeader
-            actions={headerActions}
+            actions={
+              <>
+                <MarkAllReadButton />
+                {refreshControl}
+              </>
+            }
             description={items.length === 0 ? undefined : t.pageDescriptions.inbox}
             title={copy.title}
           />
@@ -238,7 +217,7 @@ export function InboxView(props: InboxViewProps) {
     <PageSearchShell
       {...props}
       searchHidden={items.length === 0}
-      searchTrailingAction={headerActions}
+      searchTrailingAction={refreshControl}
       tabs={[{ id: 'all', label: copy.title, meta: loaded && !loadError ? items.length : null }]}
     >
       {body}

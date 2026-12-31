@@ -18,6 +18,8 @@ export interface InboxCopy {
   refresh: string
   refreshing: string
   markReadFailed: string
+  /** Mark all as read left some (or all) results unread. */
+  markAllReadFailed: string
   /** Alert title when several results landed at once. */
   newResultsTitle: (count: number) => string
   newResultsBody: string

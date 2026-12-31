@@ -666,7 +666,7 @@ def _make_agent(
     cfg = _load_cfg()
     # Load hooks alongside the same profile config used to construct this agent.
     from agent.shell_hooks import register_from_config
-    register_from_config(cfg)
+    register_from_config(cfg, serves_home=False)
     system_prompt = _startup_system_prompt(cfg, session_id or key)
     model, runtime = _resolve_agent_model_runtime(model_override, provider_override)
     fallback_notice = runtime.pop("_fallback_notice", None)
@@ -705,10 +705,12 @@ def _make_agent(
             checkpoints_enabled=_resolve_checkpoints_enabled(cfg),
             pass_session_id=is_truthy_value(os.environ.get("HERMES_TUI_PASS_SESSION_ID")),
             skip_context_files=ignore_rules, skip_memory=ignore_rules, fallback_model=_load_fallback_model(),
+            skip_memory_prompt=ignore_rules,
             # The resolved provider's request body (a custom entry's extra_body), as the CLI/cron/gateway pass it.
             request_overrides=runtime.get("request_overrides"),
             prefill_messages=_load_prefill_messages() or None, **_agent_cbs(sid))
     agent.reasoning_started_callback = lambda: _emit("reasoning.started", sid, {})  # ty: ignore[unresolved-reference] -- bound from server.py
+    agent.turn_finishing_callback = lambda: _emit("turn.finishing", sid, {})  # ty: ignore[unresolved-reference] -- bound from server.py
     if context_cwd_is_launch_artifact is None:
         context_cwd_is_launch_artifact = _context_cwd_is_launch_artifact(session)
     agent._context_cwd_is_launch_artifact = bool(context_cwd_is_launch_artifact)

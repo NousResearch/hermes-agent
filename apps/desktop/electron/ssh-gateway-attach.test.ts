@@ -697,6 +697,21 @@ describe('the remote branch of the native helpers', () => {
     await tickets.close()
     await expect(tickets.mint('native-http')).rejects.toThrow(/^Gateway ticket channel/)
   })
+
+  test.each([[0, 'a request caught by the idle end is asked again'], [255, 'a dropped link is not']])(
+    'a ticket command that ends with %i under a request: %s',
+    async code => {
+      const ssh = fakeSsh(() => '', 'gw-1')
+      const child: any = Object.assign(new EventEmitter(), { stdout: new PassThrough(), kill: vi.fn() })
+      child.stdin = Object.assign(new EventEmitter(), { end: vi.fn(), write: () => child.emit('close', code) })
+      ssh.openLines.mockImplementationOnce(() => createChildLineStream(child))
+      const minted = createSshGatewayTickets(ssh, 'hermes', remote).mint('native-http').catch(error => error)
+      child.stdout.write(`${JSON.stringify({ type: 'hello', protocol: 1, endpoint: ENDPOINT })}\n`)
+      expect(await minted).toEqual(
+        code === 0 ? 'tk-native-http-own' : expect.objectContaining({ kind: 'line-channel-closed' })
+      )
+    }
+  )
 })
 
 describe('detach-only lifecycle', () => {

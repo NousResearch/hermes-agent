@@ -336,7 +336,7 @@ const AgentCardHeading = memo(function AgentCardHeading({
       pending={pending}
     >
       <div
-        className={cn(DROP_TARGET, dragging && DRAGGING)}
+        className={cn('portal-agent-heading', DROP_TARGET, dragging && DRAGGING)}
         data-active-agent={selected ? '' : undefined}
         data-drop-hover={dragOver ? 'true' : undefined}
         data-slot="agent-heading"

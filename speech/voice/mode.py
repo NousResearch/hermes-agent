@@ -1,8 +1,8 @@
 """Voice Mode -- push-to-talk recording and playback for the CLI.
 
 Capture via sounddevice, WAV via stdlib wave, STT via speech.transcription.transcriber,
-playback via sounddevice or system players. Optional deps: the ``audio-io`` / ``stt-whisper``
-extras, installed through PM (``hermes tools`` configures speech-to-text).
+playback via sounddevice or system players. Optional deps: the ``audio-io`` extra,
+installed through PM (``hermes tools`` configures speech-to-text).
 """
 
 import logging
@@ -1173,7 +1173,7 @@ def _wsl_powershell_player_cmd(file_path: str) -> Optional[list[str]]:
             return subprocess.check_output(cmd, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
                                            timeout=3).decode(errors="replace").strip()
 
-        win_tmp_wsl = _out(["wslpath", "-u", _out(["cmd.exe", "/c", "echo %TEMP%"])])
+        win_tmp_wsl = _out(["wslpath", "-u", _out(["cmd.exe", "/c", "echo %TEMP%"])])  # windows-footgun: ok — WSL interop
         if not win_tmp_wsl:
             return None
         wsl_wav = os.path.join(win_tmp_wsl, f"hermes-tts-{uuid.uuid4().hex[:8]}.wav")
@@ -1184,7 +1184,7 @@ def _wsl_powershell_player_cmd(file_path: str) -> Optional[list[str]]:
         ps_script = f"(New-Object Media.SoundPlayer '{win_wav_safe}').PlaySync()"
         ps_cmd = " && ".join([
             shlex.join(["ffmpeg", "-i", file_path, "-f", "wav", wsl_wav, "-loglevel", "quiet", "-y"]),
-            shlex.join(["powershell.exe", "-NoProfile", "-Command", ps_script])])
+            shlex.join(["powershell.exe", "-NoProfile", "-Command", ps_script])])  # windows-footgun: ok — WSL interop
         # /bin/sh full path so the which(cmd[0]) check in the player loop passes.
         return ["/bin/sh", "-c", f"( {ps_cmd} ); rc=$?; {shlex.join(['rm', '-f', wsl_wav])}; exit $rc"]
     except Exception:
@@ -1615,7 +1615,7 @@ def _check_plugin_stt_provider(provider: str) -> bool:
 
 # STT providers handled natively by speech.transcription.transcriber -> status label.
 _NATIVE_STT_LABELS = {
-    "local": "local faster-whisper",
+    "local": "on this machine",
     "local_command": "local command",
     "groq": "Groq",
     "openai": "OpenAI",
@@ -1632,10 +1632,10 @@ def check_voice_requirements(*, list_devices: bool = False) -> dict[str, Any]:
     missing_packages, details, environment}``. ``list_devices`` (``/voice status`` only, never the
     record path) appends the configured input/output device and the PortAudio device list."""
     from speech.transcription.transcriber import (
-        _get_provider, _load_stt_config, _resolve_command_stt_provider_config, is_stt_enabled)
+        _action_provider, _load_stt_config, _resolve_command_stt_provider_config, is_stt_enabled)
     stt_config = _load_stt_config()
     stt_enabled = is_stt_enabled(stt_config)
-    stt_provider = _get_provider(stt_config)
+    stt_provider = _action_provider(stt_config)  # a local engine may still install on first use
     stt_label = None  # "OK (...)" once a native / command / plugin provider resolves
     if stt_provider in _NATIVE_STT_LABELS:
         stt_label = f"OK ({_NATIVE_STT_LABELS[stt_provider]})"
@@ -1655,7 +1655,7 @@ def check_voice_requirements(*, list_devices: bool = False) -> dict[str, Any]:
         "STT provider: DISABLED in config (stt.enabled: false)" if not stt_enabled
         else f"STT provider: {stt_label}" if stt_label
         else ("STT provider: MISSING (run `hermes tools` and configure "
-              "Speech-to-Text: Local Whisper or a cloud provider)"),
+              "Speech-to-Text: Local transcription or a cloud provider)"),
     ]
     details += [f"Environment: {w}" for w in env_check["warnings"]]
     details += [f"Environment: {n}" for n in env_check.get("notices", [])]

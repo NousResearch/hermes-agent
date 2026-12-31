@@ -377,6 +377,7 @@ def restore_native(payload, runner=None):
         event.allow_gateway_control = False
         if envelope['automation'].get('heartbeat'):
             event._heartbeat_session_id = envelope['automation']['heartbeat']
+        event._borrowed_sender = bool(envelope['automation'].get('borrowed_sender'))
         event.metadata = {'gateway_session_key': envelope['route'],
                           'gateway_session_id': envelope['automation']['owner']}
         from gateway.session_automation import automation_display_metadata, automation_notification_metadata

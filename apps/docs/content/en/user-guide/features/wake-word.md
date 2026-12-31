@@ -35,6 +35,15 @@ spoken command ends the conversation instead of being sent to the agent. Only a
 whole-utterance stop command matches, so a real request like "stop the docker
 container" still goes through normally.
 
+On the desktop app the wake phrase does not stop after one utterance: it starts
+the same hands-free voice conversation as the call button, so follow-up
+questions need no second "Hey Hermes". A conversation the wake phrase started
+ends by itself after about 30 seconds in which nobody speaks, and the listener
+then waits for the next wake word. The time Hermes spends working or talking
+does not count. This keeps a false detection from leaving the microphone (and,
+with a live voice engine, a paid call) open. A conversation you start with the
+call button has no such limit and stays open until you end it.
+
 
 
 ## Remote desktop (client capture)
@@ -348,7 +357,7 @@ PORCUPINE_ACCESS_KEY=your-key-here
 
 - A working microphone and the `sounddevice` + `numpy` audio stack (shared with
   voice mode).
-- An STT provider for transcribing the spoken command — local `faster-whisper`
+- An STT provider for transcribing the spoken command — the default local engine
   works out of the box; see [Voice Mode](./voice-mode.md) for the
   full provider list.
 - A TTS provider for speaking the reply (the default `edge-tts` works with no

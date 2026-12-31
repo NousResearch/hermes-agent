@@ -133,7 +133,13 @@ def terminate_command_process_tree(proc: subprocess.Popen) -> None:
             # CREATE_NO_WINDOW: taskkill is a console-subprocess — the kill itself must not
             # flash a window on windowless hosts, same class of defect as the spawn above.
             from hermes_cli._subprocess_compat import windows_hide_flags
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], stdout=subprocess.DEVNULL,
+            try:
+                from hermes_platform.resolver.windows_system import system_tool
+                taskkill = system_tool("taskkill")
+            except ImportError:  # partly updated install without the resolver: run it by name
+                taskkill = None
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], executable=taskkill,
+                           stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, timeout=5, stdin=subprocess.DEVNULL,
                            creationflags=windows_hide_flags(), check=False)
         except Exception:

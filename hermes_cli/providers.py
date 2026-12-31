@@ -706,11 +706,14 @@ def managed_local_identity(provider: str, base_url: str, requested: Any = None) 
     ``llamacpp`` for the managed local server, ``custom:<name>`` for the user's own entry called ``llama-cpp``,
     ``ollama``, ``vllm``... Read by name, ``custom`` is the ``providers.custom`` entry, so a model typed in the
     chat went to that endpoint. *requested* is the chat's own record of the provider it runs on: it still answers
-    once the managed server stopped or came back on another port."""
+    once the managed server stopped or came back on another port, or the entry it names got a new address."""
     if (provider or "").strip().lower() != "custom" or not base_url:
         return provider
-    from hermes_cli.runtime_provider_custom import _endpoint_identity, named_entry_serving
+    from hermes_cli.runtime_provider_custom import _endpoint_identity, _get_named_custom_provider, named_entry_serving
     name = requested.strip().lower() if isinstance(requested, str) else ""
+    if name.startswith("custom:") and normalize_provider(name[7:]) == "custom" and _get_named_custom_provider(
+            name, resolve_credentials=False):
+        return name
     if name not in ("", "custom") and normalize_provider(name) == "custom":
         entry = named_entry_serving(name, base_url)
         if entry is not None:

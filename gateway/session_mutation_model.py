@@ -43,7 +43,7 @@ def _current_route(authority, live, old):
     """
     from gateway.session_policy import profile_read_scope
     from hermes_cli.auth import AuthError
-    from hermes_cli.providers import LLAMACPP_ALIASES
+    from hermes_cli.providers import normalize_provider
     with profile_read_scope(old, authority):
         config = old.config(authority)
         block = config.get('model') or {}
@@ -58,8 +58,9 @@ def _current_route(authority, live, old):
             return config, _Route(block.get('provider') or '', old.current_model(authority) or '',
                                   block.get('base_url') or '', '', block.get('api_mode') or '')
     provider = block.get('provider') or runtime.get('provider') or ''
-    if provider.strip().lower() in LLAMACPP_ALIASES and runtime.get('requested_provider') == 'custom':
-        provider = 'custom'  # launched with an address: the user's own server under the local alias
+    asked = runtime.get('requested_provider') or ''
+    if normalize_provider(provider) == 'custom' and (asked == 'custom' or asked.startswith('custom:')):
+        provider = asked  # the user's own server (launched with an address), or the entry whose address it is
     return config, _Route(provider, model or '',
                           runtime.get('base_url') or '', runtime.get('api_key') or '',
                           runtime.get('api_mode') or block.get('api_mode') or '')

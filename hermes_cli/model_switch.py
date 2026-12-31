@@ -391,7 +391,8 @@ def resolve_startup_model_route(
                       for entry in (custom_providers or []) if isinstance(entry, dict) and _clean(entry.get("name")))
     qualified_provider, qualified_model = parse_model_input(raw, "", custom_ids=custom_ids)
     pin = provider_identity(pinned_provider) if _clean(pinned_provider) else "auto"
-    if _clean(pinned_provider).lower() == "custom" and not (_custom_endpoint_source() or resolve_user_provider("custom", user_providers or {})):
+    from hermes_cli.runtime_provider_custom import custom_endpoint_source
+    if _clean(pinned_provider).lower() == "custom" and not (custom_endpoint_source() or resolve_user_provider("custom", user_providers or {})):
         pin = "auto"  # bare custom without an endpoint is the OpenRouter rung, not a pinned endpoint
     if (qualified_provider and pin != "auto" and raw.split(":", 1)[0].strip().lower() not in ("custom", "moa")
             and provider_identity(qualified_provider) != pin):
@@ -1582,32 +1583,12 @@ def _fell_back_to_openrouter_default(st: _Switch) -> bool:
     the user configured: the built-in default host, or the ``OPENROUTER_BASE_URL`` mirror — the
     credential ladder's last rung (#10622), which ``provider: custom`` reaches only when no
     ``CUSTOM_BASE_URL`` / trusted ``model.base_url`` exists."""
+    from hermes_cli.runtime_provider_custom import custom_endpoint_source
     mirror = _openrouter_mirror_base_url()
-    if mirror and st.base_url.rstrip("/") == mirror and not _custom_endpoint_source():
+    if mirror and st.base_url.rstrip("/") == mirror and not custom_endpoint_source():
         return True
     return (base_url_host_matches(st.base_url, "openrouter.ai")
             and not base_url_host_matches(st.current_base_url, "openrouter.ai"))
-
-
-def _custom_endpoint_source() -> str:
-    """The endpoint the credential ladder prefers over its OpenRouter rung for bare ``custom``:
-    ``CUSTOM_BASE_URL``, else the config's ``model.base_url`` when that config backs bare custom.
-    Non-empty means a resolved URL matching the mirror came from a configured custom endpoint (two
-    env vars pointed at one proxy), so the mirror guard must not call it a fallback."""
-    from agent.secret_scope import get_secret_str
-    try:
-        env_url = (get_secret_str("CUSTOM_BASE_URL", "") or "").strip()
-        if env_url:
-            return env_url
-        from hermes_cli.runtime_provider import (
-            _config_base_url_trustworthy_for_bare_custom, _get_model_config)
-        model_cfg = _get_model_config() or {}
-        base = model_cfg.get("base_url") if isinstance(model_cfg.get("base_url"), str) else ""
-        provider = model_cfg.get("provider") if isinstance(model_cfg.get("provider"), str) else ""
-        base = (base or "").strip()
-        return base if base and _config_base_url_trustworthy_for_bare_custom(base, provider) else ""
-    except Exception:
-        return ""
 
 
 def _openrouter_mirror_base_url() -> str:
@@ -1751,7 +1732,8 @@ def model_derived_api_mode(provider: str, model: str, api_key: str = "") -> Opti
 def _build_switch_result(st: _Switch) -> ModelSwitchResult:
     """COMMON PATH part 3: final api_mode / base_url shaping, metadata, warnings."""
     from hermes_cli.runtime_provider_custom import persisted_provider_id
-    st.target_provider = persisted_provider_id(st.target_provider, st.user_providers)
+    provider_changed = st.provider_changed
+    st.target_provider = persisted_provider_id(st.target_provider, st.user_providers, st.base_url)
     derived = model_derived_api_mode(st.target_provider, st.new_model, st.api_key)
     if derived is not None:
         st.api_mode = derived
@@ -1784,7 +1766,7 @@ def _build_switch_result(st: _Switch) -> ModelSwitchResult:
         request_overrides = None
     return ModelSwitchResult(
         success=True, new_model=st.new_model, target_provider=st.target_provider,
-        provider_changed=st.provider_changed, api_key=st.api_key, base_url=st.base_url, api_mode=st.api_mode,
+        provider_changed=provider_changed, api_key=st.api_key, base_url=st.base_url, api_mode=st.api_mode,
         request_overrides=dict(request_overrides or {}), warning_message=" | ".join(warnings) if warnings else "",
         provider_label=st.provider_label, resolved_via_alias=st.resolved_alias, capabilities=capabilities,
         runtime_capabilities={

@@ -272,10 +272,13 @@ def builtin_name_user_entry(name: str, providers: Any) -> Optional[str]:
                  if isinstance(v, dict) and is_provider_enabled(v) and _entry_url(v)), None)
 
 
-def persisted_provider_id(provider: str, providers: Any) -> str:
+def persisted_provider_id(provider: str, providers: Any, base_url: str = "") -> str:
     """The ``model.provider`` a switch saves: a bare built-in name that resolved to the user's
     ``providers:`` entry persists as that entry's ``custom:<key>`` identity, the name the runtime
-    and every picker read back as the same endpoint. Anything else is kept as given."""
+    and every picker read back as the same endpoint. So does bare ``custom`` where ``providers.custom`` serves
+    *base_url*. Anything else is kept as given."""
+    if named_entry_serving("custom", base_url):
+        return configured_custom(provider, "")
     owner = builtin_name_user_entry(provider, providers)
     return provider if owner is None else custom_provider_slug(owner, owner)
 
@@ -762,6 +765,26 @@ def canonical_custom_identity(*, base_url: Optional[str] = None, config_provider
     return identity or custom_provider_slug(candidate_norm)
 
 
+def custom_endpoint_source() -> str:
+    """The endpoint the credential ladder prefers over its OpenRouter rung for bare ``custom``:
+    ``CUSTOM_BASE_URL``, else the config's ``model.base_url`` when that config backs bare custom.
+    Non-empty means a resolved URL matching the mirror came from a configured custom endpoint (two
+    env vars pointed at one proxy), so the mirror guard must not call it a fallback."""
+    try:
+        env_url = (get_secret_str("CUSTOM_BASE_URL", "") or "").strip()
+        if env_url:
+            return env_url
+        from hermes_cli.runtime_provider import (
+            _config_base_url_trustworthy_for_bare_custom, _get_model_config)
+        model_cfg = _get_model_config() or {}
+        base = model_cfg.get("base_url") if isinstance(model_cfg.get("base_url"), str) else ""
+        provider = model_cfg.get("provider") if isinstance(model_cfg.get("provider"), str) else ""
+        base = (base or "").strip()
+        return base if base and _config_base_url_trustworthy_for_bare_custom(base, provider) else ""
+    except Exception:
+        return ""
+
+
 def named_entry_serving(name: str, base_url: Any, *, config: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
     """The user's entry called *name*, while it still serves *base_url*."""
     entry = _get_named_custom_provider(name, config=config, resolve_credentials=False)
@@ -771,6 +794,15 @@ def named_entry_serving(name: str, base_url: Any, *, config: Optional[dict[str, 
 def named_entry_not_serving(name: str, resolved: str, current: str) -> bool:
     """Whether *name* resolved to its own entry (*resolved*) while the chat runs on another address, *current*."""
     return _route_key(resolved) != _route_key(current) and named_entry_serving(name, resolved) is not None
+
+
+def configured_custom(provider: Any, origin: Any) -> str:
+    """The name of a saved bare ``custom`` route: ``providers.custom``, unless it was saved as ``typed``. An older
+    version recorded neither, and then as before: a pick in that chat follows the entry."""
+    entry = None
+    if _clean(provider).lower() == "custom" and origin != "typed":
+        entry = _get_named_custom_provider("custom", resolve_credentials=False)
+    return custom_provider_slug(entry["name"], entry.get("provider_key", "")) if entry else provider
 
 
 def route_origin(provider: Any, requested: Any, base_url: Any) -> str:
@@ -1290,6 +1322,10 @@ def _resolve_named_custom_runtime(*, requested_provider: str, explicit_api_key: 
                            else _get_named_custom_provider(requested_provider, config=config))
     if not custom_provider:
         return None
+    if requested_norm == "custom" and not explicit_base_url:
+        # The address is config's, and the route says so by the entry's own name from here on: a bare ``custom``
+        # route is one whose address the user typed. Compared with a later config, the two look the same.
+        requested_provider = custom_provider_slug(custom_provider["name"], custom_provider.get("provider_key", ""))
     base_url = ((explicit_base_url or "").strip() or custom_provider.get("base_url", "")).rstrip("/")
     if not base_url:
         return None

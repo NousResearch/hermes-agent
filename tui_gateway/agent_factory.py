@@ -614,6 +614,9 @@ def _resolve_agent_model_runtime(model_override, provider_override) -> tuple[str
         # now is called with the key resolved for it.
         overrides.pop("api_key", None)
     resolution.runtime.update({k: v for k, v in overrides.items() if v})
+    if isinstance(model_override, dict) and resolution.runtime.get("requested_provider") == "custom":
+        from hermes_cli.runtime_provider_custom import configured_custom
+        resolution.runtime["requested_provider"] = configured_custom("custom", model_override.get("route_origin"))
     if any(overrides.values()):
         _rederive_per_model_route(model, resolution.runtime)
     return model, resolution.runtime

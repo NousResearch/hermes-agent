@@ -193,8 +193,10 @@ def saved_provider_is_gone(provider: str, base_url: Optional[str] = None) -> boo
     pid = (provider or "").strip().lower()
     if pid in LLAMACPP_ALIASES and not has_named_custom_provider(provider):
         return False  # with the local server off the chat's messages wait for it, never on the default route
+    if pid == "custom" and base_url:
+        return False  # an address of its own, whatever ``providers.custom`` is
     if _is_custom_alias(pid) and not has_named_custom_provider(provider):
-        return not (configured_route(pid)["base_url"] or (pid == "custom" and base_url))
+        return not configured_route(pid)["base_url"]
     if not is_routable_provider(provider):
         return True
     row = PROVIDER_REGISTRY.get(pid)

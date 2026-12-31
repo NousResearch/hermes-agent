@@ -30,6 +30,7 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         raw = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
         self.server.record(raw)
+        self.server.last_key = self.headers.get("Authorization")
         body = json.loads(raw or "{}")
         last = next((str(m.get("content")) for m in reversed(body.get("messages") or []) if m.get("role") == "user"), "")
         if HOLD in last and body.get("stream"):
@@ -68,6 +69,10 @@ class OwnServer:
     def answered(self, text: str) -> str:
         """The model of the first request that carried *text*."""
         return next((json.loads(b)["model"] for b in self.bodies if text in b), "")
+
+    @property
+    def last_key(self) -> str:
+        return self._http.last_key.removeprefix("Bearer ")
 
     def close(self) -> None:
         self._http.shutdown()

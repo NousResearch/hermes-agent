@@ -65,6 +65,43 @@ it("keeps a pinned note's diff and links on the note's machine while a local cha
   }
 })
 
+it('opens minified JSON indented, without line refs, and keeps the real line in Source', async () => {
+  const text = '{"id":12345678901234567890,"list":[1,2]}'
+  vi.stubGlobal('hermesDesktop', {
+    readFileText: vi.fn(async () => ({ binary: false, byteSize: text.length, language: 'json', text }))
+  })
+
+  try {
+    const path = '/work/data.json'
+
+    const { container } = render(
+      <LocalFilePreview
+        reloadKey={0}
+        target={{ kind: 'file', label: 'data.json', path, previewKind: 'text', source: path, url: `file://${path}` }}
+      />
+    )
+
+    const lines = () => [...container.querySelectorAll<HTMLElement>('[data-source-line]')]
+    const code = () => container.querySelector('.preview-source-code')?.textContent
+
+    const preview = await screen.findByRole('button', { name: /^preview$/i })
+    expect(code()).toContain('\n  "id": 12345678901234567890,')
+    expect(lines()).toHaveLength(7)
+    expect(lines().some(line => line.draggable)).toBe(false)
+
+    fireEvent.click(screen.getByRole('button', { name: /^source$/i }))
+    expect(code()).toBe(text)
+    expect(lines().map(line => line.draggable)).toEqual([true])
+
+    fireEvent.click(preview)
+    expect(lines()).toHaveLength(7)
+    expect(container.querySelector('[data-find-scope="preview"]')).not.toBeNull()
+  } finally {
+    cleanup()
+    vi.unstubAllGlobals()
+  }
+})
+
 // Behavior tests for the .md file preview renderer: input markdown goes
 // through normalizeFilePreviewMath -> Streamdown (+ KaTeX math plugin) and must
 // come out as real rendered elements, matching what the chat transcript

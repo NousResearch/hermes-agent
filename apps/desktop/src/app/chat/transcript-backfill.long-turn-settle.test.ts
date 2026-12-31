@@ -139,6 +139,23 @@ describe('a turn longer than the newest page settling over its live bubbles', ()
     expectTurnOnce(graftRefreshedTailOntoBackfill(page, liveWindow()))
   })
 
+  it.each([1, 3])('keeps narration and reasoning across missed interim frames (steps: %i)', count => {
+    const live = liveWindow(receipt, 'Stale preview')
+    // Missed interim frames leave narration and tool calls in the reply bubble.
+    const steps = live.splice(-1 - count, count)
+    const reply = live[live.length - 1]
+    const reasoning = { type: 'reasoning' as const, text: 'Checking the last result' }
+    reply.parts.unshift(...steps.flatMap(message => message.parts), reasoning)
+    const page = newestPage(storedTurn())
+    const settled = graftRefreshedTailOntoBackfill(page, live)
+
+    for (const window of [settled, graftRefreshedTailOntoBackfill(page, settled)]) {
+      expectTurnOnce(window)
+      expect(textIndex(window, 'Stale preview')).toBe(-1)
+      expect(window.flatMap(message => message.parts.filter(part => part.type === 'reasoning'))).toEqual([reasoning])
+    }
+  })
+
   it.each([false, true])('draws a normal finish once with a folded reply (next turn: %s)', withNext => {
     const reply = 'The build passed.'
     const stored = storedTurn().slice(0, -2)

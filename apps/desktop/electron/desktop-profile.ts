@@ -4,6 +4,7 @@ import path from 'node:path'
 import { PROFILE_ID_ARG_RE } from '../../shared/src/profile-id'
 
 import { LOCAL_CONNECTION_ID } from './connection-registry'
+import { isLightVariant } from './install-stamp'
 import { profileNameFromDeleteRequest } from './profile-delete-routing'
 import { profileRenameFromRequest, type ProfileRenameRequest } from './profile-rename-routing'
 import type { WindowConnectionRoute } from './window-connection-route'
@@ -161,7 +162,10 @@ export function createDesktopProfilePreferences(
 
   function getDefault(): DesktopProfileRoute | null {
     try {
-      return requireDesktopProfileRoute(read().defaultRoute)
+      const route = requireDesktopProfileRoute(read().defaultRoute)
+
+      // Ignore, but don't rewrite, a local preference saved by a full build.
+      return isLightVariant() && route.connectionId === LOCAL_CONNECTION_ID ? null : route
     } catch {
       return null
     }
@@ -208,6 +212,14 @@ export function createDesktopProfilePreferences(
   function profileChanged(connectionId: null | string, oldName: string, newName: null | string, backendMode: string) {
     if (backendMode === 'local' && readActive() === oldName) {
       remember(newName || 'default')
+    }
+
+    const lastUsed = readConnectionProfiles()
+
+    // A remote primary boots on this name: the old one would dial an agent that is gone.
+    if (connectionId && lastUsed[connectionId] === oldName) {
+      const { [connectionId]: _gone, ...rest } = lastUsed
+      write({ ...read(true), connectionProfiles: newName ? { ...rest, [connectionId]: newName } : rest })
     }
 
     const route = getDefault()

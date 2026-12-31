@@ -17,10 +17,13 @@ FIELDS = {'input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tok
 
 
 def _agent():
-    compressor = SimpleNamespace(last_prompt_tokens=900, context_length=128000, _config_context_length=128000,
-                                 compression_count=1)
+    from agent.compaction.context_compressor import ContextCompressor
+    # A real engine: every usage surface reads it through the typed ``ContextSnapshot``.
+    compressor = ContextCompressor(model='fake-model', config_context_length=128000, quiet_mode=True)
+    compressor.update_from_response({'prompt_tokens': 900, 'completion_tokens': 0})
+    compressor.compression_count = 1
     return SimpleNamespace(
-        model='fake-model', provider='custom', session_id='sid',
+        model='fake-model', provider='custom', session_id='sid', _config_context_length=128000,
         session_input_tokens=100, session_output_tokens=40, session_cache_read_tokens=10,
         session_cache_write_tokens=5, session_prompt_tokens=115, session_completion_tokens=40,
         session_total_tokens=155, session_reasoning_tokens=3, session_api_calls=2,
@@ -54,23 +57,23 @@ def _turn(platform, published, agent):
 
 
 @pytest.mark.parametrize('platform', [Platform.LOCAL, Platform.TELEGRAM])
-def test_each_api_step_publishes_usage_only_for_local_viewers(platform):
+def test_each_api_step_publishes_usage_for_every_turn(platform):
+    """A messaging turn publishes the frames a local route's turn does: a messaging chat opened in a
+    local viewer (Hermes Desktop) reads its status bar off them (#175746)."""
     published = []
     turn = _turn(platform, published, _agent())
     turn._step_callback_sync(2, [])
     kinds = [kind for kind, _ in published]
-    if platform == Platform.LOCAL:
-        from gateway.session_usage import usage_stats
-        from tui_gateway.contracts.registry import EVENTS
-        frame = next(payload for kind, payload in published if kind == 'session.usage')
-        # One frame, both views: the loose counters the classic CLI / TUI mirror reads, and the TUI
-        # view the Desktop status bar reads (without it its meters sit at the empty placeholder).
-        assert {key: value for key, value in frame.items() if key != 'usage'} == usage_stats(_agent())
-        assert frame['api_calls'] == 2
-        assert frame['usage']['calls'] == 2 and frame['usage']['avg_tps'] == 10.0
-        EVENTS['session.usage'].payload.model_validate(frame)
-    else:
-        assert 'session.usage' not in kinds
+    from gateway.session_usage import usage_stats
+    from tui_gateway.contracts.registry import EVENTS
+    assert 'session.usage' in kinds
+    frame = next(payload for kind, payload in published if kind == 'session.usage')
+    # One frame, both views: the loose counters the classic CLI / TUI mirror reads, and the TUI
+    # view the Desktop status bar reads (without it its meters sit at the empty placeholder).
+    assert {key: value for key, value in frame.items() if key != 'usage'} == usage_stats(_agent())
+    assert frame['api_calls'] == 2
+    assert frame['usage']['calls'] == 2 and frame['usage']['avg_tps'] == 10.0
+    EVENTS['session.usage'].payload.model_validate(frame)
 
 
 @pytest.mark.asyncio

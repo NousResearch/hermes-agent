@@ -32,7 +32,8 @@ from hermes_constants import mkdir_under_hermes_home
 from persistence.core.answering import client_waiting
 from persistence.core.io_guard import check_storage_io
 from persistence.sqlite._state.common import (
-    escape_like as _escape_like, key_prefix_ranges_casefold, stat_db_file_identity as _stat_db_file_identity,
+    escape_like as _escape_like, key_prefix_ranges_casefold, register_sql_functions,
+    stat_db_file_identity as _stat_db_file_identity,
 )
 from persistence.sqlite._state.holders import read_only_db_uri
 from persistence.sqlite._state.health import (
@@ -55,6 +56,7 @@ from persistence.sqlite._state.readpool import (
 from persistence.sqlite._state import holders as _state_holders
 from persistence.sqlite._state import lockguard as _lockguard
 from persistence.sqlite._state.lockowners import log_write_lock_holders
+from persistence.sqlite._state.packed_rows import fetch_rows
 from persistence.sqlite._state.write import WriterMutexTimeout, read_site, write_site, writer_mutex_until
 from persistence.sqlite._state.dbfile import (
     _chmod_pinned_inode, _connect_tracked_db, _fd_is_truly_unlinked, _is_operator_store_link, _prepare_connection_retirement,
@@ -320,6 +322,8 @@ class StoreHolder:
     _FTS_MERGE_EVERY_N_WRITES, _FTS_MERGE_MAX_PAGES_PER_INDEX, _FTS_MERGE_COMMANDS_PER_PASS = 1000, 500, 4
     # Accounting workers retire when idle so a bound-method target can't keep an abandoned holder alive.
     _TOKEN_WRITER_IDLE_SECONDS = 30.0
+    # Queued deltas one write transaction applies: a long backlog must not hold the writer mutex throughout.
+    _TOKEN_DELTAS_PER_WRITE = 64
     # Set by the backend on the holder that replaces one the shutdown sweep closed under a live handle.
     _reopen_notice = False
     # Set by the registry's ``close_all`` (gateway shutdown) on every holder it closes.
@@ -401,6 +405,8 @@ class StoreHolder:
         # is transient EMFILE, and a permanent flag would demote every reader forever.
         self._read_open_failed_at = 0.0
         self._wal_active, self._write_count = False, 0
+        # Session id -> (highest id checked, ids still held, repairs counted); see reply_delivery.pending_reply_holds.
+        self.checked_reply_holds: dict[str, tuple[int, tuple[int, ...], Optional[str]]] = {}
         # File identity of the opened state.db, compared on every write so an out-of-band
         # replace cannot limp through in-place surgery (inode: mv/new-file; application_id: cp).
         self._db_file_identity: Optional[tuple] = None
@@ -431,6 +437,8 @@ class StoreHolder:
         self._token_writer_thread: Optional[threading.Thread] = None
         self._token_writer_stop = self._token_writer_busy = False
         self._token_atexit_hook: Optional[Callable[[], None]] = None
+        # (thread id, connection) while that thread applies a token batch: its writes join the batch's transaction.
+        self._joined_write: Optional[tuple[int, sqlite3.Connection]] = None
         # Opened via persistence.sqlite._registry.acquire(): close() releases a refcount instead.
         # Set True when this instance is opened via persistence.sqlite._registry.acquire(). Makes close() a no-op so the
         # registry (not individual callers) controls the connection lifecycle (#90837).
@@ -525,6 +533,7 @@ class StoreHolder:
             check_same_thread=False, timeout=1.0, isolation_level=None,
         )
         conn.row_factory = sqlite3.Row
+        register_sql_functions(conn)
         if _stat_db_file_identity(self.db_path) != identity:
             raise StateDbReplacedError(f"{self.db_path} is not the file that was checked")
         if _meta_row(conn, FTS_STALE_KEY) is not None:
@@ -556,7 +565,7 @@ class StoreHolder:
                 self._conn = conn = self._connect_read_only(timeout=self._read_busy_timeout_s)
                 try:
                     apply_database_pragmas(conn, db_label="state.db")
-                    if self._check_drift and (drift := declared_schema_drift(conn, self.db_path.parent)):
+                    if self._check_drift and (drift := declared_schema_drift(conn)):
                         raise DeclarativeDrift(drift)
                     cursor = conn.cursor()
                     self._fts_enabled = _fts_table_probe(self, cursor, "messages_fts") is True
@@ -589,6 +598,7 @@ class StoreHolder:
             check_same_thread=False, timeout=timeout, isolation_level=None,
         )
         conn.row_factory = sqlite3.Row
+        register_sql_functions(conn)
         return conn
 
     def _handle_quarantine_if_invalid(self, already_locked: bool = False) -> None:
@@ -622,6 +632,7 @@ class StoreHolder:
         )
         try:
             conn.row_factory = sqlite3.Row
+            register_sql_functions(conn)
             mode = apply_wal_with_fallback(conn, db_label="state.db")
             # "wal" is also the *assumed* mode when the on-disk probe was blocked by a concurrent opener
             # (#86515): the lock-free mode=ro read pool needs a confirmed WAL header, so confirm it here.
@@ -939,7 +950,7 @@ class StoreHolder:
             return conn, conn.total_changes, conn.execute("PRAGMA main.data_version").fetchone()[0]
 
     @contextmanager
-    def transcript_read_snapshot(self) -> Generator[ReadCheck, None, None]:
+    def transcript_read_snapshot(self, *, pinned_only: bool = False) -> Generator[ReadCheck, None, None]:
         """Every read this thread makes through this holder inside the block sees ONE generation: one
         read transaction on one pooled connection, which ``_read_ctx`` hands to each nested read. Yields
         ``consistent()``: false when the transaction ended early (a transient I/O error rolled it back),
@@ -948,13 +959,18 @@ class StoreHolder:
         from inside would wait on its own lock, and no lock is held across the block; each read is its
         own, and ``consistent()`` is false when any write landed between the block's start and the call
         (``_write_generation``), so the reads saw one generation exactly when it is true. ``.pinned``
-        tells the two apart. Re-entrant."""
+        tells the two apart. ``pinned_only``: without a pooled reader free right now, yield an unpinned
+        check that is always false instead of sampling the generation, which waits on the writer mutex
+        with no timeout; the caller's own single read then keeps its bounded waits. Re-entrant."""
         pinned = self._pinned_read_conn()
         if pinned is not None:
             yield ReadCheck(lambda: pinned.in_transaction, pinned=True)
             return
         with self._read_ctx(pooled_only=True) as conn:
             if conn is None:
+                if pinned_only:
+                    yield ReadCheck(lambda: False, pinned=False)
+                    return
                 start = self._write_generation()
                 yield ReadCheck(lambda: self._write_generation() == start, pinned=False)
                 return
@@ -1020,12 +1036,18 @@ class StoreHolder:
 
     def _execute_write(  # health: allow CC -- lock retry, rollback and repair share one deadline
         self, fn: Callable[[sqlite3.Connection], T], patience_s: Optional[float] = None,
+        *, on_rolled_back: Optional[Callable[[], None]] = None,
     ) -> T:
         """Run *fn(conn)* inside BEGIN IMMEDIATE with jittered lock retry; commit
         is handled here (callers must not commit). Returns *fn*'s result.
         BEGIN IMMEDIATE takes the WAL write lock up front so contention surfaces
         immediately; on locked/busy the Python lock is released, a jitter slept,
-        and the WHOLE callback retried — *fn* must stay idempotent under retry."""
+        and the WHOLE callback retried — *fn* must stay idempotent under retry.
+        *on_rolled_back* runs after each attempt that certainly stored nothing: its transaction was still open
+        when it failed, also at COMMIT, and the rollback succeeded."""
+        joined = self._joined_write
+        if joined is not None and joined[0] == threading.get_ident():
+            return fn(joined[1])  # one delta of a token batch: the batch's write commits, retries and reports
         check_storage_io("write")
         self._log_reopen_notice("write")
         if patience_s is None:
@@ -1062,10 +1084,14 @@ class StoreHolder:
                         result = fn(conn)
                         conn.commit()
                     except BaseException:
+                        # A COMMIT that ended the transaction itself may have landed; one that left it open did not.
+                        still_open = on_rolled_back is not None and conn.in_transaction
                         try:
                             conn.rollback()
                         except Exception:  # health: allow BLE001 S110 -- a failed rollback must not hide the error re-raised
-                            pass
+                            still_open = False
+                        if on_rolled_back is not None and still_open:
+                            on_rolled_back()
                         raise
                 # Success — periodic best-effort checkpoint + FTS merge.
                 self._write_count += 1
@@ -1165,7 +1191,7 @@ class StoreHolder:
 
     def _read_all(self, sql: str, params: Any = ()) -> list[sqlite3.Row]:
         """``fetchall()`` of one read-only statement via ``_read_ctx``."""
-        return self._read_retrying_ioerr(lambda conn: conn.execute(sql, params).fetchall())
+        return self._read_retrying_ioerr(lambda conn: fetch_rows(conn, sql, params))
 
     def _read_retrying_ioerr(self, fn: Callable[[sqlite3.Connection], T]) -> T:
         """Run an idempotent SELECT through ``_read_ctx``, retrying a transient SQLITE_IOERR.
@@ -1281,9 +1307,10 @@ class StoreHolder:
             watched = _watched_sqlite_sidecar_paths(self.db_path)
             try:
                 for target, fd_path in _proc_fd_targets(os.getpid()):
+                    if " (deleted)" not in target:  # a socket or pipe: resolving one needs a cwd that may be gone
+                        continue
                     canonical = _state_holders.canonical_sqlite_path(target)
-                    if (" (deleted)" in target and canonical in watched
-                            and _fd_is_truly_unlinked(fd_path, watched[canonical])):
+                    if canonical in watched and _fd_is_truly_unlinked(fd_path, watched[canonical]):
                         return True
             except OSError:
                 return False
@@ -1642,7 +1669,7 @@ class StoreHolder:
 
     # ── Async token accounting ──
     # queue_token_counts() is a deque append; a single-writer thread applies deltas in
-    # order, coalescing consecutive deltas whose route fields are EQUAL (so the merged
+    # order, coalescing a session's consecutive deltas whose route fields are EQUAL (so the merged
     # UPDATE equals applying them sequentially). Exact readers call flush_token_counts().
     _TOKEN_DELTA_SUM_FIELDS = (
         "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens",
@@ -1655,6 +1682,8 @@ class StoreHolder:
         "model", "cost_status", "cost_source", "pricing_version", "billing_provider", "billing_base_url",
         "billing_mode", "source", "task", "prompt_cache_clock",
     )
+    _TOKEN_DELTA_FIELDS = frozenset(
+        (*_TOKEN_DELTA_SUM_FIELDS, *_TOKEN_DELTA_COST_FIELDS, *_TOKEN_DELTA_ROUTE_FIELDS, "absolute"))
 
     # ── Meta key/value (scheduler bookkeeping) ──
 
@@ -1666,7 +1695,15 @@ class StoreHolder:
             row = conn.execute("SELECT value FROM state_meta WHERE key = ?", (key,)).fetchone()
         return None if row is None else row[0]
 
-    def set_meta(self, key: str, value: str, *, cursor: Optional[sqlite3.Cursor] = None) -> None:
+    def get_meta_many(self, keys: tuple[str, ...]) -> tuple[Optional[str], ...]:
+        """Read a fixed key set in one committed statement on the WAL read path, in request order."""
+        placeholders = ",".join("?" for _ in keys)
+        rows = self._read_all(f"SELECT key, value FROM state_meta WHERE key IN ({placeholders})", keys)
+        found = {row[0]: row[1] for row in rows}
+        return tuple(found.get(key) for key in keys)
+
+    def set_meta(self, key: str, value: str, *, cursor: Optional[sqlite3.Cursor] = None,
+                 patience_s: Optional[float] = None) -> None:
         """Upsert state_meta[key]; with ``cursor`` the write is inline (the caller already holds a
         transaction — nesting BEGIN IMMEDIATE would deadlock)."""
         sql = (
@@ -1676,7 +1713,7 @@ class StoreHolder:
         if cursor is not None:
             cursor.execute(sql, (key, value))
         else:
-            self._write_sql(sql, (key, value))
+            self._write_sql(sql, (key, value), patience_s=patience_s)
 
     def replace_meta(self, key: str, expected: str, value: str) -> bool:
         """Compare-and-set state_meta[key]: one UPDATE that writes ``value`` only over ``expected``."""
@@ -1826,30 +1863,76 @@ class StoreHolder:
             # Coalescing must never kill the writer; the merge is only an optimization.
             logger.warning("async token accounting: coalesce failed, applying raw batch: %s", exc)
             coalesced = batch
-        for index, (session_id, kwargs) in enumerate(coalesced):
+        for first in range(0, len(coalesced), self._TOKEN_DELTAS_PER_WRITE):
+            deltas, index = coalesced[first:first + self._TOKEN_DELTAS_PER_WRITE], 0
             try:
-                _apply_token_delta(self, session_id, kwargs)
+                if len(deltas) > 1 and self._apply_in_one_write(deltas):
+                    continue
+                for index, (session_id, kwargs) in enumerate(deltas):
+                    try:
+                        _apply_token_delta(self, session_id, kwargs)
+                    except WriterMutexTimeout:
+                        raise
+                    except Exception as exc:  # health: allow BLE001 -- one failed delta is logged; the batch goes on
+                        # Accounting loss is logged, never raised into a turn.
+                        logger.warning("async token accounting: apply failed (session=%s): %s", session_id, exc)
             except WriterMutexTimeout:
+                rest = coalesced[first + index:]
                 with self._token_queue_cond:
-                    self._token_queue.extendleft(reversed(coalesced[index:]))
-                logger.debug("async token accounting: writer mutex busy; %d delta(s) requeued",
-                             len(coalesced) - index)
+                    self._token_queue.extendleft(reversed(rest))
+                logger.debug("async token accounting: writer mutex busy; %d delta(s) requeued", len(rest))
                 return False
-            except Exception as exc:  # health: allow BLE001 -- one failed delta is logged; the batch goes on
-                # Accounting loss is logged, never raised into a turn.
-                logger.warning("async token accounting: apply failed (session=%s): %s", session_id, exc)
+        return True
+
+    def _apply_in_one_write(self, deltas: list[tuple[str, dict[str, Any]]]) -> bool:
+        """Apply *deltas* in one transaction, so a burst costs one commit (one fsync) instead of two per delta.
+        False when nothing was written, because one of them failed or a failed COMMIT was rolled back: the caller
+        applies them one by one so that only a failing one is lost. A COMMIT that failed without a proven rollback is
+        settled here: it may have landed, and applying the deltas again could count them twice."""
+        applied = False
+
+        def rolled_back() -> None:
+            nonlocal applied
+            applied = False
+
+        def apply_all(conn: sqlite3.Connection) -> None:
+            nonlocal applied
+            applied = False
+            self._joined_write = (threading.get_ident(), conn)
+            try:
+                for session_id, kwargs in deltas:
+                    _apply_token_delta(self, session_id, kwargs)
+            finally:
+                self._joined_write = None
+            applied = True
+
+        try:
+            self._execute_write(
+                apply_all, patience_s=self._TRANSCRIPT_WRITE_PATIENCE_S, on_rolled_back=rolled_back)
+        except WriterMutexTimeout:
+            raise
+        except Exception as exc:  # health: allow BLE001 -- accounting loss is logged, never raised into a turn
+            if not applied:
+                logger.debug("async token accounting: batch rolled back, applying one by one: %s", exc)
+                return False
+            logger.warning("async token accounting: commit of %d delta(s) failed: %s", len(deltas), exc)
         return True
 
     def _coalesce_token_deltas(self, batch: list[tuple[str, dict[str, Any]]]) -> list[tuple[str, dict[str, Any]]]:
-        """Merge adjacent incremental deltas with an identical route, so ordering across
-        sessions and /model switches is preserved exactly. absolute=True never merges."""
-        groups: list[tuple[Optional[tuple], str, dict[str, Any]]] = []
+        """Merge a session's consecutive incremental deltas with an identical route, also when other sessions'
+        deltas sit between them: the route holds every field that does not add up, and a merged delta keeps the
+        place of its first one. A /model switch, an absolute=True report or a field of neither kind ends the
+        run, so what one session reports still applies in order."""
+        groups: list[tuple[str, dict[str, Any]]] = []
+        open_runs: dict[str, tuple[tuple, dict[str, Any]]] = {}  # session -> route and merged delta of its last run
         for session_id, kwargs in batch:
-            key = None
-            if not kwargs.get("absolute"):
-                key = (session_id, *(kwargs.get(f) for f in self._TOKEN_DELTA_ROUTE_FIELDS))
-            if groups and key is not None and groups[-1][0] == key:
-                merged = groups[-1][2]
+            route = None
+            if not kwargs.get("absolute") and kwargs.keys() <= self._TOKEN_DELTA_FIELDS:
+                route = tuple(kwargs.get(f) for f in self._TOKEN_DELTA_ROUTE_FIELDS)
+            run = open_runs.pop(session_id, None)
+            if run is not None and run[0] == route:
+                merged = run[1]
+                open_runs[session_id] = run
                 for f in self._TOKEN_DELTA_SUM_FIELDS:
                     merged[f] = merged.get(f, 0) + kwargs.get(f, 0)
                 for f in self._TOKEN_DELTA_COST_FIELDS:
@@ -1858,8 +1941,11 @@ class StoreHolder:
                         # All-None runs stay None so COALESCE keeps the stored value.
                         merged[f] = (merged.get(f) or 0.0) + value
             else:
-                groups.append((key, session_id, dict(kwargs)))
-        return [(sid, kw) for _, sid, kw in groups]
+                merged = dict(kwargs)
+                groups.append((session_id, merged))
+                if route is not None:
+                    open_runs[session_id] = route, merged
+        return groups
 
     def _stop_token_writer(self, join_timeout: float = 10.0) -> None:
         """Stop the writer thread and drain remaining deltas. Never raises."""

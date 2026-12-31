@@ -194,3 +194,35 @@ def test_moa_presets_offer_no_effort_or_speed_controls():
         "default": {"fast": False, "reasoning": False},
         "BeastMode": {"fast": False, "reasoning": False},
     }
+
+
+def test_reasoning_overrides_reach_the_picker(monkeypatch):
+    """The Desktop shows the level a chat without its own pick runs at (#168891)."""
+    _patch_catalog(monkeypatch, {})
+    config = {"agent": {"reasoning_effort": "medium", "reasoning_overrides": {
+        "lmstudio/qwen4-35b": "high", "gemma-5": "none", "typo-model": "hgih"}}}
+    rows = [{"slug": "lmstudio", "models": ["qwen4-35b", "gemma-5", "typo-model", "other"]}]
+    inv._apply_capabilities(rows, metadata_config=config)
+
+    caps = rows[0]["capabilities"]
+    assert caps["qwen4-35b"]["configured_effort"] == "high"
+    assert caps["gemma-5"]["configured_effort"] == "none"
+    # No usable override: the profile's reasoning_effort applies, so nothing is claimed.
+    assert "configured_effort" not in caps["typo-model"]
+    assert "configured_effort" not in caps["other"]
+
+
+def test_no_configured_level_on_a_route_without_reasoning(monkeypatch):
+    """The serving catalog can still rule reasoning out after models.dev allowed it."""
+    _patch_catalog(monkeypatch, {
+        "moonshotai/kimi-k3-instruct": {"supports_reasoning": False},
+        "deepseek/deepseek-v4-pro": {"supports_reasoning": True, "mandatory": False},
+    })
+    config = {"agent": {"reasoning_overrides": {
+        "moonshotai/kimi-k3-instruct": "high", "deepseek/deepseek-v4-pro": "high"}}}
+    rows = [{"slug": "nous", "models": ["moonshotai/kimi-k3-instruct", "deepseek/deepseek-v4-pro"]}]
+    inv._apply_capabilities(rows, metadata_config=config)
+
+    caps = rows[0]["capabilities"]
+    assert "configured_effort" not in caps["moonshotai/kimi-k3-instruct"]
+    assert caps["deepseek/deepseek-v4-pro"]["configured_effort"] == "high"

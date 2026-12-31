@@ -557,6 +557,31 @@ def _sniff_mime_from_bytes(raw: bytes) -> Optional[str]:
     return "image/svg+xml" if head.startswith((b"<?xml", b"<svg")) and b"<svg" in head else None
 
 
+def _sniff_mime_from_base64(data: str) -> Optional[str]:
+    """Magic-byte MIME sniffed from the head of a base64 payload; None if unrecognised or that head isn't
+    valid base64. Identification only: the rest of the payload is neither decoded nor validated."""
+    head = data[:684]  # 513 bytes: covers the 512-byte window _sniff_mime_from_bytes searches for <svg
+    try:
+        return _sniff_mime_from_bytes(base64.b64decode(head[:len(head) - len(head) % 4], validate=True))
+    except ValueError:  # binascii.Error (junk, whitespace) or non-ASCII text
+        return None
+
+
+def data_url_labelled_by_bytes(url: Any) -> Any:
+    """``url`` re-declared as the type its bytes carry when they are a format every vision provider
+    takes and the label says otherwise; anything else (remote URLs, unrecognised or non-base64
+    payloads, correct labels) comes back unchanged. Providers check the label against the bytes
+    (Claude does on every route), so one mislabelled image 400s each request that replays it."""
+    if not isinstance(url, str) or not url.startswith("data:"):
+        return url
+    header, _, data = url.partition(",")
+    sniffed = _sniff_mime_from_base64(data) if ";base64" in header.lower() else None
+    declared = header[5:].split(";", 1)[0].strip().lower()
+    if sniffed not in _UNIVERSALLY_SUPPORTED_MIMES or {"image/jpg": "image/jpeg"}.get(declared, declared) == sniffed:
+        return url
+    return f"data:{sniffed};base64,{data}"
+
+
 # Formats every major vision provider accepts natively. Anything else is transcoded
 # to PNG before declaring media_type or the provider returns HTTP 400 and the turn
 # fails; chat platforms freely accept AVIF (Chromium screenshots), HEIC (iPhone),
@@ -627,22 +652,31 @@ def _accepted_mimes() -> frozenset:
     return _UNIVERSALLY_SUPPORTED_MIMES
 
 
-def _file_to_data_url(path: Path) -> Optional[str]:
-    """Encode a local image as a base64 data URL at native size (the agent retry
-    loop shrinks on rejection, so lenient providers pay no silent quality tax);
-    MIMEs outside the accepted set are transcoded to PNG. None when unreadable,
-    blocked by the read guard, or untranscodable — the caller reports ``skipped``."""
+def _read_blocked(path: Path) -> bool:
     try:
         from agent.file_safety import raise_if_read_blocked
 
         raise_if_read_blocked(str(path))
     except ValueError as exc:
         logger.warning("image_routing: blocked local image attachment %s -- %s", path, exc)
+        return True
+    except Exception:  # attachment routing stays best-effort if the guard itself is unavailable
+        logger.debug("image_routing: read guard unavailable for %s", path, exc_info=True)
+    return False
+
+
+def _file_to_data_url(path: Path, raw: Optional[bytes] = None) -> Optional[str]:
+    """Encode a local image as a base64 data URL at native size (the agent retry
+    loop shrinks on rejection, so lenient providers pay no silent quality tax);
+    MIMEs outside the accepted set are transcoded to PNG. None when unreadable,
+    blocked by the read guard, or untranscodable — the caller reports ``skipped``. ``raw``: the
+    file's bytes when the caller already read them."""
+    if _read_blocked(path):
         return None
-    except Exception:
-        pass  # Keep attachment routing best-effort if the guard itself is unavailable.
     try:
-        raw = path.read_bytes()
+        from pm.filesystem import long_root  # a retained upload's path can pass Windows MAX_PATH
+
+        raw = long_root(path).read_bytes() if raw is None else raw
     except Exception as exc:
         logger.warning("image_routing: failed to read %s — %s", path, exc)
         return None
@@ -675,9 +709,11 @@ def build_native_content_parts(
     """
     skipped: list[str] = []
     attached: list[tuple[str, str]] = []  # (url, hint)
+    from pm.filesystem import long_root  # a retained upload's path can pass Windows MAX_PATH
+
     for raw_path in image_paths:
         p = Path(raw_path)
-        data_url = _file_to_data_url(p) if p.exists() and p.is_file() else None
+        data_url = _file_to_data_url(p) if long_root(p).is_file() else None
         if data_url:
             attached.append((data_url, f"[Image attached at: {raw_path}]"))
         else:

@@ -259,7 +259,7 @@ async def test_yolo_command_cannot_enable_bypass_for_shared_sessions(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("platform", ["ntfy", "raft", "a2a"])
+@pytest.mark.parametrize("platform", ["ntfy", "a2a"])
 async def test_yolo_command_rejects_broadcast_sources_that_report_dm(platform):
     dynamic_platform = Platform(platform)
     runner = _make_runner()

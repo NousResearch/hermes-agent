@@ -768,7 +768,8 @@ def move_cli_workspace(cli, wt_info):
         from hermes_cli.tui_worktree_resume import record_tui_worktree
         record_tui_worktree(wt_info)
     os.chdir(cwd)
-    os.environ["TERMINAL_CWD"] = cwd
+    from hermes_cli.terminal_env import claim_session_cwd
+    claim_session_cwd(cwd)
 
 
 def session_store():

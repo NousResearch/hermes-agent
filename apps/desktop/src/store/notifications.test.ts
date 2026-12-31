@@ -1,18 +1,29 @@
 // @vitest-environment jsdom
 import { GatewayTransportError, JsonRpcGatewayError } from '@hermes/shared'
+import { atom } from 'nanostores'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import type { HermesConnection } from '@/global'
 import { en } from '@/i18n/en'
 import { MAX_ERROR_TEXT_BYTES } from '@/lib/error-size'
 
-import { $notifications, clearNotifications, diskFullNotificationKey, isDiskFullErrorMessage, notifyError } from './notifications'
+import {
+  $notifications,
+  clearNotifications,
+  diskFullNotificationKey,
+  dismissNotification,
+  isDiskFullErrorMessage,
+  notify,
+  notifyError
+} from './notifications'
 import { $backendRestartRequest, $routeRequest } from './recovery-requests'
 import { $connection } from './session'
+import { providePortalPresentation } from './shell-presentation'
 
 const initialConnection = $connection.get()
 
 beforeEach(() => {
+  providePortalPresentation(atom(false))
   clearNotifications()
 })
 
@@ -41,6 +52,16 @@ test('gateway_auth_failed error is summarized as sign-in, with an Open Gateways 
   expect(action?.label).toBe(en.notifications.actions.openGateways)
   action?.onClick()
   expect($routeRequest.get()?.path).toBe('/settings?tab=gateway')
+})
+
+// A gateway re-auth crosses preload as a plain object (an Error's fields do not cross the bridge).
+test('a plain-object rejection with a message toasts that message, not the fallback', () => {
+  notifyError(
+    { message: 'Your remote gateway session has expired.', name: 'GatewayReauthRequiredError', needsOauthLogin: true },
+    'Request failed'
+  )
+
+  expect(lastMessage()).toBe('Your remote gateway session has expired.')
 })
 
 test('provider invalid_api_key error maps to the OpenAI summary and deep-links to Keys', () => {
@@ -449,13 +470,100 @@ test.each([
 ])('an error %s toasts one generic sentence and none of its text', (_, wire) => {
   notifyError(new Error(wire), 'Could not save')
   notifyError(wire, 'Could not save')
+  notifyError({ message: wire, name: 'GatewayReauthRequiredError', needsOauthLogin: true }, 'Could not save')
 
   const shown = $notifications.get()
-  expect(shown).toHaveLength(2)
+  expect(shown).toHaveLength(3)
 
   for (const toast of shown) {
     expect(toast).toMatchObject({ title: 'Could not save', message: en.notifications.errors.tooLarge })
     expect(toast.detail).toBeUndefined()
     expect(toast.action).toBeUndefined()
   }
+})
+
+// The redesign's toasts; the classic shell keeps every error until it is closed.
+const inRedesign = () => providePortalPresentation(atom(true))
+
+test('the same error again replaces itself and is counted; one that differs in anything stays its own', () => {
+  inRedesign()
+  const failure = { kind: 'error', message: 'Same thing', title: 'Oops' } as const
+  notify(failure)
+  notify({ ...failure, detail: 'another cause' })
+  notify(failure)
+  // Work that is lost waits; the same words about something harmless close. Neither takes the other's place.
+  notify({ ...failure, durationMs: 0 })
+  notify(failure)
+
+  expect($notifications.get().map(item => [item.detail, item.closesAfterMs === undefined, item.count])).toEqual([
+    [undefined, false, 3],
+    [undefined, true, undefined],
+    ['another cause', false, undefined]
+  ])
+
+  // Another agent, or another page, is another error, and Ask Hermes keeps each.
+  clearNotifications()
+  notify({ ...failure, owner: { connectionId: null, profile: 'one' } })
+  notify({ ...failure, owner: { connectionId: null, profile: 'two' } })
+  window.location.hash = '#/settings'
+  notify({ ...failure, owner: { connectionId: null, profile: 'two' } })
+  window.location.hash = ''
+  expect($notifications.get().map(item => [item.origin?.owner.profile, item.origin?.path])).toEqual([
+    ['two', '/settings'],
+    ['two', '/'],
+    ['one', '/']
+  ])
+})
+
+test.each(['action', 'secondaryAction', 'onDismiss'] as const)(
+  'two agents or chats that report the same keep their own %s; only a shared id replaces',
+  callback => {
+    inRedesign()
+    const ran: string[] = []
+
+    const report = (who: string, id?: string) => {
+      const run = () => void ran.push(who)
+
+      return notify({
+        id,
+        kind: 'error',
+        message: 'Restart failed',
+        [callback]: callback === 'onDismiss' ? run : { label: 'Retry', onClick: run }
+      })
+    }
+
+    report('first')
+    report('second')
+
+    for (const item of $notifications.get()) {
+      if (callback === 'onDismiss') {
+        dismissNotification(item.id)
+      } else {
+        item[callback]?.onClick()
+      }
+    }
+
+    expect(ran).toEqual(['second', 'first'])
+
+    clearNotifications()
+    report('first', 'restart')
+    report('second', 'restart')
+    expect($notifications.get()).toHaveLength(1)
+  }
+)
+
+test.each([
+  ['a full disk', 'write failed: No space left on device'],
+  ['a sign-in', '401: {"detail":"expired"}'],
+  ['a payment', '402: {"detail":"no credits"}'],
+  ['a missing model', 'No inference provider configured. Run `hermes model`.']
+])('%s waits for the person however it was raised', (_, message) => {
+  inRedesign()
+  vi.useFakeTimers()
+  notify({ durationMs: 5_000, kind: 'warning', message })
+  notifyError(new Error(message), 'Could not send')
+  vi.advanceTimersByTime(120_000)
+  vi.useRealTimers()
+
+  expect($notifications.get().map(item => item.closesAfterMs)).toEqual([undefined, undefined])
 })

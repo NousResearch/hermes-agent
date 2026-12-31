@@ -79,6 +79,15 @@ describe('session tile optimistic owner metadata', () => {
   })
 })
 
+it('hands a tab the same submit across renders, so a hidden chat does not redraw on a switch', () => {
+  const { rerender, result } = renderTileActions()
+  const first = result.current.submitText
+
+  rerender()
+
+  expect(result.current.submitText).toBe(first)
+})
+
 // A tile's cancelRun/steerPrompt/reloadFromMessage each build their own
 // requestGateway call directly instead of going through the shared
 // submitPromptText pipeline (which already wraps its call in

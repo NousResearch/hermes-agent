@@ -23,6 +23,9 @@ def _home(path: Path, config: str = "") -> Path:
     return path
 
 
+REAL_ENSURE = launcher._ensure  # ``world`` replaces it
+
+
 def _args(**overrides) -> Namespace:
     values = {"no_open": False, "status": False, "sign_out": False, "build_only": False,
               "force_build": False, "skip_build": False, "host": None, "port": None}
@@ -305,6 +308,23 @@ def test_a_gateway_that_will_not_start_is_reported(world, capsys):
     assert launcher.cmd_webapp(_args()) == 1
     assert "lock owned by another user" in capsys.readouterr().out
     assert world["calls"]["control"] == []
+
+
+@pytest.mark.parametrize("why", ["new port", "just turned on"])
+def test_a_gateway_an_update_waits_for_is_not_restarted_a_second_time(world, capsys, why):
+    """That restart could start a gateway while the update moves files; the pending one applies the settings."""
+    from hermes_cli.gateway_runtime import GatewayDiscovery, GatewayEndpoint
+    owner = GatewayEndpoint(str(world["root"]), "owner", 1, 1, "http://127.0.0.1:41817", "none", frozenset())
+    waiting = GatewayDiscovery("draining", owner, reason_code="restart_wait")
+    world["monkeypatch"].setattr("hermes_cli.gateway_runtime.ensure_gateway_runtime", lambda *a, **k: waiting)
+    world["monkeypatch"].setattr(launcher, "_ensure", REAL_ENSURE)
+    world["states"][:] = ["ready"]
+    if why == "just turned on":
+        world["answers"]["webapp-launch"] = {"ok": False, "error": "off"}
+        world["answers"]["webapp-status"] = {"ok": True, "result": {"state": "off"}}
+    assert launcher.cmd_webapp(_args(port=9555 if why == "new port" else None)) == 1
+    assert "restarted" not in world["calls"]
+    assert "waiting for running work to finish" in capsys.readouterr().out
 
 
 def test_signing_out_with_no_gateway_running_still_replaces_the_stored_credential(world, capsys):

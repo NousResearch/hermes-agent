@@ -36,7 +36,6 @@ import { $sessionListDensity } from '@/store/session-list-density'
 import { canOpenSessionOwner } from '@/store/session-owner-open'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { $openStoredSessionIds } from '@/store/session-states'
-import { sessionCostUsd } from '@/store/sidebar-archive'
 import { $todoProgressBySession } from '@/store/todos'
 
 import { SessionStatusDot } from '../session-status-dot'
@@ -120,11 +119,23 @@ function disarmMarquee(event: React.PointerEvent<HTMLElement>) {
 const TAIL_HIDES = 'session-row-tail min-w-5 transition-opacity'
 const KEBAB_YIELDS = 'session-row-kebab'
 
-function formatAge(seconds: number, r: Translations['sidebar']['row']): string {
-  const { unit, value } = coarseElapsed(Date.now() - seconds * 1000)
+/** A chat with no date (an older gateway's) has no age to show, and `toISOString` throws on it. */
+function rowAge(session: SessionInfo, t: Translations): null | { absolute: string; iso: string; text: string } {
+  const date = new Date((session.last_active || session.started_at) * 1000)
 
-  // Under a minute reads as "now" — the sidebar never shows a seconds tick.
-  return unit === 'second' ? r.ageNow : `${value}${r[AGE_KEY[unit]]}`
+  if (Number.isNaN(date.getTime())) {
+    return null
+  }
+
+  const r = t.sidebar.row
+  const { unit, value } = coarseElapsed(Date.now() - date.getTime())
+
+  return {
+    absolute: formatMessageTimestamp(date, t.assistant.thread),
+    iso: date.toISOString(),
+    // Under a minute reads as "now" — the sidebar never shows a seconds tick.
+    text: unit === 'second' ? r.ageNow : `${value}${r[AGE_KEY[unit]]}`
+  }
 }
 
 function SidebarSessionRowImpl({
@@ -160,10 +171,6 @@ function SidebarSessionRowImpl({
     toolCallCount: t.sidebar.toolCallCount
   })
 
-  const timestamp = session.last_active || session.started_at
-  const age = formatAge(timestamp, r)
-  const timestampDate = new Date(timestamp * 1000)
-  const absoluteAge = formatMessageTimestamp(timestampDate, t.assistant.thread)
   // Opt-in row metadata from the sidebar's filter menu. Read from the store
   // rather than threaded as props: the subscription re-renders past the memo
   // below, and a toggle should repaint every row at once anyway.
@@ -185,15 +192,11 @@ function SidebarSessionRowImpl({
   // tile opens or closes, and the boolean bails every unaffected row out.
   const openUnfocused = useStoreSelector($openStoredSessionIds, open => !isSelected && open.has(session.id))
   const totalTokens = session.input_tokens + session.output_tokens
-  const cost = sessionCostUsd(session)
 
-  // Tokens, cost and age share one figure rather than each claiming a column:
+  // Tokens and age share one figure rather than each claiming a column:
   // several switched on read as one number, not as a widening gutter.
   const figures = [
-    rowMeta.includes('tokens') && totalTokens > 0 ? compactNumber(totalTokens) : null,
-    // Sub-cent spend rounds to "$0.00", which reads as a bug rather than as a
-    // cheap session — below a cent the row says nothing at all.
-    rowMeta.includes('cost') && cost >= 0.01 ? `$${cost.toFixed(2)}` : null
+    rowMeta.includes('tokens') && totalTokens > 0 ? compactNumber(totalTokens) : null
   ].filter(Boolean) as string[]
 
   // Everything the Show menu puts after the title shares ONE right-aligned
@@ -213,14 +216,14 @@ function SidebarSessionRowImpl({
     trailing.push({ key: 'pr', node: <PrTag pr={pr} /> })
   }
 
-  const showAge = pinnedAge || card
+  const age = pinnedAge || card ? rowAge(session, t) : null
 
-  if (figures.length || showAge) {
+  if (figures.length || age) {
     // The card's meta lines separate by spacing alone, so its header figures
     // match (non-breaking pair — plain spaces collapse to one); the one-line
     // row keeps the interpunct between joined figures.
     const sep = card ? '\u00A0\u00A0' : ' · '
-    const head = (showAge ? figures : figures.slice(0, -1)).join(sep)
+    const head = (age ? figures : figures.slice(0, -1)).join(sep)
 
     trailing.push({
       key: 'figures',
@@ -230,14 +233,14 @@ function SidebarSessionRowImpl({
           {/* The figures own their tail: the separator goes with it. */}
           <span className={cn('inline-block text-right', TAIL_HIDES)}>
             {head && sep}
-            {showAge ? (
-              <Tip label={absoluteAge} side="top">
+            {age ? (
+              <Tip label={age.absolute} side="top">
                 <time
-                  aria-label={`${age}, ${absoluteAge}`}
+                  aria-label={`${age.text}, ${age.absolute}`}
                   className="pointer-events-auto"
-                  dateTime={timestampDate.toISOString()}
+                  dateTime={age.iso}
                 >
-                  {age}
+                  {age.text}
                 </time>
               </Tip>
             ) : (
@@ -621,7 +624,7 @@ function SidebarSessionRowImpl({
                     <OverflowTip label={title} placement="row">
                       <SidebarRowLabel
                         className={cn(
-                          'hover-marquee text-[0.8125rem] font-medium text-(--ui-text-primary) group-data-[working=true]:text-foreground',
+                          'hover-marquee block text-[0.8125rem] font-medium text-(--ui-text-primary) group-data-[working=true]:text-foreground',
                           SIDEBAR_TRUNCATED_LEADING
                         )}
                         onPointerEnter={armMarquee}

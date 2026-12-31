@@ -1765,7 +1765,7 @@ class TestMoAContextLength:
     def test_moa_custom_context_configures_compressor_threshold(
         self, tmp_path, monkeypatch
     ):
-        from agent.context_compressor import ContextCompressor
+        from agent.compaction.context_compressor import ContextCompressor
 
         configured_context = 600_000
         home = str(tmp_path / ".hermes")

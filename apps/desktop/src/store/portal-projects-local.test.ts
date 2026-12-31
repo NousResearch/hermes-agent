@@ -747,4 +747,16 @@ describe('a local-only project after a reload', () => {
 
     expect(viewIds(project)).toEqual(['old-1', 'old-2'])
   })
+
+  it('keeps a detached chat its machine refused for a sign-in, and lists it at the next read (#178429)', async () => {
+    $portalDetachedSessionIds.set({ '[null,"default"]': ['det-s1'] })
+    getSession.mockRejectedValue(
+      Object.assign(new Error('Sign in required'), { name: 'GatewayReauthRequiredError', needsOauthLogin: true })
+    )
+    await fetchDetachedPortalSessions(owner)
+
+    getSession.mockResolvedValue({ ...row('det-s1', 80), project_id: '' } as SessionInfo)
+    await fetchDetachedPortalSessions(owner)
+    expect(visiblePortalCarriedRows($portalCarriedSessions.get()).map(item => item.id)).toEqual(['det-s1'])
+  })
 })

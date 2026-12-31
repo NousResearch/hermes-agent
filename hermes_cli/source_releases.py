@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import subprocess
+import time
 import urllib.error
 import urllib.request
 
@@ -15,11 +16,22 @@ from hermes_cli.update_channel import STABLE_TAG_RE, is_canary_tag
 logger = logging.getLogger(__name__)
 _PUBLIC_BASE = "https://hermes-assets.nousresearch.com"
 OFFICIAL_REPOSITORY = "NousResearch/hermes-agent"
+# An https remote may carry credentials (`https://user:token@github.com/...`). Userinfo may not
+# contain `/`, `?`, `#` or a backslash, so `https://example.com?next=@github.com/...` is not GitHub.
 _GITHUB_ORIGIN = re.compile(
-    r"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
+    r"^(?:https://(?:[^@/?#\\\s]+@)?github\.com/|git@github\.com:|ssh://git@github\.com/)"
     r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$", re.IGNORECASE,
 )
+
+
+def github_repository(url: str) -> str | None:
+    """``owner/name`` of a GitHub remote URL (https with or without credentials, scp or ssh), else None."""
+    match = _GITHUB_ORIGIN.fullmatch(url.strip())
+    return match[1] if match else None
 _SHA = re.compile(r"[0-9a-f]{40}")
+# An explicit update's tries at origin's release tag. GitHub's git backend answers in ~1 s but
+# has a tail past 60 s and drops connections (exit 128), so one try aborted updates at random.
+_TAG_PROBE_ATTEMPTS = 3
 
 
 def source_repository(git_cmd=None, cwd=None) -> str:
@@ -33,9 +45,9 @@ def source_repository(git_cmd=None, cwd=None) -> str:
             stdin=subprocess.DEVNULL, env=source_git_env(),
             check=False,
         )
-        match = _GITHUB_ORIGIN.fullmatch(result.stdout.strip())
-        if result.returncode == 0 and match:
-            return match[1]
+        repository = github_repository(result.stdout) if result.returncode == 0 else None
+        if repository:
+            return repository
     return OFFICIAL_REPOSITORY
 
 
@@ -192,12 +204,16 @@ def _resolve_source_target(channel: str, git_cmd=None, cwd=None, *, repository=N
 
 
 def _describe_release_failure(failure: BaseException) -> str:
-    """A transport failure names its cause (a rate limit is not "no release")."""
+    """A transport failure names its cause (a rate limit is not "no release", #137244)."""
     if isinstance(failure, (urllib.error.URLError, TimeoutError)):
         from hermes_cli.github_api import describe_github_failure
 
         # The request that failed, not the configuration: a rejected token retries anonymously.
         return describe_github_failure(failure, authenticated=getattr(failure, "hermes_authenticated", False))
+    from hermes_cli.update_cmd_git import github_unreachable
+
+    if github_unreachable(failure):  # git's own transport (the origin tag check) never answered
+        return f"GitHub could not be reached to verify the stable release: {failure}"
     return f"No published stable release could be verified: {failure}"
 
 
@@ -304,8 +320,13 @@ def _json(url: str):
     Anonymous api.github.com is 60 requests/hour per address, so an unauthenticated
     stable lookup fails for everyone behind one office, CI or container exit.
     """
+    from hermes_cli.release_channels import retries_requested
     from hermes_cli.source_check import _request
 
+    if retries_requested():
+        from pm.network import retry_network
+
+        return json.loads(retry_network(lambda: _request(url)))
     return json.loads(_request(url))
 
 
@@ -371,15 +392,8 @@ def _resolve_release(channel: str, git_cmd=None, cwd=None, *, repository=None,
     if not isinstance(sha, str) or not _SHA.fullmatch(sha):
         raise ValueError(f"No published commit for release {tag}")
     if git_cmd is not None:
-        from hermes_cli.source_check import remote_git_run
-
         ref = f"refs/tags/{tag}"
-        argv = [*git_cmd, "ls-remote", "--tags", "origin", ref, ref + "^{}"]
-        result = remote_git_run(argv, cwd=cwd, timeout=60)
-        if result is None:
-            raise subprocess.TimeoutExpired(argv, 60)
-        if result.returncode:
-            raise subprocess.CalledProcessError(result.returncode, argv, result.stdout, result.stderr)
+        result = _origin_tag_probe([*git_cmd, "ls-remote", "--tags", "origin", ref, ref + "^{}"], cwd)
         refs = dict((parts[1], parts[0]) for line in result.stdout.splitlines()
                     if len(parts := line.split()) == 2)
         if refs.get(ref + "^{}", refs.get(ref)) != sha:
@@ -387,6 +401,31 @@ def _resolve_release(channel: str, git_cmd=None, cwd=None, *, repository=None,
     if pinned_sha is not None and sha != pinned_sha:
         raise ValueError(f"Release {tag} no longer matches its published commit")
     return tag, sha
+
+
+def _origin_tag_probe(argv: list[str], cwd) -> subprocess.CompletedProcess:
+    """Origin's answer for the release tag; raises on a timeout or a git failure.
+
+    One try outside ``retrying_reads()`` (passive checks stay quick). An explicit update
+    retries a hung or failed probe: the tag is verified before anything moves, so a single
+    slow draw no longer ends the run as ``channel_unresolved``.
+    """
+    from hermes_cli.release_channels import retries_requested
+    from hermes_cli.source_check import remote_git_run
+
+    attempts = _TAG_PROBE_ATTEMPTS if retries_requested() else 1
+    for attempt in range(1, attempts + 1):
+        result = remote_git_run(argv, cwd=cwd, timeout=60)
+        if result is not None and not result.returncode:
+            return result
+        if attempt < attempts:
+            logger.warning("origin's release tag check %s; retrying (%d/%d)",
+                           "timed out" if result is None else f"failed (exit {result.returncode})",
+                           attempt, attempts - 1)
+            time.sleep(attempt)
+    if result is None:
+        raise subprocess.TimeoutExpired(argv, 60)
+    raise subprocess.CalledProcessError(result.returncode, argv, result.stdout, result.stderr)
 
 
 def resolve_source_release(channel: str, git_cmd=None, cwd=None, *, repository=None,

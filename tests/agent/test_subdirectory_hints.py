@@ -1,5 +1,6 @@
 """Tests for progressive subdirectory hint discovery."""
 
+import json
 import time
 
 import pytest
@@ -105,6 +106,23 @@ class TestSubdirectoryHintTracker:
 
 
 
+
+    def test_v4a_patch_headers_load_each_edited_directorys_rules_once(self, project):
+        """A V4A patch leaves ``path`` empty; the directories come from its file headers."""
+        tracker = SubdirectoryHintTracker(working_dir=str(project))
+        v4a = ("*** Begin Patch\n*** Add File: backend/src/util.py\n+x = 1\n"
+               "*** Update File: frontend/app.ts\n@@\n-a\n+b\n*** End Patch")
+        result = tracker.check_tool_call("patch", {"path": "", "patch": v4a})
+        assert result is not None
+        assert result.count("Backend-specific instructions") == 1 and result.count("Frontend rules") == 1
+        assert tracker.check_tool_call("patch", {"path": "", "patch": v4a}) is None
+
+    def test_v4a_relative_header_after_cd_uses_the_file_the_patch_changed(self, project):
+        tracker = SubdirectoryHintTracker(working_dir=str(project))
+        v4a = "*** Begin Patch\n*** Update File: frontend/app.ts\n@@\n-a\n+b\n*** End Patch"
+        done = json.dumps({"success": True, "files_modified": [str(project / "backend" / "src" / "app.ts")]})
+        result = tracker.check_tool_call("patch", {"patch": v4a}, done + "\n\nnote")
+        assert "Backend-specific instructions" in result and "Frontend rules" not in result
 
     def test_workdir_arg(self, project):
         """The workdir argument from terminal tool is checked."""
@@ -467,3 +485,42 @@ class TestHomeWorkingDirGuard:
         tracker = SubdirectoryHintTracker(working_dir=str(project))
         result = tracker.check_tool_call("read_file", {"path": str(sub / "f.py")})
         assert result is not None and "Package rules" in result
+
+
+class TestDirectlyReadHintFile:
+    """A result that shows a hint file whole must not carry the same file again as a hint; anything less
+    must, or the agent works in that folder without its rules."""
+
+    @staticmethod
+    def _read(project, **page):
+        from tools.builtin.files.tool import read_file_tool
+        return read_file_tool(str(project / "backend" / "AGENTS.md"), task_id="hint-echo", **page)
+
+    @pytest.mark.parametrize("note", ["", "\n\n[note about repeated calls]"])
+    def test_reading_the_hint_file_does_not_repeat_it(self, project, note):
+        tracker = SubdirectoryHintTracker(str(project))
+        assert tracker.check_tool_call("read_file", {"path": "backend/AGENTS.md"}, self._read(project) + note) is None
+        # The model holds the content now: a later visit to the directory stays quiet too.
+        assert tracker.check_tool_call("read_file", {"path": "backend/src/main.py"}, "{}") is None
+
+    def test_cat_of_the_hint_file_does_not_repeat_it(self, project):
+        shown = json.dumps({"output": (project / "backend" / "AGENTS.md").read_text(encoding="utf-8"), "exit_code": 0})
+        args = {"command": "cat AGENTS.md", "workdir": str(project / "backend")}
+        assert SubdirectoryHintTracker(str(project)).check_tool_call("terminal", args, shown) is None
+
+    @pytest.mark.parametrize("page,long_tail", [({"limit": 2}, ""), ({}, "\n" + "x" * 5000 + " tail")], ids=["slice", "cut_line"])
+    def test_a_partial_read_still_gets_the_hint(self, project, page, long_tail):
+        rules = project / "backend" / "AGENTS.md"
+        rules.write_text(rules.read_text(encoding="utf-8") + long_tail, encoding="utf-8")
+        hints = SubdirectoryHintTracker(str(project)).check_tool_call(
+            "read_file", {"path": "backend/AGENTS.md", **page}, self._read(project, **page))
+        assert hints and "Use FastAPI" in hints
+
+    @pytest.mark.parametrize("tool,args,result", [
+        ("read_file", {"path": "backend/AGENTS.md"}, {"error": "User declined the call"}),
+        ("terminal", {"command": "cat backend/AGENTS.md", "background": True}, {"output": "started", "session_id": "proc_1"}),
+        ("terminal", {"command": "cat README.md\nwc -l backend/AGENTS.md"}, {"output": "2 backend/AGENTS.md"}),
+    ], ids=["declined", "background", "only_counted"])
+    def test_a_call_that_never_showed_it_still_gets_the_hint(self, project, tool, args, result):
+        hints = SubdirectoryHintTracker(str(project)).check_tool_call(tool, args, json.dumps(result))
+        assert hints and "Use FastAPI" in hints

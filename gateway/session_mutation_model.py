@@ -86,8 +86,10 @@ async def prepare_model(authority, live, payload, prepared):
     from hermes_cli.model_switch import apply_model_selection
     from hermes_cli.config import get_compatible_custom_providers
     old = restore_policy(prepared['snapshot']['receipt']['policy'])
-    config, current = _current_route(authority, live, old)
     reset = is_model_reset(payload)
+    if reset and awaits_first_model(old):
+        return await asyncio.to_thread(_freeze_configured_route, authority, old, prepared)
+    config, current = _current_route(authority, live, old)
     if reset:
         payload = await asyncio.to_thread(_reset_payload, authority, old, current)
         if 'status' in payload:
@@ -115,6 +117,10 @@ async def prepare_model(authority, live, payload, prepared):
         authority, live, payload, prepared['snapshot'], current, result)
     if refusal is not None:
         return refusal
+    from gateway.session_policy_refresh import leave_trial_policy
+    session_id = prepared['snapshot']['receipt']['session_id']
+    # A pick off the trial makes a trial chat an ordinary one, so it holds whatever the default becomes.
+    old = await asyncio.to_thread(leave_trial_policy, authority, session_id, old, result) or old
     frozen = old.config()
     # The committed selection freezes the ONE picked endpoint (its key stays a private secret).
     provider_secrets, retired, moved = ({}, (), {}) if old.follows_profile else _freeze_selected_provider(
@@ -163,6 +169,11 @@ async def prepare_model(authority, live, payload, prepared):
         frozen['model'].update(api_key=None, api_key_from=list(source))
     elif 'api_key' not in frozen['model']:
         frozen['model'].pop('api_key_from', None)
+    from gateway.session_policy import ALIAS_KEY, SESSION_PINS
+    from hermes_cli.model_switch_providers import expand_default_alias
+    (frozen.get(SESSION_PINS) or {}).pop(ALIAS_KEY, None)
+    if expand_default_alias(frozen) is not frozen:  # the picked id is an alias name too: never re-read it as one
+        frozen[SESSION_PINS] = {**(frozen.get(SESSION_PINS) or {}), 'model': True}
     # Creation identity (request_json) remains immutable; runtime selection lives in the policy.
     policy = replace(old, model=result.new_model, config_json=json.dumps(frozen))
     secrets = recover_config_secrets(authority, old) if old.config_secret_ref else {}
@@ -188,7 +199,7 @@ async def prepare_model(authority, live, payload, prepared):
     if key is None or not bound_route_holds(config.get('model'), config, frozen['model'], config):
         policy = replace(policy, credential_ref=None)
         key = None
-    policy = bind_launch_key(authority, prepared['snapshot']['receipt']['session_id'], policy, key,
+    policy = bind_launch_key(authority, session_id, policy, key,
                              config_secrets=secrets)
     return dict(prepared, policy=asdict(policy))
 
@@ -206,15 +217,51 @@ def is_model_reset(payload):
     return True
 
 
+def awaits_first_model(policy):
+    """A frozen session created before its profile had a model, on a request that named no route of its own."""
+    from gateway.session_policy import SURFACES, _without_auto_pick
+    request = _without_auto_pick(json.loads(policy.request_json))
+    return (policy.source in SURFACES and policy.model is None and policy.credential_ref is None
+            and not policy.followed_sections and not policy.ignore_user_config
+            and not {'model', 'provider', 'base_url', 'follow_profile_config'} & set(request))
+
+
+def _freeze_configured_route(authority, old, prepared):
+    """The reset of a session that has no route to switch from: it freezes the profile's configured one as
+    creation would now, each key kept private and bound to the endpoint it is configured for."""
+    from agent.i18n import t
+    from gateway.run import _resolve_gateway_model
+    from gateway.session_local import load_profile_config
+    from gateway.session_persistence import authority_persistence
+    from gateway.session_policy import FOLLOW_MODEL_SECTIONS, _extract_config_secrets, present_sections
+    from gateway.session_policy_refresh import _follow, _rebind
+    profile = load_profile_config(authority_persistence(authority).scope.profile_dir)
+    live = present_sections(json.loads(json.dumps(profile)))
+    if not live.get('model'):
+        raise AuthorityRefusal('invalid_params', field='payload.model', detail=t('cli.model.reset_no_default'))
+    model, frozen, secrets = _resolve_gateway_model(live), json.loads(old.config_json), {}
+    for section in FOLLOW_MODEL_SECTIONS:
+        _follow(frozen, live, section)
+        _extract_config_secrets(frozen.get(section), secrets, (section,))
+    # A block with an endpoint and no provider already routes to ``custom`` there (``profile_route_identity``).
+    frozen['model'].setdefault('provider', 'custom' if frozen['model'].get('base_url') else 'auto')
+    policy = _rebind(authority, prepared['snapshot']['receipt']['session_id'], old,
+                     replace(old, model=model or None, config_json=json.dumps(frozen)), secrets, FOLLOW_MODEL_SECTIONS)
+    return dict(prepared, policy=asdict(policy))
+
+
 def configured_default(authority):
     """``(model, provider)`` the owning profile's config.yaml names now (``auto`` reads as no provider)."""
     from gateway.run import _resolve_gateway_model
     from gateway.session_policy import profile_config
+    from hermes_cli.model_switch_providers import expand_default_alias
     profile = profile_config(authority)
     block = profile.get('model')
     if not block:
         return '', ''
     provider = str(block.get('provider') or '') if isinstance(block, dict) else ''
+    if expand_default_alias(profile) is not profile:
+        provider = ''  # an alias names its own provider
     return _resolve_gateway_model(profile), '' if provider.lower() == 'auto' else provider
 
 
@@ -369,7 +416,7 @@ def _alias_credential(authority, result):
 
 
 def _persisted_selection_context(authority, snapshot, current):
-    from agent.usage_anchor import persisted_anchor_tokens
+    from agent.compaction.context_accounting import persisted_anchor_tokens
     from gateway.session_persistence import authority_persistence
     from hermes_cli.model_selection_guards import SelectionContext
     target = snapshot.get('target') or snapshot['receipt']['session_id']

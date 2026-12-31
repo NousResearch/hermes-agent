@@ -99,6 +99,35 @@ describe('a refreshed chat after a compaction saved kept messages under new row 
   })
 })
 
+describe('two saved lines under one uid', () => {
+  const shared = (first: number) => [
+    { ...reply(first, 'first line'), message_uid: 'shared' },
+    { ...reply(first + 2, 'second line'), message_uid: 'shared' }
+  ]
+  const held = () => toChatMessages([user(1, 'old ask'), reply(2, 'old answer'), user(3, 'ask'), ...shared(4)])
+  const next = [user(30, 'next')]
+
+  it('are both followed to their own new row', () => {
+    const page = toChatMessages([user(3, 'ask'), ...shared(24), ...next])
+
+    expect(lines(graftRefreshedTailOntoBackfill(page, held()))).toEqual([
+      'old ask',
+      'old answer',
+      'ask',
+      'first line',
+      'second line',
+      'next'
+    ])
+  })
+
+  it('leave no gap when the page opens on the second one', () => {
+    const page = toChatMessages([shared(24)[1], ...next])
+
+    // The page stands alone, so scrolling back reads the first line again.
+    expect(graftRefreshedTailOntoBackfill(page, held())).toEqual(page)
+  })
+})
+
 describe('a long reply the page opens inside', () => {
   const window = () =>
     toChatMessages([user(1, 'ask'), reply(2, 'answer'), ...hidden, ...step(4, 'one'), ...step(6, 'two')])

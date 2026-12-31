@@ -16,6 +16,21 @@ function storedRows(messages: ChatMessage[]): { rowId: number; uid: string }[] {
   ])
 }
 
+/** The row ids stored under each uid, in reading order. */
+function rowIdsByUid(rows: { rowId: number; uid: string }[]): Map<string, number[]> {
+  const byUid = new Map<string, number[]>()
+
+  for (const { rowId, uid } of rows) {
+    const ids = byUid.get(uid) ?? []
+
+    if (!ids.includes(rowId)) {
+      byUid.set(uid, [...ids, rowId])
+    }
+  }
+
+  return byUid
+}
+
 /** `receipt` with its row ids as they are now; a missing or null field stays as it is. */
 function movedReceipt(receipt: PersistedTurn, moved: Map<number, number>): PersistedTurn {
   const now = (id: number) => moved.get(id) ?? id
@@ -41,14 +56,15 @@ function movedReceipt(receipt: PersistedTurn, moved: Map<number, number>): Persi
 export function withCurrentRowIds(previous: ChatMessage[], page: ChatMessage[]): ChatMessage[] {
   const rows = storedRows(page)
   const held = new Set(rows.map(row => row.rowId))
-  const byUid = new Map(rows.map(row => [row.uid, row.rowId]))
+  const current = rowIdsByUid(rows)
   const moved = new Map<number, number>()
 
-  for (const { rowId, uid } of storedRows(previous)) {
-    const current = byUid.get(uid)
+  // Damaged history can show several rows under one uid. With one of them off the page none can be told apart.
+  for (const [uid, ids] of rowIdsByUid(storedRows(previous).filter(row => !held.has(row.rowId)))) {
+    const now = current.get(uid)
 
-    if (current !== undefined && !held.has(rowId)) {
-      moved.set(rowId, current)
+    if (now?.length === ids.length) {
+      ids.forEach((id, index) => moved.set(id, now[index]))
     }
   }
 

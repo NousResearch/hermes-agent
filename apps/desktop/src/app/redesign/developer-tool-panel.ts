@@ -342,7 +342,11 @@ function dockPanesInRootPanel(paneIds: readonly string[], activeId: string): voi
 }
 
 const toolsTrappedInSessions = (tree: LayoutNode): string[] =>
-  findGroupOfPane(tree, 'sessions')?.panes.filter(isTool) ?? []
+  // Built-in presets deliberately put files beside sessions (Quad); an unlabelled
+  // tree from before presets was recorded can still hold migration-trapped tools.
+  $activePresetId.get() === 'quad' || $activePresetId.get() === 'demo'
+    ? []
+    : (findGroupOfPane(tree, 'sessions')?.panes.filter(isTool) ?? [])
 
 // The panel's column stands right of the chat: the panel alone, or with tools the user stacked above or
 // below it.

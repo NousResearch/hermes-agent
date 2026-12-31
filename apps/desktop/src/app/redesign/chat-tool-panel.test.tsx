@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, useNavigate } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { DEFAULT_TREE, DEMO_TREE } from '@/app/contrib/layout-presets'
+import { DEFAULT_TREE, DEMO_TREE, QUAD_TREE } from '@/app/contrib/layout-presets'
 import { SimplifiedNavigationSurface } from '@/app/contrib/simplified-navigation-surface'
 import { allPaneIds, findGroupOfPane, group, split } from '@/components/pane-shell/tree/model'
 import {
@@ -11,6 +11,7 @@ import {
   $layoutTree,
   $narrowViewport,
   applyTree,
+  markActivePreset,
   noteActiveTreeGroup
 } from '@/components/pane-shell/tree/store'
 import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
@@ -341,6 +342,49 @@ describe('each chat keeps its own tool panel (redesign)', () => {
     const mainIndex = row.children.findIndex(child => allPaneIds(child).includes('workspace'))
     const filesIndex = row.children.findIndex(child => allPaneIds(child).includes('files'))
     expect(filesIndex).toBeGreaterThan(mainIndex)
+  })
+
+  it.each(['opening a chat', 'widening the window'] as const)(
+    'preserves the built-in Quad preset after %s',
+    trigger => {
+      reset()
+      $shellChoice.set(true)
+      act(() => {
+        $narrowViewport.set(trigger === 'widening the window')
+        applyTree(QUAD_TREE, 'quad')
+      })
+      const before = $layoutTree.get()!
+
+      if (trigger === 'opening a chat') {
+        focus('quad-chat')
+      }
+      stops.push(bindChatToolPanels())
+      if (trigger === 'widening the window') {
+        act(() => $narrowViewport.set(false))
+      }
+
+      expect({
+        preset: $activePresetId.get(),
+        filesGroup: findGroupOfPane($layoutTree.get()!, 'files')?.panes
+      }).toEqual({
+        preset: 'quad',
+        filesGroup: findGroupOfPane(before, 'files')?.panes
+      })
+    }
+  )
+
+  it('still evacuates a tool moved into Sessions on a custom tree', () => {
+    reset()
+    $shellChoice.set(true)
+    act(() => {
+      applyTree(QUAD_TREE, 'quad')
+      markActivePreset('custom')
+      noteActiveTreeGroup(null)
+    })
+    focus('quad-chat')
+    stops.push(bindChatToolPanels())
+
+    expect(findGroupOfPane($layoutTree.get(), 'sessions')?.panes).toEqual(['sessions'])
   })
 
   it('skips automatic evacuation while the borrowed onboarding demo layout is active', () => {

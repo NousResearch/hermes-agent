@@ -352,7 +352,7 @@ def begin_voice_turn_route(agent: Any, messages: list[dict[str, Any]], system_pr
         # Nothing to bind or undo; the finalizer still records what this route accepted.
         agent._voice_turn_unrouted = True
         return system_prompt
-    state: dict[str, Any] = {"reasoning_config": copy.deepcopy(getattr(agent, "reasoning_config", None))}
+    state: dict[str, Any] = {"reasoning_config": getattr(agent, "reasoning_config", None)}  # same object back
     agent._voice_route_state = state
     if target is not None:
         state.update(_capture(agent))

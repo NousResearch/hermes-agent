@@ -279,6 +279,14 @@ export const zhHantAssistant = {
           title: '此聊天的 API 金鑰已變更',
           body: '此聊天開始時使用的 API 金鑰後來已被變更或刪除，因此你的訊息未送出。開啟中的聊天不會自行切換到其他金鑰。請使用「開始新工作階段」以使用目前的金鑰。'
         },
+        local_model_not_found: {
+          title: (_provider, model) => `在這台電腦上找不到 ${model || '該本機模型'}`,
+          body: '它可能已被刪除，或名稱輸入有誤。你的訊息沒有傳送給任何模型。請選擇其他模型。'
+        },
+        local_pick_pending: {
+          title: '尚未完成切換到本機模型',
+          body: '你的訊息沒有傳送給任何模型。請重試以完成切換並依提示確認，或選擇其他模型。'
+        },
         local_runtime_unavailable: {
           title: '無法連線到本機模型伺服器',
           body: '本機模型伺服器尚未執行：它可能仍在啟動中。請稍後重試，或切換到其他模型。',

@@ -775,7 +775,7 @@ def _run_after_agent_ready(
             error_surface=session.get("agent_error_surface") or {"layer": "runtime", "code": "agent_init_failed", "retryable": True})
         settled = _settle_unstarted_turn(sid, session, claim, error=message)  # ty: ignore[unresolved-reference]  # server globals
         _emit("session.info", sid, _session_info(session.get("agent"), session))
-        if settled and claim is not None and claim.reason is not None:  # a Stop while this failure settled
+        if settled:  # a message sent while this failure settled was queued behind it, and no other turn follows
             _drain_after_stop(rid, sid, session)
         return
     if abandoned:

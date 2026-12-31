@@ -132,9 +132,10 @@ def _stash_pending_model_switch(rid, key, value, session, confirmed, parsed):
         if pending_warning is not None:
             return _cfgset_model_ok(rid, key, pending_model, pending_warning, pending_warning, deferred=False)
     # display_*: _session_info shows the user's pick while pending, not the live old model.
-    session["pending_model_switch"] = {
-        "raw": value, "confirm_expensive_model": confirmed,
-        "display_model": pending_model, "display_provider": pending_provider}
+    with _history_lock(session):  # ty: ignore[unresolved-reference]  # server globals; against _drop_replaced_pick
+        session["pending_model_switch"] = {
+            "raw": value, "confirm_expensive_model": confirmed,
+            "display_model": pending_model, "display_provider": pending_provider}
     return _cfgset_model_ok(rid, key, pending_model, deferred=True)
 
 
@@ -164,6 +165,7 @@ def _set_model(rid, params, key, value, session):
     confirmed = bool(params.get("confirm_expensive_model", False))
     if session:
         from hermes_cli.model_switch import parse_model_switch_args
+        from .model_switch import AgentBuildOvertookPick
         sid = params.get("session_id", "")
         parsed_flags = parse_model_switch_args(value)
         # Compute-host sessions ALWAYS defer, busy or idle. Their live agent is in
@@ -199,9 +201,14 @@ def _set_model(rid, params, key, value, session):
             _start_agent_build(sid, session)
             if init_err := _cfgset_await_agent(session, rid):
                 return init_err
-        with _session_profile_runtime_scope(session):
-            result = _apply_model_switch(sid, session, value, confirm_expensive_model=confirmed,
-                                         parsed_flags=parsed_flags)
+            if session.get("running"):  # a turn began on the built agent during the wait
+                return _stash_pending_model_switch(rid, key, value, session, confirmed, parsed_flags)
+        try:
+            with _session_profile_runtime_scope(session):
+                result = _apply_model_switch(sid, session, value, confirm_expensive_model=confirmed,
+                                             parsed_flags=parsed_flags)
+        except AgentBuildOvertookPick:  # nothing was changed: now it is a pick during a build
+            return _set_model(rid, params, key, value, session)
         if failed_agent_init and not result.get("confirm_required"):
             _restart_completed_failed_agent_build(sid, session, failed_ready)
             if init_err := _cfgset_await_agent(session, rid):

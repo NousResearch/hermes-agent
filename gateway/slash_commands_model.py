@@ -123,7 +123,8 @@ class _ModelSwitchContext:
         """A session /model override supersedes the configured route."""
         if override:
             self.current_model = override.get("model", self.current_model)
-            self.current_provider = override.get("provider", self.current_provider)
+            from hermes_cli.runtime_provider_custom import configured_custom
+            self.current_provider = configured_custom(override.get("provider", self.current_provider), override.get("route_origin"))
             self.route_provider = override.get("provider", self.route_provider)
             self.current_base_url = override.get("base_url", self.current_base_url)
             # A key belongs to the address it came with: never the previous route's key on this one's.
@@ -257,6 +258,7 @@ class GatewayModelCommandsMixin:
         cleanup failed (the switch then stays a session override), else ``None``.
         """
         from hermes_cli.model_switch import format_model_for_display
+        from hermes_cli.runtime_provider_custom import route_origin
 
         # Persist the new model to the session DB so the dashboard shows the updated model (#34850).
         _store = getattr(self, "persistence", None)
@@ -288,6 +290,7 @@ class GatewayModelCommandsMixin:
         self._session_model_overrides[ctx.session_key] = {
             "model": result.new_model, "provider": result.target_provider, "api_key": result.api_key,
             "base_url": result.base_url, "api_mode": result.api_mode,
+            "route_origin": route_origin(result.target_provider, result.target_provider, result.base_url),
             # Catalog alias names carry no credential authority; only a direct alias endpoint does.
             "owns_credentials": result.alias_endpoint_applied,
             "request_overrides": dict(result.request_overrides or {}),
@@ -569,7 +572,7 @@ class GatewayModelCommandsMixin:
                 saved = store.get_model_override(session_key) if store is not None else None
                 if not isinstance(saved, dict):
                     return {}
-                pick = {key: saved.get(key) or "" for key in ("model", "provider", "base_url")}
+                pick = {key: saved.get(key) or "" for key in ("model", "provider", "base_url", "route_origin")}
                 if is_foreign_provider_endpoint(pick["provider"], pick["base_url"]):
                     pick["base_url"] = ""  # as ``_rehydrate_session_model_override`` drops it
             if pick.get("api_key"):

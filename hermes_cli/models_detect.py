@@ -187,11 +187,16 @@ def saved_provider_is_gone(provider: str, base_url: Optional[str] = None) -> boo
     login or key it needs. Read-only: a stored login that expired counts as present, since only its next
     use renews it."""
     from hermes_cli.auth import PROVIDER_REGISTRY, resolve_api_key_provider_credentials
+    from hermes_cli.providers import LLAMACPP_ALIASES
     from hermes_cli.runtime_provider_custom import has_named_custom_provider, is_routable_provider
 
     pid = (provider or "").strip().lower()
+    if pid in LLAMACPP_ALIASES and not has_named_custom_provider(provider):
+        return False  # with the local server off the chat's messages wait for it, never on the default route
+    if pid == "custom" and base_url:
+        return False  # an address of its own, whatever ``providers.custom`` is
     if _is_custom_alias(pid) and not has_named_custom_provider(provider):
-        return not (configured_route(pid)["base_url"] or (pid == "custom" and base_url))
+        return not configured_route(pid)["base_url"]
     if not is_routable_provider(provider):
         return True
     row = PROVIDER_REGISTRY.get(pid)

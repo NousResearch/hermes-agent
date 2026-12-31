@@ -938,7 +938,7 @@ async def admit_managed(authority, ref, row, policy):
         result = workspace_unavailable_result(policy)
         authority.pending_results[row['admission_id']] = {'result': result, 'usage': {}}
         return result['final_response']
-    result = _unsupported_command_result(row)
+    result = _unsupported_command_result(row) or await _held_for_local_result(authority, ref, row)
     if result is not None:
         authority.pending_results[row['admission_id']] = {'result': result, 'usage': {}}
         return result['final_response']
@@ -966,6 +966,24 @@ def _unsupported_command_result(row):
     from agent.turn_failure_copy import stamp_failure
     return stamp_failure({'final_response': text, 'messages': [], 'api_calls': 0, 'tools': [],
                           'failed': True, 'completed': False, 'error': text}, 'command_unavailable', False)
+
+
+async def _held_for_local_result(authority, ref, row):
+    """The never-run result while a pick of the local model waits (``session_deferred_pick._hold_for_local``), else
+    None: the worker only knows the committed route. The message stays on screen, out of the model's history."""
+    held = getattr(authority.sessions[ref.session_id], 'local_pick', None)
+    if held is None:
+        return None
+    from agent.turn_failure_copy import stamp_failure
+    from gateway.run_turn_runner import _resolution_failure_identity
+    error, target = held[1], await asyncio.to_thread(authority.physical_target, ref)
+    if _automation_kind(row) is None:
+        await authority.runner._hmwa_store_unrun_message(target, {
+            'role': 'user', 'content': row['payload'].get('text'), 'timestamp': time.time(),
+            'message_id': row['admission_id']}, str(error), stopped=True)
+    return stamp_failure({'final_response': f'⚠️ {error}', 'messages': [], 'failed': True, 'completed': False,
+                          'error': str(error), **_resolution_failure_identity(error, None, authority.runner)},
+                         error.error_code, error.retryable)
 
 
 async def _finalize_managed_refusal(authority, session_id, accepted):

@@ -740,11 +740,6 @@ def test_delete_task_removes_task_and_cascades(kanban_home):
 
 
 
-
-
-
-
-
 def test_worktree_workspace_explicit_target_materializes_linked_worktree(kanban_home, tmp_path):
     repo = tmp_path / "repo"
     _init_git_repo(repo)
@@ -783,14 +778,8 @@ def test_worktree_workspace_explicit_target_materializes_linked_worktree(kanban_
         capture_output=True,
         text=True,
     ).stdout
-    # ``git worktree list`` prints the path the linked worktree stored, which can be a
-    # different spelling of ``target`` (symlinked /private on macOS); compare resolved paths.
-    worktree_entries = {
-        Path(line.removeprefix("worktree ")).resolve()
-        for line in listed.splitlines()
-        if line.startswith("worktree ")
-    }
-    assert target.resolve() in worktree_entries
+    # the listed path can be another spelling of ``target`` (symlinked /private); compare resolved paths
+    assert target.resolve() in {Path(w.removeprefix("worktree ")).resolve() for w in listed.splitlines() if w.startswith("worktree ")}
     assert f"branch refs/heads/{branch}" in listed
 
 

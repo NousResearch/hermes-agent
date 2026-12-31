@@ -688,7 +688,7 @@ class TestStopProfileGateway:
 
     @pytest.mark.platforms("windows")
     def test_windows_stop_profile_gateway_keeps_pid_file_when_process_still_running(self, monkeypatch):
-        import hermes_cli.gateway_windows as gateway_windows
+        from hermes_cli import gateway_windows
 
         pid = 12345
         calls = {"force": None, "remove": 0, "reap": None}

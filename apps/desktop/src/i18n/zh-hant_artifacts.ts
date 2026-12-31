@@ -132,10 +132,14 @@ export const zhHantArtifacts = {
       siteSignInSubmit: '登入',
       siteSignInPopup: '請求來自此頁面開啟的視窗。',
       leaveTitle: '離開此頁面？',
+      commentsAdded: (count, chat) =>
+        `已將 ${count} 則批註新增到「${chat}」`,
       leaveAsk: {
         back: '返回可能會遺失你在此頁面上輸入的內容。',
+        chat: '刪除此對話會關閉其頁面，可能會遺失你輸入的內容。',
         close: '關閉此分頁可能會遺失你在此頁面上輸入的內容。',
         forward: '前進可能會遺失你在此頁面上輸入的內容。',
+        move: '頁面會在另一個視窗中重新載入，可能會遺失你輸入的內容。',
         open: address => `開啟 ${address} 可能會遺失你在此頁面上輸入的內容。`,
         reload: '重新載入可能會遺失你在此頁面上輸入的內容。'
       },

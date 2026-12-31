@@ -23,7 +23,8 @@ const LINK_MS = 5_000
 export const LEAVE_MS = 2_000
 
 export type GuestCommand = 'back' | 'forward' | 'reload'
-export type LeaveKind = 'close' | 'open' | GuestCommand
+/** `move`: into or out of a window of its own, where the page loads anew. */
+export type LeaveKind = 'close' | 'move' | 'open' | GuestCommand
 
 export interface PreviewLeaveEvent {
   /** What was announced: by the window, or by a gesture main ran in the page itself. */
@@ -175,12 +176,14 @@ const isSameEntry = (a: NavigationEntry, b: NavigationEntry) => a.url === b.url 
 function announce(guest: WebContents, leaving: Leaving, { kind, question, url }: PreviewNavigationNotice): void {
   const isAnswer = question !== undefined && question >= leaving.oldest
   leaving.allowedUntil = 0
-  // Something newer is done with the page: no earlier question may send it away any more.
-  leaving.oldest = nextQuestion + 1
 
+  // The agent did something in the page: the user can still answer the question that is on screen.
   if (kind === 'none') {
     return
   }
+
+  // The page is sent somewhere else: no earlier question may send it away any more.
+  leaving.oldest = nextQuestion + 1
 
   const history = guest.navigationHistory
   const isStep = kind === 'back' || kind === 'forward'
@@ -215,6 +218,22 @@ export function announcePreviewNavigation(
   if (guest && leaving) {
     announce(guest, leaving, notice)
   }
+}
+
+/** Ask in `guest`'s own window whether it may close. */
+export function askToMove(guest: WebContents): void {
+  const { hostWebContents: owner, id: webContentsId } = guest
+
+  if (owner && !owner.isDestroyed()) {
+    owner.send(PREVIEW_LEAVE_CHANNEL, { command: 'move', question: ++nextQuestion, webContentsId } satisfies PreviewLeaveEvent)
+  }
+}
+
+/** The user said Leave to that a moment ago. */
+export function mayMove(guest: WebContents): boolean {
+  const leaving = leavingByGuest.get(guest)
+
+  return leaving?.command === 'move' && Date.now() < leaving.allowedUntil
 }
 
 /** Leave, on a Back or Forward: to the entry it was for, wherever the page has moved since. False when

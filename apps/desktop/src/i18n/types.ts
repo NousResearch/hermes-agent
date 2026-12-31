@@ -4246,10 +4246,13 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       siteSignInSubmit: string
       siteSignInPopup: string
       leaveTitle: string
+      commentsAdded: (count: number, chat: string) => string
       leaveAsk: {
         back: string
+        chat: string
         close: string
         forward: string
+        move: string
         open: (address: string) => string
         reload: string
       }

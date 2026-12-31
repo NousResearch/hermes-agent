@@ -497,6 +497,7 @@ import { registerPreviewGuestIpc } from './preview-guest-ipc'
 import { commandFocusedGuest } from './preview-guest-offscreen'
 import { focusedAppWindow, installPreviewGuestPopups } from './preview-guest-popups'
 import { applyPreviewGuestAttachPrefs } from './preview-guest-throttle'
+import { guardBrowserWindowClose } from './preview-guest-unsaved'
 import { installPreviewPageZoom, reassertPageZooms } from './preview-page-zoom'
 import { PreviewReachPool } from './preview-reach'
 import { registerPreviewSignins, runSigninExport } from './preview-signins'
@@ -565,10 +566,10 @@ import {
   backendOwnedByApp,
   mergeActiveWork,
   normalizeActiveWork,
-  quitPromptFor,
   shouldGuardWindowClose,
   type UnsavedEditsAction
 } from './quit-guard'
+import { createQuitHold } from './quit-hold'
 import {
   backendQuitNeedsWait,
   backendTeardownOptions,
@@ -685,7 +686,7 @@ import {
 } from './translucency'
 import { tryReadUiPreferences, uiPreferencesPath, uiPreferencesRoot } from './ui-preferences'
 import { registerMachineUiPreferences } from './ui-preferences-ipc'
-import { confirmQuit, confirmUpdateDiscardsUnsaved, installUnsavedEditsUnloadGuard, revealUnsavedWindow } from './unsaved-edits-guard'
+import { confirmUpdateDiscardsUnsaved, installUnsavedEditsUnloadGuard, revealUnsavedWindow } from './unsaved-edits-guard'
 import {
   UPDATE_HANDOFF_DWELL_MS,
   UPDATE_WAIT_POLL_MS,
@@ -3524,12 +3525,6 @@ async function restoreBundledBackend(mode?: 'store-rollback'): Promise<void> {
 // set, window-all-closed calls app.quit() on every platform so the process
 // actually dies and the hand-off script can proceed immediately.
 let isQuittingForHandoff = false
-
-// Quit-guard latches: one while the confirmation is on screen (a second
-// Cmd-Q must not stack dialogs), one after the user has said "quit anyway"
-// (the app.quit() that follows re-enters before-quit and must pass through).
-let quitPromptOpen = false
-let quitConfirmedWithActiveWork = false
 
 // Resolve the staged updater binary the desktop may hand an update to. On
 // Windows that binary owns ALL repo mutation — running `hermes update` +
@@ -11074,6 +11069,7 @@ function spawnBrowserWindow(tabId) {
   })
 
   minimizeToTray.registerWindow(win)
+  guardBrowserWindowClose(win, quitHold.isSettled)
   win.on('closed', () => {
     notifyBrowserPopoutClosed(tabId)
     // Deferred: browserWindows' own self-delete 'closed' listener is attached
@@ -16283,7 +16279,7 @@ app.whenReady().then(async () => {
       rememberLog(`[quit] the desktop session is ending (${reason})`)
       // Windows ends the process without a quit, so the buffered line would be lost.
       flushDesktopLogBufferSync()
-      quitConfirmedWithActiveWork = true
+      quitHold.confirm()
     }
   })
   const launchGuards = await runBundleLaunchGuards({
@@ -16543,63 +16539,39 @@ function quitStopsBackendWork(): boolean {
   return backendOwnedByApp({ ownedBackendCount, primaryRouteKind, primarySshAttached })
 }
 
-// Ask before a quit kills a turn in flight. True when the quit was intercepted
-// and the confirmation is on screen; the confirm button re-enters before-quit with
-// the latch set and falls straight through to the teardown below.
-function heldQuitForActiveWork(event: Electron.Event): boolean {
-  if (SKIP_QUIT_CONFIRM || quitConfirmedWithActiveWork || isQuittingForHandoff) {
-    return false
-  }
+// Ask before a quit kills a turn in flight, or takes a page with unsaved text (quit-hold.ts).
+const quitHold = createQuitHold({
+  mustGo: () => SKIP_QUIT_CONFIRM || isQuittingForHandoff || quitInProgress,
+  ownsBackend: quitStopsBackendWork,
+  parent: () => {
+    // A tray quit with live work still needs the ordinary visible confirmation.
+    if (minimizeToTray.status().available) {
+      minimizeToTray.restore()
+    }
 
-  if (quitPromptOpen) {
-    event.preventDefault()
-
-    return true
-  }
-
+    // A hidden aux window must never parent the quit prompt: the dialog would
+    // be invisible and the held quit unanswerable (#116376 §E).
+    return focusedAppWindow() ?? BrowserWindow.getAllWindows().find(window => window.isVisible()) ?? unsavedEditsWindow()
+  },
+  prompts: dialog,
+  quit: () => app.quit(),
   // The per-webContents map can read empty at quit time even though a turn
   // is live (a stream can reload its webContents mid-turn, dropping the entry
   // before the guard runs), so merge in the cache across every window.
-  const work = mergeActiveWork([...activeWorkByWebContents.values(), activeWorkCache.current()])
-
-  const prompt = quitPromptFor(work, isQuittingForHandoff, quitStopsBackendWork())
-
-  // A tray quit with live work still needs the ordinary visible confirmation.
-  if (prompt && minimizeToTray.status().available) {
-    minimizeToTray.restore()
-  }
-
-  // A hidden aux window must never parent the quit prompt: the dialog would
-  // be invisible and the held quit unanswerable (#116376 §E).
-  const parent = focusedAppWindow() ?? BrowserWindow.getAllWindows().find(window => window.isVisible()) ?? unsavedEditsWindow()
-
-  if (!prompt || !parent || parent.isDestroyed()) {
-    return false
-  }
-
-  event.preventDefault()
-  quitPromptOpen = true
-
-  void confirmQuit(prompt, parent, dialog, Boolean(work.unsavedFiles)).then(confirmed => {
-    quitPromptOpen = false
-
-    if (confirmed) {
-      quitConfirmedWithActiveWork = true
-      app.quit()
-    }
-  })
-
-  return true
-}
+  work: () => mergeActiveWork([...activeWorkByWebContents.values(), activeWorkCache.current()])
+})
 
 // Intercept the close of the LAST chat window while the window and its
 // active-work report are still alive. On Windows/Linux the primary quit
 // gesture is the title-bar close button: closing the final window destroys
 // its webContents (clearing the active-work map) BEFORE window-all-closed
-// reactively calls app.quit() — by the time before-quit runs, heldQuitForActiveWork
+// reactively calls app.quit() — by the time before-quit runs, quitHold
 // finds nothing and the app exits silently (#96139). Running the same guard
 // here, on the close event itself, catches it in time; "Quit Anyway" re-enters
 // before-quit with the latch set and falls through.
+// Browser pages count only where this close ends the app: a popped-out Browser window keeps it running.
+const endsWithChatWindow = () => browserWindows.size === 0 && quitHold.hasPages()
+
 function registerChatWindow(window: BrowserWindow) {
   chatWindows.add(window)
   window.on('close', (event: Electron.Event) => {
@@ -16612,11 +16584,11 @@ function registerChatWindow(window: BrowserWindow) {
 
     const work = mergeActiveWork(activeWorkByWebContents.values())
 
-    if (!shouldGuardWindowClose(work, isQuittingForHandoff, IS_MAC, hasOtherChatWindows(window))) {
+    if (!shouldGuardWindowClose({ ...work, unsavedPages: endsWithChatWindow() ? [''] : [] }, isQuittingForHandoff, IS_MAC, hasOtherChatWindows(window))) {
       return
     }
 
-    heldQuitForActiveWork(event)
+    quitHold.hold(event)
   })
   window.once('closed', () => {
     chatWindows.delete(window)
@@ -16647,7 +16619,7 @@ app.on('before-quit', event => {
   // Runs ahead of every teardown below, so "Keep Running" leaves the app
   // exactly as it was: a held quit is not a quit in progress, and the
   // overlay-suppression latch must not leak into the next close (#130810).
-  if (heldQuitForActiveWork(event)) {
+  if (quitHold.hold(event)) {
     appQuitting = false
     quitInProgress = false
 

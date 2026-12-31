@@ -17,10 +17,14 @@ export const frPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   siteSignInSubmit: 'Se connecter',
   siteSignInPopup: 'La demande vient de la fenêtre ouverte par cette page.',
   leaveTitle: 'Quitter cette page ?',
+  commentsAdded: (count, chat) =>
+    count === 1 ? `Commentaire ajouté à « ${chat} »` : `${count} commentaires ajoutés à « ${chat} »`,
   leaveAsk: {
     back: 'Revenir en arrière peut faire perdre ce que vous avez saisi sur cette page.',
+    chat: 'Supprimer ce chat ferme sa page, ce qui peut faire perdre ce que vous y avez saisi.',
     close: 'Fermer cet onglet peut faire perdre ce que vous avez saisi sur cette page.',
     forward: 'Avancer peut faire perdre ce que vous avez saisi sur cette page.',
+    move: 'La page se recharge dans l’autre fenêtre, ce qui peut faire perdre ce que vous y avez saisi.',
     open: address => `Ouvrir ${address} peut faire perdre ce que vous avez saisi sur cette page.`,
     reload: 'Recharger peut faire perdre ce que vous avez saisi sur cette page.'
   },

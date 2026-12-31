@@ -227,6 +227,30 @@ def test_the_backend_outlives_its_handles_and_closes_with_the_process(provider):
     assert len(provider().BUILT) == 2
 
 
+def test_provider_close_failure_does_not_leave_local_stores_open(host, install, monkeypatch, tmp_path):
+    local = ProfileScope(tmp_path / "local", "default")
+    local.home.mkdir()
+    remote = _by_scope
+
+    def resolve(profile=None, *, home=None):
+        return local if current_scope() is None else remote(profile, home=home)
+
+    def fail_close():
+        raise RuntimeError("provider close failed")
+
+    monkeypatch.setattr(sys.modules[__name__], "_by_scope", resolve)
+    module = install("remote-store")
+    host(_REMOTE)
+    with assembly.open_persistence(assembly.profile_scope(), eager=True) as kept:
+        kept.state_meta.set("key", "local")
+        with bound("t1", "a1"):
+            seed("first")
+        monkeypatch.setattr(sys.modules[module].BUILT[0], "close", fail_close)
+        with pytest.raises(RuntimeError, match="provider close failed"):
+            assembly.close_all_stores()
+        assert assembly.close_all_stores() == 0
+
+
 def test_first_uses_that_race_assemble_one_backend(provider):
     ready = threading.Barrier(8)
 
@@ -477,6 +501,9 @@ sys.addaudithook(lambda event, args: read.add(str(args[0])) if event == "open" a
 for step in steps.split():
     if step != "pin":
         set_multiplex_active(step == "multiplex")
+    elif pin == "environment":
+        pin_process_hermes_home("$HERMES_HOME")
+        os.environ["HERMES_HOME"] = planted
     elif pin != "unpinned":
         pin_process_hermes_home({"pinned": launch, "empty": "", "blank": " \\t", "empty path": Path("")}[pin])
 agent = ProfileScope(profile_dir=None, name="default", store_key="k")
@@ -494,7 +521,7 @@ print(json.dumps([answer, sorted(name for name in sys.modules if name.startswith
 
 
 @pytest.mark.parametrize("steps", ["pin", "pin multiplex", "multiplex pin", "pin multiplex single", "multiplex pin single"])
-@pytest.mark.parametrize("pin", ["pinned", "unpinned", "empty", "blank", "empty path"])
+@pytest.mark.parametrize("pin", ["pinned", "unpinned", "empty", "blank", "empty path", "environment"])
 def test_a_real_host_process_opens_the_pinned_choice_or_nothing(install, tmp_path, pin, steps):
     """A process of its own: no fixture stands between the entry point, the pin and the eager open. The home in its
     environment and its working directory both name an installed provider, which only a pin of that home may choose.

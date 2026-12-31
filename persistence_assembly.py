@@ -807,4 +807,8 @@ def close_all_stores() -> int:
     The host's own call: it asks no scope resolver, so it works with no activity bound."""
     from persistence.sqlite import _registry
 
-    return _folderless.close() + _registry.close_all()
+    try:
+        remote = _folderless.close()
+    finally:
+        local = _registry.close_all()
+    return remote + local

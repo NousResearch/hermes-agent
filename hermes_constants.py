@@ -309,7 +309,7 @@ def get_process_hermes_home() -> Path:
 
 
 class ProcessHomePin(NamedTuple):
-    """One pin of the process's own home. ``by_host`` is False for the home Hermes froze for routing itself."""
+    """One launch home. ``by_host`` marks a literal host choice, not a routing default or expanded path."""
     path: str
     by_host: bool
 
@@ -334,7 +334,14 @@ def pin_process_hermes_home(path: str | Path | None) -> None:
     served profile. Hosts that never mutate ``HERMES_HOME`` need not call this (no-op).
     """
     global _PINNED_PROCESS_HERMES_HOME
-    _PINNED_PROCESS_HERMES_HOME = None if path is None else ProcessHomePin(str(path), by_host=True)
+    raw = str(path) if path is not None else ""
+    if not raw.strip():
+        _PINNED_PROCESS_HERMES_HOME = None
+        return
+    # Routing accepts shell-style paths, but expand once, before a host can mirror a served profile.
+    # Only an explicit, literal path is also a host choice for provider configuration.
+    expanded = os.path.expanduser(os.path.expandvars(raw))
+    _PINNED_PROCESS_HERMES_HOME = ProcessHomePin(expanded, by_host=expanded == raw) if expanded.strip() else None
 
 
 def freeze_routing_home() -> ProcessHomePin | None:
@@ -357,7 +364,7 @@ def release_routing_home(frozen: ProcessHomePin | None) -> None:
 
 
 def _pinned_home(pin: ProcessHomePin | None) -> Path | None:
-    return _expand_hermes_home(pin.path) if pin is not None and pin.path.strip() else None
+    return Path(pin.path) if pin is not None else None
 
 
 def pinned_process_hermes_home() -> Path | None:

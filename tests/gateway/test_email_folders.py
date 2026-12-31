@@ -1,4 +1,4 @@
-"""Email adapter INBOX → Working → Done folder lifecycle (working_folder / done_folder)."""
+"""Email adapter folder lifecycle: INBOX → Working → Done / Failed, rejected senders → Rejected."""
 
 import imaplib
 import os
@@ -8,11 +8,7 @@ from unittest.mock import MagicMock, patch
 
 
 class TestFolderLifecycle(unittest.TestCase):
-    """Tests for the INBOX → Working → Done two-stage folder lifecycle."""
-
-    # ------------------------------------------------------------------
-    # Helper: build a minimal EmailAdapter with controlled folder settings
-    # ------------------------------------------------------------------
+    """Folder settings, IMAP moves, the Working stage and dispatch routing."""
 
     def _make_adapter(self, extra=None, env=None):
         """Build an EmailAdapter.
@@ -45,10 +41,6 @@ class TestFolderLifecycle(unittest.TestCase):
         msg["Subject"] = subject
         msg["Message-ID"] = message_id
         return msg.as_bytes()
-
-    # ------------------------------------------------------------------
-    # Static helpers
-    # ------------------------------------------------------------------
 
     def test_imap_move_uses_uid_move_when_available(self):
         """_imap_move should call UID MOVE and NOT fall back to COPY when MOVE works."""
@@ -198,7 +190,7 @@ class TestFolderLifecycle(unittest.TestCase):
 
         # Should not raise
         adapter._ensure_folder(mock_imap, "Hermes_Working")
-        mock_imap.create.assert_called_once_with("Hermes_Working")
+        mock_imap.create.assert_called_once_with('"Hermes_Working"')
 
     def test_ensure_folder_warns_once_per_folder(self):
         """A CREATE failure warns the operator once, then drops to debug."""
@@ -223,10 +215,51 @@ class TestFolderLifecycle(unittest.TestCase):
 
         mock_imap = MagicMock()
         mock_imap.create.return_value = ("NO", [b"Mailbox already exists"])
+        mock_imap.status.return_value = ("OK", [b""])
 
-        with self.assertLogs("plugins.platforms.email.adapter", level="DEBUG") as logs:
+        with self.assertNoLogs("plugins.platforms.email.adapter", level="WARNING"):
             adapter._ensure_folder(mock_imap, "Hermes_Done")
-        self.assertFalse([line for line in logs.output if line.startswith("WARNING")])
+
+    def test_ensure_folder_warns_when_the_server_rejects_create(self):
+        adapter = self._make_adapter()
+        imap = MagicMock()
+        imap.create.return_value = ("NO", [b"permission denied"])
+        imap.status.return_value = ("NO", [b"no such mailbox"])
+        with self.assertLogs("plugins.platforms.email.adapter", level="WARNING") as logs:
+            adapter._ensure_folder(imap, "Hermes Done")
+        self.assertIn("permission denied", logs.output[0])
+        imap.status.assert_called_once_with('"Hermes Done"', "(UIDVALIDITY)")
+
+    def test_folder_names_with_spaces_are_quoted(self):
+        adapter = self._make_adapter({"done_folder": " Hermes Done "})
+        imap = MagicMock()
+        imap.select.return_value = ("OK", [b"1"])
+        imap.uid.side_effect = lambda command, *args: ("OK", [b"3"])
+        with patch.object(adapter, "_finalize_imap", return_value=imap):
+            adapter._finalize_message("<m@t>", "My Working")
+        imap.select.assert_called_once_with('"My Working"')
+        self.assertEqual(imap.uid.call_args_list[-1].args, ("MOVE", b"3", '"Hermes Done"'))
+
+    def test_failed_select_leaves_the_mail_in_place(self):
+        adapter = self._make_adapter({"done_folder": "Hermes_Done"})
+        imap = MagicMock()
+        imap.select.return_value = ("NO", [b"no such mailbox"])
+        with patch.object(adapter, "_finalize_imap", return_value=imap), \
+                self.assertLogs("plugins.platforms.email.adapter", level="WARNING"):
+            adapter._finalize_message("<m@t>", "Hermes_Working")
+        imap.uid.assert_not_called()
+
+    def test_non_string_folder_is_unset(self):
+        with self.assertLogs("plugins.platforms.email.adapter", level="WARNING") as logs:
+            adapter = self._make_adapter({"done_folder": True, "failed_folder": 5})
+        self.assertEqual((adapter._done_folder, adapter._failed_folder), ("", "Hermes_Failed"))
+        self.assertTrue(any("done_folder" in line and "bool" in line for line in logs.output))
+
+    def test_folders_without_done_folder_warn_once(self):
+        with self.assertLogs("plugins.platforms.email.adapter", level="WARNING") as logs:
+            self._make_adapter({"working_folder": "W"})
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("working_folder", logs.output[0])
 
     def test_ensure_folder_skips_empty_name(self):
         """_ensure_folder must do nothing when name is empty."""
@@ -235,10 +268,6 @@ class TestFolderLifecycle(unittest.TestCase):
         mock_imap = MagicMock()
         adapter._ensure_folder(mock_imap, "")
         mock_imap.create.assert_not_called()
-
-    # ------------------------------------------------------------------
-    # Finalize connection reuse
-    # ------------------------------------------------------------------
 
     def test_finalize_reuses_one_connection(self):
         """Finalizing a batch must not reconnect per message."""
@@ -250,6 +279,7 @@ class TestFolderLifecycle(unittest.TestCase):
         mock_imap = MagicMock()
         mock_imap.capabilities = ("IMAP4REV1", "UIDPLUS")
         mock_imap.noop.return_value = ("OK", [b"NOOP completed"])
+        mock_imap.select.return_value = ("OK", [b"1"])
 
         def uid_handler(command, *args):
             if command == "SEARCH":
@@ -281,6 +311,7 @@ class TestFolderLifecycle(unittest.TestCase):
         live = MagicMock()
         live.capabilities = ("IMAP4REV1", "UIDPLUS")
         live.noop.return_value = ("OK", [b"NOOP completed"])
+        live.select.return_value = ("OK", [b"1"])
         live.uid.side_effect = lambda command, *a: (
             ("OK", [b"3"]) if command == "SEARCH" else ("OK", [b"1"])
         )
@@ -289,7 +320,7 @@ class TestFolderLifecycle(unittest.TestCase):
             adapter._finalize_message("<m@test.com>", "Hermes_Working")
 
         self.assertEqual(ctor.call_count, 2)
-        live.select.assert_called_once_with("Hermes_Working")
+        live.select.assert_called_once_with('"Hermes_Working"')
 
     def test_disconnect_closes_finalize_connection(self):
         """disconnect() releases the cached handle so no socket is left behind."""
@@ -307,10 +338,6 @@ class TestFolderLifecycle(unittest.TestCase):
 
         self.assertIsNone(adapter._finalize_conn)
         mock_imap.logout.assert_called_once()
-
-    # ------------------------------------------------------------------
-    # _fetch_new_messages: Working-folder move
-    # ------------------------------------------------------------------
 
     def test_fetch_moves_to_working_when_configured(self):
         """_fetch_new_messages should MOVE mail to Hermes_Working and set source_folder."""
@@ -342,7 +369,7 @@ class TestFolderLifecycle(unittest.TestCase):
         # Verify a MOVE to Hermes_Working was issued
         move_calls = [c for c in mock_imap.uid.call_args_list if c.args[0] == "MOVE"]
         self.assertTrue(move_calls, "Expected UID MOVE to be called")
-        self.assertEqual(move_calls[0].args[2], "Hermes_Working")
+        self.assertEqual(move_calls[0].args[2], '"Hermes_Working"')
 
     def test_fetch_skips_move_when_working_empty(self):
         """_fetch_new_messages should NOT issue any MOVE when working_folder is empty."""
@@ -459,7 +486,7 @@ class TestFolderLifecycle(unittest.TestCase):
     def test_fetch_rejected_uid_goes_to_rejected_without_body_fetch(self):
         """A UID the pre-fetch gate rejects is moved INBOX → Rejected (UID still
         valid there), never RFC822-fetched and never returned for dispatch;
-        with done_folder='' it only gets \\Seen, as upstream does."""
+        with done_folder='' it only gets \\Seen."""
         for done_folder, expect_move in (("Hermes_Done", True), ("", False)):
             with self.subTest(done_folder=done_folder):
                 adapter = self._make_adapter({
@@ -494,21 +521,9 @@ class TestFolderLifecycle(unittest.TestCase):
                 if expect_move:
                     self.assertEqual(len(move_calls), 1)
                     self.assertEqual(move_calls[0].args[1], b"15")
-                    self.assertEqual(move_calls[0].args[2], "Hermes_Rejected")
+                    self.assertEqual(move_calls[0].args[2], '"Hermes_Rejected"')
                 else:
                     self.assertEqual(move_calls, [], "No move when done_folder is empty")
-
-    # ------------------------------------------------------------------
-    # _finalize_message
-    # ------------------------------------------------------------------
-
-    def test_finalize_noop_when_done_empty(self):
-        """_finalize_message must do nothing when done_folder is empty."""
-        adapter = self._make_adapter({"done_folder": ""})
-
-        with patch("imaplib.IMAP4_SSL") as mock_cls:
-            adapter._finalize_message("<msg@test.com>", "Hermes_Working")
-            mock_cls.assert_not_called()
 
     def test_finalize_noop_when_already_in_done(self):
         """_finalize_message must do nothing when source_folder == _done_folder."""
@@ -526,6 +541,7 @@ class TestFolderLifecycle(unittest.TestCase):
         })
 
         mock_imap = MagicMock()
+        mock_imap.select.return_value = ("OK", [b"1"])
 
         def uid_handler(command, *args):
             if command == "SEARCH":
@@ -539,16 +555,12 @@ class TestFolderLifecycle(unittest.TestCase):
         with patch("imaplib.IMAP4_SSL", return_value=mock_imap):
             adapter._finalize_message("<msg@test.com>", "Hermes_Working")
 
-        mock_imap.select.assert_called_once_with("Hermes_Working")
+        mock_imap.select.assert_called_once_with('"Hermes_Working"')
         search_calls = [c for c in mock_imap.uid.call_args_list if c.args[0] == "SEARCH"]
         self.assertTrue(search_calls)
         move_calls = [c for c in mock_imap.uid.call_args_list if c.args[0] == "MOVE"]
         self.assertTrue(move_calls)
-        self.assertEqual(move_calls[0].args[2], "Hermes_Done")
-
-    # ------------------------------------------------------------------
-    # Opt-in, delivery locators, IMAP status checks
-    # ------------------------------------------------------------------
+        self.assertEqual(move_calls[0].args[2], '"Hermes_Done"')
 
     def test_lifecycle_is_off_unless_done_folder_is_set(self):
         adapter = self._make_adapter()
@@ -592,7 +604,9 @@ class TestFolderLifecycle(unittest.TestCase):
         import plugins.platforms.email.adapter as mod
         adapter = self._make_adapter({"done_folder": "Hermes_Done"})
         for state in ("partial", "failed"):
-            with patch.object(adapter, "_finalize_imap", return_value=MagicMock()), \
+            imap = MagicMock()
+            imap.select.return_value = ("OK", [b"1"])
+            with patch.object(adapter, "_finalize_imap", return_value=imap), \
                     patch.object(adapter, "_search_message_id", return_value=[b"3"]), \
                     patch.object(adapter, "_imap_move", return_value=mod._Move(state)), \
                     self.assertLogs(mod.logger, level="INFO") as logs:
@@ -605,6 +619,7 @@ class TestFolderLifecycle(unittest.TestCase):
         adapter = self._make_adapter({"done_folder": "Hermes_Done"})
         imap = MagicMock()
         imap.response.side_effect = self._responses(UIDVALIDITY=b"1")
+        imap.select.return_value = ("OK", [b"1"])
         with patch.object(adapter, "_finalize_imap", return_value=imap), \
                 patch.object(adapter, "_search_message_id", return_value=uids), \
                 patch.object(adapter, "_imap_move", return_value=mod._Move("moved")) as move:
@@ -635,10 +650,6 @@ class TestFolderLifecycle(unittest.TestCase):
         with patch("imaplib.IMAP4_SSL", return_value=imap):
             results = adapter._fetch_new_messages(lambda candidate: True)
         self.assertEqual((results[0]["source_folder"], results[0]["locator"]), ("Hermes_Working", (b"5", b"9")))
-
-    # ------------------------------------------------------------------
-    # Full dispatch flow
-    # ------------------------------------------------------------------
 
     def test_finalize_still_runs_when_handle_message_raises(self):
         """_finalize_message must be called even if handle_message raises."""
@@ -727,10 +738,6 @@ class TestFolderLifecycle(unittest.TestCase):
 
         self.assertEqual(finalize_calls, [])
 
-    # ------------------------------------------------------------------
-    # Early-drop paths must still finalize (no mail stranded in Working)
-    # ------------------------------------------------------------------
-
     def _dropping_adapter(self):
         """Adapter whose handle_message records calls and finalize records folders."""
         adapter = self._make_adapter(
@@ -815,7 +822,7 @@ class TestFolderLifecycle(unittest.TestCase):
 
 
 class TestDeferredFinalize(unittest.TestCase):
-    """The Done move waits for on_processing_complete."""
+    """The Done / Failed move waits for on_processing_complete."""
 
     _make_adapter = TestFolderLifecycle._make_adapter
 
@@ -860,20 +867,13 @@ class TestDeferredFinalize(unittest.TestCase):
         import asyncio
         asyncio.run(adapter.on_processing_complete(adapter._handled[0], outcome))
 
-    def test_success_moves_to_done(self):
-        from gateway.platforms.event import ProcessingOutcome
-        adapter = self._lifecycle_adapter()
-        self._dispatch(adapter, self._msg())
-        self._complete(adapter, ProcessingOutcome.SUCCESS)
-        self.assertEqual(adapter._finalized, [("<m1@test.com>", "Hermes_Working")])
-        self.assertEqual(len(adapter._open_mails), 0)
-
-    def test_failure_moves_to_done(self):
+    def test_failure_moves_to_failed(self):
         from gateway.platforms.event import ProcessingOutcome
         adapter = self._lifecycle_adapter()
         self._dispatch(adapter, self._msg())
         self._complete(adapter, ProcessingOutcome.FAILURE)
         self.assertEqual(adapter._finalized, [("<m1@test.com>", "Hermes_Working")])
+        self.assertEqual(adapter._targets, ["Hermes_Failed"])
 
     def test_cancelled_leaves_mail_in_working(self):
         from gateway.platforms.event import ProcessingOutcome
@@ -921,7 +921,6 @@ class TestDeferredFinalize(unittest.TestCase):
         self.assertEqual(len(adapter._finalized), 1, "base hook failure must not block the move")
 
     def test_completion_before_handle_message_returns_finalizes_once(self):
-        import asyncio
         from gateway.platforms.event import ProcessingOutcome
         adapter = self._lifecycle_adapter()
 
@@ -942,17 +941,6 @@ class TestDeferredFinalize(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self._dispatch(adapter, self._msg())
         self.assertEqual(adapter._finalized, [("<m1@test.com>", "Hermes_Working")])
-        self.assertEqual(len(adapter._open_mails), 0)
-
-    def test_rejected_sender_finalizes_immediately(self):
-        adapter = self._lifecycle_adapter()
-        self._dispatch(adapter, self._msg(sender="hermes@test.com"))
-        self.assertEqual(adapter._handled, [])
-        self.assertEqual(adapter._finalized, [("<m1@test.com>", "Hermes_Working")])
-
-    def test_done_folder_empty_never_tracks_or_moves(self):
-        adapter = self._lifecycle_adapter({"working_folder": "Hermes_Working", "done_folder": ""})
-        self._dispatch(adapter, self._msg())
         self.assertEqual(len(adapter._open_mails), 0)
 
     def test_open_mail_map_is_bounded(self):
@@ -1064,8 +1052,6 @@ class TestDeferredFinalize(unittest.TestCase):
         self.assertEqual(adapter._finalized, [])
         self.assertEqual(self._open_ids(adapter), ["<m1@test.com>"])
 
-    # Routing targets
-
     def _targets_after(self, extra, scenario):
         adapter = self._lifecycle_adapter({"working_folder": "Hermes_Working", "done_folder": "Hermes_Done", **extra})
         scenario(adapter)
@@ -1084,7 +1070,11 @@ class TestDeferredFinalize(unittest.TestCase):
                 self._complete_with(adapter, outcome)
             return scenario
 
-        self.assertEqual(self._targets_after({}, run(ProcessingOutcome.SUCCESS)), [None])
+        adapter = self._lifecycle_adapter()
+        self._dispatch(adapter, self._msg())
+        self._complete(adapter, ProcessingOutcome.SUCCESS)
+        self.assertEqual((adapter._finalized, adapter._targets), ([("<m1@test.com>", "Hermes_Working")], [None]))
+        self.assertEqual(len(adapter._open_mails), 0)
         self.assertEqual(self._targets_after({}, run(ProcessingOutcome.FAILURE)), ["Hermes_Failed"])
         self.assertEqual(self._targets_after({"failed_folder": ""}, run(ProcessingOutcome.FAILURE)), ["Hermes_Done"])
         self.assertEqual(self._targets_after({"failed_folder": "F"}, run(ProcessingOutcome.FAILURE)), ["F"])
@@ -1092,6 +1082,7 @@ class TestDeferredFinalize(unittest.TestCase):
     def test_rejected_sender_goes_to_rejected(self):
         def scenario(adapter):
             self._dispatch(adapter, self._msg(sender="hermes@test.com"))
+            self.assertEqual(adapter._handled, [])
 
         self.assertEqual(self._targets_after({}, scenario), ["Hermes_Rejected"])
         self.assertEqual(self._targets_after({"rejected_folder": ""}, scenario), ["Hermes_Done"])
@@ -1123,15 +1114,20 @@ class TestDeferredFinalize(unittest.TestCase):
         self.assertEqual(self._targets_after({}, scenario(True)), ["Hermes_Done"])
         self.assertEqual(self._targets_after({}, scenario(False)), [])
 
-    def test_done_folder_empty_disables_all_routing(self):
-        adapter = self._make_adapter({"done_folder": "", "working_folder": ""})
-        with patch.object(adapter, "_finalize_conn", None), patch.object(adapter, "_finalize_imap") as imap:
-            adapter._finalize_message("<m@t>", "INBOX", "Hermes_Failed")
+    def test_done_folder_empty_never_tracks_or_moves(self):
+        adapter = self._lifecycle_adapter({"working_folder": "Hermes_Working", "done_folder": ""})
+        self._dispatch(adapter, self._msg())
+        self.assertEqual(len(adapter._open_mails), 0)
+        real = self._make_adapter({"done_folder": "", "working_folder": ""})
+        with patch.object(real, "_finalize_imap") as imap:
+            real._finalize_message("<m@t>", "Hermes_Working")
+            real._finalize_message("<m@t>", "INBOX", "Hermes_Failed")
         imap.assert_not_called()
 
     def test_finalize_message_moves_to_given_target(self):
         adapter = self._make_adapter({"working_folder": "Hermes_Working", "done_folder": "Hermes_Done"})
         imap = MagicMock()
+        imap.select.return_value = ("OK", [b"1"])
         with patch.object(adapter, "_finalize_imap", return_value=imap), \
                 patch.object(adapter, "_search_message_id", return_value=[b"3"]), \
                 patch.object(adapter, "_imap_move") as move:

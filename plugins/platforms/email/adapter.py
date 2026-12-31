@@ -295,6 +295,17 @@ def _imap_safe_literal(value: str) -> bool:
     return not any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
 
 
+def _folder_name(extra: dict, key: str, default: str) -> str:
+    """``platforms.email.<key>`` as a stripped folder name; a missing or non-string value is *default*."""
+    value = extra.get(key)
+    if value is None:
+        return default
+    if not isinstance(value, str):
+        logger.warning("[Email] platforms.email.%s must be a string, got %s; treating it as unset", key, type(value).__name__)
+        return default
+    return value.strip()
+
+
 def _is_automated_sender(address: str, headers: dict) -> bool:
     """True if this email is from an automated/noreply source."""
     addr = address.lower()
@@ -592,29 +603,9 @@ class EmailAdapter(BasePlatformAdapter):
         self._smtp_security = _normalize_security(setting("EMAIL_SMTP_SECURITY", "smtp_security"), default="tls" if self._smtp_port == 465 else "starttls")
         self._smtp_tls_verify = tls_verify("EMAIL_SMTP_TLS_VERIFY", "smtp_tls_verify")
         self._poll_interval = _esecret_int("EMAIL_POLL_INTERVAL", 15)
-
-        # Behavioral toggles — configured via config.yaml:
-        #   platforms:
-        #     email:
-        #       skip_attachments: true
-        #       done_folder: "Hermes_Done"         # enables folder moves (unset = none)
-        #       working_folder: "Hermes_Working"   # "" to skip the Working stage
-        self._skip_attachments = extra.get("skip_attachments", False)
-
-        # Require the sender's From: domain to be authenticated (SPF/DKIM/DMARC)
-        # before trusting it for authorization. The From: header is
-        # attacker-controlled and unauthenticated by IMAP, so an allowlist keyed
-        # on it alone is spoofable (GHSA-rxqh-5572-8m77). Default ON (fail-closed).
-        #
-        # Operators whose receiving mail server does not stamp an
-        # Authentication-Results header can opt out via config.yaml:
-        #   platforms:
-        #     email:
-        #       require_authenticated_sender: false
-        # or the EMAIL_TRUST_FROM_HEADER=true env mirror (parity with the other
-        # EMAIL_* access-control vars). When allow-all is in effect the operator
-        # has already chosen to accept any sender, so the check is moot and the
-        # gate below is skipped.
+        self._skip_attachments = extra.get("skip_attachments", False)  # platforms.email.skip_attachments
+        # Require an authenticated From: domain (SPF/DKIM/DMARC) before trusting it for authorization
+        # (GHSA-rxqh-5572-8m77). Default ON; opt out via require_authenticated_sender: false / EMAIL_TRUST_FROM_HEADER=true.
         if "require_authenticated_sender" in extra:
             self._require_authenticated_sender = bool(extra["require_authenticated_sender"])
         else:
@@ -623,21 +614,16 @@ class EmailAdapter(BasePlatformAdapter):
         # closed for EVERY sender rather than trusting a sender-supplied result header; connect() warns once per account.
         self._authserv_id = (extra.get("authserv_id", "") or _get_secret("EMAIL_AUTHSERV_ID", "")).strip().lower()
 
-        # Folder lifecycle. An explicit empty string is the deliberate opt-out
-        # signal (skip Working stage / disable moves) — keep it as "", never
-        # collapse with `or`. Semantics:
-        #   done_folder="" (default) ........ no moves at all (INBOX, \Seen)
-        #   working_folder="", done set ..... INBOX -> Done directly
-        #   both set ........................ INBOX -> Working -> Done
-        #   failed_folder / rejected_folder "" fall back to done_folder
-        self._working_folder = extra.get("working_folder", "Hermes_Working")
-        self._done_folder = extra.get("done_folder", "")
-        self._failed_folder = extra.get("failed_folder", "Hermes_Failed")
-        self._rejected_folder = extra.get("rejected_folder", "Hermes_Rejected")
+        # An explicit "" skips that folder, so these are never collapsed with ``or``.
+        self._working_folder = _folder_name(extra, "working_folder", "Hermes_Working")
+        self._done_folder = _folder_name(extra, "done_folder", "")
+        self._failed_folder = _folder_name(extra, "failed_folder", "Hermes_Failed")
+        self._rejected_folder = _folder_name(extra, "rejected_folder", "Hermes_Rejected")
+        ignored = [key for key in ("working_folder", "failed_folder", "rejected_folder") if extra.get(key)]
+        if ignored and not self._done_folder:
+            logger.warning("[Email] %s ignored: folder moves need platforms.email.done_folder", ", ".join(ignored))
 
-        # Long-lived connection for the per-message finalize MOVE, reused
-        # across a poll batch instead of reconnecting per mail. Guarded by a
-        # lock because it is touched from executor threads.
+        # Touched from worker threads, hence the lock.
         self._finalize_conn: Optional[imaplib.IMAP4] = None
         self._finalize_lock = threading.Lock()
         # Keyed by a per-fetch delivery number: two deliveries may share a Message-ID.
@@ -646,11 +632,7 @@ class EmailAdapter(BasePlatformAdapter):
         self._open_mails: OrderedDict[int, tuple] = OrderedDict()
         # Message-IDs being dispatched that nothing has replied to yet.
         self._unanswered: set = set()
-        # Folders whose CREATE already produced a warning — one signal per
-        # folder, not one per reconnect.
         self._folder_create_warned: set = set()
-
-        # Track message IDs we've already processed to avoid duplicates
         self._seen_uids: set = set()
         self._seen_uids_max: int = 2000   # cap to prevent unbounded memory growth
         self._poll_task: Optional[asyncio.Task] = None
@@ -714,10 +696,6 @@ class EmailAdapter(BasePlatformAdapter):
                 raise
             return _open_smtp(host, port, security, ctx, _IPv4SMTP, _IPv4SMTP_SSL, timeout=SMTP_CONNECT_TIMEOUT)
 
-    # ------------------------------------------------------------------
-    # IMAP folder-lifecycle helpers
-    # ------------------------------------------------------------------
-
     def _open_imap(self) -> imaplib.IMAP4:
         """Open an authenticated IMAP connection (caller must ``_close_imap()``)."""
         imap = self._connect_imap()
@@ -730,17 +708,7 @@ class EmailAdapter(BasePlatformAdapter):
         return imap
 
     def _finalize_imap(self) -> imaplib.IMAP4:
-        """Return the long-lived connection used for finalize MOVEs.
-
-        ``_finalize_message`` runs once per processed mail, so opening a
-        fresh connection there cost a TLS handshake + LOGIN + ID round trip
-        per message: a poll batch of N messages serialised N full connects,
-        each with a 30s timeout.  The connection is cached on the adapter
-        instead and probed with a cheap ``NOOP``; a server-side idle timeout
-        (or any other breakage) simply reopens it.
-
-        Caller must hold ``_finalize_lock``.
-        """
+        """Return the cached finalize connection, reopening it when NOOP fails. Caller holds ``_finalize_lock``."""
         imap = self._finalize_conn
         if imap is not None:
             try:
@@ -760,38 +728,31 @@ class EmailAdapter(BasePlatformAdapter):
         if imap is not None:
             _close_imap(imap)
 
-    def _ensure_folder(self, imap: imaplib.IMAP4, name: str) -> None:
-        """Idempotently CREATE *name* on the IMAP server.
+    def _release_finalize_conn(self) -> None:
+        with self._finalize_lock:
+            self._drop_finalize_conn()
 
-        ``IMAP CREATE`` returns ``NO`` if the folder already exists; that
-        response is accepted silently — there is no portable EXISTS-check
-        across all IMAP servers.  Anything else (``imaplib`` raises on
-        ``BAD``, e.g. a read-only account that may not create folders) is
-        surfaced as a warning ONCE per folder: it is not fatal here, but it
-        is why every later MOVE will fail, so the operator needs the signal
-        at connect time rather than as a stream of move failures.
-        """
+    def _ensure_folder(self, imap: imaplib.IMAP4, name: str) -> None:
+        """CREATE *name* unless it exists; warn once per folder when the server will not."""
         if not name:
             return
         try:
-            status = imap.create(name)[0]
+            status, data = imap.create(_imap_quote(name))
+            if status == "OK":
+                logger.info("[Email] Created IMAP folder %r", name)
+                return
+            # A NO is also how servers answer for an existing folder.
+            if imap.status(_imap_quote(name), "(UIDVALIDITY)")[0] == "OK":
+                return
+            reason: Any = data
         except (imaplib.IMAP4.error, OSError) as e:
-            if name not in self._folder_create_warned:
-                self._folder_create_warned.add(name)
-                logger.warning(
-                    "[Email] Could not CREATE IMAP folder %r: %s. Moves into "
-                    "this folder will fail unless it already exists.",
-                    name,
-                    e,
-                )
-            else:
-                logger.debug("[Email] CREATE %r still failing: %s", name, e)
+            reason = e
+        if name in self._folder_create_warned:
+            logger.debug("[Email] CREATE %r still failing: %s", name, reason)
             return
-        if status == "OK":
-            logger.info("[Email] Created IMAP folder %r", name)
-        else:
-            # NO — on virtually every server this is "already exists".
-            logger.debug("[Email] CREATE %r returned %s (assuming it exists)", name, status)
+        self._folder_create_warned.add(name)
+        logger.warning("[Email] Could not CREATE IMAP folder %r: %s. Moves into this folder will fail unless it "
+                       "already exists.", name, reason)
 
     @staticmethod
     def _imap_move(
@@ -799,33 +760,17 @@ class EmailAdapter(BasePlatformAdapter):
         uid: Any,
         dst_folder: str,
     ) -> _Move:
-        """MOVE *uid* (in the currently SELECTed folder) to *dst_folder*.
-
-        Tries RFC 6851 ``UID MOVE`` first; falls back to
-        ``UID COPY`` + ``UID STORE +FLAGS \\Deleted`` + ``UID EXPUNGE`` on
-        servers that don't advertise MOVE.  The fallback requires RFC 4315
-        UIDPLUS so that only the moved message is expunged — a server with
-        neither MOVE nor UIDPLUS is left alone entirely.
-        """
+        """UID MOVE *uid* from the SELECTed folder, else COPY + ``\\Deleted`` + UID EXPUNGE (RFC 4315)."""
         imap.response("COPYUID")  # discard a stale one
-        # Try native MOVE first.
         try:
-            status, data = imap.uid("MOVE", uid, dst_folder)
+            status, data = imap.uid("MOVE", uid, _imap_quote(dst_folder))
             if status == "OK":
                 return _Move("moved", _copy_destination(imap))
             logger.debug("[Email] UID MOVE %s → %r: %s %s", uid, dst_folder, status, data)
         except (imaplib.IMAP4.error, OSError) as e:
             logger.debug("[Email] UID MOVE %s → %r raised: %s", uid, dst_folder, e)
 
-        # Fallback: COPY + flag deleted + UID EXPUNGE the single UID.
-        #
-        # Only attempted with UIDPLUS. Without it the sole way to retire the
-        # source copy is a global EXPUNGE, which permanently removes EVERY
-        # \Deleted message in the folder — including mail some other client
-        # flagged and has not expunged yet. Destroying a user's unrelated
-        # mail is a far worse outcome than not moving ours, so bail out and
-        # say why; the mail stays in place and the caller reports the failed
-        # move.
+        # A global EXPUNGE would delete other clients' \Deleted mail, so the fallback needs UIDPLUS.
         if "UIDPLUS" not in getattr(imap, "capabilities", ()):
             logger.warning(
                 "[Email] Cannot move UID %s → %r: server advertises neither MOVE "
@@ -836,7 +781,7 @@ class EmailAdapter(BasePlatformAdapter):
             )
             return _Move("failed")
         try:
-            status, _ = imap.uid("COPY", uid, dst_folder)
+            status, _ = imap.uid("COPY", uid, _imap_quote(dst_folder))
         except (imaplib.IMAP4.error, OSError) as e:
             status = str(e)
         if status != "OK":
@@ -863,19 +808,10 @@ class EmailAdapter(BasePlatformAdapter):
         imap: imaplib.IMAP4,
         message_id: str,
     ) -> list[bytes]:
-        """Return UIDs in the currently SELECTed folder matching *message_id*.
-
-        Used to re-locate a mail after a ``UID MOVE`` (UIDs are not preserved
-        across moves, but the RFC 2822 ``Message-ID`` header is stable).
-        """
+        """UIDs in the SELECTed folder matching *message_id* (UIDs do not survive a MOVE, the header does)."""
         if not message_id:
             return []
-        # The Message-ID comes straight from an external sender's header and
-        # is searched BEFORE any allowlist/auth check has run, so it is fully
-        # attacker-controlled. Quote it as one IMAP literal (and refuse the
-        # values that cannot be quoted at all) — unquoted, a Message-ID
-        # carrying spaces or quotes would be read by the server as extra
-        # search keys and could match, and therefore MOVE, unrelated mail.
+        # Attacker-controlled and searched before any sender check: unquoted it could match unrelated mail.
         if not _imap_safe_literal(message_id):
             logger.warning(
                 "[Email] Refusing IMAP SEARCH for malformed Message-ID %r "
@@ -896,15 +832,10 @@ class EmailAdapter(BasePlatformAdapter):
 
     def _finalize_message(self, message_id: str, source_folder: str, target_folder: Optional[str] = None,
                           locator: Optional[tuple[bytes, bytes]] = None) -> None:
-        """Move a handled mail from *source_folder* to *target_folder* (default ``self._done_folder``).
-
-        Runs in an executor thread (synchronous IMAP).  No-op when:
-        - ``_done_folder`` is empty (opt-out — mail stays with ``\\Seen``, no moves at all).
-        - the target is empty or already equals *source_folder*.
-        - *message_id* is empty (cannot re-locate the mail after a MOVE).
+        """Move a handled mail from *source_folder* to *target_folder* (default Done). Blocking; never raises.
 
         *locator* is the delivery's ``(UIDVALIDITY, UID)`` in *source_folder*; without a usable one the
-        Message-ID must match exactly one mail.  Best-effort: failures are logged but never re-raised.
+        Message-ID must match exactly one mail.
         """
         target = self._done_folder if target_folder is None else target_folder
         if not self._done_folder or not target:
@@ -917,16 +848,16 @@ class EmailAdapter(BasePlatformAdapter):
                 source_folder,
             )
             return
-        # Serialises the shared connection. Dispatch is sequential today
-        # (_check_inbox awaits one message at a time), so this never contends;
-        # it keeps the cached handle correct if that ever changes.
         with self._finalize_lock:
-            # Two attempts: a connection idle since the last poll can be
-            # dropped by the server between the NOOP probe and the SELECT.
+            # The server may drop an idle connection between the NOOP probe and the SELECT.
             for attempt in (1, 2):
                 try:
                     imap = self._finalize_imap()
-                    imap.select(source_folder)
+                    status = imap.select(_imap_quote(source_folder))[0]
+                    if status != "OK":
+                        logger.warning("[Email] SELECT %r returned %s; leaving %s there, not moving to %r",
+                                       source_folder, status, message_id, target)
+                        return
                     validity = _imap_response(imap, "UIDVALIDITY")
                     uids = self._search_message_id(imap, message_id)
                     if locator and locator[0] == validity:
@@ -956,14 +887,9 @@ class EmailAdapter(BasePlatformAdapter):
                         continue
                     logger.error("[Email] Finalize MOVE failed: %s", e)
                 except Exception:
-                    # Callers rely on this never raising.
                     self._drop_finalize_conn()
                     logger.error("[Email] Finalize MOVE failed unexpectedly", exc_info=True)
                     return
-
-    # ------------------------------------------------------------------
-    # End folder-lifecycle helpers
-    # ------------------------------------------------------------------
 
     def _fail(self, log_fmt: str, err: object, code: str, detail: str, *, retryable: bool) -> bool:
         """Log *err*, record a fatal error for the gateway's reconnect machinery, return False."""
@@ -975,12 +901,6 @@ class EmailAdapter(BasePlatformAdapter):
         """Connection test + seen-UID baseline. Sets a fatal error and returns False on failure."""
         try:
             with self._inbox() as imap:
-                # Ensure managed folders exist before any MOVE touches them.
-                # CREATE is idempotent (NO = already exists), safe on every
-                # reconnect. Only when the lifecycle is active (done_folder
-                # set) — with no Done there are no moves, so nothing needs
-                # creating. _ensure_folder itself no-ops on an empty name
-                # (e.g. Working skipped).
                 if self._done_folder:
                     for _folder in (self._working_folder, self._done_folder, self._failed_folder, self._rejected_folder):
                         self._ensure_folder(imap, _folder)
@@ -1068,10 +988,7 @@ class EmailAdapter(BasePlatformAdapter):
         self._running = False
         await cancel_task(self._poll_task)
         self._poll_task = None
-        # Release the cached finalize connection — the poll task is stopped,
-        # so nothing will reopen it.
-        with self._finalize_lock:
-            self._drop_finalize_conn()
+        await asyncio.to_thread(self._release_finalize_conn)
         self._open_mails.clear()
         logger.info("[Email] Disconnected.")
 
@@ -1121,11 +1038,7 @@ class EmailAdapter(BasePlatformAdapter):
         status, _ = imap.uid("store", uid, "+FLAGS.SILENT", r"(\Seen)")
         if status != "OK":
             logger.warning("[Email] Could not mark rejected UID %s seen", uid)
-        # Rejected before the RFC822 fetch, so the mail never reaches
-        # _dispatch_message / _finalize_message. Move it INBOX → Done right
-        # here (its UID is still valid in INBOX) so a drop leaves INBOX just
-        # like a processed mail does; done_folder="" keeps upstream behaviour
-        # (INBOX + \Seen).
+        # No body fetch means no dispatch, so the move happens here while the INBOX UID is valid.
         target = self._rejected_target()
         if target and self._imap_move(imap, uid, target).state == "failed":
             logger.warning("[Email] Rejected-folder MOVE to %r failed for UID %s — mail remains in INBOX", target, uid)
@@ -1175,29 +1088,7 @@ class EmailAdapter(BasePlatformAdapter):
                         logger.error("[Email] Failed to process message UID %s, skipping: %s", uid, parse_exc)
                         continue
                     if parsed is not None:
-                        # Two-stage move: park the mail in the Working folder
-                        # while the agent processes it.  A crash mid-processing
-                        # leaves a visible "in-flight" trail in Hermes_Working
-                        # instead of silently staying in INBOX with \Seen.
-                        # Only mail that passed the pre-fetch *preauthorize*
-                        # gate gets here; rejected UIDs went INBOX → Done in
-                        # _mark_uid_consumed without a body fetch.
-                        #
-                        # Gated on the FULL lifecycle being enabled:
-                        #   - done_folder must be set, else there are no moves
-                        #     at all (done_folder="" = upstream behaviour,
-                        #     INBOX + \Seen); moving to Working with no Done
-                        #     would strand the mail.
-                        #   - a Message-ID must be present: the mail is
-                        #     re-located in Working by Message-ID for the final
-                        #     MOVE → Done (UIDs do not survive a MOVE), so
-                        #     without one it could not advance.
-                        # Mail that skips the Working move stays in INBOX and
-                        # is moved straight to Done by _finalize_message (when
-                        # done is set). Skipped entirely for automated/noreply
-                        # senders (parsed is None above) — those never land in
-                        # results and so never get a Working/Done move either,
-                        # same as pre-lifecycle behaviour.
+                        # Without a Message-ID the mail could not be found in Working again.
                         message_id = parsed.get("message_id", "")
                         source_folder = "INBOX"
                         locator = (validity, uid) if validity else None
@@ -1211,9 +1102,6 @@ class EmailAdapter(BasePlatformAdapter):
                                     "— mail remains in INBOX",
                                     uid,
                                 )
-                        # Carries the folder where the mail now lives so
-                        # _dispatch_message → _finalize_message knows where to
-                        # find it for the final MOVE → Done.
                         parsed["source_folder"], parsed["locator"] = source_folder, locator
                         results.append(parsed)
         except Exception as e:
@@ -1327,8 +1215,7 @@ class EmailAdapter(BasePlatformAdapter):
     async def _finalize_in_executor(self, message_id: str, source_folder: str, target_folder: Optional[str] = None,
                                     locator: Optional[tuple[bytes, bytes]] = None) -> None:
         try:
-            await asyncio.get_running_loop().run_in_executor(
-                None, self._finalize_message, message_id, source_folder, target_folder, locator)
+            await asyncio.to_thread(self._finalize_message, message_id, source_folder, target_folder, locator)
         except Exception:
             logger.error("[Email] Finalize of %s failed unexpectedly", message_id, exc_info=True)
 
@@ -1374,8 +1261,7 @@ class EmailAdapter(BasePlatformAdapter):
         """Convert a fetched email into a MessageEvent and dispatch it."""
         sender_addr = msg_data["sender_addr"]
         message_id = msg_data["message_id"]
-        # Folder the mail lives in, set by _fetch_new_messages for every mail it hands over.
-        # Mail dispatched without it was never moved, so there is nothing to finalize.
+        # Absent for mail that never went through the fetch, which has nothing to finalize.
         source_folder = msg_data.get("source_folder")
         delivery = msg_data["delivery"] = next(self._deliveries)
         tracked = handed_over = cancelled = False

@@ -7,7 +7,6 @@ import * as React from 'react'
 
 import { Codicon } from '@/components/ui/codicon'
 import { DialogPortalContainerContext } from '@/components/ui/dialog-portal-context'
-import { keepOpenForToast } from '@/components/ui/toast-outside'
 import {
   canAnimateSheet,
   type CloseIconElements,
@@ -20,6 +19,7 @@ import {
   startSheetExit,
   startSheetReveal
 } from '@/components/ui/sheet-motion'
+import { keepOpenForToast } from '@/components/ui/toast-outside'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 

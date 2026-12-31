@@ -395,7 +395,7 @@ function NotificationItem({
           <NotificationLines notification={notification} />
           {hasDetail && <NotificationDetail detail={notification.detail || ''} open={notification.detailOpen} />}
           {(notification.action || notification.secondaryAction) && (
-            <div className="mt-1.5 flex flex-wrap gap-1.5">
+            <div className="mt-1.5 flex flex-wrap gap-1.5" data-toast-action="">
               {notification.action && (
                 <Button
                   disabled={stack.busy || !stack.active}

@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import threading
+import time
 import uuid
 from typing import Literal
 
@@ -73,6 +74,88 @@ class _Pending:
         self.answered_by = None  # the connection whose answer (not its decline) settled it
         self.declined = set()
         self.outcome = None  # set by whoever settles it before the wait ends: resolve, lock_answer, withdraw
+
+
+class _ReplayMirror:
+    """Duck-typed stand-in for a pending ask in the legacy gateway replay registry
+    (``tui_gateway.server_requests._open``), so a viewer that attaches AFTER the frame was
+    written still receives the question from ``session.resume`` / ``session.events.since``
+    (issue #180421: a ``clarify_batch`` asked on a webapp turn never reached the mobile app
+    that connected later — the canonical surface replays this module's registry, the legacy
+    one only knew requests asked through its own ``send``).
+
+    Replay-only: it settles nothing. An answer keeps routing to the waiting asker by request
+    id — a legacy ``clarify.lock`` / response frame for a mirrored id delegates back to this
+    module, and the read side prunes the mirror once the waiter's event is set."""
+
+    def __init__(self, request_id: str, pending: _Pending):
+        self.id = request_id
+        self.sid = pending.session_id
+        self.method = pending.method
+        self.replayable = True
+        self.created_at = time.time()
+        # A withdraw sweep (session.interrupt, shutdown) may set this; the waiter's own event
+        # is what a read prunes on.
+        self.event = threading.Event()
+        self.qids = None  # the replay registry itself must never settle a mirrored id
+        self.on_result = None
+        self.writing = False
+        self._pending = pending
+
+    def settled(self) -> bool:
+        return self._pending.event.is_set()
+
+    def snapshot(self) -> dict:
+        params = dict(self._pending.params)
+        if self._pending.locked:
+            params["answers"] = dict(self._pending.locked)
+        return {"id": self.id, "method": self.method, "params": params}
+
+    def delegate_lock(self, question_id: str, answer):
+        """A legacy viewer locked one question of the mirrored batch: the waiting asker owns the
+        locks and the settlement on the last one. Authorization stays with the legacy surface,
+        which already gated the connection on the session before dispatch."""
+        return lock_answer(self.id, question_id, answer, session_ok=lambda sid, events: True)
+
+    def delegate_response(self, frame: dict) -> bool:
+        return resolve(frame)
+
+
+def _mirror_into_gateway_replay(request_id: str, pending: _Pending) -> None:
+    """Feed a replayable person-request asked on a gateway-served stream into the legacy replay
+    registry. A plain CLI without the gateway API has no registry to feed, and a stream no
+    served authority owns must not leak into one (session ids repeat across profiles)."""
+    import sys
+
+    from gateway import session_prompt_hooks
+
+    if not pending.replay or pending.method not in session_prompt_hooks.PERSON_METHODS:
+        return
+    server_requests = sys.modules.get("tui_gateway.server_requests")
+    if server_requests is None:
+        return
+    try:
+        if session_prompt_hooks._frame_owner(pending.events, pending.session_id) is None:
+            return
+        with server_requests._lock:
+            server_requests._open.setdefault(request_id, _ReplayMirror(request_id, pending))
+    except Exception:
+        logger.debug("replay mirror registration failed for %s", request_id, exc_info=True)
+
+
+def _drop_gateway_replay_mirror(request_id: str) -> None:
+    """Best-effort mirror withdrawal when the ask's own wait ends; a mirror that survives here
+    (settled from another thread) is pruned by the registry's next read."""
+    import sys
+
+    server_requests = sys.modules.get("tui_gateway.server_requests")
+    if server_requests is None:
+        return
+    with contextlib.suppress(Exception):
+        with server_requests._lock:
+            mirror = server_requests._open.get(request_id)
+            if isinstance(mirror, _ReplayMirror):
+                server_requests._open.pop(request_id, None)
 
 
 _lock = threading.Lock()
@@ -315,6 +398,7 @@ def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, r
         events.fanout.write(frame)
     from gateway import session_prompt_hooks
     hooked = session_prompt_hooks.request_opened(events, session_id, request_id, method, pending.params, replay)
+    _mirror_into_gateway_replay(request_id, pending)
     waited = 0.0
     # ``reason`` is the wire's ``RequestCancelReason``; ``outcome`` keeps what it folds together.
     reason, outcome = "timeout", "timed_out"
@@ -348,6 +432,7 @@ def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, r
     if still_open:
         # The same teardown main's renderers key on (``request.cancel``): the card closes and a
         # timed-out password prompt says so.
+        _drop_gateway_replay_mirror(request_id)
         with contextlib.suppress(Exception):
             events.publish(session_id, {"id": request_id, "method": method, "reason": reason},
                            event_type="request.cancel")
@@ -363,5 +448,6 @@ def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, r
         if target is None:
             events.publish(session_id, {"id": request_id, "method": method, "reason": "resolved"},
                            event_type="request.cancel")
+    _drop_gateway_replay_mirror(request_id)
     session_prompt_hooks.request_settled(hooked, "resolved")
     return pending, pending.outcome or "answered"

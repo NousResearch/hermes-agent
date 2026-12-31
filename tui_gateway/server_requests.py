@@ -316,6 +316,9 @@ def resolve_response(frame: dict, transport: Any = None) -> bool:
         return False
     with _lock:
         pinned = _open.get(rid)
+    if pinned is not None and callable(getattr(pinned, "delegate_response", None)):
+        # A mirrored turn-runner ask (replay-only mirror, #180421): the waiting asker settles it.
+        return pinned.delegate_response(frame)
     if pinned is not None and pinned.transport is not None and pinned.transport is not transport:
         logger.debug("server request %s: response from a client it was not sent to dropped", rid)
         return False
@@ -359,6 +362,13 @@ def lock_answer(request_id: str, question_id: str, answer: str | None) -> list[s
     when no open batch has that id (expired or foreign); ``ValueError`` for an unknown question id."""
     with _lock:
         req = _open.get(request_id)
+        delegate = getattr(req, "delegate_lock", None) if req is not None else None
+    if delegate is not None:
+        # A mirrored turn-runner batch (replay-only mirror, #180421): the asking waiter owns
+        # the locks and settles on the last one.
+        return delegate(question_id, answer)
+    with _lock:
+        req = _open.get(request_id)
         if req is None or req.qids is None:
             return None
         if question_id not in req.qids:
@@ -400,8 +410,13 @@ def cancel(sid: str | None = None, reason: str = "interrupted", *, method: str |
 
 
 def open_requests(sid: str) -> list[dict]:
-    """Unanswered requests for *sid*, oldest first."""
+    """Unanswered requests for *sid*, oldest first. A mirrored turn-runner ask (a batch clarify
+    asked on a served stream, #180421) whose waiter already ended is pruned here: the asking
+    side owns its lifecycle, the registry only re-delivers it while it waits."""
     with _lock:
+        for req_id in [req.id for req in _open.values()
+                       if callable(getattr(req, "settled", None)) and req.settled()]:
+            _open.pop(req_id, None)
         reqs = sorted((req for req in _open.values() if req.sid == sid and req.replayable),
                       key=lambda r: r.created_at)
     return [req.snapshot() for req in reqs]

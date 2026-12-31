@@ -100,10 +100,9 @@ describe('Slot contribution re-registration', () => {
 
     expect(screen.getByRole('button', { name: id })).toBeTruthy()
 
-    // A hot reload re-registers the same area/id from a fresh module: the
-    // registry stamps the replacement with a fresh registration key, so the
-    // slot remounts the boundary and the healthy render replaces the
-    // fallback on its own. Latching here is what forces a user to click.
+    // A hot reload re-registers the same area/id from a fresh module: its new
+    // render replaces the fallback on its own. Latching here is what forces a
+    // user to click.
     act(() => {
       disposers.push(
         registry.register({

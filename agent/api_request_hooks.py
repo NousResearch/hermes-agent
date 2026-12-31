@@ -7,10 +7,11 @@ import json
 import os
 import time
 from contextlib import suppress
+from dataclasses import asdict, is_dataclass
 from types import SimpleNamespace
 from typing import Any, Dict, Optional
 
-from agent.usage_pricing import normalize_usage
+from agent.usage_pricing import CanonicalUsage, normalize_usage, with_served_service_tier
 
 _SENSITIVE_HOOK_KEYS = {"api_key", "authorization", "proxy_authorization", "cookie", "set_cookie"}
 
@@ -29,6 +30,18 @@ def _model_dump(value: Any) -> Any:
             return value.model_dump()
 
 
+def hook_usage_summary(usage: CanonicalUsage, response: Any) -> dict[str, Any]:
+    """Carry served pricing signals, not the provider's full usage object, to observers."""
+    summary = asdict(with_served_service_tier(usage, response))
+    raw = summary.pop("raw_usage") or {}
+    for key in ("service_tier", "speed"):
+        if isinstance(raw.get(key), str):
+            summary[key] = raw[key]
+    summary["prompt_tokens"] = usage.prompt_tokens
+    summary["total_tokens"] = usage.total_tokens
+    return summary
+
+
 class ApiRequestHooksMixin:
     """Hook payload sanitising + ``api_request_error`` dispatch (see module docstring)."""
 
@@ -39,14 +52,8 @@ class ApiRequestHooksMixin:
         raw_usage = getattr(response, "usage", None)
         if not raw_usage:
             return None
-        from dataclasses import asdict
-
         cu = normalize_usage(raw_usage, provider=self.provider, api_mode=self.api_mode)
-        summary = asdict(cu)
-        summary.pop("raw_usage", None)
-        summary["prompt_tokens"] = cu.prompt_tokens
-        summary["total_tokens"] = cu.total_tokens
-        return summary
+        return hook_usage_summary(cu, response)
 
     @staticmethod
     def _hook_payload_max_chars() -> int:
@@ -104,7 +111,6 @@ class ApiRequestHooksMixin:
             if hasattr(value, "model_dump"):
                 return recurse(_model_dump(value))
         with suppress(Exception):
-            from dataclasses import asdict, is_dataclass
             if is_dataclass(value):
                 return recurse(asdict(value))
         if isinstance(value, SimpleNamespace):

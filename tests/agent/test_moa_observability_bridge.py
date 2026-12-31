@@ -112,7 +112,7 @@ class TestAggregatorPriceReachesPlugins:
     answered, priced as the session books it."""
 
     @staticmethod
-    def _turn(monkeypatch, tmp_path, preset_enabled):
+    def _turn(monkeypatch, tmp_path, preset_enabled, *, tier=None):
         from hermes_cli import lifecycle
         from hermes_cli.plugin_sdk.delivery import SdkCallback
         from hermes_sdk import hooks
@@ -130,8 +130,8 @@ moa:
         - provider: openai-codex
           model: gpt-5.5
       aggregator:
-        provider: anthropic
-        model: claude-opus-4-8
+        provider: {"openai" if tier else "anthropic"}
+        model: {"gpt-6-astra" if tier else "claude-opus-4-8"}
 """, encoding="utf-8")
         monkeypatch.setenv("HERMES_HOME", str(home))
 
@@ -140,7 +140,7 @@ moa:
             message = SimpleNamespace(content="acted" if acting else "advice", tool_calls=[])
             usage = SimpleNamespace(prompt_tokens=1000, completion_tokens=100, total_tokens=1100) if acting else None
             return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")],
-                                   usage=usage, model=kwargs["model"])
+                                   usage=usage, model=kwargs["model"], service_tier=tier)
 
         monkeypatch.setattr("agent.moa_loop.call_llm", answer)
         events = []
@@ -167,6 +167,12 @@ moa:
         assert (event.provider, event.model) == ("moa", "review")
         advisors = [(row["provider"], row["cost_usd"]) for row in event.moa_references]
         assert advisors == ([("openai-codex", 0)] if preset_enabled else [])
+
+    @pytest.mark.parametrize("tier", ["default", "ultrafast"])
+    def test_aggregator_price_uses_the_served_tier(self, monkeypatch, tmp_path, tier):
+        agent, (event,) = self._turn(monkeypatch, tmp_path, False, tier=tier)
+        assert agent.session_estimated_cost_usd > 0
+        assert event.cost["amount_usd"] == pytest.approx(agent.session_estimated_cost_usd)
 
     def test_a_turn_without_moa_names_no_aggregator(self):
         from agent.turn_response_intake import _moa_aggregator_for_hook

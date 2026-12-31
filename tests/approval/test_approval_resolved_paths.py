@@ -61,6 +61,25 @@ def test_dots_in_a_path_are_resolved(command):
     ("/etc", "echo x > hosts", "echo x > /etc/hosts"),
     ("/etc", "cp x nginx.conf -v", "cp x /etc/nginx.conf -v"),
     ("~/.hermes", "sed -i s/a/b/ config.yaml", "sed -i s/a/b/ ~/.hermes/config.yaml"),
+    # The word a copy command writes to: its `-t DIR`, or the last one that is no option's value.
+    ("/etc", "cp -t . /tmp/hosts", "cp -t /etc/ /tmp/hosts"),
+    ("/etc", "cp -at nginx /tmp/a", "cp -at /etc/nginx /tmp/a"),
+    ("/etc", "install --target-directory nginx /tmp/a", "install --target-directory /etc/nginx /tmp/a"),
+    ("/etc", "cp /tmp/a hosts -S .bak", "cp /tmp/a /etc/hosts -S .bak"),
+    ("/etc", "cp -- -S hosts", "cp -- -S /etc/hosts"),
+    ("/etc", "install /tmp/a hosts -m u=rw", "install /tmp/a /etc/hosts -m u=rw"),
+    ("~/.hermes", "rsync -t --timeout 5 /tmp/a state.db", "rsync -t --timeout 5 /tmp/a ~/.hermes/state.db"),
+    # A wrapper's option with a value of its own.
+    ("/etc", "sudo -Eu root tee hosts", "sudo -Eu root tee /etc/hosts"),
+    ("/etc", "sudo -h host tee hosts", "sudo -h host tee /etc/hosts"),
+    ("/etc", "timeout -s KILL 5 cp x hosts", "timeout -s KILL 5 cp x /etc/hosts"),
+    ("/etc", "env --unset X tee hosts", "env --unset X tee /etc/hosts"),
+    ("/etc", "xargs -a list -n 1 tee hosts", "xargs -a list -n 1 tee /etc/hosts"),
+    ("/etc", "stdbuf -o L tee hosts", "stdbuf -o L tee /etc/hosts"),
+    ("/etc", "sudo -S -p '' cp /tmp/a hosts", "sudo -S -p '' cp /tmp/a /etc/hosts"),
+    ("/etc", "sudo -Hu git tee hosts", "sudo -Hu git tee /etc/hosts"),
+    # Written before the shell goes back to another folder.
+    ("/etc", "cp /tmp/a hosts & ls", "cp /tmp/a /etc/hosts & ls"),
 ])
 def test_a_relative_name_after_cd_asks_with_the_rule_of_the_full_path(directory, command, full):
     found = detect_dangerous_command(f"cd {directory} && {command}")
@@ -86,6 +105,25 @@ def test_a_relative_name_after_cd_asks_with_the_rule_of_the_full_path(directory,
     "(cd ~/.ssh; n=$((2*(3+4))); touch x)",
     "( (cd ~/.ssh; touch x))",
     "cat <<EOF | wc\ntext (\nEOF\ncd ~/.ssh\ntouch x",
+    # Inside a part that runs in a process of its own.
+    "{ cd /etc; cp /tmp/a hosts; } | cat",
+    "printf x | (cd /etc; cp /tmp/a hosts)",
+    "f() {\n  cd /etc\n  cp /tmp/a hosts\n}\nls",
+    # The `cd` of the shell itself.
+    "{ cd /etc; ls | wc -l; }; cp /tmp/a hosts",
+    "cd /etc || { echo no; exit 1; }; cp /tmp/a hosts",
+    "cd /etc || echo no | cat; cp /tmp/a hosts",
+    "cd /etc || cd /tmp || exit 1; cp /tmp/a hosts",
+    "cd /etc &&\nls && cp /tmp/a hosts",
+    "ls & cd /etc && cp /tmp/a hosts",
+    "cd /etc; ls & cp /tmp/a hosts",
+    "files=()\nif cd /etc; then ls; fi\ncp /tmp/a hosts",
+    # `<<` that starts no heredoc, and closing words the shell reads differently.
+    "echo $[1<<2]\ncd ~/.ssh\ntouch x",
+    "a[1<<2]=3\ncd ~/.ssh\ntouch x",
+    "echo ${a[1<<2]}\ncd ~/.ssh\ntouch x",
+    'cat <<\\"EOF\\"\nhi\n"EOF"\ncd ~/.ssh\ntouch x',
+    "cat <<\\\\EOF\nhi\n\\EOF\ncd ~/.ssh\ntouch x",
 ])
 def test_cd_is_followed_through_shell_structure(command):
     assert detect_dangerous_command(command)[0] is True
@@ -101,6 +139,21 @@ def test_cd_is_followed_through_shell_structure(command):
     "cd ~/.hermes && cp state.db /tmp/x",
     "cd /etc && cp {hosts,hostname} /tmp/bak/",
     "cd /etc && find . -name '*.conf' | xargs -I{} cp {} /tmp/bak/",
+    "cd /etc && cp -t /tmp/bak hosts hostname",
+    "cd /etc && cp -t/tmp/bak hosts hostname",
+    "cd /etc && cp --target-directory /tmp/bak hosts hostname",
+    "cd /etc && cp --target-directory=/tmp/bak hosts hostname",
+    "cd /etc && cp -at /tmp/bak hosts hostname",
+    "cd /etc && cp -rt/tmp/bak hosts hostname",
+    "cd /etc && install -Dt /tmp/bak hosts hostname",
+    "cd /etc && cp -b hosts /tmp/hosts -S .bak",
+    "cd /etc && cp hosts /tmp/bak --suffix .bak",
+    "cd /etc && install hosts /tmp/hosts -m u=rw",
+    "cd /etc && install hosts /tmp/bak -o root",
+    "cd /etc && install hosts /tmp/bak --strip-program strip",
+    "cd ~/.ssh && ln -s config `mktemp -d`",
+    "cd ~/.ssh && ln -srt /tmp/links config",
+    "cd ~/.hermes && rsync -at . /tmp/bak/ --exclude sessions",
     # A word that is no file.
     'cd ~/.ssh && git commit -m "a > b"',
     "cd /etc && sudo apt install nginx",
@@ -112,6 +165,7 @@ def test_cd_is_followed_through_shell_structure(command):
     "cd /etc && (cd /tmp; n=$((2*(i+1))); cp a b)",
     "cd ~/.ssh && mkdir -m 700 /tmp/bak && cp config /tmp/bak/",
     "cd /etc && if (( n > max )) || [[ b > a ]]; then ls; fi",
+    "cd /etc && echo $[ n > max ]",
     # Another folder.
     "cd ~ && touch notes.txt",
     "cd ~/.hermes/hermes-agent && touch a && echo x > b",
@@ -126,6 +180,18 @@ def test_cd_is_followed_through_shell_structure(command):
     "cd ~/.ssh | cat; touch x",
     'echo "cd ~/.ssh && touch x"',
     "cat > /tmp/n.txt <<EOF\ncd ~/.ssh\nEOF\ntouch x",
+    "cat > /tmp/n.txt <<EOF && ls\ncd /etc && cp a b\ncp a b\nEOF",
+    "cd /etc && ls & cp a b",
+    "cd /etc && ls > /tmp/x 2>&1 & cp a b",
+    "{ cd /etc && ls; } & cp a b",
+    "{ cd /etc; ls; } | wc -l; cp a b",
+    "{ cd /etc; ls; } > hosts",
+    "if cd /etc; then ls; fi | wc -l; cp a b",
+    "printf x | cd /etc; cp a b",
+    "inspect() { cd /etc; ls; }; cp a b",
+    "function inspect {\n  cd /etc\n  ls\n}\ncp a b",
+    "cat > /tmp/n.txt <<EOF\r\ncd /etc\r\ncp a b\r\nEOF\r\n",
+    "cd /etc/hosts || cp a b",
 ])
 def test_ordinary_commands_stay_quiet(command):
     assert detect_dangerous_command(command) == (False, None, None)
@@ -155,7 +221,8 @@ def test_following_cd_takes_no_steps_from_the_scan_budget():
     "cd ~/.ssh\n" + "".join(f"cat <<E{i}\n" for i in range(1500)),
     "cd ~/.ssh; curl " + "-oa " * 4000,
     "touch " + "~/a/../b " * 2000,
-], ids=["substitutions", "quotes", "heredocs", "outputs", "dots"])
+    "cd ~/.ssh\n" + "cd a; touch x\n" * 8000,
+], ids=["substitutions", "quotes", "heredocs", "outputs", "dots", "folders"])
 def test_long_input_stays_linear(command):
     from approval.detection.resolved_paths import resolved_paths
     started = time.process_time()

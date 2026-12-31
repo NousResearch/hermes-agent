@@ -155,7 +155,7 @@ stop gateways through the `pause-for-update` control verb. `status.py` stamps
   boot-only ambient reads are marked `# launch profile, pre-identity`.
 - **Token locks.** An adapter that connects with a unique credential (bot token, API key) calls the
   base `_acquire_platform_lock(scope, identity, desc)` in `connect()` and `_release_platform_lock()` in
-  `disconnect()`, so two profiles cannot share one. Canonical: `plugins/platforms/irc/adapter.py`.
+  `disconnect()`, so two profiles cannot share one. Canonical: `plugins/platforms/line/adapter.py`.
 - **Multiplex profile-scoped env reads MUST fail closed — never borrow from `os.environ`**
   (`agent/secret_scope.py`). Under `gateway.multiplex_profiles`, `os.environ` holds
   the DEFAULT profile's values; a secondary profile's `.env` exists only in its secret scope,

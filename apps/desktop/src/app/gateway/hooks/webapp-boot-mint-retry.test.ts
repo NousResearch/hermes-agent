@@ -10,10 +10,12 @@ import {
   BrowserReauthRequiredError,
   BrowserTimeoutError
 } from '@/lib/browser-transport'
+import { RECONNECT_ATTEMPT_TIMEOUT_MS } from '@/lib/with-timeout'
 
 import {
   decideBootRetry,
   isRetryableWebappMintError,
+  mintBootGatewayWsUrl,
   WEBAPP_BOOT_RETRY_BASE_DELAY_MS,
   WEBAPP_BOOT_RETRY_CAP_MS,
   WEBAPP_BOOT_RETRY_MAX_ELAPSED_MS
@@ -137,4 +139,48 @@ describe('decideBootRetry', () => {
 
     expect(relayedDecision).toEqual({ retry: false })
   })
+})
+
+describe('mintBootGatewayWsUrl', () => {
+  it('lets a slow first local mint outlast the reconnect budget', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const url = 'ws://127.0.0.1:1234/api/ws'
+
+      const desktop = {
+        getGatewayWsUrl: () =>
+          new Promise<string>(resolve => setTimeout(() => resolve(url), RECONNECT_ATTEMPT_TIMEOUT_MS + 5_000))
+      } as unknown as Window['hermesDesktop']
+
+      const minted = mintBootGatewayWsUrl(
+        desktop,
+        { mode: 'local', profile: 'default', wsUrl: url } as Parameters<typeof mintBootGatewayWsUrl>[1],
+        new AbortController().signal
+      )
+
+      const outcome = expect(minted).resolves.toBe(url)
+      await vi.advanceTimersByTimeAsync(RECONNECT_ATTEMPT_TIMEOUT_MS + 5_000)
+      await outcome
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+it('a start on an SSH machine being updated keeps redialing long after the retry budget, any other failure stops', async () => {
+  const input = {
+    attempt: 99,
+    bootFailureIsRetryable: async () => true,
+    connection: null,
+    stage: 'resolving' as const,
+    startedAt: null
+  }
+
+  const updating = new Error(
+    "Error invoking remote method 'hermes:connection': Error: Hermes on “studio” is being updated. Its chats open again when the update finishes."
+  )
+
+  expect(await decideBootRetry({ ...input, error: updating })).toMatchObject({ retry: true })
+  expect(await decideBootRetry({ ...input, error: new Error('connect ECONNREFUSED') })).toEqual({ retry: false })
 })

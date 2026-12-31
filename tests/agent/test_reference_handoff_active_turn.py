@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import pytest
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     COMPRESSED_SUMMARY_HAS_USER_TURN_KEY, COMPRESSED_SUMMARY_METADATA_KEY,
     COMPRESSION_CONTINUATION_USER_CONTENT, ContextCompressor, HISTORICAL_TASK_HEADING, SUMMARY_PREFIX,
     _MERGED_PRIOR_CONTEXT_HEADER, _MERGED_SUMMARY_DELIMITER, _SUMMARY_END_MARKER, is_user_originated_turn,

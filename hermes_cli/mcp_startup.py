@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import sys
 import threading
 import time
@@ -46,6 +47,12 @@ class BootDiscovery:
 
 _boot_discoveries: dict[str, BootDiscovery] = {}
 _WAIT_NOTICE_AFTER_S = 2.0
+# An agent waits this long for servers whose tools nobody knows yet, counted from when discovery began, so later
+# agents do not pay again. Healthy ones take well under a second, a first package download about three. A longer
+# ``mcp_discovery_timeout`` of the user's wins.
+_ANSWER_LIMIT_S = 5.0
+_discovery_began: dict[str, float] = {}  # profile home -> when its latest discovery started
+_one_turn_process = False  # a managed worker: the next turn's process connects anew
 # Told to end. The interrupt bit alone is not enough: a discovery pass clears it just before it connects.
 _stopped_discoveries: weakref.WeakSet[threading.Thread] = weakref.WeakSet()
 
@@ -172,6 +179,8 @@ def start_background_mcp_discovery(*, logger, thread_name: str) -> None:
 
 def _spawn_discovery(home_key: str, discover: Callable[[], None], context: Context, name: str) -> threading.Thread:
     """Run *discover* in *home_key*'s slot. The caller holds ``_mcp_discovery_lock``."""
+    from tools.context import set_interrupt
+
     def _run() -> None:
         try:
             discover()
@@ -180,10 +189,13 @@ def _spawn_discovery(home_key: str, discover: Callable[[], None], context: Conte
                 if _mcp_discovery_thread.get(home_key) is thread:  # a stopped one may have a successor
                     del _mcp_discovery_thread[home_key]
                     _boot_discoveries.pop(home_key, None)
+            # The interrupt is keyed by thread ident, which the next thread started can reuse.
+            set_interrupt(False)
 
     thread = threading.Thread(target=context.run, args=(_run,), name=name, daemon=True)  # health: allow HX012 -- runs in *context*
     _mcp_discovery_started.add(home_key)
     _mcp_discovery_thread[home_key] = thread
+    _discovery_began[home_key] = time.monotonic()
     thread.start()
     return thread
 
@@ -306,17 +318,47 @@ def start_deferred_mcp_discovery_now() -> None:
 
 
 def wait_for_mcp_discovery(timeout: float | None = None, *, single_query: bool = False) -> None:
-    """Wait for background MCP discovery before the first tool snapshot.
+    """Before the first tool snapshot: register the tools each server had last time, then wait for background MCP
+    discovery only while a server without saved tools has neither answered nor failed.
 
-    ``join`` returns the instant discovery completes, so this only blocks for a still-pending
-    server's real connect time. ``single_query`` uses ``mcp_single_query_discovery_timeout``
-    (15s vs 1.5s) because one-shot sessions have no second turn to recover.
+    ``single_query`` uses ``mcp_single_query_discovery_timeout`` (15s vs 1.5s) because one-shot
+    sessions have no second turn to recover.
     """
     start_deferred_mcp_discovery_now()
     thread = _current_home_thread()
-    if thread is None or not thread.is_alive():
-        return
-    thread.join(timeout=_resolve_discovery_timeout(timeout, single_query=single_query))
+    if thread is not None and thread.is_alive():
+        limit = _resolve_discovery_timeout(timeout, single_query=single_query)
+        _wait_for_unknown_servers(thread, time.monotonic() + limit)
+
+
+def _wait_for_unknown_servers(thread: threading.Thread, give_up_at: float,
+                              go_on: Callable[[list[str]], bool] = lambda _names: True) -> list[str]:
+    """Offer the saved tools, then wait for *thread* while a server without any is still to answer. Returns those
+    that did not. *go_on* gets their names every round and ends the wait with False."""
+    from tools.mcp import manager
+    try:
+        waiting = manager.offer_saved_tools(_mcp_server_filter)
+    except Exception:
+        logging.getLogger(__name__).warning("Saved MCP tool lists could not be offered", exc_info=True)
+        waiting = None
+    # None: no server to go by, and discovery ends by itself.
+    while waiting != [] and thread.is_alive() and time.monotonic() < give_up_at and go_on(waiting or []):
+        thread.join(0.05)
+        waiting = waiting and manager.mcp_servers_unanswered(waiting)
+    return waiting if waiting and thread.is_alive() else []
+
+
+def first_connection_wait() -> float:
+    """Seconds a tool call may wait for its server's first connection. A chat can call again later. A one-shot run
+    and a scheduled job cannot: there the call may wait as long as the start of the run did before."""
+    from approval.context import _is_cron_approval_context
+    from gateway.session_finite import is_finite_turn
+    if _is_cron_approval_context():
+        return float("inf")  # the connect limits end it
+    if not (is_finite_turn() or _one_turn_process):
+        return 1.0
+    limit = _resolve_discovery_timeout(None, single_query=True)
+    return max(1.0, _discovery_began.get(hermes_home_key(), 0.0) + limit - time.monotonic())
 
 
 def _current_home_thread() -> Optional[threading.Thread]:
@@ -402,41 +444,58 @@ def interrupt_boot_mcp_discovery() -> None:
             boot.interrupted = True
         running = [_mcp_discovery_thread.get(key) for key in _boot_discoveries]
         _boot_discoveries.clear()
-    for thread in running:
-        if thread is not None:
-            _stopped_discoveries.add(thread)
-            set_interrupt(True, thread.ident)
+        # Under the lock a discovery needs to leave its slot: none can exit before its interrupt is set.
+        for thread in running:
+            if thread is not None:
+                _stopped_discoveries.add(thread)
+                set_interrupt(True, thread.ident)
 
 
 def wait_for_boot_mcp_discovery(on_status: Callable[[str], None], stopped: Callable[[], bool] = lambda: False) -> bool:
-    """Before an agent fixes its tool list: wait until this profile's own first discovery has finished,
-    ahead of any profile queued before it. False when the caller must not go on: *stopped* ended its wait
-    (not the discovery others share), or the gateway is stopping. No-op once discovery is done, and
-    outside a gateway.
+    """:func:`settle_boot_mcp_discovery` ahead of a build: whether the caller may go on."""
+    return settle_boot_mcp_discovery(on_status, stopped)[0]
 
-    No limit of its own: the pass ends by the connect limits that held up a whole start when the gateway
-    connected first, so a server that connects within them is in the first tool list. A wait someone would
-    notice names the servers through *on_status*. Never blocks an event loop.
+
+def settle_boot_mcp_discovery(on_status: Callable[[str], None],
+                              stopped: Callable[[], bool] = lambda: False) -> tuple[bool, list[str]]:
+    """Before an agent fixes its tool list, while this profile's own first discovery runs (ahead of any profile
+    queued before it): offer the saved tools and wait only for servers without any, ``_ANSWER_LIMIT_S`` at most.
+    Returns whether the caller may go on, and the servers its agent starts without. It may not when *stopped* ended
+    its wait (not the discovery others share), or the gateway is stopping. No-op once discovery is done, and outside
+    a gateway. A wait someone would notice names the servers through *on_status*. Never blocks an event loop.
     """
     home_key = hermes_home_key()
     boot = _boot_discoveries.get(home_key)
     if boot is None or asyncio._get_running_loop() is not None:
-        return True
+        return True, []
     thread = start_boot_mcp_discovery(home_key, boot)
     if thread is None:
-        return not boot.interrupted
+        return not boot.interrupted, []
     notice_at = time.monotonic() + _WAIT_NOTICE_AFTER_S
-    while thread.is_alive():
+
+    def go_on(names: list[str]) -> bool:
+        nonlocal notice_at
         # A background build has no agent to interrupt while discovery waits for a lock.
         if boot.interrupted or stopped():
             return False
         if time.monotonic() >= notice_at:
             from tools.mcp.manager import get_mcp_status
-            names = ", ".join(row["name"] for row in get_mcp_status() if row["status"] == "connecting")
-            on_status(f"Waiting for MCP servers to connect{': ' + names if names else ''}")
+            names = names or [row["name"] for row in get_mcp_status() if row["status"] == "connecting"]
+            on_status(f"Waiting for MCP servers to connect{': ' + ', '.join(names) if names else ''}")
             notice_at = float("inf")
-        thread.join(0.25)
-    return not (boot.interrupted or stopped())
+        return True
+
+    limit = max(_ANSWER_LIMIT_S, _resolve_discovery_timeout(None))
+    lacks = _wait_for_unknown_servers(thread, _discovery_began.get(home_key, time.monotonic()) + limit, go_on)
+    return not (boot.interrupted or stopped()), lacks
+
+
+def connect_for_one_turn_process(allowed: list[str], *, logger) -> None:
+    """A managed worker's servers, limited to *allowed*: a fresh interpreter with one turn to use them."""
+    global _mcp_server_filter, _one_turn_process
+    _mcp_server_filter, _one_turn_process = allowed, True
+    ensure_mcp_discovery_before_agent_build(
+        logger=logger, timeout=max(_ANSWER_LIMIT_S, _resolve_discovery_timeout(None)), thread_name="worker-mcp-discovery")
 
 
 def ensure_mcp_discovery_before_agent_build(
@@ -447,9 +506,9 @@ def ensure_mcp_discovery_before_agent_build(
     thread_name: str = "cli-mcp-discovery") -> None:
     """Give configured MCP tools a bounded chance to register before AIAgent.
 
-    Non-interactive first turns (``chat -q``, ``hermes -z``) can construct ``AIAgent`` before any
-    path started discovery, and ``wait_for_mcp_discovery()`` only joins an existing thread — so
-    start discovery if needed, then wait up to the configured bound.
+    A scheduled job or a managed worker can construct ``AIAgent`` before any path started discovery, and
+    ``wait_for_mcp_discovery()`` only joins an existing thread — so start discovery if needed, then
+    wait up to the bound for servers without saved tools.
     """
     try:
         start_background_mcp_discovery(logger=logger, thread_name=thread_name)

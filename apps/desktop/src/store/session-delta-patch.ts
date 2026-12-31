@@ -1,12 +1,14 @@
 import { getSession, type ProfileScope, type SessionInfo } from '@/hermes'
 import { sameCronSignature } from '@/lib/session-signatures'
 import { isMessagingSource, normalizeSessionSource } from '@/lib/session-source'
+import { syncArchivedOwnerRow } from '@/store/archived-owner-rows'
 import {
   changeNoticeConnectionMatches,
   changeNoticeOwnerKey,
   normalizeChangeConnectionId,
   normalizeChangeProfile
 } from '@/store/change-notice-keys'
+import { dropClosedChat } from '@/store/closed-tabs'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import {
   beginDeltaFenceRead,
@@ -208,7 +210,11 @@ function samePatchedSlice(prev: SessionInfo[], next: SessionInfo[]): boolean {
     const a = prev[idx]
     const b = next[idx]
 
-    if (Boolean(a.unread) !== Boolean(b.unread) || Boolean(a.is_active) !== Boolean(b.is_active)) {
+    if (
+      Boolean(a.unread) !== Boolean(b.unread) ||
+      Boolean(a.is_active) !== Boolean(b.is_active) ||
+      Boolean(a.is_running) !== Boolean(b.is_running)
+    ) {
       return false
     }
   }
@@ -250,7 +256,7 @@ function findExistingRow(
 }
 
 function derivePatchedUnread(
-  fetched: SessionInfo & { last_read_at?: null | number },
+  fetched: SessionInfo,
   existing: SessionInfo | undefined,
   fallbackLastActive: number
 ): boolean | undefined {
@@ -325,6 +331,12 @@ function normalizePatchedRow(
     fetched.is_active !== undefined
       ? Boolean(fetched.is_active)
       : fetched.ended_at == null && Date.now() / 1000 - fallbackLastActive < 300
+  const isRunning =
+    fetched.is_running !== undefined
+      ? Boolean(fetched.is_running)
+      : fetched.ended_at != null && existing?.is_running
+        ? false
+        : undefined
   const unread = derivePatchedUnread(raw, existing, fallbackLastActive)
   const stampedConnectionId = resolvePatchedConnectionId(fetched, owner, activeConnectionId)
 
@@ -335,6 +347,7 @@ function normalizePatchedRow(
     archived: Boolean(fetched.archived),
     is_active: isActive,
     is_default_profile: profile === 'default',
+    ...(isRunning !== undefined ? { is_running: isRunning } : {}),
     last_active: fallbackLastActive,
     pinned: Boolean(fetched.pinned),
     preview: fetched.preview || existing?.preview || null,
@@ -542,6 +555,7 @@ function routePatchedSessionRow(
   subagentVisibleInSidebar = false
 ): SessionDeltaPatchResult {
   const touchedArchived = reconcileArchivedForDelta(owner, row, allow.archived)
+  syncArchivedOwnerRow(row)
 
   if (shouldRemoveFromSidebar(row, hidden)) {
     const { needsProjectTreeRefresh } = removeSessionEverywhere(owner, row.id, !row.archived, allow)
@@ -740,6 +754,7 @@ export async function applySessionsChangeDelta(
 
       advanceDeltaWriteFence(owner, deletedId)
       const removed = removeSessionEverywhere(owner, deletedId, true)
+      dropClosedChat([deletedId], { ...owner, connectionId: owner.connectionId ?? '' })
       touchedArchived ||= removed.removedArchived
       needsProjectTreeRefresh ||= removed.needsProjectTreeRefresh
     }

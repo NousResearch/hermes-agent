@@ -154,6 +154,16 @@ def open_clarify(authority, session_id, generation, entry, *, timeout_s=None):
     _write(write)
 
 
+async def renew_clarify(authority, session_id, prompt_id) -> bool:
+    """Someone is filling in a card for the live question *prompt_id*: its wait starts over, in memory
+    and in the record that refuses late answers."""
+    deadline_at = authority.sessions[session_id].controls.renew_clarify(prompt_id)
+    if deadline_at is None:
+        return False
+    await _ledger_call(lambda: ledger.renew(_state_meta(authority), session_id, prompt_id, deadline_at=deadline_at))
+    return True
+
+
 def settle_prompt(authority, session_id, prompt_id):
     """The live wait for *prompt_id* ended (answered natively, timed out or withdrawn)."""
     _write(lambda: ledger.settle(_state_meta(authority), session_id, prompt_id))

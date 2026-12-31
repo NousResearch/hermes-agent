@@ -31,6 +31,7 @@ async def _late(authority, conn, sid, reply):
     """The inventory the viewers ended up with: the reply's, or the one that followed it."""
     while pending := list(authority.__dict__.get("_inventory_late", {}).values()):
         await asyncio.gather(*pending)
+        await asyncio.sleep(0)  # a gather of finished tasks never yields, and their callbacks empty the table
     if "skills" in reply["info"]:
         return {name: reply["info"][name] for name in INVENTORY}
     frames = await _rpc(conn, "session.events.since", session_id=sid, replay_epoch=reply["replay_epoch"],
@@ -108,6 +109,7 @@ async def test_any_sequence_of_opens_and_changes_ends_with_the_current_inventory
     async def settled():
         while pending := [*rig.authority.__dict__.get("_inventory_late", {}).values(), *rig.authority._inventory_inflight.values()]:
             await asyncio.gather(*pending)
+            await asyncio.sleep(0)  # as in ``_late``
 
     async def skill(rng):
         folder = rig.home / "skills" / f"skill-{rng.randrange(10**6)}"

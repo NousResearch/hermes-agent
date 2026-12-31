@@ -4,7 +4,7 @@ import type { RedesignOverlay } from './types'
 export const esRedesign: RedesignOverlay = {
   inbox: {
     emptyDesc:
-      'Esta bandeja de entrada muestra los resultados que las rutinas de este agente envían aquí. Consulta la configuración de entrega y las ejecuciones recientes de una rutina en Rutinas.',
+      'Esta bandeja de entrada muestra los resultados que las rutinas envían aquí. Consulta la configuración de entrega y las ejecuciones recientes de una rutina en Rutinas.',
     newResultsTitle: (count: number) => `${count} resultados nuevos de rutinas`
   },
   sharedMetrics: {
@@ -675,6 +675,8 @@ export const esRedesign: RedesignOverlay = {
       showAllCount: (count: number) => `Mostrar los ${count} chats`
     },
     row: {
+      pinFailed: 'No se pudo fijar el chat',
+      unpinFailed: 'No se pudo desfijar el chat',
       ownedByProfile: profile => `Agente: ${profile}`,
       copyIdFailed: 'No se pudo copiar el ID del chat',
       sessionActions: 'Acciones del chat',
@@ -703,7 +705,7 @@ export const esRedesign: RedesignOverlay = {
       '/export': 'Exportar un agente (configuración, skills, tema) a un archivo compartible',
       '/import': 'Importar un archivo de agente compartido como agente nuevo',
       '/profile': 'Cambiar el agente activo',
-      '/suggestions': 'Revisar las rutinas sugeridas (aceptar/descartar)',
+      '/suggestions': 'Revisar las rutinas sugeridas',
       '/blueprint': 'Configurar una rutina a partir de una plantilla',
       '/platform': 'Pausar, reanudar o listar una plataforma de mensajería que falla',
       '/clear': 'iniciar un chat nuevo',
@@ -887,6 +889,9 @@ export const esRedesign: RedesignOverlay = {
       timedOutSystemLine:
         'Se agotó el tiempo de aprobación: el comando no se ejecutó. Pide al agente que lo intente de nuevo o sube el límite en Configuración → Seguridad → Tiempo de aprobación.',
       allowSession: 'Permitir en este chat',
+      spoken: {
+        allowedSession: target => `Permitido en este chat: ${target}`
+      },
       alwaysDescription: pattern =>
         `Esto añade el patrón “${pattern}” a tu allowlist permanente (~/.hermes/config.yaml). El agente no volverá a preguntar por comandos como este, ni en este chat ni en futuros.`
     },

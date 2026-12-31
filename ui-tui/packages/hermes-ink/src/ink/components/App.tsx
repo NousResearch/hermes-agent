@@ -30,17 +30,22 @@ import {
   setTerminalForegroundHex,
   setXtversionName,
   skipKittyKeyboardProtocol,
-  supportsExtendedKeys
+  supportsExtendedKeys,
+  updateTerminalBackgroundHex
 } from '../terminal.js'
+import { DISABLE_MODIFY_OTHER_KEYS, ENABLE_MODIFY_OTHER_KEYS, FOCUS_IN, FOCUS_OUT } from '../termio/csi.js'
 import {
-  DISABLE_KITTY_KEYBOARD,
-  DISABLE_MODIFY_OTHER_KEYS,
-  ENABLE_KITTY_KEYBOARD,
-  ENABLE_MODIFY_OTHER_KEYS,
-  FOCUS_IN,
-  FOCUS_OUT
-} from '../termio/csi.js'
-import { DBP, DEC, DFE, DISABLE_MOUSE_TRACKING, EBP, EFE, SHOW_CURSOR } from '../termio/dec.js'
+  DBP,
+  DEC,
+  DFE,
+  DISABLE_COLOR_SCHEME_UPDATES,
+  DISABLE_MOUSE_TRACKING,
+  EBP,
+  EFE,
+  ENABLE_COLOR_SCHEME_UPDATES,
+  SHOW_CURSOR
+} from '../termio/dec.js'
+import * as kittyKeyboard from '../termio/kitty-keyboard.js'
 
 import AppContext from './AppContext.js'
 import { ClockProvider } from './ClockContext.js'
@@ -337,6 +342,9 @@ export default class App extends PureComponent<Props, State> {
         this.props.stdout.write(EBP)
         // Enable terminal focus reporting (DECSET 1004)
         this.props.stdout.write(EFE)
+        // Ask for dark/light theme-change notices (DEC 2031); terminals
+        // without it ignore the mode, and focus regain re-probes anyway.
+        this.props.stdout.write(ENABLE_COLOR_SCHEME_UPDATES)
 
         // Enable extended key reporting so ctrl+shift+<letter> is
         // distinguishable from ctrl+<letter>. We write both the kitty stack
@@ -347,7 +355,7 @@ export default class App extends PureComponent<Props, State> {
         // skipKittyKeyboardProtocol).
         if (supportsExtendedKeys()) {
           if (!skipKittyKeyboardProtocol()) {
-            this.props.stdout.write(ENABLE_KITTY_KEYBOARD)
+            this.props.stdout.write(kittyKeyboard.push())
           }
 
           this.props.stdout.write(ENABLE_MODIFY_OTHER_KEYS)
@@ -437,9 +445,10 @@ export default class App extends PureComponent<Props, State> {
       }
 
       this.props.stdout.write(DISABLE_MODIFY_OTHER_KEYS)
-      this.props.stdout.write(DISABLE_KITTY_KEYBOARD)
+      this.props.stdout.write(kittyKeyboard.pop())
       // Disable terminal focus reporting (DECSET 1004)
       this.props.stdout.write(DFE)
+      this.props.stdout.write(DISABLE_COLOR_SCHEME_UPDATES)
       // Disable bracketed paste mode
       this.props.stdout.write(DBP)
       // Disable mouse tracking. Tracking is asserted by <AlternateScreen> /
@@ -672,6 +681,34 @@ export default class App extends PureComponent<Props, State> {
     // and Clock (interval speed) — no App setState needed.
     setTerminalFocused(isFocused)
     this.props.onTerminalFocusChange?.(isFocused)
+
+    // The user may have flipped the terminal/OS theme while away.
+    if (isFocused) {
+      this.refreshTerminalBackground()
+    }
+  }
+
+  // Re-ask the terminal for its background (OSC 11) after focus regain or a
+  // color-scheme notice, so a mid-session dark/light switch re-themes the UI
+  // instead of keeping the startup palette. One probe in flight at a time.
+  backgroundRefreshInFlight = false
+  refreshTerminalBackground = (): void => {
+    if (this.backgroundRefreshInFlight || !this.props.stdout.isTTY) {
+      return
+    }
+
+    this.backgroundRefreshInFlight = true
+    void Promise.all([this.querier.send(oscColor(11)), this.querier.flush()])
+      .then(([bg]) => {
+        const bgHex = bg ? parseOscColor(bg.data) : undefined
+
+        if (bgHex) {
+          updateTerminalBackgroundHex(bgHex)
+        }
+      })
+      .finally(() => {
+        this.backgroundRefreshInFlight = false
+      })
   }
   handleSuspend = (): void => {
     if (!this.isRawModeSupported()) {
@@ -739,6 +776,10 @@ function processKeysInBatch(app: App, items: ParsedInput[], _unused1: undefined,
     // input — route them to the querier to resolve pending promises.
     if (item.kind === 'response') {
       app.querier.onResponse(item.response)
+
+      if (item.response.type === 'colorScheme') {
+        app.refreshTerminalBackground()
+      }
 
       continue
     }

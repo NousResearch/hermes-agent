@@ -626,8 +626,8 @@ class TestSlashOwnerScope:
     @pytest.mark.parametrize("path", ["run", "cancelled"])
     async def test_a_row_ended_before_its_entry_is_recorded_keeps_none(self, adapter, monkeypatch, path):
         """The write is held between the real SQLite commit of B's row and the recording of its
-        invocation data; meanwhile the drain runs B to the end (its text and answer go to the
-        channel, never another invocation's lane), or B is cancelled while queued. The late
+        invocation data; meanwhile the drain runs B to the end (its text and answer go to its own
+        sender, never the channel or another invocation's lane), or B is cancelled while queued. The late
         recording is dropped: nothing of B is kept, and no id is left behind for it."""
         import threading
         from gateway.session_contract import SessionActor, SessionRef
@@ -667,7 +667,7 @@ class TestSlashOwnerScope:
                 await asyncio.gather(second, return_exceptions=True)
             _close(authority, gates)
         assert [lane for lane in wire.out if lane[-1] in ("working on B", "answer B")] == {
-            "run": [("public", "working on B"), ("public", "answer B")], "cancelled": []}[path]
+            "run": [("ephemeral", "U2", "working on B"), ("ephemeral", "U2", "answer B")], "cancelled": []}[path]
         assert authority.admission_raw == {}
         assert (authority._raw_publishing, authority._raw_taken) == (0, set())
 

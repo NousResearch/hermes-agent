@@ -218,7 +218,9 @@ async def test_mpim_thread_uses_the_dm_allowlist_end_to_end():
 async def test_wake_probe_caches_context_with_the_inbound_chat_type():
     """The un-mentioned wake check fills the thread cache before hydration reads it; an MPIM
     (``G…`` id, inbound ``dm``) must be cached with ``dm`` verdicts (green on main too)."""
-    adapter = _wired_adapter("  allow_from: [U_INSIDER]\n  group_allow_from: ['*']\n")
+    # The wake cache must actually span the inbound trigger to avoid a refetch.
+    adapter = _wired_adapter("  allow_from: [U_INSIDER]\n  group_allow_from: ['*']\n",
+                             [*THREAD, {"ts": "999.0", "user": "U_INSIDER", "text": "trigger"}])
 
     await adapter._should_wake_on_unmentioned_message(
         event_thread_ts="100.0", channel_id="G1", user_id="U_INSIDER", is_thread_reply=True,

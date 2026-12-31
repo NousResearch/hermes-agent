@@ -127,3 +127,32 @@ def test_custom_endpoint_activate_racing_moa_save_keeps_both_writes(client, monk
     on_disk = _on_disk()
     assert on_disk["model"]["provider"] == "racebox"
     assert on_disk["moa"]["aggregator"]["model"] == "openai/gpt-5.5"
+
+
+def test_sethome_racing_config_autosave_keeps_home_channel(client, monkeypatch):
+    """A gateway /sethome while the settings-page autosave (PUT /api/config) is in flight:
+    the new home channel AND the autosaved field both survive — both writers hold
+    ``CONFIG_MUTATION_LOCK``, and ``persist_home_channel`` nested inside it does not deadlock."""
+    from gateway.config import HomeChannel, Platform, persist_home_channel
+
+    autosave = lambda: client.put(
+        "/api/config", json={"config": {"display": {"personality": "canary"}}})
+
+    def sethome():
+        persist_home_channel(
+            HomeChannel(platform=Platform.TELEGRAM, chat_id="777", name="telegram-home"),
+            enabled_if_new=True)
+
+    r1, r2 = _race_second_writer_into_first_writers_save(monkeypatch, autosave, sethome)
+    assert r1.status_code == 200, r1.text
+    assert r2 is None
+
+    on_disk = _on_disk()
+    assert on_disk["platforms"]["telegram"]["home_channel"]["chat_id"] == "777", (
+        "home_channel lost to a concurrent config autosave — "
+        "persist_home_channel does not hold CONFIG_MUTATION_LOCK"
+    )
+    assert on_disk["display"]["personality"] == "canary", (
+        "autosaved field erased by a concurrent /sethome — persist_home_channel and "
+        "PUT /api/config are not serialized by the same lock"
+    )

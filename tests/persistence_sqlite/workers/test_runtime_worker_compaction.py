@@ -84,6 +84,7 @@ def test_in_place_live_dicts_persist_through_the_worker_like_direct(worker):
     owner refuses the receipt and the sticky journal refuses every later persist of the session (helix4u #4)."""
     from agent.compaction.summary import stamp_db_persisted_markers
     from agent.compaction.persistence.store import commit_compaction
+    from gateway.run import _build_gateway_agent_history
     from session_rules.turns import COMPRESSED_SUMMARY_METADATA_KEY
     persistence, store = worker
     holder = persistence.holder()
@@ -98,6 +99,8 @@ def test_in_place_live_dicts_persist_through_the_worker_like_direct(worker):
         append(sid, live)
         for message in live:
             message['_db_persisted'] = True  # sync_flushed_message_markers' post-commit stamp
+        live, _ = _build_gateway_agent_history(live, inject_timestamps=True)
+        assert live[0]['content'].endswith(' u1') and live[-1]['content'].endswith(' u2')
         marker = {'role': 'assistant', 'content': 'in-place summary', COMPRESSED_SUMMARY_METADATA_KEY: True,
                   '_worker_local_bookkeeping': True, '_compressed_summary_has_user_turn': False}
         compacted = [live[0], marker, live[2]]
@@ -106,6 +109,7 @@ def test_in_place_live_dicts_persist_through_the_worker_like_direct(worker):
                           carried_messages=[m for m in compacted if m.get('_db_persisted')])
         stamp_db_persisted_markers(compacted)
         assert marker['_worker_local_bookkeeping'] and marker['_db_persisted'] and isinstance(marker['_row_id'], int)
+        assert live[0]['content'].endswith(' u1') and live[-1]['content'].endswith(' u2')
         append(sid, [{'role': 'assistant', 'content': 'after'}])
         durable[sid] = [r['content'] for r in get_messages_as_conversation(holder, sid)]
     assert store.failure is None and store.journal['pending'] == []

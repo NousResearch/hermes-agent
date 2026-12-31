@@ -308,6 +308,25 @@ def release_to_committed_history(agent: Any, lease: Any, messages: list) -> list
 # compressor actually held, the commit archives those and clones the rest.
 
 ABSORBED_ROW_IDS = "_absorbed_row_ids"
+# (model-facing text, transcript text): set by gateway replay and on the turn's staged user dict.
+GATEWAY_TIMESTAMP_RENDERING = "_gateway_timestamp_rendering"
+
+
+def compaction_storage_message(message: dict[str, Any]) -> dict[str, Any]:
+    """Project the gateway's explicitly rendered view back to transcript text."""
+    rendering = message.get(GATEWAY_TIMESTAMP_RENDERING)
+    if rendering is None:
+        return message
+    rendered, original = rendering
+    content = message.get("content")
+    stored = message.copy()
+    stored.pop(GATEWAY_TIMESTAMP_RENDERING)
+    if isinstance(content, str) and content.count(rendered) == 1:
+        stored["content"] = content.replace(rendered, original, 1)
+        # A folded handoff can suppress re-rendering when the row is replayed.
+        if content != rendered and not stored.get("api_content"):
+            stored["api_content"] = content
+    return stored
 
 
 def _positive_id(value: Any) -> Optional[int]:
@@ -333,6 +352,7 @@ def held_message(message: dict[str, Any]) -> HeldMessage:
         RETIRED_ROW,
     )
 
+    message = compaction_storage_message(message)
     role, tool_call_id = message.get("role"), message.get("tool_call_id")
     tool_calls = message.get("tool_calls")
     if isinstance(tool_calls, str):
@@ -415,7 +435,7 @@ def commit_compaction(
 
     watermark, covered_ids = kwargs.get("watermark"), kwargs.get("covered_ids")
     result = persistence.messages.compact(
-        SessionId(session_id), [NewMessage.from_live(m) for m in compacted_messages],
+        SessionId(session_id), [NewMessage.from_live(compaction_storage_message(m)) for m in compacted_messages],
         watermark=None if watermark is None else Watermark(MessageId(int(watermark)) if watermark else None),
         carried_tail_count=kwargs.get("tail_count", 0), lock_holder=kwargs.get("lock_holder"),
         model_config_patch=kwargs.get("model_config_patch"), carried=held("carried_messages") or (),

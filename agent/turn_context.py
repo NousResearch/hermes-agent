@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 from agent.compaction.conversation_compression import recover_rotated_compression_session
+from agent.compaction.persistence.store import GATEWAY_TIMESTAMP_RENDERING
 from agent.iteration_budget import IterationBudget
 from agent.request_tool_rows import tool_call_projection
 from agent import memory_context
@@ -870,6 +871,9 @@ def _stage_turn_user_message(
         user_msg = {"role": "user", "content": user_message}
         if isinstance(pending_cli_message, dict):
             agent._pending_cli_user_message = None
+    # Turn-start compaction can write this row before any flush applies the persist override.
+    if isinstance(user_message, str) and isinstance(persist_user_message, str) and user_message != persist_user_message:
+        user_msg[GATEWAY_TIMESTAMP_RENDERING] = (user_message, persist_user_message)
     # pre_llm_call and turn-start compress() see this dict before the first flush writes its row; the
     # flush writes the dict's uid, so mint it now (a staged dict keeps the uid it already carries).
     # A background notice turn names its wire turn id instead: the persisted row and the

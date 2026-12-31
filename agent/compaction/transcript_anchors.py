@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Literal, Optional
 
+from agent.compaction.persistence.store import GATEWAY_TIMESTAMP_RENDERING
 from agent.compaction._scaffolding import _SYNTHETIC_USER_FLAGS, _message_text
 from agent.compaction.host_defaults import attempt_in_place, attempt_recorded, compacted_in_place
 from agent.compaction.row_kinds import is_real_user_message as _row_is_real_user_message, request_behind_summary
@@ -152,6 +153,8 @@ def _merge_anchor_into_user_message(target: dict, anchor: dict) -> None:
     else:
         merged = f"{anchor_content or ''}\n\n{target_content or ''}".strip()
         _replace_message_content(target, merged)
+        if GATEWAY_TIMESTAMP_RENDERING in anchor:
+            target[GATEWAY_TIMESTAMP_RENDERING] = anchor[GATEWAY_TIMESTAMP_RENDERING]
     for flag in _SYNTHETIC_USER_FLAGS:
         target.pop(flag, None)
     # The anchor's text leads the composite, so the fold keeps the anchor's uid and records the

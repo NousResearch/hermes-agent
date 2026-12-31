@@ -1,5 +1,5 @@
 import type { ReadableAtom } from 'nanostores'
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -124,11 +124,20 @@ interface PortalDictationBarProps {
   disabled: boolean
   onStop: () => void
   onStopAndSend: () => void
+  /** The running reply's own controls (Stop, Queue, Steer), back as soon as the mic is off: writing the
+   *  words down can take a while, and the reply must stay stoppable. */
+  replyActions: ReactNode
 }
 
 /** The chat composer's control row while dictating, in place of the model, mic and Talk controls:
  *  the waveform across the bar, ■ stop (the words stay in the draft), ↑ stop and send. */
-export function PortalDictationBar({ activity, disabled, onStop, onStopAndSend }: PortalDictationBarProps) {
+export function PortalDictationBar({
+  activity,
+  disabled,
+  onStop,
+  onStopAndSend,
+  replyActions
+}: PortalDictationBarProps) {
   const { t } = useI18n()
   const c = t.composer
   const transcribing = activity.status === 'transcribing'
@@ -147,6 +156,8 @@ export function PortalDictationBar({ activity, disabled, onStop, onStopAndSend }
   return (
     <div className="portal-composer-strip portal-dictation-bar" data-slot="portal-dictation-bar">
       <DictationLane activity={activity} />
+      {/* Beside the two buttons, never in their place: a double click on Stop or Send must not land on it. */}
+      {transcribing && replyActions}
       <Tip
         delayDuration={PORTAL_TIP_DELAY}
         hoverable

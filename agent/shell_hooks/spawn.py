@@ -127,15 +127,17 @@ def spawn_hook(spec: ShellHookSpec, stdin_json: str, on_spawn: Optional[Callable
     return result
 
 
-def communicate_until_exit(proc: subprocess.Popen, stdin_text: str, timeout: float,
-                           limit: Optional[int], leftovers_keep_output: bool = False) -> tuple[str, str, bool]:
+def communicate_until_exit(proc: subprocess.Popen, stdin_text: str, timeout: float, limit: Optional[int],
+                           keep_leftover_output: Optional[Callable[[Any], bool]] = None, *, encoding: str = "utf-8",
+                           stop_early: Optional[Callable[[], bool]] = None) -> tuple[str, str, bool]:
     """``_communicate_until_exit``, ending *proc*'s whole tree when it raises (``TimeoutExpired`` carries the
-    output so far). Shared by shell hooks, ``/goal`` gates and ``hermes verify``. A command that finished
-    keeps what it left running, as in the terminal tool: a started daemon may be the point of it.
-    ``leftovers_keep_output`` also keeps its output pipes working (read and dropped), or a server left running
-    breaks on its next log line. Off for hooks, which fire on every tool call and would pile up readers."""
+    output so far). Shared by shell hooks, ``/goal`` gates, ``hermes verify``, cron scripts and quick commands.
+    A command that finished keeps what it left running, as in the terminal tool: a started daemon may be the
+    point of it. ``keep_leftover_output`` (``drain_leftover_pipe``) also keeps its output pipes working, or a
+    server left running breaks on its next log line. Off for hooks, which fire on every tool call and would
+    pile up readers. ``stop_early``, polled while the command runs, ends it like a timeout once it is true."""
     try:
-        return _communicate_until_exit(proc, stdin_text, timeout, limit, leftovers_keep_output)
+        return _communicate_until_exit(proc, stdin_text, timeout, limit, keep_leftover_output, encoding, stop_early)
     except BaseException:
         # BaseException: a child leading its own process group never gets Ctrl+C's SIGINT — only we can end it.
         kill_process_tree(proc)  # the whole tree — forked helpers holding the pipes would stall the drain
@@ -145,7 +147,8 @@ def communicate_until_exit(proc: subprocess.Popen, stdin_text: str, timeout: flo
 
 
 def _communicate_until_exit(proc: subprocess.Popen, stdin_json: str, timeout: float,
-                            limit: Optional[int], leftovers_keep_output: bool) -> tuple[str, str, bool]:
+                            limit: Optional[int], keep_leftover_output: Optional[Callable[[Any], bool]],
+                            encoding: str, stop_early: Optional[Callable[[], bool]]) -> tuple[str, str, bool]:
     """``(stdout, stderr, stdout was cut)`` once the hook's OWN process has exited, not at pipe EOF: a
     helper the hook left running (``some-daemon &``) inherits the pipes and may hold them for hours.
     ``limit`` keeps only the newest characters of each stream; without one the first
@@ -203,12 +206,12 @@ def _communicate_until_exit(proc: subprocess.Popen, stdin_json: str, timeout: fl
         finally:
             if waiter is not None:
                 waiter.close()
-            if not (held and leftovers_keep_output and drain_leftover_pipe(pipe)):
+            if not (held and keep_leftover_output is not None and keep_leftover_output(pipe)):
                 with suppress(OSError, ValueError):
                     pipe.close()
 
     def text(name: str) -> str:
-        kept = bytes(output.get(name, b"")).decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+        kept = bytes(output.get(name, b"")).decode(encoding, errors="replace").replace("\r\n", "\n").replace("\r", "\n")
         return kept if limit is None else kept[-limit:]
 
     readers = [spawn_context_thread(drain, name=f"shell-hook-{n}", args=(n,)) for n in output]
@@ -216,6 +219,12 @@ def _communicate_until_exit(proc: subprocess.Popen, stdin_json: str, timeout: fl
     for thread in (spawn_context_thread(feed, name="shell-hook-stdin"), *readers):
         thread.start()
     try:
+        deadline = time.monotonic() + timeout
+        while stop_early is not None and proc.poll() is None:
+            if stop_early() or time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired(proc.args, timeout)
+            with suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=0.1)
         proc.wait(timeout=timeout)
         grace_ends = time.monotonic() + _PIPE_DRAIN_GRACE_SECONDS  # one budget for both readers
         for reader in readers:

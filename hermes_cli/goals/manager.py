@@ -497,7 +497,7 @@ def run_gate(gate: GoalGate, *, cwd: Optional[str] = None) -> tuple[bool, int, s
         # is a failed gate the loop reports, not an exception that ends the goal check.
         with _gate_env(gate) as env:
             # health: allow PLC0415 -- import cycle: shell_hooks.rewake reads this package's prompt template
-            from agent.shell_hooks.spawn import communicate_until_exit
+            from agent.shell_hooks.spawn import communicate_until_exit, drain_leftover_pipe
             # Judged at the command's own exit, not pipe EOF, which a server it left running holds back. That
             # server is ended only by a timeout and keeps working: the next round's gate may need its port.
             proc = subprocess.Popen(  # noqa: S602 -- goal gates are user-authored shell commands
@@ -505,7 +505,7 @@ def run_gate(gate: GoalGate, *, cwd: Optional[str] = None) -> tuple[bool, int, s
                 text=True, encoding="utf-8", errors="replace",  # arbitrary bytes: strict decoding loses the tail
                 start_new_session=True)  # detached-spawn: ok — awaited; a timeout kills its group (a bare group stalls on a tty)
             stdout, stderr, _cut = communicate_until_exit(
-                proc, "", max(1, int(gate.timeout_seconds)), _GATE_OUTPUT_TAIL_CHARS, leftovers_keep_output=True)
+                proc, "", max(1, int(gate.timeout_seconds)), _GATE_OUTPUT_TAIL_CHARS, drain_leftover_pipe)
         combined = stdout + (("\n" + stderr) if stderr else "")
         return proc.returncode == 0, proc.returncode, combined[-_GATE_OUTPUT_TAIL_CHARS:]
     except subprocess.TimeoutExpired as exc:

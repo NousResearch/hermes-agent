@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import locale
 import logging
 import os
 import shutil
@@ -18,14 +19,15 @@ import stat
 import subprocess
 import sys
 import threading
-import time
 from cron.env_settings import cron_env_setting
 from cron.jobs import _ensure_cron_dir
 from pathlib import Path
 from typing import Any, Callable, Optional, TYPE_CHECKING
 
+from agent.shell_hooks.spawn import communicate_until_exit
 from hermes_cli._subprocess_compat import agent_job_prefix, windows_hide_flags
 from hermes_cli._startup_fast import project_root_str
+from terminal_backends.leftover_pipe import drain_leftover_pipe
 
 if TYPE_CHECKING:
     from cron.cancellation import _CancelEventLike
@@ -297,20 +299,18 @@ def _terminate_cron_script_tree(proc: subprocess.Popen) -> None:
     fallback("Cron script tree-kill reported no signal for pid %s", pid)
 
 
-def _drain_script_pipes(proc: subprocess.Popen) -> None:
-    """Reap a terminated script without blocking forever: a surviving descendant can hold the pipe
-    write ends open, so bound the drain and abandon the pipes (output is not needed)."""
-    with contextlib.suppress(subprocess.TimeoutExpired):
-        proc.communicate(timeout=5.0)
-        return
+def _keep_leftover_output(pipe) -> bool:
+    """Keep the output of something a finished script left running (a server) working. Not the reader thread
+    other callers use: a systemd gateway runs script jobs in a worker process that exits with the job, and
+    the thread with it. A ``cat`` stays until the last writer is gone. False: the caller closes its own end."""
+    if sys.platform == "win32":  # no such worker there
+        return drain_leftover_pipe(pipe)
     with contextlib.suppress(OSError):
-        proc.kill()
-    for stream in (proc.stdout, proc.stderr):
-        with contextlib.suppress(OSError):
-            if stream is not None:
-                stream.close()
-    with contextlib.suppress(subprocess.TimeoutExpired):
-        proc.wait(timeout=5.0)
+        subprocess.Popen(
+            ["cat"], stdin=pipe, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            env={"PATH": os.environ.get("PATH", os.defpath)},
+            start_new_session=True)  # detached-spawn: ok — ends at EOF, when the script's leftover process exits
+    return False
 
 
 def _windows_cron_bootstrap_argv(
@@ -520,31 +520,19 @@ def _run_job_script(
         proc = subprocess.Popen(
             [*agent_job_prefix(program=argv[0]), *argv], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             cwd=workdir or str(path.parent), env=env, **popen_kwargs)
-        deadline = time.monotonic() + script_timeout
-        while True:
-            # Tree-kill on cancel AND timeout: killpg misses setsid grandchildren (watchdogs,
-            # backgrounded shell jobs); kill_process_tree snapshots descendants BEFORE signalling.
-            if cancel_event is not None and cancel_event.is_set():
-                _terminate_cron_script_tree(proc)
-                _drain_script_pipes(proc)
+        cancelled = cancel_event.is_set if cancel_event is not None else lambda: False
+        try:
+            # Done when the script exits, not at pipe EOF: a server it left running holds the pipes for hours.
+            # A timeout or cancel ends the whole tree, own-session grandchildren included (#85125).
+            stdout_raw, stderr_raw, _cut = communicate_until_exit(
+                proc, "", script_timeout, sys.maxsize, _keep_leftover_output,  # maxsize: output is never cut
+                encoding=popen_kwargs.get("encoding") or locale.getpreferredencoding(False), stop_early=cancelled)
+        except subprocess.TimeoutExpired:
+            _terminate_cron_script_tree(proc)  # only if that kill did not land
+            if cancelled():
                 from cron.cancellation import cancel_reason
                 return False, f"Script cancelled: {cancel_reason(cancel_event)}"
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                _terminate_cron_script_tree(proc)
-                _drain_script_pipes(proc)
-                # Phase 4a (#85125): a script timeout must leave ZERO living descendants. killpg only
-                # reaches the script's own process group — a grandchild that called setsid (backgrounded
-                # shell jobs, watchdogs) escapes it and keeps running after the job reports failure (#71148
-                # / #59549). agent.deadline.kill_process_tree snapshots the descendant set via psutil BEFORE
-                # signalling, so own-session grandchildren are reached too — the unified deadline layer's
-                # tree-kill (#85147, d6a5cb9725).
-                return False, f"Script timed out after {script_timeout}s: {path}"
-            try:
-                stdout_raw, stderr_raw = proc.communicate(timeout=min(0.1, remaining))
-                break
-            except subprocess.TimeoutExpired:
-                continue
+            return False, f"Script timed out after {script_timeout}s: {path}"
 
         stdout = (stdout_raw or "").strip()
         stderr = (stderr_raw or "").strip()

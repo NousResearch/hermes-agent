@@ -187,19 +187,25 @@ def changed_files(repo: Path, base: str, head: str | None, *diff_args: str) -> l
             if c.new not in generated or (c.status == "M" and c.old not in was_generated)]
 
 
-def _decode(raw: bytes) -> str:
-    """As Python reads source: in the encoding the file declares, else UTF-8. What that cannot read is replaced."""
+def _decode(raw: bytes) -> tuple[str, str | None]:
+    """(text, why Python could not read it): in the encoding the source declares, else UTF-8."""
     try:
-        encoding = tokenize.detect_encoding(io.BytesIO(raw).readline)[0]
-    except SyntaxError:  # an unknown encoding, or not UTF-8 with none declared
-        encoding = "utf-8-sig"
-    return raw.decode(encoding, errors="replace")
+        return raw.decode(tokenize.detect_encoding(io.BytesIO(raw).readline)[0]), None
+    except (SyntaxError, UnicodeDecodeError) as exc:
+        return raw.decode("utf-8-sig", errors="replace"), str(exc)
 
 
 def read_file(repo: Path, tree: str | None, path: str) -> str | None:
+    source = read_source(repo, tree, path)
+    return source[0] if source else None
+
+
+def read_source(repo: Path, tree: str | None, path: str) -> tuple[str, str | None] | None:
+    """The file's text, and the reason when it is not text Python could read; None when there is no file."""
     if tree is None:
         try:
-            return _decode((repo / path).read_bytes()).replace("\r\n", "\n").replace("\r", "\n")
+            text, error = _decode((repo / path).read_bytes())
+            return text.replace("\r\n", "\n").replace("\r", "\n"), error
         except (FileNotFoundError, IsADirectoryError):
             return None
     proc = subprocess.run(

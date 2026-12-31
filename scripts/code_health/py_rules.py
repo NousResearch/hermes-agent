@@ -911,6 +911,18 @@ def legacy_profile_setter(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
 _LEAVES = (ast.Return, ast.Raise, ast.Break, ast.Continue)
 
 
+def repeated_dict_key(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
+    """A constant key that an earlier entry of the same dict literal already has. Computed keys may differ."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Dict):
+            seen = set()
+            for key in node.keys:
+                if isinstance(key, ast.Constant):
+                    if key.value in seen:
+                        yield key.lineno
+                    seen.add(key.value)
+
+
 def _generator_marker(dead: list[ast.stmt]) -> bool:
     """A lone `yield`, whatever it yields: deleting it could stop the function being a generator."""
     return len(dead) == 1 and isinstance(dead[0], ast.Expr) and isinstance(dead[0].value, (ast.Yield, ast.YieldFrom))
@@ -949,5 +961,6 @@ CHECKERS: dict[str, Callable[[ast.Module, Ctx], Iterable[int]]] = {
     "HX016": legacy_profile_setter,
     "HX017": user_content_in_log,
     "HX018": product_reach,
+    "F601": repeated_dict_key,
     "HX025": unreachable_statement,
 }

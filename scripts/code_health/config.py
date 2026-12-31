@@ -98,7 +98,7 @@ RULES: tuple[Rule, ...] = (
          exclude=()),
     Rule("F841", "unused local variable", "delete it or use it", "ruff", exclude=()),
     Rule("F601", "repeated key in a dict literal", "delete one: the later value silently replaces the"
-         " earlier", "ruff"),
+         " earlier", "ast"),
     Rule("HX025", "unreachable statement", "delete it, or remove the return/raise/break/continue above"
          " that cuts it off (often a merge leftover that disabled live code)", "ast", exclude=()),
     # Package facades re-export by importing, so `__init__.py` is out of scope. A warning: a plain module

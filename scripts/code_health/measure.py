@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import codecs
 import io
 import json
 import re
@@ -21,7 +22,7 @@ from scripts.code_health.config import (
     rule_applies,
     rule_applies_after_a_move,
 )
-from scripts.code_health.gitio import read_file
+from scripts.code_health.gitio import read_source
 from scripts.code_health.model import FileMeasure, Unit
 from scripts.code_health.report import waived_rules, without_waiver
 from scripts.code_health.ruff_runner import run_ruff
@@ -147,10 +148,8 @@ def _suppresses(fm: FileMeasure, code: str, line: int) -> bool:
 def _declares_encoding(text: str) -> bool:
     """Whether Python reads this source in an encoding other than UTF-8."""
     head = "".join(line + "\n" for line in text.split("\n", 2)[:2]).encode("utf-8", "surrogatepass")
-    try:
-        return tokenize.detect_encoding(io.BytesIO(head).readline)[0] not in ("utf-8", "utf-8-sig")
-    except SyntaxError:  # an encoding Python does not know: it rejects the file, and so does the scan
-        return False
+    encoding = tokenize.detect_encoding(io.BytesIO(head).readline)[0]
+    return codecs.lookup(encoding).name not in ("utf-8", "utf-8-sig")
 
 
 def redundant_waivers(fm: FileMeasure, applies) -> list[tuple[int, str]]:
@@ -188,18 +187,22 @@ class Measurer:
         return self._measure(tree, paths, rule_applies_after_a_move)
 
     def _measure(self, tree: str | None, paths: list[str], applies) -> dict[str, FileMeasure]:
-        contents = {}
+        contents, unreadable = {}, {}
         for path in paths:
-            if in_scope(path):
-                text = read_file(self.repo, tree, path)
-                if text is not None:
-                    contents[path] = text
+            source = read_source(self.repo, tree, path) if in_scope(path) else None
+            if source:
+                contents[path] = source[0]
+                if source[1] and in_scope(path) == "py":
+                    unreadable[path] = source[1]
+        for path in unreadable:
+            del contents[path]
+        failed = {path: FileMeasure(path, error=f"Python cannot read it: {why}") for path, why in unreadable.items()}
         if tree is not None:
-            return self._measure_copies(contents, applies)
+            return {**self._measure_copies(contents, applies), **failed}
         # Ruff reads UTF-8 only, so a file in another declared encoding gets a decoded copy.
         recoded = {path: text for path, text in contents.items() if _declares_encoding(text)}
         in_place = {path: text for path, text in contents.items() if path not in recoded}
-        return {**self._measure_in(self.repo, in_place, applies), **self._measure_copies(recoded, applies)}
+        return {**self._measure_in(self.repo, in_place, applies), **self._measure_copies(recoded, applies), **failed}
 
     def _measure_copies(self, contents: dict[str, str], applies) -> dict[str, FileMeasure]:
         with tempfile.TemporaryDirectory(prefix="code-health-") as tmp:
@@ -228,9 +231,6 @@ class Measurer:
         fm.lines = _physical_lines(text)
         fm.metrics["FILE_LINES"] = len(fm.lines)
         fm.comments = _python_comments(text)
-        if "\ufffd" in text and _declares_encoding(text):
-            fm.error = "is not in the encoding it declares"
-            return
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", SyntaxWarning)

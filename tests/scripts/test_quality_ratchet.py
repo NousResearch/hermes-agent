@@ -280,8 +280,11 @@ def test_a_file_in_a_declared_encoding_is_measured(repo):
     # These bytes are UTF-8 for one of the keys, but the declaration decides: Python sees two.
     path.write_bytes(b"# coding: latin-1\nD = {'\xc3\xa9': 1, '\\u00e9': 2}\n")
     assert _report(repo, "--base", base) == (0, [])
+    # A replacement character in the source is a character like any other.
+    path.write_bytes("# coding: utf8\nX = '\ufffd'\n".encode())
+    assert _report(repo, "--base", base) == (0, [])
     # Declared, but not what the bytes are: Python rejects these, so they are not clean.
-    for declared, text in (("utf-8", b"\xe9"), ("ascii", b"\xe9"), ("ascii", b"\xc3\xa9"), ("no-such-codec", b"\xe9")):
+    for declared, text in (("utf-8", b"\xe9"), ("ascii", b"\xe9"), ("ascii", b"\xc3\xa9"), ("no-such-codec", b"e")):
         path.write_bytes(b"# coding: " + declared.encode() + b"\nX = '" + text + b"'\n")
         assert _pkg_rules(_report(repo, "--base", base)[1]) == {("pkg/latin.py", "MEASURE")}, declared
 
@@ -406,6 +409,13 @@ def test_copies_are_reported_from_product_code_only(repo):
                    "tests/three.py": _COPY, "pkg/own.py": _COPY.replace("+= 3", "+= 4")})
     copies = {f["file"]: f["message"] for f in _report(repo)[1] if f["rule"] == "DUPLICATE_FUNCTION"}
     assert copies == {"pkg/one.py": "same body as pkg/two.py::renamed", "pkg/two.py": "same body as pkg/one.py::shared"}
+
+
+def test_only_constant_dict_keys_can_repeat():
+    source = """D = {f"{next(i)}": 1, f"{next(i)}": 2, g(): 3, g(): 4, **a, **a, "k": 5, 1: 6,
+     "k": 7, "1": 8,
+     True: 9}"""
+    assert list(CHECKERS["F601"](ast.parse(source), Ctx())) == [2, 3]
 
 
 @pytest.mark.parametrize("body, line", [

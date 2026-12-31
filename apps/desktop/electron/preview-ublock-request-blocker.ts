@@ -151,6 +151,10 @@ function ruleMatches(rule: CompiledRule, details: PreviewUblockRequestDetails): 
   if (condition.resourceTypes && !condition.resourceTypes.includes(type)) {
     return false
   }
+  // Chrome's rule: a condition that names no resource types never matches a page load.
+  if (type === 'main_frame' && !condition.resourceTypes && !condition.excludedResourceTypes) {
+    return false
+  }
   if (condition.excludedResourceTypes?.includes(type)) {
     return false
   }

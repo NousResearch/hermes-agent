@@ -52,6 +52,19 @@ describe('preview uBlock request blocker', () => {
     expect(shouldBlockPreviewUblockRequest(rules, { url: 'https://ads.example/safe/image.png' })).toBe(false)
   })
 
+  it('leaves page loads alone unless a rule names resource types, as Chrome does', () => {
+    const load = { resourceType: 'mainFrame', url: 'https://ads.example/' }
+    const blocks = (condition: object) =>
+      shouldBlockPreviewUblockRequest(
+        compilePreviewUblockRules([{ action: { type: 'block' }, condition: { urlFilter: '||ads.example^', ...condition } }]),
+        load
+      )
+
+    expect(blocks({})).toBe(false)
+    expect(blocks({ resourceTypes: ['main_frame'] })).toBe(true)
+    expect(blocks({ excludedResourceTypes: ['image'] })).toBe(true)
+  })
+
 })
 
 interface FakeRequest {

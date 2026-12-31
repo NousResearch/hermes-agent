@@ -60,10 +60,11 @@ def default_base(repo: Path, tip: str = "HEAD") -> str:
     raise RuntimeError("no merge-base with origin/main or main; pass --base")
 
 
-def merge_base(repo: Path, one: str, other: str) -> str | None:
-    """Their merge-base, or None when they share no history (git's exit 1; anything else is a failure)."""
+def _git_found(repo: Path, *args: str) -> str:
+    """Output of a git query whose exit 1 means "nothing found". Anything else that went wrong raises, an object
+    it could not read included: ``git grep`` only prints that one, and exits by what the other files hold."""
     proc = subprocess.run(
-        ["git", "merge-base", one, other],
+        ["git", *args],
         cwd=repo,
         capture_output=True,
         text=True,
@@ -73,9 +74,15 @@ def merge_base(repo: Path, one: str, other: str) -> str | None:
         timeout=120,
         check=False,
     )
-    if proc.returncode not in (0, 1):
-        raise RuntimeError(f"git merge-base {one} {other} failed: {proc.stderr.strip()}")
-    return proc.stdout.strip() or None
+    failed = any(line.startswith(("error:", "fatal:")) for line in proc.stderr.splitlines())
+    if failed or proc.returncode not in (0, 1):
+        raise RuntimeError(f"git {' '.join(args)} failed: {proc.stderr.strip()}")
+    return proc.stdout
+
+
+def merge_base(repo: Path, one: str, other: str) -> str | None:
+    """Their merge-base, or None when they share no history."""
+    return _git_found(repo, "merge-base", one, other).strip() or None
 
 
 @dataclass(frozen=True)
@@ -248,7 +255,7 @@ def known_env_names(repo: Path, tree: str | None) -> set[str]:
     if tree is not None:
         args.append(tree)
     args += ["--", "*.py", ":!tests/**", ":!**/tests/**"]
-    out = git(repo, *args, check=False)
+    out = _git_found(repo, *args)
     names = set()
     for line in out.splitlines():
         # `git grep <tree>` prefixes "<tree>:" even with -h on some versions.

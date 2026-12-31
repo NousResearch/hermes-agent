@@ -370,6 +370,7 @@ class _HandOver:
     def __init__(self, runner: GatewayRunner, take: TakeAppItems | None, arrived: asyncio.Event):
         self._runner, self._take, self._arrived = runner, take, arrived
         self._running: dict[str, asyncio.Task[None]] = {}
+        self._again: set[str] = set()  # profiles for which something may have arrived during their hand-over
         self._not_before: dict[str, float] = {}
         self._drop_old_at = 0.0
 
@@ -397,7 +398,9 @@ class _HandOver:
             self._drop_old_at = time.monotonic() + _DROP_OLD_SECONDS
         for profile, home in (await _served_homes(self._runner)).items():
             running = self._running.get(profile)
-            if (running is None or running.done()) and time.monotonic() >= self._not_before.get(profile, 0.0):
+            if running is not None and not running.done():
+                self._again.add(profile)
+            elif time.monotonic() >= self._not_before.get(profile, 0.0):
                 self._running[profile] = asyncio.create_task(self._offer(inbox, profile, home),
                                                              name="events-hand-over-profile")
 
@@ -428,6 +431,10 @@ class _HandOver:
         except Exception:
             logger.exception("app events could not be handed over; trying again later")
             self._not_before[profile] = time.monotonic() + _NOT_NOW_SECONDS
+        finally:
+            if profile in self._again:
+                self._again.remove(profile)
+                self._arrived.set()
 
 
 def _apps_off(apps: set[str]) -> set[str]:

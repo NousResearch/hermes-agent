@@ -47,6 +47,7 @@ export const arChrome = {
     layoutEditorTitle: modifier => `محرر التخطيط — انقر مع ${modifier} لإعادة ضبط التخطيط`
   },
   keybinds: {
+    composerComboRefused: 'استخدم Cmd أو Ctrl أو Alt مع مفتاح آخر. Enter وShift+Enter ومفاتيح الكتابة محجوزة.',
     title: 'اختصارات لوحة المفاتيح',
     subtitle: open => `انقر على اختصار لإعادة تعيينه · ${open} يعيد فتح هذه اللوحة.`,
     search: 'ابحث في الاختصارات...',
@@ -65,6 +66,7 @@ export const arChrome = {
       editor: 'محرر الملفات (مفاتيح ثابتة)'
     },
     actions: {
+      'composer.interrupt': 'إعادة توجيه التشغيل الحالي',
       'keybinds.openPanel': 'فتح اختصارات لوحة المفاتيح',
       'nav.commandPalette': 'فتح لوحة الأوامر',
       'nav.commandCenter': 'فتح مركز الأوامر',

@@ -618,6 +618,7 @@ export const en: Translations = {
   },
 
   keybinds: {
+    composerComboRefused: 'Use Cmd, Ctrl or Alt with another key. Enter, Shift+Enter and typing keys are reserved.',
     title: 'Keyboard shortcuts',
     subtitle: open => `Click a shortcut to rebind it · ${open} reopens this panel.`,
     search: 'Search shortcuts…',
@@ -637,6 +638,7 @@ export const en: Translations = {
       editor: 'File editor (fixed keys)'
     },
     actions: {
+      'composer.interrupt': 'Redirect the current run',
       'keybinds.openPanel': 'Open keyboard shortcuts',
       'nav.commandPalette': 'Open command palette',
       'nav.commandCenter': 'Open command center',

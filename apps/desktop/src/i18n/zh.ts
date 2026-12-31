@@ -449,6 +449,7 @@ export const zhOverrides = {
   },
 
   keybinds: {
+    composerComboRefused: '请将 Cmd、Ctrl 或 Alt 与其他按键组合使用。Enter、Shift+Enter 和输入按键已被保留。',
     title: '键盘快捷键',
     subtitle: open => `点击快捷键即可重新绑定 · ${open} 可重新打开此面板。`,
     search: '搜索快捷键…',
@@ -467,6 +468,7 @@ export const zhOverrides = {
       editor: '文件编辑器（固定按键）'
     },
     actions: {
+      'composer.interrupt': '重新定向当前运行',
       'keybinds.openPanel': '打开键盘快捷键',
       'nav.commandPalette': '打开命令面板',
       'nav.commandCenter': '打开命令中心',

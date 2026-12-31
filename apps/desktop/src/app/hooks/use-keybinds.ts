@@ -53,6 +53,7 @@ import {
   isComposerFocusSoftCombo,
   typeToFocusChar
 } from '@/lib/keybinds/composer-focus-keys'
+import { dispatchableActions } from '@/lib/keybinds/composer-owned'
 import { markKeybindHandled } from '@/lib/keybinds/handled-keys'
 import { registerBuiltinActionRunner } from '@/lib/keybinds/plugin-actions'
 import { openForTyping } from '@/lib/open-for-typing'
@@ -122,6 +123,7 @@ import { requestThreadPageScroll } from '@/store/thread-scroll'
 import { openNewWindow } from '@/store/windows'
 import { useTheme } from '@/themes/context'
 
+import { captureCombo } from '../chat/composer/busy-shortcuts'
 import {
   isMessageBoxInput,
   requestComposerDictation,
@@ -222,12 +224,11 @@ function hasWordEraseModifier(event: KeyboardEvent): boolean {
  *  the next action or the page untouched instead of being swallowed as a silent no-op. Nor does Edit
  *  in a text field, where it never runs. */
 function offeredActionsFor(combo: string, target: EventTarget | null): string[] | undefined {
-  const offered = $comboIndex
-    .get()
-    .get(combo)
-    ?.filter(id => keybindActionAvailable(id) && !(id === 'view.editPreview' && isEditableTarget(target)))
+  const offered = dispatchableActions($comboIndex.get().get(combo) ?? [], isMessageBoxInput(target)).filter(
+    id => keybindActionAvailable(id) && !(id === 'view.editPreview' && isEditableTarget(target))
+  )
 
-  return offered?.length ? offered : undefined
+  return offered.length ? offered : undefined
 }
 
 // Mount once near the top of the app. Owns the single global keydown listener
@@ -760,7 +761,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
         event.preventDefault()
         event.stopPropagation()
 
-        const step = captureStep(event.key, comboFromEvent(event))
+        const step = captureStep(event.key, captureCombo(capturing, event))
 
         if (step.type === 'wait') {
           return

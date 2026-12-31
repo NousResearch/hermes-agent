@@ -1,27 +1,33 @@
+import { useStore } from '@nanostores/react'
 import type { ReactNode } from 'react'
 
 import { KbdCombo } from '@/components/ui/kbd'
 import { useI18n } from '@/i18n'
+import { $bindings, reachableCombo } from '@/store/keybinds'
 
+import { BUSY_SHORTCUTS } from './busy-shortcuts'
 import { COMPLETION_DRAWER_CLASS } from './completion-drawer'
 
 const COMMON_COMMAND_KEYS = ['/help', '/clear', '/resume', '/details', '/copy', '/quit']
 
 /** Stable ids → i18n `hotkeyDescs` keys. Combos resolve mod labels per OS. */
-const COMPOSER_HOTKEY_ROWS = [
+const COMPOSER_HOTKEY_ROWS: readonly { id: string; combos?: readonly string[] }[] = [
   { id: 'composer.mention', combos: ['@'] },
   { id: 'composer.slash', combos: ['/'] },
   { id: 'composer.help', combos: ['?'] },
   { id: 'composer.sendNewline', combos: ['enter', 'shift+enter'] },
+  // No fixed combos: these follow the user's bindings.
+  ...Object.keys(BUSY_SHORTCUTS).map(id => ({ id })),
   { id: 'composer.sendQueued', combos: ['mod+shift+k'] },
   { id: 'keybinds.openPanel', combos: ['mod+/'] },
   { id: 'composer.cancel', combos: ['escape'] },
   { id: 'composer.history', combos: ['up', 'down'] }
-] as const
+]
 
 export function HelpHint() {
   const { t } = useI18n()
   const c = t.composer
+  useStore($bindings)
 
   return (
     <div className={COMPLETION_DRAWER_CLASS} data-slot="composer-completion-drawer" data-state="open" role="dialog">
@@ -32,9 +38,13 @@ export function HelpHint() {
       </Section>
 
       <Section title={c.hotkeys}>
-        {COMPOSER_HOTKEY_ROWS.map(row => (
-          <HotkeyRow combos={[...row.combos]} description={c.hotkeyDescs[row.id] ?? ''} key={row.id} />
-        ))}
+        {COMPOSER_HOTKEY_ROWS.map(row => {
+          const bound = row.combos ? undefined : reachableCombo(row.id)
+          const combos = row.combos ? [...row.combos] : bound ? [bound] : []
+          const description = c.hotkeyDescs[row.id] ?? t.keybinds.actions[row.id] ?? ''
+
+          return combos.length > 0 && <HotkeyRow combos={combos} description={description} key={row.id} />
+        })}
       </Section>
 
       <p className="px-2.5 py-1 text-xs text-muted-foreground/80">

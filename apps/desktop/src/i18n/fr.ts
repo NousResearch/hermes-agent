@@ -655,6 +655,7 @@ export const frOverrides = {
     layoutEditorTitle: mod => `Éditeur de disposition — ${mod}-clic réinitialise la disposition`
   },
   keybinds: {
+    composerComboRefused: 'Utilisez Cmd, Ctrl ou Alt avec une autre touche. Entrée, Maj+Entrée et les touches de saisie sont réservées.',
     title: 'Raccourcis clavier',
     subtitle: open => `Cliquez sur un raccourci pour le réaffecter · ${open} rouvre ce panneau.`,
     search: 'Rechercher des raccourcis…',
@@ -673,6 +674,7 @@ export const frOverrides = {
       editor: 'Éditeur de fichiers (touches fixes)'
     },
     actions: {
+      'composer.interrupt': "Rediriger l'exécution en cours",
       'keybinds.openPanel': 'Ouvrir les raccourcis clavier',
       'nav.commandPalette': 'Ouvrir la palette de commandes',
       'nav.commandCenter': 'Ouvrir le centre de commandes',

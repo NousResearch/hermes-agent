@@ -92,7 +92,12 @@ export function PortalPrimaryActions({
   return (
     <>
       {busy && canSteer && onSteer && (
-        <Tip delayDuration={PORTAL_TIP_DELAY} hoverable label={c.steer} placement="control">
+        <Tip
+          delayDuration={PORTAL_TIP_DELAY}
+          hoverable
+          label={<TipKeybindLabel actionId="composer.steer" text={c.steer} />}
+          placement="control"
+        >
           <Button
             aria-label={c.steer}
             className={GHOST_ICON_BTN}

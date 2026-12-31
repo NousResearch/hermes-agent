@@ -42,10 +42,12 @@ export const zhHantOverrides = {
   },
   simplifiedAgents: simplifiedAgentsCopy['zh-hant'],
   keybinds: {
+    composerComboRefused: '請將 Cmd、Ctrl 或 Alt 與其他按鍵組合使用。Enter、Shift+Enter 和輸入按鍵已被保留。',
     categories: {
       editor: '檔案編輯器（固定按鍵）'
     },
     actions: {
+      'composer.interrupt': '重新導向目前的執行',
       'browser.reload': '瀏覽器頁面：重新載入',
       'browser.hardReload': '瀏覽器頁面：忽略快取重新載入',
       'browser.address': '瀏覽器頁面：前往網址列',

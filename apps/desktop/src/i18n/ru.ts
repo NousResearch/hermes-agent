@@ -315,6 +315,7 @@ export const ruOverrides = {
     layoutEditorTitle: mod => `Редактор раскладки — ${mod}-клик сбрасывает раскладку`
   },
   keybinds: {
+    composerComboRefused: 'Используйте Cmd, Ctrl или Alt с другой клавишей. Enter, Shift+Enter и клавиши ввода зарезервированы.',
     title: 'Горячие клавиши',
     subtitle: open => `Нажмите на сочетание, чтобы переназначить · ${open} снова открывает эту панель.`,
     search: 'Поиск горячих клавиш…',
@@ -333,6 +334,7 @@ export const ruOverrides = {
       editor: 'Редактор файлов (клавиши не меняются)'
     },
     actions: {
+      'composer.interrupt': 'Перенаправить текущий запуск',
       'keybinds.openPanel': 'Открыть горячие клавиши',
       'nav.commandPalette': 'Открыть палитру команд',
       'nav.commandCenter': 'Открыть центр команд',

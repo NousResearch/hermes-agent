@@ -658,6 +658,7 @@ export const esOverrides = {
     layoutEditorTitle: mod => `Editor de diseño — clic ${mod} restablece el diseño`
   },
   keybinds: {
+    composerComboRefused: 'Usa Cmd, Ctrl o Alt con otra tecla. Enter, Shift+Enter y las teclas de escritura están reservadas.',
     title: 'Atajos de teclado',
     subtitle: open => `Haz clic en un atajo para reasignarlo · ${open} vuelve a abrir este panel.`,
     search: 'Buscar atajos…',
@@ -676,6 +677,7 @@ export const esOverrides = {
       editor: 'Editor de archivos (teclas fijas)'
     },
     actions: {
+      'composer.interrupt': 'Redirigir la ejecución actual',
       'keybinds.openPanel': 'Abrir atajos de teclado',
       'nav.commandPalette': 'Abrir paleta de comandos',
       'nav.commandCenter': 'Abrir Centro de comandos',

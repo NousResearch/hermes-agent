@@ -655,6 +655,7 @@ export const deOverrides = {
     layoutEditorTitle: mod => `Layout-Editor — ${mod}-Klick setzt das Layout zurück`
   },
   keybinds: {
+    composerComboRefused: 'Verwende Cmd, Strg oder Alt mit einer anderen Taste. Enter, Shift+Enter und Tipptasten sind reserviert.',
     title: 'Tastaturkürzel',
     subtitle: open => `Klicken Sie auf ein Kürzel, um es neu zu belegen · ${open} öffnet dieses Panel erneut.`,
     search: 'Kürzel suchen…',
@@ -673,6 +674,7 @@ export const deOverrides = {
       editor: 'Dateieditor (feste Tasten)'
     },
     actions: {
+      'composer.interrupt': 'Laufenden Lauf umleiten',
       'keybinds.openPanel': 'Tastaturkürzel öffnen',
       'nav.commandPalette': 'Befehlspalette öffnen',
       'nav.commandCenter': 'Befehlszentrum öffnen',

@@ -549,7 +549,12 @@ export function useComposerSubmit({
   }
 
   // Returns false when the submit was refused and must not refocus the input.
-  const submitWhileBusy = (text: string, payloadPresent: boolean, blockingPrompt: boolean) => {
+  const submitWhileBusy = (
+    text: string,
+    payloadPresent: boolean,
+    blockingPrompt: boolean,
+    mode: BusyInputMode | null
+  ) => {
     // Slash commands should execute immediately even while the agent is
     // busy — they're client-side operations (/yolo, /skin, /new, /help,
     // etc.) or self-contained gateway RPCs (/status, /compress).  onSubmit
@@ -585,14 +590,14 @@ export function useComposerSubmit({
       // Unloaded policy (null) must not turn an intended queue into an interrupt.
       // A quote-reply cannot ride a steer (the gateway has no correction
       // metadata), so a busy send carrying one queues as the next turn.
-      if (busyInputMode === 'queue' || replyTargetFor(scope.sessionKey ?? activeQueueSessionKeyRef.current)) {
+      if (mode === 'queue' || replyTargetFor(scope.sessionKey ?? activeQueueSessionKeyRef.current)) {
         queueCurrentDraft()
-      } else if (busyInputMode !== null) {
-        steerDraft(busyInputMode)
+      } else if (mode !== null) {
+        steerDraft(mode)
       } else {
         heldEnterRef.current = { scope: draftKey(draftScopeRef.current), text }
       }
-    } else if (interruptAttachment(busyInputMode, attachments.length, blockingPrompt, compacting)) {
+    } else if (interruptAttachment(mode, attachments.length, blockingPrompt, compacting)) {
       if (serverOwnsComposerQueue(sessionId ?? activeQueueSessionKey) && !backendTransition) {
         // A real send owns a journal identity, including across a lost acknowledgement.
         sendDraftNow(text, true)
@@ -741,7 +746,7 @@ export function useComposerSubmit({
     return pathifyRefs(draftRef.current)
   }
 
-  const submitDraft = () => {
+  const submitDraft = (mode = busyInputMode) => {
     if (sessionLoading || (disabled && !replyPaused)) {
       return
     }
@@ -793,7 +798,7 @@ export function useComposerSubmit({
     if (queueEdit) {
       exitQueuedEdit('save')
     } else if (busy) {
-      if (!submitWhileBusy(text, payloadPresent, blockingPrompt)) {
+      if (!submitWhileBusy(text, payloadPresent, blockingPrompt, mode)) {
         return
       }
     } else if (!payloadPresent && queuedPrompts.length > 0) {
@@ -1005,5 +1010,14 @@ export function useComposerSubmit({
     refocusAfterSend(editorHadFocus)
   }
 
-  return { dispatchSubmit, dropHeldEnter, queueDraft, steerDraft, submitDraft }
+  // A shortcut's own choice for this one message, with every fallback a busy Enter has in that mode.
+  // An empty submit mid-turn is Stop, which no send shortcut means.
+  const submitDraftAs = (mode: 'interrupt' | 'steer') => {
+    if (readDraftText().trim() || attachments.length > 0) {
+      dropHeldEnter()
+      submitDraft(mode)
+    }
+  }
+
+  return { dispatchSubmit, dropHeldEnter, queueDraft, steerDraft, submitDraft, submitDraftAs }
 }

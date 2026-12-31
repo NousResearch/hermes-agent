@@ -6,7 +6,7 @@ import { KEYBIND_READONLY } from './actions'
 import { formatCombo } from './combo'
 
 // The formatted first combo that runs `actionId`, or null when it has none. Rebindable
-// actions read live from the store; readonly shortcuts (e.g. `composer.steer`)
+// actions read live from the store; readonly shortcuts (e.g. `composer.send`)
 // fall back to their fixed combo. Returns null for unknown action ids so the
 // tooltip shows just the text label with no trailing hint.
 export function useKeybindHint(actionId: string): string | null {

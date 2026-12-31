@@ -4,11 +4,13 @@ import type { MutableRefObject } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
-import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
+import { Tip, TipHintLabel, TipKeybindLabel } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { hostHas } from '@/lib/host-capabilities'
 import { Ear, EarOff, iconSize, Layers3, Loader2, Square } from '@/lib/icons'
+import { formatCombo } from '@/lib/keybinds/combo'
+import { useKeybindHint } from '@/lib/keybinds/use-keybind-hint'
 import { cn } from '@/lib/utils'
 import { recordAction } from '@/store/desktop-metrics'
 import { $hudMode, closeHud, resetHudLayout } from '@/store/hud'
@@ -17,6 +19,7 @@ import { $wakeWord, toggleWakeWord } from '@/store/wake-word'
 
 import { ComposerSignUpLink } from '../../discovery/sign-up-link'
 
+import type { ComposerBusyAction } from './busy-submit-state'
 import {
   type CompactControlsSheetState,
   ComposerCompactControlsSheet,
@@ -191,7 +194,9 @@ export function ComposerControls({
       ) : null}
       <ComposerPrimaryAction
         busy={busy}
+        busyAction={busyAction}
         canSubmit={canSubmit}
+        cardWaiting={cardWaiting}
         disabled={disabled}
         hasComposerPayload={hasComposerPayload}
         onStartConversation={conversation.onStart}
@@ -213,6 +218,8 @@ export function ComposerControls({
 
 interface ComposerPrimaryActionProps {
   busy: boolean
+  busyAction: ComposerBusyAction
+  cardWaiting: boolean
   canSubmit: boolean
   disabled: boolean
   hasComposerPayload: boolean
@@ -225,6 +232,8 @@ interface ComposerPrimaryActionProps {
 /** Empty classic drafts start voice; an active turn stops only with no payload. */
 function ComposerPrimaryAction({
   busy,
+  busyAction,
+  cardWaiting,
   canSubmit,
   disabled,
   hasComposerPayload,
@@ -235,6 +244,7 @@ function ComposerPrimaryAction({
 }: ComposerPrimaryActionProps) {
   const { t } = useI18n()
   const showStop = busy && !hasComposerPayload
+  const ownKey = useKeybindHint(busy && !showStop && !cardWaiting ? `composer.${busyAction}` : '')
   const touchSend = useTouchSendTap(() =>
     recordAction(showStop ? 'composer.cancel' : 'composer.send', 'click')
   )
@@ -246,7 +256,10 @@ function ComposerPrimaryAction({
   const label = showStop ? t.composer.stop : sendLabel
 
   return (
-    <Tip label={<TipKeybindLabel actionId="composer.send" text={label} />} placement="control">
+    <Tip
+      label={<TipHintLabel hint={ownKey ? `${formatCombo('enter')} / ${ownKey}` : formatCombo('enter')} text={label} />}
+      placement="control"
+    >
       <Button
         aria-label={label}
         className={redesigned ? 'composer-send-label' : PRIMARY_ICON_BTN}
@@ -401,7 +414,7 @@ function renderSteerButton(
   label: string
 ) {
   return busy && busyAction !== 'steer' && onSteer ? (
-    <Tip label={label}>
+    <Tip label={<TipKeybindLabel actionId="composer.steer" text={label} />}>
       <Button
         aria-label={label}
         className={GHOST_ICON_BTN}

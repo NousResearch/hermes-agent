@@ -1048,30 +1048,50 @@ _JS_RUN = (r"(?:\brunIn(?:This|New)?Context|\bnew\s+(?:[\w$]+\.)?Script|\bnew\s+
 _JS_UNPACK = (r"(?:(?:[\w$]+\s*\.\s*)?(?:inflate|inflateRaw|gunzip|unzip|brotliDecompress)Sync\s*\(\s*)?"
               r"(?:Buffer\s*\.\s*from\s*\([^()]*['\"]base64['\"]|(?:[\w$]+\.)?atob\s*\()")
 _JS_RUNS_UNPACKED = re.compile(_JS_RUN + _JS_UNPACK)
+# A JSON-parsed unpack (`JSON.parse(inflateRawSync(...).toString())`) yields an object that holds the code in a
+# field (`o.s`), so running that field is the same obfuscation as running the unpack directly; the tracker follows
+# the parsed variable too (#180650).
+_JS_UNPACK_JSON = r"JSON\s*\.\s*parse\s*\(\s*" + _JS_UNPACK
 # Braces, a variable given the unpacked data, and a variable run as code: itself, not a slice of it, under a name
-# minifiers do not hand out again and again (`e`, `t`).
+# minifiers do not hand out again and again (`e`, `t`). A field of a JSON-parsed unpack (`o.s`, `o["s"]`) counts
+# as running the parsed variable: the field is what runs. Short names count for it (the issue's `const o = ...`).
 _JS_SCOPE_EVENTS = re.compile(
     # A brace in a string opens nothing. An unclosed string ends with its line, which also keeps this linear.
     r"\"(?:[^\"\\\n]|\\.)*\"?|'(?:[^'\\\n]|\\.)*'?"
     rf"|(?P<brace>[{{}}])|(?<![\w$.])(?P<unpacked>[\w$]{{3,}})\s*=\s*{_JS_UNPACK}"
-    rf"|{_JS_RUN}(?P<run>[\w$]{{3,}})\s*(?:[,)]|\.toString\b)")
+    rf"|(?<![\w$.])(?P<parsed>[\w$]+)\s*=\s*{_JS_UNPACK_JSON}"
+    rf"|{_JS_RUN}(?P<run>[\w$]{{3,}})\s*(?:[,)]|\.toString\b)"
+    # A field access, bounded so a broken `o[` cannot retry to the end of the line at every `run(` in it.
+    rf"|{_JS_RUN}(?P<runfield>[\w$]+)\s*(?:\.\s*[A-Za-z_$][\w$]*|\[\s*(?:['\"][^'\"\n]{{0,80}}['\"]|[A-Za-z_$][\w$]{{0,80}})\s*\])\s*\)")
 
 
 def _runs_unpacked_variable(text: str) -> list[int]:
     """Offsets where a variable holding unpacked data runs as code, while the block that assigned it is still open:
-    an unrelated function's parameter of the same name is another value."""
-    hits, blocks, live = [], [[]], Counter()
+    an unrelated function's parameter of the same name is another value. The field of a JSON-parsed unpack
+    (`runInThisContext(o.s)`) counts as running the parsed variable: the parsed object is what the scanner cannot
+    read."""
+    hits, blocks, live, parsed = [], [[]], Counter(), Counter()
     for m in _JS_SCOPE_EVENTS.finditer(text):
         if m["unpacked"]:
-            blocks[-1].append(m["unpacked"])
+            blocks[-1].append((False, m["unpacked"]))
             live[m["unpacked"]] += 1
+        elif m["parsed"]:
+            blocks[-1].append((True, m["parsed"]))
+            live[m["parsed"]] += 1
+            parsed[m["parsed"]] += 1
         elif m["run"]:
             if live[m["run"]]:
+                hits.append(m.start())
+        elif m["runfield"]:
+            if parsed[m["runfield"]]:
                 hits.append(m.start())
         elif m["brace"] == "{":
             blocks.append([])
         elif m["brace"]:
-            live.subtract(blocks.pop())
+            for is_parsed, name in blocks.pop():
+                live[name] -= 1
+                if is_parsed:
+                    parsed[name] -= 1
             blocks = blocks or [[]]
     return hits
 

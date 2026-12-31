@@ -442,6 +442,58 @@ it('preserveLocalSystemNotices re-grafts trailing client-local system notices', 
   expect(preserved.at(-1)?.id).toBe('fallback-switch-1234')
 })
 
+it('places trailing fallback and review notices before newer durable rows on refresh', () => {
+  const prior = row('s1', 'user', 'prompt', { rowId: 1, timestamp: 10 })
+  const existing = row('s2', 'assistant', 'reply already on screen', { rowId: 2, timestamp: 25 })
+  const fallback: ChatMessage = {
+    id: 'fallback-switch-20',
+    parts: [textPart('Model fallback: using another provider.')],
+    role: 'system',
+    timestamp: 20
+  }
+  const review: ChatMessage = {
+    id: 'review-summary-26000',
+    parts: [textPart('review:Background review finished.')],
+    role: 'system',
+    timestamp: 26
+  }
+  const nextPrompt = row('s3', 'user', 'later prompt', { rowId: 3, timestamp: 30 })
+  const nextReply = row('s4', 'assistant', 'later reply', { rowId: 4, timestamp: 40 })
+  const refreshed = [prior, existing, nextPrompt, nextReply]
+  const local = [prior, existing, fallback, review]
+
+  const preserved = preserveLocalSystemNotices(refreshed, local)
+
+  expect(preserved).toEqual([prior, existing, fallback, review, nextPrompt, nextReply])
+  expect(preserveLocalSystemNotices(preserved, local)).toBe(preserved)
+})
+
+it('does not move a trailing notice across an equal or missing timestamp', () => {
+  const prior = row('s1', 'user', 'prompt', { rowId: 1, timestamp: 10 })
+  const notice: ChatMessage = {
+    id: 'fallback-switch-20',
+    parts: [textPart('Model fallback: using another provider.')],
+    role: 'system',
+    timestamp: 20
+  }
+
+  for (const timestamp of [undefined, 20]) {
+    const reply = row('s2', 'assistant', 'newly fetched reply', { rowId: 2, timestamp })
+
+    expect(preserveLocalSystemNotices([prior, reply], [prior, notice])).toEqual([prior, reply, notice])
+  }
+
+  const reply = row('s2', 'assistant', 'newly fetched reply', { rowId: 2, timestamp: 30 })
+  const earlierUntimed = { ...notice, id: 'fallback-switch-unknown', timestamp: undefined }
+
+  expect(preserveLocalSystemNotices([prior, reply], [prior, earlierUntimed, notice])).toEqual([
+    prior,
+    reply,
+    earlierUntimed,
+    notice
+  ])
+})
+
 it('preserveLocalSystemNotices does not duplicate a notice the page already carries', () => {
   const notice: ChatMessage = {
     id: 'fallback-switch-1234',

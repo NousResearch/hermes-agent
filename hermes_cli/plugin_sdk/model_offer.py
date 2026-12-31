@@ -136,7 +136,7 @@ def offer_model(ctx: "PluginContext", home: Path, model: str, provider: str, bas
             _record_offer(config, ctx.plugin_id, profile.name, shipped, after)
             _store(config, "model", after)
 
-        edit_user_config("model", switch)
+        edit_user_config("model", switch, f"plugins.{OFFERS}")
         reconcile_record()  # as every writer of the main model: a chat may be waiting for a provider
     return ModelRoute(result.target_provider, result.new_model, result.base_url or "")
 
@@ -273,7 +273,7 @@ def _withdraw(key: str, names: frozenset[str]) -> None:
             return
         names |= _names(record) | {_provider(record)} - {""}
         gone = frozenset(name for name in names if not _served(name, config))
-        edit_user_config("model", lambda config: _undo(config, key, gone))
+        edit_user_config("model", lambda config: _undo(config, key, gone), f"plugins.{OFFERS}", "auxiliary")
     except (Exception, ConfigBackendUnavailable):  # the plugin is already off; a failed restore must not report that it is not
         logger.warning("Could not restore the main model plugin %s replaced; pick one with `hermes model`",
                        key, exc_info=True)

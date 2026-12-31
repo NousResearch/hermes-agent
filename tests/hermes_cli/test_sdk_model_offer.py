@@ -17,9 +17,11 @@ from hermes_cli.config_store import ConfigStore
 from hermes_cli.plugin_command_dispatch import invoke_plugin_command
 from hermes_cli.plugin_sdk.model_offer import _withdraw, rename_offer
 from hermes_cli.plugins_cmd_toggle import _persist_plugin_selection
+from plugins.config_backends import remote as remote_backend
 from tests._fixtures.provider_registry_isolation import isolated_provider_registry
 from tests.hermes_cli import test_dashboard_plugin_services as dashboard_services
 from tests.hermes_cli.plugin_host_support import _home_with_plugins
+from tests.plugins.config_backends.stub_plane import StubPlane, remote_env
 from tests.waiting import wait_until
 from tools.calls import handle_function_call
 from tui_gateway import server
@@ -446,3 +448,42 @@ def test_a_model_is_checked_at_the_address_being_offered(kit) -> None:
         assert kit.offer(model="only-here", base_url=url) == ["kit-route", "only-here", url]
         listing.shutdown()
     assert _config(kit.home)["model"]["base_url"] == url
+
+
+@pytest.fixture
+def plane(kit, monkeypatch):
+    """Remote Config serving *kit*'s config from here on."""
+    with StubPlane() as remote:
+        remote.profile("default")["values"] = {**_config(kit.home), "model": {**MINE, "api_key": "${MINE_KEY}"}}
+        for name, value in remote_env(remote).items():
+            monkeypatch.setenv(name, value)
+        remote_backend._reset_for_tests()
+        yield remote
+        remote_backend._reset_for_tests()
+
+
+@in_process
+@pytest.mark.parametrize("locked", ["plugins", "plugins.model_offers"])
+def test_an_offer_whose_record_is_locked_changes_nothing(kit, plane, locked) -> None:
+    plane.upper_locks = [{"path": locked, "level": "tenant"}]
+    refused = kit.offer()
+    assert refused[0] == "PermissionError" and "locked" in refused[1]
+    assert plane.patches() == [] and plane.profile("default")["values"]["model"]["default"] == "mine"
+
+
+@in_process
+def test_a_withdrawal_with_a_locked_section_saves_no_part_of_it(kit, plane, monkeypatch, caplog) -> None:
+    assert kit.offer()[0] == "kit-route"
+    values = plane.profile("default")["values"]
+    values["auxiliary"] = {"vision": {"provider": "kit", "model": "kit/fast"}}
+    monkeypatch.setattr("hermes_cli.plugin_sdk.model_offer._served", lambda *_args: False)  # as once the plugin is gone
+    sent = len(plane.patches())
+    for locked in ("auxiliary", "plugins", "model", ""):
+        plane.upper_locks = [{"path": locked, "level": "tenant"}] if locked else []
+        remote_backend._reset_for_tests()
+        _withdraw("kit", frozenset({"kit", "kit-route"}))
+        assert (len(plane.patches()) == sent and "Could not restore" in caplog.text) == bool(locked)
+        caplog.clear()
+    values = plane.profile("default")["values"]
+    assert values["model"]["default"] == "mine" and values["auxiliary"]["vision"]["provider"] == "auto"
+    assert "kit" not in values["plugins"].get("model_offers", {})

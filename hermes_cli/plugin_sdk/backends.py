@@ -194,9 +194,10 @@ def _choose(user_config: dict[str, Any], family: str, key: str, capabilities: tu
     user_config[spec.section] = after
 
 
-def edit_user_config(dotted: str, change: Callable[[dict[str, Any]], bool | None]) -> bool:
+def edit_user_config(dotted: str, change: Callable[[dict[str, Any]], bool | None], *also: str) -> bool:
     """Run *change* on the bound profile's config.yaml in one locked transaction; it returns False to save nothing.
-    A key Remote Config locks refuses the whole edit: a plain save would drop that key and keep the rest."""
+    A key Remote Config locks refuses the whole edit: a plain save would drop that key and keep the rest. *also*
+    names the other keys *change* may touch besides *dotted*'s section."""
     from hermes_cli import config
     from hermes_cli.config_backend import ConfigLockedError, refusing_locked_omissions
 
@@ -207,7 +208,7 @@ def edit_user_config(dotted: str, change: Callable[[dict[str, Any]], bool | None
         if change(user_config) is False:
             return False
         try:
-            with refusing_locked_omissions(dotted.partition(".")[0]):
+            with refusing_locked_omissions(dotted.partition(".")[0], *also):
                 config.atomic_config_replace(config_path, user_config)
         except ConfigLockedError as exc:
             raise PermissionError(str(exc)) from exc

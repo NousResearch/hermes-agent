@@ -46,7 +46,8 @@ from agent.redact_credential_stores import (
 from agent.redact_headers import (
     MASKED_VALUE_START, _COOKIE_HEADER_JSON_RE, _COOKIE_HEADER_JSON_UNTERMINATED_RE, _SECRET_HEADER_JSON_RE,
     _SECRET_HEADER_JSON_UNTERMINATED_RE, is_reference_value, json_header_value_is_credential,
-    redact_authorization_headers, redact_cookie_assignments, redact_header_credentials, redact_scheme_assignments,
+    redact_authorization_headers, redact_cookie_assignments, redact_fields_joined_to_a_mask, redact_header_credentials,
+    redact_scheme_assignments,
 )
 from agent.redact_partial_keys import _redact_partial_private_keys
 from agent.redact_hermes_home import _is_under_hermes_home
@@ -1305,6 +1306,7 @@ def _redact_assignments(text: str, folded: FoldedText, *, mask_nonreusable: bool
         if folded.contains(text, COOKIE_LITERALS):
             text = redact_cookie_assignments(text, mask)
         text = redact_scheme_assignments(text, mask, _key_has_secret_keyword)  # ``authorization=Bearer <key>``
+        text = redact_fields_joined_to_a_mask(text, mask, _key_has_secret_keyword)
         if "://" not in text and _CFG_SECRET_WORD_RE.search(text):  # before the ENV passes: their ``\S+``
             text = redact_spaced_cfg_assignments(text, mask)        # value stops at a quoted value's space
         _redact_env = _assignment_sub(lambda g: f"{g[0]}={g[1]}{mask(g[2])}{g[1]}", check_keyword=True)
@@ -1328,6 +1330,7 @@ def _redact_assignments(text: str, folded: FoldedText, *, mask_nonreusable: bool
             text = _CFG_DOTTED_RE.sub(_redact_env, text)
             text = _CFG_ANCHORED_RE.sub(_redact_env, text)
             text = redact_spaced_cfg_assignments(text, mask)
+        text = redact_fields_joined_to_a_mask(text, mask, _key_has_secret_keyword)  # again, behind quotes
 
     # Every pass below masks a ``key: value`` field whose key names a credential.
     if ":" not in text or not folded.contains(text, FIELD_KEY_LITERALS + COOKIE_LITERALS):
@@ -1806,11 +1809,13 @@ def _mask_env_dump_line(m: "re.Match[str]", mask_env) -> str:
     # ``DB_PASSWORD=first second`` raw and a .env quotes it. _ENV_ASSIGN_RE's ``\S+`` would stop at
     # the first space and leave the remaining words visible.
     prefix, key, value = m.groups()
+    value = redact_fields_joined_to_a_mask(f"{key}={value}", _mask_token, _key_has_secret_keyword)[len(key) + 1:]
     quote = value[0] if len(value) > 1 and value[0] in "'\"" and value[-1] == value[0] else ""
     inner = value[1:-1] if quote else value
     if _should_redact_assignment(key, inner, check_keyword=True):
-        return f"{prefix}{key}={quote}{_mask_token(inner)}{quote}"
-    return _ENV_ASSIGN_RE.sub(mask_env, m.group(0))
+        # A head and tail over a marker and the text joined to it would show the end of a short value.
+        return f"{prefix}{key}={quote}{_mask_token('' if inner.startswith('***') else inner)}{quote}"
+    return _ENV_ASSIGN_RE.sub(mask_env, f"{prefix}{key}={value}")
 
 
 def redact_code_output(output: str, *, force: bool = False) -> str:

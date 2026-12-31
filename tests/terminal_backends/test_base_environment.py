@@ -317,6 +317,7 @@ class TestAtomicSnapshotWrite:
 
 
 
+@pytest.mark.platforms("posix")
 class TestSnapshotFileModes:
     """Snapshot metadata files are private without changing user command umask."""
 

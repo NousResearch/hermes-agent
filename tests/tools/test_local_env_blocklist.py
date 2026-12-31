@@ -1184,7 +1184,7 @@ class TestSanePathIncludesHomebrew:
 
 
 
-    def test_make_run_env_appends_homebrew_on_minimal_path(self, monkeypatch):
+    def test_make_run_env_appends_homebrew_on_minimal_path(self, monkeypatch, tmp_path):
         """When PATH is minimal, _make_run_env appends missing sane entries.
 
         POSIX: the sane-path merge appends the Homebrew dirs.  Windows:
@@ -1196,7 +1196,7 @@ class TestSanePathIncludesHomebrew:
         from terminal_backends import local as local_mod
         from terminal_backends.local import _SANE_PATH, _make_run_env
         monkeypatch.setattr(local_mod, "_git_bash_bin_dirs", list)
-        minimal_env = {"PATH": "/some/custom/bin"}
+        minimal_env = {"PATH": "/some/custom/bin", "HERMES_HOME": str(tmp_path)}
         with patch.dict(os.environ, minimal_env, clear=True):
             result = _make_run_env({})
         path_entries = result["PATH"].split(os.pathsep)

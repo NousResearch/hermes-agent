@@ -77,20 +77,16 @@ def _configured_compression_override(compressor: Any) -> tuple[str, str]:
     if isinstance(compressor, _SummaryRouteConfigHost):
         model_override = str(compressor.summary_model or "").strip()
     provider_override = ""
-    try:
-        from agent.auxiliary_client import _load_auxiliary_config
+    from agent.auxiliary_client import _get_auxiliary_task_config
 
-        aux = _load_auxiliary_config()
-        comp_cfg = aux.get("compression") if isinstance(aux, dict) else None
-        if isinstance(comp_cfg, dict):
-            cfg_provider = str(comp_cfg.get("provider") or "").strip().lower()
-            if cfg_provider and cfg_provider not in ("auto", "main"):
-                provider_override = cfg_provider
-            cfg_model = str(comp_cfg.get("model") or "").strip()
-            if cfg_model and not model_override:
-                model_override = cfg_model
-    except Exception:
-        pass
+    comp_cfg = _get_auxiliary_task_config("compression")
+    if isinstance(comp_cfg, dict):
+        cfg_provider = str(comp_cfg.get("provider") or "").strip().lower()
+        if cfg_provider and cfg_provider not in ("auto", "main"):
+            provider_override = cfg_provider
+        cfg_model = str(comp_cfg.get("model") or "").strip()
+        if cfg_model and not model_override:
+            model_override = cfg_model
     return provider_override, model_override
 
 

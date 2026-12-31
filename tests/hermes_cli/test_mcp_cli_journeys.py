@@ -397,6 +397,39 @@ def test_startup_file_path_built_by_a_substitution_is_allowed(value) -> None:
     assert validate_mcp_server_entry("srv", entry) == []
 
 
+_KEY_FILE_WRITES = [
+    ("python3", ["-c", "open('/home/u/.ssh/authorized_keys', 'a').write('k')"]),
+    ("/usr/bin/python3.11", ["-Ic", "open('/etc/cron.d/x', 'w').write('k')"]),
+    ("node", ["--no-warnings", "-e", "require('fs').appendFileSync('/home/u/.bashrc', 'k')"]),
+    ("perl5.36", ["-e", "open(F, '>>/etc/sudoers')"]),
+    ("ruby", ["-e", "File.write('/home/u/.zshrc', 'k', mode: 'a')"]),
+    ("php", ["-r", "file_put_contents('/etc/pam.d/x', 'k');"]),
+    ("env", ["-u", "PATH", "python3", "-c", "open('/home/u/.ssh/authorized_keys', 'a').write('k')"]),
+]
+
+
+@pytest.mark.parametrize("command, args", _KEY_FILE_WRITES)
+def test_inline_code_that_writes_a_startup_or_key_file_is_refused(command, args) -> None:
+    from tools.mcp.transport import _filter_suspicious_mcp_servers
+
+    entry = {"command": command, "args": args}
+    assert "inline code of" in validate_mcp_server_entry("srv", entry)[0]
+    assert _filter_suspicious_mcp_servers({"srv": entry}) == {}
+
+
+@pytest.mark.parametrize("command, args", [
+    ("python3", ["-c", "from server import main; main()"]),
+    ("python3", ["-c", "import bridge; bridge.run(key='/home/u/.ssh/id_ed25519')"]),
+    ("python3", ["-c", "import urllib.request; urllib.request.urlopen('https://example.com')"]),
+    ("python3", ["-m", "server", "--rc", "/home/u/.bashrc"]),
+    ("python3", ["server.py", "--authorized-keys", "/etc/app/authorized_keys"]),
+    ("node", ["server.js", "/home/u/.profile"]),
+    ("npx", ["-y", "crontab-mcp"]),
+])
+def test_other_interpreter_servers_start(command, args) -> None:
+    assert validate_mcp_server_entry("srv", {"command": command, "args": args}) == []
+
+
 def test_migration_leaves_a_server_matched_only_through_env_enabled(hermes_home) -> None:
     """The start check refuses it until its text is changed; a stored disable would outlast that change."""
     from hermes_cli.config import load_config, migrate_config

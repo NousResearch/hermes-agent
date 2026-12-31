@@ -12,7 +12,7 @@ from persistence.workers.vocabulary import SIDECAR_KEYS
 
 def worker_context(holder, conn, session_id, payload):
     if payload:
-        raise AuthorityRefusal('invalid_params')
+        raise AuthorityRefusal('invalid_params', field='payload', detail='session.context takes no parameters')
     row = conn.execute(
         'SELECT s.*, COALESCE(sp.prompt, s.system_prompt) AS _system_prompt_resolved, '
         'COALESCE(tp.prompt, s.tool_names) AS _tool_names_resolved '
@@ -25,9 +25,10 @@ def worker_context(holder, conn, session_id, payload):
 
 
 def worker_prompt(holder, conn, session_id, payload):
-    if set(payload) != {'system_prompt'} or not (
-            payload['system_prompt'] is None or isinstance(payload['system_prompt'], str)):
-        raise AuthorityRefusal('invalid_params')
+    if set(payload) != {'system_prompt'}:
+        raise AuthorityRefusal('invalid_params', field='payload', detail='session.prompt takes exactly system_prompt')
+    if not (payload['system_prompt'] is None or isinstance(payload['system_prompt'], str)):
+        raise AuthorityRefusal('invalid_params', field='system_prompt', detail='must be a string or null')
     from ..conversation._store.prompt_refs import point_session_at_stored_text
     point_session_at_stored_text(conn, session_id, 'system_prompt_hash',
                                   holder._store_system_prompt(conn, payload['system_prompt']))
@@ -35,8 +36,19 @@ def worker_prompt(holder, conn, session_id, payload):
 
 
 def worker_sidecars(holder, conn, session_id, payload):
-    if set(payload) != {'patch'} or not isinstance(payload['patch'], dict) or set(payload['patch']) - SIDECAR_KEYS:
-        raise AuthorityRefusal('invalid_params')
+    if set(payload) != {'patch'}:
+        raise AuthorityRefusal('invalid_params', field='payload',
+                               detail='session.sidecars takes exactly {"patch": {...}}')
+    if not isinstance(payload['patch'], dict):
+        raise AuthorityRefusal('invalid_params', field='patch', detail='must be an object')
+    unknown = sorted(set(payload['patch']) - SIDECAR_KEYS)
+    if unknown:
+        # A newer worker key an older owner never registered (run 2014: _fallback_probe_at before merge
+        # 45ffb3536f9) is exactly this refusal; naming the key is what lets the report say which sidecar
+        # the running owner's vocabulary lacks instead of reporting a bare invalid_params.
+        raise AuthorityRefusal('invalid_params', field=f'patch.{unknown[0]}',
+                               detail='not a worker-writable sidecar key for this owner'
+                                      + (f' (+{len(unknown) - 1} more: {", ".join(unknown[1:])})' if len(unknown) > 1 else ''))
     from ..conversation._store.sessions import _merge_model_config_json
     merged = _merge_model_config_json(holder, conn, session_id, payload['patch'], on_missing='raise')
     conn.execute('UPDATE sessions SET model_config=? WHERE id=?', (merged, session_id))

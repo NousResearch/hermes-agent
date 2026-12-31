@@ -24,15 +24,17 @@ from gateway.session_runtime_workers import cancel_turn_warmup
 from hermes_constants import profile_name_for_home
 from persistence.core.answering import answers_client, to_thread
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal, PersistenceError
-from storage_errors import is_disk_full_error
+from storage_errors import is_disk_full_error, is_lock_contention
 
 logger = logging.getLogger(__name__)
 
 
-def _storage_failure_data(exc: BaseException | None) -> dict:
-    """The ``error.data`` for a store failure. The reason stays ``storage_unavailable`` (clients retry on
-    it); a full disk adds ``cause`` so the client can say so instead of blaming the model connection."""
-    return {'reason': 'storage_unavailable'} | ({'cause': 'disk_full'} if is_disk_full_error(exc) else {})
+def _storage_failure_data(exc: BaseException | None, reason: str = 'storage_unavailable') -> dict:
+    """The ``error.data`` for a store failure. The reason defaults to ``storage_unavailable``
+    (clients retry on it); a busy writer passes ``storage_contention`` so the worker store
+    re-probes instead of latching, and a full disk adds ``cause`` so the client can say so
+    instead of blaming the model connection."""
+    return {'reason': reason} | ({'cause': 'disk_full'} if is_disk_full_error(exc) else {})
 
 
 # A refusal names the check that fired: the client prints ``field``/``detail`` beside the reason
@@ -632,8 +634,16 @@ class AuthorityConnection:
         except (sqlite3.Error, *STORE_FAILURES) as exc:
             _log_storage_failure(getattr(self.actor, 'profile_id', None), method,
                                  params.get('session_id'), exc)
+            # A busy writer keeps its scope on the wire: the same retryable 5001 and message, a
+            # distinct ``data.reason``. ``storage_unavailable`` alone reads as "storage is down"
+            # and a worker store latches it as a final failure; contention means "re-probe the
+            # same entry after a wait" (run 1031: one 126 s compression commit flattened here
+            # hard-interrupted six live sessions). Clients that key only on 5001 are unaffected.
+            # The token is this dispatch's, never the exception's own reason: a StoreContention
+            # carries ``reason='busy'``, which reads as ``session_busy`` on the wire.
+            reason = 'storage_contention' if is_lock_contention(exc) else 'storage_unavailable'
             return {'jsonrpc': '2.0', 'id': rid, 'error': {
-                'code': 5001, 'message': 'storage_unavailable', 'data': _storage_failure_data(exc)}}
+                'code': 5001, 'message': 'storage_unavailable', 'data': _storage_failure_data(exc, reason)}}
 
     async def a2a_forward(self, ref, params):
         from gateway.session_a2a import forward

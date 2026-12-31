@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 from hermes_dir_acl import make_user_dir
+from persistence.core.errors import StoreContention
 from persistence.workers.vocabulary import RECEIPT_PAYLOAD_MAX_BYTES
 
 # The owner listener's WebSocket frame cap (hermes_cli/web_server_boundary.py).
@@ -93,6 +94,36 @@ class WorkerOwnerUnavailable(WorkerPersistenceError):
     """Gateway discovery failed before a worker RPC request was sent."""
 
 
+class WorkerStoreContention(StoreContention, WorkerPersistenceError):
+    """The owner answered, but its store was locked behind another writer; wait and re-probe.
+
+    Multiple-inherited exactly like ``StoreReplaced``: a ``WorkerPersistenceError`` for every
+    worker-side catch, and a :class:`persistence.core.errors.StoreContention` so the shared
+    classifiers defer instead of killing the turn — ``storage_errors.is_lock_contention`` matches
+    it by type (the turn-lease refresher's "hit a SQLite lock; will retry" branch), and
+    ``acquire_turn_lease_waiting`` waits out an admission behind it. The outcome is known (the
+    owner refused before committing) and the journal's pending entry is still exactly what must
+    land, so the store re-probes this failure like ``WorkerRPCRefused`` instead of latching it
+    (run 1031: the flattened ``storage_unavailable`` latched sticky here and hard-interrupted
+    live turns during a transient compression commit).
+    """
+
+    #: An earlier attempt of the same entry went unanswered, so that attempt may still commit.
+    after_timeout = False
+
+
+class WorkerEntryReleased(WorkerPersistenceError):
+    """The owner refused one loss-tolerant entry; it left the journal and gave its sequence back.
+
+    Settles that *operation*, not the store: the entry's own caller gets this as its error, while a
+    later call that only replayed the entry on its way to a new write goes on with that write.
+    """
+
+    def __init__(self, message, entry):
+        super().__init__(message)
+        self.operation, self.sequence = entry['operation'], entry['sequence']
+
+
 class WorkerReceiptTimeout(TimeoutError):
     """The owner did not answer a sent request within its receipt wait: its outcome is unknown.
 
@@ -126,10 +157,21 @@ class WorkerOwnerUnreachable(WorkerOwnerUnavailable):
 # store must refuse to continue instead.
 _CAPACITY_RELEASABLE = frozenset({'compression.archive'})
 
-# Released only when this process refuses the entry before journaling or sending it: the owner never saw a
-# rotation it could have half-applied, and the rotation's caller rolls back to the live parent session. An owner
-# answer to a sent publish, and any unknown outcome, stays sticky.
+# Released when this process refuses the entry before journaling or sending it, or the owner answers its one
+# send with a busy-writer refusal: nothing was committed, and the compaction's caller has already rolled back
+# to the live transcript, so a kept entry would later commit a rewrite (or a rotation) nobody holds. Any
+# unknown outcome stays sticky.
 _UNSENT_RELEASABLE = _CAPACITY_RELEASABLE | {'compression.publish'}
+
+#: An ``invalid_params`` the OWNER answered for a loss-tolerant operation releases the entry too
+#: (run 2014, t_aff21ae2): a guard refusal is a definite answer, not a lost ACK — the transaction
+#: rolled back, nothing committed, the sequence unconsumed, so resending or dropping it can never
+#: double-apply. A refused sidecar patch loses one bookkeeping field the next write re-records; a
+#: refused archive or publish keeps the original transcript (the compaction caller rolls its
+#: attempt back, cooldown armed). Latching those killed every later save of the worker, which is
+#: how a summary-model probe deadline ended a 28-call turn. ``transcript.append`` is NOT here:
+#: a lost append is lost transcript and stays sticky.
+_GUARD_REFUSAL_RELEASABLE = _CAPACITY_RELEASABLE | {'session.sidecars', 'compression.publish'}
 
 
 def _caller_summary(limit=8):
@@ -320,7 +362,24 @@ class WorkerRPC:
                 self._drop()
                 raise
             if 'error' in response:
-                raise WorkerPersistenceError(response['error'].get('message', 'persistence_failed'))
+                error = response['error']
+                message = error.get('message', 'persistence_failed')
+                data = error.get('data') or {}
+                # The storage catch-all answers every storage failure with 5001
+                # 'storage_unavailable'; a busy writer's refusal carries the distinct
+                # data.reason 'storage_contention' so this store re-probes it (the owner is
+                # alive and nothing was committed) instead of latching a dead-store failure.
+                if data.get('reason') == 'storage_contention':
+                    raise WorkerStoreContention(message)
+                exc = WorkerPersistenceError(message)
+                # Carry the owner's refusal naming across the transport: run 2014 died over a bare
+                # 'invalid_params' because the frame's field/detail stopped here. The store's release
+                # decision and every later log line read these attributes.
+                exc.reason = data.get('reason') or message
+                for key in ('field', 'detail'):
+                    if isinstance(data.get(key), str) and data[key]:
+                        setattr(exc, key, data[key])
+                raise exc
             if method in ('worker.register', 'worker.adopt') and params.get('pid') == os.getpid():
                 global _worker_process
                 _worker_process = True
@@ -373,7 +432,13 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
     One class is not sticky: a refusal raised before the request left the process
     (``WorkerRPCRefused``) never reached the owner, so the next call from a thread that can
     run the RPC re-probes the pending entry instead of the refusal killing the worker for the
-    rest of the turn (#139029).
+    rest of the turn (#139029). Neither is a busy-writer refusal (``WorkerStoreContention``):
+    the owner is alive, committed nothing, and the same entry can be re-probed once the writer
+    moves on — latching it killed live turns behind a transient compression commit (run 1031).
+    A compaction refused that way is dropped instead: its caller has rolled back.
+    And a journal entry the owner answers with a guard refusal (``invalid_params``) is dropped,
+    not carried, when its operation is loss-tolerant (:data:`_GUARD_REFUSAL_RELEASABLE`): a stale
+    owner refusing one new sidecar key must not end the worker (run 2014).
     """
     # The process's async-delegation ledger belongs to the adopted execution, never a reserved child.
     binds_delegation_ledger = True
@@ -419,7 +484,7 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
                 self.journal = {'scope': self.scope, 'next_sequence': 1, 'pending': []}
                 self._save(self.journal)
             if self.journal['pending']:
-                self.retry_pending()
+                self._replay_earlier_entry()
             if reconciled and self.scope != dict(scope):
                 # Replay must land the journal exactly on the adopted assignment (a pending
                 # publication moves it to the child); anything else is not this successor's outbox.
@@ -478,9 +543,26 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
             raise WorkerPersistenceError('permission_denied')
 
     def _record_failure(self, exc):
-        """Remember why writes stopped and whether a later call may re-probe (exc or its message)."""
+        """Remember why writes stopped and whether a later call may re-probe (exc or its message).
+
+        Retryable: a refusal that never left this process (``WorkerRPCRefused``, #139029) and a
+        busy-writer refusal the owner answered (``WorkerStoreContention``, run 1031). Both leave the
+        journal's pending entry exactly as the next thing that must land, with a known
+        not-committed outcome, so a later call re-probes it instead of carrying the failure.
+        By type, never by text: a local journal error whose pathname merely says ``busy`` must stay
+        sticky, or the next append commits past the row it lost. A compaction still pending here has
+        an unknown outcome (``retry_pending`` releases the known ones), so it stays sticky too.
+        """
         self.failure = str(exc)
-        self._failure_retryable = isinstance(exc, WorkerRPCRefused)
+        self._failure_retryable = isinstance(exc, WorkerRPCRefused) or (
+            isinstance(exc, WorkerStoreContention) and bool(self.journal['pending'])
+            and self.journal['pending'][0]['operation'] not in _UNSENT_RELEASABLE)
+        if getattr(exc, 'field', None) or getattr(exc, 'detail', None):
+            # Name the check that fired at the moment it fired: a bare code in the sticky failure
+            # string is what made run 2014's death unattributable for two days.
+            logger.warning('worker store write refused: %s field=%s detail=%s (%s)', self.failure,
+                           getattr(exc, 'field', None), getattr(exc, 'detail', None),
+                           'later writes re-probe' if self._failure_retryable else 'latched until retry or adopt')
 
     def _raise_if_failed(self):
         """Stop every later write on a failure, except one the store can re-derive (see class doc).
@@ -496,7 +578,18 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
             return
         if not self._failure_retryable:
             raise WorkerPersistenceError(self.failure)
-        self.retry_pending()
+        self._replay_earlier_entry()
+
+    def _replay_earlier_entry(self):
+        """Settle an entry an earlier call left pending, on behalf of a caller that did not write it.
+
+        A released entry is settled: its own caller already saw a failure, so its refusal must not
+        cost this caller a lease renewal or an append it never got to send.
+        """
+        try:
+            self.retry_pending()
+        except WorkerEntryReleased as released:
+            logger.info('worker store retired earlier %s seq %s; continuing', released.operation, released.sequence)
 
     def _unsupported_dispatch(self, operation, payload):
         return ((operation == 'delegation.dispatch' and not self.dispatch_receipts and ('refusal_receipt' in payload or 'siblings' in payload))
@@ -544,7 +637,7 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
                 self._record_failure(exc)
                 raise
             self.journal = candidate
-            result = self.retry_pending()[0]
+            result = self.retry_pending(first_send=True)[0]
             if isinstance(result, dict) and 'annotation_pages' in result:
                 result = self._read_annotation_pages(entry['sequence'], result)
             return result
@@ -561,7 +654,23 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         rest = {key: value for key, value in result.items() if key not in ('annotation_pages', 'annotation_count')}
         return {**rest, 'annotations': annotations}
 
-    def retry_pending(self):
+    def _release_first(self, message):
+        """Drop the refused first entry and hand its sequence back; the error its own caller gets."""
+        refused = self.journal['pending'][0]
+        candidate = dict(self.journal, pending=self.journal['pending'][1:], next_sequence=refused['sequence'])
+        try:
+            self._save(candidate)
+        except Exception as exc:
+            self._record_failure(exc)
+            raise
+        self.journal = candidate
+        self.failure = None
+        self._failure_retryable = False
+        return WorkerEntryReleased(message, refused)
+
+    def retry_pending(self, *, first_send=False):
+        """Send what the journal holds, in order. *first_send*: the one entry was journaled by this very
+        call, so no earlier attempt of it can have an outcome this process never learned."""
         with self.lock:
             results = []
             try:
@@ -582,15 +691,32 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
                     # can never be answered, so it leaves the journal instead of being resent forever.
                     # A refused prune is released (the original transcript stays); any other write
                     # stays a loud, sticky failure, as a refused append always is (#150588).
-                    refused = self.journal['pending'][0]
-                    candidate = dict(self.journal, pending=self.journal['pending'][1:],
-                                     next_sequence=refused['sequence'])
-                    self._save(candidate)
-                    self.journal = candidate
-                    if refused['operation'] in _CAPACITY_RELEASABLE:
-                        self.failure = None
-                        self._failure_retryable = False
-                        raise WorkerPersistenceError('receipt_result_too_large') from exc
+                    released = self._release_first('receipt_result_too_large')
+                    if released.operation in _CAPACITY_RELEASABLE:
+                        raise released from exc
+                if (first_send and isinstance(exc, WorkerStoreContention) and not exc.after_timeout
+                        and self.journal['pending'][0]['operation'] in _UNSENT_RELEASABLE):
+                    # The compaction's caller rolls back on this error, so the entry must not commit later.
+                    self._release_first(str(exc))
+                    raise
+                if (getattr(exc, 'reason', None) == 'invalid_params' and len(self.journal['pending']) == 1
+                        and self.journal['pending'][0]['operation'] in _GUARD_REFUSAL_RELEASABLE):
+                    # An owner guard refusal (field/detail may name the check) of an operation whose
+                    # loss the caller already survives: the sequence is unconsumed, so the entry
+                    # leaves the journal and the store keeps taking writes (run 2014). The message
+                    # names the field, because it is what the compaction attempt logs verbatim.
+                    operation = self.journal['pending'][0]['operation']
+                    named = ' '.join(f'{key}={value}' for key, value in
+                                     (('field', getattr(exc, 'field', None)),
+                                      ('detail', getattr(exc, 'detail', None))) if value)
+                    released = self._release_first(f'invalid_params ({operation} refused{": " + named if named else ""})')
+                    logger.warning('worker store refused %s with invalid_params %s; the entry is dropped '
+                                   'and later writes continue', operation, named or '(un-named guard)')
+                    released.reason = 'invalid_params'
+                    for key in ('field', 'detail'):
+                        if getattr(exc, key, None):
+                            setattr(released, key, getattr(exc, key))
+                    raise released from exc
                 self._record_failure(exc)
                 raise
             self.failure = None
@@ -682,6 +808,8 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
                             continue
                         replay_end = started + RECEIPT_RECOVERY_S  # no flight wait: the usual window
                 elif slowest is None or not self._owner_unreachable(exc):
+                    if isinstance(exc, WorkerStoreContention):
+                        exc.after_timeout = replay_end is not None
                     raise
                 if replay_end is None:
                     replay_end = started + RECEIPT_RECOVERY_S

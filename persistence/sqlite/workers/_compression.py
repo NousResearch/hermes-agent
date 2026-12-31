@@ -27,13 +27,19 @@ _LOCK_ROW_SQL = "SELECT holder, expires_at FROM compression_locks WHERE session_
 
 
 def _fields(payload, required, optional=()):
-    if not isinstance(payload, dict) or set(payload) - set(required) - set(optional) or set(required) - set(payload):
-        raise AuthorityRefusal('invalid_params')
+    """Closed-payload guard: every key is declared, no key is missing. A refusal names the key that
+    fired — an un-named ``invalid_params`` cannot be told apart from the family's other checks."""
+    if not isinstance(payload, dict):
+        raise AuthorityRefusal('invalid_params', field='payload', detail='must be an object')
+    unknown, missing = sorted(set(payload) - set(required) - set(optional)), sorted(set(required) - set(payload))
+    if unknown or missing:
+        raise AuthorityRefusal('invalid_params', field=f'payload.{unknown[0]}' if len(unknown) == 1 else 'payload',
+                               detail=f'unexpected={unknown} missing={missing}')
 
 
-def _number(value):
+def _number(value, field='value'):
     if type(value) not in (int, float) or not math.isfinite(value):
-        raise AuthorityRefusal('invalid_params')
+        raise AuthorityRefusal('invalid_params', field=field, detail='must be a finite number')
     return value
 
 
@@ -44,11 +50,11 @@ def worker_compression_lock(holder, conn, sid, payload, *, action):
                            (sid, time.time())).fetchone()
         return {'value': row[0] if row else None}
     _fields(payload, ('holder',), ('ttl_seconds',))
-    lease_holder = _text(payload['holder'])
+    lease_holder = _text(payload['holder'], 'holder')
     now = time.time()
-    ttl = _number(payload.get('ttl_seconds', 300.0))
+    ttl = _number(payload.get('ttl_seconds', 300.0), 'ttl_seconds')
     if not 0.1 <= ttl <= 3600:
-        raise AuthorityRefusal('invalid_params')
+        raise AuthorityRefusal('invalid_params', field='ttl_seconds', detail='must be within 0.1..3600 seconds')
     if action == 'acquire':
         from ..authority.coordination import _claim_lease_row
         from process_identity import holder_process_is_dead
@@ -62,10 +68,10 @@ def worker_compression_lock(holder, conn, sid, payload, *, action):
 
 def worker_cooldown_record(holder, conn, sid, payload):
     _fields(payload, ('cooldown_until', 'error'))
-    deadline = _number(payload['cooldown_until'])
+    deadline = _number(payload['cooldown_until'], 'cooldown_until')
     error = payload['error']
     if error is not None and not isinstance(error, str):
-        raise AuthorityRefusal('invalid_params')
+        raise AuthorityRefusal('invalid_params', field='error', detail='must be a string or null')
     conn.execute('UPDATE sessions SET compression_failure_cooldown_until = CASE '
                  'WHEN compression_failure_cooldown_until IS NOT NULL AND compression_failure_cooldown_until > ? '
                  'THEN compression_failure_cooldown_until ELSE ? END, compression_failure_error=? WHERE id=?',
@@ -78,14 +84,14 @@ def worker_cooldown_restore(holder, conn, sid, payload):
     snapshot = payload['snapshot']
     _fields(snapshot, ('session_exists', 'cooldown_until', 'error'))
     if type(snapshot['session_exists']) is not bool:
-        raise AuthorityRefusal('invalid_params')
+        raise AuthorityRefusal('invalid_params', field='snapshot.session_exists', detail='must be a boolean')
     if not snapshot['session_exists']:
         raise CooldownRestoreRefused(sid, 'cannot restore absent compression cooldown row: session now exists')
     deadline, error = snapshot['cooldown_until'], snapshot['error']
     if deadline is not None:
-        _number(deadline)
+        _number(deadline, 'snapshot.cooldown_until')
     if error is not None and not isinstance(error, str):
-        raise AuthorityRefusal('invalid_params')
+        raise AuthorityRefusal('invalid_params', field='snapshot.error', detail='must be a string or null')
     conn.execute('UPDATE sessions SET compression_failure_cooldown_until=?, compression_failure_error=? WHERE id=?',
                  (deadline, error, sid))
     actual = conn.execute('SELECT compression_failure_cooldown_until,compression_failure_error FROM sessions WHERE id=?',
@@ -105,9 +111,9 @@ def worker_compression_counter(holder, conn, sid, payload, *, column):
     _fields(payload, ('value',))
     value = payload['value']
     if value is not None:
-        _number(value)
+        _number(value, 'value')
     if column != 'compression_recovery_deadline' and (type(value) is not int or value < 0):
-        raise AuthorityRefusal('invalid_params')
+        raise AuthorityRefusal('invalid_params', field='value', detail=f'{column} takes a non-negative integer or null')
     conn.execute(f'UPDATE sessions SET {column}=? WHERE id=?', (value, sid))
     return {'value': None}
 
@@ -146,7 +152,7 @@ def _view_session(holder, conn, sid):
 def _authorize(view, assigned, target):
     from ..conversation._store.compression import get_compression_chain
     from ..conversation._store.sessions import _session_lineage_root_to_tip
-    _text(target)
+    _text(target, 'target')
     # Attribution ancestry is readable; unrelated siblings and foreign trees are not.
     allowed = _session_lineage_root_to_tip(view, assigned)
     allowed += get_compression_chain(view, assigned)
@@ -195,7 +201,8 @@ def worker_history(holder, conn, sid, payload):
     _fields(payload, ('target', 'include_ancestors', 'include_inactive', 'repair_alternation',
                       'include_row_ids', 'include_compacted'))
     if any(type(v) is not bool for k, v in payload.items() if k != 'target'):
-        raise AuthorityRefusal('invalid_params')
+        bad = sorted(k for k, v in payload.items() if k != 'target' and type(v) is not bool)
+        raise AuthorityRefusal('invalid_params', field=f'payload.{bad[0]}', detail='must be a boolean')
     from ..conversation._store.core import _CONVERSATION_ROW_COLUMNS
     from ..conversation._store.messages import (
         _active_clause, _dedupe_display_generations, _resume_lineage_ids, _rows_to_conversation, _with_removed_identities,
@@ -252,20 +259,28 @@ def worker_watermark(holder, conn, sid, payload):
 
 def _handoff_messages(conn, sid, messages):
     if not isinstance(messages, list):
-        raise AuthorityRefusal('invalid_params')
-    for msg in messages:
-        if not isinstance(msg, dict) or set(msg) - HANDOFF_MESSAGE_FIELDS or msg.get('role') not in ('user', 'assistant', 'system', 'tool'):
-            raise AuthorityRefusal('invalid_params')
+        raise AuthorityRefusal('invalid_params', field='messages', detail='must be a list')
+    for n, msg in enumerate(messages):
+        if not isinstance(msg, dict):
+            raise AuthorityRefusal('invalid_params', field=f'messages[{n}]', detail='must be an object')
+        unknown = sorted(set(msg) - HANDOFF_MESSAGE_FIELDS)
+        if unknown:
+            raise AuthorityRefusal('invalid_params', field=f'messages[{n}].{unknown[0]}',
+                                   detail=f'unknown message field{"" if len(unknown) == 1 else "s"} {unknown}')
+        if msg.get('role') not in ('user', 'assistant', 'system', 'tool'):
+            raise AuthorityRefusal('invalid_params', field=f'messages[{n}].role',
+                                   detail=f'unsupported role {msg.get("role")!r}')
         if '_row_id' in msg and not conn.execute('SELECT 1 FROM messages WHERE session_id=? AND id=?',
                                                  (sid, msg['_row_id'])).fetchone():
-            raise AuthorityRefusal('permission_denied')
+            raise AuthorityRefusal('permission_denied', field=f'messages[{n}]._row_id',
+                                   detail='names a row outside this transcript')
 
 
 def _watermarks(payload):
     for field in ('watermark', 'watermark_ceiling'):
         value = payload.get(field)
         if value is not None and (type(value) is not int or value < 0):
-            raise AuthorityRefusal('invalid_params')
+            raise AuthorityRefusal('invalid_params', field=field, detail='must be a non-negative integer or null')
 
 
 def worker_archive(holder, conn, sid, payload):
@@ -273,34 +288,37 @@ def worker_archive(holder, conn, sid, payload):
             optional=('carried_messages', 'covered_ids', 'unresolved_held', 'held_for_cas', 'system_prompt'))
     system_prompt = payload.get('system_prompt')
     if system_prompt is not None and not isinstance(system_prompt, str):
-        raise AuthorityRefusal('invalid_params')
+        raise AuthorityRefusal('invalid_params', field='system_prompt', detail='must be a string or null')
     _handoff_messages(conn, sid, payload['messages'])
     carried = payload.get('carried_messages') or []
     if not isinstance(carried, list) or any(not isinstance(m, dict) for m in carried):
-        raise AuthorityRefusal('invalid_params')
+        raise AuthorityRefusal('invalid_params', field='carried_messages', detail='must be a list of objects')
     covered = payload.get('covered_ids')
     if covered is not None and (not isinstance(covered, list)
                                 or any(type(i) is not int or i <= 0 for i in covered)):
-        raise AuthorityRefusal('invalid_params')
+        raise AuthorityRefusal('invalid_params', field='covered_ids', detail='must be a list of positive integers')
     unresolved = payload.get('unresolved_held')
     if unresolved is not None and (not isinstance(unresolved, list)
                                    or any(not isinstance(m, dict) for m in unresolved)):
-        raise AuthorityRefusal('invalid_params')
+        raise AuthorityRefusal('invalid_params', field='unresolved_held', detail='must be a list of objects')
     # The lease-less CAS fence (#124102): dicts projected to the closed handoff fields plus the
     # persistence marker the owner's compare reads; validated like the other held-row payloads.
     cas = payload.get('held_for_cas')
     if cas is not None and (not isinstance(cas, list)
                             or any(not isinstance(m, dict) for m in cas)):
-        raise AuthorityRefusal('invalid_params')
+        raise AuthorityRefusal('invalid_params', field='held_for_cas', detail='must be a list of objects')
     _watermarks(payload)
     # Proactive prune archives in place without a lease, like the owner path.
     if payload['lock_holder'] is not None:
-        _text(payload['lock_holder'])
+        _text(payload['lock_holder'], 'lock_holder')
     patch = payload['model_config_patch']
     if patch is not None and (not isinstance(patch, dict) or set(patch) - SIDECAR_KEYS):
-        raise AuthorityRefusal('invalid_params')
+        unknown = sorted(set(patch) - SIDECAR_KEYS) if isinstance(patch, dict) else []
+        raise AuthorityRefusal('invalid_params',
+                               field=f'patch.{unknown[0]}' if unknown else 'model_config_patch',
+                               detail='model_config_patch must be an object of worker-writable sidecar keys')
     if type(payload['tail_count']) is not int or payload['tail_count'] < 0:
-        raise AuthorityRefusal('invalid_params')
+        raise AuthorityRefusal('invalid_params', field='tail_count', detail='must be a non-negative integer')
     value = archive_on_connection(holder, conn, sid, payload['messages'], model_config_patch=patch,
         watermark=payload['watermark'], lock_holder=payload['lock_holder'], tail_count=payload['tail_count'],
         carried_messages=carried, covered_ids=covered, unresolved_held=unresolved, held_for_cas=cas, system_prompt=system_prompt)
@@ -344,32 +362,36 @@ def worker_publish(holder, conn, sid, payload):
                       'cwd', 'profile_name', 'compression_lock_holder', 'require_compression_lease',
                       'require_lease_refresh', 'lease_ttl_seconds', 'watermark', 'watermark_ceiling'),
             optional=('excluded_tail_ids', 'excluded_tail_uids'))
-    child = _text(payload['child_session_id'])
-    _text(payload['compression_lock_holder'])
+    child = _text(payload['child_session_id'], 'child_session_id')
+    _text(payload['compression_lock_holder'], 'compression_lock_holder')
     _watermarks(payload)
     excluded_tail_ids = payload.get('excluded_tail_ids')
     if excluded_tail_ids is not None and (not isinstance(excluded_tail_ids, list)
                                           or any(type(i) is not int or not (1 <= i <= 0x7FFFFFFFFFFFFFFF) for i in excluded_tail_ids)):
-        raise AuthorityRefusal('invalid_params')
+        raise AuthorityRefusal('invalid_params', field='excluded_tail_ids',
+                               detail='must be a list of positive 64-bit integers')
     excluded_tail_uids = payload.get('excluded_tail_uids')
     if excluded_tail_uids is not None and (not isinstance(excluded_tail_uids, list)
                                            or any(not isinstance(u, str) or not u for u in excluded_tail_uids)):
-        raise AuthorityRefusal('invalid_params')
-    if payload['require_compression_lease'] is not True or type(payload['require_lease_refresh']) is not bool:
-        raise AuthorityRefusal('invalid_params')
-    if not 0.1 <= _number(payload['lease_ttl_seconds']) <= 3600:
-        raise AuthorityRefusal('invalid_params')
+        raise AuthorityRefusal('invalid_params', field='excluded_tail_uids', detail='must be a list of non-empty strings')
+    if payload['require_compression_lease'] is not True:
+        raise AuthorityRefusal('invalid_params', field='require_compression_lease',
+                               detail='a worker rotation must require the compression lease')
+    if type(payload['require_lease_refresh']) is not bool:
+        raise AuthorityRefusal('invalid_params', field='require_lease_refresh', detail='must be a boolean')
+    if not 0.1 <= _number(payload['lease_ttl_seconds'], 'lease_ttl_seconds') <= 3600:
+        raise AuthorityRefusal('invalid_params', field='lease_ttl_seconds', detail='must be within 0.1..3600 seconds')
     _handoff_messages(conn, sid, payload['messages'])
     parent = _view_session(holder, conn, sid)
     for key in ('source', 'cwd', 'profile_name'):
         if payload[key] is not None and payload[key] != parent[key]:
-            raise AuthorityRefusal('permission_denied')
+            raise AuthorityRefusal('permission_denied', field=key, detail='differs from the parent session row')
     for key in ('model', 'system_prompt'):
         if payload[key] is not None and not isinstance(payload[key], str):
-            raise AuthorityRefusal('invalid_params')
+            raise AuthorityRefusal('invalid_params', field=key, detail='must be a string or null')
     cfg = payload['model_config']
     if cfg is not None and not isinstance(cfg, dict):
-        raise AuthorityRefusal('invalid_params')
+        raise AuthorityRefusal('invalid_params', field='model_config', detail='must be an object or null')
     cfg = dict(cfg or {})
     from ..conversation._store.sessions import _parse_model_config
     prior = _parse_model_config(parent['model_config'])
@@ -475,8 +497,8 @@ def worker_reopen(holder, conn, sid, payload):
 def worker_compression_cleanup(holder, conn, sid, payload):
     from ..conversation._store.compression import _session_turn_lease_key_on_conn
     _fields(payload, ('target', 'holder'))
-    target = _text(payload['target'])
-    lease_holder = _text(payload['holder'])
+    target = _text(payload['target'], 'target')
+    lease_holder = _text(payload['holder'], 'holder')
     _authorize(_ReceiptView(conn), sid, target)
     if _session_turn_lease_key_on_conn(holder, conn, sid) != _session_turn_lease_key_on_conn(holder, conn, target):
         raise AuthorityRefusal('permission_denied')
@@ -489,9 +511,9 @@ def worker_compression_append(holder, conn, sid, payload):
     _handoff_messages(conn, sid, payload['messages'])
     for key in ('compression_lock_holder', 'turn_lease_holder'):
         if payload[key] is not None:
-            _text(payload[key])
-    if not 0.1 <= _number(payload['turn_lease_ttl_seconds']) <= 3600:
-        raise AuthorityRefusal('invalid_params')
+            _text(payload[key], key)
+    if not 0.1 <= _number(payload['turn_lease_ttl_seconds'], 'turn_lease_ttl_seconds') <= 3600:
+        raise AuthorityRefusal('invalid_params', field='turn_lease_ttl_seconds', detail='must be within 0.1..3600 seconds')
     from ..conversation._store.messages import _append_messages_in_transaction
     count = _append_messages_in_transaction(holder, conn, sid, **payload)
     return {'count': count, 'annotations': row_annotations(payload['messages'])}
@@ -500,8 +522,8 @@ def worker_compression_append(holder, conn, sid, payload):
 def worker_turn_cleanup(holder, conn, sid, payload):
     from ..conversation._store.compression import _session_turn_lease_key_on_conn
     _fields(payload, ('target', 'holder'))
-    target = _text(payload['target'])
-    lease_holder = _text(payload['holder'])
+    target = _text(payload['target'], 'target')
+    lease_holder = _text(payload['holder'], 'holder')
     _authorize(_ReceiptView(conn), sid, target)
     key = _session_turn_lease_key_on_conn(holder, conn, sid)
     if key != _session_turn_lease_key_on_conn(holder, conn, target):

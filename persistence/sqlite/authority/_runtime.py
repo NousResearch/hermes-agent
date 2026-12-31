@@ -86,9 +86,9 @@ def refused(holder: Optional[StoreHolder] = None, session_id: Optional[str] = No
         raise typed from exc
 
 
-def _text(value):
+def _text(value, field='value'):
     if not isinstance(value, str) or not value or len(value) > 1024:
-        raise AuthorityRefusal('invalid_params')
+        raise AuthorityRefusal('invalid_params', field=field, detail='must be a non-empty string of at most 1024 chars')
     return value
 
 

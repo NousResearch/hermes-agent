@@ -96,19 +96,27 @@ _MESSAGE_FIELDS = WORKER_MESSAGE_FIELDS
 
 def _worker_append(holder, conn, session_id, payload):
     if set(payload) - {'messages', 'turn_lease_holder'} or 'messages' not in payload:
-        raise AuthorityRefusal('invalid_params')
+        raise AuthorityRefusal('invalid_params', field='payload',
+                               detail='transcript.append takes messages and optionally turn_lease_holder')
     messages = payload['messages']
     if not isinstance(messages, list):
-        raise AuthorityRefusal('invalid_params')
-    for msg in messages:
-        if (not isinstance(msg, dict) or set(msg) - _MESSAGE_FIELDS
-                or msg.get('role') not in ('user', 'assistant', 'system', 'tool')):
-            raise AuthorityRefusal('invalid_params')
+        raise AuthorityRefusal('invalid_params', field='messages', detail='must be a list')
+    for n, msg in enumerate(messages):
+        if not isinstance(msg, dict):
+            raise AuthorityRefusal('invalid_params', field=f'messages[{n}]', detail='must be an object')
+        unknown = sorted(set(msg) - _MESSAGE_FIELDS)
+        if unknown:
+            raise AuthorityRefusal('invalid_params', field=f'messages[{n}].{unknown[0]}',
+                                   detail=f'unknown message field{"" if len(unknown) == 1 else "s"} {unknown}')
+        if msg.get('role') not in ('user', 'assistant', 'system', 'tool'):
+            raise AuthorityRefusal('invalid_params', field=f'messages[{n}].role',
+                                   detail=f'unsupported role {msg.get("role")!r}')
         # Existing row annotations can adopt only rows in THIS transcript.
         if '_row_id' in msg and not conn.execute(
                 'SELECT 1 FROM messages WHERE id=? AND session_id=?',
                 (msg['_row_id'], session_id)).fetchone():
-            raise AuthorityRefusal('permission_denied')
+            raise AuthorityRefusal('permission_denied', field=f'messages[{n}]._row_id',
+                                   detail='names a row outside this transcript')
     lease_holder = payload.get('turn_lease_holder')
     if lease_holder is not None:
         _text(lease_holder)
@@ -123,11 +131,11 @@ def _worker_turn(holder, conn, session_id, payload, operation):
     from ..conversation._store.compression import _session_turn_lease_key_on_conn
     from process_identity import holder_process_is_dead
     if set(payload) != {'holder', 'ttl_seconds'}:
-        raise AuthorityRefusal('invalid_params')
-    lease_holder = _text(payload['holder'])
+        raise AuthorityRefusal('invalid_params', field='payload', detail='turn leases take holder and ttl_seconds')
+    lease_holder = _text(payload['holder'], 'holder')
     ttl = payload.get('ttl_seconds', 300)
     if type(ttl) not in (float, int) or not 0.1 <= ttl <= 3600:
-        raise AuthorityRefusal('invalid_params')
+        raise AuthorityRefusal('invalid_params', field='ttl_seconds', detail='must be within 0.1..3600 seconds')
     key = _session_turn_lease_key_on_conn(holder, conn, session_id)
     now = time.time()
     if operation == 'turn.acquire':
@@ -156,7 +164,8 @@ def _worker_usage(holder, conn, session_id, payload, *, auxiliary=False):
         payload = {k: v for k, v in payload.items() if k != 'source'}
     allowed = (_MODEL_USAGE_FIELDS - {'billing_mode', 'actual_cost_usd', 'cost_status', 'cost_source'} | {'task'}) if auxiliary else (_MODEL_USAGE_FIELDS | {'pricing_version', 'absolute', 'task', 'prompt_cache_clock'})
     if set(payload) - allowed:
-        raise AuthorityRefusal('invalid_params')
+        bad = sorted(set(payload) - allowed)
+        raise AuthorityRefusal('invalid_params', field=f'payload.{bad[0]}', detail='unexpected usage field')
     for key, value in payload.items():
         if key in (*_TOKEN_COUNTERS, 'api_call_count'):
             valid = type(value) is int and 0 <= value <= 2**53
@@ -167,10 +176,10 @@ def _worker_usage(holder, conn, session_id, payload, *, auxiliary=False):
         else:
             valid = value is None or (isinstance(value, str) and len(value) <= 4096)
         if not valid:
-            raise AuthorityRefusal('invalid_params')
+            raise AuthorityRefusal('invalid_params', field=key, detail='value outside the usage field range')
     if auxiliary:
         if not payload.get('task'):
-            raise AuthorityRefusal('invalid_params')
+            raise AuthorityRefusal('invalid_params', field='task', detail='auxiliary usage must name its task')
         usage_kwargs: dict[str, Any] = {'api_call_count': 1, **payload}
         _record_model_usage(holder, conn, session_id, **usage_kwargs)
     else:
@@ -195,7 +204,7 @@ def _worker_usage(holder, conn, session_id, payload, *, auxiliary=False):
 
 def _worker_finish(holder, conn, session_id, payload):
     if payload:
-        raise AuthorityRefusal('invalid_params')
+        raise AuthorityRefusal('invalid_params', field='payload', detail='execution.finish takes no parameters')
     return {'status': 'terminal'}
 
 

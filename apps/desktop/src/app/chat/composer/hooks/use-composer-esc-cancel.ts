@@ -9,8 +9,6 @@ import { type ComposerTarget, getActiveComposer } from '../focus'
 interface UseComposerEscCancelOptions {
   awaitingInput: boolean
   busy: boolean
-  /** A recording dictation owns Escape (its strip cancels); a running turn must not also stop. */
-  dictating?: boolean
   onCancel: () => unknown
   /** Cancel this composer's pending quote instead of stopping the turn underneath. */
   onCancelReply?: () => unknown
@@ -32,7 +30,6 @@ interface UseComposerEscCancelOptions {
 export function useComposerEscCancel({
   awaitingInput,
   busy,
-  dictating = false,
   onCancel,
   onCancelReply,
   pendingReply = false,
@@ -48,7 +45,7 @@ export function useComposerEscCancel({
     // `awaitingInput`: the turn is parked on a clarify / approval / sudo / secret
     // prompt, which owns Esc (or is meant to persist) — never cancel the stream
     // out from under it.
-    if (event.key !== 'Escape' || event.defaultPrevented || awaitingInput || dictating) {
+    if (event.key !== 'Escape' || event.defaultPrevented || awaitingInput) {
       return
     }
 

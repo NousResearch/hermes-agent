@@ -630,6 +630,7 @@ export function notifyError(
     askHermes?: false
     id?: string
     note?: string
+    persistent?: boolean
     secondaryAction?: NotificationAction
   } = {}
 ): string {
@@ -652,6 +653,7 @@ export function notifyError(
   return showNotification(
     {
       action: options.action ?? readable.action,
+      persistent: options.persistent,
       secondaryAction: options.secondaryAction,
       askHermes: options.askHermes ?? readable.askHermes ?? (needsAccount(error) ? false : undefined),
       // A caller that can fire again for the same cause names its toast, so the repeat replaces it.

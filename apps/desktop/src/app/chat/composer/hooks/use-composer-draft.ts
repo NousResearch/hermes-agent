@@ -63,6 +63,7 @@ import {
   takeUnclaimedTypedChars
 } from '../focus'
 import { type InlineRefInput, insertInlineRefsIntoEditor } from '../inline-refs'
+import { forgetLandedWords } from '../land-dictation'
 import {
   caretOffsetInEditor,
   composerPlainText,
@@ -431,6 +432,9 @@ export function useComposerDraft({
     stashSessionDraft(scope, text, attachments)
   }
 
+  const stashAtRef = useRef(stashAt)
+  stashAtRef.current = stashAt
+
   // The automatic saves (debounce, session switch, HUD flush): a draft this
   // window has not edited since it loaded or saved it is left to the stash,
   // which may hold a newer value (or none, once sent) from another window.
@@ -490,12 +494,26 @@ export function useComposerDraft({
         isActive: () => getActiveComposer('draft') === target
       },
       {
-        read: () => {
+        read: held => {
+          if (held && queueEditRef.current) {
+            return queueEditRef.current.draft
+          }
+
           const editor = editorRef.current
 
           return editor ? composerPlainText(editor) : draftRef.current
         },
-        write: text => {
+        write: (text, held) => {
+          const editing = held ? queueEditRef.current : null
+
+          if (editing) {
+            // In place: a save the owner is answering is matched by this edit's identity.
+            editing.draft = text
+            stashAtRef.current(editing.sessionKey, text, editing.attachments)
+
+            return true
+          }
+
           const editor = editorRef.current
 
           // Hidden keep-alive panes still answer: multi-session plugins route
@@ -511,7 +529,7 @@ export function useComposerDraft({
         }
       }
     )
-  }, [inputDisabled, paintDraft, target])
+  }, [inputDisabled, paintDraft, queueEditRef, target])
 
   const loadIntoComposer = (text: string, attachments: ComposerAttachment[], preserveFocusedCaret = false) => {
     // Diagnostic breadcrumb for #59305-class reports: identifies WHAT kind of
@@ -534,6 +552,7 @@ export function useComposerDraft({
   }
 
   const clearDraft = useCallback(() => {
+    forgetLandedWords(draftScopeRef.current)
     setComposerText('')
     draftRef.current = ''
 

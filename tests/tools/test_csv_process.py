@@ -729,6 +729,91 @@ class TestCsvExportCorrectness:
         assert calls == [("taskwork", "task-C")]
 
 
+class TestCsvRemoteBackendPaths:
+    def test_non_host_read_and_export_pass_posix_paths_unchanged(self, monkeypatch):
+        import tools.builtin.files.tool as file_tool
+        import terminal_backends.workspace_paths as wp
+        from pathlib import PurePosixPath
+        from tools.builtin.files.models import ReadResult
+        from tools.csv_process import csv_process
+
+        class FakeRemoteOps:
+            def __init__(self):
+                self.read_paths = []
+
+            def read_file_raw(self, path):
+                self.read_paths.append(path)
+                return ReadResult(content="name,age\nAlice,30\nBob,25\n", file_size=31)
+
+        ops = FakeRemoteOps()
+        monkeypatch.setattr(file_tool, "_file_ops_uses_host_paths", lambda fo: False)
+        monkeypatch.setattr(file_tool, "_get_file_ops", lambda task_id="default": ops)
+
+        resolve_calls = []
+
+        def fake_resolve(filepath, task_id="default"):
+            resolve_calls.append((filepath, task_id))
+            if filepath == ".":
+                return PurePosixPath("/workspace")
+            if filepath == "/workspace/sub":
+                return PurePosixPath("/workspace/sub")
+            raise AssertionError(f"unexpected resolve {filepath!r} for {task_id!r}")
+
+        monkeypatch.setattr(wp, "_resolve_path_for_task", fake_resolve)
+
+        writes = []
+
+        def fake_write(path, content, task_id="default", **kwargs):
+            writes.append({"path": path, "content": content, "task_id": task_id})
+            return json.dumps({"resolved_path": path, "bytes_written": len(content)})
+
+        monkeypatch.setattr(file_tool, "write_file_tool", fake_write)
+
+        # working_dir omitted -> task cwd "." resolves to remote /workspace, not host cwd.
+        read = json.loads(csv_process("filter", "data.csv", filter_condition="age > 28", task_id="docker-1"))
+        assert read["success"] is True, read
+        assert read["filtered_count"] == 1
+        assert ops.read_paths == ["/workspace/data.csv"]
+        assert resolve_calls == [(".", "docker-1")]
+
+        exported = json.loads(csv_process(
+            "export", "data.csv", columns=["name"], filter_condition="age > 28",
+            output_path="out.csv", task_id="docker-1",
+        ))
+        assert exported["success"] is True, exported
+        assert exported["output_path"] == "/workspace/out.csv"
+        assert exported["row_count"] == 1
+        assert ops.read_paths == ["/workspace/data.csv", "/workspace/data.csv"]
+        assert writes and writes[0]["path"] == "/workspace/out.csv"
+        assert writes[0]["task_id"] == "docker-1"
+        assert writes[0]["content"].replace("\r\n", "\n") == "name\nAlice\n"
+        assert resolve_calls[-1] == (".", "docker-1")
+
+        # Absolute remote working_dir stays in the backend POSIX namespace too.
+        sub = json.loads(csv_process(
+            "read", "data.csv", working_dir="/workspace/sub", task_id="docker-1",
+        ))
+        assert sub["success"] is True, sub
+        assert ops.read_paths[-1] == "/workspace/sub/data.csv"
+        assert resolve_calls[-1] == ("/workspace/sub", "docker-1")
+
+    def test_non_host_relative_escape_rejected_in_posix_namespace(self, monkeypatch):
+        import tools.builtin.files.tool as file_tool
+        import terminal_backends.workspace_paths as wp
+        from pathlib import PurePosixPath
+        from tools.csv_process import csv_process
+
+        monkeypatch.setattr(file_tool, "_file_ops_uses_host_paths", lambda fo: False)
+        monkeypatch.setattr(file_tool, "_get_file_ops", lambda task_id="default": object())
+        monkeypatch.setattr(
+            wp, "_resolve_path_for_task",
+            lambda filepath, task_id="default": PurePosixPath("/workspace"),
+        )
+        res = json.loads(csv_process("read", "../secret.csv", task_id="docker-1"))
+        assert res["success"] is False
+        assert "outside the working directory" in res["error"]
+
+
 class TestRestApiStatusBoundary:
     def test_final_3xx_is_failure(self):
         def fake_factory(**kwargs):

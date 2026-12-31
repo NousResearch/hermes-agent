@@ -13,8 +13,9 @@ import csv
 import io
 import json
 import os
+import posixpath
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Optional
 
 
@@ -25,36 +26,42 @@ def _task_id(task_id: Optional[str]) -> str:
     return task_id or "default"
 
 
-def _task_base(working_dir: Optional[str], task_id: Optional[str]) -> Path:
-    """Resolve the allowed root task-aware (relative working_dir follows the task workspace)."""
-    raw = working_dir if working_dir is not None else os.getcwd()
-    try:
-        from terminal_backends.workspace_paths import _resolve_path_for_task
+def _task_backend(task_id: Optional[str]) -> tuple[Any, bool, Optional[str]]:
+    """Return ``(file_ops, is_host, error)`` BEFORE any path resolution.
 
-        return Path(str(_resolve_path_for_task(raw, _task_id(task_id)))).resolve()
-    except Exception:
-        return Path(raw).resolve()
-
-
-def _resolve_csv_path(
-    file_path: str, working_dir: Optional[str] = None, task_id: Optional[str] = None,
-) -> tuple[Optional[Path], Optional[str]]:
-    """Resolve *file_path* against *working_dir* (default task cwd) and require containment.
-
-    Relative paths are anchored to *working_dir* (not the process cwd when they
-    differ), symlinks and ``..`` are resolved, and the resolved absolute path must
-    stay inside *working_dir*. Returns ``(abs_path, None)`` or ``(None, error)``.
+    Backend selection decides the path namespace: host paths use ``Path`` containment
+    and read guards, remote/sandboxed backends use their native POSIX namespace and
+    must never be converted through a Windows host ``Path``.
     """
-    if not file_path:
-        return None, "Invalid path: empty path"
-    base_dir = working_dir if working_dir is not None else os.getcwd()
+    tid = _task_id(task_id)
     try:
-        base = _task_base(working_dir, task_id)
+        from tools.builtin.files.tool import _file_ops_uses_host_paths, _get_file_ops
+
+        file_ops = _get_file_ops(tid)
+    except Exception as exc:
+        return None, False, f"Task file backend unavailable: {exc}"
+    return file_ops, _file_ops_uses_host_paths(file_ops), None
+
+
+def _resolve_task_base(working_dir: Optional[str], task_id: Optional[str], *, host: bool) -> Any:
+    """Resolve the allowed root in the backend's namespace (task cwd when omitted)."""
+    raw = working_dir if working_dir is not None else "."
+    from terminal_backends.workspace_paths import _resolve_path_for_task
+
+    resolved = _resolve_path_for_task(raw, _task_id(task_id))
+    if host:
+        return Path(str(resolved)).resolve()
+    return PurePosixPath(posixpath.normpath(str(resolved)))
+
+
+def _resolve_host_csv_path(
+    file_path: str, working_dir: Optional[str], task_id: Optional[str],
+) -> tuple[Optional[Path], Optional[str]]:
+    base_dir = working_dir if working_dir is not None else "."
+    try:
+        base = _resolve_task_base(working_dir, task_id, host=True)
         candidate = Path(file_path)
         abs_path = (candidate if candidate.is_absolute() else base / candidate).resolve()
-
-        # The resolved path must be inside (or equal to) the working directory.
-        # relative_to() raises ValueError when the path escapes the root.
         abs_path.relative_to(base)
     except ValueError:
         return None, (
@@ -75,23 +82,81 @@ def _resolve_csv_path(
     return abs_path, None
 
 
+def _resolve_remote_csv_path(
+    file_path: str, working_dir: Optional[str], task_id: Optional[str],
+) -> tuple[Optional[PurePosixPath], Optional[str]]:
+    """Containment in the remote backend's POSIX namespace without host ``Path``.
+
+    The resolved backend-native POSIX path is returned unchanged so Docker/SSH/
+    sandbox file operations receive e.g. ``/workspace/data.csv`` even on a Windows
+    Hermes host (where ``Path('/workspace/data.csv')`` would become ``C:\\workspace...``).
+    """
+    base_dir = working_dir if working_dir is not None else "."
+    try:
+        base = _resolve_task_base(working_dir, task_id, host=False)
+        candidate = PurePosixPath(file_path)
+        if not candidate.is_absolute():
+            candidate = base / candidate
+        abs_path = PurePosixPath(posixpath.normpath(str(candidate)))
+        abs_path.relative_to(base)
+    except ValueError:
+        return None, (
+            f"Path validation failed: {file_path} resolves outside the "
+            f"working directory ({base_dir}). Use a path within the "
+            f"project root."
+        )
+    except Exception as e:
+        return None, f"Invalid path: {e!s}"
+    try:
+        from agent.file_safety import is_credential_name
+
+        if is_credential_name(abs_path.name):
+            return None, f"Blocked path: credential filename {abs_path.name}"
+    except Exception:
+        pass
+    return abs_path, None
+
+
+def _resolve_csv_target(
+    file_path: str, working_dir: Optional[str] = None, task_id: Optional[str] = None,
+) -> tuple[Any, bool, Any, Optional[str]]:
+    """Resolve *file_path* task-aware and contained, returning ``(path, is_host, file_ops, error)``."""
+    if not file_path:
+        return None, False, None, "Invalid path: empty path"
+    file_ops, is_host, backend_error = _task_backend(task_id)
+    if backend_error:
+        return None, False, None, backend_error
+    if is_host:
+        resolved, error = _resolve_host_csv_path(file_path, working_dir, task_id)
+    else:
+        resolved, error = _resolve_remote_csv_path(file_path, working_dir, task_id)
+    return resolved, is_host, file_ops, error
+
+
+def _resolve_csv_path(
+    file_path: str, working_dir: Optional[str] = None, task_id: Optional[str] = None,
+) -> tuple[Optional[Any], Optional[str]]:
+    """Resolve *file_path* against *working_dir* (default task cwd) and require containment.
+
+    Relative paths are anchored task-aware (not the process cwd when they differ),
+    symlinks/``..`` are resolved for host backends, and the resolved path must stay
+    inside *working_dir*. Returns ``(abs_path, None)`` or ``(None, error)``.
+    """
+    resolved, _is_host, _file_ops, error = _resolve_csv_target(file_path, working_dir, task_id)
+    return resolved, error
+
+
 def _validate_csv_path(file_path: str, working_dir: Optional[str] = None) -> Optional[str]:
     """Validate path is contained within the working directory (error string or None)."""
     _, error = _resolve_csv_path(file_path, working_dir)
     return error
 
 
-def _read_csv_rows(path: Path, task_id: Optional[str]) -> tuple[Optional[list[dict[str, str]]], Optional[str]]:
-    """Read CSV rows through the task file backend (host open or remote read_file_raw)."""
-    tid = _task_id(task_id)
-    try:
-        from tools.builtin.files.tool import _file_ops_uses_host_paths, _get_file_ops
-
-        file_ops = _get_file_ops(tid)
-    except Exception as exc:
-        return None, f"Task file backend unavailable: {exc}"
-
-    if _file_ops_uses_host_paths(file_ops):
+def _read_csv_rows(
+    path: Any, is_host: bool, file_ops: Any,
+) -> tuple[Optional[list[dict[str, str]]], Optional[str]]:
+    """Read CSV rows through the selected task backend (host open or remote read_file_raw)."""
+    if is_host:
         if not path.exists():
             return None, f"File not found: {path}"
         if not path.is_file():
@@ -154,11 +219,13 @@ def csv_process(
         return json.dumps({"success": False, "error": condition_error})
 
     try:
-        input_path, path_error = _resolve_csv_path(file_path, working_dir, task_id)
-        if path_error:
-            return json.dumps({"success": False, "error": path_error})
+        input_path, input_is_host, input_file_ops, path_error = _resolve_csv_target(
+            file_path, working_dir, task_id,
+        )
+        if path_error or input_path is None:
+            return json.dumps({"success": False, "error": path_error or "Invalid path"})
 
-        rows, read_error = _read_csv_rows(input_path, task_id)
+        rows, read_error = _read_csv_rows(input_path, input_is_host, input_file_ops)
         if read_error or rows is None:
             return json.dumps({
                 "success": False,
@@ -218,9 +285,14 @@ def csv_process(
                     "error": "output_path required for export operation",
                 })
 
-            output_resolved, output_error = _resolve_csv_path(output_path, working_dir, task_id)
-            if output_error:
-                return json.dumps({"success": False, "error": f"Output path validation failed: {output_error}"})
+            output_resolved, _output_is_host, _output_ops, output_error = _resolve_csv_target(
+                output_path, working_dir, task_id,
+            )
+            if output_error or output_resolved is None:
+                return json.dumps({
+                    "success": False,
+                    "error": f"Output path validation failed: {output_error or 'Invalid path'}",
+                })
 
             # Filter the ORIGINAL rows before projecting columns, so a condition on a
             # column that is not exported still evaluates correctly.

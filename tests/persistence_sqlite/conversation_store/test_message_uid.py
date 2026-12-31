@@ -17,6 +17,7 @@ import re
 import pytest
 
 from hermes_cli.session_export import to_legacy_export_dict
+from persistence.conversation.sessions import SessionQuery, SessionWindow
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store.compression import publish_compression_child
 from persistence.sqlite.conversation._store.messages import (
@@ -139,6 +140,16 @@ class TestMintAndRestore:
         assert seen[1][:2] == seen[0][:2] and seen[2][:4] == seen[1][:4]
         assert all(UID_RE.match(u) for u in seen[2]) and len(set(seen[2])) == 5
         assert done == "1"
+
+    def test_a_continued_oneshot_run_is_listed_before_the_backfill_reaches_it(self, store, db):
+        """A default list must not lose a one-shot run a person continued while its rows still have no uid."""
+        for sid, prompts in (("untouched", 1), ("continued", 2)):
+            create_session(db, sid, "oneshot", model="m")
+            for n in range(prompts):
+                append_message(db, session_id=sid, role="user", content=f"prompt {n}")
+        db._conn.execute("UPDATE messages SET message_uid = NULL")
+        listed = store.sessions.list_sessions(SessionQuery(exclude_oneshot_runs=True), SessionWindow(limit=10))
+        assert [row.session.session_id for row in listed] == ["continued"]
 
     def test_a_jsonl_converted_store_with_text_ids_opens_and_backfills(self, tmp_path, monkeypatch):
         """``_reconcile_columns`` adds the declared columns but never rebuilds the key, so a converted store

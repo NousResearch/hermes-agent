@@ -9,16 +9,19 @@ import {
   setSidebarSessionOrderManual,
   unpinSession
 } from '@/store/layout'
-import { $sessions, sessionMatchesStoredId, sessionPinId } from '@/store/session'
+import { ownerLookupSessionRows, sessionMatchesStoredId, sessionPinId } from '@/store/session'
 import { setSessionColorOverride } from '@/store/session-color'
+import { type SessionOwnerRoute, sessionOwnerRouteFromRow } from '@/store/session-request-router'
+import { sessionRowForOwner } from '@/store/session-row-owner'
 
 /** Pins and colours are keyed by the DURABLE (lineage-root) id so they survive
  *  compression's session-id rotation; a row's live id resolves through
- *  `$sessions` (the app's own lineage matcher), and an id that resolves to
+ *  the all-slices owner index (recents + cron + messaging — a telegram row
+ *  lives only in messaging, #126732), and an id that resolves to
  *  nothing is passed through as-is (the stores tolerate ids for rows this
  *  window hasn't loaded). */
 function durableSessionPinId(storedSessionId: string): string {
-  const session = $sessions.get().find(s => sessionMatchesStoredId(s, storedSessionId))
+  const session = ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, storedSessionId))
 
   return session ? sessionPinId(session) : storedSessionId
 }
@@ -30,7 +33,7 @@ function durableSessionPinId(storedSessionId: string): string {
  *  before writing; a durable id written verbatim would be dropped by the next
  *  reconcile and, if nothing else survived, flip the manual flag off. */
 function liveSessionId(storedSessionId: string): string {
-  const session = $sessions.get().find(s => sessionMatchesStoredId(s, storedSessionId))
+  const session = ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, storedSessionId))
 
   return session ? session.id : storedSessionId
 }
@@ -89,19 +92,23 @@ export const sessionsHost = {
    *  press starts a drag; a release before the drag threshold stays an
    *  ordinary click (the element's own `onClick` still fires — or pass
    *  `onTap`), and an engaged drag swallows its release click so it never
-   *  doubles as an activation. A loaded row supplies the live id, profile and
-   *  title; `profile` / `title` label a session this window hasn't loaded. */
+   *  doubles as an activation. `ownerRoute` selects the right copy when ids
+   *  overlap. `profile` / `title` only label an unloaded session. */
   startDrag: (
     storedSessionId: string,
     event: ReactPointerEvent<HTMLElement>,
-    options: { onTap?: () => void; profile?: string; title?: string } = {}
+    options: { onTap?: () => void; ownerRoute?: SessionOwnerRoute; profile?: string; title?: string } = {}
   ): void => {
-    const session = $sessions.get().find(s => sessionMatchesStoredId(s, storedSessionId))
+    const session = sessionRowForOwner(storedSessionId, options.ownerRoute)
+    const ownerRoute = sessionOwnerRouteFromRow(session) ?? options.ownerRoute
 
     startSessionDrag(
       {
         id: session?.id ?? storedSessionId,
-        profile: session?.profile || options.profile || 'default',
+        ownerRoute,
+        profile: session
+          ? session.profile || 'default'
+          : ownerRoute?.targetProfile || ownerRoute?.profile || options.profile || 'default',
         title: session ? sessionTitle(session) : (options.title ?? '')
       },
       event,

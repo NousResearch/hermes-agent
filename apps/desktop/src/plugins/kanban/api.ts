@@ -34,9 +34,10 @@ import type {
   BoardImportResult,
   BoardMeta,
   BoardsResponse,
+  KanbanAgentProject,
   KanbanBoard,
   KanbanProfile,
-  KanbanProject,
+  KanbanStats,
   KanbanTask,
   KanbanTaskDetail,
   OrchestrationSettings,
@@ -52,6 +53,32 @@ let os: null | PluginOs = null
 
 /** Selected board slug ('' = the server's current board). Persisted. */
 export const $boardSlug = atom<string>('')
+
+/** Pinned board slugs, in tab order, for the active connection. Persisted. */
+export const $pinnedBoards = atom<string[]>([])
+
+export function setBoardPinned(slug: string, pinned: boolean): void {
+  const current = $pinnedBoards.get()
+
+  if (current.includes(slug) !== pinned) {
+    $pinnedBoards.set(pinned ? [...current, slug] : current.filter(item => item !== slug))
+  }
+}
+
+/** Move `slug` into `target`'s position. */
+export function movePinnedBoard(slug: string, target: string): void {
+  const next = [...$pinnedBoards.get()]
+  const from = next.indexOf(slug)
+  const to = next.indexOf(target)
+
+  if (from < 0 || to < 0 || from === to) {
+    return
+  }
+
+  next.splice(from, 1)
+  next.splice(to, 0, slug)
+  $pinnedBoards.set(next)
+}
 
 /** Whether the "how this board works" intro was dismissed. Persisted. */
 export const $introDismissed = atom<boolean>(false)
@@ -70,6 +97,7 @@ const LOCAL_SCOPE = 'local'
 const KANBAN_KEY_ROOT = ['kanban'] as const
 
 const BOARD_SLUG_KEY = 'boardSlug'
+const PINNED_BOARDS_KEY = 'pinnedBoards'
 const INTRO_KEY = 'introDismissed'
 const LANES_KEY = 'lanesByProfile'
 const COLLAPSED_KEY = 'collapsedLanes'
@@ -157,9 +185,93 @@ const routedScope = (): string => host.activeConnectionId() ?? LOCAL_SCOPE
  *  `bindApi`; sites with their own `enabled` compose it. */
 export const routedToScope = (query: { queryKey: readonly unknown[] }): boolean => query.queryKey[2] === routedScope()
 
+/** A board view, the status-bar counts of a board (they share the board key prefix), or the switcher's boards. */
+type View = ReturnType<ReturnType<typeof queryClient.getQueryCache>['findAll']>[number]
+
+/** Views whose next read has not started yet; that read will show every change made until it does. */
+const owed = new WeakSet<View>()
+
+/** Key of the mutations that paint their own optimistic version of one view (its `boardKey`) and re-read it
+ *  when they settle. It names the view, so an edit still being saved says nothing about any other. */
+export const boardEditKey = (view: readonly unknown[]) => ['kanban', 'board-edit', ...view.slice(2)] as const
+
+export const pendingEdits = (view: readonly unknown[]) =>
+  queryClient.isMutating({ exact: true, mutationKey: boardEditKey(view) })
+
+/**
+ * Re-read a connection's boards after a change made here. A view with an optimistic edit still being saved is
+ * left out: the gateway does not have that edit yet, so its card would jump back; the edit re-reads the view
+ * when it settles. `settling` is the view of the edit that calls this, which itself still counts as pending.
+ */
+export async function rereadBoards(scope: string, settling?: readonly unknown[]): Promise<void> {
+  const own = settling && JSON.stringify(settling)
+
+  const views = queryClient.getQueryCache().findAll({
+    predicate: ({ queryKey }) => pendingEdits(queryKey) <= (JSON.stringify(queryKey) === own ? 1 : 0),
+    queryKey: boardKeyPrefix(scope)
+  })
+
+  const reads = views.map(({ queryKey }) => ({
+    done: queryClient.invalidateQueries({ exact: true, queryKey }),
+    isBoard: queryKey.at(-1) !== 'stats'
+  }))
+
+  // The gateway joins identical reads, so these may be answered by one from before the change.
+  views.forEach(view => void readAgain(view))
+
+  // Nothing may wait for the counts.
+  await Promise.all(reads.filter(read => read.isBoard).map(read => read.done))
+}
+
+/** Put back the board from before a refused edit, unless a later edit of the view is still being saved: that
+ *  one is not in the old board, and re-reads the view when it settles. */
+export function undoEdit(view: readonly unknown[], previous: KanbanBoard | undefined): void {
+  if (previous && pendingEdits(view) <= 1) {
+    queryClient.setQueryData(view, previous)
+  }
+}
+
+/**
+ * Read `view` once more after the read it is busy with, which may predate the change just reported. That one is
+ * never restarted: agents write faster than a large board is read, so no read would ever finish. The next one
+ * is owed to the view, whatever happens to the socket, board or gateway that reported the change. It starts as
+ * the other ends, on no timer: a page busy drawing a large board can hold a timer back for 20 seconds.
+ */
+async function readAgain(view: View): Promise<void> {
+  if (owed.has(view)) {
+    return
+  }
+
+  owed.add(view)
+
+  // Until it is idle; a query thrown away while reading keeps its status, but starts no other read.
+  for (let read: View['promise']; view.state.fetchStatus === 'fetching' && view.promise !== read; ) {
+    read = view.promise
+    await Promise.allSettled([read])
+  }
+
+  owed.delete(view)
+
+  // An optimistic edit re-reads its view itself once the gateway has it; reading now would paint the board
+  // from before the edit. A view that is not on screen is only marked, and read when it is next shown.
+  if (pendingEdits(view.queryKey) === 0) {
+    void queryClient.invalidateQueries({ exact: true, queryKey: view.queryKey })
+  }
+}
+
+/** Re-read what is on screen under `queryKey`. A view already owed a read shows this change with it, and one with
+ *  an edit still being saved is re-read by the edit. */
+function changed(queryKey: readonly unknown[]): void {
+  const views = { predicate: (view: View) => !owed.has(view) && pendingEdits(view.queryKey) === 0, queryKey }
+  const running = queryClient.getQueryCache().findAll({ ...views, fetchStatus: 'fetching' })
+
+  void queryClient.invalidateQueries(views, { cancelRefetch: false })
+  running.forEach(view => void readAgain(view))
+}
+
 /** One live `task_events` frame → precise cache invalidation: the board, plus
- *  each touched task's detail. The polls (8s board / 4s drawer) stay as the
- *  fallback — the socket just makes the board feel instant. */
+ *  each touched task's detail. The polls (60s board, 3-30s open drawer) stay as
+ *  the fallback — the socket just makes the board feel instant. */
 function onEventsFrame(scope: string, slug: string, data: unknown, selectedSlug = slug): void {
   const frame = data as { cursor?: unknown; events?: CompletionEvent[] }
 
@@ -167,27 +279,30 @@ function onEventsFrame(scope: string, slug: string, data: unknown, selectedSlug 
     eventCursorByBoard.set(cursorKey(scope, slug), frame.cursor)
   }
 
-  const events = frame?.events
+  // Heartbeats only renew worker liveness. The existing polls refresh that
+  // metadata; refetching every board and drawer per worker defeats their cadence.
+  // Advance the socket cursor above even when there is nothing to invalidate.
+  const events = frame?.events?.filter(event => event.kind !== 'heartbeat')
 
-  if (!events?.length) {
-    return
-  }
+  if (events?.length) {
+    changed(boardKeyPrefix(scope))
+    // Any event can change a board's card count — keep the switcher badge honest.
+    changed(boardsKey(scope))
 
-  void queryClient.invalidateQueries({ queryKey: boardKeyPrefix(scope) })
-  // Any event can change a board's card count — keep the switcher badge honest.
-  void queryClient.invalidateQueries({ queryKey: boardsKey(scope) })
+    for (const taskId of new Set(events.map(event => event.task_id).filter(Boolean))) {
+      void queryClient.invalidateQueries({ queryKey: taskKey(scope, slug, taskId!) })
 
-  for (const taskId of new Set(events.map(event => event.task_id).filter(Boolean))) {
-    void queryClient.invalidateQueries({ queryKey: taskKey(scope, slug, taskId!) })
-
-    if (selectedSlug !== slug) {
-      void queryClient.invalidateQueries({ queryKey: taskKey(scope, selectedSlug, taskId!) })
+      if (selectedSlug !== slug) {
+        void queryClient.invalidateQueries({ queryKey: taskKey(scope, selectedSlug, taskId!) })
+      }
     }
   }
 
-  // Completion notification (after invalidation so notify failure
-  // never interferes with cache invalidation).
-  void onKanbanEventsFrame(slug, events).catch(() => undefined)
+  // Completion notification (after invalidation so notify failure never
+  // interferes with cache invalidation). It gets the heartbeats too: the first
+  // frame seeds its baseline, and a baseline fetched only when the first
+  // terminal event lands already includes that event, so it would never notify.
+  void onKanbanEventsFrame(slug, frame?.events).catch(() => undefined)
 }
 
 // A persisted, subscribable atom (the structural slice we need — avoids
@@ -227,6 +342,8 @@ export function bindApi(
   persist($collapsedLanes, COLLAPSED_KEY, {})
 
   eventCursorByBoard.clear()
+  // Nothing was followed while the plugin was off: what it had read is read again when shown.
+  void queryClient.invalidateQueries({ queryKey: KANBAN_KEY_ROOT, refetchType: 'none' })
 
   let close: (() => void) | null = null
   let socketGeneration = 0
@@ -306,13 +423,25 @@ export function bindApi(
   // The local connection keeps the BARE key (the bare-local rule of
   // lib/connection-scoped: byte-identical storage for single-backend users, and
   // the slug picked before per-connection keys existed survives the upgrade).
-  // Remotes are suffixed by registry id.
-  const slugStorageKey = () => {
+  // Remotes are suffixed by registry id. Pins follow the same rule: boards
+  // belong to a gateway, so each connection keeps its own tabs.
+  const scopedKey = (key: string) => {
     const scope = kanbanConnectionScope()
 
-    return scope === LOCAL_SCOPE ? BOARD_SLUG_KEY : `${BOARD_SLUG_KEY}.${scope}`
+    return scope === LOCAL_SCOPE ? key : `${key}.${scope}`
   }
 
+  const slugStorageKey = () => scopedKey(BOARD_SLUG_KEY)
+
+  const restorePins = () => {
+    const stored = storage.get<unknown>(scopedKey(PINNED_BOARDS_KEY), [])
+    const slugs = Array.isArray(stored) ? stored.filter((s): s is string => typeof s === 'string' && !!s) : []
+
+    $pinnedBoards.set([...new Set(slugs)])
+  }
+
+  restorePins()
+  unsubs.push($pinnedBoards.listen(pins => storage.set(scopedKey(PINNED_BOARDS_KEY), pins)))
   $boardSlug.set(storage.get(slugStorageKey(), ''))
   unsubs.push($boardSlug.listen(slug => storage.set(slugStorageKey(), slug)))
   open($boardSlug.get())
@@ -328,6 +457,7 @@ export function bindApi(
         return
       }
 
+      restorePins()
       const previous = $boardSlug.get()
       $boardSlug.set(storage.get(slugStorageKey(), ''))
 
@@ -356,9 +486,8 @@ function call<T>(path: string, opts?: PluginRestOptions): Promise<T> {
 }
 
 /** Append the selected board (and other params) to a path. */
-function withBoard(path: string, params: Record<string, string> = {}): string {
+function withBoard(path: string, params: Record<string, string> = {}, slug = $boardSlug.get()): string {
   const search = new URLSearchParams(params)
-  const slug = $boardSlug.get()
 
   if (slug) {
     search.set('board', slug)
@@ -385,8 +514,23 @@ export const orchestrationKey = (scope: string) => ['kanban', 'orchestration', s
 
 // ── reads ─────────────────────────────────────────────────────────────────────
 
-export const fetchBoard = (archived: boolean) =>
-  call<KanbanBoard>(withBoard('/board', archived ? { include_archived: 'true' } : {}))
+/** The board: only what its cards draw, or with `whole` every field. A gateway from before `cards=` ignores
+ *  it and answers in full. `slug` is the view's own: a failed read is tried again, by when another board may
+ *  be selected. */
+export const fetchBoard = (archived: boolean, slug = $boardSlug.get(), whole = false) =>
+  call<KanbanBoard>(
+    withBoard(
+      '/board',
+      { ...(whole ? {} : { cards: 'compact' }), ...(archived ? { include_archived: 'true' } : {}) },
+      slug
+    )
+  )
+
+/** Per-status counts for the status bar. Takes the board from its key: a refetch
+ *  racing a board switch must not write the new board's counts under the old one. */
+export const statsKey = (scope: string, slug: string) => [...boardKeyPrefix(scope), slug, 'stats'] as const
+export const fetchStats = (slug: string) =>
+  call<KanbanStats>(slug ? `/stats?${new URLSearchParams({ board: slug })}` : '/stats')
 
 export const fetchTask = async (id: string) => {
   const downloadAttachment = captureGatewayFileDownload()
@@ -403,7 +547,16 @@ export const fetchBoards = () => call<BoardsResponse>('/boards')
 export const fetchProfiles = () => call<{ profiles: KanbanProfile[] }>('/profiles')
 
 /** First-class Hermes projects, for scoping a board's default workspace. */
-export const fetchProjects = () => call<{ projects: KanbanProject[] }>('/projects')
+/** Every agent's projects, each tagged with its owning agent (boards are shared by all agents). */
+export async function fetchAgentProjects(): Promise<{ projects: KanbanAgentProject[] }> {
+  const { projects } = await call<{ projects: Array<Omit<KanbanAgentProject, 'profile'> & { profile?: string }> }>(
+    '/projects?all_agents=1'
+  )
+
+  // An older gateway ignores `all_agents` and lists the requesting agent's projects untagged:
+  // '' = that agent (no owner is recorded, as before).
+  return { projects: projects.map(project => ({ ...project, profile: project.profile ?? '' })) }
+}
 
 export const fetchOrchestration = () => call<OrchestrationSettings>('/orchestration')
 
@@ -456,8 +609,9 @@ export const bulkTasks = (ids: string[], patch: Record<string, unknown>) =>
     })
   )
 
+// No `author`: the server names the person (verified login, else the gateway host's account).
 export const addComment = (id: string, body: string) =>
-  call(withBoard(`/tasks/${id}/comments`), { method: 'POST', body: { author: 'desktop', body } })
+  call(withBoard(`/tasks/${id}/comments`), { method: 'POST', body: { body } })
 
 export const reassignTask = (id: string, profile: string) =>
   nudged(call(withBoard(`/tasks/${id}/reassign`), { method: 'POST', body: { profile, reclaim_first: true } }))
@@ -467,10 +621,22 @@ export const reclaimTask = (id: string) => nudged(call(withBoard(`/tasks/${id}/r
 export const uploadAttachment = (id: string, upload: { filename: string; contentType?: string; bytes: ArrayBuffer }) =>
   call(withBoard(`/tasks/${id}/attachments`), { method: 'POST', upload })
 
-export const createBoard = (slug: string, name: string, projectId?: string) =>
+/** A board's project and the agent whose store holds it ('' / '' = no project). */
+export interface BoardProjectChoice {
+  id: string
+  profile: string
+}
+
+/** A board write's project fields: the owner only when known ('' = the requesting agent's). */
+export const projectFields = (project: BoardProjectChoice) => ({
+  project_id: project.id,
+  ...(project.id && project.profile ? { project_profile: project.profile } : {})
+})
+
+export const createBoard = (slug: string, name: string, project?: BoardProjectChoice) =>
   call<{ board: { slug: string } }>('/boards', {
     method: 'POST',
-    body: { slug, name, ...(projectId ? { project_id: projectId } : {}) }
+    body: { slug, name, ...(project?.id ? projectFields(project) : {}) }
   })
 
 /** Rough auxiliary-model estimate for a task (tokens + complexity). Makes a

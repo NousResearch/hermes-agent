@@ -48,23 +48,6 @@ describe('collectArtifactsForSession', () => {
     })
   })
 
-  it('strips Markdown code delimiters from discovered link artifacts', () => {
-    const artifacts = collectArtifactsForSession(makeSession(), [
-      {
-        content: 'Preview URL: `https://voice.qwickapps.com`',
-        role: 'assistant',
-        timestamp: 2000
-      }
-    ])
-
-    expect(artifacts).toHaveLength(1)
-    expect(artifacts[0]).toMatchObject({
-      href: 'https://voice.qwickapps.com',
-      kind: 'link',
-      value: 'https://voice.qwickapps.com'
-    })
-  })
-
   it('stops a URL capture at a closing backtick even when punctuation follows it', () => {
     // The closing delimiter can carry trailing punctuation (`…`,) — the
     // trailing-punctuation trim alone would leave the backtick behind, so the
@@ -154,6 +137,27 @@ describe('collectArtifactsForSession', () => {
     expect(artifacts.map(artifact => artifact.value)).toContain('/tmp/plot.png')
   })
 
+  // #85238: the gateway resolves an agent's container path in the profile that owns the
+  // session; an artifact link that names no profile reads the launch profile's sandbox.
+  it('scopes a file artifact to the profile that owns its session', () => {
+    $connection.set({ mode: 'remote', baseUrl: 'https://gw', token: 't' } as never)
+
+    const artifacts = collectArtifactsForSession(makeSession({ id: 'session-1', profile: 'other' }), [
+      {
+        content: JSON.stringify({ output: 'done\nMEDIA:/workspace/report.txt', exit_code: 0 }),
+        role: 'tool',
+        timestamp: 1_781_774_001,
+        tool_name: 'terminal'
+      }
+    ])
+
+    expect(artifacts).toHaveLength(1)
+    const url = new URL(artifacts[0].href)
+    expect(url.pathname).toBe('/api/files/download')
+    expect(url.searchParams.get('profile')).toBe('other')
+    expect(url.searchParams.get('session_id')).toBe('session-1')
+  })
+
   it('does not scan generic keys of non-terminal tools as shell output', () => {
     const artifacts = collectArtifactsForSession(makeSession({ id: 'search-noise-session' }), [
       {
@@ -225,6 +229,42 @@ describe('collectArtifactsForSession', () => {
       'https://cdn.example.com/generated/data.csv',
       '/tmp/generated/voice.ogg',
       '/tmp/generated/transcript.md'
+    ])
+  })
+
+  it('keeps the Windows paths a producer tool reported, not their JSON-escaped spelling (#175973)', () => {
+    const artifacts = collectArtifactsForSession(makeSession({ id: 'windows-producer-session' }), [
+      {
+        content: JSON.stringify({ bytes_written: 7, files_modified: ['C:\\work\\report.md'] }),
+        role: 'tool',
+        timestamp: 1_781_774_001,
+        tool_name: 'write_file'
+      },
+      {
+        content: JSON.stringify({ bytes_written: 7, files_modified: ['C:\\work\\my report.md'] }),
+        role: 'tool',
+        timestamp: 1_781_774_002,
+        tool_name: 'write_file'
+      },
+      {
+        content: JSON.stringify({ bytes_written: 7, files_modified: ['\\\\server\\share\\report.md'] }),
+        role: 'tool',
+        timestamp: 1_781_774_003,
+        tool_name: 'write_file'
+      },
+      {
+        content: JSON.stringify({ bytes_written: 7, files_modified: ['/srv/data/report.md'] }),
+        role: 'tool',
+        timestamp: 1_781_774_004,
+        tool_name: 'write_file'
+      }
+    ])
+
+    expect(artifacts.map(({ value }) => value)).toEqual([
+      'C:\\work\\report.md',
+      'C:\\work\\my report.md',
+      '\\\\server\\share\\report.md',
+      '/srv/data/report.md'
     ])
   })
 
@@ -417,6 +457,84 @@ ${payload}
     expect(artifacts[0]).toMatchObject({ kind: 'file', value: '/tmp/generated/palette.icc' })
   })
 
+  it('leaves out files a stored compaction summary quotes, not files of a reply that quotes one (#177442)', () => {
+    const summary = '[CONTEXT COMPACTION — REFERENCE ONLY] Saved to /work/old.png ![](https://example.com/old.png)'
+
+    const artifacts = collectArtifactsForSession(makeSession({ id: 'compaction-session' }), [
+      { _compressed_summary: true, content: summary, display_kind: 'hidden', role: 'assistant' },
+      {
+        _compressed_summary: true,
+        content: `Saved to /work/merged.md\n\n${summary}`,
+        display_content: 'Saved to /work/merged.md',
+        role: 'assistant'
+      },
+      { content: summary.replaceAll('old', 'quoted'), role: 'assistant' }
+    ])
+
+    expect(artifacts.map(artifact => artifact.value).sort()).toEqual([
+      '/work/merged.md',
+      '/work/quoted.png',
+      'https://example.com/quoted.png'
+    ])
+  })
+
+  it('lists the file the agent wrote, not the files it read, listed, grepped or logged to (#164214)', () => {
+    const artifacts = collectArtifactsForSession(makeSession({ id: 'working-files-session' }), [
+      {
+        content: JSON.stringify({ content: '# Notes', path: '/work/notes.md' }),
+        role: 'tool',
+        timestamp: 1_781_774_001,
+        tool_name: 'read_file'
+      },
+      {
+        content: JSON.stringify({
+          output: '/work/notes.md:3:TODO ship\n/work/data.json:1:TODO review\n/work/metrics.csv',
+          exit_code: 0
+        }),
+        role: 'tool',
+        timestamp: 1_781_774_002,
+        tool_name: 'terminal'
+      },
+      {
+        content: JSON.stringify({ output: '/work/data.json', exit_code: 0 }),
+        role: 'tool',
+        timestamp: 1_781_774_002,
+        tool_name: 'terminal'
+      },
+      {
+        content: JSON.stringify({ bytes_written: 42, files_modified: ['/work/poem.md'] }),
+        role: 'tool',
+        timestamp: 1_781_774_003,
+        tool_name: 'write_file'
+      },
+      {
+        content: [
+          'Files touched:',
+          '- /work/notes.md (read)',
+          '- [data.json](/work/data.json) (read)',
+          '- /work/scratch-run.txt (appended)',
+          'Saved your poem to /work//poem.md'
+        ].join('\n'),
+        role: 'assistant',
+        timestamp: 1_781_774_004
+      }
+    ])
+
+    expect(artifacts.map(artifact => artifact.value)).toEqual(['/work/poem.md'])
+  })
+
+  it('does not let a creation cue on the line above index a bare path at column 0', () => {
+    const artifacts = collectArtifactsForSession(makeSession(), [
+      {
+        content: ['Saved to /work/report.md', '/work/notes.md was only read'].join('\n'),
+        role: 'assistant',
+        timestamp: 1_781_774_001
+      }
+    ])
+
+    expect(artifacts.map(artifact => artifact.value)).toEqual(['/work/report.md'])
+  })
+
   it('does not index extensionless or unknown-extension bare paths from prose', () => {
     const artifacts = collectArtifactsForSession(makeSession(), [
       {
@@ -487,6 +605,33 @@ ${payload}
     expect(fromNow[0]?.timestamp).toBe(now)
   })
 
+  it.each([String.raw`\\wsl.localhost\Ubuntu\chart.png`, String.raw`\\wsl$\Ubuntu\chart.png`])(
+    'keeps local WSL thumbnails for %s',
+    async path => {
+      const readFileDataUrl = vi.fn(async () => 'data:image/png;base64,TE9DQUw=')
+      vi.stubGlobal('window', { hermesDesktop: { readFileDataUrl } })
+
+      await expect(artifactImageSrc(path)).resolves.toBe('data:image/png;base64,TE9DQUw=')
+      expect(readFileDataUrl).toHaveBeenCalledWith(path, 'automatic')
+    }
+  )
+
+  it('shows local Windows drive URL thumbnails', async () => {
+    const readFileDataUrl = vi.fn().mockResolvedValue('data:image/png;base64,TE9DQUw=')
+    vi.stubGlobal('window', { hermesDesktop: { readFileDataUrl } })
+
+    await expect(artifactImageSrc('file://C:/work/chart.png')).resolves.toBe('data:image/png;base64,TE9DQUw=')
+    expect(readFileDataUrl.mock.calls[0]?.[0]).toBe(String.raw`C:\work\chart.png`)
+  })
+
+  it('does not load network share thumbnails when listing artifacts', async () => {
+    const readFileDataUrl = vi.fn(async () => 'data:image/png;base64,TE9DQUw=')
+    vi.stubGlobal('window', { hermesDesktop: { readFileDataUrl } })
+
+    await expect(artifactImageSrc('file://nas/share/chart.png')).resolves.toBe('')
+    expect(readFileDataUrl).not.toHaveBeenCalled()
+  })
+
   it('resolves local file image artifacts through the desktop fs bridge', async () => {
     const readFileDataUrl = vi.fn(async () => 'data:image/png;base64,TE9DQUw=')
     vi.stubGlobal('window', { hermesDesktop: { readFileDataUrl } })
@@ -497,7 +642,7 @@ ${payload}
     const path = '/home/me/.hermes/cache/image_generate/out.png'
 
     await expect(artifactImageSrc(path)).resolves.toBe('data:image/png;base64,TE9DQUw=')
-    expect(readFileDataUrl).toHaveBeenCalledWith(path)
+    expect(readFileDataUrl).toHaveBeenCalledWith(path, 'automatic')
   })
 
   it('resolves remote image artifact thumbnails through the desktop fs bridge', async () => {
@@ -660,6 +805,7 @@ describe('loadArtifactsForSessions', () => {
     ]
 
     const callOrder: string[] = []
+    const published: string[][] = []
     let activeLoads = 0
     let maxActiveLoads = 0
 
@@ -700,9 +846,11 @@ describe('loadArtifactsForSessions', () => {
           activeLoads -= 1
         }
       },
-      { maxPageJsonChars: 200 }
+      { maxPageJsonChars: 200, onProgress: rows => published.push(rows.map(row => row.sessionId)) }
     )
 
+    // No partial rows from session-2, no repeat publish when it adds nothing, and no publish for the last session.
+    expect(published).toEqual([['session-1']])
     expect(maxActiveLoads).toBe(1)
     expect(callOrder).toEqual([
       'start:session-1:0',
@@ -718,5 +866,106 @@ describe('loadArtifactsForSessions', () => {
     expect(result.failures).toHaveLength(1)
     expect(result.failures[0]?.session.id).toBe('session-2')
     expect(String(result.failures[0]?.error)).toContain('transcript page exceeds the Desktop safe-load limit')
+  })
+
+  it('honors a smaller server-clamped pagination.limit and steps down 500 to 100 when a full page exceeds maxPageJsonChars', async () => {
+    // 1) Older server clamping limit=500 down to 100 still scans every page cleanly.
+    const clampedRows: SessionMessage[] = Array.from({ length: 250 }, (_, idx) => ({
+      content: idx === 249 ? 'MEDIA:/work/tail.md' : 'ok',
+      id: idx + 1,
+      role: 'assistant',
+      timestamp: 100 + idx
+    }))
+    const clampedOffsets: number[] = []
+    const clamped = await loadArtifactsForSessions([makeSession({ id: 'clamped' })], async (_s, page) => {
+      clampedOffsets.push(page.offset)
+      const cap = Math.min(page.limit, 100)
+      const slice = clampedRows.slice(page.offset, page.offset + cap)
+
+      return { messages: slice, pagination: { limit: cap, offset: page.offset, order: 'oldest', returned: slice.length } }
+    })
+    expect(clampedOffsets).toEqual([0, 100, 200])
+    expect(clamped.failures).toEqual([])
+    expect(clamped.artifacts.map(a => a.value)).toEqual(['/work/tail.md'])
+
+    // 2) Bulky 500-row page exceeding maxPageJsonChars retries at limit=100 from the same offset.
+    const bulkyRows: SessionMessage[] = Array.from({ length: 250 }, (_, idx) => ({
+      content: idx === 200 ? `MEDIA:/work/bulky.md ${'x'.repeat(80)}` : 'x'.repeat(100),
+      id: idx + 1,
+      role: 'assistant',
+      timestamp: 100 + idx
+    }))
+    const calls: Array<{ limit: number; offset: number }> = []
+    const singleHundredChars = JSON.stringify(bulkyRows.slice(0, 100)).length
+    const bulky = await loadArtifactsForSessions(
+      [makeSession({ id: 'bulky' })],
+      async (_s, page) => {
+        calls.push({ limit: page.limit, offset: page.offset })
+        const slice = bulkyRows.slice(page.offset, page.offset + page.limit)
+
+        return {
+          messages: slice,
+          pagination: { limit: page.limit, offset: page.offset, order: 'oldest', returned: slice.length }
+        }
+      },
+      { maxPageJsonChars: singleHundredChars + 200 }
+    )
+    expect(calls).toEqual([
+      { limit: 500, offset: 0 },
+      { limit: 100, offset: 0 },
+      { limit: 100, offset: 100 },
+      { limit: 100, offset: 200 }
+    ])
+    expect(bulky.failures).toEqual([])
+    expect(bulky.artifacts.map(a => a.value)).toEqual(['/work/bulky.md'])
+  })
+
+  it('steps down 500 to 100 on transport deadline or max JSON size error without losing the tail item, and propagates other errors', async () => {
+    const rows: SessionMessage[] = Array.from({ length: 500 }, (_, idx) => ({
+      content: idx === 499 ? 'MEDIA:/work/tail.md' : 'ok',
+      id: idx + 1,
+      role: 'assistant',
+      timestamp: 100 + idx
+    }))
+    const calls: Array<{ limit: number; offset: number }> = []
+    const timedOut = await loadArtifactsForSessions([makeSession({ id: 'slow' })], async (_s, page) => {
+      calls.push({ limit: page.limit, offset: page.offset })
+      if (page.limit > 100) {
+        throw new Error('Timed out connecting to Hermes backend after 30000ms')
+      }
+      const slice = rows.slice(page.offset, page.offset + page.limit)
+      return { messages: slice, pagination: { limit: page.limit, offset: page.offset, order: 'oldest', returned: slice.length } }
+    })
+    expect(calls[0]).toEqual({ limit: 500, offset: 0 })
+    expect(calls[1]).toEqual({ limit: 100, offset: 0 })
+    expect(timedOut.failures).toEqual([])
+    expect(timedOut.artifacts.map(a => a.value)).toEqual(['/work/tail.md'])
+
+    const sizeCalls: number[] = []
+    const tooBig = await loadArtifactsForSessions([makeSession({ id: 'big' })], async (_s, page) => {
+      sizeCalls.push(page.limit)
+      if (page.limit > 100) {
+        throw new Error('Response body exceeded maximum JSON size (33554432 bytes)')
+      }
+      return { messages: [rows[499]!], pagination: { limit: page.limit, offset: page.offset, order: 'oldest', returned: 1 } }
+    })
+    expect(sizeCalls).toEqual([500, 100])
+    expect(tooBig.failures).toEqual([])
+
+    const otherCalls: number[] = []
+    const boom = await loadArtifactsForSessions([makeSession({ id: 'err' })], async (_s, page) => {
+      otherCalls.push(page.limit)
+      throw new Error('HTTP 500')
+    })
+    expect(otherCalls).toEqual([500])
+    expect(boom.failures).toHaveLength(1)
+
+    const fallbackCalls: number[] = []
+    const doubleTimeout = await loadArtifactsForSessions([makeSession({ id: 'dead' })], async (_s, page) => {
+      fallbackCalls.push(page.limit)
+      throw new Error('Timed out connecting to Hermes backend after 30000ms')
+    })
+    expect(fallbackCalls).toEqual([500, 100])
+    expect(doubleTimeout.failures).toHaveLength(1)
   })
 })

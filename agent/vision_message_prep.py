@@ -7,6 +7,7 @@ import logging
 import asyncio
 import base64
 import copy
+import contextlib
 import hashlib
 import json
 import os
@@ -14,8 +15,9 @@ import tempfile
 from pathlib import Path
 from typing import Any, List, Optional
 
+from agent.anthropic_endpoints import keeps_model_dots
 from agent.lazy_forward import forward_static as _forward_static
-from agent.tool_dispatch_helpers import _is_multimodal_tool_result, _multimodal_text_summary
+from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_summary
 from utils import base_url_host_matches, base_url_hostname
 
 # Same logger name as the origin module so log records / caplog filters are unchanged.
@@ -57,8 +59,23 @@ def _provider_model_key(agent: Any) -> tuple[str, str]:
     )
 
 
+def _reset_computer_use_dedup(agent: Any, tool_name: str = "computer_use") -> None:
+    """The model did not get a screenshot: the next identical capture must deliver it again."""
+    if tool_name != "computer_use":
+        return
+    with contextlib.suppress(Exception):
+        from tools.computer_use.tool import reset_screenshot_dedup
+        if agent.session_id:
+            reset_screenshot_dedup(agent.session_id)
+
+
 class VisionMessagePrepMixin:
     """Vision probes + image-part fallbacks for outgoing messages (see module docstring)."""
+
+    _anthropic_image_fallback_cache: dict[str, str]
+
+    # Per-agent route-scoped cache of shrunk inline image data URLs (populated on 413/400 recovery).
+    _shrunk_image_cache: Optional[Any] = None
 
     @staticmethod
     def _content_has_image_parts(content: Any) -> bool:
@@ -106,7 +123,24 @@ class VisionMessagePrepMixin:
         is_data_url = vision_source.startswith("data:")
         cleanup_path: Optional[Path] = None
         if is_data_url:
-            vision_source, cleanup_path = self._materialize_data_url_for_vision(vision_source)
+            try:
+                vision_source, cleanup_path = self._materialize_data_url_for_vision(vision_source)
+            except (OSError, ValueError):
+                # Keep the note: describing the image later would change a message already sent and break
+                # prompt caching. Even strerror can contain private paths.
+                note = f"[The {role_label} attached an image. Image analysis failed locally: could not prepare the inline image.]"
+                self._anthropic_image_fallback_cache[cache_key] = note
+                return note
+            if not vision_source:
+                # Only the size guard returns an empty source. It counts base64; people see file size (3/4).
+                limit_mib = VisionMessagePrepMixin._MAX_DATA_URL_BASE64_BYTES * 3 // 4 // 1024 ** 2
+                note = (
+                    f"[The {role_label} attached an image, but it is over the {limit_mib} MiB limit for describing "
+                    "inline images, so it was not described. It was not rejected as corrupt; if its contents "
+                    "matter, ask for a smaller copy.]"
+                )
+                self._anthropic_image_fallback_cache[cache_key] = note
+                return note
 
         try:
             from tools.vision_tools import vision_analyze_tool
@@ -138,7 +172,8 @@ class VisionMessagePrepMixin:
             from agent.image_routing import _lookup_supports_vision
             provider = (getattr(self, "provider", "") or "").strip()
             model = (getattr(self, "model", "") or "").strip()
-            return _lookup_supports_vision(provider, model, load_config()) is True
+            requested_provider = (getattr(self, "requested_provider", "") or "").strip()
+            return _lookup_supports_vision(provider, model, load_config(), requested_provider=requested_provider) is True
         except Exception:
             return False
 
@@ -187,7 +222,9 @@ class VisionMessagePrepMixin:
 
     def _prepare_messages_for_non_vision_model(self, api_messages: list) -> list:
         """Replace native image parts with cached vision_analyze text when the active model lacks vision;
-        vision-capable models pass through unchanged (the provider adapter handles image parts natively)."""
+        vision-capable models pass through unchanged (the provider adapter handles image parts natively).
+        Audio and video groups first go through the route's audio policy (``agent.audio_eviction_policy``)."""
+        api_messages = self._prepare_audio_for_route(api_messages)
         if not any(
             isinstance(msg, dict) and self._content_has_image_parts(msg.get("content")) for msg in api_messages
         ) or self._model_supports_vision():
@@ -200,6 +237,12 @@ class VisionMessagePrepMixin:
                     msg.get("content"), str(msg.get("role", "user") or "user")
                 )
         return transformed
+
+    def _prepare_audio_for_route(self, api_messages: list) -> list:
+        """Audio parts the active route can carry: markers when it takes no audio (fallback, model
+        switch, resumed session), else the oldest clips retired past the request's audio budget."""
+        from agent.audio_eviction_policy import prepare_audio_for_route
+        return prepare_audio_for_route(self, api_messages)
 
     # Same transform for the Anthropic route (callers/tests patch this name independently).
     _prepare_anthropic_messages_for_api = _prepare_messages_for_non_vision_model
@@ -223,6 +266,7 @@ class VisionMessagePrepMixin:
                     "content — sending text summary",
                     tool_name, getattr(self, "provider", ""),
                 )
+                _reset_computer_use_dedup(self, tool_name)
                 return _multimodal_text_summary(result)
             key = _provider_model_key(self)
             if key in (getattr(self, "_no_list_tool_content_models", None) or ()):
@@ -231,11 +275,13 @@ class VisionMessagePrepMixin:
                     "content this session — sending text summary",
                     tool_name, key[0], key[1],
                 )
+                _reset_computer_use_dedup(self, tool_name)
                 return _multimodal_text_summary(result)
             return content
 
         summary = _multimodal_text_summary(result)
         if tool_name == "computer_use":
+            _reset_computer_use_dedup(self, tool_name)
             return json.dumps({
                 "error": (
                     "computer_use returned screenshot/image content, but the active "
@@ -253,7 +299,7 @@ class VisionMessagePrepMixin:
         )
         return summary
 
-    _try_shrink_image_parts_in_messages = _forward_static("agent.conversation_compression", "try_shrink_image_parts_in_messages")
+    _try_shrink_image_parts_in_messages = _forward_static("agent.compaction.media", "try_shrink_image_parts_in_messages")
 
     def _try_strip_image_parts_from_tool_messages(
         self, api_messages: list, *, remember_model: bool = True
@@ -291,69 +337,14 @@ class VisionMessagePrepMixin:
             )
             changed = True
 
+        if changed:
+            _reset_computer_use_dedup(self)
         return changed
 
     def _anthropic_preserve_dots(self) -> bool:
-        """True for anthropic-compatible endpoints that keep dots in model names (DashScope, MiniMax, Xiaomi
-        MiMo, OpenCode Go/Zen, ZAI/Zhipu; Bedrock's dotted inference-profile IDs 400 on the hyphenated form).
-
-        Alibaba/DashScope keeps dots (e.g. qwen3.5-plus). OpenCode Go/Zen keeps dots for non-Claude models
-        (e.g. minimax-m2.5-free). ``global.anthropic.claude-opus-4-7``,
-        ``us.anthropic.claude-sonnet-4-5-20250929-v1:0``) and rejects the hyphenated form with ``HTTP 400
-        The provided model identifier is invalid``. Regression for #11976; mirrors the opencode-go fix for
-        #5211
-        """
-        if (getattr(self, "provider", "") or "").lower() in {
-            "alibaba", "minimax", "minimax-cn", "opencode-go", "opencode-zen", "zai", "bedrock", "xiaomi", "vertex",
-        }:
-            return True
-        base = (getattr(self, "base_url", "") or "").lower()
-        host = base_url_hostname(base)
-        return (
-            "dashscope" in host
-            or base_url_host_matches(base, "aliyuncs.com")
-            or "minimax" in host
-            or (base_url_host_matches(base, "opencode.ai") and "/zen/" in base)
-            or base_url_host_matches(base, "bigmodel.cn")
-            or base_url_host_matches(base, "xiaomimimo.com")
-            # Vertex AI OpenAI-compat endpoint — Gemini model ids keep dots
-            # (e.g. google/gemini-3.5-flash); the hyphenated form is wrong.
-            or base_url_host_matches(base, "aiplatform.googleapis.com")
-            # AWS Bedrock runtime endpoints — defense-in-depth when
-            # ``provider`` is unset but ``base_url`` still names Bedrock.
-            or host.startswith("bedrock-runtime.")
-        )
+        """Whether this route's Messages endpoint keeps dots in model names (:func:`keeps_model_dots`)."""
+        return keeps_model_dots(getattr(self, "provider", ""), getattr(self, "base_url", ""))
 
     def _is_qwen_portal(self) -> bool:
         """Return True when the base URL targets Qwen Portal."""
         return base_url_host_matches(self._base_url_lower, "portal.qwen.ai")
-
-    def _qwen_prepare_chat_messages(self, api_messages: list) -> list:
-        """Deep-copy ``api_messages`` and shape them for Qwen Portal (see the in-place variant)."""
-        prepared = copy.deepcopy(api_messages)
-        self._qwen_prepare_chat_messages_inplace(prepared)
-        return prepared
-
-    def _qwen_prepare_chat_messages_inplace(self, messages: list) -> None:
-        """Qwen Portal shaping, in place: every content becomes a list of parts (bare strings → text
-        dicts, dicts kept), then ``cache_control`` is injected on the last part of the system message."""
-        for msg in messages:
-            if not isinstance(msg, dict):
-                continue
-            content = msg.get("content")
-            if isinstance(content, str):
-                msg["content"] = [{"type": "text", "text": content}]
-            elif isinstance(content, list):
-                normalized_parts = [
-                    {"type": "text", "text": part} if isinstance(part, str) else part
-                    for part in content if isinstance(part, (str, dict))
-                ]
-                if normalized_parts:
-                    msg["content"] = normalized_parts
-
-        for msg in messages:
-            if isinstance(msg, dict) and msg.get("role") == "system":
-                content = msg.get("content")
-                if isinstance(content, list) and content and isinstance(content[-1], dict):
-                    content[-1]["cache_control"] = {"type": "ephemeral"}
-                break

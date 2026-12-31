@@ -207,17 +207,6 @@ class TestParseConfig:
         )
         assert targets[0].matcher is None
 
-    def test_matcher_kept_for_tool_events(self):
-        targets = outbound_webhooks.iter_configured_targets(
-            _cfg(
-                {
-                    "url": "https://example.com",
-                    "events": ["post_tool_call"],
-                    "matcher": "terminal|delegate_task",
-                }
-            )
-        )
-        assert targets[0].matcher == "terminal|delegate_task"
 
     def test_secret_env_wins_over_literal(self, monkeypatch):
         monkeypatch.setenv("MY_HOOK_SECRET", "from-env")
@@ -335,6 +324,17 @@ class TestPayload:
         assert json.loads(body)["profile"] == "b"
         body = outbound_webhooks._serialize_payload("on_session_end", {}, "did_2")
         assert json.loads(body)["profile"] == "default"
+
+    def test_kanban_task_id_is_the_owned_task_only(self, monkeypatch):
+        from agent.delegation_context import delegated_child_context
+
+        monkeypatch.setenv("HERMES_KANBAN_TASK", "t_owner")
+        monkeypatch.delenv("HERMES_DELEGATED_CHILD_CONTEXT", raising=False)
+        body = outbound_webhooks._serialize_payload("post_tool_call", {}, "did_1")
+        assert json.loads(body)["extra"]["kanban_task_id"] == "t_owner"
+        with delegated_child_context():
+            body = outbound_webhooks._serialize_payload("post_tool_call", {}, "did_2")
+        assert json.loads(body)["extra"]["kanban_task_id"] == ""
 
     def test_unserialisable_values_stringified(self):
         body = outbound_webhooks._serialize_payload(

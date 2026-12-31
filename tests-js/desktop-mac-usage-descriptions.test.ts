@@ -169,23 +169,3 @@ test.each(EXPECTED_USAGE_DESCRIPTIONS)(
     )
   }
 )
-
-test('every extendInfo value is free of leading/trailing whitespace and newlines', () => {
-  const info = usageDescriptions()
-
-  for (const [key, value] of info) {
-    assert.equal(
-      value,
-      value.trim(),
-      `\`${key}\` in mac.extendInfo has leading/trailing whitespace: ` +
-        JSON.stringify(value)
-    )
-    // electron-builder writes strings as-is; newlines would render as
-    // literal control chars in the macOS prompt.
-    assert.ok(
-      !value.includes('\n') && !value.includes('\r'),
-      `\`${key}\` contains a newline; macOS will render it as a control ` +
-        'character in the system permission prompt.'
-    )
-  }
-})

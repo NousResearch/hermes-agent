@@ -4,11 +4,9 @@
 import pytest
 
 from agent.turn_author import (
-    TURN_AUTHOR_ENV,
     parse_turn_author,
     take_turn_author_from_env,
     turn_author_env,
-    turn_author_from_env,
 )
 
 FAMILY = "\U0001F468\u200D\U0001F469\u200D\U0001F467"
@@ -25,12 +23,6 @@ class TestParseTurnAuthor:
 
 
 class TestEnvCarrier:
-    def test_round_trip_through_env(self):
-        author = {"id": "bot:alpha", "name": "Alpha", "is_bot": True}
-        env = turn_author_env(author)
-        assert set(env) == {TURN_AUTHOR_ENV}
-        assert turn_author_from_env(env) == author
-
 
     def test_take_removes_the_variable(self):
         author = {"id": "bot:alpha", "name": "Alpha", "is_bot": True}

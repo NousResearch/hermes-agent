@@ -21,7 +21,10 @@ import time as _time_mod
 
 from pathlib import Path
 from typing import Callable, Optional
-from hermes_cli.desktop_console import desktop_console_output, desktop_launch_notice
+from hermes_cli import desktop_parked_update as parked_update
+from hermes_cli.desktop_console import (
+    desktop_console_output, desktop_launch_notice, run_attached, tell_after_ctrl_c,
+)
 from hermes_platform.host import facts
 
 # Log-record parity with the origin module.
@@ -106,6 +109,10 @@ def _desktop_build_needed(desktop_dir: Path, project_root: Path, *, source_mode:
     """True when the desktop build output is stale, missing, torn, or built in the other mode."""
     if source_mode:
         if not _desktop_dist_exists(desktop_dir):
+            return True
+        # The source launch runs the linked Electron. A ZIP swap drops workspace links, and
+        # a failed reinstall can leave the renderer current with no runtime beside it.
+        if not (_electron_dir(project_root) / "package.json").exists():
             return True
     elif _desktop_packaged_executable(desktop_dir) is None:
         return True
@@ -222,9 +229,9 @@ def _rename_riding_out_file_lock(src: Path, dst: Path) -> None:
 
 def _desktop_staging_dir(desktop_dir: Path) -> Path:
     """Fresh staging dir ``apps/desktop/.staging-<pid>-<ts>``: a sibling of ``release/`` (same fs → the
-    swap is a rename) but not inside it, so ``release/*-unpacked`` globs never see it. Sweeps leftovers."""
-    for stale in desktop_dir.glob(f"{_DESKTOP_STAGING_PREFIX}*"):
-        shutil.rmtree(stale, ignore_errors=True)
+    swap is a rename) but not inside it, so ``release/*-unpacked`` globs never see it. Sweeps leftovers,
+    but not a finished pack that waits for the app to quit: this build may still fail."""
+    parked_update.sweep_leftovers(desktop_dir, _DESKTOP_STAGING_PREFIX)
     return desktop_dir / f"{_DESKTOP_STAGING_PREFIX}{os.getpid()}-{int(_time_mod.time())}"
 
 
@@ -254,14 +261,47 @@ def _recover_interrupted_swap(live: Path, aside: Path) -> None:
     shutil.rmtree(aside, ignore_errors=True)
 
 
-def _swap_staged_desktop_app(desktop_dir: Path, staging_dir: Path) -> Optional[Path]:
+def _move_live_app_aside(live_root: Path, previous: Path, held_by: Optional[list], consent) -> None:
+    """First swap rename. On Windows a refusal names the programs whose working folder is inside
+    ``live_root``, the folder being renamed (#101789), and retries once only after the user
+    consented to closing them. A program in a sibling folder (``win-arm64-unpacked``) does not
+    block this rename, so it is neither named nor offered for closing."""
+    try:
+        _rename_riding_out_file_lock(live_root, previous)
+        return
+    except PermissionError:
+        if sys.platform != "win32":
+            raise
+        from hermes_cli.desktop_release_holders import find_release_cwd_holders, release_after_refused_rename
+        holders, closed = release_after_refused_rename(live_root, consent=consent)
+        if not closed:
+            if held_by is not None:
+                held_by.extend(holders)
+            raise
+    try:
+        _rename_riding_out_file_lock(live_root, previous)
+    except PermissionError:
+        if held_by is not None:
+            held_by.extend(find_release_cwd_holders(live_root))
+        raise
+
+
+def _swap_staged_desktop_app(
+    desktop_dir: Path, staging_dir: Path, *, held_by: Optional[list] = None, deferred: bool = False,
+) -> Optional[Path]:
     """Promote a VERIFIED staged pack over ``release/`` by two renames (live → ``.previous``, staged →
-    live); a failure between them rolls back. Returns the live exe or None (live app kept). Never raises."""
+    live); a failure between them rolls back. Returns the live exe or None (live app kept). Never raises.
+    ``held_by`` collects the named programs that blocked the swap (Windows cwd holders).
+    ``deferred``: a pack that waited for the app to quit. Kept if not installed; never stops a reopened app."""
+    from hermes_cli.desktop_release_holders import take_consent
+    from hermes_cli.update_receipt import _launcher_correlation_id
+    release_dir = desktop_dir / "release"
+    # A "close and retry" consent covers this one attempt of the run it was given for (#101789).
+    consent = take_consent(release_dir, _launcher_correlation_id())
     staged_exe = _desktop_packaged_executable_in(staging_dir)
     if staged_exe is None:
         shutil.rmtree(staging_dir, ignore_errors=True)
         return None
-    release_dir = desktop_dir / "release"
     try:
         staged_root = _desktop_unpacked_root(staged_exe, staging_dir)
         live_root = release_dir / staged_root.name
@@ -275,11 +315,14 @@ def _swap_staged_desktop_app(desktop_dir: Path, staging_dir: Path) -> Optional[P
             # wait for it — only the update hand-offs do). Either way a renderer alive
             # past the rename below keeps fetching its old hashed chunks from disk and
             # dies on the next lazy import, so stop it on every platform (#109643).
-            stopped = _stop_desktop_processes_locking_build(desktop_dir, also_posix=True)
-            if stopped:
+            if deferred:
+                parked_update.refuse_running_desktop(desktop_dir)
+            elif stopped := _stop_desktop_processes_locking_build(desktop_dir, also_posix=True):
                 logger.info("stopped desktop processes before staged app promotion: %s", stopped)
-            _rename_riding_out_file_lock(live_root, previous)
+            _move_live_app_aside(live_root, previous, held_by, consent)
         try:
+            if deferred:  # again: nothing can start from the moved app, so this look is final
+                parked_update.refuse_running_desktop(desktop_dir)
             _rename_riding_out_file_lock(staged_root, live_root)
         except OSError:
             if moved_aside:
@@ -291,7 +334,8 @@ def _swap_staged_desktop_app(desktop_dir: Path, staging_dir: Path) -> Optional[P
         logger.warning("desktop stage-and-swap failed, live app kept: %s", exc)
         return None
     finally:
-        shutil.rmtree(staging_dir, ignore_errors=True)
+        if not (deferred and staged_exe.exists()):
+            shutil.rmtree(staging_dir, ignore_errors=True)
     return live_root / staged_exe.relative_to(staged_root)
 
 
@@ -440,12 +484,9 @@ def _desktop_exe_integrity_error(path: Path) -> Optional[str]:
 
 
 def _electron_dir(project_root: Path) -> Path:
-    """The installed Electron package dir: workspace-local ``apps/desktop/node_modules/electron`` (where
-    ``electronDist`` points) when present, else the root hoist npm sometimes uses instead."""
-    desktop_local = project_root / "apps" / "desktop" / "node_modules" / "electron"
-    if desktop_local.exists():
-        return desktop_local
-    return project_root / "node_modules" / "electron"
+    """The installed Electron package dir: pnpm links it into the desktop workspace (where
+    ``electronDist`` points), never into the root."""
+    return project_root / "apps" / "desktop" / "node_modules" / "electron"
 
 
 def _runs_from(proc, release_dir: Path) -> bool:
@@ -484,10 +525,37 @@ def _stop_desktop_processes_locking_build(desktop_dir: Path, *, also_posix: bool
     point passes ``also_posix=True``. Never raises; returns the PIDs asked to stop."""
     if sys.platform != "win32" and not also_posix:
         return []
+    victims = _desktop_processes_from_build(desktop_dir)
+    stopped: list[int] = []
+    for proc in victims:
+        try:
+            proc.terminate()
+            stopped.append(int(proc.pid))
+        except Exception:  # health: allow BLE001 -- moved unchanged: this scan never fails an update
+            continue
+    if stopped:
+        # Wait for the handles (and thus the file locks) to actually release.
+        with contextlib.suppress(Exception):
+            import psutil
+            _, alive = psutil.wait_procs(victims, timeout=5)
+            killed = []
+            for proc in alive:
+                try:
+                    proc.kill()
+                    killed.append(proc)
+                except Exception:  # health: allow BLE001 -- moved unchanged: this scan never fails an update
+                    continue
+            if killed:
+                psutil.wait_procs(killed, timeout=5)
+    return stopped
+
+
+def _desktop_processes_from_build(desktop_dir: Path) -> list:
+    """Processes running from this build's ``release`` tree, without the Desktop driving us. Never raises."""
     try:
         import psutil
         release_dir = (desktop_dir / "release").resolve()
-    except Exception:
+    except Exception:  # health: allow BLE001 -- moved unchanged: this scan never fails an update
         return []
     if not release_dir.is_dir():
         return []
@@ -514,7 +582,7 @@ def _stop_desktop_processes_locking_build(desktop_dir: Path, *, also_posix: bool
     spared: set[int] = set()
     try:
         ancestors = list(psutil.Process(me).parents())
-    except Exception:
+    except Exception:  # health: allow BLE001 -- moved unchanged: this scan never fails an update
         ancestors = []
     for parent in ancestors:
         spared.add(parent.pid)
@@ -527,7 +595,7 @@ def _stop_desktop_processes_locking_build(desktop_dir: Path, *, also_posix: bool
     victims = []
     try:
         proc_iter = psutil.process_iter(["pid", "exe"])
-    except Exception:
+    except Exception:  # health: allow BLE001 -- moved unchanged: this scan never fails an update
         return []
     for proc in proc_iter:
         try:
@@ -537,32 +605,11 @@ def _stop_desktop_processes_locking_build(desktop_dir: Path, *, also_posix: bool
             if not exe or pid is None or pid == me or pid in spared:
                 continue
             exe_path = Path(exe).resolve()
-        except Exception:
+        except Exception:  # health: allow BLE001 -- moved unchanged: this scan never fails an update
             continue
         if release_dir in exe_path.parents:
             victims.append(proc)
-
-    stopped: list[int] = []
-    for proc in victims:
-        try:
-            proc.terminate()
-            stopped.append(int(proc.pid))
-        except Exception:
-            continue
-    if stopped:
-        # Wait for the handles (and thus the file locks) to actually release.
-        with contextlib.suppress(Exception):
-            _, alive = psutil.wait_procs(victims, timeout=5)
-            killed = []
-            for proc in alive:
-                try:
-                    proc.kill()
-                    killed.append(proc)
-                except Exception:
-                    continue
-            if killed:
-                psutil.wait_procs(killed, timeout=5)
-    return stopped
+    return victims
 
 
 def _desktop_macos_bundle_id(bundle: Path) -> Optional[str]:
@@ -1067,7 +1114,8 @@ def _installed_desktop_launch_target(desktop_dir: Path, packaged_executable: Pat
     """
     if sys.platform != "darwin":
         return packaged_executable
-    _refresh_installed_desktop_apps(desktop_dir)
+    if not parked_update.is_parked(desktop_dir):  # else ``release/`` is the old build
+        _refresh_installed_desktop_apps(desktop_dir)
     rebuilt_hash = _app_asar_hash(packaged_executable.parents[2])
     for app in _installed_desktop_apps():
         if rebuilt_hash is not None and _app_asar_hash(app) == rebuilt_hash:
@@ -1140,7 +1188,7 @@ def _desktop_linux_needs_no_sandbox() -> bool:
     """True when Electron should run ``--no-sandbox``: Ubuntu 23.10+ ``apparmor_restrict_unprivileged_userns``
     breaks the userns sandbox without a root-owned 4755 helper. Deliberately NOT True for root —
     Electron as root without a sandbox must stay an explicit choice."""
-    if os.environ.get("ELECTRON_DISABLE_SANDBOX", 0) == "1":
+    if os.environ.get("ELECTRON_DISABLE_SANDBOX") == "1":
         return True
 
     if sys.platform != "linux":
@@ -1214,7 +1262,10 @@ def _desktop_linux_sandbox_fixup(packaged_executable: Path) -> bool:
     if _sandbox_helper_is_setuid_root(st):
         return True
 
-    if _desktop_linux_userns_sandbox_available():
+    from hermes_cli.main_desktop_apparmor import chromium_userns_sandbox_verdict
+
+    verdict = chromium_userns_sandbox_verdict(packaged_executable)
+    if verdict if verdict is not None else _desktop_linux_userns_sandbox_available():
         print("✓ Using Chromium's user-namespace sandbox (setuid helper not needed).")
         return True
 
@@ -1371,8 +1422,9 @@ def _register_linux_desktop_entry(defer: bool = False):
 def _promote_staged_desktop_app(
     desktop_dir: Path, staging_dir: Path, *,
     integrity_check: Optional[Callable[[Path], Optional[str]]] = None,
-) -> Path:
-    """Sign and verify before swapping; the default integrity check is Windows PE validation."""
+) -> Optional[Path]:
+    """Sign and verify before swapping; the default integrity check is Windows PE validation.
+    None: a running Desktop was left alone and the pack waits for it to quit."""
     staged_executable = _desktop_packaged_executable_in(staging_dir)
     # Locally-built apps are ad-hoc signed; make them relaunchable after an
     # in-place self-update. Signs the STAGED bundle so the live app is never
@@ -1403,33 +1455,41 @@ def _promote_staged_desktop_app(
             print(f"✗ The built {staged_executable.name} failed its integrity check: {error}\n"
                   f"    at: {staged_executable}")
         raise RuntimeError(f"Desktop build produced no launchable app. {_PREVIOUS_APP_KEPT}")
-    packaged_executable = _swap_staged_desktop_app(desktop_dir, staging_dir)
+    if parked_update.park_while_desktop_runs(desktop_dir, staging_dir):
+        return None
+    held_by: list = []
+    packaged_executable = _swap_staged_desktop_app(desktop_dir, staging_dir, held_by=held_by)
+    if packaged_executable is None and held_by:
+        from hermes_cli.desktop_release_holders import describe_block, holder_names
+        print(describe_block(held_by, desktop_dir / "release"))
+        raise RuntimeError(
+            f"Could not publish the desktop build: {holder_names(held_by)} is using its folder. {_PREVIOUS_APP_KEPT}")
     if packaged_executable is None:
         print(f"✗ Could not install the rebuilt desktop app into {desktop_dir / 'release'}")
         raise RuntimeError(f"Could not publish the desktop build. {_PREVIOUS_APP_KEPT}")
+    parked_update.discard_parked(desktop_dir)  # superseded by the app just installed
     return packaged_executable
 
 
 def _diagnose_esbuild_ignore_scripts(output: Optional[str]) -> None:
     """Print an actionable hint when a desktop build failed because esbuild's platform
-    binary was never staged (`ignore-scripts=true` skips esbuild's postinstall, so the
-    ``@esbuild/<platform>`` optional dependency is absent) — #53082. Best-effort: only
-    adds context, never masks the original error."""
+    binary was never staged (the ``@esbuild/<platform>`` optional dependency is absent, or
+    `ignoreScripts` skipped esbuild's postinstall) — #53082. Best-effort: only adds
+    context, never masks the original error."""
     text = output or ""
     if not ("@esbuild/" in text and "could not be found" in text) and "ignore-scripts" not in text:
         return
-    print("  ⚠ This looks like esbuild's native binary is missing — commonly caused by")
-    print("    `ignore-scripts=true` in your npm config, which skips esbuild's postinstall")
-    print("    that stages the @esbuild/<platform> package.")
-    print("    Fix: run `npm config get ignore-scripts` — if true, either set it to false")
-    print("    (`npm config set ignore-scripts false`), then reinstall: `npm ci` in the repo root,")
-    print("    or stage the binary directly: `node node_modules/esbuild/install.js` in apps/desktop.")
+    print("  ⚠ This looks like esbuild's native binary is missing — its @esbuild/<platform> package")
+    print("    was not installed, or `ignoreScripts: true` in your pnpm config skipped its postinstall.")
+    print("    Fix: run `pnpm config get ignore-scripts` — if true, remove it")
+    print("    (`pnpm config delete --global ignore-scripts`), then delete node_modules in the repo")
+    print("    root so the next build reinstalls every workspace.")
 
 
-def build_prepared_desktop(desktop_dir: Path, *, source_mode: bool, npm: str, env: dict,
+def build_prepared_desktop(desktop_dir: Path, *, source_mode: bool, pnpm: str, env: dict,
                            icons: Path | None = None) -> Optional[Path]:
     """Build prepared desktop sources, then publish the verified staged app."""
-    from hermes_cli.source_build import run_in_custody  # npm writes the checkout: update custody
+    from hermes_cli.source_build import run_in_custody  # pnpm writes the checkout: update custody
 
     if not source_mode and sys.platform == "win32" and (ancestor := _desktop_ancestor_in(desktop_dir)):
         # The Desktop running this build holds the exe lock the promotion rename needs,
@@ -1453,7 +1513,7 @@ def build_prepared_desktop(desktop_dir: Path, *, source_mode: bool, npm: str, en
         print("  → No Developer ID configured; ad-hoc signing this local rebuild "
               "(CSC_IDENTITY_AUTO_DISCOVERY=false)")
     build_args = ["--icons", str(icons)] if icons else []
-    build_cmd = [npm, "run", "build", "--", *build_args]
+    build_cmd = [pnpm, "run", "build", *build_args]
     staging_dir = None if source_mode else _desktop_staging_dir(desktop_dir)
     if staging_dir is not None:
         # electron-builder packs in place; only the verified staging tree may
@@ -1465,7 +1525,10 @@ def build_prepared_desktop(desktop_dir: Path, *, source_mode: bool, npm: str, en
     try:
         run_in_custody(desktop_dir.parents[1], build_cmd, f"Building desktop {build_label}", cwd=desktop_dir, env=build_env)
         if staging_dir is not None:
-            run_in_custody(desktop_dir.parents[1], [npm, "run", "builder", "--", "--dir", "--publish", "never",
+            from hermes_cli.update_stage import publish_stage
+
+            publish_stage("Packaging the desktop app")
+            run_in_custody(desktop_dir.parents[1], [pnpm, "run", "builder", "--dir", "--publish", "never",
                            f"-c.directories.output={staging_dir}"], "Packaging the desktop app",
                            cwd=desktop_dir, env=build_env)
         packaged_executable = (
@@ -1512,8 +1575,8 @@ def _desktop_launch_env(args: argparse.Namespace) -> tuple[dict, list[str]]:
     """Electron child env + config-supplied extra flags. ``desktop.*`` config is bridged to env vars
     Electron already reads; an explicit env var wins over config (and over keychain detection)."""
     from hermes_constants import socket_safe_tmpdir, with_hermes_node_path
-    # with_hermes_node_path() copies os.environ when called with no arg.
-    env = with_hermes_node_path()
+    from hermes_cli.bundled_app import desktop_app_env
+    env = desktop_app_env(with_hermes_node_path())
     tmpdir = env.get("TMPDIR", "")
     if sys.platform == "linux" and len(os.fsencode(tmpdir)) > _ELECTRON_TMPDIR_MAX_BYTES:
         # A longer TMPDIR hangs requestSingleInstanceLock(). Only Chromium's socket dir moves:
@@ -1561,18 +1624,18 @@ def _check_desktop_skip_build(
     if source_mode:
         if not _desktop_dist_exists(desktop_dir):
             print(f"✗ --skip-build --source was passed but no desktop dist found at: {desktop_dir / 'dist'}")
-            print("  Pre-build first:  cd apps/desktop && npm run build")
+            print("  Pre-build first:  cd apps/desktop && pnpm run build")
             print("  Or drop --skip-build to install dependencies and build automatically.")
             sys.exit(1)
         if not (_electron_dir(project_root) / "package.json").exists():
             print("✗ --skip-build --source requires existing desktop workspace dependencies.")
-            print(f"  Install first:  cd {project_root} && npm ci")
+            print(f"  Install first:  cd {project_root} && pnpm install --frozen-lockfile")
             print("  Or drop --skip-build to install dependencies and build automatically.")
             sys.exit(1)
         print(f"→ Skipping desktop source build (--skip-build --source); using dist at {desktop_dir / 'dist'}")
     elif packaged_executable is None:
         print(f"✗ --skip-build was passed but no packaged desktop app was found at: {desktop_dir / 'release'}")
-        print("  Pre-build first:  cd apps/desktop && npm run pack")
+        print("  Pre-build first:  cd apps/desktop && pnpm run pack")
         print("  Or drop --skip-build to package automatically.")
         sys.exit(1)
     else:
@@ -1581,10 +1644,12 @@ def _check_desktop_skip_build(
 
 def _packaged_desktop_launch_command(packaged_executable: Path) -> list[str]:
     """``[exe, *sandbox flags]`` after the Linux sandbox fixup; exits when the sandbox can't be configured."""
+    from hermes_cli.main_desktop_apparmor import print_no_sandbox_fallback
+
     launch_command = [str(packaged_executable)]
     if not _desktop_linux_sandbox_fixup(packaged_executable):
         if _desktop_linux_needs_no_sandbox() and _desktop_linux_sandbox_helper_is_regular_file(packaged_executable):
-            print("⚠ Falling back to --no-sandbox because this Linux host restricts unprivileged user namespaces and the Electron sandbox helper could not be configured.")
+            print_no_sandbox_fallback(packaged_executable)
             launch_command.append("--no-sandbox")
         else:
             sys.exit(1)
@@ -1627,6 +1692,27 @@ def _launch_installed_macos_desktop_app() -> bool:
     return True
 
 
+def _run_desktop_one_shot(args: argparse.Namespace, desktop_dir: Path, *, bundled: bool) -> None:
+    """Run a host-setup one-shot flag, then exit without building or launching."""
+    # macOS: a self-signed code-signing identity so TCC grants survive rebuilds.
+    if getattr(args, "setup_tcc_identity", False):
+        from hermes_cli.main_desktop_tcc import _desktop_macos_setup_tcc_identity
+        identity = getattr(args, "identity", None) or "Hermes Local Signing"
+        sys.exit(0 if _desktop_macos_setup_tcc_identity(identity) else 1)
+    # Linux: the per-binary AppArmor profile for Chromium's namespace sandbox (#130177).
+    if getattr(args, "install_apparmor_profile", False):
+        from hermes_cli.bundled_app import NotBundledApp, resolve_bundle_layout
+        from hermes_cli.main import PROJECT_ROOT
+        from hermes_cli.main_desktop_apparmor import install_profile
+        exe = _desktop_packaged_executable(desktop_dir)
+        if bundled:
+            with contextlib.suppress(NotBundledApp):
+                exe = resolve_bundle_layout(PROJECT_ROOT).launcher
+        if exe is None:
+            print(f"✗ No packaged Hermes Desktop found under {desktop_dir / 'release'}; run `hermes desktop` first.")
+        sys.exit(0 if exe is not None and install_profile(exe) else 1)
+
+
 def cmd_gui(args: argparse.Namespace):
     """Build and launch the native Electron desktop GUI."""
     from hermes_cli.main import PROJECT_ROOT
@@ -1667,19 +1753,12 @@ def cmd_gui(args: argparse.Namespace):
     skip_build = getattr(args, "skip_build", False)
     force_build = getattr(args, "force_build", False)
 
-    # macOS-only one-shot: create a self-signed code-signing identity so TCC
-    # grants survive rebuilds, then exit without building/launching.
-    if getattr(args, "setup_tcc_identity", False):
-        from hermes_cli.main_desktop_tcc import _desktop_macos_setup_tcc_identity
-        identity = getattr(args, "identity", None) or "Hermes Local Signing"
-        sys.exit(0 if _desktop_macos_setup_tcc_identity(identity) else 1)
+    _run_desktop_one_shot(args, desktop_dir, bundled=bundled)
 
     if bundled:
         _launch_bundled_desktop(args, env, config_electron_flags)
 
-    packaged_executable = _desktop_packaged_executable(desktop_dir)
-
-    # The mutable preflight (freshness check → npm install → pack) mutates
+    # The mutable preflight (freshness check → pnpm install → pack) mutates
     # checkout-scoped node_modules and apps/desktop/release. Serialize it
     # across processes so a manual `hermes desktop` racing `hermes update`'s
     # rebuild cannot corrupt either (#93940). The lock lives outside the
@@ -1690,24 +1769,27 @@ def cmd_gui(args: argparse.Namespace):
     if not bundled and not skip_build:
         build_lock = DesktopBuildLock(PROJECT_ROOT)
         try:
-            acquired = build_lock.acquire()
+            acquired = parked_update.acquire_build_lock(build_lock, desktop_dir)
         except OSError as exc:
             print(f"✗ Could not create the desktop build lock: {exc}")
-            print("  Refusing to run npm without serialization; check the checkout permissions and retry.")
+            print("  Refusing to run pnpm without serialization; check the checkout permissions and retry.")
             sys.exit(1)
         if not acquired:
             print("✗ A Hermes update or another desktop dependency install or build is already running.")
             print("  Wait for it to finish, then retry.")
             sys.exit(2)
 
+    parked_update.install_before_launch(desktop_dir, builds_nothing=skip_build and not source_mode)
     needs_build = not skip_build and (
-        force_build or _desktop_build_needed(desktop_dir, PROJECT_ROOT, source_mode=source_mode)
+        force_build or not (not source_mode and parked_update.settle_parked_update(desktop_dir))
+        and _desktop_build_needed(desktop_dir, PROJECT_ROOT, source_mode=source_mode)
     )
-    npm = None
+    packaged_executable = _desktop_packaged_executable(desktop_dir)  # after a parked update was installed
+    pnpm = None
     try:
         if needs_build:
             build_env = source_build_env(env, explicit=force_build or getattr(args, "build_only", False))
-            npm = shutil.which("npm", path=build_env["PATH"])
+            pnpm = shutil.which("pnpm", path=build_env["PATH"])
             env["PATH"] = build_env["PATH"]
         if skip_build:
             _check_desktop_skip_build(
@@ -1715,14 +1797,15 @@ def cmd_gui(args: argparse.Namespace):
             )
         elif needs_build:
             prepare_source_dependencies(PROJECT_ROOT, ("ui-tui", "web", "apps/desktop"), env=build_env,
-                                        explicit=force_build or getattr(args, "build_only", False))
-            built = build_prepared_desktop(desktop_dir, source_mode=source_mode, npm=npm, env=build_env)
+                                        explicit=force_build or getattr(args, "build_only", False), reinstall=force_build)
+            built = build_prepared_desktop(desktop_dir, source_mode=source_mode, pnpm=pnpm, env=build_env)
             if not source_mode:
-                # None only when the build was skipped under its own Desktop: reopen the app it kept.
+                # None: a running Desktop kept its app (skipped or parked build): open that one.
                 packaged_executable = built or packaged_executable
         else:
             build_label = "source build" if source_mode else "packaged app"
-            desktop_launch_notice(f"✓ Desktop {build_label} is up to date (content stamp matches)", source_mode=source_mode)
+            notice = f"✓ Desktop {build_label} is up to date (content stamp matches)"
+            desktop_launch_notice(parked_update.ready_line(desktop_dir, notice, source_mode), source_mode=source_mode)
     except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
         print(f"✗ Desktop GUI build failed: {exc}")
         if build_lock is not None:
@@ -1753,15 +1836,16 @@ def cmd_gui(args: argparse.Namespace):
             print("  Expected an unpacked Electron app for the current OS.")
             sys.exit(1)
         else:
-            print(f"✓ Desktop packaged app ready: {packaged_executable} (not launching; --build-only)")
+            print(parked_update.ready_line(
+                desktop_dir, f"✓ Desktop packaged app ready: {packaged_executable} (not launching; --build-only)"))
         if build_lock is not None:
             build_lock.release()
         return
 
     if source_mode:
         print("→ Launching Hermes Desktop from source build...")
-        # Launch only the prepared runtime. npm exec can provision a missing
-        # Electron package, including when --skip-build was requested.
+        # Launch only the prepared runtime, never through a package manager,
+        # including when --skip-build was requested.
         electron = _electron_dir(PROJECT_ROOT)
         try:
             executable = electron / "dist" / (electron / "path.txt").read_text(encoding="utf-8-sig").strip()
@@ -1769,6 +1853,7 @@ def cmd_gui(args: argparse.Namespace):
                 raise FileNotFoundError(executable)
         except OSError as exc:
             print(f"✗ Prepared Electron runtime is missing: {exc}")
+            print("  From the project root, run: node scripts/build/electron-runtime.mjs --source .")
             raise SystemExit(1) from exc
         launch_command = [str(executable), "."]
     else:
@@ -1809,53 +1894,28 @@ def cmd_gui(args: argparse.Namespace):
         # macOS/Linux keep the foreground run below: those launches are
         # expected to stay attached to the terminal, and the desktop_console
         # drain is a Windows-only concern.
-        from hermes_cli._subprocess_compat import (
-            windows_detach_flags,
-            windows_detach_flags_without_breakaway,
-        )
+        from hermes_cli._subprocess_compat import popen_detached
 
-        popen_kwargs = dict(
-            cwd=desktop_dir,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            close_fds=True,
-        )
-        try:
-            subprocess.Popen(launch_command, creationflags=windows_detach_flags(), **popen_kwargs)
-        except OSError as exc:
-            # Only recover from a denied job breakaway (the parent's job object
-            # lacks JOB_OBJECT_LIMIT_BREAKAWAY_OK), which surfaces as
-            # ERROR_ACCESS_DENIED (winerror == 5). Re-raise every other spawn
-            # failure (bad argv/env, missing exe) so it stays a clear, single
-            # error instead of being masked by a doomed second attempt.
-            if getattr(exc, "winerror", None) != 5:
-                raise
-            subprocess.Popen(
-                launch_command,
-                creationflags=windows_detach_flags_without_breakaway(),
-                **popen_kwargs,
-            )
+        # A job that forbids breakaway is retried without it; any other refusal propagates.
+        # detached-spawn: ok — the Desktop launch outlives the shell that started it
+        popen_detached(launch_command, cwd=desktop_dir, env=env, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
         if deferred_entry is not None:
             deferred_entry.finish()
         desktop_launch_notice("✓ Hermes Desktop launched in a detached window; you can close this shell.")
         sys.exit(0)
     with desktop_console_output(source_mode=source_mode) as streams:
         try:
-            launch_result = subprocess.run(
-                launch_command, cwd=desktop_dir, env=env, check=False, pass_fds=pass_fds, **streams
-            )
+            returncode = run_attached(launch_command, cwd=desktop_dir, env=env, pass_fds=pass_fds, **streams)
         except KeyboardInterrupt:
             # Ctrl-C in the terminal the launcher is attached to is the user
             # closing the Desktop, not a launcher crash. Exit cleanly instead
-            # of dumping a KeyboardInterrupt traceback from subprocess.run
-            # (#59848).
-            print("\n✓ Hermes Desktop closed.")
+            # of dumping a KeyboardInterrupt traceback (#59848).
+            tell_after_ctrl_c("\n✓ Hermes Desktop closed.")
             sys.exit(0)
     if deferred_entry is not None:
         deferred_entry.finish()
-    sys.exit(launch_result.returncode)
+    sys.exit(returncode)
 
 
 def _explicit_profile_args() -> list[str]:
@@ -1906,27 +1966,32 @@ def _launch_bundled_desktop(
     except NotBundledApp as exc:
         # The stamp says bundled, so a tree that is not one is a damaged or
         # mispackaged install. Report it — degrading to the build ladder
-        # would run npm inside the app's own resources.
+        # would run pnpm inside the app's own resources.
         print(f"✗ This Hermes is stamped as a bundled desktop install, but {exc}.")
         print("  The install is damaged — reinstall Hermes from the website.")
         sys.exit(1)
 
     if layout.launcher is None:
+        if layout.problem:
+            print(f"✗ Cannot start Hermes Desktop: {layout.problem}.")
+            print("  Launch the Hermes AppImage directly, or reinstall Hermes from the website.")
+            sys.exit(1)
         print(f"✗ Found no Hermes Desktop launcher in {layout.app_root}.")
         print("  The install is damaged — reinstall Hermes from the website.")
         sys.exit(1)
 
-    launch_command = [str(layout.launcher)]
-    if not _desktop_linux_sandbox_fixup(layout.launcher):
-        if _desktop_linux_needs_no_sandbox() and _desktop_linux_sandbox_helper_is_regular_file(layout.launcher):
-            print("⚠ Falling back to --no-sandbox because this Linux host restricts unprivileged user namespaces and the Electron sandbox helper could not be configured.")
-            launch_command.append("--no-sandbox")
-        else:
-            sys.exit(1)
-
+    # An AppImage is started exactly as a double-click would start it: its own
+    # runtime mounts the image and its sandbox helper lives inside that mount,
+    # so the unpacked-tree sandbox fixup has nothing beside the file to check.
+    if layout.appimage:
+        launch_command = [str(layout.launcher)]
+    else:
+        launch_command = _packaged_desktop_launch_command(layout.launcher)
     launch_command.extend(electron_flags)
     launch_command.extend(_explicit_profile_args())
-    pid = launch_detached(launch_command, env=env, cwd=layout.app_root)
+    # An AppImage runs from beside its own file, never from the shared store.
+    launch_cwd = layout.launcher.parent if layout.appimage else layout.app_root
+    pid = launch_detached(launch_command, env=env, cwd=launch_cwd)
     print(f"→ Launched Hermes Desktop: {' '.join(launch_command)} (pid {pid})")
     sys.exit(0)
 

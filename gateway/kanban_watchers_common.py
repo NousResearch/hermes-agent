@@ -46,20 +46,29 @@ def _board_slugs(kb: Any) -> list:
     return [b.get("slug") or kb.DEFAULT_BOARD for b in _list_boards(kb)]
 
 
-def _positive_int_setting(kanban_cfg: dict, key: str) -> Optional[int]:
-    """Parse an optional ``kanban.<key>`` int cap; None when unset or invalid (< 1 is invalid)."""
-    raw = kanban_cfg.get(key)
+def _cap_int(raw: Any) -> Optional[int]:
+    """Parse one ``kanban.*`` concurrency cap: a positive int, else None (unset, invalid or < 1).
+
+    Silent so the dispatcher's per-tick re-read cannot log every tick;
+    :func:`_positive_int_setting` adds the one-time boot log lines.
+    """
     if raw is None:
         return None
     try:
         value = int(raw)
     except (TypeError, ValueError):
-        logger.warning("kanban dispatcher: invalid kanban.%s=%r; ignoring", key, raw)
         return None
-    if value < 1:
-        logger.warning("kanban dispatcher: kanban.%s=%r is below 1; ignoring", key, raw)
-        return None
-    logger.info("kanban dispatcher: %s=%d", key, value)
+    return value if value >= 1 else None
+
+
+def _positive_int_setting(kanban_cfg: dict, key: str) -> Optional[int]:
+    """Parse an optional ``kanban.<key>`` int cap at boot, logging the outcome once."""
+    raw = kanban_cfg.get(key)
+    value = _cap_int(raw)
+    if raw is not None and value is None:
+        logger.warning("kanban dispatcher: invalid kanban.%s=%r (must be an integer >= 1); ignoring", key, raw)
+    elif value is not None:
+        logger.info("kanban dispatcher: %s=%d", key, value)
     return value
 
 

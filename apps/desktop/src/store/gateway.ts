@@ -34,13 +34,13 @@ import {
   recordSecondaryDisconnect,
   resetDialBudget,
   reviveDueStallPark,
-  SECONDARY_STALLED_DIAL_BUDGET
+  SECONDARY_STALLED_DIAL_BUDGET, shownSocketState
 } from '@/store/gateway-dial-failures'
 import { $primaryGatewayRoute, notePrimaryGatewaySwap } from '@/store/gateway-primary-route'
 import type { RegistryConfig } from '@/store/gateway-registry-config'
 import { gatewayState } from '@/store/gateway-registry-state'
 import { publishRequestConnection } from '@/store/gateway-request-scope'
-import { probeSecondaryLiveness, secondaryWorkCount } from '@/store/gateway-secondary-liveness'
+import { probeSecondaryLiveness, secondaryLiveness, secondaryWorkCount } from '@/store/gateway-secondary-liveness'
 import {
   forgetPrimaryRiders,
   isPrimaryRegistryRoute,
@@ -661,9 +661,9 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
 }
 
 /** A new sign-in took: dial again every agent of that machine that was parked for the old one. */
-function redialSignedIn(connectionId: null | string): void {
+export function redialSignedIn(connectionId: null | string): void {
   for (const entry of g.secondaries.values()) {
-    if (entry.connectionId === connectionId && g.reauthFailures.has(entry.scope)) {
+    if (entry.connectionId === connectionId && (g.reauthFailures.has(entry.scope) || entry.gateway.signedOut)) {
       rearmSecondary(entry)
       void reconnectSecondary(entry, true)
     }
@@ -814,7 +814,7 @@ function createSecondary(profile: string, connectionId: null | string = null): S
   // Stall probe reads the forced-wake probe's work signal (#95327); `entry` is set before it runs.
   const gateway = new HermesGateway({
     closeLogTarget: () => entry.connection,
-    dialTarget: () => secondaryDialTarget(entry), focusedRuntimeId: getFocusedRuntimeId,
+    ...secondaryLiveness(() => entry), dialTarget: () => secondaryDialTarget(entry), focusedRuntimeId: getFocusedRuntimeId,
     role: 'secondary',
     workingSessionCount: () => secondaryWorkCount(entry)
   })
@@ -866,9 +866,9 @@ function createSecondary(profile: string, connectionId: null | string = null): S
   })
   entry.offRequest = gateway.onRequest?.(request => dispatchServerRequest(request, profile, connectionId, entry.connection)) ?? (() => {})
   entry.offState = gateway.onState(state => {
-    reportGatewayState(scope, state)
+    reportGatewayState(scope, shownSocketState(gateway, state))
     setConnectionAnswering(connectionId, state === 'open')
-    reportConnectionSocket(gateway, connectionId, state)
+    reportConnectionSocket(gateway, connectionId, shownSocketState(gateway, state))
 
     if (state === 'open') {
       forgetStallParks(entry)

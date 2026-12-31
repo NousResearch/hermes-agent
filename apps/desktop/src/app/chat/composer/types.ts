@@ -34,6 +34,8 @@ export interface ChatBarState {
     /** False when the catalog says the active model has no reasoning control;
      *  undefined while unknown (loading) so the pill stays put. */
     supportsReasoning?: boolean
+    /** The level `agent.reasoning_overrides` sets for this model: its default instead of the profile's. */
+    configuredEffort?: null | string
     supportsFast?: boolean
     supportsUltrafast?: boolean
     /** This account's budget for a `…-900k` large-context pick (`capabilities.context_window`). */
@@ -91,7 +93,7 @@ export interface ChatBarProps {
    *  preview). Resolves to the new runtime id, or null when none was created. */
   onStartVoiceChat?: (said: string) => Promise<null | string>
   onSubmit: (value: string, options?: SubmitTextOptions) => Promise<boolean> | boolean
-  onTranscribeAudio?: (audio: Blob, owner?: ResolvedOwner) => Promise<string>
+  onTranscribeAudio?: (audio: Blob, owner?: ResolvedOwner, handsFree?: boolean) => Promise<string>
 }
 
 export type VoiceStatus = 'idle' | 'recording' | 'transcribing'

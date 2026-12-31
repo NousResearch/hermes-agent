@@ -847,7 +847,7 @@ function DesktopGroupChatWorkspace(props: GroupChatWorkspaceProps) {
   return <LegacyGroupChatWorkspace {...props} />
 }
 
-function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: GroupChatWorkspaceProps) {
+function LegacyGroupChatWorkspace({ group, members, onBack, paneId, visible = true }: GroupChatWorkspaceProps) {
   const { locale } = useI18n()
   const b = useBots()
   const allMeta: Record<string, BotMeta> = useValue($botMeta)
@@ -1671,7 +1671,7 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
       data-preview-annotate-composer-key={composerKey}
       data-preview-annotate-destination="group"
       data-preview-annotate-group={group}
-      data-preview-annotate-owner-key={groupWorkspaceOwnerKey(group)} data-room-surface=""
+      data-preview-annotate-owner-key={groupWorkspaceOwnerKey(group)} data-preview-annotate-pane={paneId} data-room-surface=""
       onDragLeave={event => {
         // Only clear when leaving the room container itself, not when the
         // cursor moves between its children. React types relatedTarget as a

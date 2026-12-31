@@ -548,6 +548,10 @@ never delays starting a session, and an offline check costs one warning.
 Code the scheduled check updates loads in new sessions; a running session keeps
 the code it already imported. The setting is per agent.
 
+**An open Desktop app needs no restart.** When a plugin is updated on the same computer, from a terminal or by
+auto-update, its page changes in every open window within about ten seconds. Other plugins and your chats are left
+alone. A window where you have typed something that is not sent yet keeps its page until the text is sent, cleared or closed.
+
 **Desktop connected to Hermes on another computer.** A plugin's page runs in the app, so Desktop keeps
 its own copy. When the plugin is updated on the other computer, from its terminal, by auto-update or from
 Desktop, the app fetches the same commit from the plugin's repository the next time it connects, within an
@@ -1109,8 +1113,11 @@ The CLI reports these states:
 | `invalid manifest` | Enabled, but `plugin.yaml` cannot be parsed. `list --enabled` keeps this row; `--plain` and `--json` send the reason to stderr. | Yes | No |
 | `disabled` | Explicitly off — won't load even if also in `enabled` | (irrelevant) | Yes |
 | `not enabled` | Discovered but never opted in | No | No |
+| `missing` | Enabled, but its folder under `~/.hermes/plugins/` was deleted, so nothing loads | Yes | No |
 
 The default for a newly-installed or bundled plugin is `not enabled`. `hermes plugins list` shows these states so you can tell what's been explicitly turned off vs. what's just waiting to be enabled.
+
+For a `missing` plugin, `hermes plugins list` and `hermes doctor` print the command that reinstalls it. To forget it instead, run `hermes plugins remove <name>`, which also drops its settings, its sign-ins and its `plugins.enabled` entry.
 
 In a running session, `/plugins` shows which plugins are currently loaded.
 

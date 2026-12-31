@@ -486,6 +486,7 @@ export function GroupClarifyCard({ entry, members }: GroupClarifyCardProps) {
     } catch (err: any) {
       host.notify({
         kind: 'error',
+        durationMs: 0,
         message: b.group.answerFailed(botHandle(entry.member, member), String(err?.message || err))
       })
     } finally {

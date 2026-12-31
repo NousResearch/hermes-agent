@@ -77,3 +77,20 @@ export function useChatOwner(sessionId: null | string): ChatOwner {
 
   return { row, profile: ownerProfile, connectionId, profileOnly: typeof route === 'string' }
 }
+
+export interface ChatSetupOwner {
+  connectionId?: string
+  profile: string
+}
+
+/** Whose provider setup a chat opens: its own agent, which the window may not be on. The ambient pair stands in
+ *  only for a half the chat does not name. */
+export function useChatSetupOwner(
+  sessionId: null | string,
+  ambientConnectionId: string | undefined,
+  ambientProfile: string
+): ChatSetupOwner {
+  const chat = useChatOwner(sessionId)
+
+  return { connectionId: chat.connectionId ?? ambientConnectionId, profile: chat.profile ?? ambientProfile }
+}

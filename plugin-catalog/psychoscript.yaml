@@ -1,0 +1,32 @@
+name: psychoscript
+repo: https://github.com/codebam/hermes-psychoscript
+sha: a9a6444eea8e4ce47a6174e51669b64e4d937021
+description: >-
+  Confined JavaScript bytecode VM (PsychoScript) for Hermes Agent Code Mode.
+  Compiles a strict-mode JS subset to bytecode and executes it against the
+  current session's enabled Hermes tools; nested calls and discovery use
+  Hermes's scoped tool-call path (session tool selection, caller context,
+  approval and veto checks), with field-weighted BM25 search over permitted
+  tools. Pure Python, zero external dependencies. Snapshots are build-pinned,
+  validated and size-bounded; suspend/resume is available only to custom
+  embedders/host functions that raise SuspendSignal — no tool installed by
+  Hermes or this plugin does, so psychoscript_execute never suspends.
+  Requires Hermes >=1.1.0. Disclosure — the VM exposes no fs, process, timers,
+  eval, or network access; any tool invoked from inside a script runs with the
+  same permissions and behavior as calling that Hermes tool directly.
+maintainer: codebam
+tier: community
+category: tools
+requires_hermes: ">=1.1.0"
+version: "0.3.0"
+docs_url: https://github.com/codebam/hermes-psychoscript#readme
+readme: true
+platforms: [linux, macos, windows]
+capabilities:
+  provides_tools:
+  - psychoscript_execute
+  - psychoscript_resume
+  - psychoscript_search
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

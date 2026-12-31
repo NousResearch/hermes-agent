@@ -320,7 +320,7 @@ def pin_process_hermes_home(path: str | Path | None) -> None:
     profile look like the launch profile: ``agent.secret_scope.serves_routed_profile()`` turns
     False and that turn's MCP connections fall back to bare, cross-profile names; the sibling
     launch-home checks (``profile_env.is_process_home``, ``terminal_backends.local._is_routed_home``,
-    ``hermes_cli.env_loader._process_hermes_home``) misjudge the same way. ``None`` clears the pin.
+    ``hermes_cli.env_loader._process_hermes_home``) misjudge the same way. ``None`` or a blank path clears the pin.
 
     Process-global on purpose: it names the process's own identity, not a per-task value. It is NOT
     folded into :func:`get_process_hermes_home`: :func:`get_hermes_home` falls back to that for
@@ -331,14 +331,20 @@ def pin_process_hermes_home(path: str | Path | None) -> None:
     _PINNED_PROCESS_HERMES_HOME = None if path is None else str(path)
 
 
+def pinned_process_hermes_home() -> Path | None:
+    """The home the host pinned, or None when it pinned none or a blank one. It never falls back to
+    ``HERMES_HOME``, so a decision that only the host may make reads it from here."""
+    pinned = _PINNED_PROCESS_HERMES_HOME
+    return _expand_hermes_home(pinned) if pinned and pinned.strip() else None
+
+
 def process_hermes_home_is_pinned() -> bool:
-    return _PINNED_PROCESS_HERMES_HOME is not None
+    return pinned_process_hermes_home() is not None
 
 
 def get_routing_process_hermes_home() -> Path:
     """Launch home for routed-profile decisions: the pinned home, else :func:`get_process_hermes_home`."""
-    pinned = _PINNED_PROCESS_HERMES_HOME
-    return _expand_hermes_home(pinned) if pinned else get_process_hermes_home()
+    return pinned_process_hermes_home() or get_process_hermes_home()
 
 
 # The emergency disk reserve at the Hermes root (``storage_space``): random bytes, not profile data.

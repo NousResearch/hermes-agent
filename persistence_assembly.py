@@ -449,15 +449,16 @@ def _is_store_file(path: Path, scope: ProfileScope) -> bool:
 def _host_provider() -> str:
     """The ``persistence.provider`` that serves scopes without a home folder: the one in the ``config.yaml`` of the
     launch home the host pinned. Nothing is defaulted: without a pin it raises ``ValueError``, because ``HERMES_HOME``
-    alone may be a profile the host mirrors, and so do a file that cannot be read or names no provider and a built-in
-    provider, which keeps a file per home."""
-    from hermes_constants import get_routing_process_hermes_home, process_hermes_home_is_pinned
+    alone may be a profile the host mirrors. So do a pin that is not an absolute path (``Path("")`` is the working
+    directory), a file that cannot be read or names no provider, and a built-in provider, which keeps a file per home."""
+    from hermes_constants import pinned_process_hermes_home
     from utils import load_yaml_file_readonly
 
-    if not process_hermes_home_is_pinned():
-        raise ValueError("a store without a home folder needs the host to pin its launch home "
+    home = pinned_process_hermes_home()
+    if home is None or not home.is_absolute():
+        raise ValueError("a store without a home folder needs the host to pin the absolute path of its launch home "
                          "(hermes_constants.pin_process_hermes_home) before it installs the scope resolver")
-    path = get_routing_process_hermes_home() / "config.yaml"
+    path = home / "config.yaml"
     try:
         loaded = load_yaml_file_readonly(path)
     except Exception as exc:  # health: allow BLE001 -- any unreadable host config refuses; none means a default here

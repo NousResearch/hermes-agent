@@ -19,7 +19,15 @@ import pytest
 import persistence_assembly as assembly
 from hermes_constants import get_hermes_home, pin_process_hermes_home
 from hermes_scope import Principal, Scope, carry, current_scope, push_state
-from persistence import CapabilityUnsupported, ProfileScope, SessionId, StoreScopeRefused, StoreUnavailable
+from persistence import (
+    CapabilityUnsupported,
+    ProfileScope,
+    SessionId,
+    StorageProbe,
+    StorageState,
+    StoreScopeRefused,
+    StoreUnavailable,
+)
 from persistence.conversation.messages import NewMessage
 from persistence.conversation.sessions import NewSession
 from persistence.core.providers import installed_factory
@@ -266,18 +274,24 @@ def test_a_reader_never_creates_the_store_it_is_asked_to_open(provider):
 
 
 _ASKED_HEALTH = _PROVIDER + """
-from persistence import CapabilityUnsupported, StoreUnavailable
+from persistence import CapabilityUnsupported, StorageProbe, StorageState, StoreUnavailable
 
 
-class Unanswered:
-    def initialized(self): raise REFUSAL
+class OutOfReach:
+    def storage_state(self): return StorageState.OK
+    def initialized(self): raise StoreUnavailable("connection refused")
+    def probe(self): return StorageProbe("degraded", "StoreUnavailable")
+
+
+class Unsupported:
+    def initialized(self): raise CapabilityUnsupported("health")
     storage_state = probe = initialized
 
 
 class Asked(Backend):
     def open(self, scope):
         store = super().open(scope)
-        store.health = Unanswered()
+        store.health = HEALTH()
         return store
 
 
@@ -286,19 +300,26 @@ def factory(stores, *, read_only, read_patience_s):
 """
 
 
-@pytest.mark.parametrize("refusal, error", [
-    ("StoreUnavailable('connection refused')", StoreUnavailable),
-    ("CapabilityUnsupported('health')", CapabilityUnsupported),
-], ids=["unreachable", "unsupported"])
-def test_a_store_the_provider_cannot_answer_for_is_never_reported_missing(host, install, refusal, error):
-    install("remote-store", _ASKED_HEALTH.replace("REFUSAL", refusal))
+def test_a_store_out_of_reach_is_degraded_and_never_reported_missing(host, install):
+    install("remote-store", _ASKED_HEALTH.replace("HEALTH", "OutOfReach"))
     host(_REMOTE)
     with bound("t1", "a1"):
         scope = assembly.profile_scope()
-        with pytest.raises(error):
+        assert assembly.storage_health(scope).probe() == StorageProbe("degraded", "StoreUnavailable")
+        assert assembly.storage_health(scope).storage_state() is StorageState.OK
+        with pytest.raises(StoreUnavailable, match="connection refused"):
             assembly.store_exists(scope)
-        with pytest.raises(error):
-            assembly.storage_health(scope).probe()
+
+
+def test_a_provider_without_health_checks_says_so_to_every_question(host, install):
+    install("remote-store", _ASKED_HEALTH.replace("HEALTH", "Unsupported"))
+    host(_REMOTE)
+    with bound("t1", "a1"):
+        scope = assembly.profile_scope()
+        health = assembly.storage_health(scope)
+        for ask in (health.probe, health.storage_state, lambda: assembly.store_exists(scope)):
+            with pytest.raises(CapabilityUnsupported, match="health"):
+                ask()
 
 
 def test_the_built_in_stores_numbers_are_not_given_for_an_installed_one(host):
@@ -444,13 +465,14 @@ def test_a_refused_second_resolver_does_not_choose_again(provider, install, tmp_
 
 _HOST = """
 import json, os, sys
+from pathlib import Path
 import persistence_assembly as assembly
 from hermes_constants import pin_process_hermes_home
 from persistence import ProfileScope
 
 launch, planted, pin = sys.argv[1:]
-if pin == "pinned":
-    pin_process_hermes_home(launch)
+if pin != "unpinned":
+    pin_process_hermes_home({"pinned": launch, "empty": "", "blank": " \\t", "empty path": Path("")}[pin])
 agent = ProfileScope(profile_dir=None, name="default", store_key="k")
 assembly.set_scope_resolver(lambda profile=None, *, home=None: agent)
 os.environ["HERMES_HOME"] = planted
@@ -461,25 +483,27 @@ try:
 except ValueError as refused:
     answer = str(refused)
 assembly.close_all_stores()
-print(json.dumps([answer, "provider_remote_store" in sys.modules]))
+print(json.dumps([answer, sorted(name for name in sys.modules if name.startswith("provider_"))]))
 """
 
 
-@pytest.mark.parametrize("pin", ["pinned", "unpinned"])
+@pytest.mark.parametrize("pin", ["pinned", "unpinned", "empty", "blank", "empty path"])
 def test_a_real_host_process_opens_the_pinned_choice_or_nothing(install, tmp_path, pin):
-    """A process of its own: no fixture stands between the entry point, the pin and the eager open."""
+    """A process of its own: no fixture stands between the entry point, the pin and the eager open. The home in its
+    environment and its working directory both name an installed provider, which only a pin of that home may choose."""
     install("remote-store")
     planted = _planted_home(install, tmp_path)
     launch = tmp_path / "launch-home"
     launch.mkdir()
     (launch / "config.yaml").write_text(_REMOTE, encoding="utf-8")
+    (tmp_path / "config.yaml").write_text(_REMOTE, encoding="utf-8")
     path = [str(Path(assembly.__file__).parent), *(str(site) for site in tmp_path.glob("site-*"))]
     env = {**os.environ, "HERMES_HOME": str(launch), "PYTHONPATH": os.pathsep.join(path)}
     ran = subprocess.run([sys.executable, "-c", _HOST, str(launch), str(planted), pin], env=env, cwd=tmp_path,
                          capture_output=True, text=True, timeout=120, check=False)
     assert ran.returncode == 0, ran.stderr
     answer, chosen = json.loads(ran.stdout.splitlines()[-1])
-    assert chosen is (pin == "pinned")
+    assert chosen == (["provider_remote_store"] if pin == "pinned" else [])
     assert answer == "me" if pin == "pinned" else "pin_process_hermes_home" in answer
     assert list(tmp_path.rglob("*.db")) == []
 

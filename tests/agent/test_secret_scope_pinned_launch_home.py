@@ -68,3 +68,18 @@ def test_an_explicit_host_pin_survives_a_transient_multiplex_toggle(homes, monke
         assert serves_routed_profile()
     finally:
         reset_hermes_home_override(token)
+
+
+@pytest.mark.parametrize("blank", ["", " \t"])
+def test_a_blank_pin_pins_nothing_for_any_reader(homes, monkeypatch, blank):
+    """Every reader of the pin agrees, so multiplexing still freezes the launch home over a host's blank one."""
+    launch, served = homes
+    hermes_constants.pin_process_hermes_home(blank)
+    assert not hermes_constants.process_hermes_home_is_pinned()
+    assert get_routing_process_hermes_home() == launch
+    set_multiplex_active(True)
+    try:
+        monkeypatch.setenv("HERMES_HOME", str(served))
+        assert get_routing_process_hermes_home() == launch
+    finally:
+        set_multiplex_active(False)

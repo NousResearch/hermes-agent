@@ -80,6 +80,63 @@ def test_update_fence_hands_out_only_the_draining_owners_restart_wait(tmp_path):
     asyncio.run(probe())
 
 
+@pytest.mark.platforms("linux")
+def test_update_fence_lets_clients_reach_a_gateway_the_update_is_still_waiting_for(tmp_path, monkeypatch):
+    """Restart-when-idle keeps the owner ``ready`` for the whole wait (#159338): the live update's pause
+    record, not the state, says it is waited for. Every other ready owner stays ``update_paused``."""
+    import os
+    import time
+    from tests.hermes_cli.test_gateway_runtime import control_peer
+    from hermes_cli import update_pause_record as pause_record
+    from hermes_cli.gateway_runtime import ensure_gateway_runtime
+    from hermes_cli.update_lock import MARKER_NAME, process_create_time
+
+    home = tmp_path / "profile"
+    identity = str(home.resolve())
+    payload = {"protocol": 1, "runtime_protocol": 1, "instance_id": "owner", "authority_epoch": 1,
+               "hermes_home": identity, "state": "ready", "api_origin": "http://127.0.0.1:41817",
+               "supervisor": "none", "served_profiles": [{"profile_id": identity, "home": identity}],
+               "capabilities": ["session-authority-v1"]}
+    monkeypatch.setattr(pause_record, "record_path", lambda: tmp_path / "paused.json")
+
+    def token(pid=os.getpid(), entry_home=home, **extra):
+        return {"pause_id": "p", "resume_needed": True, "unmapped": [{"pid": pid, "home": str(entry_home)}],
+                "identities": {str(pid): pause_record.identity(pid)["ct"]}, "stop_sent": [str(pid)], **extra}
+
+    def ensure():
+        result = ensure_gateway_runtime(home, timeout=5)
+        return result.state, result.reason_code, None if result.endpoint is None else result.endpoint.instance_id
+
+    async def verdict(body=None, owner=None):
+        (tmp_path / "paused.json").unlink(missing_ok=True)
+        if body is not None:
+            pause_record.write(body, owner=owner)
+        return await asyncio.to_thread(ensure)
+
+    async def probe():
+        refused = ("draining", "update_paused", None)
+        async with control_peer(home, payload):
+            (home / MARKER_NAME).write_text(
+                f"{os.getpid()}\n{int(time.time())}\nct:{process_create_time():.3f}\n", encoding="utf-8")
+            assert await verdict(token()) == ("draining", "restart_wait", "owner")
+            unit = token(posix_units=[{"pid": os.getpid(), "home": str(home), "kind": "systemd"}], unmapped=[])
+            assert await verdict(unit) == ("draining", "restart_wait", "owner")
+            assert await verdict() == refused  # not asked yet, or the wait ran out and the files may move
+            assert await verdict(token(stop_sent=[])) == refused
+            assert await verdict(token(entry_home=tmp_path / "other")) == refused
+            assert await verdict(token(force=True)) == refused
+            assert await verdict(token(), owner={"pid": 0, "ct": None}) == refused  # a dead update's leftover
+            replaced = token(identities={str(os.getpid()): "ct:1.000"})
+            assert await verdict(replaced) == refused  # another incarnation answers on this home now
+            (tmp_path / "paused.json").write_text("{", encoding="utf-8")
+            assert await asyncio.to_thread(ensure) == refused
+            await verdict(token())
+            payload["state"] = "draining"  # stop() began
+            assert await asyncio.to_thread(ensure) == refused
+
+    asyncio.run(probe())
+
+
 @pytest.mark.asyncio
 async def test_restart_wait_commits_new_input_queued_and_never_claims_it(tmp_path, monkeypatch):
     from gateway.config import Platform

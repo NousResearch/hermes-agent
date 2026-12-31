@@ -161,7 +161,7 @@ def test_a_gateway_still_working_past_the_wait_is_left_running_with_its_restart_
     """Owner ruling: a non-forced update never stops live work. Both gateways took the drain and are
     still busy when the wait runs out: neither is stopped, SIGKILLed or relaunched beside itself by
     the rollback, and the update continues unpaused naming what each is still running."""
-    from hermes_cli import update_cmd_posix_pause as m
+    from hermes_cli import update_cmd_posix_pause as m, update_pause_record as pause_record
     gateways = [subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], stdin=subprocess.DEVNULL)
                 for _ in range(2)]
     home = tmp_path / "home"
@@ -172,18 +172,20 @@ def test_a_gateway_still_working_past_the_wait_is_left_running_with_its_restart_
     unit = {"kind": "systemd", "scope": "user", "unit": "hermes-gateway-p2probe.service", "pid": gateways[0].pid,
             "cgroup": None, "home": str(home)}
     bare = {"pid": gateways[1].pid, "argv": ["hermes", "gateway", "run"], "home": str(home)}
-    touched = []
+    touched, reachable = [], []
     monkeypatch.setattr(m, "_discover_systemd", lambda: [dict(unit)])
     monkeypatch.setattr(m, "_discover_launchd", list)
     monkeypatch.setattr(m, "_left_running", lambda units, jobs: (units, jobs, []))
     monkeypatch.setattr(m, "_discover_bare", lambda service_pids: ([dict(bare)], []))
-    monkeypatch.setattr(m, "_ask_to_drain", lambda entry: True)
+    monkeypatch.setattr(m, "_ask_to_drain", lambda entry: reachable.append(pause_record.waiting_for_gateway(home)) or True)
     monkeypatch.setattr(m, "_drain_budget", lambda: 0.5)
     for name in ("_stop_unit", "_stop_job", "_start_unit", "_start_job", "_relaunch_bare"):
         monkeypatch.setattr(m, name, lambda *a, _n=name, **k: touched.append(_n) or 0)
     try:
         assert m._pause(m._empty_token()) is None
         assert [g.poll() for g in gateways] == [None, None], "a busy gateway was killed"
+        assert reachable == [True, True], "new clients were refused while the update waited"
+        assert not pause_record.waiting_for_gateway(home), "new clients would attach while files move"
     finally:
         for g in gateways:
             g.kill()

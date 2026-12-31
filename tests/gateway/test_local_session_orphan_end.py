@@ -13,6 +13,7 @@ import pytest
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_read import session_row
 from tests.fixtures.storage_seed import seed_messages, seed_session
+from tests.gateway.fixtures.orphan_timers import capture_timers as _capture_timers
 from tests.waiting import async_wait_until
 
 
@@ -57,18 +58,6 @@ def _create(authority, text='earlier turn'):
         'toolsets': []})
     seed_messages(authority.persistence, ref.session_id, {'role': 'user', 'content': text})
     return ref
-
-
-def _capture_timers(monkeypatch):
-    """The grace timer's (delay, callback), fired by the test instead of after a real wait."""
-    import gateway.session_viewer_close as viewer_close
-    armed = []
-
-    def call_later(loop, delay, callback):
-        armed.append((delay, callback))
-        return loop.call_later(3600, callback)
-    monkeypatch.setattr(viewer_close, '_call_later', call_later, raising=False)
-    return armed
 
 
 def _stale_rows(monkeypatch):

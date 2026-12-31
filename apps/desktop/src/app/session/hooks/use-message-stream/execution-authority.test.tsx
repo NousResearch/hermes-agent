@@ -3,6 +3,7 @@ import { act, cleanup } from '@testing-library/react'
 import { afterEach, expect, it } from 'vitest'
 
 import { getQueuedPrompts } from '@/store/composer-queue'
+import { receiveApprovalRequest, sessionApprovalRequests } from '@/store/prompts'
 
 import { renderMessageStream } from './test-harness'
 
@@ -22,6 +23,26 @@ it('refreshes an idle shared queue and does not let a queued cancellation end a 
 })
 
 afterEach(cleanup)
+
+it.each(['live', 'restored'])('withdraws the owner’s %s child card after its parent completes', async delivery => {
+  const sessionId = `child-settlement-${delivery}`
+  const stream = renderMessageStream(sessionId)
+  const send = (type: GatewayEventName, epoch: number, generation: number, payload = {}) => act(() =>
+    stream.handleEvent({ type, session_id: sessionId, authority_epoch: epoch, execution_generation: generation, payload }))
+  send('message.start', 2, 4)
+  if (delivery === 'live') {
+    act(() => { stream.handleRequest('approval', { session_id: sessionId, command: 'pwd', request_id: 'child', lifetime: 'dispatch' }, 'child') })
+  } else {
+    await receiveApprovalRequest(null, { sessionId, command: 'pwd', description: '', requestId: 'child', lifetime: 'dispatch' })
+  }
+  send('message.complete', 2, 4, { text: 'done' })
+  if (delivery === 'restored') { send('message.start', 2, 5) }
+  const settled = { prompt_id: 'child', execution_generation: 4, lifetime: 'dispatch' }
+  send('approval.settled', 1, 4, settled)
+  expect(sessionApprovalRequests(sessionId).get()).toHaveLength(1)
+  send('approval.settled', 2, 4, settled)
+  expect(sessionApprovalRequests(sessionId).get()).toHaveLength(0)
+})
 
 it('rejects stale snapshots and terminal frames across generations and owner epochs', () => {
   const stream = renderMessageStream('authority-session')

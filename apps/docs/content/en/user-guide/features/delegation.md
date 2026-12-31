@@ -35,7 +35,7 @@ A child should wait for its builds, tests, and other bounded background commands
 
 A background child that needs approval for a command after the parent's turn has ended still asks in the chat the parent was started from. On messaging platforms the approval card (or the plain-text `/approve` prompt) appears there, and `/approve`, `/deny` or a tap on the card answers that child's command. A card the child raised while the parent was still replying stays answerable after the parent finishes. Stopping the child (`/stop`), resetting the session (`/new`) or the child finishing withdraws its open prompts.
 
-Where no chat can show the prompt once the parent's turn is over (API-server runs, webhooks, local viewers), the child's command is refused with an explicit "no approval channel" result. It is never reported as pending.
+In Desktop, Webapp and the TUI, a child dispatched from a turn you typed can ask after that turn ends. Closing the Desktop or Webapp window leaves the child running: reopen the same chat within `approvals.timeout` to answer, or the request is denied. Exiting the TUI or explicitly closing the session with `/new` stops its children. Where there is no chat delivery (API-server runs and webhooks), the child's command is refused.
 
 ## Single Task
 

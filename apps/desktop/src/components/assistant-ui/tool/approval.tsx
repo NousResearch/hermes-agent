@@ -410,7 +410,7 @@ function ApprovalEffectLines({ effect }: { effect?: ApprovalEffect }) {
 }
 
 const ApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, stack }) => {
-  if (!isTurnApproval(request)) {
+  if (request.kind === 'access' || request.kind === 'network') {
     return <AccessApprovalCard position={position} request={request} stack={stack} total={total} />
   }
 

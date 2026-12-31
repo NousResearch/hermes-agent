@@ -53,6 +53,7 @@ export interface CanonicalSharedPrompt {
 }
 
 export interface CanonicalApprovalPrompt extends CanonicalSharedPrompt {
+  lifetime?: 'dispatch'
   allow_permanent?: boolean
   /** The card to draw (`gateway/session_pending_controls.py` copies the approval `kind`); absent = command. */
   approval_kind?: string

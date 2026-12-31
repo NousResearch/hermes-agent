@@ -97,6 +97,7 @@ export interface ApprovalRequest extends KeyedPrompt {
   jobs?: ApprovalJob[]
   /** What the card asks for; absent means a command (`ApprovalRequestParams.kind`). */
   kind?: ApprovalKind
+  lifetime?: 'dispatch'
   requestId?: string
   /** One short line under the folder or site. */
   risk?: string
@@ -171,7 +172,10 @@ export interface ApprovalJob {
   summary: string
 }
 
-type ApprovalKindFields = Pick<ApprovalRequest, 'boundary' | 'effect' | 'fileDiff' | 'jobs' | 'kind' | 'risk' | 'runsOn' | 'target'>
+type ApprovalKindFields = Pick<
+  ApprovalRequest,
+  'boundary' | 'effect' | 'fileDiff' | 'jobs' | 'kind' | 'lifetime' | 'risk' | 'runsOn' | 'target'
+>
 
 /** How the backend knows a fact (approval/boundary.py): checked live, read from config, or not at all. */
 export type ApprovalFactSource = 'verified' | 'configured' | 'unknown'
@@ -348,17 +352,18 @@ function commandFields(raw: Record<string, unknown> | null | undefined): Approva
 
 export function approvalKindFields(raw: Record<string, unknown> | null | undefined): ApprovalKindFields {
   const effect = approvalEffect(raw?.effect)
+  const lifetime = raw?.lifetime === 'dispatch' ? { lifetime: 'dispatch' as const } : {}
 
   if (raw?.kind === 'spend') {
-    return { kind: 'spend' }
+    return { ...lifetime, kind: 'spend' }
   }
 
   if (!raw || (raw.kind !== 'access' && raw.kind !== 'network' && !SCHEDULE_KINDS.has(raw.kind))) {
-    return { ...commandFields(raw), ...(effect ? { effect } : {}) }
+    return { ...commandFields(raw), ...lifetime, ...(effect ? { effect } : {}) }
   }
 
   const risk = wireText(raw.risk)
-  const fields: ApprovalKindFields = { kind: raw.kind as ApprovalKind, ...(risk ? { risk } : {}) }
+  const fields: ApprovalKindFields = { ...lifetime, kind: raw.kind as ApprovalKind, ...(risk ? { risk } : {}) }
 
   if (SCHEDULE_KINDS.has(raw.kind)) {
     const jobs = scheduleJobs(raw.jobs)
@@ -389,8 +394,9 @@ export const approvalNamesNothing = (request: Pick<ApprovalRequest, 'kind' | 'ta
 
 /** A command, a new scheduled job or a paid job: the turn's own tool call waits on it, so
  *  it ends with the turn and stands in for the turn's tool rows. */
-export const isTurnApproval = (request: Pick<ApprovalRequest, 'kind'>): boolean =>
-  isCommandApproval(request) || isScheduleApproval(request) || isSpendApproval(request)
+export const isTurnApproval = (request: Pick<ApprovalRequest, 'kind' | 'lifetime'>): boolean =>
+  request.lifetime !== 'dispatch' &&
+  (isCommandApproval(request) || isScheduleApproval(request) || isSpendApproval(request))
 
 export const accessTarget = (request: ApprovalRequest): ApprovalAccessTarget | null =>
   request.kind === 'access' && request.target && 'path' in request.target && !('host' in request.target)
@@ -923,9 +929,9 @@ export function sessionAwaitingInput(sessionId: string | null) {
 // Drop in-flight prompts for `sessionId` across every kind — or every parked
 // prompt when no session is given (global reset / tests). `turn-end` is for a
 // turn that ended on its own (complete, error, running→false): folder and site
-// approvals outlive it because the sandbox, not the turn, waits on them. Stop,
-// close and reclaim use `all`.
-export type ClearPromptsMode = 'all' | 'turn-end'
+// approvals outlive it because the sandbox, not the turn, waits on them. A
+// foreground Stop keeps only dispatch cards. Session teardown withdraws all.
+export type ClearPromptsMode = 'all' | 'turn-end' | 'turn-stop'
 
 export function clearAllPrompts(sessionId?: string | null, mode: ClearPromptsMode = 'all'): void {
   if (sessionId === undefined) {
@@ -940,7 +946,8 @@ export function clearAllPrompts(sessionId?: string | null, mode: ClearPromptsMod
     return
   }
 
-  approval.clear(sessionId, undefined, mode === 'turn-end' ? isTurnApproval : undefined)
+  const drop = mode === 'turn-stop' ? (card: ApprovalRequest) => card.lifetime !== 'dispatch' : undefined
+  approval.clear(sessionId, undefined, mode === 'turn-end' ? isTurnApproval : drop)
   sudo.clear(sessionId)
   secret.clear(sessionId)
   vaultUnlock.clear(sessionId)

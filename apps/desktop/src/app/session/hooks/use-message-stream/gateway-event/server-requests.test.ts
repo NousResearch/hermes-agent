@@ -1126,6 +1126,23 @@ describe('blocking-input guard for interrupted sessions', () => {
     expect(request.respond).not.toHaveBeenCalled()
   })
 
+  it('parks a child request that first arrives after the foreground turn was stopped', () => {
+    const request = approvalRequest('srq-child')
+    handleServerRequest({ ...request, params: { ...request.params, lifetime: 'dispatch' } }, depsWith(true), request.params.session_id)
+    expect(hasOpenServerRequest('srq-child')).toBe(true)
+    expect(request.fail).not.toHaveBeenCalled()
+  })
+
+  it('refuses even a child request while the runtime is closing', () => {
+    const request = approvalRequest('srq-closing')
+    const closing = { ...createClientSessionState(), interrupted: true, closing: true }
+    const state = { current: new Map([[request.params.session_id, closing]]) }
+    handleServerRequest({ ...request, params: { ...request.params, lifetime: 'dispatch' } },
+      { ...depsWith(true), sessionStateByRuntimeIdRef: state }, request.params.session_id)
+    expect(request.fail).toHaveBeenCalledWith(expect.any(Number), 'session interrupted')
+    expect(hasOpenServerRequest(request.id)).toBe(false)
+  })
+
   it('still parks an approval request for a live session', () => {
     const request = approvalRequest('srq-live')
 

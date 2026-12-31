@@ -80,6 +80,11 @@ Calendar/Drive/Sheets/Docs?"**
   `--mode read-only` with the chosen `--services` set. This requests only
   `.readonly` scopes and does not allow sending or modifying mail.
 
+- **Draft replies** → Continue with this skill and use `--mode drafts` with
+  the chosen `--services` set. Gmail requests `gmail.readonly` plus
+  `gmail.drafts.create`; other services remain read-only. The API wrapper
+  blocks send, reply, and modify operations.
+
 - **Full Workspace access** → Continue with this skill and use the default
   `all` service set.
 
@@ -133,6 +138,7 @@ Use the service set chosen in Step 1. Examples:
 ```bash
 $GSETUP --auth-url --services email,calendar --format json
 $GSETUP --auth-url --services email,calendar --mode read-only --format json
+$GSETUP --auth-url --services email --mode drafts --format json
 $GSETUP --auth-url --services calendar,drive,sheets,docs --format json
 $GSETUP --auth-url --services all --format json
 ```
@@ -172,6 +178,7 @@ browser redirect only.
 ```bash
 $GSETUP --check --services email,calendar
 $GSETUP --check --services email,calendar --mode read-only
+$GSETUP --check --services email --mode drafts
 ```
 
 Use the same services and mode chosen in Steps 1-3. `AUTHENTICATED` means the
@@ -183,9 +190,9 @@ refreshes automatically from now on.
 
 - To add a service later, repeat Steps 3-5 with it in `--services` and the same
   mode; the link also asks for what is already granted, so nothing is lost. To
-  drop one, run `$GSETUP --revoke` first. To change from full access to
-  read-only, revoke first as well: read-only mode refuses to inherit broader
-  saved scopes rather than silently retaining write access.
+  drop one, run `$GSETUP --revoke` first. To change to read-only or drafts
+  mode, revoke first as well: those modes refuse to inherit broader saved
+  scopes rather than silently retaining write access.
 - Token is stored at `~/.hermes/google_token.json` and auto-refreshes.
 - Pending OAuth session state/verifier are stored temporarily at `~/.hermes/google_oauth_pending.json` until exchange completes.
 - If `gws` is installed, `google_api.py` points it at the same `~/.hermes/google_token.json` credentials file. Users do not need to run a separate `gws auth login` flow.
@@ -218,6 +225,12 @@ $GAPI gmail send --to user@example.com --subject "Hello" --from '"Research Agent
 # Reply (automatically threads and sets In-Reply-To)
 $GAPI gmail reply MESSAGE_ID --body "Thanks, that works for me."
 $GAPI gmail reply MESSAGE_ID --from '"Support Bot" <user@example.com>' --body "Thanks"
+
+# Create a new draft (full or drafts mode)
+$GAPI gmail draft --to user@example.com --subject "Hello" --body "Message text"
+
+# Create a reply draft in the original thread (full or drafts mode)
+$GAPI gmail draft --reply-to MESSAGE_ID --body "Thanks, that works for me."
 
 # Labels
 $GAPI gmail labels
@@ -323,6 +336,7 @@ All commands return JSON. Parse with `jq` or read directly. Key fields:
 - **Gmail search**: `[{id, threadId, from, to, subject, date, snippet, labels}]`
 - **Gmail get**: `{id, threadId, from, to, subject, date, labels, body}`
 - **Gmail send/reply**: `{status: "sent", id, threadId}`
+- **Gmail draft**: `{status: "draft_created", id, threadId}`
 - **Calendar list**: `[{id, summary, start, end, location, description, htmlLink}]`
 - **Calendar create**: `{status: "created", id, summary, htmlLink}`
 - **Drive search**: `[{id, name, mimeType, modifiedTime, webViewLink}]`
@@ -340,11 +354,12 @@ All commands return JSON. Parse with `jq` or read directly. Key fields:
 
 ## Rules
 
-1. **Never send email, create/delete calendar events, delete Drive files, share files, or modify Docs/Sheets without confirming with the user first.** Show what will be done (recipients, file IDs, content, share role) and ask for approval. For `drive delete`, prefer the default trash (reversible) over `--permanent`.
+1. **Never send email or create drafts, create/delete calendar events, delete Drive files, share files, or modify Docs/Sheets without confirming with the user first.** Show what will be done (recipients, file IDs, content, share role) and ask for approval. For `drive delete`, prefer the default trash (reversible) over `--permanent`.
 2. **Check auth before first use** — run `setup.py --check`. If it fails, guide the user through setup.
 3. **Use the Gmail search syntax reference** for complex queries — load it with `skill_view("google-workspace", file_path="references/gmail-search-syntax.md")`.
 4. **Calendar times must include timezone** — always use ISO 8601 with offset (e.g., `2026-03-01T10:00:00-06:00`) or UTC (`Z`).
 5. **Respect rate limits** — avoid rapid-fire sequential API calls. Batch reads when possible.
+6. **Drafts mode is enforced by the wrapper, not by raw token access.** Use `gmail draft` and do not bypass `google_api.py` with raw `gws` or API calls. If approvals are configured, deny `*gmail send*`, `*gmail reply*`, `*gmail modify*`, `*messages/send*`, `*drafts/send*`, `*drafts/update*`, and `*drafts/delete*`.
 
 ## Troubleshooting
 
@@ -352,8 +367,8 @@ All commands return JSON. Parse with `jq` or read directly. Key fields:
 |---------|-----|
 | `NOT_AUTHENTICATED` | Run setup Steps 2-5 above |
 | `REFRESH_FAILED` | Token revoked or expired — redo Steps 3-5 |
-| `HttpError 403: Insufficient Permission` | In full mode, a required API scope is missing. In read-only mode, this may be an intentional blocked write; check the selected read-only services instead of adding write scopes. To change modes, `$GSETUP --revoke` then redo Steps 3-5. |
-| `AUTHENTICATED (partial)` or "Token missing scopes" | In full mode, new write capabilities require re-authorization. In read-only mode, verify the requested `.readonly` services with `--mode read-only`; do not request write scopes just to clear this warning. |
+| `HttpError 403: Insufficient Permission` | In full mode, a required API scope is missing. In read-only or drafts mode, this may be an intentional blocked write; check the selected services and mode instead of adding write scopes. To change modes, `$GSETUP --revoke` then redo Steps 3-5. |
+| `AUTHENTICATED (partial)` or "Token missing scopes" | In full mode, new write capabilities require re-authorization. In read-only or drafts mode, verify the requested scopes with the corresponding `--mode`; do not request write scopes just to clear this warning. |
 | `HttpError 403: Access Not Configured` | API not enabled — user needs to enable it in Google Cloud Console |
 | `ModuleNotFoundError` | Run `$GSETUP --install-deps` |
 | Advanced Protection blocks auth | Workspace admin must allowlist the OAuth client ID |

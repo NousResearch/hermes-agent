@@ -107,10 +107,13 @@ def test_full_mode_still_merges_saved_scopes(setup_module):
     assert captured["scopes"] == [requested, saved]
 
 
-def test_exchange_rejects_broader_granted_scopes(setup_module, capsys):
+@pytest.mark.parametrize("mode", ["read-only", "drafts"])
+def test_exchange_rejects_broader_granted_scopes(setup_module, capsys, mode):
     module, _ = setup_module
-    readonly = [module._SCOPE + "gmail.readonly"]
-    broader = [*readonly, module._SCOPE + "gmail.send"]
+    requested = [module._SCOPE + "gmail.readonly"]
+    if mode == "drafts":
+        requested.append(module._SCOPE + "gmail.drafts.create")
+    broader = [*requested, module._SCOPE + "gmail.send"]
 
     class BroadCredentials:
         granted_scopes = broader
@@ -141,8 +144,8 @@ def test_exchange_rejects_broader_granted_scopes(setup_module, capsys):
         "state": "state-123",
         "code_verifier": "verifier",
         "redirect_uri": module.REDIRECT_URI,
-        "scopes": readonly,
-        "mode": "read-only",
+        "scopes": requested,
+        "mode": mode,
         "services": "email",
     }), encoding="utf-8")
 
@@ -151,7 +154,7 @@ def test_exchange_rejects_broader_granted_scopes(setup_module, capsys):
 
     assert failure.value.code == 1
     assert not module.TOKEN_PATH.exists()
-    assert "outside read-only mode" in capsys.readouterr().out
+    assert f"outside {mode} mode" in capsys.readouterr().out
 
 
 def test_live_check_probes_gmail_for_readonly_token(setup_module, monkeypatch):
@@ -243,3 +246,59 @@ def test_check_auth_read_only_does_not_demand_write_scopes(setup_module, monkeyp
     output = capsys.readouterr().out
     assert "AUTHENTICATED" in output
     assert "partial" not in output
+
+
+def test_drafts_scopes_include_only_draft_create_write_capability(setup_module):
+    module, _ = setup_module
+    scopes = module._service_scopes("email,calendar", mode="drafts")
+
+    assert scopes == [
+        module._SCOPE + "gmail.readonly",
+        module._SCOPE + "gmail.drafts.create",
+        module._SCOPE + "calendar.readonly",
+    ]
+    assert module._SCOPE + "gmail.send" not in scopes
+    assert module._SCOPE + "gmail.modify" not in scopes
+    assert module._SCOPE + "gmail.compose" not in scopes
+
+
+def test_drafts_auth_url_records_mode(setup_module):
+    module, captured = setup_module
+    requested = module._service_scopes("email", mode="drafts")
+
+    module.get_auth_url(requested, mode="drafts", services="email")
+
+    assert captured["scopes"] == requested
+    pending = json.loads(module.PENDING_AUTH_PATH.read_text(encoding="utf-8"))
+    assert pending["mode"] == "drafts"
+    assert pending["scopes"] == requested
+
+
+def test_drafts_downgrade_requires_revocation(setup_module, capsys):
+    module, captured = setup_module
+    module.TOKEN_PATH.write_text(json.dumps({"scopes": module.FULL_SCOPES}), encoding="utf-8")
+
+    with pytest.raises(SystemExit) as failure:
+        module.get_auth_url(module._service_scopes("email", mode="drafts"), mode="drafts")
+
+    assert failure.value.code == 2
+    assert "revoke" in capsys.readouterr().out
+    assert "scopes" not in captured
+
+
+def test_cli_drafts_auth_url_is_accepted(setup_module, monkeypatch):
+    module, captured = setup_module
+    monkeypatch.setattr(sys, "argv", [
+        str(SETUP_PATH),
+        "--auth-url",
+        "--services",
+        "email",
+        "--mode",
+        "drafts",
+    ])
+
+    module.main()
+
+    assert captured["scopes"] == module._service_scopes("email", mode="drafts")
+    pending = json.loads(module.PENDING_AUTH_PATH.read_text(encoding="utf-8"))
+    assert pending["mode"] == "drafts"

@@ -14,6 +14,7 @@ Commands:
 
   --services email,calendar   with --auth-url: ask for these only; with --check: require them
   --mode read-only            request only .readonly scopes for those services
+  --mode drafts               allow Gmail draft creation, but not send/modify
   --format json               one JSON document on stdout, whatever the outcome
 
 Agent workflow:
@@ -85,6 +86,33 @@ READ_ONLY_SERVICE_SCOPES["all"] = list(
 )
 READ_ONLY_SCOPES = list(READ_ONLY_SERVICE_SCOPES["all"])
 
+# Draft mode keeps every non-Gmail service read-only and adds only the
+# draft-creation capability to Gmail.  It deliberately excludes compose,
+# modify, send, and the broader drafts scope.
+DRAFTS_SERVICE_SCOPES = {
+    "gmail": [_SCOPE + "gmail.readonly", _SCOPE + "gmail.drafts.create"],
+    "calendar": [_SCOPE + "calendar.readonly"],
+    "drive": [_SCOPE + "drive.readonly"],
+    "contacts": [_SCOPE + "contacts.readonly"],
+    "sheets": [_SCOPE + "spreadsheets.readonly"],
+    "docs": [_SCOPE + "documents.readonly"],
+}
+DRAFTS_SERVICE_SCOPES["email"] = DRAFTS_SERVICE_SCOPES["gmail"]
+DRAFTS_SERVICE_SCOPES["all"] = list(
+    dict.fromkeys(scope for scopes in DRAFTS_SERVICE_SCOPES.values() for scope in scopes)
+)
+DRAFTS_SCOPES = list(DRAFTS_SERVICE_SCOPES["all"])
+MODE_SCOPES = {
+    "full": FULL_SCOPES,
+    "read-only": READ_ONLY_SCOPES,
+    "drafts": DRAFTS_SCOPES,
+}
+MODE_SERVICE_SCOPES = {
+    "full": SERVICE_SCOPES,
+    "read-only": READ_ONLY_SERVICE_SCOPES,
+    "drafts": DRAFTS_SERVICE_SCOPES,
+}
+
 # Fields --format json adds to its status and message.
 _JSON_FIELDS: dict = {}
 
@@ -119,9 +147,9 @@ def _load_token_payload(path: Path = TOKEN_PATH) -> dict:
 
 def _service_scopes(services: str, mode: str = "full") -> list[str]:
     """Scopes of a comma-separated ``--services`` list in the selected mode."""
-    if mode not in {"full", "read-only"}:
+    if mode not in MODE_SERVICE_SCOPES:
         raise ValueError(f"Unknown scope mode: {mode}")
-    scope_map = READ_ONLY_SERVICE_SCOPES if mode == "read-only" else SERVICE_SCOPES
+    scope_map = MODE_SERVICE_SCOPES[mode]
     names = [name.strip().lower() for name in services.split(",") if name.strip()]
     if not names or any(name not in scope_map for name in names):
         print(f"ERROR: --services {services!r}: choose from {', '.join(scope_map)}")
@@ -245,7 +273,7 @@ def _report_ungranted(missing_scopes: list[str]) -> bool:
 
 def check_auth(quiet: bool = False, required: list[str] | None = None, mode: str = "full"):
     """Check if stored credentials are valid, and hold every *required* scope. Prints status, exits 0 or 1."""
-    if mode not in {"full", "read-only"}:
+    if mode not in MODE_SCOPES:
         raise ValueError(f"Unknown scope mode: {mode}")
     if not TOKEN_PATH.exists():
         print(f"NOT_AUTHENTICATED: No token at {TOKEN_PATH}")
@@ -266,7 +294,7 @@ def check_auth(quiet: bool = False, required: list[str] | None = None, mode: str
         return False
 
     payload = _load_token_payload(TOKEN_PATH)
-    if required is None and mode == "read-only":
+    if required is None and mode in {"read-only", "drafts"}:
         recorded = payload.get("requested_scopes")
         required = recorded if isinstance(recorded, list) and recorded else _service_scopes("all", mode=mode)
     if creds.valid:
@@ -420,10 +448,10 @@ def get_auth_url(
     """Print the OAuth authorization URL for the selected service/mode set.
 
     Full mode retains the existing behavior of asking for saved scopes too.
-    Read-only mode never inherits a broader saved grant: a downgrade requires
-    ``--revoke`` first, or a separate token/profile.
+    Read-only and drafts modes never inherit a broader saved grant: a
+    downgrade requires ``--revoke`` first, or a separate token/profile.
     """
-    if mode not in {"full", "read-only"}:
+    if mode not in MODE_SCOPES:
         raise ValueError(f"Unknown scope mode: {mode}")
     if not CLIENT_SECRET_PATH.exists():
         print("ERROR: No client secret stored. Run --client-secret first.")
@@ -433,19 +461,20 @@ def get_auth_url(
     from google_auth_oauthlib.flow import Flow
 
     requested = list(scopes) if scopes else _service_scopes("all", mode=mode)
-    if mode == "read-only":
-        unsafe_requested = [scope for scope in requested if scope not in READ_ONLY_SCOPES]
+    if mode != "full":
+        allowed_scopes = MODE_SCOPES[mode]
+        unsafe_requested = [scope for scope in requested if scope not in allowed_scopes]
         if unsafe_requested:
-            print("ERROR: read-only mode cannot request write scopes. Use --services with --mode read-only.")
+            print(f"ERROR: {mode} mode cannot request scopes outside that mode. Use --services with --mode {mode}.")
             sys.exit(2)
     if _merge_saved:
         saved = _saved_scopes()
-        if mode == "read-only":
-            unsafe_saved = [scope for scope in saved if scope not in READ_ONLY_SCOPES]
+        if mode != "full":
+            unsafe_saved = [scope for scope in saved if scope not in MODE_SCOPES[mode]]
             if unsafe_saved:
                 print(
-                    "ERROR: The saved login includes scopes outside read-only mode. "
-                    "Run --revoke first, then retry; otherwise the new consent could retain write access."
+                    f"ERROR: The saved login includes scopes outside {mode} mode. "
+                    "Run --revoke first, then retry; otherwise the new consent could retain broader access."
                 )
                 sys.exit(2)
         requested = list(dict.fromkeys([*requested, *saved]))
@@ -550,13 +579,14 @@ def exchange_auth_code(code: str, mode: str | None = None):
         # granted_scopes was extracted from the callback URL
         token_payload["scopes"] = granted_scopes
 
-    if mode == "read-only":
+    if mode in {"read-only", "drafts"}:
+        allowed_scopes = MODE_SCOPES[mode]
         unsafe_granted = [
-            scope for scope in _payload_scopes(token_payload) if scope not in READ_ONLY_SCOPES
+            scope for scope in _payload_scopes(token_payload) if scope not in allowed_scopes
         ]
         if unsafe_granted:
             print(
-                "ERROR: Google returned scopes outside read-only mode. "
+                f"ERROR: Google returned scopes outside {mode} mode. "
                 "The existing token was not replaced; run --revoke and retry with a clean authorization."
             )
             sys.exit(1)
@@ -622,8 +652,8 @@ def main():
     group.add_argument("--install-deps", action="store_true", help="Install Python dependencies")
     parser.add_argument("--services", metavar="LIST",
                         help=f"With --auth-url, --check, or --check-live: comma-separated from {', '.join(SERVICE_SCOPES)}")
-    parser.add_argument("--mode", choices=["full", "read-only"], default=None,
-                        help="OAuth access mode; read-only requests only .readonly scopes")
+    parser.add_argument("--mode", choices=["full", "read-only", "drafts"], default=None,
+                        help="OAuth access mode; drafts allows draft creation without send/modify scopes")
     parser.add_argument("--format", choices=["text", "json"], default="text", help="Output format")
     args = parser.parse_args()
     if args.services is not None and not (args.auth_url or args.check or args.check_live):

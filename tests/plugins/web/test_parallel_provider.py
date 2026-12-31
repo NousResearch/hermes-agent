@@ -68,7 +68,7 @@ def test_search_uses_v1_client_and_preserves_normalized_result_shape(
             "plugins.web.parallel.provider._get_sync_client",
             return_value=FakeClient(),
         ),
-        patch("tools.interrupt.is_interrupted", return_value=False),
+        patch("tools.context.is_interrupted", return_value=False),
     ):
         result = ParallelWebSearchProvider().search("Parallel SDK", limit=27)
 
@@ -123,7 +123,7 @@ def test_search_serializes_v1_request_through_real_sdk(
                 "plugins.web.parallel.provider._get_sync_client",
                 return_value=client,
             ),
-            patch("tools.interrupt.is_interrupted", return_value=False),
+            patch("tools.context.is_interrupted", return_value=False),
         ):
             result = ParallelWebSearchProvider().search("migration contract", limit=7)
     finally:
@@ -172,7 +172,7 @@ async def test_extract_uses_v1_client_and_preserves_per_url_result_shapes(
             "plugins.web.parallel.provider._get_async_client",
             return_value=FakeAsyncClient(),
         ),
-        patch("tools.interrupt.is_interrupted", return_value=False),
+        patch("tools.context.is_interrupted", return_value=False),
     ):
         result = await ParallelWebSearchProvider().extract(urls)
 

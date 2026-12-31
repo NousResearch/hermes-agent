@@ -362,6 +362,12 @@ export const SETTINGS_MANIFEST = {
       'reasoningCollapsed',
       'collapseThinking'
     ),
+    turnWorkFold: redesignedAppearanceSetting(
+      'chat-display',
+      ['fold', 'worked for', 'work log', 'tool rows', 'narration', 'transcript'],
+      'turnWorkFold',
+      'turnWorkFold'
+    ),
     embeds: redesignedAppearanceSetting(
       'chat-display',
       ['external content', 'privacy', 'inline embeds', 'inline', 'embeds', 'link previews', 'links', 'previews'],
@@ -420,6 +426,15 @@ export const SETTINGS_MANIFEST = {
       keywords: ['devtools', 'developer tools', 'f12', 'inspector', 'debug'],
       available: () => NATIVE_CONTROL_OFFERED.disableF12($portalShell.get()),
       copy: t => ({ label: t.settings.config.disableF12Title, description: t.settings.config.disableF12Desc })
+    },
+    alwaysExternalLinks: {
+      subpage: 'desktop',
+      keywords: ['link', 'links', 'open', 'browser', 'default browser', 'system browser', 'in-app browser', 'web'],
+      available: () => NATIVE_CONTROL_OFFERED.alwaysExternalLinks($portalShell.get()),
+      copy: t => ({
+        label: t.settings.config.alwaysExternalLinksTitle,
+        description: t.settings.config.alwaysExternalLinksDesc
+      })
     },
     quickEntry: {
       subpage: 'desktop',

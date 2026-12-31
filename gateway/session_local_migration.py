@@ -16,6 +16,7 @@ from gateway.config import Platform
 from gateway.session import SessionEntry, SessionSource
 from gateway.session_contract import SessionRef
 from gateway.session_persistence import authority_persistence, owner_rule
+from hermes_cli.runtime_provider import is_foreign_provider_endpoint
 from persistence.core.errors import AuthorityRefusal, MUTATION_GUARD_REFUSALS
 from persistence.conversation.sessions import parse_model_config
 
@@ -139,6 +140,12 @@ def legacy_launch_params(row):
         # an endpoint left without a provider is a custom route, never one to pair with the
         # profile's provider.
         route.setdefault('provider', 'custom')
+    if route.get('provider', '').lower() == 'nous' and is_foreign_provider_endpoint('nous', route.get('base_url')):
+        # Copied from the pool row before a stored URL was checked. Only nous: other vendors' regional
+        # endpoints are registered as providers of their own (minimax and minimax-cn) and stay.
+        # Before the scheme test below, which raises on a saved URL that does not parse.
+        route.pop('base_url')
+        route.pop('api_mode', None)
     if (route.get('provider', 'custom') != 'custom'
             and urlsplit(route.get('base_url', '')).scheme not in ('', 'http', 'https')):
         # A provider's own pseudo-address (process://, moa://) is not an endpoint the session picked,
@@ -450,6 +457,9 @@ def adopt_legacy_session(authority, actor, row):
             # the policy, where every turn retries it until the cycle gives up.
             params.pop('provider', None)
             params.pop('base_url', None)
+            from hermes_cli.model_switch_providers import is_default_alias_model
+            if is_default_alias_model(config, params.get('model')):
+                params.pop('model')  # stamped by the profile's default alias: no pick
         else:
             # Another route than the profile's: its endpoint, wire mode, context pin and credential
             # (inline key, key_env pointer, api_key_from) stay with the profile, never paired with the
@@ -459,6 +469,10 @@ def adopt_legacy_session(authority, actor, row):
             config['model'] = {k: v for k, v in model_cfg.items() if k not in dropped}
             if saved['base_url']:
                 params['provider'] = _endpoint_owner(saved, config)
+    if not {'provider', 'base_url'} & set(params) and params.get('model') == _profile_default(model_cfg):
+        from hermes_cli.model_switch_providers import expand_default_alias
+        if expand_default_alias(config) is not config:
+            params.pop('model')  # the bare alias of the profile's default is no pick: the policy expands it
     policy = build_policy(params, config, private_secrets=private)
     if api_mode:
         config = json.loads(policy.config_json)

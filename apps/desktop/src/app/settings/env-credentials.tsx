@@ -10,7 +10,7 @@ import type { EnvVarInfo } from '@/types/hermes'
 
 import { asText, includesQuery, redactedValue, withoutKey } from './helpers'
 import { Pill } from './primitives'
-import { useSettingsRequestScope } from './profile-scope'
+import { useCredentialScope } from './profile-scope'
 import type { EnvRowProps } from './types'
 
 // Shared filter used by every credential surface (Providers + Keys pages):
@@ -52,7 +52,7 @@ export function useEnvCredentials(
   requestedProfile?: string,
   { onCredentialsChanged }: UseEnvCredentialsOptions = {}
 ): UseEnvCredentials {
-  const profile = useSettingsRequestScope(requestedProfile)
+  const profile = useCredentialScope(requestedProfile)
   const { t } = useI18n()
   const credentials = t.settings.credentials
   const toolsets = t.settings.toolsets

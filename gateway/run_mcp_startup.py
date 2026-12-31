@@ -2,7 +2,7 @@
 
 Discovery never holds up platforms or READY: a dead server takes its whole connect timeout. The
 profiles connect side by side, a few at a time, and an agent built before its own profile is done
-waits for that profile alone, however long it takes (``hermes_cli.mcp_startup.wait_for_boot_mcp_discovery``).
+waits for that profile alone, a few seconds at most (``hermes_cli.mcp_startup.wait_for_boot_mcp_discovery``).
 """
 
 from __future__ import annotations

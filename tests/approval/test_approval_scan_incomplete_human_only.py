@@ -33,7 +33,7 @@ PADDED_HARDLINE = [
     pytest.param(60, "if true; then reboot; fi", id="then-reboot"),
     pytest.param(70, "sudo reboot", id="sudo-reboot"),
     pytest.param(70, FORK_BOMB, id="fork-bomb"),
-    pytest.param(70, 'sh -c "mkfs.ext4 /dev/sda"', id="sh-c-mkfs"),
+    pytest.param(70, 'sh -c "mkfs.ext4 /dev/sda; reboot"', id="sh-c-reboot"),
     pytest.param(70, "bash -c 'rm -rf /'", id="bash-c-rm-root"),
 ]
 

@@ -8,7 +8,9 @@ account and, under ``auto``, mount the wrong engine.
 
 from __future__ import annotations
 
+import http.client
 import json
+import urllib.error
 
 import pytest
 
@@ -99,6 +101,92 @@ def test_session_mints_with_the_talked_to_profiles_key(client, monkeypatch):
 
 def test_session_route_rejects_an_unknown_engine(client):
     assert client.post("/api/audio/voice-live/session", json={"engine": "carrier-pigeon"}).status_code == 400
+
+
+def test_an_unreadable_vendor_answer_is_a_bad_gateway_not_a_bad_request(client, two_profiles, monkeypatch):
+    """Regression for #180657: a 200 whose body is not JSON raised JSONDecodeError, a ``ValueError``
+    the route answered 400 — blaming the renderer's request for the vendor's garbage. It is the
+    vendor's failure: 502, with the engine's own sentence."""
+    from speech.voice import grok_live
+
+    class _Unreadable:
+        def read(self, *_a):
+            return b"{bad"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+    monkeypatch.setattr(grok_live, "open_credentialed_url", lambda *a, **k: _Unreadable())
+
+    resp = client.post("/api/audio/voice-live/session?profile=b", json={"engine": "grok-live"})
+
+    assert resp.status_code == 502
+    assert resp.json()["detail"].startswith("xAI sent a response that is not readable JSON")
+
+
+class _DroppedConnection:
+    """A vendor connection that dies before the body is complete, or never answers at all."""
+
+    def __init__(self, exc):
+        self._exc = exc
+
+    def read(self, *_a):
+        raise self._exc
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+
+@pytest.fixture
+def minting_credentials(monkeypatch):
+    """Give the default profile a credential for the engines whose mint the route drives."""
+    from speech.voice import elevenlabs_live, gemini_live
+
+    monkeypatch.setattr(elevenlabs_live, "_api_key", lambda _s: "sk_eleven_test")
+    monkeypatch.setattr(gemini_live, "resolve_gemini_live_api_key", lambda _s=None: ("AIza-live-test", "GEMINI_API_KEY"))
+
+
+@pytest.mark.parametrize("engine, fault, says", [
+    # Closing before Content-Length makes the body read raise http.client.IncompleteRead (an
+    # HTTPException); a timeout or a reset socket is an OSError. Both used to escape as a 500.
+    ("elevenlabs-live", http.client.IncompleteRead(b"", 40), "Could not reach ElevenLabs"),
+    ("elevenlabs-live", TimeoutError("timed out"), "Could not reach ElevenLabs"),
+    ("elevenlabs-live", urllib.error.URLError(ConnectionResetError(104, "Connection reset")),
+     "Could not reach ElevenLabs"),
+    ("gemini-live", http.client.IncompleteRead(b"", 40), "Gemini Live API request failed"),
+    ("gemini-live", TimeoutError("timed out"), "Gemini Live API request failed"),
+])
+def test_a_dropped_vendor_connection_is_a_bad_gateway(client, two_profiles, minting_credentials, monkeypatch,
+                                                      engine, fault, says):
+    """Regression for #180657: a dropped or truncated vendor answer is the vendor's failure, so the
+    route answers 502 with the engine's sentence instead of letting the exception become a 500."""
+    from speech.voice import elevenlabs_live, gemini_live
+
+    for module in (elevenlabs_live, gemini_live):
+        monkeypatch.setattr(module, "open_credentialed_url", lambda *a, **k: _DroppedConnection(fault))
+
+    resp = client.post("/api/audio/voice-live/session", json={"engine": engine})
+
+    assert resp.status_code == 502
+    assert resp.json()["detail"].startswith(says)
+
+
+def test_a_dropped_gemini_models_answer_is_a_bad_gateway(client, two_profiles, minting_credentials, monkeypatch):
+    from speech.voice import gemini_live
+
+    monkeypatch.setattr(gemini_live, "open_credentialed_url",
+                        lambda *a, **k: _DroppedConnection(http.client.IncompleteRead(b"", 40)))
+
+    resp = client.get("/api/audio/voice-live/gemini/models")
+
+    assert resp.status_code == 502
+    assert resp.json()["detail"].startswith("Gemini Live API request failed")
 
 
 def test_release_route_runs_under_the_talked_to_profile(client, two_profiles, monkeypatch):

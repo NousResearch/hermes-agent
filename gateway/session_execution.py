@@ -67,6 +67,19 @@ def wait_for_mcp_servers(turn: Any) -> bool:
     return wait_for_boot_mcp_discovery(show, lambda: _stopped_before_build(turn))
 
 
+def coding_score_floor(agent: Any, turn_config: dict, policy: Any) -> Any:
+    """``openrouter.min_coding_score`` for a request made now. A local session's *turn_config* is the one it was
+    created with, so its profile's current file answers. An unreadable file keeps the value *agent* has (None: a
+    fresh agent, which takes *turn_config*'s)."""
+    set_at_start = cfg_get(turn_config, "openrouter", "min_coding_score")
+    if policy is None or policy.ignore_user_config:
+        return set_at_start
+    try:
+        return cfg_get(load_user_config_effective(fail_closed=True), "openrouter", "min_coding_score")
+    except (OSError, ValueError, TypeError, YAMLError):
+        return getattr(agent, "openrouter_min_coding_score", set_at_start)
+
+
 def _refresh_local_compaction(agent: Any) -> None:
     # Local sessions sign the cache with frozen launch config. A fresh agent reads the owning
     # profile's current compression settings; a reused one must see the same opt-out next turn.
@@ -246,6 +259,7 @@ class GatewaySessionAgentMixin:
             # Keep the persona even with minimal context: soul identity is one small file.
             load_soul_identity=not bool(policy and policy.ignore_rules),
             skip_memory=bool(policy and policy.ignore_rules),
+            skip_memory_prompt=bool(policy and policy.ignore_rules),
             pass_session_id=bool(policy and policy.pass_session_id),
             # A local session's frozen budget (`--run-budget` / its profile's agent.run_budget_seconds);
             # None leaves the agent reading the owner's config, as before.
@@ -325,6 +339,9 @@ class GatewaySessionAgentMixin:
                 self._release_evicted_agent(agent)
                 raise TurnAbandoned(ctx.session_key)
             logger.debug("Created new agent for session %s (sig=%s)", ctx.session_key, sig)
+        # Read every turn, onto the reused agent too: it is a request option, so an edit must not rebuild the
+        # agent (that would drop the cached prompt).
+        agent.openrouter_min_coding_score = coding_score_floor(agent, ctx.user_config, active_policy())
         # The chat's idle policy (a channel override, else the global key), read every turn: a cached
         # agent keeps whatever its build saw, and the background idle run reads this value.
         agent.compression_idle_compact_after_seconds = runner._idle_compact_after_for_source(ctx.source, ctx.user_config)

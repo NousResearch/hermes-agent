@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 from agent.redact import redact_sensitive_text
 from plugins.platforms.telegram.rich_code_regions import strip_code
+from plugins.platforms.telegram.telegram_chat_migration import sent_message_id
 from plugins.platforms.telegram.telegram_send_errors import SAME_REQUEST_ATTEMPTS, is_entity_parse_error
 from pm import install_hint
 
@@ -422,7 +423,7 @@ async def _send_telegram(token, chat_id, message, media_files=None, thread_id=No
         for chunk in chunks:
             last_msg = await _telegram_send_text_chunk(
                 bot, int_chat_id, chunk, send_parse_mode, _has_html, text_kwargs, outcome=outcome)
-            outcome.landed(getattr(last_msg, "message_id", None))
+            outcome.landed(sent_message_id(last_msg) if getattr(last_msg, "message_id", None) else None)
         if album := _telegram_album_paths(media_files, force_document, _tg_caption):
             result = await send_album_standalone(bot, extra or {}, chat_id, album, thread_id=thread_id, notify=notify)
             detail = result.raw_response or {}
@@ -458,7 +459,7 @@ async def _send_telegram(token, chat_id, message, media_files=None, thread_id=No
                 last_msg = _record_media_failure(e, media_path, warnings, last_msg)
         if last_msg is None:
             return {"error": _NO_DELIVERABLE, **({"warnings": warnings} if warnings else {})}
-        return _success(chat_id, warnings, **({"message_id": str(last_msg.message_id)}
+        return _success(chat_id, warnings, **({"message_id": sent_message_id(last_msg)}
                                               if last_msg.message_id is not None else {}),
                         **outcome.split_fields())
     except ImportError:

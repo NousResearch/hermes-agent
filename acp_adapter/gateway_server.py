@@ -25,6 +25,7 @@ import acp_adapter.history
 import acp_adapter.model_catalog
 import acp_adapter.modes
 import acp_adapter.permissions
+import acp_adapter.prompt_dispatch
 import acp_adapter.provenance
 from acp_adapter.gateway_reply import GatewayReplyMixin, _text
 from acp_adapter.session import _translate_acp_cwd, _normalize_cwd_for_compare
@@ -182,9 +183,12 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
 
     def on_connect(self, conn):
         self._conn = conn
-        add_observer = getattr(getattr(conn, "_conn", None), "add_observer", None)
+        connection = getattr(conn, "_conn", None)
+        add_observer = getattr(connection, "add_observer", None)
         if callable(add_observer):
             add_observer(self._observe_client_message)
+        # One malformed prompt block must not reject the whole session/prompt (#181008).
+        acp_adapter.prompt_dispatch.install_lenient_prompt_dispatch(connection)
 
     def _observe_client_message(self, event):
         """``initialize``'s raw capabilities (the SDK's typed model drops ``elicitation``)."""
@@ -1548,7 +1552,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         try:
             if 'edit' in prompt:
                 from acp_adapter.edit_approval import EditProposal, build_acp_edit_tool_call
-                tool_call = build_acp_edit_tool_call(EditProposal(**prompt['edit']))
+                tool_call = build_acp_edit_tool_call(EditProposal(**prompt['edit']), prompt.get('edit_changes') or ())
             else:
                 tool_call = _build_permission_tool_call(prompt.get('command', ''), prompt.get('description', ''))
             response = await self._ask_card(self._editor_id(session_id), tool_call, options)

@@ -17,6 +17,7 @@ from agent.stream_diag import turn_trace_await
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
 from gateway.config import Platform
+from gateway.reaction_notes import pending_reaction_note
 from gateway.run_topics import telegram_dm_io
 from gateway.turn_setup_io import run_store_setup
 from gateway.media_repair import repair_explicit_computer_use_media_paths
@@ -55,7 +56,7 @@ def _resolve_policy_agent_runtime(runner, policy, *, fallback=True, record_notic
     so tests that bind the method onto bare namespaces still reach it. ``record_notice=False``
     leaves the turn's one-shot fallback notice alone (see ``_resolve_session_agent_runtime``)."""
     from gateway.run import _runtime_agent_kwargs
-    from gateway.session_policy import route_launch_key
+    from gateway.session_policy import later_backups, route_launch_key
     from gateway.session_worker_construct import route_runtime
     from gateway.session_authorities import active_authority
     authority = active_authority(runner)
@@ -63,7 +64,7 @@ def _resolve_policy_agent_runtime(runner, policy, *, fallback=True, record_notic
     frozen, model = policy.effective(authority)
     provider = (frozen.get('model') or {}).get('provider')
     runtime, fallback_entry = route_runtime(policy, frozen, model, route_launch_key(authority, policy, frozen),
-                                            fallback=fallback)
+                                            fallback=fallback, backups=lambda: later_backups(authority, policy))
     if fallback_entry is not None:
         from hermes_cli.fallback_config import pre_agent_fallback_notice
         from agent.primary_auth_fallback import RUNTIME_KEY, set_pending_fallback, set_pending_primary_auth_failure
@@ -257,15 +258,18 @@ def _channel_override(runner, source):
     ) if cfg else None
 
 
-def _resolve_channel_runtime(runner, source, model, runtime_kwargs, keep_model=False) -> tuple[str, dict]:
-    from gateway.run import _resolve_runtime_agent_kwargs_for_provider
+def _resolve_channel_runtime(runner, source, model, runtime_kwargs, keep_model=False, resolve=None) -> tuple[str, dict]:
+    """The channel override laid over the default route. ``resolve`` looks up the override's provider: a turn
+    resolves its credentials, a bare /model reads its route from config (``configured_route``)."""
+    if resolve is None:
+        from gateway.run import _resolve_runtime_agent_kwargs_for_provider as resolve
 
     ch = _channel_override(runner, source)
     if ch:
         if ch.model and not (keep_model and not ch.provider):  # a fallback entry's model outranks a provider-less one
             model = ch.model
         if ch.provider:
-            runtime_kwargs = _resolve_runtime_agent_kwargs_for_provider(ch.provider, target_model=model or None)
+            runtime_kwargs = resolve(ch.provider, target_model=model or None)
             ch_runtime_model = runtime_kwargs.pop("model", None)
             # Adopt the provider's bundled model only when the override named none.
             if ch_runtime_model and not ch.model:
@@ -299,8 +303,9 @@ class GatewayTurnPrepareMixin:
         primary route, ``set_pending_fallback``) is one turn's one-shot slot, so such a lookup must neither
         clear a pending notice nor leave one of its own for the next turn to consume."""
         from gateway.run import (
-            _credential_pool_for_provider, _resolve_gateway_model, _resolve_runtime_agent_kwargs,
+            _credential_pool_for_provider, _load_gateway_config, _resolve_gateway_model, _resolve_runtime_agent_kwargs,
         )
+        from hermes_cli.model_switch_providers import default_alias_request
         from hermes_cli.runtime_provider import _get_model_config
         from gateway.session_policy import policy_for_source
         # Every exit path starts clean: a stale notice must never attach to another session's next
@@ -371,7 +376,11 @@ class GatewayTurnPrepareMixin:
             ch = _channel_override(self, source)
             target = (override or {}).get("model") or (ch.model if ch and not ch.provider else None)
             runtime_kwargs, model = _resolve_runtime_agent_kwargs(target) if target else _resolve_runtime_agent_kwargs(), target or model
-            primary_route = unavailable_override or {"provider": _get_model_config().get("provider"), "model": model}
+            alias = None if target else default_alias_request(_load_gateway_config())
+            primary_route = unavailable_override or {
+                "provider": (alias and alias["requested"]) or _get_model_config().get("provider"),
+                "model": alias["target_model"] if alias else model,
+                **({"base_url": alias.get("explicit_base_url")} if alias else {})}
         # Private notice metadata must never reach an ``AIAgent(**runtime_kwargs)`` spread; the turn
         # runner surfaces it through the agent's one-shot fallback notice (#74349).
         notice = runtime_kwargs.pop("_fallback_notice", None)
@@ -411,7 +420,7 @@ class GatewayTurnPrepareMixin:
         runtime = {
             k: runtime_kwargs.get(k) for k in (
                 "api_key", "base_url", "provider", "requested_provider", "api_mode", "command", "args",
-                "credential_pool", "max_tokens", "capabilities",
+                "credential_pool", "credential_source", "max_tokens", "capabilities",
             )
         }
         runtime["args"] = list(runtime["args"] or [])
@@ -1002,6 +1011,10 @@ class GatewayTurnPrepareMixin:
         message_text, persist_user_message, persist_user_timestamp = (
             self._hmwa_apply_message_timestamp(event, message_text)
         )
+
+        if persist_user_display_kind is None and not event.internal:
+            if _reaction_note := await pending_reaction_note(self, session_key, session_entry.session_id):
+                turn_sidecar_notes.append(_reaction_note)
 
         # Stage the notes (one-shot; consumed in run_sync) AFTER the early-out so an aborted turn
         # cannot leak them into the next turn.

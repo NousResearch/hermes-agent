@@ -22,6 +22,7 @@ from itertools import accumulate
 from pathlib import Path
 from typing import List, Tuple
 
+from agent.redaction.url_display import mask_url_credentials
 from tools.skills_guard_credentials import SKILL_ONLY_PATTERNS, code_views, raise_provider_key_reads
 from approval.threat_patterns import FORGET_RULES_RAW_RE, mask_negated_forget
 
@@ -1266,7 +1267,7 @@ def _one_line(text: object) -> str:
 
 def format_scan_report(result: ScanResult) -> str:
     """Compact multi-line report for CLI/chat display; findings sorted critical → low."""
-    lines = [f"Scan: {_one_line(result.skill_name)} ({_one_line(result.source)}/{result.trust_level})  "
+    lines = [f"Scan: {_one_line(result.skill_name)} ({_one_line(mask_url_credentials(result.source))}/{result.trust_level})  "
              f"Verdict: {result.verdict.upper()}"]
     if result.findings:
         for f in sorted(result.findings, key=lambda f: _SEVERITY_ORDER.get(f.severity, 4)):

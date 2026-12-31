@@ -88,12 +88,7 @@ async function bootHarness(portal: boolean) {
     () => layout.setFileBrowserOpen(false),
     () => layout.setFileBrowserOpen(true)
   )
-  tree.bindPaneVisibility(
-    'review',
-    review.$reviewOpen,
-    review.closeReview,
-    () => review.openReview()
-  )
+  tree.bindPaneVisibility('review', review.$reviewOpen, review.closeReview, () => review.openReview())
   tree.bindPaneVisibility(
     overview.OVERVIEW_PANE_ID,
     computed([overview.$overviewOpen, shell.$portalShell], (open, isPortal) => open && isPortal),
@@ -327,5 +322,92 @@ describe('Terminal deck and multi-zone presets (HADESK-461)', () => {
     expect(app.tree.isPaneVisible('terminal')).toBe(false)
     expect(app.rightSidebar.$terminalCollapsedRail.get()).toBe(false)
     expect(app.tree.$hiddenTreePanes.get().has('terminal')).toBe(true)
+  })
+})
+
+// #169656: every pick keeps the chat the user sees, whatever the layout's own active tab says.
+describe('picking a layout keeps the chat on screen', () => {
+  const LAPTOP = 'session-tile:laptop'
+  const PICKS = ['default', 'basic', 'focus', 'terminal-deck', 'quad']
+
+  /** "No Review": Focus, with Review opened over the chat and closed again, then saved. */
+  async function bootWithSaved() {
+    const app = await bootHarness(true)
+    const scope = await import('@/components/pane-shell/workspace-scope')
+    const { registry } = await import('@/contrib/registry')
+    registry.register({ area: 'panes', data: { placement: 'main' }, id: LAPTOP, render: () => null, title: 'Laptop' })
+    app.applyPreset('focus')
+    const main = app.model.findGroupOfPane(app.tree.$layoutTree.get()!, 'workspace')!
+    const behind = app.model.setActivePane(app.tree.$layoutTree.get()!, main.id, 'review')
+    app.presets.saveLayoutPresetTree('No Review', behind, ['review', 'terminal'])
+
+    const zone = (pane: string) => app.model.findGroupOfPane(app.tree.$layoutTree.get()!, pane)!
+    const seen = (pane: string) => app.tree.displayedPaneInGroup(zone(pane))
+
+    return { app, scope, seen, zone }
+  }
+
+  it.each([LAPTOP, 'workspace'])('through No Review and each built-in layout (%s)', async chat => {
+    const { app, scope, seen, zone } = await bootWithSaved()
+    const { group, split } = app.model
+
+    for (const start of [
+      group(['workspace', LAPTOP], { active: chat }),
+      split('row', [group(['workspace']), group([LAPTOP])])
+    ]) {
+      app.tree.$layoutTree.set(split('row', [group(['sessions']), start]))
+      app.tree.noteActiveTreeGroup(zone(chat).id)
+
+      for (const pick of PICKS.flatMap(id => ['user-no-review', id])) {
+        // TreeGroups of other zones write the same tab memory.
+        scope.rememberActivePane('sessions', 'sessions')
+        app.applyPreset(pick)
+        expect([pick, seen(chat)]).toEqual([pick, chat])
+      }
+    }
+  })
+
+  it('when a closed tool is the tab the chat stands in for', async () => {
+    const { app, scope, seen, zone } = await bootWithSaved()
+    const { group, split } = app.model
+
+    for (const pick of PICKS) {
+      app.review.closeReview()
+      const stack = group(['workspace', LAPTOP, 'review'], { active: 'review' })
+      scope.rememberActivePane('sessions', LAPTOP)
+      app.tree.$layoutTree.set(split('row', [group(['sessions']), stack]))
+      expect(seen(LAPTOP)).toBe(LAPTOP)
+      app.applyPreset(pick)
+      expect([pick, zone(LAPTOP).active]).toEqual([pick, LAPTOP])
+    }
+  })
+
+  it('but a tool the layout opens over the chat is in front, also after a pick in a narrow window', async () => {
+    const { app, zone } = await bootWithSaved()
+    const { registry } = await import('@/contrib/registry')
+    const { group } = app.model
+
+    registry.register({
+      area: 'panes',
+      data: { collapsible: true, placement: 'right' },
+      id: 'review',
+      render: () => null,
+      title: 'Review'
+    })
+    app.presets.saveLayoutPresetTree('Review first', group(['workspace', 'review'], { active: 'review' }))
+    app.tree.$layoutTree.set(group(['workspace', LAPTOP], { active: LAPTOP }))
+    vi.stubGlobal('matchMedia', (media: string) => ({
+      addEventListener: () => undefined,
+      matches: true,
+      media,
+      removeEventListener: () => undefined
+    }))
+
+    try {
+      app.applyPreset('user-review-first')
+      expect(zone('workspace').active).toBe('review')
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

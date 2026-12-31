@@ -128,14 +128,57 @@ def offer_model(ctx: "PluginContext", home: Path, model: str, provider: str, bas
             after = apply_main_model_assignment(before, result)
             _refuse_pinned(before if isinstance(before, dict) else {}, after, "model")
             _require_effective(after)
-            if _provider(before) != profile.name:  # an offer made again keeps the first record
-                _save_offers(config, {**_offers(config), ctx.plugin_id: {
-                    "provider": profile.name, "replaced": _route_of(before)}})
+            _record_offer(config, ctx.plugin_id, profile.name, shipped, after)
             _store(config, "model", after)
 
         edit_user_config("model", switch)
         reconcile_record()  # as every writer of the main model: a chat may be waiting for a provider
     return ModelRoute(result.target_provider, result.new_model, result.base_url or "")
+
+
+def _record_offer(config: dict[str, Any], key: str, provider: str, shipped: frozenset[str], after: Mapping[str, Any]) -> None:
+    """Record what *key* now offers and the route to bring back. That is never a route of the plugin's own: while
+    one is in use, the route recorded first stays."""
+    from hermes_cli.runtime_provider_custom import _get_named_custom_provider
+
+    offers = dict(_offers(config))
+    previous = offers.pop(key, None)
+    first = _replaced(previous)
+    # An endpoint the user configured under one of these names is theirs, not the plugin's.
+    own = frozenset(name for name in shipped | {_provider(previous)} - {""}
+                    if not _get_named_custom_provider(name, config=config, resolve_credentials=False))
+    if _provider(config.get("model")) in own:
+        route = first
+    else:  # this offer goes on top, so an offer stacked on the earlier one now rests on what that one replaced
+        _splice(offers, lambda block: _provider(block) in own, first)
+        route = _route_of(config.get("model"))
+    offers[key] = {"provider": provider, "default": after.get("default"), "base_url": after.get("base_url"),
+                   "names": sorted(shipped), "replaced": deepcopy(route)}
+    _save_offers(config, offers)
+
+
+def _replaced(record: object) -> dict[str, Any]:
+    route = record.get("replaced") if isinstance(record, dict) else None
+    return route if isinstance(route, dict) else {}
+
+
+def _names(record: object) -> frozenset[str]:
+    """Every name the offering plugin served, which discovery cannot ask once the plugin is off."""
+    names = record.get("names") if isinstance(record, dict) else None
+    return frozenset(name for name in (names if isinstance(names, list) else ()) if isinstance(name, str) and name)
+
+
+def _is_offered(block: object, record: object) -> bool:
+    """Whether *block* still is the route *record* offered. A record without a model or address matches any."""
+    return (isinstance(block, dict) and isinstance(record, dict) and _provider(block) == _provider(record) != ""
+            and all(block.get(name) == record[name] for name in ("default", "base_url") if name in record))
+
+
+def _splice(offers: Mapping[str, Any], leaves: Callable[[object], bool], route: Mapping[str, Any]) -> None:
+    """Put *route* in place of each replaced route that *leaves*, so no later restore brings that one back."""
+    for other in offers.values():
+        if isinstance(other, dict) and leaves(other.get("replaced")):
+            other["replaced"] = deepcopy(dict(route))
 
 
 def _require_effective(after: dict[str, Any]) -> None:
@@ -206,7 +249,7 @@ def _withdraw(key: str, names: frozenset[str]) -> None:
         record = _offers(load_config_readonly() or {}).get(key)
         if not names and record is None:
             return
-        names |= {_provider(record)} - {""}
+        names |= _names(record) | {_provider(record)} - {""}
         gone = frozenset(name for name in names if not _served(name))
         edit_user_config("model", lambda config: _undo(config, key, gone))
     except Exception:  # the plugin is already off; a failed restore must not report that it is not
@@ -228,17 +271,15 @@ def _undo(config: dict[str, Any], key: str, gone: frozenset[str]) -> bool:
     before = deepcopy(config)
     offers = dict(_offers(config))
     record = offers.pop(key, None)
-    offered = _provider(record)
-    replaced = record.get("replaced") if isinstance(record, dict) else None
-    route = replaced if isinstance(replaced, dict) else {}
+    route = _replaced(record)
+
+    def leaves(block: object) -> bool:  # a provider still served may hold the user's own choice since
+        return _provider(block) in gone or _is_offered(block, record)
+
     if record is not None:
-        # An offer made on top of this one must not bring this plugin's route back later.
-        for other in offers.values():
-            if isinstance(other, dict) and _provider(other.get("replaced")) == offered:
-                other["replaced"] = deepcopy(route)
+        _splice(offers, leaves, route)
         _save_offers(config, offers)
-    current = _provider(config.get("model"))
-    if current and (current == offered or current in gone):  # else the user switched away, and that choice stands
+    if leaves(config.get("model")):  # else the user switched away, and that choice stands
         after = _with_route(config.get("model"), route)
         if _unpinned(config["model"], after, "model"):
             _store(config, "model", after)

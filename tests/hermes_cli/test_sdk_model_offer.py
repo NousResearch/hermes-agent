@@ -54,6 +54,8 @@ class Route(ProviderProfile):
 
 register_provider(Route(name="kit-route", aliases=("kit",), env_vars=("KIT_ROUTE_KEY",),
                         base_url="http://127.0.0.1:4110/v1", fallback_models=("kit/auto",)))
+register_provider(Route(name="kit-other", env_vars=("KIT_ROUTE_KEY",),
+                        base_url="http://127.0.0.1:4111/v1", fallback_models=("kit/auto",)))
 """
 _API = """
 import json, os, threading, time
@@ -244,6 +246,71 @@ def test_a_later_plugins_record_never_brings_back_a_provider_that_is_gone(kit) -
     assert config["plugins"]["model_offers"] == {"later": {"provider": "later-route", "replaced": route}}
     rename_offer("later", "renamed")
     assert list(_config(kit.home)["plugins"]["model_offers"]) == ["renamed"]
+
+
+@in_process
+def test_a_second_provider_of_the_plugin_keeps_the_first_replaced_route(kit) -> None:
+    kit.offer()
+    assert kit.offer(provider="kit-other")[0] == "kit-other"
+    record = _config(kit.home)["plugins"]["model_offers"]["kit"]
+    assert (record["provider"], record["replaced"]["default"]) == ("kit-other", "mine")
+    # Picked in Hermes' own model menu: still a route of the plugin's.
+    _edit(kit.home, model={"provider": "kit-route", "default": "kit/fast"})
+    kit.offer(provider="kit-other")
+    plugins_cmd.cmd_disable("kit")
+    assert {**_config(kit.home)["model"], "openai_runtime": "auto"} == MINE
+
+
+@in_process
+@pytest.mark.parametrize("under", ["kit-route", "kit-other"])
+def test_offers_stacked_both_ways_leave_no_cycle(kit, under) -> None:
+    kit.offer()
+    config = _config(kit.home)
+    later = {"provider": "later-route", "default": "l"}
+    config["plugins"]["model_offers"]["later"] = {"provider": "later-route", "replaced": {"provider": under}}
+    _edit(kit.home, plugins=config["plugins"], model=dict(later))
+    kit.offer(provider="kit-other")
+    offers = _config(kit.home)["plugins"]["model_offers"]
+    assert offers["kit"]["replaced"] == later and offers["later"]["replaced"]["default"] == "mine"
+    plugins_cmd.cmd_disable("kit")
+    config = _config(kit.home)
+    assert config["model"] == later and config["plugins"]["model_offers"]["later"]["replaced"]["default"] == "mine"
+
+
+@in_process
+@pytest.mark.parametrize("change", [{"default": "x"}, {"base_url": "http://127.0.0.1:7777/v1"}, {}])
+def test_a_provider_still_served_is_restored_only_while_the_offer_is_selected(kit, change) -> None:
+    kit.offer(base_url=URL)
+    chosen = {**_config(kit.home)["model"], **change}
+    _edit(kit.home, model=dict(chosen), providers={"kit-route": {"base_url": chosen["base_url"], "models": ["x"]}})
+    plugins_cmd.cmd_disable("kit")
+    config = _config(kit.home)
+    assert config["model"] == (chosen if change else MINE) and "model_offers" not in config["plugins"]
+
+
+@in_process
+def test_an_endpoint_the_user_named_like_a_companion_is_restored(kit) -> None:
+    own = {"provider": "kit-other", "default": "x"}
+    _edit(kit.home, model=dict(own), providers={"kit-other": {"base_url": "http://10.0.0.5/v1", "models": ["x"]}})
+    kit.offer()
+    plugins_cmd.cmd_disable("kit")
+    assert _config(kit.home)["model"] == own
+
+
+@in_process
+@pytest.mark.parametrize("names", [None, "kit", 3, ["kit", 3, None]])
+def test_a_disable_seen_by_discovery_clears_pins_to_every_recorded_name(kit, names) -> None:
+    kit.offer()
+    plugins_config = _config(kit.home)["plugins"]
+    record = plugins_config["model_offers"]["kit"]
+    assert record["names"] == ["kit", "kit-other", "kit-route"]
+    if names is not None:  # a hand-edited value must not keep the route from being restored
+        record["names"] = names
+    _edit(kit.home, plugins=plugins_config, auxiliary={"vision": {"provider": "kit", "model": "kit/fast"}})
+    _hand_edit(kit)
+    config = _config(kit.home)
+    assert config["model"] == MINE
+    assert config["auxiliary"]["vision"]["provider"] == ("auto" if names is None or isinstance(names, list) else "kit")
 
 
 def test_refused_offers_change_nothing(kit, tmp_path, monkeypatch) -> None:

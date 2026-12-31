@@ -31,8 +31,10 @@ vi.mock('@/store/profile', async original => ({
 
 const row = (id: number, role: string, content: string) => ({ content, id, role, timestamp: id }) as SessionMessage
 
+const CHAT = [row(1, 'user', 'first'), row(2, 'assistant', 'one'), row(3, 'user', 'second'), row(4, 'assistant', 'two')]
+
 const stored: Record<string, SessionMessage[]> = {
-  chat: [row(1, 'user', 'first'), row(2, 'assistant', 'one'), row(3, 'user', 'second'), row(4, 'assistant', 'two')],
+  chat: CHAT,
   other: [row(9, 'user', 'elsewhere'), row(10, 'assistant', 'there')]
 }
 
@@ -115,6 +117,7 @@ async function openWithLines() {
 }
 
 beforeEach(() => {
+  stored.chat = [...CHAT]
   setSessions(['chat', 'other'].map(id => makeSessionInfo({ id, message_count: stored[id].length })))
   vi.mocked(getLatestSessionMessages).mockImplementation(
     async id => ({ messages: stored[id], session_id: id }) as Awaited<ReturnType<typeof getLatestSessionMessages>>
@@ -149,4 +152,32 @@ it('keeps them when a reconnect opens the chat again', async () => {
 
   await act(() => result.current.resumeSession('chat'))
   expect(texts()).toEqual(kept)
+})
+
+// While this window was elsewhere, another one worked in the chat. USAGE follows the first turn, REVIEW the second.
+it.each([
+  ['continued', [...CHAT, row(5, 'user', 'third'), row(6, 'assistant', 'three')], [...kept, 'third', 'three']],
+  ['undid the last turn', CHAT.slice(0, 2), ['first', 'one', USAGE]],
+  [
+    'edited the last prompt',
+    [...CHAT.slice(0, 2), row(5, 'user', 'more'), row(6, 'assistant', 'two')],
+    ['first', 'one', USAGE, 'more', 'two']
+  ],
+  [
+    'retried the last turn',
+    [...CHAT.slice(0, 3), row(6, 'assistant', 'another two')],
+    ['first', 'one', USAGE, 'second', 'another two']
+  ],
+  ['compacted it', [row(7, 'user', 'Summary of the chat'), row(8, 'assistant', 'ok')], ['Summary of the chat', 'ok']]
+])('keeps each line at its turn or drops it when another window %s', async (_what, history, expected) => {
+  const result = await openWithLines()
+  await act(() => result.current.resumeSession('other'))
+  stored.chat = history
+
+  await act(() => result.current.resumeSession('chat'))
+  expect(texts()).toEqual(expected)
+
+  await act(() => result.current.resumeSession('other'))
+  await act(() => result.current.resumeSession('chat'))
+  expect(texts()).toEqual(expected)
 })

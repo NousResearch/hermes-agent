@@ -8,8 +8,8 @@ import {
   chatMessageText,
   type GatewayEventPayload,
   isTurnPrompt,
+  keepNoticesOfUnchangedTurns,
   preserveLocalAssistantErrors,
-  preserveLocalSystemNotices,
   textPart,
   toChatMessages
 } from '@/lib/chat-messages'
@@ -223,7 +223,7 @@ export function reconcileDurableHistory(messages: ChatMessage[], previous: ChatM
   const reconciled = reconcileResumeMessages(messages, previous)
   const withPendingTurn = preserveLocalPendingTurnMessages(reconciled, previous)
 
-  return preserveLocalSystemNotices(preserveLocalAssistantErrors(withPendingTurn, previous), previous)
+  return keepNoticesOfUnchangedTurns(preserveLocalAssistantErrors(withPendingTurn, previous), previous)
 }
 
 export function reconcileResumeMessages(nextMessages: ChatMessage[], previousMessages: ChatMessage[]): ChatMessage[] {

@@ -987,6 +987,59 @@ export function preserveLocalSystemNotices(nextMessages: ChatMessage[], currentM
   return preserved.length === nextMessages.length ? nextMessages : preserved
 }
 
+/** The row of `messages` that is `rows[at]` in the same turn: same row and same text, answering the same prompt.
+ *  -1 when it is gone or changed, or when two rows could be it. */
+function sameTurnRowIndex(messages: ChatMessage[], rows: ChatMessage[], at: number): number {
+  const same = (a: ChatMessage | undefined, b: ChatMessage | undefined) =>
+    a === b ||
+    (a !== undefined &&
+      b !== undefined &&
+      a.role === b.role &&
+      chatMessageText(a).trim() === chatMessageText(b).trim() &&
+      (a.rowId === undefined || b.rowId === undefined || a.rowId === b.rowId))
+
+  const promptOf = (list: ChatMessage[], index: number) =>
+    list.slice(0, index + 1).findLast(message => message.role === 'user')
+
+  const prompt = promptOf(rows, at)
+
+  const found = messages.flatMap((message, index) =>
+    same(message, rows[at]) && same(promptOf(messages, index), prompt) ? [index] : []
+  )
+
+  return found.length === 1 ? found[0] : -1
+}
+
+/**
+ * The strict form of `preserveLocalSystemNotices`, for a history that may have changed while this window was not
+ * looking (a reopened chat, a reconnect): a notice stays directly after the row it followed. When that row is gone
+ * or changed (undo, edit, compaction) the notice goes with it, and it never moves below newer messages.
+ */
+export function keepNoticesOfUnchangedTurns(next: ChatMessage[], current: ChatMessage[]): ChatMessage[] {
+  const known = new Set(next.flatMap(message => [message.id, chatMessageText(message).trim()]))
+  const after = new Map<number, ChatMessage[]>()
+
+  current.forEach((message, index) => {
+    if (!isLocalSystemNotice(message) || known.has(message.id) || known.has(chatMessageText(message).trim())) {
+      return
+    }
+
+    const anchor = current.slice(0, index).findLastIndex(row => row.role !== 'system')
+    const first = current.find(row => row.role !== 'system')
+    // In front of every message: it stays there while the chat still starts with the same one.
+    const top = anchor < 0 && (first ? sameTurnRowIndex(next, current, current.indexOf(first)) === 0 : !next.length)
+    const at = anchor < 0 ? -1 : sameTurnRowIndex(next, current, anchor)
+
+    if (at >= 0 || top) {
+      after.set(at, [...(after.get(at) ?? []), message])
+    }
+  })
+
+  return after.size
+    ? [...(after.get(-1) ?? []), ...next.flatMap((message, index) => [message, ...(after.get(index) ?? [])])]
+    : next
+}
+
 export function branchGroupForUser(userMessage: ChatMessage): string {
   return `branch:${userMessage.id}`
 }

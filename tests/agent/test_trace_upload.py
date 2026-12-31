@@ -61,6 +61,23 @@ def test_converter_emits_tool_use_and_tool_result():
     assert "a.txt" in tr["content"]
 
 
+def test_converter_preserves_turn_times_and_falls_back_to_export_time():
+    messages = [
+        {"role": "user", "content": "start", "timestamp": 1704067200.125},
+        {"role": "assistant", "content": "done", "timestamp": 1704067265.875},
+        {"role": "user", "content": "again"},
+        {"role": "assistant", "content": "done", "timestamp": "invalid"},
+        {"role": "user", "content": "epoch", "timestamp": 0},
+    ]
+    rows = [json.loads(line) for line in build_trace_jsonl(messages, session_id="s1").splitlines()]
+    assert rows[0]["timestamp"] == "2024-01-01T00:00:00.125Z"
+    assert rows[1]["timestamp"] == "2024-01-01T00:01:05.875Z"
+    assert rows[2]["timestamp"] == rows[3]["timestamp"]
+    assert rows[2]["timestamp"].endswith("Z")
+    assert rows[4]["timestamp"] == "1970-01-01T00:00:00.000Z"
+    assert rows[4]["parentUuid"] == rows[3]["uuid"]
+
+
 def test_converter_redacts_secrets_by_default():
     msgs = [{"role": "user", "content": "key OPENAI_API_KEY=sk-abc123def456ghi789jklmno end"}]
     jsonl = build_trace_jsonl(msgs, session_id="s1", redact=True)

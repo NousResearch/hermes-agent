@@ -425,6 +425,58 @@ describe('reordering the redesign’s status bar', () => {
     ])
   })
 
+  // A wide workspace chip, an idle count without a box of its own, and two small chips, 9px apart.
+  const layOutWideRow = (order: string[]) => {
+    const widths: Record<string, number> = { 'approval-mode': 50, 'cache-hit-rate': 40, 'workspace-cwd': 200 }
+    const boxes = new Map<string, { left: number; width: number }>()
+    let end = -9
+
+    for (const id of order) {
+      const width = widths[id] ?? 0
+      boxes.set(id, { left: width ? end + 9 : end, width })
+      end = width ? end + 9 + width : end
+    }
+
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const { left, width } = boxes.get(this.dataset.statusItem ?? '') ?? { left: 1000, width: 0 }
+
+      return { bottom: 20, height: 20, left, right: left + width, toJSON: () => ({}), top: 0, width, x: left, y: 0 }
+    })
+    renderBar([CHIPS[0], { id: 'kanban:count', render: () => null }, ...CHIPS.slice(1)], ['kanban:count'])
+    $statusbarOrder.set(order)
+  }
+
+  const pressKeys = async (target: HTMLElement, ...keys: string[]) => {
+    for (const code of keys) {
+      fireEvent.keyDown(target, { code, key: code === 'Space' ? ' ' : code })
+      await settleMove()
+    }
+  }
+
+  it.each([
+    ['ArrowRight', ['workspace-cwd', 'kanban:count', 'cache-hit-rate', 'approval-mode'], ['cache-hit-rate', 'workspace-cwd', 'approval-mode']],
+    ['ArrowLeft', ['cache-hit-rate', 'kanban:count', 'workspace-cwd', 'approval-mode'], ['workspace-cwd', 'cache-hit-rate', 'approval-mode']]
+  ])('moves a much wider chip past the empty one with %s', async (arrow, before, after) => {
+    layOutWideRow(before)
+    await settleMove()
+    const workspace = chip('workspace-cwd')
+    workspace.focus()
+    await pressKeys(workspace, 'Space', arrow, 'Space')
+    expect(chipOrder().filter(id => id !== 'kanban:count').slice(0, 3)).toEqual(after)
+  })
+
+  it('keeps the gaps even while a chip moves left past the empty one', async () => {
+    layOutWideRow(['cache-hit-rate', 'kanban:count', 'workspace-cwd', 'approval-mode'])
+    await settleMove()
+    const approval = chip('approval-mode')
+    approval.focus()
+    await pressKeys(approval, 'Space', 'ArrowLeft', 'ArrowLeft')
+    // Both make room for the 50px chip and one 9px gap.
+    expect(chip('cache-hit-rate').style.transform).toContain('59px')
+    expect(chip('workspace-cwd').style.transform).toContain('59px')
+    await pressKeys(approval, 'Escape')
+  })
+
   it('keeps the update pills out of the sortable row', () => {
     renderBar()
 

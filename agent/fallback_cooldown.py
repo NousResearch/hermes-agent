@@ -3,6 +3,7 @@ fallback walk (chat_completion_helpers) and restore_primary_runtime (agent_runti
 import logging
 import math
 import time
+from typing import Any
 import hermes_time
 
 from agent.error_classifier import FailoverReason
@@ -185,3 +186,35 @@ def _is_entitlement_rejected(agent, provider: str, model: str) -> bool:
         return True
     from hermes_cli.model_normalize import normalize_model_for_provider
     return (provider, normalize_model_for_provider(model, provider)) in rejected
+
+
+def _fallback_context_allows_request(agent, fallback: dict[str, Any]) -> bool:
+    """Reject only a fallback proven too small for the assembled wire request."""
+    request_tokens = getattr(agent, "_active_request_tokens", None)
+    if not isinstance(request_tokens, int) or isinstance(request_tokens, bool) or request_tokens <= 0:
+        return True
+    model = str(fallback.get("model") or "").strip()
+    provider = str(fallback.get("provider") or "").strip()
+    if not model or not provider:
+        return True
+    try:
+        from agent.model_metadata import get_model_context_length
+
+        context_length = get_model_context_length(
+            model,
+            base_url=str(fallback.get("base_url") or ""),
+            provider=provider,
+            custom_providers=getattr(agent, "_custom_providers", None),
+        )
+    except Exception:
+        logger.debug("Fallback %s context lookup failed; leaving it eligible", model, exc_info=True)
+        return True
+    if not isinstance(context_length, int) or isinstance(context_length, bool) or context_length <= 0:
+        return True
+    if request_tokens < context_length:
+        return True
+    logger.warning(
+        "Skipping fallback %s (%s): current request is %d tokens, context is %d",
+        model, provider, request_tokens, context_length,
+    )
+    return False

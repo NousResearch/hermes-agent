@@ -410,9 +410,9 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         mutate the pool — a worker receipt's route check.
         """
         with self._lock:
-            rows = _serving(self._usable_rows(), endpoint_url)
-        return any(not claude_code_row_off(self.provider, entry)
-                   for entry in eligible_pool_entries(rows, model=model))
+            available = eligible_pool_entries(self._usable_rows(), model=model)
+            return any(not claude_code_row_off(self.provider, entry)
+                       for entry in _serving(available, endpoint_url))
 
     def lift_reopened_cooldowns(self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None) -> bool:
         """Clear cooldowns that have elapsed or (Codex) reopened early, then report availability (with ``endpoint_url``:

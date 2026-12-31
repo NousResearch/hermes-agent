@@ -12,8 +12,8 @@ The classes are deliberately narrow:
 
 Either way, re-running cannot double a tool side effect — unlike a generic failure
 retry (see PR #16512), which has to answer for one-shot dispatch accounting and mid-run
-side effects. Recurring jobs only: finite one-shots are pre-claimed by
-``claim_dispatch`` (at-most-times, #38758) and must not regain a consumed dispatch here.
+side effects. Recurring jobs only: a one-shot is pre-claimed by ``claim_dispatch``
+(at-most-times, #38758); ``cron/oneshot_retry.py`` decides whether it gets its dispatch back.
 
 Cowork v5.1231.0 (2026-11-10) widened the same idea to provider-side outages: "retry a run
 that fails on a server error from your provider or gateway, such as 500 or 529, before Claude
@@ -187,6 +187,9 @@ def _ladder_instant(job: dict[str, Any], natural_next: Optional[datetime],
 def will_retry(job: dict[str, Any]) -> bool:
     """True iff ``plan_retry`` will park a re-run for this flagged failure, so the scheduler
     may hold the interim notice. Called before ``mark_job_run``."""
+    from cron import oneshot_retry
+    if oneshot_retry.will_park(job):
+        return True
     repeat = job.get("repeat") or {}
     times = repeat.get("times")
     counted = 0 if is_retry_run(job) else 1  # a ladder re-run does not count (``ladder_rung``)

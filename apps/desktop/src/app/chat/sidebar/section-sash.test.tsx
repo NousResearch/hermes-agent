@@ -225,4 +225,22 @@ describe('SectionSash double-click', () => {
       cleanup()
     }
   })
+
+  it.each(['Delete', 'Backspace'])('has a keyboard twin: %s on a focused seam resets every section too', key => {
+    renderList()
+
+    for (const id of [SIDEBAR_PINNED_SECTION_ID, SIDEBAR_SESSIONS_SECTION_ID, SIDEBAR_BOTTOM_SECTION_ID]) {
+      setPaneHeightOverride(id, 200)
+    }
+
+    const sash = screen.getByRole('separator', { name: PINNED_LABEL })
+
+    expect(sash.getAttribute('aria-keyshortcuts')).toBe('Delete')
+
+    fireEvent.keyDown(sash, { key })
+
+    for (const id of [SIDEBAR_PINNED_SECTION_ID, SIDEBAR_SESSIONS_SECTION_ID, SIDEBAR_BOTTOM_SECTION_ID]) {
+      expect(override(id)).toBeUndefined()
+    }
+  })
 })

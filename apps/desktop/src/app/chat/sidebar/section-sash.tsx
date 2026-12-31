@@ -158,7 +158,23 @@ export function SectionSash({ containerRef, controls, edge, label }: SectionSash
     window.addEventListener('pointercancel', finish)
   }
 
+  const reset = () => {
+    for (const id of [SIDEBAR_PINNED_SECTION_ID, SIDEBAR_BOTTOM_SECTION_ID, SIDEBAR_SESSIONS_SECTION_ID]) {
+      setPaneHeightOverride(id, undefined)
+    }
+
+    requestAnimationFrame(refreshRange)
+  }
+
+  // Delete is double-click's keyboard twin, as on the redesigned Pinned divider.
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Delete' || event.key === 'Backspace') {
+      event.preventDefault()
+      reset()
+
+      return
+    }
+
     const toTarget = KEY_TARGETS[event.key]
     const container = containerRef.current
     const start = container && measure(container, seam)
@@ -174,14 +190,6 @@ export function SectionSash({ containerRef, controls, edge, label }: SectionSash
     requestAnimationFrame(refreshRange)
   }
 
-  const reset = () => {
-    for (const id of [SIDEBAR_PINNED_SECTION_ID, SIDEBAR_BOTTOM_SECTION_ID, SIDEBAR_SESSIONS_SECTION_ID]) {
-      setPaneHeightOverride(id, undefined)
-    }
-
-    requestAnimationFrame(refreshRange)
-  }
-
   return (
     // Zero-height in the flow so it never shifts the sections it sits between;
     // the hit area straddles the seam. Compact viewports flatten the sidebar
@@ -189,6 +197,7 @@ export function SectionSash({ containerRef, controls, edge, label }: SectionSash
     <div className="relative h-0 shrink-0 compact:hidden">
       <div
         aria-controls={controls}
+        aria-keyshortcuts="Delete"
         aria-label={label}
         aria-orientation="horizontal"
         aria-valuemax={range ? Math.round(range.max) : undefined}

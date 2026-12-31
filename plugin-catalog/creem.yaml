@@ -6,18 +6,20 @@ subdir: packages/integrations/hermes
 description: |-
   Run your CREEM store from Hermes: products, checkouts, customers and refunds. After installing, sign in under Connections.
 
-  You can also manage subscriptions, discounts, license keys and webhooks, and look up transactions. You don't need an API key: you sign in through your browser and pick the store, mode and permissions.
+  Just ask in chat. You can:
+  - See your revenue, transactions and subscriptions
+  - Create products and get checkout links to share
+  - Make discount codes
+  - Look up customers and check whether their subscription is active
+  - Change or cancel subscriptions
+  - Refund payments
+  - Manage license keys and webhooks
 
-  Disclosure: Live mode is preselected at sign-in, and live calls use real data and can move money, including refunds, plan changes and cancellations.
-  - Pick Test mode to try things out first.
-  - Hermes asks before each CREEM call and refuses it when nobody can answer. CREEM doesn't ask again.
-  - Approve execute one call at a time. Lookups and refunds share that tool, so approving it for the session or always lets later refunds run without asking.
-  - Customer and transaction data goes to your model provider.
-  - CREEM logs tool calls and usage analytics, including the short reason the assistant gives for a call.
-  - Hermes stores the sign-in tokens on your computer.
-  - CREEM serves the tools at run time, so the pinned commit doesn't cover them.
+  Try "How much revenue did I make this month?" or "Create a $29 monthly product and give me a checkout link."
 
-  Technical details: official CREEM MCP server at https://mcp.creem.io/mcp (Streamable HTTP, OAuth). Portable Agent Plugins v1 package (plugin.json + mcp.json), configuration only.
+  No API key needed. You sign in through your browser and choose the store, test or live mode, and what Hermes can access.
+
+  Uses the official CREEM MCP server: https://mcp.creem.io/mcp
 maintainer: CREEM
 tier: community
 category: tools

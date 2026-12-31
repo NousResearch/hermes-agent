@@ -102,6 +102,10 @@ export function zoneFrameStyle({
 }
 
 /** `zoneFrameStyle` for a mounted zone, which may be the one filling the work area. */
-export function useZoneFrameStyle({ activeId, minimized, ...input }: ZoneFrameStyleInput & Pick<ZoneFrameAttrsInput, 'activeId' | 'minimized'>) {
+export function useZoneFrameStyle({
+  activeId,
+  minimized,
+  ...input
+}: ZoneFrameStyleInput & Pick<ZoneFrameAttrsInput, 'activeId' | 'minimized'>) {
   return { ...zoneFrameStyle(input), ...useZoneExpansion(activeId, minimized).style }
 }

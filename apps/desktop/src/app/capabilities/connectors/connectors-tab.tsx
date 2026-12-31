@@ -283,7 +283,6 @@ export function ConnectorsTab({
           cards={cards}
           controller={mcp}
           hosted={hosted}
-          hostedFailed={hosted.phase === 'failed'}
           loading={hosted.phase === 'loading' || mcp.configLoading || providerApps.pending}
           notices={notices}
           offline={offline}

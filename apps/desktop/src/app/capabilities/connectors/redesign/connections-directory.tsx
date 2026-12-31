@@ -135,7 +135,7 @@ function sectionTitle(section: ConnectionCardSection, copy: ConnectionsCopy): st
   return section.id === 'other' ? copy.sections.other : copy.categories[section.id].name
 }
 
-function DirectorySkeleton() {
+export function DirectorySkeleton() {
   return (
     <div aria-busy="true" className="conn-sections">
       {[0, 1].map(section => (
@@ -163,6 +163,27 @@ function DirectorySkeleton() {
   )
 }
 
+type ConnectionsLoadErrorProps = Pick<ConnectionsDirectoryRedesignProps, 'offline' | 'onRetryHosted'>
+
+/** Apps could not be read: what happened, and the retry. Rows that did arrive stay below it. */
+export function ConnectionsLoadError({ offline = false, onRetryHosted }: ConnectionsLoadErrorProps) {
+  const copy = useConnectionsCopy()
+
+  return (
+    <div className="conn-banner conn-banner-error" role="alert">
+      <span className="conn-banner-text">
+        <strong>{offline ? copy.empty.offlineTitle : copy.errors.loadTitle}</strong>
+        <span>{offline ? copy.empty.offlineBody : copy.errors.loadBody}</span>
+      </span>
+      {onRetryHosted ? (
+        <button className="conn-retry" onClick={onRetryHosted} type="button">
+          {copy.errors.tryAgain}
+        </button>
+      ) : null}
+    </div>
+  )
+}
+
 type DirectoryEmptyProps = Pick<
   ConnectionsDirectoryRedesignProps,
   'addDisabled' | 'filter' | 'onAddServer' | 'onFilterChange' | 'phase'
@@ -172,12 +193,12 @@ type DirectoryEmptyProps = Pick<
 export function DirectoryEmpty({ addDisabled, filter, onAddServer, onFilterChange, phase }: DirectoryEmptyProps) {
   const copy = useConnectionsCopy()
 
-  if (!isConnectionsFilterActive(filter)) {
-    // The banner above says what failed and has the retry.
-    if (phase === 'failed') {
-      return null
-    }
+  // ConnectionsLoadError above says it. A search over half a list has not missed anything yet.
+  if (phase === 'failed') {
+    return null
+  }
 
+  if (!isConnectionsFilterActive(filter)) {
     if (phase === 'signedOut') {
       return (
         <PageCard className="conn-empty">
@@ -226,8 +247,9 @@ export interface ConnectionsDirectoryRedesignProps {
   cards: readonly ConnectorCardModel[]
   filter: ConnectionsFilterState
   hideHeader?: boolean
-  hostedFailed?: boolean
   loading?: boolean
+  /** No account app has arrived yet, so rows on the page come from elsewhere. */
+  loadingApps?: boolean
   mode: ConnectionInterfaceMode
   notices?: ReactNode
   offline?: boolean
@@ -252,8 +274,8 @@ export function ConnectionsDirectoryRedesign({
   cards,
   filter,
   hideHeader = false,
-  hostedFailed = false,
   loading = false,
+  loadingApps = false,
   mode,
   notices,
   offline = false,
@@ -294,19 +316,7 @@ export function ConnectionsDirectoryRedesign({
 
       {notices && !emptyAsksSignIn ? <div className="conn-notices">{notices}</div> : null}
 
-      {hostedFailed ? (
-        <div className="conn-banner conn-banner-error" role="alert">
-          <span className="conn-banner-text">
-            <strong>{offline ? copy.empty.offlineTitle : copy.errors.loadTitle}</strong>
-            <span>{offline ? copy.empty.offlineBody : copy.errors.loadBody}</span>
-          </span>
-          {onRetryHosted ? (
-            <button className="conn-retry" onClick={onRetryHosted} type="button">
-              {copy.errors.tryAgain}
-            </button>
-          ) : null}
-        </div>
-      ) : null}
+      {phase === 'failed' ? <ConnectionsLoadError offline={offline} onRetryHosted={onRetryHosted} /> : null}
 
       <PageStickyControls>
         <ConnectionsToolbar
@@ -372,6 +382,7 @@ export function ConnectionsDirectoryRedesign({
               </PageSection>
             )
           })}
+          {loadingApps ? <DirectorySkeleton /> : null}
         </div>
       )}
     </div>

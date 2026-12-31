@@ -276,7 +276,6 @@ describe('ConnectionsView directory', () => {
           {...baseViewProps({
             cards: [],
             hosted: hostedView({ phase }),
-            hostedFailed: phase === 'failed',
             offline,
             onAddServer: vi.fn(),
             onRetryHosted: vi.fn()
@@ -303,6 +302,28 @@ describe('ConnectionsView directory', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Work & productivity' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Clear all' })).toBeNull()
     expect(screen.getByText('No apps available yet')).toBeTruthy()
+  })
+
+  it.each([
+    [false, 'Connections could not load'],
+    [true, 'Hermes is offline']
+  ])('an open category whose last app leaves after a failed read (offline: %s) says so', (offline, title) => {
+    const onRetryHosted = vi.fn()
+
+    const page = (cards: readonly ConnectorCardModel[]) => (
+      <I18nProvider>
+        <ConnectionsView {...baseViewProps({ cards, hosted: hostedView({ phase: 'failed' }), offline, onRetryHosted })} />
+      </I18nProvider>
+    )
+
+    const view = render(page(DIRECTORY_CARDS))
+    fireEvent.click(within(sectionFor('Work & productivity')).getByRole('button', { name: 'See all 3' }))
+    view.rerender(page([FIGMA]))
+
+    expect(screen.getByRole('heading', { level: 1, name: 'Work & productivity' })).toBeTruthy()
+    expect(screen.getByText(title)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(onRetryHosted).toHaveBeenCalledOnce()
   })
 
   it('puts Engineering first in Advanced', () => {

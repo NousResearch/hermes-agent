@@ -667,6 +667,11 @@ export function ChatSidebar({
   )
 
   useEffect(() => {
+    // No chats listed: a launch still loading them, which says nothing about the saved order.
+    if (!unpinnedAgentSessions.length) {
+      return
+    }
+
     const next = resolveManualSessionOrderIds(
       unpinnedAgentSessions.map(s => s.id),
       agentOrderIds,

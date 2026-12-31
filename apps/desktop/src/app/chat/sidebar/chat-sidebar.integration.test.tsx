@@ -15,11 +15,15 @@ import {
   $sidebarHideMessaging,
   $sidebarMessagingOpenIds,
   $sidebarProjectFilter,
+  $sidebarSessionOrderIds,
+  $sidebarSessionOrderManual,
   $sidebarShowArchived,
   $sidebarStatusFilter,
   setSidebarAgentsGrouped,
   setSidebarGrouping,
-  setSidebarHideMessaging
+  setSidebarHideMessaging,
+  setSidebarSessionOrderIds,
+  setSidebarSessionOrderManual
 } from '@/store/layout'
 import { $activeGatewayProfile, $profiles, setShowAllProfiles } from '@/store/profile'
 import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
@@ -292,6 +296,28 @@ describe('ChatSidebar pinned empty state under filters', () => {
 
     expect(screen.queryByText('Shift-click a chat to pin')).toBeNull()
     expect(screen.getAllByText('No sessions match these filters')).toHaveLength(2)
+  })
+})
+
+describe('ChatSidebar dragged order', () => {
+  afterEach(() => {
+    cleanup()
+    setSidebarSessionOrderManual(false)
+    setSidebarSessionOrderIds([])
+    $sessions.set([])
+    $sessionsLoading.set(true)
+  })
+
+  it('keeps the saved order while a launch has no chats listed yet', () => {
+    $sessions.set([])
+    setSidebarSessionOrderIds(['tile-two', 'tile-one'])
+    setSidebarSessionOrderManual(true)
+
+    renderSidebar('/', 'chat')
+    act(() => $sessions.set(sessionRows))
+
+    expect($sidebarSessionOrderManual.get()).toBe(true)
+    expect($sidebarSessionOrderIds.get()).toEqual(['tile-two', 'tile-one'])
   })
 })
 

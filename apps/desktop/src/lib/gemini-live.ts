@@ -2,6 +2,7 @@ import type { OwnerScope } from '@/api/client'
 
 import { GeminiCaptionFilter } from './gemini-live-captions'
 import { base64FromBytes, bytesFromBase64, float32ToPcm16, resampleLinear } from './live-pcm'
+import { openVoiceMicrophone } from './voice-input-device'
 import {
   chunkForCommentary,
   greetingInstruction,
@@ -624,13 +625,11 @@ export class GeminiLiveSession implements VoiceLiveTransport {
   // ── Audio input ─────────────────────────────────────────────────────────────────────────────
 
   private async startMic(): Promise<void> {
-    this.micStream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        autoGainControl: true,
-        channelCount: 1,
-        echoCancellation: true,
-        noiseSuppression: true
-      }
+    this.micStream = await openVoiceMicrophone({
+      autoGainControl: true,
+      channelCount: 1,
+      echoCancellation: true,
+      noiseSuppression: true
     })
 
     // start() stops this stream; building the capture graph for a dead call is wasted work.

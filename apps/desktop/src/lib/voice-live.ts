@@ -9,6 +9,7 @@ import {
   resolveOwnerNow
 } from '@/api/client'
 import { hermesApi } from '@/hermes'
+import { openVoiceMicrophone } from '@/lib/voice-input-device'
 import { LiveCommentaryQueue } from '@/lib/voice-live-commentary'
 import { LiveUtteranceHold } from '@/lib/voice-live-utterance-hold'
 import { decodeServerEvent, encodeClientEvent, type LiveWireProtocol, parseWireProtocol } from '@/lib/voice-live-wire'
@@ -698,8 +699,10 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       }
     })
 
-    const microphone = await navigator.mediaDevices.getUserMedia({
-      audio: { autoGainControl: true, echoCancellation: true, noiseSuppression: true }
+    const microphone = await openVoiceMicrophone({
+      autoGainControl: true,
+      echoCancellation: true,
+      noiseSuppression: true
     })
 
     // A hangup during any await below already ran finish(): stop what arrived late, go no further.

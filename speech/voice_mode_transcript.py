@@ -28,15 +28,25 @@ WHISPER_HALLUCINATIONS = {
     "amara.org", "www.mooji.org", "ご視聴ありがとうございました",
 }
 
-# Repetitive hallucinations (e.g. "Thank you. Thank you. Thank you.")
-_HALLUCINATION_REPEAT_RE = re.compile(r'^(?:thank you|thanks|bye|you|ok|okay|the end|\.|\s|,|!)+$',
-                                      flags=re.IGNORECASE)
+# Nothing but fillers ("Thank you. Thank you."), the sign-off chats received for silence ("All right,
+# thank you so much. Bye. Bye."), or nothing but a sound caption ("**BEEP**", "[music]",
+# "==== Transcribed by ... ===="): marks nobody can say. "All right, thank you." and "Thank you very
+# much." are answers.
+# Shipped to the Desktop as a JS regex (speech/voice/client_config.py): keep the syntax common. A run
+# of marks is taken whole (the lookaheads), so a text has one reading and a mismatch is found in one pass.
+_HALLUCINATION_REPEAT_RE = re.compile(
+    r'^(?:thank you|thanks|bye|you|ok|okay|beep|the end|[.,!\s])+$'
+    r'|^(?:all ?right[\s.,!]+)?thank you so much(?:[\s.,!]+bye)+[\s.,!]*$'
+    r'|^(?:\*{1,3}(?!\*)[^*]+\*{1,3}(?!\*)|\[[^\[\]]+\]|\([^()]+\)|={2,}(?!=)[^=]+={2,}(?!=)|\u266a[^\u266a]*|\s)+$',
+    flags=re.IGNORECASE)
+# What may trail a known phrase without making it a different one (an emoji: "Thanks for watching 👍").
+_TRAILING_MARKS_RE = re.compile("[.!\\s\u2600-\u27bf\ufe0f\U0001f300-\U0001faff]+$")
 
 
 def is_whisper_hallucination(transcript: str) -> bool:
     """Check if a transcript is a known Whisper hallucination on silence."""
     cleaned = transcript.strip().lower()
-    return (not cleaned or cleaned.rstrip('.!') in WHISPER_HALLUCINATIONS
+    return (not cleaned or _TRAILING_MARKS_RE.sub("", cleaned) in WHISPER_HALLUCINATIONS
             or bool(_HALLUCINATION_REPEAT_RE.match(cleaned)))
 
 

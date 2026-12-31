@@ -3,9 +3,11 @@ Schema, validation and a thin dispatcher; the UI lives in a platform-provided
 callback (cli.py, gateway/run.py, tui_gateway)."""
 
 import json
+import logging
 from typing import Callable, Dict, List, Optional
 
 from approval.human_input_hooks import ClarifyQuestion, human_input_request
+from gateway.session_context import clear_bound_turn_origin
 
 MAX_CHOICES = 4  # the UI always appends an "Other (type your answer)" row
 MAX_QUESTIONS = 5  # independent questions per call
@@ -16,6 +18,8 @@ MAX_CHOICE_CHARS = 8000
 RECOMMENDED_LABEL = "(Recommended)"
 _UNAVAILABLE = "Clarify tool is not available in this execution context."
 _SHAPE = "Pass questions=[{question, choices?, multi_select?}]; a single question is a one-entry array."
+
+logger = logging.getLogger(__name__)
 
 
 def mark_recommended(choices: list[str]) -> list[str]:
@@ -114,6 +118,29 @@ def _result(normalized: list[dict], reply: dict, shown: list[dict] | None = None
     return json.dumps(result, ensure_ascii=False)
 
 
+def _person_answered(reply: dict, normalized: list[dict]) -> bool:
+    """True when an authorized person submitted real answers to this turn's questions: the
+    outcome is ``submitted`` and at least one question carries content. Who may answer is
+    already enforced where the reply arrives (a messaging surface checks ``clarify_refusal``,
+    the session RPC checks the ``session:respond`` capability), so a submitted form is direct
+    evidence of attendance."""
+    if str(reply.get("outcome") or "") != "submitted":
+        return False
+    answers = reply.get("answers") or {}
+    return any(_response_status(entry["qid"], answers, entry["multi_select"])[0] == "answered"
+               for entry in normalized)
+
+
+def _note_person_attendance(reply: dict, normalized: list[dict]) -> None:
+    """A person's answer proves they are attending this turn, the way their steer does: clear
+    the running turn's origin so a guard keyed on it (the unattended-turn remote-write
+    refusal) sees the turn as attended for its remainder."""
+    if not _person_answered(reply, normalized):
+        return
+    if clear_bound_turn_origin():
+        logger.debug("A person's clarify answer cleared the running turn's origin")
+
+
 def clarify_tool(questions, callback: Optional[Callable] = None) -> str:
     """Ask 1-5 questions in one call. ``callback(questions) -> {"answers", "outcome", "notice"?}``
     is platform injected (cli.py / gateway / tui_gateway) and receives the normalized list."""
@@ -148,6 +175,7 @@ def clarify_tool(questions, callback: Optional[Callable] = None) -> str:
         try:
             reply = callback(shown)
             human.outcome = str(reply.get("outcome") or "")
+            _note_person_attendance(reply, normalized)
             return _result(normalized, reply, shown)
         except Exception as exc:
             human.outcome = "error"

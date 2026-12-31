@@ -290,7 +290,8 @@ _NOTIFIER_BLIND_APPROVAL_PLATFORMS = frozenset({"webhook", "msgraph_webhook"})
 # background process's notification, an async delegation's result. A prompt in that chat may have
 # no one to answer it, so the turn resolves from ``approvals.unattended_mode`` like a webhook turn.
 # All three, or an unattended turn launders a refused write through a background process or a
-# delegation whose result turn would run it. A person's steer joining the turn clears its origin.
+# delegation whose result turn would run it. A person's steer or answered clarify joining the
+# turn clears its origin.
 _UNATTENDED_TURN_STARTERS = {"kanban_wake": "a Kanban notification",
                              "process_notification": "a background process notification",
                              "delegation_result": "a background delegation's result"}

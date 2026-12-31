@@ -211,6 +211,12 @@ class MessageEvent:
     # it could not download). Added when the turn's text is built, so it is never a prompt's answer,
     # steer text or a command argument, and an adapter picks ``message_type`` without it.
     attachment_note: Optional[str] = None
+    # What the sender typed, when ``text`` also holds something the adapter added (a file's contents, a
+    # replied-to file's note). None: ``text`` is what they typed.
+    typed_text: Optional[str] = None
+    # Whose file a ``media_urls`` entry is, by path: "quoted" (it hangs on the message replied to, or on
+    # the thread's first one) or "forwarded". A path not listed is the sender's own upload.
+    media_origin: dict[str, str] = field(default_factory=dict)
 
     # Process-local admission receipt, never routing metadata or execution acknowledgement.
     _gateway_accepted: bool = field(default=False, init=False, repr=False, compare=False)
@@ -261,6 +267,9 @@ class MessageEvent:
     _adapter_drains_after: bool = field(default=False, init=False, repr=False, compare=False)
     # Adapter tick owner for completion if setup ends before session resolution.
     _loop_session_id: Optional[str] = field(default=None, init=False, repr=False, compare=False)
+    # A tick of a /loop saved without a route: the operator set it in the CLI, so its skill command needs no
+    # permission from the chat's lists. An init field, so a copy keeps it.
+    _operator_loop: bool = field(default=False, kw_only=True, repr=False, compare=False)
     _claimed_owner: Optional[tuple[str, Any]] = field(default=None, init=False, repr=False, compare=False)
     _turn_marker_handoff: bool = field(default=False, init=False, repr=False, compare=False)
     _stop_revoked_confirm_keys: set[str] = field(default_factory=set, init=False, repr=False, compare=False)
@@ -448,6 +457,9 @@ class MessageEvent:
             self.media_filenames = pad(self) + pad(other)
         self.media_urls.extend(other.media_urls)
         self.media_types.extend(other.media_types)
+        self.media_origin.update(other.media_origin)
+        if self.typed_text is not None or other.typed_text is not None:
+            self.typed_text = None  # one message's words are not the merged text; Telegram joins both itself
 
     def _command_text(self) -> str:
         """Return the message text with leading Desktop attachment refs stripped.

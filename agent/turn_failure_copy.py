@@ -212,9 +212,25 @@ def is_max_iteration_handoff(result: Any) -> bool:
 TurnOutcome = Literal["interrupted", "budget_handoff", "unfinished", "complete"]
 
 
+# The key ``run_conversation`` stamps the verdict under, once, at the turn boundary
+# (``agent/conversation_loop.py``). It is a record for wire readers (SDK, plugins, JSON emitters);
+# in-process surfaces call ``classify_turn_outcome`` on the dict they hold, so a later
+# owner-applied flag (a gateway stop, settlement's ``failed`` stamp) is never shadowed by it.
+TURN_OUTCOME_KEY = "turn_outcome"
+
+
 def classify_turn_outcome(result: Any) -> TurnOutcome:
-    """How a ``run_conversation`` result ended. ``unfinished`` covers failed turns and cut-off ones, which
-    carry ``partial``/``error`` but no ``failed`` key (``partial_result``); no result at all is unfinished."""
+    """How a ``run_conversation`` result ended: the one turn-outcome owner. Every surface (gateway
+    settlement and receipts, API run/response/chat status, CLI exit codes and notify, goal judging)
+    projects this value through its own table instead of reading the flags itself.
+
+    ``unfinished`` covers failed turns and cut-off ones, which carry ``partial``/``error`` but no
+    ``failed`` key (``partial_result``); no result at all is unfinished.
+
+    Rule for an explicit ``failed=False`` next to ``error`` (a compression deferral, a soft partial):
+    the turn is ``unfinished``. ``failed`` answers "did the turn fault?" (retry/telemetry), which a
+    deferral may deny; the outcome answers "did the turn finish?", and a turn that carries an
+    ``error``, a ``partial`` or ``completed=False`` did not."""
     if not isinstance(result, dict):
         return "unfinished"
     if result.get("interrupted"):
@@ -224,6 +240,13 @@ def classify_turn_outcome(result: Any) -> TurnOutcome:
     if result.get("failed") or result.get("error") or result.get("partial") or result.get("completed") is False:
         return "unfinished"
     return "complete"
+
+
+def stamp_turn_outcome(result: Any) -> None:
+    """Record ``classify_turn_outcome`` on *result* under :data:`TURN_OUTCOME_KEY` (a no-op for a
+    non-dict). Called at the turn boundary, and again by any owner that rewrites the flags."""
+    if isinstance(result, dict):
+        result[TURN_OUTCOME_KEY] = classify_turn_outcome(result)
 
 
 def kept_answer_text(result: Any) -> bool:
@@ -239,6 +262,27 @@ def kept_answer_text(result: Any) -> bool:
         return bool(result["answer_kept"])
     error = str(result.get("error") or "")
     return bool((result.get("partial") or not result.get("failed")) and text.strip() != error.strip())
+
+
+# Hermes's own lines inside a streamed reply: the text around them is the model's.
+STREAM_RECONNECTING_NOTICE = "⚠ Connection dropped mid tool-call; reconnecting…"
+CODEX_RECONNECTING_NOTICE = "⚠ Connection dropped; reconnecting…"
+_STALLED_TOOL_NOTICE = ("⚠ Stream stalled mid tool-call ({names}); the action was not executed. "
+                        "Ask me to retry if you want to continue.")
+_STREAM_NOTICES_RE = re.compile(r"\s*(?:{}|{}|{})\s*".format(
+    re.escape(STREAM_RECONNECTING_NOTICE), re.escape(CODEX_RECONNECTING_NOTICE),
+    r"[^\n]*?".join(map(re.escape, _STALLED_TOOL_NOTICE.split("{names}")))))
+
+
+def stalled_tool_notice(names: list[str]) -> str:
+    """The line a reply gets when its stream died inside a tool call."""
+    more = f", +{len(names) - 3} more" if len(names) > 3 else ""
+    return _STALLED_TOOL_NOTICE.format(names=", ".join(names[:3]) + more)
+
+
+def without_stream_notices(text: str) -> str:
+    """*text* without the lines above, for a place where only the model's words may appear."""
+    return _STREAM_NOTICES_RE.sub("\n\n", text).strip() if _STREAM_NOTICES_RE.search(text) else text
 
 
 def is_goal_evidence_turn(result: Any) -> bool:
@@ -346,6 +390,23 @@ _AUTH_COPY: dict[str, str] = {
         "Settings → Providers, or run `hermes setup` in a terminal."
     ),
 }
+
+# ``--base-url`` alone on another host than the profile's provider: no saved key was sent. Never names the URL,
+# which can hold a token.
+TYPED_ENDPOINT_KEY_COPY = (
+    "The endpoint you gave with --base-url asks for a key, and none was sent: Hermes does not send a saved "
+    "key to a new address. Start again with --api-key <key>, or with --provider <name> to use that "
+    "provider's saved key (an xAI sign-in works only at xAI's own address)."
+)
+
+
+def typed_endpoint_needs_key(agent: Any) -> bool:
+    """Whether *agent* sent no key to an endpoint typed at launch without a provider."""
+    from gateway.session_policy import on_typed_endpoint, typed_launch_url
+    from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER
+
+    return bool(typed_launch_url()) and agent.api_key == NO_KEY_PLACEHOLDER and on_typed_endpoint(agent.base_url)
+
 
 CONTENT_POLICY_NEXT_STEPS = (
     "That message has been left out of this conversation, so you're not stuck — just ask "
@@ -691,6 +752,8 @@ def nonretryable_copy(
     if getattr(classified, "is_auth", False):
         from agent.error_surface import auth_kind
 
+        if typed_endpoint_needs_key(agent):
+            return f"{TYPED_ENDPOINT_KEY_COPY}\n\nProvider said: {summary}"
         template = _AUTH_COPY[auth_kind(str(provider or ""), agent)]
     else:
         template = _NONRETRYABLE_COPY.get(classified.reason.value, _NONRETRYABLE_DEFAULT_COPY)

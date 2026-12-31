@@ -133,6 +133,15 @@ export interface RoutinesCopy {
   deleted: (name: string) => string
   deleteFailed: (name: string) => string
   undoFailed: (name: string) => string
+  /** Routines the list cannot show: one agent’s, or a whole machine’s. */
+  missing: {
+    agent: (agent: string) => string
+    failed: (machine: string) => string
+    loading: (machine: string) => string
+    notConnected: (machine: string) => string
+    outdated: (machine: string) => string
+    signedOut: (machine: string) => string
+  }
   createTitle: string
   editTitle: (name: string) => string
   startFrom: string
@@ -289,6 +298,14 @@ const en: RoutinesCopy = {
   deleted: name => `${name} deleted.`,
   deleteFailed: name => `Couldn’t delete ${name}. It’s paused and still listed.`,
   undoFailed: name => `${name} is back, but couldn’t be resumed. It’s paused.`,
+  missing: {
+    agent: agent => `Couldn’t load the routines of ${agent}.`,
+    failed: machine => `Couldn’t load routines from ${machine}.`,
+    loading: machine => `Loading routines from ${machine}…`,
+    notConnected: machine => `${machine} isn’t connected, so its routines aren’t listed.`,
+    outdated: machine => `Couldn’t reach ${machine}. Its routines may be out of date.`,
+    signedOut: machine => `You’re signed out of ${machine}, so its routines aren’t listed.`
+  },
   createTitle: 'Create a new routine',
   editTitle: name => `Edit “${name}”`,
   startFrom: 'Start from',
@@ -440,6 +457,14 @@ const fr: RoutinesCopy = {
   deleted: name => `${name} supprimée.`,
   deleteFailed: name => `Impossible de supprimer ${name}. Elle est en pause et reste dans la liste.`,
   undoFailed: name => `${name} est revenue, mais n’a pas pu reprendre. Elle est en pause.`,
+  missing: {
+    agent: agent => `Impossible de charger les routines de ${agent}.`,
+    failed: machine => `Impossible de charger les routines de ${machine}.`,
+    loading: machine => `Chargement des routines de ${machine}…`,
+    notConnected: machine => `${machine} n’est pas connecté, ses routines ne sont donc pas affichées.`,
+    outdated: machine => `${machine} est injoignable. Ses routines ne sont peut-être pas à jour.`,
+    signedOut: machine => `Vous êtes déconnecté de ${machine}, ses routines ne sont donc pas affichées.`
+  },
   createTitle: 'Créer une routine',
   editTitle: name => `Modifier « ${name} »`,
   startFrom: 'Partir de',
@@ -591,6 +616,14 @@ const de: RoutinesCopy = {
   deleted: name => `${name} gelöscht.`,
   deleteFailed: name => `${name} konnte nicht gelöscht werden. Sie ist pausiert und bleibt in der Liste.`,
   undoFailed: name => `${name} ist zurück, konnte aber nicht fortgesetzt werden. Sie ist pausiert.`,
+  missing: {
+    agent: agent => `Die Routinen von ${agent} konnten nicht geladen werden.`,
+    failed: machine => `Die Routinen von ${machine} konnten nicht geladen werden.`,
+    loading: machine => `Routinen von ${machine} werden geladen …`,
+    notConnected: machine => `${machine} ist nicht verbunden, daher fehlen die Routinen von dort.`,
+    outdated: machine => `${machine} ist nicht erreichbar. Die Routinen von dort sind möglicherweise veraltet.`,
+    signedOut: machine => `Du bist bei ${machine} abgemeldet, daher fehlen die Routinen von dort.`
+  },
   createTitle: 'Neue Routine erstellen',
   editTitle: name => `„${name}“ bearbeiten`,
   startFrom: 'Beginnen mit',
@@ -742,6 +775,14 @@ const es: RoutinesCopy = {
   deleted: name => `${name} eliminada.`,
   deleteFailed: name => `No se pudo eliminar ${name}. Está en pausa y sigue en la lista.`,
   undoFailed: name => `${name} ha vuelto, pero no se pudo reanudar. Está en pausa.`,
+  missing: {
+    agent: agent => `No se pudieron cargar las rutinas de ${agent}.`,
+    failed: machine => `No se pudieron cargar las rutinas de ${machine}.`,
+    loading: machine => `Cargando las rutinas de ${machine}…`,
+    notConnected: machine => `${machine} no está conectado, por eso no aparecen sus rutinas.`,
+    outdated: machine => `No se pudo contactar con ${machine}. Sus rutinas pueden estar desactualizadas.`,
+    signedOut: machine => `Has cerrado sesión en ${machine}, por eso no aparecen sus rutinas.`
+  },
   createTitle: 'Crear una rutina',
   editTitle: name => `Editar «${name}»`,
   startFrom: 'Empezar desde',
@@ -893,6 +934,14 @@ const ja: RoutinesCopy = {
   deleted: name => `${name} を削除しました。`,
   deleteFailed: name => `${name} を削除できませんでした。一時停止したままリストに残っています。`,
   undoFailed: name => `${name} を元に戻しましたが、再開できませんでした。一時停止中です。`,
+  missing: {
+    agent: agent => `${agent} のルーティンを読み込めませんでした。`,
+    failed: machine => `${machine} のルーティンを読み込めませんでした。`,
+    loading: machine => `${machine} のルーティンを読み込んでいます…`,
+    notConnected: machine => `${machine} は接続されていないため、ルーティンは表示されていません。`,
+    outdated: machine => `${machine} に接続できません。ルーティンの情報が古い可能性があります。`,
+    signedOut: machine => `${machine} からサインアウトしているため、ルーティンは表示されていません。`
+  },
   createTitle: '新しいルーティンを作成',
   editTitle: name => `「${name}」を編集`,
   startFrom: '作成方法',
@@ -1044,6 +1093,14 @@ const zh: RoutinesCopy = {
   deleted: name => `已删除 ${name}。`,
   deleteFailed: name => `无法删除 ${name}。它已暂停，仍在列表中。`,
   undoFailed: name => `${name} 已恢复，但无法继续运行。它处于暂停状态。`,
+  missing: {
+    agent: agent => `无法加载 ${agent} 的例行任务。`,
+    failed: machine => `无法加载 ${machine} 上的例行任务。`,
+    loading: machine => `正在加载 ${machine} 上的例行任务…`,
+    notConnected: machine => `${machine} 未连接，因此未列出它的例行任务。`,
+    outdated: machine => `无法连接 ${machine}。它的例行任务可能不是最新的。`,
+    signedOut: machine => `你已退出 ${machine}，因此未列出它的例行任务。`
+  },
   createTitle: '新建例行任务',
   editTitle: name => `编辑“${name}”`,
   startFrom: '起点',
@@ -1195,6 +1252,14 @@ const zhHant: RoutinesCopy = {
   deleted: name => `已刪除 ${name}。`,
   deleteFailed: name => `無法刪除 ${name}。它已暫停，仍在清單中。`,
   undoFailed: name => `${name} 已復原，但無法繼續執行。它處於暫停狀態。`,
+  missing: {
+    agent: agent => `無法載入 ${agent} 的例行任務。`,
+    failed: machine => `無法載入 ${machine} 上的例行任務。`,
+    loading: machine => `正在載入 ${machine} 上的例行任務…`,
+    notConnected: machine => `${machine} 未連線，因此未列出它的例行任務。`,
+    outdated: machine => `無法連線至 ${machine}。它的例行任務可能不是最新的。`,
+    signedOut: machine => `你已登出 ${machine}，因此未列出它的例行任務。`
+  },
   createTitle: '建立例行任務',
   editTitle: name => `編輯「${name}」`,
   startFrom: '起點',
@@ -1364,6 +1429,14 @@ const ru: RoutinesCopy = {
   deleted: name => `${name}: удалено.`,
   deleteFailed: name => `Не удалось удалить ${name}. Задача приостановлена и осталась в списке.`,
   undoFailed: name => `${name}: задача восстановлена, но не возобновлена. Она приостановлена.`,
+  missing: {
+    agent: agent => `Не удалось загрузить задачи агента ${agent}.`,
+    failed: machine => `Не удалось загрузить задачи с ${machine}.`,
+    loading: machine => `Загрузка задач с ${machine}…`,
+    notConnected: machine => `${machine}: нет подключения, поэтому задачи не показаны.`,
+    outdated: machine => `${machine}: нет связи. Задачи могут быть устаревшими.`,
+    signedOut: machine => `${machine}: вы вышли из аккаунта, поэтому задачи не показаны.`
+  },
   createTitle: 'Новая регулярная задача',
   editTitle: name => `Изменить «${name}»`,
   startFrom: 'Начать с',
@@ -1515,6 +1588,14 @@ const ar: RoutinesCopy = {
   deleted: name => `حُذفت ${name}.`,
   deleteFailed: name => `تعذّر حذف ${name}. إنها متوقفة مؤقتًا وما زالت في القائمة.`,
   undoFailed: name => `عادت ${name}، لكن تعذّر استئنافها. إنها متوقفة مؤقتًا.`,
+  missing: {
+    agent: agent => `تعذّر تحميل مهام ${agent}.`,
+    failed: machine => `تعذّر تحميل المهام من ${machine}.`,
+    loading: machine => `جارٍ تحميل المهام من ${machine}…`,
+    notConnected: machine => `${machine} غير متصل، لذلك لا تظهر مهامه.`,
+    outdated: machine => `تعذّر الوصول إلى ${machine}. قد لا تكون مهامه محدّثة.`,
+    signedOut: machine => `سجّلت الخروج من ${machine}، لذلك لا تظهر مهامه.`
+  },
   createTitle: 'إنشاء مهمة روتينية',
   editTitle: name => `تعديل «${name}»`,
   startFrom: 'البدء من',

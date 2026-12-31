@@ -26,3 +26,14 @@ def with_missed_steer_note(text: Any, steer: Optional[str]) -> Any:
         return text
     note = missed_steer_note(steer)
     return f"{text}\n\n{note}" if isinstance(text, str) and text else note
+
+
+def without_missed_steer_note(text: Any, steer: Optional[str]) -> Any:
+    """Inverse of ``with_missed_steer_note``: the text a progress event carried before the note was appended, so a
+    one-line renderer can show the real reason and render the note itself from the typed field."""
+    if not steer or not isinstance(text, str):
+        return text
+    note = missed_steer_note(steer)
+    if text == note:
+        return ""
+    return text.removesuffix(f"\n\n{note}")

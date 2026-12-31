@@ -422,17 +422,17 @@ These are set automatically by the Docker terminal backend when `proxy.enabled: 
 | `SIGNAL_HOME_CHANNEL_NAME` | Display name for the Signal home channel |
 | `SIGNAL_IGNORE_STORIES` | Ignore Signal stories/status updates |
 | `SIGNAL_ALLOW_ALL_USERS` | Allow all Signal users without an allowlist |
-| `TWILIO_ACCOUNT_SID` | Twilio Account SID (shared with telephony skill) |
-| `TWILIO_AUTH_TOKEN` | Twilio Auth Token (shared with telephony skill; also used for webhook signature validation) |
-| `TWILIO_PHONE_NUMBER` | Twilio phone number in E.164 format (shared with telephony skill) |
-| `SMS_WEBHOOK_URL` | Public URL for Twilio signature validation — must match the webhook URL in Twilio Console (required) |
-| `SMS_WEBHOOK_PORT` | Webhook listener port for inbound SMS (default: `8080`) |
-| `SMS_WEBHOOK_HOST` | Webhook bind address (default: `127.0.0.1`) |
-| `SMS_INSECURE_NO_SIGNATURE` | Set to `true` to disable Twilio signature validation (local dev only — not for production) |
-| `SMS_ALLOWED_USERS` | Comma-separated E.164 phone numbers allowed to chat |
-| `SMS_ALLOW_ALL_USERS` | Allow all SMS senders without an allowlist |
-| `SMS_HOME_CHANNEL` | Phone number for cron job / notification delivery |
-| `SMS_HOME_CHANNEL_NAME` | Display name for the SMS home channel |
+| `TWILIO_ACCOUNT_SID` | SMS plugin: Twilio Account SID (shared with telephony skill) |
+| `TWILIO_AUTH_TOKEN` | SMS plugin: Twilio Auth Token (shared with telephony skill; also used for webhook signature validation) |
+| `TWILIO_PHONE_NUMBER` | SMS plugin: Twilio phone number in E.164 format (shared with telephony skill) |
+| `SMS_WEBHOOK_URL` | SMS plugin: Public URL for Twilio signature validation — must match the webhook URL in Twilio Console (required) |
+| `SMS_WEBHOOK_PORT` | SMS plugin: Webhook listener port for inbound SMS (default: `8080`) |
+| `SMS_WEBHOOK_HOST` | SMS plugin: Webhook bind address (default: `127.0.0.1`) |
+| `SMS_INSECURE_NO_SIGNATURE` | SMS plugin: Set to `true` to disable Twilio signature validation (local dev only — not for production) |
+| `SMS_ALLOWED_USERS` | SMS plugin: Comma-separated E.164 phone numbers allowed to chat |
+| `SMS_ALLOW_ALL_USERS` | SMS plugin: Allow all SMS senders without an allowlist |
+| `SMS_HOME_CHANNEL` | SMS plugin: Phone number for cron job / notification delivery |
+| `SMS_HOME_CHANNEL_NAME` | SMS plugin: Display name for the SMS home channel |
 | `EMAIL_ADDRESS` | Email address for the Email gateway adapter |
 | `EMAIL_PASSWORD` | Password or app password for the email account |
 | `EMAIL_IMAP_HOST` | IMAP hostname for the email adapter |
@@ -693,7 +693,7 @@ Connect Hermes to an IRC server. No external dependencies. See [the IRC messagin
 
 ### SimpleX
 
-Connect Hermes to a [SimpleX Chat](https://simplex.chat/) network via a local `simplex-chat` daemon. See [the SimpleX messaging guide](../user-guide/messaging/simplex.md).
+Connect Hermes to a [SimpleX Chat](https://simplex.chat/) network via a local `simplex-chat` daemon. Read by the `simplex` Hermes Labs plugin; see [SimpleX Chat](../user-guide/messaging/simplex.md).
 
 | Variable | Description |
 |----------|-------------|
@@ -753,6 +753,9 @@ The Microsoft Teams platform adapter (Bot Framework / Azure AD), distinct from t
 | `TEAMS_CLIENT_ID` | Azure AD application (Bot Framework) client ID. |
 | `TEAMS_CLIENT_SECRET` | Azure AD application client secret. |
 | `TEAMS_TENANT_ID` | Azure AD tenant ID hosting the bot application. |
+| `TEAMS_CLIENT_CERTIFICATE_PATH` | PEM or PFX certificate file used to download files; required for that from March 1, 2027. |
+| `TEAMS_CLIENT_CERTIFICATE_PASSWORD` | Password of that certificate file, when it has one. |
+| `TEAMS_MANAGED_IDENTITY_CLIENT_ID` | Managed identity to download files with, instead of a certificate. |
 | `TEAMS_HOST` | Webhook bind host (default: unset → dual-stack, all interfaces IPv4+IPv6). |
 | `TEAMS_PORT` | Webhook listen port (Bot Framework default: `3978`). |
 | `TEAMS_ALLOWED_USERS` | Comma-separated Teams user IDs / UPNs allowed to talk to the bot. |
@@ -761,6 +764,8 @@ The Microsoft Teams platform adapter (Bot Framework / Azure AD), distinct from t
 | `TEAMS_HOME_CHANNEL_NAME` | Display name for the Teams home channel. |
 
 ### Raft
+
+Read by the `raft` Hermes Labs plugin; see [Raft](../user-guide/messaging/raft.md).
 
 | Variable | Description |
 |----------|-------------|
@@ -917,6 +922,13 @@ Hermes sets these itself to carry state across a boundary where no `config.yaml`
 | `HERMES_SESSION_ID` | **Exported automatically into every tool subprocess** Hermes spawns (`terminal`, `execute_code`, persistent shell, Docker/Singularity backends, delegated subagent runs). Set by the agent to the current session ID; user scripts called from tools can read it to correlate their output, telemetry, or side effects with the originating Hermes session. **You should not set this manually** — overriding it from a parent shell only takes effect outside an agent run, and is overwritten the moment the agent starts a session. |
 | `AI_AGENT` | **Set to `hermes-agent` by the CLI and gateway entry points** (only when not already set by an outer harness), and exported into every terminal-tool shell — including remote backends (Docker, SSH, Modal, Daytona, Singularity, Vercel). The emerging cross-agent standard for child-process attribution — generic tooling (e.g. huggingface_hub's agent detection) reads it to know it runs under an AI agent. The value matches Hermes' id in the public agent-harness registry. Don't set manually. |
 | `HERMES_AGENT` | **Set to `true` by the CLI and gateway entry points** and exported into every terminal-tool shell so child processes can detect they run inside Hermes specifically. Don't set manually. |
+
+Agent shells have no terminal to type into, so there Hermes also sets `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR`,
+`GIT_TERMINAL_PROMPT=0` and `GCM_INTERACTIVE=Never`: a git command that would open an editor or ask for a password in the
+terminal fails at once with git's own message instead of hanging. A password helper you set yourself (`GIT_ASKPASS`)
+still runs and can wait for you. A do-nothing editor (`true` or `:`) you chose anywhere git looks
+(`core.editor`, `EDITOR`, `git -c core.editor=true`) keeps working, and an editor set on the command itself is used
+(`GIT_SEQUENCE_EDITOR='sed -i ...' git rebase -i HEAD~3`). Background processes started with a PTY keep your editor.
 
 Terminal session snapshots do not persist injected session/agent attribution
 variables. Hermes supplies the current values for each command; an export

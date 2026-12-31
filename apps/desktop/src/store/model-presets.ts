@@ -14,6 +14,7 @@ import {
 } from './composer-reasoning-effort'
 import { composerSpeed } from './composer-speed'
 import { notify, notifyError } from './notifications'
+import { openChatPickScope } from './open-chat-pick-scope'
 import {
   $activeSessionId,
   $currentFastMode,
@@ -24,6 +25,7 @@ import {
   setCurrentServiceTier
 } from './session'
 import { $sessionStates, sessionTileDelegate } from './session-states'
+import { trackChange } from './unanswered-changes'
 
 const STORAGE_KEY = 'hermes.desktop.model-presets'
 
@@ -122,6 +124,8 @@ const OPTIONS = {
 } as const
 
 interface OptionWrite {
+  /** Made in the menu for this chat alone, not beside its message box. */
+  chatOnly?: boolean
   failMessage: string
   /** False for a tile: it writes only its own chat, never the first tab's mirror or the pick for new chats. */
   primary?: boolean
@@ -177,17 +181,19 @@ async function writeOption(
     return
   }
 
-  const pick = primary ? option.pick.propose(picked) : undefined
+  const pick = primary ? option.pick.propose(picked, openChatPickScope(owner)) : undefined
   const edit = unanswered.add(`${ctx.scope ?? ''}::${sessionId}::${dimension}`, before, value)
 
   try {
     const word = option.word(value)
 
-    const reply = await ctx.request<{ status?: unknown; value?: unknown } | undefined>('config.set', {
+    const sent = ctx.request<{ status?: unknown; value?: unknown } | undefined>('config.set', {
       key: option.key,
       session_id: sessionId,
       value: word
     })
+
+    const reply = await trackChange(ctx.chatOnly ? 'reply' : 'message-box', sessionId, sent)
 
     if (reply?.status === 'deferred') {
       notify({

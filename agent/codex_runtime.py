@@ -15,17 +15,22 @@ from contextlib import suppress
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Protocol, runtime_checkable
 
+from agent import turn_tool_tally
+from agent.codex_headers import is_official_codex_base_url
 from agent.display import redact_tool_args_for_display
 from agent.provider_error_resets import responses_reset_fields
 from agent.reasoning_summaries import redact_reasoning_fields
 from agent.redact import redact_sensitive_text
 from agent.redact_phone_policy import redact_assistant_reply
-from agent.review_signals import restart_skill_review_count
+from agent.review_signals import restart_skill_review_count, reviews_due
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
+from agent.turn_failure_copy import CODEX_RECONNECTING_NOTICE
+from agent.usage_pricing import first_counted_usage
 from agent.transports.hermes_tools_mcp_server import HERMES_TOOLS_MCP_SERVER_NAME
 from agent.sdk_transform_bypass import bypass_sdk_request_transform
 from agent.stream_diag import api_timed_open, api_timing_mark, buffer_connect_exhausted_notice, note_first_output
 from agent.compaction.context_accounting import set_usage_anchor
+from hermes_constants import PARTIAL_STREAM_STUB_ID
 from persistence.workers.vocabulary import CODEX_THREAD_ID_MODEL_CONFIG_KEY
 
 logger = logging.getLogger(__name__)
@@ -828,6 +833,8 @@ def _persist_projected_messages(agent, turn, messages: list[dict[str, Any]]) -> 
     for projected_message in projected_messages:
         _redact_projected_assistant_row(projected_message)
         append_message(messages, projected_message)
+        if projected_message.get("role") == "assistant":
+            turn_tool_tally.count_issued(agent, projected_message)
     if getattr(agent, "_session_db", None) is None:
         return False
     flush_ok = False
@@ -857,10 +864,10 @@ def _finish_codex_turn(agent, turn, messages: list[dict[str, Any]], *, original_
     adjudicate = _measured_thread(turn) or getattr(turn, "context_window_exceeded", False) or confirmed_usage_less
     usage_result = _record_codex_app_server_usage(agent, turn, messages=messages, adjudicate=adjudicate)
     # Skill nudge check AFTER iters were incremented (same as chat_completions).
-    should_review_skills = (0 < agent._skill_nudge_interval <= agent._iters_since_skill
-                            and "skill_manage" in agent.valid_tool_names)
+    memory_due = should_review_memory  # by its own count; joining a skill review does not restart that
+    should_review_memory, should_review_skills = reviews_due(agent, messages, memory_due)
     if not turn.interrupted:  # an interrupted turn keeps its reviews due, as in turn_finalizer
-        if should_review_memory:
+        if memory_due:
             agent._turns_since_memory = 0
         if should_review_skills:
             restart_skill_review_count(agent)
@@ -1097,6 +1104,10 @@ class _CodexResponseAssembler:
         self.output_indexes, self.output_sequences = [], []
         self.text_deltas, self.commentary_text_deltas = [], []
         self.active_text_item_started = True
+        # Whether the latest answer text is still being written (a later part or message opens it again), and the
+        # answer text no done message item carries yet.
+        self.answer_open = False
+        self.unsettled_text: list[str] = []
         # pending_function_calls: announced-but-unconfirmed function calls keyed by item id. announced_output_order:
         # first-observed (sequence, output_index) per announced item id so a later .done keeps its announced position.
         self.pending_function_calls: dict[str, dict[str, Any]] = {}
@@ -1115,7 +1126,7 @@ class _CodexResponseAssembler:
             self._safe(self.on_reasoning_started, "on_reasoning_started")
         self.active_message_phase = _message_phase(item) if item_type == "message" else None
         if item_type == "message" and self.active_message_phase not in ("commentary", "analysis"):
-            self.saw_answer_item_added = True
+            self.saw_answer_item_added = self.answer_open = True
         if item_type == "message":
             self.active_text_item_started = False
         if self.active_message_phase == "commentary":
@@ -1157,12 +1168,18 @@ class _CodexResponseAssembler:
                     delta_text = f"\n\n{delta_text}"
                 self.active_text_item_started = True
             self.text_deltas.append(delta_text)
+            self.unsettled_text.append(delta_text)
+            self.answer_open = True
             if self.has_tool_calls:
                 return
             if not self.first_delta_fired:
                 self.first_delta_fired = True
                 self._safe(self.on_first_delta, "on_first_delta")
             self._safe(self.on_text_delta, "on_text_delta", delta_text)
+
+    def _on_text_done(self, event: Any, event_type: str) -> None:
+        phase = self.message_phases.get(str(_event_field(event, "item_id", "") or ""), self.active_message_phase)
+        self.answer_open = self.answer_open and phase in ("commentary", "analysis")
 
     def _on_refusal_delta(self, event: Any, event_type: str) -> None:
         # ``response.refusal.delta``: the model declined and streams its explanation on the refusal
@@ -1172,6 +1189,7 @@ class _CodexResponseAssembler:
         refusal_text = _event_field(event, "delta", "")
         if isinstance(refusal_text, str) and refusal_text:
             self.text_deltas.append(refusal_text)
+            self.unsettled_text.append(refusal_text)
 
     def _pending_function_key(self, item_id: str, output_index: Any) -> str | None:
         if item_id in self.pending_function_calls:
@@ -1220,6 +1238,9 @@ class _CodexResponseAssembler:
         if done_item is None:
             return
         self.output_items.append(done_item)
+        if _event_field(done_item, "type", "") == "message" and _message_phase(done_item) not in ("commentary", "analysis"):
+            self.answer_open = False
+            self.unsettled_text.clear()
         # Reuse the announced position when known (fresh tail sequence for unannounced items); the .done
         # event's own output_index wins over the announced one.
         done_id = str(_event_field(done_item, "id", ""))
@@ -1278,7 +1299,9 @@ class _CodexResponseAssembler:
         self.saw_terminal = True
         resp_obj = _event_field(event, "response")
         if resp_obj is not None:
-            self.terminal_usage, self.terminal_response_id = _event_field(resp_obj, "usage"), _event_field(resp_obj, "id")
+            # Some Responses-compatible servers put usage on the event itself, beside its ``response``.
+            self.terminal_usage = first_counted_usage(_event_field(resp_obj, "usage"), _event_field(event, "usage"))
+            self.terminal_response_id = _event_field(resp_obj, "id")
             self.terminal_service_tier = _event_field(resp_obj, "service_tier")
             rstatus = _event_field(resp_obj, "status")
             if isinstance(rstatus, str):
@@ -1297,7 +1320,7 @@ class _CodexResponseAssembler:
         "error": lambda self, event, event_type: _raise_stream_error(event),
         "response.output_item.added": _on_item_added, "response.output_item.done": _on_item_done,
         "response.completed": _on_terminal, "response.incomplete": _on_terminal, "response.failed": _on_terminal,
-        "response.refusal.delta": _on_refusal_delta,
+        "response.refusal.delta": _on_refusal_delta, "response.output_text.done": _on_text_done,
     }
     _FUZZY_HANDLERS = (
         (lambda t: "output_text.delta" in t, _on_text_delta), (lambda t: "function_call" in t, _on_function_call),
@@ -1331,10 +1354,19 @@ class _CodexResponseAssembler:
             indexed.sort(key=lambda entry: entry[1])
         return [entry[2] for entry in indexed]
 
+    def holds_answer(self) -> bool:
+        """Text of an announced answer arrived, and no client tool call whose loss a continuation would hide."""
+        return (self.saw_answer_item_added and bool(self.text_deltas) and not self.has_tool_calls
+                and not any(_event_field(item, "type", "") == "custom_tool_call" for item in self.output_items))
+
     def result(self) -> SimpleNamespace:
         # Successful completion orders all output, even when no calls remain pending.
         # Done items stay authoritative; only successful streams settle missing done events.
         output: list[Any] = self._settled_output() if self.saw_response_completed else list(self.output_items)
+        # An announced answer that neither finished nor reached a terminal frame stopped mid-sentence (#177437).
+        cut_answer = not self.saw_terminal and self.answer_open and self.holds_answer()
+        # Its text, when finished items before it keep it out of ``output``.
+        cut_text = "".join(self.unsettled_text) if cut_answer and output else ""
         # Plain text deltas with no output at all: synthesize one message item. Beside tool calls and commentary
         # items, only an ANNOUNCED answer message whose done event never came is recovered, or the text said around
         # a call is dropped from the turn (#143893); bare output_text beside commentary stays narration (length).
@@ -1356,12 +1388,14 @@ class _CodexResponseAssembler:
         return SimpleNamespace(
             output=output, output_text="".join(self.text_deltas), usage=self.terminal_usage, status=self.terminal_status,
             id=self.terminal_response_id, model=self.model, incomplete_details=self.terminal_incomplete_details,
-            error=self.terminal_error, service_tier=self.terminal_service_tier)
+            error=self.terminal_error, service_tier=self.terminal_service_tier,
+            cut_answer=cut_answer, cut_text=cut_text, saw_terminal=self.saw_terminal)
 
 
 def _consume_codex_event_stream(
     event_iter: Any, *, model: str, on_text_delta=None, on_reasoning_delta=None, on_commentary_message=None,
     on_first_delta=None, on_event=None, interrupt_check=None, abort_degenerate_args=False, on_reasoning_started=None,
+    ended_by_us: Callable[[], bool] | None = None,
 ) -> SimpleNamespace:
     """Consume a Codex Responses SSE stream into a Response-shaped ``SimpleNamespace`` (see
     :class:`_CodexResponseAssembler`; ``status`` is ``completed`` when the stream ended with content but no
@@ -1373,21 +1407,26 @@ def _consume_codex_event_stream(
     ``on_commentary_message`` once per completed ``phase=commentary`` message, before any following
     tool item; ``on_first_delta`` one-shot; ``on_event`` every event before any processing; ``interrupt_check()``
     True breaks the loop and may raise ``TimeoutError`` / ``InterruptedError`` for request retirement that
-    must not become a partial final response."""
+    must not become a partial final response; ``ended_by_us()``: a watchdog closed the silent connection, which
+    most servers' framing reports as a receive error, not as the end of the stream. Answer text is kept either way."""
     assembler = _CodexResponseAssembler(model=model, on_text_delta=on_text_delta, on_reasoning_delta=on_reasoning_delta,
                                         on_commentary_message=on_commentary_message, on_first_delta=on_first_delta)
     assembler.abort_degenerate_args = abort_degenerate_args
     assembler.on_reasoning_started = on_reasoning_started
-    for event in event_iter:
-        if on_event is not None:
-            try:
-                on_event(event)
-            except (TimeoutError, InterruptedError):
-                raise  # watchdog / cancellation control flow must propagate
-            except Exception:
-                logger.debug("Codex stream on_event hook raised", exc_info=True)
-        if (interrupt_check is not None and interrupt_check()) or assembler.feed(event):
-            break
+    try:
+        for event in event_iter:
+            if on_event is not None:
+                try:
+                    on_event(event)
+                except (TimeoutError, InterruptedError):
+                    raise  # watchdog / cancellation control flow must propagate
+                except Exception:
+                    logger.debug("Codex stream on_event hook raised", exc_info=True)
+            if (interrupt_check is not None and interrupt_check()) or assembler.feed(event):
+                break
+    except Exception:
+        if ended_by_us is None or not ended_by_us() or not assembler.holds_answer():
+            raise
     return assembler.result()
 
 
@@ -1413,6 +1452,26 @@ def _sanitize_consumer_codex_request(agent: Any, request: dict[str, Any]) -> dic
         logger.warning("Dropped unsupported prompt_cache_retention at consumer Codex wire boundary (model=%s, via %s).",
                        sanitized.get("model", getattr(agent, "model", "unknown")), ", ".join(dropped_from))
     return sanitized
+
+
+def _settle_unended_answer(agent: Any, final: Any, endpoint: str, *, killed: bool) -> None:
+    """Mark an answer that stopped mid-sentence for the turn loop to continue, like a dropped chat stream. The
+    text is already on screen, so it is never asked again from the start. It was cut when a watchdog ended the
+    silent stream (*killed*), or when the endpoint always sends a final event and did not: OpenAI's own, and any
+    seen sending one in this session. Any other endpoint may just end its answers this way, so the text stands."""
+    from hermes_cli.providers import is_official_openai_host
+    seen: set[str] = agent.__dict__.setdefault("_final_event_endpoints", set())
+    if final.saw_terminal:
+        seen.add(endpoint)
+    elif final.cut_answer and not agent._interrupt_requested:
+        if not (killed or endpoint in seen or is_official_openai_host(endpoint) or is_official_codex_base_url(endpoint)):
+            logger.warning("Codex Responses stream ended without marking the answer finished; "
+                           "delivering it as received. %s", agent._client_log_context())
+            return
+        final.id, final._clean_eof = PARTIAL_STREAM_STUB_ID, not killed
+        if final.cut_text:
+            final.output.append(SimpleNamespace(type="message", role="assistant", status="completed",
+                                                content=[SimpleNamespace(type="output_text", text=final.cut_text)]))
 
 
 def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta=None):
@@ -1504,6 +1563,9 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
         if not _request_is_current():
             raise TimeoutError("Codex Responses stream request retired before terminal response")
         return bool(agent._interrupt_requested)
+
+    def _killed() -> bool:
+        return watchdog_state is not None and watchdog_state.killed and not agent._interrupt_requested
 
     def _open_codex_stream(next_api_kwargs: dict[str, Any]):
         from agent.transports.codex_websocket import open_responses_stream
@@ -1659,7 +1721,9 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
                     on_first_delta=_live(on_first_delta) if on_first_delta is not None else None,
                     on_event=_fenced(_on_event), interrupt_check=_interrupt_or_superseded,
                     abort_degenerate_args=True, on_reasoning_started=_live(agent._fire_reasoning_started),
+                    ended_by_us=_killed,
                 )
+                _settle_unended_answer(agent, final, str(getattr(active_client, "base_url", "") or ""), killed=_killed())
             except transport_errors as exc:
                 if attempt >= max_stream_retries:
                     _log_failure(exc)
@@ -1672,7 +1736,7 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
                 if agent._codex_streamed_text_parts and _request_is_current() and _writer_is_current():
                     # The retry streams the reply again: mark that and forget the first copy, as chat completions does.
                     agent._codex_streamed_text_parts.clear()
-                    notice = "⚠ Connection dropped; reconnecting…\n\n" if agent._warning_presentation_enabled() else ""
+                    notice = f"{CODEX_RECONNECTING_NOTICE}\n\n" if agent._warning_presentation_enabled() else ""
                     agent._fire_stream_delta(f"\n\n{notice}")
                     agent._reset_stream_delivery_tracking()
                 if not intercepted_events:  # zero-event attempt: never resend a pathological payload silently

@@ -14,7 +14,6 @@ import {
 } from '@/lib/chat-messages'
 import { embeddedImageUrls, textWithoutEmbeddedImages } from '@/lib/embedded-images'
 import { parseErrorSurface } from '@/lib/error-surface'
-import { isMessagingSource, normalizeSessionSource } from '@/lib/session-source'
 import { isLiveTailReplyId } from '@/lib/spoken-reply'
 import { requestDesktopOnboardingForCredentialWarning } from '@/store/onboarding'
 import { reconcileRuntimeInfoPending } from '@/store/pending-submissions'
@@ -49,6 +48,7 @@ import {
   setWorkspaceCwdOwner,
   setYoloActive
 } from '@/store/session'
+import { isOtherCopy } from '@/store/session-copy'
 import {
   $removedSessionIds,
   captureSessionTombstoneGenerations,
@@ -79,6 +79,7 @@ import {
   replyAfterLastTool,
   settledReplyPastTool
 } from './committed-reply'
+import { listedSliceTarget } from './listed-rows'
 import { chatMessageArraysEquivalent, chatMessagesEquivalent } from './message-equivalence'
 import {
   isCommittedPrompt,
@@ -1672,73 +1673,6 @@ export function patchSessionWorkspace(sessionId: string, cwd: string | undefined
 
 export { sessionShouldHaveTranscript } from './transcript-expectation'
 
-export type ListedSessionSlice = 'cron' | 'messaging' | 'sessions'
-
-export function findListedSession(
-  storedSessionId: string
-): { session: SessionInfo; slice: ListedSessionSlice } | undefined {
-  const match = (session: SessionInfo) => sessionMatchesStoredId(session, storedSessionId)
-  const fromMessaging = $messagingSessions.get().find(match)
-
-  if (fromMessaging) {
-    return { session: fromMessaging, slice: 'messaging' }
-  }
-
-  const fromCron = $cronSessions.get().find(match)
-
-  if (fromCron) {
-    return { session: fromCron, slice: 'cron' }
-  }
-
-  const fromSessions = $sessions.get().find(match)
-
-  if (fromSessions) {
-    return { session: fromSessions, slice: 'sessions' }
-  }
-
-  return undefined
-}
-
-export function dropListedSession(storedSessionId: string): void {
-  const keep = (session: SessionInfo) => !sessionMatchesStoredId(session, storedSessionId)
-
-  setSessions(prev => prev.filter(keep))
-  setMessagingSessions(prev => prev.filter(keep))
-  setCronSessions(prev => prev.filter(keep))
-  setUnlistedSessionOwnerRows(prev => prev.filter(keep))
-}
-
-export function listedSliceTarget(session: SessionInfo): ListedSessionSlice {
-  return isMessagingSource(session.source)
-    ? 'messaging'
-    : normalizeSessionSource(session.source) === 'cron'
-      ? 'cron'
-      : 'sessions'
-}
-
-export function restoreListedSession(session: SessionInfo, slice?: ListedSessionSlice): void {
-  const target: ListedSessionSlice = slice ?? listedSliceTarget(session)
-
-  const prepend = (prev: SessionInfo[]) => [
-    session,
-    ...prev.filter(existing => !sessionMatchesStoredId(existing, session.id))
-  ]
-
-  if (target === 'messaging') {
-    setMessagingSessions(prepend)
-
-    return
-  }
-
-  if (target === 'cron') {
-    setCronSessions(prepend)
-
-    return
-  }
-
-  setSessions(prepend)
-}
-
 function upsertResolvedSession(
   session: SessionInfo,
   storedSessionId: string,
@@ -1765,7 +1699,6 @@ function upsertResolvedSession(
   // resume-by-id can open archived history, and a later request after a
   // settled rollback can publish normally.
   if (
-    session.archived ||
     identities.some(id => (id ? removed.has(id) : false)) ||
     tombstoneLifecycleChanged(tombstoneGenerationsAtRequestStart, identities)
   ) {
@@ -1774,15 +1707,18 @@ function upsertResolvedSession(
 
   const lineage = session._lineage_root_id ?? session.id
 
-  // A hidden row (canonical Bot Chat, room plumbing) is unlisted by design:
-  // inserting it into $sessions paints a sidebar row until the next refresh,
-  // and the keep-list then holds it there (#113273). Park it on the off-list
-  // owner atom the draft stubs ride — owner resolution still finds it via
-  // ownerLookupSessionRows, the sidebar never does.
-  if (session.hidden) {
+  // A hidden row (canonical Bot Chat, room plumbing) or an ARCHIVED row is
+  // unlisted by design: inserting either into $sessions paints a sidebar row
+  // until the next refresh, and the keep-list then holds it there (#113273).
+  // Park it on the off-list owner atom the draft stubs ride — owner resolution
+  // still finds it via ownerLookupSessionRows, the sidebar never does. The tab
+  // of an archived chat reads its title from here: no listed slice has it.
+  if (session.hidden || session.archived) {
     setUnlistedSessionOwnerRows(prev => [
       session,
-      ...prev.filter(existing => (existing._lineage_root_id ?? existing.id) !== lineage)
+      ...prev.filter(
+        existing => (existing._lineage_root_id ?? existing.id) !== lineage || isOtherCopy(existing, session)
+      )
     ])
 
     return
@@ -1791,6 +1727,10 @@ function upsertResolvedSession(
   const prepend = (prev: SessionInfo[]) => [
     session,
     ...prev.filter(existing => {
+      if (isOtherCopy(existing, session)) {
+        return true
+      }
+
       if (sessionMatchesStoredId(existing, storedSessionId)) {
         return false
       }
@@ -1877,15 +1817,18 @@ export async function probeStoredSession(
   const cached = cachedSessionRow(storedSessionId)
 
   if (ownerRoute) {
+    // The name its backend serves, which is the name the backend's own list rows carry.
     const scope = {
       connectionId: ownerRoute.connectionId,
       profile: ownerRoute.targetProfile || ownerRoute.profile
     }
 
+    const servedAs = normalizeProfileKey(scope.profile)
+
     const cachedOwnerMatches =
       cached &&
       cached.connection_id === ownerRoute.connectionId &&
-      (!cached.profile || normalizeProfileKey(cached.profile) === normalizeProfileKey(ownerRoute.profile))
+      (!cached.profile || normalizeProfileKey(cached.profile) === servedAs)
 
     if (cached && cachedOwnerMatches) {
       return { status: 'found', session: cached }
@@ -1893,7 +1836,7 @@ export async function probeStoredSession(
 
     try {
       const session = await getSession(storedSessionId, scope)
-      session.profile = normalizeProfileKey(ownerRoute.profile)
+      session.profile = servedAs
       session.connection_id = ownerRoute.connectionId
       upsertResolvedSession(session, storedSessionId, tombstoneGenerationsAtRequestStart)
 

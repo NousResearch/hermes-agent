@@ -1,7 +1,6 @@
 """Tool-call execution: sequential and concurrent dispatch, extracted from AIAgent.
 
-Functions take the parent ``AIAgent`` first; ``run_agent`` keeps thin wrappers and is
-reached lazily via ``_ra()`` so ``run_agent._set_interrupt`` patches still work. Every
+Functions take the parent ``AIAgent`` first; ``run_agent`` keeps thin wrappers. Every
 call's identity travels as a ``_ToolCallRef``; both executors end in the same
 observe → commit → project pipeline so the tool-result wire shape is produced once.
 """
@@ -35,6 +34,7 @@ from agent.display import (
 from agent.interrupt_control import (
     _REASON_USER_INTERRUPT, cancellation_cause, cancellation_metadata, inherit_pending_stop, interrupt_skip_wording,
 )
+from session_rules.tool_call_names import tool_call_name
 from session_rules.turns import coalesce_tool_call_id
 from agent.onboarding import observe_tool_result as observe_onboarding_result
 from agent import plugin_live_notes, session_worktrees
@@ -61,6 +61,7 @@ from tools.arg_coercion import coerce_tool_args
 from tools.connectors.dispatch_facts import DispatchFacts, collect_dispatch_facts
 from tools.connectors.effects import ApprovalSnapshot, approvals_checked, enforcing
 from tools.context import bound_call_abandoned, bound_tool_progress, hosted_tool_refusal, propagate_context_to_thread
+from tools.context import set_interrupt as _set_interrupt
 from tools.results import (
     result_environment,
     maybe_persist_tool_result,
@@ -89,10 +90,6 @@ logger = logging.getLogger(__name__)
 
 
 _pairing_tool_call_id = coalesce_tool_call_id  # canonical id used by the persisted assistant message
-
-
-def _tc_name(tool_call: Any) -> str:
-    return getattr(getattr(tool_call, "function", None), "name", "") or "tool"
 
 
 def _record_persisted_path_for_stub(agent, tool_call_id: str, function_result) -> None:
@@ -271,12 +268,6 @@ def _max_workers_for_tool_batch(runnable_calls) -> int:
     return min(len(runnable_calls), max_workers)
 
 
-def _ra():
-    """Lazy reference to ``run_agent`` so patches like ``run_agent._set_interrupt`` work."""
-    import run_agent
-    return run_agent
-
-
 _emit_terminal_post_tool_call = emit_terminal_post_tool_call
 
 
@@ -351,7 +342,7 @@ def _append_skipped_tool_results(
     append and returns False on the first failed flush when ``stop_on_flush_failure``."""
     from agent.terminal_approval_batch import claim_skipped_post
     for tc in tool_calls:
-        name = _tc_name(tc)
+        name = tool_call_name(tc) or "tool"
         result = content.replace("{name}", name)
         messages.append(tag_turn_row(make_tool_result_message(name, result, _pairing_tool_call_id(tc), effect_disposition="none")))
         if emit_cancelled_hook and claim_skipped_post(tc):
@@ -569,18 +560,14 @@ def _registered_tool_worker(agent):
         with agent._tool_worker_threads_lock:
             agent._tool_worker_threads.discard(tid)
         with contextlib.suppress(Exception):
-            _ra()._set_interrupt(False, tid)
+            _set_interrupt(False, tid)
 
 
-_NO_REASON = object()
-
-
-def _interrupt_worker_tids(agent, tids, *, reason=_NO_REASON) -> None:
-    """Raise the interrupt bit on each worker tid (best-effort, via ``run_agent``)."""
-    kwargs = {} if reason is _NO_REASON else {"reason": reason}
+def _interrupt_worker_tids(agent, tids, *, reason: Optional[str] = None) -> None:
+    """Raise the interrupt bit on each worker tid (best-effort)."""
     for tid in tids:
         with contextlib.suppress(Exception):
-            _ra()._set_interrupt(True, tid, **kwargs)
+            _set_interrupt(True, tid, reason=reason)
 
 
 def _set_worker_activity_callback(agent) -> None:

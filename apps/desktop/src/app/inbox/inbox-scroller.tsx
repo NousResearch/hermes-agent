@@ -1,47 +1,51 @@
-import { type ReactNode, useLayoutEffect, useRef } from 'react'
+import { type ReactNode, useContext, useLayoutEffect, useRef } from 'react'
 
 import { lastInputModality } from '@/lib/input-modality'
 
-/** Where the list was left: the first result on screen and those under it, and how far that first
- *  one stood from the top edge. Row keys name the machine and the agent, so another agent's or
- *  machine's list matches none of them and starts at the top. */
-let place: null | { keys: string[]; offset: number } = null
-let openedKey: null | string = null
+import { RouteTileContext } from '../overlays/overlay-view'
 
-/** Remember the result being opened, so coming back by keyboard lands on it. */
-export function rememberOpenedResult(key: string): void {
-  openedKey = key
+/** How a list was left: the first result on screen and those under it (none at the top), how far
+ *  that first one stood from the top edge, and the result on screen that had the focus. Row keys
+ *  name the machine and the agent, so another agent's or machine's list matches none of them and
+ *  starts at the top. */
+interface Place {
+  focused?: string
+  keys: string[]
+  offset: number
 }
+
+/** The page and an Inbox in a split (`RouteTileContext`) each keep their own. */
+const places = new Map<boolean, Place>()
 
 const rowsOf = (scroller: HTMLElement) => [...scroller.querySelectorAll<HTMLElement>('[data-inbox-key]')]
-const topIn = (scroller: HTMLElement, row: HTMLElement) =>
-  row.getBoundingClientRect().top - scroller.getBoundingClientRect().top
 
-function savePlace(scroller: HTMLElement): void {
-  const rows = rowsOf(scroller)
-  const first = rows.findIndex(row => row.getBoundingClientRect().bottom > scroller.getBoundingClientRect().top)
+function readPlace(scroller: HTMLElement): Place {
+  const box = scroller.getBoundingClientRect()
+  const rows = rowsOf(scroller).filter(row => row.getBoundingClientRect().bottom > box.top)
 
-  // At the top, stay at the top: results that arrive meanwhile belong on screen.
-  place =
-    scroller.scrollTop > 0 && first !== -1
-      ? { keys: rows.slice(first).map(row => row.dataset.inboxKey!), offset: topIn(scroller, rows[first]) }
-      : null
+  // Opening a result leaves the focus on its row. Scrolled out of sight, it is not where you were.
+  const focused = rows.find(row => row.matches(':focus-within') && row.getBoundingClientRect().top < box.bottom)
+
+  return {
+    focused: focused?.dataset.inboxKey,
+    // At the top, stay at the top: results that arrive meanwhile belong on screen.
+    keys: scroller.scrollTop > 0 ? rows.map(row => row.dataset.inboxKey!) : [],
+    offset: rows.length ? rows[0].getBoundingClientRect().top - box.top : 0
+  }
 }
 
-function restorePlace(scroller: HTMLElement): void {
+function restorePlace(scroller: HTMLElement, place: Place): void {
   const rows = new Map(rowsOf(scroller).map(row => [row.dataset.inboxKey, row]))
-  const anchor = rows.get(place?.keys.find(key => rows.has(key)))
+  const anchor = rows.get(place.keys.find(key => rows.has(key)))
+  const focused = place.focused === undefined ? undefined : rows.get(place.focused)
 
-  if (place && anchor) {
-    scroller.scrollTop += topIn(scroller, anchor) - place.offset
+  if (anchor) {
+    scroller.scrollTop += anchor.getBoundingClientRect().top - scroller.getBoundingClientRect().top - place.offset
   }
 
-  const opened = openedKey === null ? undefined : rows.get(openedKey)
-  openedKey = null
-
-  if (opened && lastInputModality() === 'keyboard') {
-    opened.querySelector('button')?.focus({ preventScroll: true })
-    opened.scrollIntoView({ block: 'nearest' })
+  if (focused && lastInputModality() === 'keyboard') {
+    focused.querySelector('button')?.focus({ preventScroll: true })
+    focused.scrollIntoView({ block: 'nearest' })
   }
 }
 
@@ -49,13 +53,18 @@ function restorePlace(scroller: HTMLElement): void {
  *  life, anchored on a row: results that arrive above it do not move what you were reading. */
 export function InboxScroller({ children }: { children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null)
+  const inSplit = useContext(RouteTileContext)
 
   useLayoutEffect(() => {
     const scroller = ref.current!
-    restorePlace(scroller)
+    const place = places.get(inSplit)
 
-    return () => savePlace(scroller)
-  }, [])
+    if (place) {
+      restorePlace(scroller, place)
+    }
+
+    return () => void places.set(inSplit, readPlace(scroller))
+  }, [inSplit])
 
   return (
     <div className="h-full overflow-y-auto [scrollbar-gutter:stable]" ref={ref}>

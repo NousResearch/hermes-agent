@@ -57,8 +57,11 @@ export function agentMemberName(
   const at = saved.lastIndexOf(MACHINE_SEPARATOR)
   const machine = at < 0 ? '' : saved.slice(at + MACHINE_SEPARATOR.length)
 
-  // An agent nobody named reads as its computer here: its saved label says more.
-  return !machine ? name : name.toLowerCase() === machine.toLowerCase() ? saved : name + MACHINE_SEPARATOR + machine
+  if (!machine) {return name}
+  // An agent nobody named reads as its computer here, by the name that has now or had then: its saved label says more.
+  const computers = [machine, agent?.connectionLabel?.trim()].map(label => label?.toLowerCase())
+
+  return computers.includes(name.toLowerCase()) ? saved : name + MACHINE_SEPARATOR + machine
 }
 
 /** A seat as the room draws it. Only for showing: requests carry the seat as the gateway saved it. */

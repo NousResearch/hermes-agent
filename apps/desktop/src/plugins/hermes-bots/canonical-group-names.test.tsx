@@ -125,3 +125,12 @@ it('puts the handle before the machine of an agent elsewhere', () => {
   const { result } = renderHook(() => useShownMembers('local', twins))
   expect(result.current.map(member => member.display_name)).toEqual(['Priya (@atlas) · Studio', 'priya (@visitor) · Studio'])
 })
+
+it('keeps the saved label of an unnamed agent whose computer was renamed', () => {
+  const seat = [peer('atlas', 'studio', 'Hermes · Studio')]
+  const { result } = renderHook(() => useShownMembers('local', seat))
+  expect(result.current[0].display_name).toBe('Priya · Studio')
+  // Without a title of its own the agent list shows it by its computer, now called Attic.
+  act(() => { $lastRoster.set([{ ...roster[2], ...titled('default', ''), connectionLabel: 'Attic' }]) })
+  expect(result.current[0].display_name).toBe('Hermes · Studio')
+})

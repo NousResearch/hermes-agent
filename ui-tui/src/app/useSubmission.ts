@@ -440,7 +440,14 @@ export function useSubmission(opts: UseSubmissionOptions) {
           composerActions.clearIn()
           // Image tokens are labels in the command; the descriptors and their
           // expander ride along so a skill/alias send still carries the image.
-          slashRef.current(slash.command, { attachments: submission.attachments, expand: expandTokens(submissionTokens) })
+          const images = submissionTokens.filter(token => token.kind !== 'paste')
+
+          slashRef.current(slash.command, {
+            attachments: submission.attachments,
+            expand: expandTokens(submissionTokens),
+            restoreImages: () =>
+              void composerActions.restoreDraft(images.map(token => token.label).join(' '), images, destination)
+          })
         }
 
         return

@@ -7,7 +7,6 @@ import { useDraftOwner } from '@/app/chat/sidebar/provisional-chats'
 import { sessionCreatedThisRun } from '@/app/session/hooks/use-session-actions/created-this-run'
 import { Slot as ContribSlot } from '@/contrib/react/slot'
 import { useI18n } from '@/i18n'
-import { iconSize, Loader2 } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { isFreshDraftScope } from '@/store/composer'
 import { $interfaceMode } from '@/store/interface-mode'
@@ -21,6 +20,7 @@ import { type ComposerScope, useComposerScope } from '../scope'
 
 import { PortalPrimaryActions } from './portal-actions'
 import { PortalAttachMenu } from './portal-attach-menu'
+import { PortalDictationBar } from './portal-dictation-strip'
 import { PortalDictationTranscript } from './portal-dictation-transcript'
 import { PortalMicButton } from './portal-mic-button'
 import { PortalLiveWords } from './portal-mic-waveform'
@@ -33,28 +33,6 @@ import { usePortalAnnouncements } from './use-portal-announcements'
 import { usePortalComposerExpanded } from './use-portal-composer-grown'
 import { usePortalVoiceMetrics } from './use-portal-voice-metrics'
 
-/** Dictation's words while it streams, then a spinner + "Transcribing" until the final transcript
- *  lands in the draft. The status region stays mounted so screen readers hear it appear. */
-function DictationFeedback({ dictation }: Pick<PortalComposerProps, 'dictation'>) {
-  const { t } = useI18n()
-  const { activity, status } = dictation
-  const pending = status === 'transcribing'
-
-  return (
-    <div className="portal-dictation-feedback" data-pending={pending ? '' : undefined}>
-      {status !== 'idle' && <PortalDictationTranscript live={status === 'recording'} partial={activity.partial} />}
-      <div className="portal-dictation-pending" data-slot="portal-dictation-pending" role="status">
-        {pending && (
-          <>
-            <Loader2 aria-hidden className={cn('animate-spin', iconSize.sm)} />
-            {t.composer.transcribing}
-          </>
-        )}
-      </div>
-    </div>
-  )
-}
-
 /** Pure view flags, kept out of the component so its branch count stays flat. */
 function composerView(state: {
   attachments: number
@@ -63,7 +41,7 @@ function composerView(state: {
   hasDraftContent: boolean
 }) {
   return {
-    // Dictation keeps the whole card: chips, the queued line and every control stay put.
+    // Dictation keeps the chips and the queued line; only the control row changes.
     showAttachments: state.attachments > 0,
     // Any typed character takes the hint down, spaces and line breaks included. The break an emptied
     // editor keeps for its caret never reaches the text. An IME keeps its preedit in the editor
@@ -229,6 +207,24 @@ export function PortalComposer(props: PortalComposerProps) {
     )
   }
 
+  const primaryActions = (
+    <PortalPrimaryActions
+      busy={busy}
+      canSteer={canSteer}
+      canSubmit={canSubmit}
+      cardWaiting={cardWaiting}
+      disabled={disabled}
+      hasComposerPayload={hasComposerPayload}
+      onQueue={onQueue}
+      onStartConversation={() => {
+        setTouched(true)
+        onStartConversation()
+      }}
+      onSteer={onSteer}
+      onStop={onStop}
+    />
+  )
+
   return (
     <div
       className="portal-composer-body"
@@ -283,9 +279,21 @@ export function PortalComposer(props: PortalComposerProps) {
         />
       </div>
       {/* Dictation on: the words stream in under the draft as they are spoken, and stay until the
-          transcript takes their place in it (dictation off). Every control stays where it was. */}
-      <DictationFeedback dictation={dictation} />
-        <div className="portal-composer-tools" data-slot="composer-tools">
+          transcript takes their place in it. The waveform, Stop and Send take over the control row;
+          the usual controls stay mounted behind it, so a plugin's button keeps its state. */}
+      {dictating && (
+        <>
+          <PortalDictationTranscript live={dictation.status === 'recording'} partial={dictation.activity.partial} />
+          <PortalDictationBar
+            activity={dictation.activity}
+            disabled={disabled}
+            onStop={dictation.stop}
+            onStopAndSend={dictation.stopAndSend}
+            replyActions={busy ? primaryActions : null}
+          />
+        </>
+      )}
+        <div className="portal-composer-tools" data-slot="composer-tools" hidden={dictating}>
           {!hideModelPill && (
             <div className="portal-composer-model" data-slot="portal-composer-model-slot">
               <ModelPill disabled={disabled} model={model} />
@@ -298,7 +306,6 @@ export function PortalComposer(props: PortalComposerProps) {
             <div className="portal-composer-voice" data-slot="portal-composer-voice">
               <PortalMicButton
                 disabled={disabled}
-                levelStore={dictation.activity.levelStore}
                 onDictate={() => {
                   setTouched(true)
                   onDictate()
@@ -323,21 +330,7 @@ export function PortalComposer(props: PortalComposerProps) {
             </div>
             <div className="portal-composer-trail flex items-center" data-slot="composer-trailing-actions">
               <ContribSlot area={COMPOSER_AREAS.actions} />
-              <PortalPrimaryActions
-                busy={busy}
-                canSteer={canSteer}
-                canSubmit={canSubmit}
-                cardWaiting={cardWaiting}
-                disabled={disabled}
-                hasComposerPayload={hasComposerPayload}
-                onQueue={onQueue}
-                onStartConversation={() => {
-                  setTouched(true)
-                  onStartConversation()
-                }}
-                onSteer={onSteer}
-                onStop={onStop}
-              />
+              {primaryActions}
             </div>
           </div>
         </div>

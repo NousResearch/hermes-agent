@@ -19,6 +19,7 @@ snapshots of it:
 
 from __future__ import annotations
 
+import json
 import os
 
 import pytest
@@ -419,3 +420,36 @@ def test_post_policy_transport_failure_raises_runtime_error(monkeypatch):
             token="tok",
             policy={"platform": "telegram"},
         )
+
+
+def test_multiplatform_reset_then_success_provisions_the_next_platform(monkeypatch):
+    """A connection reset on platform 1 is a RuntimeError for that platform only:
+    the loop must continue and provision platform 2."""
+    calls: list[str] = []
+
+    def _fake_json_post(url, token, payload, timeout):
+        calls.append(payload["platform"])
+        if len(calls) == 1:
+            raise ConnectionResetError("connection reset by peer")
+        return _Resp(json.dumps({
+            "secret": "a" * 64,
+            "deliveryKey": "b" * 64,
+            "tenant": "org-x",
+            "gatewayId": "gw-1",
+            "routeKeys": ["k"],
+        }).encode())
+
+    monkeypatch.setattr(relay, "_json_post", _fake_json_post, raising=True)
+    monkeypatch.setattr(relay, "_resolve_relay_identity_token", lambda: "tok", raising=True)
+    monkeypatch.setenv("GATEWAY_RELAY_URL", "https://connector.example")
+    monkeypatch.setattr(
+        relay,
+        "relay_platform_identities",
+        lambda: [("telegram", "BOT_T"), ("discord", "BOT_D")],
+        raising=False,
+    )
+
+    assert relay.self_provision_relay() is True
+    assert calls == ["telegram", "discord"]
+    assert os.environ["GATEWAY_RELAY_SECRET"] == "a" * 64
+    assert os.environ["GATEWAY_RELAY_DELIVERY_KEY"] == "b" * 64

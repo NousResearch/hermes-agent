@@ -20,6 +20,7 @@ the Portal, which mints owner-attested codes; the instance only lists the linked
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import urllib.error
@@ -134,7 +135,7 @@ def _post(path: str, body: dict) -> dict:
     except urllib.error.HTTPError as exc:
         reason = redact_excerpt(connector_reason(read_error_body(exc)), (token,))
         raise _http_error(exc.code, reason) from exc
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
         raise RelayLinkError("connector_unreachable", f"Could not reach Team Gateway: {exc}") from exc
     return payload if isinstance(payload, dict) else {}
 
@@ -151,7 +152,7 @@ def _get(path: str) -> dict:
     except urllib.error.HTTPError as exc:
         reason = redact_excerpt(connector_reason(read_error_body(exc)), (token,))
         raise _http_error(exc.code, reason) from exc
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
         raise RelayLinkError("connector_unreachable", f"Could not reach Team Gateway: {exc}") from exc
     return payload if isinstance(payload, dict) else {}
 

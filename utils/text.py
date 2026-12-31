@@ -16,8 +16,11 @@ _OSC_BODY = rf"(?:(?:52|1337);{_STRING_BODY}|(?:(?!\x1b[\]PX^_]|[\x90\x98\x9d\x9
 # SOS character strings allow other command introducers in their payload.
 _SOS_BODY = r"(?:(?!\x1bX|\x98).)*?"
 
-# One OSC sequence alone, for a caller that must keep colours (the classic CLI's Rich output).
-OSC_RE = re.compile(rf"(?:\x1b\]|\x9d){_OSC_BODY}(?:\x07|\x1b\\|\x9c)", re.DOTALL)
+_OSC = rf"(?:\x1b\]|\x9d){_OSC_BODY}(?:\x07|\x1b\\|\x9c)"
+# Control strings alone, for a caller that must keep colours (the classic CLI's Rich output). GNU screen
+# wraps a sequence in `ESC P ... ESC \` without doubling its ESC, hence the OSC inside the first one.
+CONTROL_STRING_RE = re.compile(
+    rf"\x1bP{_OSC}(?:\x1b\\)?|{_OSC}|(?:\x1b[P^_]|[\x90\x9e\x9f]){_STRING_BODY}(?:\x1b\\|\x9c)", re.DOTALL)
 
 _ANSI_ESCAPE_RE = re.compile(
     r"\x1b"

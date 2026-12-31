@@ -57,6 +57,7 @@ from persistence.sqlite._state import holders as _state_holders
 from persistence.sqlite._state import lockguard as _lockguard
 from persistence.sqlite._state.lockowners import log_write_lock_holders
 from persistence.sqlite._state.packed_rows import fetch_rows
+from persistence.sqlite._state.read_cache import ReadCache
 from persistence.sqlite._state.write import WriterMutexTimeout, read_site, write_site, writer_mutex_until
 from persistence.sqlite._state.dbfile import (
     _chmod_pinned_inode, _connect_tracked_db, _fd_is_truly_unlinked, _is_operator_store_link, _prepare_connection_retirement,
@@ -382,19 +383,12 @@ class StoreHolder:
         finally:
             del caller
         self._lock = threading.Lock()
-        # Read-path split (WAL only): reads borrow from a BOUNDED read-only pool so they
-        # never queue behind writer flushes on self._lock (see _read_ctx); unbounded
-        # per-thread connections pinned fds for the process lifetime and hit EMFILE.
+        # The WAL pool limits idle readers. Per-path permits bound all live descriptors across
+        # holders from before open until after close (#98573). Fall back to the writer lock
+        # when out of permits so descriptor pressure cannot stall every reader.
         self._read_pool: queue.LifoQueue[sqlite3.Connection] = queue.LifoQueue(maxsize=_READ_POOL_MAX)
         self._thread_read_conn = threading.local()
-        # Permits bound PEAK descriptors (the pool bounds only the idle set), shared per
-        # DATABASE PATH; acquired non-blocking so a permitless reader degrades to the writer lock.
-        # One permit per live read connection, held from before the open in _get_read_conn() until after the
-        # close in _close_read_conn(). See _READ_POOL_MAX. Acquired non-blocking on purpose: a reader that
-        # cannot get a permit must degrade to the writer lock, not queue here — blocking would convert fd
-        # exhaustion into a stall, which is the same outage with a different stack trace. Permits are shared
-        # per DATABASE PATH, not per instance: the descriptors they ration belong to the file, and one
-        # process holds several store objects on the same state.db (#98573). See _PathReadBudget.
+        self._read_cache = ReadCache()
         self._read_budget = _read_budget_for(self.db_path)
         self._read_permits = self._read_budget.permits
         self._read_conns_lock = threading.Lock()
@@ -737,6 +731,7 @@ class StoreHolder:
     def _close_read_conn(self, conn) -> None:
         """Close a pooled read connection and release its permit even when the close fails (withholding
         it would narrow the read path forever). Over-releasing the BoundedSemaphore raises ValueError."""
+        self._read_cache.reader_closed(conn)
         try:
             self._close_conn_logged(conn, "read-conn")
         finally:
@@ -1083,6 +1078,7 @@ class StoreHolder:
                         fn_started = True
                         result = fn(conn)
                         conn.commit()
+                        self._read_cache.invalidate()
                     except BaseException:
                         # A COMMIT that ended the transaction itself may have landed; one that left it open did not.
                         still_open = on_rolled_back is not None and conn.in_transaction
@@ -1184,6 +1180,11 @@ class StoreHolder:
                 rowcount = conn.execute("SELECT changes()").fetchone()[0]
             return rowcount
         return self._execute_write(_do, patience_s=patience_s)
+
+    def _cached_read(self, cache_key: tuple, compute: Callable[[], T], *, copy_result: Callable[[T], T]) -> T:
+        if self._pinned_read_conn() is not None:
+            return compute()
+        return self._read_cache.read(self, cache_key, compute, copy_result=copy_result)
 
     def _read_one(self, sql: str, params: Any = ()) -> Optional[sqlite3.Row]:
         """``fetchone()`` of one read-only statement via ``_read_ctx``."""
@@ -1656,6 +1657,7 @@ class StoreHolder:
                     # Only a clean close ends the generation; retain the recorded
                     # identity when retiring an unsafe handle.
                     self._db_sidecar_identity = {}
+        self._read_cache.invalidate(closing=True)
         self._read_budget.unregister(self)  # idempotent: a never-registered (failed-init) handle is a no-op
 
     def __del__(self) -> None:

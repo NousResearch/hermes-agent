@@ -15,6 +15,8 @@ from __future__ import annotations
 import dataclasses
 import json
 import sqlite3
+import threading
+from collections import OrderedDict
 from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any, Callable, Literal, overload
@@ -49,7 +51,7 @@ from session_rules.hosted_tasks import (
 from .._backend import SQLiteStore, register_repository, translated
 from ._hosted_rooms_common import fenced_update, table_columns, table_exists
 from ._hosted_rooms_schema import ROOMS_STEP
-from ._hosted_store import HostedFiles, SchemaStep
+from ._hosted_store import HostedFiles, SchemaStep, file_identity
 from ._hosted_work import capture_transition_locked
 
 __all__ = ["SQLiteHostedRoomDriverRepository", "_task_from_row"]
@@ -200,9 +202,30 @@ def _migrate_task_status_constraint(conn: sqlite3.Connection) -> None:
     conn.execute(_TASK_INDEX_SQL.format(if_not_exists=""))
 
 
+_READY_SCHEMA_CACHE_MAX = 256
+_READY_SCHEMA_LOCK = threading.Lock()
+_READY_SCHEMA_CACHE: OrderedDict[tuple[tuple[str, int, int], int], bool] = OrderedDict()
+
+
+def clear_driver_schema_cache() -> None:
+    """Drop cached driver schema readiness entries (tests and explicit resets)."""
+    with _READY_SCHEMA_LOCK:
+        _READY_SCHEMA_CACHE.clear()
+
+
 def _schema_ready(conn: sqlite3.Connection, path: Path) -> bool:
     """The step's ``ready``: both tables and the status index exist and the task-status CHECK covers the current
     states. Existing tables are validated on every open, so an incompatible table refuses every driver verb."""
+    ident = file_identity(path)
+    schema_version: int | None = None
+    if ident is not None:
+        sv_row = conn.execute("PRAGMA main.schema_version").fetchone()
+        schema_version = int(sv_row[0]) if sv_row is not None else 0
+        cache_key = (ident, schema_version)
+        with _READY_SCHEMA_LOCK:
+            if cache_key in _READY_SCHEMA_CACHE:
+                _READY_SCHEMA_CACHE.move_to_end(cache_key)
+                return True
     if not _schema_objects_exist(conn):
         return False
     row = conn.execute(
@@ -211,6 +234,13 @@ def _schema_ready(conn: sqlite3.Connection, path: Path) -> bool:
     if not ("'stopping'" in sql and "'deferred'" in sql):  # task-status CHECK already covers the current states
         return False
     _validate_schema(conn)
+    if ident is not None and schema_version is not None:
+        cache_key = (ident, schema_version)
+        with _READY_SCHEMA_LOCK:
+            _READY_SCHEMA_CACHE[cache_key] = True
+            _READY_SCHEMA_CACHE.move_to_end(cache_key)
+            while len(_READY_SCHEMA_CACHE) > _READY_SCHEMA_CACHE_MAX:
+                _READY_SCHEMA_CACHE.popitem(last=False)
     return True
 
 

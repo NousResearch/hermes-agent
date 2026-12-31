@@ -333,7 +333,8 @@ def test_codex_app_server_accumulates_distinct_multi_request_usage():
         "method": "thread/tokenUsage/updated",
         "params": {"tokenUsage": {"last": {"inputTokens": 150, "outputTokens": 20, "totalTokens": 170}, "total": {"totalTokens": 280}}},
     })
-    assert len(turn.token_usage_samples) == 2 and turn.token_usage_last["totalTokens"] == 170
+    assert len(turn.token_usage_samples) == 2
+    assert turn.token_usage_last is not None and turn.token_usage_last["totalTokens"] == 170
 
     agent = SimpleNamespace(
         model="gpt-5.3-codex", provider="openai-codex", base_url="https://codex.local",

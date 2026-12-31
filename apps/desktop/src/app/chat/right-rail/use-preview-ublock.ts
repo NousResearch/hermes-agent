@@ -3,6 +3,8 @@ import { type RefObject, useCallback, useEffect, useState } from 'react'
 
 import { $previewUblock, $previewUblockBlockedRequestCounts, loadPreviewUblock } from '@/store/preview-ublock'
 
+type PreviewGuestElement = EventTarget & { getWebContentsId?: () => number }
+
 interface UsePreviewUblockOptions {
   failedToLoad: string
   isWebPreview: boolean
@@ -28,6 +30,18 @@ export function usePreviewUblock({
       void loadPreviewUblock()
     }
   }, [isWebPreview])
+
+  // Only picks this tab's badge count; the main process counts from the guest's first request.
+  const followGuest = useCallback((webview: PreviewGuestElement) => {
+    setGuestWebContentsId(null)
+    const note = () => setGuestWebContentsId(webview.getWebContentsId?.() ?? null)
+    webview.addEventListener('dom-ready', note)
+
+    return () => {
+      webview.removeEventListener('dom-ready', note)
+      setGuestWebContentsId(null)
+    }
+  }, [])
 
   const openDashboard = useCallback(() => {
     if (!dashboardUrl || !webviewRef.current?.loadURL) {
@@ -59,7 +73,7 @@ export function usePreviewUblock({
   const ready = available && rulesetsReady
 
   return {
-    setGuestWebContentsId,
+    followGuest,
     toolbarProps: {
       blockedRequestCount: guestWebContentsId === null ? 0 : (blockedRequestCounts[guestWebContentsId] ?? 0),
       onOpenUblockDashboard: ready && dashboardUrl ? openDashboard : undefined,

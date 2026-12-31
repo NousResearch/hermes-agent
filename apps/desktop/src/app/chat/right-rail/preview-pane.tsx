@@ -593,7 +593,7 @@ export function PreviewPane({
   const isRemoteHtmlTarget =
     target.kind === 'file' && target.previewKind === 'html' && Boolean(target.dataUrl || target.transient)
 
-  const { setGuestWebContentsId, toolbarProps: ublockToolbarProps } = usePreviewUblock({
+  const { followGuest: followUblockGuest, toolbarProps: ublockToolbarProps } = usePreviewUblock({
     failedToLoad: copy.failedToLoad,
     isWebPreview,
     setLoadError,
@@ -1150,7 +1150,6 @@ export function PreviewPane({
     host.replaceChildren()
     navigationRef.current = null
     webviewRef.current = null
-    setGuestWebContentsId(null)
     liveUrlRef.current = initialUrl
     setCurrentUrl(initialUrl)
     setDevtoolsOpen(false)
@@ -1436,9 +1435,7 @@ export function PreviewPane({
     webview.addEventListener('did-navigate-in-page', onNavigate)
     webview.addEventListener('did-start-loading', onStart)
     webview.addEventListener('did-stop-loading', onStop)
-    // Only picks this tab's badge count; the main process counts from the guest's first request.
-    const noteGuestId = () => setGuestWebContentsId(webview.getWebContentsId?.() ?? null)
-    webview.addEventListener('dom-ready', noteGuestId)
+    const unfollowUblockGuest = followUblockGuest(webview)
     // SPAs title themselves long after the load settles, and a route change
     // renames the page without navigating at all.
     webview.addEventListener('page-title-updated', notePage)
@@ -1458,8 +1455,6 @@ export function PreviewPane({
         navigationRef.current = null
       }
 
-      setGuestWebContentsId(null)
-
       if (webviewRef.current === webview) {
         webviewRef.current = null
       }
@@ -1478,7 +1473,7 @@ export function PreviewPane({
       webview.removeEventListener('did-navigate-in-page', onNavigate)
       webview.removeEventListener('did-start-loading', onStart)
       webview.removeEventListener('did-stop-loading', onStop)
-      webview.removeEventListener('dom-ready', noteGuestId)
+      unfollowUblockGuest()
       webview.removeEventListener('page-title-updated', notePage)
       webview.removeEventListener('dom-ready', armPrintGuard)
       webview.removeEventListener('dom-ready', noteGuestReady)
@@ -1486,7 +1481,7 @@ export function PreviewPane({
       webview.remove()
       setAnnotate(session => (session.mode ? { ...endAnnotateMode(session), stack: emptyAnnotateStack() } : session))
     }
-  }, [appendConsoleEntry, consoleState, isRemoteHtml, isWebPreview, noteGuestReady, noteOffscreen, setGuestWebContentsId, tabId, target.kind, watchLeave])
+  }, [appendConsoleEntry, consoleState, isRemoteHtml, isWebPreview, noteGuestReady, followUblockGuest, noteOffscreen, tabId, target.kind, watchLeave])
 
   // Steers the LIVE guest when the session opens a new URL (#120265): loadURL
   // keeps the webview instance (JS state, cookies, form data, scroll, refs,

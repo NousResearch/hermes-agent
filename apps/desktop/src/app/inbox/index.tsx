@@ -39,9 +39,11 @@ import { PageSearchShell } from '../page-search-shell'
 import { PageHeader } from '../redesign/page-header'
 import { CRON_ROUTE } from '../routes'
 
+import { InboxCaughtUp, InboxFilterTabs } from './inbox-filter'
 import { InboxRowCard } from './inbox-row'
 import { InboxScroller } from './inbox-scroller'
 import { MarkAllReadButton } from './mark-all-read-button'
+import { useInboxFilter } from './use-inbox-filter'
 
 type InboxRun = Pick<
   SessionInfo,
@@ -134,6 +136,8 @@ export function InboxView(props: InboxViewProps) {
   const portal = usePortalShell()
   // The name says nothing once it is known to be the only agent on any machine. Classic always keeps it.
   const showAgent = !portal || !onlyAgent
+  const filtered = useInboxFilter(items)
+  const rows = portal ? filtered : items
 
   const refreshControl = (
     <Tip label={refreshing ? copy.refreshing : copy.refresh}>
@@ -174,10 +178,12 @@ export function InboxView(props: InboxViewProps) {
           title={copy.emptyTitle}
         />
       </div>
+    ) : rows.length === 0 ? (
+      <InboxCaughtUp />
     ) : (
       <InboxScroller>
         <ul className="mx-auto flex max-w-3xl flex-col gap-2 px-3 pt-1 pb-3">
-          {items.map(item => (
+          {rows.map(item => (
             <li data-inbox-key={item.key} key={item.key}>
               <InboxRowCard
                 age={relativeTime(item.delivered_at * 1000, now, locale)}
@@ -205,6 +211,7 @@ export function InboxView(props: InboxViewProps) {
               </>
             }
             description={items.length === 0 ? undefined : t.pageDescriptions.inbox}
+            tabs={items.length === 0 ? undefined : <InboxFilterTabs />}
             title={copy.title}
           />
           <div className="inbox-body">{body}</div>

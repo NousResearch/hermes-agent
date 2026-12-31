@@ -11,7 +11,10 @@ export const frInbox: InboxCopy = {
   emptyDesc:
     "Cette boîte de réception affiche les résultats que les tâches planifiées envoient ici. Consultez les paramètres de livraison et les exécutions récentes d'une tâche dans Tâches planifiées.",
   running: 'En cours',
+  all: 'Tous',
   unread: 'Non lu',
+  caughtUp: 'Vous êtes à jour',
+  showAll: 'Afficher tous les résultats',
   noPreview: 'Terminée sans réponse.',
   refresh: 'Actualiser',
   refreshing: 'Actualisation…',

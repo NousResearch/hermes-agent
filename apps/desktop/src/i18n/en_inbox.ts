@@ -11,7 +11,10 @@ export const enInbox: InboxCopy = {
   emptyDesc:
     "This Inbox shows results that scheduled jobs send here. Check a job's delivery settings and recent runs in Scheduled jobs.",
   running: 'Running',
+  all: 'All',
   unread: 'Unread',
+  caughtUp: "You're all caught up",
+  showAll: 'Show all results',
   noPreview: 'Finished without a response.',
   refresh: 'Refresh',
   refreshing: 'Refreshing…',

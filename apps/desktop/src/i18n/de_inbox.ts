@@ -11,7 +11,10 @@ export const deInbox: InboxCopy = {
   emptyDesc:
     'Dieser Posteingang zeigt Ergebnisse, die die geplanten Jobs hierher senden. Die Zustellungseinstellungen und letzten Läufe eines Jobs finden Sie unter Geplante Jobs.',
   running: 'Läuft',
+  all: 'Alle',
   unread: 'Ungelesen',
+  caughtUp: 'Alles gelesen',
+  showAll: 'Alle Ergebnisse anzeigen',
   noPreview: 'Ohne Antwort beendet.',
   refresh: 'Aktualisieren',
   refreshing: 'Wird aktualisiert…',

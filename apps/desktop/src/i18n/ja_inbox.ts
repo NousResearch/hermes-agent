@@ -10,7 +10,10 @@ export const jaInbox: InboxCopy = {
   emptyDesc:
     'この受信トレイには、スケジュール済みジョブがここに送った結果が表示されます。ジョブの配信設定と最近の実行はスケジュール済みジョブで確認できます。',
   running: '実行中',
+  all: 'すべて',
   unread: '未読',
+  caughtUp: 'すべて確認済みです',
+  showAll: 'すべての結果を表示',
   noPreview: '応答なしで完了しました。',
   refresh: '更新',
   refreshing: '更新中…',

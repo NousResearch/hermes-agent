@@ -291,6 +291,15 @@ def test_copies_out_and_other_output_files_stay_quiet(cmd):
 @pytest.mark.parametrize("cmd", [
     "cp -- -S AGENTS.md",
     "mv -- draft.md AGENTS.md",
+    "ruby -rtime -i report.rb AGENTS.md",
+    "ruby -r time -i -pe 'x' AGENTS.md",
+    "ruby --encoding utf-8 -i -pe 'x' AGENTS.md",
+    "ruby -I lib -pi -e 'x' AGENTS.md",
+    "perl -e 's/a/b/' -pi AGENTS.md",
+    "perl -0777 -Mstrict -pi -e 's/a/b/' AGENTS.md",
+    "sed -ri 's/a/b/' AGENTS.md",
+    "sed -Ei 's/a/b/' AGENTS.md",
+    "sed 's/a/b/' AGENTS.md -i",
 ])
 def test_a_write_beside_a_substitution_or_after_other_options_asks(cmd):
     assert detect_dangerous_command(cmd)[0] and detect_content_rule_keys(cmd) == [RULE]
@@ -298,9 +307,23 @@ def test_a_write_beside_a_substitution_or_after_other_options_asks(cmd):
 
 @pytest.mark.parametrize("cmd", [
     "cp -- AGENTS.md /tmp/copy.md",
+    "ruby -rtime report.rb AGENTS.md",
+    "ruby -rdigest sum.rb CLAUDE.md",
+    "ruby -ruri check.rb .cursorrules",
+    "ruby -Eascii-8bit tool.rb AGENTS.md",
+    "perl -nE'print if /x/' SOUL.md",
+    "perl -nE'split /,/' SOUL.md",
+    "ruby tool.rb -i AGENTS.md",
+    "perl tool.pl -- -i AGENTS.md",
+    "perl -- tool.pl -i AGENTS.md",
 ])
 def test_words_of_a_substitution_or_a_script_are_not_the_commands_own(cmd):
     assert detect_dangerous_command(cmd) == (False, None, None)
+
+
+def test_a_flag_after_the_end_of_the_options_is_not_an_in_place_edit():
+    # Running `-e` code asks under its own rule, so only the instruction-file rule is looked at.
+    assert detect_content_rule_keys("ruby -e 'p ARGV' -- -i AGENTS.md") == []
 
 
 @pytest.mark.parametrize("write", ["echo marker >> AGENTS.md", "cp /tmp/AGENTS.md ."])

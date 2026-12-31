@@ -39,11 +39,16 @@ _COPY_VALUE_OPTIONS = frozenset({
 _DIRECTORY_RE = re.compile(
     r'(?:.*/)?\.{0,2}|(?:~[^/]*|\$\{?HOME\}?)(?:/\.hermes(?:/profiles/[^/]+)?)?'
     r'|\$\{?HERMES_HOME\}?(?:/profiles/[^/]+)?|\$\{?PWD\}?|\$\(pwd\)|`pwd`')
-_IN_PLACE_EDITORS = frozenset({"sed", "perl", "ruby"})
-_PROGRAMS = _COPY_TOOLS.keys() | _IN_PLACE_EDITORS | OUTPUT_OPTION_TOOLS | {"tee"}
-# `-i`, `-i.bak`, `-pi`, `-ni`, `--in-place[=SUFFIX]`. Before the `i` only letters that take no value in
-# sed or perl, so `-Mstrict` and `-e'...i...'` are not in-place flags; `-I dir` differs by case.
-_IN_PLACE_FLAG_RE = re.compile(r'-[acdlnprsStTuUwWXzE0-9]*i|--in-place\b')
+# `-i`, `-i.bak`, `-pi`, `-ni`, `--in-place[=SUFFIX]`. Before the `i` only letters that take no value in that
+# program, so `perl -Mstrict`, `ruby -rtime` and `-e'...i...'` are not in-place flags; `-I dir` differs by case.
+# Without group 1 a match is an option whose value is the next word.
+_IN_PLACE_EDITORS = {
+    "sed": re.compile(r"(-[acdlnprsStTuUwWXzE0-9]*i|--in-place\b)"),
+    "perl": re.compile(r"-[acdlnpsStTuUwWX0-9]*(?:(i)|[eEI]$)"),
+    "ruby": re.compile(r"-[acdlnpsSUwW0-9]*(?:(i)|[eEIrCX]$)|--(?:(?:(?:ex|in)ternal-)?encoding|(?:en|dis)able)$"),
+}
+_PROGRAMS = _COPY_TOOLS.keys() | _IN_PLACE_EDITORS.keys() | OUTPUT_OPTION_TOOLS | {"tee"}
+
 
 
 def _gate_enabled() -> bool:
@@ -134,6 +139,23 @@ def _copy_targets(name: str, words: list[str]) -> list[str]:
     return files if into_directory or len(files) > 2 else files[-1:]
 
 
+def _edits_in_place(name: str, words: list[str]) -> bool:
+    """Whether editor ``name`` gets an in-place flag. perl and ruby stop reading options at the script, whose
+    own arguments follow; sed takes options after its files too."""
+    flag = _IN_PLACE_EDITORS[name]
+    if name == "sed":
+        return any(map(flag.match, words))
+    remaining = iter(words)
+    for word in remaining:
+        if word in ("-", "--") or not word.startswith("-"):
+            return False
+        if match := flag.match(word):
+            if match[1]:
+                return True
+            next(remaining, None)
+    return False
+
+
 def _program_writes(name: str, args: list[str]) -> bool:
     """Whether program ``name`` writes an instruction file named in its own arguments."""
     whole = _rejoin_substitutions(args)
@@ -142,7 +164,7 @@ def _program_writes(name: str, args: list[str]) -> bool:
     if name in _COPY_TOOLS:
         return any(map(_is_instruction_file, _copy_targets(name, _without_redirections(whole))))
     # The words inside a substitution count here too: `sed -i s/a/b/ $(grep -l a AGENTS.md README.md)` edits them.
-    return (name == "tee" or any(map(_IN_PLACE_FLAG_RE.match, args))) and any(
+    return (name == "tee" or _edits_in_place(name, _without_redirections(whole))) and any(
         _is_instruction_file(word) for word in _without_redirections(args) + _without_redirections(whole)
         if not word.startswith("-"))
 

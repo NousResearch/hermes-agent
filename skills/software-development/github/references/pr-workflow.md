@@ -225,6 +225,30 @@ Do not "fix" a change because a gate said so when the gate never ran.
 The two cases look the same from the outside, and only the message
 distinguishes them.
 
+### A Port That Is Settled Is Settled BY CONTENT, Not By Name
+
+When a pipeline copies lessons from one place to another and then reports
+them as done, the record of "done" must be a FINGERPRINT of the content,
+not the file's name. A name says only that the file was once handled; a
+fingerprint says that THIS content was handled. The difference matters the
+moment the source is edited again: with a name, the edited file still
+reads as done and the new lesson is never carried across — the queue
+reports empty while the work is undone.
+
+Record the fingerprint at the moment the content is COPIED, not at the
+moment the queue is updated. Copying and queue-updating are two separate
+moments, and the source can change in between; recording the later
+content claims that an edit reached the destination when only the earlier
+one was carried.
+
+Derive the pending list rather than storing it. A stored pending list
+outlives the rule that produced it: a target that is skipped in a cycle
+keeps its old list, and one stale entry there keeps the file queued for
+ever — reported on every cycle, retired by nobody, because the target
+that would retire it does not own the file. Compute every target's
+pending list from the ownership rule and the live fingerprints, and take
+the queue to be the union of those.
+
 ### Splitting One PR Into Two (carve a subset into its own branch)
 
 When a PR carries two separable bodies of work and the user wants them

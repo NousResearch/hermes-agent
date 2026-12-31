@@ -44,6 +44,7 @@ from cron.jobs_normalize import (
 from cron import jobs_time
 from cron.scheduler_ownership import _claim_owner_is_dead
 from cron import extra_fire, jobs_error_text, store_health
+from cron.unreadable_schedule import flag_unreadable_schedule, readable_again
 from typing import Optional, Dict, List, Any, Callable, Set, Tuple, Union, Collection
 
 logger = logging.getLogger(__name__)
@@ -2079,6 +2080,7 @@ def _apply_schedule_update(updated: dict[str, Any], updates: dict[str, Any], job
         updated["next_run_at"] = _next_run_or_reject_past_oneshot(
             updated_schedule, updated.get("name", job_id), updated_schedule, "update ",
             updated.get("timezone"))
+        updated.update(readable_again(updated))
 
 
 def _fill_missing_next_run(updated: dict[str, Any]) -> None:
@@ -2486,8 +2488,18 @@ def _advance_after_run(job: dict[str, Any], now: str, *, ladder_rung: bool = Fal
             _complete_job_record(job)
             return
 
-    job["next_run_at"] = compute_next_run(
-        job["schedule"], now, timezone=job.get("timezone"))
+    # Compute next run — protect against exceptions so the caller still reaches
+    # save_jobs() and the job doesn't get stuck with a null next_run_at.
+    try:
+        job["next_run_at"] = compute_next_run(
+            job["schedule"], now, timezone=job.get("timezone"))
+    except Exception as exc:
+        # logger.exception preserves the traceback — this broad catch is the
+        # primary signal for diagnosing bad schedule payloads / croniter failures.
+        logger.exception(
+            "Job '%s': compute_next_run failed (%s); keeping previous next_run_at",
+            job.get("id", "?"), exc,
+        )
     if job["next_run_at"] is not None:
         if job.get("state") != "paused":
             job["state"] = "scheduled"
@@ -2719,8 +2731,14 @@ def advance_next_runs(job_ids) -> int:
                 or extra_fire.queued(job)  # the claim restores its slot; advancing erases the intent
             ):
                 continue
-            new_next = compute_next_run(
-                job["schedule"], now, timezone=job.get("timezone"))
+            try:
+                new_next = compute_next_run(
+                    job["schedule"], now, timezone=job.get("timezone"))
+            except Exception:
+                # One bad stored schedule must not abort the tick for every other due job.
+                logger.exception("Job '%s': could not compute the next run; not advanced",
+                                 job.get("name") or job["id"])
+                continue
             if new_next and new_next != job.get("next_run_at"):
                 job["next_run_at"] = new_next
                 advanced += 1
@@ -2997,6 +3015,7 @@ def _recover_missing_next_run(job: dict[str, Any], scan: _DueScan) -> Optional[s
     fields: dict[str, Any] = {"next_run_at": recovered_next}
     if _is_recoverable_error_job(job):
         fields["state"] = "scheduled"
+    fields.update(readable_again(job))
     job.update(fields)
     scan.persist(job["id"], **fields)
     return recovered_next
@@ -3318,6 +3337,8 @@ def _get_due_jobs_locked() -> list[dict[str, Any]]:
                 continue
             if _has_pause_marker(job):
                 _self_disable_half_paused(job, scan)
+                continue
+            if flag_unreadable_schedule(job, scan):
                 continue
             if _evaluate_due_job(job, scan, run_claim_ttl):
                 due.append(job)

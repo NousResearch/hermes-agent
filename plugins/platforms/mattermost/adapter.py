@@ -10,6 +10,7 @@ Environment variables:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import mimetypes
@@ -17,14 +18,19 @@ import os
 import re
 from pathlib import Path
 from time import monotonic
+from types import MappingProxyType
 from urllib.parse import quote as _quote
 from urllib.parse import unquote as _unquote
-from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urljoin, urlsplit
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.helpers import MessageDeduplicator
 from gateway.platforms.helpers import cancel_task, authorization_ready
-from gateway.platforms.base import gateway_trust_env, BasePlatformAdapter, SendResult, safe_url_for_log
+from gateway.platforms.base import (
+    describe_proxy_error, env_proxy_for_redaction, gateway_trust_env, BasePlatformAdapter, SendResult,
+    proxy_kwargs_for_aiohttp, resolve_proxy_url, safe_proxy_url_for_log, safe_url_for_log,
+)
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms._shared import (
     apply_yaml_bridge as _apply_yaml_bridge, env_is_connected as _env_is_connected,
@@ -54,6 +60,8 @@ _POST_WITH_FILE_ERROR = "Failed to post with file"
 _MEDIA_MSG_TYPES = (("image/", MessageType.PHOTO), ("audio/", MessageType.VOICE))  # first match wins
 _INBOUND_CACHE_EXT = {"image/": ".png", "audio/": ".ogg"}  # mime prefix → default extension for cached media
 _FILE_ID_RE = re.compile(r"[A-Za-z0-9_-]+")
+_MEDIA_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_MEDIA_MAX_REDIRECTS = 10  # same cap as the shared aiohttp redirect helper
 
 
 def _with_mentions_disabled(payload: dict[str, Any]) -> dict[str, Any]:
@@ -69,6 +77,19 @@ def _channel_id_set(raw: Any) -> set:
     return {str(c).strip() for c in items if str(c).strip()}
 
 
+def _url_origin(url: str) -> tuple[str, Optional[str], int]:
+    parsed = urlsplit(url)
+    scheme = parsed.scheme.lower()
+    return scheme, parsed.hostname, parsed.port or (443 if scheme == "https" else 80)
+
+
+def _media_sends_credentials(session: Any, kwargs: dict[str, Any]) -> bool:
+    """Whether a media ``session.get(**kwargs)`` would carry an Authorization header or basic auth."""
+    headers = [*getattr(session, "headers", {}), *(kwargs.get("headers") or {})]
+    return (getattr(session, "_default_auth", None) is not None or kwargs.get("auth") is not None
+            or any(str(name).lower() == "authorization" for name in headers))
+
+
 def _post_result(data: dict[str, Any], error: str) -> SendResult:
     if not data or "id" not in data:
         return SendResult(success=False, error=error)
@@ -77,6 +98,29 @@ def _post_result(data: dict[str, Any], error: str) -> SendResult:
 
 def _url_filename(url: str, fallback: str) -> str:
     return url.rsplit("/", 1)[-1].split("?")[0] or fallback
+
+
+def _mattermost_proxy_kwargs(proxy: Optional[str]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """aiohttp kwargs for a Mattermost proxy: python-socks rejects ``https://`` and ``socks5h://``."""
+    if not proxy:
+        return {}, {}
+    lowered = proxy.lower()
+    if lowered.startswith("https://"):
+        return {}, {"proxy": proxy}  # aiohttp dials HTTPS proxies per request; no ProxyConnector
+    if lowered.startswith("socks5h://"):  # Python socks' spelling; the connector already sets rdns=True
+        proxy = "socks5://" + proxy[len("socks5h://"):]
+    return proxy_kwargs_for_aiohttp(proxy)
+
+
+def _aiohttp_network_errors(aiohttp_mod: Any) -> tuple[type[BaseException], ...]:
+    """aiohttp network errors plus aiohttp-socks' proxy errors, which do not subclass ClientError."""
+    errors: tuple[type[BaseException], ...] = (
+        aiohttp_mod.ClientError, TimeoutError, asyncio.IncompleteReadError)
+    try:
+        from aiohttp_socks import ProxyConnectionError, ProxyError, ProxyTimeoutError
+    except ImportError:
+        return errors
+    return (*errors, ProxyError, ProxyConnectionError, ProxyTimeoutError)
 
 
 def _url_and_token(config) -> tuple[str, str]:
@@ -113,6 +157,14 @@ class MattermostAdapter(BasePlatformAdapter):
 
     splits_long_messages = True  # send() chunks via truncate_message(MAX_POST_LENGTH)
     serial_receive_loop = True  # the WebSocket loop awaits each event before reading the next
+    # Defaults for instances built via __new__ (tests construct the adapter without __init__).
+    _session: Any = None
+    _media_session: Any = None
+    _proxy_url: Optional[str] = None
+    _proxy_request_kwargs: Mapping[str, Any] = MappingProxyType({})
+    _explicit_proxy: bool = False
+    _media_proxy_session: Any = None
+    _redaction_proxy: Optional[str] = None
 
     def __init__(self, config: PlatformConfig):
         super().__init__(config, Platform.MATTERMOST)
@@ -121,6 +173,11 @@ class MattermostAdapter(BasePlatformAdapter):
         self._bot_user_id = self._bot_username = ""
         self._session: Any = None  # aiohttp.ClientSession for the configured server, wherever it redirects
         self._media_session: Any = None  # links from messages: checks every address it dials; opened with _session
+        self._proxy_url: Optional[str] = None  # proxy for the configured server (NO_PROXY applied)
+        self._proxy_request_kwargs: dict[str, Any] = {}  # per-request proxy= when no aiohttp-socks connector
+        self._explicit_proxy = False  # MATTERMOST_PROXY set for this profile
+        self._media_proxy_session: Any = None  # SSRF-safe session through a SOCKS platform proxy
+        self._redaction_proxy: Optional[str] = None  # proxy URL a network error text may echo
         self._ws: Any = None  # aiohttp.ClientWebSocketResponse
         self._ws_task: Optional[asyncio.Task] = None
         self._reconnect_task: Optional[asyncio.Task] = None
@@ -163,6 +220,44 @@ class MattermostAdapter(BasePlatformAdapter):
     def _headers(self) -> dict[str, str]:
         return {**self._auth_header(), "Content-Type": "application/json"}
 
+    def _media_fetch(self, url: str) -> tuple[Any, dict[str, Any]]:
+        """(session, request kwargs) for a link from a message: destination-specific NO_PROXY wins."""
+        session = self._media_session or self._session
+        if self._media_proxy_session is not None:
+            proxy = resolve_proxy_url(platform_env_var="MATTERMOST_PROXY", target_hosts=url)
+            return (self._media_proxy_session, {}) if proxy else (session, {})
+        if not self._explicit_proxy:
+            return session, {}  # env proxy: aiohttp trust_env applies NO_PROXY per destination
+        proxy = resolve_proxy_url(platform_env_var="MATTERMOST_PROXY", target_hosts=url)
+        if not proxy or proxy.lower().startswith("socks"):  # aiohttp-socks missing: fall back direct
+            return session, {}
+        return session, {"proxy": proxy}
+
+    @contextlib.asynccontextmanager
+    async def _media_http_get(self, url: str, **kwargs: Any):
+        """``session.get(url)`` following redirects, with ``_media_fetch`` choosing the route for
+        each hop: a redirect can cross between a proxied and a ``NO_PROXY`` destination. Checks
+        match ``ssrf_checked_aiohttp_get`` (every hop vetted, credential-bearing cross-origin
+        redirects refused) and the chain shares one deadline."""
+        from utils.url_safety import is_safe_url
+        total = getattr(kwargs.get("timeout"), "total", None)
+        async with asyncio.timeout(total if isinstance(total, (int, float)) else None):
+            source_origin, current_url = _url_origin(url), url
+            for _hop in range(_MEDIA_MAX_REDIRECTS + 1):
+                if not await asyncio.to_thread(is_safe_url, current_url):
+                    raise ValueError("Blocked URL targeting a private or internal address")
+                session, proxy_kwargs = self._media_fetch(current_url)
+                if _url_origin(current_url) != source_origin and _media_sends_credentials(session, kwargs):
+                    raise ValueError("Blocked credential-bearing cross-origin redirect")
+                async with session.get(current_url, allow_redirects=False, **kwargs, **proxy_kwargs) as response:
+                    location = response.headers.get("Location")
+                    if response.status in _MEDIA_REDIRECT_STATUSES and location:
+                        current_url = urljoin(current_url, location)
+                        continue
+                    yield response
+                    return
+            raise ValueError("Too many redirects")
+
     def _auth_header(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self._token}"}
 
@@ -176,7 +271,7 @@ class MattermostAdapter(BasePlatformAdapter):
         is_post = method == "POST"
         if is_post:
             self._last_post_status, self._last_post_error = None, ""
-        kwargs: dict[str, Any] = {"headers": self._headers()}
+        kwargs: dict[str, Any] = {"headers": self._headers(), **self._proxy_request_kwargs}
         if payload is not None:
             kwargs["json"] = payload
         if method != "PUT":  # PUT relies on the session default timeout
@@ -192,10 +287,15 @@ class MattermostAdapter(BasePlatformAdapter):
                     logger.error("MM API %s %s → %s: %s", method, path, resp.status, body[:200])  # health: allow HX017 -- server error body, not a message
                     return {}
                 return await resp.json()
-        except aiohttp.ClientError as exc:
+        except _aiohttp_network_errors(aiohttp) as exc:
+            if is_post and path == "posts" and isinstance(exc, TimeoutError):
+                # The server may have committed the post before the response timed out; retrying
+                # (or retrying as plain text) would duplicate the reply.
+                raise
             if is_post:
                 self._last_post_error = str(exc)
-            logger.error("MM API %s %s network error: %s", method, path, exc)
+            logger.error("MM API %s %s network error: %s", method, path,
+                         describe_proxy_error(exc, self._redaction_proxy) or exc)
             return {}
 
     async def _api_get(self, path: str) -> dict[str, Any]:
@@ -253,14 +353,20 @@ class MattermostAdapter(BasePlatformAdapter):
         form = aiohttp.FormData()
         form.add_field("channel_id", channel_id)
         form.add_field("files", file_data, filename=filename, content_type=content_type)
-        async with self._session.post(f"{self._base_url}/api/v4/files", headers=self._auth_header(), data=form,
-                                      timeout=aiohttp.ClientTimeout(total=60)) as resp:
-            if resp.status >= 400:
-                body = await resp.text()
-                logger.error("MM file upload → %s: %s", resp.status, body[:200])  # health: allow HX017 -- server error body, not a message
-                return None
-            infos = (await resp.json()).get("file_infos", [])
-            return infos[0]["id"] if infos else None
+        try:
+            async with self._session.post(f"{self._base_url}/api/v4/files", headers=self._auth_header(), data=form,
+                                          timeout=aiohttp.ClientTimeout(total=60),
+                                          **self._proxy_request_kwargs) as resp:
+                if resp.status >= 400:
+                    body = await resp.text()
+                    logger.error("MM file upload → %s: %s", resp.status, body[:200])  # health: allow HX017 -- server error body, not a message
+                    return None
+                infos = (await resp.json()).get("file_infos", [])
+                return infos[0]["id"] if infos else None
+        except _aiohttp_network_errors(aiohttp) as exc:
+            logger.error("MM file upload network error: %s",
+                         describe_proxy_error(exc, self._redaction_proxy) or exc)
+            return None
 
     # --- Required overrides ---
 
@@ -271,15 +377,45 @@ class MattermostAdapter(BasePlatformAdapter):
             logger.error("Mattermost: URL or token not configured")
             return False
         from utils.url_safety import create_ssrf_safe_aiohttp_session
-        options = {"timeout": aiohttp.ClientTimeout(total=30), "trust_env": gateway_trust_env()}
-        self._session = aiohttp.ClientSession(**options)
-        self._media_session = create_ssrf_safe_aiohttp_session(**options)
+        platform_proxy = resolve_proxy_url(platform_env_var="MATTERMOST_PROXY")
+        self._explicit_proxy = bool(str(_get_scoped_secret("MATTERMOST_PROXY", "") or "").strip())
+        # Only an explicit MATTERMOST_PROXY binds the server session: env-only HTTP(S)_PROXY must stay
+        # on aiohttp's trust_env, which picks the scheme-matched proxy and applies NO_PROXY per request.
+        self._proxy_url = (resolve_proxy_url(platform_env_var="MATTERMOST_PROXY", target_hosts=self._base_url)
+                           if self._explicit_proxy else None)
+        self._redaction_proxy = (
+            platform_proxy if self._explicit_proxy
+            else env_proxy_for_redaction(trust_env=gateway_trust_env()))
+        if self._proxy_url:
+            logger.info("Mattermost: proxy configured — %s", safe_proxy_url_for_log(self._proxy_url))
+        timeout = aiohttp.ClientTimeout(total=30)
+        session_kw, self._proxy_request_kwargs = _mattermost_proxy_kwargs(self._proxy_url)
+        self._session = aiohttp.ClientSession(
+            timeout=timeout, trust_env=False if session_kw else gateway_trust_env(), **session_kw)
+        media_session = media_proxy_session = None
+        try:
+            # Links from messages resolve their proxy per destination; only a SOCKS proxy needs a
+            # session-wide connector, and then the bypassed destinations use the direct session.
+            media_session = create_ssrf_safe_aiohttp_session(timeout=timeout, trust_env=gateway_trust_env())
+            media_session_kw: dict[str, Any] = {}
+            if self._explicit_proxy:
+                media_session_kw, _ = _mattermost_proxy_kwargs(platform_proxy)
+            if media_session_kw:
+                media_proxy_session = create_ssrf_safe_aiohttp_session(
+                    timeout=timeout, trust_env=False, **media_session_kw)
+        except BaseException:
+            for session in (media_session, self._session):
+                if session is not None:
+                    await session.close()
+            raise
+        self._media_session, self._media_proxy_session = media_session, media_proxy_session
         self._closing = False
         me = await self._api_get("users/me")
         if not me or "id" not in me:
             logger.error("Mattermost: failed to authenticate — check MATTERMOST_TOKEN and MATTERMOST_URL")
-            await self._session.close()
-            await self._media_session.close()
+            for session in (self._session, self._media_session, self._media_proxy_session):
+                if session:
+                    await session.close()
             return False
         self._bot_user_id, self._bot_username = me["id"], me.get("username", "")
         logger.info(
@@ -297,7 +433,7 @@ class MattermostAdapter(BasePlatformAdapter):
         if self._ws:
             await self._ws.close()
             self._ws = None
-        for session in (self._session, self._media_session):
+        for session in (self._session, self._media_session, self._media_proxy_session):
             if session and not session.closed:
                 await session.close()
         logger.info("Mattermost: disconnected")
@@ -316,7 +452,11 @@ class MattermostAdapter(BasePlatformAdapter):
             return SendResult(success=True)
         result = SendResult(success=True)
         for chunk in self.truncate_message(self.format_message(content), MAX_POST_LENGTH):
-            result = _post_result(await self._post_message(chat_id, chunk, reply_to, metadata), "Failed to create post")
+            try:
+                result = _post_result(
+                    await self._post_message(chat_id, chunk, reply_to, metadata), "Failed to create post")
+            except TimeoutError:
+                return SendResult(success=False, error="Mattermost post timed out")
             if not result.success:
                 break
         return result
@@ -368,7 +508,6 @@ class MattermostAdapter(BasePlatformAdapter):
                                 kind: str = "file", metadata: _Metadata = None) -> SendResult:
         """Download a URL and upload it as a file attachment (text fallback with the URL on failure)."""
         from gateway.platforms.base import read_httpx_body_with_limit
-        from gateway.platforms.helpers import ssrf_checked_aiohttp_get
         from utils.url_safety import is_safe_url
 
         async def fallback() -> SendResult:  # the URL as text is not the media (#160210)
@@ -385,7 +524,7 @@ class MattermostAdapter(BasePlatformAdapter):
         import aiohttp
         for attempt in range(3):  # retry 5xx/429 and network errors twice with linear backoff
             try:
-                async with ssrf_checked_aiohttp_get(self._media_session or self._session, url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
+                async with self._media_http_get(url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
                     if (resp.status >= 500 or resp.status == 429) and attempt < 2:
                         logger.debug("Mattermost download retry %d/2 for %s (status %d)",
                                      attempt + 1, safe_url_for_log(url), resp.status)
@@ -402,7 +541,7 @@ class MattermostAdapter(BasePlatformAdapter):
                 logger.warning("Mattermost: refusing %s: file too large, or a link or redirect that is not allowed (%s)",
                                safe_url_for_log(url), type(exc).__name__)
                 return await fallback()
-            except (TimeoutError, aiohttp.ClientError) as exc:
+            except _aiohttp_network_errors(aiohttp) as exc:
                 if attempt == 2:
                     logger.warning("Mattermost: failed to download %s after %d attempts: %s",
                                    safe_url_for_log(url), attempt + 1, type(exc).__name__)
@@ -439,13 +578,12 @@ class MattermostAdapter(BasePlatformAdapter):
                 return None
             return p.read_bytes(), p.name, mimetypes.guess_type(p.name)[0] or "image/png"
         from gateway.platforms.base import read_httpx_body_with_limit
-        from gateway.platforms.helpers import ssrf_checked_aiohttp_get
         from utils.url_safety import is_safe_url
         if not await asyncio.to_thread(is_safe_url, image_url):
             logger.warning("Mattermost: blocked unsafe image URL in batch")
             return None
         try:
-            async with ssrf_checked_aiohttp_get(self._media_session or self._session, image_url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
+            async with self._media_http_get(image_url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
                 if resp.status >= 400:
                     logger.warning("Mattermost: failed to download image (HTTP %d): %s", resp.status,
                                    safe_url_for_log(image_url))
@@ -472,19 +610,28 @@ class MattermostAdapter(BasePlatformAdapter):
                 await asyncio.sleep(human_delay)
             file_ids, caption_parts, retry = [], [], list(chunk)  # retry: refused links already went out
             try:
+                upload_failed = False
                 for image_url, alt_text in chunk:
                     loaded = await self._load_batch_image(image_url, len(file_ids))
                     if loaded is None and not image_url.startswith("file://"):
                         # Refused/failed remote image already left the reply text: keep the link.
                         sent = await self.send(chat_id, f"{alt_text}\n{image_url}" if alt_text else image_url,
                                                metadata=metadata)
-                        retry.remove((image_url, alt_text))
+                        if sent.success:  # a failed link stays in retry for the per-image fallback
+                            retry.remove((image_url, alt_text))
                         linked = linked or sent.success
                         continue
                     if alt_text:
                         caption_parts.append(alt_text)
-                    if loaded is not None and (fid := await self._upload_file(chat_id, *loaded)):
-                        file_ids.append(fid)
+                    if loaded is not None:
+                        if fid := await self._upload_file(chat_id, *loaded):
+                            file_ids.append(fid)
+                        else:
+                            upload_failed = True
+                # A partial upload must not post a silent subset: retry the chunk per image. The
+                # constant text keeps any proxy URL (and its credentials) out of the fallback log.
+                if upload_failed:
+                    raise RuntimeError("Mattermost image upload failed")
                 if not file_ids:
                     continue
                 logger.info("Mattermost: sending %d image(s) as single post (chunk %d/%d)",
@@ -497,8 +644,9 @@ class MattermostAdapter(BasePlatformAdapter):
                     fallback = await super().send_multiple_images(chat_id, retry, metadata, human_delay=human_delay)
                     delivered, linked = delivered or fallback.success, linked or fallback.link_fallback
             except Exception as e:
+                redacted = describe_proxy_error(e, self._redaction_proxy)
                 logger.warning("Mattermost: multi-image send failed (chunk %d/%d), falling back: %s",
-                               chunk_idx + 1, len(chunks), e, exc_info=True)
+                               chunk_idx + 1, len(chunks), redacted or e, exc_info=redacted is None)
                 fallback = await super().send_multiple_images(chat_id, retry, metadata, human_delay=human_delay)
                 delivered, linked = delivered or fallback.success, linked or fallback.link_fallback
         return SendResult(success=delivered, error=None if delivered else "all images failed to send",
@@ -536,7 +684,8 @@ class MattermostAdapter(BasePlatformAdapter):
                         "the System Console.", retryable=False)
                     await self._notify_fatal_error()
                     return
-                logger.warning("Mattermost WS error: %s — reconnecting in %.0fs", exc, delay)
+                logger.warning("Mattermost WS error: %s — reconnecting in %.0fs",
+                               describe_proxy_error(exc, self._redaction_proxy) or exc, delay)
             if self._closing:
                 return
             await asyncio.sleep(delay + delay * _RECONNECT_JITTER * random.random())
@@ -546,7 +695,7 @@ class MattermostAdapter(BasePlatformAdapter):
         """Single WebSocket session: connect, authenticate, process events."""
         ws_url = re.sub(r"^http", "ws", self._base_url) + "/api/v4/websocket"  # https→wss, http→ws
         logger.info("Mattermost: connecting to %s", ws_url)
-        self._ws = await self._session.ws_connect(ws_url, heartbeat=30.0)
+        self._ws = await self._session.ws_connect(ws_url, heartbeat=30.0, **self._proxy_request_kwargs)
         await self._ws.send_json({"seq": 1, "action": "authentication_challenge", "data": {"token": self._token}})
         logger.info("Mattermost: WebSocket connected and authenticated")
 
@@ -609,7 +758,7 @@ class MattermostAdapter(BasePlatformAdapter):
                 mime = file_info.get("mime_type", "application/octet-stream")
                 async with self._session.get(
                     f"{self._base_url}/api/v4/files/{fid}", headers=self._auth_header(),
-                    timeout=aiohttp.ClientTimeout(total=30)) as resp:
+                    timeout=aiohttp.ClientTimeout(total=30), **self._proxy_request_kwargs) as resp:
                     if resp.status >= 400:
                         logger.warning("Mattermost: failed to download file %s: HTTP %s", fid, resp.status)
                         continue
@@ -622,6 +771,9 @@ class MattermostAdapter(BasePlatformAdapter):
                     else:
                         media_urls.append(await cache_document_from_bytes_async(file_data, fname))
                     media_types.append(mime)
+            except _aiohttp_network_errors(aiohttp) as exc:
+                logger.warning("Mattermost: error downloading file %s: %s", fid,
+                               describe_proxy_error(exc, self._redaction_proxy) or exc)
             except Exception as exc:
                 logger.warning("Mattermost: error downloading file %s: %s", fid, exc)
         return media_urls, media_types

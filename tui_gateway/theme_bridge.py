@@ -13,6 +13,20 @@ THEME_PICK_TIMEOUT_S = 300
 _UNANSWERED = {"success": False, "error": "No Hermes Desktop window answered the theme request."}
 
 
+def theme_apply_result(answer: str) -> dict:
+    """Decode the theme.apply answer identically on the sidecar and session authority."""
+    if not answer:
+        return dict(_UNANSWERED)
+    try:
+        result = json.loads(answer)
+    except ValueError:
+        # Preserve the session authority's plain-text response fallback.
+        return {"success": True, "text": answer}
+    if not isinstance(result, dict):
+        return {"success": False, "error": "Hermes Desktop returned an invalid theme response."}
+    return result
+
+
 def theme_request(sid: str, payload: dict) -> dict:
     """The renderer's answer; a dismissed picker and an expired one are told apart."""
     from tui_gateway import server_requests
@@ -20,7 +34,7 @@ def theme_request(sid: str, payload: dict) -> dict:
 
     if "picker" not in payload:
         answer = _ask("theme.apply", sid, dict(payload), timeout=THEME_TIMEOUT_S)
-        return json.loads(answer) if answer else dict(_UNANSWERED)
+        return theme_apply_result(answer)
     started = time.monotonic()
     result = server_requests.send("theme.pick", sid, dict(payload), timeout=THEME_PICK_TIMEOUT_S)
     if result is None:

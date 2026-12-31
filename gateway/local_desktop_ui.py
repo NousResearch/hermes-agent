@@ -45,6 +45,7 @@ from gateway import room_windows
 from hermes_constants import hermes_home_key
 from home_retirement import on_retire
 from tui_gateway.server_requests import NOT_SHOWN_MESSAGE
+from tui_gateway.theme_bridge import theme_apply_result
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +77,6 @@ _CLAIM_TIMEOUT_S = 5
 # main: tui_gateway/theme_bridge.py and tui_gateway/server.py's tour ladder.
 _THEME_TIMEOUT_S = 15
 _THEME_PICK_TIMEOUT_S = 300
-_THEME_UNANSWERED = {"success": False, "error": "No Hermes Desktop window answered the theme request."}
 _TOUR_TIMEOUT_S = 45
 _TOUR_PROBE_TIMEOUT_S = 10
 _TOUR_BRIDGE_UNAVAILABLE = json.dumps({
@@ -255,12 +255,7 @@ def _theme(turn, agent, payload) -> dict:
     """main's ``theme_request``: ``theme.apply`` for values, or a ``theme.pick`` card that waits."""
     if "picker" not in payload:
         answer = _ask(turn, agent, "theme.apply", payload, _THEME_TIMEOUT_S)
-        if not answer:
-            return dict(_THEME_UNANSWERED)
-        try:
-            return json.loads(answer)
-        except ValueError:
-            return {"success": True, "text": answer}
+        return theme_apply_result(answer)
     result, outcome = _ask_result(turn, agent, "theme.pick", payload, _THEME_PICK_TIMEOUT_S)
     if result is None:
         return {"timed_out": True} if outcome == "timed_out" else {"cancelled": True}

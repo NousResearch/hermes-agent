@@ -42,13 +42,15 @@ _config_profile_scope = late("_config_profile_scope", "hermes_cli.web_server_pro
 
 def _set_dashboard_key(key: str, value, profile: Optional[str] = None) -> None:
     """Write ``dashboard.<key>`` to the profile's config.yaml under the config mutation lock."""
-    with _config_profile_scope(profile), config_mutation_lock():
+    with _config_profile_scope(profile):
+        # Refuse before opening the lock file: a read-only managed home cannot create it.
         config_write_allowed_or_409(f"save dashboard {key}")
-        config = load_config()
-        if "dashboard" not in config:
-            config["dashboard"] = {}
-        config["dashboard"][key] = value
-        save_config(config)
+        with config_mutation_lock():
+            config = load_config()
+            if "dashboard" not in config:
+                config["dashboard"] = {}
+            config["dashboard"][key] = value
+            save_config(config)
 
 
 @router.get("/api/dashboard/themes")
@@ -381,20 +383,22 @@ async def post_plugin_visibility(request: Request, name: str, body: _PluginVisib
     name = _validate_plugin_name(name)
 
     def _run():
-        with _config_profile_scope(profile), config_mutation_lock():
+        with _config_profile_scope(profile):
+            # Refuse before opening the lock file: a read-only managed home cannot create it.
             config_write_allowed_or_409(f"save plugin visibility for {name}")
-            config = load_config()
-            if "dashboard" not in config or not isinstance(config.get("dashboard"), dict):
-                config["dashboard"] = {}
-            hidden_list: list = config["dashboard"].get("hidden_plugins") or []
-            if not isinstance(hidden_list, list):
-                hidden_list = []
-            if body.hidden and name not in hidden_list:
-                hidden_list.append(name)
-            elif not body.hidden and name in hidden_list:
-                hidden_list.remove(name)
-            config["dashboard"]["hidden_plugins"] = hidden_list
-            save_config(config)
+            with config_mutation_lock():
+                config = load_config()
+                if "dashboard" not in config or not isinstance(config.get("dashboard"), dict):
+                    config["dashboard"] = {}
+                hidden_list: list = config["dashboard"].get("hidden_plugins") or []
+                if not isinstance(hidden_list, list):
+                    hidden_list = []
+                if body.hidden and name not in hidden_list:
+                    hidden_list.append(name)
+                elif not body.hidden and name in hidden_list:
+                    hidden_list.remove(name)
+                config["dashboard"]["hidden_plugins"] = hidden_list
+                save_config(config)
         _invalidate_plugins_hub_cache()
         return {"ok": True, "name": name, "hidden": body.hidden}
 

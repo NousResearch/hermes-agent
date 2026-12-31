@@ -345,8 +345,9 @@ def _set_runtime_enabled(enabled: bool) -> dict:
     """Persist ``local_runtime.enabled`` and return the config written."""
     # Runs on quickstart/activate/stop job threads; the RMW span races the dashboard's
     # debounced PUT /api/config autosave without the lock.
+    # Refuse before opening the lock file: a read-only managed home cannot create it.
+    config_write_allowed_or_409("save the local runtime setting")
     with config_mutation_lock():
-        config_write_allowed_or_409("save the local runtime setting")
         config = config_mod.load_config()
         config.setdefault("local_runtime", {})["enabled"] = enabled
         config_mod.save_config(config)

@@ -649,12 +649,13 @@ def _resolve_assignment_credentials(model_cfg: dict, provider: str, provider_ent
         model_cfg["api_key"] = raw_key if raw_key.startswith("${") and raw_key.endswith("}") else provider_entry["api_key"]
 
 
-#: The pre-lock Portal lookup failed. Skip managed defaults for this assignment rather than
-#: passing ``None`` to ``apply_nous_managed_defaults``, which would probe again inside the lock.
-_NOUS_FEATURES_UNAVAILABLE = object()
+#: No pre-lock account snapshot was attempted: the helper resolves it itself (legacy callers).
+_NOUS_ACCOUNT_AUTO = object()
+#: The pre-lock Portal lookup failed. Skip managed defaults rather than probing inside the lock.
+_NOUS_ACCOUNT_UNAVAILABLE = object()
 
 
-def _apply_nous_gateway_defaults(cfg: dict, features: Any = None) -> list:
+def _apply_nous_gateway_defaults(cfg: dict, account_info: Any = _NOUS_ACCOUNT_AUTO) -> list:
     """Mirror the CLI's post-model-selection behaviour when switching main to Nous: route
     *unconfigured* tools through the Nous Tool Gateway. Purely additive — tools with a direct
     key or explicit backend are skipped. Failures never block saving the assignment."""
@@ -663,8 +664,8 @@ def _apply_nous_gateway_defaults(cfg: dict, features: Any = None) -> list:
         from tools.toolsets import _get_platform_tools
 
         enabled = _get_platform_tools(cfg, "cli", include_default_mcp_servers=False)
-        return sorted(apply_nous_managed_defaults(
-            cfg, enabled_toolsets=enabled, force_fresh=True, features=features))
+        kwargs = {} if account_info is _NOUS_ACCOUNT_AUTO else {"account_info": account_info}
+        return sorted(apply_nous_managed_defaults(cfg, enabled_toolsets=enabled, force_fresh=True, **kwargs))
     except Exception:
         _log.debug("apply_nous_managed_defaults skipped", exc_info=True)
         return []
@@ -775,7 +776,7 @@ def _prepare_main_assignment(cfg: dict, provider: str, model: str, base_url: str
 
 def _apply_main_assignment_sync(cfg: dict, provider: str, model: str, base_url: str, api_key: str,
                                 prepared: "Optional[tuple[str, ModelSwitchResult]]" = None,
-                                nous_features: Any = None) -> dict:
+                                nous_account_info: Any = _NOUS_ACCOUNT_AUTO) -> dict:
     from hermes_cli.config import save_config
     from hermes_cli.free_tier_bootstrap import reconcile_record
     from hermes_cli.model_assignment import (
@@ -828,8 +829,8 @@ def _apply_main_assignment_sync(cfg: dict, provider: str, model: str, base_url: 
 
     new_provider = provider.strip().lower()
     gateway_tools = (
-        _apply_nous_gateway_defaults(cfg, nous_features)
-        if new_provider == "nous" and nous_features is not _NOUS_FEATURES_UNAVAILABLE else []
+        _apply_nous_gateway_defaults(cfg, nous_account_info)
+        if new_provider == "nous" and nous_account_info is not _NOUS_ACCOUNT_UNAVAILABLE else []
     )
     # One route: a model.* key locked by the time the save runs (even after the preflight guard
     # above, or on its CAS retry) refuses the whole save instead of being omitted from it.
@@ -976,7 +977,8 @@ def _apply_aux_assignment_sync(cfg: dict, provider: str, model: str, task: str, 
 def _apply_model_assignment_sync(
     scope: str, provider: str, model: str, task: str, base_url: str, api_key: str = "",
     reasoning_effort: Optional[str] = _UNSET, prepared: "Optional[tuple[str, ModelSwitchResult]]" = None,
-    aux_slots: Optional[tuple[str, ...]] = None, nous_features: Any = None, defer_stale_aux: bool = False,
+    aux_slots: Optional[tuple[str, ...]] = None, nous_account_info: Any = _NOUS_ACCOUNT_AUTO,
+    defer_stale_aux: bool = False,
 ):
     """Synchronous body of POST /api/model/set.
 
@@ -984,13 +986,14 @@ def _apply_model_assignment_sync(
     the requested profile. Raises HTTPException for validation errors. ``prepared`` is a
     ``_prepare_main_assignment`` result computed outside the config lock, ``aux_slots`` a
     ``_aux_task_slots()`` result (plugin discovery can load config, so the caller resolves it
-    before taking the lock) and ``nous_features`` the Portal features for a Nous switch.
+    before taking the lock) and ``nous_account_info`` the pre-lock Portal account for a Nous
+    switch (``_NOUS_ACCOUNT_AUTO`` lets this call resolve it; ``_NOUS_ACCOUNT_UNAVAILABLE`` skips).
     ``defer_stale_aux``: the caller reports stale aux pins after releasing the lock.
     """
     from hermes_cli.config import load_config
     cfg = load_config()
     if scope == "main":
-        result = _apply_main_assignment_sync(cfg, provider, model, base_url, api_key, prepared, nous_features)
+        result = _apply_main_assignment_sync(cfg, provider, model, base_url, api_key, prepared, nous_account_info)
         if not defer_stale_aux:
             result["stale_aux"] = _stale_aux_pins(
                 cfg, str(result["provider"]).strip().lower(), slots=aux_slots)

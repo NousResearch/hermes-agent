@@ -856,7 +856,9 @@ def _settle_endpoint_credentials(entry: dict[str, Any], existing: dict[str, Any]
         return
     _drop_credentials_on_origin_move(entry, existing, base_url, body.api_key, bind_pool=False)
     submitted = (body.api_key or "").strip()
-    if submitted and not _ENV_REF_RE.fullmatch(submitted) and not is_redacted_credential_preview(submitted):
+    if submitted:
+        if _ENV_REF_RE.fullmatch(submitted) or is_redacted_credential_preview(submitted):
+            raise HTTPException(status_code=400, detail=REDACTED_CREDENTIAL_WRITE_DETAIL)
         entry["api_key"] = submitted
     elif body.api_key is not None:
         entry.pop("key_env", None)
@@ -1076,7 +1078,8 @@ def _activation_target(cfg: dict[str, Any], endpoint_id: str) -> tuple[str, dict
         entry = _custom_provider_entry_to_provider_config(legacy, provider_key=provider_key) if legacy else None
         if entry is None:
             raise HTTPException(status_code=404, detail="custom endpoint not found")
-        providers = cfg.get("providers") if isinstance(cfg.get("providers"), dict) else {}
+        raw_providers = cfg.get("providers")
+        providers = raw_providers if isinstance(raw_providers, dict) else {}
         providers[provider_key] = entry
         cfg["providers"] = providers
     else:
@@ -1139,29 +1142,31 @@ def delete_custom_endpoint(endpoint_id: str, profile: Optional[str] = None):
         f"DELETE /api/providers/custom-endpoints/{endpoint_id} failed", 500,
         detail="Failed to delete custom endpoint",
     ):
-        with _config_profile_scope(profile), config_mutation_lock():  # RMW span
+        with _config_profile_scope(profile):
+            # Refuse before opening the lock file: a read-only managed home cannot create it.
             config_write_allowed_or_409("delete custom endpoint")
-            cfg = load_config()
-            providers = cfg.get("providers")
-            stored_key, entry = _resolve_custom_endpoint_entry(providers, endpoint_id)
-            if entry is not None and isinstance(providers, dict):
-                provider_key = coerce_provider_id(stored_key)
-                providers.pop(stored_key, None)
-                cfg["providers"] = providers
-            else:
-                # A legacy ``custom_providers:`` row is addressed by its slug.
-                provider_key = _custom_endpoint_id(endpoint_id)
-                if _pop_legacy_custom_provider(cfg, provider_key) is None:
-                    raise HTTPException(status_code=404, detail="custom endpoint not found")
-            _detach_main_model_from_provider(cfg, provider_key, entry)
-            from hermes_cli.config_secret_refs import dashboard_endpoint_key_env, env_still_referenced
-            env_var = (dashboard_endpoint_key_env(entry, provider_key) if entry is not None
-                       else custom_endpoint_key_env(provider_key))
-            if not env_still_referenced(cfg, env_var):  # another block may still read the key
-                env_write_allowed_or_409(env_var, "remove")
-                remove_env_value(env_var)
-            save_config(cfg)
-            response = _custom_endpoint_response(cfg)
+            with config_mutation_lock():
+                cfg = load_config()
+                providers = cfg.get("providers")
+                stored_key, entry = _resolve_custom_endpoint_entry(providers, endpoint_id)
+                if entry is not None and isinstance(providers, dict):
+                    provider_key = coerce_provider_id(stored_key)
+                    providers.pop(stored_key, None)
+                    cfg["providers"] = providers
+                else:
+                    # A legacy ``custom_providers:`` row is addressed by its slug.
+                    provider_key = _custom_endpoint_id(endpoint_id)
+                    if _pop_legacy_custom_provider(cfg, provider_key) is None:
+                        raise HTTPException(status_code=404, detail="custom endpoint not found")
+                _detach_main_model_from_provider(cfg, provider_key, entry)
+                from hermes_cli.config_secret_refs import dashboard_endpoint_key_env, env_still_referenced
+                env_var = (dashboard_endpoint_key_env(entry, provider_key) if entry is not None
+                           else custom_endpoint_key_env(provider_key))
+                if not env_still_referenced(cfg, env_var):  # another block may still read the key
+                    env_write_allowed_or_409(env_var, "remove")
+                    remove_env_value(env_var)
+                save_config(cfg)
+                response = _custom_endpoint_response(cfg)
         response["ok"] = True
         return response
 

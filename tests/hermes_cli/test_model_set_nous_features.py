@@ -1,8 +1,8 @@
 """A failed Portal entitlement lookup must not fail POST /api/model/set (or retry in the lock).
 
-``_nous_features_for_switch`` resolves ``get_nous_subscription_features(force_fresh=True)`` before
-the config span lock (network I/O); the lookup failing is fail-soft, and the assignment must skip
-the managed-defaults step instead of calling it again inside the lock.
+``_nous_account_for_switch`` prefetches only the Portal account before the config span lock
+(network I/O); the failure is terminal for this assignment: managed defaults are skipped rather
+than re-probing inside the lock, and the model assignment still saves.
 """
 
 from __future__ import annotations
@@ -28,13 +28,19 @@ def test_nous_entitlement_failure_saves_without_probing_in_the_lock(client, monk
     prepared = ModelSwitchResult(success=True, new_model="hermes-4", target_provider="nous")
     monkeypatch.setattr(models, "_prepare_main_assignment", lambda *a, **k: ("", prepared))
 
-    calls: list[int] = []
+    portal_calls: list[int] = []
+    feature_calls: list[int] = []
 
     def _boom(*_args, **_kwargs):
-        calls.append(1)
+        portal_calls.append(1)
         raise RuntimeError("Portal unavailable")
 
-    monkeypatch.setattr("hermes_cli.nous_subscription.get_nous_subscription_features", _boom)
+    def _no_features(*_args, **_kwargs):
+        feature_calls.append(1)
+        raise AssertionError("managed defaults must be skipped, not re-evaluated")
+
+    monkeypatch.setattr("hermes_cli.nous_subscription.get_nous_portal_account_info", _boom)
+    monkeypatch.setattr("hermes_cli.nous_subscription.get_nous_subscription_features", _no_features)
 
     resp = client.post("/api/model/set", json={
         "scope": "main", "provider": "nous", "model": "hermes-4",
@@ -43,4 +49,5 @@ def test_nous_entitlement_failure_saves_without_probing_in_the_lock(client, monk
 
     assert resp.status_code == 200, resp.text
     assert resp.json()["gateway_tools"] == []
-    assert len(calls) == 1, "the Portal lookup ran again inside the config span lock"
+    assert len(portal_calls) == 1, "the Portal lookup ran again inside the config span lock"
+    assert feature_calls == [], "managed defaults were evaluated after the pre-lock lookup failed"

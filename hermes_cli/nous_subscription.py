@@ -423,11 +423,19 @@ def _modal_feature(terminal_cfg: dict[str, object], tool_enabled: bool, managed:
     )
 
 
-def get_nous_subscription_features(config: Optional[dict[str, object]] = None, *, force_fresh: bool = False) -> NousSubscriptionFeatures:
+_ACCOUNT_INFO_UNSET = object()
+
+
+def get_nous_subscription_features(config: Optional[dict[str, object]] = None, *, force_fresh: bool = False,
+                                   account_info: object = _ACCOUNT_INFO_UNSET) -> NousSubscriptionFeatures:
+    """Feature snapshot for ``config``. ``account_info`` pre-fetched by the caller is used as-is
+    (``None`` means not signed in) and never triggers a Portal call: assignment writers prefetch it
+    before the config span lock so ``explicit_configured`` still sees the freshly locked config."""
     if config is None:
         config = load_config() or {}
     provider_is_nous = _provider_is_nous(config)
-    account_info = _account_info_or_none(**({"force_fresh": True} if force_fresh else {}))
+    if account_info is _ACCOUNT_INFO_UNSET:
+        account_info = _account_info_or_none(**({"force_fresh": True} if force_fresh else {}))
     # Coarse "entitled to any managed tool" gate: paid access OR a live free tool pool. Per-backend
     # availability is then narrowed by coverage (the pool funds image but not video, etc.).
     nous_auth_present = bool(account_info and account_info.logged_in)
@@ -489,8 +497,8 @@ def _krea_image_default(config: dict[str, object], account_info) -> Optional[str
 
 
 def apply_nous_managed_defaults(config: dict[str, object], *, enabled_toolsets: Optional[Iterable[str]] = None,
-                               force_fresh: bool = False, features: Optional[NousSubscriptionFeatures] = None) -> set[str]:
-    features = features or get_nous_subscription_features(config, force_fresh=force_fresh)
+                               force_fresh: bool = False, account_info: object = _ACCOUNT_INFO_UNSET) -> set[str]:
+    features = get_nous_subscription_features(config, force_fresh=force_fresh, account_info=account_info)
     account_info = features.account_info
     if not (account_info and account_info.logged_in and account_info.tool_gateway_entitled and features.provider_is_nous):
         return set()

@@ -11,7 +11,7 @@ import { type OpenSessionIntent, openSessionIntentFromModifiers } from '../open-
 
 import { InboxRowActions } from './inbox-row-menu'
 
-interface InboxRowCardProps {
+export interface InboxRowCardProps {
   item: InboxRow
   /** The agent that ran the routine; absent when only one could have. */
   agentLabel?: string

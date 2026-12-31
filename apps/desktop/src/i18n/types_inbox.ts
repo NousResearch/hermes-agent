@@ -18,6 +18,11 @@ export interface InboxCopy {
   /** The Unread tab with nothing left in it, and the button back to every result. */
   caughtUp: string
   showAll: string
+  /** The line under a routine's newest result: how many older ones are folded below it, */
+  earlierResults: (count: number) => string
+  /** and how many of those failed or still run (`unreadCount` says how many are unread). */
+  failedCount: (count: number) => string
+  runningCount: (count: number) => string
   /** Stand-in when a run finished without response text. */
   noPreview: string
   /** Names a row's menu and its button. */

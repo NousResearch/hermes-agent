@@ -434,6 +434,10 @@ export const ruOverrides = {
       'composer.help': 'Быстрая справка',
       'composer.history': 'Переключить поповер / историю',
       'composer.cancel': 'Закрыть поповер · отменить запуск',
+      'browser.reload': 'Страница браузера: обновить',
+      'browser.hardReload': 'Страница браузера: обновить без кэша',
+      'browser.address': 'Страница браузера: перейти к адресу',
+      'browser.print': 'Страница браузера: печать в PDF',
       'editor.save': 'Сохранить файл',
       'editor.comment': 'Закомментировать / раскомментировать строки',
       'editor.indent': 'Увеличить отступ',
@@ -4151,6 +4155,8 @@ export const ruOverrides = {
     },
     page: {
       copyPageUrl: 'Копировать URL страницы',
+      print: 'Печать в PDF…',
+      saveAs: 'Сохранить страницу как…',
       inspectElement: 'Исследовать элемент'
     }
   },

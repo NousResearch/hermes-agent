@@ -91,10 +91,14 @@ export function activateTreeTabSlot(slot: number): null | string {
  *  sidebar's sessions / Bots): there ⌃Tab keeps meaning "recent session".
  *  Returns the activated pane id (see `activateTreeTabSlot` — landing on the
  *  workspace under a full page must route back to the chat), or null so the
- *  caller falls back to the recent-session switcher when no zone qualifies. */
-export function cycleTreeTabInFocusedZone(direction: 1 | -1): null | string {
+ *  caller falls back to the recent-session switcher when no zone qualifies.
+ *  `onlyGroupId`: the key was pressed in that zone's page, wherever the pointer is. */
+export function cycleTreeTabInFocusedZone(direction: 1 | -1, onlyGroupId?: null | string): null | string {
   const group = tabTargetGroup(
-    candidate => isVisibleTabStrip(candidate) && !shownPanesInGroup(candidate).every(isHideOnlyPane)
+    candidate =>
+      (!onlyGroupId || candidate.id === onlyGroupId) &&
+      isVisibleTabStrip(candidate) &&
+      !shownPanesInGroup(candidate).every(isHideOnlyPane)
   )
 
   if (!group) {

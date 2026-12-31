@@ -1,5 +1,5 @@
 /**
- * ⌘⇧T's ONE closed-tab history: closed chat tiles AND closed side/tool panes
+ * ⌘⇧T's ONE closed-tab history: closed chat tiles, Browser pages AND side/tool panes
  * (Files, Review, Overview, Terminal, Logs, plugin panes), so reopen brings
  * back whatever was closed last — not an older chat behind a pane closed a
  * moment ago.
@@ -35,8 +35,13 @@ import { $pluginDecisions, setPluginEnabled } from '@/contrib/plugins-store'
 import { registry } from '@/contrib/registry'
 
 import { recordDislike } from './desktop-metrics'
+import type { ClosedPage } from './preview-closed-page'
+import { currentSessionId } from './preview-ownership'
+import { normalizeProfileKey } from './profile'
 import { type AgentRename, renameTileOwner } from './profile-owner-rename'
+import { isSessionOwnerRoute, type SessionOwnerScope } from './session-request-router'
 import type { SessionTile } from './session-states'
+import { ownerProfileKey } from './session-tile-identity'
 
 type PaneEntry = {
   kind: 'pane'
@@ -47,7 +52,9 @@ type PaneEntry = {
   slot?: { before: null | string; groupId: string }
 }
 
-export type ClosedTab = PaneEntry | { kind: 'tile'; tile: SessionTile }
+type PageEntry = ClosedPage & { kind: 'page' }
+
+export type ClosedTab = PageEntry | PaneEntry | { kind: 'tile'; tile: SessionTile }
 
 type Stamped = ClosedTab & { seq: number }
 type StampedPane = PaneEntry & { seq: number }
@@ -60,10 +67,10 @@ let paneStack: StampedPane[] = []
 const tileStacks: Record<string, Stamped[]> = Object.create(null)
 let currentScope = (): string => ''
 
-const sameEntry = (a: ClosedTab, b: ClosedTab) =>
-  a.kind === 'pane'
-    ? b.kind === 'pane' && b.paneId === a.paneId
-    : b.kind === 'tile' && b.tile.storedSessionId === a.tile.storedSessionId
+const entryKey = (entry: ClosedTab) =>
+  entry.kind === 'tile' ? `tile ${entry.tile.storedSessionId}` : entry.kind === 'pane' ? entry.paneId : entry.tab.id
+
+const sameEntry = (a: ClosedTab, b: ClosedTab) => a.kind === b.kind && entryKey(a) === entryKey(b)
 
 export function pushClosedTab(entry: ClosedTab): void {
   // Closing the same thing again moves it to the top rather than stacking a duplicate.
@@ -77,12 +84,49 @@ export function pushClosedTab(entry: ClosedTab): void {
   }
 }
 
+/** The machine and agent a closed page belongs to. */
+const pageScope = ({ machine, profile }: ClosedPage) => backendScopeKey(machine, profile)
+
+/** `change` gives each closed page as it is now, or null when it goes. */
+export function changeClosedPages(change: (page: ClosedPage) => ClosedPage | null): void {
+  for (const [key, stack] of Object.entries(tileStacks)) {
+    tileStacks[key] = stack.flatMap((entry): Stamped[] => {
+      const page = entry.kind === 'page' ? change(entry) : null
+
+      return entry.kind !== 'page' ? [entry] : page ? [{ ...entry, ...page }] : []
+    })
+  }
+}
+
+/** A deleted chat has nothing to come back to: its closed tab and its closed pages go. `owner` keeps
+ *  the chat with the same id that another agent or machine has. */
+export function dropClosedChat(ids: readonly string[], owner?: SessionOwnerScope): void {
+  const gone = new Set(ids.map(id => currentSessionId(id)))
+  const isExact = isSessionOwnerRoute(owner)
+  const differs = (ours?: null | string, theirs?: null | string) => Boolean(ours && theirs && ours !== theirs)
+  const isElsewhere = (machine?: null | string) => isExact && differs(owner.connectionId, machine)
+
+  changeClosedPages(page => (gone.has(currentSessionId(page.tab.sessionId)) && !isElsewhere(page.machine) ? null : page))
+
+  for (const [key, stack] of Object.entries(tileStacks)) {
+    tileStacks[key] = stack.filter(
+      entry =>
+        entry.kind !== 'tile' ||
+        !gone.has(currentSessionId(entry.tile.storedSessionId)) ||
+        isElsewhere(entry.tile.ownerRoute?.connectionId) ||
+        differs(ownerProfileKey(owner), ownerProfileKey(entry.tile.ownerRoute ?? entry.tile.ownerProfile))
+    )
+  }
+}
+
 /** A removed profile's chats go, from its own scope and from a shared one; the pane history stays. */
 export function dropClosedTabs(scope: string, owned: (tile: SessionTile) => boolean = () => false): void {
   delete tileStacks[scope]
 
   for (const [key, stack] of Object.entries(tileStacks)) {
-    tileStacks[key] = stack.filter(entry => entry.kind !== 'tile' || !owned(entry.tile))
+    tileStacks[key] = stack.filter(entry =>
+      entry.kind === 'page' ? pageScope(entry) !== scope : entry.kind !== 'tile' || !owned(entry.tile)
+    )
   }
 }
 
@@ -94,6 +138,10 @@ export function renameClosedTabs(rename: AgentRename): void {
   for (const [key, stack] of Object.entries(tileStacks)) {
     tileStacks[key] = stack.map(entry => (entry.kind === 'tile' ? { ...entry, tile: renameTileOwner(entry.tile, rename) } : entry))
   }
+
+  changeClosedPages(page =>
+    pageScope(page) === from ? { ...page, profile: normalizeProfileKey(rename.to) || 'default' } : page
+  )
 
   if (tileStacks[from]) {
     tileStacks[to] = [...(tileStacks[to] ?? []), ...tileStacks[from]]
@@ -243,18 +291,38 @@ function reopenClosedPane({ paneId, pluginId, slot }: PaneEntry): boolean {
 
 /** Pop the newest entry across both stacks until one reopens. `reopenTile`
  *  owns the session-tile half (session-states) and returns false for a tile
- *  that is already live. */
-export function reopenLastClosedTab(reopenTile: (tile: SessionTile) => boolean): void {
-  for (;;) {
-    const tiles = (tileStacks[currentScope()] ??= [])
-    const entry = (paneStack.at(-1)?.seq ?? -1) > (tiles.at(-1)?.seq ?? -1) ? paneStack.pop() : tiles.pop()
+ *  that is already live. `reopenPage` answers 'later' for a page whose chat
+ *  cannot be reached now: it keeps its place. */
+export function reopenLastClosedTab(
+  reopenTile: (tile: SessionTile) => boolean,
+  reopenPage: (page: ClosedPage) => 'later' | boolean
+): void {
+  const scope = currentScope()
+  const kept: Stamped[] = []
 
-    if (!entry) {
-      return
+  const reopen = (entry: Stamped) => {
+    const reopened =
+      entry.kind === 'pane' ? reopenClosedPane(entry) : entry.kind === 'page' ? reopenPage(entry) : reopenTile(entry.tile)
+
+    if (reopened === 'later') {
+      kept.unshift(entry)
     }
 
-    if (entry.kind === 'pane' ? reopenClosedPane(entry) : reopenTile(entry.tile)) {
+    return reopened === true
+  }
+
+  for (;;) {
+    const tiles = (tileStacks[scope] ??= [])
+    const entry = (paneStack.at(-1)?.seq ?? -1) > (tiles.at(-1)?.seq ?? -1) ? paneStack.pop() : tiles.pop()
+
+    const reopened = entry ? reopen(entry) : false
+
+    if (reopened) {
       recordDislike('undo', 'closed_tab')
+    }
+
+    if (reopened || !entry) {
+      tileStacks[scope] = [...(tileStacks[scope] ?? []), ...kept]
 
       return
     }

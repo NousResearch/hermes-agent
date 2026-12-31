@@ -68,6 +68,7 @@ import {
   migratePreviewTabsForProfile,
   rekeyPreviewTabsSession
 } from './preview'
+import { type ClosedPageChat, reopenClosedPage } from './preview-closed-page'
 import { forgetPendingRuntimeTabs } from './preview-ownership'
 import { watchPreviewScope } from './preview-rail-scope'
 import { dropPreviewArtifactsForProfile, migratePreviewArtifactsForProfile } from './preview-status'
@@ -2572,9 +2573,10 @@ export async function migrateTilesForProfile(oldProfile: string, newProfile: str
 /** ⌘⇧T — reopen the most recently closed tab or pane (closed-tabs.ts) where it
  *  was, then focus it. Adoption alone is silent (won't steal the active tab),
  *  so a tile restore fronts its pane explicitly. Skips tiles that are live
- *  again (reopened / now the primary). */
-export function reopenLastClosedTile(): void {
-  reopenLastClosedTab(tile => {
+ *  again (reopened / now the primary). `goTo` brings the chat of a closed
+ *  Browser page to the front. */
+export function reopenLastClosedTile(goTo: (chat: ClosedPageChat) => boolean = () => false): void {
+  const reopenTile = (tile: SessionTile) => {
     const { storedSessionId } = tile
 
     if (
@@ -2594,7 +2596,9 @@ export function reopenLastClosedTile(): void {
     focusOpenSession(storedSessionId)
 
     return true
-  })
+  }
+
+  reopenLastClosedTab(reopenTile, page => reopenClosedPage(page, goTo))
 }
 
 // ---------------------------------------------------------------------------

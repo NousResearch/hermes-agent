@@ -24,6 +24,8 @@ export const zhPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   },
   leaveConfirm: '离开',
   leaveGone: '你要前往的页面已不在此标签页的历史记录中。你仍在原页面。',
+  printPart: '此页面只打印其中一部分，Hermes 无法做到。请在浏览器中打开后打印。',
+  printFailed: '无法打印此页面',
   leaveStay: '留下',
   permissionAsk: {
     camera: '此网站想使用你的摄像头。',

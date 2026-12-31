@@ -26,6 +26,17 @@ export function noteBrowserPage(tabId: string, page: BrowserPage) {
   $browserPages.set({ ...$browserPages.get(), [tabId]: page })
 }
 
+/** The site icon of each tab's page, as a `data:` address (electron/preview-page-icon.ts). */
+export const $browserPageIcons = atom<Record<string, string>>({})
+
+export function noteBrowserPageIcon(tabId: string, icon: null | string) {
+  const { [tabId]: current, ...rest } = $browserPageIcons.get()
+
+  if ((current ?? null) !== icon) {
+    $browserPageIcons.set(icon ? { ...rest, [tabId]: icon } : rest)
+  }
+}
+
 export function forgetBrowserPage(tabId: string) {
   const { [tabId]: gone, ...rest } = $browserPages.get()
 

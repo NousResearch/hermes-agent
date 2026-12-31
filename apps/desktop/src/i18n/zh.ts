@@ -562,6 +562,10 @@ export const zhOverrides = {
       'composer.help': '快速帮助',
       'composer.history': '切换弹窗/历史',
       'composer.cancel': '关闭弹窗·取消运行',
+      'browser.reload': '浏览器页面：重新加载',
+      'browser.hardReload': '浏览器页面：忽略缓存重新加载',
+      'browser.address': '浏览器页面：转到地址栏',
+      'browser.print': '浏览器页面：打印为 PDF',
       'editor.save': '保存文件',
       'editor.comment': '注释或取消注释行',
       'editor.indent': '增加缩进',
@@ -4873,6 +4877,8 @@ export const zhOverrides = {
     },
     page: {
       copyPageUrl: '复制页面 URL',
+      print: '打印为 PDF…',
+      saveAs: '页面另存为…',
       inspectElement: '检查元素'
     }
   },

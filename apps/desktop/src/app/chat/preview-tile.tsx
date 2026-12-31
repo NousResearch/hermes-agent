@@ -11,6 +11,7 @@
  */
 
 import { useStore } from '@nanostores/react'
+import { useState } from 'react'
 
 import {
   $developerToolShown,
@@ -41,7 +42,13 @@ import { ToolIcon } from '@/components/ui/tool-icon'
 import { translateNow, useI18n } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
 import { useStoreSelector } from '@/lib/use-session-slice'
-import { $browserPages, type BrowserPage, forgetBrowserPage } from '@/store/browser-pages'
+import {
+  $browserPageIcons,
+  $browserPages,
+  type BrowserPage,
+  forgetBrowserPage,
+  noteBrowserPageIcon
+} from '@/store/browser-pages'
 import { $rightRailActiveTabId, type RightRailTabId, selectRightRailTab } from '@/store/layout'
 import { openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import {
@@ -237,7 +244,7 @@ function PreviewTabLead({ tabId }: { tabId: string }) {
   }
 
   if (target.kind === 'url') {
-    return <ToolIcon className="opacity-70" name="globe" size="0.6875rem" />
+    return <BrowserTabIcon tabId={tabId} />
   }
 
   return (
@@ -245,6 +252,18 @@ function PreviewTabLead({ tabId }: { tabId: string }) {
       <FileTypeIcon className="opacity-70" path={target.path || target.url} size="0.6875rem" />
       <PreviewDraftDot tabId={tabId} />
     </span>
+  )
+}
+
+/** The page's own icon; the globe while it has none, or one that cannot be drawn. */
+function BrowserTabIcon({ tabId }: { tabId: string }) {
+  const icon = useStoreSelector($browserPageIcons, icons => icons[tabId])
+  const [broken, setBroken] = useState<string>()
+
+  return icon && icon !== broken ? (
+    <img alt="" className="size-3 shrink-0 rounded-xs object-contain" onError={() => setBroken(icon)} src={icon} />
+  ) : (
+    <ToolIcon className="opacity-70" name="globe" size="0.6875rem" />
   )
 }
 
@@ -598,6 +617,7 @@ function closePreviewTile(tabId: string, close: (tabId: string) => void) {
   }
 
   forgetBrowserPage(tabId)
+  noteBrowserPageIcon(tabId, null)
   forgetPreviewConsole(tabId)
 
   // A page opened into the side panel must leave a usable panel behind:

@@ -17,6 +17,7 @@
 import type { WorkspaceMode } from '@/contrib/types'
 import { clearStaleBrowserProfileSearch, sessionRouteOwnerForWindow } from '@/lib/browser-session-url'
 import { primaryConnectionForProfile } from '@/store/gateway-shared-route'
+import type { ClosedPageChat } from '@/store/preview-closed-page'
 import { normalizeProfileKey } from '@/store/profile'
 import {
   $activeSessionId,
@@ -36,6 +37,7 @@ import {
   type SessionProfileRoute
 } from '@/store/session-request-router'
 import {
+  $botChatScopes,
   focusedSessionNeedsRoute,
   focusedSessionWorkspaceScope,
   focusOpenSession,
@@ -194,6 +196,39 @@ export function promoteSessionToMain(
   ownerRoute?: SessionProfileRoute
 ): void {
   navigateToMainSession(storedSessionId, navigate, ownerRoute, true, true)
+}
+
+/** ⌘⇧T on a page of a chat that is not in front: that chat comes first, as from the sidebar. Its
+ *  agent's pages show only beside the main chat, so an agent out of view takes main. */
+export function openChatOfClosedPage(
+  { chat, inView, machine, profile }: ClosedPageChat,
+  navigate: OpenSessionNavigate
+): boolean {
+  const row = ownerLookupSessionRows().find(
+    entry =>
+      sessionMatchesStoredId(entry, chat) && (!machine || !entry.connection_id || entry.connection_id === machine)
+  )
+
+  const known = knownOwnerForSession(chat)
+
+  const ownerRoute =
+    sessionOwnerRouteFromRow(row) ??
+    (isSessionOwnerRoute(known) && (!machine || known.connectionId === machine) ? known : undefined) ??
+    (machine ? { connectionId: machine, profile, targetProfile: profile } : undefined)
+
+  if (!canOpenSessionOwner(chat, ownerRoute)) {
+    return false
+  }
+
+  requestSessionResume(chat, ownerRoute)
+  openSession(
+    chat,
+    navigate,
+    inView ? 'in-place' : 'main',
+    $botChatScopes.get()[chat] ?? { ownerRoute, workspaceMode: 'sessions' }
+  )
+
+  return true
 }
 
 export function openSession(

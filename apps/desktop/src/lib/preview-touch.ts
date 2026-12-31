@@ -34,9 +34,12 @@ export function watchAgentTouch(tabId: string, run: () => void): () => void {
   }
 }
 
+/** Input reaching the page now may be the agent's own. */
+export const agentTouchedJustNow = (tabId: string): boolean => Date.now() - (agentAt.get(tabId) ?? 0) <= AGENT_ECHO_MS
+
 /** The page reported real input. */
 export function notePageInput(tabId: string): void {
-  if (Date.now() - (agentAt.get(tabId) ?? 0) > AGENT_ECHO_MS) {
+  if (!agentTouchedJustNow(tabId)) {
     noteUserTouch(tabId)
   }
 }

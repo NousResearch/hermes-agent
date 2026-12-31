@@ -12,9 +12,12 @@ import type { MachineProfile } from '../electron/machine-profile'
 import type { HermesNotification } from '../electron/notification-types'
 import type { KeepAwakeMode } from '../electron/power-save'
 import type { PresenceSnapshot } from '../electron/presence'
+import type { PageKeyEvent } from '../electron/preview-guest-keys'
 import type { PreviewLeaveEvent, PreviewNavigationNotice } from '../electron/preview-guest-leave-question'
 import type { PreviewPermissionEvent } from '../electron/preview-guest-permissions'
+import type { PreviewPrintNotice } from '../electron/preview-guest-print'
 import type { PreviewSignInAnswer, PreviewSignInEvent } from '../electron/preview-guest-sign-in'
+import type { PageIconEvent } from '../electron/preview-page-icon'
 import type { QuickEntryWindowCaptureResult, QuickEntryWindowList } from '../electron/quick-entry-window-picker'
 import type { UpdateHoldWire } from '../electron/update-hold-types'
 import type { UpdateRunReport } from '../electron/updater/update-metrics'
@@ -594,6 +597,12 @@ declare global {
       ) => Promise<void>
       /** A page in this window's in-app Browser has unsaved changes and stayed where it was. */
       onPreviewLeave?: (callback: (event: PreviewLeaveEvent) => void) => () => void
+      /** A page of this window's in-app Browser is being saved as a PDF (electron/preview-guest-print.ts). */
+      notePreviewPrint?: (webContentsId: number, notice: PreviewPrintNotice) => void
+      /** The user pressed a shortcut in a page of this window's in-app Browser, and the page left it alone. */
+      onPreviewPageKey?: (callback: (event: PageKeyEvent) => void) => () => void
+      /** The site icon of a page in this window's in-app Browser. */
+      onPreviewPageIcon?: (callback: (event: PageIconEvent) => void) => () => void
       /** This window is about to send a page somewhere; naming a question the user answered lets it go. */
       announcePreviewNavigation?: (webContentsId: number, notice: PreviewNavigationNotice) => void
       /** Leave, on a Back or Forward. False when that page is no longer in the tab's history. */

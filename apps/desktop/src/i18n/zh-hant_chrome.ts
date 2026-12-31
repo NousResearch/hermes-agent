@@ -660,6 +660,8 @@ export const zhHantChrome = {
     },
     page: {
       copyPageUrl: '複製頁面 URL',
+      print: '列印為 PDF…',
+      saveAs: '另存頁面…',
       inspectElement: '檢查元素'
     }
   }

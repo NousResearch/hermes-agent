@@ -26,6 +26,8 @@ export const dePreviewWeb: TranslationOverride<Translations['preview']['web']> =
   },
   leaveConfirm: 'Verlassen',
   leaveGone: 'Die Seite, zu der du wolltest, ist nicht mehr im Verlauf dieses Tabs. Du bist noch auf derselben Seite.',
+  printPart: 'Diese Seite druckt nur einen Teil von sich, das kann Hermes nicht. Öffne sie zum Drucken in deinem Browser.',
+  printFailed: 'Diese Seite konnte nicht gedruckt werden',
   leaveStay: 'Bleiben',
   permissionAsk: {
     camera: 'Diese Website möchte deine Kamera verwenden.',

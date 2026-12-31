@@ -23,6 +23,8 @@ export const enPreviewWeb: Translations['preview']['web'] = {
   },
   leaveConfirm: 'Leave',
   leaveGone: 'The page you were going to is no longer in this tab’s history, so you are still on this one.',
+  printPart: 'This page prints only a part of itself, which Hermes cannot do. Open it in your browser to print that part.',
+  printFailed: 'Could not print this page',
   leaveStay: 'Stay',
   permissionAsk: {
     camera: 'This site wants to use your camera.',

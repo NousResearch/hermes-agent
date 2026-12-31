@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, systemPreferences, webContents } from 'electron'
+import { app, BrowserWindow, ipcMain, session, systemPreferences, webContents } from 'electron'
 
 import { notePreviewNavClaim } from './browser-nav-gestures'
 import { askSystemForCapture } from './media-capture-permission'
@@ -18,6 +18,7 @@ import {
   stopPreviewCapture,
   watchPreviewGuestPermissions
 } from './preview-guest-permissions'
+import { notePreviewPrint, type PreviewPrintNotice, watchPreviewPrintDialogs } from './preview-guest-print'
 import { answerPreviewSignIn, watchPreviewGuestSignIn } from './preview-guest-sign-in'
 import {
   beginPreviewGuestActivity,
@@ -25,6 +26,7 @@ import {
   executePreviewGuestScript,
   isPreviewGuestSession
 } from './preview-guest-throttle'
+import { watchPreviewPageIcon } from './preview-page-icon'
 
 /** Windows never asks: it has one switch for all desktop apps, and a page would fail without a word. */
 const systemCaptureAccess = async (kind: PreviewCapture) =>
@@ -77,11 +79,20 @@ export function registerPreviewGuestIpc(holdWindow: (owner: BrowserWindow) => ()
     return executePreviewGuestScript(event.sender, token as number, code)
   })
 
+  ipcMain.on('hermes:preview-print', (event, webContentsId: unknown, notice: PreviewPrintNotice) =>
+    notePreviewPrint(event.sender, webContents.fromId(Number(webContentsId)) ?? undefined, notice)
+  )
+
+  void app.whenReady().then(() => watchPreviewPrintDialogs(session.defaultSession))
+
   app.on('web-contents-created', (_event, contents) => {
     if (contents.getType() === 'webview' && isPreviewGuestSession(contents.session)) {
       watchPreviewGuestSignIn(contents)
       watchPreviewGuestCertificates(contents)
       watchPreviewGuestLeave(contents)
+      watchPreviewPageIcon(contents)
+      // The languages of the app's own fields, whose dictionaries are already on this computer.
+      contents.session.setSpellCheckerLanguages(session.defaultSession.getSpellCheckerLanguages())
       watchPreviewGuestPermissions(contents, systemCaptureAccess)
     }
   })

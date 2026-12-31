@@ -922,7 +922,8 @@ async def test_fresh_boot_gate_stays_closed_until_warmup_completes(monkeypatch):
     """#99373 regression: on a fresh boot (no resume_pending sessions) the
     inbound gate must NOT open while the turn-machinery warm-up is still
     running — a message in that window used to be served with a skeleton
-    system prompt (no context tier, no tool schemas)."""
+    system prompt (no context tier, no tool schemas). Only the gate waits: the
+    start goes on to READY, so Desktop and CLI can attach (#173309)."""
     runner, adapter = make_restart_runner()
     runner._startup_restore_in_progress = True
     runner._startup_restore_queue = []
@@ -948,16 +949,16 @@ async def test_fresh_boot_gate_stays_closed_until_warmup_completes(monkeypatch):
     assert await runner._handle_message(inbound) is None
     assert runner._startup_restore_queue == [inbound]
 
-    finish_task = asyncio.create_task(runner._finish_startup_restore())
+    await asyncio.wait_for(runner._finish_startup_restore(), timeout=3)
     for _ in range(5):
         await asyncio.sleep(0)
-    # Warm-up still running -> gate still closed, nothing dispatched.
-    assert not finish_task.done()
+    # Warm-up still running -> the start went on, gate still closed, nothing dispatched.
+    assert not runner._startup_warmup_task.done()
     assert runner._startup_restore_in_progress is True
     assert handled == []
 
     warmup_done.set()
-    await asyncio.wait_for(finish_task, timeout=5)
+    await asyncio.wait_for(asyncio.gather(*runner._background_tasks), timeout=5)
 
     # Gate opened only after warm-up; the queued message replayed.
     assert runner._startup_restore_in_progress is False
@@ -982,6 +983,7 @@ async def test_wedged_warmup_cannot_hold_gate_shut_past_timeout(monkeypatch):
     runner._startup_warmup_task = wedged
 
     await asyncio.wait_for(runner._finish_startup_restore(), timeout=5)
+    await asyncio.wait_for(asyncio.gather(*runner._background_tasks), timeout=5)
 
     assert runner._startup_restore_in_progress is False
     assert not wedged.done()  # warm-up not cancelled, continues in background

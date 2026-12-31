@@ -17,8 +17,8 @@ import snowballstemmer
 from tools.mcp.models import _resolve_server_key, get_runtime_store, mcp_field
 from tools.mcp.schema import mcp_prefixed_tool_name
 
-# Reserved bridge names imported from session_rules.recovery (shared with replay matching).
-from session_rules.recovery import TOOL_CALL_NAME, TOOL_DESCRIBE_NAME, TOOL_SEARCH_NAME
+# Reserved bridge names imported from session_rules.tool_call_entries (shared with replay matching).
+from session_rules.tool_call_entries import TOOL_CALL_NAME, TOOL_DESCRIBE_NAME, TOOL_SEARCH_NAME
 # Chars-per-token rule of thumb; 4.0 slightly underestimates (fewer false activations).
 CHARS_PER_TOKEN = 4.0
 _TEXT_WEIGHT, _HINT_WEIGHT, _NAME_WEIGHT = 1, 2, 3

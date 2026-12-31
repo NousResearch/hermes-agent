@@ -309,18 +309,21 @@ def _profile_describe(args):
     auto_flag = bool(getattr(args, "auto", False))
     overwrite_flag = bool(getattr(args, "overwrite", False))
     text_value = getattr(args, "text", None)
+    # "" is a real value here: it clears the description. Only an omitted
+    # --text (None) means "no write requested" (#169253).
+    text_given = text_value is not None
     name = getattr(args, "profile_name", None)
     if all_flag and not auto_flag:
         _die("profile describe: --all requires --auto", 2, err=True)
-    if all_flag and (text_value or name):
+    if all_flag and (text_given or name):
         _die("profile describe: --all is mutually exclusive with a profile name / --text", 2, err=True)
     if not all_flag and not name:
         _die("profile describe: profile name is required (or --all --auto)", 2, err=True)
-    if text_value and auto_flag:
+    if text_given and auto_flag:
         _die("profile describe: --text is mutually exclusive with --auto", 2, err=True)
 
     # Show current description if no operation requested.
-    if name and not text_value and not auto_flag:
+    if name and not text_given and not auto_flag:
         try:
             profile_dir = _describe_target_dir(name)
         except Exception as exc:
@@ -337,10 +340,13 @@ def _profile_describe(args):
         sys.exit(0)
 
     # --text path: just write the user-authored description.
-    if text_value:
+    if text_given:
         try:
             _profiles_mod.write_profile_meta(_describe_target_dir(name), description=text_value, description_auto=False)
-            print(f"Description updated for '{name}'.")
+            if text_value.strip():
+                print(f"Description updated for '{name}'.")
+            else:
+                print(f"Cleared the description for '{name}'.")
         except Exception as exc:
             _die(f"Error: {exc}", err=True)
         sys.exit(0)
@@ -496,12 +502,21 @@ def _profile_export(args):
         _die(f"Error: {e}")
 
 
+def _print_left_out(settings: list[str]) -> None:
+    """Name what a shared config.yaml set but the profile did not get (``reset_shared_consent``)."""
+    if settings:
+        print(f"  Not copied from the shared config.yaml: {', '.join(settings)}")
+        print("  Review them, and set them yourself if you need them.")
+
+
 def _profile_import(args):
     from hermes_cli.profiles import check_alias_collision, create_wrapper_script, import_profile
     try:
-        profile_dir = import_profile(args.archive, name=getattr(args, "import_name", None))
+        left_out: list[str] = []
+        profile_dir = import_profile(args.archive, name=getattr(args, "import_name", None), left_out=left_out)
         name = profile_dir.name
         print(f"✓ Imported profile '{name}' at {profile_dir}")
+        _print_left_out(left_out)
         if not check_alias_collision(name):
             wrapper_path = create_wrapper_script(name)
             if wrapper_path:
@@ -529,6 +544,7 @@ def _profile_install(args):
         )
         print(f"\n✓ Installed '{plan.manifest.name}' v{plan.manifest.version}")
         print(f"  Profile path: {plan.target_dir}")
+        _print_left_out(plan.left_out)
         if plan.manifest.env_requires:
             print(
                 f"  Next: copy .env.EXAMPLE to .env and fill in required keys:\n"
@@ -569,6 +585,7 @@ def _profile_update(args):
                 return
         plan = update_distribution(canon, force_config=force_config)
         print(f"\n✓ Updated '{plan.manifest.name}' → v{plan.manifest.version}")
+        _print_left_out(plan.left_out)
         if plan.has_cron:
             print(f"  Cron files were refreshed.  Review with:  hermes -p {plan.manifest.name} cron list")
     except (DistributionError, ValueError) as e:

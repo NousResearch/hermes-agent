@@ -8,12 +8,16 @@ import os
 import re
 import sys
 import threading
-from typing import Any, Iterable, Optional
+from pathlib import Path
+from typing import Any, Callable, Iterable, Optional
 
-from agent.secret_sources.registry import bootstrap_token_names
+from agent.secret_sources.registry import _active_profile_name, _profile_alias_target, bootstrap_token_names
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX
+from hermes_cli import managed_scope
 from hermes_cli.config import FailedConfigRead, read_raw_config_readonly
-from hermes_constants import hermes_home_key
+from hermes_cli.config_backend import get_config_backend
+from hermes_constants import get_hermes_home, get_routing_process_hermes_home, hermes_home_key
+from utils import file_cache_version
 
 logger = logging.getLogger(__name__)
 
@@ -270,7 +274,8 @@ def _home_declared_key_env() -> frozenset:
     """Env names the bound profile's config.yaml points a credential at, upper-folded: pointer
     fields (``key_env``, ``api_key_env``, ``keyEnv``, ... :func:`_config_declared_key_envs`) and
     ``${VAR}`` refs in credential fields (:func:`_config_credential_env_refs`), ``mcp_servers``
-    skipped but for its ``headers``. A custom endpoint's key lives under a name the operator chose, which neither
+    skipped but for its ``headers``; the managed-scope file's names join them
+    (:func:`_managed_declared_key_env`). A custom endpoint's key lives under a name the operator chose, which neither
     ``PROVIDER_REGISTRY`` nor ``OPTIONAL_ENV_VARS`` can know, so it reached terminal children and
     the persisted session snapshot (#147329). Provider tier, not internal: a credentialed child
     still drives the endpoint.
@@ -296,7 +301,49 @@ def _home_declared_key_env() -> frozenset:
         if failed and cached is not None:
             names, templates = names | cached[1], templates | cached[2]
         cached = _HOME_DECLARED_KEY_ENV_CACHE[key] = (None if failed else raw, names, templates)
-    return cached[1] | _expanded_key_env_pointers(cached[2])
+    managed_names, managed_templates = _managed_declared_key_env()
+    return cached[1] | managed_names | _expanded_key_env_pointers(cached[2] | managed_templates)
+
+
+_MANAGED_DECLARED_KEY_ENV_CACHE: dict[str, tuple] = {}
+_MANAGED_DECLARED_KEY_ENV_LOCK = threading.Lock()
+
+
+def _managed_declared_key_env() -> tuple[frozenset, frozenset]:
+    """``(names, pointer templates)`` the managed-scope config.yaml points a credential at, read as
+    :func:`_home_declared_key_env` reads the profile's own file: an administrator's
+    ``api_key: ${VAR}``, ``key_env`` or remote MCP header is merged into every profile's config, so
+    its variable is a Hermes credential in every profile. Nothing under a config backend that does
+    not apply the managed file. Re-read when the file changes; a file that then yields nothing
+    (unreadable, unparseable, emptied, its directory gone) keeps the names it already declared withheld, and those of
+    the last good version this process parsed: Hermes may have loaded its config from that file
+    before any child ran. A read that failed on I/O is not recorded, so the next call reads again."""
+    managed_dir = managed_scope.configured_managed_dir()  # also while it is missing: see above
+    if managed_dir is None or not get_config_backend().honors_managed_config():
+        return frozenset(), frozenset()
+    path = managed_dir / "config.yaml"
+    with _MANAGED_DECLARED_KEY_ENV_LOCK:  # one refresh at a time: a slow one must not undo a newer one
+        try:
+            version: Optional[tuple] = file_cache_version(path)
+        except OSError:  # absent or unreadable
+            version = None
+        cached = _MANAGED_DECLARED_KEY_ENV_CACHE.get(str(path))
+        if cached is None or cached[0] != (True, version):
+            try:
+                source, settled = managed_scope.load_managed_config(strict=True), True
+            except OSError:  # may read fine later with the file unchanged
+                source, settled = {}, False
+            except Exception:  # malformed content: only an edit, which changes the version, repairs it
+                logger.warning("managed scope: cannot parse %s; child processes are still refused the "
+                               "variables it named before", path, exc_info=True)
+                source, settled = {}, True
+            known_names, known_templates = cached[1:] if cached and not source else (frozenset(), frozenset())
+            source = source or managed_scope.last_good_managed_config()
+            pointers = _config_declared_key_envs({k: v for k, v in source.items() if k != "mcp_servers"})
+            names = known_names | {n.upper() for n in pointers | _config_credential_env_refs(source)}
+            templates = known_templates | {p for p in pointers if "${" in p}
+            cached = _MANAGED_DECLARED_KEY_ENV_CACHE[str(path)] = ((settled, version), names, templates)
+    return cached[1], cached[2]
 
 
 def _expanded_key_env_pointers(templates: frozenset) -> frozenset:
@@ -333,6 +380,42 @@ def _is_provider_env_blocklisted(name: str, _registered: frozenset | None = None
         return True
     base = _NUMBERED_SIBLING_RE.sub("", upper)
     return base != upper and (base in _HERMES_PROVIDER_ENV_BLOCKLIST or base in _registered)
+
+
+def _profile_alias_lookup(home: str | os.PathLike | None = None) -> Callable[[str], Optional[str]]:
+    """``name -> <NAME>`` when *name* is the bound profile's ``<NAME>_<PROFILE>`` spelling, which
+    secret-source hydration also applies as ``<NAME>`` (``_profile_alias_target``), else ``None``.
+    That spelling is the profile's own ``<NAME>`` credential, so a scrub that judges it by its own
+    name alone leaves the credential in the child under the second name. Upper-folded like every
+    strip-set match; always ``None`` on the default profile. Loops build it once per env.
+    *home* names the profile instead of the bound one: a child built for a home that is not bound."""
+    profile = _active_profile_name(Path(home) if home else get_hermes_home())
+    if not profile:
+        return lambda name: None
+    return lambda name: _profile_alias_target(name.upper(), profile)
+
+
+def _profile_alias_lookups(target_home: str | os.PathLike | None = None) -> tuple[Callable[[str], Optional[str]], ...]:
+    """One :func:`_profile_alias_lookup` per profile a child env is judged for: the bound one, the
+    launch one (while another profile is served the process env still holds the launch profile's
+    suffixed names, and they are that profile's credentials) and *target_home*'s. One lookup each,
+    never merged: one profile's suffix can end with another's (``work``, ``key-work``)."""
+    homes = dict.fromkeys(str(home) for home in (get_hermes_home(), get_routing_process_hermes_home(), target_home) if home)
+    return tuple(_profile_alias_lookup(home) for home in homes)
+
+
+def _profile_suffixed(names: Iterable[str]) -> frozenset[str]:
+    """The bound and the launch profile's ``<NAME>_<PROFILE>`` spelling of each of *names* that has one (see above)."""
+    profiles = {_active_profile_name(home) for home in (get_hermes_home(), get_routing_process_hermes_home())} - {""}
+    spelled = ((name + "_" + profile.replace("-", "_").upper(), profile) for name in names for profile in profiles)
+    return frozenset(spelling for spelling, profile in spelled if _profile_alias_target(spelling, profile))
+
+
+def _is_withheld_credential_name(name: str, _registered: frozenset | None = None) -> bool:
+    """*name* is one no model-run child gets by default: a Hermes-internal secret, a Tier-1 name or
+    a blocklisted provider/tool credential. The scrubs apply it to a profile-suffixed name's target."""
+    return (_is_hermes_internal_secret(name) or _is_always_strip(name)
+            or _is_provider_env_blocklisted(name, _registered))
 
 
 # First-party platform credentials (``BUZZ_*``, driving the platform-mandated ``buzz``
@@ -440,6 +523,10 @@ _ACTIVE_VENV_MARKER_VARS = ("VIRTUAL_ENV", "CONDA_PREFIX", "PYTHONHOME")
 _SUPERVISED_PROCESS_IDENTITY_VARS = (
     "HERMES_LAUNCHD_LABEL", "HERMES_GATEWAY_EXTERNAL_SUPERVISOR", "NOTIFY_SOCKET", "WATCHDOG_USEC", "WATCHDOG_PID",
     "HERMES_SERVE_HEADLESS",
+    # ELECTRON_RUN_AS_NODE says how the process that launched Hermes was started (an editor's
+    # extension host, an Electron app's helper). Inherited, it makes every Electron program the
+    # agent runs (``code``, Desktop, Electron-based CLIs) start as bare Node and exit (#135635).
+    "ELECTRON_RUN_AS_NODE",
 )
 _SUPERVISED_PROCESS_IDENTITY_FOLDED = frozenset(k.upper() for k in _SUPERVISED_PROCESS_IDENTITY_VARS)
 # The supervisor markers are also profile pins: a CLI under them skips the sticky active_profile
@@ -535,7 +622,9 @@ def _config_credential_env_refs(node: Any) -> set:
     (``api_key: "prefix-${VAR}"``), parsed exactly as the config loader expands them.
     Must be the unexpanded config: the merged one already holds the value, not the name. The
     top-level ``mcp_servers`` block is skipped: its ``env:`` refs are what a server is meant to get.
-    Its ``headers`` are the exception: Hermes' own HTTP client sends them, no child reads them."""
+    Its ``headers`` are the exception: Hermes' own HTTP client sends them, no child reads them.
+    ``terminal.ssh_key`` is skipped too: it holds the path of an identity file
+    (``${HOME}/.ssh/id_ed25519``), and withholding ``HOME`` leaves ``git`` unable to run."""
     from hermes_cli.config import _ENV_REF_RE, _env_ref_var_name
 
     def ref_name(value: str) -> set:
@@ -556,7 +645,10 @@ def _config_credential_env_refs(node: Any) -> set:
 
     if not isinstance(node, dict):
         return set()
-    names = walk({k: v for k, v in node.items() if k != "mcp_servers"})
+    top = {k: v for k, v in node.items() if k != "mcp_servers"}
+    if isinstance(top.get("terminal"), dict):
+        top["terminal"] = {k: v for k, v in top["terminal"].items() if k != "ssh_key"}
+    names = walk(top)
     servers = node.get("mcp_servers")
     for server in servers.values() if isinstance(servers, dict) else ():
         headers = server.get("headers") if isinstance(server, dict) else None
@@ -595,20 +687,22 @@ def hermes_consumed_credentials(names: Iterable[str]) -> frozenset:
     ``<KEY>_2``.. and the persisted ``env:VAR`` rows the credential pool rotates through
     (``credential_pool._env_key_var_candidates``); the names the profile's config.yaml points a
     credential at (``key_env``, ``secret_env``, ..., :func:`_config_declared_key_envs`) or that a
-    credential field of it or of the managed-scope config references as ``${VAR}``
-    (:func:`_config_credential_env_refs`); and a
+    credential field of it references as ``${VAR}`` (:func:`_config_credential_env_refs`); the
+    managed-scope config's names exactly as a terminal child is refused them
+    (:func:`_managed_declared_key_env`: numbered siblings, and kept while that file is broken); and a
     ``<NAME>_<PROFILE>`` source name that hydration also applies as ``<NAME>``
     (``secret_sources.registry._profile_alias_target``). Resolved per call: pool rows, config,
     plugin adapters and the profile differ per served profile."""
     from agent.secret_sources.registry import _active_profile_name, _profile_alias_target
     from hermes_cli.auth import read_credential_pool
     from hermes_cli.config import load_config_readonly
-    from hermes_cli.managed_scope import load_managed_config
     from hermes_cli.profile_channels import credential_env_keys
     from hermes_constants import get_hermes_home
 
     adapter_keys = credential_env_keys()
-    registered = _registered_adapter_secret_env() | _bootstrap_token_env_now()
+    managed_names, managed_templates = _managed_declared_key_env()
+    registered = (_registered_adapter_secret_env() | _bootstrap_token_env_now()
+                  | managed_names | _expanded_key_env_pointers(managed_templates))
     pool_rows = {
         str(entry.get("source"))[len("env:"):].strip()
         for entries in read_credential_pool().values() if isinstance(entries, list)
@@ -617,8 +711,7 @@ def hermes_consumed_credentials(names: Iterable[str]) -> frozenset:
     # entry named like a pointer (``api_key_env: VENDOR_TOKEN``) is not a Hermes credential.
     effective = {k: v for k, v in load_config_readonly().items() if k != "mcp_servers"}
     declared = (pool_rows | _config_declared_key_envs(effective)
-                | _config_credential_env_refs(_raw_config_behind_effective())
-                | _config_credential_env_refs(load_managed_config()))
+                | _config_credential_env_refs(_raw_config_behind_effective()))
     profile = _active_profile_name(get_hermes_home())
 
     def consumed(name: str) -> bool:
@@ -703,6 +796,25 @@ def strip_profile_gate_env(env: dict) -> dict:
     """Drop every authorization gate from *env* in place (see :func:`is_profile_gate_env`)."""
     prefixes = _platform_gate_env_prefixes()
     for key in [k for k in env if is_profile_gate_env(k, prefixes)]:
+        del env[key]
+    return env
+
+
+# Inherited repo-location overrides pin every ``git`` in a child to the LAUNCHER's repository,
+# whatever its cwd: a ``cd repoB && git cherry-pick`` would mutate repo A. Dropped from the
+# inherited base only; a caller's explicit env (backend ``env``, ``env_vars``) still sets them.
+# GIT_EDITOR, GIT_AUTHOR_*, GIT_CONFIG_* and the rest are user preferences and pass through.
+_GIT_REPO_LOCATION_ENV = frozenset({
+    "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+})
+
+
+def strip_git_repo_location_env(env: dict) -> dict:
+    """Drop :data:`_GIT_REPO_LOCATION_ENV` from *env* in place (case-folded on Windows, whose
+    env block is case-insensitive); returns *env*."""
+    fold = str.upper if os.name == "nt" else (lambda k: k)
+    for key in [k for k in env if fold(k) in _GIT_REPO_LOCATION_ENV]:
         del env[key]
     return env
 

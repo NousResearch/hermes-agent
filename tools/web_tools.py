@@ -20,11 +20,13 @@ from plugins.web.firecrawl.provider import _is_tool_gateway_ready, check_firecra
 from tools.debug_helpers import DebugSession
 from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER, read_selection, selection_exists
 from utils.url_safety import async_is_safe_url
-from tools.web_tools_rescue import _managed_search_fallback, _rescue_eligible, _rescue_search
+from tools.web_tools_rescue import (
+    _managed_search_fallback, _mask_keys, _mask_result_error, _rescue_eligible, _rescue_search,
+)
 from tools.web_tools_truncate import _effective_char_limit, _trim_results, _truncate_results, convert_base64_images_to_links
 from tools.web_tools_extract import (
     _extract_safe_urls, _merge_in_order, _no_provider_error, _resolve_extract_provider, _result_entry,
-    _strict_selection_error, _validate_extract_urls,
+    _signal_empty_content, _strict_selection_error, _validate_extract_urls,
 )
 
 logger = logging.getLogger(__name__)
@@ -300,11 +302,33 @@ def _finish_debug(call_name: str, debug_call_data: dict, error_msg: str) -> str:
 def _finish_debug(call_name: str, debug_call_data: dict, error_msg: Optional[str] = None) -> Optional[str]:
     """Log the call into the debug session; with *error_msg*, record it and return its ``tool_error`` envelope."""
     if error_msg is not None:
+        error_msg = _mask_keys(error_msg)
         logger.debug("%s", error_msg)
         debug_call_data["error"] = error_msg
     _debug.log_call(call_name, debug_call_data)
     _debug.save()
     return None if error_msg is None else tool_error(error_msg)
+
+
+def _signal_empty_search(response_data: dict[str, Any]) -> dict[str, Any]:
+    """Name the failure when a search succeeded with zero results. A bare ``{"success": true, "data":
+    {"web": []}}`` reads as a finished lookup, and weak models invent the answer to fill it. The wording is
+    strong on purpose: a polite one-line notice measured no better than no notice. Provider failures
+    already carry ``success: false`` and an ``error``."""
+    data = response_data.get("data")
+    if not response_data.get("success") or not isinstance(data, dict) or data.get("web") != []:
+        return response_data
+    return {
+        **response_data,
+        "gather_aborted": True,
+        "gather_reason": "The search returned no results.",
+        "gather_instruction": (
+            "GATHER GATE: no real data was retrieved for this step. Do NOT invent, estimate, assume, or "
+            "fabricate any results, values, examples, or content to fill the gap. Report the gap honestly to "
+            "the user and either stop or retry the gather (different query, URL, or provider). Fabricated "
+            "placeholder data is a hard failure."
+        ),
+    }
 
 
 def web_search_tool(query: str, limit: int = 5) -> str:
@@ -350,6 +374,7 @@ def web_search_tool(query: str, limit: int = 5) -> str:
             logger.info("Web search via %s: '%s' (limit: %d)", provider.name, query, limit)
             response_data = _memoized_search(provider, query, limit)
 
+        response_data = _signal_empty_search(response_data)
         data_block = response_data.get("data")
         debug_call_data["results_count"] = len(data_block.get("web", [])) if isinstance(data_block, dict) else 0
         result_json = json.dumps(response_data, indent=2, ensure_ascii=False)
@@ -372,11 +397,12 @@ def _memoized_search(provider, query: str, limit: int) -> dict:
         try:
             resp = provider.search(query, fetch_limit)
         except Exception as exc:
-            served = _served_after_failure(str(exc), fetch_limit)
+            served = _served_after_failure(_mask_keys(exc), fetch_limit)
             if served is None:
                 raise
             return served, True
         if not resp.get("success"):
+            _mask_result_error(resp)
             served = _served_after_failure(str(resp.get("error", "")), fetch_limit)
             if served is not None:
                 return served, True
@@ -447,10 +473,11 @@ async def web_extract_tool(urls: list[Any], format: str | None = None, char_limi
 
         logger.info("Extracted content from %d pages", len(results))
         debug_call_data["pages_extracted"] = len(results)
-        debug_call_data["original_response_size"] = len(json.dumps({"results": results}))
+        if _debug.active:  # serializing every raw page is only worth it when the log will keep the number
+            debug_call_data["original_response_size"] = len(json.dumps({"results": results}, ensure_ascii=False))
         debug_call_data["processing_applied"].append("truncate_and_store")
         _truncate_results(results, _effective_char_limit(char_limit), debug_call_data)
-        trimmed = _trim_results(results)
+        trimmed = _trim_results(_signal_empty_content(results))
         result_json = (
             json.dumps({"results": trimmed}, indent=2, ensure_ascii=False) if trimmed
             else tool_error("Content was inaccessible or not found")

@@ -9,6 +9,7 @@ import {
   resolveOwnerNow
 } from '@/api/client'
 import { hermesApi } from '@/hermes'
+import { openVoiceMicrophone } from '@/lib/voice-input-device'
 import { LiveCommentaryQueue } from '@/lib/voice-live-commentary'
 import { LiveUtteranceHold } from '@/lib/voice-live-utterance-hold'
 import { decodeServerEvent, encodeClientEvent, type LiveWireProtocol, parseWireProtocol } from '@/lib/voice-live-wire'
@@ -55,7 +56,7 @@ export const LIVE_ENGINE_SIGN_IN: Partial<
 
 /** The env key each live engine reads; a missing-key row opens Providers → API keys on that
  *  vendor's card (GPT-Live's Nous-credits route needs no key of the user's). */
-const ENGINE_KEY: Record<LiveEngineMode, string> = {
+export const ENGINE_KEY: Record<LiveEngineMode, string> = {
   'elevenlabs-live': 'ELEVENLABS_API_KEY',
   'gemini-live': 'GEMINI_API_KEY',
   'gpt-live': 'OPENAI_API_KEY',
@@ -171,7 +172,7 @@ interface LiveServerEvent {
   delta?: string
   start_ms?: number
   end_ms?: number
-  delegation?: { id: string; type: string; target: string }
+  delegation?: { id: string; type: string; target: string; handoffText?: string }
   error?: { type?: string; code?: null | string; message?: string; client_event_id?: string }
   usage?: { seconds?: number }
   reason?: string
@@ -197,6 +198,8 @@ export interface LiveTranscriptFragment {
 }
 
 export interface VoiceLiveDelegationOptions {
+  /** Frameless GPT-Live: compare with the settled transcript, never substitute for user speech. */
+  handoffText?: string
   request?: string
   /** `aside`: the user spoke during the call and the voice opened no delegation for it (GPT-Live
    *  keeps a correction to the running task in its transcript); `request` is what they said. */
@@ -234,9 +237,8 @@ export interface VoiceLiveTransport {
 }
 
 export interface VoiceLiveHandlers {
-  /** Live voice model asked the backend (Hermes) for help. `context` is the recent
-   *  transcript window, newest last — GPT-Live delegations carry no text, while
-   *  Gemini Live passes the explicit request/action via `options`. */
+  /** Live voice model asked Hermes for help. `context` is the recent transcript, newest last.
+   *  GPT-Live relies on user transcripts; Gemini Live passes the explicit request/action via `options`. */
   onDelegation: (delegationId: string, context: LiveTranscriptFragment[], options?: VoiceLiveDelegationOptions) => Promise<void> | void
   /** Vendor-side error. `fatal` when the session is gone. */
   onError: (message: string, fatal: boolean) => void
@@ -697,8 +699,10 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       }
     })
 
-    const microphone = await navigator.mediaDevices.getUserMedia({
-      audio: { autoGainControl: true, echoCancellation: true, noiseSuppression: true }
+    const microphone = await openVoiceMicrophone({
+      autoGainControl: true,
+      echoCancellation: true,
+      noiseSuppression: true
     })
 
     // A hangup during any await below already ran finish(): stop what arrived late, go no further.
@@ -889,7 +893,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
 
         if (id && !this.utterances.joinsRecovery(id)) {
           this.delegationOpened(id)
-          this.utterances.delegationCreated(id)
+          this.utterances.delegationCreated(id, event.delegation?.handoffText)
         }
 
         return

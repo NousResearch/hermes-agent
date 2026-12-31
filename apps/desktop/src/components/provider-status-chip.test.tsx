@@ -128,6 +128,16 @@ it('an open picker drops a past reading the moment its window resets and keeps i
   expect(screen.getByText('8% left as of 5 min. ago')).toBeTruthy()
 })
 
+it('shows a single login with plenty left, without warning that it is close to its limit', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(NOW)
+  render(view({ ...provider([]), usage: { windows: [{ label: 'Weekly', used_percent: 8, resets_at: null }] } }))
+  fireEvent.pointerMove(screen.getByText('92% left'), { pointerType: 'mouse' })
+  const tip = await screen.findByRole('tooltip')
+
+  expect(tip.textContent).toContain('Weekly: 92% left')
+  expect(tip.textContent).not.toContain('close to its usage limit')
+})
+
 it('drops a live window at reset without a new catalog or an unrelated render', () => {
   vi.useFakeTimers({ now: NOW, toFake: ['setTimeout', 'clearTimeout', 'Date'] })
   const { container } = render(

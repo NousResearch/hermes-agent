@@ -189,13 +189,13 @@ export function useVoiceRecorder({
       }
 
       if (!transcript && !quiet) {
-        notify({ kind: 'warning', title: voiceCopy.noSpeechDetected, message: voiceCopy.tryRecordingAgain })
+        notify({ kind: 'warning', durationMs: 0, title: voiceCopy.noSpeechDetected, message: voiceCopy.tryRecordingAgain })
       }
 
       settle(transcript)
     } catch (error) {
       if (live()) {
-        notifyError(error, voiceCopy.transcriptionFailed)
+        notifyError(error, voiceCopy.transcriptionFailed, { durationMs: 0 })
       }
     } finally {
       if (live()) {
@@ -264,7 +264,7 @@ export function useVoiceRecorder({
             setVoiceStatus('idle')
           }
 
-          notifyError(error, voiceCopy.recordingFailed)
+          notifyError(error, voiceCopy.recordingFailed, { durationMs: 0 })
         },
         // The OS ended the capture (device switch, another app took the mic): settle what was heard.
         onCaptureEnded: () => void stop(),

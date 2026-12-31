@@ -4,6 +4,8 @@ export const enApproval: ApprovalCopy = {
   gatewayDisconnected:
     'Hermes is offline right now. The command is still waiting for your answer (until the approval timeout). Reconnect, then send it again.',
   sendFailed: 'Could not send your answer',
+  alreadyAnswered: 'Already answered. Your choice was not confirmed.',
+  permanentUnconfirmed: 'Already answered. Permanent access was not confirmed.',
   reconnect: 'Reconnect',
   timedOutSystemLine:
     'Approval timed out — the command was not run. Ask Hermes to try again, or raise the limit in Settings → Safety → Approval timeout.',
@@ -59,9 +61,40 @@ export const enApproval: ApprovalCopy = {
     askTitle: (agent, machine) => `Let ${agent} on ${machine} use this computer?`,
     askBody:
       'It can run commands, edit files and use apps here, through your usual command approvals. Don’t allow turns this off for that agent; you can turn it back on from its page.',
+    askBodyUnsaved:
+      'It can run commands, edit files and use apps here, through your usual command approvals. Your answer isn’t saved: Allow covers this chat, Don’t allow covers this request only.',
     allow: 'Allow',
     deny: 'Don’t allow',
     askFailed: 'Could not save your answer'
+  },
+  fileEdit: {
+    title: 'Allow this file change?',
+    partial: 'This change is too long to show in full: its middle is left out.'
+  },
+  spend: {
+    title: 'Start this paid video?',
+    timedOutSystemLine:
+      'Approval timed out — the video was not started and nothing was charged. Ask Hermes to try again if you still want it.'
+  },
+  schedule: {
+    title: 'Schedule this job?',
+    allowSession: 'Allow for this chat',
+    alwaysAllowMenu: 'Always allow new jobs…',
+    alwaysTitle: 'Always allow new jobs?',
+    alwaysDescription:
+      'Jobs Hermes suggests that only message you will save without asking first. Jobs that post anywhere else, and every change to a job, still ask. To be asked again, remove cron_create from command_allowlist in config.yaml.',
+    timedOutSystemLine:
+      'Approval timed out — the job was not created. Ask Hermes to try again, or raise the limit in Settings → Safety → Approval timeout.',
+    editTitle: 'Change this job?',
+    editTimedOutSystemLine:
+      'Approval timed out — the job was not changed. Ask Hermes to try again, or raise the limit in Settings → Safety → Approval timeout.',
+    batchTitle: 'Schedule these jobs?',
+    batchSelected: (kept: number, total: number) => `${kept} of ${total} selected`,
+    batchNone: 'Select at least one job to allow',
+    savedJob: (name: string) => `Saved “${name}”`,
+    undo: 'Undo',
+    undone: 'Removed',
+    undoFailed: 'Could not remove'
   },
   runsOn: {
     device: 'Runs on your computer',

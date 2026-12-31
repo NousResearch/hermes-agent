@@ -1,3 +1,4 @@
+import { useStore } from '@nanostores/react'
 import { useState } from 'react'
 
 import { Button } from '@/components/ui/button'
@@ -11,8 +12,16 @@ import { PageBreadcrumb } from '../redesign/page-breadcrumb'
 import { PageHeader } from '../redesign/page-header'
 import { PageCard } from '../redesign/page-section'
 
-import { deliveryTargets, routinePaused, routineSpent, routineStatus, routineTitle } from './routine-model'
-import { RoutineBanner, StatusChip, useAgentLabel } from './routine-parts'
+import { $otherMachines } from './routine-machines'
+import {
+  deliveryTargets,
+  nextRunIsExternal,
+  routinePaused,
+  routineSpent,
+  routineStatus,
+  routineTitle
+} from './routine-model'
+import { RoutineBanner, StatusChip, useAgentLabel, useOwnerLabel } from './routine-parts'
 import { RoutineRuns } from './routine-runs'
 import { capitalized, describeSchedule, formatMoment } from './routine-schedule'
 import type { RoutineSource } from './routine-source'
@@ -36,7 +45,7 @@ export function useDeliveryLabel(): (job: CronJob) => string {
     return targets
       .map(target => {
         if (target === 'bot-chat' || target.startsWith('bot-chat:')) {
-          return copy.agentChat(agentLabel(target.slice('bot-chat:'.length) || job.profile || ''))
+          return copy.agentChat(agentLabel(target.slice('bot-chat:'.length) || job.profile || '', job.connection_id))
         }
 
         return t.cron.deliveryLabels[target] ?? target
@@ -150,6 +159,8 @@ function RoutineSummary({ job }: { job: CronJob }) {
   const { locale, t } = useI18n()
   const copy = useRoutinesCopy()
   const deliveryLabel = useDeliveryLabel()
+  const ownerLabel = useOwnerLabel()
+  const severalMachines = useStore($otherMachines).length > 0
   const [expanded, setExpanded] = useState(false)
   const words = { copy, dayName: (day: string) => t.cron.days[day] ?? day, locale }
   const instruction = jobIsScriptOnly(job) && !job.prompt ? copy.scriptRoutine : (job.prompt ?? '')
@@ -161,10 +172,11 @@ function RoutineSummary({ job }: { job: CronJob }) {
       ? capitalized(formatMoment(job.next_run_at, locale), locale)
       : copy.notScheduled
 
-  const facts: [string, string][] = [
+  const facts: [string, string, string?][] = [
+    ...(severalMachines ? [[copy.agent, ownerLabel(job)] as [string, string]] : []),
     [copy.frequency, describeSchedule(job.schedule, words, job.next_run_at)],
     [copy.lastRan, job.last_run_at ? capitalized(formatMoment(job.last_run_at, locale), locale) : copy.notRunYet],
-    [copy.nextRunLabel, next],
+    [copy.nextRunLabel, next, nextRunIsExternal(job) ? copy.externalSchedulerHint : undefined],
     [copy.sendResultsTo, deliveryLabel(job)]
   ]
 
@@ -180,10 +192,13 @@ function RoutineSummary({ job }: { job: CronJob }) {
         )}
       </div>
       <dl className="routines-summary-facts">
-        {facts.map(([label, value]) => (
-          <div key={label}>
+        {facts.map(([label, value, note], index) => (
+          <div key={index}>
             <dt>{label}</dt>
-            <dd>{value}</dd>
+            <dd>
+              {value}
+              {note && <p className="routines-field-note">{note}</p>}
+            </dd>
           </div>
         ))}
       </dl>

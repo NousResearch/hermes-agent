@@ -183,3 +183,20 @@ def test_plugin_docs_import_only_the_published_plugin_api():
         "plugin docs import Hermes names outside hermes_cli/data/plugin_api.json; rewrite the example "
         f"onto ctx.* or a listed name: {sorted(found - seams)}")
     assert not seams - found, f"no longer in the docs, delete from {_SEAMS.name}: {sorted(seams - found)}"
+
+
+def test_the_sdk_guides_inline_platform_declaration_constructs():
+    from hermes_sdk.platform import Platform
+
+    guide = (_ROOT / "apps/docs/content/en/developer-guide/plugins/sdk-guide.md").read_text(encoding="utf-8")
+    snippets = re.findall(r"`plugin\.platform\((Platform\(.*?\))\)`", guide)
+    names = {"name": "relay", "label": "Relay", "available": lambda: True, "create": lambda services: None}
+
+    def value(node: ast.expr):
+        return names[node.id] if isinstance(node, ast.Name) else ast.literal_eval(node)
+
+    assert snippets
+    for snippet in snippets:
+        call = ast.parse(snippet, mode="eval").body
+        assert isinstance(call, ast.Call)
+        Platform(*map(value, call.args), **{str(k.arg): value(k.value) for k in call.keywords})

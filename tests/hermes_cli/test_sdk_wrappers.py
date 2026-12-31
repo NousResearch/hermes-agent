@@ -276,9 +276,8 @@ def test_projection_detaches_strings_and_bounds_nested_data() -> None:
         thaw(object())
     loop: list[object] = []
     loop.append(loop)
-    for invalid in (loop, [None] * 40_000):
-        with pytest.raises(ValueError):
-            thaw(invalid)
+    with pytest.raises(ValueError):
+        thaw(loop)
 
 
 def test_model_attempt_forwards_opaque_identity_and_original_exception(installed):

@@ -81,11 +81,26 @@ plugin = Plugin()
 plugin.provider(Rival())
 """
 
+_LEGACY = """
+from agent.delegation_provider import DelegationProvider
+
+class Legacy(DelegationProvider):
+    @property
+    def name(self):
+        return "legacy"
+
+    def route_task(self, task, context):
+        return {"label": context["backend"]}
+
+def register(ctx):
+    ctx.register_delegation_provider(Legacy())
+"""
+
 
 @pytest.fixture(params=["in_process", "host"])
 def home(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     mode = request.param
-    home = _home_with_plugins(tmp_path, monkeypatch, {"router": _ROUTER, "rival": _RIVAL}, isolation=mode)
+    home = _home_with_plugins(tmp_path, monkeypatch, {"router": _ROUTER, "rival": _RIVAL, "legacy": _LEGACY}, isolation=mode)
     with (home / "config.yaml").open("a") as config:
         config.write("delegation:\n  backends:\n    routes: {keep: 1}\n    rival: {secret: x}\n")
     plugins.discover_plugins(force=True)
@@ -138,3 +153,22 @@ def test_route_task_receives_the_turn_it_routes(home: tuple[Path, str], monkeypa
     assert error is None and (routes[0].label or "").split(":")[:4] == ["RouteContext", "telegram", "False", "False"]
     routes, error = resolve_task_routes([{"goal": "unchanged"}], {"backend": "rival"}, None)
     assert error is None and routes[0].error is None
+
+
+def test_a_backend_that_named_its_config_parameter_context_still_routes(home: tuple[Path, str]) -> None:
+    routes, error = resolve_task_routes([{"goal": "g"}], {"backend": "legacy"}, None)
+    assert error is None and (routes[0].error, routes[0].label) == (None, "legacy")
+
+
+@pytest.mark.parametrize(("route_task", "takes"), [
+    (lambda task, config, context=None: {}, True),
+    (lambda task, config, *, context: {}, True),
+    (lambda *args, context=None: {}, True),
+    (lambda task, config, **kwargs: {}, False),
+    (lambda task, context: {}, False),
+    (lambda task, *, context: {}, False),
+])
+def test_the_turn_context_goes_only_to_a_context_parameter_of_its_own(route_task, takes: bool) -> None:
+    from agent.subagents.routes import _takes_context
+
+    assert _takes_context(SimpleNamespace(route_task=route_task)) is takes

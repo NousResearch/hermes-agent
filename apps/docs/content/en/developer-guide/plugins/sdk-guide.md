@@ -6,6 +6,13 @@ description: Build a tool and a reply hook, prepare plugin.yaml, and migrate a r
 
 # Write a Python plugin
 
+:::caution[Move catalog plugins to the SDK before January 31, 2027]
+Starting January 31, 2027, plugin catalog CI rejects Python plugins that do not use `hermes_sdk`. This covers new submissions and updates to plugins already in the catalog. Until then, CI only warns.
+
+- **Migrate now.** Start with [Migrate a native plugin](#migrate-a-native-plugin) and finish before that date.
+- **Missing something?** If the SDK lacks a seam your plugin needs, [open an issue](https://github.com/NousResearch/hermes-agent/issues/new?template=feature_request.yml) and reach out on [Discord](https://discord.gg/NousResearch) early. [Outside the current SDK](#outside-the-current-sdk) lists what to include.
+:::
+
 The Python SDK ships with Hermes Agent. Use the checkout or installation that will run your plugin. `hermes plugins manifest --help` tells you whether that version includes the author command. The [SDK reference](./sdk/index.md) describes the API in this version of Hermes Agent. The [Desktop SDK](../desktop-plugin-sdk.md) is a separate JavaScript API.
 
 Use `hermes_sdk.API_VERSION` (`"0.1.0-beta"`) to check the Python plugin API. It is independent of the Hermes release and your plugin's version.
@@ -74,7 +81,7 @@ The first command updates `provides_tools`, `provides_hooks` and `provides_middl
 
 `--require-sdk` accepts Hermes imports only from `hermes_sdk` and its [public SDK modules](./sdk/index.md). Use relative imports for your own files. The rule covers helpers, type-only imports and fallback branches. The [legacy import list](./public-api.md) still applies to ordinary `register(ctx)` validation. A standalone `dashboard/plugin_api.py` runs separately. If the SDK package imports that entry point, it must follow the same SDK rule. Shared Python helpers always count.
 
-Install the directory using the [plugin installation guide](./index.md). Ask Hermes to call `attach_note` with `text` set to `draft`. Test with `plugins.isolation` set to `in_process` and `host` in separate disposable profiles. A passing validator does not prove your provider can connect or your hook can deliver a message.
+Install the directory using the [plugin installation guide](../../user-guide/features/plugins.md#managing-plugins). Ask Hermes to call `attach_note` with `text` set to `draft`. Test with `plugins.isolation` set to `in_process` and `host` in separate disposable profiles. A passing validator does not prove your provider can connect or your hook can deliver a message.
 
 ## Add optional capabilities
 
@@ -98,10 +105,20 @@ Install the directory using the [plugin installation guide](./index.md). Ask Her
   - `@plugin.rpc("voice.name")` serves an RPC method as `plugin.reply-note.voice.name`.
 
 For model calls, Hermes repairs string-encoded integers and arrays when the schema
-requires those types. Strict field validation still runs. An optional argument editor
-skips a call whose arguments cannot fit the JSON event format. A decision hook
-still refuses an unrepresentable call. An editor that returns no change leaves the
-normal tool refusal and status intact.
+requires those types. Strict field validation still runs. An editor that returns no
+change leaves the normal tool refusal and status intact. An event must be finite JSON
+data with at most 64 levels of nesting and 1,000,000 values. If Hermes cannot build one,
+an argument editor, a decision hook or `middleware.tool_request` refuses the tool call,
+`tool.transform_result`, `terminal.transform_output` and `model.output` replace the tool
+result, command output or reply with a notice that names the plugin, `turn.before_start`
+blocks the turn and `middleware.llm_request` stops the request. No later SDK transform on
+the same hook runs on withheld output; a separate downstream hook (such as
+`tool.transform_result` after `terminal.transform_output`) still runs on the notice. A
+reply held with `hold_stream=True` follows the hold rules above instead. Gateway and
+observing hooks are skipped with one warning. For synchronous hook dispatch that runs
+under a timeout, the same applies when Hermes cannot deliver the event in time, and
+`plugins.hook_callback_timeout` counts from the moment the plugin has its event. A
+middleware replacement that is not valid event data also refuses the tool call or request.
 
 `@plugin.tool(summary="Search the web")` sets the short registry label. Keep the full
 model-facing instructions in the function docstring. Without a summary the registry
@@ -123,10 +140,12 @@ describes the parent process even when your code runs in a plugin host.
 | Read conversation history | `services.sessions` | List, search and read messages in this profile. Deletion refuses busy sessions. |
 | Post progress | `ctx.session.post(text)` | Keep the receipt to edit that message in the same chat. Check `ok` before editing. |
 | Ask for a choice | `ctx.ask_choice(title, choices)` in a slash command | Cancellation or an unavailable picker returns `None`. For local commands use `CliUI`. |
+| Ask for approval during a tool call | `ctx.request_approval(action, reason, rule_key=...)` on the `register(ctx)` context | `True` only when a person allowed it. See [Ask for approval while a tool runs](./index.md#ask-for-approval-while-a-tool-runs). |
 | Call a tool | `services.tools.call(name, args)` | The running tool's selection, approvals and interruption state still apply. |
 | Call an MCP server | `services.mcp.call(server, tool, args)` | The operator must grant the server in the plugin's `mcp_allowlist`. |
 | Schedule work | `services.cron.create(schedule, prompt)` | Only this plugin's jobs can be listed, edited, paused, resumed or removed. A scheduler failure can leave a saved job. Check the list before retrying. |
 | Choose a backend | `services.models` and `services.backends` | Use `update_config` for a backend you registered. Do not edit the profile file. |
+| Offer the user the subagent choices the model has | `services.backends.task_choices()` | The selected backend's per-task fields and values, never its settings. Empty when it offers none or is not loaded. |
 | Fetch data | `services.http.request` | The host checks destinations and applies declared authentication. |
 | Store plugin state | `services.state` ([`StateService`](./sdk/services.md#state-service)) | JSON key-value store separate from `data_dir` files. |
 
@@ -159,6 +178,11 @@ these values. Only a returned edit changes what Hermes sends downstream.
 For a non-JSON tool result, `next_call()` returns a `Forward` with `lossy=True`
 and a bounded text preview in `value`. Return that same `Forward` to preserve the
 original result, or use `middleware.Return` to withhold it.
+
+In a model request, `logit_bias` token IDs are strings, and Bedrock Converse image bytes and
+redacted reasoning are base64 strings. Keep or replace them as base64. Hermes decodes them
+before sending, and refuses the request if a replacement is not valid base64. Without a
+replacement, the original request is sent unchanged.
 
 Legacy output transforms see the original input. Their first usable answer feeds
 SDK transforms, which run in registration order. If only a legacy plugin holds
@@ -193,8 +217,9 @@ For diagnostics, `ctx.services.has_provider("transcription", "reader")` asks the
 
 Import provider base classes from `hermes_sdk.providers`. Pass an instance to `plugin.provider(instance)` for speech synthesis, transcription, image or video generation, browser, terminal, web search, delegation, context engines and references. A model package declares `kind: model-provider` and publishes `ModelProvider` or `ProviderProfile` instances. Use `plugin.memory(factory)` to give each memory manager a fresh instance. Memory selection and shutdown belong to the memory manager. If a package also needs general plugin discovery, declare `kind: standalone` explicitly and enable that package.
 
-`plugin.platform(Platform(name, label, available, create, cards=False))` registers a gateway transport.
-The gateway calls `create(services)` for each adapter. Return a `PlatformAdapter` that
+`plugin.platform(Platform(name="relay", label="Relay", available=available, create=create))` registers a gateway transport.
+The gateway calls `create(services)` for each adapter. A connected adapter whose code did not change stays up when plugins
+reload, and its `services` keep working until it is disconnected. Return a `PlatformAdapter` that
 sends `Outbound` messages and returns a `Receipt`. Its `connect` method receives
 `dispatch` and `report_failure`. Keep them for this connection only. Await
 `dispatch(Inbound(...))` for incoming messages and `report_failure(reason, retryable=True)`
@@ -255,7 +280,9 @@ plugin. Its `evaluate` method returns a `PageValue`.
 - **Environment files:** plugins can read their declared secrets and show where the user can configure them. They cannot write arbitrary `.env` entries through the SDK.
 - **Vault and routing:** Browser vault fills, raw provider authorization headers, credential stores and internal tier routing belong to the host. A browser provider does not grant access to vault operations. Use `services.oauth` for a declared OAuth client.
 
-Keep integrations that require these operations on their existing native contract. The SDK import check does not accept internal Hermes modules as substitutes.
+If your plugin depends on one of these, or on anything else the SDK lacks, ask for a seam now. [Open an issue](https://github.com/NousResearch/hermes-agent/issues/new?template=feature_request.yml) that names the plugin, what it needs and the legacy API it uses today, and reach out on [Discord](https://discord.gg/NousResearch) early, well before the January 31, 2027 catalog deadline.
+
+The SDK import check does not accept internal Hermes modules as substitutes.
 
 ### Ship a model provider with another plugin
 
@@ -341,4 +368,6 @@ Move related callbacks together. A separate `register(ctx)` still takes preceden
 
 With SDK subscribers, output edits feed the next transform (pass `hold_stream=True` to `@plugin.on(model.output, hold_stream=True)` when a `model.output` hook needs to rewrite the reply shown to the user). An all-native list keeps its existing reduction rules. Use `turn.end` for per-turn cleanup, including interrupted turns, and `session.close` to release a whole conversation. Test both orders when two plugins edit a reply, then check the next turn for repeated output.
 
-Keep your plugin ID and storage layout. Regenerate the manifest locally and compare real results before and after the change. New applicable Python [catalog submissions](./catalog-submission.md) that do not use the public SDK get a loud CI warning during a one-week grace period, until a Hermes release ships `hermes_sdk`; after that they must use it. Existing installations still load. No removal is scheduled. The [deprecation policy](./index.md#deprecation-policy) requires migration guidance and coverage through at least two subsequent minor releases. Allow at least one full calendar month after notice as well.
+Keep your plugin ID and storage layout. Regenerate the manifest locally and compare real results before and after the change. Set `requires_hermes` to a Hermes version that includes `hermes_sdk`, so older installs do not load the plugin.
+
+Starting January 31, 2027, catalog CI rejects [catalog submissions and updates](./catalog-submission.md) for Python plugins that do not use the SDK. Until then, it only warns. This is a catalog check: installed legacy plugins still load, and removing the legacy API from Hermes follows the [deprecation policy](./index.md#deprecation-policy).

@@ -514,6 +514,10 @@ class TestWindowsSystemFolderWrites:
         ("ssh host sed -i s/a/b/ C:/ProgramData/x", _WIN_SED),
         ('case "$OS" in Windows_NT) sed -i s/a/b/ C:/ProgramData/x ;; esac', _WIN_SED),
         ("grep -rl a C:/ProgramData/app | xargs -I {} sed -i s/a/b/ C:/ProgramData/app/{}", _WIN_SED),
+        # A file called `sed` after a quoted script does not end the command.
+        ("sed -i 's/a/b/' sed C:/ProgramData/app.ini", _WIN_SED),
+        ("sed -i 's/a/b/' a.ini ./bin/sed sed C:/ProgramData/app.ini", _WIN_SED),
+        ("sed -i 's/a/b/' a.ini C:/ProgramData/app.ini sed x", _WIN_SED),
         # Git Bash with both the backslashes and the blanks escaped.
         (r"cp x C:\\Program\ Files\ \(x86\)\\app\\x.dll", _WIN_COPY),
         (r"mv x C:\\Program\ Files\\app\\x.dll", _WIN_COPY),
@@ -629,6 +633,9 @@ class TestWindowsSystemFolderWrites:
         "sed --posix p C:/Windows/win.ini",
         "sed --line-length=5 -n l C:/Windows/win.ini",
         "sed -n '/ -i /p' C:/Windows/win.ini",
+        "sed -n 's/a/b/p' sed C:/Windows/win.ini",
+        "sed -i 's/a/b/' $(sed -n p C:/ProgramData/list)",
+        "sed -i 's/a/b/' sed; sed -n p C:/Windows/win.ini",
         "grep sed -in C:/Windows/win.ini",
         "git grep -n sed -i C:/ProgramData/a",
         "grep -e sed -e awk -i C:/ProgramData/app.log",
@@ -638,6 +645,7 @@ class TestWindowsSystemFolderWrites:
         'tee out.log < "C:/Program Files/app/in.txt"',
         "cp local.ini backup.ini # compare C:/Windows/win.ini",
         "tee out.txt # like C:/Windows/win.ini",
+        "sed -i 's/a/b/' \"$f\" # check with sed -n p C:/ProgramData/app.ini",
         'cp a b 2>&1 & "C:/Program Files/nodejs/node.exe"',
     ])
     def test_reads_and_other_folders_stay_quiet(self, cmd):
@@ -651,6 +659,8 @@ class TestWindowsSystemFolderWrites:
         lambda n: "echo " + "cp " * n + "; echo done",
         lambda n: "echo " + "tee " * n + "; echo done",
         lambda n: "xargs sed " * n + "; echo done",
+        lambda n: "sed -i 'a' " * n + "; echo done",
+        lambda n: "sed -i " + "'a' sed " * n + "; echo done",
         lambda n: "cp " + "<a" * n + "; echo done",
         lambda n: "cp " + ">&" * n + "; echo done",
         lambda n: "cp " + '/c/"ProgramData"/a ' * n + "D:/b",
@@ -660,7 +670,7 @@ class TestWindowsSystemFolderWrites:
         lambda n: "cp " + "-r a " * n + "(",
         lambda n: 'x="1" ' * n + "; echo done",
         lambda n: "cp x C:/Windows/" + "1" * n + " .",
-    ], ids=["cp", "tee", "sed", "input-redirects", "fd-redirects", "sources", "quoted-sources", "copy-targets", "quoted-cp", "options", "assignments", "digits"])
+    ], ids=["cp", "tee", "sed", "in-place-sed", "sed-file-names", "input-redirects", "fd-redirects", "sources", "quoted-sources", "copy-targets", "quoted-cp", "options", "assignments", "digits"])
     def test_repeated_words_scan_in_linear_time(self, build):
         rules = [re.compile(pattern, re.IGNORECASE | re.DOTALL) for pattern, _ in windows_system_write_patterns()]
         assert not assert_linear(lambda cmd: any(rule.search(cmd) for rule in rules), build, 8000)

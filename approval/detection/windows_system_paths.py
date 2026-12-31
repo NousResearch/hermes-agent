@@ -64,10 +64,14 @@ def windows_system_write_patterns() -> list[tuple[str, str]]:
     full path in the command or on the line that follows."""
     copy = "copy/move file into Windows system folder"
     copy_words, sed_words = _words(_COPY), _words(_SED)
+    in_place = sed_words + r'[ \t]' + _IN_PLACE
+    # After a quoted word, a `sed` can be a file name (`sed -i 's/a/b/' sed FILE`). Read on past it, unless it has an
+    # in-place flag of its own: then its own match covers the rest, and a run of them is not rescanned from each one.
+    past_file_name = r'(?:(?<=["\'])(?=' + _SED + r'(?!' + in_place + r'))[ \t](?!#)' + sed_words + r')*'
     return [
         (r'>>?\s*' + _FILE, "overwrite file in Windows system folder via redirection"),
         (_TEE + _words(_TEE) + r'[ \t]' + _FILE, "overwrite file in Windows system folder via tee"),
-        (_SED + r'(?=' + sed_words + r'[ \t]' + _IN_PLACE + r')' + sed_words + r'[ \t]' + _FILE,
+        (_SED + r'(?=' + in_place + r')' + sed_words + past_file_name + r'[ \t]' + _FILE,
          "in-place edit in Windows system folder"),
         (r'(?<![-\w])cp\b(?!' + _COPY_ELSEWHERE + r')' + copy_words + r'[ \t]' + _INTO + r'?' + _PATH, copy),
         (r'(?<![-\w])mv\b' + copy_words + r'[ \t]' + _INTO + r'?' + _PATH, copy),

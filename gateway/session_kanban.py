@@ -299,7 +299,11 @@ def _credential_failure_meta(exc):
 
 
 def _quota_reset(agent, provider, model, last_reset):
-    """The last failed credential need not be the first one back in rotation."""
+    """``(reset_epoch_or_None, cleared)`` for a rate-limited worker's report.
+
+    The last failed credential need not be the first one back in rotation. ``cleared`` says a
+    local retry timer on the route reopens earlier than the reported reset, so the receipt must
+    stay undated and must not let the reset sentence in its text re-assert the window."""
     import logging
     import math
     import time
@@ -307,23 +311,27 @@ def _quota_reset(agent, provider, model, last_reset):
     pool = getattr(agent, '_credential_pool', None)
     endpoint = getattr(agent, 'base_url', None)
     if pool is None or not model or not endpoint:
-        return last_reset
+        return last_reset, False
+    if getattr(agent, '_fallback_activated', False):
+        # The attached pool serves the fallback route; its window says nothing about the primary
+        # route the card returns to, so the worker's own estimate stands.
+        return last_reset, False
     try:
         requested = getattr(agent, 'requested_provider', None)
         if not pool_matches_runtime(pool, provider, requested, base_url=endpoint):
-            return last_reset
+            return last_reset, False
         first, local = pool.next_available_deadline(model=model, endpoint_url=endpoint)
     except (AttributeError, TypeError, ValueError, OverflowError, RuntimeError, OSError):
         # Never log credential data from a pool adapter.
         logging.getLogger(__name__).warning('Kanban: pool reset unavailable; keeping worker estimate')
-        return last_reset
+        return last_reset, False
     now = time.time()
     if first is None or not math.isfinite(first) or first <= now:
-        return last_reset
+        return last_reset, False
     if last_reset is not None and now < last_reset < first:
-        return last_reset
+        return last_reset, False
     # A local retry timer is not a provider reset: leave the card undated for the short backoff.
-    return None if local else first
+    return (None, True) if local else (first, False)
 
 
 def _run_worker_turns(agent, frame, history):
@@ -377,14 +385,15 @@ def _run_worker_turns(agent, frame, history):
             failure_reason, failure_resets_at = _credential_failure_meta(exc)
         raise
     finally:
+        cleared = False
         if failure_reason in ('rate_limit', 'upstream_rate_limit', 'billing'):
             from hermes_cli.kanban_db import KANBAN_RATE_LIMIT_EXIT_CODE
             if code == KANBAN_RATE_LIMIT_EXIT_CODE:
-                failure_resets_at = _quota_reset(agent, provider, model, failure_resets_at)
+                failure_resets_at, cleared = _quota_reset(agent, provider, model, failure_resets_at)
         _record_worker_result(
             context, code, last_output, steer,
             failure_reason=failure_reason, failure_resets_at=failure_resets_at,
-            provider=provider, model=model,
+            failure_resets_at_cleared=cleared, provider=provider, model=model,
         )
 
 
@@ -409,7 +418,8 @@ def record_start_failure(frame, exc):
 
 def _record_worker_result(
     context, code, last_output, pending_steer=None, *,
-    failure_reason=None, failure_resets_at=None, provider=None, model=None,
+    failure_reason=None, failure_resets_at=None, failure_resets_at_cleared=False,
+    provider=None, model=None,
 ):
     _TURNS_DONE.set()
     import math
@@ -427,6 +437,8 @@ def _record_worker_result(
     if (isinstance(failure_resets_at, (int, float)) and not isinstance(failure_resets_at, bool)
             and math.isfinite(failure_resets_at) and failure_resets_at > 0):
         payload['failure_resets_at'] = float(failure_resets_at)
+    if failure_resets_at_cleared:
+        payload['failure_resets_at_cleared'] = True
     if isinstance(provider, str) and provider:
         payload['provider'] = provider
     if isinstance(model, str) and model:

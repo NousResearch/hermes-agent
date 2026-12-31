@@ -194,6 +194,18 @@ class TestNextAvailableAt:
             assert pool.next_available_deadline() == (now + 30, is_local), kind
             assert pool.next_available_at(recorded_only=True) == (None if is_local else now + 30)
 
+    def test_refresh_unavailable_estimate_is_local(self):
+        """The short timer ``mark_refresh_failed`` records is this process's retry, not a
+        provider-reported reset."""
+        from agent.credential_pool_refresh_failure import REFRESH_UNAVAILABLE_REASON
+        now = time.time()
+        pool = CredentialPool("openrouter", [
+            _entry(id="a", status=STATUS_EXHAUSTED, reset_at=now + 30, error_code=503),
+        ])
+        pool.entries()[0].last_error_reason = REFRESH_UNAVAILABLE_REASON
+        assert pool.next_available_at(recorded_only=True) is None
+        assert pool.next_available_deadline() == (now + 30, True)
+
     def test_available_entry_returns_none(self):
         now = time.time()
         pool = CredentialPool(

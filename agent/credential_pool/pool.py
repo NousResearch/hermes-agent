@@ -46,7 +46,7 @@ from agent.credential_pool_model_cooldowns import (
     model_cooldown_until,
     model_hold_is_local,
 )
-from agent.credential_pool_refresh_failure import mark_refresh_failed
+from agent.credential_pool_refresh_failure import REFRESH_UNAVAILABLE_REASON, mark_refresh_failed
 from agent.credential_pool_plugin import (
     apply_plugin_refresh_result,
     plugin_row_is_expiring,
@@ -471,7 +471,10 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 # Rank before filtering: a local timer winning the race doesn't justify
                 # waiting until some other credential's later window.
                 if account >= scoped:
-                    local = until != _parse_absolute_timestamp(entry.last_error_reset_at)
+                    # ``mark_refresh_failed`` records a synthetic 30s timer as a reset time; it is
+                    # this process's retry, not a credential the provider reported.
+                    local = (until != _parse_absolute_timestamp(entry.last_error_reset_at)
+                             or entry.last_error_reason == REFRESH_UNAVAILABLE_REASON)
                 elif model:
                     local = (entry.model_cooldown_kinds or {}).get(model) not in (None, COOLDOWN_KIND_WINDOW)
                 else:

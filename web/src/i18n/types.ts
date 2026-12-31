@@ -222,6 +222,7 @@ export interface Translations {
     noMatch: string;
     startConversation: string;
     noMessages: string;
+    showEarlier: string;
     untitledSession: string;
     deleteSession: string;
     confirmDeleteTitle: string;

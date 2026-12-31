@@ -9,7 +9,7 @@ from dataclasses import asdict
 
 from persistence.authority.vocabulary import admission_fingerprint
 from gateway.session_persistence import authority_persistence
-from persistence.core.errors import AuthorityRefusal
+from persistence.core.errors import AuthorityRefusal, HeldRowRewritten
 
 _SCOPE = {'profile_id', 'session_id', 'execution_id', 'generation', 'pid', 'birth', 'secret'}
 
@@ -123,10 +123,15 @@ async def worker_request(connection, ref, params, *, operation):
                 'dispatch_receipts': True, 'publish_excluded_tail_ids': True,
                 'compaction_prompt': True, 'turn_clock': True, 'compression_count': True,
             }
-    result = await authority_persistence(authority).aio.call(
-        persist_tracked, authority_persistence(authority), _flight_key(authority.profile_id, params, params['sequence']),
-        epoch=params['epoch'], **scope, sequence=params['sequence'], operation=params['operation'],
-        payload=params['payload'])
+    try:
+        result = await authority_persistence(authority).aio.call(
+            persist_tracked, authority_persistence(authority), _flight_key(authority.profile_id, params, params['sequence']),
+            epoch=params['epoch'], **scope, sequence=params['sequence'], operation=params['operation'],
+            payload=params['payload'])
+    except HeldRowRewritten as exc:
+        # Nothing was written and the sequence is not consumed. Name the refusal so the worker releases
+        # its pending prune and skips it instead of dying as an internal error (#180228).
+        raise AuthorityRefusal('held_row_rewritten') from exc
     if params['operation'] == 'execution.finish':
         # Queued input parked behind this worker; nothing else would restart its FIFO.
         authority.wake_after_worker(params['session_id'])

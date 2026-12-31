@@ -315,11 +315,12 @@ def test_prose_about_a_suppression_is_not_one(repo):
              "X = 1  # better than # type: ignore on every use\n"
              "W = 1  # type: ignore[misc] -- instead of # noqa here\n"
              "T = 1  # pyright: ignore[reportX] # Prefer a cast over # pyright: ignore\n"
+             "S = 1  # pyright: ignore[reportX] # pyright: ignore # would hide more\n"
              "V = 1  # noqa: E501 -- instead of # type: ignore here\n")
     (repo / "pkg/b.py").write_text(prose, encoding="utf-8")
     assert _report(repo, "--base", "HEAD") == (0, [])
     (repo / "pkg/b.py").write_text(prose + "Y = 1  # noqa # why\nZ = 1  # noqa: E501 # type: ignore\n", encoding="utf-8")
-    assert [(f["rule"], f["line"]) for f in _report(repo, "--base", "HEAD")[1]] == [("PGH004", 13), ("PGH003", 14)]
+    assert [(f["rule"], f["line"]) for f in _report(repo, "--base", "HEAD")[1]] == [("PGH004", 14), ("PGH003", 15)]
 
 
 def test_only_a_waiver_that_waives_nothing_is_mechanical(repo):

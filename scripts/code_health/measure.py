@@ -126,8 +126,10 @@ def _executable_lines(text: str, tree: ast.Module) -> list[str]:
 # of their own (a plain `# noqa` or `# pyright: ignore` there suppresses nothing).
 _BLANKET = {"PGH003": r"#\s*(?:type|pyright|ty):\s*ignore\b(?!\[)", "PGH004": r"#\s*(?:(?:ruff|flake8):\s*)?noqa\b(?!:)"}
 _BLANKET_FILE = {"PGH003": r"#\s*type:\s*ignore\s*(?:#|-|$)", "PGH004": r"#\s*(?:ruff|flake8):\s*noqa\b(?!:)"}
-# Suppressions with nothing else said, which another one may follow.
-_SUPPRESSIONS = r"(?:#\s*(?:noqa(?::\s*[A-Z]+\d+(?:[,\s]+[A-Z]+\d+)*)?|(?:type|pyright|ty):\s*ignore(?:\[[^\]]*\])?)\s*)*"
+# What may stand before it: the other kind of suppression, with nothing else said. A second one of the same kind
+# is prose, because the tool has already taken the first.
+_BEFORE = {"PGH003": r"(?:#\s*noqa(?::\s*[A-Z]+\d+(?:[,\s]+[A-Z]+\d+)*)?\s*)?",
+           "PGH004": r"(?:#\s*(?:type|pyright|ty):\s*ignore(?:\[[^\]]*\])?\s*)*"}
 
 
 def _suppresses(fm: FileMeasure, code: str, line: int) -> bool:
@@ -135,7 +137,7 @@ def _suppresses(fm: FileMeasure, code: str, line: int) -> bool:
     prose that mentions one; a directive that follows prose is let through with it."""
     comment = fm.comments.get(line, "")
     if fm.code_line(line):
-        return bool(re.match(_SUPPRESSIONS + _BLANKET[code], comment, re.IGNORECASE))
+        return bool(re.match(_BEFORE[code] + _BLANKET[code], comment, re.IGNORECASE))
     # Type checkers honour the file-wide form above the first code only.
     return bool(re.match(_BLANKET_FILE[code], comment, re.IGNORECASE)) and (
         code == "PGH004" or not any(fm.code_line(n) for n in range(1, line)))

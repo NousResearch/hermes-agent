@@ -290,6 +290,22 @@ def test_rewritten_held_row_ids_is_the_compare_compact_runs_under_cas(backend, s
     assert repo.rewritten_held_row_ids(S, held) == ()  # inactive rows are not reported
 
 
+def test_held_uid_copies_match_in_order_within_each_role(backend, scope_a):
+    store = backend.open(scope_a)
+    store.sessions.create(NewSession(session_id=S, source="cli"))
+    repo = store.messages
+    messages = [msg("steer", message_uid="repeat"), msg("working", 1, "assistant", message_uid="repeat"),
+                msg("summary", 2, message_uid="repeat")]
+    stamps = repo.append_batch(S, messages).outcomes
+    held = [HeldMessage(role=m.role, content=m.content, persisted=True, message_uid=m.message_uid,
+                        db_row_snapshot=stamp.db_row_snapshot) for m, stamp in zip(messages, stamps, strict=True)]
+    assert repo.rewritten_held_row_ids(S, held) == ()
+    # One held copy must still compare against the latest user row, even if the old one matches.
+    assert repo.rewritten_held_row_ids(S, held[:1]) == (stamps[2].id,)
+    assert repo.set_user_message_content(S, stamps[0].id, "edited")
+    assert repo.rewritten_held_row_ids(S, held) == (stamps[0].id,)
+
+
 def test_plan_user_turn_rewind_reads_and_checks_without_writing(backend, scope_a):
     ids = dialogue(backend, scope_a)
     repo = backend.open(scope_a).messages

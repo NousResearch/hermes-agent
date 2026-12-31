@@ -189,7 +189,7 @@ export function SimplifiedBotChatRow({
       >
         {appearance !== 'hidden' &&
           (loading ? (
-            <span className="portal-agent-avatar">
+            <span className="portal-agent-avatar grid place-items-center">
               <Codicon className="animate-spin" name="loading" />
             </span>
           ) : (

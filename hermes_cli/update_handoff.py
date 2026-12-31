@@ -112,15 +112,26 @@ def _continue_legacy_post_swap(handoff_path: str | Path, *, argv_tail: list[str]
     --post-swap FILE``. The replacement bootstrap calls this before importing
     its PM or CLI graph, then the existing takeover child prepares and finishes
     the update entirely on replacement code.
+
+    A payload or acknowledgement this process cannot read is a controlled failure (1), the same
+    exit status ``stop_for_relaunch`` reports: the replacement bootstrap only exits with it.
     """
-    payload = read_handoff(handoff_path)
+    try:
+        payload = read_handoff(handoff_path)
+    except (OSError, ValueError) as exc:
+        print(f"Update hand-off {handoff_path} is unreadable: {exc}", file=sys.stderr, flush=True)
+        return 1
     try:
         Path(handoff_path).unlink()
     except OSError:
         pass
     from hermes_cli._old_updater import _run_child
 
-    code, _completed = _run_child(_takeover_request(payload, argv_tail))
+    try:
+        code, _completed = _run_child(_takeover_request(payload, argv_tail))
+    except (OSError, ValueError) as exc:
+        print(f"Update takeover failed: {exc}", file=sys.stderr, flush=True)
+        return 1
     return int(code)
 
 
@@ -146,8 +157,10 @@ def continue_update_in_fresh_interpreter(payload: dict[str, Any], *, argv_tail: 
     try:
         code, _completed = _run_child(request)
         return int(code)
-    except OSError as exc:
-        print(f"  ⚠ Could not start the post-update interpreter: {exc}")
+    except (OSError, ValueError) as exc:
+        # No child started (OSError) or it reported back an unreadable acknowledgement (ValueError,
+        # e.g. a torn result file): either way the swap is done and the caller settles the failure.
+        print(f"  ⚠ The post-update hand-off did not report a result: {exc}")
         print("  The code update is applied. Finish it with:")
         print(f"    {subprocess.list2cmdline(cmd)}")
         return None

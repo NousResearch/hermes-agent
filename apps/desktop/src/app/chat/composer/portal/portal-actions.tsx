@@ -1,4 +1,4 @@
-import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from 'react'
+import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, RefObject } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -9,11 +9,14 @@ import { AudioLines, iconSize, Layers3, Square } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { recordAction } from '@/store/desktop-metrics'
 
+import { type ComposerBusyAction, composerSendLabel } from '../busy-submit-state'
 import { GHOST_ICON_BTN, PRIMARY_ICON_BTN } from '../control-classes'
 import { useVoiceLivePrewarm } from '../hooks/use-voice-live-prewarm'
 import { sendButtonDisabled } from '../paused-reply'
 import { useTouchSendTap } from '../touch-send-tap'
+import { usePaneGatedMenu } from '../use-pane-gated-menu'
 
+import { PortalSendMenu, useHoldPress } from './portal-send-menu'
 import { PORTAL_TIP_DELAY } from './tip'
 
 /** Browser-hosted Desktop keeps the editor focused through a press (an iOS tap would drop the
@@ -26,10 +29,13 @@ function keepEditorFocus(event: { preventDefault: () => void }) {
 
 interface PortalPrimaryActionsProps {
   busy: boolean
+  /** What Enter does to the running turn (the busy-input setting); Send does the same. */
+  busyAction?: ComposerBusyAction
   canSteer: boolean
   canSubmit: boolean
   cardWaiting: boolean
   disabled: boolean
+  editorRef?: RefObject<HTMLDivElement | null>
   hasComposerPayload: boolean
   onQueue: () => void
   onStartConversation: () => void
@@ -39,15 +45,17 @@ interface PortalPrimaryActionsProps {
 
 /**
  * The right edge: one 36px primary circle (brand-blue Send ↑ while there is a payload, the
- * high-contrast Talk / Stop circle otherwise), plus the two flat icon buttons a live turn earns —
- * Queue when there is text to park, Steer where the session supports it.
+ * high-contrast Talk / Stop circle otherwise), plus the flat icon buttons a live turn earns: Steer
+ * and Queue, minus the one Send itself does. While a turn runs, holding Send opens every choice.
  */
 export function PortalPrimaryActions({
   busy,
+  busyAction = 'interrupt',
   canSteer,
   canSubmit,
   cardWaiting,
   disabled,
+  editorRef,
   hasComposerPayload,
   onQueue,
   onStartConversation,
@@ -61,11 +69,22 @@ export function PortalPrimaryActions({
 
   const touchSend = useTouchSendTap(() => recordAction('composer.send', 'click'))
 
+  const sendsIntoTurn = busy && hasComposerPayload
+  const steer = busy && canSteer ? onSteer : undefined
+  const queue = sendsIntoTurn && !cardWaiting ? onQueue : undefined
+  const menu = usePaneGatedMenu({ shut: !sendsIntoTurn || disabled })
+
+  const hold = useHoldPress(sendsIntoTurn && !disabled, () => {
+    // The finger is still down: its release must not count as a tap on Send.
+    touchSend.onPointerCancel()
+    menu.setOpen(true)
+  })
+
   // The primary slot is one React element in every state: after a touch send
   // submits, React re-renders Stop (or Talk) into the same DOM button, and the
   // trailing click would act on it. Drop that click — it belongs to the send.
   const primaryClick = (event: ReactMouseEvent<HTMLButtonElement>, act: () => void) => {
-    if (touchSend.swallowTrailingClick(event)) {
+    if (hold.swallowClick(event) || touchSend.swallowTrailingClick(event)) {
       return
     }
 
@@ -78,26 +97,15 @@ export function PortalPrimaryActions({
     onPointerUp: touchSend.onPointerUp
   }
 
-  // Only Send cancels its press default: it has the pointerup submit as a
-  // fallback if the canceled press costs the click. Stop and Talk have no such
-  // fallback, so their pointerdown must leave the click path untouched.
-  const sendPress = {
-    ...touchPress,
-    onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => {
-      keepEditorFocus(event)
-      touchSend.onPointerDown(event)
-    }
-  }
-
   return (
     <>
-      {busy && canSteer && onSteer && (
+      {steer && busyAction !== 'steer' && (
         <Tip delayDuration={PORTAL_TIP_DELAY} hoverable label={c.steer} placement="control">
           <Button
             aria-label={c.steer}
             className={GHOST_ICON_BTN}
             disabled={disabled}
-            onClick={onSteer}
+            onClick={steer}
             size="icon"
             type="button"
             variant="ghost"
@@ -106,7 +114,7 @@ export function PortalPrimaryActions({
           </Button>
         </Tip>
       )}
-      {busy && hasComposerPayload && !cardWaiting && (
+      {queue && busyAction !== 'queue' && (
         <Tip
           delayDuration={PORTAL_TIP_DELAY}
           hoverable
@@ -117,7 +125,7 @@ export function PortalPrimaryActions({
             aria-label={c.queueMessage}
             className={cn(GHOST_ICON_BTN, 'portal-composer-queue')}
             disabled={disabled}
-            onClick={onQueue}
+            onClick={queue}
             size="icon"
             type="button"
             variant="ghost"
@@ -126,7 +134,17 @@ export function PortalPrimaryActions({
           </Button>
         </Tip>
       )}
-      {busy ? (
+      {hasComposerPayload ? (
+        renderSendButton({
+          disabled: sendButtonDisabled(disabled, canSubmit),
+          hold,
+          holdHint: c.holdForOptions,
+          label: composerSendLabel(busy && !cardWaiting, busyAction, c),
+          onClick: event => primaryClick(event, () => recordAction('composer.send', 'click')),
+          onOpenMenu: sendsIntoTurn ? () => menu.setOpen(true) : undefined,
+          touchPress
+        })
+      ) : busy ? (
         <Tip delayDuration={PORTAL_TIP_DELAY} hoverable label={c.stop} placement="control">
           <Button
             aria-label={c.stop}
@@ -138,33 +156,10 @@ export function PortalPrimaryActions({
                 onStop()
               })
             }
-            onPointerCancel={touchPress.onPointerCancel}
-            onPointerDown={touchPress.onPointerDown}
-            onPointerUp={touchPress.onPointerUp}
+            {...touchPress}
             type="button"
           >
             <Square className={cn('fill-current', iconSize.sm)} />
-          </Button>
-        </Tip>
-      ) : hasComposerPayload ? (
-        <Tip
-          delayDuration={PORTAL_TIP_DELAY}
-          hoverable
-          label={<TipKeybindLabel actionId="composer.send" text={c.send} />}
-          placement="control"
-        >
-          <Button
-            aria-label={c.send}
-            className={cn(PRIMARY_ICON_BTN, 'portal-composer-send')}
-            disabled={sendButtonDisabled(disabled, canSubmit)}
-            onClick={event => primaryClick(event, () => recordAction('composer.send', 'click'))}
-            onMouseDown={keepEditorFocus}
-            onPointerCancel={sendPress.onPointerCancel}
-            onPointerDown={sendPress.onPointerDown}
-            onPointerUp={sendPress.onPointerUp}
-            type="submit"
-          >
-            <Codicon name="arrow-up" size="1rem" />
           </Button>
         </Tip>
       ) : (
@@ -185,16 +180,91 @@ export function PortalPrimaryActions({
               })
             }
             onFocus={prewarmVoice}
-            onPointerCancel={touchPress.onPointerCancel}
-            onPointerDown={touchPress.onPointerDown}
             onPointerEnter={prewarmVoice}
-            onPointerUp={touchPress.onPointerUp}
+            {...touchPress}
             type="button"
           >
             <AudioLines className={iconSize.sm} />
           </Button>
         </Tip>
       )}
+      {sendsIntoTurn && (
+        <PortalSendMenu
+          editorRef={editorRef}
+          menu={menu}
+          onQueue={queue}
+          onSteer={steer}
+          onStop={() => {
+            recordAction('composer.cancel', 'menu')
+            onStop()
+          }}
+        />
+      )}
     </>
+  )
+}
+
+interface SendButtonOptions {
+  disabled: boolean
+  hold: ReturnType<typeof useHoldPress>
+  holdHint: string
+  label: string
+  onClick: (event: ReactMouseEvent<HTMLButtonElement>) => void
+  /** Set while a turn runs: holding or right-clicking offers the other ways to send. */
+  onOpenMenu?: () => void
+  touchPress: Pick<ReturnType<typeof useTouchSendTap>, 'onPointerCancel' | 'onPointerDown' | 'onPointerUp'>
+}
+
+/** A render helper, not a component: its own type would remount the slot Send shares with Stop and Talk. */
+function renderSendButton({ disabled, hold, holdHint, label, onClick, onOpenMenu, touchPress }: SendButtonOptions) {
+  return (
+    <Tip
+      delayDuration={PORTAL_TIP_DELAY}
+      hoverable
+      label={
+        <>
+          <TipKeybindLabel actionId="composer.send" text={label} />
+          {onOpenMenu && <span className="block opacity-55">{holdHint}</span>}
+        </>
+      }
+      placement="control"
+    >
+      <Button
+        aria-haspopup={onOpenMenu ? 'menu' : undefined}
+        aria-label={label}
+        className={cn(PRIMARY_ICON_BTN, 'portal-composer-send')}
+        disabled={disabled}
+        onClick={onClick}
+        onContextMenu={event => {
+          if (onOpenMenu) {
+            event.preventDefault()
+            hold.cancel()
+            onOpenMenu()
+          }
+        }}
+        onMouseDown={keepEditorFocus}
+        onPointerCancel={() => {
+          hold.cancel()
+          touchPress.onPointerCancel()
+        }}
+        // Only Send cancels its press default: it has the pointerup submit as a
+        // fallback if the canceled press costs the click. Stop and Talk have no such
+        // fallback, so their pointerdown must leave the click path untouched.
+        onPointerDown={(event: ReactPointerEvent<HTMLButtonElement>) => {
+          keepEditorFocus(event)
+          touchPress.onPointerDown(event)
+          hold.onPointerDown(event)
+        }}
+        onPointerLeave={hold.cancel}
+        onPointerMove={hold.onPointerMove}
+        onPointerUp={event => {
+          hold.cancel()
+          touchPress.onPointerUp(event)
+        }}
+        type="submit"
+      >
+        <Codicon name="arrow-up" size="1rem" />
+      </Button>
+    </Tip>
   )
 }

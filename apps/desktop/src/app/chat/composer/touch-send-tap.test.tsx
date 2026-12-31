@@ -27,7 +27,7 @@ function wrap(ui: React.ReactNode) {
 }
 
 /** The real composer form: a submit event means one send. Sending makes the
- *  turn busy, which is what swaps Send for Stop in the same slot. */
+ *  turn busy and empties the box, which is what swaps Send for Stop in the same slot. */
 function Harness({ onSubmit, onStop }: { onSubmit: () => void; onStop: () => void }) {
   const [busy, setBusy] = useState(false)
 
@@ -46,7 +46,7 @@ function Harness({ onSubmit, onStop }: { onSubmit: () => void; onStop: () => voi
         canSubmit
         cardWaiting={false}
         disabled={false}
-        hasComposerPayload
+        hasComposerPayload={!busy}
         onQueue={vi.fn()}
         onStartConversation={vi.fn()}
         onStop={onStop}

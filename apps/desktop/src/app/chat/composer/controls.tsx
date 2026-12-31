@@ -17,6 +17,7 @@ import { $wakeWord, toggleWakeWord } from '@/store/wake-word'
 
 import { ComposerSignUpLink } from '../../discovery/sign-up-link'
 
+import { composerSendLabel } from './busy-submit-state'
 import {
   type CompactControlsSheetState,
   ComposerCompactControlsSheet,
@@ -383,14 +384,6 @@ function queueButtonVisible(
   cardWaiting: boolean
 ): boolean {
   return busy && busyAction !== 'stop' && busyAction !== 'queue' && hasPayload && !cardWaiting
-}
-
-function composerSendLabel(
-  busy: boolean,
-  busyAction: 'interrupt' | 'steer' | 'queue' | 'stop',
-  c: { redirect: string; queueMessage: string; send: string; steer: string; stop: string }
-): string {
-  return busy ? { interrupt: c.redirect, queue: c.queueMessage, steer: c.steer, stop: c.stop }[busyAction] : c.send
 }
 
 function renderSteerButton(

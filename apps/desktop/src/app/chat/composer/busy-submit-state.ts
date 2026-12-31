@@ -63,3 +63,12 @@ export function deriveBusySubmitState({
 
   return { busyAction, canSteer, canSubmit }
 }
+
+/** What a click on Send (or Enter) does to the running turn, in words. */
+export function composerSendLabel(
+  busy: boolean,
+  busyAction: ComposerBusyAction,
+  c: { redirect: string; queueMessage: string; send: string; steer: string; stop: string }
+): string {
+  return busy ? { interrupt: c.redirect, queue: c.queueMessage, steer: c.steer, stop: c.stop }[busyAction] : c.send
+}

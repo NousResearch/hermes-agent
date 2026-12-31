@@ -1884,6 +1884,7 @@ export const ChatBar = memo(function ChatBar({
                       attachments={attachments}
                       autoSpeak={autoSpeak}
                       busy={busy}
+                      busyAction={busyAction}
                       cancelDictation={cancelDictation}
                       canSteer={canSteer}
                       canSubmit={canSubmit}

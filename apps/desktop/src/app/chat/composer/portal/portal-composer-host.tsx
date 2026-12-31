@@ -4,6 +4,7 @@ import type { ReactNode, RefObject } from 'react'
 import type { ComposerAttachment } from '@/store/composer'
 import type { QueuedPromptEntry } from '@/store/composer-queue'
 
+import type { ComposerBusyAction } from '../busy-submit-state'
 import type { ConversationStatus } from '../hooks/use-voice-conversation'
 import type { ChatBarState, VoiceActivityState, VoiceStatus } from '../types'
 
@@ -16,6 +17,7 @@ interface PortalComposerHostProps {
   attachments: ComposerAttachment[]
   autoSpeak: boolean
   busy: boolean
+  busyAction?: ComposerBusyAction
   canSteer: boolean
   canSubmit: boolean
   cardWaiting: boolean
@@ -71,6 +73,7 @@ export function PortalComposerHost(props: PortalComposerHostProps) {
       attachments={props.attachments}
       autoSpeak={props.autoSpeak}
       busy={props.busy}
+      busyAction={props.busyAction}
       canSteer={props.canSteer}
       canSubmit={props.canSubmit}
       cardWaiting={props.cardWaiting}

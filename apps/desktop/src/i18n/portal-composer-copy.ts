@@ -45,6 +45,7 @@ export const portalComposerCopy: Record<
       moreOptions: 'خيارات إضافية',
       changeModel: 'تغيير النموذج',
       queuedForRun: 'في الانتظار · يُرسل عند انتهاء التشغيل',
+      holdForOptions: 'اضغط مطولًا لمزيد من الخيارات',
   },
   de: {
       messageHermes: 'Nachricht an Hermes',
@@ -85,6 +86,7 @@ export const portalComposerCopy: Record<
       moreOptions: 'Weitere Optionen',
       changeModel: 'Modell wechseln',
       queuedForRun: 'In Warteschlange · sendet am Ende des Laufs',
+      holdForOptions: 'Gedrückt halten für weitere Optionen',
   },
   es: {
       messageHermes: 'Mensaje a Hermes',
@@ -125,6 +127,7 @@ export const portalComposerCopy: Record<
       moreOptions: 'Más opciones',
       changeModel: 'Cambiar modelo',
       queuedForRun: 'En cola · se envía al terminar este turno',
+      holdForOptions: 'Mantén pulsado para ver más opciones',
   },
   fr: {
       messageHermes: 'Message à Hermes',
@@ -165,6 +168,7 @@ export const portalComposerCopy: Record<
       moreOptions: 'Plus d’options',
       changeModel: 'Changer de modèle',
       queuedForRun: 'En file · envoyé à la fin de ce tour',
+      holdForOptions: 'Maintenez appuyé pour plus d’options',
   },
   ja: {
       messageHermes: 'Hermes へのメッセージ',
@@ -205,6 +209,7 @@ export const portalComposerCopy: Record<
       moreOptions: 'その他のオプション',
       changeModel: 'モデルを変更',
       queuedForRun: 'キュー済み · この実行の終了後に送信',
+      holdForOptions: '長押しでその他のオプション',
   },
   ru: {
       messageHermes: 'Сообщение Hermes',
@@ -245,6 +250,7 @@ export const portalComposerCopy: Record<
       moreOptions: 'Ещё',
       changeModel: 'Сменить модель',
       queuedForRun: 'В очереди · отправится по завершении',
+      holdForOptions: 'Удерживайте, чтобы увидеть другие варианты',
   },
   zh: {
       messageHermes: '给 Hermes 发消息',
@@ -285,6 +291,7 @@ export const portalComposerCopy: Record<
       moreOptions: '更多选项',
       changeModel: '切换模型',
       queuedForRun: '已排队 · 本轮结束后发送',
+      holdForOptions: '长按查看更多选项',
   },
   zhhant: {
       messageHermes: '傳訊息給 Hermes',
@@ -325,5 +332,6 @@ export const portalComposerCopy: Record<
       moreOptions: '更多選項',
       changeModel: '切換模型',
       queuedForRun: '已排隊 · 本輪結束後傳送',
+      holdForOptions: '長按查看更多選項',
   },
 }

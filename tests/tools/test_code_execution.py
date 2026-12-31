@@ -323,7 +323,7 @@ class TestEnvTempDirE2E(unittest.TestCase):
         # would satisfy vacuously.
         import shutil
         import tempfile
-        from tools.environments.local import LocalEnvironment
+        from terminal_backends.local import LocalEnvironment
         env = LocalEnvironment(cwd="/", timeout=60)
         sentinel = tempfile.mkdtemp(prefix="hermes_e2e_sentinel_")
         self.addCleanup(shutil.rmtree, sentinel, True)
@@ -335,7 +335,7 @@ class TestEnvTempDirE2E(unittest.TestCase):
     def test_sandbox_falls_back_to_posix_tmp_for_real(self):
         """Windows host + no env answer: the host path must not leak into remote
         commands; the real mkdir lands under /tmp."""
-        from tools.environments.local import LocalEnvironment
+        from terminal_backends.local import LocalEnvironment
         env = LocalEnvironment(cwd="/", timeout=60)
         # The gettempdir patch is inert on fixed code but keeps this e2e RED on
         # the pre-fix host-path fallback: do not remove.

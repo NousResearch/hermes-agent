@@ -1,3 +1,7 @@
+import type { PointerEvent as ReactPointerEvent } from 'react'
+
+import { startSessionDrag } from '@/app/chat/session-drag'
+import { sessionTitle } from '@/lib/chat-runtime'
 import {
   pinSession,
   setPinnedSessionOrder,
@@ -7,6 +11,8 @@ import {
 } from '@/store/layout'
 import { ownerLookupSessionRows, sessionMatchesStoredId, sessionPinId } from '@/store/session'
 import { setSessionColorOverride } from '@/store/session-color'
+import { type SessionOwnerRoute, sessionOwnerRouteFromRow } from '@/store/session-request-router'
+import { sessionRowForOwner } from '@/store/session-row-owner'
 
 /** Pins and colours are keyed by the DURABLE (lineage-root) id so they survive
  *  compression's session-id rotation; a row's live id resolves through
@@ -76,5 +82,37 @@ export const sessionsHost = {
    *  a hand-picked colour are one value. */
   setColor: (storedSessionId: string, color: null | string): void => {
     setSessionColorOverride(durableSessionPinId(storedSessionId), color)
+  },
+
+  /** Start dragging a session from a plugin surface — the SAME pointer drag a
+   *  sidebar row starts, with the same drop language: a chat zone's tab strip
+   *  stacks it as a tab, an edge splits it into a tile, the composer links it
+   *  as an `@session` chip, a project row moves it. Call it from the source
+   *  element's `onPointerDown` with the React pointer event. Only a primary
+   *  press starts a drag; a release before the drag threshold stays an
+   *  ordinary click (the element's own `onClick` still fires — or pass
+   *  `onTap`), and an engaged drag swallows its release click so it never
+   *  doubles as an activation. `ownerRoute` selects the right copy when ids
+   *  overlap. `profile` / `title` only label an unloaded session. */
+  startDrag: (
+    storedSessionId: string,
+    event: ReactPointerEvent<HTMLElement>,
+    options: { onTap?: () => void; ownerRoute?: SessionOwnerRoute; profile?: string; title?: string } = {}
+  ): void => {
+    const session = sessionRowForOwner(storedSessionId, options.ownerRoute)
+    const ownerRoute = sessionOwnerRouteFromRow(session) ?? options.ownerRoute
+
+    startSessionDrag(
+      {
+        id: session?.id ?? storedSessionId,
+        ownerRoute,
+        profile: session
+          ? session.profile || 'default'
+          : ownerRoute?.targetProfile || ownerRoute?.profile || options.profile || 'default',
+        title: session ? sessionTitle(session) : (options.title ?? '')
+      },
+      event,
+      { onTap: options.onTap }
+    )
   }
 }

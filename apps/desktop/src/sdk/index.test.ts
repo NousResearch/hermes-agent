@@ -31,6 +31,15 @@ vi.mock('@/store/gateway', async importOriginal => ({
   requestGatewayForAgent: warmMocks.requestGatewayForAgent
 }))
 
+// host.sessions.startDrag delegates to the app's own pointer drag; observe the
+// payload it resolves without running the drag machinery.
+const dragMocks = vi.hoisted(() => ({ startSessionDrag: vi.fn() }))
+
+vi.mock('@/app/chat/session-drag', async importOriginal => ({
+  ...((await importOriginal()) as Record<string, unknown>),
+  startSessionDrag: dragMocks.startSessionDrag
+}))
+
 describe('host.warmProfile routing contract', () => {
   beforeEach(() => {
     warmMocks.openGatewayForProfile.mockClear()
@@ -449,6 +458,9 @@ describe('host.sessions session-list mutations', () => {
     layout.$sidebarSessionOrderManual.set(false)
     color.$sessionColorOverrides.set({})
     session.$sessions.set([])
+    session.$messagingSessions.set([])
+    session.$cronSessions.set([])
+    dragMocks.startSessionDrag.mockClear()
   })
 
   it('pin/unpin write the pinned store the sidebar reads', async () => {
@@ -527,6 +539,89 @@ describe('host.sessions session-list mutations', () => {
 
     host.sessions.setColor('row-1', null)
     expect($sessionColorOverrides.get()).toEqual({})
+  })
+
+  it('startDrag hands the sidebar drag the loaded row: live id, profile, title', async () => {
+    const { $sessions } = await import('@/store/session')
+    const { makeSessionInfo } = await import('@/test/session-info')
+
+    // The plugin holds the durable root; the drag (tile, @session chip) keys
+    // off the live row like a sidebar drag does. A loaded row's own profile and
+    // title win over the caller's fallbacks.
+    $sessions.set([
+      makeSessionInfo({ _lineage_root_id: 'd-root', id: 'd-tip', profile: 'work', title: 'Loaded title' })
+    ])
+    const event = { button: 0 } as never
+    const onTap = vi.fn()
+
+    host.sessions.startDrag('d-root', event, { onTap, profile: 'other', title: 'Fallback' })
+
+    expect(dragMocks.startSessionDrag).toHaveBeenCalledWith(
+      { id: 'd-tip', profile: 'work', title: 'Loaded title' },
+      event,
+      { onTap }
+    )
+  })
+
+  it.each(['$messagingSessions', '$cronSessions'] as const)(
+    'startDrag resolves a lineage root loaded only in %s',
+    async slice => {
+      const store = await import('@/store/session')
+      const { makeSessionInfo } = await import('@/test/session-info')
+
+      store[slice].set([
+        makeSessionInfo({
+          _lineage_root_id: 'root',
+          connection_id: 'remote',
+          id: 'live',
+          profile: 'work',
+          title: 'Loaded'
+        })
+      ])
+
+      host.sessions.startDrag('root', { button: 0 } as never)
+
+      expect(dragMocks.startSessionDrag.mock.calls[0][0]).toEqual({
+        id: 'live',
+        ownerRoute: { connectionId: 'remote', profile: 'work' },
+        profile: 'work',
+        title: 'Loaded'
+      })
+    }
+  )
+
+  it('startDrag selects the exact owner of a shared id and keeps an unloaded owner scoped', async () => {
+    const { $sessions } = await import('@/store/session')
+    const { makeSessionInfo } = await import('@/test/session-info')
+    const event = { button: 0 } as never
+    const ownerRoute = { connectionId: 'b', profile: 'alias', targetProfile: 'work' }
+
+    $sessions.set([
+      makeSessionInfo({ connection_id: 'a', id: 'shared', profile: 'work', title: 'Wrong connection' }),
+      makeSessionInfo({ connection_id: 'b', id: 'shared', profile: 'home', title: 'Wrong profile' }),
+      makeSessionInfo({ connection_id: 'b', id: 'shared', profile: 'work', title: 'Right copy' })
+    ])
+
+    host.sessions.startDrag('shared', event, { ownerRoute })
+    const missing = { connectionId: 'c', profile: 'other' }
+    host.sessions.startDrag('shared', event, { ownerRoute: missing, title: 'Not loaded' })
+
+    expect(dragMocks.startSessionDrag.mock.calls.map(call => call[0])).toEqual([
+      { id: 'shared', ownerRoute: { connectionId: 'b', profile: 'work' }, profile: 'work', title: 'Right copy' },
+      { id: 'shared', ownerRoute: missing, profile: 'other', title: 'Not loaded' }
+    ])
+  })
+
+  it('startDrag labels an unloaded session from the caller, defaulting the profile', () => {
+    const event = { button: 0 } as never
+
+    host.sessions.startDrag('not-loaded', event, { title: 'From plugin' })
+    host.sessions.startDrag('bare', event)
+
+    expect(dragMocks.startSessionDrag.mock.calls.map(call => call[0])).toEqual([
+      { id: 'not-loaded', profile: 'default', title: 'From plugin' },
+      { id: 'bare', profile: 'default', title: '' }
+    ])
   })
 })
 

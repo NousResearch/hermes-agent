@@ -320,6 +320,29 @@ describe('ChatSidebar dragged order', () => {
     expect($sidebarSessionOrderIds.get()).toEqual(['tile-two', 'tile-one'])
   })
 
+  it.each([
+    ['another agent', { profile: 'work' }],
+    ['the same agent on another machine', { connection_id: 'mini', profile: 'default' }]
+  ])('keeps the place of a chat whose copy on %s was removed', (_whose, owner) => {
+    const saved = ['tile-two', 'not-loaded', 'tile-one']
+    const own = { profile: 'default' }
+
+    $sessions.set(sessionRows)
+    setSidebarSessionOrderIds(saved)
+    setSidebarSessionOrderManual(true)
+    renderSidebar('/', 'chat')
+
+    act(() => tombstoneSessions(['tile-two', 'not-loaded'], owner))
+    expect($sidebarSessionOrderIds.get()).toEqual(saved)
+
+    // The agent's own removal still gives the place up.
+    act(() => tombstoneSessions(['not-loaded'], own))
+    expect($sidebarSessionOrderIds.get()).toEqual(['tile-two', 'tile-one'])
+
+    act(() => untombstoneSessions(['tile-two', 'not-loaded'], owner))
+    act(() => untombstoneSessions(['not-loaded'], own))
+  })
+
   // No connection is set here: this is This device, whose keys carry no suffix.
   it('keeps the ranks of chats that are not loaded, from an empty list to Load more', () => {
     const rows = Array.from({ length: 70 }, (_, index) =>

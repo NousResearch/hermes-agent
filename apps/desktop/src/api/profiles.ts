@@ -64,6 +64,8 @@ function deviceAgent(name: string, scope?: ProfileScope) {
   }
 }
 
+const PROFILE_RENAME_TIMEOUT_MS = 90_000
+
 export async function renameProfile(
   name: string,
   newName: string,
@@ -75,7 +77,9 @@ export async function renameProfile(
     ...profileOwnerScoped(scope),
     path: `/api/profiles/${encodeURIComponent(name)}`,
     method: 'PATCH',
-    body: { new_name: newName }
+    body: { new_name: newName },
+    // The gateway may wait a minute for the agent to come to rest; giving up earlier would bring the old name back.
+    timeoutMs: PROFILE_RENAME_TIMEOUT_MS
   })
 
   if (renamed.ok) {
@@ -136,14 +140,23 @@ export function getProfileSetupCommand(name: string): Promise<ProfileSetupComman
   })
 }
 
+export interface ProfileImportResult {
+  desktop: null | ProfileDesktopOverlay
+  /** config.yaml settings the import did not keep; absent on an older backend. */
+  left_out?: string[]
+  name: string
+  ok: boolean
+  path: string
+}
+
 /** Import a profile .tar.gz as a new profile. Returns the bundled desktop
  *  appearance overlay too (when the archive carried one) so the caller can
  *  apply theme/layout without another round-trip. */
 export function importProfileArchive(
   archive: string,
   name?: string
-): Promise<{ desktop: null | ProfileDesktopOverlay; name: string; ok: boolean; path: string }> {
-  return hermesApi<{ desktop: null | ProfileDesktopOverlay; name: string; ok: boolean; path: string }>({
+): Promise<ProfileImportResult> {
+  return hermesApi<ProfileImportResult>({
     path: '/api/profiles/import',
     method: 'POST',
     body: { archive, name: name || null },

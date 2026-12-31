@@ -277,6 +277,7 @@ export function WorktreeDialog() {
                   <CommandGroup>
                     {projectOptions.map(option => (
                       <CommandItem
+                        checked={option === activeOption}
                         key={option.path}
                         onSelect={() => {
                           setRepoPath(option.path)

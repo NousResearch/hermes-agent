@@ -542,7 +542,7 @@ export const jaRedesign: RedesignOverlay = {
       '/export': 'エージェントの設定、スキル、テーマを共有用アーカイブに書き出す',
       '/import': '共有アーカイブを新しいエージェントとして読み込む',
       '/profile': 'アクティブなエージェントを切り替え',
-      '/suggestions': '提案されたルーティンを確認し、採用または却下',
+      '/suggestions': '提案されたルーティンを確認',
       '/blueprint': 'ブループリントからルーティンを設定',
       '/platform': '問題のあるメッセージングプラットフォームを一時停止、再開、一覧表示',
       '/clear': '新しいチャットを開始',
@@ -685,6 +685,9 @@ export const jaRedesign: RedesignOverlay = {
       },
       gatewayDisconnected: 'マシンに接続されていません',
       allowSession: 'このチャットで許可',
+      spoken: {
+        allowedSession: target => `このチャットで許可: ${target}`
+      },
       alwaysDescription: pattern =>
         `これにより "${pattern}" パターンが永続的な許可リスト (~/.hermes/config.yaml) に追加されます。エージェントはこのチャットや将来のチャットで、このようなコマンドについて再度尋ねません。`
     },

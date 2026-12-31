@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -112,4 +112,32 @@ it('locks a SOUL.md it could not read until Retry loads it', async () => {
   expect(((await screen.findByLabelText('SOUL.md')) as HTMLTextAreaElement).value).toBe('# Persona')
   expect(saveButton.disabled).toBe(false)
   expect(updateProfileSoul).not.toHaveBeenCalled()
+})
+
+it('asks before Cancel drops an edited SOUL.md', async () => {
+  ;(window as { hermesDesktop?: unknown }).hermesDesktop = { getAgentRoster: async () => roster }
+  $connectionsRegistry.set({
+    connections: [
+      { id: 'local', kind: 'local', label: 'This device' },
+      { id: 'gateway-a', kind: 'remote', label: 'Gateway A', url: 'https://gateway-a.example.com' }
+    ],
+    lastUsed: 'local',
+    launchMode: 'primary',
+    primary: 'local',
+    version: 2
+  } as DesktopConnectionsRegistry)
+  vi.mocked(getProfileSoul).mockReset().mockResolvedValue({ content: '# Persona', exists: true })
+
+  render(
+    <MemoryRouter>
+      <ProfileRail />
+    </MemoryRouter>
+  )
+  fireEvent.contextMenu(await screen.findByRole('button', { name: 'scout · Gateway A' }))
+  fireEvent.click(await screen.findByRole('menuitem', { name: en.profiles.editSoul }))
+  fireEvent.change(await screen.findByLabelText('SOUL.md'), { target: { value: '# Mine' } })
+  fireEvent.click(screen.getByRole('button', { name: en.common.cancel }))
+
+  fireEvent.click(await screen.findByRole('button', { name: en.previewDraft.discardConfirm }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })

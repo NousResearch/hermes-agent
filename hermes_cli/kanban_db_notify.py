@@ -272,9 +272,12 @@ def remove_notify_sub(
 
 def retarget_notify_subs(
     conn: sqlite3.Connection, *, platform: str, from_chat_ids: Iterable[str], to_chat_id: str,
+    preserve_unseen: bool = False,
 ) -> int:
     """Re-key subscriptions bound to any of ``from_chat_ids`` onto ``to_chat_id`` (cursor kept), returning
-    how many moved. A row whose new key already exists is dropped: the owner's own subscription wins."""
+    how many moved. When ``preserve_unseen`` is True (session key rotation), a colliding destination row keeps
+    the earliest ``last_event_id`` and latest ``last_ping_event_id`` so unseen events are not lost; otherwise
+    the destination row wins."""
     ids = sorted({c for c in from_chat_ids if c and c != to_chat_id})
     if not ids:
         return 0
@@ -282,10 +285,26 @@ def retarget_notify_subs(
     with _kb.write_txn(conn):
         for start in range(0, len(ids), 500):
             chunk = ids[start:start + 500]
-            where = f"LOWER(platform) = LOWER(?) AND chat_id IN ({','.join('?' * len(chunk))})"
+            placeholders = ",".join("?" * len(chunk))
+            where = f"LOWER(platform) = LOWER(?) AND chat_id IN ({placeholders})"
             moved += conn.execute(
                 f"UPDATE OR IGNORE kanban_notify_subs SET chat_id = ? WHERE {where}", (to_chat_id, platform, *chunk),
             ).rowcount
+            if preserve_unseen:
+                match = (
+                    "src.task_id = kanban_notify_subs.task_id"
+                    " AND LOWER(src.platform) = LOWER(kanban_notify_subs.platform)"
+                    " AND src.thread_id = kanban_notify_subs.thread_id"
+                    f" AND src.chat_id IN ({placeholders})"
+                )
+                moved += conn.execute(
+                    f"UPDATE kanban_notify_subs SET"
+                    f" last_event_id = MIN(last_event_id, (SELECT MIN(src.last_event_id) FROM kanban_notify_subs src WHERE {match})),"
+                    f" last_ping_event_id = MAX(last_ping_event_id, (SELECT MAX(src.last_ping_event_id) FROM kanban_notify_subs src WHERE {match}))"
+                    f" WHERE LOWER(platform) = LOWER(?) AND chat_id = ?"
+                    f" AND EXISTS (SELECT 1 FROM kanban_notify_subs src WHERE {match})",
+                    (*chunk, *chunk, platform, to_chat_id, *chunk),
+                ).rowcount
             conn.execute(f"DELETE FROM kanban_notify_subs WHERE {where}", (platform, *chunk))
     return moved
 

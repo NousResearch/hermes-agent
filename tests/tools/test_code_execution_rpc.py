@@ -427,3 +427,46 @@ class TestSandboxRpcAuthorization(unittest.TestCase):
         self.assertIn("mock output for: echo allowed", responses[0].get("output", ""))
         self.assertIn("Available: terminal", responses[1].get("error", ""))
         self.assertEqual([name for name, _ in dispatched], ["terminal"])
+
+
+
+class TestScriptCallLogHidesSecrets(unittest.TestCase):
+    """The call log and ``tool_errors`` follow the rule of the script output they stand beside (#168092)."""
+
+    _TOKEN = "ghp_" + "Qz7" * 12
+
+    def _errors(self, error, enabled=True, command="ls"):
+        from tools.code_execution_rpc import _handle_rpc_request, tool_errors_since
+
+        log = []
+        with patch("agent.redact._REDACT_ENABLED", enabled):
+            _handle_rpc_request(
+                {"tool": "terminal", "args": {"command": command}}, allowed_tools=frozenset({"terminal"}),
+                tool_call_counter=[0], max_tool_calls=5, dispatch=lambda _name, _args: json.dumps({"error": error}),
+                tool_call_log=log, call_start=0.0, where="test")
+            self.assertNotIn(command, str(log))  # the arguments are not kept
+            return "".join(e["error"] for e in tool_errors_since(log))
+
+    def test_a_secret_is_hidden_wherever_the_length_limit_falls(self):
+        for pad in (0, *range(255, 300, 3)):
+            error = self._errors("y" * pad + " " + self._TOKEN)
+            self.assertNotIn(self._TOKEN[:9], error, pad)
+            self.assertTrue(error.startswith("y" * min(pad, 200)))
+
+    def test_a_secret_in_a_structured_error_is_hidden(self):
+        for before in ("\n", "\t", "\x1b[32m"):
+            for error in ({"message": f"denied {before}{self._TOKEN}"}, [{"detail": [f"denied {before}{self._TOKEN}"]}]):
+                shown = self._errors(error)
+                self.assertIn("denied", shown)
+                self.assertNotIn(self._TOKEN[:9], shown)
+
+    def test_a_failed_call_is_listed_when_its_whole_error_is_a_secret(self):
+        key = "-----BEGIN PRIVATE KEY-----\n" + "MIIEvQIBADANBgkq" * 40 + "\n-----END PRIVATE KEY-----"
+        error = self._errors(key)
+        self.assertTrue(error)
+        self.assertNotIn("MIIEvQIBADANBgkq", error)
+
+    def test_text_without_a_secret_and_an_opted_out_user_see_what_they_saw(self):
+        self.assertEqual(self._errors("e" * 20_000), "e" * 300)
+        self.assertEqual(self._errors({"code": 7, "why": "a\nb"}), str({"code": 7, "why": "a\nb"}))
+        self.assertEqual(self._errors(self._TOKEN, enabled=False), self._TOKEN)

@@ -93,6 +93,7 @@ __all__ = [
     "TitleConflict",
     "TitleSource",
     "bound_activity_description",
+    "continues_by_compression",
     "is_automatic_end_reason",
     "is_corrupt_model_config",
     "is_explicit_close_reason",
@@ -522,6 +523,16 @@ class SessionRecord:
         return markers
 
 
+def continues_by_compression(child: SessionRecord, parent: SessionRecord) -> bool:
+    """Whether ``child`` is the next segment of ``parent``'s conversation, as ``LineageRepository.lineage`` walks it: the parent ended by compression and the child is no tool session and no branch, subagent or /new child of it (a marker copied from an earlier segment names another parent). Start and end times say nothing: rotation writes the child before it ends the parent."""
+    config, origin = child.model_config or {}, parent.model_config or {}
+    if (child.created_source == "subagent" and not {"_reset_from", "_chat_adopted"} & config.keys()
+            and ("_chat_adopted" in origin or not ("subagent" in (parent.created_source, parent.source) or origin.get("_delegate_from")))):
+        return False  # a chat's subagent from before the marker existed; a subagent's own segments do continue each other
+    return (parent.end_reason == END_REASON_COMPRESSION and child.source != "tool"
+            and all(config.get(marker) != parent.session_id for marker in ("_branched_from", "_delegate_from", "_reset_from")))
+
+
 @dataclass(frozen=True, slots=True)
 class SessionQuery:
     """Filters of ``list_sessions`` with the listing's defaults: children (except branch and reset children) excluded, archived and hidden excluded, compression roots projected to their tips. ``id_query`` and ``search_text`` apply in ``LAST_ACTIVE`` order only; ``local_created_sources`` restricts ``source='local'`` rows to those creating surfaces."""
@@ -728,7 +739,7 @@ class BotChatHead:
 
 @dataclass(frozen=True, slots=True)
 class RosterSession:
-    """A roster conversation: the row, its compression tip (the receipt target for a bound Bot Chat, ``resolved_id``), the display title, the root's title, the tip's latest dialogue line (80 characters then ``...``), the tip's stamps and message count, and for the Bot Chat every other id it was stored under, oldest first."""
+    """A roster conversation: the row, its compression tip (the receipt target for a bound Bot Chat, ``resolved_id``), the display title, the root's title, the tip's latest dialogue line (80 characters then ``...``), the tip's stamps and message count, for the Bot Chat every other id it was stored under, oldest first, and the tip's read state: its ``last_read_at`` watermark and ``unread`` by the listing's rule, which every client of the profile shares."""
 
     id: SessionId
     resolved_id: SessionId
@@ -739,6 +750,8 @@ class RosterSession:
     last_active: float
     message_count: int
     earlier_ids: tuple[SessionId, ...] = ()
+    unread: bool = False
+    last_read_at: Optional[float] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1411,6 +1424,10 @@ class SessionRepository(Protocol):
 
     def picker_session_facts(self, root_ids: Sequence[SessionId], segment_ids: Sequence[SessionId], reply_ids: Sequence[SessionId]) -> PickerFacts:
         """The picker's facts in one read: the ``roots`` of ``root_ids``, the picker columns of ``segment_ids`` and the last reply of each of ``reply_ids``."""
+        ...
+
+    def latest_outcomes(self, session_ids: Sequence[SessionId]) -> Mapping[SessionId, str]:
+        """How each session's newest settled turn reads, shaped as a preview, in one read: its finished reply (never a row that calls tools, which ``PickerFacts.last_replies`` does show), or, when a failed or safety-refused turn is newer, the notice the transcript shows for it (never its error detail). Until the session's own segment has either, its nearest compression ancestor's stands. Ids with neither are absent."""
         ...
 
     def subagent_session_ids(self, subagent_id: str, marker_key: str) -> tuple[SessionId, ...]:

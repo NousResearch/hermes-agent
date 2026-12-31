@@ -71,7 +71,11 @@ export function bindableAtEntry(
 }
 
 /** Leave the chat in front for the one the user opened. A bindable target has nothing to wait for: showing "no active
- *  chat" until the gateway answers redrew the whole window twice on every switch (HADESK-866). */
+ *  chat" until the gateway answers redrew the whole window twice on every switch (HADESK-866).
+ *
+ *  Its messages and busy state go out before its id does. `syncSessionStateToView` leaves a running chat to the next
+ *  frame, and until then the window-close save, a second resume or the sidebar would read the old chat's messages as
+ *  the new chat's. Without a target the busy state clears: loading history is not a running turn. */
 export function showTargetAtEntry(
   target: null | WarmTarget,
   paintEntryMessages: () => void,
@@ -85,19 +89,13 @@ export function showTargetAtEntry(
     syncSessionStateToView: (runtimeId: string, state: ClientSessionState) => void
   }
 ): void {
-  if (target) {
-    setActiveSessionId(target.runtimeId)
-    activeSessionIdRef.current = target.runtimeId
-    syncSessionStateToView(target.runtimeId, target.state)
-
-    return
-  }
-
   paintEntryMessages()
-  setActiveSessionId(null)
-  activeSessionIdRef.current = null
-  // History load is not turn-busy. Drop the previous session's leftover
-  // lock so focusing this session cannot inherit another chat's run.
-  busyRef.current = false
-  setBusy(false)
+  busyRef.current = target?.state.busy ?? false
+  setBusy(busyRef.current)
+  setActiveSessionId(target?.runtimeId ?? null)
+  activeSessionIdRef.current = target?.runtimeId ?? null
+
+  if (target) {
+    syncSessionStateToView(target.runtimeId, target.state)
+  }
 }

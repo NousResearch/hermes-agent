@@ -123,13 +123,13 @@ def _can_deliver_completion() -> bool:
     turn that delivers its own (:func:`finite_turn_delivers_completions`), or a non-finite session that
     routes one into a later turn."""
     from agent.delegation_context import is_delegated_child_context  # health: allow PLC0415 -- lazy: process_manage stays import-light
-    from gateway.session_context import async_delivery_supported  # health: allow PLC0415 -- same lazy gateway import as finite_turn_delivers_completions
+    from gateway.session_context import async_delivery_supported_or_false  # health: allow PLC0415 -- same lazy gateway import as finite_turn_delivers_completions
     from gateway.session_finite import is_finite_turn  # health: allow PLC0415 -- lazy like the imports above
     if finite_turn_delivers_completions():
         return True
     if is_finite_turn():
         return False  # a finite turn its stop gate does not serve (hosted, child, off) has no later turn
-    return not is_delegated_child_context() and async_delivery_supported() and _notifications_on()
+    return not is_delegated_child_context() and async_delivery_supported_or_false() and _notifications_on()
 
 
 def _caller_receives_completion(session) -> bool:

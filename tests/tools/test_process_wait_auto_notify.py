@@ -60,6 +60,16 @@ def test_first_wait_can_promise_an_owned_notification(sleeper):
     assert session.notify_on_complete
 
 
+def test_probe_failure_does_not_promise_a_notification(monkeypatch):
+    """An unprovable capability read must not tell the model a completion will arrive."""
+    from tools import process_registry_wait_policy as policy
+
+    monkeypatch.setattr(
+        "gateway.session_context.async_delivery_supported",
+        lambda: (_ for _ in ()).throw(RuntimeError("broken binding")))
+    assert policy._can_deliver_completion() is False
+
+
 def test_opt_out_keeps_plain_polling(sleeper, tmp_path, monkeypatch):
     """The opt-out is read from the EFFECTIVE config, so an admin-managed value counts too."""
     _home, session = sleeper

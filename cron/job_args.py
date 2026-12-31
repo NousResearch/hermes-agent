@@ -62,7 +62,7 @@ def _origin_from_env(
     schedule: str | dict[str, Any] | None = None,
     timezone: Optional[str] = None,
 ) -> Optional[dict[str, Optional[str]]]:
-    from gateway.session_context import async_delivery_supported, get_session_env
+    from gateway.session_context import async_delivery_supported_or_false, get_session_env
     origin_platform = get_session_env("HERMES_SESSION_PLATFORM")
     origin_chat_id = get_session_env("HERMES_SESSION_CHAT_ID")
     if not (origin_platform and origin_chat_id):
@@ -70,7 +70,7 @@ def _origin_from_env(
     # A non-push surface (api_server: request/response, ``send()`` is a stub) cannot receive a
     # fire-time report, so an origin stamp would make ``deliver=origin`` fail silently on every
     # fire (#69304). No origin => the home-channel fallback + creation-time notice apply.
-    if not async_delivery_supported():
+    if not async_delivery_supported_or_false():
         return None
     thread_id = get_session_env("HERMES_SESSION_THREAD_ID") or None
     # Slack stamps every TOP-LEVEL message's own id as the session thread (a per-message
@@ -130,9 +130,9 @@ def _local_delivery_notice(job: dict[str, Any], user_deliver: Optional[str]) -> 
         if targets:
             # _origin_from_env() dropped a non-push origin (api_server) and the job rerouted to a
             # home channel: tell the creating client where the report goes (#69304).
-            from gateway.session_context import async_delivery_supported, get_session_env
+            from gateway.session_context import async_delivery_supported_or_false, get_session_env
             fallback = [t for t in targets if t.get("_resolved_from") == "origin_fallback"]
-            if fallback and get_session_env("HERMES_SESSION_PLATFORM") and not async_delivery_supported():
+            if fallback and get_session_env("HERMES_SESSION_PLATFORM") and not async_delivery_supported_or_false():
                 return ("Note: this stateless HTTP API session cannot receive cron delivery, so this "
                         f"job will report to the home channel {fallback[0]['platform']}:"
                         f"{fallback[0]['chat_id']} instead of back here.")

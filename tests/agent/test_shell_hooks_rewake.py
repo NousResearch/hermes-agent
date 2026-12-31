@@ -41,6 +41,14 @@ def _clean(monkeypatch, tmp_path):
     _drain(process_registry.completion_queue)
 
 
+def test_routing_probe_failure_fails_closed(monkeypatch):
+    """A capability probe that raises must not wake a session."""
+    monkeypatch.setattr(
+        "gateway.session_context.async_delivery_supported",
+        lambda: (_ for _ in ()).throw(RuntimeError("broken binding")))
+    assert rewake._route({"session_id": "s1"}) is None
+
+
 def _drain(q: queue.Queue) -> list:
     events = []
     while not q.empty():

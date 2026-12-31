@@ -23,6 +23,7 @@ import pytest
 
 from gateway.session_context import (
     async_delivery_supported,
+    async_delivery_supported_or_false,
     clear_session_vars,
     reset_session_vars,
     set_session_vars,
@@ -37,6 +38,18 @@ class TestAsyncDeliverySupported:
     def test_default_unbound_is_supported(self):
         """CLI / cron / unaware paths never bind the var -> supported."""
         assert async_delivery_supported() is True
+
+    def test_or_false_fails_closed_when_the_probe_raises(self, monkeypatch):
+        """An unprovable capability read is treated as unsupported, never an abort."""
+        from gateway import session_context as sc
+
+        monkeypatch.setattr(
+            sc, "async_delivery_supported",
+            lambda: (_ for _ in ()).throw(RuntimeError("broken binding")))
+        assert async_delivery_supported_or_false() is False
+
+    def test_or_false_returns_the_probe_answer_when_it_succeeds(self):
+        assert async_delivery_supported_or_false() is async_delivery_supported()
 
 
 # ---------------------------------------------------------------------------
@@ -193,3 +206,31 @@ class TestTerminalNotifyGate:
         from tools.process_manage_tool import PROCESS_SCHEMA
         assert f"{PROCESS_SCHEMA['name']}(action=" in d["notify_unsupported"]
         assert len(process_registry.pending_watchers) == 0
+
+    def test_probe_failure_drops_notify_flags_without_losing_the_session(self, monkeypatch):
+        """A raised capability probe must fail closed inside the spawn instead of escaping
+        to the outer error handler: the process is already running, so the tool must still
+        return its handle and only withdraw the notification promise."""
+        from terminal_backends.process_registry import process_registry
+
+        monkeypatch.setattr(
+            "gateway.session_context.async_delivery_supported",
+            lambda: (_ for _ in ()).throw(RuntimeError("broken binding")))
+        tokens = set_session_vars(
+            platform="telegram", chat_id="123", session_key="agent:main:telegram:dm:123",
+            async_delivery=True,
+        )
+        try:
+            d = self._run_bg("sleep 30 && echo DONE")
+        finally:
+            clear_session_vars(tokens)
+        try:
+            assert d.get("exit_code") == 0, d
+            assert d.get("error") is None, d
+            assert d.get("notify_on_complete") is False
+            assert d.get("notify_unsupported")
+            assert d.get("session_id")
+            assert len(process_registry.pending_watchers) == 0
+        finally:
+            if d.get("session_id"):
+                process_registry.kill_process(d["session_id"])

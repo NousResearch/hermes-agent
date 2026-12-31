@@ -31,6 +31,21 @@ def test_non_push_session_stamps_no_origin_and_gets_creation_notice():
         clear_session_vars(tokens)
 
 
+def test_probe_failure_stamps_no_origin(monkeypatch):
+    """An unprovable capability read must not abort job creation or stamp an origin."""
+    from cron.job_args import _origin_from_env
+
+    monkeypatch.setattr(
+        "gateway.session_context.async_delivery_supported",
+        lambda: (_ for _ in ()).throw(RuntimeError("broken binding")))
+    tokens = set_session_vars(platform="telegram", chat_id="777", session_key="tg",
+                              async_delivery=True)
+    try:
+        assert _origin_from_env() is None
+    finally:
+        clear_session_vars(tokens)
+
+
 def test_stamped_api_server_origin_falls_back_to_home_channel(monkeypatch):
     from cron import scheduler_delivery as sd
 

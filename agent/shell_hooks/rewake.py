@@ -55,7 +55,7 @@ from agent.memory_provider import spawn_context_thread
 from agent.shell_hooks.spawn import spawn_hook
 from agent.skill_commands import skills_loaded_by_scaffold, slugify_skill_name
 from gateway.message_timestamps import strip_leading_message_timestamps
-from gateway.session_context import async_delivery_supported, get_session_env
+from gateway.session_context import async_delivery_supported_or_false, get_session_env
 from gateway.session_private_reply import private_asker
 from hermes_cli import _subprocess_compat
 from hermes_cli.goals import CONTINUATION_PROMPT_TEMPLATE
@@ -189,7 +189,7 @@ def _log_unroutable(spec: Any, hook_key: Optional[tuple]) -> None:
     """A delegated child or a session that cannot be woken later is expected (debug). A firing under
     another session's binding is said once per hook at info: a hook on a per-turn event that silently
     stops being armed would look like a dead integration."""
-    if is_delegated_child_context() or not async_delivery_supported():
+    if is_delegated_child_context() or not async_delivery_supported_or_false():
         logger.debug("async_rewake hook %s -> %s not started: a delegated child or a session that cannot be "
                      "woken later", spec.event, spec.command)
         return
@@ -205,7 +205,7 @@ def _route(kwargs: dict[str, Any]) -> Optional[tuple[str, str]]:
     """``(session_id, session_key)`` of the session this firing may wake, or None. The bound session
     must be the one the event names: an event fired outside its turn can run under another
     session's binding, and a wake routed from there would reach the wrong conversation."""
-    if is_delegated_child_context() or not async_delivery_supported():
+    if is_delegated_child_context() or not async_delivery_supported_or_false():
         return None
     named = str(kwargs.get("session_id") or kwargs.get("parent_session_id") or "")  # subagent_stop names its parent
     bound = get_session_env("HERMES_SESSION_ID", "")

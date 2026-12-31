@@ -192,7 +192,7 @@ describe('CopyButton feedback', () => {
     vi.stubGlobal('hermesDesktop', { writeClipboard })
     let reply = 'partial'
     const copied = vi.fn()
-    render(<CopyButton text={() => reply} onCopied={copied} />)
+    render(<CopyButton onCopied={copied} text={() => reply} />)
     const button = screen.getByRole('button', { name: 'Copy' })
     fireEvent.click(button)
     fireEvent.click(button)
@@ -215,7 +215,7 @@ describe('CopyButton feedback', () => {
     const error = vi.fn()
     render(
       <>
-        <CopyButton label="first" text="A" onCopied={copied} onCopyError={error} />
+        <CopyButton label="first" onCopied={copied} onCopyError={error} text="A" />
         <CopyButton label="second" text="B" />
       </>
     )

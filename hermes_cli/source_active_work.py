@@ -12,10 +12,11 @@ Only asks: nothing is started, paused or stopped.
 from __future__ import annotations
 
 import json
-from contextlib import suppress
+import sys
+from contextlib import redirect_stdout, suppress
 
 
-def main() -> None:
+def _answer() -> dict:
     from hermes_cli.update_cmd_posix_pause import stoppable_gateway_pids
     from hermes_cli.update_fleet_scope import gateway_pid_foreign_checkout, update_scope_homes
     from hermes_cli.web_routers.update_wait import collect_update_active_work
@@ -26,7 +27,13 @@ def main() -> None:
         pid in stoppable or gateway_pid_foreign_checkout(pid) is not None))
     stopped = collect_update_active_work(only_homes=homes, skip_gateway=lambda pid: (
         pid not in stoppable or gateway_pid_foreign_checkout(pid) is not None))
-    print(json.dumps({"active_work": stopped + kept, "can_stop": bool(stopped) and not kept}))
+    return {"active_work": stopped + kept, "can_stop": bool(stopped) and not kept}
+
+
+def main() -> None:
+    with redirect_stdout(sys.stderr):  # discovery prints notices about the runtimes it skips
+        answer = _answer()
+    print(json.dumps(answer))
 
 
 if __name__ == "__main__":

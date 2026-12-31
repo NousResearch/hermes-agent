@@ -7,7 +7,7 @@
 # Schema version of this file. The installers copy it to seed config.yaml, and
 # `hermes update` uses it to know which one-time migrations the file already
 # has. Hermes manages it: do not copy it into another config.
-_config_version: 66
+_config_version: 68
 
 # =============================================================================
 # Database Configuration
@@ -1070,7 +1070,7 @@ memory:
 
   # Periodic memory nudge: remind the agent to consider saving memories
   # every N user turns. Set to 0 to disable. Only active when memory is enabled.
-  nudge_interval: 10        # Nudge every 10 user turns (0 = disabled)
+  nudge_interval: 10        # Nudge every 10 user turns; before that, a short chat's skill review may save a fact (0 = no memory reviews)
 
 # =============================================================================
 # Session Continuity (Messaging Platforms)
@@ -1241,8 +1241,10 @@ streaming:
 # also create new skills after completing complex tasks.
 #
 skills:
-  # Nudge the agent to create skills after complex tasks.
-  # Every N tool-calling iterations, remind the model to consider saving a skill.
+  # After a turn, Hermes may look back over the chat and save what it learned to a skill. N is how many of its
+  # steps pass between two looks. A short chat is also looked at as soon as something was learned (you had work
+  # redone, a failure was solved, a loaded skill led to errors); a long one only then, or after 4 x N steps.
+  # If a short chat is due only because you replied, one small model call checks your messages first.
   # Set to 0 to disable.
   creation_nudge_interval: 15
 
@@ -1795,13 +1797,13 @@ platform_toolsets:
 # Voice Transcription (Speech-to-Text)
 # =============================================================================
 # Automatically transcribe voice messages on messaging platforms.
-# Providers: local (free, faster-whisper) | groq (free tier) | openai (Whisper API) | mistral (Voxtral Transcribe)
+# Providers: local (free, on this machine) | groq (free tier) | openai (Whisper API) | mistral (Voxtral Transcribe)
 # Set the corresponding API key in .env: GROQ_API_KEY, OPENAI_API_KEY, or MISTRAL_API_KEY.
 stt:
   enabled: true
   # provider: "local"          # auto-detected if omitted
   # --- Cloud pre-upload silence trim (groq/openai/mistral/xai/elevenlabs/deepinfra) ---
-  # Local whisper gets Silero VAD; cloud endpoints otherwise receive raw audio —
+  # The local engine skips silence itself; cloud endpoints otherwise receive raw audio —
   # silence inflates upload time, per-audio-minute billing, and hallucination risk.
   # Collapses pauses with ffmpeg client-side; clips under 12s skip the trim, and
   # on any failure the original uploads untouched.
@@ -1817,24 +1819,26 @@ stt:
   # the audio. Do not include secrets or session context you would not send to
   # that provider.
   #
-  # Length / truncation contract: Whisper-family backends (local, openai,
-  # groq, deepinfra) only use the final ~224 prompt tokens, so Hermes
+  # Length / truncation contract: Whisper-family backends (openai, groq,
+  # deepinfra, local) only use the final ~224 prompt tokens, so Hermes
   # truncates longer prompts client-side (keeping the tail) with a WARNING
   # log — never an error. Other backends own their own validation.
   #
   # Provider behavior:
-  #   local (faster-whisper)  -> `initial_prompt`, forwarded unchanged
+  #   local                  -> names and terms to expect (Whisper: `initial_prompt`)
   #   openai / groq          -> `prompt`, forwarded unchanged
-  #   mistral                -> `prompt`, forwarded unchanged
   #   deepinfra              -> OpenAI-compatible `prompt`, unchanged
   #   local_command/xai/
-  #   elevenlabs             -> unsupported; DEBUG log, then continue
+  #   elevenlabs/mistral     -> unsupported; DEBUG log, then continue
+  #                             (mistral: use `context_bias` below)
   #   plugin providers       -> `prompt` in `**extra`; plugin owns limits
   # prompt: "Hermes, Teknium, Nous Research, kanban"
   local:
-    model: "base"              # tiny | base | small | medium | large-v3 | turbo
-    # language: ""             # blank = inherit stt.language; set "en", "es", "fr", etc. to force
-    # initial_prompt: ""       # Optional faster-whisper prompt, e.g. bias Chinese output to simplified Chinese
+    model: "tinyasr"           # tinyasr (75 languages, ~40 MB, detected per clip) or a Whisper size
+    #                          # (tiny | base | small | medium | large-v3 | turbo), installed on first use
+    # language: ""             # blank = detect; set "en", "es", "fr", etc. to force
+    # initial_prompt: ""       # Optional names and terms to expect, e.g. "Hermes, Teknium, kanban"
+    # Whisper only, as is everything below:
     # --- Anti-hallucination hardening (whisper decodes junk from silence without these) ---
     # vad: true                # Silero VAD filter (default on) — silence never reaches whisper.
     #                          # Set false to restore raw behavior (e.g. transcribing music/ambient audio).
@@ -1842,7 +1846,7 @@ stt:
     # no_speech_prob_threshold: 0.6  # drop a segment only if no_speech_prob > this...
     # logprob_threshold: -1.0       # ...AND avg_logprob < this (both must hit — quiet real speech survives)
     # unload_after_idle_seconds: 0  # 0=never unload (default); e.g. 300 releases the model after 5min idle (frees VRAM on GPU; next voice message reloads it)
-  language: "en"               # Global hint; a nonempty provider language wins. Blank falls back to HERMES_LOCAL_STT_LANGUAGE, then auto-detect.
+  language: "en"               # Global hint (TinyASR detects the language unless this is something other than "en"); a nonempty provider language wins. Blank falls back to HERMES_LOCAL_STT_LANGUAGE, then auto-detect.
   # groq:
   #   model: "whisper-large-v3-turbo"
   #   language: ""             # blank inherits stt.language, then HERMES_LOCAL_STT_LANGUAGE
@@ -1853,6 +1857,7 @@ stt:
     max_retries: 1             # OpenAI SDK transport retries; set 0 to disable
   # mistral:
   #   model: "voxtral-mini-latest"  # voxtral-mini-latest | voxtral-mini-2602
+  #   context_bias: ["Hermes", "Teknium"]  # Voxtral vocabulary hints; one token per entry (no spaces/commas)
   # xai:
   #   # Sent as the multipart ``model`` field. Hermes uses 2.0 by default;
   #   # pin 1.0 only if a rollback is needed.

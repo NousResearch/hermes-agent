@@ -1,6 +1,7 @@
 """SSH remote execution environment with ControlMaster connection persistence."""
 
 import contextlib
+import functools
 import hashlib
 import logging
 import os
@@ -21,12 +22,14 @@ from terminal_backends.file_sync import (
     FileSyncManager, iter_sync_files, quoted_mkdir_command, quoted_rm_command, unique_parent_dirs)
 from terminal_backends.remote_common import (
     client_env_with, copy_after_begin_marker, exec_group_kill_script, launch_remote_kill, load_hermes_env_vars,
-    posix_exec_command, prepend_unset, record_exec_group, resolve_passthrough_env, run_capture, unframe_exec_output,
-    wait_remote_kills)
+    posix_exec_command, prepend_unset, record_exec_group, resolve_passthrough_env, run_capture, ssh_connect_timeout,
+    unframe_exec_output, wait_remote_kills)
 from utils.path_safety import has_traversal_component
 from utils.spill_safety import ensure_owned_private_dir
 
 logger = logging.getLogger(__name__)
+
+_SLOW_JUMP_HINT = " Behind a slow jump host, set ConnectTimeout for this host in your ~/.ssh/config."
 
 # Windows OpenSSH has no Unix-socket ControlMaster: ControlPath/ControlMaster options
 # fail the connection outright ('getsockname failed: Not a socket'). Skip multiplexing there.
@@ -240,13 +243,18 @@ class SSHEnvironment(BaseEnvironment):
         flags = [port_flag, str(self.port)] if self.port != 22 else []
         return flags + (["-o", "IdentitiesOnly=yes", "-i", self.key_path] if self.key_path else [])
 
+    @functools.cached_property
+    def _connect_budget(self) -> tuple[list[str], int]:
+        """ConnectTimeout options and the seconds they allow: 10, or what the user's ssh config sets."""
+        return ssh_connect_timeout([*self._target_flags("-p"), "--", self._target], default=10)
+
     def _build_ssh_command(self, extra_args: list | None = None, send_env: Iterable[str] = ()) -> list:
         send_env = tuple(sorted(send_env))
         cmd = ["ssh"]
         if _SSH_MULTIPLEX:
             cmd.extend(["-o", f"ControlPath={self._control_socket_for(send_env)}",
                         "-o", "ControlMaster=auto", "-o", "ControlPersist=300"])
-        cmd.extend(["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=10"])
+        cmd.extend(["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", *self._connect_budget[0]])
         # A peer that stops answering (NAT/firewall idle expiry, a suspended host) is dropped after
         # ~45 s instead of every command riding the dead master until its own timeout; the probes
         # also keep NAT mappings from idling out. Same values as the Desktop SSH tunnel.
@@ -260,7 +268,9 @@ class SSHEnvironment(BaseEnvironment):
 
     def _run_ssh(self, remote_cmd: str, timeout: float) -> subprocess.CompletedProcess:
         """Run one remote shell command over the multiplexed connection, capturing only its own
-        stdout (``posix_exec_command``: whatever the login shell prints while starting is cut)."""
+        stdout (``posix_exec_command``: whatever the login shell prints while starting is cut).
+        *timeout* allows for a 10 s connect; a longer ConnectTimeout gets the difference on top."""
+        timeout += max(0, self._connect_budget[1] - 10)
         result = run_capture(self._build_ssh_command() + [posix_exec_command(remote_cmd)], timeout=timeout)
         result.stdout = unframe_exec_output(result.stdout or "")
         return result
@@ -277,14 +287,15 @@ class SSHEnvironment(BaseEnvironment):
             raise EnvironmentConnectionError(
                 f"SSH connection to {self._target} timed out",
                 retry_hint=(f"Check that {self.host} is up and reachable on port {self.port} "
-                            "and that sshd is running, then retry."))
+                            "and that sshd is running, then retry." + _SLOW_JUMP_HINT))
         if result.returncode != 0:
             error_msg = result.stderr.strip() or result.stdout.strip()
             raise EnvironmentConnectionError(
                 f"SSH connection failed: {error_msg}",
                 retry_hint=(f"Check that {self.host} is up, sshd is running on port {self.port}, and "
                             f"{self.user or 'your SSH user'} can log in with the configured key, then retry — "
-                            "the connection is re-established automatically."))
+                            "the connection is re-established automatically."
+                            + (_SLOW_JUMP_HINT if "timed out" in error_msg else "")))
 
     def _detect_remote_home(self) -> str:
         """Detect the remote user's home directory."""

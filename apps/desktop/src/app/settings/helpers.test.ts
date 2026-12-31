@@ -203,6 +203,13 @@ describe('settings helpers', () => {
       expect(voices).not.toContain('marin')
     })
 
+    it('offers only the local speech models the connected Hermes can run', () => {
+      const older = ['base', 'small']
+
+      expect(enumOptionsFor('stt.local.model', 'base', {}, undefined, older)).toEqual(older)
+      expect(enumOptionsFor('stt.local.model', 'base', {}, undefined, ['tinyasr', ...older])).toContain('tinyasr')
+    })
+
     it('keeps the managed Nous subscription selectable for TTS and STT', () => {
       // The runtime routes ``nous`` through its OpenAI audio path, so it is a
       // real selection even though it is not a native OpenAI provider name.

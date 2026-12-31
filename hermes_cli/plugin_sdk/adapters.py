@@ -180,13 +180,15 @@ class _Media:
         self._check()
         return self._ctx.media.transcribe_local(path, model=model)
 
-    def synthesize(self, text: str) -> "SpeechAudio":
+    def synthesize(self, text: str, *, previous_text: str | None = None) -> "SpeechAudio":
         self._check()
-        return self._ctx.media.synthesize(text)
+        return self._ctx.media.synthesize(text, previous_text=previous_text)
 
-    def stream_pcm(self, text: str, receive: Callable[[bytes, int], bool]) -> bool:
+    def stream_pcm(
+        self, text: str, receive: Callable[[bytes, int], bool], *, previous_text: str | None = None,
+    ) -> bool:
         self._check()
-        return self._ctx.media.stream_pcm(text, receive)
+        return self._ctx.media.stream_pcm(text, receive, previous_text=previous_text)
 
     def cache(self, kind: Literal["image", "video"], url: str) -> str:
         self._check()

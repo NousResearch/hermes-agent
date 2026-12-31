@@ -285,8 +285,8 @@ class SessionBindingRepository(Protocol):
         """A local ``/new``: one write. A missing parent or one ended by compression is ``admission_conflict``; no receipt for its owner is ``storage_unavailable``; a receipt whose tip is not the parent is ``admission_conflict``; running or unknown work on the owner or parent refuses (``session_busy``, ``unknown_execution``). Then the child row ``entry['session_id']`` (``_reset_from`` the parent, the policy's source, model and cwd), the parent ended ``session_reset`` with the conversation generation advanced, the receipt advanced to the child and the owner's runtime generation bumped."""
         ...
 
-    def end_idle(self, *, epoch: int, session_id: SessionId, target_id: SessionId, reason: str) -> int:
-        """Stamp ``ended_at`` and ``reason`` on the open ``target_id`` only while ``session_id`` has no queued, started or unknown admission and neither id a live worker; returns the rows stamped."""
+    def end_idle(self, *, epoch: int, session_id: SessionId, target_id: SessionId, reason: str, require_current_target: bool = False) -> int:
+        """Stamp ``ended_at`` and ``reason`` on the open ``target_id`` while ``session_id`` has no queued, started or unknown admission and neither id a live worker; a sweep that read ``target_id`` earlier passes ``require_current_target`` so a conversation a hand-off retired or moved meanwhile is not stamped; returns the rows stamped."""
         ...
 
     def bind_api(self, *, epoch: int, binding: NewApiBinding, gate: AdmissionGate = None, walked_from: SessionId | None = None) -> None:
@@ -309,8 +309,8 @@ class SessionBindingRepository(Protocol):
         """Every id holding a creation receipt, in store order."""
         ...
 
-    def acp_session_ids(self) -> list[SessionId]:
-        """Ids that can hold an ACP policy receipt, read from the indexed ``sessions`` table: rows created as ``source='acp'`` and rows a peer refresh relabelled ``source='local'`` that keep ``created_source='acp'``, and open legacy ``source='local'`` rows with no ``created_source`` that hold a receipt. A candidate is only a lookup key; the receipt's own policy still decides."""
+    def acp_session_targets(self) -> list[tuple[SessionId, SessionId]]:
+        """``(logical_id, target_id)`` of every ACP policy receipt, in one read: rows stored as ``source='acp'``, rows a peer refresh relabelled ``source='local'`` with ``created_source='acp'``, and open legacy ``source='local'`` rows with no ``created_source`` that hold a receipt. The receipt's own ``policy.source`` decides, its ``entry['session_id']`` is the target, and a receipt without one is skipped."""
         ...
 
     def list_lineages(self) -> list[LocalLineage]:

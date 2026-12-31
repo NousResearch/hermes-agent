@@ -123,3 +123,91 @@ def provider_has_credentials(provider: str) -> bool:
         return bool(pool.has_credentials() and pool.has_available())
     except Exception:
         return False
+
+
+def _live_pool_rows(provider: str) -> list[dict]:
+    """*provider*'s stored credential rows, without those its service refused for good (``STATUS_DEAD``)."""
+    from agent.credential_pool import STATUS_DEAD
+    from hermes_cli.auth import read_credential_pool
+
+    return [row for row in read_credential_pool(provider) if isinstance(row, dict) and row.get("last_status") != STATUS_DEAD]
+
+
+def has_stored_login(provider: str) -> bool:
+    """Whether *provider* has a renewable login on disk, expired or not. Nothing is renewed or written."""
+    from hermes_cli.auth import get_provider_auth_state
+
+    state = get_provider_auth_state(provider) or {}
+    logins = [state, state.get("tokens"), *_live_pool_rows(provider)]
+    return any(isinstance(login, dict) and login.get("refresh_token") for login in logins)
+
+
+def stored_login_status(provider: str) -> dict:
+    """``get_auth_status`` for a display: a stored login counts as it is, where some status readers renew it."""
+    from hermes_cli.auth import get_auth_status
+
+    return {"logged_in": True} if has_stored_login(provider) else get_auth_status(provider)
+
+
+def _is_custom_alias(pid: str) -> bool:
+    """Bare ``custom`` or a local-server name for it (``ollama``, ``vllm``); llama.cpp has its own managed server."""
+    from hermes_cli.providers import LLAMACPP_ALIASES
+    from hermes_cli.runtime_provider import _resolves_to_custom
+
+    return pid == "custom" or (pid not in LLAMACPP_ALIASES and _resolves_to_custom(pid))
+
+
+def is_custom_endpoint(provider: str) -> bool:
+    """A server the user configured (bare ``custom``, a local server's name or a named entry), not a built-in."""
+    from hermes_cli.runtime_provider_custom import has_named_custom_provider
+
+    return _is_custom_alias((provider or "").strip().lower()) or has_named_custom_provider(provider)
+
+
+def configured_route(provider: str, target_model: Optional[str] = None) -> dict:
+    """``{provider, base_url}`` of *provider* from config alone: no credential is resolved, so no login is
+    renewed. ``base_url`` is "" for a built-in's own endpoint and when nothing configures one."""
+    from hermes_cli.runtime_provider import _config_base_url_for_provider, _get_model_config
+    from hermes_cli.runtime_provider_backends import _openrouter_endpoint
+    from hermes_cli.runtime_provider_custom import _get_named_custom_provider, session_provider_identity
+
+    if entry := _get_named_custom_provider(provider, resolve_credentials=False):
+        return {"provider": provider, "base_url": entry["base_url"]}
+    model_cfg = _get_model_config()
+    if not _is_custom_alias(provider.strip().lower()):
+        return {"provider": provider, "base_url": _config_base_url_for_provider(model_cfg, provider)}
+    base_url, from_config, is_openrouter, _ = _openrouter_endpoint("custom", model_cfg, None)
+    if is_openrouter and not from_config:
+        return {"provider": provider, "base_url": ""}  # the resolver's last resort, not a custom endpoint
+    return {"provider": session_provider_identity("custom", provider, base_url, target_model), "base_url": base_url}
+
+
+def saved_provider_is_gone(provider: str, base_url: Optional[str] = None) -> bool:
+    """Whether a saved route's *provider* can no longer run: removed from the config, or without the stored
+    login or key it needs. Read-only: a stored login that expired counts as present, since only its next
+    use renews it."""
+    from hermes_cli.auth import PROVIDER_REGISTRY, resolve_api_key_provider_credentials
+    from hermes_cli.runtime_provider_custom import has_named_custom_provider, is_routable_provider
+
+    pid = (provider or "").strip().lower()
+    if _is_custom_alias(pid) and not has_named_custom_provider(provider):
+        return not (configured_route(pid)["base_url"] or (pid == "custom" and base_url))
+    if not is_routable_provider(provider):
+        return True
+    row = PROVIDER_REGISTRY.get(pid)
+    if has_named_custom_provider(provider) or (pid != "openrouter" and (
+            row is None or not row.auth_type.startswith(("api_key", "oauth")))):
+        return False  # a configured endpoint, or a login only its own tool can judge
+    if has_stored_login(pid):
+        return False
+    if pid in ("anthropic", "minimax-oauth", "qwen-oauth") and any(row.get("access_token") for row in _live_pool_rows(pid)):
+        return False  # a long-lived token or a pasted key
+    if pid == "anthropic":
+        from agent.anthropic_credentials import read_claude_code_credentials, read_hermes_oauth_credentials
+        if any((read() or {}).get("accessToken") for read in (read_hermes_oauth_credentials, read_claude_code_credentials)):
+            return False
+    from hermes_cli.doctor_config import _provider_credential_present
+    if _provider_credential_present(pid):
+        return False
+    # The runtime's own lookup: a server that takes requests without a key (LM Studio) gets a placeholder.
+    return row is None or row.auth_type != "api_key" or not resolve_api_key_provider_credentials(pid)["api_key"]

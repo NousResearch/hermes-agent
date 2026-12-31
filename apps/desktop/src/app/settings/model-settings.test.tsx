@@ -1170,6 +1170,7 @@ describe('ModelSettings MoA slots on providers that are not set up', () => {
 
     let settle: (value: unknown) => void = () => {}
     getUnconfiguredModelOptions.mockImplementation(() => new Promise(resolve => (settle = resolve)))
+    expect(screen.getByLabelText('Paste OpenRouter key')).toBe(screen.getByPlaceholderText('Paste OPENROUTER_API_KEY'))
     fireEvent.change(screen.getByPlaceholderText('Paste OPENROUTER_API_KEY'), { target: { value: 'fixture' } })
     fireEvent.click(screen.getByRole('button', { name: 'Activate' }))
     await waitFor(() => expect(getUnconfiguredModelOptions).toHaveBeenCalledTimes(2))

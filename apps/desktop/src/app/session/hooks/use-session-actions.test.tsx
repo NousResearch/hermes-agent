@@ -3982,6 +3982,7 @@ describe('resumeSession warm-cache mapping integrity', () => {
       ]
 
       window.localStorage.clear()
+      _resetSessionOwnerHintsForTests()
 
       if (metadataOnly) {
         setConnection({ mode: 'remote', connectionId: 'remote-linux' } as never)
@@ -3997,9 +3998,8 @@ describe('resumeSession warm-cache mapping integrity', () => {
       vi.mocked(ensureGatewayAgent).mockClear().mockReturnValueOnce(gatewayReady.promise)
       vi.mocked(getLatestSessionMessages).mockReturnValue(persisted.promise)
       vi.mocked(requestGatewayForAgent).mockReturnValue(resumed.promise)
-      const requestGateway = vi.fn(async () => ({}) as never)
       let resume!: Parameters<Parameters<typeof ResumeHarness>[0]['onReady']>[0]
-      render(<ResumeHarness onReady={ready => (resume = ready)} requestGateway={requestGateway} />)
+      render(<ResumeHarness onReady={ready => (resume = ready)} requestGateway={vi.fn(async () => ({}) as never)} />)
 
       const pending = resume('stored-first-paint', true, metadataOnly ? undefined : ownerRoute)
 
@@ -6923,9 +6923,9 @@ describe('routed fresh chat keeps its exact owner across turns', () => {
     render(<Harness onReady={h => (handle = h)} requestGateway={requestGateway} />)
     await waitFor(() => expect(handle).not.toBeNull())
 
-    const before = $freshDraftKey.get()
+    $freshDraftKey.set('__new__:not-sent')
     await handle!.startFreshSessionDraft({ replaceRoute: true, rotateFreshDraftKey: false })
-    expect($freshDraftKey.get()).toBe(before)
+    expect($freshDraftKey.get()).toBe('__new__:not-sent')
   })
 })
 

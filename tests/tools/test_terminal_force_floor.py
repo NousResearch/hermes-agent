@@ -33,7 +33,8 @@ def _forced_rejection(command: str, config: dict) -> dict:
 
 @pytest.mark.parametrize("command,config,reason", [
     pytest.param("rm -rf /", LOCAL, "hardline", id="hardline-local"),
-    pytest.param("mkfs.ext4 /dev/sda1", BIND_MOUNTED_DOCKER, "hardline", id="hardline-docker-with-host-mounts"),
+    pytest.param("rm -rf /etc", BIND_MOUNTED_DOCKER, "hardline", id="hardline-docker-with-host-mounts"),
+    pytest.param("mkfs.ext4 /dev/sda1", BIND_MOUNTED_DOCKER, "erases a disk", id="disk-wipe-docker-with-host-mounts"),
     pytest.param("echo hunter2 | sudo -S apt install -y x", LOCAL, "sudo", id="sudo-stdin"),
     pytest.param("\n".join([GREP] * 500), LOCAL, "too long or complex", id="unread-by-the-scan"),
 ])

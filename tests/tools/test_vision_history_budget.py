@@ -74,6 +74,20 @@ class TestRepeatCap:
         assert "already been loaded" in payload["error"] and "max_calls_per_image" in payload["error"]
         assert _embedded(other), "a different image in the same session is not affected"
 
+    def test_each_pdf_page_has_its_own_count(self, tmp_path):
+        """``doc.pdf#page=N`` embeds a different page per N, so a subagent reading a scanned PDF page
+        by page is not refused at page 4; repeats of one page (and page 1 vs the bare path) still
+        share a count."""
+        pdf = str(tmp_path / "scan.pdf")
+        with delegated_child_context("child-pdf"):
+            assert all(budget.repeat_refusal(f"{pdf}#page={n}") is None for n in range(1, 6))
+            assert all(budget.repeat_refusal(f"https://example.com/scan.pdf#page={n}") is None for n in range(1, 6))
+            assert budget.repeat_refusal(f"{pdf}#page=2") is None
+            assert budget.repeat_refusal(f"{pdf}#page=02") is None
+            assert budget.repeat_refusal(f"{pdf}#page=2") is not None
+            assert budget.repeat_refusal(pdf) is None and budget.repeat_refusal(pdf) is None
+            assert budget.repeat_refusal(f"{pdf}#page=1") is not None
+
     def test_parallel_batch_on_one_image_cannot_overshoot_the_cap(self, tmp_path):
         """The executor runs a tool batch concurrently: 6 simultaneous loads of one image with cap 3
         must yield exactly 3 embeds — the slot is reserved atomically, not check-then-record."""

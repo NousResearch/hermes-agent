@@ -67,9 +67,18 @@ export async function sourceUpdateEnvironment(
   hermesHome: string,
   note?: (message: string) => void
 ): Promise<NodeJS.ProcessEnv> {
+  return installationEnvironment(updateRoot, hermesHome, await updateProxyEnv(process.env, note, updateRoot, hermesHome))
+}
+
+/** The same without the proxy, for a child that only reads this machine: finding one can wait on the network. */
+function installationEnvironment(
+  updateRoot: string,
+  hermesHome: string,
+  proxy: NodeJS.ProcessEnv = {}
+): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
-    ...(await updateProxyEnv(process.env, note, updateRoot, hermesHome)),
+    ...proxy,
     ...buildDesktopBackendEnv(),
     HERMES_HOME: hermesHome,
     HERMES_INSTALL_ROOT: updateRoot
@@ -105,7 +114,7 @@ export async function readSourceActiveWork(
 
     const { stdout } = await execute(command, [managed ? '--run-module' : '-m', 'hermes_cli.source_active_work'], {
       cwd: probe.updateRoot,
-      env: await sourceUpdateEnvironment(probe.updateRoot, probe.hermesHome),
+      env: installationEnvironment(probe.updateRoot, probe.hermesHome),
       encoding: 'utf8',
       timeout: ACTIVE_WORK_TIMEOUT_MS
     })

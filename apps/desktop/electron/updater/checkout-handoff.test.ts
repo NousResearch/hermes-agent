@@ -115,11 +115,13 @@ it.each([true, false])(
 
 // The script comes from the checkout, so it can be older than this app: it is asked to stop work only
 // when it knows how, and running work is then named first.
+const SHIPPED_SCRIPT = path.resolve(import.meta.dirname, '../../../../scripts/desktop-update/posix.sh')
+
 it.skipIf(IS_WINDOWS).each([
-  ['--force) FORCE_FLAG="--force"; shift ;;', true],
-  ['', false]
-])('names running work and stops it only through a script that can (%j)', async (line, supported) => {
-  const { root, deps } = handoffFixture(false, `case "$1" in\n    ${line}\nesac\n`)
+  ['the script this app ships with', () => fs.readFileSync(SHIPPED_SCRIPT, 'utf8'), true],
+  ['an older script', () => 'case "$1" in\n    --no-gateway) shift ;;\nesac\n', false]
+])('names running work and stops it only through a script that can: %s', async (_name, script, supported) => {
+  const { root, deps } = handoffFixture(false, script())
   const chat = { kind: 'chat', title: 'Long report' }
   const spawned: string[][] = []
   deps.activeWork = async () => [chat]

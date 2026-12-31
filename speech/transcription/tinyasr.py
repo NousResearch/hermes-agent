@@ -328,7 +328,7 @@ def transcribe(file_path: str, stt_config: dict[str, Any], *, language: Optional
                 _learn(code)
         logger.info("Transcribed %s via %s (lang=%s, %.1fs audio in %.2fs)", Path(file_path).name, TINYASR_MODEL,
                     code, seconds, time.monotonic() - started)
-        return _ok_result(text, "local")
+        return {**_ok_result(text, "local"), "model": TINYASR_MODEL}
     except NotDownloaded as exc:
         return _error_result(f"Local transcription skipped: {exc}", provider="local")
     except subprocess.TimeoutExpired:

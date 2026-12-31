@@ -50,6 +50,7 @@ _CANDIDATE_QUARANTINE_TTL: dict[str, Optional[float]] = {
     "invalid provider response": _TRANSIENT_CANDIDATE_QUARANTINE_SECONDS,
     "provider overloaded": _TRANSIENT_CANDIDATE_QUARANTINE_SECONDS,
     "server error": _TRANSIENT_CANDIDATE_QUARANTINE_SECONDS,
+    "plan limit": _TRANSIENT_CANDIDATE_QUARANTINE_SECONDS,  # the user can top up at any time
 }
 
 

@@ -17,6 +17,7 @@ from utils import base_url_host_matches
 _R = FailoverReason
 AUTH_ERROR, PAYMENT_ERROR, MODEL_INCOMPATIBLE = "auth error", "payment error", "model incompatible with route"
 MODEL_NOT_FOUND = "model not found"
+PLAN_LIMIT = "plan limit"  # a Nous usage window ran out and the user did not opt in to other models
 # The request's own shape failed: another provider only helps once a parameter rung changed the request.
 _REQUEST_SHAPE = frozenset({
     _R.format_error, _R.role_alternation, _R.multimodal_tool_content_unsupported, _R.reasoning_mandatory,
@@ -101,6 +102,10 @@ def fallback_label(failure: Failure, *, rung_spent: bool = False) -> Optional[st
     structured = "structured provider error" if context.get("statusless_structured") else None
     if context.get("hook_declines_fallback"):
         return None
+    if context.get("usage_window"):
+        from agent.turn_recovery import _fallback_on_usage_window  # late: the turn loop is not on this import path
+        if not _fallback_on_usage_window():
+            return PLAN_LIMIT
     if benches_provider(verdict):
         return PAYMENT_ERROR
     if reason is _R.timeout:
@@ -130,3 +135,14 @@ def stream_negotiation_reraises(verdict: ClassifiedError) -> bool:
     return (verdict.reason in _PROVIDER_REFUSALS or verdict.reason is _R.ssl_cert_verification
             or verdict.status_code == 429 or benches_provider(verdict) or "welcome_refusal" in verdict.error_context
             or resend_cannot_help(verdict))
+
+
+def login_on_spent_plan(pool: Any) -> Any:
+    """The login that only a spent usage window holds back, when the user did not opt in to other models.
+    Nothing else may answer for it, so it is asked again: it works right after a top-up."""
+    from agent.credential_pool import STATUS_DEAD, STATUS_EXHAUSTED
+    from agent.turn_recovery import _fallback_on_usage_window
+    resting = [e for e in pool.entries() if e.model_cooldowns and e.last_status not in (STATUS_DEAD, STATUS_EXHAUSTED)]
+    if not resting or _fallback_on_usage_window():
+        return None
+    return min(resting, key=lambda e: max(e.model_cooldowns.values()))

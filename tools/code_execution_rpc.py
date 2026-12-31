@@ -17,6 +17,7 @@ import threading
 import time
 
 from agent.redaction.cut import CONTEXT_CHARS, hidden_head, hidden_strings
+from agent.redaction.exception_text import mask_exception_text
 from agent.session_worktrees import note_nested_tool_call
 from agent.thread_scoped_output import thread_scoped_silence
 from tools.builtin.files.tracking import programmatic_file_read
@@ -165,7 +166,7 @@ def _handle_rpc_request(request: dict, *, allowed_tools: frozenset, tool_call_co
             result = dispatch(tool_name, tool_args)
     except Exception as exc:
         logger.error("Tool call failed in %s: %s", where, exc, exc_info=True)
-        result = tool_error(str(exc))
+        result = tool_error(mask_exception_text(str(exc)))
     tool_call_counter[0] += 1
     entry = {"tool": tool_name, "duration": round(time.monotonic() - call_start, 2)}
     error = _result_error(result)

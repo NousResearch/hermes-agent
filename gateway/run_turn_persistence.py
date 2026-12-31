@@ -14,6 +14,8 @@ import threading
 import time
 import uuid
 from agent.i18n import t
+from agent.redaction.cut import hidden_head
+from agent.redaction.exception_text import mask_exception_text
 from agent.turn_facade_lease import STOPPED_BEFORE_START_EXIT
 from agent.turn_failure_copy import failed_turn_notice
 from session_rules.turns import FAILED_TURN_DISPLAY_KIND, OPEN_TURN_TAIL_ROLES, PARTIAL_FAILED_TURN_NOTICE
@@ -1090,7 +1092,8 @@ class GatewayTurnPersistenceMixin:
             return record_unexecuted_failure(launch_credentials_copy(e), 'launch_credentials_unavailable')
         # A local client (CLI, TUI, Desktop) is the operator at this host: its result carries the
         # real cause, so its details line is not the chat apology with the log pointer cut off.
-        local_error = f"{error_type_name(e)}: {e}"[:500] if source.platform == Platform.LOCAL else None
+        local_error = (hidden_head(f"{error_type_name(e)}: {e}", 500, mask_exception_text)
+                       if source.platform == Platform.LOCAL else None)
         return record_unexecuted_failure(self._hmwa_add_failed_turn_notice(
             t("gateway.errors.generic_failed_with_hint", hint=status_hint), PARTIAL_FAILED_TURN_NOTICE,
         ), error=local_error)

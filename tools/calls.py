@@ -19,6 +19,7 @@ from functools import partial
 from typing import Any, Optional
 
 from agent.compaction.stubs import elide
+from agent.redaction.exception_text import mask_exception_text
 from agent.subagents.effect_fence import refusal as fenced_refusal
 from approval.tool_policy import tool_policy_block
 from hermes_cli import middleware
@@ -689,4 +690,4 @@ def handle_function_call(
         error_msg = f"Error executing {function_name}: {e!s}"
         logger.exception(error_msg)
         return _emit(tool_error(_sanitize_tool_error(error_msg)), duration_ms=_elapsed_ms(start),
-                     status="error", error_type=error_type_name(e), error_message=str(e))
+                     status="error", error_type=error_type_name(e), error_message=mask_exception_text(str(e)))

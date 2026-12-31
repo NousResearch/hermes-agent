@@ -1083,7 +1083,8 @@ class ToolRegistry:
                 from tools.results import _sanitize_tool_error
                 sanitized = _sanitize_tool_error(raw)
             except Exception:
-                sanitized = raw  # defensive: never let the sanitizer block error propagation
+                # defensive: never let the sanitizer block error propagation; the log has the text
+                sanitized = f"Tool execution failed: {error_type_name(e)}"
             return tool_error(sanitized)
 
     # ---- Query helpers -----------------------------------------------

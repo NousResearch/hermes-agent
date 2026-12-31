@@ -47,7 +47,9 @@ from uuid import uuid4
 
 from agent.model_metadata import CHARS_PER_TOKEN
 from session_rules.recovery import NO_EFFECT_TOOL_NAMES, tool_may_have_side_effect
+from agent.redaction.cut import hidden_head
 from agent.redaction.exact_stream import redact_exact_values
+from agent.redaction.exception_text import mask_exception_text
 import hermes_constants
 from hermes_constants import hermes_home_key
 from session_rules.media import (
@@ -1618,12 +1620,14 @@ _TOOL_ERROR_STRIP_RES = (
 
 
 def _sanitize_tool_error(error_msg: str) -> str:
-    """Strip structural framing tokens from a tool error before the model sees it."""
+    """Strip structural framing tokens and credentials from a tool error before the model sees it."""
     if not error_msg:
         return "[TOOL_ERROR] "
     sanitized = error_msg
     for pattern in _TOOL_ERROR_STRIP_RES:
         sanitized = pattern.sub("", sanitized)
     if len(sanitized) > _TOOL_ERROR_MAX_LEN:
-        sanitized = sanitized[:_TOOL_ERROR_MAX_LEN - 3] + "..."
+        sanitized = hidden_head(sanitized, _TOOL_ERROR_MAX_LEN - 3, mask_exception_text) + "..."
+    else:
+        sanitized = mask_exception_text(sanitized)
     return f"[TOOL_ERROR] {sanitized}"

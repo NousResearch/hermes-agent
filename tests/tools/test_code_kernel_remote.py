@@ -385,6 +385,22 @@ class TestDispatchIntegration(unittest.TestCase):
         self.assertIn("kernel says hi", result["output"])
         self.assertEqual(result["kernel"]["execution_count"], 3)
 
+    def test_a_backend_that_raises_shows_no_credential_it_quotes(self):
+        from tools.code_execution_tool import _execute_remote
+
+        def fail(_command):
+            raise RuntimeError("401 for Authorization: Bearer opaquevalue12345, see the billing page")
+
+        env = ScriptedEnv([("command -v python3", lambda c: {"output": "OK\n", "returncode": 0}), ("mkdir", fail)])
+        with patch("agent.redact._REDACT_ENABLED", False), \
+             patch("tools.code_execution_tool._load_config", return_value={"timeout": 30, "max_tool_calls": 5}), \
+             patch("tools.code_execution_tool._get_or_create_env", return_value=(env, "ssh")), \
+             patch("tools.code_kernel_remote.execute_in_remote_kernel", return_value=None):
+            result = json.loads(_execute_remote("print()", "t", ["read_file"]))
+        self.assertEqual(result["status"], "error")
+        self.assertIn("see the billing page", result["error"])
+        self.assertNotIn("opaquevalue12345", result["error"])
+
     def test_execute_remote_falls_open_to_per_call(self):
         from tools.code_execution_tool import _execute_remote
         from unittest.mock import MagicMock

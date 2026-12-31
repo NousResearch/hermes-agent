@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
+from agent.redaction.exception_text import mask_exception_text
 from agent.runtime_scope import bind_state, scope_for_profile
 from agent.secret_scope import build_profile_secret_scope
 from approval import gate as approval_gate
@@ -359,7 +360,7 @@ def build_mcp_status_rows(names: Sequence[str], flt: StatusFilter) -> list[dict[
         if next_action:
             entry["next_action"] = next_action
         if row.get("error"):
-            entry["error"] = str(row["error"])
+            entry["error"] = mask_exception_text(str(row["error"]))
         out.append(entry)
     return out
 

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 from agent.i18n import t
+from agent.redaction.exception_text import mask_exception_text
 from approval import preapproved
 from approval.context import get_current_session_key
 from hermes_cli.mcp_config import _get_mcp_servers
@@ -78,7 +79,7 @@ def validate_mcp_names(action: str, names: Sequence[str]) -> Optional[str]:
     try:
         configured = _configured_names()
     except Exception as exc:
-        return f"could not read mcp_servers: {exc}"
+        return f"could not read mcp_servers: {mask_exception_text(str(exc))}"
     unknown = [n for n in names if n not in configured]
     if not unknown:
         return None
@@ -273,14 +274,12 @@ _BARE_ERRORS = {
 
 
 def _detail(exc: Any, runner: _Runner, target: Target) -> str:
-    """The user-facing text of a failure, through the pattern redactor."""
-    from agent.redact import redact_sensitive_text
-
+    """The user-facing text of a failure, without the credentials it quotes."""
     del runner, target
     text = str(exc) or (_BARE_ERRORS.get(exc.__class__.__name__, exc.__class__.__name__)
                         if isinstance(exc, BaseException) else "error")
     text = _BARE_ERRORS.get(text, text)
-    return redact_sensitive_text(text, force=True) or "error"
+    return mask_exception_text(text) or "error"
 
 
 def _sign_in_failure(exc: Any, runner: _Runner, target: Target) -> str:
@@ -549,7 +548,7 @@ def _do_install(runner: _Runner, operation: ConnectionOperation, target: Target)
         _fail(operation, target, f"MCP backend install returned unexpected {type(install_result).__name__}")
         return
     if not install_result.registered:
-        _connect(operation, target, [], install_result.registration_error, **extra)
+        _connect(operation, target, [], mask_exception_text(install_result.registration_error), **extra)
         return
     registered = _registered_tool_names(target.name, wait_seconds=2.0)
     _connect(operation, target, registered, "", **extra)

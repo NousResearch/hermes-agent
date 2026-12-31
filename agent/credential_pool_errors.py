@@ -6,7 +6,7 @@ import time
 from typing import Any, Iterable, Optional
 
 from agent.credential_pool_timestamps import _parse_absolute_timestamp
-from agent.redact import redact_sensitive_text
+from agent.redaction.exception_text import mask_exception_text
 from agent.retry_utils import reset_delay_from_message
 
 # Kinds of a cooldown, recorded beside it (``extra["cooldown_kind"]`` for a credential-wide bench,
@@ -37,16 +37,16 @@ _MIN_KNOWN_SECRET_LEN = 8
 
 
 def redact_error_text(text: str, known_secrets: Iterable[Optional[str]] = ()) -> str:
-    """Mask *text* for persistence: the row's own secrets verbatim, then the pattern redactor.
+    """Mask *text* for persistence: the row's own secrets verbatim, then the patterns.
 
     The pattern pass alone misses opaque keys (custom providers, random hex), so a provider echoing
-    the rejected key back would still reach auth.json. force=True: a persistence boundary must not
-    depend on security.redact_secrets.
+    the rejected key back would still reach auth.json. A persistence boundary must not depend on
+    security.redact_secrets; ``mask_exception_text`` does not.
     """
     secrets = {s.strip() for s in known_secrets if isinstance(s, str) and len(s.strip()) >= _MIN_KNOWN_SECRET_LEN}
     for secret in sorted(secrets, key=len, reverse=True):
         text = text.replace(secret, "***")
-    return redact_sensitive_text(text, force=True)
+    return mask_exception_text(text)
 
 
 def _normalize_error_context(

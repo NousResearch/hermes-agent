@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 
 from agent.error_classifier import FailoverReason
+from agent.redaction.exception_text import mask_exception_text
 
 logger = logging.getLogger(__name__)
 
@@ -69,8 +70,7 @@ def fallback_trigger_text(agent, reason: FailoverReason | None) -> str:
     agent._fallback_trigger = None
     if not (isinstance(stashed, tuple) and len(stashed) == 2 and reason is not None and stashed[0] == reason):
         return label
-    from agent.redact import redact_sensitive_text
-    detail = " ".join(redact_sensitive_text(str(stashed[1] or "")).split())
+    detail = " ".join(mask_exception_text(str(stashed[1] or "")).split())
     if not detail:
         return label
     if len(detail) > _FALLBACK_DETAIL_MAX_CHARS:

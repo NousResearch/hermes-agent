@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence
 if TYPE_CHECKING:
     from tools.connectors.gateway.wire import ConnectorInitiator
 
+from agent.redaction.exception_text import mask_exception_text
 from tools.connectors import live
 from tools.connectors.contract import SettleReason
 from tools.connectors.operation import ConnectionOperation, IllegalTransition, Target
@@ -96,7 +97,8 @@ def respond(operation: ConnectionOperation, raw: str) -> bool:
     except IllegalTransition:
         raise
     except Exception as exc:
-        operation.fail(f"Hermes could not process the answer ({type(exc).__name__}: {exc}). Restart Hermes, then try again.")
+        operation.fail(f"Hermes could not process the answer ({type(exc).__name__}: "
+                       f"{mask_exception_text(str(exc))}). Restart Hermes, then try again.")
         live.close(operation)
         raise
     if not operation.settled and operation.all_resolved:

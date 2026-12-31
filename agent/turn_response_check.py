@@ -22,6 +22,7 @@ from agent.error_classifier import FailoverReason
 from agent.post_fallback_transition import FallbackResume, activate_fallback_transition
 from agent.prompt_cache_lifecycle import start_prompt_cache_warming
 from agent.provider_outage_budget import note_model_response
+from agent.redaction.exception_text import mask_exception_text
 from agent.reply_delivery import reply_held
 from agent.repetition_guard import PROVIDER_REPETITION_FINISH_REASONS
 from agent.stream_ending import StreamEndKind, responses_stream_ending
@@ -381,7 +382,7 @@ def retry_invalid_response(
     error_msg, provider_name, _failure_hint = describe_invalid_response(
         agent, response, api_duration
     )
-    agent._buffer_vprint(f"⚠️  Invalid API response (attempt {retry_count}/{max_retries}): {', '.join(error_details)}")
+    agent._buffer_vprint(f"⚠️  Invalid API response (attempt {retry_count}/{max_retries}): {mask_exception_text(', '.join(error_details))}")
     agent._buffer_vprint(f"   🏢 Provider: {provider_name}")
     agent._buffer_vprint(f"   📝 Provider message: {agent._clean_error_message(error_msg)}")
     agent._buffer_vprint(f"   ⏱️  {_failure_hint}")

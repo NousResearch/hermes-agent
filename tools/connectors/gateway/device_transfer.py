@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 from agent.outbound_files import OutboundFileError
+from agent.redaction.exception_text import mask_exception_text
 from tools.connectors.gateway.client import ConnectorClient
 from tools.connectors.gateway.downloads import Destination, pull
 from tools.connectors.gateway.errors import ToolGatewayError
@@ -32,9 +33,9 @@ def main(_args) -> None:
         payload = json.loads(sys.stdin.buffer.read(64 * 1024 * 1024))
         result = transfer(payload)
     except OutboundFileError as exc:
-        result = {"error": {"code": exc.code, "message": str(exc), "paths": list(exc.paths[:50])}}
+        result = {"error": {"code": exc.code, "message": mask_exception_text(str(exc)), "paths": list(exc.paths[:50])}}
     except ToolGatewayError as exc:
-        result = {"error": {"code": exc.code, "message": str(exc)}}
+        result = {"error": {"code": exc.code, "message": mask_exception_text(str(exc))}}
     except (OSError, ValueError, RecursionError):
         result = {"error": {"code": "FILE_NOT_ALLOWED", "message": "Invalid transfer or inaccessible path."}}
     print(encode_transfer_answer(result), flush=True)

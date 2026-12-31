@@ -447,6 +447,21 @@ class TestScriptCallLogHidesSecrets(unittest.TestCase):
             self.assertNotIn(command, str(log))  # the arguments are not kept
             return "".join(e["error"] for e in tool_errors_since(log))
 
+    def test_a_dispatch_that_raises_hides_the_secret_it_quotes(self):
+        from tools.code_execution_rpc import _handle_rpc_request
+
+        def fail(_name, _args):
+            raise RuntimeError(f"401 for {self._TOKEN}, see the billing page")
+
+        log = []
+        with patch("agent.redact._REDACT_ENABLED", False):
+            result = _handle_rpc_request(
+                {"tool": "terminal", "args": {}}, allowed_tools=frozenset({"terminal"}), tool_call_counter=[0],
+                max_tool_calls=5, dispatch=fail, tool_call_log=log, call_start=0.0, where="test")
+        for text in (result, log[0]["error"]):
+            self.assertIn("see the billing page", text)
+            self.assertNotIn(self._TOKEN[:9], text)
+
     def test_a_secret_is_hidden_wherever_the_length_limit_falls(self):
         for pad in (0, *range(255, 300, 3)):
             error = self._errors("y" * pad + " " + self._TOKEN)

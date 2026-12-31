@@ -12,6 +12,7 @@ import threading
 from typing import Any, Iterable, Mapping, NoReturn, Optional
 
 from agent.memory_provider import spawn_context_thread
+from agent.redaction.exception_text import mask_exception_text
 from tools.connectors.gateway.bridge import NOT_SET_UP, SIGN_IN_EXPIRED, _leg_failure
 from tools.connectors.gateway.client import ConnectorClient
 from tools.connectors.gateway.config import connector_allowed, connectors_available, guest_identity_pending, load_config
@@ -113,7 +114,7 @@ def _read_hosted(connector: str, tool: str, arguments: dict[str, Any], expired: 
         results = ConnectorClient().execute([plan], before_send=lambda: "The read timed out." if expired.is_set() else None)
     except ToolGatewayError as exc:
         sign_in = _leg_failure(exc) in (NOT_SET_UP, SIGN_IN_EXPIRED)
-        raise ConnectorReadError(exc.code, _SIGN_IN if sign_in else str(exc), sign_in=sign_in) from exc
+        raise ConnectorReadError(exc.code, _SIGN_IN if sign_in else mask_exception_text(str(exc)), sign_in=sign_in) from exc
     result = results[0] if results else {"error": {"code": "INVALID_RESPONSE", "message": "The gateway returned no result."}}
     if error := result.get("error") or result.get("notice"):
         if error["code"] in ("CONNECTION_REQUIRED", "CONNECTION_EXPIRED"):
@@ -199,7 +200,7 @@ def _read_mcp(name: str, tool: str, arguments: dict[str, Any], expired: threadin
                                                          f"login {name}` or update its credentials.", sign_in=True) from exc
         if isinstance(exc, TimeoutError):
             raise ConnectorReadError("TIMEOUT", f"MCP server {name} did not answer in time.") from exc
-        raise ConnectorReadError("MCP_ERROR", errors._sanitize_error(f"{type(exc).__name__}: {exc}")) from exc
+        raise ConnectorReadError("MCP_ERROR", mask_exception_text(errors._sanitize_error(f"{type(exc).__name__}: {exc}"))) from exc
     data = result.model_dump(mode="json", by_alias=True, exclude_none=True)
     if data.get("isError"):
         text = " ".join(block["text"] for block in data.get("content", []) if block.get("text"))

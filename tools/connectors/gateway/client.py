@@ -24,6 +24,7 @@ from urllib3.exceptions import MaxRetryError, NewConnectionError, ProxyError as 
 from pydantic import ValidationError
 
 from agent.redact import redact_sensitive_text
+from agent.redaction.exception_text import mask_exception_text
 from agent.retry_utils import parse_retry_after_seconds
 from utils.url_safety import SSRFConnectionBlocked, create_ssrf_safe_client
 from tools.connectors.gateway import wire
@@ -561,12 +562,13 @@ class ConnectorClient:
                     # The calls already answered keep their results and the rest are not sent, so
                     # retrying the batch would replay work the gateway already did. This call's own
                     # transmission may have been sent before the refusal, so it keeps that evidence.
+                    refusal = mask_exception_text(str(exc))
                     if exc.status == 401:
-                        unsent = {"code": exc.code, "message": f"Not sent: the connector gateway refused the sign-in ({exc})."}
+                        unsent = {"code": exc.code, "message": f"Not sent: the connector gateway refused the sign-in ({refusal})."}
                         current, rest = dict(unsent), [{"data": None, "error": dict(unsent)} for _ in planned[index + 1:]]
                     else:
-                        current = {"code": exc.code, "message": str(exc)}
-                        skipped = {"code": exc.code, "message": f"Not sent: an earlier call in the batch was rejected ({exc})."}
+                        current = {"code": exc.code, "message": refusal}
+                        skipped = {"code": exc.code, "message": f"Not sent: an earlier call in the batch was rejected ({refusal})."}
                         rest = [{"data": None, "error": dict(skipped)} for _ in planned[index + 1:]]
                     return results + attempts.settle([{"data": None, "error": current}], traces[index:index + 1]) + rest
                 if result is None:

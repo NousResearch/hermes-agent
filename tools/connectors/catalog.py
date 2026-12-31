@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from agent.redaction.exception_text import mask_exception_text
 from hermes_cli.observability.shared_metrics.install_origin import install_origin
 from hermes_cli.plugin_install_phase import InstallPhase
 from hermes_constants import get_hermes_home, profile_name_for_home
@@ -332,14 +333,12 @@ class _Runner:
             _RUNNERS.pop(self.op_id, None)
 
     def _detail(self, exc: Any, target: Target) -> str:
-        from agent.redact import redact_sensitive_text
-
         text = str(exc) or exc.__class__.__name__
         # Only credentials are secret: the Advanced choices (a profile name, a commit) stay readable.
         for key, value in self.approved_env.get(target.name, {}).items():
             if key not in _OPTION_KEYS and value and len(value) > 3:
                 text = text.replace(value, "[REDACTED]")
-        return redact_sensitive_text(text, force=True) or "error"
+        return mask_exception_text(text) or "error"
 
 
 def target_declared_env(fact: Any) -> list[str]:
@@ -383,7 +382,8 @@ def _installed_row(target: Target, outcome: dict[str, Any]) -> tuple:
     live = (outcome.get("activation") or {}).get("live_now") or {}
     servers = live.get("mcp_servers") or []
     tools = [name for server in servers if server.get("connected") for name in server.get("tools") or ()]
-    server_errors = [{"name": s["name"], "error": s.get("error") or ""} for s in servers if not s.get("connected")]
+    server_errors = [{"name": s["name"], "error": mask_exception_text(s.get("error") or "")}
+                     for s in servers if not s.get("connected")]
     enabled = bool(outcome.get("enabled", True))
     missing_env = list(outcome.get("missing_env") or ())
     notes = [f"MCP server {e['name']} not connected: {e['error'] or 'unknown error'}" for e in server_errors]

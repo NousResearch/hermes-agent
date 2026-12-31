@@ -97,7 +97,7 @@ def _launchd(monkeypatch, state: str):
 def _no_service(monkeypatch, pids: list[int]):
     from hermes_cli import gateway as gw
     snapshot = SimpleNamespace(running=bool(pids), gateway_pids=pids, service_running=False, manager=None)
-    monkeypatch.setattr(gw, "get_gateway_runtime_snapshot", lambda system=False: snapshot)
+    monkeypatch.setattr(gw, "get_gateway_runtime_snapshot", lambda system=False, strict_systemd=False: snapshot)
     monkeypatch.setattr("hermes_cli.gateway_profile_lifecycle.print_parked_status", lambda: False)
     monkeypatch.setattr("hermes_cli.gateway_status_notes.report_incompatible_owner", lambda pids: False)
     monkeypatch.setattr(gw, "named_profile_served_by_running_multiplexer", lambda: False)
@@ -124,7 +124,7 @@ def _windows(monkeypatch, tmp_path, installed: str | None, pids: list[int]):
     monkeypatch.setattr(gwin, "query_task_status", dict)
     monkeypatch.setattr("hermes_cli.gateway_windows_legacy.warn_legacy_launchers", lambda: None)
     snapshot = SimpleNamespace(running=bool(pids), gateway_pids=pids, service_running=False, manager=None)
-    monkeypatch.setattr(gw, "get_gateway_runtime_snapshot", lambda system=False: snapshot)
+    monkeypatch.setattr(gw, "get_gateway_runtime_snapshot", lambda system=False, strict_systemd=False: snapshot)
     monkeypatch.setattr("hermes_cli.gateway_profile_lifecycle.print_parked_status", lambda: False)
     monkeypatch.setattr("hermes_cli.gateway_status_notes.report_incompatible_owner", lambda pids: False)
     monkeypatch.setattr(gw, "named_profile_served_by_running_multiplexer", lambda: False)

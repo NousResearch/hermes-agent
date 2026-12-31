@@ -13,7 +13,9 @@ from typing import Optional
 from hermes_constants import get_hermes_home
 
 from agent.skill_utils import (
+    find_project_root,
     get_skill_desc_limit,
+    is_project_root_trusted,
     iter_skill_index_files,
     parse_frontmatter,
 )
@@ -364,9 +366,15 @@ def parse_project_skill_config(cwd: str | None = None, text: str | None = None) 
       skills.index_format: compact
     """
     cwd_path = Path(cwd).resolve() if cwd else Path.cwd()
-    lines = _read_project_context_lines(cwd_path, text)
+    try:
+        root = find_project_root(cwd_path) or cwd_path
+        trusted = is_project_root_trusted(root)
+    except OSError:
+        trusted = False
     result: dict = {}
-    if lines:
-        _parse_context_skill_lines(lines, result)
+    if trusted:
+        lines = _read_project_context_lines(cwd_path, text)
+        if lines:
+            _parse_context_skill_lines(lines, result)
     _merge_config_project(result)
     return result

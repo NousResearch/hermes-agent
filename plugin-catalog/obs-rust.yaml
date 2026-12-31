@@ -2,13 +2,13 @@ name: obs-rust
 repo: https://github.com/MCPVOT/obs-rust-omarchy
 sha: 26d95335af9828bc508022cb3f9957c75aa9720d
 subdir: hermes-plugin
-description: "OBS-Studio-Rust as a first-class desktop app for Omarchy/Linux: Cyan HUD theme variant, hardware-neutral encoder profile (VAAPI/NVENC), capped systemd slice, Hyprland keybinds and an obs-websocket CLI — plus tools to check recording status, start/stop/toggle recording, and inspect scenes and the PipeWire capture source. Local only (127.0.0.1:4455)."
+description: "OBS-Studio-Rust companion for Omarchy/Linux: Rust CLI over local obs-websocket v5, Cyan HUD theme, hardware-neutral encoder presets (VAAPI/NVENC/QSV), capped systemd slice, Hyprland keybinds, and tools for recording status/control, PipeWire capture inspection, live chapter markers, scene switching, and machine diagnostics. Local only."
 maintainer: MCPVOT
 tier: community
 category: tools
 requires_hermes: ">=0.23.0"
 docs_url: "https://github.com/MCPVOT/obs-rust-omarchy#readme"
-version: "0.1.0"
+version: "0.2.0"
 platforms: [linux]
 readme: true
 capabilities:
@@ -16,4 +16,5 @@ capabilities:
     - obs_rust_status
     - obs_rust_record
     - obs_rust_sources
+    - obs_rust_studio
   provides_hooks: []

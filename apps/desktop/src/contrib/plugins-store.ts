@@ -91,6 +91,14 @@ function sharedDecisions(): null | Record<string, boolean> {
   }
 }
 
+/** What this window goes by, given the shared record: a plugin turned off here stays off until it is turned on
+ *  here or the window reloads. The record can be an old copy, written whole by a tab of an earlier version. */
+function heldHere(shared: Record<string, boolean>): Record<string, boolean> {
+  const offHere = Object.entries($pluginDecisions.get()).filter(([, on]) => !on)
+
+  return { ...shared, ...Object.fromEntries(offHere) }
+}
+
 // Every window shares the saved record. One that kept the copy it read at boot would load an updated plugin
 // by an old choice.
 if (typeof window !== 'undefined') {
@@ -98,7 +106,7 @@ if (typeof window !== 'undefined') {
     const shared = event.key === DECISIONS_KEY ? sharedDecisions() : null
 
     if (shared) {
-      $pluginDecisions.set(shared)
+      $pluginDecisions.set(heldHere(shared))
     }
   })
 }
@@ -121,8 +129,9 @@ export function savedPluginChoice(id: string): boolean | undefined {
 /** Save one choice. The others are read back from storage first: this window's copy can be older than a choice
  *  made in another one, and writing it whole would undo that choice. */
 export function savePluginChoice(id: string, enabled: boolean): void {
-  const next = { ...(sharedDecisions() ?? $pluginDecisions.get()), [id]: enabled }
-  $pluginDecisions.set(next)
+  const shared = sharedDecisions() ?? $pluginDecisions.get()
+  const next = { ...shared, [id]: enabled }
+  $pluginDecisions.set({ ...heldHere(shared), [id]: enabled })
 
   try {
     window.localStorage.setItem(DECISIONS_KEY, JSON.stringify(next))

@@ -1716,6 +1716,29 @@ describe('choices are shared by every open window', () => {
     expect(g.__topLevel).toEqual([])
   })
 
+  it('a stale tab cannot turn on again what was turned off here', async () => {
+    put('off', 1)
+    saveChoices({ off: true })
+    await launch()
+    await store.setPluginEnabled('off', false)
+    store.savePluginChoice('second', false)
+
+    // A tab still running an older version writes the whole copy it read before that.
+    saveChoices({ off: true, other: false })
+    window.dispatchEvent(new StorageEvent('storage', { key: decisionsKey }))
+    store.savePluginChoice('third', true)
+    g.__topLevel = []
+    put('off', 2)
+    await saved(fileOf('off'))
+    expect(store.savedPluginChoice('other')).toBe(false)
+    expect(store.pluginActive('second')).toBe(false)
+    expect(rows().off.status).toBe('disabled')
+    expect(g.__topLevel).toEqual([])
+
+    await store.setPluginEnabled('off', true)
+    expect(rows().off.status).toBe('loaded')
+  })
+
   it('keeps a choice that storage refused when the next one is saved', async () => {
     await launch()
     const refuse = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {

@@ -22,6 +22,10 @@
   border-block-start: 1px solid var(--portal-raw-ink-5);
 }
 
+:root[data-shell='portal'] .connector-card [data-connector-card-note] {
+  padding-block-end: 14px;
+}
+
 /* Classic keeps its own card chrome; multi-item catalog cards still need row rhythm and dividers. */
 :root:not([data-shell='portal']) [data-catalog-install-card] .connector-card [data-connector-row] {
   padding-block: 10px;

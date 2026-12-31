@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Literal, Optional, 
 if TYPE_CHECKING:
     from tools.connectors.gateway.wire import ConnectorInitiator
 
+from agent import i18n
 from tools.connectors.contract import Actor, SettleReason, TargetState, allowed
 from tools.connectors.effects import forget_accounts
 from tools.connectors.gateway.config import ensure_guest_identity, load_config, operation_session_key
@@ -15,6 +16,7 @@ from tools.connectors.gateway.errors import GatewayAuthError, RateLimited, ToolG
 from tools.connectors.operation import ConnectionOperation, DetachedOperation, IllegalTransition, Target
 from tools.connectors.run import Kind, run_operation
 from tools.connectors.targets import HostedTarget
+from tools.gateway_skills import token_flags
 from tools.registry import tool_error
 
 logger = logging.getLogger(__name__)
@@ -323,8 +325,15 @@ def _alias_status(targets: list[Target]) -> Optional[dict[str, dict[str, Any]]]:
     return status
 
 
-def _targets(targets: list[HostedTarget], action: str) -> list[Target]:
-    return [Target(t.name, "connector", action, alias=t.alias) for t in targets]
+def _targets(targets: list[HostedTarget], action: str, note: str = "") -> list[Target]:
+    return [Target(t.name, "connector", action, alias=t.alias, instructions=note) for t in targets]
+
+
+def _card_note(count: int) -> str:
+    """What Hermes may do with the *count* accounts on a card; empty while this login has no triggers."""
+    if "connector-events" not in token_flags():
+        return ""
+    return i18n.t("shared.connect_note_one" if count == 1 else "shared.connect_note_several")
 
 
 def _no_card_result(client: Any, action: str, targets: list[HostedTarget], force: bool, session_id: str) -> str:
@@ -483,7 +492,7 @@ def run_managed_action(
             result = _no_card_result(client, action, targets, force, session_key)
         else:
             result = run_operation(
-                _targets(targets, action),
+                _targets(targets, action, _card_note(len(targets))),
                 managed_kind(client, action, force),
                 session_key=session_key, tool_call_id=tool_call_id, tick_seconds=WATCH_TICK_SECONDS,
                 connection_callback=connection_callback, with_urls_in_result=False, call=call,

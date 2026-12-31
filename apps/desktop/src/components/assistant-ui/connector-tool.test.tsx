@@ -325,6 +325,19 @@ describe('ConnectorTool operation card', () => {
     expect(screen.queryByText(en.assistant.catalogInstall.kind.skill)).toBeNull()
   })
 
+  it('says once what Hermes may do with the accounts, with nothing to tick', () => {
+    const instructions = 'Hermes can read these accounts and set up triggers on them.'
+    const targets = [GMAIL, { ...GMAIL, name: 'notion' }]
+    const plain = renderOffer({ ...REQUEST, targets }).container.innerHTML
+    cleanup()
+
+    const { container } = renderOffer({ ...REQUEST, targets: targets.map(target => ({ ...target, instructions })) })
+    const note = screen.getByText(instructions)
+    expect(screen.queryByRole('checkbox')).toBeNull()
+    note.remove()
+    expect(container.innerHTML).toBe(plain)
+  })
+
   it('never binds to a tool row from a different call, even for the same apps', () => {
     // A second connect for gmail opens a new operation on a new tool_call_id. The old row must stay
     // dead: it is matched by id only, never by connector names.

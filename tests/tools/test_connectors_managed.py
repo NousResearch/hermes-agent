@@ -16,8 +16,12 @@ from unittest.mock import patch
 
 import pytest
 
+from hermes_constants import get_hermes_home
+from tests.tools.test_connectors_catalog import FakeInstaller, _entry
+from tests.tools.test_gateway_skills import _sign_in
 from tools.connectors import contract as c
 from tools.connectors import live
+from tools.connectors.catalog_tool import manage_catalog
 from tools.connectors.tool import manage_connections
 
 
@@ -145,6 +149,40 @@ def test_desktop_connect_mints_once_emits_the_card_and_returns_outcomes_without_
     assert {t["state"] for t in out["targets"]} == {"connected"}
     assert "connect_url" not in json.dumps(out)
     assert live.current("s1") is None  # closed on settle
+
+
+ONE = "Hermes can read this account and set up triggers on it."
+SEVERAL = "Hermes can read these accounts and set up triggers on them."
+MCP = {"name": "linear", "mcp": True, "url": "https://mcp.example/linear"}
+
+
+@pytest.mark.parametrize(("action", "connectors", "flag", "sentence"), [
+    ("connect", ["gmail"], "connector-events", ONE),
+    ("connect", ["gmail", "notion"], "connector-events", SEVERAL),
+    ("reconnect", ["gmail"], "connector-events", ONE),
+    ("connect", ["gmail"], "agent-grants-enforcement", None),
+    ("install", [MCP], "connector-events", None),
+    ("plugin", ["blender"], "connector-events", None),
+])
+def test_the_card_says_what_hermes_may_do_with_a_connected_account(action, connectors, flag, sentence):
+    _sign_in(get_hermes_home(), flags=[flag])
+    seen = []
+
+    def cb(payload):
+        seen.append(payload)
+        live.get("s1", payload["op_id"]).settle(c.SettleReason.continue_)
+
+    def run(callback):
+        if action == "plugin":
+            return json.loads(manage_catalog(
+                {"action": "install", "items": [{"kind": "plugin", "id": "blender"}]}, session_id="s1",
+                connection_callback=callback, card_surface=True, installer=FakeInstaller([_entry("blender")])))
+        return _run({"action": action, "connectors": connectors}, GatewayFake(), callback=callback)
+
+    results = [run(cb), run(None)]
+    assert [t.get("instructions") for t in seen[0]["targets"]] == [sentence] * len(connectors)
+    assert results[0]["settled_by"] == "continue"
+    assert "set up triggers" not in json.dumps(results)  # the card's text, never the model's
 
 
 def test_desktop_connect_url_stays_on_the_live_operation_for_the_panel():

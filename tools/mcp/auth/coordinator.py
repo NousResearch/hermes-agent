@@ -638,6 +638,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         # A refresh token set aside because no metadata could say where it would go; reloaded from disk,
         # and discovery retried, once a token request is due (``async_auth_flow``).
         self._hermes_grant_set_aside = False
+        self._hermes_reload_disk_metadata = False
         # The live metadata document and the server it was fetched for, recorded when the document is
         # installed (``_hermes_metadata_label``): (document, recorded at all, server or None without PRM).
         self._hermes_metadata_labelled: tuple[Any, bool, str | None] = (None, False, None)
@@ -766,6 +767,11 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                 profile_cli_selector(), shlex.quote(self._hermes_server_name))
 
     async def _initialize(self) -> None:
+        if self._hermes_reload_disk_metadata:
+            # Reload tokens and their issuer metadata together under the SDK auth lock.
+            self._hermes_reload_disk_metadata = False
+            self.context.oauth_metadata = None
+            self._hermes_metadata_labelled = (None, False, None)
         await super()._initialize()
         self._hermes_warn_broader_grant()
         storage = self._hermes_storage()
@@ -1901,6 +1907,8 @@ class MCPOAuthManager:
                 return False
             if hasattr(entry.provider, "_initialized"):
                 entry.provider._initialized = False
+            if isinstance(entry.provider, HermesMCPOAuthProvider):
+                entry.provider._hermes_reload_disk_metadata = True
             logger.info("MCP OAuth '%s': tokens file changed (mtime %d -> %d), forcing reload", server_name, old, mtime_ns)
             return True
 

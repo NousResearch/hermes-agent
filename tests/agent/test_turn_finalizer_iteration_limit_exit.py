@@ -249,6 +249,40 @@ def test_iteration_timeout_uses_config_unless_task_overrides_it(tmp_path, monkey
         assert kb.get_task(conn, task_id).status == status
 
 
+@pytest.mark.parametrize("review", [False, True])
+def test_iteration_timeout_uses_dispatcher_limit_across_profiles(tmp_path, monkeypatch, review):
+    from pathlib import Path
+
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import kanban_db_dispatch as dispatch
+    from hermes_cli.profiles import create_profile
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "board.db"))
+    worker = create_profile("worker", no_alias=True, no_skills=True, seed_model=False)
+    (worker / "config.yaml").write_text("kanban:\n  failure_limit: 2\n", encoding="utf-8")
+    with kbc.connect_closing() as conn:
+        task_id = kb.create_task(conn, title="bounded", assignee="worker", max_iterations=1)
+        if review:
+            kb.claim_task(conn, task_id)
+            assert kb.request_review(conn, task_id, summary="done", reviewer="worker")
+        result = dispatch.dispatch_once(conn, failure_limit=1, spawn_fn=lambda *_a, **_kw: None)
+        assert [tid for tid, _, _ in result.spawned] == [task_id]
+        run_id = kb.get_task(conn, task_id).current_run_id
+        monkeypatch.setenv("HERMES_HOME", str(worker))
+        monkeypatch.setenv("HERMES_KANBAN_TASK", task_id)
+        monkeypatch.setenv("HERMES_KANBAN_RUN_ID", str(run_id))
+        assert dispatch.resolve_failure_limit(None) == 2
+
+        _finalize(_LimitAgent(max_iterations=1), final_response="incomplete", exit_reason="unknown", api_call_count=1)
+
+        task = kb.get_task(conn, task_id)
+        assert (task.status, task.consecutive_failures, task.current_run_id) == ("blocked", 1, None)
+        assert kb.get_run(conn, run_id).outcome == "gave_up"
+
+
 def test_published_pending_candidate_is_not_duplicated_by_finalizer(monkeypatch):
     """When budget exhaustion preserves a verification candidate that is
     already the tail assistant message, the finalizer must NOT append a

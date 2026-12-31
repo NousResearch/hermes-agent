@@ -92,14 +92,18 @@ def test_delayed_dispatch_failure_keeps_replacement_claim(board, monkeypatch, fa
     assert result.auto_blocked == []
 
 
-def test_timeout_blocks_before_a_competing_claim_can_open(board, monkeypatch):
-    tid = kb.create_task(board, title="time limit", max_runtime_seconds=1, max_retries=1)
+@pytest.mark.parametrize("outcome", ["timed_out", "reclaimed", "crashed"])
+def test_recovery_blocks_before_a_competing_claim_can_open(board, monkeypatch, outcome):
+    tid = kb.create_task(board, title="recovery", max_runtime_seconds=1, max_retries=1)
     original = kb.claim_task(board, tid)
     run_id = original.current_run_id
     dispatch._set_worker_pid(board, tid, os.getpid())
     with kb.write_txn(board):
         board.execute("UPDATE task_runs SET started_at = ? WHERE id = ?", (int(time.time()) - 30, run_id))
+        if outcome == "reclaimed":
+            board.execute("UPDATE tasks SET claim_expires = ? WHERE id = ?", (int(time.time()) - 30, tid))
     monkeypatch.setattr(kb, "_pid_alive", lambda pid: False)
+    monkeypatch.setenv("HERMES_KANBAN_CRASH_GRACE_SECONDS", "0")
 
     real_write_txn = kb.write_txn
     competing_claims = []
@@ -109,17 +113,47 @@ def test_timeout_blocks_before_a_competing_claim_can_open(board, monkeypatch):
         with real_write_txn(conn, **kwargs):
             yield conn
         if conn is board and not conn.in_transaction and not competing_claims:
-            if kb.get_run(conn, run_id).outcome == "timed_out":
+            if kb.get_run(conn, run_id).outcome == outcome:
                 with kbc.connect_closing() as contender:
                     competing_claims.append(kb.claim_task(contender, tid))
 
     monkeypatch.setattr(kb, "write_txn", claim_after_reclaim_commit)
-    assert dispatch.enforce_max_runtime(board, signal_fn=lambda *_: None) == [tid]
+    if outcome == "reclaimed":
+        assert kb.release_stale_claims(board, signal_fn=lambda *_: None) == 1
+    elif outcome == "crashed":
+        assert dispatch.detect_crashed_workers(board) == [tid]
+    else:
+        assert dispatch.enforce_max_runtime(board, signal_fn=lambda *_: None) == [tid]
 
     assert competing_claims == [None]
     task = kb.get_task(board, tid)
     assert (task.status, task.current_run_id, task.consecutive_failures) == ("blocked", None, 1)
-    assert [(run.id, run.outcome) for run in kb.list_runs(board, tid)] == [(run_id, "timed_out")]
-    assert [event.kind for event in kb.list_events(board, tid) if event.kind in {"timed_out", "gave_up"}] == [
-        "timed_out", "gave_up",
+    assert task.claim_lock is None
+    [run] = kb.list_runs(board, tid)
+    assert (run.id, run.outcome) == (run_id, outcome)
+    assert run.ended_at is not None
+    assert [event.kind for event in kb.list_events(board, tid) if event.kind in {outcome, "gave_up"}] == [
+        outcome, "gave_up",
     ]
+
+
+@pytest.mark.parametrize(("failure_limit", "expected_status"), [(None, "ready"), (1, "blocked")])
+def test_dispatch_crash_uses_explicit_failure_limit(board, tmp_path, monkeypatch, failure_limit, expected_status):
+    (tmp_path / ".hermes" / "config.yaml").write_text("kanban:\n  failure_limit: 2\n", encoding="utf-8")
+    monkeypatch.setattr(kb, "_pid_alive", lambda pid: False)
+    monkeypatch.setenv("HERMES_KANBAN_CRASH_GRACE_SECONDS", "0")
+    tid = kb.create_task(board, title="crash with dispatcher limit")
+    original = kb.claim_task(board, tid)
+    assert original.max_retries is None
+    dispatch._set_worker_pid(board, tid, os.getpid())
+
+    result = dispatch.dispatch_once(board, failure_limit=failure_limit, max_spawn=0)
+
+    assert result.crashed == [tid]
+    task = kb.get_task(board, tid)
+    assert (task.status, task.current_run_id, task.consecutive_failures) == (expected_status, None, 1)
+    assert task.claim_lock is None
+    [run] = kb.list_runs(board, tid)
+    assert (run.id, run.outcome) == (original.current_run_id, "crashed")
+    assert run.ended_at is not None
+    assert result.auto_blocked == ([tid] if expected_status == "blocked" else [])

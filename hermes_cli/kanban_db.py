@@ -2119,7 +2119,7 @@ def unsatisfied_parents(conn: sqlite3.Connection, task_id: str) -> list[tuple[st
 
 def _claim_and_open_run(
     conn: sqlite3.Connection, task_id: str, source_status: str, lock: str, expires: int, now: int,
-    *, event_extra: Optional[dict] = None, expect_assignee: Optional[str] = None,
+    *, failure_limit: Optional[int], expect_assignee: Optional[str] = None,
 ) -> Optional[int]:
     """CAS ``source_status -> running`` (and still ``expect_assignee``'s, when given), open a run row, emit
     ``claimed``; None when the CAS lost or a running card works in this directory. Caller holds the txn."""
@@ -2153,16 +2153,20 @@ def _claim_and_open_run(
     run_id = run_cur.lastrowid
     conn.execute("UPDATE tasks SET current_run_id = ? WHERE id = ?", (run_id, task_id))
     route = {key: trow[key] for key in ("assignee", "model_override", "provider_override")}
+    if source_status == "review":
+        route["source_status"] = source_status
+    if failure_limit is not None:
+        route["failure_limit"] = failure_limit
     _append_event(
         conn, task_id, "claimed",
-        {"lock": lock, "expires": expires, "run_id": run_id, **route, **(event_extra or {})}, run_id=run_id,
+        {"lock": lock, "expires": expires, "run_id": run_id, **route}, run_id=run_id,
     )
     return run_id
 
 
 def claim_task(
     conn: sqlite3.Connection, task_id: str, *, ttl_seconds: Optional[int] = None,
-    claimer: Optional[str] = None, expect_assignee: Optional[str] = None,
+    claimer: Optional[str] = None, expect_assignee: Optional[str] = None, failure_limit: Optional[int] = None,
 ) -> Optional[Task]:
     """Atomically transition ``ready -> running``.
 
@@ -2189,7 +2193,10 @@ def claim_task(
         _reclaim_dangling_run(
             conn, task_id, statuses=("ready",), now=now, note="invariant recovery on re-claim",
         )
-        run_id = _claim_and_open_run(conn, task_id, "ready", lock, expires, now, expect_assignee=expect_assignee)
+        run_id = _claim_and_open_run(
+            conn, task_id, "ready", lock, expires, now,
+            expect_assignee=expect_assignee, failure_limit=failure_limit,
+        )
         if run_id is None:
             return None
         claimed = get_task(conn, task_id)
@@ -2199,7 +2206,7 @@ def claim_task(
 
 def claim_review_task(
     conn: sqlite3.Connection, task_id: str, *, ttl_seconds: Optional[int] = None,
-    claimer: Optional[str] = None, expect_assignee: Optional[str] = None,
+    claimer: Optional[str] = None, expect_assignee: Optional[str] = None, failure_limit: Optional[int] = None,
 ) -> Optional[Task]:
     """Atomic ``review -> running`` (None when lost). Parents are re-checked
     (one may have reopened meanwhile) and a NEW run tracks the reviewer
@@ -2222,8 +2229,9 @@ def claim_review_task(
                 )
             return None
         run_id = _claim_and_open_run(
-            conn, task_id, "review", lock, expires, now, event_extra={"source_status": "review"},
-            expect_assignee=expect_assignee)
+            conn, task_id, "review", lock, expires, now,
+            expect_assignee=expect_assignee, failure_limit=failure_limit,
+        )
         if run_id is None:
             return None
         return get_task(conn, task_id)
@@ -2232,16 +2240,25 @@ def claim_review_task(
 def _retry_status_for_run(
     conn: sqlite3.Connection, task_id: str, run_id: Optional[int] = None,
 ) -> str:
-    """``review`` when the run's ``claimed`` event says ``source_status=review``,
-    else ``ready`` — one place, so crash/timeout/reclaim can't silently turn a
-    reviewer run into an implementation run."""
+    return _retry_policy_for_run(conn, task_id, run_id)[0]
+
+
+def _retry_policy_for_run(
+    conn: sqlite3.Connection, task_id: str, run_id: Optional[int],
+) -> tuple[str, Optional[int]]:
+    """Read the source phase and dispatcher limit from the same claim.
+
+    Manual and legacy claims have no dispatcher limit. The worker's profile
+    may have a different default, so use it only for those claims.
+    """
     if run_id is None:
         run_id = _current_run_id(conn, task_id)
     if run_id is None:
-        return "ready"
+        return "ready", None
     event = _latest_event(conn, task_id, "claimed", run_id)
     payload = _json_dict(_row_get(event, "payload"))
-    return "review" if payload.get("source_status") == "review" else "ready"
+    status = "review" if payload.get("source_status") == "review" else "ready"
+    return status, payload.get("failure_limit")
 
 
 # Run outcome -> lifecycle status a goal loop should report for a handed-off run.
@@ -2405,16 +2422,11 @@ def release_stale_claims(
                     "retry_status": retry_status,
                 },
             )
+            _record_task_failure(
+                conn, row["id"], error, outcome="reclaimed", failure_limit=failure_limit,
+                event_payload_extra={"worker_pid": _opt_int(row["worker_pid"]), "retry_status": retry_status},
+            )
             reclaimed += 1
-        # Own txn, after the reclaim commit (same shape as ``enforce_max_runtime``):
-        # the run ended without a verdict, so it counts toward the breaker and a
-        # trip flips the task to ``blocked`` + ``gave_up`` on top of ``reclaimed``.
-        _record_task_failure(
-            conn, row["id"], error,
-            outcome="reclaimed", failure_limit=failure_limit,
-            release_claim=False, end_run=False,
-            event_payload_extra={"worker_pid": _opt_int(row["worker_pid"]), "retry_status": retry_status},
-        )
         # Post-commit observer; every non-reclaim branch ``continue``d above.
         if _kanban_observer_consumed("on_kanban_worker_stale_claim"):
             _fire_kanban_lifecycle_hook(

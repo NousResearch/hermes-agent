@@ -22,7 +22,13 @@ vi.mock('@/api/client', async importOriginal => ({
   hermesApiAs: vi.fn()
 }))
 
-vi.mock('@/lib/voice-client-direct', { spy: true })
+// Shared workers may have a partial provider mock from a different test file.
+// Exercise the real request and error handling, tracking only the direct call.
+vi.mock(import('@/lib/voice-client-direct'), async importOriginal => {
+  const provider = await importOriginal()
+
+  return { ...provider, transcribeAudioClientDirect: vi.fn(provider.transcribeAudioClientDirect) }
+})
 
 afterEach(() => {
   cleanup()

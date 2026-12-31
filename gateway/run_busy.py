@@ -1632,6 +1632,8 @@ class GatewayBusySessionMixin:
         if not event.internal:
             handled, reply = await self._hm_busy_plugin_command(event, event.source, event.get_command())
             if handled:
+                if event._gateway_drop_reason is None and not event._gateway_retry:
+                    event._gateway_accept()  # the handler ran: ACK before the reply, never over a refusal
                 return handled, reply
         return await self._busy_skill_turn(event, event.source, session_key, adapter)
 

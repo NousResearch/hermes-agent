@@ -68,6 +68,14 @@ def events(monkeypatch, sessions_dir):
     return seen
 
 
+class _Lock:
+    def __init__(self, name, calls):
+        self._name, self._calls = name, calls
+
+    def release(self):
+        self._calls.append(("release", self._name))
+
+
 class _Admin:
     """A physical admin handle recording its calls; ``lock=None`` answers as a lock held elsewhere."""
 
@@ -77,10 +85,7 @@ class _Admin:
 
     def try_acquire_auto_maintenance_lock(self):
         self.calls.append("acquire")
-        return self.lock
-
-    def release_auto_maintenance_lock(self, handle):
-        self.calls.append(("release", handle))
+        return self.lock and _Lock(self.lock, self.calls)
 
     def freelist_ratio(self):
         self.calls.append("freelist_ratio")
@@ -340,6 +345,21 @@ def test_run_auto_prune_reports_a_failing_prune_and_releases_the_lock(backend, s
     assert _messages(caplog) == [("WARNING", "state.db auto-maintenance failed: prune boom")]
     assert store.state_meta.get("last_auto_prune") is None
     assert admin.calls == ["acquire", ("release", "lock-1")]
+
+
+def test_a_failing_lock_release_does_not_replace_the_passs_own_error(backend, scope_a, caplog, monkeypatch):
+    store = backend.open(scope_a)
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("prune boom")
+
+    def stuck(lock):
+        raise OSError("release boom")
+
+    monkeypatch.setattr(store.maintenance, "prune_sessions", boom)
+    monkeypatch.setattr(_Lock, "release", stuck)
+    assert _prune(store, scope_a, _Admin(), retention_days=90)["error"] == "prune boom"
+    assert "release boom" in caplog.text
 
 
 def test_run_auto_prune_survives_a_failing_vacuum(backend, scope_a, events, caplog):

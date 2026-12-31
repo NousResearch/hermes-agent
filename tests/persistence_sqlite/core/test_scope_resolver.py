@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 import persistence_assembly as assembly
+import session_retention
 from persistence import ProfileScope, SessionId, StoreScopeRefused
 from persistence.conversation.messages import NewMessage
 from persistence.conversation.sessions import NewSession
@@ -685,6 +686,74 @@ def test_the_root_homes_activity_leaves_the_profiles_inside_it_open(two_homes):
         assert _registry.stats()["live_generations"] == 1
         own.close()
     inner.close()
+
+
+# -- the maintenance lock ------------------------------------------------------------------------
+
+
+class _KeepsLock:
+    """An admin handle that also keeps the lock it hands out, so only a release frees it, not its collection."""
+
+    def __init__(self, admin):
+        self._admin = admin
+        self.locks = []
+
+    def __getattr__(self, name):
+        return getattr(self._admin, name)
+
+    def try_acquire_auto_maintenance_lock(self):
+        self.locks.append(self._admin.try_acquire_auto_maintenance_lock())
+        return self.locks[-1]
+
+
+@pytest.mark.parametrize("switched", [False, True], ids=["same activity", "activity changed"])
+def test_a_failed_maintenance_pass_frees_its_lock_and_reports_its_own_error(two_homes, monkeypatch, switched):
+    alpha, beta = two_homes
+
+    def fail(*args, **kwargs):
+        if switched:
+            _ACTIVITY.set(beta)
+        raise RuntimeError("the prune failed")
+
+    monkeypatch.setattr(session_retention, "prune_with_cleanup", fail)
+    with activity(alpha), assembly.open_persistence(alpha) as store:
+        admin = _KeepsLock(assembly.open_store_admin(alpha, read_only=False))
+        with activity(alpha):
+            result = session_retention.run_auto_prune_and_vacuum(store, admin, store_home=alpha.profile_dir, media_root="")
+        assert result["error"] == "the prune failed" and admin.locks[0] is not None
+        again = admin.try_acquire_auto_maintenance_lock()
+        assert again is not None
+        again.release()
+
+
+def test_a_pass_refused_midway_frees_its_lock_and_reports_the_refusal(two_homes, monkeypatch):
+    alpha, beta = two_homes
+    monkeypatch.setattr(session_retention, "report_startup_progress", lambda *args, **kwargs: _ACTIVITY.set(beta))
+    with activity(alpha), assembly.open_persistence(alpha) as store:
+        admin = _KeepsLock(assembly.open_store_admin(alpha, read_only=False))
+        with activity(alpha):
+            result = session_retention.run_auto_prune_and_vacuum(store, admin, store_home=alpha.profile_dir, media_root="")
+        assert "may not use this store" in result["error"]
+        assert admin.try_acquire_auto_maintenance_lock() is not None
+
+
+def test_only_the_acquired_lock_can_be_released(two_homes):
+    alpha, beta = two_homes
+    with activity(alpha):
+        admin = assembly.open_store_admin(alpha, read_only=False)
+        lock = admin.try_acquire_auto_maintenance_lock()
+        assert lock is not None and admin.try_acquire_auto_maintenance_lock() is None
+        assert not hasattr(admin, "release_auto_maintenance_lock")
+        assert [name for name in dir(lock) if not name.startswith("_")] == ["release"]
+    with activity(beta):
+        with pytest.raises(StoreScopeRefused):
+            admin.try_acquire_auto_maintenance_lock()
+        lock.release()
+    with activity(alpha):
+        second = admin.try_acquire_auto_maintenance_lock()
+        lock.release()  # spent: it frees nothing taken since
+        assert second is not None and admin.try_acquire_auto_maintenance_lock() is None
+        second.release()
 
 
 # -- local parity --------------------------------------------------------------------------------

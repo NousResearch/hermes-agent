@@ -310,5 +310,8 @@ def run_auto_prune_and_vacuum(
         result["error"] = str(exc)
     finally:
         if maintenance_lock is not None:
-            admin.release_auto_maintenance_lock(maintenance_lock)
+            try:
+                maintenance_lock.release()
+            except Exception as exc:  # health: allow BLE001 -- a failed release never replaces the pass's own result
+                logger.warning("state.db auto-maintenance lock release failed: %s", exc)
     return result

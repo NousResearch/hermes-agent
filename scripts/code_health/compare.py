@@ -422,10 +422,11 @@ def _moved_unit_lines(base: dict[str, FileMeasure], head: dict[str, FileMeasure]
             continue
         new_span = range(hf.units[qual].first_line or new_span.start, new_span.stop)
         old_span = range(origin.first_line or old_span.start, old_span.stop)
-        # Its own name reads the same on both sides, as in the body hash.
-        was, now = (re.compile(rf"\b{re.escape(q.rpartition('.')[2].partition('#')[0])}\b") for q in (origin.qualname, qual))
-        old = [was.sub("_", renamed(bf.code_line(n))) for n in old_span]
-        new = [now.sub("_", renamed(hf.code_line(n))) for n in new_span]
+        # The unit's old and new name read the same, so a rename leaves its lines paired.
+        names = "|".join(re.escape(q.rpartition(".")[2].partition("#")[0]) for q in (origin.qualname, qual))
+        own_name = re.compile(rf"\b(?:{names})\b")
+        old = [own_name.sub("_", renamed(bf.code_line(n))) for n in old_span]
+        new = [own_name.sub("_", renamed(hf.code_line(n))) for n in new_span]
         for block in SequenceMatcher(None, old, new, autojunk=False).get_matching_blocks():
             for i in range(block.size):
                 kept[hpath][new_span[block.b + i]].append((opath, old_span[block.a + i]))

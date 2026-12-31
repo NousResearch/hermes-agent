@@ -150,9 +150,12 @@ def diff_scan(repo: Path, base: str) -> dict:
     """
     tip = gitio.resolve_rev(repo, base)
     fork = gitio.merge_base(repo, tip, "HEAD") or tip
+    mode = enforcement(repo, tip)  # the maintainers' switch, never read from the tree under test
+    if mode == "off":
+        return {"files": len(_judged(repo)), "findings": []}
     changes = [_python_side(c) for c in gitio.changed_files(repo, fork, None)]
     findings, measures = diff_findings(repo, fork, None, changes)
-    if enforcement(repo, tip) != "blocking":  # the maintainers' switch, never read from the tree under test
+    if mode != "blocking":
         for finding in findings:
             finding.blocking = False
     return {"files": len(_judged(repo)), "findings": _records(findings, measures)}

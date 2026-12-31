@@ -924,8 +924,13 @@ def repeated_dict_key(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
 
 
 def _generator_marker(dead: list[ast.stmt]) -> bool:
-    """A lone `yield`, whatever it yields: deleting it could stop the function being a generator."""
-    return len(dead) == 1 and isinstance(dead[0], ast.Expr) and isinstance(dead[0].value, (ast.Yield, ast.YieldFrom))
+    """A lone `yield`, whatever it yields, bare or under `if False:`: deleting it could stop the function being
+    a generator."""
+    if len(dead) != 1:
+        return False
+    if isinstance(dead[0], ast.If) and isinstance(dead[0].test, ast.Constant) and not dead[0].orelse:
+        return _generator_marker(dead[0].body)
+    return isinstance(dead[0], ast.Expr) and isinstance(dead[0].value, (ast.Yield, ast.YieldFrom))
 
 
 def unreachable_statement(tree: ast.Module, ctx: Ctx) -> Iterable[int]:

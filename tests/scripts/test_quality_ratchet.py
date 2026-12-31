@@ -135,9 +135,9 @@ def test_a_moved_function_keeps_its_blanket_ignore_but_not_a_new_one(repo):
         (repo / "pkg/b.py").write_text(b, encoding="utf-8")
         (repo / "pkg/c.py").write_text(c, encoding="utf-8")
         assert _report(repo, "--base", base) == (0, [])
-    signature = "def old(x, y=None):  # type: ignore\n    return old(x, y)\n"
+    signature = "def old(x, y='old'):  # type: ignore\n    return old(x, y)\n"
     renamed = _commit(repo, {"pkg/b.py": other, "pkg/c.py": "C = 1\n\n\n" + signature})
-    (repo / "pkg/c.py").write_text("C = 1\n\n\n" + signature.replace("old(", "new("), encoding="utf-8")
+    (repo / "pkg/c.py").write_text("C = 1\n\n\n" + signature.replace("old(x", "new(x"), encoding="utf-8")
     assert _report(repo, "--base", renamed) == (0, [])
     (repo / "pkg/b.py").write_text(other, encoding="utf-8")
     (repo / "pkg/c.py").write_text("C = 1\n\n\n" + held + "    g()  # type: ignore\n", encoding="utf-8")
@@ -283,6 +283,9 @@ def test_the_maintainers_switch_on_the_base_makes_a_diff_advisory(repo):
     (repo / "pkg/c.py").write_text(_SWALLOW, encoding="utf-8")
     code, added = _report(repo, "--base", advisory)
     assert code == 0 and {(f["file"], f["severity"]) for f in added} == {("pkg/c.py", "warning")}
+    off = _commit(repo, {"scripts/code_health/config.py": relaxed.replace('ENFORCEMENT = "advisory"', 'ENFORCEMENT = "off"')})
+    (repo / "pkg/d.py").write_text(_SWALLOW, encoding="utf-8")
+    assert _report(repo, "--base", off) == (0, [])
 
 
 def test_a_file_in_a_declared_encoding_is_measured(repo):
@@ -444,6 +447,8 @@ def test_only_constant_dict_keys_can_repeat():
     ("if x:\n    raise E\nx()\n", None),
     ("def f():\n    raise E\n    yield\n", None),  # a lone yield makes it a generator, whatever it yields
     ("async def f():\n    return\n    yield {}\n", None),
+    ("def f():\n    raise E\n    if False:\n        yield\n", None),
+    ("def f():\n    raise E\n    if False:\n        x()\n        yield\n", 3),
     ("def f():\n    raise E\n    yield from ()\n", None),
     ("def f():\n    return\n    data = load()\n    yield from data\n", 3),  # real work, cut off
     ("def f():\n    return 1\n    x()\n    def g():\n        yield\n", 3),

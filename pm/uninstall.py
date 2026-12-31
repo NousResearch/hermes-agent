@@ -131,7 +131,8 @@ def _store_entries() -> re.Pattern[str]:
     names = [name for name in all_packages()
              if not isinstance(get_package(name), StatePackage) and not getattr(get_package(name), "pin_only", False)]
     entry = "|".join(sorted({_spelling(name, target) for name in (*names, *_RETIRED) for target in ALL_TARGETS})
-                     + [r"chromium_headless_shell-\d+", r"agent-browser-\d+(\.\d+)*"])
+                     + [r"chromium_headless_shell-\d+", r"agent-browser-\d+(\.\d+)*",
+                        r"ffmpeg-\d+(\.\d+)*-(win32|linux)-(x64|arm64)"])
     return re.compile(rf"{_STORE_SCRATCH}|(\.previous-(stage-)?)?({entry})")
 
 

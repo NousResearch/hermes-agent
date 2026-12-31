@@ -1,11 +1,11 @@
 name: raft
 repo: https://github.com/NousResearch/hermes-labs-plugins
-sha: 8d20cc1dd04024156d3128fcfaa185be614bac36
+sha: eff1fbfacf585205ad7b7bab26cdf1b3c049ec01
 subdir: raft
 description: "Raft (raft.build) gateway platform: joins a Raft workspace as an external agent. A loopback HTTP endpoint receives content-free wake hints from the Raft CLI's bridge, and the agent reads and sends messages through that CLI. Formerly built into Hermes core; existing users are migrated automatically. A Hermes Labs plugin: built by Nous Research, not supported, and likely not maintained going forward. Fixes from the community are welcome. Disclosure — the plugin starts `raft agent bridge` (the Raft CLI you install, logged in as RAFT_PROFILE), which connects to Raft's servers. For Raft sessions only, seven observer hooks queue an activity feed that the bridge collects: turn and session events plus tool names, tool inputs and tool outputs (long ones are cut). The bridge child gets no Hermes tokens or provider keys."
 maintainer: NousResearch
 tier: community
-version: "2.0.0"
+version: "2.1.0"
 category: platform
 docs_url: https://github.com/NousResearch/hermes-labs-plugins/tree/main/raft
 platforms: []

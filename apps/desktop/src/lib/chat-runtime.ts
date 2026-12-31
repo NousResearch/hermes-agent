@@ -5,6 +5,7 @@ import { SLASH_COMMAND_RE } from '@hermes/shared'
 import type { QuickModelOption } from '@/app/chat/composer/types'
 import type { ClientSessionState } from '@/app/types'
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
+import { labelWithoutLeadingRefs } from '@/components/assistant-ui/reference-kinds'
 import {
   branchRowSessions,
   type ChatMessage,
@@ -72,7 +73,7 @@ export function markReasoningEffortPending(state: ClientSessionState): ClientSes
 }
 
 export function sessionTitle(session: SessionInfo): string {
-  return session.title?.trim() || session.preview?.trim() || 'Untitled session'
+  return session.title?.trim() || labelWithoutLeadingRefs(session.preview?.trim() ?? '') || 'Untitled session'
 }
 
 /** What a session is called before it has been sent — and before its composer
@@ -514,7 +515,10 @@ function turnRowsMeta(
 function footerGates(message: ChatMessage): { branchRowSessions?: string[]; interim?: true } {
   const sessions = branchRowSessions(message)
 
-  return { ...(message.interim ? { interim: true as const } : {}), ...(sessions ? { branchRowSessions: sessions } : {}) }
+  return {
+    ...(message.interim ? { interim: true as const } : {}),
+    ...(sessions ? { branchRowSessions: sessions } : {})
+  }
 }
 
 // A prompt's send identity, which outlives its live → stored re-key (voice captions anchor on it),
@@ -571,6 +575,7 @@ function systemRuntimeMessage(
         ...timelineMeta,
         ...(message.asyncResult ? { asyncResult: message.asyncResult } : {}),
         ...(message.asyncResultKind ? { asyncResultKind: message.asyncResultKind } : {}),
+        ...(message.processNotice ? { processNotice: true } : {}),
         ...(message.scheduledReport ? { scheduledReport: message.scheduledReport } : {}),
         ...pluginCardMeta(message),
         ...contentRefusedMeta(message),

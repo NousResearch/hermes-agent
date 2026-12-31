@@ -52,7 +52,7 @@ function activePane(groupId: string) {
 }
 
 beforeAll(() => {
-  for (const id of ['workspace', 'a', 'b']) {
+  for (const id of ['workspace', 'a', 'b', 'session-tile:x', 'session-tile:y']) {
     registry.register({ area: 'panes', data: { placement: 'main' }, id, render: () => null, title: id })
   }
 })
@@ -120,5 +120,21 @@ describe('⌘N over a tab strip is a tab switch, elsewhere a profile switch', ()
 
     expect(activePane('left')).toBe('workspace')
     expect(switchProfileToSlot).toHaveBeenCalledWith(3)
+  })
+
+  it('stays in the chat in use while the pointer rests on another chat', () => {
+    $layoutTree.set(
+      split('row', [
+        group(['workspace', 'a'], { active: 'workspace', id: 'left' }),
+        group(['session-tile:x', 'session-tile:y'], { active: 'session-tile:x', id: 'right' })
+      ])
+    )
+    $activeTreeGroup.set('left')
+    $hoveredTreeGroup.set('right')
+
+    press(2)
+
+    expect(activePane('left')).toBe('a')
+    expect(activePane('right')).toBe('session-tile:x')
   })
 })

@@ -73,7 +73,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Protocol, runtime_checkable
 
 logger = logging.getLogger(__name__)
 
@@ -481,14 +481,22 @@ def _from_saved_row(row: Any) -> Optional[_Prepared]:
         return None
 
 
-def _no_shrink(entry: PreparedSummary, messages: list[dict[str, Any]], start: int) -> Optional[_Miss]:
+def _no_shrink(
+    entry: PreparedSummary, messages: list[dict[str, Any]], start: int,
+    canonical: Optional[list[dict[str, Any]]] = None,
+) -> Optional[_Miss]:
     """Why *entry* must not splice although its messages match: its summary is no smaller than the window it
     replaces, so the commit would refuse the compaction as growing the transcript and strike the anti-thrash
-    breaker. The window was planned when it was smaller; the fresh window is summarised inline instead."""
+    breaker. The window was planned when it was smaller; the fresh window is summarised inline instead.
+
+    The window is measured on *canonical* (the unpruned rows, index-aligned with *messages*) when given: the
+    commit guard compares against the unpruned transcript, so sizing the pruned plan's stubs would refuse a
+    summary the commit accepts. A non-aligned or absent *canonical* falls back to *messages*."""
     from agent.model_metadata import estimate_messages_tokens_rough
 
+    baseline = canonical if canonical is not None and len(canonical) == len(messages) else messages
     summary = estimate_messages_tokens_rough([{"role": "user", "content": entry.summary}])
-    if summary < estimate_messages_tokens_rough(messages[start:entry.compress_end]):
+    if summary < estimate_messages_tokens_rough(baseline[start:entry.compress_end]):
         return None
     return _Miss("would_grow", "prepared summary is not smaller than the messages it replaces")
 
@@ -503,6 +511,61 @@ def _worker_copy(compressor: Any) -> Any:
     worker._last_aux_model_failure_error = worker._last_aux_model_failure_model = None
     worker._begin_compression_telemetry(current_tokens=None)
     return worker
+
+
+_LOCAL_SINGLE_GPU_PROVIDERS = frozenset({"ollama", "ollama-launch", "lmstudio", "lm-studio", "lm_studio"})
+_LOCAL_SINGLE_GPU_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_LOCAL_SINGLE_GPU_PORTS = frozenset({11434, 1234, 8080, 9931, 18434})
+
+
+@runtime_checkable
+class _RouteHost(Protocol):
+    provider: Any
+    requested_provider: Any
+    base_url: Any
+
+
+def _endpoint_is_local_single_gpu(provider: str, base_url: str = "", requested_provider: str = "") -> bool:
+    """True when ``(provider, requested_provider, base_url)`` targets a local single-GPU backend. A hosted URL wins
+    over a local-sounding provider name (``ollama`` pointed at ollama.com)."""
+    from agent.model_metadata import is_local_endpoint
+    from hermes_cli.local_runtime.capabilities import is_managed_provider
+    from hermes_cli.local_runtime.endpoint import LLAMACPP_ALIASES
+
+    p = (provider or "").strip().lower()
+    rp = (requested_provider or "").strip().lower()
+    url = (base_url or "").strip()
+    if url and not is_local_endpoint(url):
+        return False
+    local_aliases = _LOCAL_SINGLE_GPU_PROVIDERS | LLAMACPP_ALIASES
+    if p in local_aliases or rp in local_aliases or is_managed_provider(p, url):
+        return True
+    from urllib.parse import urlsplit
+
+    try:
+        parsed = urlsplit(url)
+        host, port = (parsed.hostname or "").lower(), parsed.port
+    except ValueError:
+        return False
+    return port == 11434 or (host in _LOCAL_SINGLE_GPU_HOSTS and port in _LOCAL_SINGLE_GPU_PORTS)
+
+
+def _summary_shares_local_gpu(agent: Any) -> bool:
+    """True when the chat AND its summaries run on a local single-GPU backend, so a background summary would hold up
+    the reply. Either one elsewhere leaves nothing to compete for."""
+    if not isinstance(agent, _RouteHost):
+        return False
+    if not _endpoint_is_local_single_gpu(agent.provider, agent.base_url, agent.requested_provider):
+        return False
+    from agent.auxiliary_client import _resolve_task_provider_model
+    from hermes_cli.runtime_provider_custom import _get_named_custom_provider
+
+    provider, _model, base_url, _key, _mode = _resolve_task_provider_model("compression")
+    if not base_url:
+        if provider in ("auto", "main", "custom"):
+            return True  # no endpoint of its own: summaries follow the chat
+        base_url = (_get_named_custom_provider(provider, resolve_credentials=False) or {}).get("base_url")
+    return _endpoint_is_local_single_gpu(provider, base_url or "")
 
 
 def _blocked_for_platform(agent: Any, origin: str) -> bool:
@@ -735,13 +798,16 @@ class PreparedCompaction:
 
     def take(
         self, messages: list[dict[str, Any]], session_id: str, start: int, *, eligible: bool,
+        canonical: Optional[list[dict[str, Any]]] = None,
     ) -> Optional[PreparedSummary]:
-        """The text summary ``compress()`` splices, under the rules of ``_take``; a held checkpoint is dropped."""
-        taken = self._take(messages, session_id, start, eligible=eligible, route=None)
+        """The text summary ``compress()`` splices, under the rules of ``_take``; a held checkpoint is dropped.
+        *canonical* is the unpruned transcript, index-aligned with *messages*, that sizes the would-grow check."""
+        taken = self._take(messages, session_id, start, eligible=eligible, route=None, canonical=canonical)
         return taken if isinstance(taken, PreparedSummary) else None
 
     def _take(
         self, messages: list[dict[str, Any]], session_id: str, start: int, *, eligible: bool, route: Optional[str],
+        canonical: Optional[list[dict[str, Any]]] = None,
     ) -> Optional[_Prepared]:
         """The completed candidate when it still covers the same messages after ``compress()``'s head, else
         what a running pass whose window does publishes while this compaction waits for it, else None. Either way the state is
@@ -773,7 +839,7 @@ class PreparedCompaction:
                         "running_not_fit", "running pass does not fit",
                     ) if pending is not None else _Miss("none", "no candidate")
             if reason is None and isinstance(entry, PreparedSummary):
-                reason = _no_shrink(entry, messages, start)
+                reason = _no_shrink(entry, messages, start, canonical)
         finally:
             with self._lock:
                 if self._pending is pending:
@@ -850,6 +916,9 @@ class PreparedCompaction:
         if agent._persist_disabled:
             return True  # a background-review fork of the live session
         if self._needs_provider_context or _blocked_for_platform(agent, origin):
+            return True
+        # Mid-turn the summary would queue ahead of the reply. At turn end the GPU is idle while the user reads.
+        if origin == "tool-batch" and _summary_shares_local_gpu(agent):
             return True
         if (
             compressor.awaiting_real_usage_after_compression

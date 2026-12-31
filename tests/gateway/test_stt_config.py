@@ -123,6 +123,37 @@ async def test_empty_transcript_still_emits_no_media_marker():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [
+    {"success": True, "transcript": " ", "provider": "openai"},
+    {"success": False, "transcript": "", "error": "returned empty transcript", "no_speech": True},
+], ids=["empty-text", "no-speech"])
+@pytest.mark.parametrize("heard", ["call me back at six", ""], ids=["speech", "silent"])
+async def test_no_words_from_the_configured_engine_asks_the_installed_local_one(answer, heard, tmp_path, monkeypatch):
+    """An answer without words is checked with an installed TinyASR (#158158). When that hears nothing either, the
+    note says so and names the recording."""
+    from gateway.run_inbound_transcription import transcribe_one_clip
+    from speech.transcription import tinyasr, transcriber
+
+    clip = tmp_path / "note.ogg"
+    clip.write_bytes(b"OggS" + bytes(600))
+    monkeypatch.setattr(transcriber, "_load_stt_config", lambda: {"provider": "openai"})
+    monkeypatch.setattr(transcriber, "transcribe_audio", lambda *_a: dict(answer))
+    monkeypatch.setattr(tinyasr, "engine_path", lambda: tmp_path / "hermes-asr")
+
+    def local(_path, _config, *, download=True):
+        assert not download  # never fetches a model for a second opinion
+        return {"success": True, "transcript": heard, "provider": "local", "model": "tinyasr"}
+
+    monkeypatch.setattr(tinyasr, "transcribe", local)
+    monkeypatch.setattr(transcriber, "transcribe_audio_local_fallback",
+                        lambda _path: {"success": True, "transcript": "Thank you for watching"})  # Whisper on silence
+    transcript, note = await transcribe_one_clip(str(clip))
+    assert transcript == (heard or None)
+    assert clip.name in note
+    assert ("empty or inaudible" in note) == (not heard)
+
+
+@pytest.mark.asyncio
 async def test_each_clip_in_a_batch_keeps_its_own_path():
     """Several voice notes in one turn must each stay individually locatable.
 

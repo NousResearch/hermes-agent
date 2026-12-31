@@ -66,6 +66,13 @@ export function savedComposerSelection(scope: string | null): ComposerModelSelec
   }
 }
 
+export function persistComposerSelection(scope: string, { model, provider, source }: ComposerModelSelection): void {
+  const suffix = composerStorageScope(scope)
+  persistString(`${COMPOSER_MODEL_KEY}${suffix}`, model || null)
+  persistString(`${COMPOSER_PROVIDER_KEY}${suffix}`, provider || null)
+  persistString(`${COMPOSER_MODEL_SOURCE_KEY}${suffix}`, source || null)
+}
+
 function anyLocalRegistryPick(): boolean {
   try {
     for (let index = 0; index < window.localStorage.length; index += 1) {

@@ -1,138 +1,131 @@
-/**
- * Dial policy for pooled remote dispatch probes (`ensureHealthyPooledRemoteBackendForDispatch`).
- *
- * Opening many profiles on one cloud connection probes each pooled descriptor
- * (10s /api/health, then a 10s confirmation). On an overloaded agent that is a
- * stampede: 50 parallel 20s probes plus reconnects. Timeouts cool down so later
- * dispatches skip the probe; operators can skip a connection id or turn probes off.
- *
- *   HERMES_DESKTOP_POOLED_DISPATCH_PROBE=0
- *   HERMES_DESKTOP_SKIP_POOLED_DISPATCH_CONNECTIONS=hermes
- *   HERMES_DESKTOP_POOLED_DISPATCH_FAIL_COOLDOWN_MS (default 30000)
- *   HERMES_DESKTOP_POOLED_DISPATCH_FAIL_COOLDOWN_CAP_MS (default 300000)
- */
+import { createHash } from 'node:crypto'
 
-export const DEFAULT_POOLED_DISPATCH_FAIL_COOLDOWN_MS = 30_000
-export const DEFAULT_POOLED_DISPATCH_FAIL_COOLDOWN_CAP_MS = 300_000
-
-const OFF = new Set(['0', 'false', 'off', 'no'])
-
-export function envFlagOff(value: string | undefined): boolean {
-  return OFF.has((value ?? '').trim().toLowerCase())
+interface DispatchRoute {
+  authMode?: string | null
+  baseUrl?: string | null
+  connectionId?: string | null
+  gatewayEndpoint?: unknown
+  headers?: Record<string, string>
+  remoteKind?: string | null
+  token?: string | null
 }
 
-export function pooledDispatchProbeEnabled(env: NodeJS.Dict<string> = process.env): boolean {
-  return !envFlagOff(env.HERMES_DESKTOP_POOLED_DISPATCH_PROBE)
-}
+function dispatchRouteKey(connection: DispatchRoute): string | null {
+  // Match joinBackendApiUrl, preserving path prefixes and SSH forward ports. A native
+  // gateway grant is profile-specific and cannot be inferred from the remote credentials.
+  const url = connection.baseUrl?.replace(/\/+$/, '')
 
-export function skippedPooledDispatchConnectionIds(env: NodeJS.Dict<string> = process.env): Set<string> {
-  const raw = env.HERMES_DESKTOP_SKIP_POOLED_DISPATCH_CONNECTIONS ?? ''
-
-  return new Set(
-    raw
-      .split(',')
-      .map(part => part.trim())
-      .filter(Boolean)
-  )
-}
-
-/** `conn:hermes::atlas` → `hermes`; other keys are used as-is. */
-export function pooledDispatchConnectionId(scopeKey: string): string {
-  const match = /^conn:([^:]+)::/.exec(scopeKey)
-
-  return match ? match[1] : scopeKey
-}
-
-function envMs(env: NodeJS.Dict<string>, key: string, fallback: number, min = 0): number {
-  const parsed = Number(env[key])
-
-  if (Number.isFinite(parsed) && parsed >= min) {
-    return Math.round(parsed)
-  }
-
-  return fallback
-}
-
-export function pooledDispatchFailCooldownMs(
-  failCount: number,
-  env: NodeJS.Dict<string> = process.env
-): number {
-  if (failCount <= 0) {
-    return 0
-  }
-
-  const start = envMs(env, 'HERMES_DESKTOP_POOLED_DISPATCH_FAIL_COOLDOWN_MS', DEFAULT_POOLED_DISPATCH_FAIL_COOLDOWN_MS)
-
-  const cap = envMs(
-    env,
-    'HERMES_DESKTOP_POOLED_DISPATCH_FAIL_COOLDOWN_CAP_MS',
-    DEFAULT_POOLED_DISPATCH_FAIL_COOLDOWN_CAP_MS,
-    1
-  )
-
-  return Math.min(cap, start * 2 ** (failCount - 1))
-}
-
-export function isDispatchProbeTimeout(error: unknown): boolean {
-  const code = (error as { code?: unknown } | null)?.code
-
-  if (code === 'ETIMEDOUT' || code === 'ABORT_ERR') {
-    return true
-  }
-
-  const message = error instanceof Error ? error.message : String(error ?? '')
-
-  return /timed out connecting/i.test(message)
-}
-
-export type PooledDispatchSkipReason = 'disabled' | 'skipped-id' | 'cooldown'
-
-export class PooledDispatchProbeGuard {
-  readonly #fails = new Map<string, number>()
-  readonly #coolUntil = new Map<string, number>()
-
-  constructor(
-    private readonly env: NodeJS.Dict<string> = process.env,
-    private readonly now: () => number = Date.now
-  ) {}
-
-  skipReason(scopeKey: string): PooledDispatchSkipReason | null {
-    if (!pooledDispatchProbeEnabled(this.env)) {
-      return 'disabled'
-    }
-
-    const connectionId = pooledDispatchConnectionId(scopeKey)
-
-    if (skippedPooledDispatchConnectionIds(this.env).has(connectionId)) {
-      return 'skipped-id'
-    }
-
-    if (this.now() < (this.#coolUntil.get(scopeKey) ?? 0)) {
-      return 'cooldown'
-    }
-
+  if (!url || connection.gatewayEndpoint) {
     return null
   }
 
-  recordFailure(scopeKey: string): number {
-    const next = (this.#fails.get(scopeKey) ?? 0) + 1
-    this.#fails.set(scopeKey, next)
-    const cool = pooledDispatchFailCooldownMs(next, this.env)
-    this.#coolUntil.set(scopeKey, this.now() + cool)
+  // OAuth can use a connection-private cookie jar. Keep all credentials out of map keys.
+  const { authMode, connectionId, headers, remoteKind, token } = connection
+  const partition = authMode === 'oauth' ? connectionId : null
 
-    return cool
-  }
+  return createHash('sha256')
+    .update(JSON.stringify([url, remoteKind, authMode, partition, token, Object.entries(headers ?? {})]))
+    .digest('hex')
+}
 
-  recordSuccess(scopeKey: string): void {
-    this.#fails.delete(scopeKey)
-    this.#coolUntil.delete(scopeKey)
-  }
+type DispatchRequest = (path: string, options: { timeoutMs: number; freshSocket?: boolean }) => Promise<unknown>
+export type CurrentDispatchRequest = () => DispatchRequest | undefined
 
-  /** @internal */
-  resetForTests(): void {
-    this.#fails.clear()
-    this.#coolUntil.clear()
+export interface DispatchProbeOwner {
+  connectionId?: string | null
+  generation: number
+  isCurrent: () => boolean
+  key: string | null
+  request: DispatchRequest
+}
+
+export function createDispatchProbeOwner<TConnection extends DispatchRoute>(
+  connection: TConnection,
+  isCached: () => boolean,
+  probe: (connection: TConnection, ...args: Parameters<DispatchRequest>) => Promise<unknown>
+): DispatchProbeOwner {
+  const routeKey = dispatchRouteKey(connection)
+
+  return {
+    connectionId: connection.connectionId,
+    generation: ++attemptSequence,
+    isCurrent: () => isCached() && dispatchRouteKey(connection) === routeKey,
+    // OAuth resolves a bearer or cookie at request time. Even the same connection ID
+    // can change identity mid-probe, so its route key can check edits but not share a verdict.
+    key: connection.authMode === 'oauth' ? null : routeKey,
+    request: (path, options) => probe(connection, path, options)
   }
 }
 
-export const pooledDispatchProbeGuard = new PooledDispatchProbeGuard()
+// Order validations when they start, not when their sockets finally answer.
+// A delayed pre-login success must not mask a newer post-logout failure.
+let attemptSequence = 0
+const dispatchAnswers = new WeakMap<object, number>()
+
+export const lastDispatchAnswer = (descriptor: object) => dispatchAnswers.get(descriptor) ?? 0
+
+export function recordDispatchAnswer(descriptor: object, owner: DispatchProbeOwner): void {
+  dispatchAnswers.set(descriptor, Math.max(lastDispatchAnswer(descriptor), owner.generation))
+}
+
+interface DispatchFlight {
+  startedAfter: number
+  owners: DispatchProbeOwner[]
+  pending: Promise<void>
+}
+
+// A later foreground dispatch must be able to supersede a stalled detached confirmation.
+const flights = {
+  dispatch: new Map<string, DispatchFlight>(),
+  fullWindow: new Map<string, DispatchFlight>()
+}
+
+/** Share only a liveness verdict, never a descriptor or its retire/reconnect path. */
+export function shareDispatchProbe(
+  phase: keyof typeof flights,
+  owner: DispatchProbeOwner,
+  run: (currentRequest: CurrentDispatchRequest) => Promise<void>,
+  lastAnswer = 0
+): Promise<void> {
+  const { key } = owner
+
+  if (!key) {
+    return run(() => (owner.isCurrent() ? owner.request : undefined))
+  }
+
+  const dispatches = flights[phase]
+  const existing = dispatches.get(key)
+
+  // Pool entries can already be gone while teardown is still draining, before cache eviction.
+  if (existing && existing.startedAfter >= lastAnswer && existing.owners.some(item => item.isCurrent())) {
+    existing.owners.push(owner)
+
+    return existing.pending
+  }
+
+  // Re-select both the descriptor and its transport before each request. The leader
+  // may disappear during the pause or while /api/health is pending on an old gateway.
+  const startedAfter = attemptSequence
+  const owners = [owner]
+
+  const pending = run(() => owners.find(item => item.isCurrent())?.request).finally(() => {
+    if (dispatches.get(key)?.pending === pending) {
+      dispatches.delete(key)
+    }
+  })
+
+  dispatches.set(key, { owners, pending, startedAfter })
+
+  return pending
+}
+
+/** A same-URL credential edit or a recycled id must not inherit an outstanding probe. */
+export function forgetDispatchProbes(connectionId: string): void {
+  for (const dispatches of Object.values(flights)) {
+    for (const [key, flight] of dispatches) {
+      if (flight.owners.some(owner => owner.connectionId === connectionId)) {
+        dispatches.delete(key)
+      }
+    }
+  }
+}

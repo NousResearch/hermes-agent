@@ -1,8 +1,11 @@
 import { isMissingHealthEndpointError } from './backend-health'
 import {
-  isDispatchProbeTimeout,
-  pooledDispatchProbeGuard,
-  type PooledDispatchProbeGuard
+  createDispatchProbeOwner,
+  type CurrentDispatchRequest,
+  type DispatchProbeOwner,
+  lastDispatchAnswer,
+  recordDispatchAnswer,
+  shareDispatchProbe
 } from './pooled-dispatch-policy'
 
 export const REMOTE_LIVENESS_TIMEOUT_MS = 10_000
@@ -47,12 +50,23 @@ export interface RemoteLivenessFailure {
 
 interface RemoteConnectionDescriptor {
   baseUrl?: null | string
+  connectionId?: null | string
   mode?: null | string
+}
+
+export interface RemoteRevalidateOptions {
+  connectionId?: null | string
+  force?: boolean
+  primary?: boolean
 }
 
 export interface RevalidateRemoteConnectionOptions<TConnection extends RemoteConnectionDescriptor> {
   connectionPromise: Promise<TConnection>
   currentConnectionPromise: () => null | Promise<TConnection>
+  /** Explicit auth-failure recovery: drop the cached remote descriptor without trusting public /api/status. */
+  force?: boolean
+  /** With `force`: false when the cached primary belongs to a different machine than the one being recovered. */
+  matchesForcedTarget?: (connection: TConnection) => boolean
   log: (message: string) => void
   probe: (connection: TConnection, path: string, options: { timeoutMs: number }) => Promise<unknown>
   resetConnection: () => void
@@ -64,6 +78,16 @@ export interface RemoteRevalidationResult {
   rebuilt: boolean
 }
 
+export interface RemoteRevalidationRunOptions {
+  /** Return false once the in-flight task belongs to a stale route/descriptor. */
+  isCurrent?: () => boolean
+}
+
+interface RemoteRevalidationFlight {
+  isCurrent?: () => boolean
+  pending: Promise<unknown>
+}
+
 /**
  * Coalesces revalidation work for one cached connection promise.
  *
@@ -73,28 +97,37 @@ export interface RemoteRevalidationResult {
  * must count as one probe, not several consecutive failures.
  */
 export class RemoteRevalidationCoordinator {
-  readonly #inflightByConnection = new WeakMap<object, Promise<unknown>>()
+  readonly #inflightByConnection = new WeakMap<object, RemoteRevalidationFlight>()
 
-  run<T>(connection: object, task: () => Promise<T>): Promise<T> {
-    const existing = this.#inflightByConnection.get(connection) as Promise<T> | undefined
+  run<T>(connection: object, task: () => Promise<T>, options?: RemoteRevalidationRunOptions): Promise<T> {
+    const existing = this.#inflightByConnection.get(connection)
 
-    if (existing) {
-      return existing
+    if (existing && (!existing.isCurrent || existing.isCurrent())) {
+      return existing.pending as Promise<T>
     }
 
     const pending = Promise.resolve().then(task)
+    const flight: RemoteRevalidationFlight = { isCurrent: options?.isCurrent, pending }
 
     const clear = () => {
-      if (this.#inflightByConnection.get(connection) === pending) {
+      if (this.#inflightByConnection.get(connection) === flight) {
         this.#inflightByConnection.delete(connection)
       }
     }
 
-    this.#inflightByConnection.set(connection, pending)
+    this.#inflightByConnection.set(connection, flight)
     // Clean up on both outcomes without creating an unhandled rejected branch.
     void pending.then(clear, clear)
 
     return pending
+  }
+
+  invalidate(connection: object, expected?: Promise<unknown>): void {
+    const existing = this.#inflightByConnection.get(connection)
+
+    if (existing && (!expected || existing.pending === expected)) {
+      this.#inflightByConnection.delete(connection)
+    }
   }
 }
 
@@ -102,6 +135,8 @@ interface EnsureHealthyPooledRemoteBackendForDispatchOptions<TConnection extends
   connectionPromise: Promise<TConnection>
   /** Pause before the confirmation probe; injectable so tests need not sleep. */
   confirmDelay?: () => Promise<void>
+  /** Coalesces concurrent same-descriptor dispatches for shareable routes. */
+  coordinator?: RemoteRevalidationCoordinator
   currentConnectionPromise: () => null | Promise<TConnection>
   /** Receives the "first probe missed, confirmation answered" line. */
   log?: (message: string) => void
@@ -113,9 +148,6 @@ interface EnsureHealthyPooledRemoteBackendForDispatchOptions<TConnection extends
   ) => Promise<unknown>
   reconnect: () => Promise<TConnection>
   retire: (error: unknown) => Promise<void> | void
-  /** Pool key (`conn:hermes::atlas`) or base URL for skip/cooldown. */
-  scopeKey?: string
-  guard?: PooledDispatchProbeGuard
 }
 
 /**
@@ -158,15 +190,31 @@ function isConnectionRefused(error: unknown): boolean {
  * the backend, so the descriptor (and every turn streaming over its forward)
  * is kept; only this dispatch fails, and the caller's next attempt probes again.
  */
-export class InconclusiveDispatchProbeError extends Error {}
+export class InconclusiveDispatchProbeError extends Error {
+  constructor(readonly detail: string, timeoutMs: number, cause: unknown) {
+    super(
+      `${detail}; the dispatch budget cut the confirmation to ${timeoutMs}ms, keeping descriptor while a full-window confirmation runs.`,
+      { cause }
+    )
+  }
+}
 
-async function probeDescriptorHealth<TConnection extends RemoteConnectionDescriptor>(
-  probe: EnsureHealthyPooledRemoteBackendForDispatchOptions<TConnection>['probe'],
-  connection: TConnection,
+async function probeDescriptorHealth(
+  currentRequest: CurrentDispatchRequest,
   options: { timeoutMs: number; freshSocket?: boolean }
 ): Promise<void> {
+  const request = (path: string) => {
+    const probe = currentRequest()
+
+    if (!probe) {
+      throw new Error('Remote backend descriptor is no longer current.')
+    }
+
+    return probe(path, options)
+  }
+
   try {
-    await probe(connection, '/api/health', options)
+    await request('/api/health')
   } catch (healthError) {
     // A remote that predates /api/health would otherwise 404 every dispatch,
     // retire the tunnel and reconnect forever; the boot probe falls back the
@@ -175,20 +223,17 @@ async function probeDescriptorHealth<TConnection extends RemoteConnectionDescrip
       throw healthError
     }
 
-    await probe(connection, '/api/status', options)
+    await request('/api/status')
   }
 }
 
 const sleepBeforeConfirm = () => new Promise<void>(resolve => setTimeout(resolve, POOLED_DISPATCH_PROBE_RETRY_DELAY_MS))
 
-// One full-window verdict in flight per cached descriptor, however many
-// dispatches come back inconclusive while it runs.
-const outOfBudgetConfirmations = new WeakMap<object, Promise<void>>()
-// Dispatch probes a descriptor answered. A detached confirmation that fails
-// after a newer probe answered is stale (its own socket stalled), not a verdict.
-const dispatchAnswers = new WeakMap<object, number>()
-
-const answeredCount = (connectionPromise: object) => dispatchAnswers.get(connectionPromise) ?? 0
+// One full-window verdict per cached descriptor until another probe answers.
+const outOfBudgetConfirmations = new WeakMap<
+  object,
+  { answeredBefore: number; owner: DispatchProbeOwner; verdict: Promise<void> }
+>()
 
 /**
  * Finish the verdict an inconclusive dispatch could not: one fresh-socket
@@ -199,34 +244,40 @@ const answeredCount = (connectionPromise: object) => dispatchAnswers.get(connect
  * every dispatch fails inconclusive against it.
  */
 function confirmOutsideDispatchBudget<TConnection extends RemoteConnectionDescriptor>({
-  connection,
   connectionPromise,
-  currentConnectionPromise,
   detail,
   log,
-  probe,
+  owner,
   retire
 }: Pick<
   EnsureHealthyPooledRemoteBackendForDispatchOptions<TConnection>,
-  'connectionPromise' | 'currentConnectionPromise' | 'log' | 'probe' | 'retire'
-> & { connection: TConnection; detail: string }): void {
-  if (outOfBudgetConfirmations.has(connectionPromise)) {
+  'connectionPromise' | 'log' | 'retire'
+> & { owner: DispatchProbeOwner; detail: string }): void {
+  const existing = outOfBudgetConfirmations.get(connectionPromise)
+  const answeredBefore = lastDispatchAnswer(connectionPromise)
+
+  if (owner.key && existing?.answeredBefore === answeredBefore && existing.owner.isCurrent()) {
     return
   }
 
-  const answeredBefore = answeredCount(connectionPromise)
-
-  const verdict = probeDescriptorHealth(probe, connection, {
-    timeoutMs: POOLED_REMOTE_DISPATCH_PROBE_TIMEOUT_MS,
-    freshSocket: true
-  })
+  const verdict = shareDispatchProbe(
+    'fullWindow',
+    owner,
+    currentRequest =>
+      probeDescriptorHealth(currentRequest, { timeoutMs: POOLED_REMOTE_DISPATCH_PROBE_TIMEOUT_MS, freshSocket: true }),
+    answeredBefore
+  )
     .then(
-      () =>
+      () => {
+        if (owner.isCurrent()) {
+          recordDispatchAnswer(connectionPromise, owner)
+        }
         log?.(
           `Pooled remote dispatch probe inconclusive (${detail}) but a full-window confirmation answered; keeping descriptor.`
-        ),
+        )
+      },
       async (error: unknown) => {
-        if (answeredCount(connectionPromise) !== answeredBefore) {
+        if (lastDispatchAnswer(connectionPromise) > owner.generation) {
           log?.(
             `Pooled remote full-window confirmation failed (${describeProbeFailure(error)}) after a newer dispatch probe answered; keeping descriptor.`
           )
@@ -234,7 +285,7 @@ function confirmOutsideDispatchBudget<TConnection extends RemoteConnectionDescri
           return
         }
 
-        if (currentConnectionPromise() === connectionPromise) {
+        if (owner.isCurrent()) {
           await retire(
             new Error(`${detail}; full-window confirmation: ${describeProbeFailure(error)}`, { cause: error })
           )
@@ -246,13 +297,64 @@ function confirmOutsideDispatchBudget<TConnection extends RemoteConnectionDescri
         `Pooled remote descriptor could not be retired after a failed full-window confirmation (${describeProbeFailure(error)}).`
       )
     )
-    .finally(() => outOfBudgetConfirmations.delete(connectionPromise))
+    .finally(() => {
+      if (outOfBudgetConfirmations.get(connectionPromise)?.verdict === verdict) {
+        outOfBudgetConfirmations.delete(connectionPromise)
+      }
+    })
 
-  outOfBudgetConfirmations.set(connectionPromise, verdict)
+  if (owner.key) {
+    outOfBudgetConfirmations.set(connectionPromise, { answeredBefore, owner, verdict })
+  }
+}
+
+async function probeForDispatch<TConnection extends RemoteConnectionDescriptor>(
+  currentRequest: CurrentDispatchRequest,
+  options: EnsureHealthyPooledRemoteBackendForDispatchOptions<TConnection>
+): Promise<void> {
+  const { confirmDelay = sleepBeforeConfirm, log, now = Date.now } = options
+  const startedAt = now()
+
+  try {
+    await probeDescriptorHealth(currentRequest, { timeoutMs: POOLED_REMOTE_DISPATCH_PROBE_TIMEOUT_MS })
+  } catch (firstError) {
+    if (isConnectionRefused(firstError) || !currentRequest()) {
+      throw firstError
+    }
+
+    await confirmDelay()
+
+    const remainingMs = POOLED_REMOTE_DISPATCH_BUDGET_MS - (now() - startedAt)
+
+    const timeoutMs = Math.min(
+      POOLED_REMOTE_DISPATCH_PROBE_TIMEOUT_MS,
+      Math.max(POOLED_DISPATCH_CONFIRM_MIN_TIMEOUT_MS, remainingMs)
+    )
+
+    const confirmStartedAt = now()
+
+    try {
+      await probeDescriptorHealth(currentRequest, { timeoutMs, freshSocket: true })
+    } catch (confirmError) {
+      const detail = `${describeProbeFailure(firstError)}; confirmation on a fresh socket: ${describeProbeFailure(confirmError)}`
+      const budgetCut = timeoutMs < POOLED_REMOTE_DISPATCH_PROBE_TIMEOUT_MS
+
+      if (budgetCut && !isConnectionRefused(confirmError) && now() - confirmStartedAt >= timeoutMs) {
+        throw new InconclusiveDispatchProbeError(detail, timeoutMs, confirmError)
+      }
+
+      throw new Error(detail, { cause: confirmError })
+    }
+
+    log?.(
+      `Pooled remote dispatch probe missed (${describeProbeFailure(firstError)}) but a fresh-socket confirmation answered; keeping descriptor.`
+    )
+  }
 }
 
 /**
- * Gate dispatch through a cheap health probe of the exact cached descriptor.
+ * Share only the health check for an equivalent authenticated route. Each caller still
+ * owns the verdict for its exact cached descriptor, including late failures.
  *
  * Retiring a descriptor tears down its SSH forward, which also carries every
  * running turn's WebSocket, so one missed probe must not be the verdict: the
@@ -266,121 +368,130 @@ function confirmOutsideDispatchBudget<TConnection extends RemoteConnectionDescri
  * Dispatch still never receives a descriptor that did not answer.
  *
  * Identity checks prevent a late probe from tearing down a replacement
- * installed by another caller. The caller should single-flight this function
- * per cached promise so concurrent dispatches share one retire/reconnect.
+ * installed by another caller. Pass `coordinator` to single-flight concurrent
+ * dispatches for shareable routes (static token / SSH) while keeping OAuth and
+ * local native descriptors uncoalesced and invalidating stale flights before
+ * re-entering `reconnect()` after an in-place route change.
  */
-export async function ensureHealthyPooledRemoteBackendForDispatch<TConnection extends RemoteConnectionDescriptor>({
-  confirmDelay = sleepBeforeConfirm,
-  connectionPromise,
-  currentConnectionPromise,
-  guard = pooledDispatchProbeGuard,
-  log,
-  now = Date.now,
-  probe,
-  reconnect,
-  retire,
-  scopeKey
-}: EnsureHealthyPooledRemoteBackendForDispatchOptions<TConnection>): Promise<TConnection> {
-  let connection: TConnection
-  let scope = scopeKey || ''
+export async function ensureHealthyPooledRemoteBackendForDispatch<TConnection extends RemoteConnectionDescriptor>(
+  options: EnsureHealthyPooledRemoteBackendForDispatchOptions<TConnection>
+): Promise<TConnection> {
+  const { connectionPromise, coordinator, currentConnectionPromise, log, reconnect, retire } = options
+  const isCached = () => currentConnectionPromise() === connectionPromise
 
-  try {
-    connection = await connectionPromise
-    const startedAt = now()
-    scope = scopeKey || String(connection.baseUrl || '')
-    const skip = scope ? guard.skipReason(scope) : null
-
-    if (skip) {
-      log?.(`Pooled remote dispatch probe skipped for "${scope}" (${skip})`)
-
-      return connection
+  const coordinate = (
+    isFlightCurrent: () => boolean,
+    run: (release?: () => void) => Promise<TConnection>
+  ): Promise<TConnection> => {
+    if (!coordinator) {
+      return run()
     }
 
-    if (currentConnectionPromise() !== connectionPromise) {
+    let active = true
+    let flightPromise: Promise<TConnection> | undefined
+
+    const release = () => {
+      active = false
+
+      if (flightPromise) {
+        coordinator.invalidate(connectionPromise, flightPromise)
+      }
+    }
+
+    flightPromise = coordinator.run(connectionPromise, () => run(release), {
+      isCurrent: () => active && isFlightCurrent()
+    })
+
+    return flightPromise
+  }
+
+  const retireAndReconnect = (error: unknown): Promise<TConnection> => {
+    if (!isCached()) {
       return reconnect()
     }
 
-    try {
-      await probeDescriptorHealth(probe, connection, { timeoutMs: POOLED_REMOTE_DISPATCH_PROBE_TIMEOUT_MS })
-    } catch (firstError) {
-      if (isConnectionRefused(firstError) || currentConnectionPromise() !== connectionPromise) {
-        throw firstError
-      }
+    return coordinate(isCached, async release => {
+      if (!isCached()) {
+        release?.()
 
-      await confirmDelay()
-
-      if (currentConnectionPromise() !== connectionPromise) {
         return reconnect()
       }
 
-      const remainingMs = POOLED_REMOTE_DISPATCH_BUDGET_MS - (now() - startedAt)
+      await retire(error)
+      release?.()
 
-      const timeoutMs = Math.min(
-        POOLED_REMOTE_DISPATCH_PROBE_TIMEOUT_MS,
-        Math.max(POOLED_DISPATCH_CONFIRM_MIN_TIMEOUT_MS, remainingMs)
-      )
+      return reconnect()
+    })
+  }
 
-      const confirmStartedAt = now()
+  let connection: TConnection
 
-      try {
-        await probeDescriptorHealth(probe, connection, { timeoutMs, freshSocket: true })
-      } catch (confirmError) {
-        const detail = `${describeProbeFailure(firstError)}; confirmation on a fresh socket: ${describeProbeFailure(confirmError)}`
-        const budgetCut = timeoutMs < POOLED_REMOTE_DISPATCH_PROBE_TIMEOUT_MS
+  try {
+    connection = await connectionPromise
+  } catch (error) {
+    return retireAndReconnect(error)
+  }
 
-        if (budgetCut && !isConnectionRefused(confirmError) && now() - confirmStartedAt >= timeoutMs) {
-          confirmOutsideDispatchBudget({
-            connection,
-            connectionPromise,
-            currentConnectionPromise,
-            detail,
-            log,
-            probe,
-            retire
-          })
+  if (!isCached()) {
+    return reconnect()
+  }
 
-          throw new InconclusiveDispatchProbeError(
-            `${detail}; the dispatch budget cut the confirmation to ${timeoutMs}ms, keeping descriptor while a full-window confirmation runs.`,
-            { cause: confirmError }
-          )
-        }
+  if (!connection) {
+    return retireAndReconnect(new Error('Remote backend descriptor is unavailable.'))
+  }
 
-        throw new Error(detail, { cause: confirmError })
+  const owner = createDispatchProbeOwner(connection, isCached, options.probe)
+
+  const validate = async (release?: () => void): Promise<TConnection> => {
+    const answeredBefore = lastDispatchAnswer(connectionPromise)
+
+    try {
+      await shareDispatchProbe('dispatch', owner, currentRequest => probeForDispatch(currentRequest, options), answeredBefore)
+    } catch (error) {
+      if (!owner.isCurrent()) {
+        release?.()
+
+        return reconnect()
       }
 
-      log?.(
-        `Pooled remote dispatch probe missed (${describeProbeFailure(firstError)}) but a fresh-socket confirmation answered; keeping descriptor.`
-      )
-    }
+      // A concurrent OAuth session proved liveness, not this caller's authorization.
+      if (lastDispatchAnswer(connectionPromise) > owner.generation) {
+        throw error
+      }
 
-    if (scope) {
-      guard.recordSuccess(scope)
-    }
+      if (error instanceof InconclusiveDispatchProbeError) {
+        confirmOutsideDispatchBudget({ connectionPromise, owner, log, retire, detail: error.detail })
+        log?.(`Pooled remote dispatch probe inconclusive (${error.message})`)
 
-    dispatchAnswers.set(connectionPromise, answeredCount(connectionPromise) + 1)
-  } catch (error) {
-    if (error instanceof InconclusiveDispatchProbeError) {
-      log?.(`Pooled remote dispatch probe inconclusive (${error.message})`)
+        throw error
+      }
 
-      throw error
-    }
-
-    if (scope && isDispatchProbeTimeout(error)) {
-      guard.recordFailure(scope)
-    }
-
-    if (currentConnectionPromise() === connectionPromise) {
       await retire(error)
+      release?.()
+
+      return reconnect()
     }
 
-    return reconnect()
+    if (!owner.isCurrent()) {
+      release?.()
+
+      return reconnect()
+    }
+
+    recordDispatchAnswer(connectionPromise, owner)
+
+    return connection
   }
 
-  if (currentConnectionPromise() !== connectionPromise) {
-    return reconnect()
+  // Only shareable routes (static token / SSH) coalesce per cached promise in the
+  // coordinator. OAuth resolves cookies/bearer tokens at request time (login, logout,
+  // or rotation can change auth without replacing connectionPromise), and local
+  // native gateway grants stay excluded as well.
+  if (!owner.key) {
+    return validate()
   }
 
-  return connection
+  return coordinate(owner.isCurrent, validate)
 }
 
 /**
@@ -445,9 +556,13 @@ export interface PooledRemoteEntry<TConnection extends RemoteConnectionDescripto
 
 export interface RevalidatePooledRemoteBackendsOptions<TConnection extends RemoteConnectionDescriptor> {
   entries: Iterable<[string, PooledRemoteEntry<TConnection>]>
+  /** Explicit auth-failure recovery: drop matching remote pooled descriptors without trusting public /api/status. */
+  force?: boolean
   log: (message: string) => void
+  /** Optional filter limiting which pooled keys are targeted when `force` is true. */
+  matchKey?: (poolKey: string) => boolean
   probe: (connection: TConnection, path: string, options: { timeoutMs: number }) => Promise<unknown>
-  stopBackend: (profile: string) => void
+  stopBackend: (profile: string) => Promise<void> | void
   tracker: RemoteLivenessTracker
 }
 
@@ -463,17 +578,30 @@ export interface RevalidatePooledRemoteBackendsOptions<TConnection extends Remot
  */
 export async function revalidatePooledRemoteBackends<TConnection extends RemoteConnectionDescriptor>({
   entries,
+  force = false,
   log,
+  matchKey,
   probe,
   stopBackend,
   tracker
 }: RevalidatePooledRemoteBackendsOptions<TConnection>): Promise<{ dropped: string[] }> {
-  const remotes = [...entries].filter(([, entry]) => !entry.process && entry.remoteBaseUrl)
+  const remotes = [...entries].filter(
+    ([profile, entry]) => !entry.process && entry.remoteBaseUrl && (!force || !matchKey || matchKey(profile))
+  )
   const dropped: string[] = []
 
   await Promise.all(
     remotes.map(async ([profile, entry]) => {
       const baseUrl = String(entry.remoteBaseUrl).replace(/\/+$/, '')
+
+      if (force) {
+        log(`Forced revalidation for pooled remote backend "${profile}"; dropping cached descriptor.`)
+        tracker.recordSuccess(baseUrl)
+        await stopBackend(profile)
+        dropped.push(profile)
+
+        return
+      }
 
       try {
         if (!entry.connectionPromise) {
@@ -495,7 +623,7 @@ export async function revalidatePooledRemoteBackends<TConnection extends RemoteC
         }
 
         log(`Pooled remote backend for profile "${profile}" failed liveness probe; dropping stale descriptor.`)
-        stopBackend(profile)
+        await stopBackend(profile)
         dropped.push(profile)
       }
     })
@@ -598,6 +726,69 @@ export async function revalidateSuspectPooledRemoteBackends<TConnection extends 
   return { rebuilt, retired }
 }
 
+/**
+ * Post-resume verification of cached SSH mux transports (#178393). Evicts half-open masters while keeping healthy ones.
+ * An eviction holds the scope's bootstrap drain: releasing the dead transport sends waiting requests straight to a
+ * redial, which would otherwise pick up the connection still being closed and fail with "SSH connection is closed".
+ */
+export async function evictDeadSshConnectionsAfterResume<
+  TState extends { ownershipId?: null | string; ssh?: { isAlive: (opts?: { verifyMux?: boolean }) => Promise<boolean> } },
+  TPrimary extends RemoteConnectionDescriptor & { remoteIdentity?: null | string; remoteKind?: null | string }
+>({
+  bootstraps, connections, currentConnection, currentPrimaryPromise, discard, log, resetPrimary
+}: {
+  bootstraps: { cancelAndWait: (scope: string, work: () => Promise<void>) => Promise<void>; pending: { has: (scope: string) => boolean } }
+  connections: Iterable<[string, TState]>
+  currentConnection: (scope: string) => TState | undefined
+  currentPrimaryPromise: () => null | Promise<TPrimary>
+  discard: (scope: string, state: TState) => Promise<void>
+  log: (message: string) => void
+  resetPrimary: () => void
+}): Promise<{ evicted: string[]; resetPrimary: boolean }> {
+  const evicted: string[] = []
+  const evictedOwnershipIds = new Set<string>()
+  const primaryPromise = currentPrimaryPromise()
+
+  await Promise.all(
+    [...connections].filter(([scope, state]) => Boolean(state?.ssh) && !bootstraps.pending.has(scope)).map(async ([scope, state]) => {
+      if (
+        (await state.ssh!.isAlive({ verifyMux: true }).catch(() => false)) ||
+        currentConnection(scope) !== state ||
+        bootstraps.pending.has(scope)
+      ) {
+        return
+      }
+      log(`[ssh] cached control master for "${scope || 'primary'}" failed post-resume verification; evicting stale transport.`)
+      try {
+        await bootstraps.cancelAndWait(scope, () => discard(scope, state))
+      } catch (error) {
+        log(`[ssh] could not discard stale transport for "${scope || 'primary'}" after resume (${error instanceof Error ? error.message : String(error)}).`)
+        return
+      }
+      evicted.push(scope)
+      if (state.ownershipId) {
+        evictedOwnershipIds.add(state.ownershipId)
+      }
+    })
+  )
+
+  let didResetPrimary = false
+  if (evictedOwnershipIds.size > 0 && primaryPromise && currentPrimaryPromise() === primaryPromise) {
+    const primary = await primaryPromise.catch(() => null)
+    if (
+      primary?.mode === 'remote' && primary.remoteKind === 'ssh' &&
+      primary.remoteIdentity && evictedOwnershipIds.has(primary.remoteIdentity) &&
+      currentPrimaryPromise() === primaryPromise
+    ) {
+      log('Primary SSH transport failed post-resume verification; resetting cached remote connection.')
+      resetPrimary()
+      didResetPrimary = true
+    }
+  }
+
+  return { evicted, resetPrimary: didResetPrimary }
+}
+
 // macOS fires 'resume' and 'unlock-screen' near-simultaneously on wake, and a
 // flapping Wi-Fi association can restore the network several times in a few
 // seconds. One sweep per window is enough: the sweep itself probes every
@@ -665,6 +856,8 @@ export function attachPowerResumeRemoteRevalidation({
 export async function revalidateRemoteConnection<TConnection extends RemoteConnectionDescriptor>({
   connectionPromise,
   currentConnectionPromise,
+  force = false,
+  matchesForcedTarget,
   log,
   probe,
   resetConnection,
@@ -688,6 +881,18 @@ export async function revalidateRemoteConnection<TConnection extends RemoteConne
   }
 
   const baseUrl = connection.baseUrl.replace(/\/+$/, '')
+
+  if (force) {
+    if (matchesForcedTarget && !matchesForcedTarget(connection)) {
+      return { ok: true, rebuilt: false }
+    }
+
+    log('Forced remote Hermes backend revalidation; dropping cached connection.')
+    tracker.recordSuccess(baseUrl)
+    resetConnection()
+
+    return { ok: true, rebuilt: true }
+  }
 
   try {
     await probe(connection, '/api/status', { timeoutMs: REMOTE_LIVENESS_TIMEOUT_MS })

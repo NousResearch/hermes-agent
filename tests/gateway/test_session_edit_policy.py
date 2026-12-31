@@ -1,6 +1,6 @@
 """ACP-7: an ACP session's edit-approval policy (Default / Accept Edits / Don't Ask) is owner data.
 
-Main's in-process ACP kept the mode on its own session (``acp_adapter/server.py`` ``_MODES``). On the
+Main's in-process ACP kept the mode on its own session (removed since). On the
 shared owner it is a field of the session's frozen LocalSessionPolicy, written by a revision-fenced
 ``session.mutate edit_policy``, read back by every viewer's ``session.info``, restored after an owner
 restart, and enforced where the edit runs (``gateway/session_local_editor.py``): sensitive paths ask.

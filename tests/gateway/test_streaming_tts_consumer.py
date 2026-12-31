@@ -261,7 +261,7 @@ def test_completed_commentary_is_spoken_exactly_once(gateway_tts_turn):
 
 
 # ---------------------------------------------------------------------------
-# Adapter contract defaults (BasePlatformAdapter)
+# Minimal BasePlatformAdapter for the per-turn suppression test
 # ---------------------------------------------------------------------------
 
 
@@ -288,15 +288,6 @@ def _make_minimal_adapter():
     adapter = object.__new__(_Minimal)
     adapter._streaming_tts_completed_turns = set()
     return adapter
-
-
-class TestAdapterContractDefaults:
-    """Verify the default adapter reports unsupported and is source-compatible."""
-
-    def test_supports_streaming_tts_defaults_false(self):
-        adapter = _make_minimal_adapter()
-        assert adapter.supports_streaming_tts("chat1", AudioFormat()) is False
-
 
 
 # ---------------------------------------------------------------------------
@@ -332,8 +323,6 @@ class TestConsumerLifecycle:
             assert adapter.written_chunks[3] == b"chunk-2-1"
 
         _run_test(run)
-
-
 
 
 class TestStreamerFormatAndLooping:
@@ -658,13 +647,6 @@ class TestPostAudioTimeoutAbort:
             assert consumer._aborted is True
 
         _run_test(run)
-
-
-# ---------------------------------------------------------------------------
-# Real gateway regression: no _streaming_tts_consumer NameError (#60671)
-# ---------------------------------------------------------------------------
-
-
 
 
 class TestEndpointReportedRate:

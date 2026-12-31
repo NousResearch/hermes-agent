@@ -1,6 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
-import { pooledDispatchProbeGuard, PooledDispatchProbeGuard } from './pooled-dispatch-policy'
 import {
   ensureHealthyPooledRemoteBackendForDispatch,
   POOLED_DISPATCH_CONFIRM_MIN_TIMEOUT_MS,
@@ -91,12 +90,6 @@ describe('RemoteLivenessTracker', () => {
     expect(tracker.recordFailure('https://gateway.example.com')).toEqual({ failures: 1, shouldReset: true })
     expect(tracker.recordFailure('https://gateway.example.com')).toEqual({ failures: 1, shouldReset: true })
   })
-
-  it('rejects invalid failure limits', () => {
-    expect(() => new RemoteLivenessTracker(0)).toThrow(/positive integer/i)
-    expect(() => new RemoteLivenessTracker(1.5)).toThrow(/positive integer/i)
-    expect(() => new RemoteLivenessTracker(1, 0)).toThrow(/window must be positive/i)
-  })
 })
 
 describe('RemoteRevalidationCoordinator', () => {
@@ -154,6 +147,76 @@ describe('RemoteRevalidationCoordinator', () => {
     await expect(coordinator.run(connection, probe)).rejects.toThrow('offline')
     await expect(coordinator.run(connection, probe)).resolves.toBe('healthy')
     expect(probe).toHaveBeenCalledTimes(2)
+  })
+
+  it('starts a fresh flight when the in-flight entry is no longer current', async () => {
+    const coordinator = new RemoteRevalidationCoordinator()
+    const connection = Promise.resolve({ baseUrl: 'https://gateway.example.com' })
+    const stale = Promise.withResolvers<string>()
+    const fresh = Promise.withResolvers<string>()
+    let current = true
+
+    const first = coordinator.run(connection, () => stale.promise, { isCurrent: () => current })
+    expect(coordinator.run(connection, () => fresh.promise)).toBe(first)
+
+    current = false
+    const second = coordinator.run(connection, () => fresh.promise)
+    expect(second).not.toBe(first)
+
+    stale.resolve('old')
+    await expect(first).resolves.toBe('old')
+    // Settling the stale flight must not evict the replacement flight.
+    expect(coordinator.run(connection, () => Promise.resolve('duplicate'))).toBe(second)
+
+    fresh.resolve('new')
+    await expect(second).resolves.toBe('new')
+  })
+
+  it('invalidates only the matching in-flight entry so re-entrant tasks do not circularly wait', async () => {
+    const coordinator = new RemoteRevalidationCoordinator()
+    const connection = Promise.resolve({ baseUrl: 'https://gateway.example.com' })
+    const fresh = Promise.withResolvers<string>()
+    let attempts = 0
+
+    let firstPromise: Promise<string> | undefined
+    let secondPromise: Promise<string> | undefined
+
+    const run = (): Promise<string> => {
+      const attempt = ++attempts
+
+      const promise = coordinator.run(connection, async () => {
+        if (attempt === 1) {
+          coordinator.invalidate(connection, firstPromise)
+
+          return run()
+        }
+
+        return fresh.promise
+      })
+
+      if (attempt === 1) {
+        firstPromise = promise
+      } else if (attempt === 2) {
+        secondPromise = promise
+      }
+
+      return promise
+    }
+
+    const pending = run()
+    await vi.waitFor(() => expect(attempts).toBe(2))
+
+    // Invalidating with the already-replaced promise must not drop the active flight.
+    coordinator.invalidate(connection, firstPromise)
+    expect(coordinator.run(connection, () => Promise.resolve('duplicate'))).toBe(secondPromise)
+
+    fresh.resolve('reconnected')
+    await expect(
+      Promise.race([
+        pending,
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('circular wait')), 200))
+      ])
+    ).resolves.toBe('reconnected')
   })
 })
 
@@ -266,13 +329,37 @@ describe('revalidateRemoteConnection', () => {
     await expect(revalidateRemoteConnection(rejected.options)).resolves.toEqual({ ok: true, rebuilt: false })
     expect(rejected.probe).not.toHaveBeenCalled()
   })
+
+  it('keeps the process primary when forced recovery targets another window route', async () => {
+    const other = harness({ force: true, matchesForcedTarget: () => false })
+
+    await expect(revalidateRemoteConnection(other.options)).resolves.toEqual({ ok: true, rebuilt: false })
+    expect(other.resetConnection).not.toHaveBeenCalled()
+    expect(other.probe).not.toHaveBeenCalled()
+
+    const same = harness({ force: true, matchesForcedTarget: () => true })
+
+    await expect(revalidateRemoteConnection(same.options)).resolves.toEqual({ ok: true, rebuilt: true })
+    expect(same.resetConnection).toHaveBeenCalledOnce()
+  })
+
+  it('drops a cached remote descriptor immediately when forced without trusting public /api/status', async () => {
+    const test = harness({ force: true })
+
+    await expect(revalidateRemoteConnection(test.options)).resolves.toEqual({ ok: true, rebuilt: true })
+    expect(test.probe).not.toHaveBeenCalled()
+    expect(test.resetConnection).toHaveBeenCalledOnce()
+
+    const localConnection = { baseUrl: 'http://127.0.0.1:3000', mode: 'local' }
+    const localPromise = Promise.resolve(localConnection)
+    const local = harness({ connectionPromise: localPromise, currentConnectionPromise: () => localPromise, force: true })
+
+    await expect(revalidateRemoteConnection(local.options)).resolves.toEqual({ ok: true, rebuilt: false })
+    expect(local.resetConnection).not.toHaveBeenCalled()
+  })
 })
 
 describe('ensureHealthyPooledRemoteBackendForDispatch', () => {
-  afterEach(() => {
-    pooledDispatchProbeGuard.resetForTests()
-  })
-
   it('covers quiet-box cold-start and stays below the power-resume holdoff', () => {
     expect(POOLED_REMOTE_DISPATCH_PROBE_TIMEOUT_MS).toBeGreaterThanOrEqual(REMOTE_LIVENESS_TIMEOUT_MS)
     expect(POOLED_REMOTE_DISPATCH_PROBE_TIMEOUT_MS).toBeGreaterThanOrEqual(8_000)
@@ -660,87 +747,6 @@ describe('ensureHealthyPooledRemoteBackendForDispatch', () => {
 
     expect(retire).not.toHaveBeenCalled()
   })
-
-  it('does not re-probe a scope during cooldown after a timed-out dispatch', async () => {
-    const stale = { baseUrl: 'http://127.0.0.1:49525', mode: 'remote' }
-    const replacement = { baseUrl: 'http://127.0.0.1:53968', mode: 'remote' }
-    const stalePromise = Promise.resolve(stale)
-    let currentPromise: Promise<typeof stale> | null = stalePromise
-    const guard = new PooledDispatchProbeGuard()
-
-    const retire = vi.fn(async () => {
-      currentPromise = null
-    })
-
-    const reconnect = vi.fn(async () => {
-      currentPromise = Promise.resolve(replacement)
-
-      return replacement
-    })
-
-    const probe = vi.fn(async () => {
-      throw new Error('Timed out connecting to Hermes backend after 10000ms')
-    })
-
-    await expect(
-      ensureHealthyPooledRemoteBackendForDispatch({
-        confirmDelay: async () => undefined,
-        connectionPromise: stalePromise,
-        currentConnectionPromise: () => currentPromise,
-        guard,
-        probe,
-        reconnect,
-        retire,
-        scopeKey: 'conn:hermes::atlas'
-      })
-    ).resolves.toBe(replacement)
-
-    expect(probe).toHaveBeenCalledTimes(2)
-    probe.mockClear()
-
-    const nextPromise = Promise.resolve(replacement)
-    currentPromise = nextPromise
-    await expect(
-      ensureHealthyPooledRemoteBackendForDispatch({
-        connectionPromise: nextPromise,
-        currentConnectionPromise: () => currentPromise,
-        guard,
-        probe,
-        reconnect: vi.fn(),
-        retire: vi.fn(),
-        scopeKey: 'conn:hermes::atlas'
-      })
-    ).resolves.toBe(replacement)
-
-    expect(probe).not.toHaveBeenCalled()
-  })
-
-  it('skips probing a cooled-down scope and keeps the cached descriptor', async () => {
-    const healthy = { baseUrl: 'http://127.0.0.1:49525', mode: 'remote' }
-    const connectionPromise = Promise.resolve(healthy)
-    let now = 1_000
-    const guard = new PooledDispatchProbeGuard({}, () => now)
-    guard.recordFailure('conn:hermes::atlas')
-    const probe = vi.fn()
-    const retire = vi.fn()
-    const reconnect = vi.fn()
-
-    await expect(
-      ensureHealthyPooledRemoteBackendForDispatch({
-        connectionPromise,
-        currentConnectionPromise: () => connectionPromise,
-        guard,
-        probe,
-        reconnect,
-        retire,
-        scopeKey: 'conn:hermes::atlas'
-      })
-    ).resolves.toBe(healthy)
-
-    expect(probe).not.toHaveBeenCalled()
-    expect(retire).not.toHaveBeenCalled()
-    expect(reconnect).not.toHaveBeenCalled()
-  })
 })
 
 describe('revalidatePooledRemoteBackends', () => {
@@ -924,5 +930,29 @@ describe('revalidatePooledRemoteBackends', () => {
     await expect(pool.run(tracker)).resolves.toEqual({ dropped: ['coder'] })
     expect(pool.stopBackend).toHaveBeenCalledTimes(1)
     expect(pool.stopBackend).toHaveBeenCalledWith('coder')
+  })
+
+  it('drops only matching pooled remote descriptors immediately when forced', async () => {
+    const entries = new Map([
+      ['conn:vps-a::default', { process: null, remoteBaseUrl: 'https://a.example.com' }],
+      ['conn:vps-b::default', { process: null, remoteBaseUrl: 'https://b.example.com' }]
+    ])
+    const stopBackend = vi.fn()
+    const probe = vi.fn().mockResolvedValue({ ok: true })
+
+    const result = await revalidatePooledRemoteBackends({
+      entries,
+      force: true,
+      log: vi.fn(),
+      matchKey: key => key.startsWith('conn:vps-a::'),
+      probe,
+      stopBackend,
+      tracker: new RemoteLivenessTracker()
+    })
+
+    expect(result).toEqual({ dropped: ['conn:vps-a::default'] })
+    expect(probe).not.toHaveBeenCalled()
+    expect(stopBackend).toHaveBeenCalledTimes(1)
+    expect(stopBackend).toHaveBeenCalledWith('conn:vps-a::default')
   })
 })

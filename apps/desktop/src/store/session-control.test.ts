@@ -1,4 +1,5 @@
-import { JsonRpcGatewayError } from '@hermes/shared'
+// @vitest-environment jsdom
+import { JsonRpcGatewayError, requestTimedOutText } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { refreshLegacyGoal } = vi.hoisted(() => ({ refreshLegacyGoal: vi.fn() }))
@@ -8,8 +9,10 @@ vi.mock('./goals', async importOriginal => ({
   refreshSessionGoal: refreshLegacyGoal
 }))
 
+import { goalDisplayState } from '@/app/chat/composer/status-stack/goal-display-state'
+
 import { $gateway } from './gateway'
-import { resetBackgroundPollingGuard } from './runtime-gone'
+import { markSessionGone, resetBackgroundPollingGuard } from './runtime-gone'
 import {
   $sessionControlBySession,
   applySessionControlSnapshot,
@@ -20,7 +23,8 @@ import {
   refreshSessionControl,
   refreshSupportedSessionControlAfterTurn,
   runSessionControlAction,
-  type SessionControlSnapshot
+  type SessionControlSnapshot,
+  visibleControlError
 } from './session-control'
 
 const FULL_SNAPSHOT: SessionControlSnapshot = {
@@ -98,15 +102,28 @@ describe('session-control store', () => {
     clearAllSessionControl()
   })
 
-  it('parses the exact persisted goal, loop, heartbeat, and wait-barrier shapes into fresh data', () => {
-    const parsed = parseSessionControlSnapshot(FULL_SNAPSHOT)
+  it('parses the exact persisted goal, loop, heartbeat, and wait-barrier shapes', () => {
+    expect(parseSessionControlSnapshot(FULL_SNAPSHOT)).toEqual(FULL_SNAPSHOT)
+  })
 
-    expect(parsed).toEqual(FULL_SNAPSHOT)
-    expect(parsed).not.toBe(FULL_SNAPSHOT)
-    expect(parsed!.goal).not.toBe(FULL_SNAPSHOT.goal)
-    expect(parsed!.goal!.contract).not.toBe(FULL_SNAPSHOT.goal!.contract)
-    expect(parsed!.loop!.mode).toBe('interval')
-    expect(parsed!.goal!.wait_barrier).toEqual({ reason: 'waiting for deploy', type: 'until', until_at: 1_700_000_200 })
+  it('parses a goal paused waiting on the user, as the backend sends it, into the waiting-on-you badge', () => {
+    // `tui_gateway/methods_session_control.py::_safe_goal_snapshot`: a needs-user pause goes out as a
+    // block (older parsers reject unknown verdicts); its state rides in paused_reason.
+    const { wait_barrier: _barrier, ...goal } = FULL_SNAPSHOT.goal!
+
+    const parsed = parseSessionControlSnapshot({
+      ...FULL_SNAPSHOT,
+      goal: {
+        ...goal,
+        last_reason: 'sign in over VNC',
+        last_verdict: 'blocked',
+        paused_reason: 'waiting on you: sign in over VNC',
+        status: 'paused'
+      }
+    })
+
+    expect(parsed?.goal).toBeTruthy()
+    expect(goalDisplayState(parsed!.goal!)).toBe('needsYou')
   })
 
   it.each([
@@ -167,6 +184,39 @@ describe('session-control store', () => {
     expect(entry.capability).toBe('supported')
     expect(entry.error).toHaveLength(240)
     expect(entry.loading).toBe(false)
+  })
+
+  it('retries a read that got no reply once, and reads again when the turn ends', async () => {
+    const late = new Error(requestTimedOutText(30, 'session.control.read'))
+    const request = vi.fn().mockRejectedValueOnce(late).mockResolvedValueOnce({ control: FULL_SNAPSHOT })
+    useGateway(request)
+    await refreshSessionControl('s1')
+    expect($sessionControlBySession.get().s1).toMatchObject({ error: null, snapshot: { revision: 'revision-1' } })
+    expect(request).toHaveBeenCalledTimes(2)
+
+    // Never answered yet, so whether this chat supports the read is still unknown.
+    clearAllSessionControl()
+    request.mockReset().mockRejectedValue(late)
+    await refreshSessionControl('s1')
+    expect(request).toHaveBeenCalledTimes(2)
+    const entry = $sessionControlBySession.get().s1!
+    expect(entry).toMatchObject({ capability: 'unknown', loading: false })
+    expect([visibleControlError(entry, true), visibleControlError(entry, false)]).toEqual([null, late.message])
+
+    request.mockReset().mockResolvedValue({ control: FULL_SNAPSHOT })
+    await refreshSupportedSessionControlAfterTurn('s1')
+    expect($sessionControlBySession.get().s1).toMatchObject({ capability: 'supported', error: null })
+  })
+
+  it('does not retry a read for a chat that went away or was superseded while it waited', async () => {
+    const first = deferred<unknown>()
+    const request = vi.fn(() => first.promise)
+    useGateway(request)
+    const read = refreshSessionControl('s1')
+    markSessionGone('s1')
+    first.reject(new Error(requestTimedOutText(30, 'session.control.read')))
+    await read
+    expect(request).toHaveBeenCalledTimes(1)
   })
 
   it('downgrades a current action method-not-found once, preserves its snapshot, and still rejects', async () => {
@@ -432,29 +482,6 @@ describe('session-control store', () => {
     await older
 
     expect($sessionControlBySession.get().s1!.snapshot!.revision).toBe('newer-read')
-  })
-
-  it('does not let a late post-turn refresh overwrite a newer event', async () => {
-    applySessionControlSnapshot('s1', FULL_SNAPSHOT)
-    const slow = deferred<unknown>()
-    useGateway(vi.fn(() => slow.promise))
-
-    const refresh = refreshSupportedSessionControlAfterTurn('s1')
-    applySessionControlUpdate('s1', { ...FULL_SNAPSHOT, revision: 'event-newer' })
-    expect($sessionControlBySession.get().s1).toMatchObject({
-      loading: false,
-      pendingAction: null,
-      snapshot: { revision: 'event-newer' }
-    })
-
-    slow.resolve({ control: { ...FULL_SNAPSHOT, revision: 'post-turn-stale' } })
-    await refresh
-
-    expect($sessionControlBySession.get().s1).toMatchObject({
-      loading: false,
-      pendingAction: null,
-      snapshot: { revision: 'event-newer' }
-    })
   })
 
   it('applies an authoritative action response after an intermediate event', async () => {

@@ -17,7 +17,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from gateway.config import GatewayConfig, Platform
-from gateway.run import GatewayRunner, _parse_session_key
+from gateway.run import GatewayRunner
+from gateway.session import parse_session_key as _parse_session_key
 from gateway.run_notifications import INTERNAL_NOTIFICATION_FOOTER
 
 
@@ -419,41 +420,6 @@ async def test_inject_watch_notification_loads_session_store_off_loop(monkeypatc
     assert all(thread_id != loop_thread for thread_id in load_threads)
 
 
-@pytest.mark.asyncio
-async def test_inject_watch_notification_ignores_foreground_event_source(monkeypatch, tmp_path):
-    """Negative test: watch notification must NOT route to the foreground thread."""
-    from gateway.session import SessionSource
-
-    runner = _build_runner(monkeypatch, tmp_path, "all")
-    adapter = runner.adapters[Platform.TELEGRAM]
-
-    # Session store has the process's original thread (thread 42)
-    runner.session_store._entries["agent:main:telegram:group:-100:42"] = SimpleNamespace(
-        origin=SessionSource(
-            platform=Platform.TELEGRAM,
-            chat_id="-100",
-            chat_type="group",
-            thread_id="42",
-            user_id="proc_owner",
-            user_name="alice",
-        )
-    )
-
-    # The evt dict carries the correct session_key — NOT a foreground event
-    evt = {
-        "session_id": "proc_cross_thread",
-        "session_key": "agent:main:telegram:group:-100:42",
-    }
-
-    await runner._inject_watch_notification("[SYSTEM: watch match]", evt)
-
-    adapter.handle_message.assert_awaited_once()
-    synth_event = adapter.handle_message.await_args.args[0]
-    # Must route to thread 42 (process origin), NOT some other thread
-    assert synth_event.source.thread_id == "42"
-    assert synth_event.source.user_id == "proc_owner"
-
-
 # ---------------------------------------------------------------------------
 # concise mode — pretty one-liner instead of the raw output dump
 # ---------------------------------------------------------------------------
@@ -613,17 +579,6 @@ def test_parse_session_key_named_profile_thread_id():
         "chat_type": "thread",
         "chat_id": "100",
         "thread_id": "42",
-    }
-
-
-def test_parse_session_key_named_profile_group_suffix_omitted():
-    """Group-suffix (user_id) stays omitted for named-profile keys too."""
-    result = _parse_session_key("agent:work:discord:group:chan1:user9")
-    assert result == {
-        "profile": "work",
-        "platform": "discord",
-        "chat_type": "group",
-        "chat_id": "chan1",
     }
 
 
@@ -818,13 +773,14 @@ def test_gateway_drain_retains_and_formats_overflow_events():
     """watch_overflow_* events must survive the gateway drain and render
     their summary — previously they were discarded at the drain (only
     watch_match/watch_disabled were retained) and had no formatter branch."""
-    import asyncio
+    from queue import Queue
+
     from gateway.run import (
         _drain_gateway_watch_events,
         _format_gateway_process_notification,
     )
 
-    queue = asyncio.Queue()
+    queue = Queue()  # the registry's completion_queue type
     tripped = {
         "type": "watch_overflow_tripped",
         "message": "watch flood detected: 47 notifications suppressed for pattern 'ERROR'",

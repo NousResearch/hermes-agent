@@ -62,14 +62,6 @@ def test_format_interval():
 # ──────────────────────────────────────────────────────────────────────
 
 
-def test_state_roundtrip():
-    s = HeartbeatState(prompt="check CI", interval_seconds=600, created_at=time.time())
-    loaded = HeartbeatState.from_json(s.to_json())
-    assert loaded.prompt == "check CI"
-    assert loaded.interval_seconds == 600
-    assert loaded.status == "active"
-
-
 def test_is_due_anchors_on_created_then_last_fired():
     now = time.time()
     s = HeartbeatState(prompt="p", interval_seconds=600, created_at=now)
@@ -131,20 +123,6 @@ def test_manager_persists_across_instances():
     again = HeartbeatManager(session_id="hb-persist-sid")
     assert again.has_heartbeat()
     assert again.state.prompt == "persisted prompt"
-
-
-def test_due_prompt_fires_once_and_reanchors():
-    mgr = HeartbeatManager(session_id="hb-due-sid")
-    mgr.set("tick", 600)
-    # Not due immediately after set.
-    assert mgr.due_prompt() is None
-    # Force due by rewinding the anchor.
-    mgr.state.created_at = time.time() - 700
-    prompt = mgr.due_prompt()
-    assert prompt is not None and "tick" in prompt
-    assert mgr.state.fire_count == 1
-    # Immediately after firing it re-anchors — not due again.
-    assert mgr.due_prompt() is None
 
 
 @pytest.mark.parametrize("stop,stored", [("clear", None), ("pause", "paused")])

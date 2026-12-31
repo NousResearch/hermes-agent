@@ -66,12 +66,6 @@ def browser_store(tmp_path, monkeypatch):
     return home, store, publish
 
 
-def test_unrecorded_playwright_cache_is_not_a_pm_browser(browser_store):
-    home, _, _ = browser_store
-    (home / ".cache" / "ms-playwright" / "chromium-1234").mkdir(parents=True)
-    assert launcher.chromium_ready()[0] is False
-
-
 def test_late_pm_install_is_visible_without_cache_reset(browser_store, monkeypatch):
     _, _, publish = browser_store
     monkeypatch.setenv("PATH", "")
@@ -79,27 +73,6 @@ def test_late_pm_install_is_visible_without_cache_reset(browser_store, monkeypat
     binary = publish("chromium")
     assert launcher.chromium_ready() == (True, "")
     assert launcher._resolve_executable() == str(binary)
-
-
-def test_execution_acquires_missing_browser_through_pm(browser_store, monkeypatch):
-    import pm.client
-
-    _, _, publish = browser_store
-    monkeypatch.setenv("PATH", "")
-    monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "0")
-    monkeypatch.setattr(launcher, "running_in_docker", lambda: False)
-    assert pm.lazy_installs_allowed()
-    requests = []
-
-    def request(operation, payload, **kwargs):
-        requests.append((operation, payload))
-        publish("chromium")
-
-    monkeypatch.setattr(pm.client, "_request", request)
-    assert launcher.chromium_ready() == (True, "")
-    installed = pm.installed_package("chromium")
-    assert installed is not None and launcher._resolve_executable() == str(installed.binary)
-    assert requests == [("ensure", {"name": "chromium", "explicit": False})]
 
 
 def test_doctor_fix_publishes_and_reads_the_pm_browser(browser_store, monkeypatch, capsys):
@@ -172,17 +145,6 @@ def test_a_missing_pinned_browser_is_named_in_the_hint(browser_store, tmp_path):
     assert ok is False
     assert "browser.executable_path" in hint and str(missing) in hint
     assert "hermes pm install chromium" not in hint
-
-
-def test_historical_warmer_is_inert(monkeypatch):
-    def forbidden(*args, **kwargs):
-        pytest.fail("historical browser warmer must do no work")
-
-    monkeypatch.setattr("subprocess.Popen", forbidden)
-    monkeypatch.setattr(pm, "ensure", forbidden)
-    from tools import browser_tool
-
-    assert browser_tool.warm_agent_browser_npx_cache(timeout=0.1) is False
 
 
 def test_external_chromium_override_survives_pm_composition(browser_store, monkeypatch, tmp_path):
@@ -286,3 +248,132 @@ def test_browser_readiness_ignores_ambient_chromium(browser_store, monkeypatch):
     assert launcher.chromium_ready()[0] is False
     publish("chromium")
     assert launcher.chromium_ready()[0] is True
+
+
+@pytest.mark.parametrize("allow_lazy", [True, False])
+def test_sealed_bundle_installs_chromium_into_writable_store_on_first_use(tmp_path, monkeypatch, allow_lazy):
+    """A sealed desktop bundle ships no Chromium in its read-only payload store. First browser use
+    acquires PM's pinned archive into the writable store without touching the payload when lazy
+    installs are allowed, and refuses cleanly without writing when they are disabled."""
+    import hashlib
+    import zipfile
+    from functools import partial
+    from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+
+    home = tmp_path / "home"
+    home.mkdir()
+    payload = tmp_path / "payload"
+    shipped = payload / "tools"
+    shipped.mkdir(parents=True)
+    (payload / "manifest.json").write_text('{"repo":"hermes-agent","store":"tools","venv":"venv"}', encoding="utf-8")
+    (shipped / "facts.json").write_text('{"schema": 1, "packages": {}}\n', encoding="utf-8")
+    shipped_before = sorted(p.relative_to(shipped).as_posix() for p in shipped.rglob("*"))
+    facts_before = (shipped / "facts.json").read_bytes()
+
+    target = pm.current_target()
+    version = "1254+158.0.8127.88"
+    inner = "chrome-win64/chrome.exe" if target.startswith("win32") else "chrome-linux64/chrome"
+    docroot = tmp_path / "mirror"
+    docroot.mkdir()
+    archive = docroot / "chrome-fixture.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        info = zipfile.ZipInfo(inner)
+        info.external_attr = 0o755 << 16
+        zf.writestr(info, b"#!/bin/sh\n")
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(docroot)))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        lock = pm.Lockfile(tmp_path / "lock.json")
+        lock.set_pin("chromium", version, {
+            target: {"url": f"http://127.0.0.1:{server.server_port}/{archive.name}", "sha256": digest},
+        })
+        lock.save()
+
+        monkeypatch.setattr(Path, "home", lambda: home)
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("HERMES_HOME", str(home / ".hermes"))
+        monkeypatch.setenv("HERMES_RUNTIME_DIR", str(shipped))
+        monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "0" if allow_lazy else "1")
+        monkeypatch.setenv("PATH", "")
+        monkeypatch.delenv("TERMUX_VERSION", raising=False)
+        monkeypatch.setattr(paths, "lockfile_path", lambda: lock.path)
+        monkeypatch.setattr("pm.client.is_runtime", lambda: True)
+        monkeypatch.setattr(launcher, "running_in_docker", lambda: False)
+        monkeypatch.setattr(launcher, "_autoinstall_attempted", False)
+
+        ok, hint = launcher.chromium_ready()
+        writable = paths.writable_store_root()
+        assert writable != shipped
+        assert sorted(p.relative_to(shipped).as_posix() for p in shipped.rglob("*")) == shipped_before
+        assert (shipped / "facts.json").read_bytes() == facts_before
+
+        if allow_lazy:
+            assert (ok, hint) == (True, "")
+            resolved = launcher._resolve_executable()
+            assert resolved is not None
+            assert Path(resolved).is_file()
+            assert Path(resolved).resolve().is_relative_to(writable.resolve())
+            fact = pm.Facts(writable / "facts.json").get("chromium")
+            assert fact is not None and fact["entry"] == "chromium-1254"
+            assert (writable / fact["entry"] / "INSTALLATION_COMPLETE").is_file()
+        else:
+            assert ok is False
+            assert "hermes pm install chromium" in hint
+            assert not (writable / "facts.json").exists()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_bundled_chromium_wins_over_an_earlier_first_use_copy(tmp_path, monkeypatch):
+    """Windows bundles ship a signed Chromium in the read-only payload store. A user updating from a bundle
+    that left Chromium to the first-use install still has that unsigned copy, at the same pin, in the
+    writable store: the launcher must run the bundle's copy and acquire nothing."""
+    home = tmp_path / "home"
+    home.mkdir()
+    payload = tmp_path / "payload"
+    shipped = payload / "tools"
+    shipped.mkdir(parents=True)
+    (payload / "manifest.json").write_text('{"repo":"hermes-agent","store":"tools","venv":"venv"}', encoding="utf-8")
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("HERMES_HOME", str(home / ".hermes"))
+    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(shipped))
+    monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "0")
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.delenv("TERMUX_VERSION", raising=False)
+    monkeypatch.setattr(launcher, "running_in_docker", lambda: False)
+    monkeypatch.setattr(launcher, "_autoinstall_attempted", False)
+    writable = paths.writable_store_root()
+    assert writable != shipped
+    lock = pm.Lockfile(paths.lockfile_path())
+    target = pm.current_target()
+    package = pm.get_package("chromium")
+    version = lock.version("chromium")
+
+    def publish(store, content):
+        entry = store / package.store_entry(version, target)
+        binary = entry / "browser" / ("chrome.exe" if target.startswith("win32") else "chrome")
+        binary.parent.mkdir(parents=True)
+        binary.write_text(content)
+        binary.chmod(0o755)
+        pm.Facts(store / "facts.json").record(
+            "chromium", version, entry.name, package.env(entry, target), store,
+            target=target, artifacts=[a["sha256"] for a in lock.artifacts("chromium", target)],
+        )
+        return binary
+
+    def resolved():
+        found = launcher._resolve_executable()
+        return Path(found) if found is not None else None
+
+    first_use = publish(writable, "unsigned first-use copy")
+    assert resolved() == first_use
+    bundled = publish(shipped, "signed bundle copy")
+    assert resolved() == bundled
+    assert launcher.chromium_ready() == (True, "")

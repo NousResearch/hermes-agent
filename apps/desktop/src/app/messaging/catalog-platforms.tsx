@@ -3,7 +3,8 @@ import { useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { ErrorBanner } from '@/components/ui/error-state'
-import { installMessagingCatalogPlatform, type MessagingCatalogPlatform } from '@/hermes'
+import { SheetCloseButton, SheetTitle } from '@/components/ui/sheet'
+import { installMessagingCatalogPlatform, type MessagingCatalogPlatform, type ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { Download } from '@/lib/icons'
 import { normalize } from '@/lib/text'
@@ -11,6 +12,7 @@ import { cn } from '@/lib/utils'
 import { notify } from '@/store/notifications'
 
 import { PlatformAvatar } from './platform-icon'
+import { CatalogInfoBadge } from './portal-list'
 
 /** Selection id of a catalog row; installed platforms keep their bare id. */
 export const catalogRowId = (row: MessagingCatalogPlatform) => `catalog:${row.name}`
@@ -42,6 +44,29 @@ function BadgePill({ badge }: { badge: MessagingCatalogPlatform['badge'] }) {
       {t.messaging.catalog.badges[badge]}
     </span>
   )
+}
+
+/** What the catalog discloses about a platform: its first sentence, and the rest on expand. An older
+ *  backend sends only the first sentence. */
+function CatalogDisclosure({ className, row }: { className: string; row: MessagingCatalogPlatform }) {
+  const { t } = useI18n()
+
+  const lead = (
+    <>
+      <span className="font-medium">{t.messaging.catalog.disclosure}</span> {row.disclosure}
+    </>
+  )
+
+  if (row.disclosure_more) {
+    return (
+      <details className={className}>
+        <summary className="cursor-pointer">{lead}</summary>
+        <p>{row.disclosure_more}</p>
+      </details>
+    )
+  }
+
+  return row.disclosure ? <p className={className}>{lead}</p> : null
 }
 
 export function CatalogPlatformRow({
@@ -107,21 +132,26 @@ export interface CatalogInstallHandlers {
   /** It settled, either way. */
   onInstallEnd: (row: MessagingCatalogPlatform) => void
   /** It succeeded under `profile`; `platformIds` are the ids the plugin registered. */
-  onInstalled: (row: MessagingCatalogPlatform, platformIds: string[], profile: string | undefined) => Promise<void>
+  onInstalled: (row: MessagingCatalogPlatform, platformIds: string[], profile: ProfileScope | undefined) => Promise<void>
 }
 
 /** A catalog platform's pane: what it is, then Install, or why it cannot install
  *  here and the command that does. The pane is reused across rows: an install still running for
  *  a row the user has left reports nothing here. */
 export function CatalogPlatformDetail({
+  onCancel,
   onInstallEnd,
   onInstallStart,
   onInstalled,
   row,
-  scopeProfile
+  scopeProfile,
+  variant = 'classic'
 }: CatalogInstallHandlers & {
+  /** The sheet's footer Cancel: closes the drawer without installing. */
+  onCancel?: () => void
   row: MessagingCatalogPlatform
-  scopeProfile: string | undefined
+  scopeProfile: ProfileScope | undefined
+  variant?: 'classic' | 'sheet'
 }) {
   const { t } = useI18n()
   const c = t.messaging.catalog
@@ -159,7 +189,13 @@ export function CatalogPlatformDetail({
         return
       }
 
-      notify({ kind: 'success', title: c.installed(target.title), message: c.installedDetail })
+      const warning = result.warnings?.join('\n')
+      notify({
+        kind: warning ? 'warning' : 'success',
+        durationMs: warning ? 0 : undefined,
+        title: c.installed(target.title),
+        message: warning || c.installedDetail
+      })
       await onInstalled(target, result.platforms ?? [], profile)
     } catch (err) {
       if (stillShown()) {
@@ -176,6 +212,71 @@ export function CatalogPlatformDetail({
 
   const blockedReason = row.blocked === 'lazy_installs_off' ? c.lazyOff : row.blocked_reason
 
+  if (variant === 'sheet') {
+    return (
+      <>
+        <header className="msg-sheet-head">
+          <div className="msg-sheet-titlerow">
+            <div className="msg-sheet-titlegroup">
+              <SheetTitle asChild>
+                <h2 className="msg-sheet-title">{row.title}</h2>
+              </SheetTitle>
+              <CatalogInfoBadge badge={row.badge} />
+            </div>
+            <SheetCloseButton
+              aria-label={t.common.close}
+              asDialogClose
+              className="conn-sheet-close msg-sheet-close"
+              srLabel={t.common.close}
+            />
+          </div>
+          <p className="msg-sheet-desc">{row.summary}</p>
+          <CatalogDisclosure className="msg-sheet-help" key={row.name} row={row} />
+        </header>
+
+        <div className="msg-sheet-body">
+          {row.blocked ? (
+            <section className="msg-sheet-card msg-blocked" data-testid="catalog-blocked">
+              <p>{blockedReason}</p>
+              <p>
+                {c.runCommand} <code className="msg-code">{row.install_command}</code>
+              </p>
+            </section>
+          ) : (
+            <p className="msg-sheet-help">{c.intro(row.title)}</p>
+          )}
+
+          {failure && (
+            <ErrorBanner className="msg-sheet-error">
+              {failure.error}
+              {failure.command && (
+                <span className="block">
+                  {c.runCommand} <code>{failure.command}</code>
+                </span>
+              )}
+            </ErrorBanner>
+          )}
+
+          <footer className="msg-sheet-footer">
+            <button className="msg-sheet-cancel" onClick={onCancel} type="button">
+              {t.common.cancel}
+            </button>
+            {row.blocked ? null : (
+              <button
+                className="msg-sheet-save"
+                disabled={installing}
+                onClick={() => void install()}
+                type="button"
+              >
+                {installing ? c.installing : c.install}
+              </button>
+            )}
+          </footer>
+        </div>
+      </>
+    )
+  }
+
   return (
     <>
       <header className="flex items-start gap-3">
@@ -187,11 +288,7 @@ export function CatalogPlatformDetail({
             <span className={CAPTION}>{c.notInstalled}</span>
           </div>
           <p className={cn('mt-1', CAPTION)}>{row.summary}</p>
-          {row.disclosure && (
-            <p className={cn('mt-1', CAPTION)}>
-              <span className="font-medium">{c.disclosure}</span> {row.disclosure}
-            </p>
-          )}
+          <CatalogDisclosure className={cn('mt-1', CAPTION)} key={row.name} row={row} />
         </div>
       </header>
 

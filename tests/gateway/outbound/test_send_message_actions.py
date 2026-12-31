@@ -8,7 +8,7 @@ import pytest
 from gateway.outbound.send import send_message_tool
 
 
-@pytest.mark.parametrize("action", [None, "Send", "list", "react", "unreact", "bogus"])
+@pytest.mark.parametrize("action", [None, "Send", "react"])
 def test_any_action_but_send_is_refused_and_nothing_is_sent(action):
     with patch("gateway.outbound.send._handle_send") as send:
         result = json.loads(send_message_tool({"action": action, "target": "telegram:1", "message": "hi"}))

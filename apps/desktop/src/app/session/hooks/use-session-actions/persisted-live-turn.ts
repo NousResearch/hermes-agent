@@ -1,15 +1,36 @@
 import { textWithoutReferenceLines } from '@/components/assistant-ui/reference-kinds'
-import { assistantTextPart, type ChatMessage, chatMessageText, textPart } from '@/lib/chat-messages'
+import {
+  assistantTextPart,
+  type ChatMessage,
+  chatMessageText,
+  isNoticeRow,
+  keepWaitingToolCallsRunning,
+  textPart
+} from '@/lib/chat-messages'
 import { withoutCoveredAssistantPrefix } from '@/lib/chat-messages/coverage'
 import { parseErrorSurface } from '@/lib/error-surface'
 import type { SessionMessage, SessionResumeResult } from '@/types/hermes'
 
 import { mergeLiveAssistantRun } from './live-turn-remainder'
-import { reconcileDurableHistory } from './utils'
+import { withoutStoredLiveSteps } from './stored-live-steps'
+import { appendLiveSessionProjection, reconcileDurableHistory } from './utils'
 
 const rowId = (row: SessionMessage) => row.row_id ?? row.id
 const userText = (text: string) => textWithoutReferenceLines(text).trim()
 const hasTools = (row: SessionMessage) => Array.isArray(row.tool_calls) && row.tool_calls.length > 0
+const isCorrectionContinuation = (
+  rows: SessionMessage[],
+  index: number,
+  corrections: string[]
+): boolean => {
+  const next = rows[index + 1]
+  if (next?.role !== 'user' || !corrections.length) {
+    return false
+  }
+  const nextText = userText(String(next.content ?? ''))
+
+  return corrections.some(correction => userText(correction) === nextText)
+}
 
 const renderedText = (raw: string) => {
   const part = assistantTextPart(raw)
@@ -24,6 +45,84 @@ interface PersistedTurn {
   messages: ChatMessage[]
 }
 
+function assistantRowContent(
+  row: SessionMessage,
+  rows: SessionMessage[],
+  index: number,
+  corrections: string[]
+): null | string | undefined {
+  if (typeof row.content !== 'string' || row.display_kind === 'hidden') {
+    return undefined
+  }
+  const tool = hasTools(row)
+  if (!tool && !isCorrectionContinuation(rows, index, corrections)) {
+    return undefined
+  }
+  if (!row.content.trim()) {
+    return tool ? null : row.content
+  }
+
+  return row.content
+}
+
+function assistantRowIsDisplayed(
+  row: SessionMessage,
+  turnMessages: ChatMessage[],
+  rendered: string
+): boolean {
+  const id = rowId(row)
+
+  return (
+    id !== undefined &&
+    turnMessages.some(message =>
+      message.parts.some(part => part.type === 'text' && part.sourceRowId === id && part.text.trim() === rendered)
+    )
+  )
+}
+
+function findLocalTurnStart(previous: ChatMessage[], turn: PersistedTurn): number {
+  let localStart = previous.findIndex(
+    message => message.role === turn.prompt.role && message.rowId === turn.prompt.rowId
+  )
+  if (localStart >= 0) {
+    return localStart
+  }
+
+  const tools = new Set(
+    turn.messages.flatMap(message =>
+      message.parts.flatMap(part => (part.type === 'tool-call' ? [part.toolCallId] : []))
+    )
+  )
+  const followingTool = (index: number) =>
+    previous
+      .slice(index + 1)
+      .some(row => row.parts.some(part => part.type === 'tool-call' && tools.has(part.toolCallId)))
+  const samePromptText = (message: ChatMessage) =>
+    message.role === turn.prompt.role &&
+    userText(chatMessageText(message)) === userText(chatMessageText(turn.prompt))
+
+  if (turn.prompt.role === 'system') {
+    // A live notice carries its turn uid instead of a stored row id.
+    localStart = previous.findLastIndex(
+      message =>
+        message.role === 'system' &&
+        Boolean(turn.prompt.messageUid) &&
+        message.messageUid === turn.prompt.messageUid
+    )
+    if (localStart < 0) {
+      localStart = previous.findLastIndex(
+        (message, index) => samePromptText(message) && (tools.size === 0 || followingTool(index))
+      )
+    }
+
+    return localStart
+  }
+
+  // Optimistic prompt rows have no durable id yet. Shared tool identity after
+  // the matching prompt can anchor the turn, never the prompt text alone.
+  return previous.findLastIndex((message, index) => samePromptText(message) && followingTool(index))
+}
+
 /** Validate the current turn's source rows against the occurrences actually painted. */
 function candidateTurn(
   rows: SessionMessage[],
@@ -31,8 +130,12 @@ function candidateTurn(
   start: number,
   corrections: string[]
 ): PersistedTurn | null {
-  const promptId = rowId(rows[start])
-  const displayStart = messages.findIndex(message => message.role === 'user' && message.rowId === promptId)
+  const promptRow = rows[start]
+  const promptId = rowId(promptRow)
+  const promptRole = isNoticeRow(promptRow) ? 'system' : 'user'
+  const displayStart = messages.findIndex(
+    message => message.role === promptRole && message.rowId === promptId
+  )
 
   if (promptId === undefined || displayStart < 0) {
     return null
@@ -41,43 +144,34 @@ function candidateTurn(
   const turnMessages = messages.slice(displayStart + 1)
   const intervals: string[][] = [[]]
 
-  for (const row of rows.slice(start + 1)) {
+  for (let index = start + 1; index < rows.length; index++) {
+    const row = rows[index]
     if (row.role === 'user') {
-      if (userText(String(row.content ?? '')) !== userText(corrections[intervals.length - 1] ?? '')) {
-        return null
-      }
-
       const id = rowId(row)
-
-      if (id === undefined || !turnMessages.some(message => message.role === 'user' && message.rowId === id)) {
+      // REST keeps the provider envelope in content. Compare the actual
+      // displayed occurrence, just as we do for the cached correction below.
+      const steer = id === undefined
+        ? undefined
+        : turnMessages.find(message => message.role === 'user' && message.rowId === id)
+      if (!steer || userText(chatMessageText(steer)) !== userText(corrections[intervals.length - 1] ?? '')) {
         return null
       }
 
       intervals.push([])
     } else if (row.role === 'assistant') {
-      if (!hasTools(row) || typeof row.content !== 'string' || row.display_kind === 'hidden') {
+      const raw = assistantRowContent(row, rows, index, corrections)
+      if (raw === undefined) {
         return null
       }
-
-      const raw = row.content
-
-      if (!raw.trim()) {
+      if (raw === null) {
         continue
       }
-
-      const id = rowId(row)
-
-      // MEDIA rendering and folding change lengths. Only source-row provenance,
-      // not equal prose elsewhere in the transcript, proves display coverage.
-      const rendered = renderedText(raw).trim()
-
-      if (
-        id === undefined ||
-        !turnMessages.some(message =>
-          message.parts.some(part => part.type === 'text' && part.sourceRowId === id && part.text.trim() === rendered)
-        )
-      ) {
-        return null
+      if (raw.trim()) {
+        // MEDIA rendering and folding change lengths. Only source-row provenance,
+        // not equal prose elsewhere in the transcript, proves display coverage.
+        if (!assistantRowIsDisplayed(row, turnMessages, renderedText(raw).trim())) {
+          return null
+        }
       }
 
       intervals.at(-1)!.push(raw)
@@ -105,7 +199,15 @@ function locateTurn(
     const row = rows[index]
 
     // A final reply is an actual boundary; durable tool commentary is not.
-    if (row.role === 'assistant' && !hasTools(row) && typeof row.content === 'string' && row.content.trim()) {
+    // The text stored when a typed correction cut narration off is not final:
+    // its following row is the correction that opened the next interval.
+    if (
+      row.role === 'assistant' &&
+      !hasTools(row) &&
+      typeof row.content === 'string' &&
+      row.content.trim() &&
+      !isCorrectionContinuation(rows, index, inflight.corrections ?? [])
+    ) {
       break
     }
 
@@ -190,6 +292,111 @@ function snapshotIntervals(inflight: NonNullable<SessionResumeResult['inflight']
   )
 }
 
+type LiveProjection = Pick<SessionResumeResult, 'inflight' | 'queued' | 'session_id' | 'turn_started_at'>
+
+/**
+ * The part of the owner's snapshot that comes after a page lying entirely inside
+ * the running turn. The page's lines are followed through the snapshot in order;
+ * a line the model repeats is matched at its first occurrence, so an ambiguous
+ * page shows a line again rather than losing one. Null when it cannot be proven.
+ */
+function projectionAfterPage(rows: SessionMessage[], projection: LiveProjection): LiveProjection | null {
+  const { inflight, turn_started_at: startedAt } = projection
+  const text = inflight?.assistant ?? ''
+  const corrections = inflight?.corrections ?? []
+  const offsets = inflight?.correction_offsets ?? []
+  const users = rows.filter(row => row.role === 'user').map(row => userText(String(row.content ?? '')))
+
+  if (
+    !inflight ||
+    typeof startedAt !== 'number' ||
+    offsets.length !== corrections.length ||
+    users.includes(userText(inflight.user ?? '')) ||
+    !rows.every(row => typeof row.timestamp === 'number' && row.timestamp >= startedAt)
+  ) {
+    return null
+  }
+
+  let cut = 0
+
+  for (const row of rows) {
+    const line = row.role === 'assistant' && typeof row.content === 'string' ? row.content.trim() : ''
+    const at = text.indexOf(line, cut)
+
+    if (at < 0) {
+      return null
+    }
+
+    cut = line ? at + line.length : cut
+  }
+
+  if (!cut) {
+    return null
+  }
+
+  // Offsets count Unicode code points, like Python's len().
+  const covered = Array.from(text.slice(0, cut)).length
+
+  const unsaved = corrections.flatMap((correction, index) =>
+    offsets[index] >= covered && !users.includes(userText(correction))
+      ? [{ correction, offset: offsets[index] - covered }]
+      : []
+  )
+
+  return {
+    ...projection,
+    inflight: {
+      ...inflight,
+      // Stored on an older page.
+      user: '',
+      assistant: text.slice(cut),
+      corrections: unsaved.map(entry => entry.correction),
+      correction_offsets: unsaved.map(entry => entry.offset)
+    }
+  }
+}
+
+/** Reconcile a running turn so long that the newest page starts after its opening prompt. */
+function reconcileTruncatedTurn(
+  messages: ChatMessage[],
+  previous: ChatMessage[],
+  rows: SessionMessage[],
+  projection: LiveProjection
+): ChatMessage[] | null {
+  const remainder = projectionAfterPage(rows, projection)
+
+  if (!remainder) {
+    return null
+  }
+
+  const lastStored = previous.findLastIndex(message => message.rowId !== undefined)
+  const shown = previous.slice(lastStored + 1)
+
+  // What the screen adds must be this turn's reply; a prompt of its own or an older turn is not.
+  if (
+    shown.length &&
+    (shown.some(message => message.role !== 'assistant') ||
+      remainder.inflight?.corrections?.length ||
+      !((previous[lastStored]?.timestamp ?? 0) >= projection.turn_started_at!))
+  ) {
+    return null
+  }
+
+  const history = reconcileDurableHistory(messages, previous.slice(0, lastStored + 1))
+  const local = withoutStoredLiveSteps([...history, ...shown], previous).slice(history.length)
+  const projected = appendLiveSessionProjection([], remainder)
+
+  // Without local bubbles the projection keeps its own order of replies and corrections.
+  const tail = local.length
+    ? [
+        ...mergeLiveAssistantRun(projected.filter(message => message.role === 'assistant'), local),
+        ...projected.filter(message => message.role !== 'assistant')
+      ]
+    : projected
+
+  return keepWaitingToolCallsRunning(withoutStoredLiveSteps([...history, ...tail], previous), previous)
+}
+
 /**
  * Reconcile the anchored partial turn before role-ordinal pairing sees it.
  * Missing provenance takes the legacy path without subtracting any snapshot text.
@@ -198,7 +405,7 @@ export function reconcilePersistedLiveTurn(
   messages: ChatMessage[],
   previous: ChatMessage[],
   rows: SessionMessage[],
-  projection: Pick<SessionResumeResult, 'inflight' | 'queued' | 'session_id'>
+  projection: LiveProjection
 ): ChatMessage[] | null {
   const inflight = projection.inflight
 
@@ -206,32 +413,28 @@ export function reconcilePersistedLiveTurn(
     return null
   }
 
-  const turn = locateTurn(rows, messages, inflight)
+  // A redirect with no visible output inserts a hidden assistant checkpoint
+  // before the correction for model alternation. It is neither a final reply
+  // nor a tool round. Both the backward scan and candidate validation must
+  // see the same boundaries; the user row still needs an exact match.
+  const source = rows.filter((row, index) => {
+    const next = rows[index + 1]
+    if (row.role !== 'assistant' || row.display_kind !== 'hidden' || hasTools(row) || next?.role !== 'user') {
+      return true
+    }
+    // _apply_active_turn_redirect writes an empty checkpoint and an untagged
+    // correction. Never cross a possible new opening prompt on that evidence.
+    const plainRedirect = row.content === '' && next.display_kind == null &&
+      userText(String(next.content ?? '')) !== userText(inflight.user ?? '')
+    return next.display_kind !== 'steer' && !plainRedirect
+  })
+  const turn = locateTurn(source, messages, inflight)
 
   if (!turn) {
-    return null
+    return reconcileTruncatedTurn(messages, previous, source, projection)
   }
 
-  let localStart = previous.findIndex(message => message.role === 'user' && message.rowId === turn.prompt.rowId)
-
-  if (localStart < 0) {
-    const tools = new Set(
-      turn.messages.flatMap(message =>
-        message.parts.flatMap(part => (part.type === 'tool-call' ? [part.toolCallId] : []))
-      )
-    )
-
-    // Optimistic prompt rows have no durable id yet. Shared tool identity after
-    // the matching prompt can anchor the turn, never the prompt text alone.
-    localStart = previous.findLastIndex(
-      (message, index) =>
-        message.role === 'user' &&
-        userText(chatMessageText(message)) === userText(chatMessageText(turn.prompt)) &&
-        previous
-          .slice(index + 1)
-          .some(row => row.parts.some(part => part.type === 'tool-call' && tools.has(part.toolCallId)))
-    )
-  }
+  const localStart = findLocalTurnStart(previous, turn)
 
   const stored = splitAtUsers(turn.messages)
   const cached = splitAtUsers(localStart >= 0 ? previous.slice(localStart + 1) : [])
@@ -326,5 +529,5 @@ export function reconcilePersistedLiveTurn(
     }
   }
 
-  return result
+  return keepWaitingToolCallsRunning(withoutStoredLiveSteps(result, previous), previous)
 }

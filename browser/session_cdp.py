@@ -8,7 +8,7 @@ import threading
 from typing import Optional
 
 from agent.proxy_bypass import loopback_request_kwargs
-from agent.redact import redact_cdp_url
+from agent.redaction.cdp_path import redact_cdp_url
 
 logger = logging.getLogger(__name__)
 

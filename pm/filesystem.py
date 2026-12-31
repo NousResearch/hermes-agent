@@ -140,7 +140,7 @@ def lock_path(path: Path, *, timeout: float | None, create_dir: bool = False,
             if not lock_fd(fd, wait=True, timeout=remaining):
                 os.close(fd)
                 return None
-            if os.name == "nt" or _same_file(fd, path):
+            if lock_matches_path(fd, path):
                 return fd
         except BaseException:
             os.close(fd)
@@ -150,7 +150,10 @@ def lock_path(path: Path, *, timeout: float | None, create_dir: bool = False,
             return None
 
 
-def _same_file(fd: int, path: Path) -> bool:
+def lock_matches_path(fd: int, path: Path) -> bool:
+    """Does a new opener still see our locked file? Windows prevents unlinking an open lock."""
+    if os.name == "nt":
+        return True
     try:
         return os.path.samestat(os.fstat(fd), os.stat(path))
     except FileNotFoundError:
@@ -244,6 +247,41 @@ def durable_write_bytes(path: Path, data: bytes) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
+def keep_side_copy(path: Path, opened: os.stat_result, text: str, *, suffix: str) -> None:
+    """Keep *text*, read from *path* when its file was *opened*, beside it under *suffix*.
+
+    The copy belongs in the caller's own store, so a directory of another account, or a *path*
+    that is another account's link, gets none. Every step is relative to one directory descriptor:
+    the directory whose owner was checked is the one written to, and *path* must still be the
+    opened file there. The copy is a new file with at most the original's permissions, renamed
+    into place, so a link at its name is replaced and the link's target stays as it was.
+    """
+    target = path.with_suffix(suffix)
+    if not hasattr(os, "geteuid"):  # Windows: no numeric owners or directory descriptors
+        target.write_text(text, encoding="utf-8")
+        return
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        caller = os.geteuid()
+        entry = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+        if (os.fstat(directory).st_uid != caller
+                or (stat.S_ISLNK(entry.st_mode) and entry.st_uid != caller)
+                or not os.path.samestat(opened, os.stat(path.name, dir_fd=directory))):
+            return
+        temporary = f".publish-{os.urandom(4).hex()}"  # the scratch name pm/uninstall.py recognizes
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                     opened.st_mode & 0o666, dir_fd=directory)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(text)
+            os.replace(temporary, target.name, src_dir_fd=directory, dst_dir_fd=directory)
+        finally:
+            with suppress(FileNotFoundError):
+                os.unlink(temporary, dir_fd=directory)
+    finally:
+        os.close(directory)
+
+
 def inherit_parent_acl(path: Path, *, staging: bool = False) -> bool:
     """Windows: give a tree just moved into place the access rules of its new parent.
 
@@ -278,9 +316,55 @@ def inherit_parent_acl(path: Path, *, staging: bool = False) -> bool:
     return api.set_dacl(path, [_allow_ace(user, mask)]) if mask else True
 
 
+def denies_standard_user(path: Path) -> bool:
+    """Windows: whether *path*'s own access rules stop this user's non-elevated processes from reading
+    and running the file, or listing and entering the folder. False off Windows and whenever the
+    kernel cannot be asked."""
+    if os.name != "nt":
+        return False
+    api = _AclApi()
+    token = api.standard_user_token()
+    if token is None:
+        return False
+    try:
+        descriptor = api._descriptor(path)
+        needed = _FOLDER_LIST_ENTER if path.is_dir() else _FILE_READ_EXECUTE
+        granted = None if descriptor is None else api._check(descriptor, token, needed)
+        return granted is not None and granted & needed != needed
+    finally:
+        api.kernel32.CloseHandle(token)
+
+
+def let_user_run(path: Path, folder: Path) -> bool:
+    """Windows: let this user's non-elevated processes read and run the file *path*.
+
+    For a file still in its private staging folder, about to be moved into *folder*: there this
+    process may always change its rules, which *folder*'s own entries need not allow. Adds one entry
+    for the user, never with write access; it includes delete when they have that on *folder*, so
+    that a later non-elevated update can replace the file. Adds none when *folder* shuts them out.
+    Never raises; returns whether the entry was added, always False off Windows.
+    """
+    if os.name != "nt":
+        return False
+    api = _AclApi()
+    user, token = api.token_user_sid(), api.standard_user_token()
+    if token is None:
+        return False
+    try:
+        descriptor = api._descriptor(folder)
+        mask = None if descriptor is None else api._check(descriptor, token, _MAXIMUM_ALLOWED)
+    finally:
+        api.kernel32.CloseHandle(token)
+    if user is None or mask is None or mask & _FOLDER_LIST_ENTER != _FOLDER_LIST_ENTER:
+        return False
+    return api.set_dacl(path, [_allow_ace(user, _FILE_READ_EXECUTE | mask & _DELETE)])
+
+
 _ACCESS_ALLOWED = 0
 _OBJECT_INHERIT, _CONTAINER_INHERIT = 0x01, 0x02
 _FILE_READ_EXECUTE = 0x001200A9  # FILE_GENERIC_READ | FILE_GENERIC_EXECUTE
+_FOLDER_LIST_ENTER = 0x00000021  # FILE_LIST_DIRECTORY | FILE_TRAVERSE
+_DELETE = 0x00010000
 _MAXIMUM_ALLOWED = 0x02000000
 _FILE_ADD_ENTRIES = 0x00000006  # FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY
 _FILE_GENERIC_MAPPING = (0x00120089, 0x00120116, 0x001200A0, 0x001F01FF)  # read, write, execute, all
@@ -348,8 +432,9 @@ class _AclApi:
             self.kernel32.CloseHandle(token)
 
     def standard_user_token(self):
-        """An impersonation copy of this process's token with BUILTIN\\Administrators deny-only and
-        no privilege but SeChangeNotify: the user as their non-elevated processes run."""
+        """An impersonation token of the user as their non-elevated processes run: the one Windows
+        linked to this process when it was elevated, else a copy of its own token with
+        BUILTIN\\Administrators deny-only and no privilege but SeChangeNotify."""
         from ctypes import wintypes
 
         ctypes = self.ctypes
@@ -362,6 +447,9 @@ class _AclApi:
             return None
         admins, restricted, impersonation = ctypes.c_void_p(), wintypes.HANDLE(), wintypes.HANDLE()
         try:
+            # UAC also filters groups such as Domain Admins and Backup Operators; only this token knows which.
+            if linked := self._linked_limited_token(token):
+                return linked
             if not self.advapi.ConvertStringSidToSidW("S-1-5-32-544", ctypes.byref(admins)):
                 return None
             disable = (SidAndAttributes * 1)(SidAndAttributes(admins, 0))
@@ -377,6 +465,24 @@ class _AclApi:
                     self.kernel32.CloseHandle(handle)
             if admins:
                 self.kernel32.LocalFree(admins)
+
+    def _linked_limited_token(self, token):
+        """The non-elevated half of a UAC-split *token*; None when it is not the elevated half."""
+        from ctypes import wintypes
+
+        ctypes, size = self.ctypes, wintypes.DWORD()
+        kind, linked, impersonation = wintypes.DWORD(), wintypes.HANDLE(), wintypes.HANDLE()
+        if not self.advapi.GetTokenInformation(token, 18, ctypes.byref(kind), 4, ctypes.byref(size)):  # ElevationType
+            return None
+        if kind.value != 2 or not self.advapi.GetTokenInformation(  # TokenElevationTypeFull; TokenLinkedToken
+                token, 19, ctypes.byref(linked), ctypes.sizeof(linked), ctypes.byref(size)):
+            return None
+        try:
+            if not self.advapi.DuplicateToken(linked, 1, ctypes.byref(impersonation)):  # SecurityIdentification
+                return None
+            return impersonation
+        finally:
+            self.kernel32.CloseHandle(linked)
 
     def _descriptor(self, path: Path):
         """*path*'s owner, group and DACL as a self-relative descriptor buffer; None when unreadable."""

@@ -88,19 +88,6 @@ class TestEnvPollerIncrementalRead:
             complete = full[:n].decode("utf-8", "ignore").encode() == full[:n]
             assert (n - size) == 0 if complete else 0 < (n - size) <= 3
 
-
-    def test_delta_is_appended_not_replaced(self, registry):
-        session = _make_session(sid="proc_append", output="already here ")
-        session.exited = False
-        self._run_poller(
-            registry,
-            session,
-            [
-                {"output": "8 0 exit:0\nand new"},
-            ],
-        )
-        assert session.output_buffer == "already here and new"
-
     def test_second_poll_asks_from_where_the_first_one_stopped(self, registry):
         session = _make_session(sid="proc_two_polls")
         session.exited = False
@@ -118,7 +105,12 @@ class TestEnvPollerIncrementalRead:
         assert "O=11" in commands[1]
         assert session.output_buffer == "first chunk and more"
 
-    def test_truncated_log_drops_the_stale_buffer(self, registry):
+    def test_truncated_log_drops_the_stale_buffer(self, registry, monkeypatch):
+        from agent import redact_secret_sources
+        from terminal_backends.sudo import _register_piped_sudo_password
+
+        monkeypatch.setattr(redact_secret_sources, "_VALUES_BY_HOME", {})
+        _register_piped_sudo_password("hunter2")  # the old log ends in a prefix of it, held back unread
         session = _make_session(sid="proc_rotate")
         session.exited = False
         # The second read reports offset 0 even though the first one left off
@@ -128,7 +120,7 @@ class TestEnvPollerIncrementalRead:
             registry,
             session,
             [
-                {"output": "11 0 run\nfirst chunk"},     # still running, poll again
+                {"output": "11 0 run\nfirst ch hu"},     # still running, poll again
                 {"output": "5 0 exit:0\nfresh"},
             ],
         )

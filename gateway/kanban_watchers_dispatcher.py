@@ -160,6 +160,7 @@ def _live_caps(load_config) -> dict:
     except Exception as exc:  # health: allow BLE001 -- load_config can raise OSError/YAML/decode mid-write; the last good caps must keep serving
         raise _UntrustedCapRead(f"cannot load config: {exc}") from exc
     # Two reads: a save landing between them pairs one file's checks with another file's caps.
+    # The signature catches a save that changed the bytes or the timestamps.
     if before != after:
         raise _UntrustedCapRead("config.yaml changed during the read")
     if isinstance(cfg, FailedConfigRead) or isinstance(raw, FailedConfigRead):
@@ -170,6 +171,18 @@ def _live_caps(load_config) -> dict:
     # The loader ignores a bare ``kanban:`` (a file cut off mid-save), so check the file itself.
     if not isinstance(kanban_cfg, dict) or ("kanban" in raw and not isinstance(raw["kanban"], dict)):
         raise _UntrustedCapRead("the kanban section is not a mapping")
+    # A truncate-then-restore of the same bytes inside one coarse-clock tick leaves the signature
+    # unchanged, so the file the checks read must also vouch for the load: the loader never drops
+    # a cap the file sets, and a load that did came from the truncated file. A key the managed
+    # overlay sets (``null`` included) legitimately replaces the file's value, so it is exempt.
+    from hermes_cli.managed_scope import load_managed_config
+    managed_kanban = (load_managed_config() or {}).get("kanban")
+    managed_keys = managed_kanban.keys() if isinstance(managed_kanban, dict) else ()
+    raw_kanban = raw.get("kanban") or {}
+    dropped = [key for key in _LIVE_CAP_PARSERS if key not in managed_keys
+               and raw_kanban.get(key) is not None and kanban_cfg.get(key) is None]
+    if dropped:
+        raise _UntrustedCapRead(f"the load lost kanban.{dropped[0]} that config.yaml sets (a save interleaved it)")
     return {key: parse(kanban_cfg.get(key)) for key, parse in _LIVE_CAP_PARSERS.items()}
 
 
@@ -275,7 +288,9 @@ class _KanbanDispatcher:
             # HERMES_KANBAN_DB every enumerated slug must resolve to the pinned
             # file, or the dispatcher reads per-slug DBs nobody writes.
             from hermes_cli import kanban_db as _kb
-            with _kb.pin_first_board_resolution():
+            # Same scope the auto-decompose tick installs: the hook fired by
+            # dispatch_once runs off-turn, where get_secret fails closed (#151126).
+            with _default_profile_secret_scope(), _kb.pin_first_board_resolution():
                 conn = _kbc().connect(board=slug)
                 return _kbd().dispatch_once(conn, board=slug, **kwargs)
         except Exception as exc:
@@ -336,6 +351,7 @@ class _KanbanDispatcher:
         """
         try:
             from hermes_cli import kanban_decompose as _decomp
+            from hermes_cli.kanban_triage import retry as _retry
             from hermes_cli.kanban_db import scoped_current_board
         except Exception as exc:  # pragma: no cover
             logger.warning("kanban auto-decompose: import failed (%s); skipping", exc)
@@ -352,7 +368,7 @@ class _KanbanDispatcher:
                 # and spawned subprocess that names no board would resolve this one instead.
                 with scoped_current_board(slug):
                     try:
-                        triage_ids = _decomp.list_triage_ids()
+                        triage_ids = _retry.without_deferred(_decomp.list_triage_ids())
                     except Exception as exc:
                         logger.debug("kanban auto-decompose: list_triage_ids failed on board %s (%s)", slug, exc)
                         triage_ids = []
@@ -365,21 +381,37 @@ class _KanbanDispatcher:
 
     @staticmethod
     def _decompose_one(_decomp: Any, slug: str, tid: str) -> int:
-        """Decompose one triage task; returns 1 on success, 0 otherwise."""
+        """Decompose one triage task; returns 1 on success, 0 otherwise. A failed card waits before a
+        later tick may bill it again."""
         try:
             outcome = _decomp.decompose_task(tid, author="auto-decomposer")
         except Exception:
             logger.exception("kanban auto-decompose: decompose_task crashed on %s", tid)
+            _defer_failed_card(slug, tid, "decomposer crashed")
             return 0
         if not outcome.ok:
-            # Common no-op reasons (no aux client) must not spam logs every tick.
-            logger.debug("kanban auto-decompose [%s]: %s skipped: %s", slug, tid, outcome.reason)
+            _defer_failed_card(slug, tid, outcome.reason, retry=not outcome.has_graph)
             return 0
         if outcome.fanout and outcome.child_ids:
             logger.info("kanban auto-decompose [%s]: %s → %d children", slug, tid, len(outcome.child_ids))
         else:
             logger.info("kanban auto-decompose [%s]: %s → single task (no fanout)", slug, tid)
         return 1
+
+
+def _defer_failed_card(slug: str, tid: str, reason: str, *, retry: bool = True) -> None:
+    """Record the failure on the card and say when it is tried again."""
+    from hermes_cli.kanban_triage import retry as _retry
+    try:
+        failure = _retry.record_failure(tid, reason, retry=retry)
+    except sqlite3.Error:
+        logger.exception("kanban auto-decompose [%s]: could not record the failure of %s", slug, tid)
+        return
+    if failure is None:  # left triage meanwhile
+        return
+    wait = f"next try in {int(failure['retry_at'] - time.time())}s" if retry else "waiting for the card to change"
+    logger.warning("kanban auto-decompose [%s]: %s failed (attempt %d): %s; %s",
+                   slug, tid, failure["attempt"], reason, wait)
 
 
 @contextlib.contextmanager
@@ -389,14 +421,18 @@ def _default_profile_secret_scope():
     The tick runs via ``_to_thread_process_service`` in a fresh context, so no
     per-turn scope exists and ``get_secret`` fails closed. The decomposer's aux
     LLM reads ``auxiliary.*`` from ``get_hermes_home()``, so its credentials come
-    from that same home. No-op for single-profile gateways.
+    from that same home. A single-profile tick binds nothing (process-env reads
+    as always) but enters as a ``launch_body``: if a second profile switches the
+    gateway to fail-closed mid-tick, its reads resolve the launch profile's keys
+    instead of raising ``UnscopedSecretError``.
     """
     from agent.secret_scope import is_multiplex_active, reset_secret_scope, set_secret_scope
     from hermes_constants import get_hermes_home
-    from tui_gateway.launch_profile_policy import owner_secret_scope
+    from tui_gateway.launch_profile_policy import launch_body, owner_secret_scope
 
     if not is_multiplex_active():
-        yield
+        with launch_body():
+            yield
         return
     token = set_secret_scope(owner_secret_scope(Path(get_hermes_home())), profile_home=str(get_hermes_home()))
     try:

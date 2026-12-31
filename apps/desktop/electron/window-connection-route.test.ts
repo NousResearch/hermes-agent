@@ -5,27 +5,13 @@ import { test } from 'vitest'
 import { resolveDesktopConnectionRequest } from './desktop-profile'
 import {
   appliedPrimaryWindowRoute,
+  moveRenamedWindows,
   normalizeWindowConnectionRoute,
   registrySshPoolScopeByConnectionId,
   registrySshScopeForWindowRoute,
-  WindowConnectionRouteRegistry,
-  windowRouteVersionScope
+  renamedWindowRoute,
+  WindowConnectionRouteRegistry
 } from './window-connection-route'
-
-test('normalizes an exact registry-scoped connection and profile', () => {
-  assert.deepEqual(
-    normalizeWindowConnectionRoute({
-      connectionId: 'source-b',
-      profile: 'research',
-      registryScoped: true
-    }),
-    {
-      connectionId: 'source-b',
-      profile: 'research',
-      registryScoped: true
-    }
-  )
-})
 
 test('keeps legacy/profile-only routes distinct from registry identities', () => {
   assert.deepEqual(normalizeWindowConnectionRoute({ profile: 'work' }), {
@@ -47,21 +33,6 @@ test('preserves a registry connection when no profile is selected', () => {
       registryScoped: true
     }
   )
-})
-
-test('isolates active routes by webContents id', () => {
-  const routes = new WindowConnectionRouteRegistry()
-
-  routes.set(11, { connectionId: 'source-a', profile: 'default', registryScoped: true })
-  routes.set(22, { connectionId: 'source-b', profile: 'worker', registryScoped: true })
-
-  assert.equal(routes.get(11)?.connectionId, 'source-a')
-  assert.equal(routes.get(22)?.connectionId, 'source-b')
-
-  routes.delete(11)
-
-  assert.equal(routes.get(11), null)
-  assert.equal(routes.get(22)?.connectionId, 'source-b')
 })
 
 test('invalid publications clear only the sender route', () => {
@@ -205,26 +176,38 @@ test('falls back to the canonical profile when the applied window had no route t
   })
 })
 
-test('about-panel version scope follows the window route, not the primary', () => {
-  assert.deepEqual(windowRouteVersionScope({ connectionId: 'remote-a', profile: 'work', registryScoped: true }), {
-    connectionId: 'remote-a',
-    profile: 'work'
-  })
-  // Legacy/profile-only route: profile only, no registry pin.
-  assert.deepEqual(windowRouteVersionScope({ connectionId: 'x', profile: 'work', registryScoped: false }), {
-    profile: 'work'
-  })
-  // No recorded route: unscoped (primary), same as before.
-  assert.deepEqual(windowRouteVersionScope(null), {})
+test('a renamed agent moves the windows on it, and none on another machine or agent', () => {
+  const rename = { newName: 'analyst', oldName: 'worker' }
+  const on = (connectionId: null | string, profile = 'worker') => ({ connectionId, profile, registryScoped: false })
+
+  assert.equal(renamedWindowRoute(on('local'), 'local', rename, 'local')?.profile, 'analyst')
+  assert.equal(renamedWindowRoute(on(null), 'local', rename, 'local')?.profile, 'analyst')
+  assert.equal(renamedWindowRoute(on('studio'), 'studio', rename, null)?.profile, 'analyst')
+  assert.equal(renamedWindowRoute(on('studio'), 'local', rename, null), null)
+  assert.equal(renamedWindowRoute(on(null), 'local', rename, null), null, 'a route without an id is the remote primary')
+  assert.equal(renamedWindowRoute(on('local', 'nora'), 'local', rename, 'local'), null)
+  assert.equal(renamedWindowRoute(null, 'local', rename, 'local'), null)
 })
 
-test('about-panel scope uses the focused window route and falls back to the primary', () => {
-  const routes = new WindowConnectionRouteRegistry()
-  routes.set(7, { connectionId: 'remote-a', profile: 'work', registryScoped: true })
-  const window = (id: number, destroyed = false) => ({ isDestroyed: () => destroyed, webContents: { id } })
+test('a rename re-points every window on the agent and tells all but the renaming one', () => {
+  const run = (connectionId: null | string) => {
+    const log: string[] = []
+    const routes = new WindowConnectionRouteRegistry()
+    routes.set(1, { connectionId: 'local', profile: 'worker' })
+    routes.set(2, { profile: 'worker' })
+    routes.set(3, { connectionId: 'studio', profile: 'worker' })
+    moveRenamedWindows(connectionId, { newName: 'analyst', oldName: 'worker' }, {
+      reconnectPrimary: () => log.push('reconnect'),
+      record: (window, route) => routes.set(window.id, route),
+      routes,
+      source: { id: 1 },
+      unscoped: connectionId === null ? null : 'local',
+      windows: [1, 2, 3].map(id => ({ id, send: () => log.push(`told ${id}`) }))
+    })
 
-  assert.deepEqual(routes.versionScopeFor(window(7)), { connectionId: 'remote-a', profile: 'work' })
-  assert.deepEqual(routes.versionScopeFor(window(7, true)), {})
-  assert.deepEqual(routes.versionScopeFor(window(8)), {})
-  assert.deepEqual(routes.versionScopeFor(null), {})
+    return { log, profiles: [1, 2, 3].map(id => routes.get(id)?.profile) }
+  }
+
+  assert.deepEqual(run('local'), { log: ['told 2', 'told 3'], profiles: ['analyst', 'analyst', 'worker'] })
+  assert.deepEqual(run(null), { log: ['reconnect'], profiles: ['worker', 'analyst', 'worker'] })
 })

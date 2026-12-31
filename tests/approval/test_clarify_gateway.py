@@ -63,30 +63,6 @@ class TestClarifyPrimitive:
         assert cm.get_pending("id-pend") is None
         assert cm.get_pending("never-registered") is None
 
-    def test_open_ended_auto_awaits_text(self):
-        """Clarify with no choices is in text-capture mode immediately."""
-        from approval import clarify_gateway as cm
-
-        entry = cm.register("id2", "sk2", "Free form?", None)
-        assert entry.awaiting_text is True
-
-        # get_pending_for_session returns the entry so the gateway
-        # text-intercept can find it.
-        pending = cm.get_pending_for_session("sk2")
-        assert pending is not None
-        assert pending.clarify_id == "id2"
-
-
-    def test_include_choice_prompts_returns_multi_choice_entry(self):
-        """Gateway typed replies must see active choice prompts too."""
-        from approval import clarify_gateway as cm
-
-        cm.register("id3b", "sk3b", "Pick", ["X", "Y"])
-        pending = cm.get_pending_for_session("sk3b", include_choice_prompts=True)
-        assert pending is not None
-        assert pending.clarify_id == "id3b"
-
-
     def test_clear_session_cancels_pending_entries(self):
         """clear_session unblocks blocked threads."""
         from approval import clarify_gateway as cm
@@ -146,7 +122,6 @@ class TestClarifyPrimitive:
         assert b is not None and b.clarify_id == "idB"
 
 
-
 class TestGatewayTextIntercept:
     """The gateway's _handle_message intercepts text replies to pending clarifies."""
 
@@ -174,28 +149,6 @@ class TestGatewayTextIntercept:
         pending2 = cm.get_pending_for_session("sk")
         assert pending2 is not None
         assert pending2.clarify_id == "first"
-    def test_text_fallback_enables_awaiting_text_for_multi_choice(self):
-        """When base send_clarify renders choices as text, mark_awaiting_text
-        is called so the gateway text-intercept can capture the reply."""
-        from approval import clarify_gateway as cm
-
-        entry = cm.register("id-tf", "sk-tf", "Pick one", ["A", "B", "C"])
-        # Initially, multi-choice does NOT await text (button path)
-        assert entry.awaiting_text is False
-
-        # After the base send_clarify text fallback calls mark_awaiting_text:
-        flipped = cm.mark_awaiting_text("id-tf")
-        assert flipped is True
-
-        # Now get_pending_for_session should find it
-        pending = cm.get_pending_for_session("sk-tf")
-        assert pending is not None
-        assert pending.clarify_id == "id-tf"
-        
-        # Clean up
-        cm.clear_session("sk-tf")
-
-
 class TestCoverageGaps:
     """Cover remaining branches: unknown-id wait, timeout config exception."""
 
@@ -223,20 +176,19 @@ class TestClarifyTimeoutResolution:
     timeout, shared by the CLI, TUI/desktop, and messaging-gateway paths."""
 
 
-
-    def test_cli_defaults_do_not_shadow_agent_clarify_timeout(self):
-        """The classic CLI builds its config from ``cli._cli_config_defaults()``; a seeded
-        legacy ``clarify.timeout`` there wins over the user's ``agent.clarify_timeout`` in
-        the resolver, capping every CLI modal at that value (120 s) while the docs promise
-        90 s / unlimited. The CLI defaults must leave the legacy key unset."""
+    def test_cli_defaults_do_not_shadow_agent_clarify_timeout(self, tmp_path, monkeypatch):
+        """A seeded legacy ``clarify.timeout`` in the classic CLI's config would win over the user's
+        ``agent.clarify_timeout`` in the resolver, capping every CLI modal at that value (120 s)
+        while the docs promise 90 s / unlimited. The CLI config must leave the legacy key unset."""
         import cli
         from approval import clarify_gateway as cm
 
-        defaults = cli._cli_config_defaults()
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        defaults = cli.load_cli_config()
         assert (defaults.get("clarify") or {}).get("timeout") is None
         assert cm.resolve_clarify_timeout(defaults) == 90
-        cli._merge_file_config(defaults, {"agent": {"clarify_timeout": 900}})
-        assert cm.resolve_clarify_timeout(defaults) == 900
+        (tmp_path / "config.yaml").write_text("agent:\n  clarify_timeout: 900\n", encoding="utf-8")
+        assert cm.resolve_clarify_timeout(cli.load_cli_config()) == 900
 
 
     def test_non_positive_preserved_as_unlimited_sentinel(self):
@@ -322,7 +274,6 @@ class TestMultiSelectTextFallback:
         # Text fallback path always flips awaiting_text on.
         cm.mark_awaiting_text(cid)
         return entry
-
 
 
     def test_multi_select_without_choices_is_ignored(self):

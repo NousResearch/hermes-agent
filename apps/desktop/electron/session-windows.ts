@@ -46,6 +46,10 @@ const SESSION_WINDOW_MIN_HEIGHT = 620
 // window while its transcript is streaming. Explicit user actions still call
 // the main-process window focus paths (session re-open, notification/deep-link,
 // app activation), preserving intentional raises without background focus theft.
+//
+// `v8CacheOptions: 'bypassHeatCheck'` stores compiled script on the first launch of a
+// build instead of the second, so the launch after an update is already the fast one
+// (see script-cache.ts, which turns the store on).
 function chatWindowWebPreferences(preloadPath: string) {
   return {
     preload: preloadPath,
@@ -55,7 +59,8 @@ function chatWindowWebPreferences(preloadPath: string) {
     nodeIntegration: false,
     devTools: true,
     autoplayPolicy: 'no-user-gesture-required' as const,
-    focusOnNavigation: false
+    focusOnNavigation: false,
+    v8CacheOptions: 'bypassHeatCheck' as const
   }
 }
 
@@ -113,7 +118,7 @@ function buildInstanceWindowUrl({
     return `${base}/${query}`
   }
 
-  return `${pathToFileURL(rendererIndexPath).toString()}${query}`
+  return `${pathToFileURL(rendererIndexPath ?? '').toString()}${query}`
 }
 
 // Full "instance" windows (⌘⇧N / the "New Window" command) open a complete app

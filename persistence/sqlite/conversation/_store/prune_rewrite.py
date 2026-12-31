@@ -35,7 +35,7 @@ def rewritten_held_row_ids(holder: StoreHolder, session_id: str, held: list[dict
     covering every owned column including assistant ``tool_calls`` arguments. Absent or inactive
     rows are NOT reported — that is the activity check's job and it has its own fallback rules.
     Every model-transcript role is compared (user/assistant/tool): the callers gate the FULL
-    writer (``archive_and_compact`` via the prune fallback and micro-compaction), which re-inserts
+    writer (``archive_and_compact`` via the prune fallback), which re-inserts
     held rows of those roles verbatim — a concurrently rewritten user row (``set_user_message_content``,
     the repair batch's in-place rewrite) is as much a lost race as a rewritten tool result (#124102).
     Bookkeeping roles (``session_meta``/``system``) never reach the model-facing list and stay excluded.
@@ -212,7 +212,7 @@ def rewrite_pruned_rows(holder: StoreHolder, session_id: str, changes: list[tupl
         patch = model_config_patch is not None
         patched_model_config = _merge_model_config_json(holder,
             conn, session_id, model_config_patch, on_missing="raise") if patch else None
-        updates: list[tuple[int, list[str], list[Any], Any, Any]] = []
+        updates: list[tuple[int, list[str], list[Any], Any, int, dict[str, Any]]] = []
         for original, replacement in changes:
             row = _resolve(conn, original)
             role, timestamp = row["role"], row["timestamp"]
@@ -222,7 +222,7 @@ def rewrite_pruned_rows(holder: StoreHolder, session_id: str, changes: list[tupl
                 original.get("tool_calls")), timestamp, keep_reasoning=role == "assistant")
             after = _message_row_params(holder, session_id, role, replacement, _parse_tool_calls(
                 replacement.get("tool_calls")), timestamp, keep_reasoning=role == "assistant")
-            changed = [column for column, old, new in zip(_MESSAGE_ROW_COLUMNS, before, after)
+            changed: list[str] = [column for column, old, new in zip(_MESSAGE_ROW_COLUMNS, before, after)
                        if old != new and column not in _PRUNE_FIXED_COLUMNS]
             if changed:
                 updates.append((int(row["id"]), changed, [
@@ -251,7 +251,7 @@ def rewrite_pruned_rows(holder: StoreHolder, session_id: str, changes: list[tupl
                               for peer_id, peer_order in peers])
             live = conn.execute(
                 "SELECT role, content, timestamp, tool_call_id, tool_calls, tool_name, display_kind, "
-                "display_metadata FROM messages WHERE id = ?", (row_id,)).fetchone()
+                "display_metadata, api_content FROM messages WHERE id = ?", (row_id,)).fetchone()
             conn.execute("UPDATE messages SET display_identity = ?, display_order = ? WHERE id = ?",
                          (_display_identity(_display_dedupe_key(holder, live)), order, row_id))
             # Stamp the replacement with the stored row's new CAS digest (read back, not the bind values):

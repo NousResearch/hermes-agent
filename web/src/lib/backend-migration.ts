@@ -61,7 +61,8 @@ export interface BackendMigrationPlan {
     pid: number | null;
     was_active: boolean;
   } | null;
-  keep_webapp_address: boolean;
+  /** Older plans may include this field. The server chooses the address. */
+  keep_webapp_address?: boolean;
   copy_env_keys: string[];
   generate_secret: boolean;
   public_url: string | null;
@@ -97,8 +98,6 @@ export interface BackendMigrationPlanResponse {
 }
 
 export interface ApplyFlags {
-  address?: string;
-  keep_webapp_address?: boolean;
   force_interrupt?: boolean;
   expect?: string;
 }
@@ -199,14 +198,11 @@ function publicHost(url: string | null): string | null {
   }
 }
 
-/** How a browser gets in afterwards, decided from the address the web app will serve and never from the
- *  older server's sign-in state: `stays` when the web app keeps its own address (it opens there the way it
- *  does today), `launch` when it takes a local-only address (it then opens only through the one-use link
- *  `hermes webapp` gives), `signIn` when that address asks for sign-in, `unknown` for a plan with no address. */
+/** A local-only address needs a one-use launch link. The Webapp's address and public URL decide
+ *  this, not the old server's sign-in state. */
 export function accessAfterMove(
   plan: BackendMigrationPlan | null | undefined,
-): "launch" | "signIn" | "stays" | "unknown" {
-  if (plan?.keep_webapp_address) return "stays";
+): "launch" | "signIn" | "unknown" {
   if (!plan?.new_address) return "unknown";
   const host = plan.new_address.slice(0, plan.new_address.lastIndexOf(":"));
   const url = publicHost(plan.public_url);
@@ -224,30 +220,19 @@ export function impactLines(
   // An address the engine could not read is null: never printed, never guessed.
   const at = plan.new_address ? ` ${plan.new_address}` : " its address";
   lines.push(
-    plan.keep_webapp_address
-      ? `The older server is switched off; the web app stays${plan.new_address ? ` at ${plan.new_address}` : " where it is"}.`
-      : same
-        ? `Hermes itself takes over the same address (${plan.old_address}); nothing becomes reachable from anywhere new.`
-        : `Hermes itself takes over${at}.`,
+    same
+      ? `Hermes itself takes over the same address (${plan.old_address}); nothing becomes reachable from anywhere new.`
+      : `Hermes itself takes over${at}.`,
+    `${plan.new_address ?? plan.old_address ?? "This address"} then serves the Hermes web app (the browser version of Hermes Desktop), `
+      + `not this dashboard: ${PAGES} are not served there.`,
   );
-  lines.push(
-    plan.keep_webapp_address
-      ? same
-        ? `The web app stays on ${plan.new_address} and ${PAGES} are not served there.`
-        : `This dashboard's address stops answering: ${PAGES} are not served at the web app's address either.`
-      : `${plan.old_address ?? "This address"} then serves the Hermes web app (the browser version of Hermes Desktop), `
-        + `not this dashboard: ${PAGES} are not served there.`,
-  );
-  const access = accessAfterMove(plan);
-  if (access === "stays") {
-    lines.push("The web app opens at its address the way it does today.");
-  } else if (access === "launch") {
+  if (accessAfterMove(plan) === "launch") {
     lines.push(
       "No sign-in is set up on this loopback address, so typing or reloading it does not open the web app: "
       + `run ${webappCommand(profile, commands)} on this computer, which opens it through a one-use link.`,
     );
   } else if (plan.auth_before?.auth_required) {
-    lines.push("The same username and password keep working. Everyone signs in once more afterwards.");
+    lines.push("Your current sign-in method keeps working. Everyone signs in once more afterwards.");
   } else {
     lines.push("Everyone signs in once more afterwards.");
   }
@@ -552,6 +537,6 @@ export const backendMigrationApi = {
   /** `force_interrupt`: the read-only plan past a turn-activity blocker (a by-hand plan then lists its steps). */
   plan: (flags?: { force_interrupt?: boolean }) =>
     call<BackendMigrationPlanResponse>("GET", flags?.force_interrupt ? "/plan?force_interrupt=true" : "/plan"),
-  apply: (flags: ApplyFlags) => call<Started | Refusal>("POST", "/apply", flags),
+  apply: ({ expect, force_interrupt }: ApplyFlags) => call<Started | Refusal>("POST", "/apply", { expect, force_interrupt }),
   status: readStatus,
 };

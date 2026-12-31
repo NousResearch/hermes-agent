@@ -28,7 +28,7 @@ export function useFrameStore<T>(
   const [value, setValue] = useState<T>(() => store.get())
   const frame = useRef<number | null>(null)
 
-  // eslint-disable-next-line no-restricted-syntax -- a frame id, not an atom mirror
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- a frame id, not an atom mirror
   useEffect(() => {
     const schedule = () => {
       const next = store.get()
@@ -79,7 +79,7 @@ const consoleLevelLabel: Record<number, string> = {
 const consoleLevelClass: Record<number, string> = {
   0: 'text-foreground',
   1: 'text-sky-700 dark:text-sky-300',
-  2: 'text-amber-700 dark:text-amber-300',
+  2: 'text-ds-warning',
   3: 'text-destructive'
 }
 

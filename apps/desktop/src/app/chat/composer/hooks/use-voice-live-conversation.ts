@@ -1196,7 +1196,7 @@ export function useVoiceLiveConversation({
                 }
               },
               error => {
-                notifyError(error, voiceCopy.liveDelegationFailed)
+                notifyError(error, voiceCopy.liveDelegationFailed, { durationMs: 0 })
 
                 if (stillOwns(session, entry)) {
                   leave()
@@ -1250,7 +1250,7 @@ export function useVoiceLiveConversation({
               own.admission = activeAdmissionRef.current ?? undefined
             }
           }, error => {
-            notifyError(error, voiceCopy.liveDelegationFailed)
+            notifyError(error, voiceCopy.liveDelegationFailed, { durationMs: 0 })
 
             if (stillOwns(session, own)) {
               session.speak(delegationId, 'Sorry, I could not reach Hermes for that request.')

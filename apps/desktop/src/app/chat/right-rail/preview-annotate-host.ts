@@ -151,7 +151,12 @@ export async function waitAnnotateEvent(guest: PreviewAnnotateGuest): Promise<An
     window.__hermesAnnotate ? window.__hermesAnnotate.wait() : ({ type: 'end' })
   `)) as (AnnotatePageEvent & { rect?: unknown }) | null
 
-  if (event?.type === 'pick-element' || event?.type === 'pick-area' || event?.type === 'reposition') {
+  if (
+    event?.type === 'pick-element' ||
+    event?.type === 'pick-area' ||
+    event?.type === 'reposition' ||
+    event?.type === 'open-pin'
+  ) {
     return isPlace(event.rect) ? event : { type: 'lost' }
   }
 

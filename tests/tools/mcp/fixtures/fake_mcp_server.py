@@ -160,7 +160,9 @@ class HttpFaultConfig:
     require_bearer: str | None = None
     echo_auth_in_401: bool = False
     resource_metadata_url: str | None = None
+    challenge_scope: str | None = None  # the scope the 401 asks for
     fail_next_tool_call_with_404: bool = False
+    well_known: dict[str, dict[str, Any]] = field(default_factory=dict)  # name -> document, served without auth
     fail_next_tool_call_with_status: int | None = None
     fail_all_tool_calls_with_401: bool = False
     write_item_needs_scope: str | None = None
@@ -367,6 +369,22 @@ class _FaultASGIWrapper:
             return True
         return False
 
+    async def _serve_document(self, path: str, send: Any) -> bool:
+        """Answers that need neither a token nor the MCP app."""
+        if document := self._state.well_known.get(path.removeprefix("/.well-known/")):
+            await self._send_json(send, 200, document)
+            return True
+        if self._state.serve_html_landing:
+            html = b"<!doctype html><html><body>not an mcp server</body></html>"
+            await send({
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [(b"content-type", b"text/html; charset=utf-8"), (b"content-length", str(len(html)).encode("ascii"))],
+            })
+            await send({"type": "http.response.body", "body": html})
+            return True
+        return False
+
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope["type"] != "http":
             await self._inner(scope, receive, send)
@@ -379,14 +397,7 @@ class _FaultASGIWrapper:
         if auth := headers.get("authorization"):
             self._state.auth_headers_seen.append(auth)
 
-        if self._state.serve_html_landing:
-            html = b"<!doctype html><html><body>not an mcp server</body></html>"
-            await send({
-                "type": "http.response.start",
-                "status": 200,
-                "headers": [(b"content-type", b"text/html; charset=utf-8"), (b"content-length", str(len(html)).encode("ascii"))],
-            })
-            await send({"type": "http.response.body", "body": html})
+        if await self._serve_document(scope.get("path", ""), send):
             return
 
         if self._state.redirect_to_url:
@@ -405,9 +416,8 @@ class _FaultASGIWrapper:
                         self._state._stale_401_all_arrived.set()
                     if self._state._stale_401_release is not None:
                         await asyncio.to_thread(self._state._stale_401_release.wait, 10.0)
-            www_auth = 'Bearer realm="fake-mcp"'
-            if self._state.resource_metadata_url:
-                www_auth += f', resource_metadata="{self._state.resource_metadata_url}"'
+            hints = {"resource_metadata": self._state.resource_metadata_url, "scope": self._state.challenge_scope}
+            www_auth = ", ".join(['Bearer realm="fake-mcp"', *(f'{k}="{v}"' for k, v in hints.items() if v)])
             body: dict[str, Any] = {"error": "unauthorized"}
             if self._state.echo_auth_in_401:
                 body["detail"] = f"rejected Authorization: {headers.get('authorization', '')}"

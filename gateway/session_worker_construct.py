@@ -192,8 +192,11 @@ def route_runtime(policy, frozen, model, key, *, fallback=True, backups=None):
     )
     from hermes_cli.runtime_provider_custom import _model_cfg_key_env_for, _resolve_named_custom_runtime
     from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER
-    from gateway.session_policy import KEYLESS, TYPED_ENDPOINT, typed_base_url
+    from gateway.session_policy import ALIAS_KEY, KEYLESS, SESSION_PINS, TYPED_ENDPOINT, typed_base_url
     block = frozen.get('model') or {}
+    if key is None and (frozen.get(SESSION_PINS) or {}).get(ALIAS_KEY):
+        from hermes_cli.model_switch import DirectAlias, direct_alias_api_key
+        key = direct_alias_api_key(DirectAlias(model, '', '', block.get('api_key') or '', block.get('key_env') or '')) or None
     provider = block.get('provider')
     request = json.loads(policy.request_json)
     launch_url = request.get('base_url')
@@ -304,12 +307,12 @@ def routing_agent_kwargs(config, model, provider, base_url):
     ``provider_routing`` / ``openrouter.min_coding_score`` / ``agent.service_tier``, a static fast
     tier's request overrides), from a managed worker's frozen session config."""
     from agent.fast_mode import STATIC_TIERS, parse_service_tier
+    from hermes_cli.config import cfg_get
     from hermes_cli.models import resolve_fast_mode_overrides
     pr = config.get('provider_routing') or {}
-    score = (config.get('openrouter') or {}).get('min_coding_score')
     tier = parse_service_tier((config.get('agent') or {}).get('service_tier', ''))
     overrides = resolve_fast_mode_overrides(model, provider=provider, base_url=base_url, tier=tier) if tier in STATIC_TIERS else None
     return {'providers_allowed': pr.get('only'), 'providers_ignored': pr.get('ignore'), 'providers_order': pr.get('order'),
             'provider_sort': pr.get('sort'), 'provider_require_parameters': pr.get('require_parameters', False),
             'provider_data_collection': pr.get('data_collection'), 'service_tier': tier, 'request_overrides': overrides,
-            'openrouter_min_coding_score': score if isinstance(score, (int, float)) and 0 <= score <= 1 else None}
+            'openrouter_min_coding_score': cfg_get(config, 'openrouter', 'min_coding_score')}

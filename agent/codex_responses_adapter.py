@@ -16,6 +16,7 @@ from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Ty
 
 from agent.message_sanitization import coerce_tool_name
 from agent.prompt_builder import DEFAULT_AGENT_IDENTITY
+from agent.stream_ending import REASONING_DEADLINE_EXCEEDED, StreamEndKind, responses_stream_ending
 from agent.turn_tool_validation import fallback_call_id
 from hermes_cli.route_identity import normalize_route_base_url
 from session_rules.checkpoints import has_compaction_checkpoint, is_usable_checkpoint
@@ -251,9 +252,6 @@ _TIMING_ITEM_FIELDS: dict[str, tuple[str, ...]] = {
     "clock_call_output": ("id", "call_id", "output", "status"),
 }
 _TIMING_ITEM_TYPES = frozenset(_TIMING_ITEM_FIELDS)
-# ``incomplete_details.reason`` when the Persistent cutoff passed before the model's next step. Repeating
-# ``deadline: "24h"`` does not renew it, so the turn must end instead of continuing.
-REASONING_DEADLINE_EXCEEDED = "reasoning_deadline_exceeded"
 
 
 def is_persistent_reasoning_request(api_kwargs: Any) -> bool:
@@ -1784,10 +1782,11 @@ def _normalize_codex_response(
     ``issuer_kind`` / ``issuer_model`` are stamped onto captured reasoning items for provenance replay drops.
     ``recover_leaked_tool_call=False`` is for callers with no continuation (aux): tool-call-shaped text is
     then kept as ordinary content and judged by the same phase/completion gates as any other answer."""
-    response_status = _lower_or_none(getattr(response, "status", None))
-    incomplete_reason = str(_field(getattr(response, "incomplete_details", None), "reason", "") or "").strip().lower()
-    response_incomplete_content_filter = response_status == "incomplete" and incomplete_reason == "content_filter"
-    deadline_exceeded = response_status == "incomplete" and incomplete_reason == REASONING_DEADLINE_EXCEEDED
+    ending = responses_stream_ending(response)
+    response_status = ending.status
+    response_incomplete_content_filter = ending.kind is StreamEndKind.CONTENT_FILTER
+    # Repeating ``deadline: "24h"`` does not renew a passed Persistent cutoff: the turn ends instead.
+    deadline_exceeded = ending.kind is StreamEndKind.DEADLINE_EXCEEDED
     output = getattr(response, "output", None)
     if not isinstance(output, list) or not output:
         # Codex can deliver the whole answer via stream events with an empty output.
@@ -1804,8 +1803,8 @@ def _normalize_codex_response(
         response.output = output = [
             SimpleNamespace(type="message", role="assistant", status="completed", content=content),
         ]
-    if response_status in {"failed", "cancelled"}:
-        raise RuntimeError(_format_responses_error(getattr(response, "error", None), response_status))
+    if ending.kind in (StreamEndKind.FAILED, StreamEndKind.CANCELLED):
+        raise RuntimeError(_format_responses_error(getattr(response, "error", None), ending.kind.value))
     scan = _OutputScan(response_status)
     scan.scan(output, issuer_kind, issuer_model)
     tool_calls, reasoning_parts = scan.tool_calls, scan.reasoning_parts

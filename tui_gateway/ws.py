@@ -827,7 +827,9 @@ class _WSDispatchLanes:
         # A session list writes nothing; one by title may restore the chat it finds.
         reads = "title" not in params if method == "session.list" else (
             self._concurrent_read(req, method) and self._runs_beside(req, method))
-        holds = {sid} if harmless else {sid, None} if reads else {sid, None, _WS_CHANGES}
+        # What a client polls of a chat whose pick is running waits for it, and must not hold the others meanwhile.
+        own = harmless or (reads and sid and self._picking(sid))
+        holds = {sid} if own else {sid, None} if reads else {sid, None, _WS_CHANGES}
         if sid and not reads and _changes_controls(req, method, params):
             holds.add(controls)
         waits = {self.last[key] for key in holds | {_WS_CHANGES} if key in self.last}
@@ -840,6 +842,11 @@ class _WSDispatchLanes:
                 return waits - newest | open_waits, holds - {sid}
         # A manual compress and what queues behind it hold only their own chat: the summary takes minutes.
         return waits, holds & {sid, controls} if summary or _starts_compress(req) else holds
+
+    def _picking(self, sid: str) -> bool:
+        """Is one of the chat's own picks (``_WS_CHAT_MUTATIONS``) unfinished?"""
+        return any(_mutation(req) in _WS_CHAT_MUTATIONS and self._params(req).get("session_id") == sid
+                   for req in self.frames.values())
 
     def _owned(self, req: Any, params: dict) -> bool:
         """The chat *req* names is live on the authority dispatch routes it to: a sibling profile's when

@@ -404,6 +404,29 @@ async def test_no_method_is_overtaken_unless_it_is_listed(rig, held):
                 sock.inbound.put_nowait(None)
                 await asyncio.wait_for(task, 30)
 
+
+@pytest.mark.asyncio
+async def test_what_a_client_polls_of_a_chat_with_a_slow_pick_holds_no_other_chat(rig, held):
+    """#177204: the window keeps reading the chat whose provider does not answer; New chat still opens at once."""
+    sock, _gates, log = rig
+    pick = held("pick")
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    for frame in (rpc("pick", "session.mutate", session_id="live", operation="model"),
+                  rpc("info", "session.info", session_id="live"), rpc("read", "session.transcript", session_id="live"),
+                  rpc("new", "session.create"), rpc("open", "session.resume", session_id="other")):
+        sock.inbound.put_nowait(frame)
+    try:
+        assert await settle(lambda: {"done:new", "done:open"} <= set(log)), log
+        assert "start:info" not in log and "start:read" not in log
+        pick.set()
+        assert await settle(lambda: {"done:info", "done:read"} <= set(log)), log
+    finally:
+        pick.set()
+        sock.inbound.put_nowait(None)
+        await asyncio.wait_for(task, 30)
+    assert log.index("done:pick") < min(log.index("start:info"), log.index("start:read"))
+
+
 @pytest.mark.asyncio
 async def test_a_chats_controls_wait_only_for_their_own_changes(rig, held):
     """A goal draft in one chat waits for a model, a command runs in the other: the other's controls load, and

@@ -33,10 +33,14 @@ type MailTab = 'approvals' | 'compose' | 'held' | 'inbox' | 'settings'
 type MailFolder = 'all' | 'inbox' | 'sent'
 type MailViewProps = React.ComponentProps<'section'>
 
+function currentScopeKey(): string {
+  const s = $apiRequestScope.get()
+  return `${s.connectionId ?? 'local'}:${s.profile ?? 'default'}`
+}
+
 interface RequestGuard {
   activeFolderRef: React.MutableRefObject<MailFolder>
   folderReqRef: React.MutableRefObject<number>
-  scopeKeyRef: React.MutableRefObject<string>
   selectedThreadRef: React.MutableRefObject<null | string>
   threadReqRef: React.MutableRefObject<number>
 }
@@ -48,7 +52,7 @@ function isStaleReply(
   folderSeq: number,
   threadSeq: number
 ): boolean {
-  if (guard.scopeKeyRef.current !== capturedScope) {
+  if (currentScopeKey() !== capturedScope) {
     return true
   }
   if (action.kind === 'list_threads') {
@@ -172,8 +176,14 @@ function ActiveMailTab(p: ActiveTabProps) {
 export function MailView({ className, ...props }: MailViewProps) {
   const scope = useStore($apiRequestScope)
   const scopeKey = `${scope.connectionId ?? 'local'}:${scope.profile ?? 'default'}`
-  const scopeKeyRef = useRef(scopeKey)
-  scopeKeyRef.current = scopeKey
+  return <MailWorkspace className={className} key={scopeKey} scope={scope} {...props} />
+}
+
+function MailWorkspace({
+  className,
+  scope,
+  ...props
+}: MailViewProps & { scope: ReturnType<typeof $apiRequestScope.get> }) {
   const folderReqRef = useRef(0)
   const threadReqRef = useRef(0)
   const activeFolderRef = useRef<MailFolder>('inbox')
@@ -208,7 +218,7 @@ export function MailView({ className, ...props }: MailViewProps) {
         MAIL_RPC_TIMEOUT_MS
       )
         .then(refreshed => {
-          if (scopeKeyRef.current === capturedScope && refreshed.view) {
+          if (currentScopeKey() === capturedScope && refreshed.view) {
             setView(prev => mergeViewReply(prev, refreshed.view!, 'status'))
           }
         })
@@ -219,10 +229,10 @@ export function MailView({ className, ...props }: MailViewProps) {
 
   const runAction = useCallback(
     async (action: Record<string, unknown>, successMsg?: string): Promise<MailRpcResult | null> => {
-      const capturedScope = scopeKeyRef.current
+      const capturedScope = currentScopeKey()
       const folderSeq = action.kind === 'list_threads' ? ++folderReqRef.current : folderReqRef.current
       const threadSeq = action.kind === 'get_thread' ? ++threadReqRef.current : threadReqRef.current
-      const guard: RequestGuard = { activeFolderRef, folderReqRef, scopeKeyRef, selectedThreadRef, threadReqRef }
+      const guard: RequestGuard = { activeFolderRef, folderReqRef, selectedThreadRef, threadReqRef }
 
       setBusy(true)
       setError(null)
@@ -256,7 +266,7 @@ export function MailView({ className, ...props }: MailViewProps) {
         }
         return res
       } catch (err) {
-        if (scopeKeyRef.current !== capturedScope) {
+        if (currentScopeKey() !== capturedScope) {
           return null
         }
         const msg = err instanceof Error ? err.message : String(err)
@@ -264,7 +274,7 @@ export function MailView({ className, ...props }: MailViewProps) {
         notifyError('Hermes Mail', msg)
         return null
       } finally {
-        if (scopeKeyRef.current === capturedScope) {
+        if (currentScopeKey() === capturedScope) {
           setBusy(false)
           setLoading(false)
         }
@@ -274,33 +284,13 @@ export function MailView({ className, ...props }: MailViewProps) {
   )
 
   useEffect(() => {
-    folderReqRef.current += 1
-    threadReqRef.current += 1
-    activeFolderRef.current = 'inbox'
-    selectedThreadRef.current = null
-    setLoading(true)
-    setError(null)
-    setView(null)
-    setLinks(null)
-    setFolder('inbox')
-    setSelectedThreadId(null)
-    setClaimHandle('')
-    setComposeTo('')
-    setComposeSubject('')
-    setComposeBody('')
-    setComposeSendAt('')
-    setReleaseReasons({})
-    setTrustEmail('')
-    setTrustCodeSentTo(null)
-    setTrustCode('')
-
     void runAction({ kind: 'status' }).then(res => {
       const firstId = res?.view?.inboxes?.[0]?.inboxId
       if (firstId) {
         void runAction({ folder: 'inbox', inboxId: firstId, kind: 'list_threads', limit: 30 })
       }
     })
-  }, [runAction, scopeKey])
+  }, [runAction])
 
   const inbox = view?.inboxes?.[0] ?? null
   const pendingDrafts = inbox?.drafts ?? []

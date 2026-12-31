@@ -26,7 +26,7 @@ from typing import Any, NamedTuple, Optional
 
 from agent.proxy_bypass import is_loopback_host
 from agent.bedrock_service_tiers import BEDROCK_ULTRAFAST_ROUTES, bedrock_fast_mode_overrides
-from hermes_cli.models_cache_lock import _cache_entry, _cache_entry_valid, _live_result_entry
+from hermes_cli.models_cache_lock import _cache_entry, _cache_entry_valid, _live_result_entry, discovery_route
 from hermes_cli.models_process_fingerprint import drop_outdated_catalog_memo, plugin_settings_identity, process_catalog_identity
 from hermes_cli.route_identity import normalize_route_base_url
 from hermes_cli.urllib_security import open_credentialed_url
@@ -1444,7 +1444,7 @@ def _openai_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]]
     # Astra is intentionally absent from offline/static catalogs: the official API's
     # account-scoped /models response is the only source that may advertise it.
     discovered.extend(m for m in live if is_astra_model(m) or _is_openai_astra63_model(m))
-    return discovered or curated or live
+    return discovered or CuratedFallbackModels(curated) or live
 
 
 def _custom_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]]:
@@ -1788,11 +1788,11 @@ def _spawn_swr_refresh(cache_key: str, refresh_fn=None) -> None:
         _swr_refresh_inflight.add(inflight_key)
 
     def _default_refresh():
-        fp = _credential_fingerprint(cache_key)  # before the fetch: a change during it must refetch
+        fp, route = _credential_fingerprint(cache_key), discovery_route(cache_key)  # before the fetch: a change must refetch
         drop_outdated_catalog_memo(cache_key, _load_provider_models_cache().get(cache_key), fp)
         live = provider_model_ids(cache_key, force_refresh=True)
         if live or (cache_key == "ollama" and _ollama_native_probe_reachable()):
-            return _live_result_entry(fp, live or [], _load_provider_models_cache().get(cache_key))
+            return _live_result_entry(fp, live or [], _load_provider_models_cache().get(cache_key), route=route)
         return None
 
     def _refresh() -> None:
@@ -2008,9 +2008,9 @@ def cached_provider_model_ids(
         return []
 
     drop_outdated_catalog_memo(normalized, entry, fp)
-    live = provider_model_ids(normalized, force_refresh=force_refresh)
+    route, live = discovery_route(normalized), provider_model_ids(normalized, force_refresh=force_refresh)
     if live:
-        fresh = _live_result_entry(fp, live, entry, now)
+        fresh = _live_result_entry(fp, live, entry, now, route=route)
         if fresh is None:
             # The live fetch degraded to the curated list; the account's real catalog is on disk.
             return _chat_catalog_rows([model for model in (entry["models"] if entry is not None else []) if not _model_requires_account_discovery(normalized, model)])

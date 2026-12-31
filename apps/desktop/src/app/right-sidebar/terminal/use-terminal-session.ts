@@ -19,6 +19,7 @@ import { observeActiveTerminalResize } from './active-resize'
 import { makeTerminalReader, registerTerminalReader } from './buffer'
 import { mirrorSelection } from './clipboard'
 import { trackTerminalCwd } from './cwd-tracking'
+import { terminalFocusHeld } from './focus-hold'
 import { terminalLinkHandler, terminalWebLinksAddon } from './links'
 import { PTY_TERMINAL_LINE_OPTIONS } from './pty-output'
 import { terminalApiFor, unavailableTerminalApi } from './remote-terminal-api'
@@ -701,7 +702,10 @@ export function useTerminalSession({
 
       mountedRef.current = true
       mounted = true
-      term.focus()
+
+      if (!terminalFocusHeld()) {
+        term.focus()
+      }
 
       // Join the shared-atlas refresh fan-out before WebGL exists. The getter
       // reads webglRef, so a sibling clear in the gap is a no-op and the DOM
@@ -846,7 +850,10 @@ export function useTerminalSession({
       }
 
       redrawAllTerminals()
-      term?.focus()
+
+      if (!terminalFocusHeld()) {
+        term?.focus()
+      }
     })
 
     return () => cancelAnimationFrame(frame)

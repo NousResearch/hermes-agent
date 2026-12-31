@@ -36,6 +36,7 @@ import { migrateQueuedPrompts } from '@/store/composer-queue'
 import { $connectionRequests } from '@/store/connection-request'
 import { draftedSession, recordDraftedSession } from '@/store/drafted-sessions'
 import { noteDraftTabFolder } from '@/store/fresh-draft-cwd'
+import { frontNewTab, watchOpen } from '@/store/fronted-chat'
 import { pendingSessionReplay, requestGatewayForAgent, retainGatewayForAgent } from '@/store/gateway'
 import { noteDesktopChatSession } from '@/store/native-notifications'
 import { setNewSessionTitle } from '@/store/new-session-title'
@@ -177,10 +178,7 @@ import {
   closeSettingsRoute,
   isSameSelectedSession,
   keepsPaintedResume,
-  openResumeGateway,
   primaryResumeParams,
-  rememberResolvedResumeOwner,
-  resolveResumeOwner,
   sessionRouteOwnerForWindow,
   takeWarmSessionCache,
   warmActivationProof
@@ -201,7 +199,7 @@ import { applyStoredUsage, publishWarmSessionRuntime } from './session-usage'
 import { settledRunning, turnSettledSinceAnyView } from './settled-turns'
 import { tileWorkspaceScope } from './tile-workspace-scope'
 import { createPersistedDisplayTranscriptProvenance, withoutTranscriptProvenance } from './transcript-provenance'
-import { $historySignIn, offerHistorySignIn } from './transcript-reauth'
+import { $historySignIn, prepareResumeGateway } from './transcript-reauth'
 import {
   appendLiveSessionProjection,
   applyRuntimeInfo,
@@ -871,6 +869,7 @@ export function useSessionActions({
       }
     ) => {
       const listed = options?.listed ?? true
+      const watch = watchOpen()
 
       try {
         // A tile anchored at a project path belongs to the profile the project
@@ -1011,7 +1010,7 @@ export function useSessionActions({
             : requestGateway('session.close', { session_id: created.session_id })
 
           await closeCreated.catch(() => undefined)
-          return void notify({ kind: 'error', title: copy.sessionUnavailable, message: copy.createSessionFailed })
+          return void notify({ askHermes: false, kind: 'error', title: copy.sessionUnavailable, message: copy.createSessionFailed })
         }
 
         markSessionCreatedThisRun(stored)
@@ -1034,12 +1033,7 @@ export function useSessionActions({
 
         void settlePendingProjectAfterCreate(pendingProject, stored)
 
-        // A tile lives in its OWN worktree, so it must not run the full
-        // foreground composer publish. A CENTER tile is the focused surface,
-        // though, and the Files pane still keys off the global `$currentCwd` —
-        // so the right rail kept showing the previous session's tree when a
-        // Project "+" created a session while the main chat was occupied
-        // (#76696). Split/side tiles deliberately stay isolated.
+        // A tile lives in its own worktree: no foreground composer publish.
         const tileOwner = runtimeOwner(capturedRoute, requestedProfile)
         const runtimeInfo = applyRuntimeInfo(created.info, backgroundRuntimeOptions(capturedRoute, requestedProfile))
         updateSessionState(
@@ -1051,12 +1045,15 @@ export function useSessionActions({
         openSessionTile(stored, dir, options?.anchor, options?.before, workspaceScope)
         patchSessionTile(stored, { runtimeId: created.session_id })
 
-        if (dir === 'center' && runtimeInfo?.cwd) {
-          setCurrentCwdTransient(runtimeInfo.cwd)
-          setWorkspaceCwdOwner(stored)
-        }
+        // A CENTER tile is the focused surface, and the Files pane keys off `$currentCwd` (#76696).
+        frontNewTab(watch, () => {
+          if (dir === 'center' && runtimeInfo?.cwd) {
+            setCurrentCwdTransient(runtimeInfo.cwd)
+            setWorkspaceCwdOwner(stored)
+          }
 
-        focusOpenSession(stored, workspaceScope)
+          focusOpenSession(stored, workspaceScope)
+        })
 
         if (listed) {
           broadcastSessionsChanged()
@@ -1064,7 +1061,7 @@ export function useSessionActions({
 
         return { runtimeId: created.session_id, storedSessionId: stored }
       } catch (error) {
-        notifyError(error, copy.createSessionFailed)
+        notifyError(error, copy.createSessionFailed, { askHermes: false })
       }
     },
     [copy, requestGateway, updateSessionState]
@@ -1210,32 +1207,15 @@ export function useSessionActions({
       // The click-time read paints when it lands, not when the gateway swap below settles.
       const closeEarlyReadPaint = paintEarlyRead(provisional, ownerRoute || listedStored?.profile ? entryRestScope : undefined, hoistedColdPrefetch, listedStored?.id)
 
-      const storedForProfile = await resolveStoredSession(storedSessionId, ownerRoute)
-      const sessionProfile = storedForProfile?.profile
-
-      if (!isCurrentResume()) {
-        return
-      }
-
-      const { resolvedConnectionId, sessionOwner } = resolveResumeOwner(
-        ownerRoute,
-        storedForProfile,
-        ambientConnectionId
-      )
-
-      rememberResolvedResumeOwner(storedSessionId, ownerRoute, storedForProfile, sessionOwner)
-
-      const sessionRestScope = transcriptRestScope(ownerRoute, storedForProfile, ambientConnectionId)
-      provisional.paint(sessionRestScope)
-
-      // A confirmed refusal needs the person's sign-in. Park the ordinary
-      // timed retries until the explicit recovery action resumes this chat.
-      const offerSignIn = (error: unknown) => offerHistorySignIn({
-        error, isCurrent: isCurrentResume, owner: sessionOwnerRouteFromScope(sessionOwner),
-        scope: sessionRestScope, storedSessionId
+      const prepared = await prepareResumeGateway({
+        ambientConnectionId, closeEarlyReadPaint, isCurrent: isCurrentResume,
+        ownerRoute, paintProvisional: scope => provisional.paint(scope), storedSessionId
       })
-
-      await openResumeGateway(resolvedConnectionId, ownerRoute, sessionProfile).finally(closeEarlyReadPaint)
+      if (!prepared) { return }
+      const {
+        offerFallbackSignIn, offerSignIn, offerSignInIfEmpty,
+        resolvedConnectionId, sessionOwner, sessionProfile, sessionRestScope, storedForProfile
+      } = prepared
 
       // Request-time routing guard for every session-scoped RPC below. The
       // await above REQUESTS the swap, but by dispatch time the active gateway
@@ -1836,6 +1816,7 @@ export function useSessionActions({
       // it resumes into the streaming state rather than the "awaiting first
       // token" spinner.
       let recoveredInFlightTail = false
+      let historyReadError: unknown = null
 
       try {
         const watchWindow = isWatchWindow()
@@ -1887,7 +1868,6 @@ export function useSessionActions({
         resumePromise.catch(() => undefined)
 
         let prefetchedResult: SessionMessagesResponse | null = null
-        let historyReadError: unknown = null
 
         try {
           if (prefetchPromise) {
@@ -2149,6 +2129,10 @@ export function useSessionActions({
           return
         }
 
+        if (offerSignInIfEmpty(err, historyReadError, viewMessagesForReconcile().length)) {
+          return
+        }
+
         // The gateway resume RPC failed. Try the REST transcript as a fallback
         // so the window at least shows history. CRITICAL: this fallback must be
         // wrapped in its own try — if it ALSO throws (wedged/unreachable backend,
@@ -2230,7 +2214,7 @@ export function useSessionActions({
 
             return
           }
-        } else if (fallbackError && (offerSignIn(fallbackError) || offerSignIn(err))) {
+        } else if (offerFallbackSignIn(fallbackError, err)) {
           return
         }
 

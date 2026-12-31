@@ -336,18 +336,8 @@ matrix-e2ee = [
 # Lazy-installed by `hermes vault key migrate --to keychain`, so NOT in [all].
 keychain = ["keyring==25.7.0"]
 tts-premium = ["elevenlabs==1.59.0"]
+# Microphone capture. Speech-to-text itself needs no Python package: TinyASR is a PM tool (hermes-asr).
 voice = [
-  # Local STT pulls in wheel-only transitive deps (ctranslate2, onnxruntime).
-  # faster-whisper's closure is prebuilt-only and missing pieces on two
-  # targets: ctranslate2 has no win_arm64 wheel/sdist (win32-arm64), and
-  # onnxruntime has no darwin-x64 wheel/sdist (darwin-x64). Gate the local
-  # STT path off both; sounddevice/numpy still ship.
-  "faster-whisper==1.2.1; (platform_machine != 'ARM64' or sys_platform != 'win32') and (platform_machine != 'x86_64' or platform_system != 'Darwin') and sys_platform != 'android'",
-  # faster-whisper 1.2.1 passes `metadata_errors` to av.open(), a kwarg PyAV 19
-  # removed, so every local transcription dies with a TypeError (#135245). The fix
-  # (SYSTRAN/faster-whisper#1495) is unreleased and faster-whisper declares only
-  # av>=11, so pin av until a faster-whisper release carries it.
-  "av==18.1.1; (platform_machine != 'ARM64' or sys_platform != 'win32') and (platform_machine != 'x86_64' or platform_system != 'Darwin') and sys_platform != 'android'",
   "sounddevice==0.5.6",
   "numpy==2.5.5",
 ]
@@ -378,10 +368,15 @@ wake = [
 # lazy_covered_extras list — keep that list in sync when adding here).
 telegram = ["python-telegram-bot[webhooks]==22.8"]
 discord = ["discord.py[voice]==2.7.1"]
-# stt-whisper + audio-io compose [voice] (faster-whisper / sounddevice / numpy).
-stt-whisper = [
+# Only for a chosen Whisper size (stt.local.model) or a language TinyASR cannot write. Named
+# [stt-whisper] until TinyASR became the default: under the new name an update carries it over only
+# for a home that uses Whisper (pm.extras), so everyone else sheds its ~260 MB.
+whisper = [
   "faster-whisper==1.2.1; (platform_machine != 'ARM64' or sys_platform != 'win32') and (platform_machine != 'x86_64' or platform_system != 'Darwin') and sys_platform != 'android'",
-  # Same av pin as [voice]: PyAV 19 breaks faster-whisper 1.2.1 (#135245).
+  # faster-whisper 1.2.1 passes `metadata_errors` to av.open(), a kwarg PyAV 19
+  # removed, so every Whisper transcription dies with a TypeError (#135245). The fix
+  # (SYSTRAN/faster-whisper#1495) is unreleased and faster-whisper declares only
+  # av>=11, so pin av until a faster-whisper release carries it.
   "av==18.1.1; (platform_machine != 'ARM64' or sys_platform != 'win32') and (platform_machine != 'x86_64' or platform_system != 'Darwin') and sys_platform != 'android'",
 ]
 audio-io = ["sounddevice==0.5.6", "numpy==2.5.5"]
@@ -570,7 +565,7 @@ all = [
   # Removed from [all] on 2026-05-12 (covered by lazy-install):
   #   anthropic, exa, firecrawl, parallel-web, fal, edge-tts,
   #   modal, daytona, vercel, messaging (telegram/discord/slack),
-  #   matrix, slack, honcho, voice (faster-whisper),
+  #   matrix, slack, honcho, voice (sounddevice), whisper,
   #   dingtalk (now a plugin), feishu, bedrock, tts-premium (elevenlabs)
   #
   # Matrix stays opt-in, like every messaging backend outside [messaging].
@@ -624,8 +619,9 @@ hermes-acp = "acp_adapter.entry:main"
 # Extras that only an explicit selection installs (setup, sync_venv). Bundles
 # build with --all-extras and pass --no-extra for each of these, so their
 # closures never ship. KittenTTS pulls torch, transformers and spaCy through
-# misaki[en]: installed when the user picks it, not preinstalled.
-opt-in-extras = ["kittentts", "matrix-libolm"]
+# misaki[en]: installed when the user picks it, not preinstalled. Whisper likewise: TinyASR is the
+# default speech-to-text engine.
+opt-in-extras = ["kittentts", "matrix-libolm", "whisper"]
 
 # What `hermes update` compiles before it moves the checkout to this tree, and again after: the
 # launcher and `hermes_bootstrap` import closure plus the CLI entry modules. Every file listed here
@@ -663,9 +659,7 @@ wake-openwakeword = "(platform_machine != 'ARM64' or sys_platform != 'win32') an
 # faster-whisper's closure is prebuilt-only: ctranslate2 has no win_arm64 wheel and onnxruntime
 # none for darwin-x64. Its ANCHOR is faster_whisper, so an unsupported machine could install the
 # extra, rebuild the whole dependency environment and still fail the anchor on every retry.
-# Gate the extra that carries only faster-whisper; [voice] also has ungated deps (sounddevice,
-# numpy) and stays installable, see test_declared_extra_gates_match_dependency_selection.
-stt-whisper = "(platform_machine != 'ARM64' or sys_platform != 'win32') and (platform_machine != 'x86_64' or platform_system != 'Darwin') and sys_platform != 'android'"
+whisper = "(platform_machine != 'ARM64' or sys_platform != 'win32') and (platform_machine != 'x86_64' or platform_system != 'Darwin') and sys_platform != 'android'"
 # NeuTTS excludes Python 3.14.
 neutts = "python_version < '3.14'"
 # KittenTTS: onnxruntime has no Intel macOS or Android wheel; misaki[en]'s torch has no

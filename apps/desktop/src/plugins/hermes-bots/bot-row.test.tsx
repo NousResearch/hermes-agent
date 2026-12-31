@@ -115,6 +115,8 @@ function renderRow(bot: RosterRow) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // The chat the user watches is in a focused window.
+  vi.spyOn(window.document, 'hasFocus').mockReturnValue(true)
   $botMeta.set({})
   ensureBotMetadata.mockResolvedValue({ pinned: true })
   openRosterBot.mockResolvedValue(true)

@@ -130,6 +130,39 @@ export const zhHantArtifacts = {
       siteSignInPassword: '密碼',
       siteSignInRetry: '網站未接受該使用者名稱和密碼。請再試一次。',
       siteSignInSubmit: '登入',
+      siteSignInPopup: '請求來自此頁面開啟的視窗。',
+      leaveTitle: '離開此頁面？',
+      leaveAsk: {
+        back: '返回可能會遺失你在此頁面上輸入的內容。',
+        close: '關閉此分頁可能會遺失你在此頁面上輸入的內容。',
+        forward: '前進可能會遺失你在此頁面上輸入的內容。',
+        open: address => `開啟 ${address} 可能會遺失你在此頁面上輸入的內容。`,
+        reload: '重新載入可能會遺失你在此頁面上輸入的內容。'
+      },
+      leaveConfirm: '離開',
+      leaveGone: '你要前往的頁面已不在此分頁的歷程記錄中。你仍在原頁面。',
+      leaveStay: '留下',
+      permissionAsk: {
+        camera: '此網站想使用你的攝影機。',
+        microphone: '此網站想使用你的麥克風。',
+        both: '此網站想使用你的攝影機和麥克風。'
+      },
+      permissionAllow: '允許',
+      permissionBlock: '封鎖',
+      permissionLasts: '允許僅對此網站有效，直到你結束應用程式。',
+      permissionSystemRefused: '這台電腦不允許 Hermes 使用攝影機或麥克風。請在系統的隱私權設定中允許，然後重新載入頁面。',
+      captureAway: {
+        camera: (site: string) => `${site} 可以使用你的攝影機`,
+        microphone: (site: string) => `${site} 可以使用你的麥克風`,
+        both: (site: string) => `${site} 可以使用你的攝影機和麥克風`
+      },
+      captureShow: '顯示頁面',
+      captureEnd: '停止',
+      captureStop: {
+        camera: '此頁面可以使用你的攝影機。點擊即可停止並重新載入頁面。',
+        microphone: '此頁面可以使用你的麥克風。點擊即可停止並重新載入頁面。',
+        both: '此頁面可以使用你的攝影機和麥克風。點擊即可停止並重新載入頁面。'
+      },
       certificateTitle: '此網站的憑證不受信任',
       certificateBody: '這台電腦上沒有任何憑證能證明此網站的身分，因此未開啟該頁面。',
       certificateLocalBody: '這台電腦上沒有任何憑證能為此憑證擔保。對於你自己電腦或網路上的伺服器，這很常見。僅在你了解該伺服器時才開啟；此許可在結束應用程式前有效。',

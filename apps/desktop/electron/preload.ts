@@ -6,6 +6,8 @@ import type { DesktopDefaultProfileChange, DesktopProfileRoute } from './desktop
 import type { LaunchFacts, RemoteLaunchTarget } from './feature-flags'
 import type { GatewayServiceBridge, GatewayServiceStatus } from './gateway-service-types'
 import type { HudModifierApi, HudModifierStatus } from './hud-modifier-types'
+import type { PreviewLeaveEvent } from './preview-guest-leave-question'
+import type { PreviewPermissionEvent } from './preview-guest-permissions'
 import type { PreviewSignInEvent } from './preview-guest-sign-in'
 import type { UserDeviceBridge } from './user-device/bridge-types'
 import { customWindowControlsEnabled } from './window-controls'
@@ -394,7 +396,8 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
       ipcRenderer.on('hermes:connections:changed', listener)
 
       return () => ipcRenderer.removeListener('hermes:connections:changed', listener)
-    }
+    },
+    adoptSignIn: id => ipcRenderer.invoke('hermes:connections:adopt-sign-in', id)
   },
   sshConfigHosts: () => ipcRenderer.invoke('hermes:ssh-config:hosts'),
   sshResolveHost: host => ipcRenderer.invoke('hermes:ssh-config:resolve', host),
@@ -562,6 +565,8 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     return () => ipcRenderer.removeListener('hermes:preview-select-all', listener)
   },
   setPreviewShortcutActive: active => ipcRenderer.send('hermes:previewShortcutActive', Boolean(active)),
+  setPreviewGuestMachine: (webContentsId, machine, tabId) =>
+    ipcRenderer.send('hermes:preview-guest-machine', webContentsId, machine, tabId),
   setPreviewGuestHidden: (webContentsId, hidden) =>
     ipcRenderer.send('hermes:preview-guest-hidden', { webContentsId, hidden: Boolean(hidden) }),
   beginPreviewGuestActivity: webContentsId => ipcRenderer.invoke('hermes:preview-guest-activity:begin', webContentsId),
@@ -573,8 +578,27 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
 
     return () => ipcRenderer.removeListener('hermes:preview-sign-in', listener)
   },
-  answerPreviewSignIn: (webContentsId, id, credentials) =>
-    ipcRenderer.invoke('hermes:preview-sign-in:answer', webContentsId, id, credentials),
+  answerPreviewSignIn: (webContentsId, id, reply) =>
+    ipcRenderer.invoke('hermes:preview-sign-in:answer', webContentsId, id, reply),
+  onPreviewLeave: callback => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: PreviewLeaveEvent) => callback(payload)
+    ipcRenderer.on('hermes:preview-leave', listener)
+
+    return () => ipcRenderer.removeListener('hermes:preview-leave', listener)
+  },
+  announcePreviewNavigation: (webContentsId, notice) =>
+    ipcRenderer.send('hermes:preview-leave:navigation', webContentsId, notice),
+  repeatPreviewStep: (webContentsId, question) =>
+    ipcRenderer.invoke('hermes:preview-leave:step', webContentsId, question),
+  onPreviewPermission: callback => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: PreviewPermissionEvent) => callback(payload)
+    ipcRenderer.on('hermes:preview-permission', listener)
+
+    return () => ipcRenderer.removeListener('hermes:preview-permission', listener)
+  },
+  answerPreviewPermission: (webContentsId, id, allow) =>
+    ipcRenderer.invoke('hermes:preview-permission:answer', webContentsId, id, allow),
+  stopPreviewCapture: webContentsId => ipcRenderer.invoke('hermes:preview-permission:stop', webContentsId),
   acceptPreviewCertificate: webContentsId => ipcRenderer.invoke('hermes:preview-certificate:accept', webContentsId),
   readPreviewGuestFrame: (webContentsId, steps, code) =>
     ipcRenderer.invoke('hermes:preview-guest-frame:read', webContentsId, steps, code),

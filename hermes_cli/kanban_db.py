@@ -3783,6 +3783,54 @@ def build_worker_context(conn: sqlite3.Connection, task_id: str, *, compact: boo
 
 # --- Stats + SLA helpers ---
 
+_SNAPSHOT_STATUS_ORDER = ("triage", "todo", "scheduled", "ready", "running", "blocked", "review")
+
+
+def _snapshot_task(t: Task, parents: dict[str, list[str]]) -> dict:
+    """One compact card entry for board_snapshot: what a triage LLM needs, nothing else."""
+    body = (t.body or "").strip()
+    return {
+        "id": t.id, "title": t.title, "status": t.status, "assignee": t.assignee,
+        "priority": t.priority, "created_at": t.created_at,
+        "parents": parents.get(t.id, []),
+        "body_preview": body.splitlines()[0][:200] if body else None,
+    }
+
+
+def board_snapshot(conn: sqlite3.Connection, *, recent_hours: int = 24, recent_limit: int = 20) -> dict:
+    """One flat view of the board for an LLM/triage step (read-only): counts, per-status
+    task sections, and the tasks completed in the last ``recent_hours``.
+
+    ``done`` tasks are listed only under ``recent_completed`` — the ``done`` section is always
+    empty, because completed work is history, not backlog.
+    """
+    now = int(time.time())
+    tasks = list_tasks(conn, include_archived=False)
+    parents: dict[str, list[str]] = {}
+    for row in conn.execute("SELECT parent_id, child_id FROM task_links"):
+        parents.setdefault(row["child_id"], []).append(row["parent_id"])
+
+    sections: dict[str, list[dict]] = {k: [] for k in _SNAPSHOT_STATUS_ORDER}
+    sections["done"] = []
+    for t in tasks:
+        bucket = sections.setdefault(t.status, [])
+        if t.status != "done":
+            bucket.append(_snapshot_task(t, parents))
+
+    cutoff = now - max(0, int(recent_hours)) * 3600
+    recent = [t for t in list_tasks(conn, status="done", include_archived=True)
+              if (t.completed_at or 0) >= cutoff]
+    recent.sort(key=lambda t: t.completed_at or 0, reverse=True)
+
+    return {
+        "schema": 1,
+        "board": get_current_board(),
+        "generated_at": now,
+        "counts": board_stats(conn),
+        "sections": {**sections, "recent_completed": [_snapshot_task(t, parents) for t in recent[:recent_limit]]},
+    }
+
+
 def board_stats(conn: sqlite3.Connection) -> dict:
     """Per-status + per-assignee counts and the oldest ``ready`` age (staleness signal)."""
     by_status: dict[str, int] = {}

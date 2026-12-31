@@ -259,6 +259,8 @@ def _host_path_form(args: argparse.Namespace) -> Optional[str]:
         return action
     if action == "reassign" and getattr(args, "reclaim", False):
         return "reassign --reclaim"
+    if action == "snapshot" and getattr(args, "out", None):
+        return "snapshot --out <path>"
     if action == "create":
         if getattr(args, "body_file", None) is not None:
             return "create --body-file"
@@ -1225,6 +1227,28 @@ def _cmd_stats(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_snapshot(args: argparse.Namespace) -> int:
+    with kbc.connect_closing() as conn:
+        snap = kb.board_snapshot(conn, recent_hours=24, recent_limit=20)
+    out = getattr(args, "out", None)
+    if out:
+        path = Path(out).expanduser()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(snap, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+        print(f"Snapshot written: {path}")
+        return 0
+    if _json_out(args, snap):
+        return 0
+    counts = snap["counts"]["by_status"]
+    print(f"Board {snap['board']} @ {_fmt_ts(snap['generated_at'])}")
+    for key in kb._SNAPSHOT_STATUS_ORDER:
+        print(f"  {key:8s}  {counts.get(key, 0)}")
+    print(f"  recent_completed  {len(snap['sections']['recent_completed'])}")
+    return 0
+
+
 def _caller_identity_for_target(platform: str, chat_id: str, thread_id, user_id, user_id_alt) -> tuple:
     """``(user_id, user_id_alt)`` for a subscription, the calling gateway session's sender filled
     in when the target IS that session's chat and no id was given. An agent running this command
@@ -1426,7 +1450,7 @@ _HANDLERS = {
     "request-review": _cmd_request_review, "request-changes": _cmd_request_changes,
     "reopen-review": _cmd_reopen_review, "promote": _cmd_promote,
     "archive": _cmd_archive, "tail": _cmd_tail, "dispatch": _cmd_dispatch,
-    "daemon": _cmd_daemon, "watch": _cmd_watch, "stats": _cmd_stats,
+    "daemon": _cmd_daemon, "watch": _cmd_watch, "stats": _cmd_stats, "snapshot": _cmd_snapshot,
     "log": _cmd_log, "runs": _cmd_runs, "heartbeat": _cmd_heartbeat,
     "assignees": _cmd_assignees, "notify-subscribe": _cmd_notify_subscribe,
     "notify-list": _cmd_notify_list, "notify-unsubscribe": _cmd_notify_unsubscribe,

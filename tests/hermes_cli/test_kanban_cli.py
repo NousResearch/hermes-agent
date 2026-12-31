@@ -62,6 +62,7 @@ def kanban_home(tmp_path, monkeypatch):
     "reclaim {task}",
     "reassign {task} other --reclaim",
     "gc --log-retention-days 1",
+    "snapshot --out {path}",
     "boards rm side --delete",
     "boards remove side --del",
     "boards delete side",

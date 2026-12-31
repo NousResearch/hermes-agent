@@ -91,6 +91,24 @@ def test_the_cut_of_a_phase_output_does_not_part_a_value_from_its_name(ledger):
     assert OPAQUE not in stored()
 
 
+@pytest.mark.parametrize("secret", [
+    "-----BEGIN PRIVATE KEY-----\n" + "\n".join([OPAQUE * 3] * 25) + "\n-----END PRIVATE KEY-----",
+    "ghp_" + OPAQUE * 80,
+    '{"password": "' + OPAQUE * 80 + '"}',
+    'API_KEY="Bearer ' + f"{OPAQUE} " * 80 + '"',
+], ids=["key block", "token", "json", "quoted"])
+def test_the_failure_message_behind_a_credential_at_the_cut_is_kept(ledger, secret):
+    root, stored = ledger
+    message = "AssertionError: expected 3 rows, got 2"
+    (root / "out.txt").write_text(f"{'.' * 900}\n{secret}\n{'.' * 900}\n{message}\n")
+    (root / "out.py").write_text("print(open('out.txt').read()); raise SystemExit(1)")
+    result = run_verify(root, Recipe(name="x", test=[f'"{sys.executable}" out.py']), skip_start=True)
+    tail = result.phases[0].output_tail
+    record_verify_run(root=root, session_id="s1", ok=False, output=tail)
+    assert not result.ok and message in tail and message in stored()
+    assert OPAQUE not in tail and OPAQUE not in stored()
+
+
 def test_ordinary_text_of_a_run_is_stored_as_it_is(ledger):
     root, stored = ledger
     command = 'API_KEY="" pnpm run test --grep "two words" --base-url https://example.com/a?page=2'

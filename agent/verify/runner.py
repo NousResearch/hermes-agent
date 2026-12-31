@@ -94,7 +94,11 @@ def _tail(text: str, limit: int = _TAIL_CHARS) -> str:
     if len(text) <= limit:
         return text
     # Not through a credential: the ledger masks the tail, and there a value without its name looks like any word.
-    return text[clean_cut(text, len(text) - limit, hide_for_record, keep="tail"):]
+    at = len(text) - limit
+    if clean_cut(text, at, hide_for_record, keep="tail") != at:
+        # The next safe cut can be behind the message that explains the failure.
+        return hide_for_record(text)[-limit:]
+    return text[at:]
 
 
 def _phase_env() -> dict[str, str]:

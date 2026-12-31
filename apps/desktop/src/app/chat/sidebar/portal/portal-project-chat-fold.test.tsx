@@ -105,7 +105,7 @@ function mount() {
   )
 
   const folder = () => container.querySelector<HTMLElement>('.portal-project-chats')!
-  const titles = () => [...folder().querySelectorAll('[data-slot="session-title"]')].map(el => el.textContent)
+  const titles = () => [...folder().querySelectorAll('[data-slot="session-title"]')].map((el): null | string => el.textContent)
   const buttons = () => [...folder().querySelectorAll('.portal-session-more')].map(el => el.textContent)
 
   const focused = () => container.ownerDocument.activeElement?.textContent

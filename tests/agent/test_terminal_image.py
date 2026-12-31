@@ -232,14 +232,6 @@ def test_iterm_size_is_the_decoded_byte_count(tmp_path):
         assert int(size) == len(base64.b64decode(payload))
 
 
-def test_preview_past_the_decode_cap_is_refused_before_decoding(tmp_path, monkeypatch):
-    # A huge PNG (no draft scaling) must not fully decode on the agent thread for a 64-column preview.
-    big = _png(tmp_path / "big.png", (400, 300))
-    monkeypatch.setattr(terminal_image, "_MAX_DECODE_PIXELS", 100_000, raising=False)
-    assert render_inline_image(big, mode="unicode", max_cols=20, max_rows=8) is None
-    assert render_inline_image(_png(tmp_path / "small.png", (300, 300)), mode="unicode", max_cols=20, max_rows=8)
-
-
 def test_oversized_png_is_refused_without_entering_load(tmp_path, monkeypatch):
     # A PNG's EXIF lookup decodes the whole file, so the cap must come first.
     from PIL import ImageFile

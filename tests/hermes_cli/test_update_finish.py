@@ -44,7 +44,9 @@ def completion(tmp_path, monkeypatch):
     # in the working checkout is modified, even by import-time self-heals.
     for path in ROOT.glob("*.py"):
         shutil.copy2(path, source / path.name)
-    for name in ("hermes_cli", "hermes_platform", "pm", "agent", "gateway", "tools", "cron"):
+    for name in ("hermes_cli", "hermes_platform", "hermes_agent", "pm", "agent", "gateway", "tools", "cron", "utils",
+                 "persistence", "session_rules", "browser", "speech", "approval", "bots",
+                 "terminal_backends"):
         shutil.copytree(ROOT / name, source / name,
                         ignore=shutil.ignore_patterns("__pycache__", "web_dist", "tui_dist"))
     shutil.copytree(ROOT / "scripts/build", source / "scripts/build",
@@ -202,7 +204,7 @@ def completion(tmp_path, monkeypatch):
                     maint._print_bundled_skills_sync_report = lambda: None
                     fleet_verify._print_legacy_units_warning = lambda: None
                     maint._refresh_dashboard_after_update = lambda **kwargs: None
-                    gateway_migrate.maybe_auto_migrate_after_update = lambda: None
+                    gateway_migrate.maybe_auto_migrate_after_update = lambda **_: None
                     update._surviving_pre_update_serve_runtimes = lambda plan: []
                     fleet_verify._collect_fleet_snapshot = lambda *args: []
                     def restart(plan, gateway_mode):

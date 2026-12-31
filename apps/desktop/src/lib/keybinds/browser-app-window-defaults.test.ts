@@ -1,9 +1,11 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 // The Alt (and ⌃⌘) browser defaults exist because a browser TAB acts on these
 // Ctrl chords before the page sees them. A Chrome app window reserves none of
 // them, so off macOS it ships the same Ctrl chords native Desktop does.
 const shortcuts = [
+  { id: 'agents.new', native: ['mod+n'], mac: 'mod+ctrl+n', tab: 'alt+n' },
   { id: 'session.new', native: ['mod+n'], mac: 'mod+ctrl+n', tab: 'alt+n' },
   { id: 'session.newTab', native: ['mod+t'], mac: 'mod+ctrl+t', tab: 'alt+t' },
   { id: 'session.newWindow', native: ['mod+shift+n'], mac: 'mod+ctrl+shift+n', tab: 'alt+shift+n' },
@@ -71,7 +73,8 @@ it.each(['standalone', 'minimal-ui', 'window-controls-overlay'])(
     }
 
     const ctrlN = new KeyboardEvent('keydown', { code: 'KeyN', ctrlKey: true, key: 'n' })
-    expect($comboIndex.get().get(comboFromEvent(ctrlN)!)).toEqual(['session.new'])
+    // The Agents page's New agent layers over new chat on the same chord (it passes through elsewhere).
+    expect($comboIndex.get().get(comboFromEvent(ctrlN)!)).toEqual(['agents.new', 'session.new'])
     expect($comboIndex.get().has('alt+n')).toBe(false)
   }
 )
@@ -134,7 +137,9 @@ it('skips a default move onto a chord the user gave another action', async () =>
   setBinding('session.focusSearch', ['alt+n'])
   moveTo('browser')
 
+  // New agent and new chat share a chord, and both stay where they are.
   expect($comboIndex.get().get('alt+n')).toEqual(['session.focusSearch'])
+  expect($comboIndex.get().get('mod+n')).toEqual(['agents.new', 'session.new'])
   expect(bindingsFor('session.new')).toEqual(['mod+n'])
   expect(conflictsFor('session.focusSearch', 'alt+n')).toEqual([])
   expect(bindingsFor('session.next')).toEqual(['alt+]'])
@@ -143,6 +148,24 @@ it('skips a default move onto a chord the user gave another action', async () =>
   const reloaded = await import('@/store/keybinds')
 
   expect(reloaded.$comboIndex.get().get('alt+n')).toEqual(['session.focusSearch'])
+})
+
+it('a default kept by a window change does not run before the action the user put there', async () => {
+  setPlatform('Win32')
+  const moveTo = stubDisplayMode('browser')
+  const { $comboIndex, setBinding } = await import('@/store/keybinds')
+
+  setBinding('session.focusSearch', ['alt+n'])
+  setBinding('keybinds.openPanel', ['mod+n'])
+  moveTo('standalone')
+
+  expect($comboIndex.get().get('alt+n')?.[0]).toBe('session.focusSearch')
+
+  // The kept defaults are saved like the user's own bindings.
+  vi.resetModules()
+  const reloaded = await import('@/store/keybinds')
+
+  expect(reloaded.$comboIndex.get().get('alt+n')?.[0]).toBe('session.focusSearch')
 })
 
 it('a non-Chromium web-app window keeps the browser-tab defaults', async () => {
@@ -187,4 +210,69 @@ it('factory defaults spelled ctrl and mod do not warn against each other', async
   )
 
   expect(warned.map(action => action.id).filter(id => /^(profile\.switch|session\.slot)\./.test(id))).toEqual([])
+})
+
+it.each([
+  ['MacIntel', 'mod+[', 'mod+]'],
+  ['Win32', 'alt+left', 'alt+right']
+])('an app window (no browser toolbar) binds Back/Forward on %s; a tab leaves them to the browser', async (platform, back, forward) => {
+  setPlatform(platform)
+  const moveTo = stubDisplayMode('standalone')
+  const { bindingsFor } = await import('@/store/keybinds')
+
+  expect(bindingsFor('nav.back')).toEqual([back])
+  expect(bindingsFor('nav.forward')).toEqual([forward])
+
+  moveTo('browser')
+
+  expect(bindingsFor('nav.back')).toEqual([])
+  expect(bindingsFor('nav.forward')).toEqual([])
+})
+
+it.each(['MacIntel', 'Win32'])(
+  'an app window binds numbered slot shortcuts on %s; moving to a browser tab clears browser-owned slots and moving back restores them',
+  async platform => {
+    const mac = platform === 'MacIntel'
+    setPlatform(platform)
+    const moveTo = stubDisplayMode('standalone')
+    const { bindingsFor, setBinding } = await import('@/store/keybinds')
+
+    setBinding('profile.switch.2', ['mod+shift+2'])
+
+    for (let slot = 1; slot <= 9; slot += 1) {
+      expect(bindingsFor(`view.tabSlot.${slot}`)).toEqual([`mod+${slot}`])
+      expect(bindingsFor(`profile.switch.${slot}`)).toEqual(slot === 2 ? ['mod+shift+2'] : [`mod+${slot}`])
+      expect(bindingsFor(`session.slot.${slot}`)).toEqual([`ctrl+${slot}`])
+    }
+
+    moveTo('browser')
+
+    for (let slot = 1; slot <= 9; slot += 1) {
+      expect(bindingsFor(`view.tabSlot.${slot}`)).toEqual([])
+      expect(bindingsFor(`profile.switch.${slot}`)).toEqual(slot === 2 ? ['mod+shift+2'] : [])
+      expect(bindingsFor(`session.slot.${slot}`)).toEqual(mac ? [`ctrl+${slot}`] : [])
+      expect(bindingsFor(`profile.switch.${slot + 9}`)).toEqual([`mod+alt+${slot}`])
+    }
+
+    moveTo('standalone')
+
+    for (let slot = 1; slot <= 9; slot += 1) {
+      expect(bindingsFor(`view.tabSlot.${slot}`)).toEqual([`mod+${slot}`])
+      expect(bindingsFor(`profile.switch.${slot}`)).toEqual(slot === 2 ? ['mod+shift+2'] : [`mod+${slot}`])
+      expect(bindingsFor(`session.slot.${slot}`)).toEqual([`ctrl+${slot}`])
+    }
+  }
+)
+
+it('a non-Chromium web-app window leaves numbered slot shortcuts unbound off macOS', async () => {
+  setPlatform('Win32')
+  setUserAgent(FIREFOX_UA)
+  stubDisplayMode('standalone')
+  const { bindingsFor } = await import('@/store/keybinds')
+
+  for (let slot = 1; slot <= 9; slot += 1) {
+    expect(bindingsFor(`view.tabSlot.${slot}`)).toEqual([])
+    expect(bindingsFor(`profile.switch.${slot}`)).toEqual([])
+    expect(bindingsFor(`session.slot.${slot}`)).toEqual([])
+  }
 })

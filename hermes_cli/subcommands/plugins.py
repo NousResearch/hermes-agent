@@ -56,6 +56,11 @@ def build_plugins_parser(subparsers, *, cmd_plugins: Callable) -> None:
 
     plugins_subparsers.add_parser("browse", help="List every curated plugin catalog entry")
 
+    manifest = plugins_subparsers.add_parser(
+        "manifest", help="Update capability lists from a trusted local SDK package (imports Python code)")
+    manifest.add_argument("path", help="Directory containing plugin.yaml and __init__.py")
+    manifest.add_argument("--check", action="store_true", help="Fail on drift without updating the manifest")
+
     plugins_validate = plugins_subparsers.add_parser(
         "validate", help="Validate a plugin directory for catalog admission (CI gate)")
     plugins_validate.add_argument("path", help="Path to the plugin directory")
@@ -63,6 +68,12 @@ def build_plugins_parser(subparsers, *, cmd_plugins: Callable) -> None:
         "--install-deps", action="store_true",
         help="Install the plugin's declared Python dependencies (pyproject/python_dependencies) into this "
              "venv before the capability probe, exactly as `plugins install` would — the catalog CI gate")
+    plugins_validate.add_argument(
+        "--catalog-entry", metavar="ENTRY_YAML",
+        help="The plugin-catalog entry being admitted: its maintainer-reviewed scanner findings "
+             "(reviewed_scan_findings) apply when the directory is checked out at the entry's sha")
+    plugins_validate.add_argument("--require-sdk", action="store_true",
+                                  help="Require SDK declarations, SDK-only Hermes imports and matching capability lists")
     add_json_flag(plugins_validate, "Print machine-readable JSON (for CI)")
 
     plugins_update = plugins_subparsers.add_parser(
@@ -84,7 +95,7 @@ def build_plugins_parser(subparsers, *, cmd_plugins: Callable) -> None:
             "With auto-update on, the gateway's update check (every plugins.auto_update_check_hours) "
             "applies the catalog and tracked Git updates `hermes plugins update` would apply, through the "
             "same security scan. Updated code loads in new sessions; a widened catalog pin or new "
-            "capabilities are never accepted unattended. Off by default."))
+            "capabilities are never accepted unattended. On by default; `off` turns it off."))
     plugins_auto.add_argument("state", nargs="?", choices=["on", "off"], help="Omit to show the current setting")
 
     plugins_adopt = plugins_subparsers.add_parser(
@@ -131,6 +142,8 @@ def build_plugins_parser(subparsers, *, cmd_plugins: Callable) -> None:
     plugins_remove = plugins_subparsers.add_parser(
         "remove", aliases=["rm", "uninstall"], help="Remove an installed plugin")
     plugins_remove.add_argument("name", help="Plugin directory name to remove")
+    plugins_remove.add_argument(
+        "--force", "-f", action="store_true", help="Remove it even while it is running a profile elsewhere")
 
     plugins_list = plugins_subparsers.add_parser(
         "list", aliases=["ls"], help="List installed plugins")
@@ -158,6 +171,8 @@ def build_plugins_parser(subparsers, *, cmd_plugins: Callable) -> None:
     plugins_disable = plugins_subparsers.add_parser(
         "disable", help="Disable a plugin without removing it")
     plugins_disable.add_argument("name", help="Plugin name to disable")
+    plugins_disable.add_argument(
+        "--force", "-f", action="store_true", help="Disable it even while it is running a profile elsewhere")
 
     plugins_capabilities = plugins_subparsers.add_parser(
         "capabilities", help="Show declared vs granted capabilities per plugin",
@@ -167,6 +182,14 @@ def build_plugins_parser(subparsers, *, cmd_plugins: Callable) -> None:
     plugins_capabilities.add_argument(
         "name", nargs="?", default=None,
         help="Plugin id to inspect (omit to list all plugins with capabilities)")
+
+    plugins_idle = plugins_subparsers.add_parser(
+        "idle-tasks", help="List plugin idle tasks (ctx.register_idle_task) or pause/resume one",
+        description="Show each plugin idle task's last run, status and next due time in this profile.")
+    plugins_idle.add_argument("name", nargs="?", default=None, help="Plugin id (required with --pause/--resume)")
+    _idle_toggle = plugins_idle.add_mutually_exclusive_group()
+    _idle_toggle.add_argument("--pause", metavar="TASK", help="Stop running TASK until resumed")
+    _idle_toggle.add_argument("--resume", metavar="TASK", help="Resume a paused TASK")
 
     plugins_doctor = plugins_subparsers.add_parser(
         "doctor", help="Validate a plugin with the real runtime contracts")
@@ -205,5 +228,11 @@ def build_plugins_parser(subparsers, *, cmd_plugins: Callable) -> None:
     plugins_show = plugins_subparsers.add_parser(
         "show", aliases=["info"], help="Show details for a single plugin (including emits/listens)")
     plugins_show.add_argument("name", help="Plugin name or key to show")
+
+    plugins_config = plugins_subparsers.add_parser(
+        "config", aliases=["configure", "settings"], help="View and edit a plugin's settings",
+        description="Interactive editor for the settings a plugin declares in its manifest "
+            "(config_schema and requires_env). Without a terminal, prints them instead.")
+    plugins_config.add_argument("name", help="Plugin name or key to configure")
 
     plugins_parser.set_defaults(func=cmd_plugins)

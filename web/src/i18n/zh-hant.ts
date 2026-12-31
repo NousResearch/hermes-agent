@@ -217,7 +217,6 @@ export const zhHant: Translations = {
 
   models: {
     modelsUsed: "使用模型數",
-    estimatedCost: "預估費用",
     tokens: "Token",
     sessions: "工作階段",
     avgPerSession: "平均/工作階段",
@@ -797,5 +796,24 @@ export const zhHant: Translations = {
       "工作區路徑（選填，留空則依負責人推導）",
     logTruncated: "（顯示最後 100 KB — 完整日誌位於 ",
     logAt: "）",
+  },
+  mcpSignIn: {
+    kept: (name: string) => `仍在使用先前登入 ${name} 的帳戶。`,
+    keep: "保留",
+    signOut: "登出",
+    signedOut: (name: string) => `已登出 ${name}。`,
+  },
+  channelsCatalog: {
+    title: "可安裝",
+    hint: "來自 Hermes 外掛目錄的訊息平台。安裝後會新增並啟用其外掛，然後開啟設定。",
+    badgeOfficial: "官方",
+    badgeVerified: "已驗證",
+    disclosure: "揭露：",
+    lazyInstallsOff: "自動安裝外掛已關閉（security.allow_lazy_installs）。",
+    run: "執行：",
+    install: "安裝",
+    installing: "正在安裝…",
+    installed: (title: string) => `${title} 已安裝。輸入其憑證以完成連線。`,
+    installFailed: (title: string) => `無法安裝 ${title}`,
   },
 };

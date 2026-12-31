@@ -427,3 +427,86 @@ export function resolveBrandIcon(hostname: string): BrandIcon | null {
 
   return null
 }
+
+const squashBrandKey = (value: string): string => value.toLowerCase().replace(/[^a-z0-9]/g, '')
+
+// Generic nouns that happen to be domain stems in `BRAND_ICONS` (e.g. `dev.to`
+// → `dev`, `pages.dev` → `pages`, `box.com` → `box`). Skip them when matching
+// bare MCP server names so ordinary custom names never hijack unrelated brands.
+const GENERIC_BRAND_STEMS = new Set([
+  'admin',
+  'api',
+  'app',
+  'auth',
+  'blog',
+  'books',
+  'box',
+  'calendar',
+  'chat',
+  'cloud',
+  'code',
+  'console',
+  'dev',
+  'docs',
+  'drive',
+  'forms',
+  'games',
+  'help',
+  'hub',
+  'lab',
+  'learn',
+  'live',
+  'mail',
+  'maps',
+  'meet',
+  'music',
+  'news',
+  'notes',
+  'pages',
+  'pay',
+  'portal',
+  'search',
+  'sheets',
+  'shop',
+  'status',
+  'store',
+  'studio',
+  'support',
+  'tasks',
+  'time',
+  'video',
+  'web',
+  'workers'
+])
+
+// Lazy stem index built from `BRAND_ICONS` (first label of each registrable
+// domain, e.g. `cloudflare.com` → `cloudflare`). Skip 1-2 char stems (`x`,
+// `go`, `t`, `hf`, `sr`) and generic nouns so ordinary server names never false-match.
+let stemIndex: Map<string, BrandIcon> | null = null
+
+function brandStemIndex(): Map<string, BrandIcon> {
+  if (stemIndex) {
+    return stemIndex
+  }
+
+  stemIndex = new Map()
+
+  for (const [domain, icon] of Object.entries(BRAND_ICONS)) {
+    const labels = domain.split('.')
+    // Prefer the apex stem (`docs.google.com` keeps `docsgoogle`, `cloudflare.com` → `cloudflare`).
+    const stem = squashBrandKey(labels.length > 2 ? labels.slice(0, -1).join('') : (labels[0] ?? ''))
+
+    if (stem.length >= 3 && !GENERIC_BRAND_STEMS.has(stem) && !stemIndex.has(stem)) {
+      stemIndex.set(stem, icon)
+    }
+  }
+
+  return stemIndex
+}
+
+/** Exact match of a service/MCP server name against the domain brand table. */
+export function resolveBrandIconByName(name: string): BrandIcon | null {
+  const key = squashBrandKey(name)
+
+  return key.length >= 3 && !GENERIC_BRAND_STEMS.has(key) ? (brandStemIndex().get(key) ?? null) : null
+}

@@ -21,6 +21,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
+from agent.redact_phone_policy import redact_for_chat_egress as _redact_for_egress
 from gateway.platforms.base import BasePlatformAdapter as _BasePlatformAdapter
 from gateway.platforms.base import _custom_unit_to_cp
 from gateway.config import (
@@ -32,8 +33,9 @@ from gateway.response_filters import (
     is_partial_silence_marker as _is_partial_silence_marker,
     ends_with_partial_silence_marker as _ends_with_partial_silence_marker,
     strip_trailing_silence_marker as _strip_trailing_silence_marker)
-from gateway.stream_consumer_directives import has_pending_media_directive, strip_image_tags_for_display
+from gateway.stream_consumer_directives import has_pending_media_directive, strip_image_tags_for_display, strip_media_in_place
 from gateway.stream_consumer_fences import ensure_closed_code_fences
+from gateway.stream_consumer_redact import redact_settled, redact_to_fixpoint
 from gateway.stream_consumer_transport import StreamTransportMixin
 from gateway.stream_consumer_fallback import StreamFallbackMixin
 from gateway.stream_consumer_think import StreamThinkFilterMixin
@@ -60,6 +62,7 @@ _FUTURE_TYPES = (asyncio.Future, concurrent.futures.Future)
 
 # Boundary finalize text when nothing has accumulated yet (overridable per boundary).
 _DEFAULT_BOUNDARY_PLACEHOLDER = "⏸ 等待审批中..."
+
 
 
 @dataclass
@@ -99,6 +102,21 @@ class _Tick:
     def is_interim(self) -> bool:
         """Mid-stream tick: not finalizing, not a segment break, no commentary."""
         return not self.got_done and not self.got_segment_break and self.commentary_text is None
+
+
+def _matches_but_for_cut_seams(shown: str, final: str) -> bool:
+    """``final`` is ``shown`` with, at most, the newline a continued cut stream's join puts between two
+    non-space characters (``_join_truncated_parts``); any other difference, whitespace included, is a
+    correction the user has not seen."""
+    i = j = 0
+    while i < len(final):
+        if j < len(shown) and final[i] == shown[j]:
+            i, j = i + 1, j + 1
+        elif final[i] == "\n" and 0 < i < len(final) - 1 and not final[i - 1].isspace() and not final[i + 1].isspace():
+            i += 1
+        else:
+            return False
+    return j == len(shown)
 
 
 class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThinkFilterMixin, StreamCeilingMixin):
@@ -142,13 +160,21 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         # ``_run_agent_mark_streamed_delivery`` must not fire for it (#105341). Default True: every
         # other construction site (incl. the proxy path) creates consumers only when streaming is on.
         self.stream_deltas_enabled = True
-        # Only platforms needing an explicit finalize call (DingTalk AI Cards) force a
+        # Only platforms needing an explicit finalize call (e.g. AI Cards) force a
         # redundant final edit; ``is True`` keeps MagicMock adapters out.
         self._adapter_requires_finalize = getattr(adapter, "REQUIRES_EDIT_FINALIZE", False) is True
+        self._grow_only = getattr(type(adapter), "NATIVE_STREAM_PREFIX_STABLE", False) is True
         # Telegram bounds edit retries at 5s; a fallback must not wait longer.
         self._max_fallback_flood_retry_seconds = 5.0
 
         self._queue: queue.Queue = queue.Queue()
+        # finish() wakes the run loop's tick sleep: the turn's cleanup awaits this task, so the
+        # reply's terminal frame must not wait out a whole poll interval.
+        self._done_wake = asyncio.Event()
+        self._run_loop_ref: asyncio.AbstractEventLoop | None = None
+        # _DONE is queued and not drained yet: a drain that stopped at an earlier control item
+        # (segment break, commentary, flush, approval boundary) must not sleep before reaching it.
+        self._done_queued = False
         # Every real preview id on screen this response (fresh-final deletes them all);
         # the per-segment set holds only the active segment so failure recovery never
         # deletes an earlier finalized preamble/commentary.
@@ -203,7 +229,12 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         # ``_stream_ledger`` mirrors ``_accumulated`` but is NOT truncated when
         # overflow splits seal head chunks (reconcilable turn-final payload).
         self._accumulated = self._stream_ledger = ""
+        self._redacted_prefix = ""   # settled, redacted head of _accumulated (see redact_settled)
+        self._settled_for = ""       # the _accumulated _redacted_prefix was computed for
         self._last_sent_text = ""    # skip redundant edits
+        # Prefix-stable native stream: where each text between tools starts, and the final the bubble shows.
+        self._native_segments: list[int] = [0]
+        self._native_final: Optional[str] = None
         self._fallback_final_send = False
         self._fallback_prefix = ""
         # Fallback sends only the missing tail after a partial overflow delivery.
@@ -239,6 +270,8 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         self._delivery_ambiguous = False
         # A send of this answer was counted as shown although it timed out (it may be lost).
         self._delivery_uncertain = False
+        # A final send of it was refused for good, part of it maybe visible: nothing is owed later.
+        self._delivery_refused = False
 
     def _stream_is_message(self) -> bool:
         """Whether THIS chat's transport treats the stream as the message: per-chat probe
@@ -254,18 +287,25 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
 
     @property
     def accepts_tool_progress(self) -> bool:
-        """True only when native streaming is active (gates in-stream tool progress)."""
-        return self._use_native_streaming
+        """True only when native streaming is active (gates in-stream tool progress). A tool line in
+        the bubble goes away again, which a prefix-stable stream cannot show."""
+        return self._use_native_streaming and not self._native_prefix_stable()
 
-    def on_tool_progress(self, line: str) -> None:
-        """Thread-safe: overlay a tool-progress line in the native bubble until the next delta."""
+    def _native_prefix_stable(self) -> bool:
+        """The native bubble only ever grows (QQ C2C): each frame must start with the previous one, so
+        frames carry the raw text, with no tool lines and no closing fence until the final one."""
+        return self._use_native_streaming and self._grow_only
+
+    def on_tool_progress(self, line: str, *, replace: bool = False) -> None:
+        """Thread-safe: overlay a tool-progress line in the native bubble until the next delta.
+        ``replace``: instead of the lines already there."""
         if line:
-            self._queue.put((_TOOL_PROGRESS, line))
+            self._queue.put((_TOOL_PROGRESS, line, replace))
 
-    def _compose_frame_content(self) -> str:
-        """Native frame content: text, with any tool-progress lines below a rule."""
-        progress = "\n".join(self._tool_progress_lines)
-        return "\n\n---\n".join(p for p in (self._accumulated, progress) if p)
+    def _compose_frame_content(self, text: str) -> str:
+        """Native frame content: ``text`` (already redacted), with any tool-progress lines below a rule."""
+        progress = _redact_for_egress("\n".join(self._tool_progress_lines))
+        return "\n\n---\n".join(p for p in (text, progress) if p)
 
     def _metadata_for_send(self, *, final: bool = False, expect_edits: bool = False) -> dict | None:
         """Per-send metadata.  ``final`` → notify=True (Mattermost treats notify-worthy sends
@@ -285,7 +325,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
     final_response_sent = property(lambda self: self._final_response_sent)
     message_id = property(lambda self: self._message_id)
     final_content_delivered = property(lambda self: self._final_content_delivered)
-    delivery_uncertain = property(lambda self: self._delivery_uncertain)
+    delivery_uncertain = property(lambda self: self._delivery_uncertain and not self._delivery_refused)
 
     async def _notify_before_finalize(self) -> None:
         """Run the pre-finalize hook exactly once, swallowing hook errors."""
@@ -308,6 +348,35 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         if not getattr(self, "_ceiling_hit", False):  # a reply being handed off as a file shows nothing more
             self._accumulated += text
         self._stream_ledger += text
+
+    def _extend_shown_text(self, final_raw: str) -> str:
+        """The turn's final as a prefix-stable bubble can show it: behind the text shown before the last tool. It
+        continues the bubble when it starts with the text after that tool, or when the shown text already ends in
+        exactly this paragraph (a redirect's fresh answer, an earlier answer reused after a silent tool). Any other
+        final is returned as it is: ``_native_push`` closes the bubble as shown and the gateway sends the final."""
+        final = self._clean_for_display(final_raw).strip()
+        if not self._native_prefix_stable() or _is_intentional_silence_response(final):
+            return final_raw
+        text, starts = self._accumulated, self._native_segments
+        shown = self._clean_for_display(text).strip()
+        silent = not text[starts[-1]:].strip()  # no text since the last tool
+        segment = text[starts[-2 if silent and len(starts) > 1 else -1]:]
+        if shown == final or shown.endswith("\n\n" + final):
+            grown = text
+        elif final.startswith(self._clean_for_display(segment).strip()):
+            grown = text[:len(text) - len(segment.lstrip())] + final_raw.strip()
+        elif silent:
+            grown = text.rstrip() + "\n\n" + final_raw.strip()
+        else:
+            return final_raw
+        self._native_final = final_raw
+        return grown
+
+    def grow_only_final_shown(self, final_text: str) -> bool:
+        """A prefix-stable platform already shows exactly ``final_text``, even if a plugin transformed it:
+        there is no message to edit, so sending it again would only repeat it."""
+        return (self._grow_only
+                and self._final_content_delivered and self.delivered_final_matches(final_text) is True)
 
     def _mark_skip_redundant_finalize(self) -> None:
         """Mark the turn final as delivered by a prior mid-stream edit.  Records what was
@@ -354,7 +423,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
             return None
         if self._delivered_final_text is not None:
             # A segment break / commentary may have delivered it under another record.
-            return (self._delivered_final_text.strip() == target
+            return (_matches_but_for_cut_seams(self._delivered_final_text.strip(), target)
                     or self.has_delivered_text(final_text))
         if self._turn_split_delivery:
             return False
@@ -400,7 +469,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
 
     def close_for_approval_prompt(
         self, placeholder: str | None = None, reason: str = "Approval", reopen: bool = False,
-    ) -> asyncio.Future:
+    ) -> asyncio.Future | concurrent.futures.Future | tuple[asyncio.Future | concurrent.futures.Future, dict[str, bool]]:
         """Queue an interaction boundary (approval / clarify prompt) from sync context.
         run() finalizes the current native stream (``placeholder`` when empty), then per
         ``reopen``: False (approval; unbounded waits) degrades to one send() at got_done;
@@ -471,7 +540,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         # Text before a boundary is interim, never the final answer: an unsure send of it must
         # not get the clean final redelivered as "may be a duplicate". Cleared even when the
         # no-edit sentinel keeps the rest of the segment state.
-        self._delivery_uncertain = False
+        self._delivery_uncertain = self._delivery_refused = False
         if preserve_no_edit and self._message_id == "__no_edit__":
             return
         # Retain the segment's visible text so has_delivered_text still matches.
@@ -531,7 +600,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
     async def _finalize_boundary_stream(self, _reason: str) -> bool:
         """Close the open native stream at a boundary; send() the pre-prompt text if that
         fails.  False only when both finalize and the fallback send failed."""
-        finalize_text = self._accumulated or self._boundary_placeholder
+        finalize_text = self._clean_for_display(self._accumulated, self._grow_only) or self._boundary_placeholder
         try:
             if await self._send_frame(finalize_text, finalize=True):
                 logger.debug("%s boundary: finalized stream (chat=%s, turn=%s)",
@@ -568,11 +637,31 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         loop adopts it as the finalize payload.  Interrupt/error paths call ``finish()`` bare."""
         if final_text is not None:
             self._queue.put((_FINAL_TEXT, final_text))
+        self._done_queued = True  # before the put: the drain that takes _DONE clears it
         self._queue.put(_DONE)
+        if (loop := self._run_loop_ref) is not None:
+            with contextlib.suppress(RuntimeError):  # the loop already closed: nothing waits on the tick
+                loop.call_soon_threadsafe(self._done_wake.set)
+
+    async def _tick(self) -> None:
+        """The poll interval between drains; ``finish()`` cuts one short. The wake is consumed, so a
+        loop that keeps polling after it (a drain that could not finish) sleeps again, never spins.
+        No sleep while ``_DONE`` is still queued behind a control item the last drain stopped at."""
+        if self._done_queued and not self._queue.empty():
+            # Only with something left to drain, and always yielding: a flag that outlived its _DONE
+            # falls through to the wake wait (finish() sets the wake after its put), never a spin.
+            self._done_wake.clear()
+            await asyncio.sleep(0)
+            return
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(0.05):
+                await self._done_wake.wait()
+        self._done_wake.clear()
 
     async def run(self) -> None:
         """Async task that drains the queue and edits the platform message. Its sends are pieces of
         one reply the consumer counts itself, so the adapter never files one on its own."""
+        self._run_loop_ref = asyncio.get_running_loop()
         with reply_file_off():
             await self._run_loop()
 
@@ -615,7 +704,8 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                     # is split again below. A plain first send would let the adapter split it and
                     # adopt only the LAST chunk as the preview; the next seal then overwrites that
                     # chunk with the head of the whole remainder (duplicated + lost text, #25349).
-                    sent_heads = await self._seal_overflow_heads(final=tick.got_done)
+                    sent_heads = await self._seal_overflow_heads(
+                        final=tick.got_done, done=self._tick_ends_text(tick))
                     if sent_heads and self._turn_reset():  # the sealing edit awaited: no split for a dead turn
                         await self._abandon_native_stream()
                         return
@@ -660,7 +750,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                 if tick.got_flush:
                     self._signal_flush(tick.flush_event)
 
-                await asyncio.sleep(0.05)  # Small yield to not busy-loop
+                await self._tick()  # Small yield to not busy-loop
 
         except asyncio.CancelledError:
             await self._on_cancelled()
@@ -714,6 +804,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
             except queue.Empty:
                 return tick
             if item is _DONE:
+                self._done_queued = False
                 tick.got_done = True
                 return tick
             if item is _NEW_SEGMENT:
@@ -727,6 +818,8 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                 self._adopt_final_text(item[1])
             elif kind is _TOOL_PROGRESS:  # keep draining to batch simultaneous lines
                 if self._use_native_streaming:
+                    if item[2]:
+                        self._tool_progress_lines.clear()
                     self._tool_progress_lines.append(item[1])
                     self._tool_progress_active = True
             elif kind is _APPROVAL_BOUNDARY:
@@ -781,8 +874,9 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         if not self._turn_split_delivery:
             final_payload = self._clean_for_display(final_raw)
             if final_payload and final_payload != self._clean_for_display(self._accumulated):
-                self._accumulated = final_raw
-                self._stream_ledger = final_raw
+                self._accumulated = self._stream_ledger = self._extend_shown_text(final_raw)
+            elif final_payload and self._grow_only:
+                self._native_final = final_raw
             return
         ledger = self._stream_ledger
         if ledger and final_raw.startswith(ledger) and len(final_raw) > len(ledger):
@@ -832,12 +926,15 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         # Likewise defer while a MEDIA:/[[…]] directive is still being typed: the cleaner
         # only strips complete deliverable tags, so a half-streamed one would be shown, and
         # a media-only reply cleans to "" at finish, which never edits the bubble away.
-        cleaned = self._clean_for_display(self._accumulated)
+        cleaned = self._display_text(self._accumulated)
+        # The frame is the settled prefix: it can end inside a directive the buffer has completed.
+        settled = self._redact_settled_text(done=False)
+        frame = self._display_text(self._accumulated[:settled])
         return (should_edit and not _is_partial_silence_marker(cleaned)
                 # Raw buffer: the cleaner already drops a COMPLETE trailing marker, but an interim
                 # frame carries the cursor after it, which hides the marker from the cleaner.
                 and not _ends_with_partial_silence_marker(self._accumulated)
-                and not has_pending_media_directive(cleaned))
+                and not has_pending_media_directive(cleaned) and not has_pending_media_directive(frame))
 
     async def _split_first_send(self, tick: _Tick) -> bool:
         """No message to edit yet and the buffer overflows: seal only the head chunks; the
@@ -845,10 +942,19 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         True when the turn finished here (the run loop returns)."""
         if (handed_off := await self._ceiling_split_first_send(tick)) is not None:
             return handed_off
-        chunks = self._truncate_for_stream(self._accumulated, self._safe_limit, self._len_fn)
-        if len(chunks) <= 1:
-            # Malformed/legacy adapter result must still be splittable.
-            chunks = self._split_text_chunks(self._accumulated, self._safe_limit, self._len_fn)
+        settled = self._redact_settled_text(done=self._tick_ends_text(tick))
+        # Only settled text is split: the held tail rides on as the live preview, so no head is
+        # sealed with a key (or a label whose value is still arriving) cut in two (#56039).
+        head, held = self._accumulated[:settled], self._accumulated[settled:]
+        if not head.strip():
+            return False  # nothing settled yet: wait for the held text to complete
+        if self._len_fn(head) > self._safe_limit:
+            chunks = self._truncate_for_stream(head, self._safe_limit, self._len_fn)
+            if len(chunks) <= 1:
+                # Malformed/legacy adapter result must still be splittable.
+                chunks = self._split_text_chunks(head, self._safe_limit, self._len_fn)
+        else:
+            chunks = [head, ""]  # the held tail is what overflows: seal the settled text whole
         reply_to = self._initial_reply_to_id
         heads_delivered = len(chunks) > 1
         for index, chunk in enumerate(chunks[:-1]):
@@ -871,7 +977,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
             # preview later deltas extend, so a kept indicator ends up embedded mid-reply.
             tail = chunks[-1]
             indicator = f" ({len(chunks)}/{len(chunks)})"
-            self._accumulated = tail.removesuffix(indicator)
+            self._accumulated = tail.removesuffix(indicator) + held
             # Flag BEFORE the tail send: fresh-final replaces every tracked preview
             # with one message, which is only valid while the active message holds
             # the whole answer — deleting sealed heads drops delivered text.
@@ -887,6 +993,9 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         if tick.got_done:
             tail_delivered = (not self._accumulated
                               or await self._send_or_edit(self._accumulated, finalize=True))
+            if not tail_delivered and self._fallback_final_send:
+                await self._send_fallback_final(self._accumulated)  # only the tail's start landed
+                return True
             # ``_already_sent`` may be True from prior state — only heads + tail count.
             self._final_response_sent = heads_delivered and tail_delivered
             if self._final_response_sent:
@@ -898,25 +1007,47 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
             self._fallback_prefix = ""
         return False
 
+    def _tick_ends_text(self, tick: _Tick) -> bool:
+        """No more text joins this message: the turn or segment ends, or commentary resets it."""
+        return (tick.got_done or tick.got_segment_break
+                or (tick.commentary_text is not None and not self._cumulative_transport()))
+
+    def _redact_settled_text(self, *, done: bool) -> int:
+        """Redact _accumulated up to its settled boundary, in place; returns where that ends.
+
+        Every mid-stream egress (frames, sealed heads, split points) stops there: past it the
+        text may still be or complete a secret, which a pattern cannot see yet (#56039)."""
+        if not done and self._accumulated == self._settled_for:
+            return len(self._redacted_prefix)  # several checks per tick, one scan
+        self._accumulated, settled = redact_settled(self._accumulated, self._redacted_prefix, done=done)
+        self._redacted_prefix = self._accumulated[:settled]
+        self._settled_for = "" if done else self._accumulated
+        return settled
+
     def _overflows(self) -> bool:
         return self._len_fn(self._accumulated) > self._safe_limit
 
     def _first_send_overflows(self) -> bool:
         return self._message_id is None and self._overflows()
 
-    async def _seal_overflow_heads(self, *, final: bool = False) -> bool:
+    async def _seal_overflow_heads(self, *, final: bool = False, done: bool = False) -> bool:
         """Existing message overflowing: seal it with the head, start a new message for the rest.
-        True when a head was sent; stops once /stop or /new invalidated the turn mid-seal."""
+        True when a head was sent; stops once /stop or /new invalidated the turn mid-seal.
+        ``done``: no more text joins this message (``final`` implies it)."""
         if final and self._ceiling_final_cut():
             return False  # the final edit would pass the reply's message cap: it goes out as a file
         sent = False
         while self._overflows() and self._message_id is not None and self._edit_supported:
             if sent and self._turn_reset():
                 break
+            settled = self._redact_settled_text(done=done or final)
             cp_budget = _custom_unit_to_cp(self._accumulated, self._safe_limit, self._len_fn)
             split_at = self._accumulated.rfind("\n", 0, cp_budget)
             if split_at < cp_budget // 2:
                 split_at = cp_budget
+            split_at = min(split_at, settled)  # never seal text that is not settled yet
+            if not self._accumulated[:split_at].strip():
+                break
             if self._ceiling_seal_cut(split_at, final=final):
                 break  # past the reply's message cap: it goes out as a file once complete
             chunk = self._accumulated[:split_at]
@@ -934,11 +1065,13 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         return sent
 
     async def _push_update(self, tick: _Tick) -> None:
-        """Send/edit this tick's visible text (cursor-suffixed unless finalizing)."""
-        display_text = self._accumulated
+        """Send/edit this tick's visible text (cursor-suffixed unless finalizing).  Mid-segment
+        frames carry only the settled, redacted text (see _redact_settled_text)."""
+        settled = self._redact_settled_text(done=self._tick_ends_text(tick))  # rewrites _accumulated
+        display_text = self._accumulated[:settled]
         if tick.is_interim:
             if self._use_native_streaming:
-                display_text = self._compose_frame_content()
+                display_text = self._compose_frame_content(display_text)
                 if display_text and self.cfg.cursor:
                     display_text += self.cfg.cursor
             else:
@@ -948,12 +1081,12 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         # unlike an EDIT, which REQUIRES_EDIT_FINALIZE adapters still need a pass for.
         tick.draft_final_fresh_send = (tick.got_done and self._use_draft_streaming
                                        and self._message_id is None)
-        # Segment break finalizes so platforms needing explicit closure (DingTalk AI
+        # Segment break finalizes so platforms needing explicit closure (e.g. AI
         # Cards) don't leave the segment stuck loading; it closes a preamble, not the
         # answer.
         tick.update_visible = await self._send_or_edit(
             display_text, finalize=tick.got_done or tick.got_segment_break,
-            is_turn_final=tick.got_done)
+            is_turn_final=tick.got_done, redacted=True)
         self._last_edit_time = time.monotonic()
         # Lines stay in _tool_progress_lines for the next compose.
         self._tool_progress_active = False
@@ -979,7 +1112,10 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         elif self._use_native_streaming:
             # Native streams MUST close with finish=true even when empty (tool-only
             # turns) — placeholder if needed.
-            if not tick.update_visible:
+            if not tick.update_visible and not self._accumulated and self._native_prefix_stable():
+                # Nothing was shown: no "✅" bubble next to the answer the gateway sends itself.
+                await self._close_empty_native_bubble("Empty finalize failed: %s")
+            elif not tick.update_visible:
                 await self._finalize_edit(self._accumulated or "✅", record=False)
             else:
                 self._mark_final_delivered()
@@ -1012,7 +1148,8 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
             # Retry after the finalize tick failed.  finalize=True keeps stream-is-the-
             # message adapters out of the draft-frame branch, whose dedupe against the
             # last UNSEALED frame would report success with no transport call.
-            await self._finalize_edit(self._accumulated)
+            if not await self._finalize_edit(self._accumulated) and self._fallback_final_send:
+                await self._send_fallback_final(self._accumulated)
 
     async def _finalize_edit(self, text: str, *, record: bool = True) -> bool:
         """finalize=True send_or_edit; on success mark the turn delivered (+ record payload)."""
@@ -1046,6 +1183,8 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         must keep its sentinel or every tool boundary posts a new message; the
         continuation goes out once via _send_fallback_final."""
         if self._cumulative_transport():
+            if self._accumulated[self._native_segments[-1]:].strip():
+                self._native_segments.append(len(self._accumulated))
             return
         await self._ceiling_segment_end(tick)
         # If the segment-break edit or send didn't land (flood control / fallback mode, or a
@@ -1090,7 +1229,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
     # unknown-extension path stays visible instead of being silently dropped (issue #34517). Streaming and
     # non-streaming paths share the same regex, so a tag is treated identically whichever path delivered the
     # text.
-    def _clean_for_display(text: str) -> str:
+    def _clean_for_display(text: str, in_place: bool = False) -> str:
         """Hide MEDIA:<path> / [[audio_as_voice]] directives and markdown/HTML image tags; both are
         delivered post-stream as native attachments.
 
@@ -1099,6 +1238,16 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         shows as ``!alt`` plus an unfurl (#141806). The tag is removed without trimming the text
         around it, so interim frames stay prefix-stable. A silence marker closing the reply on its own
         line is dropped (``strip_trailing_silence_marker``); a bare marker is left for the silence check.
+
+        Every consumer egress (preview, edit, sealed head, native/draft frame, fallback send) passes
+        through here, so this is where streamed text gets the same forced secret redaction the
+        non-streamed final send applies in ``_sanitize_gateway_final_response`` (#56039).
         """
-        return _strip_trailing_silence_marker(
-            strip_image_tags_for_display(_BasePlatformAdapter.strip_media_directives_for_display(text)))
+        return redact_to_fixpoint(GatewayStreamConsumer._display_text(text, in_place))
+
+    @staticmethod
+    def _display_text(text: str, in_place: bool = False) -> str:
+        """``_clean_for_display`` without the redaction: for per-tick checks and for frames
+        already redacted incrementally (``_redact_settled_text``). ``in_place``: for a prefix-stable bubble."""
+        strip_media = strip_media_in_place if in_place else _BasePlatformAdapter.strip_media_directives_for_display
+        return _strip_trailing_silence_marker(strip_image_tags_for_display(strip_media(text)))

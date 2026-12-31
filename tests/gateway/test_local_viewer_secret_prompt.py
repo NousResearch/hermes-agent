@@ -61,7 +61,7 @@ def test_local_viewer_turn_prompts_and_saves_the_secret(monkeypatch):
     out = {}
     with secret_prompt_scope(turn, SimpleNamespace()):
         # A tool worker thread, started the way the agent starts them (context propagated).
-        from tools.thread_context import propagate_context_to_thread
+        from tools.context import propagate_context_to_thread
         worker = threading.Thread(target=propagate_context_to_thread(lambda: out.update(
             _capture_required_environment_variables('hab-skill', [{'name': 'HAB_KEY', 'prompt': 'Enter the key'}]))))
         worker.start()
@@ -83,7 +83,7 @@ def test_skipped_secret_stays_missing(monkeypatch):
     out = {}
     with secret_prompt_scope(turn, SimpleNamespace()):
         # A tool worker thread, started the way the agent starts them (context propagated).
-        from tools.thread_context import propagate_context_to_thread
+        from tools.context import propagate_context_to_thread
         worker = threading.Thread(target=propagate_context_to_thread(lambda: out.update(
             _capture_required_environment_variables('hab-skill', [{'name': 'HAB_KEY', 'prompt': 'Enter the key'}]))))
         worker.start()
@@ -102,3 +102,25 @@ def test_messaging_turn_keeps_the_unsupported_hint(monkeypatch, platform):
     with secret_prompt_scope(turn, SimpleNamespace()):
         out = _capture_required_environment_variables('hab-skill', [{'name': 'HAB_KEY', 'prompt': 'p'}])
     assert out['gateway_setup_hint'] and peer.frames == []
+
+
+@pytest.mark.parametrize('run', ['finite', 'scheduled'])
+def test_a_run_nobody_can_answer_never_asks_for_the_secret(monkeypatch, run):
+    """``-z``, ``chat -q``, stream-json, and a scheduled job started from an open chat, which inherits the
+    chat's callback: each held skill_view for the whole SECRET_TIMEOUT_S, then returned this same result."""
+    from gateway import session_secret_prompt
+    from gateway.session_context import _VAR_MAP
+    from gateway.session_finite import finite_turn_scope
+    from tools.skills_tool_setup import _capture_required_environment_variables
+    monkeypatch.setattr(session_secret_prompt, 'SECRET_TIMEOUT_S', 0.5)  # base asks: fail without its 120 s
+    monkeypatch.setenv('HERMES_GATEWAY_SESSION', '1')
+    monkeypatch.delenv('HERMES_INTERACTIVE', raising=False)
+    turn, peer = _turn(Platform.LOCAL)
+    with finite_turn_scope(run == 'finite'), session_secret_prompt.secret_prompt_scope(turn, SimpleNamespace()):
+        token = _VAR_MAP['HERMES_CRON_SESSION'].set('1' if run == 'scheduled' else '')
+        try:
+            out = _capture_required_environment_variables('hab-skill', [{'name': 'HAB_KEY', 'prompt': 'p'}])
+        finally:
+            _VAR_MAP['HERMES_CRON_SESSION'].reset(token)
+    assert peer.frames == []
+    assert out['missing_names'] == ['HAB_KEY'] and out['gateway_setup_hint']

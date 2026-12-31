@@ -55,8 +55,28 @@ def test_runtime_check_leaves_other_failures_uncoded():
         "ok": False, "error": "No usable credentials found for openrouter."}
 
 
+def test_missing_engine_needs_install_not_a_retry(llamacpp_home, monkeypatch):
+    from hermes_cli.local_runtime import binaries
+    from hermes_cli.runtime_readiness import readiness_failure
+
+    llamacpp_home({"enabled": True, "backend": "cpu"})
+    monkeypatch.setattr(binaries, "installed_engine", lambda backend: None if backend == "cpu" else object())
+    exc = _resolution_error()
+    assert readiness_failure(exc)["error_code"] == "local_runtime_unavailable"
+    assert not exc.retryable
+    assert "Install runtime" in str(exc) and "hermes model" in str(exc)
+
+
+@pytest.fixture
+def installed_but_down(monkeypatch):
+    from hermes_cli.local_runtime import binaries, endpoint
+
+    monkeypatch.setattr(binaries, "installed_engine", lambda backend: object())
+    monkeypatch.setattr(endpoint, "resolve_llamacpp_endpoint", lambda config: None)
+
+
 @pytest.mark.parametrize("enabled", [False, True])
-def test_turn_failure_is_an_endpoint_failure_not_a_rejected_key(llamacpp_home, enabled):
+def test_turn_failure_is_an_endpoint_failure_not_a_rejected_key(llamacpp_home, enabled, installed_but_down):
     from agent.error_surface import build_error_surface_from_result
     from gateway.config import Platform
     from gateway.run_turn_runner import _resolution_failure_reply
@@ -103,7 +123,7 @@ def test_chat_text_names_the_local_server_and_no_desktop_only_pane(llamacpp_home
 
 
 @pytest.mark.parametrize("enabled", [False, True])
-def test_chat_text_suggests_retry_only_while_the_server_can_come_up(llamacpp_home, enabled):
+def test_chat_text_suggests_retry_only_while_the_server_can_come_up(llamacpp_home, enabled, installed_but_down):
     """A switched-off server never comes up on its own: the TUI/dashboard text (built from the
     error surface, as a turn builds it) names where to start it, never /retry."""
     from agent.error_surface import build_error_surface_from_result

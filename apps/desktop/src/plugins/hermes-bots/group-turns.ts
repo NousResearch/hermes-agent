@@ -15,6 +15,7 @@ import type { GroupChatRoom } from './group-chat'
 import {
   failedTurnBoundaryRow,
   groupTranscriptRowText,
+  isAsyncDelegationRow,
   mirrorExternalGroupWrites,
   syntheticGroupUserRow
 } from './group-external-writes'
@@ -33,14 +34,7 @@ import {
 } from './group-round-prompt'
 import { retainRouteSocket } from './route-lease'
 import { botConnectionRoute, requestForBot } from './routing'
-import type {
-  Attachment,
-  GroupApprovalJob,
-  GroupMember,
-  GroupPrompt,
-  GroupPromptQuestion,
-  ProfileRoute
-} from './types'
+import type { Attachment, GroupApprovalJob, GroupMember, GroupPrompt, GroupPromptQuestion, ProfileRoute } from './types'
 
 /** "(pass)" (loosely: pass / (pass) / pass.) or empty = the member stayed silent. */
 export function isGroupPassText(text: unknown) {
@@ -265,12 +259,47 @@ function laterTurnAfterStranded(messages: GroupTurnTranscriptMessage[], before: 
   )
 }
 
+/** A completed async delegation is still the member's turn until the settled
+ *  assistant row answers its wake. The gateway's `running` flag has already
+ *  cleared by then (the wake is a new synthetic user turn), so the transcript
+ *  itself is the only durable busy signal. */
+function pendingAsyncDelegation(state: GroupSessionSnapshot | null | undefined): boolean {
+  const messages = Array.isArray(state?.messages) ? state.messages : []
+
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (!isAsyncDelegationRow(messages[index], groupTranscriptRowText(messages[index]))) {
+      continue
+    }
+
+    return !messages
+      .slice(index + 1)
+      .some(
+        message =>
+          message?.role === 'assistant' &&
+          !failedTurnBoundaryRow(message) &&
+          !isGroupPassText(groupTranscriptRowText(message))
+      )
+  }
+
+  return false
+}
+
 /** Is the member's session still doing work this turn should wait for?
  *  Reading a retained failure as busy kept a dead turn's deadline sliding to
  *  the hard cap and left its stranded marker harvestable forever
  *  (#92760 silent stall, diagnosed in #95103). */
 export function groupSessionBusy(state: GroupSessionSnapshot | null | undefined): boolean {
   if (state?.running) {
+    return true
+  }
+
+  // A retained failure is a dead turn, never a pending delegation. Keep this
+  // check ahead of the transcript guard so #92760 cannot slide to the hard cap.
+  if (retainedGroupTurnError(state) !== null) {
+    return false
+  }
+
+  if (pendingAsyncDelegation(state)) {
     return true
   }
 

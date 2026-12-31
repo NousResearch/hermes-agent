@@ -15,7 +15,7 @@ import os
 
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
-from gateway.session_ingress_media import capture_native_media, omit_unrecorded_reply_context, restore_native_media
+from gateway.session_ingress_media import capture_native_media, reconcile_native_context, restore_native_media
 from gateway.session_private_reply import mark_private
 from persistence.core.errors import AuthorityRefusal
 
@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 _EVENT_FIELDS = (
     'user_id', 'user_name', 'message_id', 'platform_update_id',
     'reply_to_message_id', 'reply_to_text', 'reply_to_author_id',
-    'reply_to_author_name', 'reply_to_is_own_message', 'allow_gateway_control',
+    'reply_to_author_name', 'reply_to_is_own_message', 'reply_to_context_explicit', 'allow_gateway_control',
 )
 # ``reply_anchor_override`` = '' is Telegram topic transfer's "do not quote the root DM" (#139136).
 _CONTEXT_FIELDS = ('auto_skill', 'channel_prompt', 'channel_context', 'reply_expected', 'reply_anchor_override',
@@ -300,8 +300,6 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
     # its fingerprint. Explicit context (including an empty skill list) is exact.
     envelope['event'].update({name: deepcopy(getattr(event, name)) for name in _CONTEXT_FIELDS
                               if getattr(event, name) is not None})
-    if event.reply_to_message_id or not event.reply_to_context_explicit:
-        envelope['event']['reply_to_context_explicit'] = event.reply_to_context_explicit
     if event.inherit_channel_pin is True:  # synthetic goal/resume turn reuses the session's pins (#126109)
         envelope['event']['inherit_channel_pin'] = True
         if event._goal_round:
@@ -333,7 +331,7 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
             legacy['native_text_v1'].pop('provenance')
             for row in authority_persistence(authority).admissions.match(
                     session_id=entry.session_id, request_id=event.message_id):
-                candidate = omit_unrecorded_reply_context(legacy, row.payload)
+                candidate = reconcile_native_context(legacy, row.payload)
                 if row.request_id == event.message_id and row.payload == candidate:
                     return candidate
     return payload

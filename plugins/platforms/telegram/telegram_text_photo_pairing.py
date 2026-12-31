@@ -30,7 +30,7 @@ from plugins.platforms.telegram.telegram_media_fetch import sender_text
 CLAIM_MAX_WAIT_SECONDS = 8.0
 
 
-def _claims(adapter: Any) -> dict[int, tuple[str, MessageEvent, asyncio.Event]]:
+def _claims(adapter: Any) -> dict[int, tuple[TextBatchKey, MessageEvent, asyncio.Event]]:
     return adapter.__dict__.setdefault("_photo_text_claims", {})
 
 
@@ -62,10 +62,11 @@ def claim_pending_text(adapter: Any, msg: Any, event: MessageEvent) -> None:
     sender = getattr(getattr(msg, "from_user", None), "id", None)
     if not _carries_media(msg) or sender is None:
         return
-    key = adapter._text_batch_key(copy.copy(event))  # topic recovery rewrites in place
+    key = adapter._text_batch_slot(copy.copy(event))  # topic recovery rewrites in place
     pending = adapter._pending_text_batches.get(key)
     if (pending is None or str(pending.sender_id()) != str(sender)  # observed groups keep the sender off the source
             or pending.message_type != MessageType.TEXT or pending.media_urls
+            or pending.reply_context_conflicts(event)
             or getattr(pending, "_photo_claim", None) is not None):
         return
     done = pending._photo_claim = asyncio.Event()  # type: ignore[attr-defined]
@@ -96,8 +97,10 @@ def absorb_claimed_text(adapter: Any, msg: Any, event: MessageEvent) -> None:
         return
     key, pending, _done = claim
     routed = copy.copy(event)
-    if adapter._pending_text_batches.get(key) is not pending or adapter._text_batch_key(routed) != key:
-        return  # flushed already (claim wait expired), or another lane
+    lane = key[0] if isinstance(key, tuple) else key
+    if (adapter._pending_text_batches.get(key) is not pending or adapter._text_batch_key(routed) != lane
+            or pending.reply_context_conflicts(event)):
+        return  # flushed, rerouted, or no longer compatible
     adopt_routing(event, routed)
     adapter._pending_text_batches.pop(key, None)
     task = adapter._pending_text_batch_tasks.pop(key, None)
@@ -133,7 +136,7 @@ def release_text_claim(adapter: Any, msg: Any) -> None:
 
 async def wait_text_flush(adapter: Any, key: TextBatchKey, delay: float) -> None:
     """The text batch's quiet period, then (if an image claimed it) that image's handler, bounded."""
-    await asyncio.sleep(delay)
+    await adapter._wait_text_batch(key, delay)
     pending: Optional[MessageEvent] = adapter._pending_text_batches.get(key)
     done = getattr(pending, "_photo_claim", None)
     if done is not None:

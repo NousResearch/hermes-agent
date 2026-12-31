@@ -33,7 +33,7 @@ async def test_handle_message_does_not_priority_interrupt_photo_followup():
     runner._running_agents[session_key] = running_agent
 
     event = MessageEvent(
-        text="caption",
+        text="caption", reply_to_message_id="43",
         message_type=MessageType.PHOTO,
         source=source,
         media_urls=["/tmp/photo-a.jpg"],
@@ -43,5 +43,14 @@ async def test_handle_message_does_not_priority_interrupt_photo_followup():
     result = await runner._handle_message(event)
 
     assert result is None
+    other = MessageEvent(text="other", source=source, message_type=MessageType.PHOTO,
+                         media_urls=["photo-b.jpg"], media_types=["image/jpeg"], reply_to_message_id="44")
+    assert await runner._handle_message(other) is None
+    continuation = MessageEvent(text="", source=source, message_type=MessageType.PHOTO,
+                                media_urls=["photo-c.jpg"], media_types=["image/jpeg"])
+    assert await runner._handle_message(continuation) is None
+    assert other.media_urls == ["photo-b.jpg", "photo-c.jpg"]
+    assert event.text == "caption" and event.media_urls == ["/tmp/photo-a.jpg"]
+    assert runner._overflow_queue(session_key) == [other]
     running_agent.interrupt.assert_not_called()
     assert runner.adapters[Platform.TELEGRAM]._pending_messages[session_key] is event

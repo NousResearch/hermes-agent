@@ -440,7 +440,7 @@ from gateway.platforms.base_exec_approval import (  # approval_kind(_scope) / is
 from gateway.platforms.base_streaming_tts import (
     AudioFormat, StreamingTTSHandle, streaming_tts_should_skip_whole_file, streaming_tts_turn_key)
 from agent.secret_scope import is_multiplex_active
-from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome, TextBatchKey, TextReply, abandon_processing, closing_turn, fit_name_component, shared_sender_suffix, text_batch_slot
+from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome, TextBatchKey, TextReply, abandon_processing, closing_turn, fit_name_component, shared_sender_suffix, text_batch_slot, wait_text_batch
 from gateway.warning_notifications import diagnostic_wake_muted
 from hermes_cli.observability.shared_metrics_gateway import records_delivery, stop_reply_clock
 from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, PROXY_TOKEN_FILE, SECRET_CACHE_STORES
@@ -1633,7 +1633,7 @@ def merge_pending_message_event(pending_messages: dict[str, MessageEvent], sessi
             if event.text:
                 existing.text = BasePlatformAdapter._merge_caption(existing.text, event.text)
             existing.absorb_turn_input(event)
-            existing.absorb_reply_context(event)  # on a conflict the slot keeps the first (#62088)
+            existing.absorb_reply_context(event)
             if existing_is_photo or incoming_is_photo:
                 existing.message_type = MessageType.PHOTO
             elif existing_type == MessageType.TEXT and event.message_type != MessageType.TEXT:
@@ -2266,18 +2266,11 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             return None
         return resolved if isinstance(resolved, str) and resolved.strip() else None
 
-    # ── Inbound text batching. Chat clients split one long message into several inbound
-    # chunks; ``_enqueue_text_event`` merges chunks per session key and ``_flush_text_batch``
-    # dispatches after a quiet period (longer when the last chunk sits near the platform's
-    # split point, i.e. a continuation is almost certain). Adapters set the delay attrs and
-    # ``_SPLIT_THRESHOLD``; ``_text_batch_delay_for`` / ``_pop_text_batch`` /
-    # ``_dispatch_text_batch`` are the override seams for platform-specific policy.
+    # Inbound text batching joins client-split chunks after a platform-specific quiet period.
     _SPLIT_THRESHOLD: int = 4000
     _text_batch_delay_seconds: float = 0.0
     _text_batch_split_delay_seconds: float = 0.0
-    # Shared cadence for adapters that batch: a quiet period long enough to merge a client-side
-    # split (Telegram's measured envelope), short enough that a single short message is not
-    # visibly delayed (#44883). Ceilings bound a misconfigured value fed to asyncio.sleep().
+    # Bound the delay for short messages while allowing Telegram split chunks to arrive (#44883).
     _TEXT_BATCH_DEFAULT_DELAY_S: float = 0.3
     _TEXT_BATCH_MAX_DELAY_S: float = 2.0
     _TEXT_BATCH_DEFAULT_SPLIT_DELAY_S: float = 1.0
@@ -2320,11 +2313,14 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         """Session- and sender-scoped key for text batching (an override keeps the sender in it)."""
         return self._event_session_key(event) + dm_thread_batch_suffix(event.source, self.config.extra) + shared_sender_suffix(event)
 
+    def _text_batch_slot(self, event: MessageEvent) -> TextBatchKey:
+        return text_batch_slot(self._pending_text_batches, self._text_batch_key(event), event)
+
     def _enqueue_text_event(self, event: MessageEvent) -> None:
         """Buffer a text event (merging into a pending one) and restart the flush timer."""
         if self._drop_unresolved(event):
             return
-        key = text_batch_slot(self._pending_text_batches, self._text_batch_key(event), event)
+        key = self._text_batch_slot(event)
         if (existing := self._pending_text_batches.get(key)) is None:
             existing = self._pending_text_batches[key] = event
         else:
@@ -2359,19 +2355,15 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         event = self._pop_text_batch(key)
         return self._dispatch_text_batch(event) if event is not None else asyncio.sleep(0)
 
-    async def _flush_text_batch(self, key: TextBatchKey) -> None:
-        """Wait for the quiet period, then dispatch the batch for ``key``.
+    def _wait_text_batch(self, key: TextBatchKey, delay: float) -> Awaitable[None]:
+        return wait_text_batch(self._pending_text_batch_tasks, key, delay)
 
-        Two races share this body. (1) ``_enqueue_text_event`` cancels the prior flush task
-        on each new chunk; when ``Task.cancel()`` lands after ``sleep()`` already completed,
-        CancelledError is delivered at the *next* await — after a superseded task would have
-        popped the event, so the successor finds nothing and the message is lost. The identity
-        check therefore runs synchronously between the sleep and the pop. (2) A cancel that
-        lands while the dispatch is in flight would abort the agent turn (#12444), so the
-        dispatch is shielded and the outer CancelledError swallowed."""
+    async def _flush_text_batch(self, key: TextBatchKey) -> None:
+        """Check ownership synchronously after waiting: a superseded timer could pop its
+        successor's batch before cancellation lands. Shield dispatch once popped (#12444)."""
         current_task = asyncio.current_task()
         try:
-            await asyncio.sleep(self._text_batch_delay_for(self._pending_text_batches.get(key)))
+            await self._wait_text_batch(key, self._text_batch_delay_for(self._pending_text_batches.get(key)))
             owner = self._pending_text_batch_tasks.get(key)
             if owner is not None and owner is not current_task:
                 return
@@ -3873,26 +3865,32 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                     return
             if handled:
                 return
-        # Without a runner FIFO, do not merge a wake into an occupied human slot
-        # (or collapse distinct wakes into one turn). Its caller can retry admission.
-        if event.internal and session_key in self._pending_messages:
-            return
-        # Photo bursts/albums: queue without interrupting; they run after the current task.
-        if event.message_type == MessageType.PHOTO:
-            logger.debug("[%s] Queuing photo follow-up for session %s without interrupt", self.name, session_key)
-            merge_pending_message_event(self._pending_messages, session_key, event)
-            event._gateway_accepted = True
-            return
-        waiting = self._pending_messages.get(session_key)  # text never joins a wake (a /loop tick): that runs as its own sender
-        if self._is_queue_text_debounce_candidate(event) or (waiting is not None and waiting.internal):
-            logger.debug("[%s] New text message while session %s is active — debouncing follow-up "
-                         "(busy_text_mode=queue, window=%.2fs)", self.name, session_key, self._busy_text_debounce_seconds)
-            await self._queue_text_debounce(session_key, event)
+        await self._queue_adapter_followup(event, session_key)
+
+    async def _queue_adapter_followup(self, event: MessageEvent, session_key: str) -> None:
+        waiting = self._pending_messages.get(session_key)
+        if event.internal and waiting is not None:
+            return  # Without a runner FIFO the wake's caller can retry admission.
+        if event.message_type != MessageType.PHOTO and (
+                self._is_queue_text_debounce_candidate(event) or (waiting is not None and waiting.internal)):
+            return await self._queue_text_debounce(session_key, event)
+        store = self._text_debounce_store()
+        state = store.get(session_key)
+        merge_text = event.message_type == MessageType.TEXT
+        if state is not None and not event.internal:
+            # Continue the latest burst, never the older reply still occupying the pending slot.
+            tail = state.queued[-1] if state.queued else state.event
+            if self._can_merge_text_debounce_events(tail, event) and (
+                    (merge_text and tail.message_type == MessageType.TEXT) or tail.media_urls or event.media_urls):
+                merge_pending_message_event({session_key: tail}, session_key, event, merge_text=merge_text)
+            else:
+                state.queued.append(event)
+        elif waiting is not None and waiting.reply_context_conflicts(event):
+            now = time.monotonic()
+            store[session_key] = TextDebounceState(event, None, now, now)
         else:
-            logger.debug("[%s] New message while session %s is active — queuing follow-up "
-                         "(no interrupt, will cascade after current turn)", self.name, session_key)
-            merge_pending_message_event(self._pending_messages, session_key, event, merge_text=event.message_type == MessageType.TEXT)
-            event._gateway_accepted = True
+            merge_pending_message_event(self._pending_messages, session_key, event, merge_text=merge_text)
+        event._gateway_accepted = True
 
     def _get_human_delay(self) -> float:
         """Random human-like pacing delay (s) from this adapter's ``human_delay`` config range

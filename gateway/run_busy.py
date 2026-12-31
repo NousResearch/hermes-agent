@@ -765,12 +765,15 @@ class GatewayBusySessionMixin:
         if not adapter:
             return
         # FIFO so each follow-up gets its own turn in arrival order (the single pending slot used to
-        # be silently OVERWRITTEN). Photo bursts still merge into the head slot (album semantics).
+        # be silently OVERWRITTEN). Photo bursts continue the latest queued turn.
         pending_slot = getattr(adapter, "_pending_messages", None)
         # #28503 — Previously this called ``merge_pending_message_event`` with the default
         # ``merge_text=False``, which silently OVERWROTE the single pending slot when consecutive text
         # messages arrived in ``busy_input_mode: queue``.
         existing = pending_slot.get(session_key) if isinstance(pending_slot, dict) else None
+        overflow = self._overflow_queue(session_key)
+        if overflow:
+            existing = overflow[-1]
         same_security_context = existing is not None and (
             getattr(existing, "internal", False) == getattr(event, "internal", False)
             and getattr(existing, "inherit_channel_pin", False) == getattr(event, "inherit_channel_pin", False)
@@ -783,7 +786,7 @@ class GatewayBusySessionMixin:
             )
         )
         # Only a photo burst (PHOTO on either side, the other side TEXT or PHOTO) merges into the
-        # head slot. Every other media follow-up — voice, audio, video, document — is an
+        # latest turn. Every other media follow-up — voice, audio, video, document — is an
         # independent message and takes its own FIFO turn like text does; merging on *any*
         # ``media_urls`` collapsed three voice notes into one turn (#114363). Telegram albums
         # (``media_group_id``, photos and videos) are already coalesced by the adapter upstream.
@@ -798,7 +801,7 @@ class GatewayBusySessionMixin:
             and merge_types <= {MessageType.TEXT, MessageType.PHOTO}
         ):
             merge_pending_message_event(
-                adapter._pending_messages, session_key, event,
+                {session_key: existing} if overflow else adapter._pending_messages, session_key, event,
                 merge_text=event.message_type == MessageType.TEXT,
             )
             event._gateway_accepted = True
@@ -1527,6 +1530,12 @@ class GatewayBusySessionMixin:
                 message_id=event.message_id, channel_prompt=event.channel_prompt,
                 channel_context=event.channel_context, attachment_note=event.attachment_note,
                 edit_revision=event.edit_revision,
+                reply_to_message_id=event.reply_to_message_id,
+                reply_to_text=event.reply_to_text,
+                reply_to_author_id=event.reply_to_author_id,
+                reply_to_author_name=event.reply_to_author_name,
+                reply_to_is_own_message=event.reply_to_is_own_message,
+                reply_to_context_explicit=event.reply_to_context_explicit,
             ), adapter, reply):
                 return None  # its commit sends the reply
             return reply

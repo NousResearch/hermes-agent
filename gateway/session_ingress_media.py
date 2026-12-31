@@ -305,14 +305,18 @@ def omit_unrecorded_reply_context(payload, retained):
     return {**payload, 'native_text_v1': {**envelope, 'event': legacy_event}}
 
 
-def _committed_arrival_context(payload, retained):
-    """Keep committed arrival context, a "dm"'s shared flag and native Slack's re-fetched sender name."""
+def reconcile_native_context(payload, retained):
+    """Compare native retries using the original arrival context and recorded reply fields."""
+    if 'native_text_v1' not in retained or 'native_text_v1' not in payload:
+        return payload
     envelope = payload['native_text_v1']
     event = {key: value for key, value in envelope.get('event', {}).items()
              if key not in _ARRIVAL_EVENT_FIELDS}
     committed = retained['native_text_v1'].get('event', {})
     event.update({key: committed[key] for key in _ARRIVAL_EVENT_FIELDS if key in committed})
     envelope = {**envelope, 'event': event}
+    if 'timestamp' in retained['native_text_v1']:
+        envelope['timestamp'] = retained['native_text_v1']['timestamp']
     source = envelope.get('source', {})
     prior = retained['native_text_v1'].get('source', {})
     if (source.get('chat_type') == prior.get('chat_type') == 'dm'
@@ -329,7 +333,7 @@ def _committed_arrival_context(payload, retained):
         if 'user_name' in prior:
             source['user_name'] = prior['user_name']
         envelope['source'] = source
-    return {**payload, 'native_text_v1': envelope}
+    return omit_unrecorded_reply_context({**payload, 'native_text_v1': envelope}, retained)
 
 
 def reconcile_native_retry(store, *, principal_id, session_id, request_id, payload, raw=None):
@@ -355,12 +359,7 @@ def reconcile_native_retry(store, *, principal_id, session_id, request_id, paylo
     fresh = payload.get('native_text_v1', {}).get('media') or []
     row = store.admissions.find(principal_id=principal_id, session_id=session_id, request_id=request_id)
     retained = row.payload if row is not None else {}
-    if 'timestamp' in retained.get('native_text_v1', {}) and 'native_text_v1' in payload:
-        payload = {**payload, 'native_text_v1': {**payload['native_text_v1'],
-                                                 'timestamp': retained['native_text_v1']['timestamp']}}
-    if row is not None and 'native_text_v1' in retained and 'native_text_v1' in payload:
-        payload = _committed_arrival_context(payload, retained)
-        payload = omit_unrecorded_reply_context(payload, retained)
+    payload = reconcile_native_context(payload, retained)
     recorded = retained.get('native_text_v1', {}).get('ingress_sha256')
     if recorded is not None and recorded == ingress_fingerprint(payload, raw):
         resolved = retained

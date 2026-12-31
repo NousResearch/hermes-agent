@@ -174,6 +174,37 @@ async def test_rapid_text_followups_accumulate_instead_of_replacing():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("photo", [False, True])
+async def test_busy_replies_without_debounce_wait_for_separate_turns(photo):
+    adapter = _make_adapter()
+    adapter._busy_text_mode = ""
+    key = build_session_key(_make_event("one").source)
+    adapter._active_sessions[key] = asyncio.Event()
+    for target in ("43", "44", "45"):
+        event = _make_event(f"about {target}")
+        event.reply_to_message_id = target
+        if photo:
+            event.message_type = MessageType.PHOTO
+            event.media_urls = [f"{target}.jpg"]
+        await adapter.handle_message(event)
+
+    if photo:
+        continuation = _make_event("")
+        continuation.message_type = MessageType.PHOTO
+        continuation.media_urls = ["more.jpg"]
+        await adapter.handle_message(continuation)
+
+    for target in ("43", "44", "45"):
+        await adapter._flush_text_debounce_now(key)
+        turn = adapter.get_pending_message(key)
+        assert (turn.text, turn.reply_to_message_id) == (f"about {target}", target)
+        expected = [f"{target}.jpg"] if photo else []
+        if photo and target == "45":
+            expected.append("more.jpg")
+        assert turn.media_urls == expected
+
+
+@pytest.mark.asyncio
 async def test_debounce_resets_timer_on_new_arrival():
     adapter = _make_adapter()
     adapter._busy_text_debounce_seconds = 0.1

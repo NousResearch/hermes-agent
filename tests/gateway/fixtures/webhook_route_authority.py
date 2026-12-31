@@ -19,6 +19,7 @@ def earlier_webhook_build():
     def unmarked(*args, **kwargs):
         payload = snapshot(*args, **kwargs)
         payload['native_text_v1'].pop('webhook_identity', None)
+        payload['native_text_v1']['event'].pop('reply_to_context_explicit', None)
         return payload
     with ExitStack() as stack:
         stack.enter_context(patch.object(session_envelope, '_snapshot_native', unmarked))

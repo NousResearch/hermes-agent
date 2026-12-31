@@ -5957,7 +5957,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         if self._should_drop_delayed_delivery():
             self._hold_inbound_event(event, where="text-enqueue")
             return
-        existing = self._pending_text_batches.get(self._text_batch_key(event))
+        existing = self._pending_text_batches.get(self._text_batch_slot(event))
         before, merged = getattr(existing, "text", None), merged_typed_text(existing, event)
         super()._enqueue_text_event(event)
         if merged is not None and existing.text != before:  # merged (not dropped)
@@ -5969,6 +5969,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         A cancel after the pop but before durable dispatch re-holds the event (never lose it)."""
         current_task = asyncio.current_task()
         committed = self.__dict__.setdefault("_committed_flush_tasks", {})
+        dispatch_key = (where, key[0] if isinstance(key, tuple) and len(key) == 3 else key)
         event = None
         try:
             await (pause or asyncio.sleep)(delay)
@@ -5983,8 +5984,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             # Committed: leave the per-key slot so a newer chunk re-arms without cancelling this
             # dispatch mid-flight (e.g. during a root-DM createForumTopic, whose ID would be lost).
             tasks.pop(key, None)
-            prior = committed.get((where, key))
-            committed[(where, key)] = current_task
+            prior = committed.get(dispatch_key)
+            committed[dispatch_key] = current_task
             if prior is not None and not prior.done():
                 await asyncio.wait({prior})  # dispatch in order, after the earlier batch settles
             if self._should_drop_delayed_delivery():
@@ -6005,8 +6006,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 self._hold_inbound_event(event, where=f"{where}-flush-failed")
             raise
         finally:
-            if committed.get((where, key)) is current_task:
-                committed.pop((where, key), None)
+            if committed.get(dispatch_key) is current_task:
+                committed.pop(dispatch_key, None)
             if tasks.get(key) is current_task:
                 tasks.pop(key, None)
 

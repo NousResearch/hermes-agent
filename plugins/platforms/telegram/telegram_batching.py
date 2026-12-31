@@ -60,17 +60,22 @@ def merge_batched_event(pending: dict, key: str, event: MessageEvent, *, merge_c
     question+photo pair, and the plain photos after it, stay in topic 20 when topic 10 opened the burst.
     A base-lane batch whose routing found no topic is routed again first (``reroute``): a burst or album
     straddling the user's first topic binding is one turn in that topic, as dispatch would route it.
+    A conflicting reply opens a new lane under that route, and later attachments continue its latest lane.
     """
     route = route_key(event)
     lane = f"{key}|{route}"
-    if key in pending and route_key(pending[key]) != route:
-        reroute(pending[key])
-    if lane not in pending and (key not in pending or route_key(pending[key]) == route):
-        lane = key
-    key, existing = lane, pending.get(lane)
+    if (base := pending.get(key)) is not None and route_key(base) != route:
+        reroute(base)
+    primary = key if lane not in pending and (base is None or route_key(base) == route) else lane
+    reply_prefix = f"{lane}|reply:"
+    slot = next((slot for slot in reversed(pending) if slot == primary or slot.startswith(reply_prefix)), primary)
+    existing = pending.get(slot)
+    if existing is not None and existing.reply_context_conflicts(event):
+        index = int(slot.removeprefix(reply_prefix)) + 1 if slot.startswith(reply_prefix) else 1
+        slot, existing = f"{reply_prefix}{index}", None
     if existing is None:
-        pending[key] = event
-        return key
+        pending[slot] = event
+        return slot
     existing.absorb_reply_expected(event)
     existing.absorb_reply_context(event)
     existing.media_text_inlined = pad_inline_flags(existing) + pad_inline_flags(event)
@@ -89,7 +94,7 @@ def merge_batched_event(pending: dict, key: str, event: MessageEvent, *, merge_c
             # stay attached and the agent is told to read them.
             existing.text = captions
             existing.media_text_inlined = [False if flag else flag for flag in pad_inline_flags(existing)]
-    return key
+    return slot
 
 
 def command_first(captions: str, incoming: str, merge_caption) -> Optional[str]:

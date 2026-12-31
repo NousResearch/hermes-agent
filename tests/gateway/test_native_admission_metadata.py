@@ -2,6 +2,7 @@
 import ast
 from contextlib import nullcontext
 from dataclasses import replace
+from datetime import timedelta
 import json
 from pathlib import Path
 
@@ -101,7 +102,7 @@ async def test_native_codec_closed_metadata_contract_and_reply_expected(tmp_path
                              message_id='c1')
         # Slack-style silence policy survives the envelope (N80); unknown stays absent (old digest).
         assert 'reply_expected' not in snapshot_native(runner, event)['native_text_v1']['event']
-        assert 'reply_to_context_explicit' not in snapshot_native(runner, event)['native_text_v1']['event']
+        assert snapshot_native(runner, event)['native_text_v1']['event']['reply_to_context_explicit'] is True
         for value in (False, True):
             assert restore_native(snapshot_native(runner, replace(event, reply_expected=value))).reply_expected is value
         no_target = snapshot_native(runner, replace(event, reply_to_context_explicit=False))
@@ -141,8 +142,9 @@ async def test_native_codec_closed_metadata_contract_and_reply_expected(tmp_path
 @pytest.mark.asyncio
 @pytest.mark.parametrize('binding', ['direct', 'normal', 'multiplex', 'pre-provenance'])
 @pytest.mark.parametrize('explicit', [True, False], ids=['explicit', 'anchor'])
+@pytest.mark.parametrize('target', ['target', None])
 async def test_native_reply_context_retry_keeps_legacy_receipt_and_new_identity(
-        tmp_path, monkeypatch, binding, explicit):
+        tmp_path, monkeypatch, binding, explicit, target):
     from tests.gateway.test_command_bypass_active_session import _StubAdapter
 
     monkeypatch.setenv('HERMES_HOME', str(tmp_path))
@@ -159,7 +161,7 @@ async def test_native_reply_context_retry_keeps_legacy_receipt_and_new_identity(
     monkeypatch.setattr(authority, '_schedule', lambda ref: None)
     source = adapter.build_source(chat_id='42', user_id='42')
     event = MessageEvent(text='same delivery', source=source, message_id='legacy-reply',
-                         reply_to_message_id='target', reply_to_context_explicit=explicit)
+                         reply_to_message_id=target, reply_to_context_explicit=explicit)
 
     def callback(message):
         return nullcontext() if binding == 'direct' else native_callback(runner, message, tmp_path)
@@ -179,19 +181,21 @@ async def test_native_reply_context_retry_keeps_legacy_receipt_and_new_identity(
             assert 'transport_profile' in envelope['provenance']
         if binding == 'pre-provenance':
             del envelope['provenance']
-        assert envelope['event'].pop('reply_to_context_explicit') is explicit
+        envelope['event'].pop('reply_to_context_explicit', None)
         restored = restore_native(legacy, runner)
-        assert restored.reply_to_message_id == 'target' and restored.reply_to_context_explicit is False
+        assert restored.reply_to_message_id == target
+        assert restored.reply_to_context_explicit is (target is None)
 
         principal = 'messaging:' + json.dumps([source.profile, source.platform.value, source.chat_id,
                                               source.thread_id, source.user_id], separators=(',', ':'))
         old, _ = admissions.admit(epoch=authority.epoch, principal_id=principal, session_id=ref.session_id,
                                    request_id=event.message_id, payload=legacy)
-        assert (await admit(event)).admission_id == old.admission_id
+        retry = replace(event, timestamp=event.timestamp + timedelta(seconds=30), channel_context='refetched')
+        assert (await admit(retry)).admission_id == old.admission_id
         assert admissions.list(session_id=ref.session_id) == [old]
 
         with pytest.raises(AuthorityRefusal, match='admission_conflict') as error:
-            await admit(replace(event, reply_to_message_id='different target'))
+            await admit(replace(retry, reply_to_message_id='different target'))
         assert error.value.field == 'request_id'
 
         fresh = replace(event, message_id='new-reply')

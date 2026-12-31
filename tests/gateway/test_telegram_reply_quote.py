@@ -8,7 +8,9 @@ message as ``reply_to_text``, which can cause it to act on unrelated
 actionable-looking text the user did not quote (#22619).
 """
 
+import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -242,27 +244,80 @@ def test_quote_from_rich_message_uses_only_the_selected_rich_texts():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("photo", [False, True], ids=["text", "photo"])
-async def test_topic_batch_keeps_the_later_explicit_reply(photo):
+@pytest.mark.parametrize("kind", ["text", "photo", "album"])
+@pytest.mark.parametrize(("targets", "batches", "flush_primary"), [
+    pytest.param((42, 43), ((43, (1, 2)),), False, id="topic-root"),
+    pytest.param((43, 43), ((43, (1, 2)),), False, id="same-reply"),
+    pytest.param((43, 44), ((43, (1,)), (44, (2,))), False, id="different-replies"),
+    pytest.param((43, 44, 44, 42, 45), ((43, (1,)), (44, (2, 3, 4)), (45, (5,))), True, id="continue-after-flush"),
+])
+async def test_topic_batch_preserves_explicit_reply_context(kind, targets, batches, flush_primary):
     from gateway.platforms.event import MessageType
     from gateway.run import GatewayRunner
 
     adapter = _make_adapter()
-    pending = {}
-    for target in (42, 43):
-        msg = _make_message(text=f"part {target}", reply_to_text="", reply_to_id=target)
-        msg.message_id = 1000 + target
+    adapter.handle_message = AsyncMock()
+    adapter._text_batch_delay_seconds = adapter._media_batch_delay_seconds = 0
+    adapter.config.extra["media_group_wait_seconds"] = 0
+    tasks = {
+        "text": adapter._pending_text_batch_tasks,
+        "photo": adapter._pending_photo_batch_tasks,
+        "album": adapter._media_group_tasks,
+    }[kind]
+    release_split = asyncio.Event()
+    flush = adapter._flush_buffered
+
+    async def hold_split_until_primary_flushes(pending, task_map, key, *args, **kwargs):
+        if pending[key].reply_to_message_id != "43":
+            await release_split.wait()
+        await flush(pending, task_map, key, *args, **kwargs)
+
+    if flush_primary:
+        adapter._flush_buffered = hold_split_until_primary_flushes
+    for index, target in enumerate(targets, 1):
+        msg = _make_message(text=f"part {index}", reply_to_text="", reply_to_id=target)
+        msg.message_id = 1000 + index
         msg.is_topic_message, msg.message_thread_id = True, 42
-        event = adapter._build_message_event(msg, MessageType.PHOTO if photo else MessageType.TEXT)
-        if photo:
-            adapter._merge_into_pending(pending, "album", event)
-        else:
+        event = adapter._build_message_event(msg, MessageType.TEXT if kind == "text" else MessageType.PHOTO)
+        if kind == "text":
+            event.typed_text = f"typed {index}"
             adapter._enqueue_text_event(event)
-    if not photo:
-        pending = adapter._pending_text_batches
-        for task in adapter._pending_text_batch_tasks.values():
-            task.cancel()
-    batch, = pending.values()
-    prepared = GatewayRunner._prepend_inbound_reply_context(batch, batch.source, batch.text)
-    assert prepared.startswith("[Reply target message_id: 43]\n\n")
-    assert "part 42" in prepared and "part 43" in prepared
+        else:
+            event.media_urls = [f"/tmp/part-{index}.jpg"]
+            event.media_types = ["image/jpeg"]
+            if kind == "album":
+                msg.media_group_id = "album"
+            await adapter._route_photo_event(msg, event)
+        if flush_primary and index == 2:
+            await asyncio.wait_for(next(iter(tasks.values())), timeout=2)
+            adapter.handle_message.assert_awaited_once()
+    release_split.set()
+    await asyncio.wait_for(asyncio.gather(*tasks.values()), timeout=2)
+
+    dispatched = [call.args[0] for call in adapter.handle_message.await_args_list]
+    assert len(dispatched) == len(batches)
+    for batch, (target, parts) in zip(dispatched, batches, strict=True):
+        prepared = GatewayRunner._prepend_inbound_reply_context(batch, batch.source, batch.text)
+        marker, _, body = prepared.partition("\n\n")
+        assert marker == f"[Reply target message_id: {target}]"
+        assert [line for line in body.splitlines() if line] == [f"part {i}" for i in parts]
+        if kind == "text":
+            assert batch.typed_text == "\n".join(f"typed {i}" for i in parts)
+        else:
+            assert batch.media_urls == [f"/tmp/part-{i}.jpg" for i in parts]
+
+
+@pytest.mark.asyncio
+async def test_short_reply_cannot_overtake_a_near_split_reply():
+    from gateway.platforms.event import MessageType
+
+    adapter = _make_adapter()
+    adapter.handle_message = AsyncMock()
+    adapter._text_batch_split_delay_seconds = 0.03
+    adapter._text_batch_delay_seconds = 0
+    for target, text in [(43, "x" * adapter._SPLIT_THRESHOLD), (44, "next")]:
+        msg = _make_message(text=text, reply_to_text="", reply_to_id=target)
+        msg.is_topic_message, msg.message_thread_id = True, 42
+        adapter._enqueue_text_event(adapter._build_message_event(msg, MessageType.TEXT))
+    await asyncio.wait_for(asyncio.gather(*adapter._pending_text_batch_tasks.values()), timeout=2)
+    assert [c.args[0].reply_to_message_id for c in adapter.handle_message.await_args_list] == ["43", "44"]

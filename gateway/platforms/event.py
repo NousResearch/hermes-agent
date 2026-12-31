@@ -517,14 +517,31 @@ def shared_sender_suffix(event: MessageEvent) -> str:
     return f":from:{actor}" if actor else ""
 
 
-TextBatchKey = str | tuple[str, str]
+TextBatchKey = str | tuple[str, str] | tuple[str, str, int]
 
 
 def text_batch_slot(pending: dict[TextBatchKey, MessageEvent], key: str, event: MessageEvent) -> TextBatchKey:
-    """Keep adapter keys and sender overflow slots in disjoint namespaces."""
+    """Keep sender and conflicting reply batches separate. Continue the latest batch for this sender."""
     sender = shared_sender_suffix(event)
     alternate = (key, sender)
-    if alternate in pending:
-        return alternate
     held = pending.get(key)
-    return alternate if held is not None and shared_sender_suffix(held) != sender else key
+    primary = alternate if alternate in pending or (held is not None and shared_sender_suffix(held) != sender) else key
+    for slot in reversed(pending):
+        if slot == primary:
+            break
+        if isinstance(slot, tuple) and len(slot) == 3 and slot[:2] == alternate:
+            return (*alternate, slot[2] + 1) if pending[slot].reply_context_conflicts(event) else slot
+    existing = pending.get(primary)
+    return (*alternate, 1) if existing is not None and existing.reply_context_conflicts(event) else primary
+
+
+async def wait_text_batch(tasks: dict[TextBatchKey, asyncio.Task], key: TextBatchKey, delay: float) -> None:
+    """A short reply can finish its quiet period before an earlier split-length reply."""
+    await asyncio.sleep(delay)
+    if isinstance(key, tuple) and len(key) == 3:
+        lane, sender, index = key
+        earlier = {task for slot, task in tasks.items()
+                   if slot == lane or slot == (lane, sender) or (
+                       isinstance(slot, tuple) and len(slot) == 3 and slot[:2] == key[:2] and slot[2] < index)}
+        if earlier:
+            await asyncio.wait(earlier)

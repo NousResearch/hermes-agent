@@ -627,7 +627,12 @@ class GatewayInboundMixin(
         from gateway.platforms.base import merge_pending_message_event
         adapter = self._delivery_adapter_for(source)
         if adapter:
-            merge_pending_message_event(adapter._pending_messages, _quick_key, event, merge_text=merge_text)
+            waiting = adapter._pending_messages.get(_quick_key)
+            overflow = self._overflow_queue(_quick_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            if overflow or (waiting is not None and waiting.reply_context_conflicts(event)):
+                self._queue_or_replace_pending_event(_quick_key, event)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            else:
+                merge_pending_message_event(adapter._pending_messages, _quick_key, event, merge_text=merge_text)
 
     async def _hm_busy_slash_or_photo(
         self, event: MessageEvent, source: SessionSource, _quick_key: str

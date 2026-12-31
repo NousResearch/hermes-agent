@@ -278,21 +278,27 @@ class TestNativeSttLabelSync:
 
 
 class TestCheckVoiceRequirements:
-    def test_status_probe_does_not_install_audio_extra(self, monkeypatch):
-        """Passive status checks must not rebuild the environment."""
+    def test_status_installs_nothing_and_starting_voice_still_does(self, monkeypatch):
+        """An install rebuilds the environment and prints over the prompt; asking for the status ran three."""
+        import pm
         from speech.voice import mode as voice_mode
 
-        calls = []
+        installs = []
 
-        def fake_import_audio(*, allow_install=True):
-            calls.append(allow_install)
-            if allow_install:
-                raise AssertionError("status probe attempted an install")
-            raise ImportError("audio-io extra is not installed")
+        def refused(extra):
+            installs.append(extra)
+            raise pm.InstallError("venv", "no network")
 
-        monkeypatch.setattr(voice_mode, "_import_audio", fake_import_audio)
-        assert voice_mode._audio_available(allow_install=False) is False
-        assert calls == [False]
+        monkeypatch.setattr(pm, "available", lambda extra: False)
+        monkeypatch.setattr(pm, "ensure_import", refused)
+
+        status = voice_mode.check_voice_requirements(list_devices=True)
+        assert installs == []
+        assert "starting a recording installs it" in status["details"]
+
+        started = voice_mode.check_voice_requirements()
+        assert "audio-io" in installs
+        assert "no network" in started["details"]
 
     def test_all_requirements_met(self, monkeypatch):
         monkeypatch.setattr("speech.voice.mode._audio_available", lambda **kwargs: True)

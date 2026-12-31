@@ -69,7 +69,7 @@ def _import_audio(*, allow_install: bool = True):
 
     if not pm.available("audio-io"):
         if not allow_install:
-            raise ImportError("audio-io extra is not installed")
+            raise ImportError("microphone support is not installed yet; starting a recording installs it")
         try:
             pm.ensure_import("audio-io")
         except pm.InstallError as exc:
@@ -1642,7 +1642,8 @@ _NATIVE_STT_LABELS = {
 def check_voice_requirements(*, list_devices: bool = False) -> dict[str, Any]:
     """Check voice mode requirements: ``{available, audio_available, stt_available,
     missing_packages, details, environment}``. ``list_devices`` (``/voice status`` only, never the
-    record path) appends the configured input/output device and the PortAudio device list."""
+    record path) appends the configured input/output device and the PortAudio device list, and installs
+    nothing: an install rebuilds the environment and prints over a running prompt."""
     from speech.transcription.transcriber import (
         _action_provider, _load_stt_config, _resolve_command_stt_provider_config, is_stt_enabled)
     stt_config = _load_stt_config()
@@ -1658,12 +1659,13 @@ def check_voice_requirements(*, list_devices: bool = False) -> dict[str, Any]:
     stt_available = stt_enabled and stt_label is not None
 
     termux_capture = _termux_voice_capture_available()
-    has_audio = _audio_available(allow_install=False) or termux_capture
-    env_check = detect_audio_environment(allow_install=False)
+    allow_install = not list_devices
+    has_audio = _audio_available(allow_install=allow_install) or termux_capture
+    env_check = detect_audio_environment(allow_install=allow_install)
     details = [
         "Audio capture: OK (Termux:API microphone)" if termux_capture
         else "Audio capture: OK" if has_audio
-        else f"Audio capture: MISSING ({_audio_unavailable_reason()})",
+        else f"Audio capture: MISSING ({_audio_unavailable_reason(allow_install=allow_install)})",
         "STT provider: DISABLED in config (stt.enabled: false)" if not stt_enabled
         else f"STT provider: {stt_label}" if stt_label
         else ("STT provider: MISSING (run `hermes tools` and configure "

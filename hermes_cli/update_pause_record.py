@@ -589,22 +589,31 @@ def sync(token: dict) -> None:
         print(f"  ⚠ Could not update the paused-gateway record {record_path()}: {exc}")
 
 
+def mark_waiting(token: dict, entries: list[dict], seconds: float) -> None:
+    """Record the gateways this update waits for, for at most *seconds*: they still serve and no file
+    moves meanwhile, so clients may attach (:func:`waiting_for_gateway`). An empty list withdraws it.
+    Its own key, never inherited (:func:`merge_into`): ``stop_sent`` outlives the wait. Best effort:
+    unrecorded, clients stay refused; not withdrawn, it still ends at its deadline."""
+    if entries:
+        token["waiting"] = {"until": time.time() + seconds,
+                            "gateways": [{**identity(e["pid"]), "home": str(e["home"])} for e in entries]}
+    elif token.pop("waiting", None) is None:
+        return
+    with suppress(OSError):
+        write(token, owner=identity())
+
+
 def waiting_for_gateway(home: Path) -> bool:
-    """True while a live update has asked the gateway on *home* to exit and it still runs. A wait that
-    ran out drops the gateway from the record before any file moves, so it reads False again."""
+    """True while a live update waits for the gateway on *home* to go idle, before any file moves."""
     from gateway.status import _same_hermes_home
     try:
         body = read()
     except RecordUnknown:
         return False
-    if body is None or not identity_is_live(body.get("owner")):
+    waiting = body["token"].get("waiting") if body is not None else None
+    if body is None or not waiting or time.time() >= waiting["until"] or not identity_is_live(body.get("owner")):
         return False
-    token = body["token"]
-    if token.get("force"):
-        return False
-    asked = set(map(str, token.get("stop_sent") or [])) & _live_pids(token)
-    return any(str(entry.get("pid")) in asked and entry.get("home") and _same_hermes_home(entry["home"], home)
-               for entry in [*(token.get("posix_units") or []), *(token.get("unmapped") or [])])
+    return any(identity_is_live(entry) and _same_hermes_home(entry["home"], home) for entry in waiting["gateways"])
 
 
 def _live_update_elsewhere() -> bool:

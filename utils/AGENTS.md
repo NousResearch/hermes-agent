@@ -18,6 +18,7 @@ and it is never the fix for an import cycle.
 | `booleans.py` | parsing a boolean token, with the caller's default for anything else |
 | `path_containment.py` | whether one path lies inside another, lexically or resolved |
 | `path_safety.py` | a path checked before use: resolves inside a root, holds a literal `..`, holds control characters or line separators |
+| `path_component.py` | a value turned into one file or directory name, with a neutral name for a value that cannot be one |
 | `text.py` | characters that must not reach a terminal or a model: ANSI escapes, control characters, Unicode TAG and bidi controls; `strip_tool_metadata_text` predates test 3 and keeps its name |
 | `line_diff.py` | unified diff of two lists of lines, quick on huge edits too |
 | `json_schema.py` | the `jsonschema` validator class for a schema, with exact decimal `multipleOf` |

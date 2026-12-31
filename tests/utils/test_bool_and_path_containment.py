@@ -62,22 +62,25 @@ def test_migrated_bool_token_callers_and_moa_compat_alias(tmp_path, monkeypatch)
 
 def test_mixed_version_update_imports_succeed_with_preupdate_cached_utils(monkeypatch):
     """A worker that cached pre-update utils.env / utils.path_safety before `hermes update`
-    must still import utils.booleans, utils.path_containment, and gateway.bot_loop_guard cleanly."""
+    must still import utils.booleans, utils.path_containment, utils.path_component, and
+    gateway.bot_loop_guard cleanly."""
     preupdate_env = types.ModuleType("utils.env")
     preupdate_env.__dict__["TRUTHY_STRINGS"] = frozenset({"1", "true", "yes", "on"})
     preupdate_path_safety = types.ModuleType("utils.path_safety")
 
     monkeypatch.setitem(sys.modules, "utils.env", preupdate_env)
     monkeypatch.setitem(sys.modules, "utils.path_safety", preupdate_path_safety)
-    for mod in ("utils.booleans", "utils.path_containment", "gateway.bot_loop_guard"):
+    for mod in ("utils.booleans", "utils.path_containment", "utils.path_component", "gateway.bot_loop_guard"):
         monkeypatch.delitem(sys.modules, mod, raising=False)
 
     booleans = importlib.import_module("utils.booleans")
     containment = importlib.import_module("utils.path_containment")
+    component = importlib.import_module("utils.path_component")
     bot_guard = importlib.import_module("gateway.bot_loop_guard")
 
     assert booleans.parse_bool("off", default=True) is False
     assert containment.is_within("../child", "..") is True
+    assert component.path_component("job1") == "job1"
     assert bot_guard.settings_from_config({"gateway": {"bot_loop_guard": {"enabled": "off"}}}).enabled is False
 
 

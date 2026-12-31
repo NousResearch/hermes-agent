@@ -30,6 +30,7 @@ from hermes_cli.web_routers._common import log as _log
 from hermes_time import get_timezone as _get_timezone
 from persistence.authority.bindings import legacy_cron_run_job
 from persistence.conversation.sessions import SessionWindow
+from utils.path_component import path_component
 from hermes_constants import (
     get_hermes_home as _get_hermes_home,
     reset_hermes_home_override as _reset_hermes_home_override,
@@ -229,7 +230,7 @@ def _cron_output_runs_dir(profile: Optional[str], job_id: str) -> Path:
             profile_home = _get_hermes_home()
     else:
         profile_home = _get_hermes_home()
-    return Path(profile_home) / "cron" / "output" / job_id
+    return Path(profile_home) / "cron" / "output" / path_component(job_id)
 
 
 @contextmanager

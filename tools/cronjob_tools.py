@@ -482,9 +482,7 @@ def _latest_job_output_excerpt(job_id: str, max_chars: int = 2000, *, execution_
     """Excerpt of the job's most recent saved output file for the background completion
     block (parent sees what the job produced). Never raises."""
     try:
-        from cron.jobs import get_cron_output_dir
-
-        out_dir = get_cron_output_dir() / job_id
+        out_dir = cron_jobs._job_output_dir(job_id)
         files = sorted(out_dir.glob("*.md"))
         if not files:
             return None

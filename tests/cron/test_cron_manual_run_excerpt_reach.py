@@ -168,3 +168,15 @@ def test_a_report_whose_delivery_answer_was_lost_is_not_echoed(monkeypatch, lost
          patch("tools.cronjob_tools._latest_job_output_excerpt", return_value="THE REPORT"):
         summary = _manual_run_completion({"success": True}, "j1", "nightly", deliver, 0.0, "run1")["summary"]
     assert "THE REPORT" not in summary
+
+
+def test_the_completion_excerpt_reads_only_the_jobs_own_folder():
+    from cron.jobs import get_cron_output_dir, save_job_output
+    from tools.cronjob_tools import _latest_job_output_excerpt
+
+    save_job_output("j1", "THE REPORT")
+    neighbour = get_cron_output_dir().parent / "notes"
+    neighbour.mkdir()
+    (neighbour / "a.md").write_text("not a job's output", encoding="utf-8")
+    assert _latest_job_output_excerpt("j1") == "THE REPORT"
+    assert _latest_job_output_excerpt("../notes") is None

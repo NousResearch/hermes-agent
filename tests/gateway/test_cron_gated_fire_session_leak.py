@@ -248,6 +248,35 @@ def test_gated_ticks_end_rows_retain_receipts_and_never_replay(owner):
     asyncio.run(probe())
 
 
+@pytest.mark.parametrize('job_id', ['...', 'a\tb', '../escape'])
+def test_a_monitor_job_with_a_hand_edited_id_keeps_its_snapshot(owner, job_id):
+    """Such an id comes from a hand-edited or restored jobs.json. The change still reaches the agent
+    and is recorded with its snapshot, so the next unchanged tick is suppressed and a later change
+    has a text to be compared with."""
+    from cron import jobs, monitor, scheduler
+    job = _jobs(owner.home)['monitor']
+    jobs.save_jobs([{**job, 'id': job_id}], removed_ids={job['id']})
+
+    async def probe():
+        _, authority, db = await _serve(owner.home)
+        try:
+            for _ in range(2):
+                _make_due(job_id)
+                assert await asyncio.to_thread(scheduler.tick, verbose=False) == 1
+                await _settled(authority)
+                stored = jobs.get_job(job_id)
+                assert (stored['last_status'], stored['last_error']) == ('ok', None)
+            assert len(_admissions(db)) == 1
+        finally:
+            _stop(authority, db)
+
+    asyncio.run(probe())
+    assert owner.server.requests
+    (snapshot,) = (owner.home / 'cron').rglob('monitor_last_output.txt')
+    assert snapshot.parent.parent == owner.home / 'cron' / 'output'
+    assert monitor._read_last_output(job_id) == snapshot.read_text(encoding='utf-8') != ''
+
+
 def _ungated_submit(job, **kwargs):
     """What a firer without the pre-admission gate does: submit, and let the owner gate."""
     from cron import scheduler_authority

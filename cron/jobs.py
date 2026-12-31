@@ -32,6 +32,7 @@ from datetime import datetime, timedelta, UTC
 from pathlib import Path
 from agent.deadline import poll_until
 from hermes_constants import get_hermes_home
+from utils.path_component import path_component
 from cron.constants import CLAIM_TTL_INACTIVITY_HEADROOM, FIRE_CLAIM_SKEW_SECONDS, FIRE_CLAIM_TTL_SECONDS
 from cron.env_settings import cron_env_setting
 from cron.jobs_invariants import _validate_job_mode_invariants, validate_pause_options, validate_schedule_knobs
@@ -433,15 +434,9 @@ _IMMUTABLE_JOB_FIELDS = frozenset({"id", "paused_draft", "owner_plugin"})
 
 
 def _job_output_dir(job_id: str) -> Path:
-    """Resolve a job's output directory, rejecting any path-escape attempt (``..``, absolute
-    paths, separators): only a single safe path component is accepted."""
-    text = str(job_id or "").strip()
-    if (
-        not text or text in {".", ".."} or "/" in text or "\\" in text
-        or Path(text).is_absolute() or Path(text).drive
-    ):
-        raise ValueError(f"Invalid cron job id for output path: {job_id!r}")
-    return _current_cron_store().output_dir / text
+    """A job's output directory, always a direct child of the output root: an id that would name anything
+    else (``..``, absolute paths, separators) gets a neutral folder of its own (``path_component``)."""
+    return _current_cron_store().output_dir / path_component(job_id)
 
 
 def _normalize_skill_list(skill: Optional[str] = None, skills: Optional[Any] = None) -> list[str]:
@@ -2336,7 +2331,7 @@ def remove_job(job_id: str) -> bool:
         jobs = [j for j in jobs if j["id"] != canonical_id]
         if len(jobs) == original_len:
             return False
-        # Resolve BEFORE saving so a legacy unsafe ID fails closed without a half-applied removal.
+        # Resolve BEFORE saving, so a failure here cannot leave a half-applied removal.
         job_output_dir = _job_output_dir(canonical_id)
         save_jobs(jobs, removed_ids={canonical_id})
         marker = _self_removal_delivery.get()

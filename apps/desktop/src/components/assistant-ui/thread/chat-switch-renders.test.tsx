@@ -1,5 +1,5 @@
 import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { type ComponentProps, type ReactNode, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -100,7 +100,8 @@ const scopesRead = () => vi.mocked(useComposerScope).mock.results.map(result => 
 
 it('leaves the messages of the old chat alone while a switch waits for the new ones', async () => {
   render(chat)
-  await screen.findByText('a prompt 7')
+  // Older messages mount in the background: count only once they are all there.
+  await waitFor(() => expect(mounted()).toBe(TURNS))
   expect(buttons.renders).toBeGreaterThanOrEqual(mounted())
 
   buttons.renders = 0

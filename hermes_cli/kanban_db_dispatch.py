@@ -21,6 +21,8 @@ from typing import Any, Callable, Iterable, Mapping, Optional, TYPE_CHECKING
 
 from hermes_cli.quiet_single_query import KANBAN_WORKER_EXIT_TRAILER
 from hermes_cli._startup_fast import project_root_str
+from hermes_cli.kanban_worker_identity import legacy_drift_candidate as _legacy_drift_candidate
+from hermes_cli.kanban_worker_identity import process_fingerprint as _process_fingerprint
 from hermes_cli.kanban_worker_log import open_task_worker_log as _open_worker_log
 
 if TYPE_CHECKING:
@@ -319,20 +321,6 @@ def _pid_alive(pid: Optional[int]) -> bool:
 UNVERIFIED_WORKER_FINGERPRINT = "unverified"
 
 
-def _process_fingerprint(pid: int) -> Optional[str]:
-    """Restart-stable identity of a live process: ``"<instantiation epoch>|<start time>"``. The start
-    time alone (``/proc/<pid>/stat`` field 22 on Linux) is clock ticks since THIS boot, so a row that
-    survives a reboot could match an unrelated process with the same PID and the same tick value;
-    ``gateway.drain_control.current_instantiation_epoch`` (``boot_id`` + PID-1 start) changes on every
-    reboot / container recreate, so the composed value never survives one. ``None`` when unreadable."""
-    from gateway.drain_control import current_instantiation_epoch
-    from gateway.status import get_process_start_time
-    start = get_process_start_time(int(pid))
-    if start is None:
-        return None
-    return f"{current_instantiation_epoch()}|{start}"
-
-
 def _worker_alive(pid: Optional[int], started_at) -> bool:
     """True when ``pid`` is live AND is still the worker we spawned. ``started_at`` is the fingerprint
     recorded by ``_set_worker_pid``; after a reboot (or any PID recycle) an unrelated process can own
@@ -345,7 +333,7 @@ def _worker_alive(pid: Optional[int], started_at) -> bool:
         return False
     if started_at == UNVERIFIED_WORKER_FINGERPRINT:
         return True
-    return not _pid_recycled(pid, started_at)
+    return not _pid_recycled(pid, started_at) or _legacy_drift_candidate(pid, started_at)
 
 
 def _pid_recycled(pid: Optional[int], started_at) -> bool:
@@ -428,6 +416,10 @@ def _terminate_reclaimed_worker(
         # Never signal by bare number: a dead PID is "gone" (reclaim proceeds), a live one is held.
         info["signal_refused"] = True
         info["terminated"] = not _kb._pid_alive(pid)
+        return info
+    if _kb._pid_alive(pid) and _legacy_drift_candidate(pid, started_at):
+        # Plausibly our pre-upgrade worker, identity unproven: hold the claim, signal nothing.
+        info["signal_refused"] = True
         return info
     if _kb._pid_alive(pid) and _pid_recycled(pid, started_at):
         info["terminated"] = True
@@ -642,6 +634,11 @@ def enforce_max_runtime(conn: sqlite3.Connection, *, signal_fn=None) -> list[str
             # it is neither signalled nor released beside (duplicate). It is reclaimed once it exits.
             _kb._log.warning("kanban: task %s worker pid %s exceeded max runtime but has no verified "
                              "identity; not signalled", tid, pid)
+            continue
+        if _kb._pid_alive(pid) and _legacy_drift_candidate(pid, started_at):
+            # Same reasoning: the fingerprint only matches within the legacy drift tolerance.
+            _kb._log.warning("kanban: task %s worker pid %s exceeded max runtime but its fingerprint only "
+                             "matches within the legacy drift tolerance; not signalled", tid, pid)
             continue
         # SIGTERM then SIGKILL after 5 s grace; workers wanting a cleaner
         # shutdown install their own SIGTERM handler. A recycled PID (fingerprint

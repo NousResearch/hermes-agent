@@ -84,12 +84,13 @@ def attachable(result: GatewayDiscovery) -> bool:
         ("draining", RESTART_WAIT_REASON), ("starting", EARLY_ATTACH)}
 
 
-def _early_offer(observed: GatewayDiscovery) -> GatewayDiscovery | None:
-    """The attachable verdict of a full gateway of this very Hermes that is still logging in, else None."""
+def _early_offer(observed: GatewayDiscovery, early: bool) -> GatewayDiscovery:
+    """*observed*, or for an *early* caller the attachable verdict of a full gateway of this very Hermes
+    that is still logging in to its chat platforms."""
     from hermes_cli.version_info import code_sha
     offer = observed.early
-    if offer is None or offer.sessions_only or offer.code_sha != code_sha():
-        return None
+    if not early or offer is None or offer.sessions_only or offer.code_sha != code_sha():
+        return observed
     return GatewayDiscovery("starting", offer, reason_code=EARLY_ATTACH)
 
 
@@ -681,9 +682,8 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None, 
                 waiting.clear()
                 time.sleep(min(0.1, remaining(deadline)))
                 continue
-            if early and (offer := _early_offer(observed)):
-                return offer
-            if observed.state not in {"absent", "starting"}:
+            observed = _early_offer(observed, early)
+            if observed.endpoint is not None or observed.state not in {"absent", "starting"}:
                 from hermes_cli.gateway_runtime_service import refresh_ready_owner_launcher
                 refresh_ready_owner_launcher(home, observed)
                 return observed

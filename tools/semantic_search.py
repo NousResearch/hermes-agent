@@ -7,13 +7,14 @@ and LLM-based semantic re-ranking via the auxiliary client for real understandin
 """
 
 import hashlib
+import heapq
 import json
 import logging
 import os
 import re
 import sqlite3
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Optional
 
 from hermes_constants import get_hermes_home
 
@@ -22,10 +23,15 @@ logger = logging.getLogger(__name__)
 
 MAX_FILE_SIZE = 2 * 1024 * 1024
 
-# Explicit upper bound of candidates sent to the LLM reranker (batched below so every
-# candidate inside this window is scored, not just the first prompt-sized slice).
+# Retrieval window documented in the schema: keyword-score the whole chunk, keep the
+# best ``_MAX_RERANK_CANDIDATES`` (60) candidates, then send every one of those to the
+# auxiliary LLM (``call_llm(task="session_search")``) in batches of 15. Each candidate
+# only carries a bounded excerpt (up to 600 chars, centered on the first query-term
+# match) so late matches stay visible without loading whole chunks into memory.
 _MAX_RERANK_CANDIDATES = 60
 _RERANK_BATCH_SIZE = 15
+_EXCERPT_MAX_CHARS = 600
+_EXCERPT_LEAD_CHARS = 200
 
 # Fallback basename patterns (case-folded) used only if the shared matcher is unavailable.
 _SENSITIVE_PATTERNS = (
@@ -69,21 +75,92 @@ def _is_read_denied(file_path: str) -> bool:
         return False
 
 
-def _chunk_file(content: str, max_chars: int = 2000) -> list[str]:
-    chunks = []
+def _chunk_file_records(content: str, max_chars: int = 2000) -> list[dict[str, Any]]:
+    """Split *content* into line-aligned chunks with their 1-based start line preserved."""
+    records: list[dict[str, Any]] = []
     lines = content.split("\n")
-    current = []
+    current: list[str] = []
     current_len = 0
+    start_line = 1
+    line_no = 1
     for line in lines:
         if current_len + len(line) > max_chars and current:
-            chunks.append("\n".join(current))
+            records.append({"text": "\n".join(current), "start_line": start_line})
             current = []
             current_len = 0
+            start_line = line_no
         current.append(line)
         current_len += len(line) + 1
+        line_no += 1
     if current:
-        chunks.append("\n".join(current))
-    return chunks
+        records.append({"text": "\n".join(current), "start_line": start_line})
+    return records
+
+
+def _chunk_file(content: str, max_chars: int = 2000) -> list[str]:
+    return [record["text"] for record in _chunk_file_records(content, max_chars)]
+
+
+def _make_excerpt(text: str, query_words: list[str], max_chars: int = _EXCERPT_MAX_CHARS) -> tuple[str, int]:
+    """Return ``(bounded_excerpt, line_offset_in_chunk)`` for a candidate chunk.
+
+    Keyword scoring uses the whole chunk, so the excerpt is centered on the earliest
+    query-term match (when present) instead of always taking the first 300 characters;
+    a relevant definition late in a chunk therefore still reaches the reranker prompt.
+    The excerpt is bounded to *max_chars* and the line offset keeps source locations.
+    """
+    lower = text.lower()
+    match_pos: Optional[int] = None
+    for word in query_words:
+        if not word:
+            continue
+        pos = lower.find(word)
+        if pos != -1 and (match_pos is None or pos < match_pos):
+            match_pos = pos
+    if match_pos is None:
+        start = 0
+    else:
+        start = max(0, match_pos - _EXCERPT_LEAD_CHARS)
+        if match_pos - start > max_chars - 50:
+            start = max(0, match_pos - 50)
+    end = min(len(text), start + max_chars)
+    if end - start < max_chars and start > 0:
+        start = max(0, end - max_chars)
+    excerpt = text[start:end]
+    focus_pos = match_pos if match_pos is not None else start
+    line_offset = text[:focus_pos].count("\n")
+    return excerpt, line_offset
+
+
+def _resolve_task_root(project_root: str, task_id: Optional[str]) -> tuple[Optional[str], Optional[str]]:
+    """Resolve *project_root* in the active task's namespace and require a host-local backend.
+
+    Uses the same task-aware path resolution and file-ops backend check as
+    ``tools/builtin/files/tool.py`` so relative roots follow the session/task working
+    directory, and remote/sandboxed backends return an explicit unsupported error
+    BEFORE any host filesystem walk.
+    """
+    tid = task_id or "default"
+    try:
+        from terminal_backends.workspace_paths import _resolve_path_for_task
+
+        resolved = str(_resolve_path_for_task(project_root, tid))
+    except Exception as exc:
+        return None, f"Project root could not be resolved: {exc}"
+    try:
+        from tools.builtin.files.tool import _file_ops_uses_host_paths, _get_file_ops
+
+        file_ops = _get_file_ops(tid)
+    except Exception as exc:
+        return None, f"Task file backend unavailable: {exc}"
+    if not _file_ops_uses_host_paths(file_ops):
+        return None, (
+            "semantic_search requires a host-local terminal backend; this task's file "
+            "backend is remote/sandboxed and direct directory walking is unsupported."
+        )
+    if not os.path.isdir(resolved):
+        return None, f"Project root not found: {project_root}"
+    return os.path.realpath(os.path.abspath(resolved)), None
 
 
 def _classify_query(query: str) -> dict[str, Any]:
@@ -215,13 +292,12 @@ def semantic_search(
     Returns:
         JSON string with ranked search results
     """
-    if not os.path.isdir(project_root):
+    abs_root, root_error = _resolve_task_root(project_root, task_id)
+    if root_error or abs_root is None:
         return json.dumps({
             "success": False,
-            "error": f"Project root not found: {project_root}",
+            "error": root_error or f"Project root not found: {project_root}",
         })
-
-    abs_root = os.path.abspath(project_root)
     intent = _classify_query(query)
 
     db_path = _get_index_db(abs_root)
@@ -236,9 +312,17 @@ def semantic_search(
                     file_path TEXT,
                     language TEXT,
                     chunk_index INTEGER,
-                    text TEXT
+                    text TEXT,
+                    start_line INTEGER DEFAULT 1,
+                    start_offset INTEGER DEFAULT 0
                 )
             """)
+            # Migrate indexes built before source offsets were stored.
+            existing_cols = {row[1] for row in conn.execute("PRAGMA table_info(chunks)")}
+            if "start_line" not in existing_cols:
+                conn.execute("ALTER TABLE chunks ADD COLUMN start_line INTEGER DEFAULT 1")
+            if "start_offset" not in existing_cols:
+                conn.execute("ALTER TABLE chunks ADD COLUMN start_offset INTEGER DEFAULT 0")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_file ON chunks(file_path)")
             conn.execute("PRAGMA synchronous = OFF")
             conn.execute("PRAGMA journal_mode = MEMORY")
@@ -271,13 +355,17 @@ def semantic_search(
                             content = f.read()
                     except Exception:
                         continue
-                    chunks = _chunk_file(content)
-                    # Delete stale chunks for this file, then re-insert
+                    records = _chunk_file_records(content)
+                    # Delete stale chunks for this file, then re-insert with source offsets.
                     conn.execute("DELETE FROM chunks WHERE file_path = ?", (rel_path,))
-                    for i, chunk in enumerate(chunks):
+                    for i, record in enumerate(records):
+                        chunk_text = record["text"]
+                        start_line = record["start_line"]
+                        start_offset = content.find(chunk_text)
                         conn.execute(
-                            "INSERT INTO chunks (file_path, language, chunk_index, text) VALUES (?, ?, ?, ?)",
-                            (rel_path, language, i, chunk)
+                            "INSERT INTO chunks (file_path, language, chunk_index, text, start_line, start_offset) "
+                            "VALUES (?, ?, ?, ?, ?, ?)",
+                            (rel_path, language, i, chunk_text, start_line, max(0, start_offset)),
                         )
                         stats["chunks_indexed"] += 1
                     seen_files.add(rel_path)
@@ -364,7 +452,7 @@ def semantic_search(
         conn = sqlite3.connect(db_path)
         cursor = conn.cursor()
 
-        sql = "SELECT file_path, language, chunk_index, text FROM chunks"
+        sql = "SELECT file_path, language, chunk_index, text, start_line, start_offset FROM chunks"
         params: list[Any] = []
         if file_pattern:
             pat = file_pattern.replace("*", "%").replace("?", "_")
@@ -372,36 +460,51 @@ def semantic_search(
             params.append(pat)
         cursor.execute(sql, params)
 
+        # Stream rows from the cursor and keep only a bounded top-K heap by keyword score:
+        # the full index text is never materialized (no fetchall) and only K bounded
+        # excerpts are retained for reranking/return.
         candidates: list[dict] = []
-        for file_path, language, chunk_idx, text in cursor.fetchall():
+        heap: list[tuple[float, int, dict]] = []
+        row_seq = 0
+        for file_path, language, chunk_idx, text, start_line, start_offset in cursor:
+            row_seq += 1
             # Stale/sensitive rows from an older index must never reach results or LLM prompts.
             if _is_sensitive_file(os.path.basename(file_path)) or _is_read_denied(
                 os.path.join(abs_root, file_path)
             ):
                 continue
-            # Compute keyword score but do NOT gate on it — semantic/hybrid
-            # modes pass all candidates to the LLM reranker so natural-language
-            # and synonym queries can still find relevant code.
+            # Score the WHOLE chunk (keyword selection), but retain only a bounded excerpt
+            # centered on the earliest query-term match plus source line/offset metadata.
             kw_score = sum(1 for w in query_words if w in text.lower()) / max(len(query_words), 1)
-            candidates.append({
+            excerpt, line_offset = _make_excerpt(text, query_words)
+            chunk_start_line = int(start_line or 1)
+            candidate = {
                 "file": file_path,
                 "language": language,
                 "chunk": chunk_idx,
+                "line": chunk_start_line + line_offset,
+                "chunk_start_line": chunk_start_line,
+                "start_offset": int(start_offset or 0),
                 "keyword_score": kw_score,
-                "snippet": text[:300],
-            })
+                "snippet": excerpt,
+            }
+            if len(heap) < _MAX_RERANK_CANDIDATES:
+                heapq.heappush(heap, (kw_score, -row_seq, candidate))
+            elif kw_score > heap[0][0]:
+                heapq.heapreplace(heap, (kw_score, -row_seq, candidate))
 
-        # Pre-sort by keyword score so the reranker sees a reasonable order;
-        # an explicit window bounds LLM work. Every candidate inside the window is
+        # Pre-sort by keyword score so the reranker sees a reasonable order; an
+        # explicit window bounds LLM work. Every candidate inside the window is
         # scored (batched inside _rerank_with_llm), so a low-keyword relevant chunk
         # beyond the first prompt-sized slice can still be surfaced.
+        candidates = [entry[2] for entry in heap]
         candidates.sort(key=lambda c: c["keyword_score"], reverse=True)
-        if len(candidates) > _MAX_RERANK_CANDIDATES:
+        if row_seq > _MAX_RERANK_CANDIDATES:
             logger.debug(
-                "semantic_search: reranking first %d of %d candidates",
-                _MAX_RERANK_CANDIDATES, len(candidates),
+                "semantic_search: reranking top %d of %d indexed chunks by keyword score",
+                _MAX_RERANK_CANDIDATES, row_seq,
             )
-        top_candidates = candidates[:_MAX_RERANK_CANDIDATES]
+        top_candidates = candidates
 
         if mode in ("semantic", "hybrid"):
             top_candidates = _rerank_with_llm(query, top_candidates)
@@ -437,14 +540,18 @@ def check_semantic_search_requirements() -> bool:
 SEMANTIC_SEARCH_SCHEMA = {
     "name": "semantic_search",
     "description": (
-        "Search code by natural language. Uses LLM-based semantic re-ranking "
-        "via the auxiliary client to understand code intent beyond keyword matching.\n\n"
+        "Search code by natural language using keyword selection plus LLM-based re-ranking "
+        "through the auxiliary client (call_llm task='session_search').\n\n"
         "First run with mode='index' to build the chunk index.\n"
         "Modes:\n"
-        "- hybrid (default): Keyword pre-filter + LLM semantic re-ranking\n"
-        "- semantic: Keyword pre-filter + LLM re-ranking (same as hybrid)\n"
+        "- hybrid (default): Keyword selection + auxiliary-LLM semantic re-ranking\n"
+        "- semantic: Keyword selection + auxiliary-LLM re-ranking (same as hybrid)\n"
         "- keyword: Fast local keyword search (no index needed)\n"
         "- index: Build/update the chunk index\n\n"
+        "Retrieval window: chunks are scored by keyword overlap over the whole chunk; the\n"
+        "top 60 candidates are reranked by the auxiliary LLM in batches of 15 (only a bounded\n"
+        "excerpt of up to 600 chars centered on the earliest query-term match is sent, with\n"
+        "source line metadata). Requires a host-local terminal backend for directory walks.\n\n"
         "Query understanding: auto-detects symbol lookups, error searches, and general queries."
     ),
     "parameters": {

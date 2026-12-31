@@ -320,8 +320,7 @@ def _cmd_adopt(args) -> int:
         if not _confirm("  proceed? [y/N] ", "curator: aborted", eof_prefix=""):
             return 1
     failed = 0
-    for n in names:
-        ok, msg = skill_usage.adopt_skill(n)
+    for ok, msg in skill_usage.adopt_skills(names):
         print(f"curator: {msg}")
         failed += not ok
     if len(names) > 1:

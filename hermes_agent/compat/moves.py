@@ -248,4 +248,7 @@ MOVES: dict[str, str] = {
     # (required_names.py pins the callers) and pinned catalog plugins (hermes-vcc-engine, talaria-webui, tameru)
     # import it.
     "agent.conversation_compression": "agent.compaction.conversation_compression",
+    # The default context engine, at a path no release or canary shipped. Every release imports the flat path
+    # inside functions and pinned catalog plugins subclass ContextCompressor from it (required_names.py pins it).
+    "agent.context_compressor": "agent.compaction.context_compressor",
 }

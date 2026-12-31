@@ -5,6 +5,7 @@ import { useStore } from '@nanostores/react'
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 
 import { transcribeVoiceClip } from '@/app/chat/composer/transcribe-voice-clip'
+import { libraryChipSource } from '@/app/library/library-attach'
 import type { ResolvedOwner } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { attachmentPathNeedsUpload } from '@/lib/attachment-upload-policy'
@@ -139,7 +140,7 @@ async function attachFileWithLocalReadFallback(
     const payload = stagedUpload
       ? { staged_upload: stagedUpload }
       : fileDataUrl
-        ? { data_url: fileDataUrl, ...(uploadBytes ? { path } : {}) }
+        ? { data_url: fileDataUrl, ...(uploadBytes && path ? { path } : {}) }
         : { path }
     const result = await requestGateway<FileAttachResponse>('file.attach', {
       name: label,
@@ -173,6 +174,37 @@ async function attachFileWithLocalReadFallback(
   }
 }
 
+const readsFromLibrary = (attachment: ComposerAttachment) => Boolean(attachment.libraryRevision)
+
+/** Whether the gateway gets the file's bytes rather than a path it can open itself. */
+const sendsBytes = (
+  attachment: ComposerAttachment,
+  remote: boolean,
+  ...path: Parameters<typeof attachmentPathNeedsUpload>
+): boolean => remote || readsFromLibrary(attachment) || attachmentPathNeedsUpload(...path)
+
+interface FileSource {
+  dataUrl: string | null
+  path: string
+  recheck?: () => Promise<void>
+}
+
+async function fileSource(attachment: ComposerAttachment, path: string, sendsTo: string): Promise<FileSource> {
+  if (readsFromLibrary(attachment)) {
+    const source = await libraryChipSource(attachment, sendsTo)
+
+    return 'path' in source ? { ...source, dataUrl: null } : { ...source, path: '' }
+  }
+
+  const dataUrl = await readFileDataUrlForAttach(path)
+
+  if (!dataUrl) {
+    throw new Error(`Could not read ${attachment.label || pathLabel(path)}`)
+  }
+
+  return { dataUrl, path }
+}
+
 /**
  * Stage one file/image attachment into the session workspace and return the
  * attachment rewritten with the gateway-side ref. Attachments upload their
@@ -185,6 +217,10 @@ export async function uploadComposerAttachment(
   attachment: ComposerAttachment,
   opts: {
     backendCwd?: null | string
+    /** True when `requestGateway` is the window's ambient dispatcher, not a
+     *  gateway already pinned to the chat's owner. Only an ambient request is
+     *  re-resolved/failed closed here (see captureSubmissionDestination). */
+    ambientRequestGateway?: boolean
     remote: boolean
     requestGateway: GatewayRequest
     sessionId: string
@@ -199,7 +235,9 @@ export async function uploadComposerAttachment(
 ): Promise<ComposerAttachment> {
   const { backendCwd, remote, storedSessionId, onRecovered, onSessionRecovered, terminalBackend } = opts
 
-  const destination = captureSubmissionDestination(storedSessionId ?? opts.sessionId, opts.requestGateway)
+  const destination = captureSubmissionDestination(storedSessionId ?? opts.sessionId, opts.requestGateway, undefined, {
+    ambient: opts.ambientRequestGateway
+  })
   const requestGateway = destination.requestGateway
 
   const path = attachment.path ?? ''
@@ -217,7 +255,7 @@ export async function uploadComposerAttachment(
     throw new Error(`Could not attach ${label}: staged source changed; select the file again`)
   }
 
-  const uploadBytes = !stagedUpload && (remote || attachmentPathNeedsUpload(path, backendCwd, terminalBackend))
+  const uploadBytes = !stagedUpload && sendsBytes(attachment, remote, path, backendCwd, terminalBackend)
 
   if (isMediaAttachmentKind(attachment.kind)) {
     return uploadComposerMedia(attachment, { ...opts, destination, label, path, requestGateway, uploadBytes })
@@ -226,7 +264,7 @@ export async function uploadComposerAttachment(
   if (attachment.kind === 'image' && serverOwnsComposerQueue(storedSessionId ?? opts.sessionId)) {
     // Pin HTTP to the same owner before the native byte read yields. Images
     // are immutable admission payloads, never legacy agent.pending_images.
-    return await uploadServerOwnedImage(attachment, destination, path, label, opts.sessionId)
+    return await uploadServerOwnedImage(attachment, destination, path, label, opts.sessionId, false, opts.sessionId)
   }
 
   // Read bytes/paths ONCE, outside the retry. Only the session-scoped RPC is
@@ -236,21 +274,20 @@ export async function uploadComposerAttachment(
   // dropped once a thumbnail exists, so it cannot be trusted to hold the
   // full-resolution bytes the model needs.
   let imagePayload: Awaited<ReturnType<typeof readImageForRemoteAttach>> | null = null
-  let fileDataUrl: null | string = null
+  let source: FileSource = { dataUrl: null, path }
 
   if (uploadBytes) {
     try {
       if (attachment.kind === 'image') {
         imagePayload = await readImageForRemoteAttach(path)
+        if (!imagePayload) {
+          throw new Error(`Could not read ${label}`)
+        }
       } else {
-        fileDataUrl = await readFileDataUrlForAttach(path)
+        source = await fileSource(attachment, path, storedSessionId ?? opts.sessionId)
       }
     } catch (err) {
       throw friendlyRemoteAttachError(err, label)
-    }
-
-    if (attachment.kind === 'image' ? !imagePayload : !fileDataUrl) {
-      throw new Error(`Could not read ${label}`)
     }
   }
 
@@ -283,15 +320,16 @@ export async function uploadComposerAttachment(
     }
 
     const attached = await attachFileWithLocalReadFallback({
-      fileDataUrl,
+      fileDataUrl: source.dataUrl,
       label,
       liveSessionId,
-      path,
+      path: source.path,
       requestGateway,
       stagedUpload,
       uploadBytes
     })
-    fileDataUrl = attached.fileDataUrl
+    await source.recheck?.()
+    source.dataUrl = attached.fileDataUrl
     const result = attached.result
 
     if (!result.attached || !result.ref_text) {
@@ -327,6 +365,10 @@ export async function uploadComposerAttachment(
 
   return result
 }
+
+/** Whether a send must still stage this attachment into `liveSessionId`. */
+export const needsStaging = (attachment: ComposerAttachment, liveSessionId: string): boolean =>
+  Boolean(attachment.path || readsFromLibrary(attachment)) && attachment.attachedSessionId !== liveSessionId
 
 interface PromptActionsOptions {
   activeSessionId: string | null
@@ -489,7 +531,8 @@ export function usePromptActions({
 
       const uploadRequest =
         options.requestGateway ??
-        captureSubmissionDestination(storedSessionId ?? sessionId, requestGateway).requestGateway
+        captureSubmissionDestination(storedSessionId ?? sessionId, requestGateway, undefined, { ambient: true })
+          .requestGateway
 
       const backendCwd = $currentCwd.get()
       const terminalBackend = $terminalBackend.get()
@@ -532,12 +575,13 @@ export function usePromptActions({
           attachment = $composerAttachments.get().find(item => item.id === attachment.id) ?? attachment
         }
 
-        // Already-synced or pathless refs (terminal, url, etc.) pass through.
+        // Already-synced or pathless refs (terminal, url, etc.) pass through; a Library chip has no
+        // path here but is staged from its source chat.
         // A drop-time eager upload may already have staged this one (matching
         // attachedSessionId) — don't re-upload it. Compare against the LIVE id:
         // after a mid-loop recovery an earlier chip's attachedSessionId points
         // at the dead runtime and must be re-staged.
-        if (!attachment.path || attachment.attachedSessionId === liveSessionId) {
+        if (!needsStaging(attachment, liveSessionId)) {
           synced.push(attachment)
 
           continue
@@ -608,6 +652,7 @@ export function usePromptActions({
         // don't resurrect it — just drop the staged result on the floor.
         updateComposerAttachment(
           await uploadComposerAttachment(attachment, {
+            ambientRequestGateway: true,
             backendCwd: $currentCwd.get(),
             remote,
             requestGateway,
@@ -830,12 +875,12 @@ export function usePromptActions({
   )
 
   const transcribeVoiceAudio = useCallback(
-    async (audio: Blob, owner?: ResolvedOwner) => {
+    async (audio: Blob, owner?: ResolvedOwner, handsFree = false) => {
       if (!owner && !sttEnabled) {
         throw new Error(copy.sttDisabled)
       }
 
-      return transcribeVoiceClip(audio, owner)
+      return transcribeVoiceClip(audio, owner, handsFree)
     },
     [copy, sttEnabled]
   )
@@ -876,7 +921,7 @@ export function usePromptActions({
         )
 
         if (stopHoldNotStored(reply)) {
-          notify({ kind: 'warning', message: copy.stopHoldNotStored })
+          notify({ kind: 'warning', durationMs: 0, message: copy.stopHoldNotStored })
         }
 
         // A new send while the Stop was pending owns the chat now: leave its panels and busy flag.
@@ -1517,7 +1562,7 @@ export function usePromptActions({
         if (planned === null || planned === 'moved') {
           if (planned === 'moved') {
             // The edited turn moved while the confirm was open: nothing was sent.
-            notify({ kind: 'warning', message: copy.editFailed })
+            notify({ kind: 'warning', durationMs: 0, message: copy.editFailed })
           }
 
           // Nothing was cut. A turn the backend accepted meanwhile (another window, a queued
@@ -1598,7 +1643,7 @@ export function usePromptActions({
 
       if (planned === 'moved') {
         // The edited turn moved while the confirm was open: nothing was sent.
-        notify({ kind: 'warning', message: copy.editFailed })
+        notify({ kind: 'warning', durationMs: 0, message: copy.editFailed })
       }
 
       if (!planned || planned === 'moved') {
@@ -1671,7 +1716,7 @@ export function usePromptActions({
         rollBackEdit(sessionId, messages)
 
         if (!isDeepTruncateRefusal(surfaced) || surfacedConfirmed) {
-          notifyError(surfaced, unavailable ? copy.editTurnUnavailable : copy.editFailed)
+          notifyError(surfaced, unavailable ? copy.editTurnUnavailable : copy.editFailed, { durationMs: 0 })
         } else if ((await confirmDeep()) && activeSessionIdRef.current === sessionId) {
           // Re-run from the top: the session is re-read and re-validated after this wait. The answer
           // belongs to this session (a switch during the dialog drops it) and to *planning*: after a

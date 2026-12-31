@@ -6,6 +6,7 @@ import {
   type ActiveWork,
   backendOwnedByApp,
   mergeActiveWork,
+  NO_ACTIVE_WORK,
   normalizeActiveWork,
   quitPromptFor,
   shouldGuardWindowClose
@@ -168,4 +169,19 @@ test('unsaved edits alone make quitting and closing the last window ask, naming 
   assert.deepEqual(prompt.buttons, ['Cancel', 'Quit Without Saving'])
   assert.equal(quitPromptFor(work, true), null, 'an update hand-off is asked before it starts, never here')
   assert.equal(shouldGuardWindowClose(work, false, false, false), true)
+})
+
+test('unsaved Browser pages ask once for all of them, beside what else a quit would end', () => {
+  const pages = { ...NO_ACTIVE_WORK, unsavedPages: ['Trip report', 'Form'] }
+  const prompt = quitPromptFor(pages, false)
+
+  assert.equal(prompt?.message, 'Leave these 2 pages?')
+  assert.ok(prompt?.detail.includes('Trip report, Form'))
+  assert.deepEqual(prompt?.buttons, ['Stay', 'Quit'])
+  assert.equal(quitPromptFor(pages, true), null, 'an update restart is not held up')
+  assert.equal(shouldGuardWindowClose(pages, false, false, false), true)
+
+  const both = quitPromptFor({ ...pages, unsavedFiles: ['notes.md'] }, false)
+  assert.equal(both?.message, 'You have unsaved changes in 1 file.')
+  assert.ok(both?.detail.includes('Trip report, Form'))
 })

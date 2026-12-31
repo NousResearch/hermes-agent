@@ -95,11 +95,23 @@ it.each(['offline', 'unsupported format', 'server error'])(
     expect(post).toHaveBeenCalledTimes(1)
     const form = post.mock.calls[0][1]?.body as FormData
     expect(form.get('file')).toMatchObject({ name: 'recording.m4a' })
-    expect(transcribeAudio).toHaveBeenCalledExactlyOnceWith('data:audio/m4a;base64,dGFrZQ==', 'audio/m4a', owner)
+    expect(transcribeAudio).toHaveBeenCalledExactlyOnceWith('data:audio/m4a;base64,dGFrZQ==', 'audio/m4a', owner, false)
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('[voice-stt]'))
     expect(JSON.stringify(warn.mock.calls)).not.toMatch(/private-|test-key|dGFrZQ==/)
   }
 )
+
+it('keeps the hands-free speech check on both attempts when the direct provider rejects the format', async () => {
+  const handle = await mount()
+  const post = directProvider()
+  post.mockResolvedValueOnce(new Response('Unsupported media type', { status: 415 }))
+  vi.mocked(transcribeAudio).mockResolvedValueOnce({ ok: true, transcript: '' })
+
+  await expect(handle.transcribeVoiceAudio(clip, owner, true)).resolves.toBe('')
+  expect(transcribeAudioClientDirect).toHaveBeenCalledExactlyOnceWith(clip, owner, true)
+  expect(post).toHaveBeenCalledTimes(1)
+  expect(transcribeAudio).toHaveBeenCalledExactlyOnceWith('data:audio/webm;base64,eA==', 'audio/webm', owner, true)
+})
 
 it('relays once after a direct timeout and surfaces a failed relay', async () => {
   const handle = await mount()
@@ -117,7 +129,7 @@ it('relays once after a direct timeout and surfaces a failed relay', async () =>
   await vi.advanceTimersByTimeAsync(60_000)
   await outcome
   expect(post).toHaveBeenCalledTimes(1)
-  expect(transcribeAudio).toHaveBeenCalledExactlyOnceWith('data:audio/webm;base64,eA==', 'audio/webm', owner)
+  expect(transcribeAudio).toHaveBeenCalledExactlyOnceWith('data:audio/webm;base64,eA==', 'audio/webm', owner, false)
 })
 
 it('keeps the provider rejection and treats silence as a completed take without relaying either', async () => {
@@ -159,7 +171,7 @@ it("dictation follows the recording owner's speech-to-text switch, not the app's
   )
 
   await expect(handle.transcribeVoiceAudio(clip, chatAgent)).resolves.toBe('hello there')
-  expect(transcribeAudio).toHaveBeenCalledWith(expect.any(String), 'audio/webm', chatAgent)
+  expect(transcribeAudio).toHaveBeenCalledWith(expect.any(String), 'audio/webm', chatAgent, false)
 
   vi.mocked(transcribeAudio).mockClear()
   await expect(handle.transcribeVoiceAudio(clip, mutedAgent)).rejects.toThrow('Speech-to-text is disabled')

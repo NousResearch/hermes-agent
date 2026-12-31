@@ -1,6 +1,6 @@
 name: google-meet
 repo: https://github.com/NousResearch/hermes-official-plugins
-sha: 1b6b4148f3c6d11617caa9bca7b5ad634cba7df6
+sha: 94a700a16def7531a5f92044072a291b80978129
 subdir: google-meet
 description: 'Google Meet for Hermes: the agent joins a meet.google.com call you give it (meet_join),
   scrapes live captions into a transcript (meet_status, meet_transcript), can speak in the call in
@@ -26,8 +26,8 @@ maintainer: NousResearch
 tier: official
 category: general
 requires_hermes: ">=0.23.3"
-version: "0.5.1"
-image: https://raw.githubusercontent.com/NousResearch/hermes-official-plugins/1b6b4148f3c6d11617caa9bca7b5ad634cba7df6/assets/google-meet.jpg
+version: "0.6.0"
+image: https://raw.githubusercontent.com/NousResearch/hermes-official-plugins/94a700a16def7531a5f92044072a291b80978129/assets/google-meet.jpg
 docs_url: https://github.com/NousResearch/hermes-official-plugins/tree/main/google-meet
 platforms:
   - linux

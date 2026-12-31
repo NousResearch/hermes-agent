@@ -90,9 +90,9 @@ def _typed_rows(db, session_id, *words):
     """Each user-visible read's typed rows: the ones showing the request (also inside a frame) or a steer. No read
     shows the model-facing steer marker."""
     from agent.prompt_builder import STEER_MARKER_OPEN
-    from tests.agent.test_compaction_inflight_restatement_display import _surface_texts
+    from tests.fixtures.transcript_surfaces import surface_texts
 
-    surfaces = _surface_texts(db, session_id)
+    surfaces = surface_texts(db, session_id)
     assert not [(name, text) for name, texts in surfaces.items() for text in texts if STEER_MARKER_OPEN[:25] in text]
     return {name: [text for text in texts if words[0][:40] in text or text in words[1:]]
             for name, texts in surfaces.items()}
@@ -111,7 +111,7 @@ def test_steers_a_mid_turn_compaction_overwrote_each_show_once_on_every_read(db,
     seed_session(db, "sid", "cli")
     seed_messages(db, "sid", *_oversized_active_turn())
     original = conversation(db, "sid")
-    monkeypatch.setattr("agent.context_compressor.call_llm", _aux_llm)
+    monkeypatch.setattr("agent.compaction.context_compressor.call_llm", _aux_llm)
     compacted = _make_compressor().compress(original, current_tokens=90_000, force=True)
     _ensure_compressed_has_user_turn(original, compacted)
     db.messages.compact("sid", [NewMessage.from_live(m) for m in compacted])

@@ -336,7 +336,7 @@ function GatewayProfileGroup({
           sortable.dragHandleProps.onPointerDown?.(event)
         }}
         toggle={{ ariaLabel: s.projects.toggle(label, !open), onToggle: () => toggleGatewayGroup(group.id), open }}
-        totals={usage ? { costUsd: usage.cost_usd, tokens: usage.tokens } : undefined}
+        totals={usage ? { tokens: usage.tokens } : undefined}
       />
       {open && (
         <>

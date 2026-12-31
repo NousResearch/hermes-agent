@@ -30,6 +30,9 @@ from hermes_cli.auth_constants import (
     NOUS_INVOKE_JWT_MIN_TTL_SECONDS, WELCOME_CLAIM_FLAG, _nous_err, httpx)
 from hermes_cli.guest_handoff import drain, note_replacement, result_lines
 from hermes_cli.auth_store_read import read_store_text
+from hermes_cli.login_inheritance import (
+    _SHARED_RENEWAL_KEY, clear_shared_nous_login, login_setting_held, may_publish_nous_login,
+    may_use_shared_nous_login, same_nous_grant)
 
 if TYPE_CHECKING:  # annotation-only; the runtime import would be a cycle
     from hermes_cli.auth import ProviderConfig
@@ -172,7 +175,7 @@ def _migrate_stale_nous_portal_url(providers: dict[str, Any]) -> None:
     if not isinstance(nous, dict):
         return
     stored = (nous.get("portal_base_url") or "").strip()
-    if stored and urlparse(stored).hostname in _NOUS_STALE_PORTAL_HOSTS:
+    if stored and _portal_host(stored) in _NOUS_STALE_PORTAL_HOSTS:
         logger.warning(
             "auth: migrating stale nous portal_base_url %s -> %s", stored, DEFAULT_NOUS_PORTAL_URL)
         nous["portal_base_url"] = DEFAULT_NOUS_PORTAL_URL
@@ -289,17 +292,20 @@ def _nous_portal_env_override() -> Optional[str]:
 def _nous_portal_base_url(state: dict[str, Any]) -> str:
     """HERMES_PORTAL_BASE_URL / NOUS_PORTAL_BASE_URL is the trusted operator override and wins
     OUTRIGHT, bypassing the host allowlist (which exists to reject an untrusted network-provided
-    value, not one the operator configured). Otherwise the stored/default value, allowlist-gated."""
+    value, not one the operator configured). Otherwise the stored/default value, allowlist-gated.
+
+    The refresh token gets POSTed there: a host outside the allowlist, no readable host, and plain
+    http to anything but loopback heal to the default, so a bad value never receives the bearer."""
     env_portal_override = _nous_portal_env_override()
     if env_portal_override:
         return env_portal_override.rstrip("/")
     from hermes_cli.auth import _NOUS_PORTAL_ALLOWED_HOSTS, _optional_base_url
     portal_base_url = _optional_base_url(state.get("portal_base_url")) or DEFAULT_NOUS_PORTAL_URL
-    portal_base_url = portal_base_url.rstrip("/")
-    host = urlparse(portal_base_url).hostname
-    if host and host not in _NOUS_PORTAL_ALLOWED_HOSTS:
+    host = _portal_host(portal_base_url)
+    trusted_schemes = ("https://", "http://") if host in {"localhost", "127.0.0.1"} else ("https://",)
+    if host not in _NOUS_PORTAL_ALLOWED_HOSTS or not portal_base_url.lower().startswith(trusted_schemes):
         logger.warning(
-            "auth: ignoring invalid portal_base_url %r (host %r not in allowlist), using default",
+            "auth: ignoring invalid portal_base_url %r (host %r or scheme not allowed), using default",
             portal_base_url, host)
         return DEFAULT_NOUS_PORTAL_URL
     return portal_base_url
@@ -511,7 +517,7 @@ def _nous_shared_store_lock(timeout_seconds: float = AUTH_LOCK_TIMEOUT_SECONDS):
     except RuntimeError:
         yield  # No HERMES_HOME yet (pre-setup): fall through without locking.
         return
-    with _file_lock(
+    with login_setting_held(), _file_lock(
         lock_path, _nous_shared_lock_holder, timeout_seconds,
         f"Timed out waiting for shared Nous auth lock ({lock_path})"):
         yield
@@ -531,8 +537,6 @@ _NOUS_SHARED_STATE_KEYS = (
     "refresh_expires_at",
     # Guest (``auth_method: anonymous``) identity: the ``anon_`` credential is the refresh material.
     "auth_method", "account_tier", "anon_token", "user_id", "org_id")
-# Shared-store key: an account's latest refresh, kept beside a different identity the store holds.
-_SHARED_RENEWAL_KEY = "renewal"
 
 
 def _nous_state_order(a: dict[str, Any], b: dict[str, Any]) -> Optional[int]:
@@ -564,7 +568,7 @@ def _merge_shared_nous_oauth_state(state: dict[str, Any]) -> bool:
     store instead, so sibling profiles stop reading the stale copy. Caller holds the shared lock.
     """
     from hermes_cli.auth import _nonempty_str, _read_shared_nous_state
-    shared = _read_shared_nous_state() or {}
+    shared = _read_shared_nous_state(state) or {}
     renewed = shared.get(_SHARED_RENEWAL_KEY)
     if isinstance(renewed, dict) and _nous_identity(renewed) == _nous_identity(state):
         shared = renewed
@@ -589,7 +593,7 @@ def _merge_shared_nous_oauth_state(state: dict[str, Any]) -> bool:
         return False
     # A copy without expiry metadata keeps this profile's only when it rotates the SAME grant: a
     # sibling's new approval is a new grant, and inheriting the old one's deadline warns it expires.
-    same_grant = _same_nous_grant(shared, state)
+    same_grant = same_nous_grant(shared, state)
     for key in _NOUS_SHARED_STATE_KEYS:
         value = shared.get(key)
         if value not in {None, ""}:
@@ -601,13 +605,6 @@ def _merge_shared_nous_oauth_state(state: dict[str, Any]) -> bool:
 
 #: Per-grant expiry metadata: true of one Portal approval, never of a later one.
 _NOUS_GRANT_EXPIRY_KEYS = frozenset({"grant_obtained_at", "refresh_expires_at"})
-
-
-def _same_nous_grant(a: dict[str, Any], b: dict[str, Any]) -> bool:
-    """True when *a* and *b* are provably rotations of one Portal grant: the access token's ``sid``
-    (the refresh session, stable across rotation, new on every approval) is known and equal."""
-    sid = _decode_jwt_claims(a.get("access_token")).get("sid")
-    return sid not in (None, "") and sid == _decode_jwt_claims(b.get("access_token")).get("sid")
 
 
 def _nous_shared_shape(src: dict[str, Any]) -> dict[str, Any]:
@@ -672,7 +669,9 @@ def _write_shared_nous_state(state: dict[str, Any], *, renewal: bool) -> None:
     try:
         with _nous_shared_store_lock():
             path = _nous_shared_store_path()
-            held = _read_shared_nous_state()
+            held = _read_shared_nous_state(state, publishing=True)
+            if held is None and not may_publish_nous_login(state):
+                return
             same = held is not None and _nous_identity(held) == _nous_identity(state)
             if renewal and _shared_copy_is_newer(held, state, same=same):
                 _oauth_trace(
@@ -695,10 +694,11 @@ def _write_shared_nous_state(state: dict[str, Any], *, renewal: bool) -> None:
         logger.warning("Failed to write shared Nous auth store: %s", exc)
 
 
-def _read_shared_nous_state() -> Optional[dict[str, Any]]:
+def _read_shared_nous_state(own: Optional[dict[str, Any]] = None, *, publishing: bool = False) -> Optional[dict[str, Any]]:
     """Shared Nous OAuth state when present and well-formed, else None.
 
     None (missing / unreadable / malformed / lacking tokens) means "fall through to device-code".
+    A profile that does not inherit logins sees it only while its login (*own*) is a grant it shares.
     """
     from hermes_cli.auth import _nonempty_str
     try:
@@ -716,14 +716,14 @@ def _read_shared_nous_state() -> Optional[dict[str, Any]]:
         return None
     has_tokens = _nonempty_str(payload.get("anon_token")) or (
         _nonempty_str(payload.get("access_token")) and _nonempty_str(payload.get("refresh_token")))
-    return payload if has_tokens else None
+    return payload if has_tokens and may_use_shared_nous_login(payload, own, publishing=publishing) else None
 
 
-def _clear_shared_nous_state(reason: str) -> None:
-    """Remove the shared Nous OAuth store after a terminal token failure."""
+def _clear_shared_nous_state(reason: str, rejected: Optional[dict[str, Any]] = None) -> None:
+    """Remove the shared Nous OAuth store after a terminal token failure (a profile on its own logins: only *rejected*)."""
     try:
         with _nous_shared_store_lock():
-            _nous_shared_store_path().unlink(missing_ok=True)
+            clear_shared_nous_login(_nous_shared_store_path(), rejected)
         _oauth_trace("nous_shared_store_cleared", reason=reason)
     except Exception as exc:
         logger.debug("Failed to clear shared Nous auth store: %s", exc)
@@ -782,10 +782,11 @@ def _quarantine_nous_oauth_state(state: dict[str, Any], error: AuthError, *, rea
     logger.warning(
         "Nous OAuth state quarantined (terminal auth death): %s",
         json.dumps(_quarantine_forensics(state, error, reason), sort_keys=True, ensure_ascii=False))
+    rejected = dict(state)
     for key in (*_FLAT_OAUTH_TOKEN_KEYS, *_NOUS_EMPTY_AGENT_KEY_FIELDS):
         state.pop(key, None)
     state["last_auth_error"] = _last_auth_error_marker("nous", error, reason=reason)
-    _clear_shared_nous_state(reason)
+    _clear_shared_nous_state(reason, rejected)
     invalidate_nous_auth_status_cache()
 
 
@@ -820,8 +821,16 @@ def _try_import_shared_nous_state(*, timeout_seconds: float = 15.0) -> Optional[
             if not shared:
                 return None
             # Full state dict so refresh_nous_oauth_from_state has every field it needs.
+            # The shared file's Portal URL passes the resolvers' gate first. A token is only good where it
+            # was issued and a terminal rejection clears the file for every profile, so skip another host.
+            _migrate_stale_nous_portal_url({"nous": shared})
+            portal = _nous_portal_base_url(shared)
+            if _portal_host(portal) != _portal_host(shared.get("portal_base_url")):
+                logger.warning("Shared Nous sign-in is for another Portal than %s; not importing it", portal)
+                return None
             state: dict[str, Any] = {
                 **_nous_shared_shape(shared), "agent_key": None, "agent_key_expires_at": None,
+                "portal_base_url": portal,
                 "tls": {"insecure": False, "ca_bundle": None}}
             refreshed = refresh_nous_oauth_from_state(
                 state, timeout_seconds=timeout_seconds, force_refresh=True,
@@ -1170,25 +1179,8 @@ def _nous_effective_routing(state: dict[str, Any]) -> tuple[str, str, str, str]:
     The stored inference URL is re-validated network-provenance (persisted); the effective one
     layers the runtime-only ``NOUS_INFERENCE_BASE_URL`` override on top and is never persisted.
     """
-    from hermes_cli.auth import _NOUS_PORTAL_ALLOWED_HOSTS, _optional_base_url
-    portal_url = (_optional_base_url(state.get("portal_base_url")) or DEFAULT_NOUS_PORTAL_URL).rstrip("/")
-    # A persisted/stale portal_base_url is where the refresh token gets POSTed — reject any host
-    # outside the allowlist so a poisoned value can't exfiltrate the bearer, healing to the
-    # default. Trusted operator env overrides bypass this network-value gate.
-    env_portal_override = _nous_portal_env_override()
-    if env_portal_override:
-        portal_url = env_portal_override.rstrip("/")
-    else:
-        parsed_portal_url = urlparse(portal_url)
-        portal_host, scheme = parsed_portal_url.hostname, parsed_portal_url.scheme
-        trusted_scheme = scheme == "https" or (
-            scheme == "http" and portal_host in {"localhost", "127.0.0.1"})
-        if not portal_host or portal_host not in _NOUS_PORTAL_ALLOWED_HOSTS or not trusted_scheme:
-            logger.warning(
-                "auth: ignoring invalid portal_base_url %r "
-                "(host %r or scheme not allowed), using default",
-                portal_url, portal_host)
-            portal_url = DEFAULT_NOUS_PORTAL_URL
+    from hermes_cli.auth import _optional_base_url
+    portal_url = _nous_portal_base_url(state)
     # A guest never falls back to the paid host: the gateway cross-refuses an anonymous JWT there
     # (400 naming the welcome host), so an absent or disallowed URL heals to the welcome literal.
     from hermes_cli.anon_auth import is_guest_state
@@ -1675,9 +1667,9 @@ def _nous_device_code_login(
     on_verification: Optional[Callable[[str, str], None]] = None) -> dict[str, Any]:
     """Run the Nous device-code flow and return full OAuth state without persisting."""
     from hermes_cli.auth import (
-        PROVIDER_REGISTRY, _coerce_ttl_seconds, _is_remote_session, _optional_base_url,
-        _poll_for_token, _print_device_code_instructions, _request_device_code,
-        _tls_state_from_verify, format_auth_error, refresh_nous_oauth_from_state)
+        PROVIDER_REGISTRY, _can_open_graphical_browser, _coerce_ttl_seconds, _is_remote_session, _optional_base_url,
+        _poll_for_token, _print_device_code_instructions, _request_device_code, _tls_state_from_verify,
+        format_auth_error, refresh_nous_oauth_from_state)
     pconfig = PROVIDER_REGISTRY["nous"]
     portal_base_url = (
         portal_base_url or os.getenv("HERMES_PORTAL_BASE_URL") or os.getenv("NOUS_PORTAL_BASE_URL")
@@ -1688,10 +1680,9 @@ def _nous_device_code_login(
     client_id = client_id or pconfig.client_id
     scope = scope or nous_install_scope(pconfig.scope)
     verify: bool | str = False if insecure else (ca_bundle if ca_bundle else True)
-    if _is_remote_session():
-        open_browser = False
-    print(f"Starting Hermes login via {pconfig.name}...")
-    print(f"Portal: {portal_base_url}")
+    use_separate_device = open_browser and (_is_remote_session() or not _can_open_graphical_browser())
+    open_browser = open_browser and not use_separate_device
+    print(f"Starting Hermes login via {pconfig.name}...\nPortal: {portal_base_url}")
     if insecure:
         print("TLS verification: disabled (--insecure)")
     elif ca_bundle:
@@ -1703,10 +1694,11 @@ def _nous_device_code_login(
         user_code = str(device_data["user_code"])
         expires_in = int(device_data["expires_in"])
         interval = int(device_data["interval"])
-        _print_device_code_instructions(
-            verification_url, user_code, open_browser=open_browser, failure_dash="—")
-        # Out-of-band consumer (e.g. the TUI gateway, whose stdout is a JSON-RPC pipe): fired AFTER
-        # the print/browser block and BEFORE polling so it can render the link while we wait.
+        _print_device_code_instructions(verification_url, user_code, open_browser=open_browser, failure_dash="—")
+        if use_separate_device:
+            print("  Open this URL on a separate device (phone or laptop).\n"
+                  "  The verification page may block requests from server IPs.")
+        # Out-of-band consumer (e.g. the TUI gateway, whose stdout is a JSON-RPC pipe): BEFORE polling, to show the link.
         if on_verification is not None:
             with suppress(Exception):
                 on_verification(verification_url, user_code)
@@ -1991,10 +1983,16 @@ def _login_nous(args, pconfig: ProviderConfig) -> None:
         from hermes_cli.auth_error_copy import sign_in_failure_lines
         logger.debug("nous login failed: %r", exc)
         print()
-        for line in sign_in_failure_lines(exc, service_host=_portal_host(getattr(args, "portal_url", None))):
+        host = _portal_host(getattr(args, "portal_url", None)) or "portal.nousresearch.com"
+        for line in sign_in_failure_lines(exc, service_host=host):
             print(line)
         raise SystemExit(1)
 
 
 def _portal_host(portal_url: Optional[str]) -> str:
-    return urlparse(portal_url or DEFAULT_NOUS_PORTAL_URL).hostname or "portal.nousresearch.com"
+    """The host a Portal URL names, scheme or not; blank means the default Portal, "" is unreadable."""
+    url = (portal_url or "").strip() or DEFAULT_NOUS_PORTAL_URL
+    try:
+        return urlparse(url if "//" in url else f"//{url}").hostname or ""
+    except ValueError:  # e.g. an unclosed IPv6 bracket
+        return ""

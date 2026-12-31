@@ -181,7 +181,7 @@ def one_turn_runtime(override, model, runtime_kwargs, config):
     else:
         # A different provider, or an alias that names its own endpoint and key (``model_aliases``), does
         # not keep this session's pool, endpoint, or key: the route ``switch_model`` resolved runs whole.
-        runtime.update(credential_pool=None, command=None, args=[],
+        runtime.update(credential_pool=None, credential_source=None, command=None, args=[],
                        api_key=result.api_key, base_url=result.base_url, api_mode=result.api_mode or None,
                        request_overrides=dict(result.request_overrides or {}),
                        capabilities=dict(result.runtime_capabilities or {}))
@@ -193,7 +193,7 @@ def one_turn_runtime(override, model, runtime_kwargs, config):
 # (CALLMAP §3.3 step 4): the transform-preview original, the billing descriptor and the turn's
 # last reasoning / preview flags.
 _RESULT_PASSTHROUGH = ('pre_transform_response', 'billing_block', 'last_reasoning', 'response_previewed',
-                       'response_transformed', 'turn_exit_reason')
+                       'response_transformed', 'turn_exit_reason', 'answer_kept')
 
 
 def classic_cli_turn(turn):

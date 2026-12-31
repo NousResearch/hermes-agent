@@ -131,6 +131,19 @@ class TestXAIProviderSearchJSONPath:
         assert result["success"] is True
         assert len(result["data"]["web"]) == 3
 
+    def test_commentary_message_is_not_parsed_as_results(self):
+        """A ``phase: commentary`` narration item ahead of the final JSON must not become the
+        annotation-paired text or a result row; only the final message's JSON counts."""
+        from plugins.web.xai import provider as xai_provider
+
+        payload = {"output": [
+            {"type": "message", "phase": "commentary", "content": [{"type": "output_text", "text": "Searching now.",
+             "annotations": [{"type": "url_citation", "url": "https://narration.example", "title": "noise"}]}]},
+            {"type": "message", "phase": "final_answer", "content": [{"type": "output_text", "text": self._GROK_JSON}]},
+        ]}
+        text_blocks, annotations = xai_provider.XAIWebSearchProvider._collect_output_text(payload)
+        assert text_blocks == [self._GROK_JSON] and annotations == []
+
     def test_drops_rows_without_url(self):
         from plugins.web.xai import provider as xai_provider
 
@@ -362,6 +375,22 @@ class TestXAIProviderSearchErrors:
         assert calls["posts"] == 1
         assert calls["refreshed"] is False
 
+
+    def test_key_across_the_body_cut_leaves_no_fragment(self):
+        """The error keeps 300 characters of the body: cut first, a short rest of the key has no known shape."""
+        import httpx
+        from plugins.web.xai import provider as xai_provider
+
+        key = "xai-" + "Q7" * 40
+        bad = MagicMock(status_code=400, text=f"{'.' * 270} {key} was refused")
+        refused = httpx.HTTPStatusError("400", request=MagicMock(), response=bad)
+        with patch.object(xai_provider, "resolve_xai_http_credentials", return_value=_creds()), \
+             patch.object(xai_provider, "_load_xai_web_config", return_value={}), \
+             patch("httpx.post", side_effect=refused):
+            result = xai_provider.XAIWebSearchProvider().search("q", limit=5)
+
+        assert result["error"].startswith("xAI web search returned HTTP 400: ...")
+        assert key[:12] not in result["error"]
 
     def test_http_200_with_error_envelope_surfaces_failure(self):
         """xAI sometimes returns 200 with ``{"error": {...}}`` (model

@@ -955,7 +955,7 @@ def test_compressor_sanitize_keeps_composite_keyed_pair():
     """The compression sanitizer must apply the same alias expansion on the
     RESULT side: a composite-keyed result pairs with its split-field call
     instead of being dropped and its call stripped (#63000)."""
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     cc = ContextCompressor.__new__(ContextCompressor)
     cc.quiet_mode = True
@@ -1298,7 +1298,7 @@ def test_sanitize_realigns_bridged_name_when_call_id_is_padded():
 # dict forever and the DB keeps the pre-repair row (silent live/DB divergence
 # on resume).
 
-from agent.context_compressor import _DB_PERSISTED_MARKER
+from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
 
 
 def test_repair_user_merge_pops_persist_marker_on_stamped_survivor():
@@ -1422,7 +1422,7 @@ def test_repair_decode_of_durable_sentinel_row_does_not_reappend(tmp_path):
     import os
     from unittest.mock import patch
     from agent.agent_runtime_helpers import repair_message_sequence_with_cursor
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
 
     parts = [
         {"type": "text", "text": "look"},

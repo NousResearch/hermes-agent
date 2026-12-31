@@ -713,7 +713,7 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
       // the end of a turn we knew was live as an authoritative clear edge
       // too (#86577). Bystander sessions keep their prompts: the clear is
       // scoped to this sessionId.
-      if (!payload!.running && (knownState?.busy || knownState?.awaitingResponse)) {
+      if (!payload!.running && (knownState?.busy || knownState?.awaitingResponse || knownState?.turnLive)) {
         clearAllPrompts(sessionId, 'turn-end')
         // Same wipe class as the turn-end clears (#83319): a reconnect can
         // replay a pre-clarify snapshot with running=false while the server

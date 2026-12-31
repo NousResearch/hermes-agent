@@ -930,6 +930,39 @@ def _git_status_entries(capture: _AnchorGit, repo: Path, rel: str) -> list[str]:
     return out.splitlines() if out else []
 
 
+def _git_tracks_symlink(capture: _AnchorGit, repo: Path, rel: str) -> bool:
+    """True when any tracked index entry under *rel* is a symlink (mode ``120000``).
+
+    Git stores a symlink itself, not its target, so a tree oid would stay unchanged when the
+    link target changes outside the repository. Fail closed instead of anchoring that tree.
+    """
+    out = capture.run(repo, "ls-files", "-s", "--", rel)
+    if out is None:
+        raise _AnchorFailure("unverifiable_tree")
+    return any(line.startswith("120000 ") for line in out.splitlines())
+
+
+_DIGEST_EXCLUDED_DIRS = ("__pycache__", ".locks")
+
+
+def _ignored_entry_is_digest_excluded(rel: str, line: str) -> bool:
+    """True when an ignored status line lies under a directory ``skill_digest`` skips.
+
+    ``skill_digest`` omits ``__pycache__`` and ``.locks`` directories by design, so their
+    ignored contents must not turn a tracked skill into ``ignored_files``.
+    """
+    path = line[3:].strip()
+    is_dir = path.endswith("/")
+    parts = tuple(p for p in path.rstrip("/").split("/") if p)
+    rel_parts = tuple(p for p in rel.split("/") if p and p != ".")
+    if rel_parts:
+        if parts[:len(rel_parts)] != rel_parts:
+            return False
+        parts = parts[len(rel_parts):]
+    dir_parts = parts if is_dir else parts[:-1]
+    return any(part in _DIGEST_EXCLUDED_DIRS for part in dir_parts)
+
+
 def _git_target_dirty(repo: Path, rel: str, capture: Optional[_AnchorGit] = None) -> bool:
     """True when ``rel`` has tracked, staged or untracked changes in the git worktree."""
     capture = capture or _AnchorGit(time.monotonic() + _ANCHOR_CAPTURE_TIMEOUT)
@@ -987,6 +1020,48 @@ def _skill_digest_target(capture: _AnchorGit, skill_dir: Path, skills_root: Path
     return target
 
 
+def _resolved_anchor_skill_dir(found: dict) -> Path:
+    """Resolved skill directory, failing closed when the directory itself is a symlink."""
+    skill_path = Path(found["path"])
+    if skill_path.is_symlink():
+        raise _AnchorFailure("symlink")
+    return skill_path.resolve()
+
+
+def _capture_git_target(capture: _AnchorGit, skill_dir: Path, skills_root: Path,
+                        create_base: Path) -> tuple[dict, Optional[Path], Optional[str]]:
+    """Anchor target for *skill_dir*, plus its repo/head when it is a ``git_tree`` target."""
+    top = capture.run(skill_dir, "rev-parse", "--show-toplevel", soft=True)
+    if not top:
+        return _skill_digest_target(capture, skill_dir, skills_root, create_base), None, None
+    repo = Path(top).resolve()
+    try:
+        rel = skill_dir.relative_to(repo).as_posix()
+    except ValueError:
+        raise _AnchorFailure("external_root") from None
+    if _git_tracks_symlink(capture, repo, rel):
+        raise _AnchorFailure("symlink")
+    entries = _git_status_entries(capture, repo, rel)
+    if any(not line.startswith("!! ") for line in entries):
+        raise _AnchorFailure("dirty_worktree")
+    ignored = any(line.startswith("!! ") and not _ignored_entry_is_digest_excluded(rel, line)
+                  for line in entries)
+    tree_ref = "HEAD^{tree}" if rel == "." else f"HEAD:{rel}"
+    value = capture.run(repo, "rev-parse", tree_ref)
+    if not value:
+        if ignored:
+            # Target directory is fully ignored (e.g. HERMES_HOME versioned with
+            # /skills/ ignored): no tracked tree, so sha256 is exact and deterministic.
+            return _skill_digest_target(capture, skill_dir, skills_root, create_base), None, None
+        raise _AnchorFailure("unverifiable_tree")
+    if ignored:
+        raise _AnchorFailure("ignored_files")
+    head = capture.run(repo, "rev-parse", "HEAD")
+    if not head:
+        raise _AnchorFailure("unverifiable_tree")
+    return {"kind": "git_tree", "path": rel, "value": value}, repo, head
+
+
 def _skill_anchor_result(payload: dict) -> tuple[Optional[dict], Optional[dict]]:
     """Capture the schema 1 staging anchor, plus a schema 1 failure marker on failure.
 
@@ -1003,7 +1078,9 @@ def _skill_anchor_result(payload: dict) -> tuple[Optional[dict], Optional[dict]]
     that is itself the worktree root uses ``HEAD^{tree}`` and path ``"."``). ``sha256`` targets
     are non-git skills under ``<home>/skills`` or a ``skills.create_dir`` root outside it; only
     the latter carries ``root="create_dir"``. A fully git-ignored local skill falls back to
-    ``sha256``; a tracked skill with ignored files fails with ``ignored_files``. The anchor
+    ``sha256``; a tracked skill with ignored files fails with ``ignored_files`` (ignored
+    ``__pycache__``/``.locks`` directories are excluded, as in ``skill_digest``), and a tracked
+    symlink or a symlinked skill directory fails with ``symlink``. The anchor
     describes the state at staging time, not necessarily what the agent read earlier (a
     foreground edit can land between read and staging), and capture runs after the pin outside
     the mutation lock, so pin and anchor can describe different states. Replay ignores the anchor.
@@ -1032,40 +1109,15 @@ def _skill_anchor_result(payload: dict) -> tuple[Optional[dict], Optional[dict]]
                     target["root"] = "create_dir"
                 targets[name] = target
                 continue
-            skill_dir = Path(found["path"]).resolve()
-            top = capture.run(skill_dir, "rev-parse", "--show-toplevel", soft=True)
-            if not top:
-                targets[name] = _skill_digest_target(capture, skill_dir, skills_root, create_base)
-                continue
-            repo = Path(top).resolve()
-            try:
-                rel = skill_dir.relative_to(repo).as_posix()
-            except ValueError:
-                raise _AnchorFailure("external_root") from None
-            entries = _git_status_entries(capture, repo, rel)
-            if any(not line.startswith("!! ") for line in entries):
-                raise _AnchorFailure("dirty_worktree")
-            ignored = any(line.startswith("!! ") for line in entries)
-            tree_ref = "HEAD^{tree}" if rel == "." else f"HEAD:{rel}"
-            value = capture.run(repo, "rev-parse", tree_ref)
-            if not value:
-                if ignored:
-                    # Target directory is fully ignored (e.g. HERMES_HOME versioned with
-                    # /skills/ ignored): no tracked tree, so sha256 is exact and deterministic.
-                    targets[name] = _skill_digest_target(capture, skill_dir, skills_root, create_base)
-                    continue
-                raise _AnchorFailure("unverifiable_tree")
-            if ignored:
-                raise _AnchorFailure("ignored_files")
-            head = capture.run(repo, "rev-parse", "HEAD")
-            if not head:
-                raise _AnchorFailure("unverifiable_tree")
-            if repo_root is None:
-                repo_root = repo
-            elif repo != repo_root:
-                raise _AnchorFailure("multi_repo")
-            targets[name] = {"kind": "git_tree", "path": rel, "value": value}
-            repo_head = repo_head or head
+            skill_dir = _resolved_anchor_skill_dir(found)
+            target, repo, head = _capture_git_target(capture, skill_dir, skills_root, create_base)
+            targets[name] = target
+            if repo is not None:
+                if repo_root is None:
+                    repo_root = repo
+                elif repo != repo_root:
+                    raise _AnchorFailure("multi_repo")
+                repo_head = repo_head or head
         if not targets:
             return None, None
         return {"schema": 1, "repo_head": repo_head, "targets": targets}, None

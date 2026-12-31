@@ -121,6 +121,33 @@ def test_skill_anchor_git_tree_in_a_worktree(hermes_home, tmp_path):
         f"skill dir inside a git worktree must anchor as git_tree (head={head}, tree={tree}): {anchor}")
 
 
+@pytest.mark.skipif(shutil.which("git") is None, reason="git required")
+@pytest.mark.platforms("posix")
+def test_skill_anchor_rejects_tracked_symlink_in_git_worktree(hermes_home, tmp_path):
+    repo = tmp_path / "repo"
+    _seed_local_skill(repo, name="demo")
+    outside = tmp_path / "outside.md"
+    outside.write_text(DEMO_NOTE_MD, encoding="utf-8")
+    link = repo / "skills" / "demo" / "references" / "note.md"
+    link.unlink()
+    link.symlink_to(outside)
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "core.autocrlf", "false")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "seed demo with tracked symlink")
+    (hermes_home / "config.yaml").write_text(
+        f"skills:\n  external_dirs:\n    - {repo / 'skills'}\n", encoding="utf-8")
+    su._external_dirs_cache_clear()
+    payload = {"action": "patch", "name": "demo",
+               "old_string": "- alpha", "new_string": "- beta"}
+    anchor = smt._skill_anchor(payload)
+    assert anchor is None, (
+        f"a tracked symlink inside a git skill must not anchor as git_tree: {anchor}")
+    assert smt._skill_anchor_result(payload) == (
+        None, {"schema": 1, "reason": "symlink"}), (
+        "a tracked symlink inside a git skill must record symlink")
+
+
 # --- _skill_anchor: sha256, the §5.2 reference vector ------------------------
 
 def test_skill_anchor_local_sha256_reference_vector(hermes_home):
@@ -161,6 +188,20 @@ def test_skill_anchor_rejects_symlink_in_skill_tree(hermes_home):
     _, err = smt._skill_anchor_result({"action": "edit", "name": "demo"})
     assert err == {"schema": 1, "reason": "symlink"}, (
         f"a symlink in the skill tree must record the explicit symlink failure: {err}")
+
+
+@pytest.mark.platforms("posix")
+def test_skill_anchor_rejects_symlinked_skill_directory(hermes_home, tmp_path):
+    outside = tmp_path / "elsewhere" / "demo"
+    (outside / "references").mkdir(parents=True)
+    (outside / "SKILL.md").write_text(DEMO_SKILL_MD, encoding="utf-8")
+    (outside / "references" / "note.md").write_text(DEMO_NOTE_MD, encoding="utf-8")
+    (hermes_home / "skills" / "demo").symlink_to(outside, target_is_directory=True)
+    payload = {"action": "edit", "name": "demo"}
+    assert smt._skill_anchor(payload) is None
+    assert smt._skill_anchor_result(payload) == (
+        None, {"schema": 1, "reason": "symlink"}), (
+        "a skill directory that is a symlink must record symlink, not external_root")
 
 
 def test_skill_anchor_sha256_tracks_note_change(hermes_home):
@@ -445,6 +486,48 @@ def test_skill_anchor_partially_ignored_git_skill_records_failure(hermes_home, t
         "a tracked skill with ignored files must not record a stale git_tree anchor")
     assert smt._skill_anchor_result(payload) == (
         None, {"schema": 1, "reason": "ignored_files"}), "partial ignored files record ignored_files"
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git required")
+def test_skill_anchor_ignores_gitignored_pycache_and_locks_dirs(hermes_home, tmp_path):
+    repo = _git_skill_repo(hermes_home, tmp_path)
+    (repo / ".gitignore").write_text("__pycache__/\n.locks/\n", encoding="utf-8")
+    _git(repo, "add", ".gitignore")
+    _git(repo, "commit", "-q", "-m", "ignore runtime dirs")
+    head = _git(repo, "rev-parse", "HEAD").strip()
+    tree = _git(repo, "rev-parse", "HEAD:skills/demo").strip()
+    (repo / "skills" / "demo" / "references" / "__pycache__").mkdir()
+    (repo / "skills" / "demo" / "references" / "__pycache__" / "x.pyc").write_bytes(b"\x00pyc")
+    (repo / "skills" / "demo" / ".locks").mkdir()
+    (repo / "skills" / "demo" / ".locks" / "x.lock").write_text("held", encoding="utf-8")
+    (hermes_home / "config.yaml").write_text(
+        f"skills:\n  external_dirs:\n    - {repo / 'skills'}\n", encoding="utf-8")
+    su._external_dirs_cache_clear()
+    payload = {"action": "patch", "name": "demo",
+               "old_string": "- alpha", "new_string": "- beta"}
+    anchor = smt._skill_anchor(payload)
+    assert anchor == {"schema": 1, "repo_head": head,
+                      "targets": {"demo": {"kind": "git_tree", "path": "skills/demo", "value": tree}}}, (
+        f"ignored __pycache__/.locks directories must not block the git_tree anchor: {anchor}")
+    assert smt._skill_anchor_result(payload) == (anchor, None)
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git required")
+def test_skill_anchor_ignored_real_file_still_fails_with_pycache_present(hermes_home, tmp_path):
+    repo = _git_skill_repo(hermes_home, tmp_path)
+    (repo / ".gitignore").write_text(
+        "__pycache__/\nskills/demo/references/extra.local.md\n", encoding="utf-8")
+    (repo / "skills" / "demo" / "references" / "extra.local.md").write_text("# local\n", encoding="utf-8")
+    (repo / "skills" / "demo" / "references" / "__pycache__").mkdir()
+    (repo / "skills" / "demo" / "references" / "__pycache__" / "x.pyc").write_bytes(b"\x00pyc")
+    (hermes_home / "config.yaml").write_text(
+        f"skills:\n  external_dirs:\n    - {repo / 'skills'}\n", encoding="utf-8")
+    su._external_dirs_cache_clear()
+    payload = {"action": "patch", "name": "demo",
+               "old_string": "- alpha", "new_string": "- beta"}
+    assert smt._skill_anchor_result(payload) == (
+        None, {"schema": 1, "reason": "ignored_files"}), (
+        "a real ignored file beside an ignored __pycache__ still records ignored_files")
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git required")

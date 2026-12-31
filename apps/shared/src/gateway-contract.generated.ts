@@ -492,9 +492,10 @@ export interface ConfigGetParams {
   cwd?: string | null
   session_id?: string | null
 }
-/** Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``, ``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``, ``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``. ``value`` is a bool only for ``daybreak`` (the on/off switch Desktop reads as ``value === true``). */
+/** Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``, ``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``, ``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``. ``value`` is a bool only for ``daybreak`` (the on/off switch Desktop reads as ``value === true``). ``managed`` is ``True`` only for ``approvals.mode`` / ``approval_mode`` when a write here would be refused (an administrator pin, or a package-managed install). */
 export interface ConfigGetResult {
   value?: string | boolean | null
+  managed?: boolean | null
   display?: string | null
   tool_progress?: string | null
   model?: string | null
@@ -964,6 +965,7 @@ export interface ModelOptionProvider {
   usage_free_models?: string[] | null
   limit?: ProviderLimit | null
   usage?: ProviderUsage | null
+  selection_warnings?: Record<string, string> | null
   [key: string]: unknown
 }
 /** ``hermes_cli/inventory.py::_apply_capabilities``. */
@@ -976,6 +978,7 @@ export interface ModelCapabilities {
   can_disable_reasoning?: boolean | null
   persistent_reasoning?: boolean
   reasoning_efforts?: string[] | null
+  configured_effort?: string | null
 }
 /** ``hermes_cli/inventory.py::_apply_pricing`` — formatted $/Mtok strings (``""`` unknown, ``"free"``); the sale fields are Nous Portal-only. */
 export interface ModelPricing {
@@ -1328,6 +1331,18 @@ export interface CatalogServerError {
 }
 export interface ConnectionWakeResult {
   status: 'ok'
+}
+/** ``name`` is the card's MCP row. With ``client_redirect_uri`` the client listens on its own loopback and relays the redirect through ``mcp.servers.oauth.callback``; without it the redirect returns to the address the server is open at in the asking browser, as for the Connections page. */
+export interface ConnectionSignInParams {
+  profile?: string | null
+  owner: SessionOwner | AccountOwner
+  op_id: string
+  name: string
+  client_redirect_uri?: string | null
+}
+export interface ConnectionSignInResult {
+  connect_url?: string | null
+  flow_id?: string | null
 }
 export interface ConnectionRespondParams {
   profile?: string | null
@@ -2452,6 +2467,8 @@ export interface ProfileCanonicalSession {
   message_count?: number
   live_message_count?: number | null
   earlier_ids?: string[]
+  unread?: boolean
+  last_read_at?: number | null
 }
 /** ``clone_from`` omitted = fresh profile + bundled skills (with ``clone_all``: a full copy of the active profile, no bundled skills); ``mirror_credentials`` and ``share_auth`` default on (the bot page's defaults) so a headless bot has a provider. */
 export interface ProfilesCreateParams {
@@ -4447,6 +4464,7 @@ export interface CommandCatalogMeta {
   argument_mode?: ArgumentMode | null
   desktop?: string | null
   desktop_subcommands?: string[] | null
+  desktop_bare_only?: boolean | null
   slash_exec?: boolean | null
 }
 export type ArgumentMode = 'options' | 'text' | 'mixed'
@@ -4749,12 +4767,13 @@ export interface SkillsManageParams {
   page_size?: number | null
 }
 export type SkillsAction = 'list' | 'search' | 'install' | 'browse' | 'inspect'
-/** Shape follows the action: ``list`` → ``skills`` (category → names); ``search`` → ``results``; ``install`` → ``installed`` + ``name``; ``browse`` → ``items`` + paging; ``inspect`` → ``info``. */
+/** Shape follows the action: ``list`` → ``skills`` (category → names); ``search`` → ``results``; ``install`` → ``installed`` + ``name`` + ``log`` (the scan report and source, as text); ``browse`` → ``items`` + paging; ``inspect`` → ``info``. */
 export interface SkillsManageResult {
   skills?: Record<string, string[]> | null
   results?: SkillHubHit[] | null
   installed?: boolean | null
   name?: string | null
+  log?: string | null
   items?: SkillBrowseItem[] | null
   page?: number | null
   total_pages?: number | null
@@ -4927,6 +4946,8 @@ export interface McpServerRuntimeRow {
   source: McpServerSource
   plugin?: string | null
   needs_auth?: boolean
+  icon_url?: string | null
+  icon_url_dark?: string | null
 }
 export type McpRuntimeStatus = 'connected' | 'disabled' | 'connecting' | 'failed' | 'lazy' | 'configured'
 /** ``preset`` (a CLI preset name) and/or ``config`` (url/command/args/env/headers/auth/tools); a ``bearer_token`` is written to the profile's .env, only the header template persists. */
@@ -5713,6 +5734,14 @@ export interface PromptResponseResult {
   status: 'resolved' | 'already_resolved'
   prompt_id: string
 }
+export interface ClarifyActivityParams {
+  session_id: string
+  request_id: string
+  profile?: string | null
+}
+export interface ClarifyActivityResult {
+  status: ClarifyLockStatus
+}
 export interface CronRunParams {
   job_id: string
   request_id: string
@@ -5926,6 +5955,7 @@ export interface CanonicalSnapshot {
   message_count: number
   running: boolean
   turn_started_at?: number | null
+  wait_notice?: string | null
   authority_epoch: number
   replay_epoch: string
   last_sequence: number
@@ -5972,9 +6002,10 @@ export interface CanonicalPendingPrompt {
   choices: string[]
   command?: string | null
   description?: string | null
-  approval_kind?: 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit' | null
+  approval_kind?: 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit' | 'spend' | null
   optional?: boolean | null
   edit?: Record<string, unknown> | null
+  edit_changes?: ((string | null)[])[] | null
   jobs?: ApprovalJob[] | null
   question?: string | null
   multi_select?: boolean | null
@@ -6279,6 +6310,7 @@ export interface SessionReplaySnapshot {
 }
 export interface CanonicalConfigGetResult {
   value?: string | boolean | null
+  managed?: boolean | null
   display?: string | null
   tool_progress?: string | null
   model?: string | null
@@ -6509,7 +6541,7 @@ export interface SetupBuildAnswer {
   build: string
   label?: string | null
 }
-/** ``tui_gateway/server.py::_approval_request_payload`` — the command is redacted server-side. ``kind`` selects the card; absent means ``command``. A sandbox asks for a folder with ``access`` (``path``, and ``access`` read or read_write) and for a site with ``network`` (``host``, and an optional display ``label``). ``risk`` is one short line shown under the folder or site. On those two kinds ``once`` allows until the sandbox is switched off and ``always`` saves the rule; a ``deny`` answer may carry the user's ``reason``. ``schedule`` is the agent creating a scheduled job: ``description`` is the job as the user will see it, ``once`` creates this job, ``session`` / ``always`` stop asking for later jobs. ``schedule_edit`` is the agent changing an existing job: ``description`` lists each change, only ``once`` / ``deny``. A ``schedule`` card for several jobs lists them in ``jobs``; an allow answer may then carry ``include`` (the 1-based indices to keep, absent = all). An ``access`` request without a ``path`` and a ``network`` request without a ``host`` are refused: the desktop answers with an error and shows no card. A card that outlives its turn stays on screen only while its sender lists it in ``approval.pending``: the desktop removes a card that list does not name. */
+/** ``tui_gateway/server.py::_approval_request_payload`` — the command is redacted server-side. ``kind`` selects the card; absent means ``command``. A sandbox asks for a folder with ``access`` (``path``, and ``access`` read or read_write) and for a site with ``network`` (``host``, and an optional display ``label``). ``risk`` is one short line shown under the folder or site. On those two kinds ``once`` allows until the sandbox is switched off and ``always`` saves the rule; a ``deny`` answer may carry the user's ``reason``. ``schedule`` is the agent creating a scheduled job: ``description`` is the job as the user will see it, ``once`` creates this job, ``session`` / ``always`` stop asking for later jobs. ``schedule_edit`` is the agent changing an existing job: ``description`` lists each change, only ``once`` / ``deny``. ``spend`` is the agent starting one paid job: ``description`` is what it costs, only ``once`` / ``deny``. A ``schedule`` card for several jobs lists them in ``jobs``; an allow answer may then carry ``include`` (the 1-based indices to keep, absent = all). An ``access`` request without a ``path`` and a ``network`` request without a ``host`` are refused: the desktop answers with an error and shows no card. A card that outlives its turn stays on screen only while its sender lists it in ``approval.pending``: the desktop removes a card that list does not name. */
 export interface ApprovalRequestParams {
   session_id: string
   request_id: string
@@ -6536,7 +6568,7 @@ export interface ApprovalRequestParams {
   file_diff?: ApprovalFileDiff | null
   [key: string]: unknown
 }
-export type ApprovalKind = 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit'
+export type ApprovalKind = 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit' | 'spend'
 export type ApprovalAccessLevel = 'read' | 'read_write'
 /** What a connector call will do, read from its own arguments (``tools/connectors/effects.py``): who receives it, the signed-in account that acts (null until a call on that connector has reported one), whether it can be undone (null when unknown), and what the card did not read. */
 export interface ApprovalEffect {
@@ -6591,7 +6623,7 @@ export interface ReadRangeRequestParams {
   room_id?: string | null
   profile?: string | null
 }
-/** ``gateway/room_windows.py``: a group-chat member's ``desktop_preview`` open or close. ``cwd`` and ``profile`` are the member's own, for a relative path and for the machine its files are on. ``claim`` changes nothing: of the windows showing the group chat, the first to answer it gets the real request. */
+/** ``gateway/room_windows.py``: a group-chat member's ``desktop_preview`` open or close. ``cwd`` and ``profile`` are the member's own, for a relative path and for the machine its files are on. ``claim`` changes nothing: of the windows showing the group chat, the first to answer it gets the real request. With an empty ``room_id`` it is an ordinary chat's (``gateway/local_desktop_ui.py``). */
 export interface PreviewTabRequestParams {
   session_id: string
   action: 'open' | 'close' | 'claim'
@@ -6941,6 +6973,7 @@ export interface MessageCompletePayload {
   partial?: boolean | null
   persisted_turn?: PersistedTurn | null
   paused?: boolean | null
+  continued_session_id?: string | null
   unsaved?: string | null
   silent?: boolean | null
   runtime_footer?: string | null
@@ -6970,6 +7003,7 @@ export interface PersistedTurn {
 export interface StatusUpdatePayload {
   kind: string
   text: string
+  outcome?: 'compacted' | 'deferred' | 'skipped' | 'failed' | null
 }
 /** ``usage``: the status-bar view (``server._get_usage``), sent by the embedded backend's ticker (``server._start_usage_ticker``) and by a canonical local viewer's gateway after every API call and at turn end (``gateway/session_usage.py::usage_frame``). Read this. Deprecated: the top-level session-cumulative counters (``usage_stats``, the ``session.stats`` dict) that the gateway frame also carries. They are kept for existing readers; new readers use ``usage``, or ``session.stats`` for the raw counters. The embedded ticker never sends them. */
 export interface SessionUsagePayload {
@@ -7316,7 +7350,7 @@ export interface GroupsChangedPayload {
   broadcast_id?: string | null
   [key: string]: unknown
 }
-export type ConnectorErrorReason = 'INVALID_PARAMS' | 'NOT_OWNER' | 'UNSUPPORTED_RUNTIME' | 'CONNECTOR_REQUEST_FAILED' | 'INVALID_CONNECTOR_RESPONSE' | 'UNKNOWN_TARGET' | 'LINK_STILL_VALID' | 'REISSUE_REFUSED' | 'UNKNOWN_OPERATION' | 'INVALID_ANSWER' | 'NEEDS_NOUS_AUTH' | 'CONNECTOR_NOT_FOUND' | 'TOOLS_UNAVAILABLE' | 'CONNECTORS_UNAVAILABLE' | 'CATALOG_UNAVAILABLE' | 'ACCOUNTS_UNAVAILABLE' | 'CONNECTION_NOT_FOUND' | 'POLICY_UNAVAILABLE' | 'POLICY_CONFLICT' | 'FORBIDDEN_SCOPE' | 'ORG_REQUIRED' | 'ORG_ACCESS_DENIED' | 'INVALID_POLICY' | 'ALIAS_TAKEN'
+export type ConnectorErrorReason = 'INVALID_PARAMS' | 'NOT_OWNER' | 'UNSUPPORTED_RUNTIME' | 'CONNECTOR_REQUEST_FAILED' | 'INVALID_CONNECTOR_RESPONSE' | 'UNKNOWN_TARGET' | 'LINK_STILL_VALID' | 'REISSUE_REFUSED' | 'UNKNOWN_OPERATION' | 'INVALID_ANSWER' | 'NEEDS_NOUS_AUTH' | 'CONNECTOR_NOT_FOUND' | 'TOOLS_UNAVAILABLE' | 'CONNECTORS_UNAVAILABLE' | 'CATALOG_UNAVAILABLE' | 'ACCOUNTS_UNAVAILABLE' | 'CONNECTION_NOT_FOUND' | 'POLICY_UNAVAILABLE' | 'POLICY_CONFLICT' | 'FORBIDDEN_SCOPE' | 'ORG_REQUIRED' | 'ORG_ACCESS_DENIED' | 'INVALID_POLICY' | 'ALIAS_TAKEN' | 'NO_PUBLIC_ADDRESS'
 
 // ── Client→server methods ──
 export interface RpcMethods {
@@ -7382,6 +7416,8 @@ export interface RpcMethods {
   'config.show': { params: ConfigShowParams; result: ConfigShowResult }
   /** Per-target outcomes from the card, and an optional Continue. */
   'connection.respond': { params: ConnectionRespondParams; result: ConnectionRespondResult }
+  /** Re-mint an open MCP row's sign-in link so its redirect reaches the asking client. */
+  'connection.sign_in': { params: ConnectionSignInParams; result: ConnectionSignInResult }
   /** The scoped member's hosted connector accounts, optionally filtered by connector slug. */
   'connectors.accounts': { params: ConnectorAccountsParams; result: ConnectorAccountsResult }
   /** Remove one hosted connector account owned by the scoped member. */
@@ -7910,6 +7946,7 @@ export const RPC_METHODS = [
   'config.set',
   'config.show',
   'connection.respond',
+  'connection.sign_in',
   'connectors.accounts',
   'connectors.accounts.remove',
   'connectors.accounts.rename',
@@ -8167,6 +8204,8 @@ export interface CanonicalRpcMethods {
   'bot_relay.cancel': { params: CanonicalBotCancelParams; result: CanonicalBotCancelResult }
   'bot_relay.deliver': { params: CanonicalBotDeliverParams; result: BotRelayDeliverResult }
   'bot_relay.settle': { params: CanonicalBotDeliverParams; result: BotRelayDeliverResult }
+  /** Someone is filling in this question's card: its wait starts its timeout again. Same viewers as clarify.lock. An older gateway has no such method; clients ignore the refusal. */
+  'clarify.activity': { params: ClarifyActivityParams; result: ClarifyActivityResult }
   /** Lock one answer of the owner's batch clarify request (editable until every question is locked); only a viewer attached to that session with session:respond may lock. */
   'clarify.lock': { params: ClarifyLockParams; result: ClarifyLockResult }
   /** Generation-fenced answer to a pending clarify prompt (empty answer = skipped). */
@@ -8287,6 +8326,7 @@ export const CANONICAL_RPC_METHODS = [
   'bot_relay.cancel',
   'bot_relay.deliver',
   'bot_relay.settle',
+  'clarify.activity',
   'clarify.lock',
   'clarify.respond',
   'client.hello',
@@ -8515,6 +8555,8 @@ export interface BackendGatewayEventMap {
   'platforms.changed': ChangeSignalPayload
   /** A plugin posted a card into the session (a note, no model turn). */
   'plugin.card': PluginCardPayload
+  /** An installed plugin's own page (its desktop half) was added, replaced or removed; refresh the app's copy. */
+  'plugins.changed': ChangeSignalPayload
   /** Close the preview pane or one tab. */
   'preview.close': PreviewClosePayload
   /** Open a URL / file in the desktop preview pane. */
@@ -8593,6 +8635,8 @@ export interface BackendGatewayEventMap {
   'tool.progress': ToolProgressPayload
   /** A tool call began (stable id + full args). */
   'tool.start': ToolStartPayload
+  /** The model has answered; only end-of-turn work (hooks, saving) remains. The turn still ends at message.complete. */
+  'turn.finishing': EmptyPayload
   /** Barge-in: the spoken interjection interrupted the turn; no payload. */
   'voice.interrupted': Record<string, never>
   /** Live STT text so far while the user is still speaking. */
@@ -8646,6 +8690,7 @@ export const GATEWAY_EVENT_TYPES = [
   'pet.hatch.progress',
   'platforms.changed',
   'plugin.card',
+  'plugins.changed',
   'preview.close',
   'preview.open',
   'preview.restart.complete',
@@ -8685,6 +8730,7 @@ export const GATEWAY_EVENT_TYPES = [
   'tool.output_risk',
   'tool.progress',
   'tool.start',
+  'turn.finishing',
   'voice.interrupted',
   'voice.partial',
   'voice.status',

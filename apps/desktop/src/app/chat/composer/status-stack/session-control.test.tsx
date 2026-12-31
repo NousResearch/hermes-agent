@@ -640,7 +640,9 @@ describe('ComposerStatusStack session-control UI', () => {
     expect(screen.queryByRole('alert')).toBeNull()
 
     act(() => $busy.set(false))
-    expect(screen.getByRole('alert').textContent).toContain(error)
+    // In a person's words: a busy gateway, never the RPC's name (#178416).
+    expect(screen.getByRole('alert').textContent).toContain('It may be busy; try again in a moment.')
+    expect(screen.getByRole('alert').textContent).not.toContain('session.control.read')
   })
 
   it('displays an alert role when action rejects', async () => {

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ClientSessionState } from '@/app/types'
 import { findGroupOfPane, group, split } from '@/components/pane-shell/tree/model'
-import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
+import { $layoutTree, noteActiveTreeGroup, removeTreePane } from '@/components/pane-shell/tree/store'
 import {
   $workspaceMode,
   forgetActivePane,
@@ -26,6 +26,7 @@ import {
   setUnlistedSessionOwnerRows
 } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
+import { $userSessionOpenRevision, _resetUserSessionOpenForTests } from '@/store/session-open-intent'
 import type { SessionProfileRoute } from '@/store/session-request-router'
 import type { SessionTile } from '@/store/session-states'
 import type * as SessionStatesModule from '@/store/session-states'
@@ -329,6 +330,7 @@ describe('resetRouteOwnedTileRuntimeBindings', () => {
 
 describe('SessionTile workspace scope', () => {
   afterEach(() => {
+    $shellChoice.set(null)
     $activeGatewayProfile.set('default')
     $layoutTree.set(null)
     $selectedStoredSessionId.set(null)
@@ -452,7 +454,8 @@ describe('SessionTile workspace scope', () => {
     expect(focusedSessionWorkspaceScope()).toEqual(scope)
   })
 
-  it('keeps Bot tabs while a profile publication swaps the Sessions bucket', () => {
+  it('keeps Bot tabs while a classic profile publication swaps the Sessions bucket', () => {
+    $shellChoice.set(false)
     const scope = { workspaceMode: 'bots' as const, workspaceOwnerKey: 'connection-a::writer' }
 
     openSessionTile('sessions-chat')
@@ -600,6 +603,7 @@ describe('focusWorkspaceOwnerSessionTile', () => {
     forgetActivePane(workspaceScopeKey('bots', 'bot:a'))
     $layoutTree.set(null)
     $sessionTiles.set([])
+    _resetUserSessionOpenForTests()
   })
 
   it('reports null for an owner with no open tile — the caller opens something', () => {
@@ -617,8 +621,22 @@ describe('focusWorkspaceOwnerSessionTile', () => {
     )
     rememberActivePane(workspaceScopeKey('bots', 'bot:a'), tilePane('older-thread'))
 
+    const before = $userSessionOpenRevision.get()
+
     expect(focusWorkspaceOwnerSessionTile('bot:a')).toBe('older-thread')
     expect(findGroupOfPane($layoutTree.get()!, tilePane('older-thread'))?.active).toBe(tilePane('older-thread'))
+    expect($userSessionOpenRevision.get()).toBe(before + 1)
+  })
+
+  it('does not record an explicit open when no owned tile is fronted (miss or stale-only prune)', () => {
+    openSessionTile('thread', 'center', 'workspace', undefined, botA)
+    $layoutTree.set(group(['workspace', tilePane('thread')], { active: 'workspace', id: 'main' }))
+
+    const before = $userSessionOpenRevision.get()
+
+    expect(focusWorkspaceOwnerSessionTile('bot:b')).toBeNull()
+    expect(focusWorkspaceOwnerSessionTile('bot:a', undefined, [])).toBeNull()
+    expect($userSessionOpenRevision.get()).toBe(before)
   })
 
   it('falls back to the most recently opened tab when nothing is remembered', () => {
@@ -747,6 +765,7 @@ describe('dropTilesForProfile', () => {
   let activeGatewayProfile: { set: (name: string) => void }
   beforeEach(async () => {
     window.localStorage.clear()
+    window.sessionStorage.clear()
     vi.resetModules()
     // Re-import the module graph so the private tile buckets start empty; the
     // profile atom session-states subscribes to is the freshly loaded one too.
@@ -758,12 +777,15 @@ describe('dropTilesForProfile', () => {
   })
   afterEach(() => {
     window.localStorage.clear()
+    window.sessionStorage.clear()
     $activeGatewayProfile.set('default')
     $layoutTree.set(null)
     $selectedStoredSessionId.set(null)
     $sessionTiles.set([])
   })
-  it("drops the deleted profile's persisted session tiles from memory and storage", () => {
+  it("drops the deleted profile's persisted session tiles from memory and storage", async () => {
+    const shell = await import('@/store/shell-variant')
+    shell.$shellChoice.set(false)
     activeGatewayProfile.set('worker')
     mod.openSessionTile('worker-session-1')
     mod.openSessionTile('worker-session-2', 'left')
@@ -777,6 +799,21 @@ describe('dropTilesForProfile', () => {
     mod.openSessionTile('writer-session-1')
     expect(mod.$sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['writer-session-1'])
     expect(storedTiles()).toHaveProperty('writer')
+  })
+  it("drops a deleted profile's tabs from the redesign's window set and keeps other owners' tabs", () => {
+    const scope = (connectionId: string, profile: string) => ({
+      ownerRoute: { connectionId, profile },
+      workspaceMode: 'sessions' as const
+    })
+
+    mod.openSessionTile('worker-chat', 'right', undefined, undefined, scope('local', 'worker'))
+    mod.openSessionTile('remote-worker-chat', 'right', undefined, undefined, scope('studio', 'worker'))
+    mod.dropTilesForProfile('worker')
+
+    expect(mod.$sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['remote-worker-chat'])
+    expect(
+      (storedTiles().__window__ as Array<{ storedSessionId: string }>).map(tile => tile.storedSessionId)
+    ).toEqual(['remote-worker-chat'])
   })
   it("drops Bot Mode tiles owned by a locally-deleted profile and keeps the other bots' tiles", () => {
     mod.openSessionTile('bot-chat-1', 'right', undefined, undefined, {
@@ -976,6 +1013,7 @@ describe('dropTilesForProfile', () => {
   // workspace anchor (the same surface an anchorless tile re-docks against)
   // while a REAL cross-tile anchor survives the round-trip.
   it('rewrites a self-anchored tile record to the workspace anchor at load', async () => {
+    window.sessionStorage.clear()
     window.localStorage.setItem(
       TILES_KEY,
       JSON.stringify({
@@ -1405,6 +1443,7 @@ describe('blankDraftTile', () => {
 describe('reopenLastClosedTile focuses the restored tab', () => {
   beforeEach(() => {
     window.localStorage.clear()
+    window.sessionStorage.clear()
     vi.resetModules()
   })
 
@@ -1783,6 +1822,45 @@ describe('rekeySessionTile (#98622 — pane identity across compression tip rota
 
     expect($sessionTiles.get()).toEqual([{ ...previous, storedSessionId: 'tip-new' }])
     expect(findGroupOfPane($layoutTree.get()!, paneId)).toMatchObject({ active: paneId, id: 'tile-group' })
+  })
+
+  it('keeps the tab in its slot and in front when the id changes under it (#170378)', () => {
+    const [before, chat, after] = ['other', 'tip-old', 'last'].map(tilePane)
+
+    $layoutTree.set(group(['workspace', before, chat, after], { active: chat, id: 'main' }))
+    $sessionTiles.set(['other', 'tip-old', 'last'].map(storedSessionId => ({ storedSessionId })))
+
+    rekeySessionTile('tip-old', 'tip-new')
+    // What the pane mirror does next: the old contribution goes, and its pane with it.
+    removeTreePane(chat)
+
+    expect($layoutTree.get()).toMatchObject({
+      active: tilePane('tip-new'),
+      panes: ['workspace', before, tilePane('tip-new'), after]
+    })
+  })
+
+  it('a background id change leaves the chat read in another split in front', () => {
+    const [old, tip, read] = ['tip-old', 'tip-new', 'reading'].map(tilePane)
+
+    const layout = split('row', [
+      group([old, 'workspace'], { active: old, id: 'left' }),
+      group([tip, read], { active: read, id: 'right' })
+    ])
+
+    const rekeyWhileIn = (zone: string) => {
+      $layoutTree.set(layout)
+      $sessionTiles.set(['tip-old', 'tip-new', 'reading'].map(storedSessionId => ({ storedSessionId })))
+      noteActiveTreeGroup(zone)
+      rekeySessionTile('tip-old', 'tip-new')
+
+      return findGroupOfPane($layoutTree.get()!, tip)?.active
+    }
+
+    expect(rekeyWhileIn('right')).toBe(read)
+    // The user was in the chat whose id changed: its other tab takes over.
+    expect(rekeyWhileIn('left')).toBe(tip)
+    noteActiveTreeGroup(null)
   })
 
   it('drops the stale tile when the new tip already has a tile (one pane per conversation)', () => {

@@ -4,11 +4,14 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
+import { useChatSetupOwner } from '@/app/chat/use-chat-owner'
 import { Codicon } from '@/components/ui/codicon'
 import { DropdownMenuItem, dropdownMenuRow } from '@/components/ui/dropdown-menu'
 import { useI18n } from '@/i18n'
 import { modelOptionsQueryKey, requestModelOptions } from '@/lib/model-options'
 import { cn } from '@/lib/utils'
+import { $composerReasoningEffort } from '@/store/composer-reasoning-effort'
+import { composerSpeed } from '@/store/composer-speed'
 import { $currentModelSource } from '@/store/session'
 
 import { LocalSetupMenuRow } from './local-setup-menu-row'
@@ -24,6 +27,15 @@ interface ModelMenuPanelProps extends ModelMenuHostProps {
   onFollowDefaultModel?: () => void
 }
 
+/** Whose setup this menu opens: a primary chat's own agent, which the window may not be on; a tile's menu is
+ *  already given its owner. */
+function useSetupOwner(ownerConnectionId: string | undefined, profile: string, setupProfile: string | undefined) {
+  const view = useSessionView()
+  const chat = useChatSetupOwner(useStore(view.$storedId), ownerConnectionId, profile)
+
+  return view.kind === 'primary' ? chat : { connectionId: ownerConnectionId, profile: setupProfile ?? profile }
+}
+
 /**
  * The composer's model menu: `ModelCatalogMenu` (the shared renderer) plus the
  * controller that gives a selection its meaning HERE (`useModelMenuController`).
@@ -35,11 +47,16 @@ export function ModelMenuPanel({ onFollowDefaultModel, ...props }: ModelMenuPane
   const [refreshing, setRefreshing] = useState(false)
   const queryClient = useQueryClient()
   const view = useSessionView()
+  const setupOwner = useSetupOwner(ownerConnectionId, profile, props.setupProfile)
   const modelSource = useStore($currentModelSource)
   const { activeSessionId, controller } = useModelMenuController(props)
-  // Same condition as the pill's pin dot: a draft whose next session.create
-  // ships the manual pick instead of the Settings default (#107410).
-  const pinnedDraft = view.kind === 'primary' && !activeSessionId && modelSource === 'manual'
+  const effortPick = useStore($composerReasoningEffort)
+  const speedPick = useStore(composerSpeed.$pick)
+
+  // A draft whose next session.create ships a pick instead of the Settings default (#107410): the model
+  // (the pill's pin dot), or an effort or speed, which outlive a new main model.
+  const pinnedDraft =
+    view.kind === 'primary' && !activeSessionId && (modelSource === 'manual' || Boolean(effortPick || speedPick))
 
   // Explicit "Refresh Models": re-fetch the catalog with refresh:true so the
   // backend busts its 1h provider-model disk cache and re-pulls each provider's
@@ -103,13 +120,13 @@ export function ModelMenuPanel({ onFollowDefaultModel, ...props }: ModelMenuPane
         </>
       }
       gateway={gateway}
-      header={<LocalSetupMenuRow />}
+      header={<LocalSetupMenuRow owner={setupOwner} />}
       includeMoa
       ownerConnectionId={ownerConnectionId}
       profile={profile}
       request={requestGateway}
       sessionId={activeSessionId}
-      setupProfile={props.setupProfile}
+      setupOwner={setupOwner}
     />
   )
 }

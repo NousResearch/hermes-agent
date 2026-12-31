@@ -1072,7 +1072,12 @@ def _display_dedupe_key(holder: StoreHolder, row) -> tuple[Any, ...]:
 
 def _is_model_only_row(holder: StoreHolder, row) -> bool:
     """Python twin of :data:`DISPLAY_VISIBLE_SQL`."""
-    return bool((_decode_display_metadata(row["display_metadata"]) or {}).get(MODEL_ONLY_DISPLAY_METADATA_KEY))
+    meta = row["display_metadata"]
+    if not meta:
+        return False
+    if isinstance(meta, str) and MODEL_ONLY_DISPLAY_METADATA_KEY not in meta:
+        return False
+    return bool((_decode_display_metadata(meta) or {}).get(MODEL_ONLY_DISPLAY_METADATA_KEY))
 
 
 _HASH_STEP = 2047
@@ -1186,7 +1191,11 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
         slot = uid_groups.slot(row, members)
         if slot is None:
             continue
-        if uid_groups.lineage and slot and slot[0] == "uid" and uid_groups.groups[uid_groups.key(row)].count == 1:
+        # Every display key (including ``_stable_tool_key``) carries ``row["timestamp"]``, so a
+        # unique-uid row can hand off across segments only when another segment shares its timestamp.
+        if (uid_groups.lineage and slot and slot[0] == "uid"
+                and row["timestamp"] in uid_groups.shared_timestamps
+                and uid_groups.groups[(slot[1], slot[2])].count == 1):
             slot = uid_groups.handoff(row, slot, key or _display_dedupe_key(holder, row))
         key = slot or key or _display_dedupe_key(holder, row)
         # The summary carrier and a re-stated request fold onto their uid's first slot.
@@ -1515,17 +1524,20 @@ def get_messages_as_conversation(holder: StoreHolder, session_id: str, include_a
         include_summary_markers=repair_alternation)
 
 
-def conversation_revision(holder: StoreHolder, session_id: str, include_ancestors: bool = False) -> tuple:
-    """A cheap fingerprint of what ``get_messages_as_conversation`` (live rows) would load: the
-    lineage ids, the active rows' count and highest id, and the sessions' write-side
-    ``transcript_revision`` (bumped by a trigger on every in-place row rewrite). Any append,
-    rewind, undo, compaction or rewrite moves it, so a payload derived from the transcript can be
-    reused while it holds."""
-    ids = _resume_lineage_ids(holder, session_id) if include_ancestors else [session_id]
+def conversation_revision(holder: StoreHolder, session_id: str, include_ancestors: bool = False, *,
+                          display: bool = False) -> tuple:
+    """A cheap fingerprint of what ``get_messages_as_conversation`` would load: the lineage ids, the
+    counted rows' count and highest id, and the sessions' write-side ``transcript_revision`` (bumped
+    by a trigger on every in-place row rewrite). Any append, rewind, undo, compaction or rewrite moves
+    it, so a payload derived from the transcript can be reused while it holds. *display*: the rows a
+    DISPLAY page reads (live and compaction-archived rows, over a lineage that also crosses an
+    overflow reset), which is what the Desktop Library extracts its items from."""
+    ids = _resume_lineage_ids(holder, session_id, display=display) if include_ancestors else [session_id]
     marks = _placeholders(ids)
+    shown = "(active = 1 OR compacted = 1)" if display else "active = 1"
     row = holder._read_one(
         f"SELECT COUNT(*), COALESCE(MAX(id), 0), (SELECT COALESCE(SUM(transcript_revision), 0) FROM sessions"
-        f" WHERE id IN ({marks})) FROM messages WHERE session_id IN ({marks}) AND active = 1", (*ids, *ids))
+        f" WHERE id IN ({marks})) FROM messages WHERE session_id IN ({marks}) AND {shown}", (*ids, *ids))
     if row is None:
         return (tuple(ids), 0, 0, 0)
     return (tuple(ids), int(row[0]), int(row[1]), int(row[2]))

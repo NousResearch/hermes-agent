@@ -1105,6 +1105,7 @@ describe('saved SSH machines in the Webapp', () => {
     const desktop = install()
     const sidebar = await desktop.api<{
       recents: {
+        agent_totals?: Record<string, Record<string, number>>
         sessions: Array<{ connection_id?: string; id: string; profile?: string }>
         uncovered_connections?: string[]
       }
@@ -1120,6 +1121,8 @@ describe('saved SSH machines in the Webapp', () => {
     ])
     expect(sidebar.recents.sessions.filter(row => row.connection_id === 'local')).toHaveLength(50)
     expect(sidebar.recents.uncovered_connections).toEqual([])
+    // Each machine's own counts: an agent of one name on both is two agents.
+    expect(sidebar.recents.agent_totals).toEqual({ local: { default: 50 }, mini: { 'agent-a': 2 } })
     expect(
       requests.some(req => req.path === '/hermes/api/relay/mini/api/profiles/sessions/sidebar' && req.background)
     ).toBe(true)

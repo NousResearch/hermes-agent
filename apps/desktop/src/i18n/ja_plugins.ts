@@ -81,5 +81,14 @@ export const jaPluginsTab = {
     refusedProtected: (name: string) =>
       `${name} はこのフォルダーを使用できません。Hermes の設定、キー、またはプラグインデータが含まれています。それらを含まないフォルダーを選択してください。`,
     loadFailed: (name: string) => `${name} と共有しているフォルダーを読み込めませんでした。`
+  },
+  leftoverAccess: {
+    title: '保存されたアクセス権が残っています',
+    message: (name: string, ids: string) =>
+      `${name} を削除しましたが、次の ID のフォルダーまたはページへのアクセス権が保存されたままです: ${ids}。これを使用しているインストール済みプラグインは確認されていません。`,
+    uncertain: '別のプラグインのものである可能性があります。',
+    clear: 'アクセス権を消去',
+    cleared: '保存されたアクセス権を消去しました。',
+    clearFailed: '保存されたアクセス権を消去できませんでした'
   }
 } satisfies NonNullable<NonNullable<TranslationOverrides['skills']>['plugins']>

@@ -11,6 +11,7 @@ import { capitalize, firstStringField, normalize } from '@/lib/text'
 import { CONNECTION_CARD_KEY, isCardTool, isFileEditTool, isSilentTool } from '@/lib/tool-render-class'
 import { envelopeErrorText, toolResultRecord } from '@/lib/tool-result-metadata'
 import { extractToolErrorMessage, formatToolResultSummary } from '@/lib/tool-result-summary'
+import { formatServiceToolLabels, hermesNativeToolLabels } from '@/lib/tool-service-logo'
 
 import { skillActivityTitle } from '../skill-activity'
 
@@ -204,6 +205,7 @@ const TOOL_META: Record<ToolTitleKey, ToolMetaSpec> = {
     tone: 'terminal'
   },
   image_generate: {
+    failedKey: 'assistant.tool.titles.image_generate.failed',
     icon: 'file-media',
     tone: 'image'
   },
@@ -277,10 +279,37 @@ function toolMeta(name: string): ToolMeta {
 
     return {
       done: translateNow(`assistant.tool.titles.${name}.done`),
+      failed: meta.failedKey ? translateNow(meta.failedKey) : undefined,
       pending: translateNow(`assistant.tool.titles.${name}.pending`),
       pendingAction: translateNow(`assistant.tool.titles.${name}.pendingAction`),
       icon: meta.icon,
       tone: meta.tone
+    }
+  }
+
+  const hermesLabels = hermesNativeToolLabels(name)
+
+  if (hermesLabels) {
+    return {
+      done: hermesLabels.done,
+      failed: titleForTool(name),
+      icon: 'tools',
+      pending: hermesLabels.pending,
+      pendingAction: translateNow('assistant.tool.actions.running'),
+      tone: 'agent'
+    }
+  }
+
+  const serviceLabels = formatServiceToolLabels(name)
+
+  if (serviceLabels) {
+    return {
+      done: serviceLabels.done,
+      failed: serviceLabels.failed,
+      icon: 'tools',
+      pending: serviceLabels.pending,
+      pendingAction: translateNow('assistant.tool.actions.running'),
+      tone: 'default'
     }
   }
 
@@ -338,6 +367,10 @@ const COUNT_FIELD_KEYS = [
 const COUNT_ARRAY_KEYS = ['results', 'items', 'matches', 'files', 'documents', 'sources', 'rows'] as const
 
 const COUNT_EXCLUDED_KEYS = new Set(['duration_s', 'exit_code', 'status_code'])
+
+// Byte sizes in run metadata (`stdout_bytes_total`, ...) measure how much a
+// tool printed, not how many results it found — never a count badge.
+const COUNT_BYTES_KEY_RE = /(?:^|_)bytes(?:_|$)/i
 
 const COUNT_NOUN_BY_FIELD: Partial<Record<(typeof COUNT_FIELD_KEYS)[number], string>> = {
   count: '',
@@ -495,7 +528,7 @@ function countFromRecord(record: Record<string, unknown>, fallbackNoun: string):
   }
 
   for (const [key, value] of Object.entries(record)) {
-    if (COUNT_EXCLUDED_KEYS.has(key)) {
+    if (COUNT_EXCLUDED_KEYS.has(key) || COUNT_BYTES_KEY_RE.test(key)) {
       continue
     }
 
@@ -940,19 +973,21 @@ function fallbackDetailText(args: unknown, result: unknown): string {
   const argContext = contextValue(args)
   const resultContext = contextValue(result)
 
-  if (resultContext && resultContext !== argContext) {
-    return resultContext
-  }
-
-  if (argContext) {
-    return argContext
-  }
-
   if (result !== undefined) {
-    return formatToolResultSummary(result) || minimalValueSummary(result)
+    if (resultContext && resultContext !== argContext) {
+      return resultContext
+    }
+
+    const fromResult = formatToolResultSummary(result) || minimalValueSummary(result)
+
+    if (fromResult) {
+      return fromResult
+    }
+
+    return resultContext || ''
   }
 
-  return formatToolResultSummary(args) || minimalValueSummary(args)
+  return argContext || formatToolResultSummary(args) || minimalValueSummary(args)
 }
 
 function cronScalar(value: unknown): string {
@@ -1640,6 +1675,19 @@ export function toolPreviewOutcome(part: ToolPart): { previewTarget: string; sta
   }
 }
 
+function resolveBaseToolTitle(part: ToolPart, meta: ToolMeta, status: ToolStatus): string {
+  if (part.result === undefined) {
+    return meta.pending
+  }
+
+  // Over-budget memory refusals stay amber — don't claim "Saved".
+  if (part.toolName === 'memory' && status !== 'success') {
+    return translateNow('assistant.tool.memoryWriteNoted')
+  }
+
+  return status === 'error' && meta.failed ? meta.failed : meta.done
+}
+
 export function buildToolView(call: ToolPart, inlineDiff: string): ToolView {
   const part = withRefusalFields(call)
   const argsRecord = parseMaybeObject(part.args)
@@ -1649,16 +1697,7 @@ export function buildToolView(call: ToolPart, inlineDiff: string): ToolView {
   // Skip residual error-heuristic text once status is success (stale isError
   // envelope over a landed memory write would otherwise foul the subtitle).
   const error = status === 'success' ? '' : toolErrorText(part, resultRecord)
-  // Over-budget memory refusals stay amber — don't claim "Saved".
-  const memoryMissed = part.toolName === 'memory' && part.result !== undefined && status !== 'success'
-
-  const baseTitle =
-    part.result === undefined
-      ? meta.pending
-      : memoryMissed
-        ? translateNow('assistant.tool.memoryWriteNoted')
-        : meta.done
-
+  const baseTitle = resolveBaseToolTitle(part, meta, status)
   const titleParts = dynamicTitle(
     part,
     argsRecord,

@@ -775,10 +775,7 @@ def _janitor() -> None:
             _best_effort("Orphan reap", reap_orphaned_browser_sessions)
         cycle += 1
         _best_effort("Inactive browser cleanup", cleanup_inactive_sessions)
-        for _ in range(30):  # 1 s granularity so stop is quick
-            if not bs._cleanup_running:
-                break
-            time.sleep(1)
+        bs._cleanup_stop.wait(30)
 
 
 def start_cleanup_thread() -> None:
@@ -786,6 +783,7 @@ def start_cleanup_thread() -> None:
     with bs._cleanup_lock:
         if bs._cleanup_thread is None or not bs._cleanup_thread.is_alive():
             bs._cleanup_running = True
+            bs._cleanup_stop.clear()
             # health: allow HX012 -- process-wide janitor: each teardown binds its own session owner scope
             bs._cleanup_thread = threading.Thread(target=_janitor, daemon=True, name="browser-cleanup")
             bs._cleanup_thread.start()
@@ -795,6 +793,7 @@ def start_cleanup_thread() -> None:
 def stop_cleanup_thread() -> None:
     bs = _bs()
     bs._cleanup_running = False
+    bs._cleanup_stop.set()
     thread = bs._cleanup_thread
     if thread is not None:
         # A second Ctrl+C during the timed join lands here; the janitor is a daemon thread.

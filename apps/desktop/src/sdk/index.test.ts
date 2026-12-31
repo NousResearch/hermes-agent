@@ -506,6 +506,7 @@ describe('host.sessions session-list mutations', () => {
 
   it('reorderPinned permutes the Pinned section through the same setter the drag uses', async () => {
     const { $pinnedSessionIds } = await import('@/store/layout')
+    const { inPinnedOrderIds } = await import('@/store/pinned-order')
     const { $sessions } = await import('@/store/session')
     const { makeSessionInfo } = await import('@/test/session-info')
 
@@ -515,7 +516,7 @@ describe('host.sessions session-list mutations', () => {
     // Durable ids (the slot's) and live ids both resolve; an unmentioned pin keeps its slot.
     host.sessions.reorderPinned(['p2', 'p1-tip'])
 
-    expect($pinnedSessionIds.get()).toEqual(['p2', 'p1', 'unloaded'])
+    expect(inPinnedOrderIds($pinnedSessionIds.get())).toEqual(['p2', 'p1', 'unloaded'])
   })
 
   it('setColor writes the durable-keyed colour override and clears with null', async () => {

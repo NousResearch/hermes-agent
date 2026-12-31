@@ -144,13 +144,16 @@ describes the parent process even when your code runs in a plugin host.
 | Call a tool | `services.tools.call(name, args)` | The running tool's selection, approvals and interruption state still apply. |
 | Call an MCP server | `services.mcp.call(server, tool, args)` | The operator must grant the server in the plugin's `mcp_allowlist`. |
 | Schedule work | `services.cron.create(schedule, prompt)` | Only this plugin's jobs can be listed, edited, paused, resumed or removed. A scheduler failure can leave a saved job. Check the list before retrying. |
-| Choose a backend | `services.models` and `services.backends` | Use `update_config` for a backend you registered. Do not edit the profile file. |
+| Choose a backend | `services.models` and `services.backends` | Use `update_config` for a backend you registered, `select` to make it the user's choice and `release` to undo that. Do not edit the profile file. |
+| Run with your backend's settings | `services.backends.config(name, family=..., effective=True)` | Includes values the administrator pins. `${VAR}` references are not expanded. |
 | Offer the user the subagent choices the model has | `services.backends.task_choices()` | The selected backend's per-task fields and values, never its settings. Empty when it offers none or is not loaded. |
 | Fetch data | `services.http.request` | The host checks destinations and applies declared authentication. |
+| Start the Chromium Hermes uses | `services.runtime_path("chromium")` | Read-only. `None` when there is none: tell the user to run `hermes pm install chromium`. Pass the path to a process you start, which has no `services`. |
 | Store plugin state | `services.state` ([`StateService`](./sdk/services.md#state-service)) | JSON key-value store separate from `data_dir` files. |
 
 For `services.state` and `services.settings`, pass `None` or another JSON value as a `get()` default — `object()` sentinel identity is not preserved in host mode. Use `services.skills()` for installed skill folders and `services.host_settings.get(key)` for
-`display.language` or `terminal.backend`. `services.secrets.set` accepts only required names
+`display.language` or `terminal.backend`. The listed `terminal` settings are the calling session's, so a terminal
+backend that reads `terminal.cwd` inside `create_environment` gets the folder picked for that chat. `services.secrets.set` accepts only required names
 and respects administrator pins. A plugin cannot use it to write another plugin's settings.
 
 Declare templates with `plugin.blueprint` and `BlueprintSlot` from `hermes_sdk.services`.

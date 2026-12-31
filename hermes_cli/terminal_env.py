@@ -233,6 +233,12 @@ def claim_session_cwd(path: str) -> None:
         _SESSION_CWD_CLAIM = path
 
 
+def claimed_session_cwd(backend: str) -> Optional[str]:
+    """The folder this process's session claimed, while *backend* is local. Unlike
+    :func:`reapply_session_cwd_claim` it only looks: another backend leaves the claim in place."""
+    return _SESSION_CWD_CLAIM if (backend or "local") == "local" else None
+
+
 def reapply_session_cwd_claim(target: MutableMapping[str, str], *, staged_process_env: bool = False) -> None:
     """Put the claimed folder back into *target* while its backend is local; a backend switch drops the claim.
     Only this process's own environment: ``os.environ``, or (*staged_process_env*) a copy about to be published

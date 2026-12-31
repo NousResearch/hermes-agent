@@ -77,6 +77,7 @@ __all__ = [
     "RegisteredPlatform",
     "RegisteredPlugin",
     "RegisteredTool",
+    "RuntimeName",
     "SecretsReader",
     "SecretsService",
     "Services",
@@ -98,6 +99,7 @@ __all__ = [
     "ToolsService",
     "Transcript",
     "TranscriptView",
+    "WebCapability",
     "configure_sqlite",
     "is_default_soul",
 ]
@@ -116,6 +118,9 @@ class Profiles:
 
 ProcessRole = Literal["gateway", "tui", "cli", "worker", "serve"]
 """What the Hermes parent process is running as. `serve`: a `hermes serve` or `hermes dashboard` backend."""
+
+RuntimeName = Literal["chromium"]
+"""A program `Services.runtime_path` can find. Later releases may add names."""
 
 CuratedMemory = Literal["user", "memory"]
 """`user`: the profile's `USER.md`. `memory`: the agent's own notes in `MEMORY.md`."""
@@ -210,7 +215,7 @@ class HostSettings(Protocol):
         """One setting as config.yaml has it, or Hermes' default. `None` when unset or not a scalar.
 
         - `display.language`
-        - `terminal`: `backend`, `cwd`, `home_mode`
+        - `terminal`: `backend`, `cwd`, `home_mode`, `sandbox_dir`
         - `browser`: `cloud_provider`, `engine`, `headed`, `command_timeout`, `inactivity_timeout`,
           `allow_private_urls`, `auto_local_for_private_urls`, `use_real_profile`, `dialog_policy`,
           `dialog_timeout_s`, `restrict_evaluate`, `allow_unsafe_evaluate`, `snapshot_threshold`
@@ -224,6 +229,12 @@ class HostSettings(Protocol):
         A plugin also reads the keys named after itself: `terminal.<plugin>_*` (dashes become
         underscores) and `browser.<plugin>.*`, except names that hold a credential and keys that
         belong to another installed plugin. Any other key raises `ValueError`.
+
+        The four listed `terminal` keys are the ones in effect for the calling session, always as
+        text: the folder a person picked for a chat is that chat's `terminal.cwd`. Outside a session,
+        as on a thread the plugin started, they are the profile's. Read them when you use them,
+        because two sessions can differ. `RuntimeError` means Hermes cannot read the profile's
+        terminal settings and will not run commands in it either.
         """
         ...
 
@@ -287,6 +298,10 @@ def _unavailable_directory() -> Path:
 
 def _unavailable_prefix() -> str:
     raise RuntimeError("the command prefix is unavailable")
+
+
+def _unavailable_runtime(name: RuntimeName) -> str | None:
+    raise RuntimeError("the runtime lookup is unavailable")
 
 
 def _unavailable_memory(target: CuratedMemory) -> str:
@@ -1192,6 +1207,9 @@ class TaskChoice:
     description: str = ""
 
 
+WebCapability = Literal["search", "extract"]
+
+
 class Backends(Protocol):
     """The backend families' selection, and the settings of the plugin's own backends.
 
@@ -1200,7 +1218,8 @@ class Backends(Protocol):
     - `delegation`: `delegation.backend` and `delegation.backends.<name>`
     - `tts`: `tts.provider` and `tts.<name>`
     - `transcription`: `stt.provider` and `stt.<name>`
-    - `web`: `web.backend` and `web.<name>`
+    - `web`: `web.backend` and `web.<name>`. `web.search_backend` and `web.extract_backend` outrank
+      `web.backend` for their own capability.
     - `browser`: `browser.cloud_provider` and `browser.<name>`
 
     `list`, `section` and `task_choices` answer for `delegation` only; an unsupported family raises `ValueError`.
@@ -1219,7 +1238,14 @@ class Backends(Protocol):
         where Hermes picks one itself."""
         ...
 
-    def select(self, family: str, name: str, *, now: "CommandContext | None" = None) -> None:
+    def select(
+        self,
+        family: str,
+        name: str,
+        *,
+        now: "CommandContext | None" = None,
+        capabilities: Sequence[WebCapability] | None = None,
+    ) -> None:
         """Save *name* as the family's choice.
 
         Running sessions keep what they were built with and pick it up from their next session.
@@ -1233,6 +1259,30 @@ class Backends(Protocol):
         A call during a model's turn or tool call raises `PermissionError`, and under
         `plugins.isolation: host` so does one from a background thread or task: only the user's
         own command, CLI, dashboard or setup action may change the choice.
+
+        `capabilities` (`web` only) saves the choice for those capabilities alone, replacing an
+        earlier per-capability one. `web.backend`, which `selected` reports, stays as it is. A
+        capability the provider does not support is skipped; `ValueError` when none is left, for an
+        unknown or empty list, and for another family.
+        """
+        ...
+
+    def release(self, family: str, name: str) -> bool:
+        """Clear the family's choice where it names *name*, a backend this plugin registered.
+
+        Returns `False`, with nothing written, when the choice names something else or is unset. A
+        name Hermes takes for another provider, such as its own local browser or a configured speech
+        command, counts as something else. For
+        `web` this covers `web.backend` and both per-capability choices: each one that names the
+        backend is cleared and the others stay. The backend need not be able to run, and its settings
+        stay. `delegation` returns to `default`; elsewhere Hermes picks a provider itself, as on a new
+        install, which for `web` can be any available one, this plugin's included.
+        One exception: releasing a `browser` choice inherited from Remote Config leaves a `null` in the
+        profile, which means the local browser.
+
+        Who may call it follows `select`, and a choice the administrator pins raises `PermissionError`.
+        Hermes releases without this call also lack `select`'s `capabilities`: check
+        `hasattr(services.backends, "release")` for both.
         """
         ...
 
@@ -1253,9 +1303,14 @@ class Backends(Protocol):
         """
         ...
 
-    def config(self, name: str, *, family: str = "delegation") -> Mapping[str, Json]:
+    def config(self, name: str, *, family: str = "delegation", effective: bool = False) -> Mapping[str, Json]:
         """The settings block of backend *name*, one this plugin registered, as config.yaml has it
-        now; empty when unset."""
+        now; empty when unset.
+
+        `effective=True` answers the values to run with: the same block with the administrator's
+        pinned values applied. `${VAR}` references stay as written in both forms. Use it to run the
+        backend, and `update_config` to edit, which always works on the user's own block.
+        """
         ...
 
     def update_config(
@@ -1478,6 +1533,7 @@ class Services:
     _legacy_directory: Callable[[], Path] = field(default=_unavailable_directory, repr=False)
     _curated_memory: Callable[[CuratedMemory], str] = field(default=_unavailable_memory, repr=False)
     _cli_prefix: Callable[[], str] = field(default=_unavailable_prefix, repr=False)
+    _runtime_path: Callable[[RuntimeName], str | None] = field(default=_unavailable_runtime, repr=False)
     state: StateService = field(default_factory=_unavailable_state, kw_only=True)
 
     @property
@@ -1540,6 +1596,18 @@ class Services:
         if target not in get_args(CuratedMemory):
             raise ValueError(f"Unknown curated memory: {target}")
         return self._curated_memory(target)
+
+    def runtime_path(self, name: RuntimeName) -> str | None:
+        """The executable Hermes itself would run for `name` in the serving profile, or `None` without one.
+
+        For `chromium`: `browser.executable_path` when set, returned even if no file is there, else the
+        Chromium Hermes installed or its Docker image ships, else a system one where Hermes has no build.
+        Nothing is installed or downloaded; without one, tell the user to run `hermes pm install chromium`.
+        Read on every call. Any other name raises `ValueError`.
+        """
+        if name not in get_args(RuntimeName):
+            raise ValueError(f"Unknown runtime: {name}")
+        return self._runtime_path(name)
 
     @property
     def profile_home(self) -> Path:

@@ -16,7 +16,7 @@ from .sessions import _Sessions
 
 if TYPE_CHECKING:
     from hermes_sdk import Services
-    from hermes_sdk.services import CuratedMemory, SkillInfo
+    from hermes_sdk.services import CuratedMemory, RuntimeName, SkillInfo
     from .activation import Registrar
 
 __all__ = [
@@ -53,6 +53,10 @@ def bind_services(
     def curated_memory(target: "CuratedMemory") -> str:
         check()
         return ctx.policy.curated_memory(target)
+
+    def runtime_path(name: "RuntimeName") -> str | None:
+        check()
+        return ctx.policy.runtime_path(name)
 
     def profile_home() -> Path:
         check()
@@ -99,5 +103,5 @@ def bind_services(
         mcp=_Mcp(ctx, check), host_settings=_HostSettings(ctx, check), _skills=skills,
         state=_StateAdapter(ctx, check), events=_Events(ctx, check),
         _legacy_directory=legacy_data_dir, _curated_memory=curated_memory,
-        _cli_prefix=cli_prefix,
+        _cli_prefix=cli_prefix, _runtime_path=runtime_path,
     )

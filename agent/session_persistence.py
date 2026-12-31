@@ -73,12 +73,24 @@ def _content_with_turn_override(msg: dict, content: Any, override: Any, turn_uid
     return override
 
 
+def turn_override(agent, content: Any) -> Any:
+    """The current turn's persist override for live ``content``. A list override is the clean multimodal
+    payload as staged; parts Hermes appended to the live list since (todo snapshot, plugin context, recalled
+    memory, gateway and plugin notes) are durable and ride along, while API-only parts framed in front of the
+    staged list (a quoted-reply note) stay out."""
+    override = getattr(agent, "_persist_user_message_override", None)
+    staged = getattr(agent, "_persist_user_message_live_parts", None)
+    if isinstance(override, list) and isinstance(content, list) and isinstance(staged, int) and 0 <= staged <= len(content):
+        return [*override, *content[staged:]]
+    return override
+
+
 def durable_user_row_content(agent, msg: dict, content: Any, api_content: Any) -> tuple[Any, Any]:
     """``(content, api_content)`` as the current turn's user row is written: the persist override is the
     clean transcript, the live content is what the wire sent — so when they differ and nothing else was
     injected, the live bytes ARE the sidecar. Shared by the flush and the turn-start stamp so the stamp
     matches the row the flush wrote."""
-    override = getattr(agent, "_persist_user_message_override", None)
+    override = turn_override(agent, content)
     if _override_replaces_content(msg, content, override):
         if api_content is None and isinstance(content, str) and content != override:
             api_content = content
@@ -97,8 +109,10 @@ def durable_turn_row_fields(agent, msg: dict) -> tuple[Any, Any, Any]:
 def durable_turn_view(agent, messages: list) -> Any:
     """Row view for a write that takes live dicts whole (the compaction commit): the current turn's user
     dict, found by its staged uid, becomes a copy holding the fields the flush stores; others pass through.
-    A summary carrier or a compressor restatement holds the uid but is a new row with its own text and time."""
-    idx = turn_row_index(messages, getattr(agent, "_current_turn_message_uid", None))
+    A summary carrier or a compressor restatement holds the uid but is a new row with its own text and time.
+    Between turns (manual /compress, gateway hygiene) the override state is the finished turn's: no row takes it."""
+    in_turn = getattr(agent, "_active_session_turn_lease_holder", None) is not None
+    idx = turn_row_index(messages, getattr(agent, "_current_turn_message_uid", None)) if in_turn else -1
     turn = messages[idx] if idx >= 0 else None
     if turn is not None and (turn.get(COMPRESSED_SUMMARY_METADATA_KEY) or restates_inflight_request(turn)):
         turn = None
@@ -719,13 +733,13 @@ class SessionPersistenceMixin:
         """Rewrite the current-turn user message in place: some paths send an API-only variant that must not
         leak into transcripts or resumed history."""
         idx = getattr(self, "_persist_user_message_idx", None)
-        override = getattr(self, "_persist_user_message_override", None)
+        msg = messages[idx] if isinstance(idx, int) and 0 <= idx < len(messages) else None
+        override = turn_override(self, msg.get("content") if isinstance(msg, dict) else None)
         timestamp = getattr(self, "_persist_user_message_timestamp", None)
         platform_id = getattr(self, "_persist_user_message_platform_id", None)
-        if idx is None or (override is None and timestamp is None and platform_id is None):
+        if not isinstance(msg, dict) or (override is None and timestamp is None and platform_id is None):
             return
-        msg = messages[idx] if 0 <= idx < len(messages) else None
-        if not (isinstance(msg, dict) and msg.get("role") == "user"):
+        if msg.get("role") != "user":
             return
         if _override_replaces_content(msg, msg.get("content"), override):
             msg["content"], spans = _turn_override(
@@ -734,6 +748,8 @@ class SessionPersistenceMixin:
                 msg[MERGED_TURN_SPANS] = spans
             else:
                 msg.pop(MERGED_TURN_SPANS, None)
+            if isinstance(clean := getattr(self, "_persist_user_message_override", None), list):
+                self._persist_user_message_live_parts = len(clean)  # the live list now starts with the clean parts
         if timestamp is not None:
             msg["timestamp"] = timestamp
         if platform_id is not None:  # load-bearing for restart drain-window recovery dedup (has_platform_message_id)

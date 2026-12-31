@@ -6,7 +6,7 @@ import type { ClientSessionState } from '@/app/types'
 import type * as HermesModule from '@/hermes'
 import { getSession } from '@/hermes'
 import { syncArchivedOwnerRow } from '@/store/archived-owner-rows'
-import { tabShowsOtherCopy } from '@/store/open-tab-chat'
+import { openTabChat, tabShowsOtherCopy } from '@/store/open-tab-chat'
 import { $profiles } from '@/store/profile'
 import { $projectTree } from '@/store/projects'
 import {
@@ -102,6 +102,19 @@ describe('useSessionTabActions owner route', () => {
     expect(result.current.ownerRoute).toEqual({ connectionId: 'remote-b', profile: 'research' })
     $projectTree.set([])
   })
+})
+
+it('a tab opened on another machine never takes the row this one lists under the same id', () => {
+  $sessions.set([row({ id: 's1', profile: 'default' })])
+  $sessionTiles.set([{ openedIn: 'conn:studio::default', storedSessionId: 's1' } as SessionTile])
+
+  expect(openTabChat('s1', 'session-tile:s1')).toEqual({ certain: false })
+
+  $sessionTiles.set([{ storedSessionId: 's1' } as SessionTile])
+  expect(openTabChat('s1', 'session-tile:s1')).toMatchObject({ certain: true, row: { id: 's1' } })
+
+  $sessions.set([])
+  $sessionTiles.set([])
 })
 
 it("an archived chat's tab hands its row to the archive verb, which restores it (#172436)", () => {

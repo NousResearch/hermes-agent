@@ -31,7 +31,7 @@ import {
   type SessionOwnerScope
 } from './session-request-router'
 import { $resumeVisit } from './session-resume-visit'
-import { $sessionStates, $sessionTiles } from './session-states'
+import { $sessionStates, $sessionTiles, tileOpenedElsewhere } from './session-states'
 
 export const MAIN_TAB_PANE = 'workspace'
 
@@ -216,6 +216,14 @@ export function openTabChat(storedSessionId: string, paneId: string): OpenTabCha
     const ownerRoute = { connectionId, profile, ...(targetProfile ? { targetProfile } : {}) }
 
     return { certain: true, ownerRoute, row: ownTabRow(storedSessionId, ownerRoute) }
+  }
+
+  // A restored tab can name only the machine it was opened on: a row listed here is another copy's.
+  if (
+    paneId !== MAIN_TAB_PANE &&
+    $sessionTiles.get().some(tile => tile.storedSessionId === storedSessionId && tileOpenedElsewhere(tile))
+  ) {
+    return { certain: false }
   }
 
   return unroutedTabChat(storedSessionId, typeof owner === 'string' ? owner : undefined, copies)

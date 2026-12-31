@@ -37,6 +37,8 @@ from utils import is_truthy_value
 from gateway.platforms._shared import get_scoped_secret as _get_secret, coerce_port, decode_json_list_literal, send_error
 from gateway.platforms.send_targets import StandaloneSendPolicy, regex_stripped_parser
 
+from .checkpoint import InboxCheckpoint
+
 logger = logging.getLogger(__name__)
 
 _SECURITY_ALIASES = {"tls": "tls", "ssl": "tls", "implicit": "tls", "starttls": "starttls", "plain": "plain", "none": "plain"}
@@ -522,6 +524,8 @@ class EmailAdapter(BasePlatformAdapter):
         # Pin Authentication-Results to the operator's receiving MTA. With sender auth on, an absent pin fails
         # closed for EVERY sender rather than trusting a sender-supplied result header; connect() warns once per account.
         self._authserv_id = (extra.get("authserv_id", "") or _get_secret("EMAIL_AUTHSERV_ID", "")).strip().lower()
+        self._checkpoint = (InboxCheckpoint(self._imap_host, self._imap_port, self._address)
+                            if extra.get("resume_after_restart") is True else None)
         self._seen_uids: set = set()
         self._seen_uids_max: int = 2000   # cap to prevent unbounded memory growth
         self._poll_task: Optional[asyncio.Task] = None
@@ -534,7 +538,8 @@ class EmailAdapter(BasePlatformAdapter):
 
     def _trim_seen_uids(self) -> None:
         """Keep only the highest half of UIDs once over the cap (UIDs are monotonic; UNSEEN prevents re-delivery)."""
-        if len(self._seen_uids) <= self._seen_uids_max:
+        # Checkpointed batches retain every success until the batch is committed, then clear.
+        if self._checkpoint is not None or len(self._seen_uids) <= self._seen_uids_max:
             return
         try:
             sorted_uids = sorted(self._seen_uids, key=lambda u: int(u))  # UIDs are bytes like b'1234'
@@ -595,6 +600,10 @@ class EmailAdapter(BasePlatformAdapter):
         """Connection test + seen-UID baseline. Sets a fatal error and returns False on failure."""
         try:
             with self._inbox() as imap:
+                if self._checkpoint is not None:
+                    self._checkpoint.restore(imap)
+                    self._seen_uids.clear()
+                    return True
                 snapshot = self._seen_uids_snapshot.get(self._address)
                 if is_reconnect and snapshot is not None:
                     # Same-process reconnect: restore the previous adapter's baseline so mail that
@@ -728,13 +737,31 @@ class EmailAdapter(BasePlatformAdapter):
         if status != "OK":
             logger.warning("[Email] Could not mark rejected UID %s seen", uid)
 
+    @contextmanager
+    def _unread_uids(self, imap: imaplib.IMAP4):
+        checkpoint = self._checkpoint
+        end = checkpoint.boundary(imap) if checkpoint else 0
+        status, data = imap.uid("search", "UNSEEN")
+        if checkpoint and (status != "OK" or not data or data[0] is None):
+            raise imaplib.IMAP4.error("INBOX UNSEEN search failed")
+        uids = data[0].split() if status == "OK" and data and data[0] else []
+        if checkpoint is None:
+            yield uids
+            return
+        candidates = [u for u in uids if int(u) >= checkpoint.start and u not in checkpoint.done]
+        try:
+            yield candidates
+        finally:
+            # A lost IMAP connection may leave only part of this batch consumed.
+            checkpoint.advance(end, set(candidates), self._seen_uids)
+            self._seen_uids.clear()
+
     def _fetch_new_messages(self, preauthorize: Callable[[dict[str, Any]], bool]) -> list[dict[str, Any]]:
         """Fetch unseen messages; bounded headers pass *preauthorize* before RFC822 is requested."""
         results = []
         try:
-            with self._inbox() as imap:
-                status, data = imap.uid("search", None, "UNSEEN")
-                for uid in (data[0].split() if status == "OK" and data and data[0] else []):
+            with self._inbox() as imap, self._unread_uids(imap) as uids:
+                for uid in uids:
                     if uid in self._seen_uids:
                         continue
                     header_status, header_data = imap.uid("fetch", uid, _PREAUTH_FETCH)
@@ -779,7 +806,8 @@ class EmailAdapter(BasePlatformAdapter):
             logger.error("[Email] IMAP fetch error: %s", e)
             self._last_fetch_failed, self._last_fetch_error = True, str(e)
         # Keep the reconnect snapshot current so a mid-outage adapter recreation does not re-dispatch messages already processed.
-        self._seen_uids_snapshot[self._address] = set(self._seen_uids)
+        if self._checkpoint is None:
+            self._seen_uids_snapshot[self._address] = set(self._seen_uids)
         return results
 
     def _message_metadata(self, uid: bytes, msg: email_lib.message.Message) -> Optional[dict[str, Any]]:

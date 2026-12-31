@@ -1550,6 +1550,9 @@ platform_toolsets:
 # Platform-specific knobs live under `extra`.
 #
 # platforms:
+#   email:
+#     # Catch up on unread INBOX mail after restarts. The first connection skips existing mail.
+#     resume_after_restart: false
 #   telegram:
 #     reply_to_mode: "first"  # off | first | all
 #     # guest_mode lets explicit @mentions from non-allowlisted groups through.

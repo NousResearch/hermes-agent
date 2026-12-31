@@ -935,6 +935,64 @@ class TestReconnectSeenUidsRestore(unittest.TestCase):
         import asyncio
         asyncio.run(adapter.disconnect())
 
+    def _cold_start(self, imap, uidnext, validity=1):
+        from gateway.config import PlatformConfig
+        from plugins.platforms.email.adapter import EmailAdapter
+
+        EmailAdapter._seen_uids_snapshot.clear()
+        imap.response.side_effect = lambda key: (key, [str({"UIDNEXT": uidnext, "UIDVALIDITY": validity}[key]).encode()])
+        with patch.dict(os.environ, {"EMAIL_ADDRESS": "resume@test.com", "EMAIL_IMAP_HOST": "imap.test.com"}):
+            adapter = EmailAdapter(PlatformConfig(enabled=True, extra={"resume_after_restart": True}))
+        with patch.object(adapter, "_connect_imap", return_value=imap):
+            self.assertTrue(adapter._probe_imap(False))
+        return adapter
+
+    def test_cold_restart_recovers_only_new_unread_mail_once(self):
+        imap = MagicMock()
+        mail = MIMEText("Message")
+        mail["From"] = "owner@example.org"
+        unseen = [b"1"]
+
+        def uid(command, *args):
+            if command == "search":
+                return "OK", [b" ".join(unseen)]
+            return "OK", [(args[0], mail.as_bytes())]
+
+        imap.uid.side_effect = uid
+        self._cold_start(imap, 2)
+        unseen.append(b"2")
+        for expected in ([b"2"], []):
+            adapter = self._cold_start(imap, 3)
+            with patch.object(adapter, "_connect_imap", return_value=imap):
+                self.assertEqual([m["uid"] for m in adapter._fetch_new_messages(lambda m: True)], expected)
+        # UIDs are not comparable after a mailbox reset.
+        unseen.append(b"3")
+        adapter = self._cold_start(imap, 4, validity=2)
+        with patch.object(adapter, "_connect_imap", return_value=imap):
+            self.assertEqual(adapter._fetch_new_messages(lambda m: True), [])
+
+    def test_cold_restart_retries_a_temporary_fetch_gap(self):
+        imap = MagicMock()
+        imap.uid.return_value = ("OK", [b""])
+        self._cold_start(imap, 1)
+        mail = MIMEText("Message")
+        mail["From"] = "owner@example.org"
+        failed = True
+
+        def uid(command, *args):
+            if command == "search":
+                return "OK", [b"1 2"]
+            if failed and args[0] == b"1":
+                return "NO", []
+            return "OK", [(args[0], mail.as_bytes())]
+
+        imap.uid.side_effect = uid
+        for expected in ([b"2"], [b"1"], []):
+            adapter = self._cold_start(imap, 3)
+            with patch.object(adapter, "_connect_imap", return_value=imap):
+                self.assertEqual([m["uid"] for m in adapter._fetch_new_messages(lambda m: True)], expected)
+            failed = False
+
 
 class TestSendEmailStandalone(unittest.TestCase):
     """Test the standalone _send_email function in send_message_tool."""

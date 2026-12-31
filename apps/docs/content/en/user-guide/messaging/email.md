@@ -122,8 +122,18 @@ sudo hermes gateway install --system   # Linux only: boot-time system service
 
 On startup, the adapter:
 1. Tests IMAP and SMTP connections
-2. Marks all existing inbox messages as "seen" (only processes new emails)
+2. Skips existing mail by default, or restores the saved inbox position when restart recovery is enabled
 3. Starts polling for new messages
+
+To pick up unread messages that arrive while the gateway is offline, enable restart recovery in each email profile's `config.yaml`.
+
+```yaml
+platforms:
+  email:
+    resume_after_restart: true
+```
+
+The first connection skips existing mail. After a restart, Hermes checks for new unread messages still in INBOX and applies the usual sender checks. Messages already read or moved out of INBOX are excluded. Hermes stores only IMAP identifiers under the profile's `state/` directory. If the server changes the mailbox's UIDVALIDITY, Hermes starts a new baseline to avoid replaying old mail.
 
 ---
 

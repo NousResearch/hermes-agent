@@ -6,6 +6,8 @@ import pytest
 
 from gateway.config import Platform, PlatformConfig, StreamingConfig
 from gateway.platforms.base import BasePlatformAdapter, SendResult
+from gateway.run_turn_runner import streams_reply_text
+from plugins.platforms.a2a.adapter import A2AAdapter
 from tests.gateway.test_proxy_mode import _FakeSession, _FakeSSEResponse, _make_runner, _make_source, _patch_aiohttp
 
 ANSWER = "One sentence. Another one."
@@ -63,3 +65,7 @@ async def _proxied_turn(monkeypatch, chat_class):
 async def test_no_pieces_are_sent_to_a_chat_that_cannot_edit(monkeypatch):
     shown, already_sent = await _proxied_turn(monkeypatch, _NoEditChat)
     assert (shown, already_sent) == ([], False)  # the normal final send delivers the whole answer
+
+
+def test_an_a2a_caller_gets_its_one_answer_whole():
+    assert not streams_reply_text(A2AAdapter)

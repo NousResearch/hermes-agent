@@ -124,6 +124,20 @@ COMPACTION_HEARTBEAT_STATUS = CompactionProgressText(
 
 COMPACTION_DONE_STATUS = "✓ Context compaction complete — continuing turn..."
 
+# When this turn's compression pass finds the durable lock held by a concurrent compressor
+# (usually a gateway_hygiene pass, whose aux call runs 200-325 s), sitting out immediately
+# ends the in-progress turn with a soft deferral notice and strands its tool work — even
+# though the holder's lease is refreshed and released when its summary call completes.
+# _wait_for_compression_lock waits up to one lease TTL instead (interruptibly), emitting
+# this marked line between polls so viewers edit one compaction bubble. Override per-agent
+# via ``agent._compression_lock_wait_seconds``; 0 restores the old immediate sit-out.
+COMPRESSION_LOCK_WAIT_STATUS = CompactionProgressText(
+    "⏳ Context compression is running on another path — waiting for it to finish before continuing..."
+)
+_DEFAULT_COMPRESSION_LOCK_WAIT_SECONDS = 300.0
+_COMPRESSION_LOCK_WAIT_POLL_SECONDS = 1.0
+_COMPRESSION_LOCK_WAIT_STATUS_EVERY_SECONDS = 30.0
+
 
 def _strip_marker_for_comparison(msgs: Any) -> Any:
     """Copy ``msgs`` with the ``_db_persisted`` marker removed for no-op comparison.
@@ -182,6 +196,7 @@ CONTEXT_OVERFLOW_BLOCKED_WARNING_TEMPLATE = (
 # Formatted from the same constants the emission sites use, so noise-filter tests exercise the ACTUAL wording.
 ROUTINE_COMPRESSION_STATUS_SAMPLES = (
     COMPACTION_STATUS, COMPACTION_HEARTBEAT_STATUS, COMPACTION_DONE_STATUS,
+    COMPRESSION_LOCK_WAIT_STATUS,
     PRE_API_COMPRESSION_STATUS_TEMPLATE.format(tokens=123456),
     PREFLIGHT_COMPRESSION_STATUS_TEMPLATE.format(tokens=120000, threshold=100000),
     IDLE_COMPACTION_STATUS_TEMPLATE.format(idle_seconds=3600, tokens=120000),
@@ -444,6 +459,121 @@ def _try_acquire_durable_lock(lease: _CompressionLease, try_acquire: Any, commit
         return False
 
 
+def _emit_lock_wait_progress(agent: Any, lease: _CompressionLease) -> None:
+    """Show the bounded wait so the user sees why the turn is still moving.
+
+    Best-effort: a status sink that raises must not abort the wait itself.
+    """
+    with contextlib.suppress(Exception):
+        agent._emit_status(COMPRESSION_LOCK_WAIT_STATUS)
+    with contextlib.suppress(Exception):
+        agent._touch_activity(
+            "context compression lock wait", provenance=ActivityProvenance.AGENT_COMPRESSION,
+        )
+
+
+def _compression_lock_has_live_holder(lease: _CompressionLease) -> bool:
+    """True when another path currently owns a live compression-lock row.
+
+    ``try_acquire_compression_lock`` returns False for two distinct reasons: a
+    live holder owns the row (worth waiting for), or the lock subsystem
+    swallowed its own write error and mapped it to False (waiting cannot help —
+    see persistence/sqlite/authority/coordination.py: "False makes the caller
+    skip compression: safe when the lock subsystem is broken"). A failed acquire
+    with no confirmable holder must not spend the wait budget, or a broken lock
+    subsystem would stall the turn for the full budget — the same hang class as
+    the sit-out truncation this module's wait was introduced to prevent.
+    Never raises.
+    """
+    try:
+        if lease.store is not None:
+            holder = lease.store.coordination.get_compression_lock_holder(session_id=lease.sid)
+        else:
+            holder = lease.db.get_compression_lock_holder(lease.sid)
+    except Exception:
+        return False
+    return bool(holder) and holder != lease.holder
+
+
+def _wait_for_compression_lock(
+    agent: Any, lease: _CompressionLease, commit_fence: Any, try_acquire: Any,
+) -> bool:
+    """Bounded, interruptible wait when another path holds the session compression lock.
+
+    A held lock usually means a concurrent compressor (e.g. ``gateway_hygiene``) is
+    mid summary call; its lease is refreshed every few seconds and released when that
+    call finishes. Sitting out immediately ends the turn soft and strands in-progress
+    work, so instead poll the same durable-lock acquire until the holder finishes, the
+    wait budget expires, or the turn is interrupted / the commit fence is cancelled.
+
+    Returns True when the lock became ours. ``agent._compression_lock_wait_seconds``
+    sets the budget (0 restores the old immediate sit-out; a bad value falls back to
+    the default). The caller keeps the fence lock-setup window open across the wait.
+    A False acquire with no live holder (a swallowed lock-subsystem error) ends the
+    wait after two consecutive such polls — waiting cannot help when nobody holds
+    the lock.
+    """
+    try:
+        budget = float(getattr(agent, "_compression_lock_wait_seconds", _DEFAULT_COMPRESSION_LOCK_WAIT_SECONDS))
+    except (TypeError, ValueError):
+        budget = _DEFAULT_COMPRESSION_LOCK_WAIT_SECONDS
+    if budget <= 0:
+        return False  # opt out: restore the old immediate sit-out
+    from agent.turn_interrupt_exit import is_interrupt_requested
+
+    started = time.monotonic()
+    deadline = started + budget
+    last_status = 0.0
+    holderless_strikes = 0
+    while True:
+        # Re-check the cancel sources before spending another poll: a cancelled turn
+        # must not keep the session busy behind a lock it will never use.
+        if is_interrupt_requested(agent) or (commit_fence is not None and commit_fence.is_cancelled):
+            logger.info(
+                "compression lock wait interrupted before lock acquired (session=%s, waited=%.1fs).",
+                lease.sid, time.monotonic() - started,
+            )
+            return False
+        acquired = _try_acquire_durable_lock(lease, try_acquire, commit_fence)
+        if acquired:
+            logger.info(
+                "compression lock acquired after bounded wait (session=%s, waited=%.1fs).",
+                lease.sid, time.monotonic() - started,
+            )
+            return True
+        if lease.holder is None:
+            # The acquire raised and failed closed; retrying would pass holder=None.
+            return False
+        # A False acquire without a raise has two distinct causes: a live holder
+        # (worth waiting for) or a lock subsystem that swallowed its own write
+        # error (waiting cannot help). Confirm the holder row before spending
+        # more time; one holder-less poll alone is not conclusive — the holder
+        # may have released between the acquire and the check, and the next
+        # acquire claims the freed row — so give up only after two consecutive.
+        if _compression_lock_has_live_holder(lease):
+            holderless_strikes = 0
+        else:
+            holderless_strikes += 1
+            if holderless_strikes >= 2:
+                logger.info(
+                    "compression lock wait: no live lock holder (session=%s) after %d "
+                    "holder-less polls — lock subsystem error; sitting out.",
+                    lease.sid, holderless_strikes,
+                )
+                return False
+        now = time.monotonic()
+        if now >= deadline:
+            logger.info(
+                "compression lock wait budget exhausted (session=%s, budget=%.1fs) — sitting out.",
+                lease.sid, budget,
+            )
+            return False
+        if holderless_strikes == 0 and now - last_status >= _COMPRESSION_LOCK_WAIT_STATUS_EVERY_SECONDS:
+            last_status = now
+            _emit_lock_wait_progress(agent, lease)
+        time.sleep(_COMPRESSION_LOCK_WAIT_POLL_SECONDS)
+
+
 def _sit_out_lock_contention(
     agent: Any, lease: _CompressionLease, lifecycle: CompactionLifecycle, system_message: str,
     approx_tokens: Optional[int], attempt: _Attempt,
@@ -520,6 +650,13 @@ def _acquire_compression_lease(
                 agent._last_compaction_in_place = False
                 return _abort_lease(agent, lifecycle, system_message, attempt, "commit_fence_cancelled")
             _lock_acquired = _try_acquire_durable_lock(lease, _try_acquire_lock, commit_fence)
+            if not _lock_acquired:
+                # The holder is typically a concurrent compressor whose lease is
+                # refreshed and released when its summary call completes. Wait a
+                # bounded, interruptible time instead of sitting out immediately and
+                # stranding the turn; only fall back to the sit-out when the wait
+                # budget expires or a cancel source fires.
+                _lock_acquired = _wait_for_compression_lock(agent, lease, commit_fence, _try_acquire_lock)
         if not _lock_acquired:
             lease.finish_lock_setup()
             return _sit_out_lock_contention(
@@ -1671,6 +1808,7 @@ __all__ = [
     "COMPACTION_HEARTBEAT_STATUS",
     "COMPACTION_STATUS",
     "COMPACTION_STATUS_MARKER",
+    "COMPRESSION_LOCK_WAIT_STATUS",
     "check_compression_model_feasibility",
     "compaction_status_kind",
     "compress_context",

@@ -251,6 +251,9 @@ def test_lock_contender_preserves_terminal_compaction_lifecycle(tmp_path: Path) 
     assert db.coordination.try_acquire_compression_lock(session_id=session_id, holder="winner", ttl_seconds=60)
 
     agent = _build_agent_with_db(db, session_id)
+    # Pin the immediate sit-out this test guards: the bounded lock wait
+    # (COMPRESSION_LOCK_WAIT_STATUS) must not spin while the winner holds.
+    agent._compression_lock_wait_seconds = 0
     status_events: list[tuple[str, str]] = []
     agent.status_callback = lambda event, message: status_events.append((event, message))
     messages = [{"role": "user", "content": f"m{i}"} for i in range(20)]
@@ -974,13 +977,20 @@ def test_real_lock_api_internal_errors_fail_closed_skips_compression(
     agent = _build_agent_with_db(db, parent_sid)
     messages = [{"role": "user", "content": f"m{i}"} for i in range(20)]
 
+    started = time.monotonic()
     compressed, _sp = agent._compress_context(messages, "sys", approx_tokens=120_000)
+    elapsed = time.monotonic() - started
 
     # Skipped: messages returned verbatim, no commit, compressor never ran.
     assert compressed is messages or compressed == messages
     assert agent.session_id == parent_sid
     assert _count_children(db, parent_sid) == 0
     agent.context_compressor.compress.assert_not_called()
+    # A swallowed lock-write error (RuntimeError is in _LOCK_FAILURES) maps to
+    # False exactly like a live holder would. The bounded wait must confirm
+    # there is no live lock row and sit out within a couple of polls — it must
+    # never spend the default 300 s budget on a broken lock subsystem.
+    assert elapsed < 30, f"fail-closed lock error burned {elapsed:.0f}s of the wait budget"
 
 def test_review_fork_compacts_oversized_snapshot_in_memory(tmp_path: Path) -> None:
     """An oversized review snapshot replays warm on the first request, then

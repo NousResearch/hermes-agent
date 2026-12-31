@@ -55,6 +55,7 @@ def _progress_lines():
     from agent.conversation_compression import (
         COMPACTION_HEARTBEAT_STATUS,
         COMPACTION_STATUS,
+        COMPRESSION_LOCK_WAIT_STATUS,
         IDLE_COMPACTION_STATUS_TEMPLATE,
         PRE_API_COMPRESSION_STATUS_TEMPLATE,
         PREFLIGHT_COMPRESSION_STATUS_TEMPLATE,
@@ -66,7 +67,7 @@ def _progress_lines():
         "idle": IDLE_COMPACTION_STATUS_TEMPLATE.format(idle_seconds=747, tokens=44_579),
         "compress": COMPACTION_STATUS,
     }
-    lines = [COMPACTION_STATUS, COMPACTION_HEARTBEAT_STATUS]
+    lines = [COMPACTION_STATUS, COMPACTION_HEARTBEAT_STATUS, COMPRESSION_LOCK_WAIT_STATUS]
     for engine in (object(), _RewordingEngine()):
         lines += [automatic_compaction_status_message(engine, phase=phase, default_message=text)
                   for phase, text in defaults.items()]

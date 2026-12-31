@@ -17,6 +17,9 @@ def test_signal_cleared_on_entry_between_calls(monkeypatch):
     agent._memory_manager = None
     agent._build_system_prompt = MagicMock(return_value="sys prompt")
     agent._emit_warning = MagicMock()
+    # MagicMock agent + held lock: pin the immediate sit-out so the bounded
+    # lock wait does not spin on the default budget.
+    agent._compression_lock_wait_seconds = 0
 
     msgs = [
         {"role": "user", "content": "a"}, {"role": "assistant", "content": "b"},

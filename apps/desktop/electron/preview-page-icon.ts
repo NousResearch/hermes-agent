@@ -6,11 +6,12 @@
  * gets the bytes, never the address.
  */
 
-import type { WebContents } from 'electron'
+import { net, type WebContents } from 'electron'
 
 import { parseHttp, shownOrigin } from './preview-guest-page'
 
 const MAX_BYTES = 256 * 1024
+const MAX_REDIRECTS = 5
 const MAX_TRIES = 8
 const TIMEOUT_MS = 10_000
 
@@ -20,46 +21,51 @@ export interface PageIconEvent {
   webContentsId: number
 }
 
-async function readIcon({ session }: WebContents, url: string): Promise<null | string> {
-  if (/^data:image\//i.test(url)) {
-    return url.length <= MAX_BYTES ? url : null
+const isSmallDataImage = (url: string) => /^data:image\//i.test(url) && url.length <= MAX_BYTES
+
+/** The picture at a web address, asked for as the page would: its cookies, and redirects within the web only. */
+function fetchIcon({ session }: WebContents, url: string): Promise<null | string> {
+  const { promise, resolve } = Promise.withResolvers<null | string>()
+  const request = net.request({ credentials: 'include', redirect: 'manual', session, url })
+  let redirects = 0
+
+  const finish = (icon: null | string) => {
+    clearTimeout(timer)
+    resolve(icon)
+    // Whatever is still on its way is not wanted.
+    request.abort()
   }
 
-  if (!parseHttp(url)) {
-    return null
-  }
-
-  const cancel = new AbortController()
-
-  try {
-    const response = await session.fetch(url, { signal: AbortSignal.any([cancel.signal, AbortSignal.timeout(TIMEOUT_MS)]) })
-    const type = response.headers.get('content-type')?.split(';')[0].trim() ?? ''
-
-    // Chromium follows no redirect to a file; an app scheme is refused here.
-    if (!parseHttp(response.url) || !response.ok || !response.body || !/^image\/[\w.+-]+$/i.test(type)) {
-      return null
-    }
-
-    const chunks: Uint8Array[] = []
+  const timer = setTimeout(finish, TIMEOUT_MS, null)
+  request.on('error', () => finish(null))
+  request.on('redirect', (_status, _method, to) =>
+    parseHttp(to) && redirects++ < MAX_REDIRECTS ? request.followRedirect() : finish(null)
+  )
+  request.on('response', response => {
+    const type = [response.headers['content-type']].flat()[0]?.split(';')[0].trim() ?? ''
+    const chunks: Buffer[] = []
     let size = 0
 
-    for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+    if (response.statusCode !== 200 || !/^image\/[\w.+-]+$/i.test(type)) {
+      finish(null)
+
+      return
+    }
+
+    response.on('data', chunk => {
       size += chunk.length
 
       if (size > MAX_BYTES) {
-        return null
+        finish(null)
+      } else {
+        chunks.push(chunk)
       }
+    })
+    response.on('end', () => finish(size ? `data:${type};base64,${Buffer.concat(chunks).toString('base64')}` : null))
+  })
+  request.end()
 
-      chunks.push(chunk)
-    }
-
-    return size ? `data:${type};base64,${Buffer.concat(chunks).toString('base64')}` : null
-  } catch {
-    return null
-  } finally {
-    // Whatever is still on its way is not wanted.
-    cancel.abort()
-  }
+  return promise
 }
 
 export function watchPreviewPageIcon(guest: WebContents): void {
@@ -88,13 +94,11 @@ export function watchPreviewPageIcon(guest: WebContents): void {
     let icon: null | string = null
 
     for (const url of urls) {
-      const isFetched = Boolean(parseHttp(url))
-
-      if (isFetched && !tried.has(url) && tried.size < MAX_TRIES) {
-        tried.set(url, readIcon(guest, url))
+      if (parseHttp(url) && !tried.has(url) && tried.size < MAX_TRIES) {
+        tried.set(url, fetchIcon(guest, url))
       }
 
-      icon = (await (isFetched ? tried.get(url) : readIcon(guest, url))) ?? null
+      icon = isSmallDataImage(url) ? url : ((await tried.get(url)) ?? null)
 
       if (icon) {
         break

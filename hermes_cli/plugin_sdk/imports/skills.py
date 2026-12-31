@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from .target import Target, outcome
 
 if TYPE_CHECKING:
+    from tools.skills_hub import HubLockFile
     from tools.skills_hub_models import SkillBundle
 
 _SOURCE, _TRUST = "import", "community"
@@ -161,8 +162,7 @@ def _install(target: Target, bundle: "SkillBundle", category: str, replace: bool
         lock = HubLockFile()
         if damage := lock.damage():
             raise RuntimeError(damage)
-        tracked = lock.get_installed(destination.name)
-        if tracked and tracked.get("install_path") == destination.relative_to(_skills_dir().resolve()).as_posix():
+        if _hub_installed(lock, destination, _skills_dir().resolve()):
             return outcome("conflict", "The Skills Hub installed the skill in this folder")
         if not replace:
             return outcome("conflict", "Another skill is already in this folder")
@@ -225,6 +225,13 @@ def _taken_name(staged_root: Path, destination: Path) -> str:
             where = others[0][1].relative_to(root).as_posix().removesuffix("/SKILL.md")
             return f"Another skill already uses the name {name!r}: {where}"
     return ""
+
+
+def _hub_installed(lock: "HubLockFile", folder: Path, root: Path) -> bool:
+    """Whether any record of the Skills Hub is for *folder*, whatever its key or the spelling of its path."""
+    paths = [entry.get("install_path") for entry in lock.list_installed()]
+    return any(isinstance(path, str) and path and (
+        path == folder.relative_to(root).as_posix() or _same_folder(root / path, folder)) for path in paths)
 
 
 def _same_folder(one: Path, other: Path) -> bool:

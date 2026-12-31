@@ -396,6 +396,24 @@ def test_a_failed_replacement_keeps_the_old_skill(world, monkeypatch, restorable
         assert str(backup) in answer["text"]
 
 
+@pytest.mark.parametrize(("key", "recorded"), [("renamed", "demo/tidy"), ("tidy", "linked/tidy")])
+def test_a_hub_skill_is_matched_by_its_folder(world, key, recorded):
+    """The record can sit under another key or spell the path another way, as on a case-insensitive disk."""
+    world.open(_record())
+    skills = world.profile("beta") / "skills"
+    (skills / "demo" / "tidy").mkdir(parents=True)
+    (skills / "demo" / "tidy" / "SKILL.md").write_text("theirs")
+    (skills / "linked").symlink_to(skills / "demo")
+    (skills / ".hub").mkdir()
+    (skills / ".hub" / "lock.json").write_text(json.dumps({"version": 1, "installed": {
+        "odd": {"install_path": None}, key: {"install_path": recorded, "source": "github", "identifier": "a/b/tidy"}}}))
+    install = _call("install_skill", "demo", "tidy", str(world.stage()), replace=True)
+    for dry_run in (True, False):
+        answer, = world.run(install, name="beta", dry_run=dry_run)["answers"]
+        assert answer["status"] == "conflict" and "Skills Hub" in answer["reason"]
+    assert (skills / "demo" / "tidy" / "SKILL.md").read_text() == "theirs"
+
+
 @pytest.mark.parametrize("dry_run", [True, False])
 def test_a_skill_from_elsewhere_or_unsafe_is_refused(world, dry_run):
     world.open(_record())

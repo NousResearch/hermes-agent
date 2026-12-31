@@ -90,8 +90,9 @@ export const $inboxLoaded = atom(false)
 /** True while there is nothing to show and a visible agent's last list failed, so
  *  the page offers Retry instead of loading forever or claiming "No results yet". */
 export const $inboxLoadError = atom(false)
-/** True once every visible agent answered -32601: their Hermes predates the Inbox, so
- *  the page says so instead of loading forever. Cleared by the next other answer. */
+/** True once every visible agent answered -32601: their Hermes does not offer the Inbox
+ *  (an older version, or a current one with `dashboard.sessions: legacy`), so the page
+ *  says so instead of loading forever. Cleared by the next other answer. */
 export const $inboxUnsupported = atom(false)
 
 interface OwnerPage {

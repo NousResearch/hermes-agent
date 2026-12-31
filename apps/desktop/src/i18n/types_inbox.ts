@@ -6,7 +6,7 @@ export interface InboxCopy {
   loading: string
   /** First list failed; shown above a Retry button. */
   loadFailed: string
-  /** Under `loadFailed` when no visible agent's Hermes knows the Inbox yet. */
+  /** Under `loadFailed` when no visible agent's Hermes offers the Inbox, whatever its version. */
   unsupported: string
   emptyTitle: string
   emptyDesc: string

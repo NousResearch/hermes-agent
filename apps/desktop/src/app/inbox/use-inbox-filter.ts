@@ -3,7 +3,7 @@ import { computed } from 'nanostores'
 import { useState, useSyncExternalStore } from 'react'
 
 import { Codecs, persistentAtom } from '@/lib/persisted'
-import { $inboxAnswers, type InboxRow } from '@/store/inbox'
+import { $inboxAnswers, $inboxMarkingAll, type InboxRow } from '@/store/inbox'
 
 /** The Inbox's All / Unread choice, remembered on this device. */
 export const $inboxUnreadOnly = persistentAtom('hermes.desktop.inbox.unreadOnly', false, Codecs.bool)
@@ -31,12 +31,14 @@ function useAnsweredThisVisit(): string[] {
 
 /** The rows to list. Under Unread, a row its agent reported unread during this visit stays once it is read,
  *  so nothing moves under the pointer; a row still shown from before the visit goes if it turns out read.
- *  Leaving the page forgets the kept rows, and so does losing the row (another machine or agent). */
+ *  Leaving the page forgets the kept rows, and so do Mark all as read and losing the row (another machine or
+ *  agent). */
 export function useInboxFilter(items: InboxRow[]): InboxRow[] {
   const unreadOnly = useStore($inboxUnreadOnly)
   const answered = useAnsweredThisVisit()
   const [kept, setKept] = useState<ReadonlySet<string>>(() => new Set())
-  const rows = items.filter(item => kept.has(item.key) || (unreadOnly && item.unread))
+  const clearing = useStore($inboxMarkingAll)
+  const rows = items.filter(item => (kept.has(item.key) && !clearing) || (unreadOnly && item.unread))
   const keys = rows.filter(row => kept.has(row.key) || answered.includes(row.profile)).map(row => row.key)
 
   if (keys.length !== kept.size || keys.some(key => !kept.has(key))) {

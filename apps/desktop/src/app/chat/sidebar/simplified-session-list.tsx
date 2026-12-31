@@ -100,7 +100,7 @@ import { type OutsideDrop, ReorderableList, shellOwnsPress, useSortableBindings 
 import { buildSessionPinActionItem, SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
 import { resolveSessionRowClick } from './session-row-gesture'
 import { SessionRowSlot } from './session-row-slots'
-import { sessionRowKey } from './simplified-session-identity'
+import { sessionOwnerKey, sessionRowKey } from './simplified-session-identity'
 import { WINDOW_ROWS_AT, WindowedRows } from './windowed-rows'
 
 /** An agent card's cap: its most recent chats, stepped "Show more" (+10) and paired "Show less". */
@@ -114,6 +114,8 @@ export interface SessionListCap {
   onShowLess?: () => void
   /** `count` chats arrived above the last one an opened list shows: open it that much further. */
   onPushed?: (count: number) => void
+  /** Names the sort and filter the rows come from: another one is another list, not chats arriving. */
+  view?: string
   /** Older chats the backend has not sent yet: the agent pages them in once its loaded ones are all
    *  shown, so paging lives inside the expanded agent that owns it (HADESK-268). */
   loadMore?: {
@@ -224,22 +226,29 @@ function useFoldBarFocus() {
 }
 
 /** An opened list ends at the same chat when new ones arrive on top. Its position is a count, so without this each
- *  new chat pushed the last one shown back behind Show more. */
+ *  new chat pushed the last one shown back behind Show more. Only chats the list has not held yet count: known ones
+ *  that change places do not. Another sort or filter (`cap.view`) and a page of older chats start afresh. */
 function useKeepListEnd(cap: SessionListCap | undefined, foldAt: null | number, storedKeys: readonly string[]) {
-  const end = useRef<{ index: number; key: string } | null>(null)
+  const last = useRef<{ end?: string; loading: boolean; seen: Set<string>; view?: string } | null>(null)
 
   useLayoutEffect(() => {
-    const index = end.current ? storedKeys.indexOf(end.current.key) : -1
-    const pushed = end.current && index >= 0 ? index - end.current.index : 0
-    const lost = foldAt !== null && cap?.extra ? Math.min(pushed, index + 1 - foldAt) : 0
-    const last = foldAt !== null && cap?.extra ? Math.min(foldAt, storedKeys.length) - 1 : -1
+    const loading = Boolean(cap?.loadMore?.loading)
+    const known = last.current?.view === cap?.view && !loading && !last.current?.loading ? last.current : null
+    const index = known?.end ? storedKeys.indexOf(known.end) : -1
+    const added = known ? storedKeys.slice(0, Math.max(0, index)).filter(key => !known.seen.has(key)).length : 0
+    const lost = foldAt !== null && cap?.extra ? Math.min(added, index + 1 - foldAt) : 0
+    // More than a step at once is a list still loading, not chats arriving.
+    const grows = lost > 0 && added <= AGENT_CHAT_STEP
 
-    // A larger move is another sort order or filter, not chats arriving.
-    if (lost > 0 && pushed <= AGENT_CHAT_STEP) {
-      end.current = { index, key: storedKeys[index] }
+    last.current = {
+      end: grows ? known?.end : foldAt !== null ? storedKeys[Math.min(foldAt, storedKeys.length) - 1] : undefined,
+      loading,
+      seen: new Set([...(known?.seen ?? []), ...storedKeys]),
+      view: cap?.view
+    }
+
+    if (grows) {
       cap?.onPushed?.(lost)
-    } else {
-      end.current = last >= 0 ? { index: last, key: storedKeys[last] } : null
     }
   })
 }
@@ -1420,7 +1429,7 @@ export function SimplifiedSessionList({
     foldAt,
     foldAt === null || !cap?.extra
       ? []
-      : orderedClusters.filter(cluster => !isProvisionalCluster(cluster)).map(cluster => sessionRowKey(cluster.parent))
+      : orderedClusters.filter(cluster => !isProvisionalCluster(cluster)).map(cluster => sessionOwnerKey(cluster.parent))
   )
 
   const keep = (row: SessionInfo) =>

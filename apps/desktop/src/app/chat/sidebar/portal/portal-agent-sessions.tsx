@@ -82,14 +82,16 @@ function steppedCap(params: {
   limit: number
   loaded: number
   loadMore: SessionListCap['loadMore']
+  view: string
 }): SessionListCap {
-  const { expand, extra, limit, loaded, loadMore } = params
+  const { expand, extra, limit, loaded, loadMore, view } = params
 
   return {
     extra,
     limit,
     loadMore,
     showAll: false,
+    view,
     onPushed: count => expand(current => current + count),
     onShowLess: () => expand(() => 0),
     onShowMore: () => expand(current => current + computeShowMoreStep(Math.max(0, loaded - (limit + current)))),
@@ -110,7 +112,8 @@ function ProjectSessionList({
   fold,
   limit,
   list,
-  sessions
+  sessions,
+  view
 }: {
   agentKey: string
   branchTags: Parameters<RenderProjectChats>[1]
@@ -118,6 +121,7 @@ function ProjectSessionList({
   limit: number
   list: Sidebar['shared']
   sessions: SessionInfo[]
+  view: string
 }) {
   const { projectId } = fold
   const extra = useStoreSelector($portalProjectChatExpansion, all => all[agentKey]?.[projectId] ?? 0)
@@ -139,7 +143,7 @@ function ProjectSessionList({
     <FocusedSessionList
       {...list}
       branchTags={branchTags}
-      cap={steppedCap({ expand, extra, limit, loaded, loadMore: loadMore && { ...loadMore, older: true } })}
+      cap={steppedCap({ expand, extra, limit, loaded, loadMore: loadMore && { ...loadMore, older: true }, view })}
       sessions={sessions}
     />
   )
@@ -318,6 +322,7 @@ export const AgentSessions = memo(function AgentSessions({
   }
 
   const looseClusterCount = countStoredClusters(looseSessions)
+  const view = [ordering, showArchived, hideMessaging, ...statusFilter].join(' ')
 
   return (
     <div className="portal-agent-sessions">
@@ -345,6 +350,8 @@ export const AgentSessions = memo(function AgentSessions({
                 limit={projectLimits[portalProjectCacheKey(owner, fold.projectId)] ?? AGENT_CHAT_CAP}
                 list={list}
                 sessions={projectChats}
+                // Its first page fills the list, whatever this window already held of the project.
+                view={`${view} ${projectHydrated.get(fold.projectId)}`}
               />
             ) : (
               <FocusedSessionList {...list} branchTags={worktreeTags} searching={searching} sessions={projectChats} />
@@ -368,7 +375,8 @@ export const AgentSessions = memo(function AgentSessions({
             loaded: looseClusterCount,
             loading: loadingMore,
             loadMore: () => loadMore(agent)
-          })
+          }),
+          view
         })}
         onReorder={
           ordering === 'updated' || ordering === 'manual'

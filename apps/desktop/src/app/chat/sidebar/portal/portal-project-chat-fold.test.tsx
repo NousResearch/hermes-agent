@@ -9,10 +9,12 @@ import { RootTooltipProvider } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import {
+  $portalAgentChatExpansion,
   $portalProjectChatExpansion,
   agentSidebarKey,
   migrateAgentSidebarPreferences
 } from '@/store/agent-sidebar-preferences'
+import { $sidebarHideMessaging, setSidebarOrdering } from '@/store/layout'
 import { patchPortalProjectSessionRow } from '@/store/portal-project-delta'
 import {
   $portalAgentProjects,
@@ -146,6 +148,9 @@ afterEach(() => {
   $portalProjectExpanded.set({})
   $portalProjectSessions.set({})
   $portalProjectChatExpansion.set({})
+  $portalAgentChatExpansion.set({})
+  $sidebarHideMessaging.set(false)
+  setSidebarOrdering('updated')
 })
 
 it('folds an open project like the agent list: Show more steps, then Load older, and Show less back', () => {
@@ -204,6 +209,53 @@ it('stays open to the same last chat when new ones arrive', () => {
   press('Show less')
   arrive(9, 1)
   expect(titles()).toHaveLength(4)
+})
+
+it('shows as many chats however often the sort changes, and still keeps the last one when a new chat arrives', () => {
+  // By tokens the five oldest chats lead, so the last chat shown moves down five places.
+  const rows = filed.map((row, i) => ({ ...row, input_tokens: i > 19 ? 200 - i : 100 - i, is_running: false }))
+  $sessions.set(rows.slice(0, 5))
+  load(rows)
+  const { press, titles } = mount()
+  press('Show more')
+  expect(titles()).toEqual(names(13))
+
+  for (let i = 0; i < 10; i += 1) {
+    act(() => setSidebarOrdering('tokens'))
+    expect(titles()).toHaveLength(13)
+    act(() => setSidebarOrdering('updated'))
+    expect(titles()).toEqual(names(13))
+  }
+
+  expect($portalProjectChatExpansion.get()).toEqual({ [agentSidebarKey(owner)]: { p_work: 10 } })
+
+  act(() => setSidebarOrdering('tokens'))
+  const shown = titles()
+  const fresh = { ...chats('new', 1, 'p_work')[0]!, input_tokens: 500 }
+  act(() => load([fresh, ...rows]))
+  expect(titles()).toEqual(['new 0', ...shown])
+
+  // It leaves and comes back: the list has held it before.
+  act(() => load(rows))
+  act(() => load([fresh, ...rows]))
+  expect(titles()).toHaveLength(14)
+})
+
+it('does not open further when a cleared filter brings chats back', () => {
+  const mixed = chats('mixed', 25, '').map((row, i) => (i % 4 === 1 ? { ...row, source: 'telegram' } : row))
+  $sessions.set(mixed)
+  $sidebarHideMessaging.set(true)
+  const { container } = mount()
+  const listed = () =>
+    [...container.querySelectorAll('[data-slot="session-title"]')].filter(el => el.textContent?.startsWith('mixed')).length
+  const more = [...container.querySelectorAll<HTMLElement>('.portal-session-more')].find(
+    el => !el.closest('.portal-project-chats') && el.textContent?.startsWith('Show more')
+  )!
+
+  fireEvent.click(more)
+  const before = listed()
+  act(() => $sidebarHideMessaging.set(false))
+  expect(listed()).toBe(before)
 })
 
 it('folds a chat away once the backend no longer calls it running', () => {

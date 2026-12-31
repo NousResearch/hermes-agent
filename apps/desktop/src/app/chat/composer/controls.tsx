@@ -23,7 +23,7 @@ import {
   ComposerCompactControlsTrigger
 } from './compact-controls-sheet'
 import { ACTIVE_ICON_BTN, GHOST_ICON_BTN, PRIMARY_ICON_BTN } from './control-classes'
-import type { ConversationStatus } from './hooks/use-voice-conversation'
+import type { ConversationStatus } from './hooks/voice-conversation-status'
 import { ModelPill } from './model-pill'
 import { sendButtonDisabled } from './paused-reply'
 import { ReasoningPill } from './reasoning-pill'

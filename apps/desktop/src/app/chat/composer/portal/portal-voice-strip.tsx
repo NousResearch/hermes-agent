@@ -18,7 +18,7 @@ import { $activeProfile, $profiles, defaultAgentDisplayName, profileLabel } from
 import type { ProfileInfo } from '@/types/hermes'
 
 import { GHOST_ICON_BTN } from '../control-classes'
-import type { ConversationStatus } from '../hooks/use-voice-conversation'
+import type { ConversationStatus } from '../hooks/voice-conversation-status'
 import { useTouchTapClick } from '../touch-text-entry'
 import { VoiceSpeechFailureNotice } from '../voice-speech-failure-notice'
 

@@ -87,3 +87,16 @@ def test_a_card_directive_is_not_shown_as_text():
     assert plain_preview('Your chart:\n\n::preview{file="/home/me/chart.html"}\n\nAll good.') == 'Your chart: All good.'
     assert plain_preview('Your chart: ::preview{file="/home/me/ch', collapsed=True, cut=True) == 'Your chart:'
     assert plain_preview('Use std::vector{1} here') == 'Use std::vector{1} here'
+
+
+@pytest.mark.parametrize("text, plain", [
+    ("Todo:\n- [ ] 3 PRs\n- [x] 2 bugs", "Todo: 3 PRs. 2 bugs"),
+    ("Merged:\n- [#412](https://e.com/412) search\n- [#7](https://e.com/7) docs", "Merged: #412 search. #7 docs"),
+    ("> ## 2 open PRs", "2 open PRs"),
+    ("![chart](data:image/png;base64," + "A" * 4000 + ")\n\nAll good", "chart. All good"),
+    ("".join(f"- [file {n}](https://e.com/{'s' * 600}?sig={n})\n" for n in "abcdefg") + "\nDone",
+     "file a. file b. file c. file d. file e. file f. file g. Done"),
+    ("odd \x019\x01 bytes", "odd 9 bytes"),
+])
+def test_marks_before_a_number_and_long_addresses_leave_nothing_raw(text, plain):
+    assert plain_preview(text) == plain

@@ -11,8 +11,9 @@ from gateway.platforms.helpers import (
 
 # Enough source for any preview; keeps the cost flat on a very long reply.
 _SOURCE_CHARS = 3000
+_LONG_TARGET_RE = re.compile(r"\]\((?:https?:|data:)[^()\s]{40,}\)")
 # A sign before an amount is content, never a list or quote mark; the \x02 after it hides it from those rules.
-_SIGN_RE = re.compile(r"(?<!\S)([-+>])(?=\s[\W_]{0,12}(?:[A-Z]{1,3}(?=\$)|(?:USD|EUR|GBP|JPY|CHF|CAD|AUD|INR|CNY|Rs|kr)\W?)?"
+_SIGN_RE = re.compile(r"(?<!\S)([-+>])(?!\s+(?:\[[ xX]\]\s|\[[^\[\]]*\]\(|#{1,6}\s|[-*+]\s))(?=\s[\W_]{0,12}(?:[A-Z]{1,3}(?=\$)|(?:USD|EUR|GBP|JPY|CHF|CAD|AUD|INR|CNY|Rs|kr)\W?)?"
                       r"[\d$€£¥₹])")
 _TARGET = r"\(<?(?:[a-z][\w+.-]*:|[/#]|\.{1,2}/|[\w-]+[./])"  # an address, not a regex group after a class
 _LINK_RE = re.compile(r"(?<![A-Za-z0-9])!?\[(" + MD_LINK_LABEL + r")\]" + _TARGET + r"(?:[^()]|\([^()]*\))*\)")
@@ -51,7 +52,11 @@ _CUT_DIVIDER_RE = re.compile(r"\|((?:" + _CELL + r")+)\s*(\|[\s:|-]*)$")
 def plain_preview(text: str, *, collapsed: bool = False, cut: bool = False) -> str:
     """*text* as one plain line. ``collapsed``: its line breaks are already spaces. ``cut``: its end was
     cut off, so a mark or link left open there is dropped."""
-    text = _SIGN_RE.sub("\\1\x02", str(text or "")[:_SOURCE_CHARS])
+    text = re.sub("[\x01\x02]", "", str(text or ""))  # used below as placeholders
+    if len(text) > _SOURCE_CHARS:
+        # Long addresses are not shown; unshortened, they use up the source and the end falls inside one.
+        text = _LONG_TARGET_RE.sub("](#)", text)[:_SOURCE_CHARS]
+    text = _SIGN_RE.sub("\\1\x02", text)
     plain = strip_prose_markdown(text, lambda prose: _plain_prose(prose, collapsed, cut))
     return " ".join(plain.replace("\x02", "").split())
 

@@ -376,9 +376,10 @@ def real_servers(repinned, monkeypatch):
         proc.wait()
 
 
-# A second Hermes. "start": wants the server now. "booting": already holds the boot lock and gets its server up.
+# A second Hermes. "start": wants the server now. "booting": already holds the boot lock and gets its server up
+# once the parent says that it met that lock.
 OTHER_HERMES = """
-import subprocess, sys, time
+import subprocess, sys
 from hermes_cli.local_runtime import bootstrap, supervisor
 servers, try_lock = [], bootstrap._try_lock_boot_fd
 def reported_try(fd):
@@ -402,7 +403,7 @@ def boot():
 if sys.argv[1] == "booting":
     with bootstrap._cross_process_boot_lock():
         print("ready", flush=True)
-        time.sleep(1.5)
+        sys.stdin.readline()
         boot()
 else:
     print("ready", flush=True)
@@ -449,20 +450,32 @@ def test_another_hermes_process_cannot_start_a_server_during_the_swap(real_serve
 
 
 @pytest.mark.platforms("posix")
-def test_a_server_another_hermes_was_starting_is_found_before_the_swap(real_servers, client):
+def test_a_server_another_hermes_was_starting_is_found_before_the_swap(real_servers, client, monkeypatch):
     """No server ran at the first check; the other process finishes its boot while we wait for the lock."""
     from agent.i18n import t
+    from hermes_cli.local_runtime import bootstrap
 
     write_config(real_servers.store, 18555, 2)
+    try_lock = bootstrap._try_lock_boot_fd
     with contextlib.ExitStack() as stack:
         others = []
+
+        def reported_try(fd):
+            if try_lock(fd):
+                return True
+            monkeypatch.setattr(bootstrap, "_try_lock_boot_fd", try_lock)
+            others[0].stdin.write("we wait\n")
+            others[0].stdin.flush()
+            return False
+
+        monkeypatch.setattr(bootstrap, "_try_lock_boot_fd", reported_try)
         real_servers.on_download = lambda: others.append(
             stack.enter_context(other_hermes("booting", real_servers.store.parent)))
         result = update_engine(client)
 
-        assert others[0].stdout.readline().strip() == "1"
         assert result["status"] == "error", result
         assert result["error"] == t("local_models.engine_in_use")
+        assert others[0].stdout.readline().strip() == "1"
         assert real_servers.events == ["download"]
 
 
@@ -558,6 +571,27 @@ def test_a_crashed_server_is_not_restarted_during_the_swap(real_servers, monkeyp
         assert spawned == []
     watchdog.join(10)
     assert spawned == [18555]
+
+
+@pytest.mark.platforms("posix")
+def test_a_crashed_server_another_hermes_replaced_does_not_block_later_starts(real_servers, monkeypatch):
+    from hermes_cli.local_runtime import bootstrap, recovery, supervisor
+
+    server = serve(real_servers)
+    monkeypatch.setattr(supervisor, "_RESTART_BACKOFF_S", (0,))
+    server.proc.kill()
+    server.proc.wait()
+    with other_hermes("start", real_servers.store.parent) as other:
+        assert other.stdout.readline().strip() == "1"
+        server._watch()  # its backoff is over
+        assert bootstrap.get_supervisor() is None
+        assert bootstrap.serving_engine() is None
+        replacement = recovery.recorded_process(recovery.read_state())
+        assert replacement is not None and replacement.status() != psutil.STATUS_ZOMBIE
+
+    started = serve(real_servers)  # that Hermes is closed now
+    assert started is not server
+    assert started.proc.poll() is None
 
 
 def test_boot_uses_previous_pm_engine_without_installing(runtime_env, monkeypatch):

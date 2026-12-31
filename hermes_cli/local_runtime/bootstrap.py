@@ -526,10 +526,20 @@ def ensure_local_runtime(config: dict, force: bool = False, *, models_max: int |
 
 def shutdown_local_runtime() -> None:
     global _SUPERVISOR, _SERVING_ENGINE
-    if _SUPERVISOR is not None:
-        _SUPERVISOR.stop()
+    sup = _SUPERVISOR  # the watchdog can retire it meanwhile
+    if sup is not None:
+        sup.stop()
         _SUPERVISOR = None
     _SERVING_ENGINE = None
+
+
+def retire_supervisor(sup) -> None:
+    """Forget a supervisor whose server died and was replaced by another Hermes, so that a later
+    start on demand looks again. Its own leftovers are stopped; the replacement is not touched."""
+    global _SUPERVISOR, _SERVING_ENGINE
+    if _SUPERVISOR is sup:
+        _SUPERVISOR = _SERVING_ENGINE = None
+    sup.stop()
 
 
 def get_supervisor():

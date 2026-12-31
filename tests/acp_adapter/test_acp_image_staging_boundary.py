@@ -81,3 +81,22 @@ def test_invalid_base64_image_names_the_problem(tmp_path, monkeypatch):
         asyncio.run(stage_user_content(parts))
     assert refused.value.code == -32602
     assert "base64" in str(refused.value)
+
+
+def test_refused_prompt_leaves_no_staged_files(tmp_path, monkeypatch):
+    """A prompt refused after some images staged (over limit, or a later undecodable image)
+    must clean up the files it staged, not orphan them in the profile image cache."""
+    import acp
+    import asyncio
+    from acp_adapter.gateway_media import stage_user_content
+    from gateway.platforms import base
+    staging = tmp_path / "home" / "cache" / "images"
+    staging.mkdir(parents=True)
+    monkeypatch.setattr(base, "get_image_cache_dir", lambda: staging)
+    with pytest.raises(acp.RequestError):
+        asyncio.run(stage_user_content(_image_parts(11)))
+    assert list(staging.iterdir()) == []
+    bad = {"type": "image_url", "image_url": {"url": "data:image/png;base64,not!base64!"}}
+    with pytest.raises(acp.RequestError):
+        asyncio.run(stage_user_content(_image_parts(2) + [bad]))
+    assert list(staging.iterdir()) == []

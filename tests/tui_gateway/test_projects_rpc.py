@@ -999,6 +999,38 @@ def test_projects_tree_marks_an_archived_folder_declared_through_a_symlink(monke
     assert marked == {"linked": True, "worktree": False, "subfolder": False}
 
 
+def test_projects_tree_names_the_folders_its_chats_reach_through_a_symlink(monkeypatch, tmp_path):
+    """Only this machine can tell a client that a chat's folder, as written, is an archived project's."""
+    from tui_gateway import git_probe
+
+    probe = git_probe.run_git
+    monkeypatch.setattr(git_probe, "run_git", lambda cwd, *args: probe(os.path.realpath(cwd), *args))  # as git does
+    launch_home = _profile_dir(tmp_path, "launch")
+    _bind_profiles(monkeypatch, tmp_path, {"default": launch_home})
+    for name in ("mine", "other"):
+        (tmp_path / "real" / name / "src").mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(tmp_path / "real" / name)], check=True)
+        _create_session(launch_home, f"{name}-plain", tmp_path / "real" / name / "src")
+    (tmp_path / "above").symlink_to(tmp_path / "real", target_is_directory=True)
+    (tmp_path / "link").symlink_to(tmp_path / "real" / "mine", target_is_directory=True)
+    (tmp_path / "other-link").symlink_to(tmp_path / "real" / "other", target_is_directory=True)
+    written = [tmp_path / "link", tmp_path / "link" / "src", tmp_path / "above" / "mine"]
+    for index, cwd in enumerate(written):
+        _create_session(launch_home, f"linked-{index}", cwd)
+
+    with _serving_launch_profile(launch_home):
+        projects = [_create_project(launch_home, "Mine", tmp_path / "real" / "mine"),
+                    _create_project(launch_home, "Other", tmp_path / "other-link")]
+        assert not any("linkedCwds" in p for p in _call("projects.tree")["projects"])
+        for project in projects:
+            _call("projects.archive", {"id": project["id"]})
+        nodes = {p["label"]: p for p in _call("projects.tree")["projects"]}
+
+    assert nodes["mine"]["inArchivedProject"] and nodes["other"]["inArchivedProject"]
+    assert nodes["mine"]["linkedCwds"] == sorted(map(str, written))
+    assert nodes["other"]["linkedCwds"] == [str(tmp_path / "other-link")]
+
+
 def test_project_tree_rows_name_every_lineage_segment():
     """A row names its segments in ``_lineage_ids`` whether or not it has a compression root: a compression tip
     carries its chain, a local conversation reset once carries both segments with no root, a plain row None."""

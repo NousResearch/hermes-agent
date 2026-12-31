@@ -11,7 +11,7 @@ import { FolderOpen } from '@/lib/icons'
 import { isSamePath } from '@/lib/path-compare'
 import { copyFilePath, revealFile } from '@/store/file-actions'
 import { revealFileInTree } from '@/store/layout'
-import { projectForCwd } from '@/store/project-cwd-match'
+import { withoutArchivedProjects } from '@/store/project-cwd-match'
 import {
   $projectTree,
   getProjectTreeConnectionId,
@@ -100,21 +100,18 @@ export function useWorkspaceStatusbarItem({
 
   const pickableProjects = useMemo(() => {
     // A group chat can pick from its own machine's and agent's projects only.
-    const offered = projectTree.filter(
-      project =>
-        !project.isNoProject &&
-        (!room ||
-          ((project.connectionId || getProjectTreeConnectionId() || 'local') === room.connectionId &&
-            (!project.profile || project.profile === room.profile)))
+    const onMachine = projectTree.filter(
+      project => !room || (project.connectionId || getProjectTreeConnectionId() || 'local') === room.connectionId
     )
-    // An archived project's folder goes, except the one the chat in front (group chat too) works in.
-    const own = groupChatInFront ? projectForCwd(offered, currentCwd)?.id : activeProjectId
+    const offered = onMachine.filter(
+      project => !project.isNoProject && (!room || !project.profile || project.profile === room.profile)
+    )
 
-    return offered
-      .filter(project => !project.inArchivedProject || project.id === own)
+    // An archived project's folder goes, except the one the chat in front (group chat too) works in.
+    return withoutArchivedProjects(offered, currentCwd, onMachine)
       .map(project => ({ cwd: projectRootCwd(project), project }))
       .filter(entry => Boolean(entry.cwd))
-  }, [activeProjectId, currentCwd, groupChatInFront, projectTree, room])
+  }, [currentCwd, projectTree, room])
 
   const handleMenuOpenChange = useCallback((open: boolean) => {
     if (open && $gatewayState.get() === 'open' && $projectTree.get().length === 0) {

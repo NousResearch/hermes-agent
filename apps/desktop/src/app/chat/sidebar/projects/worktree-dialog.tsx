@@ -29,6 +29,7 @@ import { isSubmitEnter } from '@/lib/ime'
 import { gitRef } from '@/lib/sanitize'
 import { notifyError } from '@/store/notifications'
 import type { AgentProfileRoute } from '@/store/profile'
+import { withoutArchivedProjects } from '@/store/project-cwd-match'
 import {
   $projectTree,
   $worktreeDialog,
@@ -109,10 +110,10 @@ export function WorktreeDialog() {
   const projectOptions = useMemo(() => {
     const seen = new Set<string>()
 
-    return projectTree.flatMap(node => {
+    return withoutArchivedProjects(projectTree, owner ? '' : repoPath).flatMap(node => {
       const path = projectRootCwd(node)
 
-      if (!path || seen.has(path) || (node.inArchivedProject && node.id !== targetProjectId)) {
+      if (!path || seen.has(path)) {
         return []
       }
 
@@ -120,7 +121,7 @@ export function WorktreeDialog() {
 
       return [{ id: node.id, label: node.label, path }]
     })
-  }, [projectTree, targetProjectId])
+  }, [owner, projectTree, repoPath])
 
   // The project that owns the target repo. `repoPath` is often a linked
   // worktree, for example `<repo>/.worktrees/<branch>`, and no project row has

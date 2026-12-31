@@ -318,7 +318,7 @@ def slice_project_page(
         "icon": full_node.get("icon"),
         "isAuto": bool(full_node.get("isAuto", False)),
         "isNoProject": bool(full_node.get("isNoProject", False)),
-        **{key: full_node[key] for key in ("folders", "inArchivedProject") if key in full_node},
+        **{key: full_node[key] for key in ("folders", "inArchivedProject", "linkedCwds") if key in full_node},
         "sessionCount": int(full_node.get("sessionCount", 0)),
         "lastActive": float(full_node.get("lastActive", 0.0)),
         "totalTokens": int(full_node.get("totalTokens", 0)),

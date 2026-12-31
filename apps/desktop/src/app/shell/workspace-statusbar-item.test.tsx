@@ -8,7 +8,11 @@ import { useWorkspaceStatusbarItem } from '@/app/shell/workspace-statusbar-item'
 import { group } from '@/components/pane-shell/tree/model'
 import { $activeTreeGroup, $layoutTree } from '@/components/pane-shell/tree/store'
 import type * as DesktopFs from '@/lib/desktop-fs'
-import { $overviewContributions, publishOverviewContribution } from '@/store/overview-contributions'
+import {
+  $overviewContributions,
+  publishOverviewContribution,
+  unpublishOverviewContribution
+} from '@/store/overview-contributions'
 import { $projectTree, $startWorkSessionRequest } from '@/store/projects'
 import { $gatewayState } from '@/store/session'
 
@@ -322,6 +326,48 @@ describe('useWorkspaceStatusbarItem', () => {
     render(<WorkspaceBarHarness currentCwd="/work/retired" portal />)
     pressAndRelease(screen.getByRole('button', { name: 'retired' }))
     expect(await screen.findByRole('menuitem', { current: true, name: 'retired' })).toBeTruthy()
+  })
+
+  it.each(['private', 'group'])('keeps only its own archived folder for a %s chat behind a symlink', async kind => {
+    const room = 'plugin-workspace:hermes-bots:group:atlas'
+    const previousTree = $layoutTree.get()
+    const node = (id: string, extra: object = {}) => ({ id, isAuto: true, label: id, path: `/real/${id}`, repos: [], sessionCount: 1, ...extra })
+    $projectTree.set([
+      node('home', { isNoProject: true, linkedCwds: ['/downloads'], path: null }),
+      node('loose'),
+      node('mine', { inArchivedProject: true, linkedCwds: ['/above/mine', '/link'] }),
+      node('other', { inArchivedProject: true, linkedCwds: ['/other-link'] })
+    ])
+
+    for (const [cwd, archived] of [
+      ['/link', ['mine']],
+      ['/link/src', ['mine']],
+      ['/above/mine', ['mine']],
+      ['/other-link', ['other']],
+      ['/downloads', []],
+      // Nothing on the chat's machine places this folder yet: it can be either of them.
+      ['/new-link', ['mine', 'other']]
+    ] as const) {
+      if (kind === 'group') {
+        $layoutTree.set(group(['workspace', room], { active: room, id: 'main' }))
+        $activeTreeGroup.set('main')
+        publishOverviewContribution({
+          key: 'local:default:room-1',
+          paneId: room,
+          render: () => null,
+          workspace: { busy: false, change: vi.fn(async () => {}), connectionId: 'local', cwd, profile: 'default' }
+        })
+      }
+
+      const { unmount } = render(<WorkspaceBarHarness currentCwd={kind === 'group' ? '/real/loose' : cwd} portal />)
+      pressAndRelease(screen.getByRole('button', { name: cwd.split('/').pop() }))
+      expect(await screen.findByRole('menuitem', { name: 'loose' })).toBeTruthy()
+      expect(['mine', 'other'].filter(name => screen.queryByRole('menuitem', { name }))).toEqual(archived)
+      unmount()
+    }
+
+    unpublishOverviewContribution('local:default:room-1')
+    $layoutTree.set(previousTree)
   })
 
   it('opens the directory picker without a stale defaultPath from a Home chat', async () => {

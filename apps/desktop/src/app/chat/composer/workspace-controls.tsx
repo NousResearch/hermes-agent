@@ -42,6 +42,7 @@ import {
 import { copyFilePath } from '@/store/file-actions'
 import { revealFileInTree } from '@/store/layout'
 import { $activeGatewayProfile } from '@/store/profile'
+import { withoutArchivedProjects } from '@/store/project-cwd-match'
 import {
   $projectTree,
   openProjectAddFolder,
@@ -132,8 +133,8 @@ export function ComposerProjectPill({
   const label = isHome ? t.sidebar.projects.home : projectName || pathLeaf(effectiveCwd)
   const fullPath = isHome ? t.sidebar.projects.home : displayPath(effectiveCwd)
 
-  const pickableProjects = projects
-    .filter(project => !project.isNoProject && (!project.inArchivedProject || project.id === activeProjectId))
+  const pickableProjects = withoutArchivedProjects(projects, effectiveCwd)
+    .filter(project => !project.isNoProject)
     .map(project => ({ cwd: projectRootCwd(project), project }))
     .filter(entry => Boolean(entry.cwd))
 

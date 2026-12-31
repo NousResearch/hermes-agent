@@ -445,8 +445,7 @@ def _project_tree_inputs(
         # A linked worktree keeps its own path here: its main repo is not the archived folder.
         for project in projects:
             if project.get("archived"):
-                project["folders"] = [
-                    *project["folders"], *({"path": os.path.realpath(f["path"])} for f in project["folders"])]
+                project["folders"] = [{**f, "real_path": os.path.realpath(f["path"])} for f in project["folders"]]
         active_id = pdb.get_active_id(conn)
         # backfill stays off the hot tree path — grouping uses the live resolver.
         discovered = []

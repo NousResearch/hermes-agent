@@ -37616,6 +37616,21 @@
             "default": null,
             "title": "Inarchivedproject"
           },
+          "linkedCwds": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Linkedcwds"
+          },
           "folders": {
             "anyOf": [
               {

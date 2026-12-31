@@ -1681,6 +1681,10 @@ function mergeProfileProjectTrees(reads: ProfileRead[], previewLimit: number) {
         delete existing.inArchivedProject
       }
 
+      if (project.linkedCwds) {
+        existing.linkedCwds = [...new Set([...(existing.linkedCwds ?? []), ...project.linkedCwds])]
+      }
+
       mergeProjectInto(existing, project, previewLimit)
     }
   }

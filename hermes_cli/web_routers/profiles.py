@@ -1096,6 +1096,8 @@ def _merge_profile_tree(
         # Archived in one profile only: the folder is still in use in the other.
         if not project.get("inArchivedProject"):
             existing.pop("inArchivedProject", None)
+        if linked := {*(existing.get("linkedCwds") or []), *(project.get("linkedCwds") or [])}:
+            existing["linkedCwds"] = sorted(linked)
 
         repos: dict[str, dict[str, Any]] = {r["id"]: r for r in existing.get("repos") or []}
         _merge_by_id(repos, project.get("repos") or [], "groups")

@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 397
+   "undecided": 398
   },
   "rpc": {
    "authority": 135,
@@ -151,6 +151,7 @@
   {"current_path": "hermes_cli.web_routers.messaging_relay:get_relay_links", "decision": "undecided", "handler": "GET /api/messaging/relay", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.messaging_relay:get_relay_link_state", "decision": "undecided", "handler": "GET /api/messaging/relay/link/{code}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.messaging:get_telegram_onboarding_status", "decision": "undecided", "handler": "GET /api/messaging/telegram/onboarding/{pairing_id}", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.messaging:get_whatsapp_identity", "decision": "undecided", "handler": "GET /api/messaging/whatsapp/identity", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.messaging:get_whatsapp_onboarding_status", "decision": "undecided", "handler": "GET /api/messaging/whatsapp/onboarding/{pairing_id}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.models:get_auxiliary_models", "decision": "undecided", "handler": "GET /api/model/auxiliary", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.models:get_model_info", "decision": "undecided", "handler": "GET /api/model/info", "kind": "http", "ref": ""},

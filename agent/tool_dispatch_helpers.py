@@ -646,14 +646,14 @@ _INGEST_MIN_CHARS = 256
 
 def _fold_terminal_text(text: str) -> str:
     """Strip ANSI/OSC escapes, collapse ``\\r`` progress redraws, and fold >=3 identical lines."""
-    if "\x1b" not in text and "\r" not in text and text.count("\n") < 4:
+    if "\x1b" not in text and "\r" not in text:
         return text
     cleaned = _INGEST_ANSI_RE.sub("", text)
     # Split strictly on \n (not splitlines()) so in-line \r progress redraws stay on the same line.
     raw_lines = cleaned.split("\n")
     lines = []
     for raw_line in raw_lines:
-        line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
+        line = raw_line.removesuffix("\r")
         lines.append(line.rsplit("\r", 1)[-1] if "\r" in line else line)
     out: list[str] = []
     prev: Optional[str] = None
@@ -715,6 +715,9 @@ def _fold_terminal_payload(text: str) -> str:
             return text
     low = text.lstrip()[:200].lower()
     if any(low.startswith(prefix) for prefix in _INGEST_ERROR_PREFIXES):
+        return text
+    # Bare non-JSON terminal text only folds when it contains ANSI escapes or \r redraws.
+    if "\x1b" not in text and "\r" not in text:
         return text
     return _fold_terminal_text(text)
 
@@ -788,9 +791,12 @@ def make_tool_result_message(
     content = _redact_secret_source_content(content, key_shapes=untrusted or _needs_key_masking(name))
     # Detect elision markers on raw content BEFORE folding so row-level pagination flags stay visible.
     noticed = _maybe_append_elision_notice(content) if untrusted else content
-    elision_suffix = noticed[len(content):] if isinstance(noticed, str) and isinstance(content, str) and noticed.startswith(content) else ""
-    folded = fold_tool_result_at_ingest(name, content)
-    final_content = (folded + elision_suffix) if (elision_suffix and isinstance(folded, str)) else folded
+    if isinstance(content, str) and isinstance(noticed, str):
+        elision_suffix = noticed[len(content):] if noticed.startswith(content) else ""
+        folded = fold_tool_result_at_ingest(name, content)
+        final_content = (folded + elision_suffix) if (elision_suffix and isinstance(folded, str)) else folded
+    else:
+        final_content = noticed
     wrapped = _maybe_wrap_untrusted(source, final_content) if untrusted else final_content
     message = stamp_message_timestamp({
         "role": "tool",

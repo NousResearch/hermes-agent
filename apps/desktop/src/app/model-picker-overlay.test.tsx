@@ -29,6 +29,8 @@ vi.mock('@/store/session-focus', async () => {
   )
 
   return {
+    $frontContentPane: atom<null>(null),
+    $lastApprovalContentPane: atom<null>(null),
     $focusedSessionIsTile,
     $focusedStoredSessionId,
     // No layout tree is built here, so the preview drawers follow the focused

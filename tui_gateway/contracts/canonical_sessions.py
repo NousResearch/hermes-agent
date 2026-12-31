@@ -210,6 +210,9 @@ class CanonicalSnapshot(Result):
     running: bool
     # Epoch seconds the running turn started; null while idle, absent from an owner that predates it.
     turn_started_at: float | None = None
+    # The running turn's live status line (its newest ``thinking.delta``, e.g. a network wait); null when it
+    # has none, absent from an owner that predates it.
+    wait_notice: str | None = None
     authority_epoch: int
     replay_epoch: str
     last_sequence: int

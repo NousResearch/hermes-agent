@@ -942,10 +942,12 @@ def _build_client_metadata(cfg: dict) -> OAuthClientMetadata:
         return metadata_cls.model_validate(metadata_kwargs)
 
 
-def _client_identity_changed(existing: Any, new_client_id: str, new_client_secret: str | None) -> bool:
+def _client_identity_changed(existing: Any, new_client_id: str) -> bool:
+    """Whether the config names another client than the stored record *existing*. The secret does not count:
+    a refresh token belongs to the client it was issued to (RFC 6749 §6), so it survives a rotated one."""
     if not isinstance(existing, dict) or not existing.get("client_id"):
         return False
-    return existing["client_id"] != new_client_id or (existing.get("client_secret") or None) != (new_client_secret or None)
+    return existing["client_id"] != new_client_id
 
 
 def unset_client_refs(cfg: dict) -> list[str]:
@@ -962,8 +964,8 @@ def drop_unset_client(cfg: dict, server_name: str) -> dict:
 
     A process that never loaded the profile's ``.env`` still sees the literal ``${VAR}``. That is not a
     client: storing it would replace the registered one and discard its sign-in, and a login would send it
-    to the authorization server (#108253). Both keys go, because an id without its secret reads as a
-    changed client. A stored client keeps working; a new login takes the unconfigured path."""
+    to the authorization server (#108253). Both keys go, because an id without its secret would be stored
+    as a client that has none. A stored client keeps working; a new login takes the unconfigured path."""
     if refs := unset_client_refs(cfg):
         logger.warning("MCP OAuth '%s': oauth.client_id/client_secret reference %s, which is not set in this profile's "
                        ".env or secret source; ignoring the configured client. A stored sign-in is kept.",
@@ -980,15 +982,14 @@ def configured_client_drops_sign_in(storage: HermesTokenStorage, cfg: dict) -> b
     client (``_maybe_preregister_client``), so the stored sign-in is not one the user can keep using."""
     client_id = cfg.get("client_id")
     existing = _read_json(storage._client_info_path())
-    if not client_id or existing is None or unset_client_refs(cfg) or not _client_identity_changed(existing, client_id, cfg.get("client_secret")):
+    if not client_id or existing is None or unset_client_refs(cfg) or not _client_identity_changed(existing, client_id):
         return False
     from tools.mcp.auth.coordinator import configured_client_owner_elsewhere  # health: allow PLC0415 -- coordinator imports flows
     issuer = existing.get("issuer") if existing.get("client_id") != client_id else None
     return not (issuer and configured_client_owner_elsewhere(storage, client_id, issuer))
 
 
-def _invalidate_tokens_on_client_change(
-    storage: HermesTokenStorage, new_client_id: str, new_client_secret: str | None) -> None:
+def _invalidate_tokens_on_client_change(storage: HermesTokenStorage, new_client_id: str) -> None:
     """Drop cached tokens when the configured client identity changes: tokens minted under the old
     ``client_id`` fail refresh with ``invalid_client``, and pre-registered clients are exempt from
     auto-poison, so stale tokens would wedge every request until a manual wipe. Compares on-disk
@@ -998,7 +999,7 @@ def _invalidate_tokens_on_client_change(
     cline/cline#12983's "invalidate tokens when OAuth client changes" invariant.
     """
     existing = _read_json(storage._client_info_path())
-    if existing is None or not _client_identity_changed(existing, new_client_id, new_client_secret):
+    if existing is None or not _client_identity_changed(existing, new_client_id):
         return
     old_client_id = existing["client_id"]
     removed = False
@@ -1034,7 +1035,7 @@ def _maybe_preregister_client(storage: HermesTokenStorage, cfg: dict, client_met
         return
     if not bound:  # signed in before bindings existed: keep its tokens' issuer before the rewrite below
         storage.record_configured_client_evidence()
-    _invalidate_tokens_on_client_change(storage, client_id, cfg.get("client_secret"))
+    _invalidate_tokens_on_client_change(storage, client_id)
     info_dict: dict[str, Any] = {
         "client_id": client_id,
         "redirect_uris": [_resolve_redirect_uri(cfg, cfg["_resolved_port"])],

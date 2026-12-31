@@ -234,13 +234,14 @@ def _pack_file(code: str) -> str:
 
 
 # ---- Transcription ------------------------------------------------------
-def _ffmpeg() -> str:
-    """ffmpeg from PATH, or PM's copy: a process started outside the ``hermes`` launcher lacks PM's tools on PATH."""
+def _ffmpeg(*, download: bool = True) -> str:
+    """ffmpeg from PATH, or PM's copy: a process started outside the ``hermes`` launcher lacks PM's tools on PATH.
+    PM installs a missing one only when *download* is on."""
     if found := _find_ffmpeg_binary():
         return found
     import pm
     installed = pm.installed_package("ffmpeg", allow_outdated=True)
-    if installed is None or installed.binary is None:
+    if download and (installed is None or installed.binary is None):
         pm.ensure("ffmpeg")
         installed = pm.installed_package("ffmpeg", allow_outdated=True)
     if installed is None or installed.binary is None:
@@ -248,7 +249,7 @@ def _ffmpeg() -> str:
     return str(installed.binary)
 
 
-def _decode(file_path: str, out: Path) -> float:
+def _decode(file_path: str, out: Path, *, download: bool = True) -> float:
     """Write *file_path* as 16 kHz mono s16le PCM; its length in seconds."""
     try:
         with wave.open(file_path, "rb") as clip:
@@ -259,7 +260,7 @@ def _decode(file_path: str, out: Path) -> float:
                 return out.stat().st_size / (2 * _RATE)
     except (wave.Error, EOFError):
         pass  # not a plain PCM WAV
-    ffmpeg = _ffmpeg()
+    ffmpeg = _ffmpeg(download=download)
     try:
         _run_quiet([ffmpeg, "-nostdin", "-v", "error", "-y", "-i", file_path, "-vn", "-ac", "1", "-ar", str(_RATE),
                     "-f", "s16le", str(out)], timeout=900)
@@ -309,7 +310,7 @@ def transcribe(file_path: str, stt_config: dict[str, Any], *, language: Optional
 
         with tempfile.TemporaryDirectory(prefix="hermes-asr-", ignore_cleanup_errors=True) as work:
             pcm = Path(work) / "audio.pcm"
-            seconds = _decode(file_path, pcm)
+            seconds = _decode(file_path, pcm, download=download)
 
             def write(code: str) -> str:
                 if not ensure_models(_pack_file(code), download=download):

@@ -1729,7 +1729,8 @@ class GatewayInboundMixin(
         _msg_custom_providers = []
         with suppress(Exception):
             _msg_cfg = _load_gateway_config()
-            _msg_model_cfg = _msg_cfg.get("model", {})
+            from hermes_cli.model_switch_providers import expand_default_alias
+            _msg_model_cfg = expand_default_alias(_msg_cfg).get("model", {})
             if isinstance(_msg_model_cfg, dict):
                 _msg_raw_ctx = _msg_model_cfg.get("context_length")
                 if _msg_raw_ctx is not None:
@@ -1749,14 +1750,14 @@ class GatewayInboundMixin(
             _msg_configured_model = _msg_model_cfg.get("default") or _msg_model_cfg.get("model")
         else:
             _msg_configured_model = _msg_model_cfg  # (no dict → no pin was read; ctx is already None)
-        if _msg_model != _msg_configured_model:
+        if not _msg_configured_model:
             _msg_config_ctx = None
         if _msg_config_ctx is not None:
             try:
                 from hermes_cli.route_identity import should_clear_context_pin_async
 
                 if await should_clear_context_pin_async(
-                    None, None,  # model match already checked above
+                    _msg_configured_model, _msg_model,
                     _msg_model_cfg.get("base_url"), _msg_base_url,
                     _msg_model_cfg.get("provider"), _msg_runtime.get("provider"),
                 ):

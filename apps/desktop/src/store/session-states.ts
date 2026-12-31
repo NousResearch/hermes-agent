@@ -24,6 +24,7 @@ import { routeSessionId } from '@/app/routes'
 import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/utils'
 import type { ClientSessionState } from '@/app/types'
 import { findGroupOfPane } from '@/components/pane-shell/tree/model'
+import { renameTreePane } from '@/components/pane-shell/tree/rename-pane'
 import {
   $layoutTree,
   focusedSessionTabAnchor,
@@ -1354,13 +1355,9 @@ function rekeyTileList(
 /**
  * Re-home an open tile after auto-compression rotates the conversation's stored
  * id (#98622). Without this, the tile stays keyed on the pre-rotation id while
- * the rest of the app (selection, route, composer) moves to the new tip — the
- * same conversation then renders as two tabs (identical or differently-titled,
- * since each tip is titled independently).
- *
- * Placement fields (`dir`/`anchor`/`before`) are preserved so the pane mirror
- * re-docks the re-keyed tile in the same slot; pane-mirror's wanted-set diff
- * disposes the old pane and adopts the new one from this single change.
+ * the rest of the app moves to the new tip, and one conversation shows two tabs.
+ * The tab's pane is renamed in the layout first, so it keeps its slot and its
+ * place in front (#170378); the pane mirror then swaps the contribution.
  *
  * Main-vs-tile reconciliation is scoped to the same Sessions workspace/owner.
  * Bot tiles and tiles on distinct backend routes remain independent surfaces.
@@ -1394,6 +1391,9 @@ export function rekeySessionTile(
     const nextTiles = rekeyTileList(visibleTiles, profileKey(), previousStoredSessionId, nextStoredSessionId)
 
     if (nextTiles) {
+      const next = nextTiles.find(t => t.storedSessionId === nextStoredSessionId)
+      // No tile left: MAIN already shows this chat, so main takes the front instead.
+      renameTreePane(TILE_PANE_PREFIX + previousStoredSessionId, next ? TILE_PANE_PREFIX + next.storedSessionId : 'workspace')
       saveTiles(nextTiles)
     }
 
@@ -1962,14 +1962,14 @@ export function unbindTileRuntime(runtimeId: string) {
 // ---------------------------------------------------------------------------
 
 export interface SessionTileDelegate {
-  /** Archive a stored session (the sidebar's archive, incl. tile cleanup). */
-  archiveSession(storedSessionId: string): Promise<void>
+  /** The sidebar's archive verb (incl. tile cleanup): restores the chat when `row` is archived. */
+  archiveSession(storedSessionId: string, row?: SessionInfo): Promise<void>
   /** Branch a stored session into a new chat (the sidebar's branch). */
-  branchSession(storedSessionId: string): Promise<void>
+  branchSession(storedSessionId: string, row?: SessionInfo): Promise<void>
   /** Branch a tile's transcript through the clicked message (`row`: a history-page bubble's durable row). */
   branchSessionAtMessage(storedId: string, runtimeId: string, messageId: string, row?: null | number): Promise<boolean>
   /** Delete a stored session (the sidebar's delete, incl. tile cleanup). */
-  deleteSession(storedSessionId: string): Promise<void>
+  deleteSession(storedSessionId: string, row?: SessionInfo): Promise<void>
   executeSlash(command: string, id: string, options?: SubmitTextOptions & { typed?: boolean }): Promise<boolean | void>
   /** Interrupt a tile's running turn. */
   interruptSession(runtimeId: string): Promise<void>

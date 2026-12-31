@@ -197,8 +197,11 @@ class GatewayAutoResumeMixin:
     async def _delegation_auto_resume_watcher(self, interval: float = TICK_SECONDS) -> None:
         await asyncio.sleep(5)  # platforms connect and boot recovery runs first
         while self._running:
+            self._auto_resume_pass_running = True  # an idle exit waits for a claimed child to be dispatched
             try:
                 await asyncio.to_thread(tick_profiles, self)
             except Exception as exc:  # health: allow BLE001 -- the watcher keeps its cadence
                 logger.debug("delegation auto-resume watcher error: %s", exc)
+            finally:
+                self._auto_resume_pass_running = False
             await asyncio.sleep(interval)

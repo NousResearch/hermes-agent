@@ -1051,7 +1051,7 @@ _COMMAND_WRAPPER_OPTIONS_WITH_ARG = {
     "timeout": {"-k", "--kill-after", "-s", "--signal"},
     "stdbuf": {"-e", "--error", "-i", "--input", "-o", "--output"},
     "ionice": {"-c", "--class", "-n", "--classdata"},
-    "doas": {"-u"},  # not `-C FILE`: that only checks the rules and runs nothing
+    "doas": {"-u"},
     # `-r` is --map-root-user and takes no value; `--kill-child` and the namespace options bind theirs with `=`.
     "unshare": {"-G", "--setgid", "-R", "--root", "-S", "--setuid", "-w", "--wd", "--map-group", "--map-groups",
                 "--map-user", "--map-users", "--propagation", "--setgroups", "--boottime", "--monotonic",
@@ -1580,7 +1580,8 @@ def _iter_shell_command_word_spans(command: str):
                 queries = _COMMAND_WRAPPER_NON_EXECUTING_OPTIONS.get(wrapper, set())
                 if option in queries or (wrapper == "command" and not option.startswith("--")
                                          and set(option[1:]) & {"v", "V"}) or (
-                        wrapper == "sudo" and _is_query_option("sudo", option)):  # `-nl`, not `-ul`
+                        wrapper == "sudo" and _is_query_option("sudo", option)) or (  # `-nl`, not `-ul`
+                        wrapper == "doas" and option.startswith("-C")):  # only checks the rules of a file
                     break
                 skip_arg = "=" not in deobfuscated and option in _COMMAND_WRAPPER_OPTIONS_WITH_ARG.get(wrapper, set())
                 continue

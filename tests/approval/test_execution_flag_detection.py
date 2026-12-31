@@ -96,6 +96,8 @@ def test_versioned_names_and_launchers_reach_the_rule_of_the_plain_spelling(comm
     "sudo -u python3 make -c x",
     "doas -u python3 make -c x",
     "doas -C /tmp/doas.conf python3 -c x",  # checks the rules, runs nothing
+    "doas -C/tmp/doas.conf python3 -c x",
+    "doas -C python3 bash -c x",
     "unshare -r make test",
     "unshare --root python3 make -c x",
     "env -S 'python3 script.py' -c conf",

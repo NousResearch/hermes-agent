@@ -1,3 +1,4 @@
+import { stripAnsi } from '@hermes/shared/ansi'
 import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
 import { useMemo } from 'react'
@@ -64,8 +65,9 @@ export const processStatus = (entry: ProcessEntry): ProcessRow['status'] => {
 
 const lastOutputLine = (preview: null | string | undefined): string => {
   // A progress bar redraws with \r, so the latest update is after the last \r, not the last \n.
+  // Per line: stripAnsi drops \r, and a line of nothing but control codes (a final `clear`) says nothing.
   for (const line of (preview ?? '').split(/[\r\n]/).reverse()) {
-    const text = line.replace(/\s+/g, ' ').trim()
+    const text = stripAnsi(line).replace(/\s+/g, ' ').trim()
 
     if (text) {
       return text

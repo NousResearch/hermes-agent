@@ -830,6 +830,23 @@ export function MemoryCollection({ owner }: { owner: AgentRouteOwner }) {
   const [pending, setPending] = useState<null | string>(null)
   const [banner, setBanner] = useState<null | { key: string; next: boolean }>(null)
   const enabled = (key: string) => get(key) !== false
+  const switches = useRef(new Map<string, HTMLButtonElement | null>())
+  const keyboardFlip = useRef<null | string>(null)
+
+  // A flipped row remounts in the other group, which drops keyboard focus. Give it back once the
+  // switch is enabled again, unless the user has moved on to another control.
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- one-shot latch, not an atom mirror
+  useEffect(() => {
+    if (pending || !keyboardFlip.current) {
+      return
+    }
+
+    if (document.activeElement === document.body) {
+      switches.current.get(keyboardFlip.current)?.focus()
+    }
+
+    keyboardFlip.current = null
+  }, [pending])
 
   const items = [
     {
@@ -888,6 +905,13 @@ export function MemoryCollection({ owner }: { owner: AgentRouteOwner }) {
                       checked={state}
                       disabled={pending === item.id || !config.data}
                       onCheckedChange={checked => void flip(item.id, checked)}
+                      onClick={event => {
+                        // Enter and Space arrive as a click with detail 0.
+                        keyboardFlip.current = event.detail === 0 ? item.id : null
+                      }}
+                      ref={element => {
+                        switches.current.set(item.id, element)
+                      }}
                     />
                   </div>
                 ))}

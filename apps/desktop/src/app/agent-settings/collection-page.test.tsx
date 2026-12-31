@@ -266,6 +266,46 @@ describe('collection page states', () => {
       configValues.clear()
     }
   })
+
+  it.each([
+    { how: 'keyboard', detail: 0, moveOn: false, focused: 'Memory: Off' },
+    { how: 'keyboard, then moving on', detail: 0, moveOn: true, focused: 'USER.md: On' },
+    { how: 'mouse', detail: 1, moveOn: false, focused: null }
+  ])('returns focus to a memory switch that changes group only after a keyboard flip ($how)', async ({ detail, moveOn, focused }) => {
+    let finishSave: () => void = () => undefined
+    saveFields.mockImplementationOnce(async writes => {
+      writes.forEach(write => configValues.set(write.key, write.value))
+      await new Promise<void>(resolve => (finishSave = resolve))
+
+      return {}
+    })
+
+    try {
+      render(
+        <MemoryRouter>
+          <MemoryCollection owner={owner} />
+        </MemoryRouter>
+      )
+
+      const memory = screen.getByRole('switch', { name: 'Memory: On' })
+      memory.focus()
+      // Enter and Space reach a button as a click with detail 0.
+      fireEvent.click(memory, { detail })
+
+      const moved = await screen.findByRole<HTMLButtonElement>('switch', { name: 'Memory: Off' })
+      expect(moved.disabled).toBe(true)
+
+      if (moveOn) {
+        screen.getByRole('switch', { name: 'USER.md: On' }).focus()
+      }
+
+      finishSave()
+      await waitFor(() => expect(moved.disabled).toBe(false))
+      expect(window.document.activeElement?.getAttribute('aria-label') ?? null).toBe(focused)
+    } finally {
+      configValues.clear()
+    }
+  })
 })
 
 describe('PluginsCollection', () => {

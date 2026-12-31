@@ -7,7 +7,9 @@
 
 const BRACKETED_PASTE_BOUNDARY_START = /(^|[\s\n>:\])])\[200~/g
 const BRACKETED_PASTE_BOUNDARY_END = /\[201~(?=$|[\s\n<[():;.,!?])/g
-const BRACKETED_PASTE_DEGRADED_START = /(^|[\s\n>:\])])00~/g
+// No ':' in this boundary class: HH:MM~HH:MM time ranges (e.g. "15:00~17:00") are
+// normal user text, and the ':00~' tail used to be eaten as a leaked wrapper.
+const BRACKETED_PASTE_DEGRADED_START = /(^|[\s\n>\]\)])00~/g
 const BRACKETED_PASTE_DEGRADED_END = /01~(?=$|[\s\n<[():;.,!?])/g
 
 const DESKTOP_PASTE_ARTIFACT = '~[[e'

@@ -8,7 +8,9 @@ import re
 _BOUNDARY_SUBS = (
     (re.compile(r"(^|[\s\n>:\]\)])\[200~"), r"\1"),
     (re.compile(r"\[201~(?=$|[\s\n<\[\(\):;.,!?])"), ""),
-    (re.compile(r"(^|[\s\n>:\]\)])00~"), r"\1"),
+    # No ':' in this boundary class: HH:MM~HH:MM time ranges (e.g. "15:00~17:00") are
+    # normal user text, and the ':00~' tail used to be eaten as a leaked wrapper.
+    (re.compile(r"(^|[\s\n>\]\)])00~"), r"\1"),
     (re.compile(r"01~(?=$|[\s\n<\[\(\):;.,!?])"), ""),
 )
 

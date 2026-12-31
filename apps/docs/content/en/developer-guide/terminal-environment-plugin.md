@@ -33,6 +33,7 @@ A registered backend automatically participates in every core surface:
 | Where commands start when `terminal.cwd` is unset or unusable | `default_cwd` |
 | Agent screen, `computer_use` and the browser following the terminal | `supports_streams` + the environment's `exec_prefix()` |
 | Synced cache-file path translation | `cache_path_base` |
+| Skill folders and credential files inside the sandbox | `wants_mounts` + the `mounts` argument of `create_environment()` |
 | Secret stripping from spawned subprocesses | `strip_env_keys` |
 | Per-session sandbox isolation (`container_persistent: false`) | `session_isolated_when_nonpersistent` |
 
@@ -297,6 +298,40 @@ drive. Under `plugins.isolation: host` the object cannot cross the host
 boundary, so creating the environment refuses with a message naming
 `plugins.isolation: in_process` (before the host starts a sandbox), and the agent
 screen refuses a `supports_streams` backend the same way.
+
+## Skill and credential mounts
+
+Skill scripts, and the credential files that skills or `terminal.credential_files`
+name, exist only on the host. A backend that can bind host paths sets
+`wants_mounts = True`, and `create_environment()` then receives `mounts`, a tuple
+of `SandboxMount` from `hermes_sdk.terminal`:
+
+```python
+class AcmeBoxProvider(TerminalEnvironmentProvider):
+    wants_mounts = True
+
+    def create_environment(self, *, cwd, timeout, mounts=(), **kwargs):
+        binds = [arg for m in mounts
+                 for arg in ("--bind", f"{m.host_path}:{m.container_path}:ro")]
+        ...
+```
+
+- Bind every mount read-only, in the order given. Targets are under `/root/.hermes`.
+- `kind` is `"skills"` for a folder of skills (the profile's own, external and
+  project skills) and `"credential"` for one file.
+- Any backend can receive skill folders. Credential files are included only when
+  the plugin is bundled with Hermes or installed from the plugin catalog at tier
+  verified or official, at its reviewed pin. Otherwise Hermes logs why and leaves
+  them out.
+- Hermes replaces a skill folder that contains symlinks with a copy without them
+  and deletes the copy after the environment is cleaned up. A container that
+  outlives its environment needs the mounts from the next `create_environment()`.
+- Mounts are taken when the sandbox is created. A credential file that a skill
+  registers later reaches the next sandbox.
+- `mounts` is empty for the short probe Hermes runs while building the prompt.
+  Hosted scopes never receive the argument.
+
+A backend that leaves `wants_mounts` off is never passed `mounts`.
 
 ## Session isolation semantics
 

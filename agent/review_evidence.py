@@ -8,23 +8,26 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterable, Mapping
+from itertools import islice
+from pathlib import PurePosixPath
 from typing import Any
 
 _FILE_WRITERS = frozenset({"write_file", "patch"})
+_RESULT_DECODER = json.JSONDecoder()
 # What the Codex app-server calls the same things (agent/transports/codex_event_projector.py).
 _CODEX_NAMES = {"exec_command": "terminal", "apply_patch": "patch"}
 _CODEX_HERMES_TOOLS = "mcp.hermes-tools."
 _CODEX_FAILED = ("apply_patch status=failed", "[error] ")
 # The patch body OpenAI models send names its files in headers (tools/builtin/files/v4a.py).
-_PATCH_HEADER = re.compile(r"^\*\*\*\s*(?:Update|Add)\s+File:\s*(.+)$", re.MULTILINE)
+_PATCH_HEADER = re.compile(r"^\*\*\*\s*(Update|Add|Delete)\s+File:\s*(.+)$", re.MULTILINE)
 _CODE_ARGS = {"terminal": "command", "execute_code": "code"}
 _RECOVERY_FAILURES = 2  # one failed call is routine; two before a success means the way had to be found
 _NOT_WORK = frozenset({"skill_view", "skill_manage", "skills_list", "memory"})
 
 # A line of shell or code that can write a file. Broad on purpose: only a file written again in a later turn counts.
 _WRITES = re.compile(r"""(?<![<>=-])>{1,2}(?![=&>]|\s*/dev/null|\s*-?\d+(?:\.\d+)?(?![\w./-]))|['"][wa]b?['"]|(?<!stdout)(?<!stderr)\.write|write_|dump\(|\btee\b|\bsed\s+(?:-\w+\s+)*(?:-\w*i|--in-place)|\bcp\b|\bmv\b|\bto_(?:csv|excel|feather|html|json|latex|markdown|parquet|pickle|sql|string|xml|yaml)\(""")
-_TOKEN = re.compile(r"[\w~./-]+")
-_FILE_NAME = re.compile(r"[\w-][\w.-]*\.[A-Za-z]\w{0,5}")
+_TOKEN = re.compile(r"""'[\w~./:\\ -]+'|"[\w~./:\\ -]+"|(?:[A-Za-z]:)?(?:\\ |[\w~./\\-])+""")
+_FILE_NAME = re.compile(r"[\w-][\w. -]*\.[A-Za-z]\w{0,5}")
 _CODE_CHARS = 20_000  # per call: enough for any hand-written script, bounded for generated ones
 
 
@@ -68,37 +71,117 @@ def user_lines(messages: list[dict[str, Any]]) -> str:
     return "\n".join(f"- {text}" for text in texts if text)
 
 
-def _calls(message: Mapping[str, Any]) -> Iterable[tuple[str, str, dict[str, Any]]]:
+def _calls(message: Mapping[str, Any]) -> Iterable[tuple[str, str, Any]]:
     if message.get("role") != "assistant":
         return
     for call in message.get("tool_calls") or ():
         fn = call.get("function") or {}
-        try:
-            args = json.loads(fn.get("arguments") or "{}")
-        except (TypeError, ValueError):
-            args = {}
         name = str(fn.get("name") or "").removeprefix(_CODEX_HERMES_TOOLS)
-        yield str(call.get("id") or ""), _CODEX_NAMES.get(name, name), args if isinstance(args, dict) else {}
+        yield str(call.get("id") or ""), _CODEX_NAMES.get(name, name), fn.get("arguments")
 
 
-def _written_files(messages: Iterable[Mapping[str, Any]], *, code: bool) -> set[str]:
-    """Base names of the files these messages wrote with a file tool and, with ``code``, may have written by shell or script."""
-    files: set[str] = set()
-    for message in messages:
-        for _, name, args in _calls(message):
+def _path(raw: str) -> str:
+    # Tools can run on another host. Fold separators and "." but keep ".." across possible symlinks.
+    path = raw.strip().replace("\\", "/")
+    return str(PurePosixPath(path)) if "./" in path or "//" in path else path
+
+
+def _reported_paths(content: Any) -> list[str]:
+    if not isinstance(content, str) or not content.lstrip().startswith("{"):
+        return []
+    try:
+        result, _ = _RESULT_DECODER.raw_decode(content.lstrip())  # a note can follow the JSON
+    except ValueError:
+        return []
+    paths = result.get("files_modified") or [result.get("resolved_path")]
+    return paths if isinstance(paths, list) else []
+
+
+def _file_writes(args: dict[str, Any], result: Any) -> Iterable[tuple[str, str]]:
+    """Pairs of destination and spelling in the call. Prefer file tools' reported paths when available."""
+    changes = args.get("changes")  # Codex: one call, several files
+    if isinstance(changes, list):
+        paths = [change.get("path") for change in changes if isinstance(change, dict)]
+    else:
+        paths = [args["path"]] if args.get("path") else []
+    # patch_tool reports deletes in header order and appends move endpoints after the other paths.
+    if patch := args.get("patch"):
+        paths.extend(None if action == "Delete" else path for action, path in _PATCH_HEADER.findall(str(patch)))
+    reported = _reported_paths(result)
+    for i, path in enumerate(paths):
+        if isinstance(path, str) and path.strip():
+            raw = _path(path)
+            target = reported[i] if i < len(reported) else None
+            destination = _path(target) if isinstance(target, str) and target.strip() else raw
+            yield destination, raw
+
+
+def _code_paths(name: str, args: dict[str, Any]) -> Iterable[str]:
+    source = str(args.get(_CODE_ARGS[name]) or "")[:_CODE_CHARS]
+    cwd = PurePosixPath(_path(str(args.get("workdir") or args.get("cwd") or "")))
+    # Shell names what it writes on the line that writes; a script often sets the path first.
+    for part in source.splitlines() if name == "terminal" else (source,):
+        if not _WRITES.search(part):
+            continue
+        for match in _TOKEN.finditer(part):
+            token = _path(match.group().strip("'\"").replace("\\ ", " "))
+            if part.startswith("(", match.end()) or not _FILE_NAME.fullmatch(token.rsplit("/", 1)[-1]):
+                continue  # f.write(...) is not a file
+            yield token if token.startswith("~") or re.match(r"^[A-Za-z]:/", token) else str(cwd / token)
+
+
+def _omits_filename(text: Any, filename: str) -> bool:
+    # JSON can spell even an ordinary letter as a Unicode escape.
+    return isinstance(text, str) and filename not in text and r"\u" not in text
+
+
+def _writes(newest_first: Iterable[Mapping[str, Any]], *, code: bool, filename: str = "") -> Iterable[tuple[str, str]]:
+    """Walking backwards puts a tool's result before its call and finds recent edits first."""
+    results: dict[str, Any] = {}
+    for message in newest_first:
+        if message.get("role") == "tool" and (key := message.get("tool_call_id")):
+            results[str(key)] = message.get("content")
+            continue
+        if not message.get("tool_calls"):
+            continue
+        for call_id, name, arguments in _calls(message):
+            result = results.pop(call_id, "")
             if name in _FILE_WRITERS:
-                changes = args.get("changes")  # Codex: one call, several files
-                paths = [change.get("path") for change in (changes if isinstance(changes, list) else (args,)) if isinstance(change, dict)]
-                paths += _PATCH_HEADER.findall(str(args.get("patch") or ""))
-                files.update(str(path or "").strip().replace("\\", "/").rsplit("/", 1)[-1] for path in paths)
-            elif code and name in _CODE_ARGS:
-                source = str(args.get(_CODE_ARGS[name]) or "")[:_CODE_CHARS]
-                # Shell names what it writes on the line that writes; a script often sets the path first.
-                for part in source.splitlines() if name == "terminal" else (source,):
-                    if _WRITES.search(part):
-                        tails = (token.rsplit("/", 1)[-1] for token in _TOKEN.findall(part))
-                        files.update(tail for tail in tails if _FILE_NAME.fullmatch(tail))
-    return files - {""}
+                if filename and _omits_filename(arguments, filename) and _omits_filename(result, filename):
+                    continue
+            elif not (code and name in _CODE_ARGS):
+                continue
+            try:
+                args = json.loads(arguments)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(args, dict):
+                continue
+            if name in _FILE_WRITERS:
+                yield from _file_writes(args, result)
+            else:
+                for path in _code_paths(name, args):
+                    yield path, path
+
+
+def _redo(messages: list[dict[str, Any]], turn: list[dict[str, Any]], *, code: bool) -> bool:
+    # Only index the last turn. A spelling can match an unresolved path (e.g. a shell write),
+    # but two different destinations with the same relative spelling are independent.
+    paths, aliases = set(), set()
+    for path, raw in _writes(reversed(turn), code=code):
+        paths.add(path)
+        if raw != path:
+            aliases.add(raw)
+    if not paths or not user_wrote(turn[0]):  # A /goal step updating its file is progress, not a correction.
+        return False
+    # A shared filename can rule out old calls before decoding them. Only full paths confirm a match.
+    names = {p.rpartition("/")[2] for p in paths | aliases}
+    filename = names.pop() if len(names) == 1 else ""
+    if not filename.isprintable() or '"' in filename:
+        filename = ""
+    earlier = islice(reversed(messages), len(turn), None)
+    writes = _writes(earlier, code=code, filename=filename)
+    return any(path in paths or raw in paths or path in aliases for path, raw in writes)
 
 
 def learnable_evidence(messages: list[dict[str, Any]], *, code_writes: bool = True) -> tuple[str, ...]:
@@ -114,9 +197,7 @@ def learnable_evidence(messages: list[dict[str, Any]], *, code_writes: bool = Tr
         return ()
     turn = messages[start:]
     found: set[str] = set()
-    written = _written_files(turn, code=code_writes)
-    # A /goal step that updates its file again is progress, not a correction.
-    if written and user_wrote(messages[start]) and written & _written_files(messages[:start], code=code_writes):
+    if _redo(messages, turn, code=code_writes):
         found.add("redo")
     names: dict[str, str] = {}
     failures: dict[str, int] = {}

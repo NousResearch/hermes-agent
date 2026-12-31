@@ -22,6 +22,8 @@ def _call(tool, result='{"output": "ok", "exit_code": 0}', **args):
 
 
 WRITE = _call("write_file", '{"success": true}', path="updates/van.md", content="x")
+ARCHIVE = _call("patch", '{"success": true}', path="archive/van.md", old_string="a", new_string="b")
+RESOLVED = _call("write_file", '{"resolved_path": "/w/updates/van.md"}\nProject notes', path="updates/van.md", content="x")
 FAILED = _call("terminal", '{"output": "E21", "exit_code": 2}', command="push a")
 CODEX_WRITE = _call("apply_patch", "apply_patch status=completed, 1 change(s)", changes=[{"kind": "update", "path": "/w/notes.md"}])
 CODEX_FAILED_PATCH = _call("apply_patch", "apply_patch status=failed, 1 change(s)", changes=[{"kind": "update", "path": "/w/a.md"}])
@@ -34,13 +36,34 @@ CODEX_FAILED = _call("exec_command", '{"exit_code": 1, "output": "E21"}', comman
 
 @pytest.mark.parametrize("messages, signs", [
     ([_user(), *WRITE, _user("shorter please"), *WRITE], ("redo",)),
+    ([_user(), *WRITE, _user(), *ARCHIVE], ()),
+    ([_user(), *RESOLVED, _user(), *_call("terminal", command="echo x > ./updates/van.md")], ("redo",)),
+    ([_user(), *WRITE, _user(), *_call("terminal", command="echo x > archive/van.md")], ()),
+    ([_user(), *RESOLVED, _user(), *_call("patch", path="/w/updates/van.md")], ("redo",)),
+    ([_user(), *_call("patch", '{"resolved_path": "/w/api/README.md"}', path="README.md"),
+      _user(), *_call("patch", '{"resolved_path": "/w/web/README.md"}', path="README.md")], ()),
+    ([_user(), *_call("terminal", command="echo x > README.md", workdir="/w/api"),
+      _user(), *_call("exec_command", command="echo x > README.md", cwd="/w/web")], ()),
+    ([_user(), *_call("execute_code", code="with open('api/Release Notes.md', 'w') as f: f.write(a)"), _user(),
+      *_call("execute_code", code="with open('web/Release Notes.md', 'w') as f: f.write(b)")], ()),
+    # JSON escapes the accented letters in the first call.
+    ([_user(), *_call("write_file", path=r"C:\work\résumé.md"), _user(),
+      *_call("terminal", command="echo x > C:/work/résumé.md")], ("redo",)),
+    ([_user(), *_call("terminal", command=r"echo x > C:\work\notes.md"), _user(),
+      *_call("terminal", command=r"echo x > D:\work\notes.md")], ()),
     ([_user(), *_call("execute_code", code="open('out/oct.json','w').write(x)"), _user(),
       *_call("terminal", command="python fix.py > out/oct.json")], ("redo",)),
     ([_user(), *FAILED, *FAILED, *_call("terminal", command="push b")], ("recovery",)),
     ([_user(), *_call("skill_view", '{"success": true}', name="push"), *FAILED], ("skill_trouble",)),
     # The Codex app-server reports the same three under its own names.
     ([_user(), *CODEX_WRITE, _user(), *CODEX_WRITE], ("redo",)),
+    ([_user(), *CODEX_WRITE, _user(), *_call("exec_command", command="echo x > notes.md", cwd="/w")], ("redo",)),
     ([_user(), *CODEX_WRITE, _user(), *_call("patch", patch="*** Begin Patch\n*** Update File: /w/notes.md\n@@\n-a\n+b\n*** End Patch")], ("redo",)),
+    ([_user(), *CODEX_WRITE, _user(), *_call("patch", '{"files_modified": ["/w/notes.md", "/w/docs/notes.md"]}',
+      patch="*** Begin Patch\n*** Delete File: notes.md\n*** Add File: docs/notes.md\n+x\n*** End Patch")], ()),
+    ([_user(), *CODEX_WRITE, _user(), *_call("patch", '{"files_modified": ["/w/old.md", "/w/notes.md", "/w/a.md", "/w/b.md"]}',
+      patch="*** Begin Patch\n*** Delete File: old.md\n*** Update File: notes.md\n@@\n-a\n+b\n"
+            "*** Move File: a.md -> b.md\n*** End Patch")], ("redo",)),
     ([_user(), *CODEX_FAILED, *CODEX_FAILED, *_call("exec_command", command="push b")], ("recovery",)),
     ([_user(), *_call("mcp.hermes-tools.skill_view", '{"success": true}', name="push"), *CODEX_FAILED], ("skill_trouble",)),
     ([_user(), *CODEX_FAILED_PATCH, *CODEX_FAILED_PATCH, *CODEX_WRITE], ("recovery",)),
@@ -88,6 +111,14 @@ def test_only_a_reply_without_a_sign_in_a_short_chat_asks_a_model_before_the_rev
     assert _need(10, redo) == _need(10, answered) == _need(10, filler + redo) == (True, False)
     assert _need(5, answered + recovered) == _need(1, redo + recovered) == (True, False)
     assert _need(1, answered) == (False, False)
+    independent = [_user(), *WRITE, _user(), *ARCHIVE]
+    assert _need(4, independent) == (False, False)
+    assert _need(5, independent) == (True, True)
+    assert _need(10, independent) == (True, False)
+    assert _need(10, filler + independent) == (False, False)
+    # Only the tool result names the file behind the link.
+    link = _call("patch", '{"resolved_path": "/w/updates/van.md"}', path="link.md")
+    assert _need(5, [_user(), *link, _user(), *_call("patch", path="/w/updates/van.md")]) == (True, False)
 
 
 def test_the_question_is_only_asked_about_everything_the_user_said():

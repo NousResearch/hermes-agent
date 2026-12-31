@@ -45,6 +45,10 @@ class _GatedModelHost:
         self._guard()
         return self._inner.process_env(keep)
 
+    def env_present(self, names: tuple[str, ...]) -> frozenset[str]:
+        self._guard()
+        return self._inner.env_present(names)
+
 
 def publish_profiles(
     module: object, publish: Callable[["ProviderProfile"], None], *,

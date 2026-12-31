@@ -2283,6 +2283,7 @@
     "inbox.noPreview",
     "inbox.refresh",
     "inbox.refreshing",
+    "inbox.resultGone",
     "inbox.rowActions",
     "inbox.running",
     "inbox.runningCount",

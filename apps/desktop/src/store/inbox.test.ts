@@ -33,6 +33,7 @@ import { $activeConnectionId as activeConnectionId } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $changeEventsAvailable, notifySessionsChanged, resetLiveSync } from '@/store/live-sync'
 import { $activeGatewayProfile, $profiles, $sessionListProfileScope, ALL_PROFILES } from '@/store/profile'
+import { $routeRequest } from '@/store/recovery-requests'
 import { $gatewayState, $sessions } from '@/store/session'
 import { tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
 import type { ProfileInfo } from '@/types/hermes'
@@ -46,8 +47,10 @@ import {
   $inboxUnreadCount,
   $inboxUnsupported,
   _resetInboxForTests,
+  findInboxResult,
   INBOX_TICK_MIN_GAP_MS,
   type InboxItem,
+  inboxResultFromSearch,
   markAllInboxRead,
   markInboxItemRead,
   refreshInbox,
@@ -591,6 +594,52 @@ describe('inbox store', () => {
     expect(published).toHaveBeenCalledTimes(1)
     expect($inboxItems.get()[0]).toBe(a)
     expect($inboxItems.get()[1]).toEqual({ ...b, unread: false })
+  })
+
+  it('sends an alert about one result to that result, and one about several to the list', async () => {
+    serveList([])
+    await refreshInbox()
+    serveList([item('a')])
+    await refreshInbox()
+    serveList([item('a'), item('b'), item('c')])
+    await refreshInbox()
+
+    const [one, several] = dispatchNativeNotification.mock.calls.map(([alert]) => alert.activate as string)
+
+    expect(several).toBe('/inbox')
+    expect(one.split('?')[0]).toBe('/inbox')
+    expect(inboxResultFromSearch(one.slice(one.indexOf('?')))).toEqual({
+      connectionId: 'local',
+      profile: 'default',
+      session_id: 'a'
+    })
+
+    // The in-app card's Open goes to the same place.
+    for (const [card, path] of [
+      [notify.mock.calls[0][0], one],
+      [notify.mock.calls[1][0], several]
+    ]) {
+      expect(card.action.label).toBe('Open')
+      card.action.onClick()
+      expect($routeRequest.get()?.path).toBe(path)
+    }
+  })
+
+  it('finds and reads a result of an agent this window does not show', async () => {
+    serveList([item('mine')])
+    await refreshInbox()
+    requestGatewayForAgent.mockClear()
+    serveList([item('theirs')])
+
+    const row = await findInboxResult({ connectionId: 'lab', profile: 'work', session_id: 'theirs' })
+    requestGatewayForAgent.mockResolvedValueOnce({})
+    await markInboxItemRead(row!)
+
+    expect(requestGatewayForAgent.mock.calls).toEqual([
+      ['lab', 'work', 'inbox.list', { limit: 200 }],
+      ['lab', 'work', 'inbox.read', { read: true, session_id: 'theirs' }]
+    ])
+    expect($inboxUnreadCount.get()).toBe(1)
   })
 
   it('rolls an optimistic read back when inbox.read fails, and keeps it through a stale page', async () => {

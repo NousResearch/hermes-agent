@@ -37,6 +37,7 @@ import {
 import { dispatchNativeNotification } from '@/store/native-notifications'
 import { notify } from '@/store/notifications'
 import { $activeGatewayProfile, $profiles, $sessionListProfileScope, ALL_PROFILES } from '@/store/profile'
+import { requestRoute } from '@/store/recovery-requests'
 import { $gatewayState, $messagingSessions, $sessions, sessionMatchesStoredId } from '@/store/session'
 import {
   $removedSessionIds,
@@ -309,6 +310,48 @@ function isLive(start: InboxScope): boolean {
   return scope === start && start.key === currentScope().key
 }
 
+/** One result: its machine, agent and chat. */
+export type InboxResultRef = Pick<InboxRow, 'connectionId' | 'profile' | 'session_id'>
+
+const rowKey = ({ connectionId, profile, session_id }: InboxResultRef): string =>
+  JSON.stringify([connectionId, profile, session_id])
+
+/** The alert about one result: its in-app card and its system notification. */
+export const inboxAlertId = (ref: InboxResultRef): string => `inbox:${rowKey(ref)}`
+
+// An alert carries its result in the address, not in memory, so a click still finds it after a reload.
+function inboxResultPath({ connectionId, profile, session_id }: InboxResultRef): string {
+  const params = new URLSearchParams({ result: session_id, agent: profile })
+
+  if (connectionId) {
+    params.set('machine', connectionId)
+  }
+
+  return `${INBOX_ROUTE}?${params}`
+}
+
+/** The result an alert's address names, if it names one. */
+export function inboxResultFromSearch(search: string): InboxResultRef | null {
+  const params = new URLSearchParams(search)
+  const session_id = params.get('result')
+  const profile = params.get('agent')
+
+  return session_id && profile ? { connectionId: params.get('machine'), profile, session_id } : null
+}
+
+/** That result as its own agent lists it now, whichever agent is on screen; undefined once it is gone. */
+export async function findInboxResult(ref: InboxResultRef): Promise<InboxRow | undefined> {
+  const { connectionId, profile, session_id } = ref
+
+  const { items } = await requestGatewayForAgent<InboxListResponse>(connectionId, profile, 'inbox.list', {
+    limit: INBOX_LIST_LIMIT
+  })
+
+  const item = items.find(entry => entry.session_id === session_id)
+
+  return item && { ...item, connectionId, key: rowKey(ref), profile }
+}
+
 function announce(fresh: InboxRow[]): void {
   if (!announces || !fresh.length) {
     return
@@ -319,15 +362,26 @@ function announce(fresh: InboxRow[]): void {
   const title = single ? first.job_name : translateNow('inbox.newResultsTitle', fresh.length)
   const body = single ? first.preview || translateNow('inbox.noPreview') : translateNow('inbox.newResultsBody')
 
-  notify({ icon: 'inbox', kind: 'info', message: body, title })
+  // One result opens itself; several open the list.
+  const activate = single ? inboxResultPath(first) : INBOX_ROUTE
+
+  notify({
+    action: { label: translateNow('artifactCard.open'), onClick: () => requestRoute(activate) },
+    icon: 'inbox',
+    id: single ? inboxAlertId(first) : undefined,
+    kind: 'info',
+    message: body,
+    placement: 'bottom-right',
+    title
+  })
   // Global: a cron result belongs to no open chat. Fires only while Hermes is
-  // in the background; a click lands on the Inbox page via the activate path.
+  // in the background; a click takes the activate path.
   dispatchNativeNotification({
-    activate: INBOX_ROUTE,
+    activate,
     body,
     global: true,
     kind: 'inbox',
-    tag: single ? `inbox:${first.key}` : 'inbox',
+    tag: single ? inboxAlertId(first) : 'inbox',
     title
   })
 }
@@ -347,7 +401,7 @@ function commit(
   let unreadCount = response.unread_count ?? response.items.filter(item => item.unread).length
 
   const items = response.items.map(item => {
-    const key = JSON.stringify([connectionId, profile, item.session_id])
+    const key = rowKey({ connectionId, profile, session_id: item.session_id })
     const written = pendingWrites.get(key)
     const unread = written?.unread ?? item.unread
 
@@ -531,7 +585,19 @@ function beginWrite(item: InboxRow, read: boolean): null | ReadWrite {
   const { connectionId, profile, key } = item
   const page = pages.get(profile)
 
-  if (!scope || !isLive(scope) || !page || !paintUnread(page, key, !read)) {
+  const send = async () => {
+    await requestGatewayForAgent<InboxReadResponse>(connectionId, profile, 'inbox.read', {
+      read,
+      session_id: item.session_id
+    })
+  }
+
+  // An alert can open a result of an agent this window does not show: there is no list to paint.
+  if (scope?.connectionId !== connectionId || !scope.profiles.includes(profile)) {
+    return { item, send, undo: () => true }
+  }
+
+  if (!isLive(scope) || !page || !paintUnread(page, key, !read)) {
     return null
   }
 
@@ -540,12 +606,7 @@ function beginWrite(item: InboxRow, read: boolean): null | ReadWrite {
 
   return {
     item,
-    send: async () => {
-      await requestGatewayForAgent<InboxReadResponse>(connectionId, profile, 'inbox.read', {
-        read,
-        session_id: item.session_id
-      })
-    },
+    send,
     undo: () => {
       const current = pages.get(profile)
 

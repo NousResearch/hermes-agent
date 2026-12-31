@@ -35,4 +35,6 @@ export interface InboxCopy {
   /** Alert title when several results landed at once. */
   newResultsTitle: (count: number) => string
   newResultsBody: string
+  /** An alert's result was deleted before the alert was clicked. */
+  resultGone: string
 }

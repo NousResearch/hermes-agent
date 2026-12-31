@@ -25,5 +25,6 @@ export const frInbox: InboxCopy = {
   markReadFailed: 'Impossible de marquer le résultat comme lu',
   markAllReadFailed: 'Impossible de marquer tous les résultats comme lus',
   newResultsTitle: (count: number) => `${count} nouveaux résultats de tâches planifiées`,
-  newResultsBody: 'Ouvrez la boîte de réception pour les lire.'
+  newResultsBody: 'Ouvrez la boîte de réception pour les lire.',
+  resultGone: "Ce résultat n'est plus dans la boîte de réception."
 }

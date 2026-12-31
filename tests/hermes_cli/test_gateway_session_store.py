@@ -475,7 +475,7 @@ def test_new_session_after_detach_does_not_repeat_launch_prompt(store, monkeypat
     monkeypatch.setenv(APPEND_PROMPT_ENV, "first session only")
     monkeypatch.setenv("HERMES_EPHEMERAL_SYSTEM_PROMPT", "every session")
     db, client = store
-    db._create_contract = {"parameters": ["client_env"]}
+    monkeypatch.setattr(db, "_session_create_contract", lambda: {"parameters": ["client_env"]})
     db._capabilities = ("append-system-prompt-v1",)
     host = cli()
     host._session_db = db
@@ -489,6 +489,32 @@ def test_new_session_after_detach_does_not_repeat_launch_prompt(store, monkeypat
     assert first[APPEND_PROMPT_ENV] == "first session only"
     assert APPEND_PROMPT_ENV not in replacement
     assert replacement["HERMES_EPHEMERAL_SYSTEM_PROMPT"] == "every session"
+
+
+@pytest.mark.parametrize("refused_first", [True, False])
+def test_launch_prompt_is_refused_when_the_restarted_gateway_is_older(store, monkeypatch, refused_first):
+    """The create reaches an older successor, re-sent after a refusal or by the reconnecting socket itself."""
+    from hermes_cli.gateway_owner_restart import through_owner_restart
+    from hermes_cli.main_launch_env import APPEND_PROMPT_ENV
+
+    monkeypatch.setenv(APPEND_PROMPT_ENV, "launch only")
+    db, client = store
+    answer, creates = client.rpc, []
+
+    async def rpc(method, **params):
+        if method == "runtime.describe":
+            return {"session_create": {"sources": ["cli"], "parameters": ["client_env"]},
+                    "capabilities": [] if creates else ["append-system-prompt-v1"]}
+        if method == "session.create":
+            creates.append(params)
+            if refused_first and len(creates) == 1:
+                raise GatewayRPCError("runtime_draining", 4001, {"reason": "runtime_draining"})
+        return await answer(method, **params)
+    client.rpc = rpc
+
+    with pytest.raises(GatewayClientError, match="--append-system-prompt"):
+        through_owner_restart(cli(), db, lambda: db.open_session(cli()))
+    assert db.current is None
 
 
 def test_new_session_id_is_a_fresh_gateway_session(store, monkeypatch):

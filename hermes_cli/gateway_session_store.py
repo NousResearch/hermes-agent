@@ -237,6 +237,11 @@ class GatewaySessionStore:
             if prepared is not None:
                 prepared["params"] = params
         snapshot = self._call("session.create", abandon, **params)
+        if "HERMES_APPEND_SYSTEM_PROMPT" in (params.get("client_env") or {}):
+            # A restart in between may have handed the request to an older gateway, which drops the text
+            # without a word: ask the one that answered, which refuses here when it lacks the capability.
+            self._create_contract = None
+            self.client_env(initial=True)
         warning = (snapshot.get("info") or {}).get("config_warning")
         if warning:
             print(f"Warning: {warning}", file=sys.stderr)

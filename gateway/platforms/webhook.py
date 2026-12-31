@@ -50,6 +50,7 @@ from gateway.platforms.webhook_batch import (
     CronEventBatcher, handle_batch_control, queue_cron_event, run_cron_batch, validate_batch_config)
 from gateway.platforms.webhook_coalesce import WebhookCoalescer, validate_coalesce_config
 from gateway.platforms.webhook_filters import DEFAULT_SCRIPT_TIMEOUT_SECONDS, WebhookRouteProcessor
+from gateway.platforms.webhook_groups import DEFAULT_ACTION as _GROUP_DEFAULT_ACTION, MessageGroups, validate_group_config
 from gateway.platforms.webhook_mcp_events import (
     handle_mcp_event_control, mcp_event_delivery_id, render_mcp_event_prompt)
 from gateway.response_filters import is_autonomous_silence_response
@@ -301,6 +302,8 @@ class WebhookAdapter(BasePlatformAdapter):
         self._coalescer = WebhookCoalescer(dispatch=self._spawn_agent_run, render=self._render_prompt)
         # Opt-in queue of distinct events for one cron job run (cron_job route ``batch`` block).
         self._batcher = CronEventBatcher(run=lambda key, events: run_cron_batch(self, key, events), clock=time.time)
+        # Opt-in per-route threading of related deliver_only messages (route ``group`` block).
+        self._message_groups = MessageGroups()
 
     @property
     def token(self):
@@ -336,6 +339,7 @@ class WebhookAdapter(BasePlatformAdapter):
                                  f"an existing cron job (which handles its own delivery).")
         validate_coalesce_config(name, route)
         validate_batch_config(name, route)
+        validate_group_config(name, route)
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
         self._reload_dynamic_routes()
@@ -558,6 +562,7 @@ class WebhookAdapter(BasePlatformAdapter):
             # Hot-reloaded from the request handler: a malformed block must skip the route, not 500 the request.
             validate_coalesce_config(name, route)
             validate_batch_config(name, route)
+            validate_group_config(name, route)
         except ValueError as e:
             logger.warning("[webhook] Dynamic route '%s' skipped: %s", name, e)
             return False
@@ -714,6 +719,10 @@ class WebhookAdapter(BasePlatformAdapter):
                     "deliver_extra": self._render_delivery_extra(route_config.get("deliver_extra", {}), payload),
                     "route": route_name,
                     "mirror": route_config.get("mirror_to_session") is True}
+        if isinstance(group := route_config.get("group"), dict):
+            # Same key resolution as coalescing; an unresolved key posts ungrouped, never into a shared group.
+            if key := self._coalescer.group_key(route_name, group["key"], payload, event_type):
+                delivery["group"] = {"key": key, "action": group.get("action", _GROUP_DEFAULT_ACTION)}
         logger.info("[webhook] direct-deliver event=%s route=%s target=%s msg_len=%d delivery=%s", event_type,
                     route_name, delivery["deliver"], len(prompt), delivery_id)
         failed = {"status": "error", "error": "Delivery failed", "delivery_id": delivery_id}
@@ -1274,7 +1283,13 @@ class WebhookAdapter(BasePlatformAdapter):
             # satellite rides the primary's bot only to chats routed to it (#147602).
             if not self.gateway_runner._shared_bot_target_allowed(target_platform, profile, chat_id, thread_id):
                 return SendResult(success=False, error=f"{platform_name}:{chat_id} is not routed to profile {profile}")
-            result = await adapter.send(chat_id, content, metadata={"thread_id": thread_id} if thread_id else None)
+            metadata = {"thread_id": thread_id} if thread_id else None
+            if group := delivery.get("group"):
+                result = await self._message_groups.deliver(
+                    adapter, str(chat_id), content, metadata=metadata, action=group["action"],
+                    group_key=f"{platform_name}|{chat_id}|{thread_id or ''}|{group['key']}")
+            else:
+                result = await adapter.send(chat_id, content, metadata=metadata)
             if result.success:
                 self._mirror_delivery(platform_name, str(chat_id), content, delivery, thread_id)
             return result

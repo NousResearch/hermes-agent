@@ -14,6 +14,7 @@ Covers:
 
 import asyncio
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -24,6 +25,7 @@ from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import SendResult
 from gateway.platforms.event import MessageEvent
 from gateway.platforms.webhook import WebhookAdapter, _INSECURE_NO_AUTH
+from gateway.platforms.webhook_groups import MessageGroups
 
 
 # ---------------------------------------------------------------------------
@@ -159,5 +161,54 @@ class TestDeliverOnlyStatusCodes:
 
 
 # ===================================================================
-# Security + reliability invariants still hold
+# group: related deliveries share one chat message
 # ===================================================================
+
+@pytest.mark.asyncio
+async def test_grouped_delivery_restarts_the_group_when_its_root_cannot_be_edited():
+    """A root the platform no longer edits (deleted, too old) starts a new group instead of failing
+    the delivery; an event whose key does not resolve posts ungrouped, never into a shared group."""
+    routes = {"incidents": {"secret": _INSECURE_NO_AUTH, "deliver": "telegram", "deliver_only": True,
+                            "deliver_extra": {"chat_id": "7"}, "prompt": "{incident.status}",
+                            "group": {"key": "incident.id", "action": "update_message"}}}
+    adapter = _make_adapter(routes)
+    target = _wire_mock_target(adapter)
+    ids = iter(range(100, 200))
+    target.send = AsyncMock(side_effect=lambda *a, **k: SendResult(success=True, message_id=str(next(ids))))
+    target.edit_message = AsyncMock(side_effect=[SendResult(success=False, error="message can't be edited"),
+                                                 SendResult(success=True, message_id="101")])
+    async with TestClient(TestServer(_create_app(adapter))) as cli:
+        for n, incident in enumerate(({"id": 1, "status": "triggered"}, {"id": 1, "status": "acked"},
+                                      {"id": 1, "status": "resolved"}, {"status": "no id"})):
+            resp = await cli.post("/webhooks/incidents", json={"incident": incident},
+                                  headers={"X-GitHub-Delivery": f"d{n}"})
+            assert resp.status == 200
+    assert [c.args[1] for c in target.send.await_args_list] == ["triggered", "acked", "no id"]
+    assert [c.args[1:3] for c in target.edit_message.await_args_list] == [("100", "acked"), ("101", "resolved")]
+
+
+@pytest.mark.asyncio
+async def test_incidents_firing_together_each_keep_their_own_message(tmp_path, monkeypatch):
+    """Every incident's update edits its own first message, in the Discord thread that message was posted to."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    names = [f"i{n}" for n in range(8)]
+    groups, posted, edits, all_posted = MessageGroups(), [], [], asyncio.Event()
+
+    async def send(chat_id, content, reply_to=None, metadata=None):
+        posted.append(content)
+        if len(posted) == len(names):
+            all_posted.set()
+        await asyncio.wait_for(all_posted.wait(), timeout=10)
+        return SendResult(success=True, message_id=f"root-{content.split()[0]}")
+
+    async def edit_message(chat_id, message_id, content, *, finalize=False):
+        edits.append((chat_id, message_id, content))
+        return SendResult(success=True, message_id=message_id)
+
+    target = SimpleNamespace(platform=Platform.DISCORD, send=send, edit_message=edit_message)
+    for status in ("triggered", "resolved"):
+        await asyncio.gather(*(groups.deliver(
+            target, "parent", f"{name} {status}", group_key=name, action="update_message",
+            metadata={"thread_id": "thread"}) for name in names))
+    assert sorted(posted) == [f"{name} triggered" for name in names]
+    assert sorted(edits) == [("thread", f"root-{name}", f"{name} resolved") for name in names]

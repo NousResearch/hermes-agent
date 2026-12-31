@@ -49,7 +49,7 @@ description: "通过 OpenStreetMap/OSRM 进行地理编码、POI、路线、时�
 
 ## 前置条件
 
-Python 3.8+（仅标准库，无需 pip 安装）。
+Python 3.8+（仅标准库，无需 pip 安装）。如果可用的 Python 3 可执行文件是 `python` 而不是 `python3`，请将以下示例中的 `python3` 替换为 `python`。
 
 脚本路径：`${HERMES_HOME:-$HOME/.hermes}/skills/productivity/maps/scripts/maps_client.py`
 

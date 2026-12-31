@@ -52,7 +52,9 @@ functionality is covered by the `nearby` command below, with the same
 
 ## Prerequisites
 
-Python 3.8+ (stdlib only — no pip installs needed).
+Python 3.8+ (stdlib only — no pip installs needed). On hosts where the available
+Python 3 executable is `python` rather than `python3`, substitute `python` for
+`python3` in the examples below.
 
 Script path: `${HERMES_HOME:-$HOME/.hermes}/skills/productivity/maps/scripts/maps_client.py`
 

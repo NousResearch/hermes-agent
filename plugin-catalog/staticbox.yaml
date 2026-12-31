@@ -1,25 +1,31 @@
 name: staticbox
 title: StaticBox
 repo: https://github.com/staticbox-co/staticbox
-sha: "c3a03a28a51240a70c7b17fabec57bcdc7b5893a"
+sha: "9cce5fcc9e2cd56be884f2984d416a40967ae8f8"
 subdir: integrations/hermes
 description: >-
-  Check a deployment in hosted Chrome and list the same tabs from a later Hermes
-  session. The check reports page status, console errors, broken images and layout
-  overflow. Sends the Hermes-scoped STATICBOX_API_KEY as a bearer token to
-  staticbox.co. Browser requests run in StaticBox. The plugin starts no local
+  Run Hermes' built-in browser tools in your own always-on Chrome. Tabs, cookies
+  and sign-ins stay for the next session, and a private link lets you watch or take
+  over, for example to sign in to a site. Registers one browser provider (select it
+  with `browser.cloud_provider: staticbox`) and three tools: hand the browser to a
+  person, check a page, list the open tabs. Sends the Hermes-scoped
+  STATICBOX_API_KEY only to staticbox.co, as a bearer token and in the wss
+  connection address. Pages load in StaticBox. The plugin starts no local
   processes, accesses no files and sends no telemetry. StaticBox is free for seven
-  days, then costs $5 per month if the user keeps the box.
+  days without a card, then costs $5 per month if the user keeps the browser.
 maintainer: staticbox-co
 tier: community
 category: web
-docs_url: https://github.com/staticbox-co/staticbox/tree/c3a03a28a51240a70c7b17fabec57bcdc7b5893a/integrations/hermes
+docs_url: https://github.com/staticbox-co/staticbox/tree/9cce5fcc9e2cd56be884f2984d416a40967ae8f8/integrations/hermes
 requires_hermes: ">=1.0.0"
-version: "0.1.0"
+version: "0.2.0"
+known_issues:
+  - "If StaticBox cannot start a session, for example after the free time ends, Hermes uses a local browser. Ask Hermes to list the StaticBox tabs to see the reason."
 capabilities:
   provides_tools:
     - staticbox_check_page
     - staticbox_list_tabs
+    - staticbox_hand_over
   provides_hooks: []
   provides_middleware: []
   requires_env:

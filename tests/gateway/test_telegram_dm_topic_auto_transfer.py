@@ -118,6 +118,42 @@ async def test_default_root_dm_keeps_lobby_recovery_to_last_bound_topic(tmp_path
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("root_topic", ["111", "Research"], ids=["thread-id", "dm-topics-name"])
+async def test_dm_root_topic_answers_root_dm_in_the_fixed_topic(tmp_path, monkeypatch, root_topic):
+    """``dm_root_topic`` set: the root-DM turn runs in that topic (not the last bound "222"), with the
+    topic's skill and channel prompt, and the reply lands there."""
+    extra = {"dm_root_topic": root_topic,
+             "dm_topics": [{"chat_id": 208214988, "topics": [{"name": "Research", "thread_id": 111,
+                                                              "skill": "arxiv"}]}],
+             "channel_prompts": {"111": "research prompt"}}
+    _runner, adapter, db, runs = _rig(tmp_path, monkeypatch, extra=extra)
+    adapter._dm_topics["208214988:Research"] = 111
+    adapter._dm_topics_config = extra["dm_topics"]
+
+    event = await _deliver_root_dm(adapter)
+
+    adapter._bot.create_forum_topic.assert_not_awaited()
+    assert event.source.thread_id == "111"
+    assert (event.auto_skill, event.channel_prompt) == ("arxiv", "research prompt")
+    assert len(runs) == 1
+    (reply,) = _reply_calls(adapter)
+    assert reply.kwargs.get("message_thread_id") == 111
+    db.close()
+
+
+@pytest.mark.asyncio
+async def test_dm_root_topic_naming_an_uncreated_topic_keeps_lobby_recovery(tmp_path, monkeypatch):
+    """A ``dm_root_topic`` name with no thread id yet must not strand the message: default recovery."""
+    extra = {"dm_root_topic": "Research", "dm_topics": [{"chat_id": 208214988, "topics": [{"name": "Research"}]}]}
+    _runner, adapter, db, _runs = _rig(tmp_path, monkeypatch, extra=extra)
+
+    event = await _deliver_root_dm(adapter)
+
+    assert event.source.thread_id == "222"
+    db.close()
+
+
+@pytest.mark.asyncio
 async def test_opt_in_root_dm_opens_new_topic_and_reply_lands_there(tmp_path, monkeypatch):
     _runner, adapter, db, runs = _rig(tmp_path, monkeypatch, extra={"dm_topic_auto_transfer": True})
 

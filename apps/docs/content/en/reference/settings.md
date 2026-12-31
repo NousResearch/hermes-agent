@@ -1266,6 +1266,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `telegram.allowed_chats` | empty |  |  | [Telegram](../user-guide/messaging/telegram.md) |
 | `telegram.channel_prompts` | empty |  |  | [Telegram](../user-guide/messaging/telegram.md) |
 | `telegram.extra.allow_cjk_rich_messages` | `false` |  |  | [Advanced settings](./advanced-settings.md) |
+| `telegram.extra.dm_root_topic` | empty |  |  | [Telegram](../user-guide/messaging/telegram.md) |
 | `telegram.extra.dm_topic_auto_transfer` | `false` |  |  | [Telegram](../user-guide/messaging/telegram.md) |
 | `telegram.extra.plain_drafts` | `false` |  |  | [Telegram](../user-guide/messaging/telegram.md) |
 | `telegram.extra.rich_drafts` | `false` |  |  | [Advanced settings](./advanced-settings.md) |

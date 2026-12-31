@@ -1023,6 +1023,18 @@ Every topic gets its own conversation history, model state, tool execution, and 
 
 Some Telegram clients deliver a message typed in the root DM (General / **All Messages**) without a `message_thread_id`. By default Hermes treats such a message as a continuation and answers it in your **most recently active topic** (lobby recovery).
 
+To answer every root-DM message in one fixed topic instead, set `dm_root_topic` to that topic's thread id or to the name of a topic declared in `dm_topics`:
+
+```yaml
+gateway:
+  platforms:
+    telegram:
+      extra:
+        dm_root_topic: "Chief of staff"   # or a thread id such as 5757; default: unset
+```
+
+The message then runs in that topic's session, with its skill and channel prompt, and the reply lands there. A name only works once the topic has been created (its `thread_id` is in `dm_topics`); until then Hermes keeps the default behaviour. `dm_topic_auto_transfer` takes precedence when both are set. The top-level `telegram.extra.dm_root_topic` key works too.
+
 To get a fresh session for every root-DM message instead, turn on `dm_topic_auto_transfer`:
 
 ```yaml
@@ -1086,7 +1098,7 @@ Shows the current topic's binding: session title, session ID, and hints for `/ne
 - Topics declared in `extra.dm_topics` are **never auto-renamed** — the operator-chosen name is preserved even when multi-session mode is enabled
 - Set `extra.disable_topic_auto_rename: true` to turn off auto-rename for **all** topics in the chat (ad-hoc topics created via Threaded Mode included)
 - The General (pinned top) topic in a forum-enabled DM is treated as the root lobby, regardless of whether Telegram delivers its messages with `message_thread_id=1` or with no thread_id
-- A root-lobby message is routed to the user's most recently bound topic; with `extra.dm_topic_auto_transfer: true` it instead opens a new topic via `createForumTopic` (falling back to the most recent topic if that call fails)
+- A root-lobby message is routed to the user's most recently bound topic (or to `extra.dm_root_topic` when set); with `extra.dm_topic_auto_transfer: true` it instead opens a new topic via `createForumTopic` (falling back to the most recent topic if that call fails)
 - Root-lobby reminders are rate-limited to one message per 30 seconds per **(agent, chat)** — a user who forgets topic mode is on and types ten prompts in the root won't get ten replies, and two multiplexed agents sharing a chat id do not suppress each other's reminders
 - BotFather setup screenshots are rate-limited to one send per 5 minutes per **(agent, chat)** — repeated `/topic` attempts while Threads Settings are still disabled won't re-upload the same image
 - `/bg <prompt>` started inside a topic delivers its result back to the same topic; background sessions don't trigger auto-rename of the owning topic

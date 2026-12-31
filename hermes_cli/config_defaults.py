@@ -1541,7 +1541,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
             # CJK stays on legacy MarkdownV2 (Telegram Desktop/macOS garbles rich CJK, #47653);
             # set True on an unaffected client to get native rich tables for CJK.
             "allow_cjk_rich_messages": False,
-            "dm_topic_auto_transfer": False,  # /topic mode: root-DM message opens a fresh topic
+            "dm_topic_auto_transfer": False, "dm_root_topic": "",  # /topic root DM: new topic / fixed topic id or name
         },
     },
 

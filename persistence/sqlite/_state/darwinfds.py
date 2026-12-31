@@ -48,6 +48,10 @@ _DARWIN_LIBPROC = None
 _DARWIN_FD_SCAN_TIMEOUT_SECONDS = 5.0
 _DARWIN_FD_SCAN_RETRY_DELAY_SECONDS = 1.0
 
+# Bound once: the walk is started under the scan's lock, so it has to run on a thread of its own. A test
+# that swaps ``threading.Thread`` for one that runs inline would otherwise block on that lock for good.
+_WalkThread = threading.Thread
+
 
 class _ScanRequest:
     """One caller's watched sidecar paths and, once a walk ends for it, the holders found for them."""
@@ -75,7 +79,7 @@ class _ScanPass:
         self.expired = False  # this walk ran past the budget
         self.skip_logged = False  # the first caller skipped because of this walk has warned
         self.done = threading.Event()
-        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread = _WalkThread(target=self._run, daemon=True)
 
     def _run(self) -> None:
         error: Optional[BaseException] = None

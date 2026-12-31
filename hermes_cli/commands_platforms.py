@@ -417,7 +417,7 @@ _SLACK_RESERVED_COMMANDS = frozenset({
 # rather than a recurring interactive surface (context, loop, save, approvals). Keep TIGHT — the
 # parity test reads this set. Aliases are never pinned ahead of canonicals.
 _SLACK_VIA_HERMES_ONLY = frozenset({
-    "billing", "moa", "debug", "init", "version", "diff", "update",
+    "billing", "moa", "debug", "init", "implement", "version", "diff", "update",
     "refine", "review", "pause", "whoami", "platforms", "insights", "login",
     "title", "compress", "rollback", "profile", "sethome", "personality", "footer", "yolo",
     "reasoning", "fast", "voice", "busy", "bundles", "learn", "suggestions", "blueprint",

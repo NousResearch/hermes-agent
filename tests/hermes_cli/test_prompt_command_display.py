@@ -1,10 +1,11 @@
-"""A /plan, /learn, /init or /blueprint turn shows the command the user typed, never the prompt it sent (#175929)."""
+"""A /plan, /implement, /learn, /init or /blueprint turn shows the command the user typed, never the prompt it sent (#175929)."""
 
 from types import MethodType
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from agent.implement_prompt import build_implement_prompt
 from agent.learn_prompt import build_learn_prompt
 from agent.plan_prompt import build_plan_prompt
 from gateway.platforms.event import MessageEvent
@@ -19,6 +20,8 @@ _ATTACHED = "\n\n--- Attached Context ---\n\nfile body"
 _TURNS = {
     "/plan add a cache\n\nto the image loader": build_plan_prompt("add a cache\n\nto the image loader"),
     "/plan": build_plan_prompt(""),
+    "/implement oauth": build_implement_prompt("oauth"),
+    "/implement": build_implement_prompt(""),
     "/learn how we deploy the docs": build_learn_prompt("how we deploy the docs") + _ATTACHED,
     "/learn": build_learn_prompt(""),
     "/init keep it short": build_init_prompt("/repo", existing_file="# Repo\nrules", extra="keep it short") + _ATTACHED,
@@ -51,18 +54,19 @@ def test_every_transcript_shows_the_typed_command(typed):
 
 def test_regenerating_a_command_turn_sends_its_prompt_again():
     """A rewind hands back what the transcript shows; the model must still get the prompt."""
-    for typed in ("/plan add a cache", "@file:notes.md\n\n/plan from my notes", "/learn how we deploy", "/init keep it short", "/blueprint morning-brief"):
+    for typed in ("/plan add a cache", "@file:notes.md\n\n/plan from my notes", "/learn how we deploy", "/implement oauth", "/init keep it short", "/blueprint morning-brief"):
         prompt = server._expand_skill_invocation_for_replay(typed, "")
         assert prompt != typed
         assert server._skill_scaffold_projection(prompt) == typed
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("command", ["plan", "learn", "init", "blueprint"])
+@pytest.mark.parametrize("command", ["plan", "implement", "learn", "init", "blueprint"])
 async def test_a_command_behind_a_file_keeps_the_file(command):
     """Regenerate and Edit send ``@file:… /plan …``; the gateway's prompt must still carry the file."""
     runner = MagicMock(_send_command_ack=AsyncMock(), _handle_blueprint_command=AsyncMock(
         return_value=handle_blueprint_command("morning-brief")))
+    runner._hm_quick_command = lambda name: (name, None)
     runner._hm_rewrite_turn_to_prompt = MethodType(GatewayInboundMixin._hm_rewrite_turn_to_prompt, runner)
     event = MessageEvent(text=f"@file:notes.md\n\n/{command} morning-brief")
     await getattr(GatewayInboundMixin, f"_hm_cmd_{command}")(runner, event, None, "key")

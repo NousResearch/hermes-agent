@@ -301,13 +301,14 @@ def _skill_scaffold_projection(content_text: str) -> str:
 
 
 def _replayed_builtin_prompt(head: str, arg: str, session_key: str) -> str | None:
-    """The prompt a built-in ``/plan``, ``/learn``, ``/init`` or ``/blueprint`` sends, None for any other command."""
+    """The prompt a built-in ``/plan``, ``/implement``, ``/learn``, ``/init`` or ``/blueprint`` sends, None for any other command."""
+    from agent.implement_prompt import build_implement_prompt
     from agent.learn_prompt import build_learn_prompt
     from agent.plan_prompt import build_plan_prompt
     from hermes_cli.blueprint_cmd import handle_blueprint_command
     from hermes_cli.init_command import build_init_prompt_for_cwd
 
-    build = {"/plan": build_plan_prompt, "/learn": build_learn_prompt,
+    build = {"/plan": build_plan_prompt, "/implement": build_implement_prompt, "/learn": build_learn_prompt,
              "/init": lambda notes: build_init_prompt_for_cwd(extra=notes, session_key=session_key),
              # The name alone: slot values would create the job instead of asking for them.
              "/blueprint": lambda args: handle_blueprint_command(args.partition(" ")[0]).agent_seed}.get(head)

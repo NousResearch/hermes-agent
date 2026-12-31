@@ -36,6 +36,7 @@
   "/help": true,
   "/history": false,
   "/image": false,
+  "/implement": true,
   "/init": true,
   "/insights": true,
   "/journey": false,

@@ -1,7 +1,10 @@
-"""``/moa``: run one prompt through the default Mixture-of-Agents preset, then restore the prior model.
+"""Commands that turn themselves into one agent turn: ``/implement`` and ``/moa``.
 
-LOCAL sessions (Desktop, Ink TUI, ACP, ``chat -q``) run their frozen launch route, so the preset is bound
-to the admitted turn's execution; every other platform takes the one-shot session override.
+``/implement`` rewrites the turn to its prompt, like ``/plan`` in ``gateway/run_inbound.py``.
+
+``/moa`` runs one prompt through the default Mixture-of-Agents preset, then restores the prior model. LOCAL
+sessions (Desktop, Ink TUI, ACP, ``chat -q``) run their frozen launch route, so the preset is bound to the
+admitted turn's execution; every other platform takes the one-shot session override.
 """
 
 from __future__ import annotations
@@ -14,6 +17,16 @@ logger = logging.getLogger("gateway.run")
 
 
 class GatewayInboundMoaMixin:
+    async def _hm_cmd_implement(self, event, source, _quick_key):
+        from agent.implement_prompt import build_implement_prompt
+
+        if self._hm_quick_command("implement")[1] is not None:  # ty: ignore[missing-attribute]  # GatewayInboundHooksMixin
+            return False, None  # the user's own quick command runs next; no plan starts, so no ack
+        plan = event.get_command_args().strip()
+        _ack = t("gateway.implement.ack_plan", plan=plan) if plan else t("gateway.implement.ack_locate")
+        return await self._hm_rewrite_turn_to_prompt(  # ty: ignore[missing-attribute]  # GatewayInboundMixin
+            event, source, "implement", _ack, lambda: build_implement_prompt(plan))
+
     async def _hm_cmd_moa(self, event, source, _quick_key):
         # /moa is one-shot sugar only: run a single prompt through the default MoA preset, then
         # restore the prior model. To *switch* to a MoA preset for the session, pick it from the

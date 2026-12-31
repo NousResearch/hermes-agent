@@ -43,7 +43,7 @@ _HANDLER_CONTROLS = frozenset({'goal', 'loop', 'review', 'refine', 'debug', 'cur
                                'login', 'autoprune', 'pause'})
 # Idle-path commands the messaging gateway answers by rewriting the turn (``_hm_cmd_<name>``,
 # gateway/run_inbound.py): the rewritten text is returned as the client's ``send`` directive.
-_PROMPT_COMMANDS = frozenset({'plan', 'learn', 'init', 'moa', 'blueprint'})
+_PROMPT_COMMANDS = frozenset({'plan', 'implement', 'learn', 'init', 'moa', 'blueprint'})
 # Per-session settings: the messaging handler itself, made session-correct for a local session
 # (gateway/session_setting_commands.py). Admission-fenced like any control.
 _SETTING_COMMANDS = frozenset({'reasoning', 'voice', 'approvals', 'footer', 'busy', 'verbose',

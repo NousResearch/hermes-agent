@@ -1,9 +1,9 @@
 """What the user typed, read back from the prompt a built-in command sent in its place.
 
-``/plan``, ``/learn``, ``/init`` and ``/blueprint`` submit a prompt written for the model, and that prompt is
-the stored user row. Transcripts, titles and previews show the command instead. The markers below are the
-builders' own words (``agent/plan_prompt.py``, ``agent/learn_prompt.py``, ``hermes_cli/init_command.py``,
-``hermes_cli/blueprint_cmd.py``). Chats keep the prompt they were sent with, so a reworded builder needs its
+``/plan``, ``/implement``, ``/learn``, ``/init`` and ``/blueprint`` submit a prompt written for the model, and
+that prompt is the stored user row. Transcripts, titles and previews show the command instead. The markers below
+are the builders' own words (``agent/plan_prompt.py``, ``agent/implement_prompt.py``, ``agent/learn_prompt.py``,
+``hermes_cli/init_command.py``, ``hermes_cli/blueprint_cmd.py``). Chats keep the prompt they were sent with, so a reworded builder needs its
 new marker here beside the old one.
 """
 
@@ -14,6 +14,7 @@ from typing import Optional
 
 # How each prompt opens. Whitespace is loose: a preview flattens the newlines before it asks.
 _PLAN = re.compile(r"\[/plan — plan mode\]\s+For this turn, you are in PLAN MODE")
+_IMPLEMENT = re.compile(r"\[/implement — implement mode\]\s+For this turn, you are in IMPLEMENT MODE")
 _LEARN = re.compile(r"\[/learn\] The user wants you to learn a reusable skill from")
 _INIT = re.compile(r"\[/init\] The user wants you to (?:generate an|UPDATE the existing) AGENTS\.md")
 _BLUEPRINT = re.compile(r"Set up the '[^\n]*' automation for me \(automation blueprint '([^'\n]+)'\)\. [^\n]*\s+"
@@ -21,6 +22,8 @@ _BLUEPRINT = re.compile(r"Set up the '[^\n]*' automation for me \(automation blu
 
 _PLAN_TASK = "\nTask to plan:\n"
 _PLAN_TASK_END = "\n\nWrite the plan for an implementer with zero context"
+_IMPLEMENT_PLAN = "\nPlan to implement:\n"
+_IMPLEMENT_PLAN_END = "\n\nFirst settle which plan to implement."
 _LEARN_REQUEST = "\n\nTHE REQUEST:\n"
 _LEARN_REQUEST_END = "\n\nThe request is open-ended and may mix two kinds of content"
 # Stands in for the request of a bare ``/learn``.
@@ -58,6 +61,8 @@ def typed_prompt_command(content: str) -> Optional[str]:
         command, typed = "/blueprint", blueprint.group(1)
     elif _PLAN.match(prompt):
         command, typed = "/plan", _between(prompt, _PLAN_TASK, _PLAN_TASK_END)
+    elif _IMPLEMENT.match(prompt):
+        command, typed = "/implement", _between(prompt, _IMPLEMENT_PLAN, _IMPLEMENT_PLAN_END)
     elif _LEARN.match(prompt):
         command, typed = "/learn", _between(prompt, _LEARN_REQUEST, _LEARN_REQUEST_END)
         if typed.startswith(_LEARN_DEFAULT):

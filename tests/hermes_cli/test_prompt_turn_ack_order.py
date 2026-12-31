@@ -12,6 +12,7 @@ import pytest
 
 @pytest.mark.parametrize(("handler", "arg", "needle"), [
     ("_handle_plan_command", "/plan a tiny plan", "a tiny plan"),
+    ("_handle_implement_command", "/implement oauth", "oauth"),
     ("_handle_learn_command", "/learn the deploy flow", None),
     ("_handle_init_command", "/init", None),
 ])

@@ -1140,7 +1140,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         """Persist <subsystem>.write_approval to config (for /memory|/skills approval)."""
         return _save(f"{subsystem}.write_approval", bool(enabled))
 
-    # ---- prompt-queueing handlers: /learn, /plan, /init -----------------------------------
+    # ---- prompt-queueing handlers: /learn, /plan, /implement, /init ---------------------------
     def _queue_prompt_turn(self, msg: str, command: str, ack: str = "") -> None:
         """Inject ``msg`` onto the agent's input queue as the next normal user turn (the
         /learn, /plan, /init pattern: no engine, no model-tool footprint, prompt-cache safe). ``ack``
@@ -1166,6 +1166,13 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         from agent.plan_prompt import build_plan_prompt
         task = _command_arg(cmd)  # optional — empty infers the task from conversation context
         self._queue_prompt_turn(build_plan_prompt(task), "/plan", _t("plan.planning", task=_ellipsize(task, 80)) if task else _t("plan.from_conversation"))
+
+    def _handle_implement_command(self, cmd: str):
+        """Handle /implement: run a saved /plan file as the next turn. The live agent opens the file."""
+        from agent.implement_prompt import build_implement_prompt
+        plan = _command_arg(cmd)
+        self._queue_prompt_turn(build_implement_prompt(plan), "/implement",
+                                _t("implement.running", plan=plan) if plan else _t("implement.locating"))
 
     def _handle_init_command(self, cmd: str):
         """Handle /init — generate or update AGENTS.md from a project scan performed by the

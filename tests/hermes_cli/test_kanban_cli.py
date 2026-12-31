@@ -426,3 +426,25 @@ def test_schedule_bogus_until_exits_nonzero(kanban_home, capsys):
     assert "unparseable until" in capsys.readouterr().err
     with kbc.connect() as conn:
         assert kb.get_task(conn, tid).status == "ready"
+
+
+_TRIM_MARKER = "\n\n[trimmed to {n} chars by --max-len]"
+
+
+@pytest.mark.parametrize("max_len, expected", [
+    (5, "x" * 5),
+    (20, "x" * 20),
+    (36, "x" * 36),  # exactly the marker's length: no room for any text beside it
+    (37, "x" + _TRIM_MARKER.format(n=37)),
+    (60, "x" * 24 + _TRIM_MARKER.format(n=60)),
+])
+def test_comment_max_len_caps_stored_body(kanban_home, max_len, expected):
+    """``comment --max-len N`` stores at most N characters: text plus the trim marker when the
+    marker fits, else a plain cut, never the marker alone."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="t")
+    kc.run_slash(f"comment {tid} {'x' * 200} --max-len {max_len}")
+    with kbc.connect() as conn:
+        stored = kb.list_comments(conn, tid)[-1].body
+    assert stored == expected
+    assert len(stored) == max_len

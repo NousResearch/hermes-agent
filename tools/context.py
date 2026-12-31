@@ -679,6 +679,18 @@ def tool_progress_payload(name: Optional[str], message: Optional[str], kwargs: d
             "percent": kwargs.get("percent"), "message": str(message) if message else None}
 
 
+def tool_output_risk_payload(name: Optional[str], kwargs: dict) -> Optional[dict]:
+    """The ``tool.output_risk`` wire payload (gateway event stream and the legacy TUI gateway), or
+    None when the callback carried no risk metadata. Findings only, never the raw tool output."""
+    metadata = kwargs.get("risk_metadata")
+    if not isinstance(metadata, dict):
+        return None
+    return {"tool_id": str(kwargs.get("tool_call_id") or ""), "name": str(name or ""),
+            "risk": str(metadata.get("risk") or "low"),
+            "findings": [str(item) for item in metadata.get("findings") or []],
+            "redacted": bool(metadata.get("redacted", False))}
+
+
 # --- Call identity ---
 
 class CallHookKwargs(TypedDict):

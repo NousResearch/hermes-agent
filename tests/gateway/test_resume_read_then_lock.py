@@ -66,7 +66,7 @@ async def test_resume_joins_on_first_read_during_ephemeral_progress_and_subagent
 
     def publish_ephemeral(_):
         for event_type in (
-            'tool.generating', 'tool.progress', 'agent.step', 'agent.print',
+            'tool.generating', 'tool.progress', 'tool.output_risk', 'agent.step', 'agent.print',
             'subagent.started', 'subagent.progress',
         ):
             stream.publish(ref.session_id, {'name': 'terminal'}, event_type=event_type)

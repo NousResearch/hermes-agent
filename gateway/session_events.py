@@ -26,6 +26,7 @@ RETRY = object()
 _EPHEMERAL_EVENT_TYPES = event_replay.STREAMING_EVENT_TYPES | frozenset({
     'tool.generating',
     'tool.progress',
+    'tool.output_risk',
     'agent.step',
     'agent.print',
     'reaction',

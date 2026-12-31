@@ -155,6 +155,23 @@ def test_progress_projects_reasoning_available_and_moa(monkeypatch, classic):
         EVENTS[kind].payload.model_validate(payload)
 
 
+def test_progress_forwards_tool_output_risk_to_local_viewers():
+    """#180096: the risk badge the TUI sidecar emits also reaches gateway-owned sessions (findings, never raw output)."""
+    from tui_gateway.contracts.registry import EVENTS
+    published = []
+    turn = _turn(Platform.LOCAL, published)
+    turn.progress_callback('tool.output_risk', 'web_extract', None, None, tool_call_id='t1',
+                           risk_metadata={'risk': 'high', 'findings': ['prompt_injection'], 'redacted': False})
+    turn.progress_callback('tool.output_risk', 'web_extract', None, None, tool_call_id='t2')
+    payload = {'tool_id': 't1', 'name': 'web_extract', 'risk': 'high', 'findings': ['prompt_injection'], 'redacted': False}
+    assert published == [('tool.output_risk', payload)]
+    EVENTS['tool.output_risk'].payload.model_validate(payload)
+    published.clear()
+    _turn(Platform.TELEGRAM, published).progress_callback(
+        'tool.output_risk', 'web_extract', None, None, tool_call_id='t1', risk_metadata={'risk': 'high', 'findings': []})
+    assert published == []
+
+
 def test_messaging_progress_never_publishes_reasoning():
     published = []
     turn = _turn(Platform.TELEGRAM, published, live=SimpleNamespace(tool_progress_mode=None, show_reasoning=True))

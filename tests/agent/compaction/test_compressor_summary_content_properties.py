@@ -57,6 +57,16 @@ _WORD = st.text(alphabet="abcdefghijklmnopqrstuvwxyz", min_size=3, max_size=9)
 _SENTENCE = st.lists(_WORD, min_size=1, max_size=12).map(" ".join)
 
 
+@pytest.fixture(autouse=True)
+def _skill_discovery_unavailable(monkeypatch):
+    """Plumbing tests: the fabricated skill names here exist in no catalog, so discovery is modelled as
+    unavailable (fail open keeps every name). Availability-controlled cases live in
+    tests/agent/compaction/test_conversation_compression_helpers.py."""
+    import agent.compaction.skills as _skills
+
+    monkeypatch.setattr(_skills, "_pruned_skill_availability", lambda: None)
+
+
 # ---- loopback provider wiring -------------------------------------------------------------------------------
 
 

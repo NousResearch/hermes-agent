@@ -9,10 +9,11 @@ verbatim user quotes, the session-history recovery footer, the session-log instr
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Optional
 
 from agent.compaction.anchors import (
     _LEAN_ANCHOR_HEADING,
@@ -30,6 +31,7 @@ from agent.compaction.assembly import (
 )
 from agent.compaction.stubs import (
     ELISION_MARKER_MAX_LEN,
+    _SKILL_PRUNED_MARKER_SPAN_RE,
     _dedupe_pruned_skill_markers,
     _extract_pruned_skill_names,
     _json_dict,
@@ -42,6 +44,72 @@ from session_rules import turns as _turns, voice_transcripts as _voice_transcrip
 from session_rules.turns import _content_text_for_contains
 
 Message = dict[str, Any]
+
+_logger = logging.getLogger(__name__)
+
+
+def _pruned_skill_availability() -> tuple[set[str], set[str]] | None:
+    """``(names, skill_md_paths)`` currently loadable via ``skill_view``. ``names`` are the catalog's
+    load names (``find_all_skills``; disabled skills are left out) plus the plugin registry's
+    qualified ``plugin:skill`` names; ``skill_md_paths`` are the located ``SKILL.md`` files in posix
+    form, so a path-form lookup (``03-fine-tuning/axolotl``) can be matched too. Both come from the
+    cached, read-only catalog; nothing is loaded or bumped here. ``None`` means discovery itself
+    failed — callers must fail open and keep every name (#131487)."""
+    try:
+        from tools.skills_tool import _skill_catalog, find_all_skills
+        local = {str(skill.get("name") or "") for skill in find_all_skills()}
+        skill_md_paths = {
+            str(skill["path"]).replace("\\", "/")
+            for skill in _skill_catalog(include_hidden=True) if skill.get("path")
+        }
+    except Exception:
+        _logger.debug("Skill discovery failed while validating pruned skill markers", exc_info=True)
+        return None
+    try:
+        from hermes_cli.plugins import discover_plugins, get_plugin_manager
+        discover_plugins()  # idempotent
+        local |= {str(meta.get("name") or "") for meta in get_plugin_manager().list_plugin_skill_metadata()}
+    except Exception:
+        # Plugin registry unavailable: qualified names fall back to the local ``ns/bare`` path form.
+        _logger.debug("Plugin skill listing failed while validating pruned skill markers", exc_info=True)
+    return local, skill_md_paths
+
+
+def _path_form_loadable(name: str, skill_md_paths: set[str]) -> bool:
+    """``skill_view`` also accepts a path: ``dir/name``, ``name.md`` or an absolute skill directory."""
+    posix = name.replace("\\", "/").rstrip("/")
+    return any(
+        p.endswith(f"/{posix}/SKILL.md") or p.endswith(f"/{posix}.md") or p.endswith(f"/{posix}")
+        or p == f"{posix}/SKILL.md" or p == f"{posix}.md" or p == posix
+        for p in skill_md_paths)
+
+
+def _loadable_skill_names(names: list[str]) -> list[str]:
+    """Subset of *names* ``skill_view`` can currently load, preserving lookup forms: a plain name
+    passes through catalog membership and a path (``dir/name``, ``name.md``) through the located
+    ``SKILL.md`` set; a qualified ``plugin:skill`` name passes when the registry lists it or when its
+    ``plugin/skill`` path form is a local skill. Names whose discovery failed are kept (fail open); a
+    confirmed missing name is dropped so compaction stops re-emitting a reload notice for a skill that
+    no longer exists (#131487). Disabled skills are absent from the catalog and so count as missing."""
+    if not names:
+        return []
+    snapshot = _pruned_skill_availability()
+    if snapshot is None:
+        return list(names)
+    available, skill_md_paths = snapshot
+    kept: list[str] = []
+    for name in names:
+        if name in available:
+            kept.append(name)
+        elif ":" in name:
+            bare = name.replace(":", "/", 1)
+            if bare in available or _path_form_loadable(bare, skill_md_paths):
+                kept.append(name)
+            # else: qualified name confirmed missing from both the registry and the local scan.
+        elif _path_form_loadable(name, skill_md_paths):
+            kept.append(name)
+        # else: plain name/path confirmed missing from the catalog.
+    return kept
 
 
 def _skill_view_calls(messages: list[Message]) -> Iterator[tuple[int, str, str]]:
@@ -107,12 +175,21 @@ def _collect_ghosted_skill_names(turns: list[Message]) -> list[str]:
 _PRUNED_SKILLS_SECTION_HEADING = "## Pruned Skills"
 
 
-def _reinject_pruned_skill_markers(summary: str, skill_names: list[str]) -> str:
+def _reinject_pruned_skill_markers(
+    summary: str, skill_names: list[str], valid_names: set[str] | None = None,
+) -> str:
     """Leave exactly one prune marker per skill: drop repeats (one stub per load of the same skill, or an
     echoed previous summary), then restore the markers the summarizer lost.
     Presence is checked against the canonical marker string; the appended block is plain body text (no
-    handoff prefix/scaffolding) and is redacted like all others."""
+    handoff prefix/scaffolding) and is redacted like all others. When *valid_names* is given (the
+    validated candidate set at a summary path), markers already present for names outside it are
+    dropped: an echoed marker for a skill that is no longer loadable must not survive (#131487)."""
     summary = _dedupe_pruned_skill_markers(summary)
+    if valid_names is not None:
+        # Markers already in the prose (echoed previous summary, generated text) are validated the same
+        # way as the newly collected names: a marker for a skill that is no longer loadable is dropped.
+        summary = _SKILL_PRUNED_MARKER_SPAN_RE.sub(
+            lambda m: m.group(0) if m.group(2) in valid_names else "", summary)
     missing = [_skill_pruned_marker(name) for name in skill_names if _skill_pruned_marker(name) not in summary]
     if not missing:
         return summary

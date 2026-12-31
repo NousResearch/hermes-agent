@@ -1,15 +1,33 @@
 ---
-name: git-as-memory
-description: Use Git refs as durable agent memory.
-version: 1.0.0
-author: femto (@femto)
-license: MIT
-platforms: [linux, macos, windows]
-metadata:
-  hermes:
-    tags: [memory, git, agents, workflow, audit]
-    related_skills: [hermes-agent, codex, claude-code]
+title: "Git As Memory — Use Git refs as durable agent memory"
+sidebar_label: "Git As Memory"
+description: "Use Git refs as durable agent memory"
 ---
+
+<!-- This page is auto-generated from the skill's SKILL.md by apps/docs/scripts/generate-skill-docs.py. Edit the source SKILL.md, not this page. -->
+
+# Git As Memory
+
+Use Git refs as durable agent memory.
+
+## Skill metadata
+
+| | |
+|---|---|
+| Source | Optional — install with `hermes skills install official/autonomous-ai-agents/git-as-memory` |
+| Path | `optional-skills/autonomous-ai-agents/git-as-memory` |
+| Version | `1.0.0` |
+| Author | femto (@femto) |
+| License | MIT |
+| Platforms | linux, macos, windows |
+| Tags | `memory`, `git`, `agents`, `workflow`, `audit` |
+| Related skills | [`hermes-agent`](../../bundled/autonomous-ai-agents/autonomous-ai-agents-hermes-agent.md), [`codex`](../../bundled/autonomous-ai-agents/autonomous-ai-agents-codex.md), [`claude-code`](../../bundled/autonomous-ai-agents/autonomous-ai-agents-claude-code.md) |
+
+## Reference: full SKILL.md
+
+:::info
+The following is the complete skill definition that Hermes loads when this skill is triggered. This is what the agent sees as instructions when the skill is active.
+:::
 
 # Git as Memory Skill
 
@@ -30,20 +48,22 @@ Do not use this skill for secrets, raw transcripts, noisy logs, one-off task det
 ## Prerequisites
 
 - Run commands through `terminal` from inside a Git repository or pass `--repo /path/to/repo`.
-- Prefer the `gam` command if it is installed.
-- If `gam` is missing, use one of the package entry points:
+- `git` must be on `PATH`. Either package below provides the `gam` command:
 
 ```bash
 npm install -g git-as-memory
 pip install git-as-memory
 ```
 
-Without a global install, use:
+The rest of this skill writes `gam`. If neither package is installed globally, pick one entry point and substitute it for `gam` in every command:
 
-```bash
-npx git-as-memory --help
-python -m git_as_memory.cli --help
-```
+| Entry point | Requirement | Example |
+| --- | --- | --- |
+| `gam` | either package installed | `gam list --repo .` |
+| `npx git-as-memory` | Node.js with `npx`; nothing installed | `npx git-as-memory list --repo .` |
+| `python -m git_as_memory.cli` | `pip install git-as-memory` in the active Python environment (for example a project venv) | `python -m git_as_memory.cli list --repo .` |
+
+Every example below is a single line with no shell-specific syntax, so it runs the same in Bash, zsh, PowerShell, and `cmd.exe`. The only exception is the stdin redirect noted under Write Memory.
 
 Default memory ref:
 
@@ -145,27 +165,19 @@ Avoid random ids unless there is no stable concept.
 
 ### Write Memory
 
-Single-line example:
+Short content goes in as a quoted argument:
 
 ```bash
-gam write "User prefers concise technical answers with concrete commands." \
-  --repo /path/to/repo \
-  --type entity \
-  --id user-preference-concise-answers \
-  --tag user \
-  --tag preference \
-  --source "User corrected the agent for over-explaining and asked for practical output."
+gam write "User prefers concise technical answers with concrete commands." --repo /path/to/repo --type entity --id user-preference-concise-answers --tag user --tag preference --source "User corrected the agent for over-explaining and asked for practical output."
 ```
 
-Multi-line example:
+For multi-line content, first save the text with `write_file` to a file outside the repo, such as `memory-note.md` in the system temp directory, so the working tree stays clean. Then feed that file to `--stdin`:
 
 ```bash
-printf '%s\n' "Decision summary..." | gam write --stdin \
-  --repo /path/to/repo \
-  --type semantic \
-  --id project-decision-example \
-  --source "Summarized from the current implementation session."
+gam write --stdin --repo /path/to/repo --type semantic --id project-decision-example --source "Summarized from the current implementation session." < memory-note.md
 ```
+
+The `<` redirect works in Bash, zsh, and `cmd.exe`. PowerShell has no `<` operator, so pipe the file in there instead: `Get-Content memory-note.md | gam write --stdin --repo /path/to/repo --type semantic --id project-decision-example --source "..."`.
 
 After writing, report the memory key:
 
@@ -219,8 +231,9 @@ git -C /path/to/repo ls-tree -r --name-only refs/git-as-memory/memory/v1
 
 ## Verification
 
-- Confirm `gam init --repo /path/to/repo` succeeds or the memory ref already exists.
-- Confirm a write returns or implies the expected `<type>/<id>` key.
-- Confirm `gam read <type>/<id> --repo /path/to/repo` returns the stored content.
+- Confirm `gam init --repo /path/to/repo` prints `"ok": true` with the memory ref. Re-running it is safe.
+- Confirm the write prints `"ok": true` and a `path` of `memories/<type>/<id>/memory.json`.
+- Round trip: `gam read <type>/<id> --repo /path/to/repo` must print the stored content under a `## Source` section, and `gam search "<a phrase from the content>" --repo /path/to/repo` must list the same id.
+- Confirm `git -C /path/to/repo status --porcelain` shows nothing new: memory lives in the ref, not the working tree.
 - Confirm no secret, transient, or source-file-worthy content was written.
 - For audit requests, confirm `gam history` or direct Git inspection shows the expected memory evolution.

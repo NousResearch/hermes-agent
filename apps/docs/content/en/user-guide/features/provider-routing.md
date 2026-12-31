@@ -27,6 +27,7 @@ provider_routing:
   order: []               # Explicit provider priority order
   require_parameters: false  # Only use providers that support all parameters
   data_collection: null   # Control data collection ("allow" or "deny")
+  zdr: false              # Only route to endpoints with zero data retention
 ```
 
 :::info
@@ -102,10 +103,27 @@ provider_routing:
   data_collection: "deny"
 ```
 
+### `zdr`
+
+When `true`, OpenRouter routes the request only to endpoints with **zero data retention**. Take the
+value as a boolean (`true` or `false`); the quoted strings `"true"` and `"false"` are also accepted.
+Any other value is ignored with a warning, and the request goes out without the pin.
+
+```yaml
+provider_routing:
+  zdr: true
+```
+
+`zdr` is stricter than `data_collection: "deny"`. OpenRouter tracks retention per endpoint, so a model
+can have endpoints that refuse training and endpoints that still retain prompts. With `zdr: true`,
+OpenRouter rejects an endpoint that retains prompts. If no allowed endpoint keeps zero retention, the
+request fails with `404 All providers have been ignored` and points to the OpenRouter privacy settings
+page. Remove a conflicting `only` / `order` entry, or clear `zdr`, to let the request through.
+
 ### Per-model overrides (`models`)
 
 Pin a different provider set per model. Keys under `models` are model ids; each entry takes the same
-`sort` / `only` / `ignore` / `order` / `require_parameters` / `data_collection` keys and overrides the
+`sort` / `only` / `ignore` / `order` / `require_parameters` / `data_collection` / `zdr` keys and overrides the
 flat value for that model only. Anything you don't set per model falls through to the flat defaults.
 
 ```yaml
@@ -192,7 +210,7 @@ provider_routing:
 
 ## How It Works
 
-Provider routing preferences are passed to OpenRouter on agent chat requests and iteration-limit summaries via the `extra_body.provider` field. (`extra_body` is the OpenAI Python SDK argument; it becomes the top-level `provider` object in the JSON request.) Auxiliary tasks such as compression and title generation are configured independently under `auxiliary.<task>.extra_body`.
+Provider routing preferences are passed to OpenRouter on agent chat requests and iteration-limit summaries via the `extra_body.provider` field. (`extra_body` is the OpenAI Python SDK argument; it becomes the top-level `provider` object in the JSON request.) Auxiliary tasks such as compression and title generation are configured independently under `auxiliary.<task>.extra_body`: the `provider_routing` block, `zdr` included, does not reach them. If the configuration cannot be read, the routing overrides are omitted and a warning is logged; a configuration error never blocks the request.
 
 - **CLI mode** — configured in `~/.hermes/config.yaml`, loaded at startup
 - **Gateway mode** — same config file. Messaging-platform turns use the copy loaded when the gateway starts. A local `hermes chat` / TUI session reads it from its own agent's home when the gateway creates the session: an edit applies to the next new session without a gateway restart, and open sessions keep the values they were created with
@@ -206,6 +224,7 @@ providers_order    ← from provider_routing.order
 provider_sort      ← from provider_routing.sort
 provider_require_parameters ← from provider_routing.require_parameters
 provider_data_collection    ← from provider_routing.data_collection
+provider_routing.zdr        ← read from config.yaml when the provider object is built
 ```
 
 :::tip

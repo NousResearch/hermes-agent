@@ -259,18 +259,21 @@ The task-specific chain is most precise and wins when present. The top-level `fa
 **Built-in text discovery chain (compression, title generation, etc.):**
 
 ```text
-OpenRouter → Nous Portal → Custom endpoint → Codex OAuth →
+OpenRouter → Nous Portal → Custom endpoint →
 API-key providers (z.ai, Kimi, MiniMax, Xiaomi MiMo, Hugging Face, Anthropic) → give up
 ```
 
-**Built-in vision discovery chain:**
+Anthropic is included only when it is explicitly configured. Claude Code credentials are not tried on their own. Codex OAuth is not in this list.
+
+**Standalone vision fallback list:**
 
 ```text
-Main provider (if vision-capable) → OpenRouter → Nous Portal →
-Codex OAuth → Anthropic → Custom endpoint → give up
+Vision-capable main provider (including Anthropic) → OpenRouter → Nous Portal → DeepInfra → give up
 ```
 
-Those built-in chains run **only when no main provider is selected** (`model.provider: auto` or unset). Once you have picked a main provider, an unavailable main route with no `fallback_chain` / `fallback_providers` skips the auxiliary task with a warning instead of guessing another provider you happen to be logged into — an expired xAI or Codex session must never bill your Nous Portal or OpenRouter balance behind your back. Declare a fallback if you want one.
+Anthropic is not a standalone vision fallback. A vision-capable Anthropic main provider is still tried first. Codex OAuth and a custom endpoint are not in this list.
+
+The built-in text chain runs **only when no main provider is selected** (`model.provider: auto` or unset). Vision auto still tries the standalone list after a selected main provider cannot take the image. Once you have picked a main provider, an unavailable text route with no `fallback_chain` / `fallback_providers` skips the auxiliary task with a warning instead of guessing another provider you happen to be logged into — an expired xAI or Codex session must never bill your Nous Portal or OpenRouter balance behind your back. Declare a fallback if you want one.
 
 ### Configuring Auxiliary Providers
 

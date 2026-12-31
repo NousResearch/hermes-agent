@@ -1,12 +1,17 @@
 # health: allow FILE_LINES -- #180500 follow-up: a fallback entry's client and destination must share one api_mode; a bare custom entry naming the configured Claude model at model.base_url otherwise built an OpenAI-wire client while its destination planned Anthropic cache_control sections (sent to /v1/chat/completions). The growth is only that mode resolution at the existing fallback chokepoint.
 """Shared auxiliary client router for side tasks (compression, search, vision, ...).
 
-Text auto chain: main provider+model → OpenRouter → Nous Portal → custom endpoint →
-native Anthropic → direct API-key providers → None. Vision auto chain: main
-provider (if a supported vision backend) → OpenRouter → Nous → Anthropic → custom.
-``auxiliary.free_only`` restricts the OpenRouter lane to ``:free`` SKUs. Codex OAuth is
-in neither chain (undocumented, shifting allow-list): main provider or explicit
-``auxiliary.<task>.provider`` only. HTTP 402 in call_llm() falls through the chain.
+Text routing tries the main provider and model, then the configured task fallback
+chain, then the main fallback chain. Built-in discovery runs only when the main
+provider is unset or ``auto``: OpenRouter → Nous Portal → custom endpoint →
+API-key providers (Anthropic only when explicitly configured; Claude Code
+credentials are not auto-tried) → None. Vision auto tries a vision-capable main
+provider first, including Anthropic, then the standalone list OpenRouter → Nous →
+DeepInfra. Anthropic is not in that standalone list; opt in with
+``auxiliary.vision.provider``. ``auxiliary.free_only`` restricts the OpenRouter lane
+to ``:free`` SKUs. Codex OAuth is in neither built-in list (undocumented, shifting
+allow-list): main provider or explicit ``auxiliary.<task>.provider`` only. HTTP 402
+in call_llm() falls through the chain.
 """
 
 import contextlib
@@ -4366,8 +4371,8 @@ def _resolve_auto_route(
     """Full auto-detection chain, including the selected provider identity. Priority: (1) main provider +
     main model, regardless of provider type ("auto" means "my main model for side tasks too"; explicit
     per-task overrides still win); (2) configured fallback policy — task chain, then the main agent's
-    top-level chain; (3) OpenRouter → Nous → custom → Codex → API-key providers, only with no policy
-    and no working main client."""
+    top-level chain; (3) OpenRouter → Nous → custom → API-key providers, only when the main
+    provider is unset or ``auto`` and no earlier route worked."""
     runtime = _normalize_main_runtime(main_runtime)
     _warn_stale_openai_base_url(runtime.get("provider", ""))
     main_provider, main_model, base_url, api_key, api_mode = _main_route_target(runtime, task)

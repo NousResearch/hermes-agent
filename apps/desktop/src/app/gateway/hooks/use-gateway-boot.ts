@@ -88,6 +88,7 @@ import {
 } from '@/store/gateway-switch'
 import { forgetItemHistoryOwner } from '@/store/item-history'
 import { forgetItemIndexOwner } from '@/store/item-index'
+import { forgetLibraryKeep } from '@/store/library-keep'
 import { watchLocalRuntimeJobs } from '@/store/local-runtime-jobs'
 import { machineSignedIn } from '@/store/machine-sign-in'
 import { noteMachineUpdating } from '@/store/machine-updating'
@@ -1513,6 +1514,7 @@ export function useGatewayBoot({
         forgetSessionOwnerHintsForConnection(payload.connectionId)
         forgetItemIndexOwner(payload.connectionId)
         clearRecentPagesForConnection(payload.connectionId)
+        forgetLibraryKeep(payload.connectionId)
       }
     })
 

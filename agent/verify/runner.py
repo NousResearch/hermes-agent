@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from agent.shell_hooks.spawn import communicate_until_exit
 from agent.verify.recipes import Recipe
 from hermes_cli.process_identity import release_process_group_once_empty, spawn_owned
 from terminal_backends.local import build_subprocess_env
@@ -25,6 +26,7 @@ from terminal_backends.local import build_subprocess_env
 DEFAULT_PHASE_TIMEOUT = 600.0
 DEFAULT_READY_TIMEOUT = 60.0
 _TAIL_CHARS = 2000
+_MAX_OUTPUT_CHARS = 4 << 20  # newest output kept per phase command
 PHASE_ORDER = ("bootstrap", "build", "test")
 # Project-authored shell commands; see module docstring.
 _SUBPROCESS_KW: dict[str, Any] = dict(  # noqa: S604 -- the project's own recipe commands, same trust as the terminal tool (module docstring)
@@ -113,15 +115,12 @@ def _run_phase_command(
 ) -> PhaseResult:
     started = time.monotonic()
     try:
-        proc = subprocess.run(
-            command, cwd=str(root), timeout=timeout, env=_phase_env(),
-            **_SUBPROCESS_KW, check=False,
-        )
-        output, exit_code, timed_out = proc.stdout or "", proc.returncode, False
+        # Done when the command exits, not at pipe EOF: a daemon the tests left running holds the pipe.
+        proc = subprocess.Popen(command, cwd=str(root), env=_phase_env(), **_SUBPROCESS_KW)
+        output, _stderr, _cut = communicate_until_exit(proc, "", timeout, _MAX_OUTPUT_CHARS)
+        exit_code, timed_out = proc.returncode, False
     except subprocess.TimeoutExpired as exc:
-        raw = exc.output
-        output = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else (raw or "")
-        exit_code, timed_out = None, True
+        output, exit_code, timed_out = exc.output or "", None, True
     duration = time.monotonic() - started
     if on_output and output:
         on_output(output)

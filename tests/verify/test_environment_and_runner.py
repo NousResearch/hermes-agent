@@ -3,6 +3,7 @@
 import http.server
 import json
 import os
+import signal
 import subprocess
 import threading
 import time
@@ -109,6 +110,15 @@ class TestRunner:
         assert not result.ok
         assert result.phases[0].timed_out
         assert result.phases[0].exit_code is None
+
+    @pytest.mark.platforms("posix")
+    @pytest.mark.live_system_guard_bypass  # cleanup-kills a daemon reparented to init
+    def test_phase_ends_with_its_command_not_with_a_daemon_it_left(self, tmp_path):
+        recipe = Recipe(name="x", test=["sleep 300 & echo $! > pid; echo tests passed"])
+        result = run_verify(tmp_path, recipe, phase_timeout=60, skip_start=True)
+        os.kill(int((tmp_path / "pid").read_text()), signal.SIGKILL)  # still running: raises if it is gone
+        assert result.ok
+        assert result.phases[0].output_tail == "tests passed\n"
 
     def test_commands_run_in_project_root(self, tmp_path):
         (tmp_path / "marker.txt").write_text("here", encoding="utf-8")

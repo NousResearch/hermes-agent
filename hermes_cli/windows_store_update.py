@@ -40,16 +40,18 @@ class _DownloadQueue:
         try:
             return self._poll(now)
         except Exception as exc:  # health: allow BLE001 -- a queue that cannot be read must not fail the download
-            self._next_query, self._query, self.seen = float("inf"), None, str(exc)
+            self._next_query, self._query, self._ready_since, self.seen = now + 1, None, None, str(exc)
             return False
 
     def _poll(self, now) -> bool:
+        if now < self._next_query:
+            return False
         from winrt.windows.foundation import AsyncStatus
         from winrt.windows.services.store import StoreQueueItemExtendedState
 
-        if self._query is None and now >= self._next_query:
+        if self._query is None:
             self._query = self._context.get_associated_store_queue_items_async()
-        if self._query is None or self._query.status == AsyncStatus.STARTED:
+        if self._query.status == AsyncStatus.STARTED:
             return False
         items, self._query, self._next_query = self._query.get_results(), None, now + 1
         states = {item.package_family_name: item.get_current_status().package_install_extended_state
@@ -57,6 +59,7 @@ class _DownloadQueue:
         self.seen = ", ".join(state.name for state in states.values()) or "no item"
         ready = {family for family, state in states.items()
                  if state == StoreQueueItemExtendedState.PAUSED_READY_TO_INSTALL}
+        # Any other state counts: a package that was already downloaded is active too briefly to be seen here.
         self._moved |= states.keys() - ready
         if ready & self._moved != self._families:
             self._ready_since = None

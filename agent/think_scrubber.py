@@ -67,6 +67,10 @@ class MarkdownMask:
         self._held = False
         self._delimiter = False
 
+    @property
+    def in_hidden_block(self) -> bool:
+        return self._close is not None
+
     def _mask_line(self, line: str, marker: str) -> str:
         fence = _FENCE.match(line) if self._close is None else None
         if self._fence:

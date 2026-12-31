@@ -36,6 +36,7 @@ from agent.runtime_cwd import resolve_agent_cwd
 from agent.surface_switch import (
     identity_line_value, note_inert_pinned_tools, runtime_host_value, stage_surface_switch_note,
 )
+from agent.think_scrubber import THINK_TAG_NAMES, MarkdownMask
 from agent.turn_context import PRE_LLM_BLOCK_EXIT_REASON, PreflightCompressionTimedOut, build_turn_context
 from hermes_cli.observability.shared_metrics_efficiency import record_cache_break, record_prompt_rebuild
 from hermes_cli.plugins_dispatch import held_stream_transforms
@@ -294,17 +295,34 @@ def _continuation_overlap_length(previous: str, continuation: str) -> int:
     return matched if matched >= _MIN_CONTINUATION_OVERLAP else 0
 
 
+# A continuation is a new response, so it can open with its own reasoning, finished or cut off.
+# A backtick right after the tag means the cut fell just before a quoted tag.
+_LEADING_REASONING = re.compile(
+    rf"\A(\s*)<({'|'.join(THINK_TAG_NAMES)})>(?!`)(?:.*?</\2>|.*\Z)", re.DOTALL | re.IGNORECASE)
+
+
+def _drop_leading_reasoning(joined: str, part: str) -> str:
+    """Drop it before joining: inside code left open by the cut it would read as a quoted tag."""
+    if not joined or not _LEADING_REASONING.match(part):
+        return part
+    mask = MarkdownMask()
+    mask.feed(joined, final=True)
+    return part if mask.in_hidden_block else _LEADING_REASONING.sub(r"\1", part, count=1)
+
+
 def _join_truncated_parts(parts: list[tuple[str, bool]]) -> str:
     """Join fragments: verbatim after a real output-limit cut (flag False, #169181); a loose seam (True:
     stream interrupt, or a stop misread as length) drops repeated overlap and unglues words (#78577)."""
     joined, previous_seam_loose = "", False
     for part, seam_loose in parts:
+        starts_spaced = part[:1].isspace()
+        part = _drop_leading_reasoning(joined, part)
         # Overlap can't exceed len(part): scan only that tail of ``joined``.
         overlap = _continuation_overlap_length(joined[-len(part):], part)
         # Loose seam: resent text already shows what follows the cut; a newline there would split a word or
         # code. Real cut: resent text did not resume at the cut and may be deliberate, so both copies stay.
         if previous_seam_loose != bool(overlap) and (
-                joined and not joined[-1].isspace() and part and not part[0].isspace()):
+                joined and not joined[-1].isspace() and part and not starts_spaced):
             joined += "\n"
         joined += part[overlap:] if previous_seam_loose else part
         previous_seam_loose = seam_loose

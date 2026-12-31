@@ -655,3 +655,18 @@ it('drops a result read elsewhere before the visit once its agent answers', asyn
   await act(async () => markInboxItemRead($inboxItems.get().find(row => row.job_name === 'here')!))
   expect(listed()).toEqual(['here'])
 })
+
+it('empties Unread when everything is marked read at once', async () => {
+  let items = [result('one', true), result('two', true)]
+  vi.mocked(Gateway.requestGatewayForAgent).mockImplementation(async (_, __, method) =>
+    method === 'inbox.list' ? { items, unread_count: items.filter(row => row.unread).length } : {}
+  )
+  $inboxUnreadOnly.set(true)
+  await renderInbox(true)
+  expect(listed()).toEqual(['one', 'two'])
+
+  items = [result('one', false), result('two', false)]
+  await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Mark all as read' })))
+  expect(listed()).toEqual([])
+  expect(screen.getByText("You're all caught up")).toBeTruthy()
+})

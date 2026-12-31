@@ -4,6 +4,7 @@ import importlib
 import json
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field
+from os import PathLike, fspath
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol, TypedDict, get_args
 
@@ -1499,6 +1500,34 @@ class ModelServices:
         """
         found = self._host.plugin_setting(key)
         return found[0] if found else default
+
+    @property
+    def serves_other_profile(self) -> bool:
+        """Whether this call serves a profile other than the one this Hermes process started for.
+
+        Also `True` where Hermes cannot tell: in a gateway's separate cron worker when that gateway
+        serves several profiles, and in a call with no profile bound there.
+        """
+        return self._host.serves_other_profile()
+
+    def owner_secret(self, name: str) -> str | None:
+        """A declared variable as the profile this Hermes process started for holds it, to share its login.
+
+        `None` when that profile has no value, in a gateway's separate cron worker, and while an owner
+        config turns on the package's `owner_secret_opt_out` setting or cannot be read. *name* needs
+        `requires_env` or `optional_env`. Raises `ValueError` when either declaration is missing and
+        `PermissionError` unless the package is bundled or an official or verified catalog install.
+        """
+        return self._host.owner_secret(name)
+
+    def is_owner_path(self, name: str, path: str | PathLike[str]) -> bool | None:
+        """Whether the absolute *path* is the location `owner_secret(name)` holds, without revealing it.
+
+        Answers while the owner's opt-out is on, so a package can refuse a served profile pointed at the
+        owner's login folder. Links are followed. `None` means unknown: in a gateway's separate cron worker, or
+        when the owner's value is a relative path. Needs the same declaration and install as `owner_secret`.
+        """
+        return self._host.is_owner_path(name, fspath(path))
 
     def process_env(self, keep: Sequence[str] = ()) -> dict[str, str]:
         """A new environment for a process this package starts, with Hermes' secrets removed.

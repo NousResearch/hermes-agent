@@ -5,6 +5,7 @@ from datetime import date, time
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
+from . import owner_login
 from .owned_logins import ModelPackage
 
 if TYPE_CHECKING:
@@ -75,6 +76,12 @@ class ModelHost(Protocol):
 
     def logins(self, provider: str, operation: str, arguments: Mapping[str, object]) -> object: ...
 
+    def serves_other_profile(self) -> bool: ...
+
+    def owner_secret(self, name: str) -> str | None: ...
+
+    def is_owner_path(self, name: str, path: str) -> bool | None: ...
+
 
 class ProfileModelHost:
     """Answers for one model package from the profile scope bound to the calling thread.
@@ -86,8 +93,9 @@ class ProfileModelHost:
     def __init__(self, manifest: "PluginManifest", installed: Path | None = None,
                  published: Collection[str] = ()) -> None:
         self._manifest = manifest
+        self._installed = installed or Path(manifest.path or "")
         # Resolved now: a profile link renamed later still leads to the same package.
-        self._package = ModelPackage(manifest, (installed or Path(manifest.path or "")).resolve(), published)
+        self._package = ModelPackage(manifest, self._installed.resolve(), published)
 
     def login_dir(self) -> Path:
         from hermes_constants import get_hermes_home
@@ -127,6 +135,15 @@ class ProfileModelHost:
 
     def logins(self, provider: str, operation: str, arguments: Mapping[str, object]) -> object:
         return self._package.logins(provider, operation, arguments)
+
+    def serves_other_profile(self) -> bool:
+        return owner_login.serves_other_profile()
+
+    def owner_secret(self, name: str) -> str | None:
+        return owner_login.owner_secret(self._manifest, self._installed, name)
+
+    def is_owner_path(self, name: str, path: str) -> bool | None:
+        return owner_login.is_owner_path(self._manifest, self._installed, name, path)
 
 
 def owner_setting(package: str, key: str) -> tuple[object, ...]:

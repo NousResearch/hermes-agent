@@ -485,7 +485,11 @@ def _codex_efforts_for_route(model: Any, base_url: Any, *, is_codex_backend: boo
         is_codex_backend or _is_official_openai_responses_route(model, base_url)
     ):
         return CODEX_LEGACY_EFFORTS
-    return codex_supported_efforts(str(model or ""))
+    efforts = codex_supported_efforts(str(model or ""))
+    if is_codex_backend:
+        from agent.codex_service_tiers import with_catalog_efforts
+        return with_catalog_efforts(efforts, model, base_url, fetch=True)
+    return efforts
 
 
 def _data_use_provider_policy(params: dict[str, Any], model: str, data_use: frozenset[str]) -> dict[str, Any]:

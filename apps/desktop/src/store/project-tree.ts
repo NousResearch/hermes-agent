@@ -21,3 +21,70 @@ export function allProjectTreeSessions(): SessionInfo[] {
       ...project.repos.flatMap(repo => repo.groups.flatMap(group => group.sessions))
     ])
 }
+
+/**
+ * Apply a pure row transform to every session row the tree holds, keeping untouched projects,
+ * repos, groups and lists by reference. A chat older than the recents page may exist only here, so
+ * an optimistic pin repaint has to reach it — but the tree also drives the sidebar's own memoized
+ * nodes, which must not redraw for a row that did not change.
+ */
+export function patchProjectTreeSessions(apply: (rows: SessionInfo[]) => SessionInfo[]): void {
+  const current = $projectTree.get()
+
+  if (current.length === 0) {
+    return
+  }
+
+  let changed = false
+
+  const next = current.map(project => {
+    const preview = project.previewSessions ? apply(project.previewSessions) : project.previewSessions
+    const shelf = project.shelfSessions ? apply(project.shelfSessions) : project.shelfSessions
+    let reposChanged = false
+
+    const repos = project.repos.map(repo => {
+      let groupsChanged = false
+
+      const groups = repo.groups.map(group => {
+        const sessions = apply(group.sessions)
+
+        if (sessions === group.sessions) {
+          return group
+        }
+
+        groupsChanged = true
+
+        return { ...group, sessions }
+      })
+
+      if (!groupsChanged) {
+        return repo
+      }
+
+      reposChanged = true
+
+      return { ...repo, groups }
+    })
+
+    if (
+      preview === project.previewSessions &&
+      shelf === project.shelfSessions &&
+      !reposChanged
+    ) {
+      return project
+    }
+
+    changed = true
+
+    return {
+      ...project,
+      ...(preview ? { previewSessions: preview } : {}),
+      ...(shelf ? { shelfSessions: shelf } : {}),
+      repos
+    }
+  })
+
+  if (changed) {
+    $projectTree.set(next)
+  }
+}

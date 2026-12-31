@@ -15,6 +15,7 @@ import {
 } from '@/app/chat/right-rail/preview-typing-abort'
 import { readActiveTerminal } from '@/app/right-sidebar/terminal/buffer'
 import { pendingClarifyToolPayload } from '@/app/session/hooks/use-session-actions/restore-pending-clarify'
+import { withoutPaneOverlays } from '@/components/pane-shell'
 import { abortPluginRequest, runPluginRequest } from '@/contrib/plugin-requests'
 import { translateNow } from '@/i18n'
 import { restorePendingClarifyToolCall } from '@/lib/chat-messages'
@@ -35,22 +36,29 @@ import {
   setVaultSaveLoginRequest,
   setVaultUnlockRequest
 } from '@/store/prompts'
+import { noteRoomMemberSession, roomMemberIsOpen } from '@/store/room-views'
 import { rememberServerRequest } from '@/store/server-requests'
-import { $selectedStoredSessionId, $sessions, lineageAliases, sessionMatchesStoredId } from '@/store/session'
+import {
+  $selectedStoredSessionId,
+  $sessions,
+  lineageAliases,
+  sessionMatchesStoredId,
+  setSessionOwnerHint
+} from '@/store/session'
 import { $focusedSessionIsTile } from '@/store/session-focus'
 import {
   $focusedRuntimeId,
   $sessionStates,
-  $sessionTiles,
-  previewScopeForRuntime,
-  storedSessionIdForRuntimeId
+  $sessionTiles
 } from '@/store/session-states'
+import { previewOwnerForRuntime } from '@/store/session-states/preview-owner'
 import { parkSetupBeat, type SetupBeatCard } from '@/store/setup-beat'
 import { parkThemePick } from '@/store/theme-pick'
 import { $toursEnabled } from '@/store/tours'
 
 import { approval } from './approval-request'
 import { DEVICE_REQUEST_HANDLERS } from './device-requests'
+import { previewTab } from './room-preview'
 import {
   declineIfSessionStopped,
   type Handler,
@@ -87,14 +95,7 @@ const loadPreviewVault = () => import('@/app/chat/right-rail/preview-vault')
  *  session's tabs. Only an unscoped request (no id) falls through to the
  *  focused session (undefined). */
 const previewOwnerFor = (sessionId: string, ownOnly = false) =>
-  sessionId
-    ? {
-        ...(ownOnly && { ownOnly }),
-        profile: previewScopeForRuntime(sessionId),
-        runtimeId: sessionId,
-        sessionId: storedSessionIdForRuntimeId(sessionId)
-      }
-    : undefined
+  sessionId ? { ...(ownOnly && { ownOnly }), ...previewOwnerForRuntime(sessionId) } : undefined
 
 /** Whose tabs a read may use. A chat tab in the background reads its own page,
  *  the one its actions land on, and a pinned page only while it has none. */
@@ -122,6 +123,7 @@ type PreviewSessionRoute = 'ignore' | 'retry' | 'run'
 const WINDOW_OWNED_REQUESTS = new Set([
   'preview.act',
   'preview.read',
+  'preview.tab',
   'terminal.read',
   'theme.apply',
   'window.read',
@@ -202,7 +204,8 @@ function sessionIsActive(
   )
 }
 
-/** This window hosts the session: it is the primary view or an open session tile. */
+/** This window hosts the session: it is the primary view, an open session tile, or a bot of a group chat
+ *  open here. */
 export function windowHostsSession(
   sessionId: string,
   activeSessionId: null | string,
@@ -210,7 +213,8 @@ export function windowHostsSession(
 ): boolean {
   return (
     requestNamesActiveSession({ activeSessionId, sessionId, storedIdForRuntimeId }) ||
-    $sessionTiles.get().some(tile => tile.runtimeId === sessionId)
+    $sessionTiles.get().some(tile => tile.runtimeId === sessionId) ||
+    roomMemberIsOpen(sessionId)
   )
 }
 
@@ -621,9 +625,7 @@ const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
   // Whether it may use pinned pages too is asked at every lookup: the page can
   // take a moment to come up, and the user may switch chats in the meantime.
   const owner: PreviewOwner = {
-    profile: previewScopeForRuntime(sessionId),
-    runtimeId: sessionId,
-    sessionId: storedSessionIdForRuntimeId(sessionId),
+    ...previewOwnerForRuntime(sessionId),
     get ownOnly() {
       return sessionIsActive(deps, sessionId) ? undefined : true
     }
@@ -645,6 +647,7 @@ const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
   const action = {
     allowShortcut: p.allow_shortcut === true,
     amount: p.amount as never,
+    full: p.full === true,
     key: p.key as never,
     kind: (str(p.action) || '') as never,
     max: p.max as never,
@@ -804,7 +807,7 @@ const themeApply: Handler = ({ isActiveSession, request }) => {
   answerValue(
     request,
     isActiveSession
-      ? applyAppearance(appearanceValues(request))
+      ? withoutPaneOverlays(() => applyAppearance(appearanceValues(request)))
       : { error: 'set_theme only changes the app while the user is looking at this chat.', success: false }
   )
 }
@@ -931,6 +934,7 @@ export const SERVER_REQUEST_HANDLERS: Record<string, Handler> = {
   'plugin.request': pluginRequest,
   'preview.act': previewAct,
   'preview.read': previewRead,
+  'preview.tab': previewTab,
   secret,
   setup_beat: setupBeat,
   sudo,
@@ -942,6 +946,19 @@ export const SERVER_REQUEST_HANDLERS: Record<string, Handler> = {
   'vault.save_login': vaultSaveLogin,
   'vault.unlock_prompt': vaultUnlockPrompt,
   'window.read': windowRead
+}
+
+/** A group-chat bot's request names its own hidden session, its group chat and its agent: remember them, so
+ *  the session counts as open while the group chat is and its files are read from that agent's machine. */
+function noteRoomMember(request: ScopedServerRequest, sessionId: string, roomId: string): void {
+  const { connectionId } = request
+  const profile = normalizeProfileKey(str(request.params.profile) || request.profile)
+
+  noteRoomMemberSession(sessionId, roomId, profile, connectionId ?? '')
+
+  if (connectionId) {
+    setSessionOwnerHint(sessionId, { connectionId, profile })
+  }
 }
 
 /** Dispatch one server→client request; false when the desktop has no handler for its method. */
@@ -957,6 +974,11 @@ export function handleServerRequest(
   }
 
   const sessionId = str(request.params.session_id)
+  const roomId = str(request.params.room_id)
+
+  if (roomId && sessionId) {
+    noteRoomMember(request, sessionId, roomId)
+  }
 
   // Resolve a request's runtime session id to its stored id through the state
   // cache the message stream maintains (rotation-aware: auto-compression

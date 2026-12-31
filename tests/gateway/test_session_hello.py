@@ -675,6 +675,22 @@ async def test_client_hello_rejects_oversized_watermarks_before_running_events_s
         assert refused["error"]["code"] == 4001, refused
         assert calls == []
         assert peer not in server_requests._answering_clients
+
+        # Negative replay_budget_bytes must likewise refuse before applying capabilities.
+        bad_budget = await _request(connection, peer, 2, "client.hello", {
+            "capabilities": {"client": {"name": "hermes-webapp"}, "server_requests": True},
+            "replay_budget_bytes": -1,
+        })
+        assert bad_budget["error"]["code"] == 4001, bad_budget
+        assert peer not in server_requests._answering_clients
+        assert getattr(peer, "client_identity", None) is None
+
+        # Zero replay_budget_bytes is valid (asks whether anything is waiting without sending events).
+        zero_budget = await _request(connection, peer, 3, "client.hello", {
+            "capabilities": {"client": {"name": "hermes-webapp"}},
+            "replay_budget_bytes": 0,
+        })
+        assert "result" in zero_budget, zero_budget
     finally:
         server_requests.forget(peer)
         await connection.close()

@@ -91,3 +91,15 @@ def test_gpt61_tier_mates_share_the_codex_offline_default():
     from agent.model_metadata import _resolve_codex_oauth_context_length_with_source as resolve
 
     assert resolve("gpt-6.1-sol") == resolve("gpt-6.1-terra") == (500_000, "fallback")
+
+
+def test_gpt61_terra_keeps_max_and_none_on_openai_routes():
+    """6.1 Terra takes the full none..max ladder (model page + live API, 2026-10-27): ``max`` must not
+    clamp to ``xhigh`` on the OpenAI API, and the offline picker lists it."""
+    from agent.reasoning_effort import clamp_effort
+    from hermes_cli.models_catalog_static import _PROVIDER_MODELS
+
+    for slug in ("gpt-6.1-terra", "openai/gpt-6.1-terra"):
+        efforts = codex_supported_efforts(slug)
+        assert clamp_effort("max", efforts) == "max" and "none" in efforts, slug
+    assert "gpt-6.1-terra" in _PROVIDER_MODELS["openai-api"]

@@ -83,7 +83,7 @@ async def resolve_clarify(adapter, state, option_id, chat_id, ack_meta) -> None:
 
     clarify_id = str(state.get("clarify_id") or "")
     if option_id == "other":
-        mark_awaiting_text(clarify_id)
+        mark_awaiting_text(clarify_id, literal=True)
         adapter._send_lifecycle_ack(chat_id, "✏️ Type your answer:", ack_meta)
         return
     choices = state.get("choices") or []

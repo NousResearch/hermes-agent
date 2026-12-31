@@ -48,6 +48,7 @@ class PendingControls:
         """Publish one approval prompt; returns a copy of what viewers were sent. ``created_at`` and
         ``deadline_at`` (``gateway/session_prompt_restore.py``) let a reconnecting viewer count down from
         the original deadline."""
+        from approval.schedule_card import is_optional_card
         from gateway.run import _redact_approval_command
         with self.events.lock:
             prompt_id = data['request_id']
@@ -74,12 +75,19 @@ class PendingControls:
                 prompt['why'] = _redact_approval_command(data['why'])
             if (effect := redact_effect(data.get('effect'))) is not None:
                 prompt['effect'] = effect
+            if data.get('file_diff'):  # a file write's change, redacted where it was built (files/guards.py)
+                prompt['file_diff'] = deepcopy(data['file_diff'])
             if 'edit' in data:
                 prompt['edit'] = deepcopy(data['edit'])
+                if data.get('edit_changes'):
+                    prompt['edit_changes'] = deepcopy(data['edit_changes'])
                 prompt['choices'] = ['once', 'deny']
             if timeout_s is not None:
                 prompt['timeout_s'] = timeout_s
             prompt.update(_stamps(created_at, deadline_at))
+            # A worker's frame says ``optional`` itself; an older worker's is read by the grant its card offers.
+            if is_optional_card(data) or data.get('optional') or (data.get('kind') == 'schedule' and 'session' in prompt['choices']):
+                prompt['optional'] = True
             self.pending[prompt_id] = (route, prompt)
             self.events.publish(session_id, prompt, event_type='approval.request')
             return deepcopy(prompt)
@@ -99,6 +107,20 @@ class PendingControls:
             self.pending[entry.clarify_id] = (entry, prompt)
             self.events.publish(session_id, prompt, event_type="clarify.request")
             return deepcopy(prompt)
+
+    def renew_clarify(self, prompt_id):
+        """Someone is filling in a card for *prompt_id*: its wait starts over (``clarify_gateway.renew``).
+        Returns the new deadline, or None when nothing moved. A managed worker's question waits in its own
+        process and keeps its deadline."""
+        from approval.clarify_gateway import renew
+        with self.events.lock:
+            entry, prompt = self.pending.get(prompt_id, (None, None))
+            if prompt is None or prompt['kind'] != 'clarify' or prompt_id in self.remote_responders:
+                return None
+            deadline_at = renew(entry)
+            if deadline_at is not None and 'deadline_at' in prompt:
+                prompt['deadline_at'] = deadline_at
+            return deadline_at
 
     def waiting_kinds(self):
         """Kinds of the prompts still parked on the user, without pruning or publishing (the

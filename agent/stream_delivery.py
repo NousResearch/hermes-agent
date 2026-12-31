@@ -6,6 +6,7 @@ Extracted from ``run_agent.py``; every method resolves through ``AIAgent``'s MRO
 import logging
 import re
 import threading
+from collections.abc import Callable
 from typing import Any, Dict, List
 
 from agent.memory_context import fence_recalled_context
@@ -13,7 +14,9 @@ from session_rules.turns import (
     _HANDOFF_MARKER_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER, flatten_message_text, sanitize_context,
 )
 from agent.history_commentary import COMMENTARY_WITHHELD, commentary_items, visible_commentary
+from agent.reply_delivery import reply_held
 from agent.stream_diag import note_first_output
+from hermes_cli.gc_pace import note_streaming
 
 # Model-only compaction frames a reply must never open with: the handoff and the merged carrier's header.
 ECHOED_FRAMES = (_HANDOFF_MARKER_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER)
@@ -210,6 +213,7 @@ class StreamDeliveryMixin:
         # the display as that response's interim message instead.
         if (hold := _handoff_hold(self)) is not None:
             hold.reset()
+        self._retire_unshown_answer()
         self._current_streamed_assistant_text = ""
 
     @property
@@ -470,7 +474,8 @@ class StreamDeliveryMixin:
             text = _feed_handoff_hold(self, scrubber.feed(text) if scrubber is not None else sanitize_context(text))
             # Only strip leading newlines on the first delta — mid-stream "\n" is legitimate markdown.
             # Check the parts list, not the joined property (joining per token copies the whole reply).
-            if not prepended_break and not getattr(self, "_streamed_assistant_text_parts", None):
+            if (not prepended_break and not getattr(self, "_streamed_assistant_text_parts", None)
+                    and not getattr(self, "_unshown_answer_parts", None)):
                 text = text.lstrip("\n")
         if not text:
             return
@@ -478,7 +483,26 @@ class StreamDeliveryMixin:
         delivered = self._deliver_to_stream_callbacks(text)
         self._enqueue_stream_hook("on_stream_delta", delta=text, kind="text")
         if delivered:
+            note_streaming()
             self._record_streamed_assistant_text(text)
+        elif not reply_held(self):  # a held reply is withheld on purpose, until its transform
+            if not getattr(self, "_unshown_answer_parts", None):
+                self._unshown_answer_parts = []
+            self._unshown_answer_parts.append(text)
+
+    def _retire_unshown_answer(self) -> None:
+        """An attempt ended: keep the longest answer text of this turn's attempts that no display showed (a
+        webhook run has none), so a turn whose retries then fail can still post what the model wrote."""
+        text = "".join(getattr(self, "_unshown_answer_parts", None) or ())
+        turn_id = getattr(self, "_current_turn_id", "") or ""
+        if len(text) > len(self._dropped_answer_text()):
+            self._dropped_answer = (turn_id, text)
+        self._unshown_answer_parts = []
+
+    def _dropped_answer_text(self) -> str:
+        """This turn's retired answer text; an earlier turn's never counts."""
+        turn_id, text = getattr(self, "_dropped_answer", None) or ("", "")
+        return text if turn_id == (getattr(self, "_current_turn_id", "") or "") else ""
 
     def _fire_reasoning_delta(self, text: str, *, inline: bool = False) -> None:
         """Fire reasoning callback if registered; superseded writers are fenced like content deltas.
@@ -495,6 +519,8 @@ class StreamDeliveryMixin:
             self._native_reasoning_streamed = True
         if not inline or getattr(self, "reasoning_callback", None) is not None:  # inline <think>: only where shown
             note_first_output(self, "reasoning")
+        if getattr(self, "reasoning_callback", None) is not None:
+            note_streaming()
         self._call_quietly(self.reasoning_callback, text)
         # Resolve the opt-in once per stream, not per token: each lookup took _CONFIG_LOCK and
         # serialized every streaming thread in the process behind a config cache hit.
@@ -510,6 +536,33 @@ class StreamDeliveryMixin:
             self._stream_reasoning_hooks_enabled = enabled
         if enabled:
             self._enqueue_stream_hook("on_stream_delta", label="reasoning on_stream_delta", delta=text, kind="reasoning")
+
+    reasoning_started_callback: Callable[[], object] | None = None
+
+    def _fire_reasoning_started(self) -> None:
+        """The provider opened a thinking block. Its text can come seconds later in one piece (Claude's summaries)
+        or never, so this is the only live proof that the model is working. Not output: no first-token stamp."""
+        if self._stream_writer_superseded():
+            self._note_dropped_stream_writer("_fire_reasoning_started")
+            return
+        self._call_quietly(self.reasoning_started_callback)
+
+    turn_finishing_callback: Callable[[], object] | None = None
+
+    def _fire_turn_finishing(self) -> None:
+        """The model loop is over and its answer is final; hooks and saving may still take seconds."""
+        self._call_quietly(self.turn_finishing_callback)
+
+    def _note_reasoning_start(self, chunk) -> None:
+        """Announce the thinking block ``chunk`` opens: a Messages API event, or a chat chunk carrying a process
+        provider's ``reasoning_started`` mark (the chat wire has no block events of its own)."""
+        if getattr(chunk, "type", None) == "content_block_start":
+            opened = getattr(getattr(chunk, "content_block", None), "type", None) in ("thinking", "redacted_thinking")
+        else:
+            choices = getattr(chunk, "choices", None)
+            opened = bool(choices) and getattr(choices[0].delta, "reasoning_started", None) is True
+        if opened:
+            self._fire_reasoning_started()
 
     def _fire_tool_gen_started(self, tool_name: str) -> None:
         """Notify the display layer that the model is generating tool call arguments (spinner for large payloads)."""

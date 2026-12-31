@@ -2,6 +2,7 @@ import { act, cleanup, createEvent, fireEvent, render, screen, waitFor } from '@
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { setSessionOwnerResolver } from '@/api/client'
 import { FileEntryContextMenu, InlineRenameInput } from '@/app/right-sidebar/file-actions'
 import { registerTerminalContextMenu } from '@/app/right-sidebar/terminal/terminal-context-menu'
 import { $workspaceIsPage } from '@/app/routes'
@@ -656,20 +657,21 @@ describe('AppContextMenu', () => {
   })
 
   it.each([
-    ['Cut', 6, 10, 'alpha  gamma'],
-    ['Paste', 6, 6, 'alpha new beta gamma']
-  ] as const)('runs %s at the original rich-text selection', async (label, start, end, expected) => {
+    ['Cut', 'cut', 6, 10, 'alpha  gamma'],
+    ['Copy', 'copy', 6, 10, 'alpha beta gamma'],
+    ['Paste', 'paste', 6, 6, 'alpha new beta gamma']
+  ] as const)('runs %s at the original rich-text selection', async (label, verb, start, end, expected) => {
     const selection = window.getSelection()!
-    installBridge({
-      contextMenuEdit: async command => {
-        const range = selection.getRangeAt(0)
-        range.deleteContents()
+    let copied = ''
+    const contextMenuEdit = vi.fn(async (command: string) => {
+      const range = selection.getRangeAt(0)
 
-        if (command === 'paste') {
-          range.insertNode(window.document.createTextNode('new '))
-        }
-      }
+      if (command === 'cut' || command === 'copy') copied = range.toString()
+      if (command === 'cut' || command === 'paste') range.deleteContents()
+      if (command === 'paste') range.insertNode(window.document.createTextNode('new '))
     })
+
+    installBridge({ contextMenuEdit })
     mountMenu()
     const host = attach('<div contenteditable="true" data-slot="composer-rich-input">alpha beta gamma</div>')
     const editor = host.firstElementChild as HTMLElement
@@ -683,6 +685,8 @@ describe('AppContextMenu', () => {
     selection.collapse(editor, 0)
     fireEvent.click(item)
 
+    await waitFor(() => expect(contextMenuEdit).toHaveBeenCalledExactlyOnceWith(verb))
+    if (verb !== 'paste') expect(copied).toBe('beta')
     await waitFor(() => expect(editor.textContent).toBe(expected))
   })
 
@@ -926,6 +930,53 @@ describe('AppContextMenu guest (in-app browser)', () => {
     expect(await screen.findByText('Open in in-app browser')).toBeTruthy()
     expect(screen.getByText('Copy URL')).toBeTruthy()
     expect(screen.getByText('Inspect element')).toBeTruthy()
+  })
+
+  it('offers the page verbs on the page itself, greyed when there is nowhere to go', async () => {
+    installBridge()
+    mountMenu()
+    const page = { forward: vi.fn(), print: vi.fn(), reload: vi.fn(), save: vi.fn() }
+
+    openGuestContextMenu(10, 10, guestParams(), guestHandle({ page }))
+
+    const item = (label: string) => screen.getByText(label).closest('[data-slot="dropdown-menu-item"]') as HTMLElement
+    await screen.findByText('Save page as…')
+    expect(item('Back').getAttribute('data-disabled')).not.toBeNull()
+    expect(item('Forward').getAttribute('data-disabled')).toBeNull()
+
+    fireEvent.click(screen.getByText('Print to PDF…'))
+    expect(page.print).toHaveBeenCalledOnce()
+  })
+
+  it('searches the selected text in a new Browser tab', async () => {
+    installBridge()
+    mountMenu()
+
+    openGuestContextMenu(10, 10, guestParams({ selectionText: ' tomato  seedlings in a cold spring ' }), guestHandle())
+    fireEvent.click(await screen.findByText('Search the web for “tomato seedlings in a co…”'))
+
+    expect($previewTabs.get().at(-1)?.target.url).toBe(
+      'https://duckduckgo.com/?q=tomato%20seedlings%20in%20a%20cold%20spring'
+    )
+  })
+
+  it('opens a localhost link of a pinned note on the machine of its chat, and one inside a page as it is', async () => {
+    installBridge()
+    setSessionOwnerResolver(id => (id === 'note-chat' ? { connectionId: 'box-b', profile: 'default' } : undefined))
+    mountMenu()
+
+    openGuestContextMenu(10, 10, guestParams({ linkURL: 'http://127.0.0.1:45173/next' }), guestHandle())
+    fireEvent.click(await screen.findByText('Open in in-app browser'))
+    await waitFor(() => expect($previewTabs.get().at(-1)?.target.url).toBe('http://127.0.0.1:45173/next'))
+    expect($previewTabs.get().at(-1)?.target.machine).toBeUndefined()
+
+    const note = attach('<div data-link-chat="note-chat"><a href="http://localhost:5173/">dev</a></div>')
+
+    fireEvent.contextMenu(note.querySelector('a')!)
+    fireEvent.click(await screen.findByText('Open in in-app browser'))
+    await waitFor(() => expect($previewTabs.get().at(-1)?.target.url).toBe('http://localhost:5173/'))
+    expect($previewTabs.get().at(-1)?.target.machine).toEqual({ connectionId: 'box-b', profile: 'default' })
+    setSessionOwnerResolver(null)
   })
 
   it('grays out guest edit verbs from Chromium editFlags', async () => {

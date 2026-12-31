@@ -89,7 +89,7 @@ def test_windows_offers_chromium_despite_a_baked_path_file(capsys, tmp_path):
 
 
 @pytest.mark.parametrize("key,extra", [
-    ("ddgs", "ddgs"), ("faster_whisper", "stt-whisper"),
+    ("ddgs", "ddgs"),
     ("kittentts", "kittentts"), ("piper", "piper"),
 ])
 @pytest.mark.parametrize("refused", [False, True])

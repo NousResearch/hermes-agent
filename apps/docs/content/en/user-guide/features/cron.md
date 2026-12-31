@@ -37,6 +37,18 @@ A job Hermes makes without naming toolsets, and that only messages you, runs wit
 
 **Deny** saves nothing. **Always allow new jobs** is permanent: it is stored as `cron_create` in `command_allowlist` in `config.yaml` and holds in every later session until you delete that entry (**Allow for this chat** lasts only for the session). It stops the *Hermes suggested* cards: those jobs save at once and Hermes says in one line what it saved. It still asks for jobs that act outward, and for every edit. **Change this job?** lists each change to an existing job's prompt, schedule, runs, delivery, monitor, script, toolsets, working directory or model as old → new, and also asks before Hermes resumes a job you paused; pausing, running and removing never ask. A card answered after the run time it showed has passed saves nothing; when that run comes before the card's own deadline, the card says *Answer before …*.
 
+#### Repeating a task you just had done
+
+In the CLI, TUI and Desktop app, Hermes can also offer to repeat a task it just finished: a morning news brief, a weekly report, an inbox digest, a price or status check. The offer comes on the same card, under the reply, with a schedule and instructions already filled in and *you just had this done once* as the reason. Nothing is saved unless you allow it. If the task used files, the terminal or your apps, the card says the job can use them too.
+
+This is being tried out first: half of new installs that [share metrics](../../developer-guide/relay-shared-metrics.md) get it, chosen at random on your machine. Everyone else waits for the result.
+
+Each task is offered once. If you deny the card, or type your next message instead of answering it, Hermes doesn't offer that task again, in this chat or a later one. A chat shows at most one such offer. There is none for one-off work (writing, translating, fixing something, looking up a fact), for a task one of your jobs already covers, in a scheduled run, a subagent, `hermes chat -q` or a messaging app, once you have chosen **Always allow new jobs**, or with a model on a local server.
+
+To decide, Hermes asks your chat's model one short extra question after the reply, only when the task used tools and at most three times per chat. The question reuses the chat's prompt cache and appears in the session's usage as `routine_offer`.
+
+#### Approvals and turning it off
+
 Cards do not follow `approvals.mode`: with approvals off or yolo, new jobs and edits still ask. Where nobody can answer a card (a cron run that may schedule, `hermes chat -q`, kanban workers, the API server and other unattended platforms) jobs save at once, as before, and Hermes is not told to propose any. Jobs you create from the CLI, the dashboard or Desktop's Scheduled Jobs page never ask. Paused jobs are listed everywhere (`/cron list` in chat, `hermes cron list`, the dashboard), tagged paused.
 
 To keep Hermes to the jobs you ask for:
@@ -46,7 +58,7 @@ cron:
   proactive: false   # default: true
 ```
 
-This withholds the instruction to propose jobs, starting with the next session. Asking for a reminder still works and goes through the tiers above.
+This withholds the instruction to propose jobs, starting with the next session. Asking for a reminder still works and goes through the tiers above. Offers to repeat a finished task stop at once.
 
 It also stops new suggested automations (`/suggestions`) from being added on their own, for example when an installed skill offers a schedule or a plugin proposes one. The setting is read from the profile the suggestion would be saved to, at the moment it is saved, so an offer that started under another profile is not added after you switch. A value Hermes cannot read as on or off (`proactive: maybe`) counts as off until you fix it. `/suggestions catalog` still adds the starters you asked for, and pending suggestions stay listed.
 
@@ -592,7 +604,10 @@ passes. Unknown attempts are audit records and are never automatically rerun.
 
 Inspect recent attempts with `hermes cron runs [job-id] --limit 20` (alias:
 `history`); each row shows the run's status and what happened to its message
-(`delivery=delivered`, `NOT delivered`, `nothing sent`, …). Terminal history is bounded; active attempts are never pruned. The
+(`delivery=delivered`, `NOT delivered`, `nothing sent`, …). Terminal history is bounded: the newest
+1,000 runs across all jobs, plus at least the newest 30 of every recurring job, so a
+frequent job cannot push out a weekly one. Deleted and one-time jobs get no extra
+share. Active attempts are never pruned. The
 ledger is included in quick backups.
 
 Scheduled attempts also record their exact scheduled instant, separately from
@@ -635,6 +650,13 @@ out a whole period. The scheduler re-runs it automatically after **5, 15, and
 back to the normal schedule. Because zero API calls were made, the re-run is
 spend-neutral and cannot duplicate any side effect. Re-runs also do not count
 toward a job's `repeat` limit: the occurrence they repeat already counted once.
+
+The same ladder covers a provider outage before the first reply: when the
+model's server answers every attempt with a 5xx error, an overload (529/503) or a
+timeout, and the agent's own retries run out without a single completed model
+call, the run is re-run on the same schedule. Rate limits and usage walls are
+handled by the quota hold below; authentication, billing and policy refusals are
+never re-run.
 
 The same protection covers a narrower storage outage: if a turn fails closed
 because the session store stayed locked **before any tool ran in that turn**,
@@ -744,7 +766,7 @@ hermes cron doctor
 
 Checks per active job:
 
-- last run failed (`last_status` not ok, with the recorded error),
+- last run failed (`last_status` not ok, with the recorded error). A run the pre-run check blocked for a missing provider login or API key is checked again: if the credential works now, doctor says it is fixed, when the job runs next, and that `hermes cron run <id>` runs it now (skill, delivery and MCP blocks keep the recorded error),
 - last delivery failed (the output was produced but never reached you),
 - last dispatch was late or caught up after a missed schedule (`last_dispatch`); this warning clears at the next on-time fire,
 - a scheduled fire could not reach the runner (`last_fire_error`), with the recorded timestamp and a shortened reason; this warning clears after a successful run,
@@ -1122,6 +1144,8 @@ A whole reply that is a damaged marker also stays silent: one dropped, extra, sw
 
 Failed jobs always deliver regardless of the `[SILENT]` marker — only successful runs can be silenced. For quiet monitoring jobs, prompt the agent to reply with only `[SILENT]` when there is nothing to report.
 
+Hermes also tells the agent to report a check that failed or did not finish instead of staying silent, unless the job sets its own rule for failures. Smaller models can still miss this, so say it in the prompt when it matters (`Tell me if any check fails`). If you want fewer alerts, put your rule in the prompt, for example `Alert me only after 3 failures in a row` or `Ignore the staging site when it is unreachable`.
+
 ### Declaring a failed run
 
 Runtime failures (exceptions, timeouts, an unreachable model) mark a run as failed. When the agent itself
@@ -1349,6 +1373,11 @@ with credential patterns and URL credentials redacted (including previously stor
 This is separate from `last_fire_error` (scheduler handoff) and `last_delivery_error` (delivery).
 Those fields can correctly be empty when the agent itself failed.
 
+For a failed script or monitor source, `last_error` is the script's own captured output. The CLI,
+Desktop and the API show it as stored. The agent's `cronjob_manage` tool and the result of a
+manual run it started show only a short line such as `Script exited with code 1` plus a pointer
+to `hermes cron runs <job_id>`, because what the agent reads can end up in a chat reply.
+
 For a connection failure, inspect the run document under `cron/output/<job_id>/` in the active
 Hermes home. Its `## Error` section includes the chained traceback, with credential patterns
 and URL credentials redacted. The file uses the existing private output-file permissions;
@@ -1417,6 +1446,8 @@ The rows show in `hermes cron runs <job>` and in the dashboard/Desktop run histo
 When an external scheduler provider is active (managed cron on hosted deployments), the gateway also runs a catch-up sweep: a job whose scheduled time passed with no fire delivered — and whose grace window has elapsed — is claimed and run locally, so an outage in the fire hand-off costs minutes instead of the whole day. The sweep is de-duplicated against late scheduler retries by the same store claim used for normal fires.
 
 When a profile is configured to use an external scheduler, the Desktop **Routines** page lists its active routines under **External scheduler** instead of **Scheduled**. This is not a warning: Hermes has no local record of whether that scheduler holds the next run. On a host with more than one profile the built-in scheduler runs the jobs, so they stay under **Scheduled**.
+
+A routine whose last run failed, or whose result was not delivered, is listed under **Needs attention** on that page. A later successful run clears it. If you don't want to run it again, choose **Dismiss** (the × on its row, or the button on its page): the alert goes away on this computer, while the routine, its schedule and its run history stay as they are. The next failed run shows up again. Overdue routines, and routines that can no longer be scheduled, can't be dismissed.
 
 ```yaml
 cron:

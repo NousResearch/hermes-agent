@@ -122,7 +122,7 @@ export const arCommandCenter = {
       },
       usage: {
         title: 'لوحة الاستخدام',
-        detail: 'نشاط الرموز والتكلفة والمهارات'
+        detail: 'نشاط الرموز والمهارات'
       }
     },
     providerNavigate: 'فتح المزود',
@@ -160,8 +160,6 @@ export const arCommandCenter = {
     statSessions: 'الجلسات',
     statApiCalls: 'نداءات API',
     statTokens: 'الرموز',
-    statCost: 'التكلفة',
-    actualCost: cost => `التكلفة الفعلية ${cost}`,
     loadingUsage: 'جار تحميل الاستخدام',
     noUsage: period => `لا يوجد استخدام خلال ${period} يوم`,
     retry: 'إعادة المحاولة',
@@ -482,6 +480,7 @@ export const arCommandCenter = {
     exportProfile: 'تصدير ملف شخصي…',
     exportMenu: 'تصدير…',
     imported: 'تم استيراد الملف الشخصي',
+    importLeftOut: 'لم يُنسخ من config.yaml المشترك (اضبطه بنفسك إذا احتجت إليه)',
     exported: 'تم تصدير الملف الشخصي',
     failedImport: 'فشل استيراد الملف الشخصي',
     failedExport: 'فشل تصدير الملف الشخصي',

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import json
 import logging
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timezone, UTC
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any, Dict, Literal, Optional
 
 from agent.model_metadata import fetch_endpoint_model_metadata, fetch_model_metadata, strip_codex_context_variant_suffix
@@ -728,6 +730,29 @@ def has_chat_usage_counts(usage: Any) -> bool:
     return bool(counts) and all(type(n) is int and n >= 0 for n in counts)
 
 
+def first_counted_usage(*places: Any) -> Any:
+    """The first of the *places* a provider may report usage in that holds real counts, else the first one
+    unchanged: an empty report in the usual spot never hides counts in another. The SDK leaves an unusual
+    spot as a plain dict, so it is handed back with attributes like the usual one."""
+    if has_chat_usage_counts(places[0]):
+        return places[0]
+    counted = next((usage for usage in places[1:] if has_chat_usage_counts(usage)), None)
+    if counted is None:
+        return places[0]
+    return json.loads(json.dumps(counted), object_hook=lambda d: SimpleNamespace(**d)) if isinstance(counted, dict) else counted
+
+
+def hoist_choice_usage(response: Any) -> Any:
+    """*response* (a chat completion or stream chunk) with usage reported only inside ``choices[0]``
+    (Moonshot/Kimi and gateways copying them) moved to ``.usage``, where every reader looks."""
+    choices, top = getattr(response, "choices", None), getattr(response, "usage", None)
+    inner = getattr(choices[0], "usage", None) if isinstance(choices, list) and choices else None
+    if has_chat_usage_counts(inner) and not has_chat_usage_counts(top):
+        from openai.types.completion_usage import CompletionUsage
+        response.usage = CompletionUsage.construct(**inner) if isinstance(inner, dict) else inner
+    return response
+
+
 # Where each wire reports the tier a cache write was granted at: (tier, path).
 _CACHE_WRITE_TIER_PATHS = (
     ("5m", ("cache_creation", "ephemeral_5m_input_tokens")),
@@ -808,6 +833,14 @@ def normalize_usage(
         u, ("output_tokens_details", "reasoning_tokens"), ("completion_tokens_details", "reasoning_tokens"),
         ("output_tokens_details", "thinking_tokens"),
     )
+
+    # Some gateways (Portkey) send Chat ``prompt_tokens`` WITHOUT the cached tokens; only a total that
+    # is exactly prompt + cache + output proves it. Servers that add reasoning to the total alone keep the
+    # OpenAI reading, and so does a cache counter larger than the prompt (ollama-cloud's is cumulative).
+    cached = cache_read_tokens + cache_write_tokens
+    if shape is _CHAT_USAGE_SHAPE and cached and cached != reasoning_tokens and (
+            _usage_field(u, "total_tokens") == prompt_total + cached + output_tokens):
+        input_tokens = prompt_total
 
     # On MiniMax-M3's Anthropic wire, cache_read_input_tokens carries a constant
     # +128 floor and cache_creation is always 0, so cache_read is not a reliable
@@ -978,9 +1011,18 @@ def format_token_count_compact(value: int) -> str:
         return str(int(value))
 
     sign = "-" if value < 0 else ""
-    threshold, suffix = next((t, sfx) for t, sfx in ((1_000_000_000, "B"), (1_000_000, "M"), (1_000, "K")) if abs_value >= t)
-    scaled = abs_value / threshold
-    text = f"{scaled:.2f}" if scaled < 10 else f"{scaled:.1f}" if scaled < 100 else f"{scaled:.0f}"
+    units = ((1_000_000_000, "B"), (1_000_000, "M"), (1_000, "K"))
+    i = next(i for i, (t, _) in enumerate(units) if abs_value >= t)
+
+    def _mantissa(scaled: float) -> str:
+        return f"{scaled:.2f}" if scaled < 10 else f"{scaled:.1f}" if scaled < 100 else f"{scaled:.0f}"
+
+    text = _mantissa(abs_value / units[i][0])
+    # Rounding to display precision can reach 1000 (999_500 -> "1000K");
+    # promote so the mantissa stays within [1, 1000) when a larger unit exists.
+    if float(text) >= 1_000 and i > 0:
+        i -= 1
+        text = _mantissa(abs_value / units[i][0])
     if "." in text:
         text = text.rstrip("0").rstrip(".")
-    return f"{sign}{text}{suffix}"
+    return f"{sign}{text}{units[i][1]}"

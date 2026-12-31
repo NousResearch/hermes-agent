@@ -22,9 +22,10 @@ from hermes_cli.web_models import (
     ToolsetProviderSelect, ToolsetToggle)
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
 from hermes_cli.web_routers._common import (
-    _profile_cli_args, _profile_scope, _spawn_hermes_action,
+    _config_profile_scope, _profile_cli_args, _profile_scope, _spawn_hermes_action,
     config_write_allowed_or_409, config_write_scope, env_write_allowed_or_409,
     log as _log, scoped_to_thread, spawn_profile_action)
+from hermes_cli.web_routers.save_gate import SAVE_GATE
 
 router = APIRouter()
 
@@ -234,6 +235,17 @@ def _no_models(name: str) -> dict:
     return {"name": name, "has_models": False, "models": [], "current": None, "default": None}
 
 
+def _scoped_model_key(ts_key: str, plugin: str) -> Optional[str]:
+    """The ``<section>.<plugin>`` subsection a backend reads its model from first, or ``None`` when
+    its model lives in the shared ``<section>.model``: the in-tree FAL / managed image rows and
+    every video backend resolve the shared key."""
+    if ts_key != "image_gen":
+        return None
+    from hermes_cli.tools_config import IMAGEGEN_BACKENDS
+
+    return None if plugin in IMAGEGEN_BACKENDS else plugin
+
+
 @router.get("/api/tools/toolsets")
 async def get_toolsets(profile: Optional[str] = None):
     from hermes_cli.tools_config import (
@@ -289,7 +301,8 @@ async def toggle_toolset(name: str, body: ToolsetToggle, profile: Optional[str] 
     """Enable/disable a configurable toolset for its configuration platform
     (``platform_toolsets.cli`` for most; platform-restricted toolsets target
     their own platform) via the same ``_save_platform_tools`` the CLI uses."""
-    from hermes_cli.tools_config import _CONFIG_ONLY_TOOLSETS, _save_platform_tools, _toolset_configuration_platform
+    from hermes_cli.tools_config import (
+        _CONFIG_ONLY_TOOLSETS, _configurable_keys, _save_platform_tools, _toolset_configuration_platform)
     from tools.toolsets import _get_platform_tools
 
     target_platform = _toolset_configuration_platform(name)
@@ -312,7 +325,10 @@ async def toggle_toolset(name: str, body: ToolsetToggle, profile: Optional[str] 
                 enabled.add(name)
             else:
                 enabled.discard(name)
-            _save_platform_tools(config, target_platform, enabled)
+            _save_platform_tools(
+                config, target_platform, enabled,
+                offered_plugin_toolset_keys=set() if name in _configurable_keys() else {name},
+            )
 
     await asyncio.to_thread(_run)
 
@@ -427,7 +443,7 @@ async def get_toolset_config(name: str, profile: Optional[str] = None):
                 "active_provider": active_provider}
             if name == "stt":
                 # The provider an unset stt.provider actually runs (the transcriber's resolver, in
-                # this profile's scope), so the picker names it instead of assuming Local Whisper.
+                # this profile's scope), so the picker names it instead of assuming Local transcription.
                 # health: allow PLC0415 -- the transcriber pulls the audio stack; only the STT panel asks
                 from speech.transcription.transcriber import auto_stt_provider
                 payload["stt_auto_provider"] = auto_stt_provider(config.get("stt") or {})
@@ -486,13 +502,20 @@ async def get_toolset_models(
             current = None
             if _is_provider_active(row, config, force_fresh=True):
                 section_cfg = config.get(section)
-                if isinstance(section_cfg, dict):
-                    raw = section_cfg.get("model")
-                    if isinstance(raw, str) and raw.strip():
-                        current = raw.strip()
-                        if section == "image_gen":
-                            current = picker_model_id(current, plugin, catalog)
-                if current not in catalog:
+                section_cfg = section_cfg if isinstance(section_cfg, dict) else {}
+                scoped_key = _scoped_model_key(name, plugin)
+                scoped = section_cfg.get(scoped_key) if scoped_key else None
+                for raw in (scoped.get("model") if isinstance(scoped, dict) else None,
+                            section_cfg.get("model")):
+                    if not (isinstance(raw, str) and raw.strip()):
+                        continue
+                    candidate = raw.strip()
+                    if section == "image_gen":
+                        candidate = picker_model_id(candidate, plugin, catalog)
+                    if candidate in catalog:
+                        current = candidate
+                        break
+                if current is None:
                     current = default_model if default_model in catalog else None
         models = [
             {
@@ -532,7 +555,13 @@ async def select_toolset_model(
             if model_id not in catalog:
                 raise _bad_request(f"Unknown model {model_id!r} for backend {plugin!r}")
 
-            _dict_section(config, section)["model"] = model_id
+            section_cfg = _dict_section(config, section)
+            section_cfg["model"] = model_id
+            # A plugin backend reads its provider-scoped pin first, so a stale one there would keep
+            # serving the old model. Update it in place; never create one that was not opted into.
+            scoped = section_cfg.get(plugin)
+            if isinstance(scoped, dict) and "model" in scoped:
+                scoped["model"] = model_id
             save_config(config)
         return plugin
 
@@ -670,15 +699,16 @@ async def save_toolset_env(name: str, body: ToolsetEnvUpdate, profile: Optional[
 
             saved: list[str] = []
             skipped: list[str] = []
-            for key, value in body.env.items():
-                if key in submitted:
-                    try:
-                        save_env_value(key, submitted[key])
-                    except ValueError as exc:
-                        raise _bad_request(str(exc))
-                    saved.append(key)
-                else:
-                    skipped.append(key)
+            with SAVE_GATE.save():
+                for key in body.env:
+                    if key in submitted:
+                        try:
+                            save_env_value(key, submitted[key])
+                        except ValueError as exc:
+                            raise _bad_request(str(exc))
+                        saved.append(key)
+                    else:
+                        skipped.append(key)
 
             status = {k: bool(get_env_value(k)) for k in allowed}
         return saved, skipped, status
@@ -715,9 +745,10 @@ async def run_toolset_post_setup(
 async def get_terminal_backends(profile: Optional[str] = None):
     """Terminal backend rows with health probes: ``status`` is ``ready`` /
     ``needs_setup`` / ``unavailable``; a probe failure is a status, never an
-    error response."""
+    error response. A probe can take seconds (``docker version`` on a stopped engine), so it
+    never runs under ``_profile_scope``'s process-wide lock."""
     def _read():
-        with _profile_scope(profile):
+        with _config_profile_scope(profile):
             config = load_config()
             terminal_cfg = config.get("terminal")
             if not isinstance(terminal_cfg, dict):

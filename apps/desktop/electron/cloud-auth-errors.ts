@@ -3,11 +3,13 @@ import {
   type CloudSignInIpcSentinel,
   cloudSignInIpcSentinel,
   type HermesIpcResult,
+  ipcGatewayReauth,
   ipcNotFound,
   ipcOk
 } from '../../shared/src/cloud-signin-ipc'
 
 import { isExpectedApiNotFound } from './api-expected-404'
+import { isReauthRequiredError } from './backend-health'
 import { TransferDestinationMismatch } from './transfer-destination'
 
 /**
@@ -219,9 +221,13 @@ export function isCloudDiscoveryUnavailable(error: unknown): boolean {
 
 /** An IPC handler whose every answer is main's envelope (apps/shared/src/cloud-signin-ipc.ts): its
  *  result as `ok`, a refused Nous login as the sentinel, an expected 404 as `not-found`. Preload
- *  reads only the variant, so remote data inside `ok` is never mistaken for either. */
+ *  reads only the variant, so remote data inside `ok` is never mistaken for either. *gatewayReauth*
+ *  says which calls answer an expired gateway session as `gateway-reauth`: the connection lookups, and on
+ *  the REST channel only the chat-history read, whose reader knows the shape. Every other REST caller
+ *  prints `error.message`, so it stays an ordinary rejection there. */
 export function withCloudSignInSentinel<A extends unknown[], R>(
-  handler: (...args: A) => Promise<R>
+  handler: (...args: A) => Promise<R>,
+  { gatewayReauth = () => true }: { gatewayReauth?: (...args: A) => boolean } = {}
 ): (...args: A) => Promise<HermesIpcResult<R>> {
   return async (...args: A) => {
     try {
@@ -240,9 +246,26 @@ export function withCloudSignInSentinel<A extends unknown[], R>(
         return ipcNotFound(error.message)
       }
 
+      // The gateway rejected the OAuth session (resolveRemoteOauthTicket's 401/403): the flag is an
+      // Error property the invoke would drop, so it rides the envelope instead.
+      if (gatewayReauth(...args) && error instanceof Error && isReauthRequiredError(error)) {
+        return ipcGatewayReauth(error.message)
+      }
+
       throw error
     }
   }
+}
+
+/** Whether a REST request reads a single chat or its history (`getSession`, `getSessionMessages`). */
+export function isTranscriptRead(request: { method?: string; path?: string } | null | undefined): boolean {
+  if ((request?.method || 'GET') !== 'GET') {
+    return false
+  }
+
+  const match = /^\/api\/sessions\/([^/?]+)(?:\/messages)?(?:\?|$)/.exec(request?.path || '')
+
+  return Boolean(match && match[1] !== 'search')
 }
 
 /** A boot failure only a new sign-in ends: the gateway's own re-auth (*isReauth*), or a Cloud

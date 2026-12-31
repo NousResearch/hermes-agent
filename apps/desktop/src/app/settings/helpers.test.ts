@@ -203,6 +203,13 @@ describe('settings helpers', () => {
       expect(voices).not.toContain('marin')
     })
 
+    it('offers only the local speech models the connected Hermes can run', () => {
+      const older = ['base', 'small']
+
+      expect(enumOptionsFor('stt.local.model', 'base', {}, undefined, older)).toEqual(older)
+      expect(enumOptionsFor('stt.local.model', 'base', {}, undefined, ['tinyasr', ...older])).toContain('tinyasr')
+    })
+
     it('keeps the managed Nous subscription selectable for TTS and STT', () => {
       // The runtime routes ``nous`` through its OpenAI audio path, so it is a
       // real selection even though it is not a native OpenAI provider name.
@@ -227,6 +234,14 @@ describe('settings helpers', () => {
         const narrowed = enumOptionsFor('tts.openai.voice', 'alloy', { tts: { openai: { model } } })
         expect(narrowed).toEqual(['alloy', 'ash', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer'])
       }
+
+      // The Realtime API refuses the three Speech-only voices.
+      const realtime = enumOptionsFor('tts.openai.voice', 'alloy', {
+        tts: { openai: { model: 'gpt-realtime-2.1-mini' } }
+      })
+
+      expect(realtime).toHaveLength(10)
+      expect(realtime).not.toContain('onyx')
 
       // A hand-typed custom voice still stays selectable on tts-1.
       const custom = enumOptionsFor('tts.openai.voice', 'my-cloned-voice', { tts: { openai: { model: 'tts-1' } } })

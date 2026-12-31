@@ -198,6 +198,8 @@ def _check(work: Path) -> None:
             assert columns[-2:] == ["label", "branch_summary"], columns[-3:]
             assert conn.execute("SELECT COUNT(*) FROM sessions WHERE label IS NOT NULL OR branch_summary IS NOT NULL").fetchone()[0] == 0
         again = _normalized(_projections(store, ids))
+    for record in again["records"].values():     # the only new keys are the two declared ones, both NULL on an old store
+        assert record.pop("label") is None and record.pop("branch_summary") is None
     if again != base_dump:
         for key in ("list", "records", "rows"):
             if again[key] != base_dump[key]:

@@ -26,6 +26,15 @@ def _scalar(path, sql, params=()):
         return conn.execute(sql, params).fetchone()[0]
 
 
+def _record_projection(record) -> dict:
+    """The record as the previous release's dump carried it: the two Decision 4 keys are popped (a KeyError proves
+    the read verb exposes them)."""
+    data = asdict(record)
+    for key in ("label", "branch_summary"):
+        data.pop(key)
+    return data
+
+
 def _projections(store) -> dict:
     """Session list rows, session records and transcripts of both sessions: everything a reader can see."""
     entries = store.sessions.list_sessions(
@@ -33,7 +42,7 @@ def _projections(store) -> dict:
         SessionWindow(limit=20, offset=0), compact_rows=True)
     return {
         "list": [entry.as_list_row() for entry in entries],
-        "records": {str(sid): asdict(store.sessions.get(sid)) for sid in (PARENT, CHILD)},
+        "records": {str(sid): _record_projection(store.sessions.get(sid)) for sid in (PARENT, CHILD)},
         "rows": {str(sid): [asdict(row) for row in store.messages.read_transcript(sid, TranscriptRead(view=TranscriptView.ALL))]
                  for sid in (PARENT, CHILD)},
     }
@@ -83,3 +92,5 @@ def test_previous_release_store_reads_without_drift_and_upgrades_in_place():
     with open_persistence(profile_scope(home=home), eager=True) as store:
         assert _scalar(path, "SELECT label FROM sessions WHERE id=?", (str(CHILD),)) == "alpha"
         assert _projections(store) == dump
+        # The record read verb answers the column: the written label on the child, the summary NULL.
+        assert store.sessions.get(CHILD).label == "alpha" and store.sessions.get(CHILD).branch_summary is None

@@ -25,6 +25,9 @@ from persistence import (
     SessionId,
 )
 from persistence.conversation.sessions import (
+    BRANCH_SUMMARY_MAX_CHARS,
+    LABEL_MAX_CHARS,
+    MetadataTooLong,
     ACTIVITY_PROVENANCE_UNKNOWN,
     END_REASON_COMPRESSION,
     END_REASON_SESSION_RESET,
@@ -249,6 +252,23 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
             "rewind_count": transcript.rewind_count if transcript is not None else 0,
         }
 
+    def set_session_label(self, session_id: SessionId, text: str) -> bool:
+        return self._set_branch_metadata(session_id, "label", text, LABEL_MAX_CHARS)
+
+    def set_branch_summary(self, session_id: SessionId, text: str) -> bool:
+        return self._set_branch_metadata(session_id, "branch_summary", text, BRANCH_SUMMARY_MAX_CHARS)
+
+    def _set_branch_metadata(self, session_id: SessionId, column: str, text: str, cap: int) -> bool:
+        """The reference's typed write of one Decision 4 column: False for an unknown session, NULL for an empty
+        string, :class:`MetadataTooLong` over the cap (raised before any write)."""
+        if len(text) > cap:
+            raise MetadataTooLong(f"{column} is {len(text)} characters; the cap is {cap}")
+        row = self._table(self._backend.scope).get(session_id)
+        if row is None:
+            return False
+        row[column] = text or None
+        return True
+
     def _record(self, scope: ProfileScope, row: Mapping[str, Any], *, resolve_tool_pin: bool = True) -> SessionRecord:
         """The one place a :class:`SessionRecord` is built from a stored row. Pins are stored content-addressed; a read that does not join ``tool_names`` to the prompt store (``resolve_tool_pin=False``) carries the hash, so its ``tool_pin`` is ``None``."""
         # A planted raw cell (text) reads as the store reads it: tolerant decode, with the corrupt flag.
@@ -314,6 +334,8 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
             # The store keeps the pin content-addressed; only a joined read resolves the hash to its text.
             tool_names=pin if resolve_tool_pin or pin is None else hashlib.sha256(pin.encode("utf-8")).hexdigest(),
             project_id=row.get("project_id"),
+            label=row.get("label"),
+            branch_summary=row.get("branch_summary"),
             **self._owned_columns(scope, row["session_id"]),
         )
 

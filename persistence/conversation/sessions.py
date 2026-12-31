@@ -353,6 +353,16 @@ class RecentBrowseTimeout(TransientStoreError, TimeoutError):
 # ── records ────────────────────────────────────────────────────────────────
 
 
+class MetadataTooLong(ValueError):
+    """A branch label or summary over its cap (:data:`LABEL_MAX_CHARS`, :data:`BRANCH_SUMMARY_MAX_CHARS`); the backend
+    writes nothing. Subclasses ``ValueError`` so a caller that only knows the Protocol still catches a bad length."""
+
+
+#: Caps of the Decision 4 metadata, applied by the SQLite backend and the reference implementation alike.
+LABEL_MAX_CHARS = 100
+BRANCH_SUMMARY_MAX_CHARS = 500
+
+
 class SessionLineageKind(Enum):
     """The fork marker a child carries in ``model_config`` (``_delegate_from``, ``_branched_from``, ``_reset_from``)."""
 
@@ -506,6 +516,8 @@ class SessionRecord:
     project_id: Optional[str] = None
     #: Durable message row id of the last inherited message copied when this branch was created (0 if empty).
     fork_after_row_id: Optional[int] = None
+    label: Optional[str] = None
+    branch_summary: Optional[str] = None
     #: Epoch seconds the running turn started; ``None`` while idle, on an ended row, and on a store without the column.
     turn_started_at: Optional[float] = None
 
@@ -1046,6 +1058,14 @@ class SessionRepository(Protocol):
 
     def discard_unadmitted(self, session_id: SessionId, *, media_root: str) -> tuple[SessionId, ...]:
         """Remove a row nobody was admitted against, with its transcript and without retiring the id; returns the removed ids, ``(session_id,)`` when the row existed and empty when nothing was removed. A row with an admission or worker execution takes ``delete`` instead and returns its removed ids, so the caller runs ``after_sessions_removed`` for them as after a ``delete``; ``media_root`` goes to that ``delete``."""
+        ...
+
+    def set_session_label(self, session_id: SessionId, text: str) -> bool:
+        """Write the session's branch label (session tree fork, Decision 4); True when the row changed, False for an unknown session. An empty string clears it (stores NULL); text over :data:`LABEL_MAX_CHARS` characters raises :class:`MetadataTooLong` and writes nothing."""
+        ...
+
+    def set_branch_summary(self, session_id: SessionId, text: str) -> bool:
+        """Write the session's branch summary (session tree fork, Decision 4); True when the row changed, False for an unknown session. An empty string clears it (stores NULL); text over :data:`BRANCH_SUMMARY_MAX_CHARS` characters raises :class:`MetadataTooLong` and writes nothing."""
         ...
 
     def set_title(self, session_id: SessionId, title: Optional[str]) -> bool:

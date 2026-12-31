@@ -459,6 +459,17 @@ class InMemoryMaintenance:
                     kept.add(parent["session_id"])
                     child = parent
             candidates = [sid for sid in candidates if sid not in kept]
+            # As SQLite's ``_kept_chats_subagents_sql``: a subagent row, at any depth, of a chat this
+            # sweep does not select (the chat stays) is that chat's finished work and is kept; the
+            # compression-continuation filter above never protects these children.
+            table = staged.scope.get("sessions", {})
+            kept_subagents: set[str] = set()
+            frontier = set(table) - chosen
+            while frontier:
+                frontier = {sid for sid, row in table.items()
+                            if row.get("parent_session_id") in frontier and sid not in kept_subagents and _subagent_row(row)}
+                kept_subagents |= frontier
+            candidates = [sid for sid in candidates if sid not in kept_subagents]
             # As SQLite's ``retire_prunable``: a local reset/compression conversation is swept only
             # whole, and only while none of its ids holds ledger work.
             chosen = set(candidates)

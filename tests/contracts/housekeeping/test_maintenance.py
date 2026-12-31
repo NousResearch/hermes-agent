@@ -347,11 +347,11 @@ def test_stale_open_empty_prune_two_contenders_disjoint(backend, scope_a):
     assert all(store_a.sessions.get(SessionId(sid)) is None for sid in ids)
 
 
-def _cron_ended(session_id: str, started_at: float, **kw: Any) -> dict[str, Any]:
-    """An ended, empty cron row: the shape a zero-message run leaves behind — created by the run's
+def _cron_ended(session_id: str, started_at: float, *, source: str = "cron", **kw: Any) -> dict[str, Any]:
+    """An ended, empty fire-driven row: the shape a zero-message run leaves behind — created by the run's
     agent, then ended without a single persisted message, sometimes untitled because its
     finalizer never ran."""
-    return _payload(session_id, source="cron", messages=[], started_at=started_at,
+    return _payload(session_id, source=source, messages=[], started_at=started_at,
                     ended_at=started_at + 60, end_reason="agent_close", **kw)
 
 
@@ -413,6 +413,36 @@ def test_stale_closed_empty_prune_keeps_a_root_whose_compression_continuation_su
     assert store_a.sessions.get(SessionId("sce-comp-root")) is not None
     cont = store_a.sessions.get(SessionId("sce-comp-cont"))
     assert cont is not None and cont.parent_session_id == SessionId("sce-comp-root")
+
+
+def test_stale_closed_empty_prune_keeps_the_subagents_of_a_chat_that_stays(backend, scope_a):
+    store_a = backend.open(scope_a)
+    now = time.time()
+    old = now - 3 * _DAY
+    # An old ended chat with messages (not a candidate this sweep selects) holds a finished, empty
+    # subagent and a nested one — the chat's own work, not stray residue. Its empty sibling chat
+    # IS a candidate, so that chat and the subagent under it go together.
+    _seed(
+        backend, scope_a,
+        _payload("sce-chat", source="cli", started_at=old, ended_at=old + 60, end_reason="done"),
+        _cron_ended("sce-sub", old, source="subagent", parent_session_id="sce-chat",
+                    model_config={"_delegate_from": "sce-chat"}),
+        _cron_ended("sce-nested", old, source="subagent", parent_session_id="sce-sub",
+                    model_config={"_delegate_from": "sce-sub"}),
+        _cron_ended("sce-dead-chat", old),
+        _cron_ended("sce-dead-sub", old, source="subagent", parent_session_id="sce-dead-chat",
+                    model_config={"_delegate_from": "sce-dead-chat"}),
+    )
+    # CONTRACT: a subagent row, at any depth, of a chat the sweep keeps is the retained chat's finished
+    # work and survives; an ended empty chat the sweep selects still goes with its own subagents.
+    assert set(store_a.maintenance.prune_stale_closed_empty_sessions(media_root=MEDIA_ROOT)) == {
+        SessionId("sce-dead-chat"), SessionId("sce-dead-sub")}
+    for sid in ("sce-chat", "sce-sub", "sce-nested"):
+        assert store_a.sessions.get(SessionId(sid)) is not None, sid
+    for sid in ("sce-dead-chat", "sce-dead-sub"):
+        assert store_a.sessions.get(SessionId(sid)) is None, sid
+    # CONTRACT: a second run finds nothing left to delete.
+    assert store_a.maintenance.prune_stale_closed_empty_sessions(media_root=MEDIA_ROOT) == ()
 
 
 def test_stale_closed_empty_prune_two_contenders_disjoint(backend, scope_a):

@@ -562,15 +562,21 @@ class SQLiteSessionMaintenance(SessionPortability):
         with _prune_progress(removed_ids), translated():
             holder = self._store.holder()
             stale_predicate = (
-                f"ended_at IS NOT NULL AND COALESCE(archived, 0) = 0 AND {_not_pinned_sql('sessions')} "
-                f"AND source IN ({_placeholders(srcs)}) AND started_at < ? "
-                f"AND {_sql_session_last_active('sessions')} < ? "
-                "AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.session_id = sessions.id)"
+                f"s.ended_at IS NOT NULL AND COALESCE(s.archived, 0) = 0 AND {_not_pinned_sql('s')} "
+                f"AND s.source IN ({_placeholders(srcs)}) AND s.started_at < ? "
+                f"AND {_sql_session_last_active('s')} < ? "
+                "AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.session_id = s.id)"
             )
             stale_params = (*srcs, cutoff, cutoff)
+            # An ended empty row a subagent created is the finished work of the chat that links it: while
+            # that chat stays (at any depth), the row is kept — the same retained-chat exclusion the
+            # automatic prune applies (c5c1423785e). The compression-continuation filter alone never
+            # protects these children. Applied in the candidate scan and again in each write-time recheck.
+            stale_where = f"{stale_predicate} AND s.id NOT IN ({_kept_chats_subagents_sql(stale_predicate)})"
+            stale_where_params = (*stale_params, *stale_params)
             with holder._read_ctx() as rconn:
                 candidate_ids = [r[0] for r in rconn.execute(
-                    f"SELECT id FROM sessions WHERE {stale_predicate}", stale_params
+                    f"SELECT s.id FROM sessions s WHERE {stale_where}", stale_where_params
                 ).fetchall()]
                 parents = _continuation_parents(rconn, candidate_ids)
                 conversations = _local_conversations(rconn)[0] if candidate_ids else {}
@@ -579,8 +585,8 @@ class SQLiteSessionMaintenance(SessionPortability):
                     def _do_batch(conn, _batch=batch):
                         still_stale = _select_matching_ids(
                             conn, _batch,
-                            f"SELECT id FROM sessions WHERE id IN ({{ph}}) AND {stale_predicate}",
-                            stale_params,
+                            f"SELECT s.id FROM sessions s WHERE s.id IN ({{ph}}) AND ({stale_where})",
+                            stale_where_params,
                         )
                         if not still_stale:
                             return []

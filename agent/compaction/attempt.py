@@ -866,6 +866,8 @@ _COMPRESSOR_ATTEMPT_STATE_FIELDS = (
 )
 
 _COMPRESSOR_COOLDOWN_STATE_FIELDS = ("_summary_failure_cooldown_until", "_last_summary_error", "_cooldown_persist_failed")
+# What ``record_timeout_failure`` writes: a rollback restoring any of these erased a host timeout record.
+_TIMEOUT_LADDER_FIELDS = frozenset((*_COMPRESSOR_COOLDOWN_STATE_FIELDS, "_consecutive_timeout_failures"))
 
 
 def _snapshot_compressor_attempt_state(compressor: Any) -> dict[str, Any]:
@@ -909,6 +911,7 @@ class _AttemptSlots:
     _compression_working_attempt_generation: Optional[int] = None
     _compression_cancelled_check: Any = None
     _compression_cancelled_check_owner: Optional[int] = None
+    _compression_host_timeout_record: Optional[tuple[int, str, str]] = None
 
 
 # Keyed weakly: the record lives exactly as long as the engine it tracks. Guarded by ``_COMPRESSOR_ATTEMPT_LOCK``.
@@ -1088,6 +1091,47 @@ def _restore_compressor_attempt_state(
         # The snapshot was read from the instance dict (``_snapshot_compressor_attempt_state``); write it back there.
         if restored:
             vars(compressor).update(restored)
+        if _TIMEOUT_LADDER_FIELDS.intersection(restored):
+            _replay_host_timeout_record(compressor, attempt_generation)
+
+
+# Host timeout record vs the cancelled worker's rollback. The host gives up on a pre-commit worker without always
+# joining it (the idle-stall branch never waits; the ceiling branch orphans a worker that outlives its grace), then
+# records the timeout strike and cooldown. The worker's later rollback restores a snapshot taken BEFORE that
+# record, which used to erase it. Both writes now run under the compressor's serial lock, and the host stamps its
+# record with the generation that owned the compressor at the time. A rollback by that same generation re-applies
+# the record after restoring, so the result is the one a joined worker gives (rollback first, record second)
+# whichever thread gets there first. A newer attempt's snapshot already holds the record and skips the replay, and
+# a rollback that restored none of the ladder's fields (an engine whose state lives elsewhere) erased nothing to redo.
+
+
+def _record_host_timeout_failure(compressor: Any, error: str, failure_kind: str) -> None:
+    """Record a host-detected compression timeout through *compressor*'s ``record_timeout_failure`` so the owning
+    attempt's rollback keeps it. An exception from the engine propagates and nothing is stamped."""
+    with _compressor_attempt_serial_lock(compressor):
+        compressor.record_timeout_failure(error, failure_kind=failure_kind)
+        with _COMPRESSOR_ATTEMPT_LOCK:
+            slots = _attempt_slots(compressor)
+            if slots is not None:
+                with contextlib.suppress(Exception):
+                    slots._compression_host_timeout_record = (_entry_generation(compressor), error, failure_kind)
+
+
+def _replay_host_timeout_record(compressor: Any, attempt_generation: Optional[int]) -> None:
+    """Re-apply the host's timeout record after *attempt_generation*'s rollback, when the host stamped it while
+    that generation owned the compressor. Caller holds the compressor's serial lock."""
+    if not attempt_generation:
+        return
+    with _COMPRESSOR_ATTEMPT_LOCK:
+        slots = _attempt_slots(compressor)
+        stamp = slots._compression_host_timeout_record if slots is not None else None
+    if stamp is None or stamp[0] != attempt_generation:
+        return
+    _generation, error, failure_kind = stamp
+    try:
+        compressor.record_timeout_failure(error, failure_kind=failure_kind)
+    except Exception:
+        logger.warning("Re-applying the host's compression timeout record after rollback failed", exc_info=True)
 
 
 # =========================================================================== Window

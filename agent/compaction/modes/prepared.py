@@ -21,8 +21,9 @@ so the compaction summarises its fresh window inline instead. On a hit the summa
 ``messages[start:candidate_end]`` and every message after the candidate
 boundary stays verbatim in the tail. A fresh cut that moved earlier or later
 does not redo the summary, and the candidate boundary is the tail's start,
-unless the candidate would reclaim under half of what the fresh window would
-(``undersized``): then the compaction summarises its fresh window inline. On a miss compaction runs inline exactly as without the flag.
+unless the candidate would reclaim under half of what the fresh window would and
+leave the prompt in the prepare band (``undersized``): then the compaction
+summarises its fresh window inline. On a miss compaction runs inline exactly as without the flag.
 
 When no completed summary exists but a running pass fits, compaction waits for
 that pass instead of starting the same summary over: the pass's streamed
@@ -125,7 +126,8 @@ _SAVED_VERSION = 1
 _Identity = tuple[str, Optional[str], str]
 # Why a compaction stopped waiting on a running pass; the pass then records it as its cancel reason.
 _WAIT_CANCEL_REASONS = frozenset({"wait_timeout", "host_cancelled"})
-# A prepared window that reclaims less than this share of what the fresh window would is a miss (#170975).
+# A splice that stays in the prepare band and reclaims less than this share of what the fresh window would is
+# a miss (#170975).
 _MIN_RECLAIM_SHARE = 0.5
 
 
@@ -495,28 +497,35 @@ def _no_shrink(entry: PreparedSummary, messages: list[dict[str, Any]], start: in
     return _Miss("would_grow", "prepared summary is not smaller than the messages it replaces")
 
 
+@dataclass(frozen=True)
+class FreshPlan:
+    """What the compaction would do without a prepared summary, for ``_undersized`` to weigh a splice against."""
+
+    end: int  # where the fresh window ends
+    price: Callable[[int], int]  # the window planner's per-row pricer (reasoning a route never replays is free)
+    prompt_tokens: int  # the prompt this compaction starts from, less what its no-LLM prune saved
+    threshold_tokens: int
+
+
 def _undersized(
-    entry: PreparedSummary, messages: list[dict[str, Any]], start: int, fresh_end: Optional[int],
-    price: Optional[Callable[[int], int]] = None,
+    entry: PreparedSummary, messages: list[dict[str, Any]], start: int, fresh: Optional[FreshPlan],
 ) -> Optional[_Miss]:
     """Why *entry* must not splice although its messages match: the transcript grew so far past the pass's
-    window that the splice would reclaim under half of what the fresh window reclaims. Everything after the
-    pass's boundary stays verbatim, so the compacted prompt lands back near the threshold and the next few
-    compactions strike the anti-thrash breaker (#170975). The fresh window is summarised inline instead.
-    *price* is the window planner's per-row pricer, so stale reasoning a route never replays is not counted."""
-    if fresh_end is None or fresh_end <= entry.compress_end:
+    window that the splice reclaims under half of what the fresh window would AND leaves the prompt in the
+    prepare band. The next few compactions would then not hold and strike the anti-thrash breaker (#170975),
+    so the fresh window is summarised inline instead. A splice that lands below the band is kept, however
+    little it reclaims: the summary is ready and does its job."""
+    if fresh is None or fresh.end <= entry.compress_end:
         return None
     from agent.model_metadata import estimate_messages_tokens_rough
 
     summary = estimate_messages_tokens_rough([{"role": "user", "content": entry.summary}])
-    if price is None:
-        def price(i: int) -> int:
-            return estimate_messages_tokens_rough(messages[i:i + 1])
-    prepared = sum(map(price, range(start, entry.compress_end))) - summary
-    fresh = sum(map(price, range(start, fresh_end))) - summary
-    if prepared >= fresh * _MIN_RECLAIM_SHARE:
+    reclaimed = sum(map(fresh.price, range(start, entry.compress_end))) - summary
+    if fresh.prompt_tokens - reclaimed < int(fresh.threshold_tokens * (1 - PREPARE_BAND_RATIO)):
         return None
-    return _Miss("undersized", "prepared window reclaims under half of what the fresh window would")
+    if reclaimed >= (sum(map(fresh.price, range(start, fresh.end))) - summary) * _MIN_RECLAIM_SHARE:
+        return None
+    return _Miss("undersized", "prepared window reclaims too little and leaves the prompt near the threshold")
 
 
 def _worker_copy(compressor: Any) -> Any:
@@ -761,17 +770,15 @@ class PreparedCompaction:
 
     def take(
         self, messages: list[dict[str, Any]], session_id: str, start: int, *, eligible: bool,
-        fresh_end: Optional[int] = None, price: Optional[Callable[[int], int]] = None,
+        fresh: Optional[FreshPlan] = None,
     ) -> Optional[PreparedSummary]:
         """The text summary ``compress()`` splices, under the rules of ``_take``; a held checkpoint is dropped."""
-        taken = self._take(
-            messages, session_id, start, eligible=eligible, route=None, fresh_end=fresh_end, price=price,
-        )
+        taken = self._take(messages, session_id, start, eligible=eligible, route=None, fresh=fresh)
         return taken if isinstance(taken, PreparedSummary) else None
 
     def _take(
         self, messages: list[dict[str, Any]], session_id: str, start: int, *, eligible: bool, route: Optional[str],
-        fresh_end: Optional[int] = None, price: Optional[Callable[[int], int]] = None,
+        fresh: Optional[FreshPlan] = None,
     ) -> Optional[_Prepared]:
         """The completed candidate when it still covers the same messages after ``compress()``'s head, else
         what a running pass whose window does publishes while this compaction waits for it, else None. Either way the state is
@@ -803,7 +810,7 @@ class PreparedCompaction:
                         "running_not_fit", "running pass does not fit",
                     ) if pending is not None else _Miss("none", "no candidate")
             if reason is None and isinstance(entry, PreparedSummary):
-                reason = _no_shrink(entry, messages, start) or _undersized(entry, messages, start, fresh_end, price)
+                reason = _no_shrink(entry, messages, start) or _undersized(entry, messages, start, fresh)
         finally:
             with self._lock:
                 if self._pending is pending:

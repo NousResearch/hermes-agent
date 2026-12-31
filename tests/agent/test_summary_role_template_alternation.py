@@ -261,6 +261,7 @@ class TestForcedUserGuardsStillWin:
         )
         assert c._take_prepared_summary(
             messages, compress_start=1, compress_end=len(messages), fresh=False, provider_context=False,
+            prompt_tokens=c.threshold_tokens, unpruned=messages,
         ) is None
 
     def test_assemble_compressed_never_emits_exempt_tool_rounds_before_merged_user_head(self, compressor):

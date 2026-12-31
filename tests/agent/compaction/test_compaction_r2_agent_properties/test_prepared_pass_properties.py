@@ -36,9 +36,9 @@
 #       native compaction defers only on the official Codex subscription.
 #   P4. A pass runs under the caller's profile scope: the summary request carries the compression config of the
 #       home the caller had bound, for every interleaving of homes.
-#   P5. One summary per compaction: a completed or running candidate splices at its own boundary wherever the
-#       fresh plan cuts (later after growth past the tail budget, earlier when the tail got cheaper), unless it is
-#       undersized (P18); every row after the candidate boundary stays verbatim, in order, as the tail.
+#   P5. One summary per compaction: a completed or running candidate splices at its own boundary however much
+#       the transcript grew past it and wherever the fresh plan cuts (later after growth, earlier when the tail
+#       got cheaper); every row after the candidate boundary stays verbatim, in order, as the tail.
 #   P6. A changed prefix never splices: a dropped message, a structured edit under the same uid, a pair dropped
 #       from history without uids, a moved head and another session each make the compaction summarise inline.
 #   P7. The no-LLM prune and archive stubs (tool result bodies and call arguments rewritten in place, inside the
@@ -65,8 +65,9 @@
 #        finalizer's cleanup; a completed turn schedules one.
 #   P17. Manual ``compress_now``: a plain ``/compress`` splices the prepared summary (or waits for the running
 #        pass); ``/compress <focus>`` and ``/compress here N`` write their own.
-#   P18. A candidate that would reclaim under half of what the fresh window would (an early pass, then fast
-#        growth) does not splice: the compaction summarises its fresh window inline and lands under the trigger.
+#   P18. A candidate that would reclaim under half of what the fresh window would and leave the prompt in the
+#        prepare band (an early pass, then fast growth) does not splice: the compaction summarises its fresh
+#        window inline and lands under the trigger. One that reclaims as little but lands below the band splices.
 #   P19. P18 prices rows as the window planner does: stale reasoning keeps a candidate worth splicing only on a
 #        route that replays it, not on a strict route that never sends it.
 #
@@ -492,7 +493,7 @@ def test_p5_candidate_splices_at_its_boundary_wherever_the_fresh_plan_cuts(r2b_l
 
     srv, _home = r2b_llm
     with _agent(srv) as (agent, _store, summariser):
-        cc, msgs = agent.context_compressor, _transcript(80)  # a window no growth below makes undersized (P18)
+        cc, msgs = agent.context_compressor, _transcript(60)
         state = cc.prepared_compaction
         if running:
             thread = _start_held(agent, msgs, summariser)
@@ -1139,6 +1140,27 @@ def test_p18_undersized_candidate_is_dropped_and_the_fresh_window_summarised(r2b
         assert _empty(cc.prepared_compaction)
 
 
+@_SLOW
+@example(grow=40)
+@given(grow=st.integers(36, 44))
+def test_p18_candidate_that_lands_below_the_band_splices_however_little_it_reclaims(r2b_llm, grow):
+    from agent.model_metadata import estimate_messages_tokens_rough
+
+    srv, _home = r2b_llm
+    with _agent(srv) as (agent, _store, summariser):
+        cc, msgs = agent.context_compressor, _transcript(60)
+        entry = _prepared(agent, msgs)
+        later = msgs + _rows(grow, "new")
+        _, _, start, end = cc._plan_compaction_window(later)
+        summary = estimate_messages_tokens_rough([{"role": "user", "content": entry.summary}])
+        reclaimed = estimate_messages_tokens_rough(later[start:entry.compress_end]) - summary
+        assert reclaimed < (estimate_messages_tokens_rough(later[start:end]) - summary) / 2
+        assert _THRESHOLD - reclaimed < _THRESHOLD * (1 - pc.PREPARE_BAND_RATIO)
+        compressed = _compress(cc, later)
+        assert summariser.count == 1, "the ready summary is used"
+        assert "Summary 1" in _summary_text(compressed)
+
+
 # -- P19. stale reasoning sizes the candidate only where the route replays it -----------------------------------
 
 _ROUTES = {
@@ -1163,6 +1185,8 @@ def test_p19_stale_reasoning_sizes_the_candidate_as_the_planner_prices_it(r2b_ll
         cc.api_mode = "chat_completions"
         _, _, start, end = cc._plan_compaction_window(later)
         assert start == entry.compress_start and end > entry.compress_end
-        taken = cc._take_prepared_summary(later, start, end, fresh=False, provider_context=False)
+        taken = cc._take_prepared_summary(
+            later, start, end, fresh=False, provider_context=False, prompt_tokens=60_000, unpruned=later,
+        )
         assert (taken is not None) == (route == "replays")
         assert summariser.count == 1

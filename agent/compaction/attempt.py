@@ -1492,21 +1492,27 @@ class CompactionWindowMixin:
 
     def _take_prepared_summary(
         self, messages: list[dict[str, Any]], compress_start: int, compress_end: int, *, fresh: bool,
-        provider_context: bool,
+        provider_context: bool, prompt_tokens: int, unpruned: list[dict[str, Any]],
     ) -> Optional[PreparedSummary]:
         """The summary prepared in the background for this window, which an automatic compaction or a plain
         manual ``/compress`` splices at ITS boundary; every newer message stays outside the summary, in the
         tail. ``fresh`` compactions (a focus topic, ``/compress here N``, overflow recovery, memory-provider
         context) summarize anew, and once a memory provider supplies context no further summaries are
-        prepared (each would be thrown away)."""
+        prepared (each would be thrown away). ``prompt_tokens`` is the prompt that triggered the compaction and
+        ``unpruned`` its transcript before the no-LLM prune."""
         if self.prepared_compaction is None:
             return None
         self.prepared_compaction.restore(self)  # a summary the session's previous agent saved when it closed
         if provider_context:
             self.prepared_compaction.stop_for_provider_context()
+        from agent.compaction.modes.prepared import FreshPlan
+
+        compressor = cast("ContextCompressor", self)
+        price, full_price = compressor._tail_row_pricer(messages), compressor._tail_row_pricer(unpruned)
+        pruned = sum(map(full_price, range(len(unpruned)))) - sum(map(price, range(len(messages))))
         prepared = self.prepared_compaction.take(
-            messages, self._session_id, compress_start, eligible=not (fresh or provider_context), fresh_end=compress_end,
-            price=cast("ContextCompressor", self)._tail_row_pricer(messages),
+            messages, self._session_id, compress_start, eligible=not (fresh or provider_context),
+            fresh=FreshPlan(compress_end, price, prompt_tokens - max(0, pruned), compressor.threshold_tokens),
         )
         if prepared is not None and self._user_leading_tail_cut(messages, compress_start, prepared.compress_end) != prepared.compress_end:
             # A newer user turn arrived after the background pass planned its cut, leaving

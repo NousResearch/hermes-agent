@@ -1891,7 +1891,7 @@ class ContextCompressor(
             return canonical_messages
         prepared = self._take_prepared_summary(
             messages, compress_start, compress_end, fresh=bool(fresh_summary or focus_topic or bypass_cooldown),
-            provider_context=bool(memory_context.strip()),
+            provider_context=bool(memory_context.strip()), prompt_tokens=display_tokens, unpruned=canonical_messages,
         )
         compress_end = prepared.compress_end if prepared is not None else compress_end
         # Summarize first, archive after: the summarizer reads the ORIGINAL rows; _commit_window writes later.

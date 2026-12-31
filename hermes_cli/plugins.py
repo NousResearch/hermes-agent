@@ -554,6 +554,7 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
                     # process that never imported providers has nothing stale to reload.
                     if (providers := sys.modules.get("providers")) is not None:
                         providers.refresh_bound_home()
+                self._restore_offered_models()
             except BaseException:
                 self._discovered = False
                 raise
@@ -566,6 +567,19 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         self._notify_plugin_loaded(loaded_before_keys)
         if reloaded_keys:
             self._notify_plugins_reloaded(reloaded_keys)
+
+    def _restore_offered_models(self) -> None:
+        """Give back the main model a plugin replaced once config keeps that plugin from loading. The plugin
+        commands do this themselves; an update that disables a plugin and a hand edit reach it here."""
+        from hermes_cli.plugin_sdk.model_offer import restore_turned_off
+
+        installed = self._installed_manifests or {}
+        disabled, enabled, keys = _get_disabled_plugins(), _get_enabled_plugins(), frozenset(installed)
+        try:
+            restore_turned_off(
+                installed, lambda manifest: gate_manifest(manifest, disabled, enabled, keys).action == "placeholder")
+        except Exception:
+            logger.warning("Could not check for models of disabled plugins", exc_info=True)
 
     def _re_register_config_hooks_after_force(self) -> None:
         """Restore config-owned shell hooks/outbound webhooks after a force clear; each guarded

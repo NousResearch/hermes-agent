@@ -725,6 +725,18 @@ def _companion_packages(layer: _HomeLayer, plugin_dir: Path) -> list[Path]:
     return [plugin_dir / name for name in manifest.provides_model_providers]
 
 
+def companion_provider_names(plugin_dir: Path) -> frozenset[str]:
+    """Names and aliases the bound home now resolves to the packages inside the plugin at *plugin_dir*."""
+    if not _discovered:
+        _discover_providers()
+    refresh_bound_home()
+    layer = _home_layer()
+    root = plugin_dir.resolve()
+    bases = {base for base, package in layer.packages.items() if package.parent.resolve() == root}
+    names = {name for name, base in layer.owner.items() if base in bases}
+    return frozenset(names | {alias for alias, name in layer.aliases.items() if name in names})
+
+
 def _dispose_package(layer: _HomeLayer, base_name: str) -> None:
     """Withdraw a package the bound home no longer loads and forget its plugin-host profile extraction, so
     turning it back on imports it again like a cold start does in either isolation mode."""

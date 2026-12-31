@@ -276,7 +276,7 @@ plugin. Its `evaluate` method returns a `PageValue`.
 
 ## Outside the current SDK
 
-- **Global configuration:** plugins can read and write their own settings, not arbitrary keys in `config.yaml`. The host owns model selection and rollback.
+- **Global configuration:** plugins can read and write their own settings, not arbitrary keys in `config.yaml`. The host owns model selection and rollback: a plugin can only [offer a model of its own](#offer-your-own-model).
 - **Environment files:** plugins can read their declared secrets and show where the user can configure them. They cannot write arbitrary `.env` entries through the SDK.
 - **Vault and routing:** Browser vault fills, credential stores and internal tier routing belong to the host. So do raw provider authorization headers, with one gated exception: a bundled, verified or official plugin can [call a model endpoint itself](#call-a-model-endpoint-yourself). A browser provider does not grant access to vault operations. Use `services.oauth` for a declared OAuth client.
 
@@ -287,6 +287,20 @@ The SDK import check does not accept internal Hermes modules as substitutes.
 ### Ship a model provider with another plugin
 
 List the direct child directory under `provides_model_providers: [route]` in the parent manifest. Give `route/plugin.yaml` its own `kind: model-provider` and declare the `ProviderProfile` in `route/__init__.py`. Hermes loads it in place. Disabling or removing the parent withdraws the profile from new lookups and removes its cached extraction. Do not copy the folder into another plugin directory. The companion's data directory, login folder and `plugins.entries.<id>.settings` belong to `<plugin folder>/route`, not to the `name` in `route/plugin.yaml`.
+
+### Offer your own model
+
+A plugin that ships a local model provider can make one of its models the main model when the user sets it up:
+
+```python
+route = ctx.services.models.offer("kit/auto", provider="kit-route", base_url="http://127.0.0.1:4110/v1")
+```
+
+- `provider` must come from a package under your `provides_model_providers`. Without `base_url`, the address already saved for the provider stays, or else the one it declares applies. The address must be on this machine (`localhost`, `127.0.0.0/8` or `::1`).
+- Call it from a CLI or slash command, or from a dashboard route. A thread that route starts may call it after the reply. Inside a model's turn or tool call it raises `PermissionError`.
+- Only bundled plugins and catalog installs at tier `verified` or `official`, at the reviewed pin, can call it. A model the administrator pins is never changed.
+
+Hermes saves the route it replaces under `plugins.model_offers` in `config.yaml`, and offering again keeps that first record. When your plugin is disabled or removed, Hermes puts the route back, unless the user has picked another model since. With no record, for example when an older version of your plugin wrote the model itself, Hermes clears the route and the user picks a model with `hermes model`. Auxiliary tasks that point at your provider go back to `auto`. Do not write your own restore code.
 
 ## Add a CLI subcommand
 

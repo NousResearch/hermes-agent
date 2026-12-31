@@ -350,6 +350,13 @@ class HostModels:
         with owner_profile_scope(self._home()):
             return plugin_endpoint(self._ctx, provider, model, self.normalize_provider)
 
+    def offer(self, model: str, *, provider: str, base_url: str = "") -> "ModelRoute":
+        from .model_offer import offer_model
+
+        if self._ctx is None:
+            raise RuntimeError("Only a plugin can offer a model")
+        return offer_model(self._ctx, self._home(), model, provider, base_url)
+
     def account_usage(self, provider: str) -> "AccountUsage | None":
         from agent.account_usage import fetch_account_usage
         from hermes_cli.plugins_loader import _plugin_home_scope
@@ -415,6 +422,12 @@ class _Models:
 
         self._check()
         return _rebuilt(ModelEndpoint, self._ctx.models.endpoint(provider, model))
+
+    def offer(self, model: str, *, provider: str, base_url: str = "") -> "ModelRoute":
+        from hermes_sdk.models import ModelRoute
+
+        self._check()
+        return _rebuilt(ModelRoute, self._ctx.models.offer(model, provider=provider, base_url=base_url))
 
     def account_usage(self, provider: str) -> "AccountUsage | None":
         from hermes_sdk.models import AccountUsage, UsageWindow

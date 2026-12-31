@@ -460,6 +460,27 @@ ModelFacts.endpoint(provider: str, model: str) -> ModelEndpoint
 
 See [`ModelEndpoint`](./models.md#model-endpoint).
 
+### ModelFacts.offer [#model-facts-offer]
+
+Make *model* the profile's main model, on a provider this plugin ships under `provides_model_providers`.
+
+For the plugin's setup: a CLI or slash command, or a dashboard route and the threads it starts. New
+conversations use the model. Hermes keeps the route it replaces and brings it back when the plugin is
+disabled or removed, unless the user has picked another model since. Offering again keeps the first record.
+
+`base_url` is the provider's address on this machine. Without it the address saved for the provider stays, or
+else the declared one applies.
+
+Raises `PermissionError` inside a model's turn or tool call, when an administrator pins the model, and for a
+plugin that is neither bundled nor installed from the catalog as verified or official. Raises `ValueError`
+for another provider, an address that is not loopback, or a model the provider does not accept.
+
+```python
+ModelFacts.offer(model: str, *, provider: str, base_url: str = '') -> ModelRoute
+```
+
+See [`ModelRoute`](./models.md#model-route).
+
 ### ModelFacts.account_usage [#model-facts-account-usage]
 
 Read *provider*'s account limits with the profile's sign-in, without refreshing or rotating it.

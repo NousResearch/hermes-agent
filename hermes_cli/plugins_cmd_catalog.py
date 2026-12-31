@@ -898,6 +898,7 @@ def repin_catalog_plugin(
         warnings.append(f"Local edits to {len(modified)} tracked file(s) were not carried over; copies are under "
                         f"{backup} (the previous version's files, re-apply by hand).")
     if new_target != target and target.exists():
+        from hermes_cli.plugin_sdk.model_offer import rename_offer
         from hermes_cli.plugins_cmd import (
             _admit_and_save_plugin_sets, _get_disabled_set, _get_enabled_set, _remove_plugin_core)
         enabled, disabled = _get_enabled_set(), _get_disabled_set()
@@ -911,6 +912,7 @@ def repin_catalog_plugin(
             _admit_and_save_plugin_sets(
                 enabled, disabled, action=f"Rename plugin '{target.name}' to '{installed_name}'",
                 plugin=installed_name)
+        rename_offer(target.name, installed_name)
         _remove_plugin_core(target)
         warnings.append(f"Plugin renamed itself from '{target.name}' to '{installed_name}'; the old directory was removed.")
     return RepinResult(entry.sha, True, installed_name, warnings)

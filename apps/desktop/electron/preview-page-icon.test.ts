@@ -44,7 +44,12 @@ vi.mock('electron', async () => {
       response.emit('end')
     }
 
-    return Object.assign(sent, { abort: vi.fn(), end: () => queueMicrotask(() => ask(options.url)), followRedirect: vi.fn(), options })
+    return Object.assign(sent, {
+      abort: vi.fn(),
+      end: () => queueMicrotask(() => ask(options.url)),
+      followRedirect: vi.fn(),
+      options
+    })
   }
 
   return { net: { request } }

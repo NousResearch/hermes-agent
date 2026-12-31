@@ -32,10 +32,13 @@ const report = ['Verdict: CAUTION', ...Array.from({ length: 30 }, (_, i) => `fin
 
 // useStdout hands out the process's own stdout.
 const terminal = Object.getOwnPropertyDescriptor(process.stdout, 'columns')
-const resize = (columns: number) => Object.defineProperty(process.stdout, 'columns', { configurable: true, value: columns })
+const resize = (columns: number) =>
+  Object.defineProperty(process.stdout, 'columns', { configurable: true, value: columns })
 
 afterEach(() =>
-  terminal ? Object.defineProperty(process.stdout, 'columns', terminal) : Reflect.deleteProperty(process.stdout, 'columns')
+  terminal
+    ? Object.defineProperty(process.stdout, 'columns', terminal)
+    : Reflect.deleteProperty(process.stdout, 'columns')
 )
 
 beforeEach(() => {

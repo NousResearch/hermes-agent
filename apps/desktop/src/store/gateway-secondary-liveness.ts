@@ -19,7 +19,10 @@ export function secondaryWorkCount(entry: Secondary): number {
 }
 
 export const secondaryLiveness = (entry: () => Secondary) =>
-  gatewayLiveness(() => entry().connection, () => entry().connectionId)
+  gatewayLiveness(
+    () => entry().connection,
+    () => entry().connectionId
+  )
 
 // Probe a live-in-use secondary instead of blind-closing it on a forced wake,
 // and close it only when the probe proves it not alive. A half-open TCP

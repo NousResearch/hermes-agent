@@ -31,28 +31,34 @@ vi.mock('@/api/system', () => ({
         : new Promise(resolve => {
             racedAsked()
             releaseRaced = () =>
-              resolve({ behind: 2, can_apply: true, current_version: '1.0.2', install_method: 'git', update_available: true })
+              resolve({
+                behind: 2,
+                can_apply: true,
+                current_version: '1.0.2',
+                install_method: 'git',
+                update_available: true
+              })
           })
       : owner.connectionId === 'hung'
-      ? new Promise(() => undefined)
-      : owner.connectionId === 'dark'
-      ? Promise.reject(new Error('ECONNREFUSED'))
-      : owner.connectionId === 'container'
-      ? Promise.resolve({
-          behind: null,
-          can_apply: false,
-          current_version: '1.0.2',
-          install_method: 'managed-runtime',
-          message: 'Hermes updates are managed outside this dashboard in containerized environments.',
-          update_available: false
-        })
-      : Promise.resolve({
-          behind: ['behind', 'mini'].includes(owner.connectionId) ? 2 : 0,
-          can_apply: true,
-          current_version: '1.0.2',
-          install_method: 'git',
-          update_available: ['behind', 'mini'].includes(owner.connectionId)
-        })
+        ? new Promise(() => undefined)
+        : owner.connectionId === 'dark'
+          ? Promise.reject(new Error('ECONNREFUSED'))
+          : owner.connectionId === 'container'
+            ? Promise.resolve({
+                behind: null,
+                can_apply: false,
+                current_version: '1.0.2',
+                install_method: 'managed-runtime',
+                message: 'Hermes updates are managed outside this dashboard in containerized environments.',
+                update_available: false
+              })
+            : Promise.resolve({
+                behind: ['behind', 'mini'].includes(owner.connectionId) ? 2 : 0,
+                can_apply: true,
+                current_version: '1.0.2',
+                install_method: 'git',
+                update_available: ['behind', 'mini'].includes(owner.connectionId)
+              })
 }))
 
 const { applyEverythingUpdate } = await import('@/store/updates')

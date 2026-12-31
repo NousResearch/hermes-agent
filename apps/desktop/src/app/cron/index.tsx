@@ -1171,7 +1171,16 @@ function CronJobRuns({
       document.removeEventListener('visibilitychange', onVisible)
     }
     // cronChangeTick: a fired run moves jobs.json bookkeeping → reload now.
-  }, [changeEventsAvailable, cronChangeTick, jobId, onPendingRunSettled, ownerProfile, pending, pendingJobKey, pendingRunAt])
+  }, [
+    changeEventsAvailable,
+    cronChangeTick,
+    jobId,
+    onPendingRunSettled,
+    ownerProfile,
+    pending,
+    pendingJobKey,
+    pendingRunAt
+  ])
 
   // Bounded life for the queued row: even on an event-capable backend (where
   // the fast poll above may be the only prober), the feedback disappears and

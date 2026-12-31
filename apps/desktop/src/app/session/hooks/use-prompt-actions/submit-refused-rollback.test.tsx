@@ -98,12 +98,16 @@ it('redesign: a refused composer send rolls back whole, leaving the toast as its
 })
 
 it('a dropped submit reply needs a resume, without reporting a refusal or sending again', async () => {
-  const send = vi.fn(() => { throw new GatewayTransportError('disconnected', 'socket dropped') })
+  const send = vi.fn(() => {
+    throw new GatewayTransportError('disconnected', 'socket dropped')
+  })
   const { result, state } = refusedSend(send)
   const onDeliveryUnknown = vi.fn()
 
   await act(async () => {
-    expect(await result.current('hello', { composerScope: 'stored-a', submission_id: 'lost', onDeliveryUnknown })).toBe(false)
+    expect(await result.current('hello', { composerScope: 'stored-a', submission_id: 'lost', onDeliveryUnknown })).toBe(
+      false
+    )
   })
 
   expect(journaledPendingSessions()).toContain('stored-a')
@@ -125,7 +129,9 @@ it.each([
   ['classic', false, { composerScope: 'stored-a' }]
 ])('a dropped submit reply keeps the only copy of the words (%s)', async (_name, redesign, options) => {
   $shellChoice.set(redesign)
-  const { result, state } = refusedSend(() => { throw new GatewayTransportError('disconnected', 'socket dropped') })
+  const { result, state } = refusedSend(() => {
+    throw new GatewayTransportError('disconnected', 'socket dropped')
+  })
 
   await act(async () => {
     expect(await result.current('hello', { ...options, submission_id: 'lost-kept' })).toBe(false)

@@ -240,7 +240,7 @@ In the `classic` layout a persistent status bar sits above the input area, updat
 
 | Element | Description |
 |---------|-------------|
-| Model name | Current model (truncated if longer than 26 chars) |
+| Model name | Current model (truncated to 26 characters) followed by non-default reasoning effort, such as `high` or `none` (disabled). If the route adjusts the level, `ultra→max` shows the requested effort first and the effort sent second. |
 | Token count | Context tokens used / max context window; `~` marks an estimate |
 | Context bar | Visual fill indicator with color-coded thresholds |
 | 🗜️ N | **Context compression count** — how many times the running session has been auto-compressed. Appears once the first compression fires. |

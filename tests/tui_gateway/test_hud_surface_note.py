@@ -19,7 +19,7 @@ import pytest
 from agent.prompt_builder import hud_surface_note
 from tui_gateway import server
 
-FULL_KIT = {"read_window_below", "computer_use", "browser_navigate"}
+FULL_KIT = {"read_window_below", "computer_use", "browser_exec"}
 
 
 def _session(*, tools=FULL_KIT, **extra):
@@ -39,15 +39,9 @@ def _session(*, tools=FULL_KIT, **extra):
 class TestNoteContents:
     """Every tool the note names has to be one this agent actually has."""
 
-    def test_points_at_the_window_below_and_at_working_in_it(self):
-        note = hud_surface_note(FULL_KIT)
-
-        assert "read_window_below" in note
-        assert "computer_use" in note
-        assert "browser_navigate" in note
 
     def test_no_note_at_all_without_the_tool_it_rests_on(self):
-        assert hud_surface_note({"computer_use", "browser_navigate"}) == ""
+        assert hud_surface_note({"computer_use", "browser_exec"}) == ""
 
     def test_identifies_the_app_even_when_it_cannot_drive_it(self):
         note = hud_surface_note({"read_window_below"})
@@ -59,15 +53,60 @@ class TestNoteContents:
         note = hud_surface_note({"read_window_below", "computer_use"})
 
         assert "computer_use" in note
-        assert "browser_navigate" not in note
+        assert "rather than opening yours" not in note
+
+    @pytest.mark.parametrize("own", ["browser_exec", "browser_navigate", "desktop_preview"])
+    def test_browser_preference_names_only_the_surface_this_agent_has(self, own):
+        """With browser_exec turned off the preview pane is still a browser of the agent's own."""
+        note = hud_surface_note({"tool_call", "read_window_below", "computer_use"}, {own})
+
+        assert f"rather than opening yours with {own}." in note
+
+    def test_browser_preference_names_camofox_alongside_the_preview_pane(self):
+        """The Camofox plugin turns browser_exec off and brings browser_navigate."""
+        note = hud_surface_note({"read_window_below", "computer_use", "browser_navigate", "desktop_preview"})
+
+        assert "rather than opening yours with browser_navigate or desktop_preview." in note
+
+    def test_browser_preference_fires_for_the_registered_browser_tools(self):
+        """The preference is gated on tool names, so they have to be ones Hermes really registers."""
+        from tools.registry import discover_builtin_tools, registry
+
+        discover_builtin_tools()
+        note = hud_surface_note(set(registry.get_all_tool_names()))
+
+        assert "driving the user's browser rather than opening yours with browser_exec or desktop_preview." in note
 
     def test_no_tools_at_all(self):
         assert hud_surface_note(None) == ""
+
+    def test_deferred_tools_count_and_are_routed_through_the_bridge(self):
+        """Tool search defers the desktop tools by default; the note must still fire and name the bridge."""
+        note = hud_surface_note({"tool_call"}, {"read_window_below", "computer_use"})
+        bridge_clause = note[note.index("Call "):]
+
+        assert "read_window_below identifies that app" in note
+        assert "read_window_below" in bridge_clause and "computer_use" in bridge_clause
+        mixed = hud_surface_note({"read_window_below"}, {"computer_use"})
+        assert "read_window_below" not in mixed[mixed.index("Call "):]  # a direct tool is never sent to the bridge
 
 
 class TestTurnRouting:
     def test_hud_turn_gets_the_note(self):
         assert server._hud_surface_note(_session(client_surface="hud")) == hud_surface_note(FULL_KIT)
+
+    def test_default_desktop_session_with_tool_search_gets_the_note(self):
+        """Real toolset resolution + real defer list: read_window_below is deferred, not dropped."""
+        from tools.registry import discover_builtin_tools
+
+        discover_builtin_tools()
+        enabled = server._load_enabled_toolsets("desktop")
+        agent = types.SimpleNamespace(enabled_toolsets=enabled, disabled_toolsets=None,
+                                      valid_tool_names={"tool_search", "tool_describe", "tool_call"})
+
+        note = server._hud_surface_note(_session(client_surface="hud") | {"agent": agent})
+
+        assert "read_window_below" in note and "through the tool_call bridge" in note
 
     def test_app_window_turn_gets_nothing(self):
         assert server._hud_surface_note(_session(client_surface="")) == ""

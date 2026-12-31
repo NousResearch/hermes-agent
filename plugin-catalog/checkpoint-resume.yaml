@@ -1,0 +1,19 @@
+name: checkpoint-resume
+repo: https://github.com/laoli-no1/checkpoint-resume
+sha: 716d767d855bdd79c06b55c45ee58d3e6d0bf522
+description: "Re-arms a working-status digest after a context compaction or when a session opens: post_compaction, on_session_open and on_session_start only mark the session pending (a tiny per-session flag persisted through PluginState); the next pre_llm_call runs the local commands the user lists in inject_commands at that moment and returns their live output as {context: ...} so Hermes appends it to that turn's user message exactly once — the injected text is always computed at inject time, so an arm-time snapshot can never be replayed. Config-driven and inert until configured: empty inject_commands (the default) arms nothing, runs nothing and injects nothing, so it costs zero tokens. Not a memory provider, not a compressor, not a conversation checkpoint: the payload is command output. Disclosure — runs shell subprocesses, only the commands the user puts in plugins.entries.checkpoint-resume.settings.inject_commands, executed at inject time each under command_timeout_seconds (default 25 s) with a total cap inject_budget_seconds (default 30 s) that reports overruns in-band instead of wedging the turn; those commands inherit the full Hermes process environment (provider API keys included) and can read whatever the user's own scripts can read, and their output is injected into the next turn and sent to the model provider; writes only its own plugin-data state.json through PluginState (host quota 10 MiB); injected text is capped by max_chars (default 2600) and max_commands (default 6); arms from post_compaction are filtered by arm_kinds (default summarize only) and skip_platforms can exclude platforms such as cron; every callback is fail-open; no network calls of its own, no LLM calls, no credentials, no telemetry, no self-updating code."
+maintainer: lilao
+tier: community
+category: general
+docs_url: https://github.com/laoli-no1/checkpoint-resume#readme
+version: "0.3.0"
+requires_hermes: ">=0.23.1"
+platforms: []
+known_issues:
+  - "A digest armed by a compaction is injected on the NEXT turn: core collects pre_llm_call context before turn-start compaction."
+  - "Arms log store=PluginState or store=in-process; only the PluginState path survives a process restart (since 0.3.0 only the tiny pending flag is persisted — the digest itself is recomputed at inject time)."
+capabilities:
+  provides_tools: []
+  provides_hooks: [post_compaction, on_session_open, on_session_start, pre_llm_call]
+  provides_middleware: []
+  requires_env: []

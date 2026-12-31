@@ -132,3 +132,15 @@ def test_an_unrelated_400_is_not_blamed_on_the_vocabulary(fake_sdk, audio, monke
     assert len(fake_sdk.calls) == 2                   # the retry is still attempted
     assert "unknown model" in caplog.text             # the real cause is reported
     assert "refused the transcription vocabulary" not in caplog.text
+
+
+def test_desktop_leaves_a_recording_with_a_vocabulary_to_the_server(tmp_path, monkeypatch):
+    """Desktop's own request has no vocabulary field, so going straight to Mistral would drop the list."""
+    from speech.voice.client_config import _resolve_stt_client_config
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(tt, "_HAS_MISTRAL", True)
+    monkeypatch.setattr(tt, "_resolve_provider_key", lambda *a, **k: "key")
+    _config(monkeypatch, provider="mistral", mistral={})
+    assert _resolve_stt_client_config()["mode"] == "direct"
+    _config(monkeypatch, provider="mistral", mistral={"context_bias": ["Connemara"]})
+    assert _resolve_stt_client_config()["mode"] == "relay"

@@ -34,6 +34,8 @@ for line in sys.stdin:
     msg = json.loads(line)
     with open({log!r}, "a", encoding="utf-8") as log:
         log.write(json.dumps([os.getpid(), msg["method"]]) + "\\n")
+    if msg["method"] == "thread/compact/start" and os.path.exists({exit_flag!r}):
+        sys.exit(0)
     if "id" not in msg:
         continue
     send({{"id": msg["id"], "result": {{"thread": {{"id": thread}}}} if msg["method"] == "thread/start" else {{}}}})
@@ -51,7 +53,9 @@ class _Codex:
 
     def __init__(self, root: Path) -> None:
         self.bin, self.log, self.hold = root / "codex", root / "requests.jsonl", root / "hold"
-        self.bin.write_text(_CODEX.format(python=sys.executable, log=str(self.log), hold=str(self.hold)), encoding="utf-8")
+        self.exit_flag = root / "exit-on-compact"
+        script = _CODEX.format(python=sys.executable, log=str(self.log), hold=str(self.hold), exit_flag=str(self.exit_flag))
+        self.bin.write_text(script, encoding="utf-8")
         self.bin.chmod(0o755)
         self.root, self.sessions = root, []
 
@@ -161,6 +165,27 @@ def test_a_retired_result_does_not_close_the_replacement(codex, attempts, agent)
     teardown.start()
     _compact(agent)
     teardown.join()
+
+    assert len(codex.requests("thread/compact/start")) == 1
+    _assert_untouched(agent, replacement)
+    assert attempts.outcomes() == [("aborted", "codex_session_changed")]
+
+
+@pytest.mark.parametrize("retire", [False, True], ids=["completed", "retiring"])
+def test_swap_during_final_heartbeat_drops_the_old_result(codex, attempts, agent, monkeypatch, retire):
+    if retire:
+        codex.exit_flag.touch()
+    agent._codex_session = codex.started_session()
+    replacement = codex.started_session()
+    touch = agent._touch_activity
+
+    def swap_on_final_touch(desc, **kwargs):
+        touch(desc, **kwargs)
+        if kwargs.get("force_persist"):
+            _swap(agent, replacement)
+
+    monkeypatch.setattr(agent, "_touch_activity", swap_on_final_touch)
+    _compact(agent)
 
     assert len(codex.requests("thread/compact/start")) == 1
     _assert_untouched(agent, replacement)

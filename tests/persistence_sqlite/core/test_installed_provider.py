@@ -467,12 +467,18 @@ _HOST = """
 import json, os, sys
 from pathlib import Path
 import persistence_assembly as assembly
+from agent.secret_scope import set_multiplex_active
 from hermes_constants import pin_process_hermes_home
 from persistence import ProfileScope
 
-launch, planted, pin = sys.argv[1:]
-if pin != "unpinned":
-    pin_process_hermes_home({"pinned": launch, "empty": "", "blank": " \\t", "empty path": Path("")}[pin])
+launch, planted, pin, steps = sys.argv[1:]
+read = set()
+sys.addaudithook(lambda event, args: read.add(str(args[0])) if event == "open" and str(args[0]).endswith("config.yaml") else None)
+for step in steps.split():
+    if step != "pin":
+        set_multiplex_active(step == "multiplex")
+    elif pin != "unpinned":
+        pin_process_hermes_home({"pinned": launch, "empty": "", "blank": " \\t", "empty path": Path("")}[pin])
 agent = ProfileScope(profile_dir=None, name="default", store_key="k")
 assembly.set_scope_resolver(lambda profile=None, *, home=None: agent)
 os.environ["HERMES_HOME"] = planted
@@ -483,14 +489,16 @@ try:
 except ValueError as refused:
     answer = str(refused)
 assembly.close_all_stores()
-print(json.dumps([answer, sorted(name for name in sys.modules if name.startswith("provider_"))]))
+print(json.dumps([answer, sorted(name for name in sys.modules if name.startswith("provider_")), sorted(read)]))
 """
 
 
+@pytest.mark.parametrize("steps", ["pin", "pin multiplex", "multiplex pin", "pin multiplex single", "multiplex pin single"])
 @pytest.mark.parametrize("pin", ["pinned", "unpinned", "empty", "blank", "empty path"])
-def test_a_real_host_process_opens_the_pinned_choice_or_nothing(install, tmp_path, pin):
+def test_a_real_host_process_opens_the_pinned_choice_or_nothing(install, tmp_path, pin, steps):
     """A process of its own: no fixture stands between the entry point, the pin and the eager open. The home in its
-    environment and its working directory both name an installed provider, which only a pin of that home may choose."""
+    environment and its working directory both name an installed provider, which only a pin of that home may choose.
+    Multiplexing keeps that same home for routing by itself, which is no choice of the host's and takes none away."""
     install("remote-store")
     planted = _planted_home(install, tmp_path)
     launch = tmp_path / "launch-home"
@@ -499,10 +507,11 @@ def test_a_real_host_process_opens_the_pinned_choice_or_nothing(install, tmp_pat
     (tmp_path / "config.yaml").write_text(_REMOTE, encoding="utf-8")
     path = [str(Path(assembly.__file__).parent), *(str(site) for site in tmp_path.glob("site-*"))]
     env = {**os.environ, "HERMES_HOME": str(launch), "PYTHONPATH": os.pathsep.join(path)}
-    ran = subprocess.run([sys.executable, "-c", _HOST, str(launch), str(planted), pin], env=env, cwd=tmp_path,
+    ran = subprocess.run([sys.executable, "-c", _HOST, str(launch), str(planted), pin, steps], env=env, cwd=tmp_path,
                          capture_output=True, text=True, timeout=120, check=False)
     assert ran.returncode == 0, ran.stderr
-    answer, chosen = json.loads(ran.stdout.splitlines()[-1])
+    answer, chosen, read = json.loads(ran.stdout.splitlines()[-1])
+    assert read == ([str(launch / "config.yaml")] if pin == "pinned" else [])
     assert chosen == (["provider_remote_store"] if pin == "pinned" else [])
     assert answer == "me" if pin == "pinned" else "pin_process_hermes_home" in answer
     assert list(tmp_path.rglob("*.db")) == []

@@ -533,7 +533,7 @@ set_scope_resolver(resolve)           # reads persistence.provider from the pinn
 
 `set_scope_resolver` is the only moment the name is read. A later change to `HERMES_HOME`, to the pin or to the file has no effect until the host restarts, and neither does a `config.yaml` in a folder that an activity binds. The package itself is imported at the first use of a store.
 
-There is no default. If the host pinned no home, a blank one or a relative path, the file names no provider, or the provider is missing, provided by two packages or fails to load, every use of such a store raises `ValueError` with the reason. A host whose agents all have home folders needs neither the pin nor a provider.
+There is no default, and the launch home that multiplexing keeps for routing does not count as a pin. If the host pinned no home, a blank one or a relative path, the file names no provider, or the provider is missing, provided by two packages or fails to load, every use of such a store raises `ValueError` with the reason. A host whose agents all have home folders needs neither the pin nor a provider.
 
 `open_backend(stores, *, read_only, read_patience_s)` returns a `PersistenceBackend`, whose `open(scope)` returns a `PersistenceStore` (both in `persistence/core/backend.py`). `stores` is empty for these agents, and the backend tells them apart by `scope.store_key`. One writable backend serves all of them until `close_all_stores()`. Each `open_persistence_reader` gets a read-only backend of its own, so a package with a connection pool shares it between its backends. The checks described above run before a call reaches the backend, so a backend must verify the caller again inside each transaction.
 

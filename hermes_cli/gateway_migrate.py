@@ -211,28 +211,24 @@ def _home_env(home: Path) -> Iterator[None]:
     override (``get_hermes_home``) and ``os.environ`` (``gateway.status`` identity files, unit
     generation) are switched, then restored.
 
-    The process keeps its LAUNCH identity while swapped (``pin_process_hermes_home``): ``os.environ``
+    The process keeps its LAUNCH identity while swapped (``freeze_routing_home``): ``os.environ``
     still holds the launch profile's ``.env``, so a child spawned in here for ``home`` must see it as
     a routed home and take only ``home``'s own secrets — with the env var swapped, the routed-home
     checks read ``home`` as the launch profile and handed the launch profile's credentials to the
     default gateway."""
     from hermes_constants import (
-        get_routing_process_hermes_home, pin_process_hermes_home, process_hermes_home_is_pinned,
-        reset_hermes_home_override, set_hermes_home_override,
+        freeze_routing_home, release_routing_home, reset_hermes_home_override, set_hermes_home_override,
     )
     import hermes_constants
     previous = os.environ.get("HERMES_HOME")
-    pinned_here = not process_hermes_home_is_pinned()
-    if pinned_here:
-        pin_process_hermes_home(get_routing_process_hermes_home())
+    frozen = freeze_routing_home()
     token = set_hermes_home_override(str(home))
     os.environ["HERMES_HOME"] = str(home)
     hermes_constants._default_hermes_root_memo = None
     try:
         yield
     finally:
-        if pinned_here:
-            pin_process_hermes_home(None)
+        release_routing_home(frozen)
         reset_hermes_home_override(token)
         if previous is None:
             os.environ.pop("HERMES_HOME", None)

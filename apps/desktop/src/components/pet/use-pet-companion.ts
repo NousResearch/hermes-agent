@@ -185,8 +185,10 @@ export function usePetCompanion({
     []
   )
 
-  // Clear transient optimistic/error rows when switching sessions.
+  // Clear transient optimistic/error rows and the unsent draft when switching
+  // sessions — a draft typed against one chat must never send into another.
   useEffect(() => {
+    setChatDraft('')
     setOptimisticUserText(null)
     setInlineError(null)
     setPetPending(false)

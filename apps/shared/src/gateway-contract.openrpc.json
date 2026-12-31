@@ -3217,7 +3217,7 @@
         {
           "name": "params",
           "schema": {
-            "$ref": "#/components/schemas/SideAgentParams"
+            "$ref": "#/components/schemas/SideAgentBtwParams"
           }
         }
       ],
@@ -35313,7 +35313,6 @@
         "type": "object"
       },
       "ProfileCreateReceipt": {
-        "additionalProperties": false,
         "description": "What ``hermes profile create`` prints about a new profile, read on the machine (and in the\nprofile scope) that made it: built after a local create, or sent by the gateway that made it\n(``profiles.create`` with ``report``). The contract uses this type itself; a stdlib dataclass, so a\nlocal create never loads pydantic. A client treats a receipt missing a field, or with a wrong type,\nas an unknown outcome.",
         "properties": {
           "path": {
@@ -50056,6 +50055,66 @@
           "code"
         ],
         "title": "ShellExecResult",
+        "type": "object"
+      },
+      "SideAgentBtwParams": {
+        "additionalProperties": false,
+        "description": "``prompt.btw`` adds the desktop companion's voice flag: ``persona: \"pet\"`` answers in the\nactive pet's voice (``agent/pet/soul.py``); absent keeps a plain ``/btw`` untouched.",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "attachments": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SideAttachment"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Attachments"
+          },
+          "persona": {
+            "anyOf": [
+              {
+                "const": "pet",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Persona"
+          }
+        },
+        "required": [
+          "session_id",
+          "text"
+        ],
+        "title": "SideAgentBtwParams",
         "type": "object"
       },
       "SideAgentCompletePayload": {

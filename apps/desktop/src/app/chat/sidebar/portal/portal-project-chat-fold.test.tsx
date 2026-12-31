@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
@@ -187,4 +187,11 @@ it('asks again for a project whose load failed when the user opens it again', as
   expect(asked()).toBe(0)
   act(() => header.click())
   await waitFor(() => expect(asked()).toBe(1))
+})
+
+it("opens the folder name's tip above the row, clear of its New chat and menu buttons", async () => {
+  const { container } = mount()
+  fireEvent.pointerMove(container.querySelector('.portal-project-name')!, { pointerType: 'mouse' })
+  const tip = await screen.findByRole('tooltip')
+  expect(tip.closest('[data-side]')?.getAttribute('data-side') ?? tip.dataset.side).toBe('top')
 })

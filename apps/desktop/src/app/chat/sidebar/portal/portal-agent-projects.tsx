@@ -518,14 +518,15 @@ function ProjectRowHeader({
     >
       <Codicon aria-hidden className="portal-project-icon" name={iconName} size="0.875rem" style={iconStyle} />
       {truncated || project.path ? (
-        <Tip label={rowTooltip} placement="row">
+        // Above the row: beside the name it would cover the row's own New chat and menu buttons.
+        <Tip label={rowTooltip} placement="row" side="top">
           {labelSpan}
         </Tip>
       ) : (
         labelSpan
       )}
       {sharedLabel ? (
-        <Tip label={sharedLabel} placement="row">
+        <Tip label={sharedLabel} placement="row" side="top">
           <span aria-label={sharedLabel} className="portal-project-shared" data-slot="portal-project-shared" role="img">
             <Codicon aria-hidden name="organization" size="0.75rem" />
             <span aria-hidden>{project.agents?.length}</span>

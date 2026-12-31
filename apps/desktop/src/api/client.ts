@@ -1384,8 +1384,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
   }
 
-  /** Which of the window's sockets this is, for its close line: `secondary` sockets of a saved
-   *  connection other than this device's log as `saved-connection`. */
+  /** This socket's name in its close line; a saved connection's `secondary` logs as `saved-connection`. */
   private readonly role: GatewaySocketRole
 
   constructor({
@@ -1402,6 +1401,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
   } = {}) {
     super({
       ...options,
+      catchUpLiveGaps: true,
       replySurface: 'desktop',
       closedErrorMessage: 'Hermes gateway connection closed',
       connectErrorMessage: 'Could not connect to Hermes gateway',

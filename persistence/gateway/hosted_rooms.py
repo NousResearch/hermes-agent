@@ -617,6 +617,10 @@ class HostedRoomRepository(Protocol):
         """One page of rooms, live only unless ``include_disbanded``, ordered by ``updated_at`` descending then ``room_id``; each with ``latest_seq``."""
         ...
 
+    def list_profile_rooms_with_owners(self, *, include_disbanded: bool = False) -> list[tuple[Mapping[str, JsonValue], str | None]]:
+        """Every room in the bound profile's store paired with its recorded owner (or None), live only unless ``include_disbanded``, ordered by ``updated_at`` descending then ``room_id``; each room with ``latest_seq``. One read of the store, which is set up first where it is not current, as for ``list_rooms``."""
+        ...
+
     def room_state(self, *, placement: HostedPlacement, room_id: str, include_disbanded: bool = False) -> Mapping[str, JsonValue]:
         """One room with ``latest_seq`` and, when one exists, ``authority_claim``: the newest ``authority.claimed`` event at the room's epoch. ``RoomNotFoundError`` or ``RoomHistoryExpiredError``."""
         ...

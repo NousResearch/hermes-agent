@@ -59,6 +59,7 @@ _INSERT_EVENT = (f"INSERT INTO hosted_room_events ({_EVENT_COLUMNS}) VALUES (?, 
 _ROOM_COLUMNS = (
     "room_id, name, members_json, authority_gateway_id, authority_epoch, next_seq, revision,"
     " created_at, updated_at, disbanded_at")
+_QUALIFIED_ROOM_COLUMNS = ", ".join(f"r.{column.strip()}" for column in _ROOM_COLUMNS.split(","))
 _ROOM_COLUMNS_WITH_BYTES = (
     "room_id, name, members_json, authority_gateway_id, authority_epoch, next_seq, event_bytes,"
     " revision, created_at, updated_at, disbanded_at")
@@ -993,6 +994,17 @@ class SQLiteHostedRoomRepository:
         with translated():
             rows = self._files._hosted_read(placement, read)
         return [_room_from_row(row) for row in rows]
+
+    # One query, where ``list_rooms`` and ``owner`` take a read per page and one per room.
+    def list_profile_rooms_with_owners(self, *, include_disbanded: bool = False) -> list[tuple[Mapping[str, JsonValue], str | None]]:
+        def read(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+            return conn.execute(
+                f"""SELECT {_QUALIFIED_ROOM_COLUMNS}, m.value AS owner FROM hosted_rooms r
+                    LEFT JOIN state_meta m ON m.key = ? || r.room_id WHERE r.disbanded_at IS NULL OR ?
+                    ORDER BY r.updated_at DESC, r.room_id ASC""", (OWNER_PREFIX, int(include_disbanded))).fetchall()
+        with translated():
+            rows = self._files._hosted_read("profile", read)
+        return [(_room_from_row(row), row["owner"]) for row in rows]
 
     # The caller validates the arguments first; the room view with the claim event of its current epoch, if any.
     def room_state(self, *, placement: HostedPlacement, room_id: str, include_disbanded: bool = False) -> Mapping[str, JsonValue]:

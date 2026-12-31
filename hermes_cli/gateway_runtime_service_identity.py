@@ -185,6 +185,36 @@ def environment_pairs(value: str) -> dict[str, str]:
     return result
 
 
+# systemd's shell_maybe_quote(SHELL_ESCAPE_POSIX) for `show-environment`: a value that needs quoting
+# prints as $'...' with \\ and \' escaped, and (v249+) control bytes as \a \b \f \n \r \t \v or \ooo.
+_POSIX_QUOTED = re.compile(rb"\$'((?:[^\\']|\\(?:[abfnrtv\\']|[0-3][0-7]{2}))*)'")
+_C_ESCAPES = {b"a": b"\a", b"b": b"\b", b"f": b"\f", b"n": b"\n", b"r": b"\r", b"t": b"\t", b"v": b"\v",
+              b"\\": b"\\", b"'": b"'"}
+
+
+def manager_environment_pairs(value: str) -> dict[str, str]:
+    """``systemctl show-environment``: one ``KEY=VALUE`` per line, not the space-separated
+    ``Environment=`` grammar, so a ``$'...'`` value is decoded instead of refusing the whole dump
+    (#142207). A backslash or quote outside that form is a grammar we do not read, so it refuses."""
+    result = {}
+    # "\n" only: str.splitlines() also breaks on \x0b, \x1c-\x1e and U+2028 inside a raw value.
+    for line in filter(None, value.split("\n")):
+        key, separator, val = line.partition("=")
+        if not separator or not key:
+            _unverified("a manager environment entry has no =")
+        if val.startswith("$'"):
+            quoted = _POSIX_QUOTED.fullmatch(os.fsencode(val))
+            if not quoted:
+                # Never name the value: the refusal must not carry it out.
+                _unverified(f"the manager environment value of {key!r} is not systemd's $'...' quoting")
+            val = os.fsdecode(re.sub(rb"\\([0-7]{3}|.)",
+                                     lambda m: _C_ESCAPES.get(m[1]) or bytes([int(m[1], 8)]), quoted[1]))
+        elif "\\" in val or "'" in val:
+            _unverified(f"the manager environment value of {key!r} has a backslash or quote outside $'...'")
+        result[key] = val
+    return result
+
+
 def apply_unset_environment(env: dict[str, str], value: str) -> dict[str, str]:
     """systemd's ``UnsetEnvironment=`` *value* (as ``systemctl show`` prints it), applied last to *env*: a
     ``NAME`` drops the variable, a ``NAME=VALUE`` only that exact assignment (systemd.exec(5))."""
@@ -221,7 +251,7 @@ def verify_systemd(props: dict[str, str], manager_env: str, home: Path, *, syste
         service_uid = 0 if system else uid
     if service_uid != uid:
         raise ValueError("service_account_mismatch")
-    inherited = environment_pairs(manager_env)
+    inherited = manager_environment_pairs(manager_env)
     env = inherited if not system else {k: v for k, v in inherited.items() if k in props["PassEnvironment"].split()}
     env.update(environment_pairs(props["Environment"]))
     apply_unset_environment(env, props["UnsetEnvironment"])
@@ -493,11 +523,12 @@ def verify_windows_task(xml: str | bytes, home: Path, account: str, sid: str, *,
                         task_name: str | None = None) -> None:
     """``task_name``: the task queried. With it, this home's pre-wscript registration raises
     ``LogonOnlyTask`` once its principal and enabled state have passed, instead of being refused."""
-    import xml.etree.ElementTree as ET
+    from defusedxml import ElementTree as SafeET  # call-time: an old process's env may predate the dependency
+    from defusedxml.common import DefusedXmlException
 
     try:
-        task = ET.fromstring(xml)
-    except ET.ParseError:
+        task = SafeET.fromstring(xml)
+    except (SafeET.ParseError, DefusedXmlException):
         _unverified("the task XML does not parse")
     ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
     principals = task.findall("t:Principals/t:Principal", ns)

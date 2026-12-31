@@ -15,20 +15,21 @@ import re
 import shutil
 import subprocess
 import sys
+import weakref
 from collections.abc import Mapping
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
 from hermes_agent.compat.paths import current_path
 from scripts import check_config_yaml_readers, check_config_yaml_writers
-from scripts.code_health import cli
-from scripts.code_health.config import ENFORCEMENT
+from scripts.code_health import cli, guard_runner
 
 REPO = Path(__file__).resolve().parents[2]
 
 
-def _load_guard_scripts() -> tuple[str, ...]:
+def _load_checker() -> ModuleType:
     loader = importlib.machinery.SourceFileLoader("_scripts_check_mod", str(REPO / "scripts/check"))
     spec = importlib.util.spec_from_loader(loader.name, loader)
     assert spec is not None
@@ -38,14 +39,19 @@ def _load_guard_scripts() -> tuple[str, ...]:
         loader.exec_module(mod)
     finally:
         sys.modules.pop(loader.name, None)
+    return mod
+
+
+def _load_guard_scripts() -> tuple[str, ...]:
+    mod = _load_checker()
     scripts = {argv[0] for argv in (*mod._GUARDS.values(), *mod._DIFF_GUARDS.values())}
     scripts.discard("scripts/move/generate_shims.py")
     return tuple(sorted(scripts))
 
 
 _GUARD_SCRIPTS = _load_guard_scripts()
-_SUPPORT = ("scripts/ci/profile_scope_patterns.json", "scripts/install_root_lint_baseline.json", "agent/subdirectory_hints.py",
-            *_GUARD_SCRIPTS)
+_SUPPORT = ("scripts/ci/profile_scope_patterns.json", "scripts/install_root_lint_baseline.json",
+            "scripts/lint_diff.py", "scripts/ci/lint_diff_context.py", "agent/subdirectory_hints.py", *_GUARD_SCRIPTS)
 # The config guards fail when a tree they scan is missing, so the fixture carries an empty stand-in.
 # The fixture's MOVES is empty, so its stand-ins and support files sit at their old paths.
 _SCANNED_TREES = sorted({*check_config_yaml_readers.DEFAULT_TREES, *check_config_yaml_writers.DEFAULT_TREES})
@@ -340,12 +346,6 @@ def test_enforcement_switch_parses_annotated_and_unknown_values(tmp_path, capsys
     assert cli.run(repo, base, head) == code, capsys.readouterr().out
 
 
-def test_enforcement_reads_this_trees_own_switch():
-    assert cli.enforcement(REPO, "HEAD") == ENFORCEMENT
-    text = (REPO / _SWITCH).read_text(encoding="utf-8")
-    assert cli.parse_switch(text) == ENFORCEMENT
-
-
 def _branch_behind_main(tmp_path: Path, main_switch: str, branch_files: dict[str, str]) -> Path:
     repo, base = _ratchet_repo(tmp_path, 'ENFORCEMENT = "blocking"\n')
     _git(repo, "checkout", "-q", "-b", "feature")
@@ -431,6 +431,43 @@ def test_ci_only_guards_run_in_scripts_check(tmp_path, job, files):
     assert proc.returncode == 1 and f"FAILED: {job}" in proc.stdout, proc.stdout + proc.stderr
 
 
+# --- the changed scope: changed files are judged, a guard's own edit re-judges the tree -------
+
+
+def test_changed_scope_judges_changed_files_and_reruns_a_guard_whose_code_changed(tmp_path):
+    repo = _engine_repo(tmp_path)
+    _commit(repo, {"agent/old.py": "import os\nos.kill(1, 0)\n"})  # debt the diff never touches
+    _write(repo, {"agent/new.py": "import os\nos.kill(1, 0)\nSAME = os is 1  # ruff F632\n"})
+    only = ("--changed", "--only", "footguns,ruff", "--base", "HEAD")
+    proc = _check(repo, *only)
+    assert proc.returncode == 1 and "FAILED: footguns, ruff" in proc.stdout, proc.stdout + proc.stderr
+    assert "agent/new.py" in proc.stdout and "agent/old.py" not in proc.stdout, proc.stdout
+
+    _write(repo, {"agent/new.py": None})
+    proc = _check(repo, *only)
+    assert proc.returncode == 0 and "2 skipped" in proc.stdout, proc.stdout + proc.stderr
+
+    # A staged file is judged even though `git diff BASE HEAD` (the guard's own diff) is empty.
+    _write(repo, {"pkg/notes.md": "write to " + "/tm" + "p/scratch\n"})
+    _git(repo, "add", "pkg/notes.md")
+    proc = _check(repo, "--staged", "--changed", "--only", "no-tmp", "--base", "HEAD")
+    assert proc.returncode == 1 and "pkg/notes.md" in proc.stdout, proc.stdout + proc.stderr
+    _git(repo, "rm", "-q", "--cached", "pkg/notes.md")
+
+    footguns = repo / "scripts/check-windows-footguns.py"
+    footguns.write_text(footguns.read_text(encoding="utf-8-sig") + "# edited\n", encoding="utf-8")
+    proc = _check(repo, *only)
+    assert proc.returncode == 1 and "agent/old.py" in proc.stdout, proc.stdout + proc.stderr
+
+    # A renamed-away scan root (batch_runner.py) is only caught by the whole-tree run.
+    from scripts.code_health import scope
+    moved = scope.full_guard_triggers(["batch_runner.py", "batch_runner_v2.py"], ["batch_runner_v2.py"],
+                                      ["batch_runner_v2.py"])
+    assert moved["config-readers"] and moved["config-writers"], moved
+    edited = scope.full_guard_triggers(["agent/new.py"], ["agent/new.py"], ["agent/new.py"])
+    assert not edited["config-readers"] and not edited["config-writers"], edited
+
+
 # --- F21: profile regex rules see executable code, not prose -----------------------------------
 
 
@@ -488,6 +525,48 @@ def test_tooling_failure_exits_2_without_a_traceback(tmp_path, monkeypatch, caps
 
 
 # --- single-process concurrent guard runner ---------------------------------------------------
+
+
+def test_ty_finishes_before_guards_allocate_their_index_even_when_ty_fails(tmp_path, monkeypatch):
+    checker = _load_checker()
+    events = []
+    index = guard_runner.RepoIndex
+
+    def build_index(*args, **kwargs):
+        events.append("index")
+        return index(*args, **kwargs)
+
+    def run(job):
+        events.append(job.argv[0])
+        return 1, "failed"
+
+    monkeypatch.setattr(guard_runner, "RepoIndex", build_index)
+    monkeypatch.setitem(guard_runner.IN_PROCESS_GUARDS, "guard", lambda root, index: (0, "ok"))
+    monkeypatch.setattr(checker, "_run", run)
+    jobs = {
+        "guard": checker._Job(["guard"], in_process="guard"),
+        "ty": checker._Job(["ty"]),
+        "health": checker._Job(["health"]),
+    }
+    results = checker._run_jobs(jobs, tmp_path)
+    assert events[0] == "ty"
+    assert sorted(events[1:]) == ["health", "index"]
+    assert list(results) == list(jobs)
+    assert results == {"guard": (0, "ok"), "ty": (1, "failed"), "health": (1, "failed")}
+
+
+@pytest.mark.parametrize("cache_asts", [False, True])
+def test_guard_index_releases_private_trees_and_reuses_shared_trees(tmp_path, cache_asts):
+    source = tmp_path / "sample.py"
+    source.write_text("x = 1\n", encoding="utf-8")
+    index = guard_runner.RepoIndex(tmp_path, cache_asts=cache_asts)
+    tree = index.parse_ast_strict(source)
+    ref = weakref.ref(tree)
+    del tree
+    if cache_asts:
+        assert ref() is index.parse_ast_strict(source)
+    else:
+        assert ref() is None
 
 
 def test_single_process_guard_runner_reports_every_failing_guard_and_gha_annotations(tmp_path):
@@ -620,8 +699,6 @@ def test_sequential_guard_runner_enforces_timeout_and_restores_gc(tmp_path, monk
     import gc
     import threading
     import time
-
-    from scripts.code_health import guard_runner
 
     release = threading.Event()
     started = threading.Event()

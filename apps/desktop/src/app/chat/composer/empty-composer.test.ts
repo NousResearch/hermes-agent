@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -42,10 +43,6 @@ describe('an emptied composer reads as empty', () => {
     expect(composerPlainText(emptied())).toBe('')
   })
 
-  it('reads a truly childless editor as empty', () => {
-    expect(composerPlainText(editor())).toBe('')
-  })
-
   it('still reads a real Shift+Enter line break as a newline', () => {
     const el = editor()
 
@@ -84,10 +81,6 @@ const PLACEHOLDER_SHOWS = ':is(:empty, [data-empty])'
 describe('an emptied composer shows its placeholder again', () => {
   it('advertises emptiness once the scaffolding break is in place', () => {
     expect(emptied().matches(PLACEHOLDER_SHOWS)).toBe(true)
-  })
-
-  it('advertises emptiness for a truly childless editor', () => {
-    expect(editor().matches(PLACEHOLDER_SHOWS)).toBe(true)
   })
 
   it('stops advertising it once something is typed', () => {

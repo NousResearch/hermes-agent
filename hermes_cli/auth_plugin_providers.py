@@ -22,6 +22,8 @@ import logging
 import threading
 from typing import Any, Callable, Optional
 
+from home_retirement import on_retire
+
 logger = logging.getLogger(__name__)
 
 # Providers handled outside the registry: kimi/zai have bespoke token refresh in auth.py;
@@ -139,6 +141,7 @@ def _builtin_ids() -> frozenset:
 # (id(stored row), id(home profile)) -> (stored row, home profile, that home's row). Holding both
 # keeps the ids from being reused; a re-imported plugin is a new profile object, so a new entry.
 _HOME_ROWS: dict[tuple[int, int], tuple[Any, Any, Any]] = {}
+on_retire(lambda _home_key: _HOME_ROWS.clear())  # a row keeps its plugin's whole module; the others are built again
 
 
 def _home_row(row: Any, pp: Any, *, from_profile: bool) -> Any:

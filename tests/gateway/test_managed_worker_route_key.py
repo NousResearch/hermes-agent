@@ -43,7 +43,7 @@ def _execute(frame, monkeypatch, base=object, built=None, result=None, sent=None
 
     class Store:
         def __init__(self, *args): pass
-        def get_messages_as_conversation(self, sid): return []
+        def get_messages_as_conversation(self, sid, **_kwargs): return []
         def flush_token_counts(self): pass
         def finish(self): pass
         def close(self): pass
@@ -157,7 +157,7 @@ def _constructed_agent(frame, monkeypatch):
     from run_agent import AIAgent
     prewarmed = threading.Event()
     prewarmed.set()
-    monkeypatch.setattr('run_agent._openrouter_prewarm_done', prewarmed)
+    monkeypatch.setattr('agent.agent_init._openrouter_prewarm_done', prewarmed)
     made = []
 
     class Recorded(AIAgent):

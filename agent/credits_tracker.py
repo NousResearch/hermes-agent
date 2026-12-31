@@ -481,10 +481,10 @@ def evaluate_credits_notices(state: CreditsState, latch: dict, *, model_is_free:
         if CREDITS_USAGE_KEY in active:
             to_clear.append(CREDITS_USAGE_KEY)
             active.discard(CREDITS_USAGE_KEY)
-        if target_band is not None:
+        if target_band is not None and current_band is not None:
             # Absolute dollars used (a bare "N%" is only meaningful against a Nous cap): cap − remaining,
             # clamped [0, cap]; "$?" if a producer set the limit without its *_usd. Re-emits on band change only.
-            level = current_band[1]  # type: ignore[index]  (current_band set when target_band set)
+            level = current_band[1]
             lim = state.subscription_limit_micros or 0
             used_usd = f"{max(0, min(lim, lim - state.subscription_micros)) / 1_000_000:.2f}" if lim else "?"
             text = f"{'⚠' if level == 'warn' else '•'} You've used ${used_usd} of your ${state.subscription_limit_usd or '?'} cap"

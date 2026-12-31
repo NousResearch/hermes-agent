@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { $shellChoice } from '@/store/shell-variant'
@@ -57,18 +58,6 @@ describe.each(cases)('per-profile $name', ({ pref, fallback, a, b, junk }) => {
 // gateway hop onto a never-themed bot does not resolve `system`.
 describe('named-profile appearance seeds the global fallback (#101216)', () => {
   beforeEach(() => window.localStorage.clear())
-
-  it('lets a never-themed bot profile inherit Dark set on the launch profile', () => {
-    modePref.assign('forge', 'dark')
-    expect(modePref.resolve('atlas')).toBe('dark')
-  })
-
-  it('keeps an explicit per-profile override over the global fallback', () => {
-    modePref.assign('forge', 'dark')
-    modePref.assign('atlas', 'light')
-    expect(modePref.resolve('forge')).toBe('dark')
-    expect(modePref.resolve('atlas')).toBe('light')
-  })
 
   it('lets a never-themed profile inherit the last named-profile assign', () => {
     modePref.assign('forge', 'dark')

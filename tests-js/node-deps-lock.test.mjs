@@ -65,7 +65,7 @@ test.skipIf(process.platform === 'win32')('a run that waited for the lock instal
   let output = ''
   waiter.stdout.on('data', data => { output += data })
   waiter.stderr.on('data', data => { output += data })
-  const exit = new Promise(done => waiter.on('exit', done))
+  const exit = new Promise(done => waiter.on('close', done))
 
   try {
     await until(() => output.includes('waiting up to'))
@@ -151,6 +151,7 @@ test.skipIf(process.platform === 'win32').each([
   let output = ''
   owner.stdout.on('data', data => { output += data })
   owner.stderr.on('data', data => { output += data })
+  const ownerClosed = new Promise(done => owner.on('close', done))
   await until(() => existsSync(join(dir, 'owner.pid')))
   const takeover = shim(
     'takeover',
@@ -166,7 +167,7 @@ test.skipIf(process.platform === 'win32').each([
   withLockTiming({ grace: 500, poll: 50, stale: 800 }, () => {
     prepareNodeDependencies({ env: takeover, nativeToolchain: 'second', reuse: true, source, workspaces: ['web'] })
   })
-  await new Promise(done => owner.on('exit', done))
+  await ownerClosed
   expect(readFileSync(join(dir, 'owner.exit'), 'utf8').trim()).not.toBe('0')
   expect(output).toMatch(/this run lost the checkout lock/)
   expect(output).not.toMatch(/restored the previously installed/)
@@ -189,7 +190,7 @@ test.skipIf(process.platform === 'win32')("an owner stopped during its pnpm inst
     [
       '#!/bin/sh',
       'if [ "$1" = install ]; then',
-      `  touch '${dir}/owner.started'; sleep 0.5`,
+      `  touch '${dir}/owner.started'; sleep 1`,
       `  echo third > node_modules/.written-by-the-stopped-pnpm; '${pnpmCommand()}' "$@"; exit $?`,
       'fi',
       `exec '${pnpmCommand()}' "$@"`,
@@ -209,8 +210,7 @@ test.skipIf(process.platform === 'win32')("an owner stopped during its pnpm inst
   )
   await until(() => existsSync(join(dir, 'owner.started')))
   owner.stop()
-  // grace (600ms) > child watcher poll (250ms) so the watcher kills the stopped pnpm before takeover writes.
-  withLockTiming({ grace: 600, poll: 50, stale: 800 }, () => {
+  withLockTiming({ poll: 50, stale: 800 }, () => {
     prepareNodeDependencies({ env, nativeToolchain: 'second', reuse: true, source, workspaces: ['web'] })
   })
   const built = readFileSync(join(webOnly(source), 'built'), 'utf8')
@@ -224,6 +224,64 @@ test.skipIf(process.platform === 'win32')("an owner stopped during its pnpm inst
   expect(readFileSync(join(source, 'node_modules/.hermes-node-deps.native-toolchain'), 'utf8')).toMatch(/"second"\n$/)
   expect(readdirSync(join(source, '.cache'))).toEqual([])
   prepareNodeDependencies({ env, install: false, nativeToolchain: 'second', reuse: true, source, workspaces: ['web'] })
+}, 60000)
+
+test.skipIf(process.platform === 'win32')('a stopped owner still loses its pnpm when the relay was stopped before sending the child pid', async () => {
+  const { env, source } = fixture()
+  prepareNodeDependencies({ env, nativeToolchain: 'first', reuse: true, source, workspaces: ['web'] })
+  const dir = dirname(source)
+  mkdirSync(join(dir, 'owner'))
+  writeFileSync(
+    join(dir, 'owner/pnpm'),
+    [
+      '#!/bin/sh',
+      'if [ "$1" = install ]; then',
+      `  touch '${dir}/owner.started'; sleep 1`,
+      `  echo third > node_modules/.written-by-the-stopped-pnpm; '${pnpmCommand()}' "$@"; exit $?`,
+      'fi',
+      `exec '${pnpmCommand()}' "$@"`,
+      ''
+    ].join('\n')
+  )
+  chmodSync(join(dir, 'owner/pnpm'), 0o755)
+  json(join(dir, 'owner/package.json'), { name: 'pnpm', version: pnpmVersion() })
+  const fault = join(dir, 'drop-watcher-pid.cjs')
+  writeFileSync(
+    fault,
+    `
+    const cp = require('node:child_process')
+    const spawn = cp.spawn
+    cp.spawn = (file, args = [], ...rest) => {
+      const child = spawn(file, args, ...rest)
+      if (file === process.execPath && args.some(arg => String(arg).endsWith('node-deps-watcher.mjs'))) {
+        child.stdin.write = () => true
+      }
+      return child
+    }
+  `
+  )
+  const owner = background(
+    source,
+    { ...env, NODE_OPTIONS: `--require ${JSON.stringify(fault)}`, PATH: `${join(dir, 'owner')}${delimiter}${env.PATH}` },
+    '--workspace',
+    'web',
+    '--reuse',
+    '--native-toolchain',
+    'third'
+  )
+  await until(() => existsSync(join(dir, 'owner.started')))
+  owner.stop()
+  withLockTiming({ poll: 50, stale: 800 }, () => {
+    prepareNodeDependencies({ env, nativeToolchain: 'second', reuse: true, source, workspaces: ['web'] })
+  })
+  const built = readFileSync(join(webOnly(source), 'built'), 'utf8')
+  owner.resume()
+  const { code, output } = await owner.exit
+  await new Promise(done => setTimeout(done, 800))
+  expect(code).not.toBe(0)
+  expect(output).toMatch(/this run lost the checkout lock/)
+  expect(existsSync(join(source, 'node_modules/.written-by-the-stopped-pnpm'))).toBe(false)
+  expect(readFileSync(join(webOnly(source), 'built'), 'utf8')).toBe(built)
 }, 60000)
 
 test.skipIf(process.platform === 'win32')('a transient heartbeat error does not let another run break a live lock', async () => {

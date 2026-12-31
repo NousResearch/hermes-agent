@@ -3,10 +3,13 @@ import type { RedesignOverlay } from './types'
 // Spanish wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const esRedesign: RedesignOverlay = {
   inbox: {
-    emptyDesc: 'Cuando termina una rutina, su resultado llega aquí.',
+    emptyDesc:
+      'Esta bandeja de entrada muestra los resultados que las rutinas envían aquí. Consulta la configuración de entrega y las ejecuciones recientes de una rutina en Rutinas.',
     newResultsTitle: (count: number) => `${count} resultados nuevos de rutinas`
   },
   sharedMetrics: {
+    collectedReliability:
+      'Estado de la app: fallos, velocidad de inicio y de respuesta, actualizaciones, conexiones de mensajería, cuántas máquinas de cada tipo conectas, cómo inician sesión y arrancan, y si la conexión funciona',
     sending:
       'Si compartes, Hermes envía las estadísticas a Nous una vez al día con un ID aleatorio para este agente. Salvo un aviso único de que Hermes se instaló, las estadísticas de antes de aceptar nunca se envían. Puedes cambiarlo cuando quieras en Configuración.',
     sendDesc:
@@ -210,8 +213,9 @@ export const esRedesign: RedesignOverlay = {
     },
     about: {
       channel: {
+        backendTitle: 'Canal de actualizaciones de la máquina',
         heldBody: (v: string) =>
-          `Esta versión es más reciente que la versión estable ${v}, y tus chats ya usan un entorno de ejecución de Hermes que ${v} no puede abrir. Hermes se queda en esta versión hasta que salga una versión estable más reciente.`
+          `Esta versión es más reciente que la versión ${v}, y tus chats ya usan un entorno de ejecución de Hermes que ${v} no puede abrir. Hermes se queda en esta versión hasta que salga una versión más reciente.`
       }
     },
     connections: {
@@ -274,10 +278,6 @@ export const esRedesign: RedesignOverlay = {
       remoteTitle: 'Máquina remota',
       remoteAuthHint:
         'Las máquinas alojadas usan OAuth o usuario y contraseña; las autoalojadas pueden usar un token de sesión.',
-      cloudSavedTitle: 'Máquinas de Cloud guardadas',
-      cloudSavedDesc:
-        'Usa una máquina guardada sin cambiar la predeterminada. Inicia sesión abajo para añadir instancias. Gestiona los nombres y el inicio de sesión en la lista de conexiones guardadas.',
-      cloudUseSaved: 'Usar máquina',
       probing: 'Comprobando cómo se autentica esta máquina…',
       authSignedInPassword:
         'Esta máquina usa usuario y contraseña. Ya iniciaste sesión; la sesión se actualiza automáticamente.',
@@ -397,12 +397,12 @@ export const esRedesign: RedesignOverlay = {
       },
       browserRealProfile: {
         description:
-          'Copia los inicios de sesión y las cookies de tu navegador predeterminado en una instantánea administrada con la que navega el agente, y también inicia sesión con ellos en el navegador integrado. Tu perfil en uso nunca se abre directamente. Se aplica a los chats nuevos.',
-        enabledMessage: 'Los chats nuevos navegarán con una instantánea de tu perfil predeterminado del navegador.',
+          'Copia los inicios de sesión y las cookies de tu navegador en una instantánea administrada con la que navega el agente, y también inicia sesión con ellos en el navegador integrado. Tu perfil en uso nunca se abre directamente. Se aplica a los chats nuevos.',
+        enabledMessage: 'Los chats nuevos navegarán con una instantánea de tu perfil del navegador.',
         disabledMessage:
           'Se eliminará la instantánea del perfil y se cerrará su sesión en el navegador integrado; los chats nuevos usan un navegador limpio.',
         prompt: {
-          body: 'Deja que el agente navegue con una instantánea de tu perfil predeterminado del navegador, para que los sitios se abran con la sesión ya iniciada, para el agente y en el navegador integrado.'
+          body: 'Deja que el agente navegue con una instantánea de tu perfil del navegador, para que los sitios se abran con la sesión ya iniciada, para el agente y en el navegador integrado.'
         }
       },
       modelSelectedMessage: model => `${model} se aplica a los chats nuevos.`
@@ -650,6 +650,8 @@ export const esRedesign: RedesignOverlay = {
       grouping: 'Máquina y agente',
       aliasHint: 'Solo el nombre visible; los nombres de la máquina y del agente no cambian.'
     },
+    hidePinnedDetails: 'Ocultar agente y máquina',
+    showPinnedDetails: 'Mostrar agente y máquina',
     profileRail: 'Barra de agentes',
     nav: {
       cron: 'Rutinas',
@@ -673,6 +675,8 @@ export const esRedesign: RedesignOverlay = {
       showAllCount: (count: number) => `Mostrar los ${count} chats`
     },
     row: {
+      pinFailed: 'No se pudo fijar el chat',
+      unpinFailed: 'No se pudo desfijar el chat',
       ownedByProfile: profile => `Agente: ${profile}`,
       copyIdFailed: 'No se pudo copiar el ID del chat',
       sessionActions: 'Acciones del chat',
@@ -701,7 +705,7 @@ export const esRedesign: RedesignOverlay = {
       '/export': 'Exportar un agente (configuración, skills, tema) a un archivo compartible',
       '/import': 'Importar un archivo de agente compartido como agente nuevo',
       '/profile': 'Cambiar el agente activo',
-      '/suggestions': 'Revisar las rutinas sugeridas (aceptar/descartar)',
+      '/suggestions': 'Revisar las rutinas sugeridas',
       '/blueprint': 'Configurar una rutina a partir de una plantilla',
       '/platform': 'Pausar, reanudar o listar una plataforma de mensajería que falla',
       '/clear': 'iniciar un chat nuevo',
@@ -729,10 +733,14 @@ export const esRedesign: RedesignOverlay = {
     ],
     voiceEngineChained: 'Voz a texto + voz del agente',
     voiceEngineLive: 'GPT-Live (full-duplex, delega en el agente)',
+    voiceEngineGeminiLive: 'Gemini Live (full-duplex, delega en el agente)',
+    voiceEngineGrokLive: 'Grok Voice (full-duplex, delega en el agente)',
+    voiceEngineElevenLabsLive: 'ElevenLabs Realtime (full-duplex, delega en el agente)',
     attachUrlDesc: 'El agente obtendrá la página y la incluirá como contexto para este turno.',
     queueDroppedBody:
       'Se descartó esta entrada en segundo plano porque su chat no se pudo reanudar tras varios intentos. El resto de la cola no se ha visto afectado.',
-    browseAllSessions: 'Ver todos los chats…'
+    browseAllSessions: 'Ver todos los chats…',
+    sessionControls: 'Controles del chat'
   },
   updates: {
     bundleOutOfSyncDesc:
@@ -788,7 +796,9 @@ export const esRedesign: RedesignOverlay = {
     terminalGatewayRemovedBody:
       'Se eliminó la máquina donde se ejecutaba esta terminal, así que no puede reabrirse. Cierra esta pestaña.',
     terminalGatewayNoShellBody:
-      'Esta máquina no ofrece acceso a shell, así que esta terminal no puede reabrirse. Cierra esta pestaña.'
+      'Esta máquina no ofrece acceso a shell, así que esta terminal no puede reabrirse. Cierra esta pestaña.',
+    terminalGatewayTooOldBody: 'El Hermes de esta máquina es demasiado antiguo para terminales remotas. Actualiza Hermes allí y abre una terminal nueva.',
+    terminalGatewayUnresolvedBody: 'Desktop no pudo cargar sus máquinas guardadas, así que esta terminal aún no puede abrirse. Se abrirá en cuanto se carguen.'
   },
   preview: {
     saveScopeChanged: 'Vuelve a la conexión y al agente originales para guardar este borrador.',
@@ -841,6 +851,20 @@ export const esRedesign: RedesignOverlay = {
       targetProfile: (profile: string) => `Se instala para tu agente ${profile}`
     },
     tool: {
+      cronRow: {
+        running: 'Configurando una rutina',
+        leftOutUnnamed: 'Rutina excluida',
+        done: {
+          create: name => `Configurada «${name}»`
+        },
+        unnamed: {
+          create: 'Rutina configurada',
+          update: 'Rutina actualizada',
+          remove: 'Rutina eliminada',
+          pause: 'Rutina pausada',
+          resume: 'Rutina reanudada'
+        }
+      },
       titles: {
         cronjob: {
           done: 'Rutina',
@@ -865,6 +889,9 @@ export const esRedesign: RedesignOverlay = {
       timedOutSystemLine:
         'Se agotó el tiempo de aprobación: el comando no se ejecutó. Pide al agente que lo intente de nuevo o sube el límite en Configuración → Seguridad → Tiempo de aprobación.',
       allowSession: 'Permitir en este chat',
+      spoken: {
+        allowedSession: target => `Permitido en este chat: ${target}`
+      },
       alwaysDescription: pattern =>
         `Esto añade el patrón “${pattern}” a tu allowlist permanente (~/.hermes/config.yaml). El agente no volverá a preguntar por comandos como este, ni en este chat ni en futuros.`
     },
@@ -907,7 +934,8 @@ export const esRedesign: RedesignOverlay = {
     sessionExported: 'Chat exportado',
     sessionExportFailed: 'No se pudo exportar el chat',
     yoloSystem: active => `YOLO ${active ? 'activado' : 'desactivado'} para este chat`,
-    sessionOpenFailed: 'No se pudo abrir este chat'
+    sessionOpenFailed: 'No se pudo abrir este chat',
+    sessionReconnectFailed: 'No se pudo reconectar este chat'
   },
   tips: {
     items: {

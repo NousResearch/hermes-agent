@@ -49,6 +49,24 @@ describe('useElapsedSeconds', () => {
     expect(screen.getByTestId('elapsed').textContent).toBe('8')
   })
 
+  // The waiting row counts from Enter, which is before it mounts: each whole second must turn over on
+  // that origin, not a tick period after the mount, or the row reads a second short.
+  it('turns each second over on an origin that predates the mount', () => {
+    const enteredAt = Date.now()
+
+    act(() => {
+      vi.advanceTimersByTime(300)
+    })
+
+    render(<Probe active since={enteredAt} />)
+
+    act(() => {
+      vi.advanceTimersByTime(1_800)
+    })
+
+    expect(screen.getByTestId('elapsed').textContent).toBe('2')
+  })
+
   it('counts from an explicit epoch rather than mount time', () => {
     const mountedAt = Date.now()
 

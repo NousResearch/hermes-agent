@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     HISTORICAL_TASK_HEADING,
     SUMMARY_PREFIX,
     _SUMMARY_END_MARKER,
@@ -592,17 +592,19 @@ async def test_gateway_retry_preserves_archived_compaction_rows_when_probe_fails
     )
 
     assert result == "new answer"
-    assert modes == [ReplaceMode.PRESERVE_EXISTING_ARCHIVE]
+    assert modes == [ReplaceMode.ARCHIVE_DROPPED]
     # The archived pre-compaction rows survive the rewrite untouched.
-    archived = [
+    inactive = [
         m for m in transcript_rows(store.persistence, session_id, ALL_ROWS)
         if not m["active"]
     ]
+    archived = [m for m in inactive if m["compacted"]]
     assert [(m["role"], m["content"]) for m in archived] == [
         ("user", "old question"),
         ("assistant", "old answer"),
     ]
-    assert all(m["compacted"] == 1 for m in archived)
+    # The replaced exchange is marked removed, not deleted, so no older copy of it is shown again.
+    assert [m["content"] for m in inactive if not m["compacted"]] == ["retry me", "old answer"]
     # The live set reflects the truncation plus the retried exchange.
     transcript_after = store.load_transcript(session_id)
     assert [m.get("content") for m in transcript_after if m.get("role") == "user"] == [

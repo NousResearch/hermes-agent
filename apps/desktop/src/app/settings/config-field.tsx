@@ -1,7 +1,6 @@
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { Input } from '@/components/ui/input'
-import { SegmentedControl } from '@/components/ui/segmented-control'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { useI18n } from '@/i18n'
@@ -13,21 +12,27 @@ import { ComboboxInput } from './combobox-input'
 import { CONTROL_TEXT, EMPTY_SELECT_VALUE, FIELD_DESCRIPTIONS, FIELD_LABELS, FREE_INPUT_KEYS } from './constants'
 import { FallbackModelsField } from './fallback-models-field'
 import { fieldCopyForSchemaKey } from './field-copy'
+import { fieldDisplayValue, schemaSelectOptions } from './helpers'
 import { ListRow, ToggleRow } from './primitives'
 import { SearchableSelect } from './searchable-select'
 
-interface ConfigFieldProps {
+export interface ConfigFieldProps {
   schemaKey: string
   schema: ConfigFieldSchema
   value: unknown
   enumOptions?: string[]
+  /** A switch the machine running Hermes cannot honour; the caller explains why in the description. */
+  disabled?: boolean
+  /** Options listed but not selectable on that machine (shown dimmed). */
+  disabledOptions?: readonly string[]
   optionLabels?: Record<string, string>
+  /** Per-option note shown beside the label in the open list only (e.g. a provider's readiness). */
+  optionHints?: Record<string, string>
   onChange: (value: unknown) => void
   descriptionExtra?: ReactNode
   descriptionOverride?: string
   /** Page-specific title (agent settings name rows as the Figma page draws them). */
   labelOverride?: string
-  segmented?: boolean
 }
 
 export function parseListFieldDraft(raw: string): string[] {
@@ -48,16 +53,19 @@ export function parseListFieldDraft(raw: string): string[] {
 export function ConfigField({
   schemaKey,
   schema,
-  value,
+  value: storedValue,
   enumOptions,
+  disabled,
+  disabledOptions,
   optionLabels,
+  optionHints,
   onChange,
   descriptionExtra,
   descriptionOverride,
-  labelOverride,
-  segmented = false
+  labelOverride
 }: ConfigFieldProps) {
   const { t } = useI18n()
+  const value = fieldDisplayValue(schemaKey, storedValue)
   const c = t.settings.config
 
   const label =
@@ -130,13 +138,14 @@ export function ConfigField({
         checked={Boolean(value)}
         data-tour={dataTour}
         description={descriptionNode}
+        disabled={disabled}
         label={label}
         onChange={onChange}
       />
     )
   }
 
-  const selectOptions = enumOptions ?? (schema.type === 'select' ? (schema.options ?? []).map(String) : undefined)
+  const selectOptions = enumOptions ?? schemaSelectOptions(schemaKey, schema, value)
 
   // Large closed-world lists (e.g. ~590 IANA timezones) get a searchable
   // Popover + cmdk combobox instead of a closed Select dropdown.  The schema
@@ -176,11 +185,12 @@ export function ConfigField({
   if (selectOptions) {
     return row(
       <EnumControl
+        disabledOptions={disabledOptions}
         onChange={onChange}
+        optionHints={optionHints}
         optionLabels={optionLabels}
         options={selectOptions}
         schemaKey={schemaKey}
-        segmented={segmented}
         value={value}
       />
     )
@@ -212,6 +222,7 @@ export function ConfigField({
   if (typeof value === 'object' && value !== null) {
     return wideRow(
       <Textarea
+        aria-label={label}
         className={cn('min-h-28 resize-y bg-background font-mono', CONTROL_TEXT)}
         onChange={e => {
           try {
@@ -232,6 +243,7 @@ export function ConfigField({
   return isLong
     ? wideRow(
         <Textarea
+          aria-label={label}
           className={cn('min-h-24 resize-y bg-background', CONTROL_TEXT)}
           onChange={e => onChange(e.target.value)}
           placeholder={c.notSet}
@@ -254,12 +266,19 @@ function ListField({
   placeholder
 }: {
   value: unknown
-  onChange: (value: unknown) => void
+  /** The page's onChange may return whether it accepted the edit, when it has to ask first. */
+  onChange: (value: unknown) => void | Promise<boolean>
   placeholder: string
 }) {
   const normalizedValue = Array.isArray(value) ? value.join(', ') : String(value ?? '')
   const [draft, setDraft] = useState(normalizedValue)
   const focusedRef = useRef(false)
+  // The saved value can change while a confirmation is open.
+  const savedRef = useRef(normalizedValue)
+
+  useLayoutEffect(() => {
+    savedRef.current = normalizedValue
+  }, [normalizedValue])
 
   useEffect(() => {
     if (!focusedRef.current) {
@@ -270,8 +289,30 @@ function ListField({
   const commitDraft = () => {
     const parsed = parseListFieldDraft(draft)
     setDraft(parsed.join(', '))
-    onChange(parsed)
+
+    // A refused edit (the user cancelled a confirmation) leaves the saved value unchanged, so
+    // nothing re-syncs the draft: put it back here instead of showing a value that was never kept.
+    void onChange(parsed)?.then(accepted => {
+      if (!accepted) {
+        setDraft(savedRef.current)
+      }
+    })
   }
+
+  // Leaving by keyboard never blurs the field: hand over what was typed.
+  const leaveRef = useRef<() => void>(() => {})
+
+  useLayoutEffect(() => {
+    leaveRef.current = () => {
+      if (focusedRef.current && draft !== normalizedValue) {
+        commitDraft()
+      }
+    }
+  })
+
+  // A layout cleanup, so the edit reaches the page before the page's own save-on-leave
+  // (use-save-on-leave.ts, a passive cleanup) runs.
+  useLayoutEffect(() => () => leaveRef.current(), [])
 
   return (
     <Input
@@ -286,6 +327,9 @@ function ListField({
       }}
       onKeyDown={e => {
         if (e.key === 'Enter') {
+          // The blur can open a dialog that takes focus; without this the same keypress then
+          // lands on its default button and answers the question.
+          e.preventDefault()
           e.currentTarget.blur()
         }
       }}
@@ -295,40 +339,41 @@ function ListField({
   )
 }
 
+/** The value a discovery-driven select uses for its built-in choice, labelled as such rather than by name. */
+const BUILTIN_CHOICE: Record<string, string> = { 'context.engine': 'compressor' }
+
 interface EnumControlProps {
   schemaKey: string
   value: unknown
   options: string[]
+  disabledOptions?: readonly string[]
   optionLabels?: Record<string, string>
+  optionHints?: Record<string, string>
   onChange: (value: unknown) => void
-  segmented: boolean
 }
 
-function EnumControl({ schemaKey, value, options, optionLabels, onChange, segmented }: EnumControlProps) {
+function EnumControl({
+  schemaKey,
+  value,
+  options,
+  disabledOptions,
+  optionLabels,
+  optionHints,
+  onChange
+}: EnumControlProps) {
   const { t } = useI18n()
   const c = t.settings.config
   const selected = String(value ?? '') || EMPTY_SELECT_VALUE
   const change = (next: string) => onChange(next === EMPTY_SELECT_VALUE ? '' : next)
 
+  const emptyLabel = () =>
+    optionLabels?.[''] ??
+    (schemaKey === 'display.personality' ? c.none : schemaKey === 'memory.provider' ? c.builtinOnly : c.noneParen)
+
   const label = (option: string) =>
     option
-      ? (optionLabels?.[option] ?? prettyName(option))
-      : schemaKey === 'display.personality'
-        ? c.none
-        : schemaKey === 'memory.provider'
-          ? c.builtinOnly
-          : c.noneParen
-
-  if (segmented) {
-    return (
-      <SegmentedControl
-        onChange={change}
-        options={options.map(option => ({ id: option || EMPTY_SELECT_VALUE, label: label(option) }))}
-        sizing="content"
-        value={selected}
-      />
-    )
-  }
+      ? (optionLabels?.[option] ?? (BUILTIN_CHOICE[schemaKey] === option ? c.builtinEngine : prettyName(option)))
+      : emptyLabel()
 
   return (
     <Select onValueChange={change} value={selected}>
@@ -337,7 +382,12 @@ function EnumControl({ schemaKey, value, options, optionLabels, onChange, segmen
       </SelectTrigger>
       <SelectContent>
         {options.map(option => (
-          <SelectItem key={option || EMPTY_SELECT_VALUE} value={option || EMPTY_SELECT_VALUE}>
+          <SelectItem
+            disabled={disabledOptions?.includes(option)}
+            hint={optionHints?.[option]}
+            key={option || EMPTY_SELECT_VALUE}
+            value={option || EMPTY_SELECT_VALUE}
+          >
             {label(option)}
           </SelectItem>
         ))}

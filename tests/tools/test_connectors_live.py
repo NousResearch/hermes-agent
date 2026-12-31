@@ -42,3 +42,30 @@ def test_close_removes_and_is_idempotent():
     live.close(operation)
     live.close(operation)
     assert live.current("s1") is None
+
+
+def test_an_answer_that_crashes_ends_the_waiting_call_with_the_reason(monkeypatch):
+    """#171355: a gateway that outlived an update fails its first import of ``tools.connectors.catalog``.
+    The agent's call then waited out the 10-minute deadline and reported only ``not_connected``."""
+    import json
+    import sys
+    import threading
+    from tools.connectors import run
+
+    operation = op.ConnectionOperation([op.Target("notion", "mcp", "enable")], session_key="s1")
+    shown, results = threading.Event(), []
+    kind = run.Kind(prepare=lambda _: None, observe=lambda _: None, note="")
+    call = threading.Thread(daemon=True, target=lambda: results.append(run.open_and_drive(
+        operation, kind, connection_callback=lambda _: shown.set(), with_urls_in_result=False)))
+    call.start()
+    assert shown.wait(10)
+
+    monkeypatch.setitem(sys.modules, "tools.connectors.catalog", None)  # ``import`` raises ModuleNotFoundError
+    with pytest.raises(ImportError):
+        run.respond(operation, '{"targets": [{"name": "notion", "status": "approved"}]}')
+
+    call.join(10)
+    assert not call.is_alive(), "the agent's call still waits on an answer that already failed"
+    target = json.loads(results[0])["targets"][0]
+    assert target["state"] == "not_connected" and "could not process the answer" in target["detail"]
+    assert live.current("s1") is None

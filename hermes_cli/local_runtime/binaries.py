@@ -144,6 +144,16 @@ def _installed(candidates: tuple[str, ...], allow_outdated: bool) -> Engine | No
     return None
 
 
+def missing_engine_hint(config: dict) -> str | None:
+    """Only diagnose a missing engine after the caller has ruled out a serving endpoint."""
+    section = config.get("local_runtime") or {}
+    if installed_engine(section.get("backend") or "auto") is not None:
+        return None
+    return ("The local model server isn't running because the llama.cpp runtime is missing. "
+            "Choose Install runtime in the Hermes desktop app under Local models, or run "
+            "`hermes model` → Local models in a terminal. You can also switch models with /model.")
+
+
 def installed_engine(backend: str = "auto", *, allow_outdated: bool = True) -> Engine | None:
     """Boot may retain a prior PM pin and moves a pre-PM engine into PM's store once; it never downloads."""
     vendor = None
@@ -189,8 +199,9 @@ def _legacy_artifacts(package, version: str, target: str, assets: dict) -> list[
     The pre-PM installer fetched only llama.cpp's own release assets. On Linux PM also pins the
     libgomp .deb, so an adopted engine there records fewer archives than the lock and counts as
     outdated: usable now (its manifest proves it ran against the host's libgomp), update offered."""
-    shas = [assets.get(name) for name in package._asset_names(version, target)]
-    if not shas or not all(isinstance(sha, str) and _SHA256.fullmatch(sha) for sha in shas):
+    raw_shas = [assets.get(name) for name in package._asset_names(version, target)]
+    shas = [sha for sha in raw_shas if isinstance(sha, str) and _SHA256.fullmatch(sha)]
+    if not shas or len(shas) != len(raw_shas):
         return None
     return shas
 

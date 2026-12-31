@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // gatewayRouteState keys a profile that rode the shared primary socket as
@@ -66,5 +67,60 @@ describe('primary rider hint', () => {
     setPrimaryGatewayConnectionId('conn-b', 'remote')
 
     expect(gatewayRouteState(null, 'venture').key).toBe('venture')
+  })
+
+  it('normalizes bare and composite scopes for the primary connection without colliding across connections', async () => {
+    const { registryBackendScopeKey } = await import('@hermes/shared')
+    const { isPrimaryRider, notePrimaryRider, primaryIdentity } = await import('./gateway-shared-route')
+    const gw = primary()
+    setPrimaryGateway(gw as never, 'default')
+    setPrimaryGatewayConnectionId('conn-a', 'remote')
+
+    // Bare-profile lookup (gatewayForProfile) matches the composite primary scope.
+    await requestGatewayForProfile('venture', 'subagent.roster')
+    expect(gatewayRouteState(null, 'venture').key).toBe('primary:venture')
+    expect(gatewayRouteState('conn-a', 'venture').key).toBe('primary:venture')
+    expect(gatewayRouteState('conn-b', 'venture').key).toBe('conn:conn-b::venture')
+    expect(isPrimaryRider(registryBackendScopeKey('conn-a', 'venture'))).toBe(true)
+    expect(isPrimaryRider(registryBackendScopeKey('conn-b', 'venture'))).toBe(false)
+
+    // Composite-scope lookup (probePrimaryRider) matches bare-profile reads on the same primary.
+    const composite = registryBackendScopeKey('conn-a', 'ops')
+    notePrimaryRider(primaryIdentity(composite), composite, true)
+    expect(isPrimaryRider('ops')).toBe(true)
+    expect(gatewayRouteState(null, 'ops').key).toBe('primary:ops')
+    expect(isPrimaryRider(registryBackendScopeKey('conn-b', 'ops'))).toBe(false)
+  })
+
+  it('forgetPrimaryRiders with a bare local profile does not drop an unrelated remote primary rider or bump state', async () => {
+    const { registryBackendScopeKey } = await import('@hermes/shared')
+    const { forgetPrimaryRiders, isPrimaryRider, notePrimaryRider, primaryIdentity } = await import('./gateway-shared-route')
+    const { $gatewaySocketStates } = await import('./gateway-socket-states')
+    const gw = primary()
+    setPrimaryGateway(gw as never, 'default')
+    setPrimaryGatewayConnectionId('remote-1', 'remote')
+
+    const remoteWork = registryBackendScopeKey('remote-1', 'work')
+    notePrimaryRider(primaryIdentity(remoteWork), remoteWork, true)
+    expect(isPrimaryRider(remoteWork)).toBe(true)
+
+    const before = $gatewaySocketStates.get()
+    forgetPrimaryRiders(['conn:local::work', 'work'])
+    expect(isPrimaryRider(remoteWork)).toBe(true)
+    expect($gatewaySocketStates.get()).toBe(before)
+
+    // Explicit remote composite scope still forgets the remote rider.
+    forgetPrimaryRiders([remoteWork])
+    expect(isPrimaryRider(remoteWork)).toBe(false)
+    expect($gatewaySocketStates.get()).toBe(before + 1)
+
+    // When primary is local, bare and composite local scopes still normalize and forget together.
+    setPrimaryGatewayConnectionId('local', 'local')
+    notePrimaryRider(primaryIdentity('work'), 'work', true)
+    expect(isPrimaryRider('conn:local::work')).toBe(true)
+    expect(isPrimaryRider('work')).toBe(true)
+    forgetPrimaryRiders(['work'])
+    expect(isPrimaryRider('conn:local::work')).toBe(false)
+    expect(isPrimaryRider('work')).toBe(false)
   })
 })

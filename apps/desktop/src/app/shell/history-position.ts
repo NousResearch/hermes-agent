@@ -1,13 +1,15 @@
 import { atom } from 'nanostores'
-import { useEffect } from 'react'
-import { type NavigateFunction, type NavigationType, useLocation, useNavigationType } from 'react-router'
+import { useEffect, useLayoutEffect, useRef } from 'react'
+import { type NavigateFunction, type NavigationType, type Path, useLocation, useNavigate, useNavigationType } from 'react-router'
 
 import { hostHas } from '@/lib/host-capabilities'
 import { $chromiumAppWindow } from '@/lib/keybinds/app-window'
-import { isBrowserHostedDesktop } from '@/lib/platform'
+import { isBrowserHostedDesktop, isLinuxPlatform } from '@/lib/platform'
 import { $focusedStoredSessionId } from '@/store/session-focus'
+import { usePortalShell } from '@/store/shell-variant'
 
-import { $workspaceIsPage, NEW_CHAT_ROUTE, sessionRoute } from '../routes'
+import { $workspaceIsPage, NEW_CHAT_ROUTE, sessionRoute, SETTINGS_ROUTE } from '../routes'
+import { globalSettingsPage, handleSettingsBack } from '../settings/settings-back'
 
 /** Where this window stands in its own router history: the entry it shows and the newest entry a
  *  Forward can reach. The browser keeps the stack; this keeps only what the band's Back/Forward need
@@ -45,10 +47,72 @@ function routerEntryIndex(): null | number {
   return typeof index === 'number' ? index : null
 }
 
+/** Chromium also indexes entries created by assigning location.hash, without a router `idx`. */
+function traversalIndex() {
+  const { navigation } = window as Window & { navigation?: { currentEntry?: { index: number } } }
+
+  return navigation?.currentEntry?.index ?? routerEntryIndex()
+}
+
+/** Hash-assigned entries (`location.hash = ...`) have `history.state === null`. Stamp a monotonic
+ *  `idx` in place when the Navigation API is unavailable so Back still knows traversal direction. */
+function ensureTraversalIndex(): number {
+  const existing = traversalIndex()
+
+  if (existing !== null) {
+    return existing
+  }
+
+  // A new hash entry discards Forward history, so count from the current entry.
+  const next = $historyPosition.get().index + 1
+  const current = window.history.state
+  const stamped =
+    typeof current === 'object' && current !== null ? { ...(current as Record<string, unknown>), idx: next } : { idx: next }
+
+  window.history.replaceState(stamped, '')
+  $historyPosition.set({ index: next, last: next })
+
+  return next
+}
+
 /** Follows every navigation of the window's router. Mount once, inside it. */
 export function useTrackHistoryPosition() {
   const location = useLocation()
   const action = useNavigationType()
+  const navigate = useNavigate()
+  const portal = usePortalShell()
+
+  // Browser Back and native Linux traversal can bypass the app's Back handlers. Restore the
+  // original entry before stepping up, without rendering the external route or losing Forward.
+  useLayoutEffect(() => {
+    if (!portal || location.pathname !== SETTINGS_ROUTE || !globalSettingsPage(location.search)) {
+      return
+    }
+
+    const index = ensureTraversalIndex()
+    let restoring = false
+    const onPop = (event: PopStateEvent) => {
+      const target = traversalIndex()
+
+      if (target === null || target > index) {
+        return
+      }
+
+      if (target < index) {
+        event.stopImmediatePropagation()
+        restoring = true
+        window.history.go(index - target)
+      } else if (restoring) {
+        event.stopImmediatePropagation()
+        restoring = false
+        handleSettingsBack(navigate, location)
+      }
+    }
+
+    window.addEventListener('popstate', onPop, true)
+
+    return () => window.removeEventListener('popstate', onPop, true)
+  }, [location, navigate, portal])
 
   useEffect(() => {
     const index = routerEntryIndex()
@@ -75,7 +139,11 @@ export function backFallbackRoute(): null | string {
 }
 
 /** The one Back: the band's button, the chord and the mouse's back button all take it. */
-export function goBack(navigate: NavigateFunction): void {
+export function goBack(navigate: NavigateFunction, location?: Partial<Path>): void {
+  if (handleSettingsBack(navigate, location)) {
+    return
+  }
+
   const fallback = backFallbackRoute()
 
   if (fallback) {
@@ -91,33 +159,83 @@ const isHistoryButton = (event: MouseEvent) => event.button === 3 || event.butto
  *  buttons already do). The preview pane claims them first for its page (it prevents the default),
  *  so they never move the app while the pointer is over a preview.
  *
- *  The press acts on mousedown; Chromium's own traversal comes on the RELEASE, unless that mouseup
- *  is cancelled too. Left alone, one click walks the window two entries. */
+ *  One press must move ONE entry. Here the press acts on mousedown and the release is cancelled,
+ *  because Chromium's own traversal comes on the RELEASE; leaving both alone made one click walk
+ *  two entries (so Back skipped the session the user had just left).
+ *
+ *  Linux already walks the host history for these buttons (electron#32763: the app commands are
+ *  emitted in addition to the native traversal), so there the renderer leaves the step entirely to
+ *  Chromium — doing it here as well is exactly the two-entry skip. Only a workspace page with
+ *  nothing behind it still needs the band Back's fallback. */
 export function useMouseHistoryButtons(enabled: boolean, navigate: NavigateFunction) {
+  const claimed = useRef(false)
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- press ownership survives a router change until mouseup
   useEffect(() => {
     if (!enabled || !hostHas('appMouseHistoryButtons')) {
       return
     }
 
+    const nativeTraversal = isLinuxPlatform()
+
     const onMouseDown = (event: MouseEvent) => {
-      if (!isHistoryButton(event) || event.defaultPrevented) {
+      if (!isHistoryButton(event)) {
+        return
+      }
+
+      // A pane (the preview) took this press for its own page; its release must not walk the host.
+      claimed.current = event.defaultPrevented
+
+      if (claimed.current) {
+        return
+      }
+
+      if (event.button === 3) {
+        if (nativeTraversal) {
+          if (handleSettingsBack(navigate)) {
+            event.preventDefault()
+            claimed.current = true
+
+            return
+          }
+
+          const fallback = backFallbackRoute()
+
+          if (fallback) {
+            event.preventDefault()
+            claimed.current = true
+            void navigate(fallback)
+          }
+
+          return
+        }
+
+        event.preventDefault()
+        claimed.current = true
+        goBack(navigate)
+
+        return
+      }
+
+      if (nativeTraversal) {
         return
       }
 
       event.preventDefault()
-
-      if (event.button === 3) {
-        goBack(navigate)
-      } else {
-        historyForward()
-      }
+      claimed.current = true
+      historyForward()
     }
 
-    // Whoever took the press (this window or the preview pane), the release must not walk it again.
     const onMouseUp = (event: MouseEvent) => {
-      if (isHistoryButton(event)) {
+      if (!isHistoryButton(event)) {
+        return
+      }
+
+      if (claimed.current) {
         event.preventDefault()
       }
+
+      claimed.current = false
     }
 
     window.addEventListener('mousedown', onMouseDown)

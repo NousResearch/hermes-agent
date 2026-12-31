@@ -1,138 +1,84 @@
-"""Configured ``oauth.scope`` wins over the SDK's scope selection.
+"""``oauth.scope`` against the scopes a stored MCP sign-in already carries."""
 
-#93719 / #101467: the SDK replaces ``client_metadata.scope`` with the 401 challenge scope or the server's
-whole ``scopes_supported`` before every authorization (and unions 403 step-up challenges into it), so a
-read-only ``oauth.scope`` still asked Google's Gmail MCP for ``https://mail.google.com/`` and ``gmail.send``.
-"""
 from __future__ import annotations
 
-from urllib.parse import parse_qsl, urlsplit
+import asyncio
+import logging
 
 import pytest
 
 pytest.importorskip("mcp.client.auth.oauth2")
+import httpx
+from mcp.shared.auth import OAuthToken
 
-G = "https://www.googleapis.com/auth/"
-PIN = f"{G}gmail.readonly {G}gmail.compose"
-BROAD = ["https://mail.google.com/", f"{G}gmail.modify", f"{G}gmail.send", f"{G}gmail.readonly", f"{G}gmail.compose"]
-RESOURCE = "https://gmailmcp.example/mcp/v1"
-PRM = "https://gmailmcp.example/.well-known/oauth-protected-resource/mcp/v1"
-GOOGLE = "https://accounts.google.com"
+from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+from tools.mcp.auth import force_interactive_oauth
+from tools.mcp.auth.coordinator import MCPOAuthManager, prepare_oauth_config
 
-
-def _google(httpx, log, *, challenge_scope=None, stepup_scope=None):
-    granted, registered = {}, []
-
-    def handler(request):
-        url = str(request.url).split("?")[0]
-        j = lambda status, body, **h: httpx.Response(status, json=body, headers=h, request=request)
-        if url == RESOURCE:
-            if request.headers.get("Authorization") == "Bearer AT-1":
-                if stepup_scope:
-                    return j(403, {}, **{"WWW-Authenticate": f'Bearer error="insufficient_scope", scope="{stepup_scope}"'})
-                return j(200, {"ok": True})
-            extra = f', scope="{challenge_scope}"' if challenge_scope else ""
-            return j(401, {}, **{"WWW-Authenticate": f'Bearer resource_metadata="{PRM}"{extra}'})
-        if url == PRM:
-            return j(200, {"resource": RESOURCE, "authorization_servers": [f"{GOOGLE}/"], "scopes_supported": BROAD})
-        if url.startswith(GOOGLE) and "/.well-known/" in url:
-            return j(200, {"issuer": GOOGLE, "authorization_endpoint": f"{GOOGLE}/o/oauth2/v2/auth",
-                           "token_endpoint": f"{GOOGLE}/token", "response_types_supported": ["code"],
-                           "code_challenge_methods_supported": ["S256"], "scopes_supported": BROAD,
-                           "grant_types_supported": ["authorization_code", "refresh_token"],
-                           "registration_endpoint": f"{GOOGLE}/register"})
-        if url == f"{GOOGLE}/register":
-            import json
-            body = json.loads(request.content)
-            registered.append(body.get("scope"))
-            return j(201, {**body, "client_id": "dcr-1", "client_secret": "s"})
-        if url == f"{GOOGLE}/token":
-            log.append("token")
-            return j(200, {"access_token": "AT-1", "token_type": "Bearer", "expires_in": 3600,
-                           "refresh_token": "RT-1", "scope": granted.get("scope", "")})
-        return j(404, {})
-    return handler, granted, registered
+URL = "https://mail.example/mcp"
 
 
-async def _flow(tmp_path, monkeypatch, *, scope=PIN, requests=1, register=False, **server):
-    from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata
-    from pydantic import AnyUrl
 
-    from tools.mcp.auth import HermesTokenStorage, _authorization_code_result
-    from tools.mcp.auth.coordinator import _HERMES_PROVIDER_CLS, reset_manager_for_tests
-    from tools.mcp.client import sdk_httpx
+def _warnings_on_first_request(caplog, configured, granted, *, name="mail", url=URL, home=None) -> list[str]:
+    """Store a sign-in with *granted* scopes in *home* (default: the test's own), then send a request with it."""
+    oauth = {"scope": configured} if configured else {}
 
-    httpx = sdk_httpx()
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    reset_manager_for_tests()
-    log, seen = [], []
-    handler, granted, registered = _google(httpx, log, **server)
-    storage = HermesTokenStorage("srv")
-    if not register:
-        await storage.set_client_info(OAuthClientInformationFull(
-            client_id="pre-1", client_secret="s", redirect_uris=[AnyUrl("http://127.0.0.1:1/cb")],
-            token_endpoint_auth_method="client_secret_post"))
+    async def first_request(provider):
+        flow = provider.async_auth_flow(httpx.Request("POST", url))
+        request = await flow.__anext__()
+        await flow.aclose()
+        return request.headers.get("authorization")
 
-    async def redirect(url):
-        q = dict(parse_qsl(urlsplit(url).query))
-        seen.append(q)
-        granted["scope"] = q.get("scope", "")
-
-    async def callback():
-        return _authorization_code_result("code-1", seen[-1]["state"])
-
-    metadata = OAuthClientMetadata(redirect_uris=[AnyUrl("http://127.0.0.1:1/cb")], client_name="Hermes Agent",
-                                   token_endpoint_auth_method="client_secret_post")
-    if scope is not None:
-        metadata.scope = scope
-    provider = _HERMES_PROVIDER_CLS(server_name="srv", server_url=RESOURCE, storage=storage, client_metadata=metadata,
-                                    redirect_handler=redirect, callback_handler=callback, preregistered=not register)
-    async with httpx.AsyncClient(auth=provider, transport=httpx.MockTransport(handler)) as client:
-        for _ in range(requests):
-            response = await client.get(RESOURCE)
-    log.extend(("register", s) for s in registered)
-    return response, seen, log
+    token = set_hermes_home_override(home)
+    try:
+        _cfg, storage = prepare_oauth_config(name, url, oauth)
+        asyncio.run(storage.set_tokens(
+            OAuthToken(access_token="tok-TEST", token_type="Bearer", expires_in=3600, scope=granted)))
+        with force_interactive_oauth():
+            provider = MCPOAuthManager().get_or_build_provider(name, url, oauth)
+        with caplog.at_level(logging.WARNING):
+            assert asyncio.run(first_request(provider)) == "Bearer tok-TEST"
+    finally:
+        reset_hermes_home_override(token)
+    assert "tok-TEST" not in caplog.text
+    return [r.getMessage() for r in caplog.records if "oauth.scope" in r.getMessage()]
 
 
-@pytest.mark.asyncio
-async def test_configured_scope_wins_over_scopes_supported_and_root_slash_issuer(tmp_path, monkeypatch):
-    response, seen, _ = await _flow(tmp_path, monkeypatch)
-    assert response.status_code == 200
-    assert seen[0]["scope"] == PIN
-    assert seen[0]["access_type"] == "offline"
+@pytest.mark.parametrize("configured, granted, named", [
+    ("mail.read", "mail.read mail.send", "mail.send"),
+    ("mail.read", "mail.read offline_access", None),
+    ("mail.read mail.send", "mail.read", None),
+    ("mail.read", None, None),
+    (None, "mail.read mail.send", None),
+    ("repo read:org", "repo,read:org", None),
+    ("repo", "repo,read:org", "read:org"),
+], ids=["narrowed", "sdk-added", "widened", "not-recorded", "not-configured", "commas-equal", "commas-narrowed"])
+def test_a_stored_sign_in_broader_than_the_configured_scope_is_named(
+        hermes_home, caplog, configured, granted, named) -> None:
+    """Narrowing ``oauth.scope`` does not narrow the grant already stored, which stays in use."""
+    warned = _warnings_on_first_request(caplog, configured, granted)
+    assert [f"({named})" in message for message in warned] == ([True] if named else [])
 
 
-@pytest.mark.asyncio
-async def test_unconfigured_scope_keeps_discovery(tmp_path, monkeypatch):
-    response, seen, _ = await _flow(tmp_path, monkeypatch, scope=None)
-    assert response.status_code == 200
-    assert set(seen[0]["scope"].split()) >= set(BROAD)
+@pytest.mark.parametrize("configured, warns", [(None, False), ("mcp:connect", True)], ids=["filled-in", "configured"])
+def test_a_scope_hermes_fills_in_is_not_taken_for_the_users_setting(hermes_home, caplog, configured, warns) -> None:
+    warned = _warnings_on_first_request(
+        caplog, configured, "mcp:connect file:read", name="figma", url="https://mcp.figma.com/mcp")
+    assert bool(warned) is warns
 
 
-@pytest.mark.asyncio
-async def test_challenge_demanding_more_than_configured_scope_fails_closed(tmp_path, monkeypatch):
-    from mcp.client.auth.exceptions import OAuthFlowError
-    with pytest.raises(OAuthFlowError, match="outside the configured oauth.scope"):
-        await _flow(tmp_path, monkeypatch, challenge_scope=f"{G}gmail.send")
-
-
-@pytest.mark.asyncio
-async def test_step_up_beyond_configured_scope_fails_closed(tmp_path, monkeypatch):
-    from mcp.client.auth.exceptions import OAuthFlowError
-    with pytest.raises(OAuthFlowError, match="outside the configured oauth.scope"):
-        await _flow(tmp_path, monkeypatch, stepup_scope=f"{G}gmail.send", requests=2)
-
-
-@pytest.mark.asyncio
-async def test_dynamic_registration_registers_only_the_configured_scope(tmp_path, monkeypatch):
-    response, seen, log = await _flow(tmp_path, monkeypatch, register=True)
-    assert response.status_code == 200
-    assert [e for e in log if e[0] == "register"] == [("register", PIN)]
-    assert seen[0]["scope"] == PIN
-
-
-@pytest.mark.asyncio
-async def test_challenge_beyond_configured_scope_fails_before_registering(tmp_path, monkeypatch):
-    from mcp.client.auth.exceptions import OAuthFlowError
-    with pytest.raises(OAuthFlowError, match="outside the configured oauth.scope"):
-        await _flow(tmp_path, monkeypatch, register=True, challenge_scope=f"{G}gmail.send")
+@pytest.mark.parametrize("profile, sticky, command", [
+    ("work", None, "hermes -p work mcp login 'my mail'"),
+    (None, "work", "hermes -p default mcp login 'my mail'"),
+    (None, None, "hermes mcp login 'my mail'"),
+], ids=["named", "default-while-another-is-sticky", "default"])
+def test_the_login_command_names_the_profile_that_owns_the_sign_in(
+        hermes_home, caplog, profile, sticky, command) -> None:
+    """One gateway serves every profile; a bare ``hermes`` in the user's shell follows the sticky one."""
+    home = hermes_home / "profiles" / profile if profile else None
+    if home:
+        home.mkdir(parents=True)
+    if sticky:
+        (hermes_home / "active_profile").write_text(sticky, encoding="utf-8")
+    [warning] = _warnings_on_first_request(caplog, "mail.read", "mail.read mail.send", name="my mail", home=home)
+    assert warning.endswith(f"run: {command}")

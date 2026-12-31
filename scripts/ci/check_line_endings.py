@@ -64,9 +64,20 @@ def _changed_paths(root: Path, base: str) -> set[str] | None:
     return changed
 
 
-def offenders(root: Path, base: str | None = None) -> list[str]:
-    changed = _changed_paths(root, base) if base else None
-    proc = subprocess.run(["git", "ls-files", "--eol", "-z"], cwd=root, capture_output=True,
+def offenders(root: Path, base: str | None = None, paths: list[str] | None = None) -> list[str]:
+    """CRLF-stored paths: all, or those changed since *base* (*paths* when the caller computed them
+    for an index or snapshot that is not HEAD; a guard or .gitattributes edit fails open)."""
+    if paths is not None and base:
+        guarded = any(Path(p).name == ".gitattributes" or p == "scripts/ci/check_line_endings.py" for p in paths)
+        changed = None if guarded else set(paths)
+    else:
+        changed = _changed_paths(root, base) if base else None
+    if changed is not None and not changed:
+        return []
+    cmd = ["git", "ls-files", "--eol", "-z"]
+    if changed is not None and len(changed) <= 500:
+        cmd.extend(["--", *(f":(literal){path}" for path in sorted(changed))])
+    proc = subprocess.run(cmd, cwd=root, capture_output=True,
                           stdin=subprocess.DEVNULL, timeout=120, check=False)
     if proc.returncode != 0:
         raise RuntimeError(proc.stderr.decode("utf-8", errors="replace").strip())
@@ -96,9 +107,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fix", action="store_true", help="rewrite offenders with LF and stage them")
     parser.add_argument("--base", help="only check paths added/modified since this git revision (fails open on .gitattributes or guard edits)")
     parser.add_argument("--root", type=Path, default=REPO, help=argparse.SUPPRESS)
+    parser.add_argument("paths", nargs="*", help="with --base: the changed paths (default: git diff BASE HEAD)")
     args = parser.parse_args(argv)
     try:
-        found = offenders(args.root, base=args.base)
+        found = offenders(args.root, base=args.base, paths=args.paths or None)
     except (RuntimeError, OSError) as exc:
         print(f"::error::git ls-files --eol failed: {exc}")
         return 2

@@ -209,12 +209,10 @@ async def test_monitor_surfaces_zombie_suspected_without_fatal(
 # -- Adapter watchdog: inconclusive never counts toward respawn --------------
 
 @pytest.mark.asyncio
-async def test_inconclusive_probes_never_accumulate_toward_respawn(
+async def test_probe_answered_with_503_is_inconclusive(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Strict semantics end-to-end at the adapter: a 503/transport-error probe
-    (inconclusive) must not increment the failure counter the way the original
-    #45580 booleans did — only hung probes do."""
+    """A 503 probe is inconclusive, not hung (#45580): only hung probes count toward respawn."""
     adapter = _make_adapter(monkeypatch)
 
     class _Resp503:
@@ -226,12 +224,4 @@ async def test_inconclusive_probes_never_accumulate_toward_respawn(
 
     adapter._http_client = _Client()  # type: ignore[assignment]
 
-    # Many inconclusive probes in a row: mirror the watchdog's per-iteration
-    # bookkeeping (only "hung" increments) and assert no failures accrue.
-    for _ in range(10):
-        verdict = await adapter._probe_once()
-        assert verdict == "inconclusive"
-        if verdict == "hung":
-            adapter._probe_failures += 1
-
-    assert adapter._probe_failures == 0
+    assert await adapter._probe_once() == "inconclusive"

@@ -90,6 +90,20 @@ afterEach(() => {
   mocked.restartWebAccess.mockReset()
 })
 
+describe('Web Access (Portal shell)', () => {
+  it('shows the address, the page description and the status', async () => {
+    $shellChoice.set(true)
+    const { container } = renderPane(SERVING)
+
+    expect(await screen.findByRole('link', { name: /192\.168\.1\.50:9120/ })).toBeTruthy()
+
+    const description = container.querySelector('[data-slot="page-description"]')
+    expect(description?.textContent).toContain('Open Hermes on this computer from your phone')
+
+    expect(screen.getByText('Running')).toBeTruthy()
+  })
+})
+
 describe('WebAccessSettings', () => {
   it('offers Start only with a Nous account to sign in with', async () => {
     const signedOut = renderPane({ ...OFF, nous_signed_in: false })
@@ -108,6 +122,19 @@ describe('WebAccessSettings', () => {
     expect(await screen.findByText(/Sign-in through self-hosted can let in more than one account/)).toBeTruthy()
     const link = screen.getByRole('link', { name: /One owner per Hermes/ })
     expect(link.getAttribute('href')).toContain('#one-owner-per-hermes')
+  })
+
+  it('says sign-in is registered for an address this computer lost, and nothing on an older backend', async () => {
+    const moved = renderPane({ ...SERVING, lost_lan_origin: 'http://192.168.1.20:9120' })
+
+    expect(await screen.findByText('Address changed')).toBeTruthy()
+    expect(screen.getByText(/still registered for http:\/\/192\.168\.1\.20:9120/)).toBeTruthy()
+    moved.unmount()
+    queryClient.clear()
+    renderPane(SERVING)
+
+    expect(await screen.findByText('Running')).toBeTruthy()
+    expect(screen.queryByText('Address changed')).toBeNull()
   })
 
   it('keeps the multi-account warning while a refused Stop leaves the gateway serving', async () => {

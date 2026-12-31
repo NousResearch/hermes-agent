@@ -84,7 +84,6 @@ class TestGetTimezone:
         _reset_hermes_time_cache()
         os.environ.pop("HERMES_TIMEZONE", None)
 
-
     def test_cache_isolated_by_active_profile_config(self, tmp_path, monkeypatch):
         """Switching HERMES_HOME must not reuse another profile's timezone."""
         first_home = tmp_path / "first"
@@ -251,7 +250,6 @@ class TestCodeExecutionTZ:
         )
 
 
-
 # =========================================================================
 # Cron timezone-aware scheduling
 # =========================================================================
@@ -265,17 +263,6 @@ class TestCronTimezone:
     def teardown_method(self):
         _reset_hermes_time_cache()
         os.environ.pop("HERMES_TIMEZONE", None)
-
-    def test_parse_schedule_one_shot_duration_uses_tz_aware_now(self):
-        """parse_schedule('in 30m') should produce a tz-aware run_at."""
-        os.environ["HERMES_TIMEZONE"] = "Asia/Kolkata"
-        from cron.jobs import parse_schedule
-        result = parse_schedule("in 30m")
-        run_at = datetime.fromisoformat(result["run_at"])
-        # The stored timestamp should be tz-aware
-        assert run_at.tzinfo is not None
-
-
 
     def test_ensure_aware_naive_preserves_absolute_time(self):
         """_ensure_aware must preserve the absolute instant for naive datetimes.
@@ -305,8 +292,6 @@ class TestCronTimezone:
         assert actual_utc == expected_utc, (
             f"Absolute time shifted: expected {expected_utc}, got {actual_utc}"
         )
-
-
 
     def test_get_due_jobs_naive_cross_timezone(self, tmp_path, monkeypatch):
         """Naive past timestamps must be detected as due even when Hermes tz

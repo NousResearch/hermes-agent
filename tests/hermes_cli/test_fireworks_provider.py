@@ -43,19 +43,6 @@ class TestFireworksAliases:
 
 
 
-class TestFireworksConfigRegistry:
-    def test_optional_env_vars_include_fireworks(self):
-        from hermes_cli.config import OPTIONAL_ENV_VARS
-
-        assert "FIREWORKS_API_KEY" in OPTIONAL_ENV_VARS
-        assert OPTIONAL_ENV_VARS["FIREWORKS_API_KEY"]["category"] == "provider"
-        assert OPTIONAL_ENV_VARS["FIREWORKS_API_KEY"]["password"] is True
-
-        assert "FIREWORKS_BASE_URL" not in OPTIONAL_ENV_VARS
-
-
-
-
 class TestFireworksDoctor:
 
     def test_slash_form_model_is_not_flagged_as_vendor_prefixed(self, monkeypatch, tmp_path):

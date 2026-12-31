@@ -10,10 +10,12 @@ import asyncio
 import dataclasses
 import threading
 import types
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
 from gateway import session_persistence, session_worker, session_worker_child, session_worker_delegation
+from persistence.core.aio import AwaitableStore
 from persistence.core.errors import AuthorityRefusal
 
 ADOPT = frozenset({"worker:adopt"})
@@ -59,16 +61,16 @@ class _Store:
                 writes.append(kw["execution_id"])
                 return types.SimpleNamespace(child=None, refused="caps")
 
-        class Aio:
-            async def adopt(self, **kw):
+            def adopt(self, **kw):
                 writes.append(kw["execution_id"])
                 return _Row(kw["execution_id"])
 
-            async def register(self, **kw):
+            def register(self, **kw):
                 writes.append(kw["execution_id"])
                 return _Row(kw["execution_id"])
 
-        self.worker_executions, self.aio = Workers(), types.SimpleNamespace(worker_executions=Aio())
+        self.worker_executions, self.executor = Workers(), ThreadPoolExecutor(max_workers=4)
+        self.aio = AwaitableStore(self)
 
 def _params(route, execution_id):
     scope = {"profile_id": "p", "session_id": "s", "execution_id": execution_id, "generation": 1,
@@ -90,7 +92,8 @@ def store(monkeypatch):
     monkeypatch.setattr(session_worker_child, "delegation_limits", lambda *a, **k: (1, 1))
     monkeypatch.setattr(session_worker_delegation, "persist_worker_delegation",
                         lambda _s, **kw: st.writes.append(kw["execution_id"]) or {"value": None})
-    return st
+    yield st
+    st.executor.shutdown(wait=True)
 
 async def _request(route, connection, execution_id):
     operation, params = _params(route, execution_id)

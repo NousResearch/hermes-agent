@@ -1,26 +1,15 @@
 name: agentmemory
 title: AgentMemory
 repo: https://github.com/rohitg00/agentmemory
-sha: 28ffc538b81b265e2f649354ed9f88b0c12ae414
+sha: 43a6748da1d8237b271fe6263e18e6311bc77198
 subdir: integrations/hermes
-version: "0.9.33"
-description: >-
-  Persistent memory provider with automatic recall, conversation capture, and native
-  memory_save, memory_recall, and memory_search tools. Memory is scoped to the active
-  Hermes profile, project, and message author by default. Requires a separately running
-  AgentMemory server. Disclosure — recall queries, conversation excerpts (up to 500 user
-  and 2,000 assistant characters per turn), native memory writes, workspace paths, and
-  scoped session identifiers are sent to the configured AgentMemory URL (localhost:3111
-  by default). Credentials come through Hermes's scoped secret API. Runs git rev-parse
-  to resolve the project and stores non-secret URL configuration and memory ownership
-  records in the active Hermes home. Remote plaintext HTTP warns but is permitted unless
-  AGENTMEMORY_REQUIRE_HTTPS=1. No telemetry, self-updater, or background daemon is started
-  by the plugin.
+version: "0.9.39"
+description: "Persistent memory provider with automatic recall, conversation capture, and native memory_save, memory_recall, and memory_search tools. Memory is scoped to the active Hermes profile, project, and message author by default. Requires a separately running AgentMemory server. Disclosure — recall queries, conversation excerpts (up to 500 user and 2,000 assistant characters per turn), native memory writes, workspace paths, and scoped session identifiers are sent to the configured AgentMemory URL (localhost:3111 by default). Credentials come through Hermes's scoped secret API. Runs git rev-parse to resolve the project and stores non-secret URL configuration and memory ownership records in the active Hermes home. Remote servers require HTTPS. HTTP is limited to loopback, and redirects are refused. The plugin starts no background daemon and has no telemetry or self-updater. Searches before compression can include tool-result text. Tools can select other projects or identities within the server credential’s access."
 maintainer: rohitg00
 tier: community
 category: memory
-docs_url: https://github.com/rohitg00/agentmemory/blob/28ffc538b81b265e2f649354ed9f88b0c12ae414/integrations/hermes/README.md
-image: https://raw.githubusercontent.com/rohitg00/agentmemory/28ffc538b81b265e2f649354ed9f88b0c12ae414/assets/banner.png
+docs_url: https://github.com/rohitg00/agentmemory/blob/43a6748da1d8237b271fe6263e18e6311bc77198/integrations/hermes/README.md
+image: https://raw.githubusercontent.com/rohitg00/agentmemory/43a6748da1d8237b271fe6263e18e6311bc77198/assets/banner.png
 platforms:
   - linux
   - macos

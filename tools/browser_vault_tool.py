@@ -14,7 +14,7 @@ paid per request) and available wherever a browser is. Its actions:
   origin (pre-checked AND re-asserted synchronously inside the fill script),
   the field is chosen by the ported login-control classifier, injection runs
   exclusively over the supervisor CDP WebSocket (never argv) — or, for a plugin browser with no CDP
-  endpoint, through its registered ``BrowserPageBackend`` (Camofox's REST evaluate) — and the tool
+  endpoint, through its registered ``BrowserBackend`` (Camofox's REST evaluate) — and the tool
   result reports only ``{filled_fields, kind, origin, success}`` (a login also says whether its
   identifier was filled, ``identifier_filled``) — the
   password never appears in tool results, logs, or the session DB, and its
@@ -38,10 +38,14 @@ import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, Dict, Iterator, Optional
+from typing import TYPE_CHECKING, Any, Dict, Generator, Optional
 
+from agent.browser_page_backend import BrowserBackend, PageValue, is_page_value
 from agent.vault_store import normalize_origin
 from tools.browser_vault_context import plugin_errors_as_refusal, saved_origins, snapshot_refusal, write_backend_code
+
+if TYPE_CHECKING:
+    from browser.supervisor import CDPSupervisor
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +58,7 @@ def _check_vault_available() -> bool:
     """Schema-gate: the vault rides with the browser. An empty vault still needs save_login so the
     agent can offer to remember a login the first time it meets a form; hiding the tool until an item
     exists meant nobody ever discovered the feature. Deferral keeps that presence nearly free."""
-    from agent.browser_page_registry import list_providers
+    from agent.browser_page_registry import list_providers  # ty: ignore[missing-module-member]  # dynamically exported by ProviderRegistry.export(globals())
     from browser.session_cdp import get_cdp_override_raw
     from tools.browser_use_cli import browser_exec_available
     return bool(browser_exec_available() or get_cdp_override_raw() or list_providers())
@@ -92,7 +96,7 @@ class _Pin:
     """The page channel a running vault operation checked its origin on: the plugin page backend
     (``page``), or the CDP supervisor (``page`` None) on page session ``session``."""
 
-    page: Any
+    page: Optional[BrowserBackend]
     session: Optional[str]
 
 
@@ -117,7 +121,7 @@ _MOVED_WHILE_TYPING = ("The browser moved to another tab or is reconnecting sinc
 _TYPE_PER_KEY_DELAY_S = 0.06
 
 
-def _page_backend(task_id: str):
+def _page_backend(task_id: str) -> Optional[BrowserBackend]:
     """The page this operation runs on when it is not the task's CDP session: the Desktop in-app browser
     page pinned for a ``target='preview'`` operation, else the plugin browser holding this task's live page
     (e.g. Camofox), else None."""
@@ -126,13 +130,15 @@ def _page_backend(task_id: str):
     return active_page() or backend_for_task(task_id)
 
 
-def _page_eval(backend: Any, task_id: str, expression: str, *, secret: bool) -> dict[str, Any]:
+def _page_eval(backend: BrowserBackend, task_id: str, expression: str, *, secret: bool) -> dict[str, PageValue]:
     """Evaluate on a plugin page backend. On the secret path every failure gets fixed text."""
     if secret:
         expression = ("(() => { try { return (" + expression + "); } catch (_) { return "
                       + _PAGE_FILL_FAILED_JS + "; } })()")
     try:
         result = backend.evaluate(task_id, expression, secret=secret)
+        if not is_page_value(result):
+            raise ValueError("Expected JSON data from the browser")
     except Exception as exc:  # health: allow BLE001 -- plugin failure becomes a typed refusal
         detail = "" if secret else f": {str(exc)[:200]}"
         return {"success": False, "error_type": "eval_failed",
@@ -151,7 +157,7 @@ class _CheckedPage:
 
     origin: str
     session: Optional[str] = None
-    page: Any = None
+    page: Optional[BrowserBackend] = None
 
 
 def _holds_checked_session(task_id: str, checked: Optional[str]) -> bool:
@@ -164,7 +170,7 @@ def _holds_checked_session(task_id: str, checked: Optional[str]) -> bool:
 
 
 @contextmanager
-def _stamps_removed(task_id: str, nonce: str) -> Iterator[None]:
+def _stamps_removed(task_id: str, nonce: str) -> Generator[None, None, None]:
     """Remove the stamps of the inspection ``nonce`` on every exit of the operation that made them.
 
     Each operation stamps under its own attribute name, so nothing else ever removes them, and a
@@ -182,7 +188,7 @@ def _stamps_removed(task_id: str, nonce: str) -> Iterator[None]:
 
 
 @contextmanager
-def _pinned_page_session(task_id: str, checked: _CheckedPage) -> Iterator[Optional[dict[str, Any]]]:
+def _pinned_page_session(task_id: str, checked: _CheckedPage) -> Generator[Optional[dict[str, Any]], None, None]:
     """Pin every eval inside this block to the channel the origin check ran on.
 
     The pin is that plugin page or CDP session, not the one current when the block is entered: a
@@ -203,7 +209,7 @@ def _pinned_page_session(task_id: str, checked: _CheckedPage) -> Iterator[Option
         _fill_pin.reset(token)
 
 
-def _eval_channel(task_id: str) -> tuple[Any, Optional[str], Optional[dict[str, Any]]]:
+def _eval_channel(task_id: str) -> tuple[BrowserBackend | None, str | None, dict[str, PageValue] | None]:
     """``(page backend or None for CDP, CDP session to pin, refusal)`` for the next script. Inside a
     pinned block the channel is the checked one; a channel that changed since is refused, so a
     script is never re-routed between the plugin page and the supervisor mid-operation."""
@@ -300,6 +306,7 @@ def _eval_js_secret(task_id: str, expression: str) -> dict[str, Any]:
 
     if page is not None:
         return _page_eval(page, task_id, expression, secret=True)
+    assert supervisor is not None
     try:
         sup = supervisor.evaluate_runtime(expression, session_id=session, await_promise=False)
     except Exception as exc:  # health: allow BLE001 -- its text can quote the expression, i.e. the secret
@@ -551,7 +558,10 @@ def browser_vault_unlock(backend_name: str) -> str:
         return json.dumps({"success": False, "error_type": "unlock_cancelled",
                            "error": f"The user declined to unlock {backend.display_name}."})
     try:
-        backend.unlock(master)  # type: ignore[attr-defined]
+        unlock_fn = getattr(backend, "unlock", None)
+        if not callable(unlock_fn):
+            raise RuntimeError(f"{backend.display_name} does not support interactive unlock.")
+        unlock_fn(master)
     except Exception as exc:
         return json.dumps({"success": False, "error_type": "unlock_failed", "error": str(exc)[:300]})
     finally:
@@ -752,7 +762,7 @@ def browser_vault_fill(handle: str, task_id: Optional[str] = None, *, with_ident
     except UnlockRequired:
         return json.dumps({"success": False, "error_type": "unlock_required",
                            "error": f"{backend.display_name} locked again; call browser_vault action=unlock."})
-    if meta is None:
+    if backend is None or meta is None:
         return json.dumps(
             {
                 "success": False,
@@ -1034,24 +1044,17 @@ def _channel_refusal(failure: Optional[dict[str, Any]]) -> Optional[dict[str, An
     return {"success": False, "error_type": failure["error_type"], "filled_fields": 0, "error": str(text or "")}
 
 
-def _typing_channel(task_id: str) -> tuple[Any, Any, Any]:
-    """The trusted-typing channel for a task: ``(supervisor, insert_text, page_backend)``.
-
-    A plugin or preview page backend owns the page and has no CDP channel: asking the supervisor for
-    one would attach a managed browser to a preview-only session. When no supervisor is reachable the
-    first two are None and the caller stays on the JS path.
-    """
+def _typing_channel(task_id: str) -> CDPSupervisor | None:
+    """Attaching a managed browser would switch away from a plugin or preview page."""
     page_backend, _session, moved = _eval_channel(task_id)
-    if moved is not None:  # the JS path's first script reports the refusal
-        return None, None, None
-    if page_backend is not None:
-        return None, None, page_backend
+    if moved is not None or page_backend is not None:
+        return None
     try:
         supervisor = _ensure_supervisor(task_id)
     except Exception as exc:  # health: allow BLE001 -- a missing supervisor is not a fill failure
         logger.debug("vault fill: supervisor unavailable for trusted typing (%s)", exc)
-        return None, None, None
-    return supervisor, getattr(supervisor, "insert_text", None), None
+        return None
+    return supervisor if callable(getattr(supervisor, "insert_text", None)) else None
 
 
 def _js_write(task_id: str, fills: list[dict[str, Any]], page_origin: str, nonce: str,
@@ -1220,11 +1223,8 @@ def _fill_bound_page(backend: Any, handle: str, meta: Any, page_origin: str, eff
     # JS value write. ``Input.insertText`` types into whatever holds focus, so the focus is
     # asserted immediately before every single keystroke (build_focus_js) and the value is read
     # back after it. A page backend (plugin browser) has no CDP channel: that path stays on JS.
-    supervisor, insert_text, page_backend = _typing_channel(effective_task_id)
-    # The trusted path types into the SUPERVISOR's page: only use it when that page is the page the
-    # inspection stamped (no plugin page backend in front of it).
-    trusted = (bool(callable(insert_text)) and page_backend is None
-               and _eval_js(effective_task_id, _FRAME_PROBE).get("result") is not True)
+    supervisor = _typing_channel(effective_task_id)
+    trusted = supervisor is not None and _eval_js(effective_task_id, _FRAME_PROBE).get("result") is not True
     # Only a login's identifier is typed: Input.insertText lands wherever focus is when the browser
     # processes it, and a frame inside a closed shadow root (which no page script can see) can take
     # focus after the check. The password, card and address values go by the guarded JS write,
@@ -1289,7 +1289,7 @@ def _confirm_payment_fill(label: str, origin: str) -> bool:
 # Schemas + registration
 # ---------------------------------------------------------------------------
 
-BROWSER_VAULT_SCHEMA = {
+BROWSER_VAULT_SCHEMA: dict[str, Any] = {
     "name": "browser_vault",
     "description": (
         "Fill saved logins, 2FA codes, cards and addresses on the CURRENT browser page. Secrets never "
@@ -1369,13 +1369,11 @@ def _handle_vault(args: dict[str, Any], **kwargs) -> str:
 
 from tools.registry import no_cache_check_fn, registry
 
-_check_vault_available = no_cache_check_fn(_check_vault_available)
-
 registry.register(
     name="browser_vault",
     toolset="browser",
     schema=BROWSER_VAULT_SCHEMA,
     handler=_handle_vault,
-    check_fn=_check_vault_available,
+    check_fn=no_cache_check_fn(_check_vault_available),
     emoji="🔐",
 )

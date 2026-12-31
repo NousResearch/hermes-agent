@@ -803,14 +803,18 @@ def profile_flag_value(command: str) -> Optional[str]:
     return None
 
 
-_HERMES_HOME_ASSIGNMENT_RE = re.compile(r"(?:^|\s)hermes_home=(?:\"([^\"]*)\"|'([^']*)'|(\S+))")
+_HERMES_HOME_ASSIGNMENT_RE = re.compile(
+    r"""\"hermes_home=([^"]*)"|(?:^|\s)hermes_home=(?:"([^"]*)"|'([^']*)'|([^\s"']+))"""
+)
 
 
 def hermes_home_assignments(command: str) -> list[str]:
     """Values of every ``HERMES_HOME=<value>`` assignment in ``command`` (the caller lowercases
     and normalizes separators). Values are token-bounded, quotes stripped: the substring test
     this replaces let ``HERMES_HOME=/root/profiles/ops`` claim a ``/root/profiles/ops2`` gateway.
-    The name is token-bounded too (``FOO=hermes_home=/x`` is not an assignment), and a trailing
+    An element containing spaces arrives whole-token-quoted from the list2cmdline argv readers
+    (``"hermes_home=<value with spaces>"``) and is read from inside the quotes. The name is
+    token-bounded too (``FOO=hermes_home=/x`` is not an assignment), and a trailing
     separator on the value is stripped -- ``HERMES_HOME=/root/.hermes/`` (systemd ``Environment=``
     or a shell wrapper spelling) is the same home as ``/root/.hermes``; callers strip the profile
     home the same way."""
@@ -822,12 +826,13 @@ def hermes_home_assignments(command: str) -> list[str]:
 
 def command_line_names_hermes_home(command_lc: str, home_lc: str) -> bool:
     """True when ``command_lc`` carries ``HERMES_HOME=<home_lc>`` (both lowercased, ``/``-separated,
-    no trailing separator). Argv reaches us space-joined, so an unquoted value with a space in it
-    (``HERMES_HOME=C:/Users/John Doe/.hermes``) is cut at the space by the token parser; a
-    token-bounded literal match of the whole home recovers that spelling."""
+    no trailing separator). Spaced elements arrive whole-token-quoted from the list2cmdline argv
+    readers (``"hermes_home=<value with spaces>"``) and are accepted; the ``ps`` fallback stays
+    space-joined, so an unquoted value with a space in it (``HERMES_HOME=C:/Users/John Doe/.hermes``)
+    is cut at the space by the token parser and recovered by the token-bounded literal match."""
     if home_lc in hermes_home_assignments(command_lc):
         return True
-    return re.search(rf"(?:^|\s)hermes_home={re.escape(home_lc)}/?(?=\s|$)", command_lc) is not None
+    return re.search(rf'(?:^|[\s"])hermes_home={re.escape(home_lc)}/?(?=[\s"]|$)', command_lc) is not None
 
 
 def _command_line_belongs_to_profile(command: str, profile_home: Path) -> bool:

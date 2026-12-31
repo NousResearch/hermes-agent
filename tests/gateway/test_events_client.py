@@ -160,6 +160,7 @@ class Machine:
 def machine(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setenv("HERMES_GATEWAY_LOCK_DIR", str(tmp_path / "locks"))
+    monkeypatch.setattr("tools.managed_tool_gateway._REFUSED_BEARERS", set())  # every test signs in with the same token
     monkeypatch.setattr(events_client, "_TICK_SECONDS", 0.02)
     monkeypatch.setattr(events_client, "_LOGIN_SECONDS", 0.04)
     monkeypatch.setattr(events_client, "RedialBackoff", lambda *_windows: RedialBackoff(0.01, 0.01))

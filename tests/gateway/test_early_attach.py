@@ -282,7 +282,7 @@ async def test_a_stop_holds_the_result_too_and_a_resume_runs_it_first(monkeypatc
             _SlowLogin.login.set()
             assert await start is True
             await async_wait_until(lambda: (authority.profile_id, sid) in runner.early_attach.let_go, timeout=30)
-            await asyncio.sleep(0.5)  # time in which a lifted Stop would run something
+            await async_wait_until(lambda: live.task.done())  # the queue was looked at again; a lifted Stop would have run it
             assert turns == ["before"] and "mine" in store.queue_hold(session_id=sid)
             await client.rpc("prompt.resume_queue", session_id=sid)
             await async_wait_until(lambda: not store.list(session_id=sid), timeout=30)

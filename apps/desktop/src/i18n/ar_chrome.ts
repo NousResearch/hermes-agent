@@ -61,7 +61,8 @@ export const arChrome = {
       profiles: 'الملفات الشخصية',
       session: 'الجلسة',
       navigation: 'التنقل',
-      view: 'العرض'
+      view: 'العرض',
+      editor: 'محرر الملفات (مفاتيح ثابتة)'
     },
     actions: {
       'keybinds.openPanel': 'فتح اختصارات لوحة المفاتيح',
@@ -111,6 +112,7 @@ export const arChrome = {
       'view.closeTab': 'إغلاق علامة التبويب',
       'view.reopenTab': 'إعادة فتح علامة التبويب المغلقة',
       'view.selectionToComposer': 'إرسال التحديد إلى المحرّر',
+      'view.editPreview': 'تحرير الملف في المعاينة',
       'view.terminalCopy': 'نسخ تحديد الطرفية',
       'view.terminalPaste': 'لصق في الطرفية',
       'view.flipPanes': 'تبديل جانبي الشريط الجانبي',
@@ -147,7 +149,20 @@ export const arChrome = {
       'composer.slash': 'لوحة الأوامر المائلة',
       'composer.help': 'مساعدة سريعة',
       'composer.history': 'التنقل في النافذة المنبثقة / السجل',
-      'composer.cancel': 'إغلاق النافذة المنبثقة · إلغاء التشغيل'
+      'composer.cancel': 'إغلاق النافذة المنبثقة · إلغاء التشغيل',
+      'browser.reload': 'صفحة المتصفح: إعادة التحميل',
+      'browser.hardReload': 'صفحة المتصفح: إعادة التحميل دون ذاكرة التخزين المؤقت',
+      'browser.address': 'صفحة المتصفح: الانتقال إلى حقل العنوان',
+      'browser.print': 'صفحة المتصفح: طباعة إلى PDF',
+      'editor.save': 'حفظ الملف',
+      'editor.comment': 'تعليق الأسطر أو إلغاء تعليقها',
+      'editor.indent': 'زيادة المسافة البادئة',
+      'editor.outdent': 'تقليل المسافة البادئة',
+      'editor.moveLine': 'نقل السطر لأعلى / لأسفل',
+      'editor.deleteLine': 'حذف السطر',
+      'editor.undo': 'تراجع',
+      'editor.redo': 'إعادة',
+      'editor.cancel': 'إلغاء التحرير'
     }
   },
   sidebar: {
@@ -173,7 +188,6 @@ export const arChrome = {
       updated: 'محدّث',
       created: 'أُنشئ',
       tokens: 'الرموز',
-      cost: 'التكلفة',
       manual: 'يدوي',
       preview: 'معاينة',
       pr: 'PR',
@@ -338,6 +352,8 @@ export const arChrome = {
     row: {
       pin: 'تثبيت',
       unpin: 'إلغاء التثبيت',
+      pinFailed: 'تعذر تثبيت الجلسة',
+      unpinFailed: 'تعذر إلغاء تثبيت الجلسة',
       markUnread: 'وضع علامة كغير مقروء',
       markRead: 'وضع علامة كمقروء',
       unreadFailed: 'تعذر تحديث حالة القراءة',
@@ -512,7 +528,14 @@ export const arChrome = {
       perProfile: 'حسب الملف الشخصي',
       perProfileDescription: 'يُضبط وضع الموافقة لكل ملف شخصي على حدة. افتح بوتًا أو ملفًا شخصيًا لتغيير وضعه.',
       unread: 'غير معروف',
-      unreadDescription: 'هذا الوكيل غير متصل الآن، لذا لا يمكن قراءة وضع الموافقة الخاص به بعد.'
+      unreadDescription: 'هذا الوكيل غير متصل الآن، لذا لا يمكن قراءة وضع الموافقة الخاص به بعد.',
+      managedDescription: 'حدّده المسؤول أو مدير الحزم الذي ثبّت Hermes، لذا لا يمكن تغييره هنا.',
+      notSaved: 'تعذّر حفظ الوضع الجديد في إعدادات هذا الوكيل.',
+      yoloDescription:
+        'وضع YOLO مفعّل لهذه المحادثة، لذا تعمل دون طلبات موافقة. اكتب /yolo في المحادثة لإيقافه. الوضع أدناه يخص محادثات هذا الوكيل الأخرى.',
+      unchangedTitle: 'لم يتغير وضع الموافقة',
+      unchangedMessage: mode => `يبقى وضع الموافقة على ${mode}؛ لم يدخل التغيير المطلوب حيّز التنفيذ.`,
+      updateFailed: mode => `يبقى وضع الموافقة على ${mode}`
     },
     statusbar: {
       unknown: 'غير معروف',
@@ -641,6 +664,8 @@ export const arChrome = {
     terminalGatewayTooOldBody: 'إصدار Hermes على هذه البوابة قديم جدًا ولا يدعم الطرفيات البعيدة. حدّث Hermes هناك، ثم افتح طرفية جديدة.',
     terminalGatewayUnresolvedBody: 'تعذّر على Desktop تحميل البوابات المحفوظة، لذا لا يمكن فتح هذه الطرفية بعد. ستُفتح بمجرد تحميلها.',
     terminalDisconnectedBody: 'انقطع اتصال الطرفية. اضغط Enter لبدء صدفة جديدة؛ يُحفظ سجل التمرير.',
+    terminalExitedBody: (code: null | number, signal: null | string) =>
+      `انتهت الصدفة (${code ? `رمز الخروج ${code}` : `الإشارة ${signal}`}). اضغط Enter لبدء صدفة جديدة؛ يُحفظ سجل التمرير.`,
     addToChat: 'إضافة للمحادثة'
   },
   zones: {
@@ -714,6 +739,8 @@ export const arChrome = {
     },
     page: {
       copyPageUrl: 'نسخ رابط الصفحة',
+      print: 'طباعة إلى PDF…',
+      saveAs: 'حفظ الصفحة باسم…',
       inspectElement: 'فحص العنصر'
     }
   }

@@ -13,6 +13,8 @@ import { $removedSessionIds, tombstoneSessions, untombstoneSessions } from '@/st
 import { $sessionTiles, knownOwnerForSession } from '@/store/session-states'
 import { makeSessionInfo } from '@/test/session-info'
 
+const retryArgs = [undefined, undefined, undefined, { shouldRetry: expect.any(Function) }] as const
+
 import { simplifiedPins } from './simplified-session-model'
 import { $simplifiedPinnedRows, useSimplifiedPinWrites } from './use-simplified-pin-writes'
 
@@ -62,7 +64,8 @@ it('shows a pin immediately, ignores repeat clicks during the write, and fences 
     'chat',
     'PATCH',
     { pinned: true },
-    { connectionId: 'gateway-a', profile: 'research' }
+    { connectionId: 'gateway-a', profile: 'research' },
+    ...retryArgs
   )
   await act(async () => {
     resolve({ ok: true })
@@ -162,7 +165,7 @@ it('does not assign the foreground registry owner to a legacy untagged row', asy
   await act(async () => { await result.current.setPinned(legacy, true) })
   expect(write).toHaveBeenCalledWith('chat', 'PATCH', { pinned: true }, {
     connectionId: null, pinnedRoute: true, profile: 'research'
-  })
+  }, ...retryArgs)
   expect(result.current.value({ ...legacy, connection_id: 'gateway-b' })).toBeUndefined()
 })
 
@@ -198,7 +201,8 @@ it.each([
       connectionId: null,
       pinnedRoute: true,
       profile: 'default'
-    }
+    },
+    ...retryArgs
   )
 })
 
@@ -281,7 +285,7 @@ it('clears every connection to one gateway when one route unpins the shared pin'
   // Both routes reach ONE gateway, so the write and its paint cover the chat, not just `direct`.
   expect(write).toHaveBeenCalledWith('chat', 'PATCH', { pinned: false }, {
     connectionId: 'direct', profile: 'default'
-  })
+  }, ...retryArgs)
   expect($sessions.get().every(row => row.pinned === false)).toBe(true)
   expect(hook.current.value(ssh)).toBe(false)
   expect(simplifiedPins($sessions.get(), ['chat'], new Set(), hook.current.value, 'direct', installIdOf)).toEqual([])
@@ -432,7 +436,7 @@ it('pins an untagged research FTS hit through the research profile scope', async
 
   expect(mutate).toHaveBeenCalledWith('older-research', 'PATCH', { pinned: true }, {
     connectionId: null, pinnedRoute: true, profile: 'research'
-  })
+  }, ...retryArgs)
 })
 
 it('re-filters a bare search-only pin when the ambient request switches to another machine', async () => {

@@ -3,6 +3,7 @@ import { useStore } from '@nanostores/react'
 import type { ReactNode } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
+import { profileScopeKey } from '@/api/client'
 import { runInTerminal, terminalReaches } from '@/app/right-sidebar/terminal/run-in-terminal'
 import {
   FEATURED_ID,
@@ -48,7 +49,14 @@ import { SettingsCategoryHeading, useEnvCredentials } from './env-credentials'
 import { providerGroup, providerMeta, providerPriority } from './helpers'
 import { LocalModelsSettings } from './local-models-settings'
 import { SettingsContent, SettingsSkeleton } from './primitives'
-import { SettingsProfileScope, settingsScopeProfile, useSettingsRequestScope } from './profile-scope'
+import {
+  SettingsProfileScope,
+  settingsScopeProfile,
+  SettingsTargetNote,
+  useCredentialScope,
+  useSettingsOwner,
+  useSettingsRequestScope
+} from './profile-scope'
 import {
   SettingsAddRow,
   SettingsCard,
@@ -330,6 +338,7 @@ function PortalOAuthPicker({
 function OAuthPicker({
   disconnecting,
   embedded = false,
+  onCheckAgain,
   onOpenKeys,
   onRemove,
   onTerminalDisconnect,
@@ -340,6 +349,7 @@ function OAuthPicker({
 }: {
   disconnecting: null | string
   embedded?: boolean
+  onCheckAgain: () => Promise<void>
   onOpenKeys: () => void
   onRemove: (provider: OAuthProvider, mode?: RemoveMode) => void
   onTerminalDisconnect: (provider: OAuthProvider) => void
@@ -367,7 +377,11 @@ function OAuthPicker({
   const expiredRows = ordered.filter(p => p.status?.expired === true).map(provider => (
     <ExpiredAccountRow key={provider.id} onSelect={select} provider={provider} />
   ))
-  const active = ordered.filter(p => p.status?.expired !== true)
+  // A failed check says nothing about the login, so it is never listed as signed out.
+  const uncheckedRows = ordered.filter(p => p.status?.check_failed === true).map(provider => (
+    <UncheckedAccountRow key={provider.id} onCheck={onCheckAgain} provider={provider} />
+  ))
+  const active = ordered.filter(p => p.status?.expired !== true && p.status?.check_failed !== true)
   const featured = active.find(p => p.id === FEATURED_ID && !isConnected(p)) ?? null
   const rest = featured ? active.filter(p => p.id !== FEATURED_ID) : active
   // Keep connected accounts grouped and always visible; only the unconnected
@@ -385,7 +399,7 @@ function OAuthPicker({
         connected={connected}
         disconnecting={disconnecting}
         embedded={embedded}
-        expiredRows={expiredRows}
+        expiredRows={[...expiredRows, ...uncheckedRows]}
         featured={featured}
         onOpenKeys={onOpenKeys}
         onRemove={onRemove}
@@ -423,6 +437,7 @@ function OAuthPicker({
           --local launch flag like every local-models surface. */}
       {$localModelsEnabled.get() && <LocalModelsProviderRow onClick={onWantLocalModels} />}
       {expiredRows}
+      {uncheckedRows}
       {connected.length > 0 && (
         <>
           <GroupLabel>{p.connected}</GroupLabel>
@@ -463,6 +478,36 @@ function OAuthPicker({
         </Button>
       )}
     </section>
+  )
+}
+
+function UncheckedAccountRow({ onCheck, provider }: { onCheck: () => Promise<void>; provider: OAuthProvider }) {
+  const { t } = useI18n()
+  const redesign = usePortalShell()
+  const [checking, setChecking] = useState(false)
+
+  const check = () => {
+    setChecking(true)
+    void onCheck()
+      .catch(error => notifyError(error, t.settings.providers.signInCheckFailed))
+      .finally(() => setChecking(false))
+  }
+
+  return (
+    <div className={redesign ? 'portal-provider-row' : 'px-3'}>
+      <div className="flex flex-wrap items-center justify-between gap-3 py-2.5">
+        <div className="min-w-0">
+          <div className="text-[length:var(--conversation-text-font-size)] font-semibold">{providerTitle(provider)}</div>
+          <p className="mt-1 text-xs font-medium text-ds-warning">{t.settings.providers.signInCheckFailed}</p>
+          {provider.status.error && (
+            <p className="mt-1 text-xs leading-5 wrap-anywhere text-muted-foreground">{provider.status.error}</p>
+          )}
+        </div>
+        <Button disabled={checking} onClick={check} size="sm" type="button" variant="outline">
+          {t.common.retry}
+        </Button>
+      </div>
+    </div>
   )
 }
 
@@ -859,7 +904,21 @@ function ProvidersSkeleton({ view }: { view: ProviderView }) {
   )
 }
 
-export function ProvidersSettings({
+/** Pinned to one agent without an agent page around it (classic): say which, where the selector would be. */
+function PinnedOwnerNote() {
+  const owner = useSettingsOwner()
+
+  return owner ? (
+    <SettingsTargetNote className="mb-5" connectionId={owner.connectionId} profile={owner.profile} />
+  ) : null
+}
+
+/** One mount per (machine, agent): typed keys, open rows and the accounts list never carry over to another one. */
+export function ProvidersSettings(props: ProvidersSettingsProps) {
+  return <ScopedProvidersSettings key={profileScopeKey(useCredentialScope(useStore($settingsRequestProfile)))} {...props} />
+}
+
+function ScopedProvidersSettings({
   embedded = false,
   onClose,
   onConfigSaved,
@@ -871,7 +930,7 @@ export function ProvidersSettings({
   const { t } = useI18n()
   const redesign = usePortalShell()
   const scopeProfile = useStore($settingsRequestProfile)
-  const requestScope = useSettingsRequestScope(scopeProfile)
+  const requestScope = useCredentialScope(scopeProfile)
   const settingsMachine = useSettingsMachine()
   // The onboarding overlay owns the OAuth flow. Watch its `manual` flag so we
   // re-read connection state when the user finishes (or dismisses) a sign-in
@@ -1057,7 +1116,7 @@ export function ProvidersSettings({
   const showApiKeys = view === 'keys' || (!hasOauth && !OWN_PANE_VIEW[view])
 
   const keyGroups = buildProviderKeyGroups(vars)
-  const viewTabs =
+  const viewSwitcher =
     redesign && showViewSwitcher ? (
       <SettingsSubviewTabs
         label={t.settings.nav.providers}
@@ -1071,6 +1130,13 @@ export function ProvidersSettings({
         value={view}
       />
     ) : null
+
+  const viewTabs = (
+    <>
+      {viewSwitcher}
+      {!embedded && <PinnedOwnerNote />}
+    </>
+  )
 
   if (showApiKeys && redesign) {
     return (
@@ -1154,7 +1220,7 @@ export function ProvidersSettings({
     // Strict --local gate: without the launch flag the pane doesn't render
     // even when local models are configured — a stale ?pview=local deep link
     // (or an old shortcut) lands on the accounts view instead.
-    return $localModelsEnabled.get() ? <LocalModelsSettings header={viewTabs} /> : null
+    return $localModelsEnabled.get() ? <LocalModelsSettings header={viewSwitcher} /> : null
   }
 
   return (
@@ -1164,6 +1230,7 @@ export function ProvidersSettings({
       <OAuthPicker
         disconnecting={disconnecting}
         embedded={embedded}
+        onCheckAgain={oauth.refresh}
         onOpenKeys={() => onViewChange('keys')}
         onRemove={(provider, mode) => void handleRemoveAccount(provider, mode)}
         onTerminalDisconnect={provider => void handleTerminalDisconnect(provider)}

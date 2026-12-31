@@ -468,6 +468,22 @@ def lineage_owner(holder, session_id):
         return local_lineage_owner(conn, session_id)
 
 
+def delete_owner(holder, session_id):
+    """``(owner, principal_id, route)`` in one read: ``delete_lineage_owner`` and what its stored receipt names."""
+    from ..conversation._store.local import POLICY_PREFIX, delete_lineage_owner
+    with holder._read_ctx() as conn:
+        owner = delete_lineage_owner(conn, session_id)
+        saved = conn.execute('SELECT value FROM state_meta WHERE key=?', (POLICY_PREFIX + owner,)).fetchone()
+    try:
+        receipt = json.loads(saved[0]) if saved else None
+    except (TypeError, ValueError):
+        receipt = None
+    if not isinstance(receipt, dict):
+        return owner, None, None
+    principal, route = receipt.get('principal_id'), receipt.get('route')
+    return owner, principal if isinstance(principal, str) else None, route if isinstance(route, str) else None
+
+
 def conversation_ids(holder, session_id):
     """``local_conversation_ids`` in one read."""
     from ..conversation._store.local import local_conversation_ids

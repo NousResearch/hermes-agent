@@ -159,6 +159,32 @@ def test_survives_accounting_failure():
 
     background_review._record_review_usage_to_parent(_FakeParent(_BoomDB()), _usage())
 
+@pytest.mark.parametrize("mode", ["off", "OFF", "on", "verbose"])
+def test_review_result_survives_muted_notifications(mode, monkeypatch, caplog):
+    import json
+    from types import SimpleNamespace
+
+    notices = []
+    parent = SimpleNamespace(memory_notifications=mode, _safe_print=notices.append,
+                             background_review_callback=notices.append, _session_db=None)
+    calls = [{"id": "write", "function": {"name": "skill_manage", "arguments": "{}"}}]
+    result = {"success": True, "operations_applied": 1,
+              "results": [{"action": "patch", "name": "private-fixture", "success": True}]}
+
+    def run_fork(agent, snapshot, prompt, cfg, run, st, *args, **kwargs):
+        st.review_messages = [{"role": "assistant", "tool_calls": calls},
+                              {"role": "tool", "tool_call_id": "write", "content": json.dumps(result)}]
+
+    monkeypatch.setattr(background_review, "_parent_can_emit_tool_calls", lambda agent: True)
+    monkeypatch.setattr(background_review, "_run_review_fork", run_fork)
+    monkeypatch.setattr(background_review, "_track_review_fork", lambda *args, **kwargs: None)
+    with caplog.at_level(logging.INFO, logger=background_review.__name__):
+        background_review._run_review_in_thread(parent, [], "review")
+    assert "result=skill" in caplog.text
+    assert "private-fixture" not in caplog.text
+    assert len(notices) == (0 if mode.lower() == "off" else 2)
+
+
 def test_classify_review_result():
     assert background_review._classify_review_result([]) == "none"
     assert background_review._classify_review_result(["Memory updated"]) == "memory"

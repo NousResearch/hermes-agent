@@ -204,6 +204,35 @@ class TestNoReasoningFilterRespectsDisabledReasoning:
         assert rows[0]["discarded"] == "no_reasoning"
 
 
+@pytest.mark.parametrize("turns, kept", [
+    ([], False),  # the API call failed
+    ([{"role": "assistant", "content": "(empty)"}], False),  # every reply stayed empty
+    ([{"role": "assistant", "content": "half an ans"}], True),
+    ([{"role": "assistant", "content": "", "tool_calls": [
+        {"id": "c", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}]}], True),
+])
+def test_only_what_the_model_produced_is_saved_with_reasoning_off(turns, kept, tmp_path, monkeypatch):
+    class Agent:
+        def __init__(self, **_kw):
+            pass
+
+        def run_conversation(self, prompt, task_id):
+            return {"messages": [{"role": "user", "content": prompt}, *turns], "completed": False, "api_calls": 1}
+
+        def _convert_to_trajectory_format(self, messages, *_a):
+            return [{"from": m["role"], "value": m["content"]} for m in messages]
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("batch_runner.AIAgent", Agent)
+    result = _process_batch_worker((1, [(0, {"prompt": "hi"})], tmp_path, set(), {
+        "distribution": "default", "model": "m", "max_iterations": 1, "reasoning_config": {"effort": "none"}}))
+
+    assert (tmp_path / "batch_1.jsonl").exists() is kept
+    assert result["completed_prompts"] == ([0] if kept else [])  # an unsaved prompt stays open for --resume
+
+
 class TestAllDiscardedSummaryWarning:
     def _summary_runner(self, tmp_path):
         r = BatchRunner.__new__(BatchRunner)

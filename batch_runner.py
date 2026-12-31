@@ -178,6 +178,16 @@ def _reasoning_config_is_disabled(reasoning_config: Any) -> bool:
     return str(reasoning_config.get("effort") or "").strip().lower() == "none"
 
 
+def _has_model_output(messages: list[dict[str, Any]]) -> bool:
+    """True when the model wrote text or called a tool. A failed API call leaves no assistant turn at all, and
+    replies that stayed empty leave only the agent's ``(empty)`` placeholder."""
+    return any(
+        msg.get("role") == "assistant"
+        and (msg.get("tool_calls") or str(msg.get("content") or "").strip() not in ("", "(empty)"))
+        for msg in messages
+    )
+
+
 def _failure_result(prompt_index: int, batch_num: int, error: str) -> dict[str, Any]:
     """Result dict for a prompt that produced no trajectory."""
     return {
@@ -290,6 +300,10 @@ def _process_single_prompt(
             # Stats before conversion — keep the original evaluation order.
             tool_stats = _extract_tool_stats(result["messages"])
             reasoning_stats = _extract_reasoning_stats(result["messages"])
+            if not reasoning_stats["has_any_reasoning"] and not _has_model_output(result["messages"]):
+                # Nothing the model produced: never a sample, and --resume tries the prompt again.
+                reason = result.get("error") or result.get("failure_reason") or "the model returned no answer"
+                return _failure_result(prompt_index, batch_num, str(reason))
             trajectory = agent._convert_to_trajectory_format(result["messages"], prompt, result["completed"])
         finally:
             # One agent per prompt, N prompts per batch process: an unclosed

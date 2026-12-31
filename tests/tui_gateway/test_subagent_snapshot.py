@@ -349,13 +349,15 @@ def test_list_surfaces_failed_delegations_that_outlived_the_live_roster(runtime)
     from agent.subagents import background as bg
 
     _server, _owner, _transport, call = runtime
-    # One baseline: a clock read per write would let slow setup reorder the finishes. The fan-out starts after
-    # d-mine, finishes before it and is written last, so sorting by dispatch or write time fails.
+    # One baseline: a clock read per write would let slow setup reorder the finishes. Owned rows finish
+    # d-quick, d-fan, d-mine: neither their dispatch nor their write order, so only finish time sorts them.
     now = time.time()
-    for did, ui in (("d-mine", "ui-owner"), ("d-foreign", "other")):
+    for did, ui, started, finished in (("d-mine", "ui-owner", now - 30, now - 5),
+                                       ("d-foreign", "other", now - 30, now - 5),
+                                       ("d-quick", "ui-owner", now - 25, now - 15)):
         bg._persist_dispatch({"delegation_id": did, "session_key": "", "origin_ui_session_id": ui,
-                              "parent_session_id": None, "dispatched_at": now - 30, "goal": f"{did} goal"})
-        bg._persist_completion({"delegation_id": did, "status": "error", "completed_at": now - 5},
+                              "parent_session_id": None, "dispatched_at": started, "goal": f"{did} goal"})
+        bg._persist_completion({"delegation_id": did, "status": "error", "completed_at": finished},
                                {"status": "error", "error": "interrupted: waiting for model response"})
 
     # A 25-task call that finished before the process reload: every task's outcome comes back, none cut at 20.
@@ -369,9 +371,10 @@ def test_list_surfaces_failed_delegations_that_outlived_the_live_roster(runtime)
     snapshot = call("subagent.list")["result"]
     assert snapshot["subagents"] == []
     assert [(d["delegation_id"], d["goal"], d["status"]) for d in snapshot["delegations"]] == [
-        ("d-mine", "d-mine goal", "error"), ("d-fan", "task 24", "failed")]
+        ("d-mine", "d-mine goal", "error"), ("d-fan", "task 24", "failed"),
+        ("d-quick", "d-quick goal", "error")]
     # Failure summaries are newest first; the renderer appends outcomes oldest first and evicts from the front.
-    assert snapshot["outcomes"] == [
+    assert snapshot["outcomes"] == [{"delegation_id": "d-quick", "task_index": 0, "status": "error"}] + [
         {"delegation_id": "d-fan", "task_index": i, "status": "failed" if i == 24 else "completed"}
         for i in range(25)] + [{"delegation_id": "d-mine", "task_index": 0, "status": "error"}]
 

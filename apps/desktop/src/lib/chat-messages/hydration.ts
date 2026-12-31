@@ -666,7 +666,7 @@ function stampSourceRow(parts: ChatMessagePart[], message: SessionMessage, rowId
   const session = typeof message.session_id === 'string' && message.session_id ? message.session_id : undefined
 
   for (const part of parts) {
-    if (part.type === 'text') {
+    if (part.type === 'text' || part.type === 'reasoning' || part.type === 'tool-call') {
       part.sourceRowId = rowId
 
       if (message.role === 'assistant' && message.message_uid) {

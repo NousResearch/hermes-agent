@@ -23,14 +23,14 @@
  * - Never inside the window: the cut starts at the window's first message.
  * - Never splits an assistant branch group (same reason the window cut does
  *   not: a group without its fork point is re-parented).
- * - Never drops a row without a durable `rowId` — an unpersisted row cannot be
- *   fetched back, so releasing it would lose content for good.
+ * - Never drops a locally owned unacknowledged row — unlike hydrated
+ *   legacy history, it cannot be fetched back.
  * - Reports `released: false` and does no work (no weight walk, no row count)
  *   when there is nothing to release, so a re-cut of an untouched transcript
  *   stays cheap.
  */
 
-import type { ChatMessage } from '@/lib/chat-messages'
+import { type ChatMessage, heldSubmissionIds } from '@/lib/chat-messages'
 import { messageStoreWeight } from '@/lib/render-weight'
 
 import { alignToBranchGroup, TRANSCRIPT_WINDOW_BUDGET } from './transcript-window'
@@ -69,11 +69,13 @@ const NOTHING_RELEASED: TranscriptRetention = { released: false }
  * row; the older-page offset is counted in backend rows, so the released rows
  * have to be converted before the offset can be rewound.
  */
-function serverRowCount(messages: readonly ChatMessage[], end: number): number {
+function serverRowCount(messages: readonly ChatMessage[], end: number, represented: Set<ChatMessage>): number {
   let rows = 0
 
   for (let i = 0; i < end; i += 1) {
-    rows += messages[i].serverRowSpan ?? 1
+    if (!represented.has(messages[i])) {
+      rows += messages[i].serverRowSpan ?? 1
+    }
   }
 
   return rows
@@ -114,10 +116,40 @@ export function boundRetainedTranscript(
     return NOTHING_RELEASED
   }
 
-  // Nothing in flight may be released: a `pending` row has no backend row yet,
-  // so it cannot be fetched back and dropping it would lose content outright.
-  for (let i = 0; i < boundary; i += 1) {
-    if (messages[i].pending) {
+  // Legacy hydrated user rows can have no numeric row ID. Only a local
+  // optimistic/projection ID is evidence of an outstanding send. An exact
+  // stored submission receipt acknowledges that occurrence (not equal prose).
+  const storedSubmissions = new Set(
+    messages.filter(message => message.role === 'user' && message.rowId !== undefined).flatMap(heldSubmissionIds)
+  )
+  const represented = new Set<ChatMessage>()
+  let virtualPrefix = false
+
+  for (let i = 0; i <= boundary; i += 1) {
+    const message = messages[i]
+    const local = message.role === 'user' && message.rowId === undefined && message.id.startsWith('user-')
+
+    if (local) {
+      const submission = message.submissionId ?? message.id.slice('user-'.length)
+
+      if (!storedSubmissions.has(submission)) {
+        return NOTHING_RELEASED
+      }
+
+      represented.add(message)
+    }
+
+    // A cut must not strand the zero-span prefix on the released side while
+    // the fragment holding its actual backend row count stays in memory.
+    if (i === boundary && virtualPrefix) {
+      return NOTHING_RELEASED
+    }
+
+    if (message.role === 'assistant') {
+      virtualPrefix = message.serverRowSpan === 0
+    }
+
+    if (i < boundary && message.pending && !represented.has(message)) {
       return NOTHING_RELEASED
     }
   }
@@ -127,7 +159,7 @@ export function boundRetainedTranscript(
   return {
     messages: retained,
     releasedRows: boundary,
-    releasedServerRows: serverRowCount(messages, boundary),
+    releasedServerRows: serverRowCount(messages, boundary, represented),
     released: true
   }
 }

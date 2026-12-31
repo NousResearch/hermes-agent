@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import os
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
@@ -45,6 +46,9 @@ _EFFECTIVE_CACHE: dict[str, tuple[Any, ...]] = per_home({})
 # path -> (failed_file_signature, recovered_raw); caches parse-failure recovery for
 # load_user_config_raw_last_good so a broken file isn't re-parsed / re-globbed on every read.
 _RAW_RECOVERED: dict[str, tuple[tuple[Any, ...], dict[str, Any]]] = {}
+# Failures of the managed file already logged since its last good read: an uncached result is read again
+# on every load.
+_MANAGED_READ_WARNED: set[str] = set()
 
 
 def _record_parsed_user_raw(config_path: Path, path_key: str, user_sig: tuple[Any, ...],
@@ -105,6 +109,23 @@ def _unlocked_effective_hit(config_path: Path, path_key: str, fail_closed: bool,
     if fail_closed and root_is_mapping is not True:
         return None
     return copy.deepcopy(effective) if want_deepcopy else effective
+
+
+def _read_managed_layer() -> tuple[dict[str, Any], bool]:
+    """The managed config, and whether it is missing only for the moment: after an I/O error a result
+    without it must not outlive this read. A refusal lasts until the signature changes, unless it is
+    already over (a Windows sharing hold)."""
+    try:
+        managed = managed_scope.load_managed_config(strict=True)
+    except Exception as exc:  # health: allow BLE001 -- any failed read means no managed layer, never a failed start
+        if str(exc) not in _MANAGED_READ_WARNED:
+            _MANAGED_READ_WARNED.add(str(exc))
+            logger.warning("managed scope: cannot read the managed config.yaml: %s — IGNORING it. "
+                           "Admin policy from this file is NOT being applied.", exc)
+        return {}, isinstance(exc, OSError) and (
+            not isinstance(exc, PermissionError) or exc.filename is None or os.access(exc.filename, os.R_OK))
+    _MANAGED_READ_WARNED.clear()
+    return managed, False
 
 
 def _overlay_read_layer(user: dict[str, Any], managed: dict[str, Any]) -> dict[str, Any]:
@@ -230,14 +251,8 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
             root_is_mapping = True
 
         env_snapshot = _config._env_ref_snapshot(raw)
-        try:
-            managed = managed_scope.load_managed_config(strict=True)
-        except Exception as exc:  # health: allow BLE001 -- any failed read means no managed layer, never a failed start
-            logger.warning("managed scope: cannot read the managed config.yaml: %s — IGNORING it. "
-                           "Admin policy from this file is NOT being applied.", exc)
-            managed = {}
-            # After a momentary I/O error a result without the managed layer must not outlive this read.
-            recovered = recovered or (isinstance(exc, OSError) and not isinstance(exc, PermissionError))
+        managed, momentary = _read_managed_layer()
+        recovered = recovered or momentary
         if managed:
             _config._env_ref_snapshot(managed, env_snapshot)
         effective = _effective(raw, managed)

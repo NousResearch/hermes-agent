@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import logging
 import os
+import stat
 import threading
 from pathlib import Path
 from typing import Dict, Optional
@@ -75,16 +76,16 @@ def get_managed_dir() -> Optional[Path]:
     return p if p is not None and p.is_dir() else None
 
 
-def _raise_if_managed_dir_unreadable() -> None:
-    """For strict loads that found no scope: ``Path.is_dir`` also says False when the stat fails,
-    which must not read as "no managed scope"."""
+def _managed_dir_or_raise() -> Optional[Path]:
+    """:func:`get_managed_dir` for strict loads: ``Path.is_dir`` also says False when the stat fails,
+    which must not read as "no managed scope". One look, so a failure cannot be over by a second one."""
     path = configured_managed_dir()
     if path is None:
-        return
+        return None
     try:
-        path.stat()
+        return path if stat.S_ISDIR(path.stat().st_mode) else None
     except (FileNotFoundError, NotADirectoryError):
-        return
+        return None
 
 
 def invalidate_managed_cache() -> None:
@@ -148,10 +149,8 @@ def _describe_parse_error(exc: Exception) -> str:
 
 
 def _load_managed_file(name: str, cache: dict[str, tuple], parse, *, strict: bool = False) -> dict:
-    managed_dir = get_managed_dir()
+    managed_dir = _managed_dir_or_raise() if strict else get_managed_dir()
     if managed_dir is None:
-        if strict:
-            _raise_if_managed_dir_unreadable()
         return {}
     parsed = _cached_read(managed_dir / name, cache, parse, strict=strict)
     if isinstance(parsed, dict):

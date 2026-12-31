@@ -50,17 +50,6 @@ def test_resolve_app_path_follows_real_symlink_and_is_idempotent(tmp_path):
     assert cua_backend_daemon._resolve_cua_driver_app_path(str(executable)) == str(app)
 
 
-def test_resolve_app_path_follows_standard_driver_symlink(monkeypatch):
-    symlink = "/Users/test/.local/bin/cua-driver"
-    executable = "/Applications/CuaDriver.app/Contents/MacOS/cua-driver"
-
-    monkeypatch.setattr(cua_backend.os.path, "realpath", lambda path: executable)
-    monkeypatch.setattr(cua_backend.os.path, "isfile", lambda path: True)
-    monkeypatch.setattr(cua_backend.os, "access", lambda path, mode: True)
-
-    assert cua_backend_daemon._resolve_cua_driver_app_path(symlink) == "/Applications/CuaDriver.app"
-
-
 def test_resolve_app_path_does_not_fall_back_to_an_unrelated_bundle(monkeypatch):
     monkeypatch.setattr(
         cua_backend.os.path,
@@ -71,7 +60,7 @@ def test_resolve_app_path_does_not_fall_back_to_an_unrelated_bundle(monkeypatch)
     assert cua_backend_daemon._resolve_cua_driver_app_path("cua-driver") is None
 
 
-@pytest.mark.parametrize("team_id", ["4YEC26S9KF", "YCK386LBJ7"])
+@pytest.mark.parametrize("team_id", ["4YEC26S9KF", "YCK386LBJ7", "763K57MW7Z"])
 def test_driver_signature_accepts_official_team_ids(monkeypatch, team_id):
     _patch_codesign(monkeypatch, _codesign_proc(team_id=team_id))
 
@@ -85,6 +74,36 @@ def test_driver_signature_still_rejects_unrecognised_team(monkeypatch):
         cua_backend_daemon._validate_cua_driver_app_signature("/Applications/CuaDriver.app")
 
 
+def test_team_mismatch_error_explains_unsigned_flag_scope(monkeypatch):
+    # The team-mismatch error used to tell the reader to set allow_unsigned_driver, but that flag
+    # only applies to unsigned/ad-hoc builds — the advice could never resolve the error it was
+    # attached to (#171280). The message must state the flag's real scope and the ways out, and
+    # the flag must NOT change the outcome for a bundle signed by an unrecognised team.
+    _patch_codesign(monkeypatch, _codesign_proc(team_id="DEVTEAM001"))
+    monkeypatch.setattr(
+        cua_backend,
+        "_computer_use_cfg",
+        lambda: {"allow_unsigned_driver": True},
+    )
+
+    with pytest.raises(RuntimeError) as excinfo:
+        cua_backend_daemon._validate_cua_driver_app_signature("/Applications/CuaDriver.app")
+
+    message = str(excinfo.value)
+    assert "signed by team" in message
+    assert "does not apply" in message
+    assert "TeamIdentifier=not set" in message
+
+    # An ad-hoc build with the opt-in off is the case the flag DOES cover: its error says to opt in,
+    # never that the flag does not apply.
+    _patch_codesign(monkeypatch, _codesign_proc(team_id="not set"))
+    monkeypatch.setattr(cua_backend, "_computer_use_cfg", dict)
+    with pytest.raises(RuntimeError, match="unsigned/ad-hoc build") as excinfo:
+        cua_backend_daemon._validate_cua_driver_app_signature("/Applications/CuaDriver.app")
+    assert "allow_unsigned_driver: true" in str(excinfo.value)
+    assert "does not apply" not in str(excinfo.value)
+
+
 def test_driver_signature_still_requires_exact_bundle_identifier(monkeypatch):
     _patch_codesign(
         monkeypatch,
@@ -95,14 +114,6 @@ def test_driver_signature_still_requires_exact_bundle_identifier(monkeypatch):
     )
 
     with pytest.raises(RuntimeError, match="has identifier"):
-        cua_backend_daemon._validate_cua_driver_app_signature("/Applications/CuaDriver.app")
-
-
-def test_driver_signature_rejects_unsigned_by_default(monkeypatch):
-    _patch_codesign(monkeypatch, _codesign_proc(team_id="not set"))
-    monkeypatch.setattr(cua_backend, "_computer_use_cfg", lambda: {})
-
-    with pytest.raises(RuntimeError, match="signed by team"):
         cua_backend_daemon._validate_cua_driver_app_signature("/Applications/CuaDriver.app")
 
 

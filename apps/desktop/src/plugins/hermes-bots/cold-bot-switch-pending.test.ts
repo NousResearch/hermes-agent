@@ -9,6 +9,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type * as CanonicalChat from './canonical-chat'
 import type { RosterRow } from './types'
 
 const { openBotCanonicalChat, prepareBotSource } = vi.hoisted(() => ({
@@ -16,9 +17,10 @@ const { openBotCanonicalChat, prepareBotSource } = vi.hoisted(() => ({
   prepareBotSource: vi.fn()
 }))
 
-vi.mock('./canonical-chat', () => ({
+vi.mock('./canonical-chat', async () => ({
   CANONICAL_CHAT_TITLE: 'Bot Chat',
   ensureBotMetadata: vi.fn(async () => ({})),
+  isStaleBotChatTile: (await vi.importActual<typeof CanonicalChat>('./canonical-chat')).isStaleBotChatTile,
   notifyBotOpenFailure: vi.fn(),
   openBotCanonicalChat,
   prepareBotSource,
@@ -94,6 +96,16 @@ describe('cold bot switch publishes its target after the fronted-tab miss', () =
     expect($openBotChat.get()?.openedSessionId).toBe('b-tip')
   })
 
+  it('hands the open what the user did since the click', async () => {
+    const watch = { movedOn: true }
+
+    vi.spyOn(host, 'prepareUserOpen').mockResolvedValueOnce(watch)
+    openBotCanonicalChat.mockResolvedValue({ openedId: 'b-tip', registryId: 'b-chat' })
+    await openRosterBot(botB)
+
+    expect(openBotCanonicalChat.mock.lastCall?.[1].watch).toBe(watch)
+  })
+
   it('clears the mark when source prep fails, and a retry marks and clears again', async () => {
     const gate = deferred()
 
@@ -125,7 +137,7 @@ describe('cold bot switch publishes its target after the fronted-tab miss', () =
 
     expect($pendingBotOpen.get()?.key).toBe('local::bravo')
     $groupChats.set({ Team: { log: [], sessions: {}, watermarks: {} } })
-    openGroupChat('Team')
+    openGroupChat('Team', 'name')
     expect($pendingBotOpen.get()).toBeNull()
 
     gate.resolve()

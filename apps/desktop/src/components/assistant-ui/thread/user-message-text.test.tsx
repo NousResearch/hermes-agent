@@ -30,6 +30,20 @@ describe('a sent reference renders as the chip the composer showed', () => {
     expect(document.body.textContent).not.toContain('@file:')
   })
 
+  it.each([
+    ['@file:`/srv/reports/Q3 plan.pdf` Please review', ['Q3 plan.pdf'], ['/srv/reports/Q3 plan.pdf']],
+    ['@file:/srv/a/報告.pdf @file:/srv/b/報告.pdf compare', ['報告.pdf', '報告.pdf'], ['/srv/a/報告.pdf', '/srv/b/報告.pdf']],
+    ['@file:`C:\\Team docs\\plan.docx` ok', ['plan.docx'], ['C:\\Team docs\\plan.docx']],
+    ['look in @folder:/srv/reports/2026/', ['2026'], ['/srv/reports/2026/']]
+  ])('shows names, not paths, for %s', (text, names, paths) => {
+    const { container } = render(<UserMessageText text={text} />)
+    const chips = [...container.querySelectorAll('[data-slot="aui_directive-chip"]')]
+
+    expect(chips.map(chip => chip.textContent)).toEqual(names)
+    expect(chips.map(chip => chip.getAttribute('title'))).toEqual(paths)
+    expect(chips.map(chip => chip.getAttribute('data-directive-id'))).toEqual(paths)
+  })
+
   it('labels a large-paste file as pasted content, keeping its path on hover', () => {
     const path = '/home/u/.hermes/attachments/pasted_content_2026-09-27_21-33-42-827_55e028-2.txt'
 
@@ -64,6 +78,13 @@ describe('a sent reference renders as the chip the composer showed', () => {
   it('leaves a fenced block alone', () => {
     render(<UserMessageText text={'before\n```ts\nconst x = 1\n```\nafter'} />)
 
-    expect(document.querySelector('[data-slot="aui_user-fence"]')?.textContent).toBe('const x = 1\n')
+    const fence = document.querySelector('[data-slot="aui_user-fence"]')
+
+    expect(fence?.textContent).toBe('const x = 1\n')
+    // #70451: a wide user fence wraps inside the bubble instead of growing a
+    // horizontal scrollbar under the transcript.
+    expect(fence?.className).toContain('overflow-x-hidden')
+    expect(fence?.className).toContain('whitespace-pre-wrap')
+    expect(fence?.className).not.toContain('overflow-x-auto')
   })
 })

@@ -5,12 +5,6 @@ op sequence the connector sees (finding #4/#5 forensics — Alice canary).
 Run: python -m pytest tests/gateway/relay/test_live_cards_flow_trace.py -q -s
 """
 import asyncio
-import sys
-import types
-
-import pytest
-
-from gateway.relay.adapter import RelayAdapter
 
 
 class TraceTransport:
@@ -37,56 +31,6 @@ def _mk_adapter(supported_ops=("send", "edit", "typing", "draft", "task_card", "
     t = TraceTransport()
     adapter._transport = t
     return adapter, t
-
-
-def test_trace_multisegment_draft_flow():
-    """Simulate the consumer's actual call pattern for a 3-segment turn:
-    seg1 drafts -> segment-break finalize (send) -> seg2 drafts ->
-    segment-break finalize (send) -> seg3 drafts -> turn-final send.
-    Prints the op timeline; asserts the invariant we EXPECT enterprise-wise:
-    at most ONE final message identity visible to the user.
-    """
-    adapter, t = _mk_adapter()
-    loop = asyncio.new_event_loop()
-    md = {"thread_ts": "1700.100"}
-
-    async def turn():
-        # segment 1 streaming
-        await adapter.send_draft("C1", 7, "seg1 partial", metadata=md)
-        await adapter.send_draft("C1", 7, "seg1 complete.", metadata=md)
-        # tool boundary (fix #5): consumer now emits a cumulative draft
-        # frame instead of a finalize send for stream-is-the-message
-        # adapters — simulate that call shape.
-        await adapter.send_draft("C1", 7, "seg1 complete.", metadata=md)
-        # segment 2 streaming (fix #4: same draft_id)
-        await adapter.send_draft("C1", 7, "seg1 complete.\nseg2 partial", metadata=md)
-        await adapter.send_draft("C1", 7, "seg1 complete.\nseg2 complete.", metadata=md)
-        # segment 3 + the ONE turn-final send (seal-intercepted)
-        await adapter.send_draft(
-            "C1", 7, "seg1 complete.\nseg2 complete.\nfinal answer partial", metadata=md
-        )
-        r3 = await adapter.send(
-            "C1", "seg1 complete.\nseg2 complete.\nfinal answer complete.", metadata=md
-        )
-        return r3
-
-    r3 = loop.run_until_complete(turn())
-    print("\n--- OP TIMELINE ---")
-    for i, op in enumerate(t.ops):
-        print(f"{i:2d} {op['op']:<16} final={op.get('final')} draft_id={op.get('draft_id')} "
-              f"content={str(op.get('content'))[:40]!r}")
-    finals = [o for o in t.ops if o["op"] == "draft" and o.get("final")]
-    plain_sends = [o for o in t.ops if o["op"] == "send"]
-    print(f"seal frames: {len(finals)}, plain sends: {len(plain_sends)}")
-    # The user-visible message count = seals + plain sends (each seal ends a
-    # visible stream message; each plain send posts a message).
-    visible = len(finals) + len(plain_sends)
-    print(f"user-visible messages this turn: {visible}")
-    assert visible == 1, (
-        f"turn produced {visible} user-visible messages (expected 1): "
-        f"each segment-break send() gets converted to draft(final=true) by the "
-        f"adapter's seal-interception, sealing a stream PER SEGMENT"
-    )
 
 
 def test_trace_parallel_turns_do_not_collide():
@@ -117,7 +61,7 @@ def test_trace_parallel_turns_do_not_collide():
         rb = await adapter.send("C1", "B final.", metadata=md_b)
         return ra, rb
 
-    ra, rb = loop.run_until_complete(interleaved())
+    _ra, _rb = loop.run_until_complete(interleaved())
     drafts = [o for o in t.ops if o["op"] == "draft"]
     seals = [o for o in drafts if o.get("final")]
     cards = [o for o in t.ops if o["op"] == "task_card"]

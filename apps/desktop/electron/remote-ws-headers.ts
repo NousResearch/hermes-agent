@@ -12,12 +12,14 @@ export interface RegistryGatewayWsConnection {
 
 interface RegistryGatewayWsUrlDependencies {
   ensureBackend: (connectionId: unknown, profile: unknown) => Promise<RegistryGatewayWsConnection>
-  mintTicket: (baseUrl: string, headers?: Record<string, string>) => Promise<string>
+  /** *wake*: the user's own open of a Hermes Cloud machine, which waits out its cold start. */
+  mintTicket: (baseUrl: string, headers?: Record<string, string>, wake?: boolean) => Promise<string>
   buildTicketUrl: (baseUrl: string, ticket: string) => string
   rememberHeaders: (wsUrl: string, headers?: Record<string, string>) => void
 }
 
 interface RemoteRequestDetails {
+  id?: number
   url: string
   requestHeaders?: Record<string, string>
 }
@@ -33,6 +35,8 @@ export interface RemoteHeaderSource {
 interface SessionLike {
   webRequest?: {
     onBeforeSendHeaders?: (listener: (details: RemoteRequestDetails, callback: RemoteRequestCallback) => void) => void
+    onCompleted?: (listener: (details: { id?: number }) => void) => void
+    onErrorOccurred?: (listener: (details: { id?: number }) => void) => void
   }
 }
 
@@ -112,9 +116,25 @@ export function attachRemoteRequestHeaderListener(
   sessionLike: SessionLike,
   headersForRequest: (requestUrl: string) => Record<string, string>
 ) {
+  // Chromium carries app-set headers across redirects, so a configured secret
+  // injected into one hop rides along to the next. Track the header names we
+  // injected per request id: an out-of-scope hop of THAT request gets them
+  // stripped, while an unrelated request carrying the same name (even the
+  // same value) is left alone.
+  const injectedByRequest: InjectedHeadersByRequest = new Map()
+
   sessionLike?.webRequest?.onBeforeSendHeaders?.((details, callback) => {
-    applyRemoteRequestHeaders(details, callback, headersForRequest)
+    applyRemoteRequestHeaders(details, callback, headersForRequest, injectedByRequest)
   })
+
+  const forget = (details: { id?: number }) => {
+    if (details?.id !== undefined) {
+      injectedByRequest.delete(details.id)
+    }
+  }
+
+  sessionLike?.webRequest?.onCompleted?.(forget)
+  sessionLike?.webRequest?.onErrorOccurred?.(forget)
 }
 
 export function createRemoteWsHeaderStore(limit = 100) {
@@ -155,30 +175,89 @@ export function createRemoteWsHeaderStore(limit = 100) {
   return { headersFor, remember }
 }
 
+/** Lower-cased header names this session injected, keyed by webRequest id. */
+export type InjectedHeadersByRequest = Map<number, Set<string>>
+
 export function applyRemoteRequestHeaders(
   details: RemoteRequestDetails,
   callback: RemoteRequestCallback,
-  headersForRequest: (requestUrl: string) => Record<string, string>
+  headersForRequest: (requestUrl: string) => Record<string, string>,
+  injectedByRequest: InjectedHeadersByRequest
 ) {
   const headers = headersForRequest(details.url)
+  const headerEntries = Object.entries(headers)
+  const tracked = details.id === undefined ? undefined : injectedByRequest.get(details.id)
 
-  if (Object.keys(headers).length === 0) {
+  if (headerEntries.length === 0 && !tracked) {
     callback({})
 
     return
   }
 
-  callback({ requestHeaders: { ...details.requestHeaders, ...headers } })
+  // Names to drop from the outgoing request: whatever an earlier hop of this
+  // request had injected (it may be out of scope now) plus the names we are
+  // about to set (so a differently-cased copy does not survive alongside).
+  const strip = new Set(tracked)
+  const requestHeaders: Record<string, string> = {}
+
+  for (const [name, value] of headerEntries) {
+    strip.add(name.toLowerCase())
+    requestHeaders[name] = value
+  }
+
+  const outgoing: Record<string, string> = {}
+
+  for (const [name, value] of Object.entries(details.requestHeaders || {})) {
+    if (!strip.has(name.toLowerCase())) {
+      outgoing[name] = value
+    }
+  }
+
+  if (details.id !== undefined) {
+    if (headerEntries.length > 0) {
+      injectedByRequest.set(details.id, new Set(headerEntries.map(([name]) => name.toLowerCase())))
+    } else {
+      injectedByRequest.delete(details.id)
+    }
+  }
+
+  callback({ requestHeaders: { ...outgoing, ...requestHeaders } })
+}
+
+/**
+ * The store's automatic dial of a connection (`wake: false`: a redial after the local gateway
+ * restarted, a nudge) never wakes a sleeping Hermes Cloud machine: it is refused before any
+ * backend probe or ws-ticket mint reaches the machine, unless the machine listing confirms it
+ * awake (*asleep*, the roster's own rule). The user's open (`wake: true`) and callers that name
+ * no intent dial as before.
+ */
+interface CloudDialRow {
+  id: string
+  cloudAccountId?: string
+  cloudMachineId?: string
+}
+
+export async function refuseAutomaticDialWhileAsleep(
+  payload: unknown,
+  rows: CloudDialRow[],
+  asleep: (row: CloudDialRow) => Promise<boolean>
+): Promise<void> {
+  const { connectionId, wake } = payload && typeof payload === 'object' ? (payload as any) : ({} as any)
+  const row = rows.find(entry => entry.id === connectionId)
+
+  if (wake === false && row && (await asleep(row))) {
+    throw new Error(`The Hermes Cloud machine "${connectionId}" is asleep; open it to wake it.`)
+  }
 }
 
 export function createRegistryGatewayWsUrlHandler(dependencies: RegistryGatewayWsUrlDependencies) {
   return async (payload: unknown): Promise<string> => {
-    const { connectionId, profile } = payload && typeof payload === 'object' ? (payload as any) : ({} as any)
+    const { connectionId, profile, wake } = payload && typeof payload === 'object' ? (payload as any) : ({} as any)
     const connection = await dependencies.ensureBackend(connectionId, profile)
     let wsUrl = connection.wsUrl
 
     if (connection.authMode === 'oauth') {
-      const ticket = await dependencies.mintTicket(connection.baseUrl, connection.headers)
+      const ticket = await dependencies.mintTicket(connection.baseUrl, connection.headers, wake === true)
       wsUrl = dependencies.buildTicketUrl(connection.baseUrl, ticket)
     }
 

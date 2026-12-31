@@ -1,0 +1,39 @@
+name: quota-guard
+title: Quota Guard
+repo: https://github.com/Arsenik1/quota-guard
+sha: "8410760ee93af6eb27c4a6b473883d8f7b7930ce"
+version: "0.1.0"
+requires_hermes: ">=1.1.1"
+description: >-
+  Pauses a chat before the short usage window of your subscription (such as the 5-hour limit of
+  Claude or Codex) runs out, and continues it by itself after the reset with the messages you had
+  sent. New subagents stop at 92% and new turns pause at 95%, and a chat that hits the limit in the
+  middle of a turn waits for the reset too. A /goal waits with its chat. Off until you turn it on in
+  a chat with /quota-guard on or the Desktop status bar chip. Disclosure — after the reset it sends
+  one message into the paused chat, which starts a normal turn on your plan and needs
+  allow_gateway_injection; a small task waits in the gateway while a chat is paused; the text of held
+  messages is kept in the plugin's Hermes state on your machine until the chat continues or is
+  deleted. Usage comes from Hermes' own account reading: no credentials, no requests of its own, no
+  telemetry.
+maintainer: Arsenik1
+tier: community
+category: automation
+docs_url: https://github.com/Arsenik1/quota-guard#readme
+screenshots:
+  - https://raw.githubusercontent.com/Arsenik1/quota-guard/8410760ee93af6eb27c4a6b473883d8f7b7930ce/docs/paused.png
+  - https://raw.githubusercontent.com/Arsenik1/quota-guard/8410760ee93af6eb27c4a6b473883d8f7b7930ce/docs/chip.png
+known_issues:
+  - "A goal with a quality gate can use up its gate retries while the chat is paused and then needs /goal resume (hermes-agent#180306)."
+  - "With plugins.isolation: host, a paused chat continues when you open it again, not by itself."
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - on_session_delete
+    - on_session_end
+    - on_session_open
+    - on_session_reset
+    - pre_api_request
+    - pre_llm_call
+    - pre_tool_call
+  provides_middleware: []
+  requires_env: []

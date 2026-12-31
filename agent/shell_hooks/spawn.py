@@ -20,6 +20,7 @@ from hermes_constants import get_hermes_home
 from agent.memory_provider import spawn_context_thread
 from agent.shell_hooks.spec import ShellHookSpec
 from terminal_backends.fd_wait import open_fd_waiter
+from terminal_backends.leftover_pipe import drain_leftover_pipe
 
 # Popen failure -> diagnostic; WinError 193 gets its own below, everything else is str(exc).
 _POPEN_ERRORS = ((FileNotFoundError, "command not found"), (PermissionError, "command not executable"))
@@ -127,12 +128,14 @@ def spawn_hook(spec: ShellHookSpec, stdin_json: str, on_spawn: Optional[Callable
 
 
 def communicate_until_exit(proc: subprocess.Popen, stdin_text: str, timeout: float,
-                           limit: Optional[int]) -> tuple[str, str, bool]:
+                           limit: Optional[int], leftovers_keep_output: bool = False) -> tuple[str, str, bool]:
     """``_communicate_until_exit``, ending *proc*'s whole tree when it raises (``TimeoutExpired`` carries the
     output so far). Shared by shell hooks, ``/goal`` gates and ``hermes verify``. A command that finished
-    keeps what it left running, as in the terminal tool: a started daemon may be the point of it."""
+    keeps what it left running, as in the terminal tool: a started daemon may be the point of it.
+    ``leftovers_keep_output`` also keeps its output pipes working (read and dropped), or a server left running
+    breaks on its next log line. Off for hooks, which fire on every tool call and would pile up readers."""
     try:
-        return _communicate_until_exit(proc, stdin_text, timeout, limit)
+        return _communicate_until_exit(proc, stdin_text, timeout, limit, leftovers_keep_output)
     except BaseException:
         # BaseException: a child leading its own process group never gets Ctrl+C's SIGINT — only we can end it.
         kill_process_tree(proc)  # the whole tree — forked helpers holding the pipes would stall the drain
@@ -142,7 +145,7 @@ def communicate_until_exit(proc: subprocess.Popen, stdin_text: str, timeout: flo
 
 
 def _communicate_until_exit(proc: subprocess.Popen, stdin_json: str, timeout: float,
-                            limit: Optional[int]) -> tuple[str, str, bool]:
+                            limit: Optional[int], leftovers_keep_output: bool) -> tuple[str, str, bool]:
     """``(stdout, stderr, stdout was cut)`` once the hook's OWN process has exited, not at pipe EOF: a
     helper the hook left running (``some-daemon &``) inherits the pipes and may hold them for hours.
     ``limit`` keeps only the newest characters of each stream; without one the first
@@ -174,7 +177,7 @@ def _communicate_until_exit(proc: subprocess.Popen, stdin_json: str, timeout: fl
             cut.add(name)
 
     def drain(name: str) -> None:
-        pipe, waiter, after_stop = getattr(proc, name), None, 0
+        pipe, waiter, after_stop, held = getattr(proc, name), None, 0, False
         try:
             fd = pipe.fileno()
             # POSIX: wait in short slices, so the reader notices ``stop`` while a quiet helper still holds
@@ -187,19 +190,22 @@ def _communicate_until_exit(proc: subprocess.Popen, stdin_json: str, timeout: fl
             while after_stop <= _MAX_PIPE_BYTES:
                 if waiter is not None and not waiter.wait(0 if stop.is_set() else 0.1):
                     if stop.is_set():
+                        held = True
                         return
                     continue
                 if not (chunk := os.read(fd, 65536)):
                     return
                 keep(name, chunk)
                 after_stop += len(chunk) if stop.is_set() else 0
+            held = True
         except (OSError, ValueError) as exc:  # a lost answer must not read as an empty, successful one
             failures.append(f"could not read {name}: {exc}")
         finally:
             if waiter is not None:
                 waiter.close()
-            with suppress(OSError, ValueError):
-                pipe.close()
+            if not (held and leftovers_keep_output and drain_leftover_pipe(pipe)):
+                with suppress(OSError, ValueError):
+                    pipe.close()
 
     def text(name: str) -> str:
         kept = bytes(output.get(name, b"")).decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")

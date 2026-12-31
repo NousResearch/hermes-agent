@@ -498,15 +498,14 @@ def run_gate(gate: GoalGate, *, cwd: Optional[str] = None) -> tuple[bool, int, s
         with _gate_env(gate) as env:
             # health: allow PLC0415 -- import cycle: shell_hooks.rewake reads this package's prompt template
             from agent.shell_hooks.spawn import communicate_until_exit
-            # The verdict is the command's own exit, not pipe EOF: a server or build daemon it left running
-            # holds the pipes, and a passing check then read as timed out. Only a timeout ends those too.
-            # A session, not just a group: a background group on the CLI's terminal is stopped by tty access.
+            # Judged at the command's own exit, not pipe EOF, which a server it left running holds back. That
+            # server is ended only by a timeout and keeps working: the next round's gate may need its port.
             proc = subprocess.Popen(  # noqa: S602 -- goal gates are user-authored shell commands
                 gate.command, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd or None, env=env,
-                start_new_session=True,  # detached-spawn: ok — awaited; a timeout tree-kills its group
-            )
+                text=True, encoding="utf-8", errors="replace",  # arbitrary bytes: strict decoding loses the tail
+                start_new_session=True)  # detached-spawn: ok — awaited; a timeout kills its group (a bare group stalls on a tty)
             stdout, stderr, _cut = communicate_until_exit(
-                proc, "", max(1, int(gate.timeout_seconds)), _GATE_OUTPUT_TAIL_CHARS)
+                proc, "", max(1, int(gate.timeout_seconds)), _GATE_OUTPUT_TAIL_CHARS, leftovers_keep_output=True)
         combined = stdout + (("\n" + stderr) if stderr else "")
         return proc.returncode == 0, proc.returncode, combined[-_GATE_OUTPUT_TAIL_CHARS:]
     except subprocess.TimeoutExpired as exc:

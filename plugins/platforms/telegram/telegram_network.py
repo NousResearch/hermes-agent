@@ -331,16 +331,19 @@ class TelegramFallbackTransport(httpx.AsyncBaseTransport):
         paths_left = len(order) - index
         return remaining - remaining / paths_left if index == 0 and paths_left > 1 else remaining / paths_left
 
+    async def _request_primary(self, request: httpx.Request) -> httpx.Response:
+        primary = await self._get_primary()
+        try:
+            response = await primary.handle_async_request(request)
+        except _POST_SEND_FAILURES:
+            await self._reset_primary(primary)
+            raise
+        response.stream = _RetireOnReadFailure(response.stream, partial(self._reset_primary, primary))
+        return response
+
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         if request.url.host != _TELEGRAM_API_HOST or not self._fallback_ips:
-            primary = await self._get_primary()
-            try:
-                response = await primary.handle_async_request(request)
-            except _POST_SEND_FAILURES:
-                await self._reset_primary(primary)
-                raise
-            response.stream = _RetireOnReadFailure(response.stream, partial(self._reset_primary, primary))
-            return response
+            return await self._request_primary(request)
         last_error: Exception | None = None
         failures: list[tuple[str, str]] = []
         order = self._attempt_order()
@@ -357,6 +360,19 @@ class TelegramFallbackTransport(httpx.AsyncBaseTransport):
             transport = await self._get_primary() if ip is None else await self._get_fallback(ip)
             try:
                 response = await transport.handle_async_request(candidate)
+                # A bad gateway can strand initialization or polling on a pinned edge.
+                # Only replay buffered reads: a send may already have reached Telegram,
+                # and getUpdates must reuse exactly the same offset.
+                if (response.status_code == 502
+                        and request.url.path.rsplit("/", 1)[-1] in {"getMe", "getUpdates"}
+                        and isinstance(request.stream, httpx.ByteStream)):
+                    await self._retire_path(ip, transport)
+                    if index + 1 == len(order) or (
+                        self._connect_budget is not None and self._connect_share(order, index + 1, walk_started) <= 0
+                    ):
+                        return response
+                    await response.aclose()
+                    continue
                 if self._last_failure is not None:
                     failed_path, failure = self._last_failure
                     self._last_failure = None

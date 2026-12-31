@@ -45,9 +45,12 @@ class FakeTransport(httpx.AsyncBaseTransport):
                 "host_header": request.headers.get("host"),
                 "sni_hostname": request.extensions.get("sni_hostname"),
                 "path": request.url.path,
+                "body": await request.aread(),
             }
         )
         action = self.behavior.get(request.url.host, "ok")
+        if isinstance(action, int):
+            return httpx.Response(action, request=request, stream=httpx.ByteStream(b"gateway"))
         if action == "timeout":
             raise httpx.ConnectTimeout("timed out")
         if action == "connect_error":
@@ -97,6 +100,37 @@ class TestParseFallbackIpEnv:
 
 class TestFallbackTransport:
     """IPv4 literals first → hostname last → stick to whichever works."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method", ["getMe", "getUpdates"])
+    async def test_bad_gateway_on_pinned_read_uses_next_path(self, monkeypatch, method):
+        ip, host = "149.154.167.220", "api.telegram.org"
+        calls, behavior = [], {}
+        monkeypatch.setattr(tnet.httpx, "AsyncHTTPTransport", _fake_transport_factory(calls, behavior))
+        async with httpx.AsyncClient(transport=tnet.TelegramFallbackTransport([ip])) as client:
+            url = f"https://{host}/botTOKEN/{method}"
+            await client.post(url)
+            behavior[ip] = 502
+            body = {"offset": 42} if method == "getUpdates" else {}
+            response = await client.post(url, json=body)
+            assert response.status_code == 200
+            await client.post(url, json=body)
+            assert [c["url_host"] for c in calls] == [ip, ip, host, host]
+            assert calls[1]["body"] == calls[2]["body"] == response.request.content
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method, status, attempts", [
+        ("sendMessage", 502, 1), ("getUpdates", 429, 1), ("getMe", 502, 2),
+    ])
+    async def test_gateway_error_preserves_final_response(self, monkeypatch, method, status, attempts):
+        ip, host = "149.154.167.220", "api.telegram.org"
+        calls = []
+        factory = _fake_transport_factory(calls, {ip: status, host: status})
+        monkeypatch.setattr(tnet.httpx, "AsyncHTTPTransport", factory)
+        async with httpx.AsyncClient(transport=tnet.TelegramFallbackTransport([ip])) as client:
+            response = await client.post(f"https://{host}/botTOKEN/{method}")
+            assert (response.status_code, response.content) == (status, b"gateway")
+            assert len(calls) == attempts
 
     @pytest.mark.asyncio
     async def test_ipv4_literal_tried_before_hostname_and_becomes_sticky(self, monkeypatch):

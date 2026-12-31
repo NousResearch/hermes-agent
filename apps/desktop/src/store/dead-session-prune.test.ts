@@ -24,7 +24,7 @@ import { $pinnedSessionIds } from '@/store/layout'
 import { journaledPendingSessions, readPendingSubmissions, trackPendingSubmission } from '@/store/pending-submissions'
 import { readPinIntents, updatePinIntent } from '@/store/pinned-sessions'
 import { $activeGatewayProfile, $profiles } from '@/store/profile'
-import { $sessions, forgetSessionOwnerHintsForConnection, setSessionOwnerHint } from '@/store/session'
+import { $selectedStoredSessionId, $sessions, forgetSessionOwnerHintsForConnection, setSessionOwnerHint } from '@/store/session'
 
 import { __runDeadSessionPrunePass, resetDeadSessionPrune, watchDeadSessionPrune } from './dead-session-prune'
 
@@ -51,6 +51,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   window.localStorage.clear()
+  $selectedStoredSessionId.set(null)
   $sessions.set([])
   $pinnedSessionIds.set([])
   $queuedPromptsBySession.set({})
@@ -215,6 +216,20 @@ describe('__runDeadSessionPrunePass', () => {
     expect(takeSessionDraft('__new__').text).toBe('brand new')
     expect(takeSessionDraft('__new__:fresh-chat-1').text).toBe('typed into new chat')
     expect(getSessionMock).not.toHaveBeenCalledWith('__new__:fresh-chat-1', expect.anything())
+  })
+
+  it('leaves the unsent text of the open chat to its own gone verdict (#179235)', async () => {
+    $sessions.set([row('unrelated')])
+    $selectedStoredSessionId.set('dead-draft-session')
+    stashSessionDraft('dead-draft-session', 'not sent yet', [])
+    getSessionMock.mockRejectedValue(notFound())
+
+    await __runDeadSessionPrunePass()
+    expect(takeSessionDraft('dead-draft-session').text).toBe('not sent yet')
+
+    $selectedStoredSessionId.set(null)
+    await __runDeadSessionPrunePass()
+    expect(takeSessionDraft('dead-draft-session').text).toBe('')
   })
 
   it('drops queued prompts for dead sessions and keeps live ones', async () => {

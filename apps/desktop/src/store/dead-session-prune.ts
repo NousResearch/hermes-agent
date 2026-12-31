@@ -29,7 +29,7 @@ import { $queuedPromptsBySession, clearQueuedPrompts } from '@/store/composer-qu
 import { $pinnedSessionIds, dropPinnedSession } from '@/store/layout'
 import { dropPendingSubmissions, journaledPendingSessions } from '@/store/pending-submissions'
 import { $profiles, normalizeProfileKey } from '@/store/profile'
-import { $sessions } from '@/store/session'
+import { $selectedStoredSessionId, $sessions } from '@/store/session'
 import { isSessionNotFoundError, sessionRefusalReason } from '@/store/session-gone-latch'
 import { isSessionOwnerRoute, profileScopeForSessionOwner } from '@/store/session-request-router'
 import { knownOwnerForSession } from '@/store/session-states'
@@ -217,7 +217,8 @@ function dropDeadId(id: string, ownerSaysGone: boolean): void {
 
   // No-ops for surfaces that don't hold the id — the guards also skip the
   // localStorage write a no-op clear would still perform.
-  if (stashedDraftScopes().includes(id)) {
+  // The open chat's text is its own gone verdict's to move (gone-drafts.ts); this pass can get here first.
+  if (id !== $selectedStoredSessionId.get() && stashedDraftScopes().includes(id)) {
     clearSessionDraft(id)
   }
 

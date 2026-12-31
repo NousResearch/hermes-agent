@@ -1,8 +1,11 @@
 """An idle chat on the local server keeps the window that server gave it (#171933)."""
 import json
+from types import SimpleNamespace
 
 import pytest
 
+from agent.compaction import context_accounting
+from gateway.session_tui_reads import _idle_lookup
 from tests.gateway import test_tui_context_breakdown_scope as scope
 
 owner = scope.owner
@@ -36,6 +39,30 @@ async def test_an_idle_chat_on_the_local_server_shows_its_own_window(owner):
     assert await window() == 0  # the same model on another provider: its window is not the local server's
     ran('llamacpp', model='another-model')
     assert await window() == 0
+
+
+@pytest.mark.parametrize(('requested', 'block', 'held_url', 'expected'), [
+    ('llamacpp', {}, SERVER, 65_536),
+    ('llama.cpp', {}, SERVER, 65_536),  # another accepted name for the same server
+    ('work-relay', {}, SERVER, 0),  # an unrelated custom endpoint
+    ('llamacpp', {}, 'http://127.0.0.1:9999/v1', 0),  # the chat has moved to another address since
+    ('llamacpp', {'base_url': 'http://127.0.0.1:9999/v1'}, SERVER, 0),  # the setting names another address now
+])
+def test_an_idle_chat_on_a_server_started_outside_hermes_keeps_its_window(
+    tmp_path, monkeypatch, requested, block, held_url, expected,
+):
+    """Hermes only detects that server, so the runtime records both of the chat's routes as ``custom``: the
+    name the turn asked for, saved by the turn itself, is what ties them to the local server."""
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    config = {'model': {'default': MODEL, 'provider': 'llamacpp', **block}}
+    saved = {}
+    agent = SimpleNamespace(
+        model=MODEL, provider='custom', requested_provider=requested, base_url=SERVER, session_id='s1',
+        _session_db=SimpleNamespace(patch_session_model_config=lambda _sid, patch: saved.update(patch)))
+    monkeypatch.setattr(context_accounting, '_known_window', lambda _agent: 65_536)
+    context_accounting.persist_usage_anchor(agent, {'prompt_tokens': 41_000})
+    saved['gateway_runtime'] = {'model': MODEL, 'provider': 'custom', 'base_url': held_url}
+    assert _idle_lookup(config, MODEL, SimpleNamespace(model_config=saved)) == expected
 
 
 @pytest.mark.asyncio

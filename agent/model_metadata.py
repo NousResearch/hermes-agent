@@ -1998,12 +1998,12 @@ def _catalog_or_fallback(model: str, base_url: str) -> int:
 
 def _resolve_custom_codex_route_context_length(model: str, base_url: str, api_key: str, provider: str) -> int:
     """Step 2 for a custom ``api_mode: codex_responses`` route — a Codex proxy on a generic URL.
-    The Codex OAuth table (with the opted-in ``-900k`` bump) answers first: the proxy's own /models
-    and the direct-API catalog both advertise the 1.05M direct window that Codex does not honour.
-    The proxy's context_window is never trusted; only an opted-in ``-900k`` variant asks the route's own
-    catalog (with the route's own key), and only for its max_context_window cap. Slugs the table does
-    not know take the ordinary endpoint probes."""
+    The Codex OAuth table (with the opted-in ``-900k`` bump) answers first: the proxy's own /models and the
+    direct-API catalog advertise the 1.05M direct window Codex does not honour. Only a ``-900k`` variant asks
+    the route's own catalog, for its max_context_window cap. Unknown slugs take the ordinary endpoint probes."""
     ctx, _source = _resolve_codex_oauth_context_length_with_source(model)
+    if ctx and model_metadata_http.is_offline() and is_codex_context_variant(model):
+        mark_context_unconfirmed(defaulted=True)  # that cap was not asked for
     if ctx and api_key and is_codex_context_variant(model):
         # The -900k bump is an account-level assumption; a gateway whose own catalog publishes a
         # Codex-shaped max_context_window caps it, as the native provider's live catalog does.

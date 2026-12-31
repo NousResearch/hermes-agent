@@ -714,6 +714,8 @@ export async function getSession(id: string, profile?: ProfileScope): Promise<Se
   const row = await hermesApi<SessionInfo>({
     ...scope,
     path: `/api/sessions/${encodeURIComponent(id)}${suffix}`
+  }).catch(error => {
+    throw gatewayReauthAsError(error)
   })
 
   return withBooleanFlags(row)

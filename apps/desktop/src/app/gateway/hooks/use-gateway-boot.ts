@@ -73,6 +73,7 @@ import { liveSecondaryConnectionIds, liveSecondaryGatewayScopes } from '@/store/
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import {
   type GatewayReconnectOptions,
+  reconnectGateway,
   registerGatewayReconnect,
   registerPrimaryGatewayRecovery
 } from '@/store/gateway-reconnect'
@@ -88,6 +89,7 @@ import {
 import { forgetItemHistoryOwner } from '@/store/item-history'
 import { forgetItemIndexOwner } from '@/store/item-index'
 import { watchLocalRuntimeJobs } from '@/store/local-runtime-jobs'
+import { machineSignedIn } from '@/store/machine-sign-in'
 import { noteMachineUpdating } from '@/store/machine-updating'
 import { notify, notifyError } from '@/store/notifications'
 import { startPresenceReporter } from '@/store/presence'
@@ -136,9 +138,11 @@ import { isMainWindow, isPeerInstanceWindow, isRestartedWindow, relayedWindowOwn
 import { sshGatewayAttachErrorKind } from '../../../../../shared/src/ssh-gateway-attach-errors'
 
 import * as cloudPrimary from './cloud-primary'
+import { followMachineSignIn } from './follow-machine-sign-in'
 import { noteOpening } from './follow-saved-gateways'
 import { stashGatewaySurvivor, survivorIsStale, takeGatewaySurvivor } from './gateway-hmr-survivor'
 import { openWebappTabProfile } from './open-webapp-tab-profile'
+import { createPrimaryEditRedial } from './primary-edit-redial'
 import { createPrimaryReauthState } from './primary-reauth-notice'
 import { fetchPrimaryRouteConnection, syncMovedPrimaryConnection } from './primary-reconnect-route'
 import { escalateLostConnection } from './reconnect-escalation'
@@ -1229,6 +1233,7 @@ export function useGatewayBoot({
         desktop.gatewayConnected?.()
         openedAt = Date.now()
         primaryReauth.clear()
+        machineSignedIn(primaryConnection?.connectionId)
         clearReconnectTimer()
         wakeRecovery.noteSocketOpen()
 
@@ -1354,7 +1359,7 @@ export function useGatewayBoot({
     })
     const offPrimaryRecovery = registerPrimaryGatewayRecovery(gateway, primaryRecovery)
 
-    const offGatewayReconnect = registerGatewayReconnect(async (options?: GatewayReconnectOptions) => {
+    const reconnectActive = async (options?: GatewayReconnectOptions) => {
       if (cancelled || !bootCompleted || $gatewaySwitching.get()) {
         return
       }
@@ -1457,21 +1462,38 @@ export function useGatewayBoot({
         },
         'manual'
       )
+    }
+    const offGatewayReconnect = registerGatewayReconnect(reconnectActive)
+
+    const primaryEdit = createPrimaryEditRedial({
+      canRedial: () => bootCompleted && isActivePrimary() && !$gatewaySwitching.get(),
+      connection: () => primaryConnection,
+      redial: options =>
+        void reconnectActive(options).catch(error => notifyError(error, translateNow('boot.errors.desktopBootFailed')))
     })
 
-    // Registry lifecycle: a removed connection's secondaries must close NOW
-    // (remote/cloud have no local process whose death would drop the socket —
-    // they'd keep streaming ghost events); a materially edited one is
-    // disposed AND re-dialed so its sockets target the new endpoint.
+    // The machine this window's own socket serves was signed in to while that socket was down.
+    const redialSignedInPrimary = () => {
+      primaryReauth.clear()
+      void (isActivePrimary()
+        ? reconnectGateway({ forceRevalidate: true }).catch(() => undefined)
+        : attemptReconnect(undefined, 'manual', { forceRevalidate: true }))
+    }
+
+    // Removal stops ghost events immediately; a material edit redials the affected sockets.
     const offConnectionsChanged = desktop.connections?.onChanged?.(payload => {
-      if (!payload || typeof payload.connectionId !== 'string') {
+      // A new row or label rename only refreshes the registry (#95393).
+      if (!payload || typeof payload.connectionId !== 'string' || payload.reason === 'saved') {
         return
       }
 
-      // 'saved' is a pure registry-refresh push (new connection or label
-      // rename — #95393): no endpoint moved, so there is nothing to dispose,
-      // redial, or forget. useConnectionsRegistry re-pulls the snapshot.
-      if (payload.reason === 'saved') {
+      if (payload.reason === 'signed-in') {
+        void followMachineSignIn(payload.connectionId, {
+          connectionId: bootCompleted ? primaryConnection?.connectionId : null,
+          isOpen: gatewayOpen,
+          redial: redialSignedInPrimary
+        })
+
         return
       }
 
@@ -1481,7 +1503,10 @@ export function useGatewayBoot({
       forgetItemHistoryOwner(payload.connectionId)
       clearLibraryItemsUnsupported(payload.connectionId)
 
-      if (payload.reason !== 'updated') {
+      if (payload.reason === 'updated') {
+        primaryEdit.edited(payload.connectionId)
+      } else {
+        primaryEdit.removed(payload.connectionId)
         // Nothing can dial the removed source again: drop the persisted exact
         // owner hints naming it so its sessions are not pinned (fail-closed)
         // to a route that no longer exists.
@@ -1515,12 +1540,7 @@ export function useGatewayBoot({
     // (the gateway behind it keeps running). The active profile is always spared.
     // Do not key this off `entry.retained` — that flag only skips dispose-after-
     // RPC; idle prune is what reclaims hover-warmed sockets after you leave.
-    // Scopes with a running or needs-input session: registry-scoped
-    // (connectionId, profile) keys plus the bare profile of every live local
-    // session. Two sources can expose the same profile name (every source has
-    // a 'default'), so bare profile names can't represent a non-local
-    // source's liveness without keeping the wrong gateway alive. Feeds the
-    // pruner's keep-set and the wake probe's in-flight-work signal.
+    // Keep exact registry scopes alongside local profile names: every source has a 'default'.
     const liveWorkScopes = (): Set<string> => {
       const live = new Set([...$workingSessionIds.get(), ...$attentionSessionIds.get()])
       const scopes = liveSessionScopes()
@@ -1535,6 +1555,7 @@ export function useGatewayBoot({
     }
 
     const recomputeKeptGateways = () => {
+      primaryEdit.drain()
       const keep = new Set([...liveWorkScopes(), ...foregroundSessionScopes()])
 
       for (const scope of openTileGatewayScopes()) {
@@ -1906,6 +1927,7 @@ export function useGatewayBoot({
       wakeRecovery.dispose()
       reconnectGate.dispose()
       clearInterval(pruneTimer)
+      primaryEdit.dispose()
       offWorking()
       offAttention()
       offActiveSession()

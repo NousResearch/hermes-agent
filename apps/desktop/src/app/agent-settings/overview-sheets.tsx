@@ -25,7 +25,7 @@ import { catalogProviderMatches } from '@/lib/model-options'
 import { PORTAL_AGENT_MASKS } from '@/lib/portal-profile-color'
 import { useRootAttribute } from '@/lib/root-attribute'
 import { asText } from '@/lib/text'
-import { setMainModelAssignment } from '@/store/model-assignment'
+import { followNewMainModel, setMainModelAssignment } from '@/store/model-assignment'
 import { $portalAgentAvatars, resolvePortalAgentAvatar } from '@/store/portal-agent-avatar'
 import { persistPortalAgentAppearance } from '@/store/portal-agent-avatar-sync'
 import { $profileColors, profileLabel } from '@/store/profile'
@@ -593,7 +593,12 @@ export function ModelSheet({
       owner
     )
     await Promise.all([config.refetch(), models.refetch()])
-    onMainModelChanged?.(provider, model)
+
+    if (onMainModelChanged) {
+      onMainModelChanged(provider, model)
+    } else {
+      followNewMainModel(owner, provider, model)
+    }
   }
 
   if (models.isPending) {

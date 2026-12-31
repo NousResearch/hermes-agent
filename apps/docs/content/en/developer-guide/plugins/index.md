@@ -1236,7 +1236,8 @@ def repeat_recording(ctx, path: str) -> tuple[str, ...]:
 - `settings()` reports the transcription provider and language, synthesis provider and voice,
   and the wake phrase and eligible surfaces. It never opens a microphone.
 - `transcribe(path, model=...)` uses the configured speech recognizer. `transcribe_local(path)`
-  only tries installed local recognizers. Neither overrides disabled transcription.
+  only tries installed local recognizers. A Whisper size passed as `model` runs where Whisper is
+  installed; otherwise the default engine, TinyASR, answers. Neither overrides disabled transcription.
 - `synthesize(text)` returns the provider, all output paths and whether the files can be sent
   as voice messages. `stream_pcm(text, receive)` calls `receive(chunk, sample_rate)` with mono
   signed 16-bit little-endian audio. Return `False` to stop. If the method returns `False`,

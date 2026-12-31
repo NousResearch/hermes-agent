@@ -1082,7 +1082,8 @@ const SELF_PROFILE_QUERY_KEYS_BY_PATH: Record<string, string[]> = {
  * another concrete profile) and unfiltered paths pass through untouched. Used
  * by the v1 profile route above and by the registry SSH branch of the
  * `hermes:api` handler — both routes reach a backend whose namespace is the
- * remote profile, not the alias.
+ * remote profile, not the alias. `exact_profile=true` says the name came from
+ * the backend's own list, so it is never an alias.
  */
 function translateSelfProfileQuery(path, profile, backendProfile) {
   const scopedProfile = connectionScopeKey(profile)
@@ -1103,6 +1104,10 @@ function translateSelfProfileQuery(path, profile, backendProfile) {
   try {
     parsed = new URL(rawPath, 'http://hermes.local')
   } catch {
+    return path
+  }
+
+  if (parsed.searchParams.get('exact_profile') === 'true') {
     return path
   }
 

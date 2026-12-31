@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 
 import { appendUniquePathEntries, delimiterForPlatform, pathEnvKey } from './backend-env'
+import { posixProcessState } from './update-marker'
 
 // Login-shell PATH resolution for GUI launches.
 //
@@ -82,7 +83,10 @@ function execProbe(file, args, { encoding, env, timeout }: any, callback) {
   const stop = () => {
     // Once the shell has exited, what is left is a background program its profile
     // meant to keep (an agent, a daemon) that merely holds the pipe: leave it be.
-    if (child.pid && child.exitCode === null && child.signalCode === null) {
+    // A busy main thread gets here before it hears of the exit: the shell is a zombie then.
+    const exited = child.exitCode !== null || child.signalCode !== null
+
+    if (child.pid && !exited && !String(posixProcessState(child.pid)).startsWith('Z')) {
       try {
         process.kill(-child.pid, 'SIGKILL')
       } catch {
@@ -96,8 +100,18 @@ function execProbe(file, args, { encoding, env, timeout }: any, callback) {
 
   const timer = setTimeout(stop, timeout)
 
+  // Out of the terminal's reach, so quitting the app has to take a hung probe along,
+  // without settling it: that would start the next attempt.
+  const quit = () => {
+    child.removeAllListeners('close')
+    stop()
+  }
+
+  process.once('exit', quit)
+
   const settle = error => {
     clearTimeout(timer)
+    process.off('exit', quit)
     callback(error)
   }
 

@@ -197,17 +197,17 @@ async function probeWithProfile(profile: string, timeoutMs: number) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-login-probe-'))
   const pidFile = path.join(home, 'probe.pids')
   const shell = path.join(home, 'shell')
-  // `$$` is the shell, `$!` what its profile left running; `ps -o sid=` shows whose session the shell is in.
-  fs.writeFileSync(shell, `#!/bin/sh\nsleep 60 & echo "$$ $! $(ps -o sid= -p $$)" > "${pidFile}"; ${profile}\n`, {
+  // `$$` is the shell, `$!` what its profile left running; an `s` in `ps -o stat=` marks the leader of a session.
+  fs.writeFileSync(shell, `#!/bin/sh\nsleep 60 & echo "$$ $! $(ps -o stat= -p $$)" > "${pidFile}"; ${profile}\n`, {
     mode: 0o755
   })
 
   try {
     const env = { HOME: home, PATH: '/usr/bin:/bin', SHELL: shell }
     const result = await applyLoginShellPath({ env, platform: 'linux', timeoutMs })
-    const [shellPid, jobPid, sid] = fs.readFileSync(pidFile, 'utf8').trim().split(/\s+/).map(Number)
+    const [, jobPid, shellState] = fs.readFileSync(pidFile, 'utf8').trim().split(/\s+/)
 
-    return { jobPid, result, shellPid, sid }
+    return { jobPid: Number(jobPid), result, shellState }
   } finally {
     fs.rmSync(home, { force: true, recursive: true })
   }
@@ -222,7 +222,7 @@ test.skipIf(process.platform === 'win32')(
     const hung = await probeWithProfile('wait', 3000)
 
     assert.equal(hung.result.applied, false)
-    assert.equal(hung.sid, hung.shellPid, 'the probe shell leads its own session')
+    assert.match(hung.shellState, /s/, 'the probe shell leads its own session')
     await vi.waitFor(() => assert.equal(isRunning(hung.jobPid), false), { timeout: 5000 })
 
     // Endless output: only the ceiling can end this one before the test itself times out.

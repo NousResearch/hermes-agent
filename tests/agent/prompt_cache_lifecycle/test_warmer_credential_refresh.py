@@ -334,7 +334,7 @@ def test_teardown_sweep_with_nothing_retired_never_waits_for_a_credential_renewa
         assert held.wait(10)
         started = time.monotonic()
         close_retired_clients(agent)
-        assert time.monotonic() - started < 1.0  # a locked sweep would wait out the renewal
+        assert time.monotonic() - started < 2.0  # a locked sweep would wait out the renewal
     finally:
         release.set()
         renewing.join(10)

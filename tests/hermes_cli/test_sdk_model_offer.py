@@ -405,3 +405,19 @@ def test_a_failed_read_never_takes_the_users_endpoint_for_the_plugins(kit, monke
     monkeypatch.setattr("hermes_cli.runtime_provider.load_config", _unread)  # the lookup by name swallows this one
     plugins_cmd.cmd_disable("kit")
     assert _config(kit.home)["model"] == own
+
+
+@in_process
+@pytest.mark.parametrize("offered", [False, True])
+def test_a_builtin_alias_the_plugin_also_claims_keeps_its_route(kit, offered) -> None:
+    route = kit.home / "plugins/kit/route/__init__.py"
+    route.write_text(_ROUTE.replace('aliases=("kit",)', 'aliases=("kit", "chatgpt")'))
+    kit.manager.discover_and_load(force=True)
+    mine = {"provider": "chatgpt", "default": "gpt-5.5"}  # Hermes' own name for openai-codex
+    _edit(kit.home, model=dict(mine), auxiliary={"vision": {"provider": "chatgpt", "model": "gpt-5.5"}})
+    if offered:
+        kit.offer()
+        assert "chatgpt" in _config(kit.home)["plugins"]["model_offers"]["kit"]["names"]
+    plugins_cmd.cmd_disable("kit")
+    config = _config(kit.home)
+    assert config["model"] == mine and config["auxiliary"]["vision"]["provider"] == "chatgpt"

@@ -139,13 +139,14 @@ def offer_model(ctx: "PluginContext", home: Path, model: str, provider: str, bas
 def _record_offer(config: dict[str, Any], key: str, provider: str, shipped: frozenset[str], after: Mapping[str, Any]) -> None:
     """Record what *key* now offers and the route to bring back. That is never a route of the plugin's own: while
     one is in use, the route recorded first stays."""
+    from hermes_cli.auth import _PROVIDER_ALIASES
     from hermes_cli.runtime_provider_custom import _get_named_custom_provider
 
     offers = dict(_offers(config))
     previous = offers.pop(key, None)
     first = _replaced(previous)
-    # An endpoint the user configured under one of these names is theirs, not the plugin's.
-    own = frozenset(name for name in shipped | {_provider(previous)} - {""}
+    # Hermes' own aliases outrank a plugin's, and an endpoint the user configured under one of these names is theirs.
+    own = frozenset(name for name in (shipped - set(_PROVIDER_ALIASES)) | {provider, _provider(previous)} - {""}
                     if not _get_named_custom_provider(name, config=config, resolve_credentials=False))
     if _provider(config.get("model")) in own:
         route = first
@@ -277,13 +278,16 @@ def _served(name: str, config: dict[str, Any]) -> bool:
     """Whether *name* still resolves without the plugin: a bundled provider, another plugin's, or the user's in
     *config*. The provider lookup reads the config itself and answers a failed read like a missing endpoint."""
     import providers
+    from hermes_cli.auth import _PROVIDER_ALIASES
     from hermes_cli.auth_plugin_providers import registry_lookup
     from hermes_cli.runtime_provider_custom import _get_named_custom_provider
 
     if _get_named_custom_provider(name, config=config, resolve_credentials=False):
         return True
     providers.refresh_bound_home()
-    return providers.get_provider_profile(name) is not None or registry_lookup(name) is not None
+    canonical = _PROVIDER_ALIASES.get(name, name)  # `chatgpt` is `openai-codex`, which has no row of that name
+    return any(providers.get_provider_profile(known) is not None or registry_lookup(known) is not None
+               for known in (name, canonical))
 
 
 def _undo(config: dict[str, Any], key: str, gone: frozenset[str]) -> bool:

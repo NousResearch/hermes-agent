@@ -15,7 +15,7 @@ import time
 import uuid
 from contextlib import suppress
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from agent.compaction.conversation_compression import recover_rotated_compression_session
 from agent.iteration_budget import IterationBudget
@@ -52,6 +52,7 @@ from agent.model_metadata import (
 )
 from agent.compaction.context_accounting import anchored_context_tokens, bind_image_token_cost, restore_usage_anchor
 from tools.connectors.data_use import record_data_use
+from tools.context import set_interrupt as _set_interrupt
 from agent.turn_author import parse_turn_author
 from agent.turn_identity_projection import request_context_row
 from agent.turn_surface_tools import bind_turn_tools, request_tools
@@ -149,12 +150,6 @@ def substitute_api_content(api_msg: dict[str, Any]) -> Optional[str]:
     if isinstance(sidecar, str) and sidecar and api_msg.get("role") in ("user", "assistant"):
         api_msg["content"] = wire_content(api_msg.get("content"), sidecar)
     return sidecar
-
-
-def extract_api_content_sidecar(msg: Mapping[str, Any]) -> Optional[str]:
-    """Extract the ``api_content`` sidecar; ``None`` when absent/non-string."""
-    v = msg.get("api_content")
-    return v if isinstance(v, str) else None
 
 
 def _pop_turn_note(agent: Any, attr: str) -> str:
@@ -727,6 +722,9 @@ def _refresh_mcp_tools_between_turns(agent: Any) -> None:
         if "tools.connectors.mcp" in sys.modules:
             from tools.connectors.mcp import adopt_late_connections
             adopt_late_connections(agent)
+        if notice := vars(agent).pop("_mcp_left_out_notice", None):
+            from agent.credits_tracker import AgentNotice
+            agent._emit_notice(AgentNotice(notice, kind="ttl", ttl_ms=30_000, key="mcp.left_out"))
         # Import-cost gate: MCP tools are only registered by code that already imported
         # ``tools.mcp.manager``; not in sys.modules => nothing to do.
         if not getattr(agent, "_skip_mcp_refresh", False) and "tools.mcp.manager" in sys.modules:
@@ -758,6 +756,8 @@ def _bind_turn_identity(
     effective_task_id = task_id or str(uuid.uuid4())
     agent._current_task_id = effective_task_id
     agent._process_owner_task_ids = {*getattr(agent, "_process_owner_task_ids", ()), effective_task_id}
+    from terminal_backends.process_owner import conversation_home  # health: allow PLC0415 -- the package loads the tool environments
+    agent._process_owner_home = conversation_home()  # those ids count in this profile; teardown runs outside its scope
     turn_id = str(getattr(agent, "_relay_pending_turn_id", "") or "") or (
         f"{agent.session_id or 'session'}:{effective_task_id}:{uuid.uuid4().hex[:8]}"
     )
@@ -785,6 +785,8 @@ _PER_TURN_RESET_STATE: tuple[tuple[str, Any], ...] = (
     ("_edge_page_fast_retry_used", False),
     ("_last_content_with_tools", None), ("_last_content_tools_all_housekeeping", False),
     ("_reused_response_text", None),
+    # Answer text no display showed (``_retire_unshown_answer``): an interrupted turn leaves its own behind.
+    ("_unshown_answer_parts", None), ("_dropped_answer", None),
     ("_mute_post_response", False), ("_unicode_sanitization_passes", 0),
     ("_tool_guardrail_halt_decision", None),
     ("_harness_metrics_turn", None),
@@ -1190,13 +1192,13 @@ def _merge_gateway_notes(
     )
 
 
-def _bind_interrupt_scope(agent: Any, ra) -> None:
+def _bind_interrupt_scope(agent: Any) -> None:
     """Record the execution thread so interrupt()/clear_interrupt() scope the tool-level
     signal to THIS agent's thread; clear stale state, preserving a pending interrupt."""
     agent._execution_thread_id = threading.current_thread().ident
-    ra()._set_interrupt(False, agent._execution_thread_id)
+    _set_interrupt(False, agent._execution_thread_id)
     if agent._interrupt_requested:
-        ra()._set_interrupt(
+        _set_interrupt(
             True, agent._execution_thread_id, reason=getattr(agent, "_tool_interrupt_reason", None)
         )
     else:
@@ -1551,7 +1553,7 @@ def build_turn_context(
     persist_user_message_uid: Optional[str]=None, turn_author: Optional[dict[str, Any]]=None,
     restore_or_build_system_prompt,
     install_safe_stdio, sanitize_surrogates, summarize_user_message_for_log, set_session_context,
-    set_current_write_origin, ra,
+    set_current_write_origin,
     title_user_message: Optional[str]=None,
 ) -> TurnContext:
     """Run the once-per-turn setup and return the loop's input context.
@@ -1752,7 +1754,7 @@ def build_turn_context(
         agent, messages, current_turn_user_idx, plugin_user_context, spoken_reply_note, turn_start_session_id
     )
 
-    _bind_interrupt_scope(agent, ra)
+    _bind_interrupt_scope(agent)
     # A vetoed prompt never leaves the host: no external-memory prefetch, no titling call.
     ext_prefetch_cache = "" if plugin_block_message else _memory_turn_start_and_prefetch(
         agent, original_user_message, turn_author, previous_user_message)
@@ -1909,11 +1911,11 @@ def build_api_messages(
     # calls/results) are live and must never be rewritten between iterations. The
     # expiry clock is the turn's admission time, frozen in _reset_per_turn_agent_state.
     # Without an anchor (compaction found no surviving user row) there is no provable
-    # persisted prefix, so nothing is canonicalized. The clock is stamped once per turn in
-    # _reset_per_turn_agent_state; a caller that skipped the prologue fails loudly here
-    # rather than silently un-freezing it.
-    turn_now = agent._current_turn_timestamp
+    # persisted prefix, so nothing is canonicalized and the clock is not read. The clock is
+    # stamped once per turn in _reset_per_turn_agent_state; a caller that skipped the prologue
+    # but names a prefix fails loudly here rather than silently un-freezing it.
     split = current_turn_user_idx if has_current else 0
+    turn_now = agent._current_turn_timestamp if split else None
     canonical_messages = memory_context.canonical_request_rows(messages, split, turn_now)
     # Disambiguate folded calls sharing a provider ID via distinct durable occurrence UIDs
     # BEFORE PERSISTENCE_ONLY_MESSAGE_FIELDS strips TOOL_CALL_UIDS / TOOL_CALL_UID below.
@@ -1939,15 +1941,8 @@ def build_api_messages(
     replay_for_agent(agent, api_messages)
     replay_newest_clips(agent, api_messages)  # and the newest message's audio files and videos
 
-    # Reuse route-scoped image shrinks from an earlier 413/400 recovery on this agent so later
-    # tool iterations and replayed turns keep a stable prompt-cache prefix without re-rejecting.
-    from agent.compaction.media import apply_cached_image_shrinks
-    apply_cached_image_shrinks(agent, api_messages)
-
-    # A provider-rejected Anthropic signature is suppressed outside canonical history and
-    # survives fresh request construction / process resume via session model_config.
-    from agent.anthropic_thinking_replay import apply_rejected_thinking_suppression
-    apply_rejected_thinking_suppression(agent, api_messages)
+    # Route-scoped image shrinks and rejected-thinking suppression run in the closing passes
+    # (turn_request_assembly.project_wire_messages), after the last request-replacement hook.
 
     # Final system message = cached prompt + ephemeral additions (API-time only).
     # Plugin/recall context goes into the user message, never the system prompt: the

@@ -29,7 +29,7 @@ export function ReasoningMenuPanel(props: ModelMenuHostProps) {
   const portal = usePortalShell()
   const view = useSessionView()
   const currentModel = useStore(view.$model)
-  const { controller, defaultEffort, modelOptions } = useModelMenuController(props)
+  const { controller, defaultEffort, modelOptions, profileEffort } = useModelMenuController(props)
   const { model, provider } = controller.current
   const caps = currentModelCapabilities(modelOptions.data, provider, model)
 
@@ -84,6 +84,7 @@ export function ReasoningMenuPanel(props: ModelMenuHostProps) {
         onSelectModel={nextModel => controller.select(nextModel, provider)}
         onSetOptions={patch => controller.setOptions(patch, row)}
         persistentSupported={persistentReasoningOffered(providerRow?.capabilities, liveModel)}
+        profileEffort={profileEffort}
         provider={provider}
         reasoning={caps?.reasoning ?? true}
         serviceTier={controller.current.serviceTier}

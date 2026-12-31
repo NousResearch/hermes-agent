@@ -697,6 +697,21 @@ describe('the remote branch of the native helpers', () => {
     await tickets.close()
     await expect(tickets.mint('native-http')).rejects.toThrow(/^Gateway ticket channel/)
   })
+
+  test.each([[0, 'a request caught by the idle end is asked again'], [255, 'a dropped link is not']])(
+    'a ticket command that ends with %i under a request: %s',
+    async code => {
+      const ssh = fakeSsh(() => '', 'gw-1')
+      const child: any = Object.assign(new EventEmitter(), { stdout: new PassThrough(), kill: vi.fn() })
+      child.stdin = Object.assign(new EventEmitter(), { end: vi.fn(), write: () => child.emit('close', code) })
+      ssh.openLines.mockImplementationOnce(() => createChildLineStream(child))
+      const minted = createSshGatewayTickets(ssh, 'hermes', remote).mint('native-http').catch(error => error)
+      child.stdout.write(`${JSON.stringify({ type: 'hello', protocol: 1, endpoint: ENDPOINT })}\n`)
+      expect(await minted).toEqual(
+        code === 0 ? 'tk-native-http-own' : expect.objectContaining({ kind: 'line-channel-closed' })
+      )
+    }
+  )
 })
 
 describe('detach-only lifecycle', () => {
@@ -787,6 +802,28 @@ describe('discarding a dead transport', () => {
     await discardDeadSshState(states, 'box', scope => order.push(`keepalive ${scope}`))
     expect(order).toEqual(['close', 'keepalive box'])
     expect(states.size).toBe(0)
+  })
+
+  test('does not stop keepalive or delete a replacement entry installed while close() is in flight', async () => {
+    let finishClose: () => void = () => undefined
+    const stale = { ssh: { close: () => new Promise<void>(resolve => { finishClose = resolve }) } }
+    const replacementClose = vi.fn(async () => undefined)
+    const replacement = { ssh: { close: replacementClose } }
+    const stopKeepalive = vi.fn()
+    const states = new Map<string, any>([['box', stale]])
+
+    const pending = discardDeadSshState(states, 'box', stopKeepalive, stale)
+    states.set('box', replacement)
+    finishClose()
+    await pending
+
+    expect(states.get('box')).toBe(replacement)
+    expect(stopKeepalive).not.toHaveBeenCalled()
+
+    // Calling discard again with the stale reference is a complete no-op.
+    await discardDeadSshState(states, 'box', stopKeepalive, stale)
+    expect(replacementClose).not.toHaveBeenCalled()
+    expect(states.get('box')).toBe(replacement)
   })
 })
 

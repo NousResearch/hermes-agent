@@ -67,6 +67,7 @@ import {
   savedPluginChoice,
   savePluginChoice
 } from './plugins-store'
+import { hasDraft, untilNoDraft } from './refresh-plugin-pages'
 import { staticPluginId } from './static-plugin-id'
 
 interface LoadOptions {
@@ -878,6 +879,8 @@ interface DiskPlugin {
   root: DiskRoot
   /** A saved choice is what keeps it off, rather than the default. */
   switchedOff?: boolean
+  /** The marker its loaded copy came with: a new copy has another one. */
+  marker?: null | string
   /** Passes in a row that could not tell what the folder is. */
   unsettled?: number
   /** The user turned it on and no load has succeeded yet. */
@@ -1262,8 +1265,9 @@ async function importDiskPlugin(
 
 /** Load one disk plugin, or list it as off without importing it. Returns false when the entry file could not
  *  be read (vanished mid-read) so the caller can reconcile/unload the registration instead of retaining a
- *  live ghost for a missing entry. */
-async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
+ *  live ghost for a missing entry. *unasked*: nobody here asked for it now, so an installed package's page stays
+ *  until this window has no draft. Whoever saves a file of their own sees it at once. */
+async function loadDiskPlugin(entry: DiskPlugin, unasked = false): Promise<boolean> {
   const pending = Symbol(entry.origin)
   entry.pending = pending
   const current = () => disk.get(entry.file) === entry && entry.pending === pending
@@ -1281,7 +1285,7 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
     return deferDiskPlugin(entry, { marker, problem, source }, Boolean(entry.wanted))
   }
 
-  Object.assign(entry, identity)
+  Object.assign(entry, identity, { marker })
   entry.declaredId = declared
 
   const turnOn = requested(entry, source, first)
@@ -1328,9 +1332,16 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
 
   let replaced = false
 
-  const confirm = async () => {
+  const confirm = async (): Promise<boolean> => {
     const now = current() ? await readDiskFolder(entry) : null
     replaced = Boolean(now) && (now?.source !== source || now?.marker !== marker)
+
+    // The last look before the old page goes: they may have begun to type while the new one was read.
+    if (unasked && current() && !replaced && entry.packageName && !entry.sourceFile && hasDraft()) {
+      await untilNoDraft()
+
+      return confirm()
+    }
 
     return current() && !replaced
   }
@@ -1434,10 +1445,18 @@ async function watchDiskPluginSource(desktop: NonNullable<Window['hermesDesktop'
   }
 }
 
-/** A linked source changed: copy it over the app-root half (Electron's
- *  reconcile — the one writer of that folder), then reload every copy that
- *  pass replaced and re-bind its watch, which the folder swap orphaned. */
-async function resyncLinkedDiskPlugins(): Promise<void> {
+/** Whether a package's folder holds another copy than the one loaded from it. */
+async function hasNewCopy(desktop: NonNullable<Window['hermesDesktop']>, record: DiskPlugin): Promise<boolean> {
+  const marker = (await readFolderFiles(desktop, record.dir, [PACKAGE_MARKER]))?.[0]
+
+  return typeof marker === 'string' && marker !== record.marker
+}
+
+/** A package's half changed (a linked source was saved, or an update replaced it): copy it over the app-root
+ *  half (Electron's reconcile — the one writer of that folder), then reload every copy that is not the one
+ *  running here and re-bind its watch, which the folder swap orphaned. The marker tells a copy another window
+ *  made. Every other plugin keeps running untouched. */
+export async function resyncDiskPlugins(): Promise<void> {
   const desktop = window.hermesDesktop
 
   if (!desktop?.reconcileDesktopPlugins) {
@@ -1447,11 +1466,11 @@ async function resyncLinkedDiskPlugins(): Promise<void> {
   const touched = new Set((await desktop.reconcileDesktopPlugins().catch(() => [])) ?? [])
 
   for (const record of disk.values()) {
-    if (!touched.has(parentDir(record.file))) {
+    if (!record.unsettled && !touched.has(parentDir(record.file)) && !(await hasNewCopy(desktop, record))) {
       continue
     }
 
-    if (await loadDiskPlugin(record)) {
+    if (await loadDiskPlugin(record, true)) {
       await watchDiskPluginFile(desktop, record)
     } else {
       void scanDiskPlugins()
@@ -1850,13 +1869,13 @@ export function watchRuntimePlugins(): void {
 
     for (const record of disk.values()) {
       if (record.sourceWatchId === id) {
-        void resyncLinkedDiskPlugins()
+        void resyncDiskPlugins()
 
         return
       }
 
       if (record.watchId === id) {
-        void loadDiskPlugin(record).then(readable => {
+        void loadDiskPlugin(record, true).then(readable => {
           if (!readable) {
             void scanDiskPlugins()
           }

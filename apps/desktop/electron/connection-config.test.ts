@@ -702,6 +702,160 @@ test('pathForRegistryBackendRequest uses the resolved registry backend scope', (
   )
 })
 
+test('an isolated SSH backend names its profile on pending-memory review routes', () => {
+  // A private `serve --isolated` runs as one profile, but a host with several
+  // profiles still activates multi-profile hosting at boot: these handlers
+  // refuse an unnamed profile there, so the request must carry the remote name.
+  const ssh = (remoteProfile = '') => ({ mode: 'remote', remoteKind: 'ssh', remoteProfile })
+
+  assert.equal(
+    pathForRegistryBackendRequest('/api/memory/pending', 'mara', ssh('default')),
+    '/api/memory/pending?profile=default'
+  )
+  assert.equal(
+    pathForRegistryBackendRequest('/api/memory/pending', 'research', ssh()),
+    '/api/memory/pending?profile=research'
+  )
+  assert.equal(
+    pathForRegistryBackendRequest('/api/memory/pending/2d143d90/approve', 'mara', ssh('default'), 'POST'),
+    '/api/memory/pending/2d143d90/approve?profile=default'
+  )
+  assert.equal(
+    pathForRegistryBackendRequest('/api/memory/pending/2d143d90/approve', 'research', ssh(), 'POST'),
+    '/api/memory/pending/2d143d90/approve?profile=research'
+  )
+  assert.equal(
+    pathForRegistryBackendRequest('/api/memory/pending/all/discard', 'mara', ssh('default'), 'POST'),
+    '/api/memory/pending/all/discard?profile=default'
+  )
+  assert.equal(
+    pathForRegistryBackendRequest('/api/memory/pending/all/discard', 'research', ssh(), 'POST'),
+    '/api/memory/pending/all/discard?profile=research'
+  )
+
+  // An alias already on the path is translated to the remote name, not doubled.
+  assert.equal(
+    pathForRegistryBackendRequest('/api/memory/pending/2d143d90/approve?profile=mara', 'mara', ssh('default'), 'POST'),
+    '/api/memory/pending/2d143d90/approve?profile=default'
+  )
+
+  // Another route under the same server guard.
+  assert.equal(
+    pathForRegistryBackendRequest('/api/memory/reset', 'research', ssh(), 'POST'),
+    '/api/memory/reset?profile=research'
+  )
+})
+
+test('a reused primary SSH backend scopes pending memory to its live ssh profile', () => {
+  // reuseMatchingPrimarySshBackend returns the booted primary unchanged: its
+  // alias is only on the nested ssh block, never a top-level remoteProfile.
+  const primary = { mode: 'remote', remoteKind: 'ssh', ssh: { remoteProfile: 'research' } }
+
+  assert.equal(
+    pathForRegistryBackendRequest('/api/memory/pending', 'default', primary, 'GET'),
+    '/api/memory/pending?profile=research'
+  )
+  assert.equal(
+    pathForRegistryBackendRequest('/api/memory/pending/2d143d90/approve', 'default', primary, 'POST'),
+    '/api/memory/pending/2d143d90/approve?profile=research'
+  )
+  assert.equal(
+    pathForRegistryBackendRequest('/api/memory/reset', 'default', primary, 'POST'),
+    '/api/memory/reset?profile=research'
+  )
+})
+
+test('an SSH backend with no request profile names the descriptor label or default', () => {
+  const ssh = { mode: 'remote', remoteKind: 'ssh' }
+
+  assert.equal(
+    pathForRegistryBackendRequest('/api/memory/pending', undefined, ssh, 'GET'),
+    '/api/memory/pending?profile=default'
+  )
+  assert.equal(
+    pathForRegistryBackendRequest('/api/memory/pending', null, ssh, 'GET'),
+    '/api/memory/pending?profile=default'
+  )
+  assert.equal(
+    pathForRegistryBackendRequest('/api/memory/pending', null, { ...ssh, profile: 'research' }, 'GET'),
+    '/api/memory/pending?profile=research'
+  )
+})
+
+test('an isolated SSH backend scopes every query-guarded destructive route', () => {
+  const ssh = { mode: 'remote', remoteKind: 'ssh' }
+  const routes: ReadonlyArray<readonly [string, string]> = [
+    ['POST', '/api/memory/pending/2d143d90/discard'],
+    ['POST', '/api/memory/pending/all/approve'],
+    ['POST', '/api/curator/run'],
+    ['DELETE', '/api/webhooks/daily-digest'],
+    ['POST', '/api/webapp-access/start'],
+    ['POST', '/api/webapp-access/stop'],
+    ['POST', '/api/webapp-access/restart'],
+    ['DELETE', '/api/providers/oauth/claude/accounts/work'],
+    ['POST', '/api/ops/transfer/chunk'],
+    ['POST', '/api/ops/transfer/restore'],
+    ['POST', '/api/ops/transfer/profiles'],
+    ['POST', '/api/ops/transfer/profiles/undo'],
+    ['POST', '/api/ops/import'],
+    ['POST', '/api/ops/import-upload'],
+    ['POST', '/api/ops/hooks'],
+    ['POST', '/api/ops/checkpoints/prune'],
+    ['DELETE', '/api/ops/hooks'],
+    ['DELETE', '/api/credentials/pool/openai/0'],
+    ['DELETE', '/api/sessions/empty'],
+    ['POST', '/api/skills/hub/review'],
+    ['POST', '/api/skills/hub/confirm'],
+    ['POST', '/api/skills/hub/install'],
+    ['POST', '/api/skills/hub/uninstall'],
+    ['POST', '/api/skills/hub/update']
+  ]
+
+  for (const [method, path] of routes) {
+    assert.equal(pathForRegistryBackendRequest(path, 'research', ssh, method), `${path}?profile=research`, path)
+  }
+
+  // Body-only guarded routes keep their existing path: a query profile cannot scope them.
+  assert.equal(
+    pathForRegistryBackendRequest('/api/sessions/bulk-delete', 'research', ssh, 'POST'),
+    '/api/sessions/bulk-delete'
+  )
+})
+
+test('a v1 per-profile SSH override names its remote profile on guarded routes', () => {
+  const sshOverride = {
+    globalRemote: false,
+    profileRemoteOverride: true,
+    profileSshOverride: true,
+    requestMethod: 'POST'
+  }
+
+  assert.equal(
+    pathWithGlobalRemoteProfile('/api/memory/pending/2d143d90/approve', 'mara', { ...sshOverride, backendProfile: 'default' }),
+    '/api/memory/pending/2d143d90/approve?profile=default'
+  )
+  assert.equal(
+    pathWithGlobalRemoteProfile('/api/memory/pending/all/discard', 'research', sshOverride),
+    '/api/memory/pending/all/discard?profile=research'
+  )
+
+  // No request profile still names the serve's own profile.
+  assert.equal(
+    pathWithGlobalRemoteProfile('/api/memory/reset', '', sshOverride),
+    '/api/memory/reset?profile=default'
+  )
+
+  // A URL/cloud override (or a plugin launcher) is not SSH and keeps the old path.
+  assert.equal(
+    pathWithGlobalRemoteProfile('/api/memory/pending', 'research', {
+      globalRemote: false,
+      profileRemoteOverride: true,
+      requestMethod: 'GET'
+    }),
+    '/api/memory/pending'
+  )
+})
+
 test('a file request naming a chat names its profile on that profile\'s URL override only (#174620)', () => {
   const chatFile = '/api/fs/read-data-url?path=%2Fworkspace%2Fa.png&session_id=s1'
   const override = { mode: 'remote', remoteKind: 'url', source: 'profile' }

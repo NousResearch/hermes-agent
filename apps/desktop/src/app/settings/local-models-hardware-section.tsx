@@ -5,6 +5,7 @@ import { Cpu, Monitor, Package, Zap } from '@/lib/icons'
 import type { LocalHardware } from '@/types/hermes'
 
 import { gbLabel } from './local-model-download-progress'
+import { useOtherMachine, useScopedLocalModelsOwner } from './local-models-owner'
 import { LocalModelsSectionFrame } from './local-models-section'
 import { Pill } from './primitives'
 
@@ -15,9 +16,10 @@ export interface LocalModelsHardwareSectionProps {
 export function LocalModelsHardwareSection({ hardware }: LocalModelsHardwareSectionProps): ReactElement {
   const { t } = useI18n()
   const copy = t.settings.localModels
+  const machine = useOtherMachine(useScopedLocalModelsOwner().connectionId)
 
   return (
-    <LocalModelsSectionFrame icon={Monitor} title={copy.hardwareTitle}>
+    <LocalModelsSectionFrame icon={Monitor} title={machine ? copy.hardwareTitleOn(machine) : copy.hardwareTitle}>
       {hardware ? (
         <div className="flex flex-wrap items-center gap-x-5 gap-y-1 py-1 global-settings-card-body text-[length:var(--conversation-caption-font-size)] text-muted-foreground">
           {hardware.gpu_name && (

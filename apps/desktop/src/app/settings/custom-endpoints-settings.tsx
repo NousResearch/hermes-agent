@@ -29,7 +29,7 @@ import type {
 
 import { ComboboxInput } from './combobox-input'
 import { EmptyState, Pill, SectionHeading, SettingsContent, SettingsSkeleton } from './primitives'
-import { SettingsProfileScope, useSettingsRequestScope } from './profile-scope'
+import { SettingsProfileScope, useCredentialScope } from './profile-scope'
 import { SettingsCard, SettingsGroup, SettingsOverview } from './settings-card'
 
 interface CustomEndpointsSettingsProps {
@@ -379,7 +379,7 @@ export function CustomEndpointsSettings({
   // not whichever Bot is active in the left rail. Undefined follows the
   // active profile (request-shaped — never pass null, which retargets primary).
   const requestedProfile = useStore($settingsRequestProfile)
-  const scopeProfile = useSettingsRequestScope(requestedProfile)
+  const scopeProfile = useCredentialScope(requestedProfile)
   const mounted = useRef(false)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -661,6 +661,7 @@ export function CustomEndpointsSettings({
 
   return (
     <SettingsContent>
+      {header}
       <SettingsProfileScope className="mb-5" />
       <div className="space-y-6">
         <section>

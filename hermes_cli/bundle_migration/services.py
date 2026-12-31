@@ -222,13 +222,23 @@ _WIN_TASK_ABSENT_HINTS = (
 )
 
 
+def _system_tool(name: str) -> str | None:
+    """``executable=`` for *name*: its System32 copy, or None (run it by name) on a partly updated
+    install without the resolver."""
+    try:
+        from hermes_platform.resolver.windows_system import system_tool
+    except ImportError:
+        return None
+    return system_tool(name)
+
+
 def _windows_task_absent_via_csv(task_name: str) -> bool | None:
     """Locale-independently check whether *task_name* is absent from ``schtasks /Query /FO CSV /NH``."""
     from hermes_cli.gateway_windows import _decode_schtasks_output
 
     try:
         proc = subprocess.run(
-            ["schtasks.exe", "/Query", "/FO", "CSV", "/NH"],
+            ["schtasks.exe", "/Query", "/FO", "CSV", "/NH"], executable=_system_tool("schtasks"),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=10.0,
@@ -252,7 +262,7 @@ def _query_windows_task_xml(task_name: str) -> tuple[str | None, bool]:
 
     try:
         proc = subprocess.run(
-            ["schtasks.exe", "/Query", "/TN", task_name, "/XML"],
+            ["schtasks.exe", "/Query", "/TN", task_name, "/XML"], executable=_system_tool("schtasks"),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=10.0,

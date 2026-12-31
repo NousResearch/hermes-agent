@@ -15,6 +15,7 @@ _session_profile_runtime_scope: Any
 _session_db: Any
 _persistence_for: Any
 _launch_home: Any
+_session_profile_record: Any
 logger: Any
 
 
@@ -50,6 +51,13 @@ def _notif_lineage_tip(persistence, evt_key: str) -> str | None:
     answer is confirmed with ``lineage.tip``, which raises."""
     tip = persistence.lineage.resolve_resume_target(evt_key) or evt_key
     return None if tip == evt_key and persistence.lineage.tip(evt_key) != evt_key else tip
+
+
+def _notif_from_this_profile(session: dict, evt: dict) -> bool:
+    """Whether ``session``'s profile started the process ``evt`` is about: an API client names its session, so two
+    profiles can hold the same key. True for an event that records no profile."""
+    from terminal_backends.process_owner import same_profile
+    return same_profile(str(evt.get("owner_home") or ""), _session_profile_record(session))
 
 
 def _notif_store_key(session: dict) -> str:
@@ -135,6 +143,8 @@ def _notification_event_belongs_elsewhere(sid: str, session: dict, evt: dict, *,
     evt_key = str(evt.get("session_key") or "")
     if not evt_key:
         return False
+    if not _notif_from_this_profile(session, evt):
+        return _notif_other_profile_session_owns(sid, session, evt, resolve=resolve)
     current_keys = _notif_current_keys(sid, session)
     # Compression can rotate AIAgent.session_id while the detached child is still running: map the event's original
     # key to its continuation tip so it reaches the live session instead of becoming an orphan any poller may consume.
@@ -195,7 +205,7 @@ def _session_owns_notification_event(sid: str, session: dict, evt: dict, *, reso
     if str(evt.get("origin_ui_session_id") or "") == str(sid or ""):
         return True
     evt_key = str(evt.get("session_key") or "")
-    if not evt_key:
+    if not evt_key or not _notif_from_this_profile(session, evt):
         return False
     current_keys = _notif_current_keys(sid, session)
     if evt_key in current_keys and not _notif_shares_store(session):
@@ -349,8 +359,9 @@ def _notif_claim_turn(session: dict) -> bool:
         if not admitted or session.get("running") or session.get("_turn_cancel_requested"):
             return False
         session["running"] = True
-        # This claim's identity (the Stop cancels it); every release pops it.
-        session["_turn_claim"] = InterruptScope()  # ty: ignore[unresolved-reference]  # server globals
+        # This claim's identity (the Stop cancels it); every release pops it. A synthesized turn: it owns none of
+        # the one-shots the user armed for their own next prompt.
+        session["_turn_claim"] = TurnClaim()  # ty: ignore[unresolved-reference]  # server globals
         return True
 
 
@@ -429,6 +440,8 @@ def _notif_slash_loop_tick(rid: str, sid: str, session: dict, mgr, wakeup: str) 
     tick completes immediately — unless the command resolves to a prompt (skill command etc.), which runs as a normal
     turn whose post-turn hook completes the tick."""
     _notif_release_turn(session)
+    with session["history_lock"]:
+        user_one_shots = TurnClaim.one_shot_marks(session)  # ty: ignore[unresolved-reference]  # server globals
     try:
         parts = wakeup.lstrip()[1:].split(None, 1)
         resp = _methods["command.dispatch"](
@@ -441,8 +454,13 @@ def _notif_slash_loop_tick(rid: str, sid: str, session: dict, mgr, wakeup: str) 
                 mgr.abandon_tick()
                 _publish_session_control_snapshot(sid, session)  # back to the countdown, not "running now"
                 return
+            with session["history_lock"]:
+                claim = session["_turn_claim"]
+                claim.loop_tick = mgr  # settled with the turn if it never starts
+                claim.own_one_shots(session, armed_before=user_one_shots)  # the command's own override, if any
             # Releases the claim on failure: the swallow below would otherwise leave the session busy for good.
-            _notif_submit(rid, sid, session, payload["message"], "loop wakeup send failed")
+            if not _notif_submit(rid, sid, session, payload["message"], "loop wakeup send failed"):
+                _notif_abandon_loop_tick(sid, session, mgr)  # refused or stopped: no reply answers the tick
             return
     except Exception:
         pass
@@ -554,7 +572,7 @@ def _session_owns_pending_process_notification(session: dict) -> bool:
         return False
     from terminal_backends.process_registry import process_registry
     from agent.completion_notices.awaiting import awaits_notification
-    return awaits_notification(process_registry, _session_process_owners(session))
+    return awaits_notification(process_registry, _session_process_owners(session), _session_profile_record(session))
 
 
 def _session_process_owners(session: dict) -> set:
@@ -588,6 +606,7 @@ def _maybe_fire_tui_loop_tick(sid: str, session: dict) -> None:
         if wakeup.lstrip().startswith("/"):
             _notif_slash_loop_tick(rid, sid, session, mgr, wakeup)
         else:
+            session["_turn_claim"].loop_tick = mgr  # a turn stopped before its body runs abandons the tick (_settle_unstarted_turn)
             _emit("message.start", sid)
             if not _run_prompt_submit(rid, sid, session, wakeup):
                 # Refused at admission (another surface owns the chat): no turn will settle this tick. Admission

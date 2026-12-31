@@ -43,8 +43,9 @@ def _real_budget(forks, monkeypatch):
     """The scripted fork, but with the budget build_cache_parity_fork really computes."""
     built = background_review.build_cache_parity_fork
 
-    def _build(parent, task_cfg, *, max_iterations, write_origin):
-        fork, rt, routed = built(parent, task_cfg, max_iterations=max_iterations, write_origin=write_origin)
+    def _build(parent, task_cfg, *, max_iterations, write_origin, cache_fork_tag=None):
+        fork, rt, routed = built(parent, task_cfg, max_iterations=max_iterations, write_origin=write_origin,
+                                 cache_fork_tag=cache_fork_tag)
         fork._review_input_token_budget = background_review._review_input_token_budget(task_cfg, fork)
         return fork, rt, routed
 

@@ -99,6 +99,16 @@ def has_clipboard_image() -> bool:
 
 # ── Text write (native tools, mirrors ui-tui/src/lib/clipboard.ts) ──────
 
+def _windows_powershell() -> str:
+    """Windows' own PowerShell, or its bare name on a partly updated install without the resolver."""
+    try:
+        from hermes_platform.resolver.windows_system import system_tool
+    except ImportError:
+        return "powershell"
+    # The subfolder is spelled out: a process started before an update may hold a resolver that only joins names.
+    return system_tool(r"WindowsPowerShell\v1.0\powershell.exe")
+
+
 def _write_clipboard_commands(data: bytes) -> list:
     """(argv, run_kwargs) candidates for writing *data*, in platform fallback order."""
     # PowerShell decodes piped stdin with the system ANSI code page (e.g. CP936), not UTF-8, so
@@ -108,11 +118,12 @@ def _write_clipboard_commands(data: bytes) -> list:
     ps_argv = [*_PS_FLAGS, "-Command", "Set-Clipboard -Value ([System.Text.Encoding]::UTF8"
                f".GetString([System.Convert]::FromBase64String('{b64}')))"]
     ps_kw, pipe = {"stdin": subprocess.DEVNULL}, {"input": data}
-    linux = sys.platform not in ("darwin", "win32")
+    if sys.platform == "win32":
+        return [([_windows_powershell(), *ps_argv], ps_kw)]
+    linux = sys.platform != "darwin"
     return [(argv, kw) for enabled, argv, kw in (
         (sys.platform == "darwin", ["pbcopy"], pipe),
-        (sys.platform == "win32", ["powershell", *ps_argv], ps_kw),
-        (linux and _is_wsl(), ["powershell.exe", *ps_argv], ps_kw),
+        (linux and _is_wsl(), ["powershell.exe", *ps_argv], ps_kw),  # windows-footgun: ok — WSL interop; Linux exec never searches the cwd
         (linux and os.environ.get("WAYLAND_DISPLAY"), ["wl-copy", "--type", "text/plain"], pipe),
         (linux, ["xclip", "-selection", "clipboard", "-in"], pipe),
         (linux, ["xsel", "--clipboard", "--input"], pipe),
@@ -306,7 +317,7 @@ def _get_ps_exe() -> str | None:
     optional) — cached per process; None when neither runs."""
     global _ps_exe
     if _ps_exe is False:
-        _ps_exe = next((name for name in ("powershell", "pwsh") if _probe(
+        _ps_exe = next((name for name in (_windows_powershell(), "pwsh") if _probe(
             [name, *_PS_FLAGS, "-Command", "echo ok"], 5,
             lambda r: r.returncode == 0 and "ok" in r.stdout)), None)
     return _ps_exe if isinstance(_ps_exe, str) else None

@@ -1,6 +1,6 @@
 """Live words for an STT provider with no live wire: re-transcribe the growing utterance.
 
-A provider without a streaming socket (local faster-whisper, a ``local_command``, batch-only cloud
+A provider without a streaming socket (the local model, a ``local_command``, batch-only cloud
 APIs) still gets words on screen while the user speaks: :class:`RetranscribeSession` buffers the
 utterance and, at most every ``PREVIEW_INTERVAL_S``, transcribes everything heard so far with the
 configured batch provider and reports it as a partial. The partials are display-only:
@@ -11,7 +11,7 @@ Runs are serialized on the session's worker (one in flight; the next one takes t
 a run that finishes after cancel is dropped, and past ``PREVIEW_MAX_AUDIO_S`` the preview stops
 refreshing and keeps no more audio (each run re-reads the whole utterance, so a long take would grow
 quadratically). The provider is the one checked when the preview opened: before each run the gate
-is re-read, and a profile now routing to another provider (a paid API in place of local Whisper)
+is re-read, and a profile now routing to another provider (a paid API in place of the local model)
 ends the preview instead of re-billing the audio. A run transcribes with the provider and config
 its gate check admitted, never a second read a switch could land in between.
 Nothing is sent before the take holds speech (Whisper reads silence as "You" / "Thank you"), and a
@@ -214,7 +214,9 @@ def open_preview_session(on_partial: Optional[PartialCallback] = None,
     def transcribe(path: str) -> dict[str, Any]:
         # The session runs this right after a passing still_allowed() on the same worker: transcribe
         # with what that check admitted, not a fresh read a provider switch could land in between.
-        return tt.transcribe_audio(path, source="live_preview", route=(provider, checked[0]))
+        # A partial never downloads a model: a guess from the first words may name the wrong language.
+        with tt.tinyasr.downloads_off():
+            return tt.transcribe_audio(path, source="live_preview", route=(provider, checked[0]))
 
     session = RetranscribeSession(provider, on_partial, transcribe=transcribe, still_allowed=still_allowed)
     session.start()

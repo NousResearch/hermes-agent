@@ -428,9 +428,15 @@ _DENY_KEY_RE = re.compile(r"""(?<![\w-])["']?(?:deny|tools)["']?\s*:""")
 
 def _deny_rules_unverifiable(config) -> bool:
     """True when *config* (one loader result) cannot vouch for the operator's ``approvals.deny`` /
-    ``approvals.tools`` rules: the loader served defaults for a config.yaml it could not read or parse (no
-    last-known-good) whose text may declare rules. Those rules are documented as never bypassable,
-    so a lost list must not read as an empty one. A file that cannot declare rules stays usable;
+    ``approvals.tools`` rules. Those rules are documented as never bypassable, so a lost list must
+    not read as an empty one."""
+    return setting_unverifiable(config, _DENY_KEY_RE)
+
+
+def setting_unverifiable(config, declared: re.Pattern[str]) -> bool:
+    """True when *config* (one loader result) cannot say whether the operator set what *declared* matches
+    in raw YAML: the loader served defaults for a config.yaml it could not read or parse (no
+    last-known-good) whose text may declare it. A file that cannot declare it stays usable;
     one that cannot be read at all (EACCES, EIO), or a non-file backend, cannot be ruled out."""
     if not (isinstance(config, FailedConfigRead) and config.fallback == "defaults"):
         return False
@@ -441,8 +447,8 @@ def _deny_rules_unverifiable(config) -> bool:
     except OSError:
         return True
     # NULs: UTF-16/32 (Windows PowerShell 5.1 ``>`` / ``Out-File`` writes UTF-16) or binary bytes, which the
-    # loader cannot decode either and whose text hides a ``deny`` key from the regex.
-    return "\x00" in text or _DENY_KEY_RE.search(text) is not None
+    # loader cannot decode either and whose text hides the key from the regex.
+    return "\x00" in text or declared.search(text) is not None
 
 
 def asks_in_local_turns(tool: str) -> bool:

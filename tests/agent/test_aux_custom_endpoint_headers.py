@@ -44,3 +44,18 @@ def test_an_entry_authorization_in_any_case_is_the_only_one_sent(monkeypatch):
     assert client is not None
     headers = client._build_headers(FinalRequestOptions(method='post', url='/chat/completions'))
     assert headers.get_list('authorization') == ['Bearer gw-TEST']
+
+
+def test_a_lowercase_user_agent_is_the_only_one_on_the_wire(monkeypatch):
+    """A configured ``user-agent`` replaces the SDK's own; a WAF that blocks the SDK's value saw both."""
+    from openai._models import FinalRequestOptions
+    monkeypatch.delenv('OPENAI_API_KEY', raising=False)
+    config = {'model': {}, 'custom_providers': [{'name': 'routed', 'base_url': 'https://gw.example.com/v1',
+                                                 'extra_headers': {'user-agent': 'CorpWAF/1.0'}}]}
+    with patch('hermes_cli.config.load_config', return_value=config), \
+         patch('hermes_cli.config.load_config_readonly', return_value=config):
+        client, _ = ac.resolve_provider_client('custom', model='m', explicit_base_url='https://gw.example.com/v1',
+                                               explicit_api_key='sk-TEST')
+    assert client is not None
+    headers = client._build_headers(FinalRequestOptions(method='post', url='/chat/completions'))
+    assert headers.get_list('user-agent') == ['CorpWAF/1.0']

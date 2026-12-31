@@ -37,7 +37,7 @@ def test_follow_up_frame_and_next_input_stay_on_the_input_window(monkeypatch, re
 
 
 def test_failed_window_listing_keeps_the_frame_on_the_bound_window(monkeypatch):
-    monkeypatch.setattr(tool, "_capture_after_mode", lambda: "ax")
+    monkeypatch.setattr(tool, "_capture_after_mode", lambda action=None: "ax")
     backend, captured = CuaDriverBackend(), []
     backend._session = MagicMock()
 

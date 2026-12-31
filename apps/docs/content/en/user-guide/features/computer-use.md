@@ -27,7 +27,7 @@ input stack under the hood:
 |---|---|---|
 | macOS | AX (private SkyLight SPIs) | `SLPSPostEventRecordTo` — pid-scoped, no cursor warp |
 | Windows | UIAutomation | `SendInput` + `PostMessage` — no focus steal |
-| Linux | AT-SPI (X11 + Wayland) | XTest (X11) / virtual-keyboard (Wayland) |
+| Linux | AT-SPI (X11 + Wayland) | XTest (X11) / libei with KWin target-window gating (KDE Wayland) |
 
 The result is the same on every platform: the agent can read the
 accessibility tree of any visible window AND post synthesized events
@@ -220,7 +220,7 @@ platform-appropriate prereqs:
 |---|---|
 | **macOS** | System Settings → Privacy & Security → **Accessibility** + **Screen & System Audio Recording** (named **Screen Recording** on macOS 14 and earlier). Grant the identity named by `hermes computer-use doctor` (CuaDriver, `com.trycua.driver`, in every permission mode — the driver daemon always launches through `CuaDriver.app`). |
 | **Windows** | None at install time. If you're driving over SSH (not RDP / console), you need the autostart pattern — see [cua.ai/docs/how-to-guides/driver/windows-ssh](https://cua.ai/docs/how-to-guides/driver/windows-ssh) for the Session 0 ↔ Session 1+ proxy. |
-| **Linux** | A reachable display server: `DISPLAY` set for X11, or `XDG_SESSION_TYPE=wayland`. Wayland sessions need an XWayland bridge for capture. AT-SPI must be on (default on GNOME/KDE/Xfce). |
+| **Linux** | A reachable display server: `DISPLAY` set for X11, or `XDG_SESSION_TYPE=wayland`. The experimental native Wayland backend is opt-in: set `CUA_DRIVER_RS_ENABLE_WAYLAND=1` for native Wayland windows; without it the driver falls back to X11-only (XWayland windows only). On KDE, verify the helper with `cua-driver kwin-capture status` (exact window capture, activation, and the input gate). Foreground input also needs a working libei connection, normally via RemoteDesktop consent. AT-SPI must be on (default on GNOME/KDE/Xfce). |
 
 In a regular chat with `computer_use` enabled, ask Hermes to use the desktop.
 If your profile excludes it, add `computer_use` to your enabled toolsets in
@@ -558,6 +558,28 @@ Screenshots are expensive. Hermes applies three client-side optimizations:
 Enabling computer use does not automatically turn on Anthropic’s server-side
 context editing. Screenshots can remain in subsequent requests until Hermes
 retires them or compresses the conversation.
+
+### Element caps and paging
+
+A capture surfaces at most 100 elements in its `elements` array (the fixed
+presentation cap); denser trees spill the full list to an `elements_file` and
+return `truncated_elements`, `elements_file` and an `elements_generation`
+token. Read the rest without re-walking the app by paging that spill cache:
+
+```json
+{"action": "capture", "page": 2}
+{"action": "capture", "element_offset": 100, "elements_generation": "<token from the previous capture>"}
+```
+
+Pages are bound to the capture that produced them: a newer capture mints a
+new `elements_generation`, and a page request carrying the old token is
+refused with `stale_elements_generation`. Two different limits exist — the
+100-element presentation cap (paged with `page` / `element_offset`) and the
+driver's accessibility-tree walk, bounded separately by
+`computer_use.ax_max_elements` (default 200, `0` = driver default). Nodes
+beyond the walk were never collected, so pagination cannot recover them;
+when the walk is capped the response carries `ax_capped` and says so — narrow
+the capture with `app=` instead.
 
 ## Limitations
 

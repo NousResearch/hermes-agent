@@ -153,6 +153,31 @@ _PROPERTIES: dict[str, Any] = {
             "If true, include a fresh capture after the action (run_steps: after the last step)."
         ),
     },
+    "page": {
+        "type": "integer",
+        "description": (
+            "For action='capture' only: read page N (1-based) of the LAST capture's element tree from its "
+            "spill cache instead of taking a new capture (page size = the 100-element presentation cap). "
+            "Pages are bound to the capture that produced them: pass `elements_generation` to be refused if "
+            "a newer capture replaced the tree. Nodes the driver's accessibility walk never collected "
+            "(computer_use.ax_max_elements) cannot be paged into view."
+        ),
+    },
+    "element_offset": {
+        "type": "integer",
+        "description": (
+            "For action='capture' only: 0-based element offset into the last capture's spilled element "
+            "tree (alternative to `page`; wins when both are given)."
+        ),
+    },
+    "elements_generation": {
+        "type": "string",
+        "description": (
+            "Optional capture-generation token from a previous capture's `elements_generation`. Page reads "
+            "(page / element_offset) are refused with code stale_elements_generation when the token no longer "
+            "matches the session's last capture — re-capture instead of paging a tree that changed."
+        ),
+    },
 }
 
 COMPUTER_USE_SCHEMA: dict[str, Any] = {

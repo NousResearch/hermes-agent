@@ -47,6 +47,8 @@ class _SlashWorker:
 
     def __init__(self, session_key: str, model: str, profile_home: str | None = None,
                  provider: str | None = None, base_url: str | None = None):
+        from tools.context import require_host_feature
+        require_host_feature("local_worker", "The slash worker")  # before its environment is built
         self._lock = threading.Lock()
         self._seq = 0
         self.stderr_tail: list[str] = []

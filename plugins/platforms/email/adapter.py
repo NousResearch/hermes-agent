@@ -75,11 +75,12 @@ _MAX_FROM_LEN = 2048
 # limit so a truncated preflight fails closed without downloading the MIME body.
 _MAX_PREAUTH_HEADER_BYTES = 64 * 1024
 _PREAUTH_FETCH = (
-    f"(BODY.PEEK[HEADER.FIELDS (FROM AUTHENTICATION-RESULTS {' '.join(h.upper() for h in _AUTOMATED_HEADERS)})]"
+    f"(BODY.PEEK[HEADER.FIELDS (FROM RECEIVED AUTHENTICATION-RESULTS {' '.join(h.upper() for h in _AUTOMATED_HEADERS)})]"
     f"<0.{_MAX_PREAUTH_HEADER_BYTES + 1}>)"
 )
 # Authentication-Results clause head (``dmarc=pass``), matched only at the start of a clause.
 _AUTH_METHOD_RE = re.compile(r"\s*(dmarc|dkim|spf)\s*=\s*([a-z]+)", re.IGNORECASE)
+_AUTH_METHOD_HEAD_RE = re.compile(r"\s*(?:dmarc|dkim|spf)\d*(?![\w.-])", re.IGNORECASE)
 _NO_AUTH_RESULTS_REASON = "no Authentication-Results header"
 _UNTRUSTED_AUTHSERV_REASON = "no Authentication-Results from trusted authserv-id"
 _MISSING_AUTHSERV_REASON = "authserv-id is not configured; refusing to trust Authentication-Results"
@@ -87,11 +88,12 @@ _OPT_OUT_HINT = "set platforms.email.require_authenticated_sender: false (or EMA
 # Operator-fixable reasons a granted sender's mail fails authentication, and the fix each log line names.
 _DROP_HINTS = {
     _NO_AUTH_RESULTS_REASON: " If your mail server does not stamp Authentication-Results, " + _OPT_OUT_HINT,
-    _UNTRUSTED_AUTHSERV_REASON: " Check that platforms.email.authserv_id (EMAIL_AUTHSERV_ID) names your mail server.",
+    _UNTRUSTED_AUTHSERV_REASON: " Check that platforms.email.authserv_id (EMAIL_AUTHSERV_ID) names your mail server "
+                                "(exact id, or a comma-separated list / *.domain subtree pattern).",
 }
 # A missing pin is account config, not one sender's mail, so connect() names its fix once per account.
-_MISSING_AUTHSERV_HINT = (" Set EMAIL_AUTHSERV_ID (or platforms.email.authserv_id) to the receiving MTA's exact authserv-id, "
-                          "or " + _OPT_OUT_HINT)
+_MISSING_AUTHSERV_HINT = (" Set EMAIL_AUTHSERV_ID (or platforms.email.authserv_id) to the receiving MTA's authserv-id "
+                          "(exact, comma-separated, or a *.domain pattern for per-MX hostnames), or " + _OPT_OUT_HINT)
 # One token of a clause: a property we read (``header.from=x``; the value may be or contain a quoted-string), or
 # any other whitespace-delimited token consumed whole, so text inside quotes or other values is never read as a prop.
 _QUOTED = r'"(?:[^"\\]|\\.)*"'
@@ -385,34 +387,211 @@ def _domains_aligned(a: str, b: str) -> bool:
     return bool(a and b) and (a == b or a.endswith("." + b) or b.endswith("." + a))
 
 
-def _verify_sender_authentication(msg: email_lib.message.Message, from_addr: str, *, authserv_id: str) -> tuple[bool, str]:
+# One DNS label / a dotted hostname for an RFC 8601 authserv-id. A wildcard pin must cover a hostname with
+# at least two labels (`*.messagingengine.com`), so a degenerate `*.com` / `*.` entry is rejected at parse time.
+_HOST_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_HOSTNAME_RE = re.compile(rf"^{_HOST_LABEL}(?:\.{_HOST_LABEL})*\Z")
+# RFC 8601 authserv-id `value` token: no whitespace, quotes, semicolons, `=` or `*` (so a smuggled ``dmarc=pass``
+# or the literal wildcard pattern text can never parse as an id). Exact pins may be any token (single labels,
+# job-id style); wildcard pins are restricted to dotted DNS hostnames. Verdict words are rejected as pins.
+_AUTHSERV_TOKEN_RE = re.compile(r"^[a-z0-9!#$%&'+\-.^_`{|}~/]{1,253}\Z")
+_AUTHSERV_RESERVED = frozenset({"none", "pass", "fail", "softfail", "neutral", "temperror", "permerror"})
+
+
+def _parse_authserv_ids(authserv_id: Any) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Normalise the authserv-id pin to accepted and dropped entries (exact tokens and ``*.domain`` patterns).
+
+    Accepts a comma-separated string or a YAML list of strings; empty parts are ignored; non-strings,
+    malformed tokens and over-broad wildcards (``*.``, ``*.com``, ``*``, ``*foo.com``) are returned as
+    dropped so the caller can warn, and a pin with no accepted entry fails closed as "not configured"."""
+    if isinstance(authserv_id, (list, tuple)):
+        raw_items: list[Any] = [piece for part in authserv_id
+                                for piece in (part.split(",") if isinstance(part, str) else [part])]
+    elif isinstance(authserv_id, str):
+        raw_items = authserv_id.split(",")
+    elif authserv_id is None:
+        raw_items = []
+    else:
+        raw_items = [authserv_id]
+    accepted: list[str] = []
+    dropped: list[str] = []
+    for item in raw_items:
+        if not isinstance(item, str):
+            if item is not None:
+                dropped.append(repr(item))
+            continue
+        entry = item.strip().translate(_ASCII_LOWER)
+        if not entry:
+            continue
+        if entry.startswith("*."):
+            domain = entry[2:]
+            if len(domain) > 1 and domain.endswith("."):
+                domain = domain[:-1]  # trailing dot is DNS-equivalent for the wildcard domain only
+            if "." in domain and _HOSTNAME_RE.match(domain):
+                accepted.append("*." + domain)
+            else:
+                dropped.append(item.strip())
+        elif ("*" in entry or entry in _AUTHSERV_RESERVED or len(entry) > 253
+              or ";" in entry or "=" in entry):
+            dropped.append(item.strip())
+        else:
+            accepted.append(entry)  # exact pins are compared verbatim, like the topmost clause they must match
+    return tuple(accepted), tuple(dropped)
+
+
+def _authserv_wildcard_match(token: str, patterns: tuple[str, ...]) -> bool:
+    """True when *token* is a strict hostname under a ``*.domain`` pin entry (at least one label before it)."""
+    if not _HOSTNAME_RE.match(token):
+        return False
+    for pattern in patterns:
+        if pattern.startswith("*."):
+            suffix = pattern[1:]  # ".domain"
+            if token.endswith(suffix) and len(token) > len(suffix):
+                return True
+    return False
+
+
+def _authserv_id_token(clause: str) -> Optional[str]:
+    """The authserv-id token an Authentication-Results first clause names, else ``None``.
+
+    RFC 8601 allows one token (optionally a quoted-string) and an optional ASCII integer authres-version
+    (``mx.example.com 1``). Anything else — a second word, a ``=``, a smuggled verdict — is not an
+    authserv-id, and the caller must stop the trusted run there instead of reading a verdict out of the clause."""
+    parts = clause.split()
+    if len(parts) == 2 and re.fullmatch(r"[0-9]+", parts[1]):
+        parts = parts[:1]
+    if len(parts) != 1:
+        return None
+    token = parts[0]  # no quote folding: a quoted id is not the bare hostname an MTA strip rule matches
+    token = token.translate(_ASCII_LOWER)
+    if token.endswith("."):  # no trailing-dot folding: an MTA's strip rule would not match the folded name
+        return None
+    return token if _AUTHSERV_TOKEN_RE.match(token) else None
+
+
+def _malformed_ar_same_id(raw_header: str, anchor_raw: str) -> bool:
+    """True when a malformed (unbalanced) header's id clause is the anchor's own id, with comments/version stripped."""
+    head_raw = raw_header.split(";", 1)[0].strip().translate(_ASCII_LOWER)
+    cleaned = head_raw
+    while (stripped := _COMMENT_RE.sub(" ", cleaned)) != cleaned:
+        cleaned = stripped
+    cleaned, anchor_low = " ".join(cleaned.split()), anchor_raw.translate(_ASCII_LOWER)
+    rest = cleaned[len(anchor_low) + 1:] if cleaned.startswith(anchor_low + " ") else ""
+    return (head_raw == anchor_low or cleaned == anchor_low or head_raw.startswith(anchor_low + "(")
+            or (rest and rest.split(" ", 1)[0].isascii() and rest.split(" ", 1)[0].isdigit()))
+
+
+def _match_ar_anchor(clauses: list[str], exact_pins: tuple[str, ...],
+                     wildcard_pins: tuple[str, ...]) -> Optional[tuple[str, str]]:
+    """``(id, "exact")`` for a raw clause equal to an exact pin, else ``(id, "wildcard")`` for a wildcard match, else None."""
+    raw_id = clauses[0].strip().translate(_ASCII_LOWER)
+    if raw_id in exact_pins:  # exact pins keep the original rule: raw clause equals the pin, topmost only
+        return raw_id, "exact"
+    token = _authserv_id_token(clauses[0])
+    if token is not None and _authserv_wildcard_match(token, wildcard_pins):
+        return token, "wildcard"
+    return None
+
+
+def _collect_trusted_ar(msg: email_lib.message.Message, patterns: tuple[str, ...]
+                        ) -> tuple[list[str], Optional[str], Optional[str], int, Optional[str]]:
+    """Collect verdict clauses from the trusted Authentication-Results block(s).
+
+    Returns ``(clauses, anchor_id, anchor_kind, header_count, fail_reason)``. Exact pins read only the topmost
+    header; a ``*.domain`` pin reads the contiguous same-id block and stops at a different id, a malformed id
+    clause, a malformed same-id header (fail-closed), any non-Authentication-Results header (e.g. Received),
+    or the first header that carries a dmarc/dkim/spf result."""
+    trusted_clauses: list[str] = []
+    anchor_id: Optional[str] = None
+    anchor_kind: Optional[str] = None
+    anchor_raw = anchor_low = ""
+    header_count = 0
+    verdict_seen = False
+    exact_pins = tuple(p for p in patterns if not p.startswith("*."))
+    wildcard_pins = tuple(p for p in patterns if p.startswith("*."))
+    for name, value in msg.items():
+        lname = name.lower()
+        if lname != "authentication-results":
+            if anchor_id is not None:
+                break  # the receiver's block is contiguous: any non-Authentication-Results header ends it
+            continue
+        raw_header = " ".join(str(value).split())
+        # _ar_clauses removes RFC 8601 CFWS comments and ignores semicolons inside them, so supported
+        # receiver variants remain valid without allowing a lower field or a related domain to satisfy the pin.
+        clauses = _ar_clauses(raw_header)
+        if clauses is None:
+            if anchor_id is None:
+                return trusted_clauses, None, None, header_count, "unbalanced quote or comment in Authentication-Results"
+            if _malformed_ar_same_id(raw_header, anchor_raw):
+                return trusted_clauses, anchor_id, anchor_kind, header_count, "unbalanced quote or comment in Authentication-Results"
+            break  # malformed foreign header below the block: stop, do not fail a valid sender
+        if anchor_id is None:
+            matched = _match_ar_anchor(clauses, exact_pins, wildcard_pins)
+            if matched is None:
+                break  # untrusted or not an authserv-id (smuggled verdict / multi-word / junk): no anchor
+            anchor_id, anchor_kind = matched
+            anchor_raw = clauses[0].strip()
+            anchor_low = anchor_raw.translate(_ASCII_LOWER)
+        elif anchor_kind != "wildcard" or clauses[0].strip().translate(_ASCII_LOWER) != anchor_low:
+            break  # a wildcard block must repeat the anchor's exact id (DNS case-insensitive)
+        if verdict_seen:
+            break  # a header that already carried a dmarc/dkim/spf result ends the block
+        trusted_clauses.extend(clauses[1:])  # the id clause is never read as a verdict
+        header_count += 1
+        verdict_seen = any(_AUTH_METHOD_HEAD_RE.match(c) for c in clauses[1:])
+        if verdict_seen or anchor_kind == "exact":
+            break  # exact pins never look at a second header; verdict-bearing headers stop a wildcard block
+    return trusted_clauses, anchor_id, anchor_kind, header_count, None
+
+
+def _exact_pin_repeats_hint(msg: email_lib.message.Message, anchor_id: Optional[str], anchor_kind: Optional[str]) -> str:
+    """Diagnostic hint when an exact pin failed but a lower header repeats the same authserv-id."""
+    if anchor_kind != "exact":
+        return ""
+    ar_values = [str(v) for k, v in msg.items() if k.lower() == "authentication-results"]
+    repeats = any((c := _ar_clauses(" ".join(v.split()))) is not None
+                  and c[0].strip().translate(_ASCII_LOWER) == anchor_id for v in ar_values[1:])
+    return " (receiver stamps several Authentication-Results headers with this id; a *.domain pin reads its block)" if repeats else ""
+
+
+def _verify_sender_authentication(msg: email_lib.message.Message, from_addr: str, *, authserv_id: Any) -> tuple[bool, str]:
     """Verify the ``From:`` domain is authenticated; returns ``(authenticated, reason)``.
     ``From:`` is attacker-controlled (GHSA-rxqh-5572-8m77); the only trustworthy signal is the
-    ``Authentication-Results`` header stamped by the *receiving* server. It prepends, so only the
-    FIRST instance is authoritative, and it must match the required, already-normalised *authserv_id* exactly. A matching id is a
-    pin, not proof of provenance: the receiving MTA must strip inbound results claiming its id (RFC 8601).
-    True on DMARC pass, aligned SPF pass, or aligned DKIM pass. No header or no pin → fail-closed
+    ``Authentication-Results`` headers stamped by the *receiving* server. It prepends its own headers, so an
+    exact pin keeps the original rule: only the FIRST instance counts and its authserv-id clause must equal the
+    pinned token verbatim (CFWS comments are stripped; no quote, version or trailing-dot folding). *authserv_id*
+    is a comma-separated pin (or list) of exact tokens and ``*.domain`` subtree patterns; only a ``*.domain`` pin
+    parses a quoted/version-suffixed id and allows reading the receiver's multi-header block — several receivers
+    (Fastmail) stamp one header per check and name the per-MX host (``stl-mx-03.messagingengine.com``), with the
+    DMARC/DKIM verdict in a lower header. That block is read only while headers carry the very same authserv-id
+    text as the first one (DNS case-insensitive); a different id, a malformed id clause, a malformed same-id
+    header (fail-closed), any header that is not ``Authentication-Results`` (e.g. a ``Received`` header, which
+    separates the receiver's prepended block from the sender's original headers), or the first header carrying
+    a dmarc/dkim/spf result ends the run — a lower same-id header cannot add a passing method to a failing block. A matching id is a pin, not proof of provenance: the receiving MTA
+    must strip inbound results claiming any accepted id (RFC 8601) before it prepends its own — a wildcard widens
+    that claim to the whole subtree, so use one only when the MTA strips that subtree.
+    True on DMARC pass, aligned SPF pass, or aligned DKIM (``header.d``) pass. No header or no pin → fail-closed
     (opt out via ``EmailAdapter._require_authenticated_sender``)."""
     from_domain = _domain_of(from_addr)
     if not from_domain:
         return False, "missing From domain"
-    if not (headers := msg.get_all("Authentication-Results")):
+    if msg.get_all("Authentication-Results") is None:
         return False, _NO_AUTH_RESULTS_REASON
-    trusted = " ".join(str(headers[0]).split())
-    # _ar_clauses removes RFC 8601 CFWS comments and ignores semicolons inside them, so supported
-    # receiver variants remain valid without allowing a lower field or a related domain to satisfy the pin.
-    if (clauses := _ar_clauses(trusted)) is None:
-        return False, "unbalanced quote or comment in Authentication-Results"
-    if not authserv_id:  # without a pin the topmost header may be one the sender wrote
+    if not (patterns := _parse_authserv_ids(authserv_id)[0]):  # without a pin the leading header may be one the sender wrote
         return False, _MISSING_AUTHSERV_REASON
-    if clauses[0].strip().lower() != authserv_id:
+    trusted_clauses, anchor_id, anchor_kind, header_count, fail_reason = _collect_trusted_ar(msg, patterns)
+    if fail_reason:
+        return False, fail_reason
+    if anchor_id is None:
         return False, _UNTRUSTED_AUTHSERV_REASON
     # Each verdict comes from the head of its own clause (split outside quotes/comments) and its domains only from that
     # clause: a quoted local part or comment can otherwise smuggle ``spf=pass``/``header.d=`` (GHSA-rxqh-5572-8m77).
     results: dict[str, list[tuple[str, list[tuple[str, str]]]]] = {"dmarc": [], "spf": [], "dkim": []}
-    for clause in clauses:
+    verdict_text: list[str] = []
+    for clause in trusted_clauses:
         if m := _AUTH_METHOD_RE.match(clause):
             results[m.group(1).lower()].append((m.group(2).lower(), _auth_props(clause)))
+            verdict_text.append(" ".join(clause.split()))
 
     def aligned(props: list[tuple[str, str]], names: tuple[str, ...], *, required: bool = True) -> bool:
         domains = [_domain_of(v) for p, v in props if p in names]
@@ -436,7 +615,9 @@ def _verify_sender_authentication(msg: email_lib.message.Message, from_addr: str
         identity = "header.d" if any(p == "header.d" for p, _ in props) else "header.i"
         if aligned(props, (identity,)):
             return True, "dkim=pass aligned"
-    return False, f"authentication failed ({trusted[:120]})"
+    verdicts = "; ".join(verdict_text)[:160] or "no dmarc/spf/dkim verdict"
+    hint = _exact_pin_repeats_hint(msg, anchor_id, anchor_kind)
+    return False, f"authentication failed (authserv-id {anchor_id}, {header_count} header(s): {verdicts}){hint}"
 
 
 def _extract_attachments(msg: email_lib.message.Message, skip_attachments: bool = False) -> list[dict[str, Any]]:
@@ -521,7 +702,18 @@ class EmailAdapter(BasePlatformAdapter):
             self._require_authenticated_sender = not _esecret_bool("EMAIL_TRUST_FROM_HEADER", False)
         # Pin Authentication-Results to the operator's receiving MTA. With sender auth on, an absent pin fails
         # closed for EVERY sender rather than trusting a sender-supplied result header; connect() warns once per account.
-        self._authserv_id = (extra.get("authserv_id", "") or _get_secret("EMAIL_AUTHSERV_ID", "")).strip().lower()
+        # Normalised through the same parser the verifier uses so a malformed / over-broad pin counts as absent.
+        raw_pin = extra.get("authserv_id")
+        accepted, dropped = _parse_authserv_ids(raw_pin)
+        used_env = False
+        if not accepted and not raw_pin:  # absent/empty YAML pin falls back to the env var; an invalid explicit pin fails closed
+            env_accepted, env_dropped = _parse_authserv_ids(_get_secret("EMAIL_AUTHSERV_ID", ""))
+            accepted, dropped, used_env = env_accepted, dropped + env_dropped, bool(env_accepted)
+        if dropped:
+            logger.warning("[Email] Ignoring invalid platforms.email.authserv_id / EMAIL_AUTHSERV_ID entries: %s%s",
+                           ", ".join(dropped),
+                           "; using the EMAIL_AUTHSERV_ID fallback" if used_env else "")
+        self._authserv_id = ",".join(accepted)
         self._seen_uids: set = set()
         self._seen_uids_max: int = 2000   # cap to prevent unbounded memory growth
         self._poll_task: Optional[asyncio.Task] = None

@@ -304,6 +304,13 @@ export function normalize(node: LayoutNode): LayoutNode | null {
   return { ...node, children, weights }
 }
 
+/** Give a pane a new id in place: same group, same slot, same active state. */
+export function renamePane(node: LayoutNode, from: string, to: string): LayoutNode {
+  const rename = (id: string) => (id === from ? to : id)
+
+  return mapGroups(node, g => (g.panes.includes(from) ? { ...g, active: rename(g.active), panes: g.panes.map(rename) } : g))
+}
+
 /** Remove a pane wherever it lives. Closing the ACTIVE tab leaves selection on
  *  the neighbor that fills its slot (right; left when it was last) — same rule
  *  as terminals and the preview rail. */

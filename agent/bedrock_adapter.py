@@ -7,6 +7,7 @@ and responses normalized back to OpenAI-shaped objects.
 
 from pm import install_hint
 import base64
+import functools
 import importlib
 import json
 import logging
@@ -884,6 +885,63 @@ def _convert_content_to_converse(content) -> list[dict]:
     return blocks or [dict(_PLACEHOLDER_BLOCK)]
 
 
+# Converse takes an image inside ``toolResult.content`` from Claude and Nova only; the reasoning GPTs answer it with
+# a ValidationException but read the same image as a sibling block after the results (reported live on #117729).
+_TOOL_RESULT_IMAGE_PATTERNS = ("anthropic.claude", "amazon.nova")
+_CONVERSE_IMAGE_FORMATS = {"png", "jpeg", "gif", "webp"}
+
+
+def _tool_image_placement(model: Optional[str]) -> str:
+    """Where a tool result's image goes for *model*: ``inside`` the toolResult, ``beside`` it in the same user
+    turn, or ``none`` (text only) for a model that is not known to read images."""
+    if model is None:
+        return "inside"
+    from agent.image_routing import _lookup_supports_vision
+    from hermes_cli.config import load_config_readonly
+
+    wrapped = _resolve_inference_profile_model_id(model) if _APPLICATION_PROFILE_ARN_RE.search(model) else model
+    wrapped = wrapped.lower().rsplit("foundation-model/", 1)[-1]
+    config = load_config_readonly()
+    main = config.get("model")
+    if not isinstance(main, dict) or main.get("default") != model:
+        config = {**config, "model": {}}  # ``model.supports_vision`` speaks for the main model, not for a fallback
+    bare = re.sub(rf"^(?:.*inference-profile/)?(?:{'|'.join(_BEDROCK_OPENAI_PROFILE_PREFIXES)})\.", "", wrapped)
+    verdicts = (_lookup_supports_vision("bedrock", name, config) for name in dict.fromkeys((model, wrapped, bare)))
+    sees = next((v for v in verdicts if v is not None), None)
+    if sees is None and "nova-micro" in wrapped:  # the one text-only Nova, when no catalog is loaded to say so
+        sees = False
+    if sees is not False and any(p in wrapped for p in _TOOL_RESULT_IMAGE_PATTERNS):
+        return "inside"
+    return "beside" if sees or (sees is None and "openai.gpt-6" in wrapped) else "none"
+
+
+def _tool_result_blocks(content, placement: Callable[[], str]) -> tuple[list[dict], list[dict]]:
+    """Tool-result content → ``(toolResult blocks, image blocks to send beside it)``. Only content that carries
+    an image is converted; everything else stays the JSON text it always was. Dumping an image as JSON hid it
+    from the model and re-sent its base64 as text on every later request."""
+    summary = None
+    parts = content
+    if isinstance(content, dict) and content.get("_multimodal"):
+        parts, summary = content.get("content"), content.get("text_summary")
+    if not (isinstance(parts, list) and any(isinstance(p, dict) and p.get("type") == "image_url" for p in parts)
+            and all(isinstance(p, dict) and p.get("type") in ("text", "image_url") for p in parts)):
+        return [{"text": _safe_text(content if isinstance(content, str) else json.dumps(content))}], []
+    where = placement()
+    blocks: list[dict] = []
+    beside: list[dict] = []
+    for block in _convert_content_to_converse(parts):
+        if "image" not in block or (where == "inside" and block["image"]["format"] in _CONVERSE_IMAGE_FORMATS):
+            blocks.append(block)
+        elif where == "beside" and block["image"]["format"] in _CONVERSE_IMAGE_FORMATS:
+            blocks.append({"text": "[The image follows the tool results in this message.]"})
+            beside.append(block)
+        else:
+            blocks.append({"text": "[Image not shown: this model cannot read it here.]"})
+    if summary and not beside and not any("image" in b for b in blocks) and not any(p["type"] == "text" for p in parts):
+        blocks.insert(0, {"text": _safe_text(summary)})
+    return blocks, beside
+
+
 def _system_blocks(content) -> list[dict]:
     """System content → text blocks; blank parts are dropped, not placeholder-filled."""
     parts = [content] if isinstance(content, str) else content if isinstance(content, list) else []
@@ -1146,7 +1204,8 @@ def convert_messages_to_converse(
     """OpenAI messages → ``(system_blocks_or_None, converse_messages)``; tool results become ``toolResult``
     user blocks. Converse needs strict user/assistant alternation with a user turn first and last:
     same-role neighbours merge, placeholder user turns pad the ends. ``model`` selects the reasoning
-    replay policy for turns before the in-flight tool loop (None replays every carrier verbatim)."""
+    replay policy for turns before the in-flight tool loop (None replays every carrier verbatim) and where a
+    tool result's images go (``_tool_image_placement``)."""
     policy = _converse_replay_policy(model)
     if policy == "signed":  # a closed summary carrier's thinking reads as reasoning extraction to Claude (#152513)
         messages = without_closed_summary_reasoning(messages)
@@ -1159,6 +1218,8 @@ def convert_messages_to_converse(
     loop_start = next((i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "user"), -1)
     system_blocks: list[dict] = []
     converse_msgs: list[dict] = []
+    images_beside: list[dict] = []  # sent once the turn's last toolResult is in: Converse wants those together
+    placement = functools.cache(lambda: _tool_image_placement(model))  # looked up only when a result has an image
 
     def append_turn(role: str, blocks: list[dict]) -> None:
         if converse_msgs and converse_msgs[-1]["role"] == role:
@@ -1169,12 +1230,15 @@ def convert_messages_to_converse(
     for idx, msg in enumerate(messages):
         role = msg.get("role", "")
         content = msg.get("content")
+        if images_beside and role in ("assistant", "user"):
+            append_turn("user", images_beside)
+            images_beside = []
         if role == "system":
             system_blocks.extend(_system_blocks(content))
         elif role == "tool":
-            result_content = content if isinstance(content, str) else json.dumps(content)
-            append_turn("user", [{"toolResult": {
-                "toolUseId": msg.get("tool_call_id", ""), "content": [{"text": _safe_text(result_content)}]}}])
+            result_blocks, beside = _tool_result_blocks(content, placement)
+            append_turn("user", [{"toolResult": {"toolUseId": msg.get("tool_call_id", ""), "content": result_blocks}}])
+            images_beside.extend(beside)
         elif role == "assistant":
             issuer = _issuer(msg) if model is not None else None
             own = issuer is not None and issuer == model
@@ -1184,6 +1248,8 @@ def convert_messages_to_converse(
             append_turn("assistant", blocks or [dict(_PLACEHOLDER_BLOCK)])
         elif role == "user":
             append_turn("user", _convert_content_to_converse(content))
+    if images_beside:
+        append_turn("user", images_beside)
     if converse_msgs and converse_msgs[0]["role"] != "user":
         converse_msgs.insert(0, {"role": "user", "content": [dict(_PLACEHOLDER_BLOCK)]})
     if converse_msgs and converse_msgs[-1]["role"] != "user":
@@ -1423,8 +1489,8 @@ def _claude_converse_reasoning(model: str, reasoning_config: dict, max_tokens: O
         if "claude-3" not in model.lower():  # 3.7 has no interleaved thinking
             fields["anthropic_beta"] = ["interleaved-thinking-2025-05-14"]
         inference["temperature"] = thinking.get("temperature", 1)
-        if max_tokens is not None:
-            inference["maxTokens"] = thinking.get("max_tokens", max_tokens)
+    if max_tokens is not None and "max_tokens" in thinking:
+        inference["maxTokens"] = thinking["max_tokens"]
     return fields, inference
 
 

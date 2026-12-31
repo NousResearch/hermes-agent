@@ -185,6 +185,7 @@ export const arArtifacts = {
       openDevTools: 'فتح DevTools المعاينة',
       zoom: 'التكبير',
       zoomIn: 'تكبير',
+      annotateLost: 'لم تحدد الصفحة مكان هذا العنصر، لذلك لم يُضف أي تعليق. جرّب عنصرًا بجانبه.',
       zoomOut: 'تصغير',
       resetZoom: (percent: number) => `إعادة ضبط التكبير (${percent}%)`,
       goBack: 'رجوع',

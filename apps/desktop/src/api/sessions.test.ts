@@ -179,6 +179,12 @@ describe('getSession dial priority', () => {
     expect(hermesApi.mock.calls[0][0]).toMatchObject({ profile: 'tommy', connectionId: 'local' })
     expect(hermesApi.mock.calls[0][0]).not.toHaveProperty('priority')
   })
+
+  it('reads the single-session route\'s 0/1 archived flag as a boolean (#172436)', async () => {
+    hermesApi.mockResolvedValue({ archived: 1, id: 'sess-5' } as never)
+
+    expect((await getSession('sess-5')).archived).toBe(true)
+  })
 })
 
 describe('getSession flags', () => {

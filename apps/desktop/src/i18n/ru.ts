@@ -222,6 +222,7 @@ export const ruOverrides = {
       microphoneStartFailed: 'Не удалось начать запись с микрофона.',
       microphoneUnsupported: 'Это окружение не поддерживает запись с микрофона.',
       noMicrophone: 'Микрофон не найден.',
+      chosenMicrophoneMissing: name => `Микрофон «${name}» не подключён. Используется микрофон по умолчанию.`,
       noSpeechDetected: 'Речь не обнаружена',
       playbackFailed: 'Не удалось воспроизвести голос',
       ackCode: 'Уже работаю.',
@@ -230,6 +231,7 @@ export const ruOverrides = {
       ackWeb: 'Сейчас проверю.',
       promptApproval: what => `Hermes хочет ${what}. Продолжить? Скажите да или нет.`,
       promptChoices: list => `Варианты: ${list}.`,
+      promptNotChosen: 'Я ничего не выбрал.',
       fullAnswerInChat: 'Полный ответ — в чате.',
       progressCode: 'Всё ещё работаю, разбираюсь в деталях.',
       progressCodeLater: 'Всё ещё работаю, собираю всё вместе.',
@@ -3990,6 +3992,8 @@ export const ruOverrides = {
     terminalGatewayUnresolvedBody: 'Desktop не смог загрузить сохранённые шлюзы, поэтому этот терминал пока не может открыться. Он откроется, как только они загрузятся.',
     terminalDisconnectedBody:
       'Терминал отключён. Нажмите Enter, чтобы запустить новую оболочку; история прокрутки сохранена.',
+    terminalExitedBody: (code: null | number, signal: null | string) =>
+      `Оболочка завершилась (${code ? `код выхода ${code}` : `сигнал ${signal}`}). Нажмите Enter, чтобы запустить новую оболочку; история прокрутки сохранена.`,
     addToChat: 'Добавить в чат'
   },
   preview: {
@@ -4188,6 +4192,8 @@ export const ruOverrides = {
       loadingResponse: 'Hermes загружает ответ',
       waitingForModel: model => `Ожидание ${model}`,
       waitingForResponse: 'Ожидание ответа',
+      waitingForNetwork: host =>
+        `Ожидание сети: нет связи с ${host}. Hermes продолжит сам, когда связь вернётся. Чтобы прервать, нажмите «Стоп».`,
       waitingSlowModel: model => `Ожидание ${model} · дольше обычного`,
       waitingSlowResponse: 'Дольше обычного',
       stillThinking: 'Всё ещё думает',
@@ -4280,6 +4286,10 @@ export const ruOverrides = {
       credentialsHeading: 'Учётные данные'
     },
     mcpSetup: {
+      signInGatewayOld: 'Hermes на другом компьютере слишком старый, чтобы завершить этот вход отсюда. Обновите его и попробуйте снова.',
+      signInNoAddress: 'У компьютера, на котором работает Hermes, нет публичного веб-адреса, поэтому страница входа не может вернуться в этот браузер. Задайте на нём webapp.public_url или войдите через Hermes Desktop.',
+      signInDeclined: 'Вход был отклонён в браузере.',
+      signInTimedOut: 'Вход не был завершён вовремя.',
       installTitle: 'Добавить MCP-серверы',
       enableTitle: 'Включить MCP-серверы',
       authorizeTitle: 'Авторизовать MCP-серверы',

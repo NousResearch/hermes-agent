@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from hermes_cli.plugins_cmd_listing import _literal
+from hermes_cli.plugins_cmd_listing import _literal, live_plugin_names, missing_installs
 
 logger = logging.getLogger(__name__)
 
@@ -110,15 +110,20 @@ def cmd_remove(name: str, *, force: bool = False) -> None:
     """Remove an installed plugin by name; *force* even while it runs a profile elsewhere."""
     console = _pc()._console()
     plugins_dir = _pc()._plugins_dir()
-    target = _pc()._require_installed_plugin(name, plugins_dir, console)
     try:
-        result = _remove_user_plugin(plugins_dir, name, target, force=force)
+        forgotten = _forget_missing_plugin(name, force=force)
+        result = forgotten or _remove_user_plugin(
+            plugins_dir, name, _pc()._require_installed_plugin(name, plugins_dir, console), force=force)
     except _pc().PluginRunsProfile as exc:
         _pc()._fail(console, _literal("Error:", "red").append(f" {exc}"))
     except (OSError, _pc().PluginOperationError) as exc:
         _pc()._fail(console, _literal("Error:", "red").append(f" Could not remove plugin '{name}': {exc}"))
     console.print()
-    console.print("[red]✗[/red] Plugin", _literal(name, "bold"), "removed from", _literal(plugins_dir))
+    if forgotten:
+        console.print("[red]✗[/red] Plugin", _literal(name, "bold"),
+                      "removed. Its files were already gone; Hermes forgot its install record and settings.")
+    else:
+        console.print("[red]✗[/red] Plugin", _literal(name, "bold"), "removed from", _literal(plugins_dir))
     if result.get("cleared_memory_provider"):
         console.print("[yellow]memory.provider pointed at this plugin and was reset; "
                       "run `hermes memory setup` to pick another.[/yellow]")
@@ -260,6 +265,26 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
     return {"ok": True, "name": name, **_pc()._forget_plugin_config(aliases, mcp_servers=owned_mcp_servers)}
 
 
+def _forget_missing_plugin(name: str, *, force: bool = False) -> dict[str, Any] | None:
+    """Remove an installed plugin whose folder is already gone: its grants, config entries and install record.
+    ``None`` when *name* is no such plugin. The record goes last, so a failed removal can be run again."""
+    entries = _pc()._discover_all_plugins(for_maintenance=True)
+    record = missing_installs(entries, _pc()._read_install_metadata()).get(name)
+    if record is None:
+        return None
+    aliases = _pc()._plugin_aliases(name, entries)
+    if not force:
+        from hermes_cli.plugins_cmd_catalog import _stored_catalog_name
+        catalog_name = _stored_catalog_name(record)
+        _pc()._refuse_while_running_profiles(name, aliases | ({catalog_name} if catalog_name else set()), action="remove")
+    from hermes_cli.plugin_oauth import forget_plugin_grants
+    forget_plugin_grants(name)
+    # An older name of this plugin can be another plugin's own: that entry stays.
+    result = {"ok": True, "name": name, **_pc()._forget_plugin_config(aliases - live_plugin_names(entries))}
+    _pc()._update_install_record(name, lambda _current: None)
+    return result
+
+
 def dashboard_remove_user_plugin(name: str, *, force: bool = False) -> dict[str, Any]:
     """Delete a plugin tree under ``~/.hermes/plugins/`` only; *force* even while it runs a profile elsewhere."""
     plugins_dir = _pc()._plugins_dir()
@@ -273,9 +298,10 @@ def dashboard_remove_user_plugin(name: str, *, force: bool = False) -> dict[str,
     )
     if not exact_broken and any(n == name and src == "bundled" for n, _ver, _d, src, _path, _key in entries):
         return {"ok": False, "error": "Bundled plugins cannot be removed from the dashboard."}
-    if target is None:
-        return {"ok": False, "error": f"Plugin '{name}' was not found under {plugins_dir}."}
     try:
+        if target is None:
+            return _forget_missing_plugin(name, force=force) or {
+                "ok": False, "error": f"Plugin '{name}' was not found under {plugins_dir}."}
         return _remove_user_plugin(plugins_dir, name, target, force=force)
     except _pc().PluginRunsProfile as exc:
         return {"ok": False, "error": str(exc)}

@@ -655,7 +655,7 @@
     "agent/compression_automation.py getattr": 4,
     "agent/compression_marker.py getattr": 1,
     "agent/context_compressor_summary.py getattr": 7,
-    "agent/conversation_loop.py getattr": 62,
+    "agent/conversation_loop.py getattr": 63,
     "agent/image_eviction_policy.py getattr": 2,
     "agent/interrupt_control.py getattr": 25,
     "agent/native_compaction.py getattr": 5,

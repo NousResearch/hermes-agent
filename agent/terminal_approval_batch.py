@@ -69,7 +69,7 @@ class _TerminalSlot:
                 from approval.context import set_current_observability_context, reset_current_observability_context
                 tokens = set_current_observability_context(
                     tool_call_id=ref.call_id, session_id=self.batch.agent.session_id or "",
-                    turn_id=getattr(self.batch.agent, "_current_turn_id", "") or "",
+                    turn_id=getattr(self.batch.agent, "_current_turn_id", "") or "", tool_name="terminal",
                 )
                 try:
                     # Key on what will actually run: a foreground `cmd &` executes as `cmd`.
@@ -297,13 +297,29 @@ def mark_batch_outcome(failed: bool) -> None:
         batch.failure_seen = True
 
 
+def _prepared_args_view(args):
+    """The arguments as the terminal handler will see them.
+
+    ``device_dispatch`` pops ``device`` from every built-in call before the
+    registry handler runs, so a prepared snapshot that spelled out the default
+    (``device: "agent"``, ``""`` or ``null``) reaches the guard without that
+    key. Compare in that shape, by dispatch's own rule; any other argument
+    change must still be refused (#171805).
+    """
+    from tools.user_device.descriptor import is_agent_device  # health: allow PLC0415 -- leaf descriptor helper
+    if isinstance(args, dict) and "device" in args and is_agent_device(args["device"]):
+        return {key: value for key, value in args.items() if key != "device"}
+    return args
+
+
 def validate_prepared_terminal(args):
     slot = _slot.get()
     if slot is not None:
         slot.check_cancelled()
         # Middleware/registry coercion must not turn a prepared consent into
         # authority for different arguments, even with identical display text.
-        if args != slot.args:
+        # A default ``device`` is not a different argument: dispatch strips it.
+        if _prepared_args_view(args) != _prepared_args_view(slot.args):
             slot.decision = None
             raise RuntimeError("Terminal arguments changed after approval preparation; command was not started")
 

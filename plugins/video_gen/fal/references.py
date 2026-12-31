@@ -64,6 +64,7 @@ class RefSpec:
     direct: dict[str, int]
     min_images: int = 0  # the endpoint requires at least this many reference images
     min_videos: int = 0  # ... or reference videos
+    video_endpoint: Optional[str] = None  # takes over from ``endpoint`` when the job has reference videos
     max_total: Optional[int] = None  # cap on images + videos + audio together
     audio_needs_visual: bool = False  # audio references need at least one image or video reference
     managed_unavailable: Optional[str] = None  # why the managed route takes no references here (None = same as direct)
@@ -110,6 +111,9 @@ REFERENCE_SPECS: dict[str, RefSpec] = {
                                  {"image": 10, "video": 3}),
     # Happy Horse: the field description says 1-9 images (no maxItems in the schema); at least one is required.
     "happy-horse": RefSpec("alibaba/happy-horse/v1.1/reference-to-video", _IMAGE_URLS, {"image": 9}, min_images=1),
+    # Muse Video 2: any kind works alone. Clips have their own endpoint, whose @Video1 is the clip to edit.
+    "muse-video-2": RefSpec("meta/muse-video-2/reference-to-video", {**TOOL_KEYS, "video": "video_urls"}, {"image": 20, "video": 5, "audio": 5},
+                            video_endpoint="meta/muse-video-2/video-to-video"),
     "seedance-2.0": _seedance_20("bytedance/seedance-2.0/reference-to-video", managed_unavailable=_UNPRICED),
     "seedance-2.0-mini": _seedance_20("bytedance/seedance-2.0/mini/reference-to-video"),
     "seedance-2.0-fast": _seedance_20("bytedance/seedance-2.0/fast/reference-to-video"),
@@ -117,7 +121,20 @@ REFERENCE_SPECS: dict[str, RefSpec] = {
     # reference endpoint takes `seed`, which the family's text/image endpoints do not.
     "seedance-2.5": RefSpec("bytedance/seedance-2.5/reference-to-video", _SEEDANCE_KEYS, {"image": 30, "video": 10, "audio": 10},
                             max_total=50, overrides={"seed": True, "resolutions": ("480p", "720p", "1080p", "4k")}),
+    "seedance-2.6": RefSpec("bytedance/seedance-2.6/reference-to-video", _SEEDANCE_KEYS, {"image": 30, "video": 10, "audio": 10},
+                            max_total=50, overrides={"seed": True, "resolutions": ("720p", "1080p", "4k")}),  # same published counts
 }
+
+
+def families_at(endpoint: str, catalog: Any) -> set[str]:
+    """Catalog families whose reference jobs run on this endpoint."""
+    return {fid for fid, spec in REFERENCE_SPECS.items() if endpoint in (spec.endpoint, spec.video_endpoint) and fid in catalog}
+
+
+def endpoint_for(family_id: str, refs: dict[str, list[str]]) -> str:
+    """The endpoint a job with these references runs on."""
+    spec = REFERENCE_SPECS[family_id]
+    return spec.video_endpoint if spec.video_endpoint and refs.get("video") else spec.endpoint
 
 
 def _rollout_key(spec: RefSpec, kind: str) -> Optional[str]:
@@ -149,7 +166,7 @@ def pending_reason(family_id: str, kind: str, *, managed: bool) -> Optional[str]
 
 
 # Reference-endpoint overrides restated under capabilities() names, so a caller can widen the tool surface for
-# reference jobs (Seedance 2.5 references take `seed`; its text/image endpoints do not).
+# reference jobs (Seedance 2.5 and 2.6 references take `seed`; their text/image endpoints do not).
 _OVERRIDE_CAPS = {"resolutions": ("resolutions", list), "seed": ("supports_seed", bool), "durations": ("durations", list)}
 
 

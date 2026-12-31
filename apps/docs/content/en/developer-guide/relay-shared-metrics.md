@@ -144,7 +144,6 @@ sources:
 
 - each `compress_context` attempt that returns, including blocked,
   Codex-routed and aborted ones;
-- each micro-compaction pass;
 - each committed proactive tool-result prune;
 - each Codex app-server thread compaction that Codex ran on its own and Hermes
   observed.
@@ -167,12 +166,8 @@ history is still `committed` (the model sees the compacted history next), with
 
 The mark is parented to the live `hermes.turn` of the same session, or to the
 `hermes.session` scope when compaction runs outside a turn (gateway hygiene).
-With `compression.in_place: false`, a rotating commit moves the agent to a
-child session that has no Relay scope until a later Relay-managed LLM call or
-the next turn opens one. While it has none, a compaction in the child (a
-second preflight pass, or the micro-compaction pass that runs before the turn
-ends) is parented to the live `hermes.turn` the agent started in, and
-`data.session_id` still names the child. No mark is
+Compaction always commits in place, so the agent keeps its session id and
+its Relay scope across the boundary. No mark is
 emitted from a turn Relay does not instrument (a second concurrent turn on the
 same session) or from a persistence-detached fork such as background review:
 their compaction rewrites only their own transcript.
@@ -184,28 +179,28 @@ except the two summarizer identifiers:
 
 | Field | v1 values |
 |---|---|
-| `kind` | `summarize`, `micro_summarize`, `prune_tool_results`, `provider_native` |
+| `kind` | `summarize`, `prune_tool_results`, `provider_native` |
 | `scope` | `history`, `provider` |
 | `official` | `true` only for `compress_context` attempts |
 | `method` | `llm_summary`, `aux_fallback_main`, `deterministic_fallback`, `deterministic_prune`, `provider`, `none` |
 | `trigger` | `manual`, `turn_start_threshold`, `pre_api`, `post_tool`, `idle`, `engine_preflight`, `overflow`, `gateway_hygiene`, `between_turns`, `proactive_prune`, `provider`, `unknown` |
 | `trigger_class` | `auto`, `manual`, `overflow`, `provider`, `unknown` |
 | `outcome` | `committed`, `aborted`, `failed`, `skipped`, `blocked` |
-| `split_status` | `not_applicable`, `in_place_committed`, `rotated_committed`, `failed_not_indexed`, `aborted`, or `null` |
+| `split_status` | `not_applicable`, `in_place_committed`, `rotated_committed` (retired: no longer emitted), `failed_not_indexed`, `aborted`, or `null` |
 | `token_count_method` | `estimate_rough`, or `null` |
 | `overflow_reason` | `context_overflow`, `payload_too_large`, `long_context_tier` (the error classifier's reason for the provider rejection a `trigger: overflow` attempt recovers from), or `null` for every other trigger |
-| `summarizer_provider`, `summarizer_model` | Free-form, not a closed set: the provider and model identifiers Hermes resolved for the summary call, or `null` when the attempt recorded none. A micro-compaction mark carries only `summarizer_model`, the configured summary model |
+| `summarizer_provider`, `summarizer_model` | Free-form, not a closed set: the provider and model identifiers Hermes resolved for the summary call, or `null` when the attempt recorded none. |
 
 A value outside a closed set reads `other`. `failure_class` uses the
 `hermes.compression.count` classes plus the attempt-only classes (guard exits
 such as `blocked:cooldown`, Codex route exits such as `codex_auto_native`, the
 lease exits `session_ownership_lost`, `session_ownership_unreadable` and
 `cooldown_state_unreadable`, `empty_transcript` (a context engine returned no
-messages), `summary_model_benched`, and the micro-compaction outcomes), `none` when there is no class, and `other` for anything else. An
+messages), and `summary_model_benched`), `none` when there is no class, and `other` for anything else. An
 automatic caller that passes no trigger label reads `trigger: unknown` with
 `trigger_class: auto`; a record with no trigger at all reads `unknown` for
 both. `in_place` and `session_rotated` are set only when `split_status` is
-`in_place_committed` or `rotated_committed`; `cache_break` is `null` for
+`in_place_committed` (`session_rotated` is then always `false`); `cache_break` is `null` for
 `scope: provider`.
 
 Numeric fields carry the effect (`tokens_before`, `tokens_after`,
@@ -475,8 +470,8 @@ under Onboarding and feature signals).
 The snapshot also carries six version-lag, channel and hardware fields, all read
 offline (no network call, no subprocess):
 
-- `release_channel` (`stable`, `main`, `dev`, `unknown`): a packaged build's baked
-  channel (canary builds of main read `main`), a source install's channel record,
+- `release_channel` (`stable`, `canary`, `main`, `dev`, `unknown`): a packaged build's baked
+  channel, a source install's channel record (clients older than this value report canary as `main`),
   else the checkout's branch (`main` for main/master, `dev` for any other branch).
   The git remote URL and branch names are never read into the event.
 - `version_age_bucket` (`lt_7d` … `gte_90d`, `unknown`): age of the *installed*
@@ -518,6 +513,27 @@ offline (no network call, no subprocess):
   the agents it runs); anything else, or nothing, reads `self_hosted`, and the variable's raw value is never
   recorded.
   It carries no account, agent or machine identifier.
+- `experiment_routine_offer` (`on`, `off`, `none`): which half of a feature test this install is in, see
+  [Feature tests](#feature-tests). Snapshots counted before this field existed carry no value for it.
+
+### Feature tests [#feature-tests]
+
+Some new features are first given to a random half of new installs, so the two halves can be compared. The
+only test so far is `routine_offer`: offering to repeat a finished task on a schedule.
+
+- **Who is in a test:** machines that share metrics and whose first session, in any profile, was less than a day
+  before. Everyone else, including anyone who answered "No thanks", is outside the test. For `routine_offer`
+  they do not get the offer until the result is known.
+- **Before you answer the metrics question**, nothing is drawn or written, and a machine in its first day does
+  not get the feature.
+- **The draw** is a random 50/50 choice made on your machine with no network request. It is not derived from
+  `install_id` or anything else. The word `on` or `off` is kept in `experiments.json` in the root Hermes home,
+  shared by every agent on the machine, and stays the same across restarts and updates. Turning sharing off later
+  does not change it. It ends when the test is removed from Hermes. An unreadable file means "not in the test".
+- **What is sent:** `on`, `off` or `none` on the daily snapshot. No new identifier, and no time of the draw.
+  Like any row of a package, it can be read together with that package's `install_id` (Appendix A.2).
+- `hermes.routine_offer.count` (event `shown`/`accepted`/`declined`, surface) counts the offers themselves.
+  The task, the job and its schedule are never included.
 
 ### Decision-data metrics
 
@@ -1007,7 +1023,7 @@ two existing metrics say why they failed. Rows recorded before the change keep t
 | Metric | Dimensions added | Question it answers |
 |---|---|---|
 | `hermes.extension.install.count` | failure class, registry | Why skill, plugin and MCP installs fail, and which skills-hub source fails. `failure_class` is `none` on success, else a closed name for the failure exit that stopped the install. Skills: `ambiguous`, `auth_rejected`, `fetch_failed`, `invalid_bundle`, `invalid_name`, `not_found`, `rate_limited`, `scan_blocked`, `stale_index`. Plugins: `already_installed`, `clone_failed`, `deps_declined`, `deps_failed`, `git_missing`, `incompatible`, `invalid_source`, `manifest_invalid`, `non_interactive`, `removed_from_catalog`, `scan_blocked`. MCP servers: `auth_required`, `bootstrap_failed`, `clone_failed`, `config_invalid`, `config_rejected`, `connect_failed`, `git_missing`, `missing_credentials`, `server_start_failed` (`bootstrap_failed`, `clone_failed` and `git_missing` stay in the schema but are no longer emitted; only the removed MCP catalog's git installs raised them). Every kind may also read `exception`, `filesystem_error`, `network`, `other`, `permission`. A raised error without a named class is classified by its Python type only (`PermissionError` reads `permission`, connection and timeout errors `network`, other `OSError`s `filesystem_error`, anything else `exception`, its type name dropped). `registry` is set on skill rows only: the skills-hub adapter that resolved or served the skill, one of `browse-sh`, `clawhub`, `github`, `hermes-index`, `lobehub`, `official`, `skills-sh`, `url`, `well-known` (the adapter ids `tools/skills_hub_search.py::create_source_router` builds), `unresolved` when no adapter answered, `none` for built-in restores and every plugin/MCP row, `other` otherwise. A row whose `failure_class` is outside its kind's set, is `none` on a failure or set on a success, or that names a registry on a plugin/MCP row is invalid. Never the identifier, URL, error text or path; `name` keeps its existing catalog-or-`custom` rule. |
-| `hermes.update.run` | failure class | Why `hermes update` fails, next to where (`failed_stage`). `none` unless the outcome is `failed`, `refused` or `partial`. Derived from the final update receipt only: `build_failed`, `deps_failed`, `exception`, `fleet_stale`, `fleet_unverified`, `git_failed`, `interrupted`, `lock_held`, `managed_install`, `os_error`, `disk_full`, `permission_denied`, `restart_failed`, `subprocess_failed`, else `other`; Desktop packaged self-updates report `unknown` (their RPC carries a stage, never a reason). An exception that ended the run is read by its type name alone, never its message (a `PermissionError` reads `permission_denied`, an `OSError` whose errno is ENOSPC reads `disk_full`); a failed Windows gateway resume after the update reads `restart_failed`. Every exit that stops a run before its apply stage mark records one closed token at the exit itself, and the run reads it (a few of these, `syntax_rollback`, `stash_restore_rejected`, `unexpected_branch`, `head_moved`, fire after git moved the tree and put it back or left it for the next launch to restore): `fetch_failed`, `git_timeout` (a network git call hit the updater's time limit), `channel_unresolved` (also an invalid channel name in config.yaml), `gateway_pause_failed` (Windows: the gateways could not be paused safely before the venv moves), `git_in_progress` (a merge/rebase/... was already running), `git_index_locked`, `merge_conflict` (local commits on a custom branch), `checkout_move_failed`, `branch_missing`, `parked_branch_blocked`, `detached_head`, `unexpected_branch`, `head_moved` (a ref moved mid-update), `target_unresolved`, `target_syntax_error` (refused before the move), `syntax_rollback` (moved, failed the syntax check, rolled back), `commit_point_refused` (the commit point could not be armed; nothing moved), `downgrade_refused` (the target predates the gateway runtime an agent's `state.db` already holds history for; nothing moved), `venv_foreign_owner`, `local_changes_blocked` (local changes git could not stash, or a dirty tree the ZIP fallback will not overwrite), `stash_restore_rejected`, `not_git_checkout`, `old_version_handoff` (an older updater's hand-off could not finish), `branch_unsupported`, `download_failed`, `zip_failed`, `disk_full`, `lock_held`, `managed_install`. `aborted_before_apply` is now only the fallback for such an exit with no recorded token. The startup-syntax preflight reads the target's critical files from git's object store; when that read times out (a blobless install lazily fetches each blob) the preflight skips them like absent files and the post-move syntax check decides, so the run no longer fails as `subprocess_failed`. The update-lock refusal, the Git-operation refusal and the managed-install refusal fire before the run's receipt opens; they still write no receipt (the receipt store belongs to the update holding the lock) and record one row with that token, with `kind` `desktop` when the update marker names this run's Desktop hand-off (as its delegate or its hand-off partner), never merely because another update holds the marker. A git error that ended the checkout move reads `git_index_locked` only when git reports the index lock already exists; git refused permission to write it (or any file) reads `permission_denied`. A token is read only while the run has no apply mark, so a reason can never outlive the exit that recorded it. A run that committed and then was interrupted, or whose stashed local changes could not be re-applied, reads outcome `partial` (`interrupted` / `local_changes_parked`, `failed_stage` `apply` for the latter), never `failed`; owed follow-ups alone keep the run a `success` (contract C3). A run the pre-update interpreter finishes is parked with the token, the exit code, the stop reason's leading exception type (or one of Hermes' two fixed phrases) and the restart/user-action flags (never argv, paths or messages), so it classifies exactly as the same run finished in-process. A failed run whose every stage mark passed now reads `failed_stage` `verify` (the post-restart verification wrote `partial`) or `restart` (a skipped restart left the fleet owing one) instead of `other`; a `partial` run with a failed build or restart mark keeps that stage, and its verify stage row is failed only when the fleet has a stale or down row. |
+| `hermes.update.run` | failure class | Why `hermes update` fails, next to where (`failed_stage`). `none` unless the outcome is `failed`, `refused` or `partial`. Derived from the final update receipt only: `build_failed`, `deps_failed`, `exception`, `fleet_stale`, `fleet_unverified`, `git_failed`, `interrupted`, `lock_held`, `managed_install`, `os_error`, `disk_full`, `permission_denied`, `restart_failed`, `subprocess_failed`, else `other`; Desktop packaged self-updates send a closed class, never error text: `background_work_running` (Windows: gateways were still finishing work, so the update stopped), `gateway_pause_failed` (they could not be paused, or Hermes could not tell), `canceled` (the Microsoft Store request was canceled), `store_refused` (the Store ended it any other way), `read_only_location` (macOS: running from the disk image or a temporary copy), `disk_full`, `permission_denied`, `closed_before_install` (Hermes closed, crashed or lost power before it had stopped for the installer; `failed_stage` is the last step reached, and checking a pinned Windows download counts as `download`), `install_not_applied` (Hermes had stopped for the installer, or a prepared macOS or Windows update was set to install on exit, but the next start was still the old version), else `unknown`, which is also what older Desktops report. An exception that ended the run is read by its type name alone, never its message (a `PermissionError` reads `permission_denied`, an `OSError` whose errno is ENOSPC reads `disk_full`); a failed Windows gateway resume after the update reads `restart_failed`. Every exit that stops a run before its apply stage mark records one closed token at the exit itself, and the run reads it (a few of these, `syntax_rollback`, `stash_restore_rejected`, `unexpected_branch`, `head_moved`, fire after git moved the tree and put it back or left it for the next launch to restore): `fetch_failed`, `git_timeout` (a network git call hit the updater's time limit), `channel_unresolved` (also an invalid channel name in config.yaml), `gateway_pause_failed` (Windows: the gateways could not be paused safely before the venv moves), `git_in_progress` (a merge/rebase/... was already running), `git_index_locked`, `merge_conflict` (local commits on a custom branch), `checkout_move_failed`, `branch_missing`, `parked_branch_blocked`, `detached_head`, `unexpected_branch`, `head_moved` (a ref moved mid-update), `target_unresolved`, `target_syntax_error` (refused before the move), `syntax_rollback` (moved, failed the syntax check, rolled back), `commit_point_refused` (the commit point could not be armed; nothing moved), `downgrade_refused` (the target predates the gateway runtime an agent's `state.db` already holds history for; nothing moved), `venv_foreign_owner`, `local_changes_blocked` (local changes git could not stash, or a dirty tree the ZIP fallback will not overwrite), `stash_restore_rejected`, `not_git_checkout`, `old_version_handoff` (an older updater's hand-off could not finish), `branch_unsupported`, `download_failed`, `zip_failed`, `disk_full`, `lock_held`, `managed_install`. `aborted_before_apply` is now only the fallback for such an exit with no recorded token. The startup-syntax preflight reads the target's critical files from git's object store; when that read times out (a blobless install lazily fetches each blob) the preflight skips them like absent files and the post-move syntax check decides, so the run no longer fails as `subprocess_failed`. The update-lock refusal, the Git-operation refusal and the managed-install refusal fire before the run's receipt opens; they still write no receipt (the receipt store belongs to the update holding the lock) and record one row with that token, with `kind` `desktop` when the update marker names this run's Desktop hand-off (as its delegate or its hand-off partner), never merely because another update holds the marker. A git error that ended the checkout move reads `git_index_locked` only when git reports the index lock already exists; git refused permission to write it (or any file) reads `permission_denied`. A token is read only while the run has no apply mark, so a reason can never outlive the exit that recorded it. A run that committed and then was interrupted, or whose stashed local changes could not be re-applied, reads outcome `partial` (`interrupted` / `local_changes_parked`, `failed_stage` `apply` for the latter), never `failed`; owed follow-ups alone keep the run a `success` (contract C3). A run the pre-update interpreter finishes is parked with the token, the exit code, the stop reason's leading exception type (or one of Hermes' two fixed phrases) and the restart/user-action flags (never argv, paths or messages), so it classifies exactly as the same run finished in-process. A failed run whose every stage mark passed now reads `failed_stage` `verify` (the post-restart verification wrote `partial`) or `restart` (a skipped restart left the fleet owing one) instead of `other`; a `partial` run with a failed build or restart mark keeps that stage, and its verify stage row is failed only when the fleet has a stale or down row. |
 <!-- ---- end iuf c1 ---- -->
 <!-- ---- iuf c2 ---- -->
 #### Fresh installs
@@ -1042,7 +1058,8 @@ packages use v4, which adds `failure_class` to `hermes.compression.count` and
 `hermes.memory.op.count` and still accepts their v3 field sets (and, extended in place with additive values only, also after v4 shipped in a stable release,
 `failure_class` on `hermes.extension.install.count` / `hermes.update.run` plus `registry` on the
 former, still accepting their earlier v4 field sets; `hermes.prepared_compaction.count` and the
-snapshot's optional `compression_prepare_ahead`, `group_chat_*` counts and `hosting` arrived the same way), as v3 accepted the v2
+snapshot's optional `compression_prepare_ahead`, `group_chat_*` counts, `hosting` and
+`experiment_routine_offer`, and `hermes.routine_offer.count`, arrived the same way), as v3 accepted the v2
 field sets of `hermes.model_route.count`, `hermes.tool_call.count` and the task
 counters, so counters recorded before an upgrade drain safely.
 Vocabularies derived from in-repo registries (tool names, platforms, memory
@@ -1107,8 +1124,12 @@ Added inside package schema v4, additive only.
 - `hermes.update.run` `failed_stage` gains `prepare` for Desktop packaged self-updates: the run
   died in the checks the updater runs on the download BEFORE the installer starts. Earlier
   Desktop builds reported that step as `verify`, so `verify` rows from older clients are
-  ambiguous between pre- and post-apply and are not relabelled. A Desktop failure still reads
-  `failure_class` `unknown`; `hermes update` keeps `interrupted` as its own failure class.
+  ambiguous between pre- and post-apply and are not relabelled. `hermes update` keeps
+  `interrupted` as its own failure class.
+- `hermes.update.run` `failure_class` on Desktop packaged self-updates names a cause instead of
+  always `unknown`. A run that ended with the app before the installer step also moves from
+  `failed_stage` `apply` to the step it had reached, so `apply` drops and `download` / `prepare`
+  rise with that release without updates behaving differently.
 
 ## Smoke Test
 
@@ -1414,3 +1435,14 @@ For each layout share, divide by layout reports for the same day and shell,
 not by all connection reports or all active agents. Two apps reporting through
 the same agent on the same day can count only once, so these are reporting
 app-days, not distinct people.
+
+### A.12 Feature test groups
+
+The group is one of three words on a row that was already sent, so it adds no package, request or identifier.
+It does change one thing: sharing can now affect which features a new install gets in its first weeks. The
+consent copy says so on the terminal and in Desktop. Installs that agreed under the earlier copy are normally
+over a day old when they receive this version, so they are never drawn and report `none`. The exception is an
+install that agreed and updated within its first day.
+
+The names of tests are a closed list in `shared_metrics_experiments.py`, matched by the package schema, so a
+new test cannot send anything without a schema change and its privacy review.

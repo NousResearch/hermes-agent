@@ -36,6 +36,7 @@ import { $runtimeSessionOwnersVersion, runtimeSessionOwner } from './session-run
 import {
   $attentionSessionIds,
   $draftSessionIds,
+  $runtimeStatus,
   $sessionStates,
   $stalledSessionIds,
   $workingSessionIds
@@ -106,7 +107,7 @@ export type LiveSessionDotState = 'background' | 'delegating' | 'needs-input' | 
 // A bare id shared across gateways (null) cannot attribute work. Intersect
 // the live summaries with the actual runtime that owns each event stream.
 type OwnedStatus = LiveSessionDotState | 'idle' | null
-let ownedStatuses: Readonly<Record<string, OwnedStatus>> = {}
+let ownedStatuses: Readonly<Record<string, OwnedStatus>> = Object.create(null)
 export const $ownedSessionStatus = computed(
   [
     $sessionStates,
@@ -136,9 +137,9 @@ export const $ownedSessionStatus = computed(
         claim = 'needs-input'
       } else if (state.busy) {
         claim = 'working'
-      } else if (summaries[id] && activeSubagentCount(tasks[runtimeId] ?? [])) {
+      } else if (summaries[id] && activeSubagentCount(ownRows(tasks, runtimeId))) {
         claim = 'delegating'
-      } else if (processes[runtimeId]?.some(p => p.state === 'running') && background.includes(id)) {
+      } else if (ownRows(processes, runtimeId).some(p => p.state === 'running') && background.includes(id)) {
         claim = 'background'
       } else {
         continue
@@ -152,6 +153,11 @@ export const $ownedSessionStatus = computed(
     return (ownedStatuses = stableRecord(ownedStatuses, next))
   }
 )
+
+/** A runtime's rows in a plain-object map, where an id like `constructor` would read an inherited member. */
+function ownRows<T>(map: Readonly<Record<string, T[]>>, runtimeId: string): T[] {
+  return Object.hasOwn(map, runtimeId) ? map[runtimeId] : []
+}
 
 const LIVE_STATE_RANK: Record<LiveSessionDotState, number> = {
   'needs-input': 0,
@@ -212,7 +218,9 @@ export function dominantLiveDotState(
   return summarizeLiveDotStates(sessions, states).dominant
 }
 
-let dotStates: Readonly<Record<string, SessionDotState>> = {}
+// Null prototype, here and in every rebuild: a session id can be any string, and `constructor` or
+// `__proto__` must read as absent until it is claimed (stableRecord can hand this first map back).
+let dotStates: Readonly<Record<string, SessionDotState>> = Object.create(null)
 
 export const $sessionDotStateById = computed(
   [
@@ -243,7 +251,7 @@ export const $sessionDotStateById = computed(
     unreadWriteGuard,
     paused
   ) => {
-    const next: Record<string, SessionDotState> = {}
+    const next: Record<string, SessionDotState> = Object.create(null)
 
     const claim = (ids: readonly string[], state: SessionDotState) => {
       for (const id of ids) {
@@ -303,6 +311,26 @@ export const $sessionDotStateById = computed(
     claim(attention, 'needs-input')
 
     return (dotStates = stableRecord(dotStates, next))
+  }
+)
+
+let listedStatuses: Readonly<Record<string, SessionDotState>> = Object.create(null)
+
+/** What the status filter and the status order read: the dot, plus an explicit `idle` for a chat this window holds
+ *  with no live state. A listed row's `is_running` can predate the end this window saw, so it only speaks for a
+ *  chat that is not held here (one running in another process). */
+export const $listedSessionStatusById = computed(
+  [$runtimeStatus, $sessionDotStateById, $sessions],
+  (runtimes, dots, sessions) => {
+    const next: Record<string, SessionDotState> = Object.create(null)
+
+    for (const { storedSessionId } of Object.values(runtimes)) {
+      for (const alias of storedSessionId ? lineageAliases(storedSessionId, sessions) : []) {
+        next[alias] = 'idle'
+      }
+    }
+
+    return (listedStatuses = stableRecord(listedStatuses, Object.assign(next, dots)))
   }
 )
 

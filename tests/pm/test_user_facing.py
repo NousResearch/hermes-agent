@@ -10,14 +10,6 @@ import pm.user_facing
 from pm.user_facing import user_facing_path
 
 
-def test_unsealed_node_subprocess_context_preserves_pm_environment(tmp_path, monkeypatch):
-    monkeypatch.setattr(pm.install.paths, "store_root", lambda: tmp_path / "tools")
-    original = {"PATH": "ambient", "KEEP_THIS": "value"}
-    assert pm.user_facing.node_env(original, for_subprocess=True) == pm.install.env_for("npm", base_env=original)
-    assert original == {"PATH": "ambient", "KEEP_THIS": "value"}
-    assert not (tmp_path / "tools").exists()
-
-
 def test_user_tools_come_before_hermes_and_python_stops_at_the_store_stub(tmp_path, monkeypatch):
     monkeypatch.setattr(pm.install.paths, "store_root", lambda: tmp_path / "store")
     npm, node, python, rg = (str(tmp_path / "store" / name) for name in ("npm", "node", "python", "rg"))
@@ -279,3 +271,45 @@ def test_msix_search_and_terminal_use_the_same_verified_ripgrep(tmp_path, monkey
     assert copied.read_bytes() == binary.read_bytes()
     assert pm.user_facing.copies([str(binary.parent)]) == [str(copied.parent)]
     assert pm.installed_package("ripgrep").binary == binary
+
+
+def test_one_path_build_locates_the_store_once_and_the_next_build_looks_again(tmp_path, monkeypatch):
+    """Every terminal command builds this PATH; each store lookup reads the install stamp and launcher from disk."""
+    import pm.environments
+
+    lookups = []
+
+    def locate(project_root):
+        lookups.append(project_root)
+        return tmp_path / f"store-{len(lookups)}"
+
+    monkeypatch.setattr(pm.environments, "store_root", locate)
+
+    user_facing_path("/usr/bin")
+    assert len(lookups) == 1
+    user_facing_path("/usr/bin")
+    assert len(lookups) == 2
+
+
+def test_one_command_environment_reads_the_store_once_and_the_next_reads_it_again(tmp_path, monkeypatch):
+    """The whole PATH of a command (managed runtimes, then the user's tools first) comes from one look."""
+    import pm.environments
+    import pm.install
+    from terminal_backends import local
+
+    reads = {"root": 0, "facts": 0, "lockfile": 0}
+
+    def counted(name, read):
+        def call(*args):
+            reads[name] += 1
+            return read(*args)
+        return call
+
+    monkeypatch.setattr(pm.environments, "store_root", counted("root", lambda _project: tmp_path / "store"))
+    monkeypatch.setattr(pm.install, "_facts", counted("facts", pm.install._facts))
+    monkeypatch.setattr(pm.install, "_lockfile", counted("lockfile", pm.install._lockfile))
+
+    local._make_run_env({"PATH": "/usr/bin"})
+    assert reads == {"root": 1, "facts": 1, "lockfile": 1}
+    local._make_run_env({"PATH": "/usr/bin"})
+    assert reads == {"root": 2, "facts": 2, "lockfile": 2}

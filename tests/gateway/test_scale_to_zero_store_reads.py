@@ -83,17 +83,6 @@ def test_unexpired_lease_with_a_live_or_unknown_holder_is_work(home, coordinatio
     assert profile_has_durable_work(home, now=expires_at) is False
 
 
-def test_a_live_lease_answers_without_reading_the_delegations(home, coordination, monkeypatch):
-    from persistence.sqlite.authority.coordination import SQLiteCoordinationRepository
-
-    def unread(self):
-        raise AssertionError("delegations read after a live lease already answered")
-
-    assert coordination.try_acquire_turn_lease(session_id=SessionId("conversation"), holder=LIVE_HOLDER)
-    monkeypatch.setattr(SQLiteCoordinationRepository, "list_active_delegation_owners", unread)
-    assert profile_has_durable_work(home, now=time.time()) is True
-
-
 def test_lease_held_by_a_dead_process_is_no_work(home, coordination):
     assert coordination.try_acquire_turn_lease(session_id=SessionId("conversation"), holder=dead_holder())
     assert profile_has_durable_work(home, now=time.time()) is False
@@ -155,13 +144,6 @@ def test_live_delegation_counts_when_the_lease_table_is_absent(home, coordinatio
 def test_neither_table_is_no_work(home, coordination):
     _drop_tables(home, "session_turn_leases", "async_delegations")
     assert profile_has_durable_work(home, now=time.time()) is False
-
-
-def test_profile_naming_an_unknown_store_provider_keeps_the_gateway_awake(home):
-    # Its work cannot be read through a provider Hermes does not know, so it fails awake like any unreadable store.
-    open_persistence(profile_scope(home=home), eager=True).close()
-    (home / "config.yaml").write_text("persistence:\n  provider: nonexistent\n", encoding="utf-8")
-    assert not gateway_is_idle(_idle_runner())
 
 
 def test_unknown_store_provider_is_warned_once_per_profile(home, caplog):

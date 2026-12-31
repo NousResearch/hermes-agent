@@ -45,6 +45,7 @@ _bootstrap_root = os.path.realpath(os.path.join(os.path.dirname(__file__), os.pa
 if _bootstrap_root not in sys.path:
     sys.path.insert(0, _bootstrap_root)
 from hermes_cli import _startup_fast
+from hermes_cli.stdio import tolerate_closed_stdout
 import itertools
 
 # A literal ``~``/``$VAR`` in HERMES_HOME (fish, or any quoted value) must become absolute
@@ -138,14 +139,12 @@ def _set_process_title() -> None:
         pass
 
     import ctypes
-    import platform
 
     try:
-        system = platform.system()
-        if system == "Linux":
+        if sys.platform.startswith("linux"):
             libc = ctypes.CDLL("libc.so.6", use_errno=True)
             libc.prctl(15, b"hermes", 0, 0, 0)  # PR_SET_NAME = 15
-        elif system == "Darwin":
+        elif sys.platform == "darwin":
             libc = ctypes.CDLL("libc.dylib", use_errno=True)
             libc.pthread_setname_np(b"hermes")
     except Exception:
@@ -404,9 +403,9 @@ def _apply_profile_override() -> None:
     if profile_name is None:
         return
     try:
-        from hermes_cli.profiles import resolve_profile_env
-
-        hermes_home = resolve_profile_env(profile_name)
+        if (hermes_home := _startup_fast.live_profile_home(profile_name)) is None:
+            from hermes_cli.profiles import resolve_profile_env
+            hermes_home = resolve_profile_env(profile_name)
     except FileNotFoundError as exc:
         hermes_home = _resolve_sudo_user_profile_env(profile_name)
         error = str(exc)
@@ -455,6 +454,9 @@ try:
     _export_scratch_tmp_env()
 except Exception:
     pass  # an unwritable home leaves the system temp dir in place; never block startup
+if sys.argv[1:2] == ["gateway"] and sys.argv[2:3] in (["ensure"], ["attach"]):  # a current, ready owner answers now
+    from hermes_cli.gateway_runtime_cli import answer_ready_owner_early
+    answer_ready_owner_early(sys.argv[1:])
 
 # PM runs after profile resolution but before application dependency imports.
 if sys.argv[1:2] == ["pm"]:
@@ -465,11 +467,8 @@ if sys.argv[1:2] == ["pm"]:
 # the managed bin dir, outside the checkout because ``hermes update``'s autostash (``git stash push
 # --include-untracked``) once swept ``<checkout>\bin`` copies off disk, the desktop updater's
 # ``--keep-stash`` never restored them, and ``hermes`` stopped resolving (venv\Scripts must stay off
-# PATH: it shadows the user's ``python``, #83797). Re-staging at process start reaches already-broken
-# installs via the desktop app's ``python -m hermes_cli.main`` spawn. Sits AFTER the profile override
-# on purpose (no hermes module may import before profiles resolve); the helper anchors on the DEFAULT
-# root, so profile sessions heal the same shared dir. A few stat calls when healthy; gates fail toward
-# inaction so source checkouts are untouched.
+# PATH: it shadows the user's ``python``, #83797). Re-staging here reaches broken installs via the desktop
+# app's spawn, after the profile override on purpose (the helper anchors on the DEFAULT root).
 if sys.platform == "win32":
     try:
         from hermes_cli import _install_repair as _install_repair_mod
@@ -963,11 +962,9 @@ def _confirm_startup_expensive_model_override(args) -> None:
         return
 
     try:
+        from hermes_cli.cli_typeahead import ask_startup_question
         from hermes_cli.config import load_config
-        from hermes_cli.model_selection_guards import (
-            combined_message,
-            selection_warnings,
-        )
+        from hermes_cli.model_selection_guards import combined_message, selection_warnings
     except Exception as exc:
         logger.warning("startup model cost guard unavailable: %s", exc)
         return
@@ -1033,7 +1030,7 @@ def _confirm_startup_expensive_model_override(args) -> None:
 
     sys.stderr.write(message + "\n")
     try:
-        reply = input("Use this model for this invocation? [y/N] ").strip().lower()
+        reply = ask_startup_question("Use this model for this invocation? [y/N] ").strip().lower()
     except (EOFError, KeyboardInterrupt):
         reply = ""
     if reply not in {"y", "yes"}:
@@ -1313,17 +1310,16 @@ def _start_chat_background_prefetch() -> None:
     foreground and competes for CPU on single-core devices). The skills sync
     is idempotent and hash-gated (~120-170ms of rglob/hashing) so it normally
     runs in a daemon thread — skill loading happens at agent init, long after.
-    The ONE exception is an unseeded ~/.hermes/skills: there the banner
-    prefetch races the sync and caches an empty index ("No skills installed"
-    on the very first launch), so the first run syncs in the foreground and
-    drops the banner's skills cache.
+    The ONE exception is an unseeded ~/.hermes/skills: there the first run
+    syncs in the foreground, so nothing lists skills ("No skills installed" on
+    the very first launch) before they exist, and drops the banner's skills cache.
     """
     if _termux_should_prefetch_update_check():
         try:
             from hermes_cli.banner import prefetch_banner_data, prefetch_update_check
 
             prefetch_update_check()
-            prefetch_banner_data()  # git banner state + skills index off-thread
+            prefetch_banner_data()  # the banner title's git facts, off-thread
         except Exception:
             pass
 
@@ -1357,15 +1353,14 @@ def _start_chat_background_prefetch() -> None:
         ).start()
 
 
-def _first_run_setup_guard(args) -> None:
-    """No provider configured: offer `hermes setup` (TTY) or exit 1 with guidance. A named profile is told
+def _first_run_setup_guard(args) -> bool:
+    """Offer setup and return provider readiness, or exit 1 on decline/non-TTY. A named profile is told
     its own fix: provider selection is per profile, and a bare `hermes config set` edits another home."""
     from agent.auxiliary_unavailable import no_provider_message_for_profile
     from hermes_cli.setup import is_interactive_stdin, print_noninteractive_setup_guidance
     profile_message = no_provider_message_for_profile()
-    print()
-    print(profile_message or "It looks like Hermes isn't configured yet -- no API keys or providers found.")
-    print()
+    msg = profile_message or "It looks like Hermes isn't configured yet -- no API keys or providers found."
+    print(f"\n{msg}\n")
     if profile_message is None:
         print("  Run:  hermes setup\n")
     if not is_interactive_stdin():
@@ -1379,9 +1374,10 @@ def _first_run_setup_guard(args) -> None:
         reply = "n"
     if reply in {"", "y", "yes"}:
         cmd_setup(args)
-        return
-    print()
-    print("You can run 'hermes setup' at any time to configure.")
+        if configured := _has_any_provider_configured():
+            print("Starting Hermes...")
+        return configured
+    print("\nYou can run 'hermes setup' at any time to configure.")
     sys.exit(1)
 
 
@@ -1416,8 +1412,7 @@ def cmd_chat(args):
     # The TUI owns its first-run state: it renders "Setup Required" with in-place /setup.
     # The classic prompt only fronts the classic CLI.
     provider_configured = _has_any_provider_configured()
-    if not use_tui and not provider_configured and not user_config_ignored():  # setup is refused under the flag
-        _first_run_setup_guard(args)
+    if not use_tui and not provider_configured and not user_config_ignored() and not _first_run_setup_guard(args):
         return
 
     _start_chat_background_prefetch()
@@ -1442,9 +1437,10 @@ def cmd_chat(args):
     _pin_kanban_board_env()
     from hermes_cli.observability.shared_metrics_consent import offer_consent_before_chat
 
-    # Not before setup: a blank install meets "Setup Required" first. The offer stays
-    # undecided, so it is asked on the first launch with a provider.
+    # Not before setup: a blank install meets "Setup Required" first and is asked on its next launch.
     if provider_configured:
+        from hermes_cli.key_only_route import adopt_and_tell
+        adopt_and_tell(args)
         offer_consent_before_chat(args)
     _confirm_startup_expensive_model_override(args)
 
@@ -1883,12 +1879,12 @@ def cmd_approvals(args):
 def cmd_config(args):
     """Configuration management."""
     from hermes_cli.config import config_command
-
+    from hermes_cli.config_key_notices import print_chat_setting_notice
     try:
         config_command(args)
+        print_chat_setting_notice(args)
     except RuntimeError as exc:
-        # Fail-closed config write guard (require_readable_config_before_write);
-        # covers migrate and future write subcommands so none end in a traceback.
+        # Fail-closed write guard (require_readable_config_before_write): no write subcommand ends in a traceback.
         print(f"✗ {exc}", file=sys.stderr)
         sys.exit(1)
 
@@ -2313,13 +2309,13 @@ def cmd_dashboard(args):
     _attach_to_host_backend(args, _headless_backend)
     _route_named_profile_dashboard(args, _headless_backend, _ssh_owner_nonce, _token_file)
 
-    # Apply the final process/profile policy after dashboard routing, but before
-    # importing the web server or opening dashboard state. Applying it before a
-    # named-profile re-exec could leak that profile's higher limit into the
-    # machine/default dashboard, whose lower policy intentionally cannot undo it.
-    # This also covers Desktop SSH's isolated `serve` child, which does not route.
+    # Final process/profile policy: after dashboard routing (a named-profile re-exec could leak its higher
+    # limit into the machine dashboard, whose lower policy cannot undo it), before the web server import,
+    # dashboard state or any child. Covers Desktop SSH's isolated `serve` child, which does not route.
+    from gateway.systemd_scope import drop_inherited_oom_preference
     from hermes_cli.resource_limits import apply_nofile_soft_limit
 
+    drop_inherited_oom_preference()
     apply_nofile_soft_limit()
 
     _ssh_session_token = _read_ssh_session_token_file(_token_file) if _token_file else None
@@ -2392,16 +2388,14 @@ def cmd_console(args):
     return run_console_repl()
 
 
+# ``_BUILTIN_SUBCOMMANDS``: known WITHOUT plugin discovery (which costs 500ms+ of eager
+# plugin imports), and derived from the entries so it never drifts from ``_build_cli_parser``.
 from hermes_cli.subcommands._registry import (
+    BUILTIN_SUBCOMMANDS as _BUILTIN_SUBCOMMANDS,
     SUBCOMMAND_BY_NAME as _SUBCOMMAND_BY_NAME,
     SUBCOMMAND_ENTRIES as _SUBCOMMAND_ENTRIES,
     CliHandlers as _CliHandlers,
 )
-
-# Top-level subcommands known WITHOUT plugin discovery (which costs 500ms+ of
-# eager plugin imports). Derived directly from ``_SUBCOMMAND_ENTRIES`` so it
-# never drifts from ``_build_cli_parser``.
-_BUILTIN_SUBCOMMANDS = frozenset(_SUBCOMMAND_BY_NAME) | frozenset({"chat", "help"})
 
 # Subcommands safe for single-subparser lazy dispatch (excludes ``completion``,
 # which introspects the full parser tree, and ``help``).
@@ -2805,12 +2799,8 @@ def _try_termux_fast_cli_launch() -> bool:
         _print_version_info(check_updates=True)
         return True
 
-    first = _first_positional_argv()
-    has_oneshot = any(
-        arg == "-z" or arg == "--oneshot" or arg.startswith("--oneshot=")
-        for arg in argv
-    )
-    if not has_oneshot and first not in {None, "chat"}:
+    # Any other command owns its options: a plugin command may declare its own ``-z``.
+    if _first_positional_argv() not in {None, "chat"}:
         return False
 
     parser = _light_chat_parser()
@@ -3026,6 +3016,7 @@ def _default_to_chat(args) -> None:
     cmd_chat(args)
 
 
+@tolerate_closed_stdout
 @survives_full_disk
 def main():
     """Main entry point for hermes CLI."""
@@ -3049,7 +3040,6 @@ def main():
     # One TLS authority: trust the OS store before any outbound call resolves a
     # CA bundle (agent/ssl_verify.py). Never raises; False just means OpenSSL's paths.
     from agent.ssl_verify import install_truststore
-
     install_truststore()
 
     # Sweep stale ``hermes.exe.old.*`` quarantine files from previous Windows
@@ -3080,7 +3070,6 @@ def main():
             print(f"⚠ {problem}", file=sys.stderr)
     except Exception:
         import logging
-
         logging.getLogger(__name__).debug("pm startup check failed", exc_info=True)
 
     # NixOS container mode routes ALL invocations into the managed container. MUST run before

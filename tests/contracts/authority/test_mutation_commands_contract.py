@@ -50,8 +50,7 @@ def test_parse_mutation_refuses_what_validate_action_refuses(operation, payload)
         rt.parse_mutation(operation, payload)
 
 
-def test_the_union_is_closed_over_fourteen_operations():
-    assert len({command.operation for _op, _payload, command in VALID}) == 14
+def test_the_valid_cases_cover_every_command_of_the_union():
     assert {cls.operation for cls in rt.MutationCommand.__args__} == {command.operation for _op, _payload, command in VALID}
 
 

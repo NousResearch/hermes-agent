@@ -55,7 +55,7 @@ def _resolve_policy_agent_runtime(runner, policy, *, fallback=True, record_notic
     so tests that bind the method onto bare namespaces still reach it. ``record_notice=False``
     leaves the turn's one-shot fallback notice alone (see ``_resolve_session_agent_runtime``)."""
     from gateway.run import _runtime_agent_kwargs
-    from gateway.session_policy import route_launch_key
+    from gateway.session_policy import later_backups, route_launch_key
     from gateway.session_worker_construct import route_runtime
     from gateway.session_authorities import active_authority
     authority = active_authority(runner)
@@ -63,7 +63,7 @@ def _resolve_policy_agent_runtime(runner, policy, *, fallback=True, record_notic
     frozen, model = policy.effective(authority)
     provider = (frozen.get('model') or {}).get('provider')
     runtime, fallback_entry = route_runtime(policy, frozen, model, route_launch_key(authority, policy, frozen),
-                                            fallback=fallback)
+                                            fallback=fallback, backups=lambda: later_backups(authority, policy))
     if fallback_entry is not None:
         from hermes_cli.fallback_config import pre_agent_fallback_notice
         from agent.primary_auth_fallback import RUNTIME_KEY, set_pending_fallback, set_pending_primary_auth_failure
@@ -274,6 +274,9 @@ def _resolve_channel_runtime(runner, source, model, runtime_kwargs, keep_model=F
 
 
 class GatewayTurnPrepareMixin:
+    if TYPE_CHECKING:
+        def _clear_session_env(self, tokens: list) -> None: ...
+
     def _run_still_current_fn(self, session_key: Optional[str], run_generation: Optional[int]) -> Callable[[], bool]:
         """Predicate: does this run's generation still own ``session_key``? (always True when untracked)."""
         def _run_still_current() -> bool:
@@ -296,8 +299,9 @@ class GatewayTurnPrepareMixin:
         primary route, ``set_pending_fallback``) is one turn's one-shot slot, so such a lookup must neither
         clear a pending notice nor leave one of its own for the next turn to consume."""
         from gateway.run import (
-            _credential_pool_for_provider, _resolve_gateway_model, _resolve_runtime_agent_kwargs,
+            _credential_pool_for_provider, _load_gateway_config, _resolve_gateway_model, _resolve_runtime_agent_kwargs,
         )
+        from hermes_cli.model_switch_providers import default_alias_request
         from hermes_cli.runtime_provider import _get_model_config
         from gateway.session_policy import policy_for_source
         # Every exit path starts clean: a stale notice must never attach to another session's next
@@ -368,7 +372,11 @@ class GatewayTurnPrepareMixin:
             ch = _channel_override(self, source)
             target = (override or {}).get("model") or (ch.model if ch and not ch.provider else None)
             runtime_kwargs, model = _resolve_runtime_agent_kwargs(target) if target else _resolve_runtime_agent_kwargs(), target or model
-            primary_route = unavailable_override or {"provider": _get_model_config().get("provider"), "model": model}
+            alias = None if target else default_alias_request(_load_gateway_config())
+            primary_route = unavailable_override or {
+                "provider": (alias and alias["requested"]) or _get_model_config().get("provider"),
+                "model": alias["target_model"] if alias else model,
+                **({"base_url": alias.get("explicit_base_url")} if alias else {})}
         # Private notice metadata must never reach an ``AIAgent(**runtime_kwargs)`` spread; the turn
         # runner surfaces it through the agent's one-shot fallback notice (#74349).
         notice = runtime_kwargs.pop("_fallback_notice", None)
@@ -531,10 +539,16 @@ class GatewayTurnPrepareMixin:
         else:
             # Internal wakes observe reset policy without counting as user activity, or periodic
             # notifications keep the routing key alive across every daily/idle boundary.
+            # The touch is not saved here: the turn's crash-marker write rewrites this same row a
+            # few ms later and carries it, and a turn that writes no marker saves it at that step.
+            # A turn that ends before that step leaves it in memory, for the route's next write.
+            touch = not bool(getattr(event, "internal", False))
             session_entry = await run_store_setup(
                 self, self.async_session_store.get_or_create_session,
-                source, touch_activity=not bool(getattr(event, "internal", False)),
+                source, touch_activity=touch, persist_touch=not touch,
             )
+            if touch:
+                event._unsaved_touch = session_entry.session_key
         session_key = session_entry.session_key
         claim = getattr(event, "_claimed_owner", None)
         if claim is not None:
@@ -945,10 +959,13 @@ class GatewayTurnPrepareMixin:
         _marked = await self._mark_durable_active_turn(
             event, session_entry.session_key, expected_session_id=session_entry.session_id,
         )
+        if not _marked:
+            from gateway.run_turn_setup_guard import save_unsaved_touch
+            await save_unsaved_touch(self, event)
         end_if_stopped(self, event, _quick_key, run_generation)
         if not _marked and self._reply_is_private(event) and not await self._private_turn_may_start(session_entry.session_key):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             logger.warning("Not starting a private-reply turn for %s: its session's restart marker stands", session_key)
-            self._clear_session_env(_session_env_tokens)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            self._clear_session_env(_session_env_tokens)
             from gateway.session_results import record_unexecuted_failure
             return record_unexecuted_failure(t("gateway.errors.history_unavailable")), _session_env_tokens
 
@@ -962,6 +979,10 @@ class GatewayTurnPrepareMixin:
             history = await self._hmwa_run_session_hygiene(
                 event, source, session_entry, session_key, history, _quick_key, run_generation,
             )
+            if history is None:
+                self._clear_session_env(_session_env_tokens)
+                from gateway.session_results import record_unexecuted_failure
+                return record_unexecuted_failure(t("gateway.busy.compressing_history")), _session_env_tokens
         except TranscriptReadError:
             self._clear_session_env(_session_env_tokens)
             from gateway.session_results import record_unexecuted_failure

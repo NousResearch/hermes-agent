@@ -9,6 +9,7 @@ import pytest
 
 from scripts.releases import lanes as lane_set, resume, sequencer, stable
 from scripts.releases.workflow_jobs import ROOT, WORKFLOWS
+from tests.ci.test_stable_release_graph import workflow as load_workflow
 
 COMMIT = "a" * 40
 OTHER = "b" * 40
@@ -42,6 +43,43 @@ def test_gates_reuse_every_job_and_switch_their_run_flags_off():
 def test_a_red_job_before_the_stage_refuses_the_retry():
     with pytest.raises(ValueError, match="retry --from build"):
         _plan("smoke", {**ALL_GREEN, "candidates-win32-x64": "failure"})
+
+
+@pytest.mark.parametrize("call", sorted(lane_set.DIAGNOSTIC_CALLS))
+def test_a_red_diagnostic_build_reruns_instead_of_refusing_the_retry(call):
+    runs = lane_set.jobs_to_run(lane_set.CANARY, "canary")
+    for start in ("smoke", "gates", "failed"):
+        chosen = resume.plan(start=start, runs=runs, earlier={**ALL_GREEN, call: "failure"})
+        assert call in chosen.fresh and "candidates-darwin-arm64" in chosen.reused, start
+
+
+def _smoke_calls(file, prefix=""):
+    """Each install smoke a workflow file runs, as (architecture, the name its rows are listed under)."""
+    for job_id, job in load_workflow(file)["jobs"].items():
+        shown, called = f"{prefix}{job.get('name', job_id)}", job.get("uses", "").rpartition("/")[2]
+        if called == "desktop-bundle-smoke.yml":
+            yield job["with"]["arch"], shown
+        elif called == "desktop-release-linux.yml":
+            yield from (row for row in _smoke_calls(called, f"{shown} / ") if row[0] == job["with"]["arch"])
+
+
+def test_a_diagnostic_build_is_reused_only_when_every_smoke_in_it_ran_and_passed():
+    linux = list(_smoke_calls("desktop-release-linux.yml"))
+    expected = {"candidates-light": {shown for _arch, shown in _smoke_calls("desktop-release-light.yml")},
+                **{f"candidates-linux-{arch}": {shown for one, shown in linux if one == arch} for arch in ("x64", "arm64")}}
+    assert {call: set(smokes) for call, smokes in resume.DIAGNOSTIC_SMOKES.items()} == expected
+    assert set(expected) == lane_set.DIAGNOSTIC_CALLS and len(expected["candidates-light"]) == 6
+
+    names = resume.job_names((WORKFLOWS / ROOT).read_text(encoding="utf-8-sig"))
+    for call, smokes in expected.items():
+        built = [{"name": f"{names[call]} / build", "conclusion": "success"}]
+        passed = {smoke: {"name": f"{names[call]} / {smoke} / install and chat", "conclusion": "success"} for smoke in smokes}
+        assert resume.claim_results([[*built, *passed.values()]], names)[call] == "success"
+        for smoke in smokes:
+            # A run cancelled after staging lists the smokes it never started as skipped, or not at all.
+            skipped = {"name": f"{names[call]} / {smoke}", "conclusion": "skipped"}
+            for rows in ({**passed, smoke: skipped}, {key: row for key, row in passed.items() if key != smoke}):
+                assert resume.claim_results([[*built, *rows.values()]], names)[call] != "success", (call, smoke)
 
 
 def test_failed_reuses_green_jobs_and_reruns_what_consumes_a_rebuilt_artifact():

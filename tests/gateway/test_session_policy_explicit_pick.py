@@ -43,6 +43,14 @@ def test_no_pick_still_gets_the_profile_extensions(tmp_path, extensions):
     assert {'fake_coding_plugin', 'srv', 'other'} <= toolsets, toolsets
 
 
+@pytest.mark.parametrize('source', ['cli', 'tui', 'gui', 'acp'])
+def test_an_empty_pick_gets_no_toolset_at_all(tmp_path, extensions, monkeypatch, source):
+    # ``x_search`` joins every platform list while an xAI key is present; an empty pick names nothing.
+    monkeypatch.setenv('XAI_API_KEY', 'tok-TEST')
+    params = {'source': source, 'cwd': str(tmp_path), 'toolsets': []}
+    assert set(build_policy(params, extensions).toolsets) == set()
+
+
 @pytest.mark.parametrize('pick', ['all', '*'])
 def test_an_all_pick_keeps_every_plugin_toolset_and_mcp_server(tmp_path, extensions, pick):
     assert {'fake_coding_plugin', 'srv', 'other'} <= _toolsets(tmp_path, extensions, [pick])

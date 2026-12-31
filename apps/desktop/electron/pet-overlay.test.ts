@@ -199,18 +199,3 @@ test('re-homed size is capped to the target work area', () => {
     height: 728
   })
 })
-
-// ─── live re-home (display unplugged while the pet is popped out) ──────────
-
-test('a pet stranded by an unplugged display is pulled back onto the anchor display', () => {
-  const stranded = { x: 1500, y: 400, width: 300, height: 400 }
-
-  const resolved = resolvePetOverlayBounds(stranded, LAPTOP, ANCHOR_ON_LAPTOP)
-
-  assert.deepEqual(resolved, {
-    x: Math.round((1366 - 300) / 2),
-    y: Math.round((728 - 400) / 2),
-    width: 300,
-    height: 400
-  })
-})

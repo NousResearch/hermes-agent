@@ -64,6 +64,21 @@ def test_doctor_session_row_count_is_tracked(state_db, tracked):
     assert _key(state_db) in tracked
 
 
+@pytest.mark.parametrize("probe", ["journal_mode", "integrity_findings"])
+def test_doctor_probes_do_not_recreate_a_store_that_disappears_during_open(state_db, monkeypatch, probe):
+    admin = SQLiteStoreAdmin(state_db)
+    open_db = safe_read.connect_tracked
+
+    def move_then_open(*args, **kwargs):
+        state_db.rename(state_db.with_name("moved.db"))
+        return open_db(*args, **kwargs)
+
+    monkeypatch.setattr(safe_read, "connect_tracked", move_then_open)
+    result = getattr(admin, probe)()
+    assert not state_db.exists()
+    assert result is None if probe == "journal_mode" else result[0].startswith("check-failed:")
+
+
 def test_write_health_snapshot_source_is_tracked(state_db, tracked, monkeypatch):
     monkeypatch.setattr(doctor, "_live_writer_holds_db", lambda _path: True)
     SQLiteStoreAdmin(state_db).write_health_reason(should_fix=True)

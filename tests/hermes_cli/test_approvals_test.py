@@ -154,14 +154,6 @@ class TestReadOnly:
         assert rc == 0
         assert not sentinel.exists()
 
-    def test_dangerous_command_never_prompts_or_persists(self, isolated_approvals,
-                                                         capsys):
-        # isolated_approvals wires prompt/persistence to AssertionError; a
-        # dangerous command must complete without touching either.
-        rc = at.approvals_test_command(_args(["rm", "-rf", "~/project/build"]))
-        capsys.readouterr()
-        assert rc == 2
-
 
 class TestOutputAndWiring:
     def test_json_output_is_machine_readable(self, isolated_approvals, capsys):

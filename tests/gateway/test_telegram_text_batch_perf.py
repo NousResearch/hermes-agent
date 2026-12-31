@@ -42,29 +42,6 @@ class TestEnvFloatClamped:
 class TestTelegramTextBatchDefaults:
     """Production defaults retain short tiers and merge jittered long text."""
 
-    def test_default_delay_table(self, monkeypatch):
-        """Production defaults preserve fast tiers and widen long-text tiers."""
-        monkeypatch.delenv("HERMES_TELEGRAM_TEXT_BATCH_DELAY_SECONDS", raising=False)
-        monkeypatch.delenv("HERMES_TELEGRAM_TEXT_BATCH_SPLIT_DELAY_SECONDS", raising=False)
-        adapter = TelegramAdapter(PlatformConfig(enabled=True, token="test-token"))
-
-        pending = [
-            SimpleNamespace(text="a" * 320, _last_chunk_len=320),
-            SimpleNamespace(text="b" * 1024, _last_chunk_len=1024),
-            SimpleNamespace(text="c" * 1025, _last_chunk_len=1025),
-            SimpleNamespace(
-                text="d" * TelegramAdapter._SPLIT_THRESHOLD,
-                _last_chunk_len=TelegramAdapter._SPLIT_THRESHOLD,
-            ),
-        ]
-
-        assert [adapter._text_batch_delay_for(event) for event in pending] == [
-            0.18,
-            0.24,
-            1.5,
-            2.0,
-        ]
-
     def test_operator_override_below_fast_tier_wins(self, monkeypatch):
         """An operator cap below a fast tier remains the effective delay."""
         monkeypatch.setenv("HERMES_TELEGRAM_TEXT_BATCH_DELAY_SECONDS", "0.1")

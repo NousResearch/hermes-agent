@@ -102,9 +102,18 @@ it('drops a closed pane resume answer instead of binding the reopened tab', asyn
     $gatewayState.set('open')
     setSessionTileDelegate({ resumeTile } as unknown as SessionTileDelegate)
     $sessionTiles.set([{ storedSessionId: 'reopened' }])
-    render(<SessionTilePane storedSessionId="reopened" />).unmount()
+
+    const pane = () => (
+      <MemoryRouter>
+        <QueryClientProvider client={new QueryClient()}>
+          <SessionTilePane storedSessionId="reopened" />
+        </QueryClientProvider>
+      </MemoryRouter>
+    )
+
+    render(pane()).unmount()
     $sessionTiles.set([{ storedSessionId: 'reopened' }])
-    render(<SessionTilePane storedSessionId="reopened" />)
+    render(pane())
     expect(resumeTile).toHaveBeenCalledTimes(2)
 
     // The closed pane's request answers first, while the reopened tab still

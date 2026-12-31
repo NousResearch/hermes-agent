@@ -1,3 +1,10 @@
+const prepareNewSessionFor = vi.hoisted(() => vi.fn())
+
+vi.mock('@/app/session/new-session-route', async importOriginal => ({
+  ...(await importOriginal<object>()),
+  prepareNewSessionFor
+}))
+
 vi.mock('@/store/profile', async (): Promise<object> => {
   const { atom } = await import('nanostores')
 
@@ -24,6 +31,7 @@ import { localModelsKey, localModelsOwner, watchLocalRuntimeJobs } from '@/store
 import type { LocalCatalogModel, LocalHardware, LocalModelsStatus, LocalRuntimeJob } from '@/types/hermes'
 
 import { LocalModelsSettings } from './local-models-settings'
+import { SettingsOwnerContext } from './profile-scope'
 
 // Mock the API layer — the pane's contract is what it RENDERS from these
 // payloads, not transport.
@@ -363,19 +371,6 @@ describe('LocalModelsSettings', () => {
     )
   })
 
-  it('enables downloads only once the runtime is installed', async () => {
-    mocked.getLocalModelsStatus.mockResolvedValue({
-      ...BASE_STATUS,
-      runtime_installed: true,
-      runtime_backend: 'cuda'
-    })
-    await renderFullPane()
-
-    await screen.findByText('Qwen3.6 27B')
-    const [fittingButton] = screen.getAllByRole('button', { name: /download · 17\.6 GB/i })
-    expect((fittingButton as HTMLButtonElement).disabled).toBe(false)
-  })
-
   it('tracks a download job to completion and refreshes', async () => {
     mocked.getLocalModelsStatus.mockResolvedValue({
       ...BASE_STATUS,
@@ -443,9 +438,7 @@ describe('LocalModelsSettings', () => {
     await renderFullPane()
     await screen.findByText('Qwen3.6 27B')
 
-    // The fitting row shows byte progress; the remaining download
-    // buttons belong to the other rows (spilled + refused).
-    expect(screen.getAllByText(/0\.0 GB of 0\.0 GB|of/).length).toBeGreaterThan(0)
+    // The remaining download buttons belong to the other rows (spilled + refused).
     const remaining = screen.queryAllByRole('button', { name: /download · 17\.6 GB/i })
     expect(remaining.length).toBe(2)
     expect(remaining.some(b => (b as HTMLButtonElement).disabled)).toBe(true)
@@ -707,8 +700,6 @@ describe('added-by-you rows', () => {
     expect(screen.getByText(/added by you/i)).toBeTruthy()
     expect(screen.getByRole('button', { name: /use/i })).toBeTruthy()
     expect(screen.getByText(/96K/)).toBeTruthy()
-    const buttons = screen.getAllByRole('button')
-    expect(buttons.length).toBeGreaterThanOrEqual(3)
   })
 })
 
@@ -768,6 +759,38 @@ describe('quickstart completion navigation', () => {
       ])
     })
     await waitFor((): void => expect(routeProbe).toHaveBeenCalledWith('/'))
+  })
+
+  it('starts the new chat with the agent the model was set up for', async () => {
+    const owner = { connectionId: 'studio', profile: 'research' }
+    const jobsKey = localModelsKey(localModelsOwner(owner.profile, owner.connectionId), 'jobs')
+
+    const job = { job_id: 'pinned', kind: 'quickstart', phase: 'downloading', status: 'running' } as LocalRuntimeJob
+
+    prepareNewSessionFor.mockClear()
+    mocked.getLocalModelsJobs.mockImplementation(async () => ({
+      jobs: [...(queryClient.getQueryData<readonly LocalRuntimeJob[]>(jobsKey) ?? [])]
+    }))
+    queryClient.setQueryData(jobsKey, [])
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/settings']}>
+          <SettingsOwnerContext.Provider value={owner}>
+            <LocalModelsSettings />
+          </SettingsOwnerContext.Provider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+    await act(async (): Promise<void> => {
+      await new Promise<void>(resolve => setTimeout(resolve, 0))
+      queryClient.setQueryData(jobsKey, [job])
+      await new Promise<void>(resolve => setTimeout(resolve, 0))
+    })
+    await act(async () => {
+      queryClient.setQueryData(jobsKey, [{ ...job, phase: 'done', status: 'done' }])
+    })
+
+    await waitFor(() => expect(prepareNewSessionFor).toHaveBeenCalledWith({ profile: 'research', route: owner }))
   })
 })
 

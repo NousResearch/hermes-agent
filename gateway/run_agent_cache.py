@@ -294,12 +294,20 @@ class GatewayAgentCacheMixin:
             )
         else:
             model = _resolve_gateway_model()
+        if not policy_model and model == _resolve_gateway_model():
+            # A default alias's agent runs the alias's model: unexpanded, every turn reads as a fallback and evicts it.
+            with suppress(Exception):
+                from gateway.run import _load_gateway_config
+                from hermes_cli.model_switch_providers import default_alias_request
+                model = (default_alias_request(_load_gateway_config()) or {"target_model": model})["target_model"]
         # Vendor prefix stripped on native providers, else the cached agent is evicted every turn,
         # destroying prompt caching.
         with suppress(Exception):
-            from hermes_cli.model_normalize import _AGGREGATOR_PROVIDERS, normalize_model_for_provider
+            from hermes_cli.model_normalize import (
+                _AGGREGATOR_PROVIDERS, normalize_model_for_provider, strip_ollama_prefix)
             if provider and provider not in _AGGREGATOR_PROVIDERS:
-                model = normalize_model_for_provider(model, provider)
+                model = normalize_model_for_provider(
+                    strip_ollama_prefix(model, primary.get("base_url", getattr(agent, "base_url", None))), provider)
         # The Nous welcome host runs its one model whatever the chat configured (pin_model_for_route).
         with suppress(Exception):
             from hermes_cli.anon_auth import pin_model_for_route
@@ -547,6 +555,7 @@ class GatewayAgentCacheMixin:
                 kwargs={
                     "source": "gateway_turn_interrupt",
                     "is_still_current": lambda: self._is_session_run_current(session_key, _generation_at_interrupt),
+                    "home": getattr(running_agent, "_process_owner_home", ""),
                 },
                 name=f"gateway-turn-reaper-{_process_task_id[:12]}",
                 daemon=True,
@@ -629,6 +638,12 @@ class GatewayAgentCacheMixin:
         _generation_at_interrupt = self._interrupt_running_turn(
             session_key, interrupt_reason=interrupt_reason, invalidation_reason=invalidation_reason,
         )
+        # The blocked worker reads its interrupt only about once a second. Withdraw its prompts before
+        # the stop is acknowledged, or an /approve sent right after /stop still runs the stopped action.
+        from gateway.run_turn_followup_ack import _withdraw_abandoned_prompts
+        with _log_suppressed(logging.WARNING, "Failed to withdraw pending prompts for %s; continuing",
+                             session_key, exc_info=True):
+            _withdraw_abandoned_prompts(session_key, interrupt_reason)
         from gateway.run import _AGENT_PENDING_SENTINEL
         signal_turn_marker_cancel(running_event)
         if running_agent is _AGENT_PENDING_SENTINEL:

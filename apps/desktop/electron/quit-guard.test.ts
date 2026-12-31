@@ -6,6 +6,7 @@ import {
   type ActiveWork,
   backendOwnedByApp,
   mergeActiveWork,
+  NO_ACTIVE_WORK,
   normalizeActiveWork,
   quitPromptFor,
   shouldGuardWindowClose
@@ -149,12 +150,38 @@ test('mergeActiveWork keeps a live count when the per-window map reads empty', (
   assert.deepEqual(merged.titles, ['Fix login'])
 })
 
-test('an idle cache does not resurrect finished work', () => {
-  // The cache is only refreshed by real publishes, so count=0 clears it.
-  const merged = mergeActiveWork([
-    { count: 0, titles: [] },
-    { count: 0, titles: [] }
+// -- unsaved Files-pane edits (Cowork v7.37095.0 parity) ----------------------
+
+test('unsaved edits alone make quitting and closing the last window ask, naming the files', () => {
+  const work = mergeActiveWork([
+    normalizeActiveWork({ count: 0, titles: [], unsavedFiles: ['notes.md', ' '] }),
+    normalizeActiveWork({ count: 0, titles: [], unsavedFiles: ['notes.md', 'plan.txt'] })
   ])
 
-  assert.equal(merged.count, 0)
+  assert.deepEqual(work.unsavedFiles, ['notes.md', 'plan.txt'])
+
+  // The local gateway is attached, so turns alone would not ask; unsaved edits do.
+  const prompt = quitPromptFor(work, false, false)
+
+  assert.ok(prompt)
+  assert.equal(prompt.message, 'You have unsaved changes in 2 files.')
+  assert.ok(prompt.detail.includes('• notes.md') && prompt.detail.includes('• plan.txt'))
+  assert.deepEqual(prompt.buttons, ['Cancel', 'Quit Without Saving'])
+  assert.equal(quitPromptFor(work, true), null, 'an update hand-off is asked before it starts, never here')
+  assert.equal(shouldGuardWindowClose(work, false, false, false), true)
+})
+
+test('unsaved Browser pages ask once for all of them, beside what else a quit would end', () => {
+  const pages = { ...NO_ACTIVE_WORK, unsavedPages: ['Trip report', 'Form'] }
+  const prompt = quitPromptFor(pages, false)
+
+  assert.equal(prompt?.message, 'Leave these 2 pages?')
+  assert.ok(prompt?.detail.includes('Trip report, Form'))
+  assert.deepEqual(prompt?.buttons, ['Stay', 'Quit'])
+  assert.equal(quitPromptFor(pages, true), null, 'an update restart is not held up')
+  assert.equal(shouldGuardWindowClose(pages, false, false, false), true)
+
+  const both = quitPromptFor({ ...pages, unsavedFiles: ['notes.md'] }, false)
+  assert.equal(both?.message, 'You have unsaved changes in 1 file.')
+  assert.ok(both?.detail.includes('Trip report, Form'))
 })

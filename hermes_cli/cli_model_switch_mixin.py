@@ -56,18 +56,45 @@ def _runtime_fields(cli) -> dict:
     return {key: getattr(cli, key, None) for key in _RUNTIME_FIELDS}
 
 
-def _resolve_cli_reasoning(cli) -> None:
+def _resolve_cli_reasoning(cli, keep_persistent: bool = False) -> None:
     """Re-resolve the CLI-level ``reasoning_config`` for ``cli.model`` through the shared chokepoint
     (per-model ``reasoning_overrides`` > global ``agent.reasoning_effort``). Startup resolves it once
     for the launch model; every path that moves ``cli.model`` must call this BEFORE the agent branch,
     because a lazily built agent inherits this field — an always-thinking model then goes out with
     the launch model's effort and 400s (#112921, #96012). ``agent.switch_model`` re-resolves its own
-    copy for the live-agent path."""
+    copy for the live-agent path. ``keep_persistent``: a model pick inside the chat. The session keeps
+    a committed Persistent selection across it, so this window keeps showing it: ``/reasoning`` names
+    the effort the new model is sent, and Persistent again back on a model that offers it."""
     from cli import CLI_CONFIG
+    from hermes_cli.reasoning_persistent import is_persistent
     from hermes_constants import resolve_reasoning_config
+    held = getattr(cli, "reasoning_config", None)
+    if (keep_persistent and not getattr(cli, "_reasoning_user_set", False) and isinstance(held, dict)
+            and held.get("enabled") is not False and is_persistent(held.get("effort"))):
+        return
     # getattr: tests drive /new unbound on a SimpleNamespace without ``model`` (blank -> config default).
     cli.reasoning_config = resolve_reasoning_config(CLI_CONFIG, getattr(cli, "model", None) or "")
     cli._reasoning_user_set = False
+
+
+def _follow_refused_persistent(cli, result) -> None:
+    """A turn the endpoint refused as Persistent, after which the chat's owner turned the level off
+    (``failure_reason`` ``persistent_rejected``): this window's own level, what ``/reasoning`` prints and a
+    rebuilt agent starts from, becomes the chat's ordinary effort too. Nothing is sent to the session.
+    A level that only that turn carried (``/model X --once --reasoning persistent``) is already restored
+    when this runs: a window whose own level is another one keeps it."""
+    if not isinstance(result, dict) or result.get("failure_reason") != "persistent_rejected":
+        return
+    from cli import CLI_CONFIG
+    from hermes_cli.reasoning_persistent import is_persistent, ordinary_reasoning_config
+    held = getattr(cli, "reasoning_config", None)
+    if not (isinstance(held, dict) and held.get("enabled") is not False and is_persistent(held.get("effort"))):
+        return
+    cli.reasoning_config = ordinary_reasoning_config(CLI_CONFIG, getattr(cli, "model", None) or "")
+    cli._reasoning_user_set = False
+    restore = getattr(getattr(cli, "agent", None), "restore_reasoning", None)
+    if callable(restore):
+        restore(cli.reasoning_config)
 
 
 def stored_session_route(session_meta, *, current_model, current_provider):
@@ -118,8 +145,13 @@ def stored_session_route(session_meta, *, current_model, current_provider):
 def _main_slot_serves(model) -> bool:
     """An empty provider means the row ran on the profile's route; it is lost only once that route
     targets another model (#132648)."""
+    from hermes_cli.config import load_config_readonly
+    from hermes_cli.model_normalize import same_served_model
+    from hermes_cli.route_identity import configured_model_base_url
     from hermes_cli.runtime_provider import _get_model_config
-    return str(_get_model_config().get("default") or "").strip() == str(model or "").strip()
+    main = _get_model_config()
+    return same_served_model(main.get("default"), model,
+                             main.get("base_url") or configured_model_base_url(load_config_readonly() or {}))
 
 
 def _heal_bare_custom_provider(provider, *, base_url, model):
@@ -206,7 +238,7 @@ def _print_switch_summary(cli, result, old_model, *, one_turn: bool, strict_cont
             raise
         ctx = None
     if ctx:
-        from agent.context_pin import context_window_suffix
+        from agent.compaction.context_accounting import context_window_suffix
         _cprint(f"    {t('gateway.model.context_label', tokens=f'{ctx:,}')}" + context_window_suffix(
             ctx, getattr(agent, '_config_context_length', None) if agent else None, model=result.new_model,
             provider=result.target_provider, base_url=result.base_url or cli.base_url or ""))
@@ -260,7 +292,7 @@ def _one_turn_selection_context(cli):
     live = selection_context_for_agent(agent)
     if live is not None:
         return live
-    from agent.usage_anchor import persisted_anchor_tokens
+    from agent.compaction.context_accounting import persisted_anchor_tokens
     db = getattr(cli, "_session_db", None)
     sid = getattr(cli, "session_id", None)
     if db is None or not sid or not callable(getattr(db, "get_messages_as_conversation", None)):
@@ -513,10 +545,11 @@ class CLIModelSwitchMixin:
 
         try:
             from hermes_cli.model_normalize import (
-                _AGGREGATOR_PROVIDERS, normalize_model_for_provider)
+                _AGGREGATOR_PROVIDERS, normalize_model_for_provider, strip_ollama_prefix)
             if resolved_provider not in _AGGREGATOR_PROVIDERS:
                 _adopt(
-                    normalize_model_for_provider(current_model, resolved_provider),
+                    normalize_model_for_provider(
+                        strip_ollama_prefix(current_model, getattr(self, "base_url", "")), resolved_provider),
                     lambda new: t("cli.model.normalized_model", old=current_model, new=new, provider=resolved_provider))
         except Exception:
             pass
@@ -891,7 +924,7 @@ class CLIModelSwitchMixin:
         if result.api_mode:
             self.api_mode = result.api_mode
         try:
-            _resolve_cli_reasoning(self)
+            _resolve_cli_reasoning(self, keep_persistent=True)
             if cold_init:
                 # An explicit pick must not initialize a different fallback and then commit this pick.
                 if not self._init_agent(allow_fallback=False):

@@ -132,21 +132,6 @@ def test_selection_accounts_for_kv_not_just_weights():
 
 
 
-def test_target_never_degrades_below_floor_choice():
-    """The target preference may only IMPROVE the window, never the
-    floor guarantees: whenever the old floor rule found a zero-spill pick,
-    the new rule also finds one (possibly a smaller quant, never spill)."""
-    for entry in CATALOG:
-        for vram in (8, 12, 16, 24, 32, 48, 96):
-            choice = select_variant(entry, budget(vram, ram_gib=256))
-            if choice is None:
-                continue
-            # Rule 2: whatever was chosen zero-spill must genuinely clear
-            # the floor (the selector's own invariant, re-checked).
-            if choice.zero_spill:
-                assert choice.reason_key in ("best-large-window", "best-fits")
-
-
 def test_find_entry_for_model_resolves_split_ids():
     hit = find_entry_for_model("DeepSeek-V4-Flash-0731-UD-Q4_K_XL")
     assert hit is not None

@@ -62,6 +62,49 @@ async def test_steer_before_adoption_reaches_the_rebuilt_agent_not_the_stale_cac
         assert not authority.pending_steers
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('verb', ['steer', 'redirect'])
+async def test_accepted_correction_is_stored_under_the_id_it_was_acknowledged_with(tmp_path, monkeypatch, verb):
+    """The Desktop drops its own bubble by this id. Two equal messages joined in one row keep both ids."""
+    import threading
+    from agent.conversation_loop import _apply_active_turn_redirect
+    from agent.voice_turn_route import spoken_steer_row
+    from gateway import session_finite
+
+    db, authority = _authority(tmp_path, monkeypatch)
+    agent = Agent()
+    agent._pending_redirect = None
+    agent._strip_think_blocks = lambda text: text
+    agent._model_request_active = threading.Event()
+    agent._model_request_active.set()
+    authority.runner._cached_agent_for = {'route': agent}.get
+    adopted, corrected = asyncio.Event(), asyncio.Event()
+
+    async def execute(authority, ref, row):
+        await asyncio.to_thread(_wire_turn_agent, authority, row['generation'], agent)
+        adopted.set()
+        await asyncio.wait_for(corrected.wait(), 5)
+        return 'done'
+    monkeypatch.setattr(session_finite, 'execute_finite_admission', execute)
+
+    connection = SimpleNamespace(authority=authority, actor=ACTOR)
+    with db:
+        await _submit(authority, 'running')
+        await asyncio.wait_for(adopted.wait(), 5)
+        params = {'session_id': 's', 'text': 'use the staging db',
+                  'execution_generation': authority._handle(REF).execution_generation}
+        ids = [(await correct(connection, REF, params, verb=verb))['submission_id'] for _ in range(2)]
+        if verb == 'steer':
+            rows = [spoken_steer_row(agent, agent._drain_pending_steer())]
+        else:
+            rows = []
+            _apply_active_turn_redirect(agent, rows, agent._drain_pending_redirect())
+        corrected.set()
+        await asyncio.wait_for(authority.sessions['s'].task, 5)
+    assert len(set(ids)) == 2
+    assert rows[-1]['display_metadata'] == {'submission_id': ids[0], 'submission_ids': ids}
+
+
 PNG = b'\x89PNG\r\n\x1a\n' + b'\x00' * 32
 
 

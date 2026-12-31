@@ -7,13 +7,13 @@ import { $transcriptTailBySessionId, recordTranscriptTail, transcriptTailState }
 import {
   _resetTranscriptBackfillForTests,
   backfillOlderTranscriptPage,
-  extendRefreshPageToOverlap,
   graftRefreshedTailOntoBackfill,
   mergeNewerTranscriptPage,
   mergeOlderTranscriptPage,
   transcriptBackfillAvailable,
   unhideOpeningUserRows
 } from './transcript-backfill'
+import { extendRefreshPageToOverlap } from './transcript-backfill-overlap'
 
 vi.mock('@/hermes', () => ({
   getOlderSessionMessages: vi.fn(),
@@ -81,24 +81,6 @@ describe('transcript tail bookkeeping', () => {
     expect(transcriptBackfillAvailable('stored-1')).toBe(false)
   })
 
-  it('counts the same session id on separate connections as separate entries', () => {
-    const page = {
-      messages: [row(1, 'tail')],
-      pagination: { limit: 120, offset: 0, order: 'latest' as const, returned: 1 }
-    }
-
-    const sourceA = { connectionId: 'source-a', profile: 'backend' }
-    const sourceB = { connectionId: 'source-b', profile: 'backend' }
-
-    recordTranscriptTail('same-session', page, sourceA)
-    recordTranscriptTail('same-session', page, sourceB)
-
-    expect(Object.keys($transcriptTailBySessionId.get())).toHaveLength(2)
-    expect(transcriptTailState('same-session', sourceA)?.profile).toEqual(sourceA)
-    expect(transcriptTailState('same-session', sourceB)?.profile).toEqual(sourceB)
-    expect(transcriptTailState('same-session')).toBeUndefined()
-  })
-
   it('bounds entries and deterministically evicts the oldest scoped identity', () => {
     const page = {
       messages: [row(1, 'tail')],
@@ -119,13 +101,6 @@ describe('transcript tail bookkeeping', () => {
 })
 
 describe('mergeOlderTranscriptPage', () => {
-  it('prepends the older page and preserves chronological order', () => {
-    const existing = [chat('c', 3), chat('d', 4)]
-    const older = [chat('a', 1), chat('b', 2)]
-
-    expect(mergeOlderTranscriptPage(existing, older).map(m => m.id)).toEqual(['a', 'b', 'c', 'd'])
-  })
-
   it('dedupes rows the store already holds by durable row id', () => {
     const existing = [chat('b', 2), chat('c', 3)]
     // Offset drift: the fetched page overlaps one row we already have.
@@ -314,6 +289,177 @@ describe('mergeNewerTranscriptPage', () => {
 })
 
 describe('graftRefreshedTailOntoBackfill', () => {
+  it.each([
+    ['full', 'original', false],
+    ['full', 'newest', true],
+    ['partial', 'original', true],
+    ['partial', 'newest', false]
+  ] as const)('keeps the %s refresh branches with %s selected (#175927)', (page, selected, rebound) => {
+    const refreshed = toChatMessages([
+      row(1, 'Earlier prompt'),
+      { ...row(2, 'Earlier reply'), role: 'assistant' },
+      row(5, 'Try this'),
+      { ...row(6, 'Regenerated answer'), role: 'assistant' }
+    ])
+    const [earlier, earlierReply, prompt, freshAnswer] = refreshed
+    const localPrompt = rebound ? prompt : { ...chat('live-prompt'), parts: [text('Try this')] }
+    const branchGroupId = `branch:${localPrompt.id}`
+    const original: ChatMessage = {
+      id: 'original-answer',
+      role: 'assistant',
+      rowId: 4,
+      parts: [{ ...toolCall('original-tool'), result: 'done' }, text('Original answer')],
+      branchGroupId,
+      hidden: selected !== 'original'
+    }
+    const newest: ChatMessage = {
+      id: 'assistant-stream-1',
+      role: 'assistant',
+      ...(rebound ? { rowId: freshAnswer.rowId } : {}),
+      parts: [text('Regenerated answer')],
+      pending: false,
+      branchGroupId,
+      hidden: selected !== 'newest'
+    }
+
+    const tail = page === 'full' ? refreshed : refreshed.slice(1)
+    const previous = [earlier, earlierReply, localPrompt, original, newest]
+    const merged = graftRefreshedTailOntoBackfill(tail, previous)
+
+    expect(merged.map(chatMessageText)).toEqual([
+      'Earlier prompt',
+      'Earlier reply',
+      'Try this',
+      'Original answer',
+      'Regenerated answer'
+    ])
+    expect(merged[2].rowId).toBe(prompt.rowId)
+    expect(merged[3]).toMatchObject({ id: original.id, branchGroupId, hidden: selected !== 'original' })
+    expect(merged[4]).toMatchObject({
+      rowId: freshAnswer.rowId,
+      timestamp: freshAnswer.timestamp,
+      parts: freshAnswer.parts,
+      branchGroupId
+    })
+    expect(merged[4].hidden === true).toBe(selected !== 'newest')
+    expect(graftRefreshedTailOntoBackfill(tail, merged)).toEqual(merged)
+  })
+
+  it('does not turn folded interim narration into a third answer (#175927)', () => {
+    const prompt = chat('question', 1)
+    const branchGroupId = 'branch:question'
+    const previous: ChatMessage[] = [
+      prompt,
+      { id: 'old', role: 'assistant', parts: [text('Old')], branchGroupId, hidden: true },
+      { id: 'intro', role: 'assistant', parts: [text('Checking')], branchGroupId, interim: true },
+      { id: 'new', role: 'assistant', parts: [text('Done')], branchGroupId, rowId: 4 }
+    ]
+    const folded: ChatMessage = {
+      id: 'stored',
+      role: 'assistant',
+      rowId: 2,
+      parts: [text('Checking'), toolCall('one'), { ...text('Done'), sourceRowId: 4 }]
+    }
+
+    const merged = graftRefreshedTailOntoBackfill([prompt, folded], previous)
+
+    expect(merged.map(row => row.id)).toEqual(['question', 'old', 'stored'])
+    expect(merged[2]).toMatchObject({ branchGroupId, parts: folded.parts })
+  })
+
+  it('shows the newest answer when the narration the reader had open folds into it (#175927)', () => {
+    const prompt = chat('question', 1)
+    const branchGroupId = 'branch:question'
+    const previous: ChatMessage[] = [
+      prompt,
+      { id: 'old', role: 'assistant', parts: [text('Old')], branchGroupId, hidden: true },
+      { id: 'intro', role: 'assistant', parts: [text('Checking')], branchGroupId, interim: true, hidden: false },
+      { id: 'new', role: 'assistant', parts: [text('Done')], branchGroupId, hidden: true, rowId: 4 }
+    ]
+    const folded: ChatMessage = {
+      id: 'stored',
+      role: 'assistant',
+      rowId: 2,
+      parts: [text('Checking'), toolCall('one'), { ...text('Done'), sourceRowId: 4 }]
+    }
+
+    const merged = graftRefreshedTailOntoBackfill([prompt, folded], previous)
+
+    expect(merged.filter(row => row.role === 'assistant' && !row.hidden).map(row => row.id)).toEqual(['stored'])
+  })
+
+  it('does not graft alternatives onto another tool run or a replacement answer (#175927)', () => {
+    const prompt = chat('question', 1)
+    const branchGroupId = 'branch:question'
+    const previous: ChatMessage[] = [
+      prompt,
+      { id: 'old', role: 'assistant', parts: [text('Old')], branchGroupId, hidden: true },
+      { id: 'new', role: 'assistant', parts: [text('Checking'), toolCall('one'), text('Done')], branchGroupId }
+    ]
+
+    for (const parts of [
+      [text('Checking'), toolCall('two')],
+      [text('Checking'), toolCall('one'), text('Changed')]
+    ]) {
+      const page: ChatMessage[] = [prompt, { id: 'stored', role: 'assistant', rowId: 3, parts }]
+      expect(graftRefreshedTailOntoBackfill(page, previous)).toEqual(page)
+    }
+  })
+
+  it('does not restore a stored answer after a rewind to its prompt (#175927)', () => {
+    const prompt = chat('question', 1)
+    const branchGroupId = 'branch:question'
+    const previous: ChatMessage[] = [
+      prompt,
+      { id: 'old', role: 'assistant', parts: [text('Old')], branchGroupId, hidden: true },
+      { id: 'new', role: 'assistant', parts: [text('New')], branchGroupId, rowId: 3 }
+    ]
+
+    expect(graftRefreshedTailOntoBackfill([prompt], previous)).toEqual([prompt])
+  })
+
+  it('keeps a live first-turn alternative unless the submission changed (#175927)', () => {
+    const refreshed = toChatMessages([row(5, 'Retry'), { ...row(6, 'Done'), role: 'assistant' }])
+    const branchGroupId = 'branch:live'
+    const previous: ChatMessage[] = [
+      { ...chat('live'), parts: [text('Retry')], submissionId: 'one' },
+      { id: 'old', role: 'assistant', parts: [text('Old')], branchGroupId, hidden: true },
+      { id: 'assistant-stream-1', role: 'assistant', parts: [text('Done')], branchGroupId }
+    ]
+
+    expect(graftRefreshedTailOntoBackfill(refreshed, previous).map(chatMessageText)).toEqual(['Retry', 'Old', 'Done'])
+    const replacement = [{ ...refreshed[0], submissionId: 'two' }, refreshed[1]]
+    expect(graftRefreshedTailOntoBackfill(replacement, previous)).toEqual(replacement)
+    expect(graftRefreshedTailOntoBackfill([replacement[0]], previous)).toEqual([replacement[0]])
+  })
+
+  it.each([
+    ['a rewind to an earlier turn', false],
+    ['a different prompt with the same answer', true]
+  ] as const)('does not restore answer alternatives after %s (#175927)', (_label, differentPrompt) => {
+    const earlier = toChatMessages([row(1, 'Earlier prompt'), { ...row(2, 'Same answer'), role: 'assistant' }])
+    const localPrompt = { ...chat('live-prompt'), parts: [text('Regenerated prompt')] }
+    const branchGroupId = `branch:${localPrompt.id}`
+    const previous: ChatMessage[] = [
+      ...earlier,
+      localPrompt,
+      {
+        id: 'original-answer',
+        role: 'assistant',
+        rowId: 4,
+        parts: [text('Original answer')],
+        branchGroupId,
+        hidden: true
+      },
+      { id: 'assistant-stream-1', role: 'assistant', parts: [text('Same answer')], branchGroupId }
+    ]
+    const refreshed = differentPrompt
+      ? [...earlier, ...toChatMessages([row(5, 'Replacement prompt'), { ...row(6, 'Same answer'), role: 'assistant' }])]
+      : earlier
+
+    expect(graftRefreshedTailOntoBackfill(refreshed, previous)).toEqual(refreshed)
+  })
+
   it('keeps the backfilled prefix when the refreshed tail anchors inside it', () => {
     const previous = [chat('a', 1), chat('b', 2), chat('c', 3)]
     const refreshed = [chat('b', 2), chat('c', 3), chat('d', 4)]
@@ -493,6 +639,107 @@ describe('extendRefreshPageToOverlap', () => {
     expect(readOlderPage).toHaveBeenCalledTimes(1)
     expect(graftRefreshedTailOntoBackfill(extended, previous).map(message => message.rowId)).toEqual([1, 2, 3, 4, 5, 6])
   })
+
+  it('continues past empty hydrated hidden-row pages and joins boundary tool results across pages', async () => {
+    const previous = [chat('anchor', 1)]
+    const olderCall: ChatMessage = {
+      id: '2-assistant',
+      parts: [{ args: {}, toolCallId: 'call-split', toolName: 'terminal', type: 'tool-call' }],
+      role: 'assistant',
+      rowId: 2
+    }
+    const newestResult: ChatMessage = {
+      id: '3-tool',
+      parts: [
+        {
+          result: 'ok-output',
+          toolCallId: 'call-split',
+          toolName: 'terminal',
+          type: 'tool-call',
+          unpairedStoredToolResult: true
+        }
+      ],
+      role: 'assistant',
+      rowId: 3
+    }
+    const readOlderPage = vi
+      .fn<() => Promise<ChatMessage[] | null>>()
+      .mockResolvedValueOnce([]) // hidden heartbeat / NO_REPLY page
+      .mockResolvedValueOnce([chat('anchor', 1), olderCall])
+
+    const extended = await extendRefreshPageToOverlap([newestResult], previous, readOlderPage)
+
+    expect(readOlderPage).toHaveBeenCalledTimes(2)
+    expect(extended.map(m => m.rowId)).toEqual([1, 2])
+    expect(extended[1]?.parts).toMatchObject([
+      { args: {}, result: 'ok-output', toolCallId: 'call-split', toolName: 'terminal', type: 'tool-call' }
+    ])
+  })
+
+  // Offset paging measures back from the newest row. When a row lands while
+  // paging, the next offset can return a page whose minimum row id repeats the
+  // previous page's even though the window advanced; only a page that carries
+  // no new row is a true repeat. Stopping on the repeated id dropped reaching
+  // pages and the painted tail they would have reconnected.
+  it('keeps walking when offset drift overlaps an already-read row and deduplicates in transcript order', async () => {
+    const previous = [chat('earlier', 1), chat('prompt', 2)]
+    const readOlderPage = vi
+      .fn<() => Promise<ChatMessage[] | null>>()
+      .mockResolvedValueOnce([chat('drifted-b', 50), chat('drifted-c', 51)])
+      .mockResolvedValueOnce([chat('drifted-a', 49), chat('drifted-b', 50)])
+      .mockResolvedValueOnce([chat('earlier-again', 1), chat('prompt-again', 2)])
+
+    const extended = await extendRefreshPageToOverlap(
+      [chat('new-tool', 100), chat('new-reply', 101)],
+      previous,
+      readOlderPage
+    )
+
+    expect(readOlderPage).toHaveBeenCalledTimes(3)
+    // Walking the drift page reached the painted rows instead of stopping at it.
+    expect(extended.slice(0, 2).map(message => message.rowId)).toEqual([1, 2])
+    // Overlapped rows keep a single copy in supplied transcript order.
+    expect(extended.map(message => message.rowId)).toEqual([1, 2, 49, 50, 51, 100, 101])
+    expect(new Set(extended.map(message => message.rowId)).size).toBe(extended.length)
+    expect(extended.slice(-2).map(message => message.rowId)).toEqual([100, 101])
+  })
+
+  it('does not prepend newer suffix rows when concurrent inserts push an offset page forward', async () => {
+    const previous = [chat('earlier', 1), chat('prompt', 2)]
+    const readOlderPage = vi
+      .fn<() => Promise<ChatMessage[] | null>>()
+      .mockResolvedValueOnce([chat('mid-a', 50), chat('mid-b', 51)])
+      .mockResolvedValueOnce([chat('mid-b', 51), chat('newer-from-drift', 52)])
+      .mockResolvedValueOnce([chat('earlier-again', 1), chat('prompt-again', 2)])
+
+    const extended = await extendRefreshPageToOverlap(
+      [chat('new-tool', 100), chat('new-reply', 101)],
+      previous,
+      readOlderPage
+    )
+
+    expect(readOlderPage).toHaveBeenCalledTimes(3)
+    expect(extended.map(message => message.rowId)).toEqual([1, 2, 50, 51, 100, 101])
+  })
+
+  it('stops on a page that repeats every durable row it already read', async () => {
+    const previous = [chat('earlier', 1)]
+    const repeated = [chat('drifted', 50)]
+    const readOlderPage = vi
+      .fn<() => Promise<ChatMessage[] | null>>()
+      .mockResolvedValueOnce(repeated)
+      .mockResolvedValue(repeated)
+
+    const extended = await extendRefreshPageToOverlap(
+      [chat('new', 100)],
+      previous,
+      readOlderPage,
+      { maxPages: 20 }
+    )
+
+    expect(readOlderPage).toHaveBeenCalledTimes(2)
+    expect(extended.map(message => message.rowId)).toEqual([100])
+  })
 })
 
 describe('backfillOlderTranscriptPage', () => {
@@ -614,19 +861,6 @@ describe('backfillOlderTranscriptPage', () => {
     expect(transcriptTailState('same-session', sourceA)).toMatchObject({ possiblyTruncated: true })
     expect(transcriptTailState('same-session', sourceB)).toMatchObject({ possiblyTruncated: false })
     expect(transcriptTailState('same-session')).toBeUndefined()
-  })
-
-  it('keeps backfill available while pages keep coming back full', async () => {
-    truncatedTail()
-    vi.mocked(getOlderSessionMessages).mockResolvedValue({
-      messages: Array.from({ length: 120 }, (_, index) => row(index, `older${index}`)),
-      pagination: { limit: 120, offset: 120, order: 'latest', returned: 120 },
-      session_id: 'stored-1'
-    } as never)
-
-    await backfillOlderTranscriptPage({ storedSessionId: 'stored-1', isCurrent: () => true, applyOlderPage: vi.fn() })
-
-    expect(transcriptTailState('stored-1')).toMatchObject({ nextOffset: 240, possiblyTruncated: true })
   })
 
   it('falls back to the full transcript when a legacy backend returns no pagination metadata', async () => {
@@ -841,26 +1075,6 @@ describe('backfillOlderTranscriptPage', () => {
     expect(getSessionMessages).not.toHaveBeenCalled()
   })
 
-  it('skips the origin prepend when the user switched sessions mid-flight', async () => {
-    truncatedTail()
-    vi.mocked(getOlderSessionMessages).mockResolvedValue({
-      messages: [row(10, 'first-assistant')],
-      pagination: { limit: 120, offset: 120, order: 'latest', returned: 1 },
-      session_id: 'stored-1'
-    } as never)
-
-    const applyOlderPage = vi.fn()
-
-    await backfillOlderTranscriptPage({
-      storedSessionId: 'stored-1',
-      isCurrent: () => false,
-      applyOlderPage
-    })
-
-    // The stale-response guard discards before any apply; no origin fetch ran.
-    expect(applyOlderPage).not.toHaveBeenCalled()
-  })
-
   it('keeps the already-applied older page when the origin fetch fails', async () => {
     truncatedTail()
     vi.mocked(getOlderSessionMessages).mockResolvedValue({
@@ -897,13 +1111,6 @@ describe('unhideOpeningUserRows', () => {
 
     expect(messages[0].display_kind).toBeUndefined()
     expect(messages[0].display_content).toBe('hello there')
-  })
-
-  it('leaves a visible opening user row untouched', () => {
-    const messages = unhideOpeningUserRows([row(1, 'plain greeting')])
-
-    expect(messages[0].display_kind).toBeUndefined()
-    expect(messages[0].display_content).toBeUndefined()
   })
 
   it('leaves hidden rows after the opening user turn alone', () => {

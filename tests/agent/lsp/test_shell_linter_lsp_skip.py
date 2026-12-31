@@ -130,7 +130,3 @@ def test_ts_shell_linter_runs_when_no_ancestor_tsconfig(tmp_path):
         fops.linter.check(str(src))
 
     assert exec_mock.called, "tsc should run when there's no project tsconfig"
-
-
-if __name__ == "__main__":  # pragma: no cover
-    pytest.main([__file__, "-v"])

@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useState } from 'react'
+import { type RefObject, useLayoutEffect, useRef, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { ImageLightbox } from '@/components/chat/zoomable-image'
@@ -16,6 +16,60 @@ import type { ComposerAttachment } from '@/store/composer'
 import { notifyError } from '@/store/notifications'
 import { openPreview } from '@/store/preview'
 
+import { chatSurfaceRoot } from '../surface-vars'
+
+/** One row of attachments with its margins: the least the tray ever shows. */
+const TRAY_MIN_PX = 56
+/** The part of the chat's height the tray may take before it scrolls. */
+const TRAY_SHARE = 0.4
+
+/**
+ * Keeps every attachment reachable: the dock grows upward, so a tray without a limit pushed its first
+ * rows out of the window. The limit comes from the chat's own height (a tile is lower than the window)
+ * less what else the dock holds, and is only worked out when one of those boxes changes size.
+ */
+function useTrayLimit(tray: RefObject<HTMLDivElement | null>, count: number) {
+  const shown = useRef(0)
+
+  useLayoutEffect(() => {
+    const el = tray.current
+    const dock = el?.closest<HTMLElement>('[data-slot="composer-dock"]')
+    const surface = chatSurfaceRoot(el)
+
+    if (!el || !dock || !surface || typeof ResizeObserver === 'undefined') {
+      return
+    }
+
+    const fit = () => {
+      const height = surface.clientHeight
+
+      // A hidden pane has no height to share out.
+      if (height > 0) {
+        const room = height - (dock.offsetHeight - el.offsetHeight) - 8
+
+        el.style.maxHeight = `${Math.round(Math.max(TRAY_MIN_PX, Math.min(room, height * TRAY_SHARE)))}px`
+      }
+    }
+
+    const observer = new ResizeObserver(fit)
+
+    fit()
+    observer.observe(surface)
+    observer.observe(dock)
+
+    return () => observer.disconnect()
+  }, [tray])
+
+  // The newest attachment is the last one: bring it into view when it arrives.
+  useLayoutEffect(() => {
+    if (tray.current && count > shown.current) {
+      tray.current.scrollTop = tray.current.scrollHeight
+    }
+
+    shown.current = count
+  }, [count, tray])
+}
+
 export function AttachmentList({
   attachments,
   onRemove,
@@ -26,10 +80,15 @@ export function AttachmentList({
   /** The redesign's chip: filename + extension only; size/type only when the upload failed. */
   portal?: boolean
 }) {
+  const tray = useRef<HTMLDivElement>(null)
+
+  useTrayLimit(tray, attachments.length)
+
   return (
     <div
-      className="flex max-w-full flex-shrink-0 flex-wrap gap-1.5 p-1 overflow-hidden"
+      className="flex max-h-[40dvh] max-w-full flex-shrink-0 scroll-p-1 flex-wrap gap-1.5 overflow-x-hidden overflow-y-auto overscroll-contain p-1 [scrollbar-width:thin]"
       data-slot="composer-attachments"
+      ref={tray}
     >
       {attachments.filter(Boolean).map(attachment => (
         <AttachmentPill
@@ -239,6 +298,8 @@ function AttachmentPill({
           {onRemove && (
             <Button
               aria-label={c.removeAttachment(attachment.label)}
+              // A finger gets the free space around the button too, without reaching into the name.
+              className="relative pointer-coarse:before:absolute pointer-coarse:before:-inset-x-1 pointer-coarse:before:-inset-y-1.5"
               data-slot="composer-attachment-remove"
               onClick={() => onRemove(attachment.id)}
               size="icon-compact"

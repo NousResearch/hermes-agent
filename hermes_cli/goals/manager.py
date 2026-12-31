@@ -42,6 +42,10 @@ DEFAULT_JUDGE_TIMEOUT = 30.0
 DEFAULT_JUDGE_MAX_TOKENS = 4096
 # Cap how much of the last response we send to the judge.
 _JUDGE_RESPONSE_SNIPPET_CHARS = 4000
+# Cap the snippet of the assistant turn that raised a needs-user blocker, stored with the pause
+# so the blocker check's judge can see the options it offered (and which one it recommended)
+# when the user answers concisely ("REC", "do all rec") instead of repeating them.
+_BLOCKER_CONTEXT_CHARS = 1200
 # Consecutive judge *parse* failures (empty / non-JSON) before the loop auto-pauses and points at
 # the goal_judge config. API/transport errors do NOT count — those are tracked separately below.
 # Guards against small models that cannot follow the strict JSON contract burning the whole budget.
@@ -557,6 +561,10 @@ class GoalState:
     # Captured when the blocker is saved, not when its turn or slow judge began.
     blocker_since: float = 0.0
     blocker_seq: int | None = None
+    # Bounded excerpt of the assistant turn that raised this needs-user blocker (the message
+    # carrying the options and their recommendation), so a concise reply like "REC" is judged
+    # against what was actually offered instead of the one-line paused_reason alone.
+    blocker_context: str = ""
     # Bumped by each fresh round (/goal resume|continue): a judge that read the previous round must not
     # save over it (``GoalManager._save``'s compare-and-set keys on it with created_at + goal).
     round: int = 0
@@ -595,6 +603,7 @@ class GoalState:
             edited_round_key=str(data.get("edited_round_key") or ""),
             blocker_since=float(data.get("blocker_since") or 0),
             blocker_seq=data.get("blocker_seq"),
+            blocker_context=str(data.get("blocker_context") or ""),
             criteria_initialized=bool(data.get("criteria_initialized")),
             evidence=data.get("evidence") or {},
             subgoals=[str(s).strip() for s in raw_subgoals if str(s).strip()] if isinstance(raw_subgoals, list) else [],
@@ -1780,8 +1789,12 @@ class GoalManager:
             criterion = "A read-only tool check proves this external condition. No user replied; never infer approval"
             evidence = f"External check report:\n{last_response}"
         elif isinstance(user_message, str) and user_message.strip():
-            criterion = "This user's reply explicitly resolves the blocker. Never infer an answer or permission"
+            criterion = ("This user's reply explicitly resolves the blocker. A reply accepting the option the "
+                         "assistant turn offered or recommended resolves that choice; never infer an answer or "
+                         "permission for anything that turn did not offer")
             evidence = f"User's reply:\n{user_message}"
+            if state.blocker_context:
+                evidence = f"The assistant turn that asked this:\n{state.blocker_context}\n\n{evidence}"
             # A missing middle or trailing correction could reverse an apparent yes.
             if len(evidence) > _JUDGE_RESPONSE_SNIPPET_CHARS:
                 return _decision("paused", False, None, "needs_user", blocker,
@@ -1894,6 +1907,10 @@ class GoalManager:
         if verdict in {"needs_user", "needs_external"}:
             state.blocker_checks, state.blocker_verify_pending = 0, False
             state.next_blocker_check_at = time.time() + BLOCKER_RECHECK_DELAYS[0] if verdict == "needs_external" else 0.0
+            # Keep what the assistant offered (options, their recommendation) with the pause: the
+            # blocker check's judge sees it when the user answers concisely (#180545). Only a
+            # needs-user/external pause asks the user something; other verdicts never check.
+            state.blocker_context = report_excerpt(last_response, _BLOCKER_CONTEXT_CHARS)
             return self._pause_decision(
                 f"{NEEDS_USER_PAUSE_PREFIX}{reason}", verdict, reason,
                 f"⏸ Goal waiting on you — paused: {reason} Reply once it's done and I'll check and resume, "

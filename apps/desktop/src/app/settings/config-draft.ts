@@ -244,8 +244,16 @@ export async function saveDraftSnapshot(
   )
   const unset = [...new Map(asked.map(removal => [JSON.stringify(removal.path), [...removal.path]])).values()]
 
+  // Lists as they stand now: while this save was queued, the one before it may have added entries it
+  // found in the file, and a snapshot without them would delete them.
+  const current = textListPaths(snapshot).reduce((next, path) => {
+    const list = entryAt(pending.config, path)?.value
+
+    return isTextList(list) ? withEntry(next, path, list) : next
+  }, snapshot)
+
   // Owned keys are the backend's: whatever the snapshot holds for them is never sent.
-  const plain = withOwnedFrom(snapshot, pending.baseline, pending.ownedKeys)
+  const plain = withOwnedFrom(current, pending.baseline, pending.ownedKeys)
 
   const edited = unset.reduce(
     (next, path) => {

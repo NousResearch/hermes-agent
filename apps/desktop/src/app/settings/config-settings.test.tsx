@@ -1141,6 +1141,38 @@ it('an approval granted while a list save waits is shown, so clearing the list c
   )
 })
 
+it('a save queued behind a slow list save keeps the approval that one found in the file', async () => {
+  const list = (...rules: string[]) => ({ approvals: { timeout: 60 }, command_allowlist: rules })
+  let saved: unknown = list('ls *')
+  getHermesConfigRecord.mockImplementation(async () => saved)
+  getHermesConfigSchema.mockResolvedValue({
+    fields: { 'approvals.timeout': { type: 'number' }, command_allowlist: { type: 'list' } }
+  })
+  const first = Promise.withResolvers<{ ok: boolean }>()
+  saveHermesConfig.mockReturnValueOnce(first.promise)
+  renderConfigSettings('safety', undefined, '/?page=approvals')
+
+  const edit = (shown: string, value: string) => {
+    const field = screen.getByDisplayValue(shown)
+    act(() => field.focus())
+    fireEvent.change(field, { target: { value } })
+    act(() => field.blur())
+  }
+
+  await screen.findByDisplayValue('ls *')
+  saved = list('ls *', 'execute_code')
+  edit('ls *', 'ls *, npm run *')
+  await waitFor(() => expect(saveHermesConfig).toHaveBeenCalledTimes(1), { timeout: 5000 })
+  edit('60', '90')
+  // Past the autosave delay, so the second save is waiting in the queue.
+  await act(() => new Promise(resolve => setTimeout(resolve, 900)))
+  saved = list('ls *', 'execute_code', 'npm run *')
+  first.resolve({ ok: true })
+
+  await waitFor(() => expect(saveHermesConfig).toHaveBeenCalledTimes(2), { timeout: 5000 })
+  expect(saveHermesConfig.mock.lastCall?.[0]).toEqual({ approvals: { timeout: 90 } })
+})
+
 describe('Enabled Toolsets wipe confirmation', () => {
   const TOOLSETS = 'terminal, web'
 

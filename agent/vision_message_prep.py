@@ -76,6 +76,8 @@ class VisionMessagePrepMixin:
 
     # Per-agent route-scoped cache of shrunk inline image data URLs (populated on 413/400 recovery).
     _shrunk_image_cache: Optional[Any] = None
+    # The route's live endpoint; "" for a bare mixin instance that never bound a runtime.
+    base_url: str = ""
 
     @staticmethod
     def _content_has_image_parts(content: Any) -> bool:
@@ -173,10 +175,9 @@ class VisionMessagePrepMixin:
             provider = (getattr(self, "provider", "") or "").strip()
             model = (getattr(self, "model", "") or "").strip()
             requested_provider = (getattr(self, "requested_provider", "") or "").strip()
-            # Agent double without the runtime binding: no endpoint, so saved config still answers.
-            base_url = (getattr(self, "base_url", "") or "").strip() or None
             return _lookup_supports_vision(
-                provider, model, load_config(), requested_provider=requested_provider, base_url=base_url) is True
+                provider, model, load_config(), requested_provider=requested_provider,
+                base_url=(self.base_url or "").strip() or None) is True
         except Exception:
             return False
 

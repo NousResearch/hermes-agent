@@ -102,7 +102,7 @@ def test_images_out_of_the_window_are_let_go(photo, settled):
 def test_clip_guard_skips_only_chats_without_a_saved_clip(monkeypatch):
     split, real = [], image_replay._saved_clips
     monkeypatch.setattr(image_replay, "_saved_clips", lambda text, takes: split.append(text) or real(text, takes))
-    agent = SimpleNamespace(provider="p", model="m")
+    agent = SimpleNamespace(provider="p", model="m", base_url="")
     plain = [{"role": "user", "content": "hi"}, {"role": "user", "content": [{"type": "text", "text": "x"}, {"type": "image_url"}]},
              {"role": "user", "content": None}]
     replay_newest_clips(agent, plain)
@@ -113,7 +113,7 @@ def test_clip_guard_skips_only_chats_without_a_saved_clip(monkeypatch):
         assert real(saved, {"audio": True, "video": True})
         for content in (saved, [{"type": "text", "text": "x"}, {"type": "text", "text": saved}]):
             split.clear()
-            replay_newest_clips(SimpleNamespace(provider="p", model="m"), [{"role": "user", "content": content}])
+            replay_newest_clips(SimpleNamespace(provider="p", model="m", base_url=""), [{"role": "user", "content": content}])
             assert split
 
 

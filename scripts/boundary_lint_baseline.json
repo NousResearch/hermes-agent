@@ -699,7 +699,7 @@
     "agent/turn_truncation.py getattr": 26,
     "agent/turn_usage.py getattr": 19,
     "agent/turn_usage.py hasattr": 2,
-    "agent/vision_message_prep.py getattr": 13,
+    "agent/vision_message_prep.py getattr": 12,
     "agent/vision_message_prep.py hasattr": 1
   },
   "signature_probe": {

@@ -69,7 +69,11 @@ import type { SessionCreateResponse, SessionInfo, SessionResumeResult, SessionRu
 
 import type { ClientSessionState } from '../../../types'
 import { modelPickKey } from '../model-pick-ledger'
-import { fenceRuntimeSnapshotPatch, sessionInfoStatePatch } from '../use-message-stream/utils'
+import {
+  fenceRuntimeSnapshotPatch,
+  type SessionRuntimeStatePatch as RuntimeSnapshotPatch,
+  sessionInfoStatePatch
+} from '../use-message-stream/utils'
 
 import {
   committedReplyCovers,
@@ -1944,25 +1948,7 @@ export async function resolveSessionOwner(storedSessionId: null | string): Promi
   return sessionOwnerRouteFromRow(row) ?? (row?.profile?.trim() || undefined)
 }
 
-type SessionRuntimeStatePatch = Partial<
-  Pick<
-    ClientSessionState,
-    | 'branch'
-    | 'cwd'
-    | 'fast'
-    | 'model'
-    | 'modelRevision'
-    | 'personality'
-    | 'provider'
-    | 'reasoningEffort'
-    | 'reasoningEffortPending'
-    | 'reasoningEffortWire'
-    | 'revision'
-    | 'serviceTier'
-    | 'usage'
-    | 'yolo'
-  >
->
+type SessionRuntimeStatePatch = RuntimeSnapshotPatch & Partial<Pick<ClientSessionState, 'usage'>>
 
 interface ApplyRuntimeInfoOptions {
   /**

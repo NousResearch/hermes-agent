@@ -6,7 +6,7 @@ import { isSessionGone, isSessionGoneForBackgroundPolling, markSessionGone } fro
 import { scheduleSelection } from './schedule-selection'
 import { respondToServerRequest } from './server-requests'
 import { $activeSessionId } from './session'
-import { setSessionsWaitingOnCard } from './session-card-wait'
+import { $userRequest, setSessionsWaitingOnCard } from './session-card-wait'
 import { ambientRequestFor } from './session-gone-latch'
 import { requestForOwnedSession } from './session-states'
 
@@ -113,6 +113,15 @@ export interface ApprovalRequest extends KeyedPrompt {
   why?: string
   /** What a connector call will do, read from its arguments by the backend (`tools/connectors/effects.py`). */
   effect?: ApprovalEffect
+  /** A file write: the change itself, drawn instead of `command` (which carries it as plain text). */
+  fileDiff?: ApprovalFileDiff
+}
+
+export interface ApprovalFileDiff {
+  diff: string
+  /** Too long to send whole: its middle is left out. */
+  partial: boolean
+  path: string
 }
 
 export type ApprovalEffectAction = 'send' | 'draft' | 'delete'
@@ -132,12 +141,14 @@ export interface ApprovalEffect {
 // `approval` request and answer as a command. These cards can outlive the turn
 // that raised them: the sandbox, not the agent loop, waits on the answer.
 // A new scheduled job (`schedule`) is asked from inside the turn, like a command.
-export type ApprovalKind = 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit'
+export type ApprovalKind = 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit' | 'spend'
 
 const SCHEDULE_KINDS: ReadonlySet<unknown> = new Set(['schedule', 'schedule_edit'])
 
 /** A new scheduled job or a change to one: the card's body is the job description. */
 export const isScheduleApproval = (request: Pick<ApprovalRequest, 'kind'>): boolean => SCHEDULE_KINDS.has(request.kind)
+/** One paid job: the card's body is what it costs. */
+export const isSpendApproval = (request: Pick<ApprovalRequest, 'kind'>): boolean => request.kind === 'spend'
 export type ApprovalAccessLevel = 'read' | 'read_write'
 
 export interface ApprovalAccessTarget {
@@ -160,7 +171,7 @@ export interface ApprovalJob {
   summary: string
 }
 
-type ApprovalKindFields = Pick<ApprovalRequest, 'boundary' | 'effect' | 'jobs' | 'kind' | 'risk' | 'runsOn' | 'target'>
+type ApprovalKindFields = Pick<ApprovalRequest, 'boundary' | 'effect' | 'fileDiff' | 'jobs' | 'kind' | 'risk' | 'runsOn' | 'target'>
 
 /** How the backend knows a fact (approval/boundary.py): checked live, read from config, or not at all. */
 export type ApprovalFactSource = 'verified' | 'configured' | 'unknown'
@@ -263,6 +274,15 @@ export function approvalEffect(raw: unknown): ApprovalEffect | undefined {
   }
 }
 
+function approvalFileDiff(raw: unknown): ApprovalFileDiff | undefined {
+  const value = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const path = nameText(value.path)
+
+  return path && typeof value.diff === 'string' && value.diff
+    ? { diff: value.diff, partial: value.partial === true, path }
+    : undefined
+}
+
 const BACKEND_NAME = /^[A-Za-z0-9_.-]{1,64}$/
 
 const oneOf = <T extends string>(value: unknown, allowed: readonly T[]): T | undefined =>
@@ -321,11 +341,17 @@ function commandFields(raw: Record<string, unknown> | null | undefined): Approva
   const runsOn = typeof raw?.runs_on === 'string' && BACKEND_NAME.test(raw.runs_on) ? raw.runs_on : undefined
   const boundary = runsOn ? approvalBoundary(raw?.boundary) : undefined
 
-  return { ...(runsOn ? { runsOn } : {}), ...(boundary ? { boundary } : {}) }
+  const fileDiff = approvalFileDiff(raw?.file_diff)
+
+  return { ...(runsOn ? { runsOn } : {}), ...(boundary ? { boundary } : {}), ...(fileDiff ? { fileDiff } : {}) }
 }
 
 export function approvalKindFields(raw: Record<string, unknown> | null | undefined): ApprovalKindFields {
   const effect = approvalEffect(raw?.effect)
+
+  if (raw?.kind === 'spend') {
+    return { kind: 'spend' }
+  }
 
   if (!raw || (raw.kind !== 'access' && raw.kind !== 'network' && !SCHEDULE_KINDS.has(raw.kind))) {
     return { ...commandFields(raw), ...(effect ? { effect } : {}) }
@@ -361,10 +387,10 @@ export const isCommandApproval = (request: Pick<ApprovalRequest, 'kind'>): boole
 export const approvalNamesNothing = (request: Pick<ApprovalRequest, 'kind' | 'target'>): boolean =>
   (request.kind === 'access' || request.kind === 'network') && !request.target
 
-/** A command or a new scheduled job: the turn's own tool call waits on it, so
+/** A command, a new scheduled job or a paid job: the turn's own tool call waits on it, so
  *  it ends with the turn and stands in for the turn's tool rows. */
 export const isTurnApproval = (request: Pick<ApprovalRequest, 'kind'>): boolean =>
-  isCommandApproval(request) || isScheduleApproval(request)
+  isCommandApproval(request) || isScheduleApproval(request) || isSpendApproval(request)
 
 export const accessTarget = (request: ApprovalRequest): ApprovalAccessTarget | null =>
   request.kind === 'access' && request.target && 'path' in request.target && !('host' in request.target)
@@ -571,6 +597,10 @@ export async function receiveApprovalRequest(gateway: ApprovalGateway | null, re
 
   setApprovalRequest(request)
 
+  if (!current && request.sessionId) {
+    $userRequest.set({ sessionId: request.sessionId })
+  }
+
   if (gateway && request.requestId && request.sessionId) {
     try {
       await requestForOwnedSession(request.sessionId, ambientRequestFor(gateway), 'approval.received', {
@@ -756,6 +786,14 @@ export const sessionApprovalRequest = (sessionId: string | null) =>
  *  cards are not about the turn's tool rows, so they never stand in for them. */
 export const sessionCommandApprovalPending = (sessionId: string | null) =>
   computed($approvalQueues, all => (all[keyFor(sessionId)] ?? EMPTY_APPROVALS).some(isTurnApproval))
+/** True while the session holds a computer-use approval. The card names its tool only in the
+ *  description the backend writes (`_request_approval` in `tools/computer_use/tool.py`). */
+export const sessionComputerUseApprovalPending = (sessionId: string | null) =>
+  computed($approvalQueues, all =>
+    (all[keyFor(sessionId)] ?? EMPTY_APPROVALS).some(
+      request => isCommandApproval(request) && request.description.startsWith('Allow computer_use to perform ')
+    )
+  )
 /** One key's sudo card. The sessionless one (a Bot Screen package install) renders in the app
  *  shell (`AppPromptOverlays`), which is mounted outside any chat. */
 export const sessionSudoRequest = (sessionId: string | null) =>

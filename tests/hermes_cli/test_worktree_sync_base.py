@@ -217,3 +217,26 @@ class TestSetupWorktreeSyncBase:
         wt_head = _head(info["path"])
         assert wt_head == stale_local_head
         assert not (Path(info["path"]) / "feature.txt").exists()
+
+
+class TestSessionsLaunchedTogether:
+    """Several ``hermes -w`` launches in one clone must not quietly start from the stale local HEAD."""
+
+    def test_held_config_lock_keeps_the_remote_base(self, remote_and_clone):
+        """git does not wait for config.lock, so the upstream write of ``worktree add`` fails."""
+        clone, remote_head, _ = remote_and_clone
+        (clone / ".git" / "config.lock").touch()
+
+        info = cli._setup_worktree(str(clone), sync_base=True)
+
+        assert info is not None and info["base"].startswith("origin/main")
+        assert _head(info["path"]) == remote_head
+
+    def test_fetch_in_progress_is_not_a_fresh_fetch(self, remote_and_clone):
+        """git empties FETCH_HEAD when a fetch starts, before it moves the tracking ref."""
+        clone, remote_head, _ = remote_and_clone
+        (clone / ".git" / "FETCH_HEAD").touch()
+
+        base_ref, _label = worktree_ops._resolve_worktree_base(str(clone))
+
+        assert _run(["git", "rev-parse", base_ref], clone).stdout.strip() == remote_head

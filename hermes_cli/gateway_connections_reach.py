@@ -114,7 +114,7 @@ def _post_plugin_ticket(
 
 
 def mint_ws_ticket(connection_id: str, *, for_base_url: Optional[str] = None,
-                   actor_token: str = "") -> Optional[str]:
+                   actor_token: str = "", background: bool = False) -> Optional[str]:
     """The remote's one-use socket ticket for an oauth-mode *connection_id*; ``None`` for the auth
     modes whose socket carries the session token instead. One forced rotation on a 401.
 
@@ -124,11 +124,11 @@ def mint_ws_ticket(connection_id: str, *, for_base_url: Optional[str] = None,
     entry = _entry(connection_id)
     if entry.get("kind") not in ("remote", "cloud") or entry.get("authMode") != "oauth":
         return None
-    base_url, headers = _ticket_target(connection_id, "", for_base_url, actor_token)
+    base_url, headers = _ticket_target(connection_id, "", for_base_url, actor_token, background)
     response = _post_ticket(base_url, headers)
     if response.status_code == 401:
         rejected = headers["Authorization"].removeprefix("Bearer ")
-        base_url, headers = _ticket_target(connection_id, rejected, for_base_url or base_url, actor_token)
+        base_url, headers = _ticket_target(connection_id, rejected, for_base_url or base_url, actor_token, background)
         response = _post_ticket(base_url, headers)
     if response.status_code != 200:
         raise oauth.OAuthSignInError(f"{base_url} refused a socket ticket ({response.status_code}).")
@@ -187,8 +187,9 @@ def mint_plugin_ws_ticket(
 
 
 def _ticket_target(connection_id: str, rejected_token: str, for_base_url: Optional[str],
-                   actor_token: str = "") -> tuple[str, dict[str, str]]:
-    base_url, headers = resolve_target(connection_id, rejected_token=rejected_token, actor_token=actor_token)
+                   actor_token: str = "", background: bool = False) -> tuple[str, dict[str, str]]:
+    base_url, headers = resolve_target(
+        connection_id, rejected_token=rejected_token, background=background, actor_token=actor_token)
     if for_base_url is not None and base_url != for_base_url.rstrip("/"):
         raise oauth.OAuthSignInError("The connection changed address while connecting; try again.")
     return base_url, headers

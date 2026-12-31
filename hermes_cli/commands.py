@@ -74,6 +74,12 @@ class CommandDef:
     # relevant review actions with CLI-hub mutations (e.g. /skills install),
     # so offering the command doesn't widen the whole family.
     desktop_subcommands: tuple[str, ...] | None = None
+    # Desktop offers only the bare form: its argument forms act on another surface (e.g.
+    # /suggestions accepts into a messaging chat). A separate flag, never a ``desktop_subcommands``
+    # holding ``""``: Desktop builds released before it filter empty entries and read the
+    # remaining list as a deny-all. Clients that do not know the flag ignore it and keep the
+    # command; the shared gateway refuses its arguments anyway (gateway/session_commands.py).
+    desktop_bare_only: bool = False
 
     def describe(self) -> str:
         """Localized description (``slash.<name>.description``); ``description`` is the English source."""
@@ -132,7 +138,7 @@ COMMAND_REGISTRY: list[CommandDef] = [
     CommandDef("pause", "Pause new work globally (emergency stop); '/pause off' resumes", "Session",
                args_hint="[reason | off]", busy_policy="dispatch"),
     CommandDef("approve", "Approve a pending dangerous command", "Session",
-               gateway_only=True, args_hint="[session|always]", busy_policy="dispatch"),
+               gateway_only=True, args_hint="[N|all] [session|always]", busy_policy="dispatch"),
     CommandDef("deny", "Deny a pending dangerous command (optionally with a reason)", "Session",
                gateway_only=True, args_hint="[all] [reason]", busy_policy="dispatch"),
     CommandDef("bg", "Run a prompt in a separate background session", "Session",
@@ -140,7 +146,7 @@ COMMAND_REGISTRY: list[CommandDef] = [
     CommandDef("btw", "Ask a side question about the current conversation without interrupting it", "Session",
                args_hint="<question>", busy_policy="dispatch"),
     CommandDef("agents", "Show active agents and running tasks", "Session",
-               aliases=("tasks",), busy_policy="dispatch"),
+               aliases=("tasks",), args_hint="[--all]", busy_policy="dispatch"),
     CommandDef("journey", "Open the learning journey timeline",
                "Session", aliases=("learning", "memory-graph"), cli_only=True,
                args_hint="[list|delete <id>|edit <id>]", subcommands=("list", "delete", "edit")),
@@ -257,6 +263,7 @@ COMMAND_REGISTRY: list[CommandDef] = [
                                     "approval")),
     CommandDef("memory", "Review pending memory writes / toggle the approval gate",
                "Tools & Skills", args_hint="[pending|approve|reject|approval] [id|on|off]",
+               folded_hints=(("memory approval", "on|off"),),
                subcommands=("pending", "approve", "reject", "approval")),
     CommandDef("bundles", "List skill bundles (aliases /<name> for multiple skills)",
                "Tools & Skills", execute="bundles"),
@@ -273,7 +280,10 @@ COMMAND_REGISTRY: list[CommandDef] = [
                desktop="terminal"),
     CommandDef("suggestions", "Review suggested automations (accept/dismiss)",
                "Tools & Skills", aliases=("suggest",), args_hint="[accept|dismiss N | catalog]",
-               subcommands=("accept", "dismiss", "catalog", "clear")),
+               subcommands=("accept", "dismiss", "catalog", "clear"),
+               # A shared-gateway session runs only the bare read: accept/catalog schedule cron
+               # jobs that deliver to a messaging chat.
+               desktop_bare_only=True),
     CommandDef("blueprint", "Set up an automation from a blueprint template",
                "Tools & Skills", aliases=("bp",), args_hint="[name] [slot=value ...]"),
     CommandDef("curator", "Background skill maintenance (status, run, pin, archive, list-archived)",
@@ -352,10 +362,15 @@ def infer_argument_mode(cmd: CommandDef) -> str | None:
 
 
 def command_desktop_meta(cmd: CommandDef) -> dict[str, object]:
-    """Wire shape for ``commands.catalog`` — reads the CommandDef, nothing else."""
-    meta: dict[str, object] = {"argument_mode": infer_argument_mode(cmd), "desktop": cmd.desktop}
+    """Wire shape for ``commands.catalog`` — reads the CommandDef, nothing else. A bare-only
+    command reports no argument mode, so picking it commits the chip instead of opening an
+    argument step whose every choice the exec gate refuses."""
+    mode = None if cmd.desktop_bare_only else infer_argument_mode(cmd)
+    meta: dict[str, object] = {"argument_mode": mode, "desktop": cmd.desktop}
     if cmd.desktop_subcommands is not None:
         meta["desktop_subcommands"] = list(cmd.desktop_subcommands)
+    if cmd.desktop_bare_only:
+        meta["desktop_bare_only"] = True
     return meta
 
 
@@ -602,7 +617,8 @@ def _is_gateway_available(cmd: CommandDef, config_overrides: set[str] | None = N
 FOLDED_PERMISSION_FORMS: dict[str, str] = {
     "goal-add": "/goal add|remove|subgoals", "model-runtime": "/model --runtime",
     "status-egress": "/status (egress)", "help-pages": "/help <page>",
-    "reload-mcp": "/reload mcp", "reload-skills": "/reload skills"}
+    "reload-mcp": "/reload mcp", "reload-skills": "/reload skills",
+    "memory approval": "/memory approval", "skills approval": "/skills approval"}
 def _hint_for(cmd: CommandDef, allowed_set: Optional[set]) -> str:
     """``cmd``'s usage hint, minus the ``folded_hints`` alternatives ``allowed_set`` (a restricted
     caller) holds no grant for, with the ``|`` separator beside each one."""

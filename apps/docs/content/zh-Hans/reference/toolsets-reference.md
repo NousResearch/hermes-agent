@@ -97,7 +97,6 @@ hermes tools                            # curses UI to enable/disable per platfo
 | `hermes-matrix` | 与 `hermes-cli` 相同。 |
 | `hermes-mattermost` | 与 `hermes-cli` 相同。 |
 | `hermes-email` | 与 `hermes-cli` 相同。 |
-| `hermes-sms` | 与 `hermes-cli` 相同。 |
 | `hermes-bluebubbles` | 与 `hermes-cli` 相同。 |
 | `hermes-webhook` | 与 `hermes-cli` 相同。 |
 | `hermes-gateway` | 内部 gateway 编排器工具集——所有 `hermes-<platform>` 工具集的并集；当 gateway 需要接受任意消息来源时使用。 |

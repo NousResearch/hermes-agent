@@ -86,7 +86,7 @@ def _clarify_window(authority):
 def open_approval(authority, session_id, generation, route, data, *, timeout_s=None):
     """Publishes first, then records (see the module docstring for durability)."""
     from approval.gate import observe_gateway_settle
-    from gateway.session_busy_controls import dismiss_if_input_waits, is_suggestion_prompt
+    from gateway.session_busy_controls import dismiss_if_input_waits
     from gateway.session_contract import SessionRef
     from gateway.session_prompt_hooks import control_opened
     live = authority.sessions[session_id]
@@ -110,7 +110,7 @@ def open_approval(authority, session_id, generation, route, data, *, timeout_s=N
 
     def opened():  # in one job: a withdrawal settles the record only once it is written
         _quietly(write)
-        if is_suggestion_prompt(shown):
+        if shown.get('optional'):
             dismiss_if_input_waits(authority, SessionRef(authority.profile_id, session_id))
     _write(opened)
 
@@ -152,6 +152,16 @@ def open_clarify(authority, session_id, generation, entry, *, timeout_s=None):
             generation=generation, epoch=authority.epoch, choices=shown.get('choices'), created_at=created_at,
             deadline_at=recorded, question=shown.get('question', ''), multi_select=bool(shown.get('multi_select')))
     _write(write)
+
+
+async def renew_clarify(authority, session_id, prompt_id) -> bool:
+    """Someone is filling in a card for the live question *prompt_id*: its wait starts over, in memory
+    and in the record that refuses late answers."""
+    deadline_at = authority.sessions[session_id].controls.renew_clarify(prompt_id)
+    if deadline_at is None:
+        return False
+    await _ledger_call(lambda: ledger.renew(_state_meta(authority), session_id, prompt_id, deadline_at=deadline_at))
+    return True
 
 
 def settle_prompt(authority, session_id, prompt_id):

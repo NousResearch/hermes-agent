@@ -213,6 +213,40 @@ def test_a_nous_only_call_goes_to_the_gateway_with_the_nous_token(creds, gateway
     assert NOUS_TOKEN not in json.dumps(result)
 
 
+def test_a_gateway_answer_that_is_not_json_is_the_gateways_failure(creds, monkeypatch):
+    """Regression for #180657: a 200 whose body is not JSON escaped as the decode error's
+    ``ValueError``, which the route reads as the renderer's bad request (400). It is the vendor's
+    failure, said as ``RuntimeError`` (502)."""
+    creds.nous = "paid"
+    _use_config(monkeypatch, {"voice_chat_mode": "gpt-live"})
+
+    class _Unreadable(_Resp):
+        def __init__(self):
+            super().__init__({})
+            self._raw = b"{bad"
+
+    monkeypatch.setattr(live, "open_credentialed_url", lambda *a, **k: _Unreadable())
+
+    with pytest.raises(RuntimeError, match=r"^GPT-Live sent a response that is not readable JSON"):
+        create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
+
+
+def test_a_gateway_answer_without_a_session_object_comes_back_unreleased(creds, monkeypatch):
+    """Regression for #180657: hang-up tracking read ``session["id"]`` off whatever came back, so
+    ``{"session": "bad"}`` raised ``AttributeError`` (a 500) after the call was already opened and
+    billed. The gateway's own reply is handed back, with nothing to release."""
+    creds.nous = "paid"
+    _use_config(monkeypatch, {"voice_chat_mode": "gpt-live"})
+    monkeypatch.setattr(live, "open_credentialed_url", lambda *a, **k: _Resp({"session": "bad"}))
+    tracked = dict(live._opened)
+
+    result = create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
+
+    assert result["session"] == "bad"
+    assert "release_id" not in result
+    assert live._opened == tracked
+
+
 def test_hanging_up_closes_the_session_on_the_gateway_once(creds, gateway, monkeypatch):
     creds.nous = "paid"
     _use_config(monkeypatch, {"voice_chat_mode": "gpt-live"})

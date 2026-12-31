@@ -36,7 +36,10 @@ function parseResult(code: number, stdout: string): StoreResult {
     !Array.isArray(row.packages) ||
     !row.packages.every(item => typeof item === 'string')
   ) {
-    return unknown(typeof row.error === 'string' ? row.error : `Microsoft Store request failed (exit ${code})`)
+    return {
+      ...unknown(typeof row.error === 'string' ? row.error : `Microsoft Store request failed (exit ${code})`),
+      ...(typeof row.state === 'string' ? { state: row.state } : {})
+    }
   }
 
   return { ok: true, available: row.available, packages: row.packages }

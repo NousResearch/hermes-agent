@@ -808,7 +808,7 @@ def _write_submit_user_row(session: dict, text: Any, display_kind: str | None,
     # writer must not read a different key than the one it checks.
     if not session.get("session_key") or not isinstance(text, str) or not text.strip():
         return None
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     from agent.message_metadata import stamp_message_timestamp
     from session_rules.turns import stamp_message_uid
     from persistence.conversation.messages import NewMessage
@@ -959,6 +959,9 @@ def _rewind_active_session_history(
     session["history"] = installed
     session["history_version"] = int(session.get("history_version", 0)) + 1
     agent = session.get("agent")
+    if session_key:  # the removed turn may hold the result an "unchanged" stub points at
+        from agent.tool_guardrails import _reset_read_dedup_caches
+        _reset_read_dedup_caches(session_key, session_id=getattr(agent, "session_id", None) or session_key)
     if agent is not None:
         agent._session_messages = installed
         if hasattr(agent, "_last_flushed_db_idx"):

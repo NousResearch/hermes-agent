@@ -1,6 +1,7 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import type { HermesGateway } from '@/hermes'
+import { useResizeObserver } from '@/hooks/use-resize-observer'
 import { hasCredentialShape } from '@/lib/browser-client-log-redaction'
 import { chatMessageText } from '@/lib/chat-messages'
 import { deriveUserHistory } from '@/store/composer-input-history'
@@ -42,11 +43,15 @@ const MIRRORED_STYLES = [
 function caretAtEnd(editor: HTMLElement): boolean {
   const selection = window.getSelection()
 
-  if (!selection || selection.rangeCount === 0 || !selection.isCollapsed) {
+  if (!selection || selection.rangeCount === 0) {
     return false
   }
 
   const caret = selection.getRangeAt(0)
+
+  if (!caret.collapsed || (selection.rangeCount > 1 && !selection.isCollapsed)) {
+    return false
+  }
 
   if (!editor.contains(caret.endContainer)) {
     return false
@@ -244,7 +249,7 @@ export function HistoryGhost({
   }, [candidates, clearPainted, editorRef, suppressed])
 
   // Lay the overlay exactly over the editor's text box, scrolled with it.
-  useLayoutEffect(() => {
+  const place = useCallback(() => {
     const editor = editorRef.current
     const overlay = overlayRef.current
 
@@ -277,6 +282,20 @@ export function HistoryGhost({
 
     overlay.style.visibility = onCaretLine ? '' : 'hidden'
     paintedRef.current = onCaretLine ? ghost.suffix : null
+  }, [editorRef, ghost])
+
+  // The buttons of a running turn narrow the editor while the suggestion stays the same.
+  useResizeObserver(place, editorRef)
+
+  useLayoutEffect(() => {
+    const editor = editorRef.current
+    const overlay = overlayRef.current
+
+    place()
+
+    if (!ghost || !editor || !overlay) {
+      return
+    }
 
     const sync = () => {
       overlay.scrollTop = editor.scrollTop
@@ -285,7 +304,7 @@ export function HistoryGhost({
     editor.addEventListener('scroll', sync)
 
     return () => editor.removeEventListener('scroll', sync)
-  }, [editorRef, ghost])
+  }, [editorRef, ghost, place])
 
   if (!ghost) {
     return null

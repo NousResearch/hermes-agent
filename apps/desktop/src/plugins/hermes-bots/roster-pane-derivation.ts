@@ -1,4 +1,5 @@
 import { type CanonicalRoomLive, canonicalRoomLiveKey } from './canonical-group-details'
+import { agentMemberName } from './canonical-group-names'
 import type { GatewayGroupRoom } from './canonical-group-registry'
 import { botActivitySession } from './data'
 import { botRosterKey, filterBots, preferReachableSameNameRows } from './data'
@@ -32,20 +33,22 @@ export interface RosterGroupRow {
   pinned: boolean
 }
 
-/** Gateway Group Chats as roster rows. They live on the active source, so a
- *  gateway filter naming another source hides them. */
+/** Gateway Group Chats as roster rows. Each lives on its own source, so a
+ *  gateway filter naming another source hides it. */
 function gatewayGroupRows(
-  { gatewayRooms: rooms, gatewayRoomLive, query, gatewayFilter, rowKindFilter, activityFilter }: RosterRowsInput
+  { allMeta, gatewayRooms: rooms, gatewayRoomLive, roster, query, gatewayFilter, rowKindFilter, activityFilter }: RosterRowsInput
 ): RosterGroupRow[] {
-  if (rowKindFilter === 'bots' || (gatewayFilter !== 'all' && rooms[0]?.binding.connectionId !== gatewayFilter)) {
+  if (rowKindFilter === 'bots') {
     return []
   }
 
   const needle = query.trim().toLowerCase().replace(/^@/, '')
 
   return rooms
+    .filter(room => gatewayFilter === 'all' || room.binding.connectionId === gatewayFilter)
     .filter(room => !needle || room.name.toLowerCase().includes(needle) ||
-      room.members.some(member => `${member.handle} ${member.display_name ?? ''}`.toLowerCase().includes(needle)))
+      room.members.some(member => [member.handle, member.display_name, agentMemberName(room.binding.connectionId, member, allMeta, roster)]
+        .join(' ').toLowerCase().includes(needle)))
     .map((room): RosterGroupRow => ({
       kind: 'group',
       gateway: room,

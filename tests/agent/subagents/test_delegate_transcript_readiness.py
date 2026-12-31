@@ -51,7 +51,7 @@ def offline_children(monkeypatch):
         "agent.model_metadata.get_model_context_length", lambda *a, **kw: 128000
     )
     monkeypatch.setattr(
-        "agent.context_compressor.get_model_context_length", lambda *a, **kw: 128000
+        "agent.compaction.context_compressor.get_model_context_length", lambda *a, **kw: 128000
     )
 
     def no_model_call(*args, **kwargs):

@@ -12,12 +12,12 @@ from __future__ import annotations
 
 import pytest
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     COMPRESSED_SUMMARY_HAS_USER_TURN_KEY, COMPRESSED_SUMMARY_METADATA_KEY,
     COMPRESSION_CONTINUATION_USER_CONTENT, ContextCompressor, HISTORICAL_TASK_HEADING, SUMMARY_PREFIX,
     _MERGED_PRIOR_CONTEXT_HEADER, _MERGED_SUMMARY_DELIMITER, _SUMMARY_END_MARKER, is_user_originated_turn,
 )
-from agent.context_compressor_handoff_drive import reference_handoff_would_drive_next_model_call
+from agent.compaction.assembly import reference_handoff_would_drive_next_model_call
 from session_rules.turns import (
     history_before_user_originated_turn, is_compaction_summary_message, retryable_user_text,
     split_user_originated_turn, user_originated_turn_view,

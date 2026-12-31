@@ -216,7 +216,8 @@ def test_a_wait_cut_short_by_an_error_stops_admitting_clients_at_once(tmp_path, 
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
     entries = [{"pid": p.pid, "home": str(home), "ct": None} for p in (done, busy)]
-    token = pause_record.record_pause({**m._empty_token(), "resume_needed": True}, None, [])
+    token = pause_record.record_pause({**m._empty_token(), "resume_needed": True, "identities": {
+        str(p.pid): pause_record.identity(p.pid)["ct"] for p in (done, busy)}}, None, [])
     seen = []
 
     def fail(entry):

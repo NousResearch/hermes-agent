@@ -28,8 +28,8 @@
   padding-inline: 0;
 }
 
-.inbox-stage > :not(.inbox-body),
-.inbox-body > :not(.inbox-list) {
+:where(:root[data-shell='portal']) .inbox-stage > :not(.inbox-body),
+:where(:root[data-shell='portal']) .inbox-body > :not(.inbox-list) {
   padding-inline: var(--page-stage-gutter);
 }
 
@@ -46,23 +46,26 @@
 }
 
 :where(:root[data-shell='portal']) .inbox-list [data-slot='row-button'] {
+  /* In a narrow window or pane the card reaches the edge, which would cut off a ring drawn around it. */
+  --tw-ring-inset: inset;
+
   padding-inline: var(--page-content-inset);
 }
 
 /* The empty card sits under the header, as on Routines. */
-.inbox-body > [data-page-surface] {
+:where(:root[data-shell='portal']) .inbox-body > [data-page-surface] {
   place-items: start stretch;
 }
 
 /* One icon needs no row of its own: it stays beside the title when a narrow pane stacks the header. */
-.inbox-stage .portal-page-header-title {
+:where(:root[data-shell='portal']) .inbox-stage .portal-page-header-title {
   grid-template-columns: minmax(0, 1fr) auto;
   grid-template-areas:
     'title actions'
     'description description';
 }
 
-.inbox-stage .portal-page-header-actions {
+:where(:root[data-shell='portal']) .inbox-stage .portal-page-header-actions {
   flex-wrap: nowrap;
   margin-top: 0;
 }
@@ -79,11 +82,6 @@
 
   :where(:root[data-shell='portal']) .inbox-list {
     scrollbar-gutter: auto;
-  }
-
-  /* The card reaches the window's edge, which would cut off a ring drawn around it. */
-  :where(:root[data-shell='portal']) .inbox-list [data-slot='row-button'] {
-    --tw-ring-inset: inset;
   }
 }
 

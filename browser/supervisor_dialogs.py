@@ -3,8 +3,8 @@
 Two capture paths feed one ``PendingDialog`` queue: native ``Page.javascriptDialogOpening``
 events (answered with ``Page.handleJavaScriptDialog``), and the injected *dialog bridge* —
 a page script rewriting alert/confirm/prompt into a sync XHR to a magic host we intercept
-via the CDP ``Fetch`` domain and answer with ``Fetch.fulfillRequest``. The bridge works on
-Browserbase (whose CDP proxy auto-dismisses native dialogs) because the native dialog never fires.
+via the CDP ``Fetch`` domain and answer with ``Fetch.fulfillRequest``. The bridge is only for
+Browserbase, whose CDP proxy auto-dismisses native dialogs: it works there because none ever fires.
 ``DialogSupervisionMixin`` relies on state ``CDPSupervisor.__init__`` sets.
 """
 
@@ -18,6 +18,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import parse_qs, urlparse
+
+from utils import base_url_host_matches
 
 # Logger-name parity with the origin module (records must look unchanged).
 logger = logging.getLogger("browser.supervisor")
@@ -144,6 +146,8 @@ class DialogRecord:
 class DialogSupervisionMixin:
     """Dialog event handling for ``CDPSupervisor`` (all methods run on its loop)."""
 
+    cdp_url: str
+
     async def _cdp_quiet(self, method: str, params: dict[str, Any], *, session_id: Optional[str],
                          timeout: float, what: str) -> None:
         """Best-effort CDP call: failures are logged at debug and swallowed."""
@@ -153,10 +157,15 @@ class DialogSupervisionMixin:
             logger.debug("%s failed (%s): %s", method, what, e)
 
     async def _install_dialog_bridge(self, session_id: str) -> None:
-        """Install the dialog-bridge init script + Fetch interceptor on a session. Idempotent at
+        """Install the dialog-bridge init script + Fetch interceptor on a session, on Browserbase only.
+        Elsewhere, replacing a native dialog hides it from browser_exec, whose ``page_info()`` reports
+        only native ones; and on an HTTPS page Chrome blocks the bridge's http request, so ``confirm()``
+        answers false with no record. Idempotent at
         the CDP level (Chromium de-dupes identical add-script calls; Fetch.enable replaces prior
         patterns); the final Runtime.evaluate injects into the already-loaded document so
         existing pages pick up the override on reconnect."""
+        if not base_url_host_matches(self.cdp_url, "browserbase.com"):
+            return
         sid = (session_id or "")[:16]
         steps = (
             ("Page.addScriptToEvaluateOnNewDocument", {"source": _DIALOG_BRIDGE_SCRIPT, "runImmediately": True},
@@ -254,11 +263,10 @@ class DialogSupervisionMixin:
 
     async def _handle_dialog_cdp(self, dialog: PendingDialog, *, accept: bool, prompt_text: str) -> None:
         """Agent response path. The dialog is retired regardless of outcome — a CDP
-        error usually means it already closed (browser auto-dismissed after navigation)."""
-        try:
-            await self._respond(dialog, accept=accept, prompt_text=prompt_text)
-        finally:
-            self._retire_dialog(dialog.id, "agent")
+        error usually means it already closed (browser auto-dismissed after navigation) — and
+        BEFORE answering, or the ``closed`` event our answer causes records it as ``remote``."""
+        self._retire_dialog(dialog.id, "agent")
+        await self._respond(dialog, accept=accept, prompt_text=prompt_text)
 
     async def _dialog_timeout_expired(self, dialog_id: str) -> None:
         with self._state_lock:

@@ -87,7 +87,8 @@ def _credential_source(agent, key: str) -> str:
     pool, provider = getattr(agent, "_credential_pool", None), getattr(agent, "provider", "")
     row_id = pool.entry_id_for_api_key(key) if pool else None  # the selected row, when two hold the same key
     source = next((e.source for e in (pool.entries() if pool else ()) if e.id == row_id), "")
-    if provider == "openai-codex" and source in ("", "device_code"):
+    # Adoption also writes the login into a ``manual:device_code`` row that held the previous one.
+    if provider == "openai-codex" and source in ("", "device_code", "manual:device_code"):
         from hermes_cli.auth import _load_auth_store, _load_provider_state
         state = _load_provider_state(_load_auth_store(), provider) or {}
         adopted = state.get("adopted_from_cli") and (state.get("tokens") or {}).get("access_token") == key
@@ -95,11 +96,12 @@ def _credential_source(agent, key: str) -> str:
     if source or provider != "anthropic":
         return source
     # ``--provider anthropic`` before anthropic is configured runs without a row. Read the login (on macOS a
-    # Keychain call) only for a token that no variable explains.
+    # Keychain call) only for a token that no variable explains. A variable read without a row (an azure.com
+    # endpoint) is not reported: ``hermes auth remove``, which the notice names, does not stop it.
     from agent.anthropic_credentials import _is_oauth_token, read_claude_code_credentials
     names = ("ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY")
-    if name := next((n for n in names if os.environ.get(n) == key), ""):
-        return f"env:{name}"
+    if any(os.environ.get(n, "").strip() == key for n in names):
+        return ""
     return "claude_code" if _is_oauth_token(key) and (read_claude_code_credentials() or {}).get("accessToken") == key else ""
 
 

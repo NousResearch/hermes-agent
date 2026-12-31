@@ -188,6 +188,25 @@ def test_a_project_env_key_a_child_process_inherited_is_not_reported(home, monke
     assert "Ingested DEEPSEEK_API_KEY" in caplog.text
 
 
+@pytest.mark.parametrize("exported", ["{}", " {} "])
+def test_a_key_read_without_a_pool_row_is_not_reported(home, monkeypatch, exported):
+    """`hermes auth remove`, which the notice names, does not stop the key on an azure.com endpoint."""
+    from agent import anthropic_credentials
+    from agent.credential_sources import found_credential_notice
+    from hermes_cli.auth_commands import auth_remove_command
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+    monkeypatch.setattr(anthropic_credentials, "_read_claude_code_credentials_from_keychain", lambda: None)
+    key = _claude_login(home)  # equal to that login's token, which must not be named instead
+    (home / "config.yaml").write_text(
+        "model: {provider: anthropic, base_url: 'https://x.services.ai.azure.com/anthropic'}\n", encoding="utf-8")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", exported.format(key))
+    auth_remove_command(SimpleNamespace(provider="anthropic", target="ANTHROPIC_API_KEY"))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", exported.format(key))  # the next start from the same shell
+    route = resolve_runtime_provider(requested="anthropic")
+    assert route["api_key"] == key and not route.get("credential_pool")
+    assert found_credential_notice(SimpleNamespace(provider="anthropic", api_key=key)) == ""
+
+
 def _stored(store, session_id, source, surface="", prompt=""):
     """A session row as its surface writes it; the gateway relabels its own chats ``local`` and keeps the *surface*."""
     from persistence.conversation.messages import NewMessage
@@ -275,6 +294,39 @@ def test_a_codex_login_the_user_agreed_to_import_is_not_reported(home, monkeypat
     assert noticed()  # a refresh keeps the origin
     auth_codex._save_codex_tokens(adopted)
     assert not noticed()  # a login of the user's own replaces it
+
+
+def test_an_adopted_codex_login_in_an_older_pool_row_is_reported(home):
+    """Adoption also writes the login into a ``manual:device_code`` row that held the previous one."""
+    from agent.credential_pool import load_pool
+    from agent.credential_sources import found_credential_notice
+    from hermes_cli import auth_codex
+    from hermes_cli.auth import AuthError
+    from hermes_cli.auth_commands import auth_logout_command
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    def row(n, token):
+        return {"id": f"row{n}", "label": f"row{n}", "auth_type": "oauth", "priority": n, "source": "manual:device_code",
+                "access_token": token, "refresh_token": "r"}
+
+    _codex_cli_login(home)
+    (home / "auth.json").write_text(json.dumps({
+        "version": 1, "providers": {"openai-codex": {"tokens": {"access_token": "old", "refresh_token": "r"}}},
+        "credential_pool": {"openai-codex": [row(0, "old"), row(1, "another-account")]}}), encoding="utf-8")
+    assert auth_codex._recover_codex_tokens_from_cli("test", observed_access_token="old")
+    pool = load_pool("openai-codex")
+
+    assert pool.select().id == "row0"  # beside the ``device_code`` row holding the same login
+
+    def notice(key):
+        return found_credential_notice(SimpleNamespace(provider="openai-codex", api_key=key, _credential_pool=pool))
+
+    assert "Codex CLI login" in notice("codex-cli-fixture")
+    assert notice("another-account") == ""  # an account the user added
+    (home / "config.yaml").write_text("auth: {adopt_external_logins: false}\n", encoding="utf-8")
+    auth_logout_command(SimpleNamespace(provider="openai-codex"))
+    with pytest.raises(AuthError):
+        resolve_runtime_provider(requested="openai-codex")
 
 
 def test_the_codex_notice_names_the_commands_that_stop_the_adopted_login(home):

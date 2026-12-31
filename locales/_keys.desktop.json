@@ -5210,6 +5210,8 @@
     "settings.appearance.sessionDensityDesc",
     "settings.appearance.sessionDensityDetailed",
     "settings.appearance.sessionDensityTitle",
+    "settings.appearance.sessionTabsDesc",
+    "settings.appearance.sessionTabsTitle",
     "settings.appearance.tabStripAlways",
     "settings.appearance.tabStripAuto",
     "settings.appearance.tabStripDesc",

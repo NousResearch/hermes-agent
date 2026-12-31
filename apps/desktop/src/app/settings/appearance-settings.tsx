@@ -38,6 +38,7 @@ import { $profiles, normalizeProfileKey } from '@/store/profile'
 import { $reactionsEnabled, setReactionsEnabled } from '@/store/reactions-enabled'
 import { $reasoningCollapsedByDefault, setReasoningCollapsedByDefault } from '@/store/reasoning-disclosure'
 import { $sessionListDensity, type SessionListDensity, setSessionListDensity } from '@/store/session-list-density'
+import { $sessionTabsEnabled, setSessionTabsEnabled } from '@/store/session-tabs'
 import { usePortalShell } from '@/store/shell-variant'
 import { $tabStripDefault, setTabStripDefault, type TabStripDefault } from '@/store/tabstrip-prefs'
 import { $textDirection, setTextDirection, TEXT_DIRECTIONS, type TextDirection } from '@/store/text-direction'
@@ -804,6 +805,22 @@ function SessionDensityRow() {
   )
 }
 
+function SessionTabsRow() {
+  const { t } = useI18n()
+  const a = t.settings.appearance
+  const enabled = useStore($sessionTabsEnabled)
+
+  return (
+    <ToggleRow
+      checked={enabled}
+      description={a.sessionTabsDesc}
+      id={settingElementId(ids.sessionTabs)}
+      label={a.sessionTabsTitle}
+      onChange={setSessionTabsEnabled}
+    />
+  )
+}
+
 function TabStripRow() {
   const { t } = useI18n()
   const a = t.settings.appearance
@@ -870,6 +887,7 @@ function WindowDeviceRows() {
 
   return (
     <>
+      <SessionTabsRow />
       {!portal && <TabStripRow />}
       {!portal && <AppActionsRow />}
       {Boolean(window.hermesDesktop?.minimizeToTray) && (

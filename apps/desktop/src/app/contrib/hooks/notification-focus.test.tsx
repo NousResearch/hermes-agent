@@ -24,6 +24,7 @@ import {
   patchSessionTile,
   recordSessionEventScope
 } from '@/store/session-states'
+import { setSessionTabsEnabled } from '@/store/session-tabs'
 import { $portalPreferred, setPortalPreferred } from '@/store/shell-variant'
 
 import { useDesktopIntegrations } from './use-desktop-integrations'
@@ -381,7 +382,7 @@ it('pops out Mini when an earlier Hub tile becomes the first lineage alias match
   }
 })
 
-it('queues requestSessionResume with the captured notification owner when opening into a blank main draft', () => {
+it.each([true, false])('keeps the notification owner when opening in main (tabs enabled: %s)', tabsEnabled => {
   let fire!: (id: string, owner?: { connectionId?: null | string; profile?: null | string }) => void
   window.hermesDesktop = {
     onFocusSession: callback => {
@@ -391,7 +392,8 @@ it('queues requestSessionResume with the captured notification owner when openin
     }
   } as Window['hermesDesktop']
   const navigate = vi.fn()
-  $selectedStoredSessionId.set(null)
+  setSessionTabsEnabled(tabsEnabled)
+  $selectedStoredSessionId.set(tabsEnabled ? null : 'main-chat')
   $activeSessionId.set(null)
   $sessionResumeRequest.set(null)
   $connection.set({ connectionId: 'local', mode: 'remote', profile: 'default' } as never)
@@ -423,6 +425,7 @@ it('queues requestSessionResume with the captured notification owner when openin
       sessionId: 'shared-chat'
     })
   } finally {
+    setSessionTabsEnabled(true)
     _resetSessionOwnerHintsForTests({ storage: true })
     $sessionResumeRequest.set(null)
     $connection.set(null)

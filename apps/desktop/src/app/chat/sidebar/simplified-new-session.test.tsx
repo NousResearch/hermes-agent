@@ -21,6 +21,7 @@ import * as profile from '@/store/profile'
 import { $selectedStoredSessionId } from '@/store/session'
 import { _resetUserSessionOpenForTests } from '@/store/session-open-intent'
 import { $sessionTiles } from '@/store/session-states'
+import { setSessionTabsEnabled } from '@/store/session-tabs'
 import { $shellChoice } from '@/store/shell-variant'
 import { requestSimplifiedNewSession } from '@/store/simplified-new-session'
 import { stubResizeObserver } from '@/test/jsdom'
@@ -441,6 +442,19 @@ describe('New chat while main holds a chat (#166424)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'New session' }))
     expect(onSplit).toHaveBeenCalledExactlyOnceWith('center', research)
     expect(profile.newSessionInAgent).not.toHaveBeenCalled()
+  })
+
+  it('keeps a modified New chat click in main when tabs are disabled', () => {
+    setSessionTabsEnabled(false)
+    onTestFinished(() => setSessionTabsEnabled(true))
+    $selectedStoredSessionId.set('open-chat')
+    const onSplit = vi.fn()
+    render(<SimplifiedNewSession onFallback={vi.fn()} onSplit={onSplit} sessions={[]} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'New session' }), { ctrlKey: true })
+
+    expect(onSplit).not.toHaveBeenCalled()
+    expect(profile.newSessionInAgent).toHaveBeenCalledWith({ connectionId: 'alpha', profile: 'research' })
   })
 
   it('stacks a picked agent as a new tab too', () => {

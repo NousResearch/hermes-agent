@@ -83,6 +83,7 @@ import { unpinSessionDurable } from '@/store/session-pin-sync'
 import type { SessionOwnerScope } from '@/store/session-request-router'
 import { sessionRowForOwner } from '@/store/session-row-owner'
 import { $sessionTiles, knownOwnerForSession, sessionOwnerOpenable } from '@/store/session-states'
+import { $sessionTabsEnabled } from '@/store/session-tabs'
 import { reportPendingUpdateRun } from '@/store/shared-metrics'
 import { usePortalShell } from '@/store/shell-variant'
 import { isAuxiliaryWindow, isBrowserWindow, isHudWindow } from '@/store/windows'
@@ -757,7 +758,11 @@ export function ContribWiring({ children }: { children: ReactNode }) {
       const owner = options?.owner
       setWorkspaceScope('sessions')
 
-      if (options?.openTab && mainChatOccupied(activeSessionIdRef.current, $selectedStoredSessionId.get())) {
+      if (
+        options?.openTab &&
+        $sessionTabsEnabled.get() &&
+        mainChatOccupied(activeSessionIdRef.current, $selectedStoredSessionId.get())
+      ) {
         openNewSessionTabFor(openNewSessionTile, {
           cwd: path,
           ...(owner && { profile: owner.profile, route: newSessionOwnerRoute(owner) })

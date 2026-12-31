@@ -14,16 +14,21 @@ import { type AgentProfileRoute, newSessionInAgent, newSessionInProfile } from '
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 import { $frontContentPane } from '@/store/session-focus'
 import { noteUserSessionOpen } from '@/store/session-open-intent'
+import { $sessionTabsEnabled } from '@/store/session-tabs'
 import { $workspaceAgents } from '@/store/workspace-agent'
 
 import { agentKey, sessionAgentKey, type SimplifiedAgent } from './use-simplified-agents'
 
 /** Whether a New-chat entry point stacks its fresh draft as a tab instead of taking the main
- *  chat: a ⌘/⌃-modified click always stacks, and a plain click stacks once main already holds a
+ *  chat: with tabs enabled, a ⌘/⌃-modified click stacks, as does a plain click once main holds a
  *  chat — classic's workspace "+" rule (HADESK-437). Simple mode keeps its single-chat promise on
  *  plain clicks (its tab strip is hidden), so only a modifier may stack there. While Hermes is
  *  still starting nothing can create that tab, and main holds only a saved copy: a click takes main. */
 export function newChatOpensNewTab(event?: null | { ctrlKey?: boolean; metaKey?: boolean }): boolean {
+  if (!$sessionTabsEnabled.get()) {
+    return false
+  }
+
   return (
     Boolean(event?.metaKey || event?.ctrlKey) ||
     ($showsAdvancedChrome.get() &&
@@ -35,9 +40,9 @@ export function newChatOpensNewTab(event?: null | { ctrlKey?: boolean; metaKey?:
 /** The sidebar New chat button and its agent picker (#166424): {@link newChatOpensNewTab}, except in a
  *  Webapp tab whose address bar names the main chat (`?profile=…#/`, HADESK-647). There a plain
  *  click is navigation: it takes main, so the URL, a reload and the fresh chat's welcome follow the
- *  new chat instead of a tab the address bar cannot name. A ⌘/⌃-click still stacks a tab there. */
+ *  new chat instead of a tab the address bar cannot name. A ⌘/⌃-click still stacks a tab there when tabs are enabled. */
 export function sidebarNewChatOpensNewTab(event: { ctrlKey?: boolean; metaKey?: boolean }): boolean {
-  return Boolean(event.metaKey || event.ctrlKey) || (!supportsBrowserDraftUrl() && newChatOpensNewTab(event))
+  return newChatOpensNewTab(event) && (Boolean(event.metaKey || event.ctrlKey) || !supportsBrowserDraftUrl())
 }
 
 export function startSimplifiedAgentSession(

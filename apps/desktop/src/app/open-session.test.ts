@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const focusOpenSession = vi.fn()
 let botChatScopes: Record<string, unknown> = {}
@@ -16,13 +16,17 @@ const openSessionInNewWindow = vi.fn()
 const canOpenSessionWindow = vi.fn(() => true)
 const workspaceIsPageGet = vi.fn(() => false)
 const noteSessionVisit = vi.fn()
+const sessionHistoryNavigator = vi.fn<() => null | ((to: string) => void)>(() => null)
 const focusedSession = { id: null as null | string }
 
 const canOpenSessionOwner = vi.fn(() => true)
 
 vi.mock('@/store/session-owner-open', () => ({ canOpenSessionOwner: () => canOpenSessionOwner() }))
 vi.mock('@/store/session-focus', () => ({ $focusedStoredSessionId: { get: () => focusedSession.id } }))
-vi.mock('./shell/session-history', () => ({ noteSessionVisit: (...args: unknown[]) => noteSessionVisit(...args) }))
+vi.mock('./shell/session-history', () => ({
+  noteSessionVisit: (...args: unknown[]) => noteSessionVisit(...args),
+  sessionHistoryNavigator: () => sessionHistoryNavigator()
+}))
 
 vi.mock('@/store/session-states/chat-splits', () => ({ focusSidebarSession: vi.fn() }))
 
@@ -49,9 +53,11 @@ vi.mock('./routes', () => ({
   sessionRoute: (id: string) => `/c/${encodeURIComponent(id)}`
 }))
 
+import { openSessionRef } from '@/components/assistant-ui/directive-text'
 import { $activeSessionId, $selectedStoredSessionId, $sessionResumeRequest } from '@/store/session'
 import { _resetUserSessionOpenForTests, currentUserSessionOpen } from '@/store/session-open-intent'
 import { focusSidebarSession } from '@/store/session-states/chat-splits'
+import { setSessionTabsEnabled } from '@/store/session-tabs'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { openChatOfClosedPage, openSession, openSessionFromPicker, openSessionIntentFromModifiers } from './open-session'
@@ -381,6 +387,50 @@ describe('openSession', () => {
     openSession('s1', navigate, 'window')
     expect(openSessionInNewWindow).not.toHaveBeenCalled()
     expect(openSessionTile).toHaveBeenCalledWith('s1', 'center', undefined, undefined, { workspaceMode: 'sessions' })
+  })
+
+  describe('with session tabs disabled', () => {
+    beforeEach(() => {
+      setSessionTabsEnabled(false)
+      $selectedStoredSessionId.set('occupied')
+      focusOpenSession.mockReturnValue(null)
+    })
+
+    afterEach(() => {
+      setSessionTabsEnabled(true)
+      sessionHistoryNavigator.mockReset()
+    })
+
+    it.each(['tab', 'stack', 'window'] as const)('reuses main for %s without window support', intent => {
+      canOpenSessionWindow.mockReturnValue(false)
+      openSession('target', navigate, intent)
+      expect(navigate).toHaveBeenCalledWith('/c/target')
+      expect(openSessionTile).not.toHaveBeenCalled()
+      expect(openSessionInNewWindow).not.toHaveBeenCalled()
+    })
+
+    it('routes an unopened transcript reference through the live window navigator', async () => {
+      sessionHistoryNavigator.mockReturnValue(navigate)
+      openSessionRef('work/20260101_abc123')
+      await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith('/c/20260101_abc123'))
+      expect(openSessionTile).not.toHaveBeenCalled()
+    })
+
+    it.each(['tab', 'window'] as const)('still opens %s without a router or a session-window bridge', intent => {
+      canOpenSessionWindow.mockReturnValue(false)
+      openSession('referenced', null, intent)
+      expect(openSessionTile).toHaveBeenCalledWith('referenced', 'center', undefined, undefined, {
+        workspaceMode: 'sessions'
+      })
+    })
+
+    it('keeps a bot picker in its own workspace', () => {
+      const scope = { workspaceMode: 'bots' as const, workspaceOwnerKey: 'work' }
+      focusedSessionWorkspaceScope.mockReturnValue(scope)
+      openSessionFromPicker('bot-chat', navigate)
+      expect(openSessionTile).toHaveBeenCalledWith('bot-chat', 'center', undefined, undefined, scope)
+      expect(navigate).not.toHaveBeenCalled()
+    })
   })
 
   it('no-ops on an empty id', () => {

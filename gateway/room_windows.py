@@ -64,11 +64,12 @@ class RoomWindows:
         request, which changes nothing, and only the first to claim gets it. That window keeps the member's
         page: later requests go straight there, except an open, which follows the user to another window."""
         from gateway.session_server_requests import ask_connections
+        from tools.context import is_interrupted
         authority, session_id, _generation = self._turn._approval_owner
         stream, member, windows = authority.sessions[session_id].event_stream, self._params(), self._transports()
 
         def cancelled():
-            return bool(getattr(self._agent, "_interrupt_requested", False))
+            return bool(getattr(self._agent, "_interrupt_requested", False)) or is_interrupted()
 
         def ask(window):
             return ask_connections(stream, session_id, method, {**params, **member}, [window], timeout=timeout,

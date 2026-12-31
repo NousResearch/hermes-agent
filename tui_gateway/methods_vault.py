@@ -90,6 +90,11 @@ def _(rid, params: dict) -> dict:
 @_profile_scoped
 def _(rid, params: dict) -> dict:
     """Enable/disable an external manager: writes ``vault.<name>.enabled`` and locks it when disabling."""
+    # Owner-only control surface (design §3/§7): writes the profile's vault config and
+    # changes which credential backends the profile unlocks.
+    from tui_gateway.rbac_owner_gate import OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE, owner_denied
+    if owner_denied():
+        return _err(rid, OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE)
     from agent.vault_backends.base import external_backend_classes
     from agent.vault_backends.unlock import lock
     from hermes_cli.config import _ensure_dict, load_config, save_config

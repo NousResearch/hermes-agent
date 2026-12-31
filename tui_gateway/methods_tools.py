@@ -348,6 +348,11 @@ def _(rid, params: dict) -> dict:
     else:
         from tui_gateway.ws_legacy_fallback import connection_profile_home
         target_home = connection_profile_home() or None
+    # Owner-only control surface (design §3/§7): the target profile's policy decides, the
+    # identity comes from the calling dashboard login — never from the target profile.
+    from tui_gateway.rbac_owner_gate import OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE, owner_denied
+    if owner_denied(session if isinstance(session, dict) else None, profile_home=target_home):
+        return _err(rid, OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE)
     slash_confirm = _tools_mod("approval.slash_confirm")
     with _session_profile_runtime_scope({"profile_home": target_home}, hydrate_secrets=False):
         consent = slash_confirm.mcp_reload_choice(params)
@@ -1308,6 +1313,11 @@ def _(rid, params: dict) -> dict:
     home = (session or {}).get("profile_home")
     scopes = _bind_build_profile_scopes(home)
     try:
+        # Owner-only control surface (design §3/§7): writes platform_toolsets for every
+        # session of the profile, so it answers to the owner definition only.
+        from tui_gateway.rbac_owner_gate import OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE, owner_denied
+        if owner_denied(session):
+            return _err(rid, OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE)
         return _configure_session_tools(rid, params, sid, session)
     finally:
         _release_build_profile_scopes(scopes)
@@ -1461,6 +1471,10 @@ def _run_action(rid, params: dict, table: dict, label: str, *extra) -> dict:
 @_scoped_rpc("skills.manage")
 def _(rid, params: dict) -> dict:
     """list/install use the scoped profile's skills dir; search/browse/inspect hit the shared hub."""
+    # Owner-only control surface (design §3/§7): installing a skill writes profile state.
+    from tui_gateway.rbac_owner_gate import OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE, owner_denied
+    if owner_denied():
+        return _err(rid, OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE)
     return _run_action(rid, params, _SKILLS_ACTIONS, "skills", params.get("query", ""))
 
 
@@ -1951,11 +1965,21 @@ _PLUGINS_ACTIONS = {"list": _plugins_list, "onboarding": _plugins_onboarding, "p
 @_scoped_rpc("plugins.manage", 5026, catch_resolve=False)
 def _(rid, params: dict) -> dict:
     """Plugins Hub RPC dispatcher (list/onboarding/presence/toggle/install/inspect/update/remove/settings/update_all/auto_update/check)."""
+    # Owner-only control surface (design §3/§7): every plugin action changes profile-wide
+    # capabilities, so the gate sits at the method entry, before _run_action.
+    from tui_gateway.rbac_owner_gate import OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE, owner_denied
+    if owner_denied():
+        return _err(rid, OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE)
     return _run_action(rid, params, _PLUGINS_ACTIONS, "plugins")
 
 
 @_scoped_rpc("shell.exec", 5003)
 def _(rid, params: dict) -> dict:
+    # Owner-only control surface (design §3/§7): arbitrary shell, so is_owner replaces the
+    # former "terminal role" idea; the hardline/dangerous blocklist below stays unchanged.
+    from tui_gateway.rbac_owner_gate import owner_denied
+    if owner_denied():
+        return _err(rid, 4005, "shell.exec is restricted to the owner while a toolset_rbac policy is active.")
     cmd = params.get("command", "")
     if not cmd:
         return _err(rid, 4004, "empty command")

@@ -147,6 +147,13 @@ def _session_connector_rpc(rid, request, session, action):
     from tui_gateway.contracts.connectors import ConnectorErrorReason
 
     sid = request.owner.session_id
+    # Owner-only control surface (design §3/§7): the tool call below reaches the
+    # manage_connections tool directly, outside the agent loop — so the same owner
+    # definition gates it here AND the AccessSubject rides into P2 (grant binding).
+    from tui_gateway.rbac_owner_gate import OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE, owner_denied, tui_subject
+    subject = tui_subject(session)
+    if owner_denied(session, subject=subject):
+        return _err(rid, OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE)
     open_op = live.current(session["session_key"], profile_home=session.get("profile_home")) if action == "connect" else None
     is_non_hosted = (
         action == "connect" and open_op is not None and bool(request.connectors)
@@ -182,6 +189,7 @@ def _session_connector_rpc(rid, request, session, action):
         tool_call_id=f"connector-ui-{uuid.uuid4().hex}",
         enabled_toolsets=enabled,
         disabled_toolsets=disabled,
+        rbac_subject=subject,
     )
     data = json.loads(raw) if isinstance(raw, str) else raw
     if not isinstance(data, dict) or "error" in data:

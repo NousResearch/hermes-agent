@@ -426,8 +426,12 @@ def _get_file_ops(task_id: str = "default") -> ShellFileOperations:
     return file_ops
 
 
-def clear_file_ops_cache(task_id: str | None = None):
-    """Clear file-operation state for a finished task, or all tasks."""
+def clear_file_ops_cache(task_id: str | None = None, *, keep_write_baselines: bool = False):
+    """Clear file-operation state for a finished task, or all tasks.
+
+    *keep_write_baselines*: the next turn reuses *task_id* (the gateway passes its session id), so it
+    keeps knowing the files it has seen in full (``FileLedger.forget_task``).
+    """
     with _file_ops_lock:
         if task_id:
             _file_ops_cache.pop(task_id, None)
@@ -447,7 +451,7 @@ def clear_file_ops_cache(task_id: str | None = None):
             _patch_failure_tracker.clear()
 
     if task_id:
-        file_state.get_registry().forget_task(task_id)
+        file_state.get_registry().forget_task(task_id, keep_complete_views=keep_write_baselines)
     else:
         file_state.get_registry().clear()
 

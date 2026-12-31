@@ -1249,6 +1249,7 @@
     "common.send",
     "common.set",
     "common.skip",
+    "common.suggestions",
     "common.tryHint",
     "common.update",
     "composer.addFilesOrLinks",

@@ -110,6 +110,7 @@ export const ruOverrides = {
     send: 'Отправить',
     set: 'Установить',
     skip: 'Пропустить',
+    suggestions: 'Подсказки',
     update: 'Обновить',
     tryHint: term => `Попробуйте «${term}»`,
     on: 'Вкл',

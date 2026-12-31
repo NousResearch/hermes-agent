@@ -418,6 +418,7 @@ export const esOverrides = {
     send: 'Enviar',
     set: 'Definir',
     skip: 'Omitir',
+    suggestions: 'Sugerencias',
     update: 'Actualizar',
     tryHint: term => `Prueba “${term}”`,
     on: 'Activado',

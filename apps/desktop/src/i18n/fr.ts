@@ -416,6 +416,7 @@ export const frOverrides = {
     send: 'Envoyer',
     set: 'Définir',
     skip: 'Ignorer',
+    suggestions: 'Suggestions',
     update: 'Mettre à jour',
     tryHint: term => `Essayez « ${term} »`,
     on: 'Activé',

@@ -4,7 +4,7 @@
 Plugins run in-process but are *expected* to read their own env keys, call provider APIs
 and spawn subprocesses, so: full pattern set on docs/config files (where prompt-injection
 lives); the "reads own secret"/"HTTP call with key" family exempt on *code* files;
-plugin-sized structural limits; VCS/venv noise skipped. ``safe`` installs, ``caution``
+plugin-sized structural limits; VCS internals and untracked venv/cache noise skipped. ``safe`` installs, ``caution``
 needs confirmation, ``dangerous`` is blocked and ``--force`` does NOT override. The one way past a
 finding is a catalog maintainer's review of it at the entry's pin (``reviewed_scan_findings``), which
 the CALLER passes in only for a tree checked out at that pin: a reviewed finding leaves the verdict
@@ -19,6 +19,7 @@ import io
 import os
 import subprocess
 import tokenize
+import unicodedata
 from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable, Iterator, List, Optional, Tuple
@@ -39,9 +40,12 @@ from tools.skills_guard import (
 if TYPE_CHECKING:
     from hermes_cli.plugin_catalog import ReviewedScanFinding
 
-PLUGIN_SCANNER_VERSION = "plugin-guard-v18"
+PLUGIN_SCANNER_VERSION = "plugin-guard-v19"
 
-# Never scanned: VCS internals, caches, vendored envs.
+# Skipped when their contents are untracked install/build output (``npm ci``, a local venv,
+# tool caches). A file git TRACKS under one is scanned like any other: the author committed it,
+# and ``plugins_loader`` makes ``from .venv import x`` / ``from .node_modules import x`` work
+# exactly like ``from .lib import x``, so the directory name must not decide the verdict.
 EXCLUDED_DIRS = {
     ".git", "__pycache__", "node_modules", ".venv", "venv",
     ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox"}
@@ -125,15 +129,43 @@ MAX_PLUGIN_SINGLE_FILE_KB = 1024       # 1MB single file
 _BYTECODE_SUFFIXES = (".pyc", ".pyo")
 
 
+def _git_tracked_paths(plugin_dir: Path, *pathspec: str) -> frozenset[str]:
+    """Paths ("a/b/c", relative to plugin_dir) git tracks there, all or those matching *pathspec*;
+    empty when git cannot tell (no git, not a checkout)."""
+    try:
+        out = subprocess.run(
+            [*_git_in(plugin_dir), "ls-files", "-z", "--", *pathspec],
+            capture_output=True, check=True, timeout=60, stdin=subprocess.DEVNULL).stdout
+    except (OSError, subprocess.SubprocessError):
+        return frozenset()
+    return frozenset(os.fsdecode(p) for p in out.split(b"\0") if p)
+
+
+def _folded(rel: str) -> str:
+    """*rel* as a file system that ignores case or composes Unicode (the macOS and Windows defaults)
+    compares it: there ``lib/venv/x.py`` is checked out into an existing ``Lib/``, so the name on disk
+    and the name in the index differ for one tracked file. Normalized before AND after the fold (Unicode
+    canonical caseless matching): folding a composed letter can yield a sequence that composes differently."""
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFD", rel).casefold())
+
+
 def _walk(plugin_dir: Path) -> Iterator[tuple[Path, str]]:
-    """Yield (path, "a/b/c" relative path) for every non-excluded entry under plugin_dir."""
+    """Yield (path, "a/b/c" relative path) for every entry under plugin_dir, skipping
+    ``EXCLUDED_DIRS`` content unless git tracks it (``.git`` itself is never yielded)."""
+    tracked: Optional[frozenset[str]] = None
     for f in plugin_dir.rglob("*"):
         try:
             rel_parts = f.relative_to(plugin_dir).parts
         except ValueError:
             continue
+        rel = "/".join(rel_parts)
         if not any(part in EXCLUDED_DIRS for part in rel_parts):
-            yield f, "/".join(rel_parts)
+            yield f, rel
+        elif ".git" not in rel_parts:
+            if tracked is None:
+                tracked = frozenset(map(_folded, _git_tracked_paths(plugin_dir)))
+            if _folded(rel) in tracked:
+                yield f, rel
 
 
 def _finding(pattern_id: str, severity: str, category: str, file: str, match: str, description: str) -> Finding:
@@ -409,13 +441,7 @@ def _tracked_bytecode(plugin_dir: Path) -> set[str]:
     """``.pyc``/``.pyo`` the checkout tracks. ``hermes plugins validate`` imports the plugin before
     it scans, so an untracked ``__pycache__`` that run wrote is not shipped content; only the index
     says what the pinned commit carries. Not a checkout (or no git) → empty."""
-    try:
-        out = subprocess.run(
-            [*_git_in(plugin_dir), "ls-files", "-z", "--", "*.pyc", "*.pyo"],
-            capture_output=True, check=True, timeout=60, stdin=subprocess.DEVNULL).stdout
-    except (OSError, subprocess.SubprocessError):
-        return set()
-    return {os.fsdecode(p) for p in out.split(b"\0") if p}
+    return set(_git_tracked_paths(plugin_dir, "*.pyc", "*.pyo"))
 
 
 def _bytecode_findings(plugin_dir: Path) -> list[Finding]:

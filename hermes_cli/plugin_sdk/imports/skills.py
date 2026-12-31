@@ -7,7 +7,7 @@ import shutil
 import stat
 import tempfile
 from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -237,8 +237,12 @@ def _same_folder(one: Path, other: Path) -> bool:
 def _put(target: Target, bundle: "SkillBundle", destination: Path, present: bool) -> tuple[str, str]:
     """Quarantine, scan and move *bundle* into place; returns the path of the copy of what it replaced and
     the scan's note."""
+    from hermes_cli.skill_catalog import provenance
+    from tools.skill_usage import skill_file_lock
     from tools.skills_hub import append_audit_log
-    from tools.skills_hub_install import _replace_install_dir, discard_quarantine, quarantine_bundle
+    from tools.skills_hub_install import (
+        _check_install_target, _replace_install_dir, discard_quarantine, quarantine_bundle,
+    )
 
     try:
         quarantined = quarantine_bundle(bundle)
@@ -249,17 +253,46 @@ def _put(target: Target, bundle: "SkillBundle", destination: Path, present: bool
         backup = target.keep_copy(target.home / "skills" / destination.relative_to(
             (target.home / "skills").resolve())) if present else ""
         try:
-            _replace_install_dir(quarantined, destination)
+            with skill_file_lock(provenance.lock_path()):  # the replacement takes it again, for its own checks
+                provenance.refuse(destination)
+                _check_install_target(destination)
+                with _set_aside(destination, backup) if present else nullcontext():
+                    _replace_install_dir(quarantined, destination)
         except ValueError as exc:
             raise _Refused(str(exc)) from exc
-        except OSError:
-            if backup and not destination.exists():
-                shutil.copytree(backup, destination, symlinks=True)
-            raise
     finally:
         discard_quarantine(quarantined)
     append_audit_log("INSTALL", bundle.name, _SOURCE, _TRUST, verdict)
     return backup, note
+
+
+@contextmanager
+def _set_aside(folder: Path, backup: str) -> Iterator[None]:
+    """Hold *folder* in a sibling that skill scans skip until the block has put a new one in its place, and
+    move it back when the block fails."""
+    from agent.skill_utils import DIST_SWAP_DIR
+
+    holder = folder.parent / DIST_SWAP_DIR
+    holder.mkdir(exist_ok=True)
+    slot = Path(tempfile.mkdtemp(dir=holder))
+    try:
+        os.rename(folder, slot / folder.name)
+        try:
+            yield
+        except BaseException:
+            try:
+                if folder.exists():
+                    shutil.rmtree(folder)
+                os.rename(slot / folder.name, folder)
+            except OSError as exc:
+                raise RuntimeError(f"The skill could not be replaced, and the earlier one could not be put back: {exc}. "
+                                   f"A copy of it is at {backup}") from exc
+            raise
+        shutil.rmtree(slot, ignore_errors=True)
+    finally:
+        for emptied in (slot, holder):  # an earlier skill that is still in there stays
+            with suppress(OSError):
+                emptied.rmdir()
 
 
 def _scan(folder: Path) -> tuple[str, str]:

@@ -360,6 +360,42 @@ def test_a_skill_the_skills_hub_manages_is_not_replaced(world):
     assert (installed / "SKILL.md").read_text() == "theirs"
 
 
+@pytest.mark.parametrize("restorable", [True, False])
+def test_a_failed_replacement_keeps_the_old_skill(world, monkeypatch, restorable):
+    world.open(_record())
+    home = world.profile("beta")
+    installed = home / "skills" / "demo" / "tidy"
+    installed.mkdir(parents=True)
+    (installed / "SKILL.md").write_text("mine")
+    (installed / "notes.txt").write_text("kept")
+    before, staged = _tree(installed), world.stage()
+    rename = os.rename
+
+    def fail_halfway(source, target, *args, **kwargs):
+        assert before in [_tree(path.parent) for path in home.joinpath("skills").rglob("SKILL.md")]
+        Path(target).mkdir()
+        (Path(target) / "SKILL.md").write_text("half")
+        raise OSError("disk full")
+
+    def not_back(source, target, *args, **kwargs):
+        if Path(target) == installed:
+            raise OSError("locked")
+        return rename(source, target, *args, **kwargs)
+
+    monkeypatch.setattr("shutil.move", fail_halfway)
+    if not restorable:
+        monkeypatch.setattr(os, "rename", not_back)
+    answer, = world.run(_call("install_skill", "demo", "tidy", str(staged), replace=True), name="beta")["answers"]
+    assert answer["error"] == "RuntimeError"
+    backup, = (home / "backups" / "imports").glob("*/skills/demo/tidy")
+    assert _tree(backup) == before
+    if restorable:
+        assert "disk full" in answer["text"] and _tree(installed) == before
+        assert [path.name for path in installed.parent.iterdir()] == ["tidy"]
+    else:
+        assert str(backup) in answer["text"]
+
+
 @pytest.mark.parametrize("dry_run", [True, False])
 def test_a_skill_from_elsewhere_or_unsafe_is_refused(world, dry_run):
     world.open(_record())

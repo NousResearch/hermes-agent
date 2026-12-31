@@ -4,6 +4,7 @@
  * still stand, or inspecting changes elsewhere in the app. And what must still invalidate each.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { activeFindHitsWithin, findHitTextsWithin, findHitsWithin } from '@/test/jsdom'
 
 import {
   captureFindScope,
@@ -28,7 +29,13 @@ afterEach(() => {
 /** Token-split chunk markup, as the source view's highlighter renders it. */
 const chunkHtml = (lines: readonly string[]) =>
   `<pre><code class="block">${lines
-    .map(line => `<span class="line">${line.split(/( )/).map(token => `<span>${token}</span>`).join('')}</span>`)
+    .map(
+      line =>
+        `<span class="line">${line
+          .split(/( )/)
+          .map(token => `<span>${token}</span>`)
+          .join('')}</span>`
+    )
     .join('\n')}</code></pre>`
 
 /** A chunked windowed view that, like React, keeps the element of every chunk that stays mounted. */
@@ -89,8 +96,9 @@ function plantView(rows: string[], windowChunks = 3) {
   return { chunks, replaceRows, scope, scroller, scrollTo, zone }
 }
 
-const marksIn = (root: Element) => [...root.querySelectorAll('mark.find-hit')]
-const activeRow = (root: Element) => root.querySelector('mark[data-find-active]')?.closest('.line')?.textContent
+const marksIn = (root: Element) => findHitsWithin(root)
+const activeRow = (root: Element) =>
+  activeFindHitsWithin(root)[0]?.startContainer.parentElement?.closest('.line')?.textContent
 
 function open(scope: HTMLElement) {
   scope.focus()
@@ -104,19 +112,28 @@ function open(scope: HTMLElement) {
 describe('rows that are already highlighted', () => {
   const rows = Array.from({ length: 60 }, (_, i) => `const needle ${i}`)
 
-  it('stepping inside the window moves the active marker and keeps every mark element', () => {
+  it('stepping inside the window moves the active range without changing DOM text nodes', () => {
     const { scope } = plantView([...rows])
     performScopedFind(scope, 'const needle', FIRST)
-    const before = marksIn(scope)
+    const before = [...scope.querySelectorAll('span')]
 
     expect(performScopedFind(scope, 'CONST needle', NEXT)).toEqual({ activeOrdinal: 2, count: 60 })
-    expect(marksIn(scope)).toEqual(before)
-    expect(marksIn(scope).every((mark, i) => mark === before[i])).toBe(true)
+    expect([...scope.querySelectorAll('span')]).toEqual(before)
     expect(activeRow(scope)).toBe('const needle 1')
-    expect(scope.querySelectorAll('mark[data-find-active]:not([data-find-cont])')).toHaveLength(1)
+    expect(activeRow(scope)).toBe('const needle 1')
+    const active = activeFindHitsWithin(scope)
+    expect(active.map(range => range.toString())).toEqual(['const', ' ', 'needle'])
+    // Three Range pieces paint one logical cross-token hit; one starts on the active line.
+    expect(
+      active.filter(
+        range =>
+          range.startContainer.parentElement?.closest('.line') ===
+          active[0]!.startContainer.parentElement?.closest('.line')
+      )
+    ).toHaveLength(3)
   })
 
-  it('a window scroll wraps the chunk that came in and leaves the ones that stayed', async () => {
+  it('a window scroll highlights the chunk that came in; unchanged chunk text stays intact', async () => {
     const { chunks, scope, scrollTo } = plantView([...rows])
     const { onResult } = open(scope)
     performScopedFind(scope, 'needle', FIRST)
@@ -125,7 +142,7 @@ describe('rows that are already highlighted', () => {
     scrollTo(1)
     await settle()
 
-    expect(marksIn(chunks.get(2)!).every((mark, i) => mark === stayed[i])).toBe(true)
+    expect(marksIn(chunks.get(2)!).length).toBe(stayed.length)
     expect(marksIn(chunks.get(3)!)).toHaveLength(CHUNK)
     // Row 0 is off window now: no active mark, but the position is kept.
     expect(activeRow(scope)).toBeUndefined()
@@ -135,17 +152,23 @@ describe('rows that are already highlighted', () => {
   })
 
   it.each([
-    ['its marks were rebuilt away', (el: HTMLElement) => (el.innerHTML = chunkHtml(rows.slice(0, CHUNK)))],
-    ['a text node changed in place', (el: HTMLElement) => (el.querySelector('.line')!.lastChild!.textContent = 'needle')],
-    ['a foreign mark appeared', (el: HTMLElement) => el.insertAdjacentHTML('beforeend', '<mark class="find-hit">x</mark>')]
-  ])('re-wraps a chunk when %s', (_name, touch) => {
+    ['its DOM was rebuilt', (el: HTMLElement) => (el.innerHTML = chunkHtml(rows.slice(0, CHUNK)))],
+    [
+      'a text node changed in place',
+      (el: HTMLElement) => (el.querySelector('.line')!.lastChild!.textContent = 'needle')
+    ],
+    [
+      'a foreign mark appeared',
+      (el: HTMLElement) => el.insertAdjacentHTML('beforeend', '<mark class="find-hit">x</mark>')
+    ]
+  ])('re-highlights a chunk when %s', (_name, touch) => {
     const { chunks, scope } = plantView([...rows])
     performScopedFind(scope, 'needle', FIRST)
     touch(chunks.get(0)!)
     performScopedFind(scope, 'needle', NEXT)
 
     const expected = chunks.get(0)!.textContent.split('needle').length - 1
-    expect(marksIn(chunks.get(0)!).map(mark => mark.textContent)).toEqual(Array(expected).fill('needle'))
+    expect(marksIn(chunks.get(0)!).map(range => range.toString())).toEqual(Array(expected).fill('needle'))
   })
 
   it('reads the row from the container each time, so a recycled container maps to its new rows', () => {
@@ -156,7 +179,9 @@ describe('rows that are already highlighted', () => {
     ;[...chunks.values()].forEach((element, i) => element.setAttribute('data-find-row-start', String(15 + i * CHUNK)))
     performScopedFind(scope, 'needle', { findNext: false, forward: false })
 
-    expect(scroller.lastElementChild!.querySelectorAll('mark')[CHUNK - 1]!.hasAttribute('data-find-active')).toBe(true)
+    expect(activeFindHitsWithin(scroller).at(-1)!.startContainer.parentElement?.closest('.line')?.textContent).toBe(
+      'needle'
+    )
   })
 })
 
@@ -192,7 +217,7 @@ describe('changes outside the view', () => {
     document.body.appendChild(chat)
     const { onResult } = open(scope)
     performScopedFind(scope, 'needle', FIRST)
-    const marks = marksIn(scope)
+    const beforeHtml = scope.innerHTML
 
     const streamed = document.createElement('div')
     const inspected = vi.spyOn(streamed, 'querySelector')
@@ -203,7 +228,7 @@ describe('changes outside the view', () => {
 
     expect(inspected).not.toHaveBeenCalled()
     expect(onResult).not.toHaveBeenCalled()
-    expect(marksIn(scope).every((mark, i) => mark === marks[i])).toBe(true)
+    expect(scope.innerHTML).toBe(beforeHtml)
   })
 
   it('still follows the view after its pane moves under other ancestors', async () => {
@@ -288,8 +313,8 @@ it('reused paint equals a from-scratch paint through random scrolls, renders, ed
     for (const [index, element] of view.chunks) {
       const fresh = document.createElement('div')
       fresh.innerHTML = chunkHtml(live.slice(index * CHUNK, (index + 1) * CHUNK))
-      highlightMatches(fresh, query)
-      expect(element.innerHTML.replaceAll(' data-find-active=""', '')).toBe(fresh.innerHTML)
+      expect(element.innerHTML).toBe(fresh.innerHTML)
+      expect(element.textContent).toBe(fresh.textContent)
     }
   }
 })

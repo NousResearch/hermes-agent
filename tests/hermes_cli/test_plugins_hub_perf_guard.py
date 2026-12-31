@@ -5,6 +5,8 @@ import threading
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from hermes_cli import web_server
 import hermes_cli.config as _cfg_mod
 import hermes_cli.web_routers.dashboard_ui as _rt_dashboard_ui
@@ -171,3 +173,54 @@ def test_plugin_install_endpoint_invalidates_hub_cache(monkeypatch):
 
     _web_server_dashboard._merged_plugins_hub()
     assert calls["discover"] == 2
+
+
+@pytest.mark.platforms("any")
+def test_plugins_hub_skips_filesystem_probes_for_entrypoint_plugins(monkeypatch, tmp_path):
+    """Entry-point plugins store ``module:attr`` rather than a path; on Windows
+    passing that colon-bearing value to manifest or Path probes raises WinError 123 (#170767)."""
+    tools_registry.invalidate_check_fn_cache()
+    _web_server_dashboard._invalidate_plugins_hub_cache()
+
+    real_reader = plugins_cmd._read_manifest
+    user_plugin_dir = tmp_path / "plugins" / "fs-demo"
+    user_plugin_dir.mkdir(parents=True)
+    (user_plugin_dir / "plugin.yaml").write_text(
+        "name: fs-demo\nversion: 1.0.0\ndescription: fs plugin\nprovides_tools:\n  - fs_tool\n",
+        encoding="utf-8",
+    )
+
+    rows = [
+        ("ep-enabled", "1.0", "enabled entrypoint", "entrypoint", "demo_plugin:register", "ep-enabled"),
+        ("ep-inactive", "1.0", "inactive entrypoint", "entrypoint", "other_pkg.mod:setup", "ep-inactive"),
+        ("fs-demo", "1.0.0", "fs plugin", "user", str(user_plugin_dir), "fs-demo"),
+    ]
+    _patch_minimal_hub_dependencies(
+        monkeypatch,
+        check_fn=lambda: True,
+        discover_all_plugins=lambda: rows,
+    )
+    monkeypatch.setattr(_cfg_mod, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(plugins_cmd, "_get_enabled_set", lambda: {"ep-enabled", "fs-demo"})
+    monkeypatch.setattr(plugins_cmd, "_read_manifest", real_reader)
+
+    try:
+        payload = _web_server_dashboard._merged_plugins_hub(force_refresh=True)
+    finally:
+        _web_server_dashboard._invalidate_plugins_hub_cache()
+    by_name = {p["name"]: p for p in payload["plugins"]}
+
+    assert by_name["ep-enabled"]["source"] == "entrypoint"
+    assert by_name["ep-enabled"]["path"] == "demo_plugin:register"
+    assert by_name["ep-enabled"]["runtime_status"] == "enabled"
+    assert by_name["ep-enabled"]["can_remove"] is False
+    assert by_name["ep-enabled"]["can_update_git"] is False
+    assert by_name["ep-enabled"]["has_dashboard_manifest"] is False
+
+    assert by_name["ep-inactive"]["source"] == "entrypoint"
+    assert by_name["ep-inactive"]["runtime_status"] == "inactive"
+
+    # Directory-backed plugin retains normal filesystem/manifest inspection (including Windows drive paths).
+    assert by_name["fs-demo"]["source"] == "user"
+    assert by_name["fs-demo"]["can_remove"] is True
+    assert by_name["fs-demo"]["runtime_status"] == "enabled"

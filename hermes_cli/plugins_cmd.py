@@ -886,8 +886,9 @@ def _refuse_recalled_entry(entry: Optional[tuple]) -> None:
     ``obs/x`` beside a top-level ``x``)."""
     if entry is not None and entry[3] != "bundled":
         from hermes_cli.plugins_cmd_catalog import refuse_if_installed_removed
+        plugin_dir = None if entry[3] == "entrypoint" else entry[4]
         remedy = f"It is a project plugin: delete {entry[4]} to remove it." if entry[3] == "project" else ""
-        refuse_if_installed_removed(entry[0], entry[4], remedy=remedy)
+        refuse_if_installed_removed(entry[0], plugin_dir, remedy=remedy)
 
 
 def _apply_activation(enabled: set, disabled: set, key: str, aliases, *, enable: bool, exact: bool = False) -> None:

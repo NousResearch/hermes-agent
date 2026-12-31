@@ -393,6 +393,12 @@ def test_an_apostrophe_in_any_heredoc_body_hides_nothing_after_it(opener):
     "a[ 1 << 3 ]=1\ngit commit -m 'v\n3\nreboot'",
     "a[1<<n+1]+=1\ngit commit -m 'v\nn\nreboot'",
     "echo $[ 1<<3 ]\ngit commit -m 'v\n3\nreboot'",
+    "echo $[a[0]+1<<n ]\ngit commit -m 'v\nn\nreboot'",
+    # a command also starts after a keyword, a separator and a parenthesis
+    "if true; then a[1<<n+1]=1; fi\ngit commit -m 'v\nn\nreboot'",
+    "true && a[1<<n+1]=1\ngit commit -m 'v\nn\nreboot'",
+    "(a[1<<n+1]=1)\ngit commit -m 'v\nn\nreboot'",
+    "echo file[ # ]=x <<EOF\nprintf 'example\nEOF\nreboot'",
     "echo ${s:1<<2:1}\ngit commit -m 'v\n2\nreboot'",
     'echo "${s:1<<2:1}"\ngit commit -m \'v\n2\nreboot\'',
 ])
@@ -437,6 +443,13 @@ def test_text_that_looks_like_a_heredoc_opener_is_not_one(command):
     "echo a[; b[1]=2; echo ${v/ #/x}; ",
     "n=${s#item[} a[1]=2; ",
     'echo "a[" b]= ${v/ #/x}; ',
+    'echo data["key]=value"; ',
+    'echo \\\n  data["key]=value"; ',
+    'echo \\; data["key]=value"; ',
+    'x=(data["key]=value"); ',
+    'echo undo data["key]=value"; ',
+    "a[ # ]; ",
+    "case $x in\n  item[*) echo a ;;\nesac\n",
     "x=${ cat <<A\nsay \"\nA\n}; ",
 ])
 @pytest.mark.parametrize("delimiter", ["B", "42", "!"])

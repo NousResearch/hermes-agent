@@ -129,12 +129,22 @@ def _heredoc_end(starts: dict[str, list[int]], opener: re.Match, body: int) -> i
 # `$$` is the shell's pid, so a brace or quote after it opens no expansion. `${ cmd; }` runs its text as commands.
 _CODE_TOKEN_RE = re.compile(
     _HEREDOC_OPENER_RE.pattern
-    + r"""|\\[\s\S]|\$\$|\$'(?:\\[\s\S]|[^'\\])*+'|\$?\(\(?|\$\{(?![\s|])|\$\[|(?<=\w)\[(?=[^\n;]{0,200}\]\+?=)|[]})'"`#\n]"""
+    + r"""|\\[\s\S]|\$\$|\$'(?:\\[\s\S]|[^'\\])*+'|\$?\(\(?|\$\{(?![\s|])|\$\[|(?<=\w)\[(?=[^\n]{0,200}\])|[]})'"`#\n]"""
 )
 # What can be open: a string, commands in parentheses, arithmetic, `${...}` outside and inside a string, and
-# `$[...]` or the subscript of `a[...]=`. In all but the two in parentheses, `#`, `(` and `<<` are plain text.
+# `$[...]` or the subscript of `a[...]`. In all but the two in parentheses, `#`, `(` and `<<` are plain text.
 _CLOSER = {'"': '"', "(": ")", "+": ")", "{": "}", '"{': "}", "[": "]"}
 _PLAIN_INSIDE = frozenset({'"', "{", '"{', "["})
+# `a[` opens a subscript only where a command can start; in `echo a["k]=v"` the bracket is plain text.
+# One with no `]` on its line, as in the `case` pattern `item[*)`, opens nothing.
+_COMMAND_NAME_RE = re.compile(
+    r"(?:\A|(?<!\\)[\n;&|]|(?<![\\=])\(|(?<![^\s;&|(])(?:[{!]|do|then|else|elif|if|while|until|time)[ \t])[ \t]*[A-Za-z_]\w*\Z"
+)
+
+
+def _is_plain_bracket(command: str, at: int, top: str) -> bool:
+    """Whether the ``[`` at *at* opens nothing. Inside ``$[...]`` or a subscript every one has its own ``]``."""
+    return top != "[" and not _COMMAND_NAME_RE.search(command, max(0, at - 200), at)
 
 
 def _opened_by(token: str, top: str) -> list[str]:
@@ -168,6 +178,8 @@ def heredoc_bodies_in_code(command: str, *, bash: bool) -> list[tuple[int, int]]
         top = inside[-1] if inside else ""
         # `$'it\'s'` ends at its last quote
         if text[0] == "\\" or text == "$$" or (text.startswith("$'") and top != '"'):
+            continue
+        if text == "[" and _is_plain_bracket(command, at, top):
             continue
         if text == "`" and backtick >= 0:
             del inside[backtick:]

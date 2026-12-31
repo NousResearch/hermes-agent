@@ -646,6 +646,7 @@
   "libText.text.pasteLinesChip",
   "libText.text.resultLabel",
   "libText.text.showingLiveTail",
+  "libText.text.unclosedFence",
   "pickers.common.error",
   "pickers.common.filter",
   "pickers.common.invalidResponse",

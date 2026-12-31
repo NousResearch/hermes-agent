@@ -84,12 +84,13 @@ const THINKING_STATUS_CHUNK_RE = new RegExp(`[^A-Za-z\n]+\\s*(?:${VERBS.join('|'
 export const cleanThinkingText = (reasoning: string) =>
   reasoning
     .split('\n')
-    .map(raw => ({ wasBlank: raw.trim() === '', cleaned: raw.replace(THINKING_STATUS_CHUNK_RE, '').trim() }))
-    // Keep blank lines the model wrote (paragraph breaks); drop only lines
-    // that BECAME blank by stripping a status-ticker fragment, and pure
-    // status-verb lines. Squashing all blanks turned thinking into a wall.
-    .filter(({ wasBlank, cleaned }) => wasBlank || cleaned)
-    .filter(({ cleaned }) => !cleaned || !THINKING_STATUS_RE.test(cleaned.replace(/\.\.\.$/, '').trim()))
+    .map(raw => ({ wasBlank: raw.trim() === '', cleaned: raw.replace(THINKING_STATUS_CHUNK_RE, '').trimEnd() }))
+    // Keep blank lines the model wrote (paragraph breaks) and leading indent
+    // (nested lists, code). Drop only lines that BECAME blank by stripping a
+    // status-ticker fragment, and pure status-verb lines; status checks look
+    // at a trimmed copy so the retained line keeps its indentation.
+    .filter(({ wasBlank, cleaned }) => wasBlank || cleaned.trim())
+    .filter(({ cleaned }) => !cleaned.trim() || !THINKING_STATUS_RE.test(cleaned.trim().replace(/\.\.\.$/, '')))
     .map(({ cleaned }) => cleaned)
     .join('\n')
     .replace(/([^\n])(?=\*\*[^*\n][^\n]*?\*\*)/g, '$1\n\n')

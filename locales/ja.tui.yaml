@@ -660,6 +660,7 @@ libText.text.omittedLinesChars: "[{0}; {1} 行 / {2} 文字を省略]"
 libText.text.pasteLinesChip: "[{0} 行]"
 libText.text.resultLabel: "結果"
 libText.text.showingLiveTail: "末尾をライブ表示中"
+libText.text.unclosedFence: "{0} (閉じられていません)"
 
 pickers.common.error: "エラー: {0}"
 pickers.common.filter: "フィルター: {0}"

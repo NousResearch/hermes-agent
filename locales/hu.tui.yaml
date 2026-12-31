@@ -660,6 +660,7 @@ libText.text.omittedLinesChars: "[{0}; kihagyva {1} sor / {2} karakter]"
 libText.text.pasteLinesChip: "[{0} sor]"
 libText.text.resultLabel: "Eredmény"
 libText.text.showingLiveTail: "élő vége látható"
+libText.text.unclosedFence: "{0} (lezáratlan)"
 
 pickers.common.error: "hiba: {0}"
 pickers.common.filter: "szűrő: {0}"

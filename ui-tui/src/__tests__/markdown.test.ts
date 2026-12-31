@@ -39,13 +39,13 @@ const OSC_RE = new RegExp(`${ESC}\\][\\s\\S]*?(?:${BEL}|${ESC}\\\\)`, 'g')
 
 // The escape stream exactly as it reaches the terminal, OSC sequences and
 // all — the only view that can prove an OSC 8 hyperlink was emitted.
-const renderAnsi = (node: React.ReactNode) => {
+const renderAnsi = (node: React.ReactNode, width = 80) => {
   const stdout = new PassThrough()
   const stdin = new PassThrough()
   const stderr = new PassThrough()
   let output = ''
 
-  Object.assign(stdout, { columns: 80, isTTY: false, rows: 24 })
+  Object.assign(stdout, { columns: width, isTTY: false, rows: 24 })
   Object.assign(stdin, { isTTY: false })
   Object.assign(stderr, { isTTY: false })
   stdout.on('data', chunk => {
@@ -65,11 +65,13 @@ const renderAnsi = (node: React.ReactNode) => {
   return output
 }
 
-const renderPlain = (node: React.ReactNode) =>
-  renderAnsi(node)
+const renderPlain = (node: React.ReactNode, width = 80) =>
+  renderAnsi(node, width)
     .replace(OSC_RE, '')
     .split('\n')
     .map(line => stripAnsi(line).replace(CSI_RE, '').trimEnd())
+
+const md = (props: { streaming?: boolean; text: string }) => React.createElement(Md, { t: DEFAULT_THEME, ...props })
 
 describe('INLINE_RE emphasis', () => {
   it('matches word-boundary italic/bold', () => {
@@ -673,5 +675,47 @@ describe('body prose stays in the theme palette', () => {
     for (const text of ['- a bullet item', '1. a numbered item']) {
       expect(foregroundRuns(text)).toContain(INK)
     }
+  })
+})
+
+describe('unclosed fence recovery', () => {
+  const open = '```py\n# setup'
+  const closed = `${open}\n\`\`\``
+
+  it('keeps an in-flight fence literal while streaming', () => {
+    const out = renderPlain(md({ streaming: true, text: open })).join('\n')
+
+    expect(out).toMatch(/#\s*setup/)
+    expect(out).not.toContain('(unclosed)')
+  })
+
+  it('recovers a fence left open in final output', () => {
+    const out = renderPlain(md({ text: open })).join('\n')
+
+    expect(out).toContain('─ py (unclosed)')
+    expect(out).toContain('setup')
+    expect(out).not.toContain('# setup')
+  })
+
+  it('renders a closed fence as a code block either way', () => {
+    const stream = renderPlain(md({ streaming: true, text: closed })).join('\n')
+
+    expect(stream).toBe(renderPlain(md({ text: closed })).join('\n'))
+    expect(stream).toContain('# setup')
+    expect(stream).not.toContain('(unclosed)')
+  })
+})
+
+describe('list marker gutter', () => {
+  const long = 'one two three four five six seven eight'
+  // The vendored ink flushes a frame twice; `startsWith` pins the first one.
+  const frame = (text: string) => renderPlain(md({ text }), 20).join('\n')
+
+  it('hang-indents a wrapped item under its text at narrow widths', () => {
+    expect(frame(`- ${long}`).startsWith('• one two three four\n  five six seven\n  eight')).toBe(true)
+  })
+
+  it('hang-indents numbered items and keeps nested markers aligned', () => {
+    expect(frame(`1. ${long}\n   - nested`).startsWith('1. one two three\n   four five six\n   seven eight\n  • nested')).toBe(true)
   })
 })

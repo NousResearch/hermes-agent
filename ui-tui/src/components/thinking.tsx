@@ -667,7 +667,7 @@ export const Thinking = memo(function Thinking({
         {preview ? (
           mode === 'full' ? (
             <>
-              <Md cols={undefined} t={thinkingTheme(t)} text={preview} />
+              <Md cols={undefined} streaming={streaming} t={thinkingTheme(t)} text={preview} />
               {active ? (
                 <Text color={t.color.thinking}>
                   <StreamCursor color={t.color.thinking} streaming={streaming} visible={active} />

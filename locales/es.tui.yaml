@@ -660,6 +660,7 @@ libText.text.omittedLinesChars: "[{0}; omitidas {1} líneas / {2} caracteres]"
 libText.text.pasteLinesChip: "[{0} líneas]"
 libText.text.resultLabel: "Resultado"
 libText.text.showingLiveTail: "mostrando el final en vivo"
+libText.text.unclosedFence: "{0} (sin cerrar)"
 
 pickers.common.error: "error: {0}"
 pickers.common.filter: "filtro: {0}"

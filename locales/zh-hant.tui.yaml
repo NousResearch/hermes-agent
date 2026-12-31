@@ -660,6 +660,7 @@ libText.text.omittedLinesChars: "[{0}；已省略 {1} 行 / {2} 字元]"
 libText.text.pasteLinesChip: "[{0} 行]"
 libText.text.resultLabel: "結果"
 libText.text.showingLiveTail: "顯示即時尾端"
+libText.text.unclosedFence: "{0} (未閉合)"
 
 pickers.common.error: "錯誤：{0}"
 pickers.common.filter: "篩選：{0}"

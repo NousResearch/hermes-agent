@@ -73,4 +73,14 @@ describe('cleanThinkingText', () => {
       )
     ).toBe('**Resolving comments on GitHub**\nActual step\nnext step')
   })
+
+  it('keeps paragraph breaks and the indentation nested lists and code rely on', () => {
+    expect(cleanThinkingText('Step one\n\n- outer\n  - inner\n\n    let x = 1\n(¬_¬) musing...')).toBe(
+      'Step one\n\n- outer\n  - inner\n\n    let x = 1'
+    )
+  })
+
+  it('still drops a status line that only became blank after stripping', () => {
+    expect(cleanThinkingText('real line\n  (¬_¬) synthesizing...\n  next')).toBe('real line\n  next')
+  })
 })

@@ -1,6 +1,7 @@
 import { Box, Link, stringWidth, Text } from '@hermes/ink'
 import { Fragment, memo, type ReactNode, useMemo } from 'react'
 
+import { messages } from '../i18n/runtime.js'
 import { ensureEmojiPresentation } from '../lib/emoji.js'
 import { normalizeExternalUrl } from '../lib/externalLink.js'
 import { BOX_CLOSE, BOX_OPEN, texToUnicode } from '../lib/mathUnicode.js'
@@ -814,10 +815,10 @@ const cacheSet = (b: Map<string, ReactNode[]>, key: string, v: ReactNode[]) => {
   }
 }
 
-function MdImpl({ cols, compact, t, text }: MdProps) {
+function MdImpl({ cols, compact, streaming, t, text }: MdProps) {
   const nodes = useMemo(() => {
     const bucket = cacheBucket(t)
-    const cacheKey = `${compact ? '1' : '0'}|${cols ?? ''}|${text}`
+    const cacheKey = `${compact ? '1' : '0'}${streaming ? '1' : '0'}|${cols ?? ''}|${text}`
     const cached = cacheGet(bucket, cacheKey)
 
     if (cached) {
@@ -910,16 +911,17 @@ function MdImpl({ cols, compact, t, text }: MdProps) {
           i++
         }
 
-        // Unclosed fence at end of input (model drifted into prose without
-        // closing, or mid-stream snapshot): show the opener as a literal
-        // muted label and re-parse the body through the main loop so the
-        // prose structure after the drift point survives. MdInline would
-        // half-eat the backticks, so this is a plain Text.
-        if (!closed) {
+        // Unclosed fence at end of FINAL input (the model drifted into prose
+        // without closing): show the opener as a muted label and re-parse the
+        // body through the main loop so the prose structure after the drift
+        // point survives. MdInline would half-eat the backticks, so this is a
+        // plain Text. While streaming the closer simply has not arrived yet,
+        // so an open fence stays a literal code block (see StreamingMd).
+        if (!closed && !streaming) {
           start('code')
           nodes.push(
             <Box key={key} paddingLeft={2}>
-              <Text color={t.color.muted}>{`─ ${lang || 'code'} (unclosed)`}</Text>
+              <Text color={t.color.muted}>{`─ ${messages().libText.text.unclosedFence(lang || 'code')}`}</Text>
             </Box>
           )
           i = fenceStart + 1
@@ -1161,7 +1163,7 @@ function MdImpl({ cols, compact, t, text }: MdProps) {
         // Marker in a fixed-width gutter so wrapped lines hang-indent under
         // the item text instead of resetting to column 0 (Pi-style lists).
         nodes.push(
-          <Box key={key} flexDirection="row" paddingLeft={indentDepth(bullet[1]!) * 2}>
+          <Box flexDirection="row" key={key} paddingLeft={indentDepth(bullet[1]!) * 2}>
             <Box flexShrink={0}>
               <Text color={t.color.muted}>{marker} </Text>
             </Box>
@@ -1181,7 +1183,7 @@ function MdImpl({ cols, compact, t, text }: MdProps) {
         start('list')
 
         nodes.push(
-          <Box key={key} flexDirection="row" paddingLeft={indentDepth(numbered[1]!) * 2}>
+          <Box flexDirection="row" key={key} paddingLeft={indentDepth(numbered[1]!) * 2}>
             <Box flexShrink={0}>
               <Text color={t.color.muted}>{numbered[2]}. </Text>
             </Box>
@@ -1298,7 +1300,7 @@ function MdImpl({ cols, compact, t, text }: MdProps) {
     cacheSet(bucket, cacheKey, nodes)
 
     return nodes
-  }, [cols, compact, t, text])
+  }, [cols, compact, streaming, t, text])
 
   return <Box flexDirection="column">{nodes}</Box>
 }
@@ -1310,6 +1312,9 @@ type Kind = 'blank' | 'code' | 'heading' | 'list' | 'paragraph' | 'quote' | 'rul
 interface MdProps {
   cols?: number
   compact?: boolean
+  /** True while tokens are still arriving: an open fence is in flight, not
+   *  malformed, so it renders as a literal code block instead of recovering. */
+  streaming?: boolean
   t: Theme
   text: string
 }

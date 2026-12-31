@@ -93,6 +93,8 @@ export const libTextEn = {
     // lib/text.ts — transcript trail / clarify prose.
     text: {
       showingLiveTail: 'showing live tail',
+      /** {0} = fence language (or `code`) */
+      unclosedFence: (lang: string) => `${lang} (unclosed)`,
       /** {0} = label prefix, {1} = omitted line count, {2} = omitted char count (both pre-formatted) */
       omittedLinesChars: (prefix: string, lines: string, chars: string) =>
         `[${prefix}; omitted ${lines} lines / ${chars} chars]`,

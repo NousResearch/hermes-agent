@@ -6,7 +6,7 @@ import React from 'react'
 import { describe, expect, it } from 'vitest'
 
 import { Md } from '../components/markdown.js'
-import { advanceScan, createScanState, findStableBoundary } from '../components/streamingMarkdown.js'
+import { advanceScan, createScanState, findStableBoundary, StreamingMd } from '../components/streamingMarkdown.js'
 import { DEFAULT_THEME } from '../theme.js'
 
 const BEL = String.fromCharCode(7)
@@ -369,5 +369,28 @@ describe('StreamingMd rendering equivalence', () => {
       expect(split).toEqual(renderPlain(React.createElement(Md, { t, text })))
       expect(state.fence).toBeNull()
     }
+  })
+})
+
+describe('StreamingMd open-fence fidelity', () => {
+  // The EOF recovery in Md re-parses an unclosed fence body as Markdown. That
+  // is only correct for final output; while the closer has not arrived yet the
+  // body is literal code and `# setup` must not turn into a heading.
+  const t = DEFAULT_THEME
+  const open = '```py\n# setup'
+
+  it('keeps an open fence literal before its closer arrives', () => {
+    const out = renderPlain(React.createElement(StreamingMd, { t, text: open })).join('\n')
+
+    expect(out).toContain('# setup')
+    expect(out).not.toContain('(unclosed)')
+  })
+
+  it('renders the same fence as a code block once the closer arrives', () => {
+    const out = renderPlain(React.createElement(StreamingMd, { t, text: `${open}\n\`\`\`` })).join('\n')
+
+    expect(out).toContain('─ py')
+    expect(out).toContain('# setup')
+    expect(out).not.toContain('(unclosed)')
   })
 })

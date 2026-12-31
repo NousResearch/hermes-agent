@@ -660,6 +660,7 @@ libText.text.omittedLinesChars: "[{0}; omesse {1} righe / {2} caratteri]"
 libText.text.pasteLinesChip: "[{0} righe]"
 libText.text.resultLabel: "Risultato"
 libText.text.showingLiveTail: "coda in tempo reale"
+libText.text.unclosedFence: "{0} (non chiuso)"
 
 pickers.common.error: "errore: {0}"
 pickers.common.filter: "filtro: {0}"

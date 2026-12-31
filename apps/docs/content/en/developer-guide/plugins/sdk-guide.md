@@ -234,6 +234,38 @@ sends `Outbound` messages and returns a `Receipt`. Its `connect` method receives
 if the listener stops unexpectedly. Import the records from `hermes_sdk.platform`.
 Set `cards=True` only if the transport renders `ApprovalCard` and `ClarifyCard` payloads.
 
+To receive webhooks, let Hermes open the port instead of binding one in `connect`. This also works for
+every profile of a gateway that serves several:
+
+```python
+from hermes_sdk.platform import Platform, PlatformTraits, RouteResponse, WebhookSpec
+
+class Transport:  # plus connect, disconnect, send and get_chat_info
+    async def webhook(self, request):
+        if not self.signature_is_valid(request.headers.get("x-signature", ""), request.body):
+            return RouteResponse(401, "Invalid signature")
+        await self.dispatch(self.parse(request.body))
+        return RouteResponse(200, "ok")
+
+plugin.platform(Platform(
+    name="relay", label="Relay", available=available, create=create,
+    binds_port=lambda settings: settings.extra.get("mode") == "webhook",
+    traits=PlatformTraits(
+        listen_port=("webhook_port", 8765),
+        webhook=WebhookSpec(host_key="webhook_host", path_key="webhook_path", default_path="/relay/webhook"),
+    ),
+))
+```
+
+Hermes accepts POST requests only, limits the body size and answers 503 when `webhook` takes longer than 30
+seconds. **It does not check who sent a request.** Verify the signature or token over `request.body` before
+you trust anything in it, and compare secrets with `hmac.compare_digest`. Leave out `binds_port` if the
+platform always uses webhooks. The user sets the host, port and path in the platform's `extra` settings;
+return them from `seed` to also accept environment variables. The default profile listens on that port.
+Another profile's address is `/p/<profile>/relay/webhook` on the default profile's API server or webhook
+listener. Only bundled plugins and official or verified catalog plugins at the reviewed version may declare
+a webhook.
+
 For Telegram, pair `button_data(prefix, value)` with `@plugin.button(prefix)`.
 `@plugin.http_route(method, path)` mounts under `/plugins/<id>` on the API server.
 The host checks access before calling either handler. Use `services.media.save_inbound`

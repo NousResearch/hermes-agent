@@ -283,13 +283,23 @@ def get_skills_directory_mount(
     Bind mounts follow symlinks, so a dir containing any symlink is replaced by a sanitized
     temp copy (regular files only); symlink-free dirs are returned directly, zero overhead.
     *new_copy_dir* makes the empty directory for each copy, for a caller that owns their lifetime; by
-    default one process-wide copy is kept and the next one replaces it.
+    default one process-wide batch is kept and the next batch replaces it.
     """
-    return [_mount(_safe_skills_path(d, new_copy_dir or _shared_copy_dir), cp) for d, cp in _skill_dir_roots(container_base)]
+    batch: Path | None = None
+
+    def shared_copy() -> Path:
+        # Docker consumes the whole list after construction. Keep every source in this batch alive.
+        nonlocal batch
+        if batch is None:
+            batch = _shared_copy_dir()
+        return Path(tempfile.mkdtemp(dir=batch))
+
+    allocate = new_copy_dir or shared_copy
+    return [_mount(_safe_skills_path(d, allocate), cp) for d, cp in _skill_dir_roots(container_base)]
 
 
 def _shared_copy_dir() -> Path:
-    """The process-wide directory for a sanitized copy, replacing the previous one."""
+    """The process-wide directory for a batch of sanitized copies, replacing the previous one."""
     global _safe_skills_tempdir
 
     if _safe_skills_tempdir and _safe_skills_tempdir.is_dir():

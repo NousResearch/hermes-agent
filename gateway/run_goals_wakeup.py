@@ -183,5 +183,13 @@ class GatewayGoalsWakeupMixin:
         event._goal_round = round_key
         if session_key:
             event.metadata["gateway_session_key"] = session_key
-        await adapter.handle_message(event)
+        # An admission receipt, not a handler returning: a draining/restarting gateway discards what it
+        # accepts now, and this wake's barrier is what a refusal keeps parked for the retry after restart.
+        from gateway.wake import WakeNotAccepted, admit_internal_event
+
+        try:
+            await admit_internal_event(adapter, event)
+        except WakeNotAccepted as exc:
+            logger.warning("goal wakeup for %s not accepted (%s); keeping the wait", sid, exc)
+            return False
         return True

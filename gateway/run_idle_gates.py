@@ -87,6 +87,14 @@ def profile_has_parked_goal(profile_home: Path) -> bool:
     return _gate(profile_home, store_has_parked_goal)
 
 
+def profile_has_live_parked_goal(profile_home: Path) -> bool:
+    """A parked goal of a session that is still OPEN. An ended session's saved goal (a CLI exit leaves the
+    row behind) is resumed by hand, never by an idle wake, so it must not hold an idle-exiting gateway."""
+    from hermes_cli.goals import store_has_parked_goal
+
+    return _gate(profile_home, lambda store: store_has_parked_goal(store, live_sessions_only=True))
+
+
 def profile_has_idle_wakeup_work(profile_home: Path) -> bool:
     """A store the idle wakeup scan must enter at all: an active /loop or a /goal holding a wait barrier."""
     return profile_has_active_loop(profile_home) or profile_has_parked_goal(profile_home)

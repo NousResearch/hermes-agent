@@ -179,11 +179,13 @@ def _profile_start_busy(runner) -> str | None:
 
 def _store_gates_busy(homes) -> str | None:
     from gateway.run_idle_gates import (
-        profile_has_active_heartbeat, profile_has_active_loop, profile_has_parked_goal,
+        profile_has_active_heartbeat, profile_has_active_loop, profile_has_live_parked_goal,
         profile_has_pending_handoff)
+    # A parked goal holds this process only while its session is open: an ended chat's saved goal waits for a
+    # manual /goal resume, which a fresh gateway does not owe it.
     for home in homes:
         for label, gate in (("heartbeat", profile_has_active_heartbeat), ("loop", profile_has_active_loop),
-                            ("goal", profile_has_parked_goal), ("handoff", profile_has_pending_handoff)):
+                            ("goal", profile_has_live_parked_goal), ("handoff", profile_has_pending_handoff)):
             if gate(home):
                 return f"active {label} in {home}"
     return None

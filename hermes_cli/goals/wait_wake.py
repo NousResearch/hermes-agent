@@ -96,10 +96,15 @@ def list_parked_goals() -> list[tuple[str, GoalState]]:
     return out
 
 
-def store_has_parked_goal(db: Any) -> bool:
+def store_has_parked_goal(db: Any, *, live_sessions_only: bool = False) -> bool:
     """True when *db* holds an ACTIVE parked ``goal:`` row — or a row that cannot be parsed (unknown, so the
     caller keeps its full scan). Unlike :func:`list_parked_goals` this takes the store explicitly and
-    propagates read errors, so an idle gate can tell "empty" from "unavailable"."""
+    propagates read errors, so an idle gate can tell "empty" from "unavailable".
+
+    ``live_sessions_only``: count only a goal whose session is still open. An ended session's parked goal is
+    resumed by hand, never by an idle wake, so it must not hold an idle-exiting gateway awake."""
+    from persistence.core.identity import SessionId
+
     for entry in db.state_meta.list_prefix(_META_PREFIX):
         if not entry.value:
             return True
@@ -107,6 +112,12 @@ def store_has_parked_goal(db: Any) -> bool:
             state = GoalState.from_json(entry.value)
         except Exception:  # health: allow BLE001 -- unparseable is "cannot prove empty": keep the full scan
             return True
-        if state.status == "active" and is_parked(state):
+        if state.status != "active" or not is_parked(state):
+            continue
+        if not live_sessions_only:
+            return True
+        session_id = entry.key[len(_META_PREFIX):]
+        row = db.sessions.get(SessionId(session_id)) if session_id else None
+        if row is not None and row.ended_at is None:
             return True
     return False

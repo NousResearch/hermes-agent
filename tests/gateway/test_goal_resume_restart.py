@@ -295,6 +295,7 @@ class _WaitAdapter:
         return None
 
     async def handle_message(self, event):
+        event._gateway_accepted = True  # the receipt ``admit_internal_event`` requires
         self.handled.append(event.text)
         self.events.append(event)
 
@@ -449,6 +450,26 @@ class TestIdleParkedGoalWake:
         assert _goal_state().waiting_until == 0.0  # the retry settled it
 
     @pytest.mark.asyncio
+    async def test_a_draining_gateway_rejects_the_wake_and_the_barrier_waits_for_the_restart(
+            self, wait_env, monkeypatch):
+        runner, adapter = _wait_runner()
+        _park_goal(time.time() - 1)
+        _admissions(monkeypatch, admit=False)
+        adapter.gateway_runner = SimpleNamespace(_draining=True)  # a restart in progress discards new work
+
+        await GatewayRunner._parked_goal_wakeup(runner, None, set())
+
+        assert adapter.handled == []
+        assert adapter._pending_messages == {}
+        assert _goal_state().waiting_until  # rejected, not lost: the wait stands for the next tick
+
+        del adapter.gateway_runner
+        await GatewayRunner._parked_goal_wakeup(runner, None, set())
+
+        assert adapter.handled and adapter.handled[0].startswith(_CONTINUATION)
+        assert _goal_state().waiting_until == 0.0
+
+    @pytest.mark.asyncio
     async def test_a_wait_that_has_not_expired_is_left_parked(self, wait_env, monkeypatch):
         runner, adapter = _wait_runner()
         deadline = time.time() + 3600
@@ -526,3 +547,15 @@ class TestIdleParkedGoalWake:
 
         goals.GoalManager(_WAIT_SID).clear()
         assert run_idle_exit._store_gates_busy([wait_env]) is None
+
+    def test_a_parked_goal_in_an_ended_session_does_not_hold_an_idle_exit(self, wait_env):
+        from gateway import run_idle_exit
+        from persistence.core.identity import SessionId
+
+        _park_goal(time.time() + 60)
+        assert run_idle_exit._store_gates_busy([wait_env]) == f"active goal in {wait_env}"
+
+        goals._get_session_db().sessions.end(SessionId(_WAIT_SID), "cli_close")
+
+        assert run_idle_exit._store_gates_busy([wait_env]) is None
+        assert _goal_state().waiting_until  # the row stays for a manual resume, just not this process's work

@@ -110,8 +110,11 @@ export function InboxView(props: InboxViewProps) {
     void refreshInbox()
   }, [])
 
-  const open = (item: InboxRow, intent: OpenSessionIntent) => {
-    if (!$inboxItems.get().includes(item)) {
+  const open = ({ key }: InboxRow, intent: OpenSessionIntent) => {
+    // By key: a menu can hold the row as it was when it opened.
+    const item = $inboxItems.get().find(row => row.key === key)
+
+    if (!item) {
       return
     }
 

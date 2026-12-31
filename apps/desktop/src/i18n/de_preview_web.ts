@@ -30,7 +30,8 @@ export const dePreviewWeb: TranslationOverride<Translations['preview']['web']> =
   },
   leaveConfirm: 'Verlassen',
   leaveGone: 'Die Seite, zu der du wolltest, ist nicht mehr im Verlauf dieses Tabs. Du bist noch auf derselben Seite.',
-  printPart: 'Diese Seite druckt nur einen Teil von sich, das kann Hermes nicht. Öffne sie zum Drucken in deinem Browser.',
+  printPart:
+    'Diese Seite druckt nur einen Teil von sich, das kann Hermes nicht. Öffne sie zum Drucken in deinem Browser.',
   printFailed: 'Diese Seite konnte nicht gedruckt werden',
   leaveStay: 'Bleiben',
   permissionAsk: {
@@ -53,8 +54,7 @@ export const dePreviewWeb: TranslationOverride<Translations['preview']['web']> =
   captureStop: {
     camera: 'Diese Seite kann deine Kamera verwenden. Klicke, um das zu beenden und die Seite neu zu laden.',
     microphone: 'Diese Seite kann dein Mikrofon verwenden. Klicke, um das zu beenden und die Seite neu zu laden.',
-    both:
-      'Diese Seite kann deine Kamera und dein Mikrofon verwenden. Klicke, um das zu beenden und die Seite neu zu laden.'
+    both: 'Diese Seite kann deine Kamera und dein Mikrofon verwenden. Klicke, um das zu beenden und die Seite neu zu laden.'
   },
   certificateTitle: 'Dem Zertifikat dieser Website wird nicht vertraut',
   certificateBody:

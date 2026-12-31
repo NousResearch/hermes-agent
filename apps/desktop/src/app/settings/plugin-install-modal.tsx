@@ -646,11 +646,7 @@ function InstallView(props: InstallViewProps) {
       // A catalog pick may click Install while the inspection is still running: wait for it under the loader.
       const [detected] = await Promise.all([settled(), repin])
 
-      if (
-        !detected?.ok ||
-        connection !== $connection.get() ||
-        activeProfile !== $activeGatewayProfile.get()
-      ) {
+      if (!detected?.ok || connection !== $connection.get() || activeProfile !== $activeGatewayProfile.get()) {
         return
       }
 

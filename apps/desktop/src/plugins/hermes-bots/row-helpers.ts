@@ -91,9 +91,10 @@ export function botChatPresentation(bot: RosterRow, available: boolean) {
 
   return {
     canonicalSessionId,
-    ownerMarker: connectionId && bot.canonical_session?.id
-      ? { connectionId, profile: botUnreadProfile(bot), id: bot.canonical_session.id }
-      : undefined,
+    ownerMarker:
+      connectionId && bot.canonical_session?.id
+        ? { connectionId, profile: botUnreadProfile(bot), id: bot.canonical_session.id }
+        : undefined,
     previewSession: bot.canonical_session || (bot.remoteSource ? null : bot.last_session),
     remoteStatus: remoteStatus ?? (bot.remoteSource && canonicalSessionId ? ('idle' as const) : undefined)
   }

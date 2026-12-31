@@ -219,7 +219,7 @@ from plugins.platforms.telegram.dm_topic_callbacks import DmPromptIndex
 from plugins.platforms.telegram.telegram_clarify_multi import handle_multi_token, multi_prompt_extras, resolve_clarify_choice
 from plugins.platforms.telegram.telegram_topic_transfer import TopicTransferFn, apply_root_dm_topic_transfer
 from gateway.approval_actor import picker_refusal, update_prompt_refusal
-from gateway.telegram_identity import known_chat_ids, message_chat, with_known_chat_ids
+from gateway.telegram_identity import message_chat
 from plugins.platforms.telegram.callback_answer import TOAST_LIMIT as _TOAST_LIMIT, answer_callback, answer_or_note, refuse_tap
 from plugins.platforms.telegram.telegram_network import (
     SEED_FALLBACK_IPS, TelegramFallbackTransport, bot_api_urls, build_ptb_requests, discover_fallback_ips,
@@ -234,7 +234,7 @@ from plugins.platforms.telegram.telegram_typing_gate import claim_ai_action, typ
 from plugins.platforms.telegram.telegram_voice_mention import admit_media, cache_inbound_voice
 from plugins.platforms.telegram.telegram_group_observe import apply_group_observe_attribution, observed_media_note
 from plugins.platforms.telegram.telegram_picker_labels import model_button_labels
-from plugins.platforms.telegram.telegram_topic_routing import TelegramTopicRoutingMixin, group_topic_binding
+from plugins.platforms.telegram.telegram_topic_routing import TelegramTopicRoutingMixin
 from plugins.platforms.telegram.telegram_chat_migration import edit_refusal, sent_message_id
 from plugins.platforms.telegram.telegram_vault_code import TelegramVaultCodeMixin
 from utils import env_float, env_int
@@ -5215,13 +5215,12 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         return str(configured).strip().lower() in {"true", "1", "yes", "on"}
 
     def _extra_str_set(self, key: str, env_name: str) -> set[str]:
-        """Comma/list allowlist: scoped ``env_name`` → ``config.extra[key]`` → empty. A group that became a
-        supergroup is listed under both its ids, whichever one the setting names."""
+        """Comma/list allowlist: scoped ``env_name`` → ``config.extra[key]`` → empty."""
         raw = _extra_or_secret(self.config.extra, key, env_name, "", blank_is_unset=False)
         raw = _decode_json_list_literal(raw)
         if isinstance(raw, list):
-            return with_known_chat_ids(str(part).strip() for part in raw if str(part).strip())
-        return with_known_chat_ids(part.strip() for part in str(raw).split(",") if part.strip())
+            return {str(part).strip() for part in raw if str(part).strip()}
+        return {part.strip() for part in str(raw).split(",") if part.strip()}
 
     def _telegram_require_mention(self) -> bool:
         """Return whether group chats should require an explicit bot trigger."""
@@ -6374,7 +6373,28 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                     if not chat_topic:
                         chat_topic = created_name
         elif chat_type == "group" and thread_id_str:
-            return group_topic_binding(self.config.extra, chat.id, thread_id_str)
+            # Forum topic skill binding via config.extra['group_topics']; accepts both
+            # [{"chat_id": ..., "topics": [...]}] and legacy {"-100...": [{"thread_id": 12}]}.
+            group_topics_config = self.config.extra.get("group_topics", [])
+            if isinstance(group_topics_config, dict):
+                group_topics_iter = [{"chat_id": cfg_chat_id, "topics": topics} for cfg_chat_id, topics in group_topics_config.items()]
+            elif isinstance(group_topics_config, list):
+                group_topics_iter = [entry for entry in group_topics_config if isinstance(entry, dict)]
+            else:
+                group_topics_iter = []
+            for chat_entry in group_topics_iter:
+                if str(chat_entry.get("chat_id", "")) != str(chat.id):
+                    continue
+                topics = chat_entry.get("topics", [])
+                for topic in (topics if isinstance(topics, list) else []):
+                    if not isinstance(topic, dict):
+                        continue
+                    tid = topic.get("thread_id")
+                    if tid is not None and str(tid) == thread_id_str:
+                        chat_topic = topic.get("name")
+                        topic_skill = topic.get("skill")
+                        break
+                break
         return chat_topic, topic_skill
 
     def _reply_context(self, message: Message) -> tuple:
@@ -6446,8 +6466,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         reply_to_id, reply_to_text = self._reply_context(message)
         from gateway.platforms.base import resolve_channel_prompt  # per-channel/topic ephemeral prompt
         from plugins.platforms.telegram.telegram_context import group_identity_prompt, group_reply_expected
-        channel_prompt = resolve_channel_prompt(
-            self.config.extra, thread_id_str, None, *known_chat_ids(self.platform, str(chat.id)))
+        _chat_id_str = str(chat.id)
+        channel_prompt = resolve_channel_prompt(self.config.extra, thread_id_str or _chat_id_str, _chat_id_str if thread_id_str else None)
         return MessageEvent(
             text=expand_link_entities(message), message_type=msg_type, source=source, raw_message=message,
             message_id=str(message.message_id), platform_update_id=update_id,

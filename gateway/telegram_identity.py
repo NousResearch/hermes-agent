@@ -1,10 +1,11 @@
 """The ids one Telegram group is known by.
 
-A basic group that becomes a supergroup gets a new chat id. Settings may name it by either one (the
-old id from before, or the new id Telegram shows afterwards), so every per-chat lookup asks here.
+A basic group that becomes a supergroup gets a new chat id. Deliveries to the old id follow it and its
+conversation goes on. Nothing else does: allowlists, profile routes and per-chat settings mean exactly the
+ids written in them, so a move never widens what a profile admits. Do not use this map there.
 Pairs come only from Telegram's own statement about the OLD chat, see
 ``plugins.platforms.telegram.telegram_chat_migration``. Chat ids are global to Telegram, so the
-profiles of one install share the file: a routed profile's settings must see what the shared bot learned.
+profiles of one install share the file.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ import json
 import logging
 import os
 from pathlib import Path
-from typing import Any, Callable, Container, Iterable, Optional
+from typing import Any, Callable, Container, Optional
 
 from hermes_constants import get_default_hermes_root
 from pm.filesystem import lock_path
@@ -34,7 +35,8 @@ def migrated_chats() -> dict[str, int]:
 def remember_migration(old: Any, new: int) -> None:
     if migrated_chats().get(str(old)) == new:
         return
-    logger.warning("[Telegram] Group %s became supergroup %s; settings under either id apply to it", old, new)
+    logger.warning("[Telegram] Group %s became supergroup %s. Messages sent to the old id follow it; allowlists, profile "
+                   "routes and other settings that name the old id need the new one added by hand.", old, new)
     path = _path()
     try:
         # Another process (a second gateway, ``hermes send``) may be saving its own pair.
@@ -51,7 +53,7 @@ def remember_migration(old: Any, new: int) -> None:
 
 
 def known_chat_ids(platform: Any, chat_id: Optional[str]) -> tuple:
-    """Every id of this chat, current one first, so a setting written after the upgrade wins."""
+    """Every id of this chat, current one first."""
     if getattr(platform, "value", platform) != "telegram" or not str(chat_id or "").startswith("-"):
         return (chat_id,)
     moved = migrated_chats()
@@ -102,9 +104,3 @@ class MovedMessageId(str):
 def message_chat(chat_id: Any, message_id: Any) -> Any:
     """The chat *message_id* is in, for a caller that knows it under *chat_id*."""
     return message_id.chat_id if isinstance(message_id, MovedMessageId) else chat_id
-
-
-def with_known_chat_ids(entries: Iterable[str]) -> set[str]:
-    """A Telegram allowlist (``chat`` or ``chat:topic`` entries) naming its chats by all their ids."""
-    split = [entry.partition(":") for entry in entries]
-    return {f"{known}{sep}{topic}" for chat, sep, topic in split for known in known_chat_ids("telegram", chat)}

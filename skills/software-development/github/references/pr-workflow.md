@@ -201,6 +201,30 @@ Some repos' hooks refuse to run outside their dev environment and say so
 repo's activation script in the SAME shell that runs the git command, or
 run the hook command through that activated shell.
 
+### A Gate That Fails On The Interpreter Is Not A Gate That Fails On The Content
+
+The same activation requirement applies to the repo's own check scripts,
+and it fails in a way that reads exactly like a content failure. A
+`scripts/check` whose shebang is `#!/usr/bin/env python3` picks up
+whatever `python3` the ambient shell resolves — often the system
+interpreter, older than the repo requires. It then reports only
+
+    scripts/check needs Python 3.11+, this is 3.9.6
+
+and exits, having judged NOTHING. Run from an activated shell the very
+same command reports `17 checks, ok`.
+
+The tell is in the message: a version complaint about the INTERPRETER is
+never a verdict about your change. Distinguish the two before you touch
+the content — `python3 --version` in the same shell you ran the gate
+from answers it in one command. The repo's own hint is the fix: run it
+with the repo's virtualenv (`.venv/bin/python scripts/check`), or source
+the activation script and run it there.
+
+Do not "fix" a change because a gate said so when the gate never ran.
+The two cases look the same from the outside, and only the message
+distinguishes them.
+
 ### Splitting One PR Into Two (carve a subset into its own branch)
 
 When a PR carries two separable bodies of work and the user wants them

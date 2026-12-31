@@ -106,14 +106,17 @@ def _receipt(result: "SendResult", earlier: Sequence[str]) -> Receipt:
                        or (raw.get("partial_overflow") and not raw.get("delivered_message_ids"))))
 
 
-def _metadata(route: _Route, target: HomeChat) -> dict[str, str] | None:
-    found = {"thread_id": target.thread_id} if target.thread_id else {}
+def _metadata(route: _Route, target: HomeChat) -> dict[str, str | bool]:
+    # Never the turn's answer: a relay stream open for the reply must not be sealed with it.
+    found: dict[str, str | bool] = {"_interim_send": True}
+    if target.thread_id:
+        found["thread_id"] = target.thread_id
     if route.platform.value == "ntfy":
         found["publish_topic"] = target.chat_id
     home = route.home if route.transport.is_relay else None
     if home is not None and home.chat_id == target.chat_id:
         found.update({key: value for key, value in (("user_id", home.user_id), ("scope_id", home.scope_id)) if value})
-    return found or None
+    return found
 
 
 async def _send_live(route: _Route, target: HomeChat, text: str) -> Receipt:

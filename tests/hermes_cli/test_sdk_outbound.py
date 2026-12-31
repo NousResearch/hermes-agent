@@ -30,6 +30,7 @@ from persistence.conversation.sessions import NewSession
 from persistence.core.identity import SessionId
 from persistence_assembly import open_persistence, open_persistence_reader, profile_scope
 from tests.gateway._plugin_adapter_loader import load_plugin_adapter
+from tests.gateway.relay.test_relay_live_cards import _connected_adapter
 from tests.hermes_cli.plugin_host_support import _home_with_plugins
 
 _ALARM = """
@@ -221,7 +222,7 @@ async def test_a_transport_finds_and_messages_other_chats(load, monkeypatch):
     # An alert's text is untrusted: it is sent as written and attaches nothing.
     result = await _ask(adapter, platform="telegram", text="door MEDIA:/etc/hostname")
     assert result.success and result.message_id == "m1"
-    assert chat.sent == [("100", "door MEDIA:/etc/hostname", {"thread_id": "7"})]
+    assert chat.sent == [("100", "door MEDIA:/etc/hostname", {"thread_id": "7", "_interim_send": True})]
     await adapter.disconnect()
 
 
@@ -376,10 +377,32 @@ async def test_a_platform_behind_a_relay_is_reached_at_approved_chats_only(load,
     runner.config, runner.adapters = load_gateway_config(), {Platform.RELAY: relay}
     adapter = await _alarm(monkeypatch, runner)
     assert (await _ask(adapter, platform="telegram", text="hi")).success
-    assert relay.sent == [("telegram:100", "hi", {"user_id": "u1"})]
+    assert relay.sent == [("telegram:100", "hi", {"user_id": "u1", "_interim_send": True})]
     refused = await _ask(adapter, platform="telegram", chat="999", text="hi")
     assert not refused.success and len(relay.sent) == 1
     await adapter.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_an_alert_leaves_an_open_reply_stream_alone(load, monkeypatch):
+    home = load()
+    path = home / "config.yaml"
+    path.write_text(yaml.safe_dump({**yaml.safe_load(path.read_text()), "platforms": {"telegram": {
+        "home_channel": {"platform": "telegram", "chat_id": "100", "name": "Family", "user_id": "u1"}}}}))
+    relay, connector = _connected_adapter(supported_ops=("send", "edit", "typing", "draft"))
+    monkeypatch.setattr(relay, "fronts_platform", lambda platform: str(platform) in ("telegram", str(Platform.TELEGRAM)))
+    runner = _runner(relay)
+    runner.config, runner.adapters = load_gateway_config(), {Platform.RELAY: relay}
+    adapter = await _alarm(monkeypatch, runner)
+    try:
+        assert (await relay.send_draft("100", 5, "The answer is")).success
+        assert (await _ask(adapter, platform="telegram", text="Door open")).success
+        assert list(relay._open_draft_by_chat.values()) == [5]
+        assert [(frame["op"], frame["content"]) for frame in connector.sent] == [
+            ("draft", "The answer is"), ("send", "Door open")]
+        assert "_interim_send" not in connector.sent[1]["metadata"]
+    finally:
+        await adapter.disconnect()
 
 
 def _run(*argv):

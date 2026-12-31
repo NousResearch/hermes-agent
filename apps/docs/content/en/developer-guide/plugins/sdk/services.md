@@ -786,6 +786,42 @@ lift, use `owner_setting`.
 ModelServices.plugin_setting(key: str, default: object = None) -> object
 ```
 
+### ModelServices.serves_other_profile [#model-services-serves-other-profile]
+
+Whether this call serves a profile other than the one this Hermes process started for.
+
+Also `True` where Hermes cannot tell: in a gateway's separate cron worker when that gateway
+serves several profiles, and in a call with no profile bound there.
+
+```python
+ModelServices.serves_other_profile: bool
+```
+
+### ModelServices.owner_secret [#model-services-owner-secret]
+
+A declared variable as the profile this Hermes process started for holds it, to share its login.
+
+`None` when that profile has no value, in a gateway's separate cron worker, and while an owner
+config turns on the package's `owner_secret_opt_out` setting or cannot be read. *name* needs
+`requires_env` or `optional_env`. Raises `ValueError` when either declaration is missing and
+`PermissionError` unless the package is bundled or an official or verified catalog install.
+
+```python
+ModelServices.owner_secret(name: str) -> str | None
+```
+
+### ModelServices.is_owner_path [#model-services-is-owner-path]
+
+Whether the absolute *path* is the location `owner_secret(name)` holds, without revealing it.
+
+Answers while the owner's opt-out is on, so a package can refuse a served profile pointed at the
+owner's login folder. Links are followed. `None` means unknown: in a gateway's separate cron worker, or
+when the owner's value is a relative path. Needs the same declaration and install as `owner_secret`.
+
+```python
+ModelServices.is_owner_path(name: str, path: str | PathLike[str]) -> bool | None
+```
+
 ### ModelServices.process_env [#model-services-process-env]
 
 A new environment for a process this package starts, with Hermes' secrets removed.

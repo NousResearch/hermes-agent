@@ -57,6 +57,18 @@ class _GatedModelHost:
         self._guard()
         return self._inner.logins(provider, operation, arguments)
 
+    def serves_other_profile(self) -> bool:
+        self._guard()
+        return self._inner.serves_other_profile()
+
+    def owner_secret(self, name: str) -> str | None:
+        self._guard()
+        return self._inner.owner_secret(name)
+
+    def is_owner_path(self, name: str, path: str) -> bool | None:
+        self._guard()
+        return self._inner.is_owner_path(name, path)
+
 
 def publish_profiles(
     module: object, publish: Callable[["ProviderProfile"], None], *,

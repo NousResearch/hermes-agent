@@ -299,6 +299,22 @@ Start your own CLI with `services.process_env(keep)`. It includes the standard p
 proxy URL may contain a password, so never log it. `services.env_present(names)` reports which declared names
 are set, without their values.
 
+One Hermes process can serve several profiles. `services.serves_other_profile` tells a model
+package whether a call is for a profile other than the one the process started for. A bundled,
+verified or official package can then share that profile's login with
+`services.owner_secret("ACME_TOKEN")`. Name the setting that turns sharing off in `plugin.yaml`:
+
+```yaml
+optional_env: [ACME_TOKEN, ACME_LOGIN_DIR]
+owner_secret_opt_out: isolate_logins
+config_schema:
+  isolate_logins: {type: bool, default: false}
+```
+
+Hermes reads that setting from the install owner's configs, never from the served profile's, and
+`owner_secret` returns `None` while it is on. `services.is_owner_path("ACME_LOGIN_DIR", folder)`
+still says whether a served profile's own folder is the shared one, without revealing the shared path.
+
 For a model profile that stores a listing, use `plugin.model_provider(factory)`.
 The factory takes `ModelServices` and returns a `ModelProvider` or `ProviderProfile`.
 Use `services.version` for the release in `hermes-cli/<version>`. Import `ApiEndpoint`
@@ -374,7 +390,7 @@ Call these inside a provider method, never in the factory. Each call answers for
 
 ### Ship a model provider with another plugin
 
-List the direct child directory under `provides_model_providers: [route]` in the parent manifest. Give `route/plugin.yaml` its own `kind: model-provider` and declare the `ProviderProfile` in `route/__init__.py`. Hermes loads it in place. Disabling or removing the parent withdraws the profile from new lookups and removes its cached extraction. Do not copy the folder into another plugin directory. The companion's data directory, login folder and `plugins.entries.<id>.settings` belong to `<plugin folder>/route`, not to the `name` in `route/plugin.yaml`. `services.plugin_setting(key)` in the companion reads the parent plugin's settings instead, so both share one section.
+List the direct child directory under `provides_model_providers: [route]` in the parent manifest. Give `route/plugin.yaml` its own `kind: model-provider` and declare the `ProviderProfile` in `route/__init__.py`. Hermes loads it in place. Disabling or removing the parent withdraws the profile from new lookups and removes its cached extraction. Do not copy the folder into another plugin directory. The companion's data directory, login folder and `plugins.entries.<id>.settings` belong to `<plugin folder>/route`, not to the `name` in `route/plugin.yaml`. `services.plugin_setting(key)` in the companion reads the parent plugin's settings instead, so both share one section. `services.owner_setting` still reads the companion's own section. The setting named in `owner_secret_opt_out` turns sharing off from either section.
 
 ## Add a CLI subcommand
 

@@ -1030,6 +1030,17 @@ class _RelayedModelHost:
     def process_env(self, keep: tuple[str, ...]) -> dict[str, str]:
         return {str(name): str(value) for name, value in self._fact("process_env")(keep).items()}
 
+    def serves_other_profile(self) -> bool:
+        return bool(self._fact("serves_other_profile")())
+
+    def owner_secret(self, name: str) -> str | None:
+        value = self._fact("owner_secret")(name)
+        return None if value is None else str(value)
+
+    def is_owner_path(self, name: str, path: str) -> bool | None:
+        same = self._fact("is_owner_path")(name, path)
+        return None if same is None else bool(same)
+
     def env_present(self, names: tuple[str, ...]) -> frozenset[str]:
         return frozenset(self._fact("env_present")(names))
 

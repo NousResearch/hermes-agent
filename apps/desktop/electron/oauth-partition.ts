@@ -42,6 +42,8 @@
  * project; main.ts owns session.fromPartition() and injects nothing here.
  */
 
+import { cloudMachineLink } from './cloud-machines-types'
+
 export const LEGACY_OAUTH_PARTITION = 'persist:hermes-remote-oauth'
 
 // Colon-free ON PURPOSE: Electron escapes ':' in a partition name to '%3A' in
@@ -376,4 +378,41 @@ export function resolveOauthPartition(requestUrl: unknown, opts: ResolveOauthPar
   }
 
   return connectionOauthPartition(best.id)
+}
+
+/**
+ * A saved machine a person signs in to at its own address: an OAuth remote, or a Cloud one saved by
+ * hand. A Cloud machine linked to the account signs in through it and may be asleep: never dialed for this.
+ */
+export function signsInAtItsAddress(row: unknown): boolean {
+  const kind = entryField(row, 'kind')
+
+  return (
+    entryField(row, 'authMode') === 'oauth' &&
+    (kind === 'remote' || (kind === 'cloud' && !cloudMachineLink(row as Parameters<typeof cloudMachineLink>[0])))
+  )
+}
+
+/**
+ * The saved machines a confirmed sign-in to `baseUrl` signs in: those at exactly that
+ * address whose requests read what it wrote. Native tokens are kept per address; cookies only per
+ * jar, so another entry for the same address with a jar of its own is still signed out.
+ */
+export function connectionsSignedIn(
+  baseUrl: string,
+  login: { native: boolean; partition: string },
+  opts: ResolveOauthPartitionOptions
+): string[] {
+  const target = normalizeForMatch(baseUrl)
+  const rows = Array.isArray(opts.registry?.connections) ? (opts.registry.connections as unknown[]) : []
+
+  return rows
+    .filter(
+      row =>
+        signsInAtItsAddress(row) &&
+        Boolean(target) &&
+        normalizeForMatch(entryField(row, 'url')) === target
+    )
+    .map(row => String(entryField(row, 'id')))
+    .filter(id => login.native || resolveOauthPartition(baseUrl, { ...opts, connectionId: id }) === login.partition)
 }

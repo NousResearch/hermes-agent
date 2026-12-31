@@ -79,9 +79,16 @@ def _truncate_stdout_text(stdout_text: str, env: Any = None) -> tuple[str, dict[
     spill_path = _spill_full_stdout(stdout_text, env)
     if spill_path:
         metadata["stdout_spill_path"] = spill_path
-        metadata["warning"] = ("execute_code stdout was truncated (head/tail shown); the "
-                               f"script did run. FULL output saved to {spill_path} — "
-                               + saved_output_advice(spill_path, stdout_text))
+        if len(stdout_text) > MAX_SPILLED_STDOUT_BYTES:
+            # The spill file holds only a prefix: never call it the full output (#109757 class).
+            metadata["stdout_spill_capped"] = True
+            metadata["warning"] = ("execute_code stdout was truncated (head/tail shown); the script did run. "
+                                   f"Only the start of the output was saved to {spill_path}: the file is "
+                                   "INCOMPLETE, so treat it as partial; " + saved_output_advice(spill_path, stdout_text))
+        else:
+            metadata["warning"] = ("execute_code stdout was truncated (head/tail shown); the "
+                                   f"script did run. FULL output saved to {spill_path} — "
+                                   + saved_output_advice(spill_path, stdout_text))
     return text, metadata
 
 
@@ -93,7 +100,8 @@ def _spill_full_stdout(stdout_text: str, env: Any = None) -> Optional[str]:
     the inline text, and is owner-only (cache/exec is never bind-mounted into a backend):
     files 0600, a new dir 0700; an existing dir loses only its world bits.
     In a hosted scope the file goes into the agent's own sandbox (*env*) or nowhere: the
-    output is the tenant's and this host keeps none of it."""
+    output is the tenant's and this host keeps none of it.
+    Past ``MAX_SPILLED_STDOUT_BYTES`` the file is a capped prefix (the caller flags it)."""
     try:
         import hashlib
         from hermes_constants import get_hermes_dir
@@ -152,7 +160,7 @@ _TOOL_STUBS = {
         '"""Targeted find-and-replace (path + old_string + new_string) or a V4A multi-file patch (patch alone). Returns dict with status."""',
         '{"path": path, "old_string": old_string, "new_string": new_string, "replace_all": replace_all, "mode": mode, "patch": patch, "cross_profile": cross_profile}'),
     "terminal": ("command: str, timeout: int = None, workdir: str = None",
-        '"""Run a shell command (foreground only). Returns dict with "output" and "exit_code"."""',
+        '"""Run a shell command (foreground only). Returns dict with "output" (whole up to 5,000,000 chars by default) and "exit_code"."""',
         '{"command": command, "timeout": timeout, "workdir": workdir}'),
 }
 
@@ -594,6 +602,15 @@ def _finish_remote_kernel_result(kernel_result: dict[str, Any], *,
     result = _remote_result(kernel_result.get("status", "error"), stdout_text, exec_start,
                             {"tool_calls_made": kernel_result.get("tool_calls_made", 0)},
                             kernel=kernel_result.get("kernel", {"remote": True}), env=env)
+    if kernel_result.get("stdout_clipped"):  # the remote runner sent back only the head, so any saved file is partial
+        result["stdout_truncated"] = True
+        result["warning"] = ("Only the start of the cell's stdout came back from the remote backend. "
+                             "If you need the rest, print a narrower slice.")
+        for unknown in ("stdout_bytes_total", "stdout_bytes_omitted"):  # they count only what came back
+            result.pop(unknown, None)
+        if path := result.get("stdout_spill_path"):
+            result["stdout_spill_capped"] = True
+            result["warning"] += f" The file at {path} is INCOMPLETE too."
     if kernel_result.get("tool_errors"):
         result["tool_errors"] = kernel_result["tool_errors"]
     result.update(kernel_result.get("in_flight") or {})

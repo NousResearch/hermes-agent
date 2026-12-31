@@ -29,8 +29,9 @@ from approval.detection.fetch_exec import (
 from approval.detection.grep_spans import _grep_safe_detection_variant, _quoted_grep_pattern_spans  # re-exported
 from approval.detection.hermes_store import (
     _HERMES_HOME_BARE, _HERMES_STORE_FILE, _HERMES_STORE_PATH, _HERMES_STORE_ROOT, _SQLITE3_COPY_ONTO_STORE)
-from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home, unquoted_home_variables
+from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home
 from approval.detection.output_options import OUTPUT_OPTION_TOOLS, output_operands
+from approval.detection.resolved_paths import resolved_paths
 from approval.detection.shell_tokens import _shell_tokens_with_spans
 from approval.detection.windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
 from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRIPT_RISKY_DESCRIPTION, classify_osascript
@@ -1866,9 +1867,9 @@ def _rule_matches(pattern_re, description: str, command_lower: str) -> bool:
 
 
 def _is_home_path_rule(pattern_re) -> bool:
-    """Whether the rule names a path below a home variable. Every such rule is built from the shared path
-    fragments, so a new one is found here without being listed."""
-    return any(path in getattr(pattern_re, "pattern", "") for path in (r"\$home", _PROJECT_SENSITIVE_WRITE_TARGET))
+    """Whether the rule names a path below a home variable, or writes or deletes below /etc. Every home rule is
+    built from the shared path fragments, so a new one is found here without being listed."""
+    return any(path in getattr(pattern_re, "pattern", "") for path in (r"\$home", _PROJECT_SENSITIVE_WRITE_TARGET, _SYSTEM_CONFIG_PATH, "(?:[a-z]:)?/"))
 
 
 def _unquoted_home_uploads(texts, patterns):
@@ -1931,12 +1932,11 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
     for command_variant in _command_detection_variants(command, capped=capped):
         command_lower = _lower_preserving_flags(command_variant)
         masked_lower: str | None = None
-        # Path rules read `"$HOME"/x` as `$HOME/x` in the same step: only the first match counts, so a later one
-        # would be covered by a remembered answer to another rule. Reading it with every rule doubled the scan.
-        unquoted = unquoted_home_variables(command_variant)
-        if unquoted is not None:
-            unquoted = _lower_preserving_flags(unquoted)
-            unquoted_homes.append(unquoted)
+        # Path rules read `"$HOME"/x` as `$HOME/x` (and see `cd`, `..`) in the same step: only the first match counts, so a later
+        # one would be covered by a remembered answer to another rule. Reading it with every rule doubled the scan.
+        resolved = resolved_paths(command_variant)
+        unquoted = None if resolved is None else _lower_preserving_flags(resolved)
+        unquoted_homes.extend(filter(None, [unquoted]))
         for pattern_re, description in patterns:
             if description in _QUOTE_MASKED_DANGEROUS_DESCRIPTIONS or description == _PS_PIPE_ALIAS_DESCRIPTION:
                 if masked_lower is None:
@@ -1954,7 +1954,7 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
             ):
                 yield description
         if only is None:
-            yield from _output_option_write_findings(command_variant)
+            yield from _output_option_write_findings(resolved or command_variant)
     yield from _unquoted_home_uploads(unquoted_homes, patterns)
     if capped and only is None:
         yield _PARSER_LIMIT_DESCRIPTION

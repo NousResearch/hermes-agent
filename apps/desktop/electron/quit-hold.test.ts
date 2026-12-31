@@ -54,12 +54,12 @@ function app(state: WindowState, page: PageKind, running: ActiveWork = NO_ACTIVE
   let reply!: (response: number) => void
   const showMessageBox = vi.fn((..._args: unknown[]) => new Promise(resolve => (reply = response => resolve({ response }))))
   const showMainWindow = vi.fn()
-  const seen = { mustGo: false, quit: false, work: running }
+  const seen = { mustGo: false, ownsBackend: true, quit: false, work: running }
 
   const hold = createQuitHold({
     hiddenWindow: () => windows[0],
     mustGo: () => seen.mustGo,
-    ownsBackend: () => false,
+    ownsBackend: () => seen.ownsBackend,
     pages: () => (answer ? [guest] : []),
     prompts: { showMessageBox } as never,
     quit: () => quit(),
@@ -110,6 +110,7 @@ function app(state: WindowState, page: PageKind, running: ActiveWork = NO_ACTIVE
     showMainWindow,
     showMessageBox,
     signals,
+    onAttachedGateway: () => void (seen.ownsBackend = false),
     startsWork: (work: ActiveWork) => (seen.work = work),
     window
   }
@@ -260,6 +261,19 @@ describe.each([
       }
     })
   })
+})
+
+it.each<[PageKind, number]>([
+  ['none', 0],
+  ['has nothing unsaved', 0],
+  ['always asks to stay', 1]
+])('on a gateway that outlives the app, only the page can hold a quit mid-chat, page: %s', async (page, questions) => {
+  const one = app('front', page, { count: 11, titles: ['Fix login'] })
+  one.onAttachedGateway()
+  one.from.menu()
+  await settled()
+  expect(one.showMessageBox).toHaveBeenCalledTimes(questions)
+  expect(one.hasQuit()).toBe(questions === 0)
 })
 
 it('still asks about a chat that starts while a quit nobody was asked about waits', async () => {

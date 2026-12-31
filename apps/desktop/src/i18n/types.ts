@@ -3598,6 +3598,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       commentsSelected: (selected: number, total: number) => string
       includeCommentInSend: string
       commentsNotRechecked: (files: string) => string
+      commentsNotTaken: string
       clearComments: string
       removeComment: string
       sendComments: string

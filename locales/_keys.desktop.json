@@ -7968,6 +7968,7 @@
     "statusStack.coding.commentPlaceholder",
     "statusStack.coding.commentsCount",
     "statusStack.coding.commentsNotRechecked",
+    "statusStack.coding.commentsNotTaken",
     "statusStack.coding.commentsSelected",
     "statusStack.coding.commit",
     "statusStack.coding.commitAndPush",

@@ -6,8 +6,8 @@ import { requestComposerInsertAcked, requestComposerSubmit } from '@/app/chat/co
 import { adoptNewSessionDraft } from '@/app/session/hooks/use-session-actions/draft-adoption'
 import type { HermesRepoStatus, HermesReviewFile } from '@/global'
 import { I18nProvider } from '@/i18n'
-import { $repoStatusByCwd } from '@/store/coding-status'
-import { $reviewFiles, $reviewScopeCwd, $reviewScopeTarget, openReview } from '@/store/review'
+import { $repoStatusByCwd, refreshRepoStatus } from '@/store/coding-status'
+import { $reviewFiles, $reviewScopeCwd, $reviewScopeTarget, closeReview, openReview } from '@/store/review'
 import {
   $reviewCommentDraft,
   $reviewComments,
@@ -113,7 +113,7 @@ describe('sending a chosen subset of review notes', () => {
 
     const [prompt, opts] = vi.mocked(requestComposerSubmit).mock.calls[0]
 
-    expect(opts).toEqual({ target: 'main' })
+    expect(opts).toEqual({ requireAccepted: true, target: 'main' })
     expect(prompt).toContain('src/math.ts:2')
     expect(prompt).toContain('src/format.ts:1')
     expect(prompt).not.toContain('docs/notes.md')
@@ -328,7 +328,7 @@ describe('sending a chosen subset of review notes', () => {
     $reviewCommentDraft.set({ kind: 'add', line: 4, path: 'src/format.ts', side: 'new', snippet: 'line 4' })
     fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'still typing' } })
 
-    adoptNewSessionDraft('S1')
+    adoptNewSessionDraft('S1', null)
     $selectedStoredSessionId.set('S1')
     await new Promise(resolve => setTimeout(resolve, 0))
 
@@ -371,6 +371,107 @@ describe('sending a chosen subset of review notes', () => {
     await new Promise(resolve => setTimeout(resolve, 0))
     expect($reviewComments.get().map(comment => comment.body)).toEqual(['on main'])
     $repoStatusByCwd.set({})
+    $selectedStoredSessionId.set(null)
+  })
+
+  // Two clicks before the re-check returns: the batch goes out once.
+  it.each([
+    ['Send comments to Hermes', 'Send comments to Hermes'],
+    ['Edit in composer instead of sending', 'Send comments to Hermes']
+  ])('%s followed at once by %s hands the batch over once', async (first, second) => {
+    renderComments()
+
+    fireEvent.click(screen.getByRole('button', { name: first }))
+    fireEvent.click(screen.getByRole('button', { name: second }))
+    await waitFor(() => expect($reviewComments.get()).toEqual([]))
+
+    const handOffs =
+      vi.mocked(requestComposerSubmit).mock.calls.length + vi.mocked(requestComposerInsertAcked).mock.calls.length
+
+    expect(handOffs).toBe(1)
+  })
+
+  // Diffs load before the slower Git status: a note and a half-typed comment
+  // written meanwhile, and a Send already running, survive the branch name's
+  // arrival and a later failed probe. A real checkout still puts them aside.
+  it('keeps notes, draft and a running Send when the branch name arrives late or a probe fails', async () => {
+    const read = deferred<string>()
+    stubBridge(vi.fn(() => read.promise))
+    $currentCwd.set('/late')
+    $selectedStoredSessionId.set('A')
+    $reviewFiles.set([{ added: 1, path: 'src/math.ts', removed: 0, staged: false, status: 'M' } as HermesReviewFile])
+    $reviewComments.set([{ ...note('a', 'src/math.ts', 2, 'guard NaN'), anchor: ANCHOR }])
+    $reviewCommentDraft.set({ kind: 'add', line: 4, path: 'src/format.ts', side: 'new', snippet: 'line 4' })
+    renderComments()
+
+    // Chat B is looked at while the status is still unknown.
+    $selectedStoredSessionId.set('B')
+    expect($reviewComments.get()).toEqual([])
+    $repoStatusByCwd.set({ '/late': onBranch('main') })
+    $selectedStoredSessionId.set('A')
+    expect($reviewComments.get()).toHaveLength(1)
+    expect($reviewCommentDraft.get()?.line).toBe(4)
+
+    $repoStatusByCwd.set({ '/late': null })
+    expect($reviewComments.get()).toHaveLength(1)
+
+    $repoStatusByCwd.set({ '/late': onBranch('feat') })
+    expect($reviewComments.get()).toEqual([])
+    $repoStatusByCwd.set({ '/late': onBranch('main') })
+
+    // Same late arrival, this time under a running Send.
+    $currentCwd.set('/late-2')
+    $reviewFiles.set([{ added: 1, path: 'src/math.ts', removed: 0, staged: false, status: 'M' } as HermesReviewFile])
+    $reviewComments.set([{ ...note('s', 'src/math.ts', 2, 'send me'), anchor: ANCHOR }])
+    fireEvent.click(await screen.findByRole('button', { name: 'Send comments to Hermes' }))
+    $repoStatusByCwd.set({ '/late-2': onBranch('main') })
+    read.resolve('')
+
+    await waitFor(() => expect(requestComposerSubmit).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(requestComposerSubmit).mock.calls[0][0]).toContain('send me')
+    $repoStatusByCwd.set({})
+    $selectedStoredSessionId.set(null)
+  })
+
+  // `git checkout` in a terminal: the app still shows the old branch when Send
+  // is clicked, and learns the new one from the check the Send makes.
+  it('withholds the old branch’s notes when the checkout moved before Send', async () => {
+    stubBridge(vi.fn(async () => ''))
+    $currentCwd.set('/moved')
+    $repoStatusByCwd.set({ '/moved': onBranch('main') })
+    $reviewComments.set([note('m', 'src/math.ts', 2, 'on main')])
+    vi.mocked(refreshRepoStatus).mockImplementationOnce(async () => {
+      $repoStatusByCwd.set({ '/moved': onBranch('feat') })
+    })
+    renderComments()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send comments to Hermes' }))
+    await waitFor(() => expect($reviewComments.get()).toEqual([]))
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    expect(requestComposerSubmit).not.toHaveBeenCalled()
+    $repoStatusByCwd.set({ '/moved': onBranch('main') })
+    expect($reviewComments.get().map(comment => comment.body)).toEqual(['on main'])
+    $repoStatusByCwd.set({})
+  })
+
+  it('keeps notes and the open comment when a split chat’s pane is closed and reopened', () => {
+    stubBridge(vi.fn(async () => ''))
+    $currentCwd.set('/repo')
+    $selectedStoredSessionId.set('A')
+    $reviewComments.set([])
+    openReview('/repo', 'tile:T')
+    $reviewComments.set([note('t', 'src/math.ts', 2, 'from the split chat')])
+    $reviewCommentDraft.set({ kind: 'add', line: 4, path: 'src/format.ts', side: 'new', snippet: 'line 4' })
+
+    closeReview()
+    // Closed, the pane is the main chat's again: that chat never gets the notes.
+    expect($reviewComments.get()).toEqual([])
+
+    openReview('/repo', 'tile:T')
+    expect($reviewComments.get().map(comment => comment.body)).toEqual(['from the split chat'])
+    expect($reviewCommentDraft.get()?.line).toBe(4)
+    closeReview()
     $selectedStoredSessionId.set(null)
   })
 })

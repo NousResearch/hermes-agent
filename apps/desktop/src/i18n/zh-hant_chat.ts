@@ -447,6 +447,7 @@ export const zhHantChat = {
       editCommentsInComposer: '在輸入框中編輯而不傳送',
       commentsSelected: (selected, total) => `已選取 ${selected}/${total} 則留言`,
       commentsNotRechecked: files => `無法依目前的程式碼重新檢查 ${files} 上的留言。未傳送任何內容，留言已保留。請再試一次。`,
+      commentsNotTaken: '此對話目前無法接收訊息。未傳送任何內容，你的留言已保留。請重試。',
       includeCommentInSend: '納入下次傳送',
       commentOutdated: '已過時',
       commentOutdatedHint: '此留言所指的程式碼在撰寫後已變更，傳送時會標示為已過時。',

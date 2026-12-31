@@ -1,6 +1,6 @@
 import { computed } from 'nanostores'
 
-import { $repoStatusByCwd, repoStatusForCwd } from './coding-status'
+import { $repoStatusByCwd, refreshRepoStatus, repoStatusForCwd } from './coding-status'
 import {
   $reviewDiff,
   $reviewScope,
@@ -21,6 +21,20 @@ import { $currentCwd, $selectedStoredSessionId } from './session'
 // Joins the review pane (review.ts) to its line comments (review-comments.ts): which review the
 // notes on screen belong to, and the re-check of their anchors against what the pane shows.
 
+// The branch last seen in each checkout. A failed or cleared status probe says nothing about the
+// checkout, so it keeps this one; '' means no status has come in yet.
+const lastBranch = new Map<string, string>()
+
+function checkoutBranch(cwd: string): string {
+  const status = repoStatusForCwd(cwd).get()
+
+  if (status) {
+    lastBranch.set(cwd, status.branch ?? 'HEAD')
+  }
+
+  return lastBranch.get(cwd) ?? ''
+}
+
 /** The review on screen. 'main' is whichever chat is in the main slot, so the chat id tells two
  *  main chats in one checkout apart. */
 function reviewCommentOwner(): ReviewCommentOwner {
@@ -31,13 +45,18 @@ function reviewCommentOwner(): ReviewCommentOwner {
     target,
     chatId: (target.startsWith('tile:') ? target.slice('tile:'.length) : $selectedStoredSessionId.get()) ?? '',
     cwd,
-    branch: repoStatusForCwd(cwd).get()?.branch ?? '',
+    branch: checkoutBranch(cwd),
     scope: $reviewScope.get()
   }
 }
 
 export function reviewCommentReader(): ReviewCommentReader {
-  return { owner: reviewCommentOwner, read: readReviewDiff, target: $reviewScopeTarget.get() }
+  return {
+    owner: reviewCommentOwner,
+    read: readReviewDiff,
+    refreshBranch: () => refreshRepoStatus(reviewRepoCwd()),
+    target: $reviewScopeTarget.get()
+  }
 }
 
 // Every diff the pane shows for the selected file re-checks the notes on it.

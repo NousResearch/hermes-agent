@@ -3257,6 +3257,7 @@ export const jaOverrides = {
       commentsSelected: (selected, total) => `${total} 件中 ${selected} 件のコメントを選択`,
       commentsNotRechecked: files =>
         `${files} のコメントを現在のコードと照合できませんでした。何も送信されていません。コメントは保持されています。もう一度お試しください。`,
+      commentsNotTaken: 'このチャットは現在メッセージを受け取れません。何も送信されておらず、コメントは残っています。もう一度お試しください。',
       includeCommentInSend: '次の送信に含める',
       commentOutdated: '古い',
       commentOutdatedHint: 'このコメントの対象コードは書いた後に変更されました。古いコメントとして送信されます。',

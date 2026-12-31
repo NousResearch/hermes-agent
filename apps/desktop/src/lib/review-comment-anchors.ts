@@ -95,10 +95,9 @@ function contextAt(rows: DiffLine[], first: number, last: number): string {
   // hunk edge two neighbouring rows share the same clipped window, and
   // without it a note on one would match the other.
   return fnv1a(
-    [
-      `${first - start}:${last - start}`,
-      ...rows.slice(start, end + 1).map(row => `${row.kind}\t${row.text}`)
-    ].join('\n')
+    [`${first - start}:${last - start}`, ...rows.slice(start, end + 1).map(row => `${row.kind}\t${row.text}`)].join(
+      '\n'
+    )
   )
 }
 

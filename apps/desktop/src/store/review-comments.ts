@@ -1,6 +1,12 @@
 import { atom } from 'nanostores'
 
-import { anchorFor, reanchor, type ReviewAnchor, type ReviewSide, selectionDiffRows } from '@/lib/review-comment-anchors'
+import {
+  anchorFor,
+  reanchor,
+  type ReviewAnchor,
+  type ReviewSide,
+  selectionDiffRows
+} from '@/lib/review-comment-anchors'
 
 // Review-pane line comments: the notes, the open draft, the prompt they are
 // sent as, and their re-check against a re-read diff. The review store
@@ -37,6 +43,9 @@ export interface ReviewComment {
 
 export const $reviewComments = atom<ReviewComment[]>([])
 
+/** A Send or Edit is re-checking or handing over notes. */
+export const $reviewCommentsSending = atom(false)
+
 let reviewCommentSeq = 0
 
 export function addReviewComment(comment: Omit<ReviewComment, 'id'>): void {
@@ -71,11 +80,10 @@ export function removeSentReviewComments(ids: readonly string[]): void {
 }
 
 // Notes and the open draft (its line AND its half-typed text) belong to one
-// review owner (chat, agent, repo, checkout, scope). When the pane's owner
-// changes, the queue on screen is put aside under its owner and the new
-// owner's own queue (if any) comes back, so a Send or Edit never hands one
-// chat's notes or words to another. `carry` keeps the queue on screen for
-// the same conversation under its new identity (an unsaved chat's first save).
+// review (chat, repo, checkout, scope). When the pane moves to another one, the
+// queue on screen is put aside under its owner and the new owner's own queue
+// (if any) comes back, so a Send or Edit never hands one chat's notes or words
+// to another.
 
 /** Which review a queue of notes belongs to. */
 export interface ReviewCommentOwner {
@@ -84,19 +92,13 @@ export interface ReviewCommentOwner {
   /** Stored id of the owning chat; '' while the main chat is an unsaved draft. */
   chatId: string
   cwd: string
-  /** Checked-out branch: a branch switch is a new review. */
+  /** Checked-out branch: a branch switch is a new review. '' until Git status is in. */
   branch: string
   scope: string
 }
 
-/** Map key for an owner (parked queues, in-flight read checks). */
-function ownerKey(owner: ReviewCommentOwner): string {
-  return JSON.stringify([owner.target, owner.chatId, owner.cwd, owner.branch, owner.scope])
-}
-
-export function sameReviewCommentOwner(a: ReviewCommentOwner, b: ReviewCommentOwner): boolean {
-  return ownerKey(a) === ownerKey(b)
-}
+const ownerKey = (owner: ReviewCommentOwner): string =>
+  JSON.stringify([owner.target, owner.chatId, owner.cwd, owner.branch, owner.scope])
 
 interface ParkedReviewComments {
   comments: ReviewComment[]
@@ -116,29 +118,30 @@ export function adoptDraftReviewComments(stored: string): void {
   adoptingChatId = stored
 }
 
-// The unsaved main chat gained its announced stored id, nothing else about
-// the review changed (the agent may be settled by the save itself).
-function isFirstSave(prev: ReviewCommentOwner, next: ReviewCommentOwner): boolean {
+// `next` is the review `prev` was, with something learned since: the branch
+// name came in, or the unsaved main chat got its announced stored id.
+function sameReview(prev: ReviewCommentOwner, next: ReviewCommentOwner): boolean {
   return (
-    adoptingChatId !== null &&
-    prev.target === 'main' &&
-    next.target === 'main' &&
-    prev.chatId === '' &&
-    next.chatId === adoptingChatId &&
+    prev.target === next.target &&
     prev.cwd === next.cwd &&
-    prev.branch === next.branch &&
-    prev.scope === next.scope
+    prev.scope === next.scope &&
+    (prev.branch === next.branch || prev.branch === '') &&
+    (prev.chatId === next.chatId || (prev.chatId === '' && next.chatId === adoptingChatId))
   )
+}
+
+function takeParked(key: string): ParkedReviewComments | undefined {
+  const parked = parkedReviewComments.get(key)
+
+  parkedReviewComments.delete(key)
+
+  return parked
 }
 
 export function bindReviewCommentsOwner(owner: ReviewCommentOwner): void {
   const prev = reviewCommentsOwner
-
-  if (prev && sameReviewCommentOwner(prev, owner)) {
-    return
-  }
-
-  const carry = prev !== null && isFirstSave(prev, owner)
+  // First owner seen: the notes on screen are its own.
+  const carry = prev === null || sameReview(prev, owner)
 
   // The announcement is spent once the unsaved chat is left, saved or not.
   if (prev?.chatId === '' && owner.chatId !== '') {
@@ -147,35 +150,28 @@ export function bindReviewCommentsOwner(owner: ReviewCommentOwner): void {
 
   reviewCommentsOwner = owner
 
-  // First owner seen: the notes on screen are its own.
-  if (prev === null || carry) {
+  if (carry) {
     return
   }
 
   const comments = $reviewComments.get()
   const draft = $reviewCommentDraft.get()
-  const text = $reviewCommentDraftText.get()
 
   if (comments.length > 0 || draft) {
-    parkedReviewComments.set(ownerKey(prev), { comments, draft, text })
+    parkedReviewComments.set(ownerKey(prev), { comments, draft, text: $reviewCommentDraftText.get() })
   }
 
-  const key = ownerKey(owner)
-  const parked = parkedReviewComments.get(key)
+  // A queue put aside before its branch was known comes back under the branch.
+  const parked = takeParked(ownerKey(owner)) ?? takeParked(ownerKey({ ...owner, branch: '' }))
 
-  parkedReviewComments.delete(key)
   $reviewComments.set(parked?.comments ?? [])
   $reviewCommentDraft.set(parked?.draft ?? null)
-  $reviewCommentDraftText.set(parked?.draft ? parked.text : '')
+  $reviewCommentDraftText.set(parked?.text ?? '')
 }
 
-/** Drop every pending comment AND the open draft: both are anchored to the
- *  checkout they were written against. */
+/** Drop every pending comment and the open draft. */
 export function clearReviewComments(): void {
-  if ($reviewComments.get().length > 0) {
-    $reviewComments.set([])
-  }
-
+  $reviewComments.set([])
   $reviewCommentDraft.set(null)
 }
 
@@ -295,12 +291,14 @@ export function reconcileReviewComments(path: string, diff: string): void {
   }
 }
 
-/** How the review store reads files for a re-check (`reviewCommentReader`). */
+/** What a re-check needs from the review pane (`reviewCommentReader`). */
 export interface ReviewCommentReader {
-  /** Identity of the review on screen: chat, repo, checkout, diff scope. */
+  /** Identity of the review on screen now. */
   owner: () => ReviewCommentOwner
   /** The current diff of `path` ('' = it no longer differs), null when unreadable. */
   read: (path: string) => Promise<null | string>
+  /** Asks Git for the checked-out branch again, so `owner` is current. */
+  refreshBranch: () => Promise<unknown>
   /** Composer target of the chat the review belongs to. */
   target: string
 }
@@ -308,28 +306,20 @@ export interface ReviewCommentReader {
 /** Re-read the diff of every file that carries a note and re-check the
  *  notes against it, so a send never quotes a line the agent has since
  *  rewritten without saying so. A read that returns after the review moved
- *  to another chat, repo, checkout or scope is dropped. Returns the files
- *  that could not be re-read: their notes are unchecked, not current. */
+ *  on is dropped. Returns the files that could not be re-read: their notes
+ *  are unchecked, not current. */
 export async function verifyReviewComments(reader: ReviewCommentReader): Promise<string[]> {
   const owner = reader.owner()
   const unreadable: string[] = []
-
-  const paths = [
-    ...new Set(
-      $reviewComments
-        .get()
-        .filter(comment => comment.anchor)
-        .map(comment => comment.path)
-    )
-  ]
+  const anchored = $reviewComments.get().filter(comment => comment.anchor)
 
   await Promise.all(
-    paths.map(async path => {
+    [...new Set(anchored.map(comment => comment.path))].map(async path => {
       const diff = await reader.read(path)
 
       if (diff === null) {
         unreadable.push(path)
-      } else if (sameReviewCommentOwner(reader.owner(), owner)) {
+      } else if (sameReview(owner, reader.owner())) {
         reconcileReviewComments(path, diff)
       }
     })
@@ -344,32 +334,28 @@ export interface ReviewCommentHandoff {
   target: string
 }
 
-/** The checked notes could not all be re-checked (a file's diff failed to
- *  read): nothing goes, every note stays queued for a retry. */
-export interface ReviewCommentHandoffBlocked {
-  unreadable: string[]
-}
-
 /** The checked notes, re-checked against their current diffs, as one prompt
- *  for the chat the review belongs to. The owner and the checked note ids
- *  are taken at the click: null when the review moved to another chat,
- *  repo, checkout or scope during the re-check, or when none of those notes
- *  is left, so a send never carries another review's notes or an empty
- *  wrapper. When a checked note's file could not be re-read, nothing goes
- *  (`unreadable`): its old snippet would otherwise be sent as current. */
+ *  for the chat the review belongs to. Which review and which notes is fixed
+ *  at the click: null when the pane or the checkout moved to another review
+ *  meanwhile, or none of those notes is left, so a send never carries another
+ *  review's notes or an empty wrapper. When a checked note's file could not be
+ *  re-read, nothing goes (`unreadable`): its old snippet would otherwise be
+ *  sent as current. */
 export async function prepareReviewCommentHandoff(
   reader: ReviewCommentReader
-): Promise<null | ReviewCommentHandoff | ReviewCommentHandoffBlocked> {
+): Promise<null | ReviewCommentHandoff | { unreadable: string[] }> {
   const owner = reader.owner()
   const ids = new Set(reviewCommentBatch().map(comment => comment.id))
 
-  if (ids.size === 0) {
+  await reader.refreshBranch()
+
+  if (!sameReview(owner, reader.owner())) {
     return null
   }
 
   const unreadable = await verifyReviewComments(reader)
 
-  const batch = sameReviewCommentOwner(reader.owner(), owner) ? $reviewComments.get().filter(comment => ids.has(comment.id)) : []
+  const batch = sameReview(owner, reader.owner()) ? $reviewComments.get().filter(comment => ids.has(comment.id)) : []
   const blocked = unreadable.filter(path => batch.some(comment => comment.anchor && comment.path === path))
 
   if (blocked.length > 0) {

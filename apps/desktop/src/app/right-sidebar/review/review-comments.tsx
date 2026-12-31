@@ -20,6 +20,7 @@ import {
   $reviewCommentDraft,
   $reviewCommentDraftText,
   $reviewComments,
+  $reviewCommentsSending,
   addReviewComment,
   cancelReviewCommentDraft,
   clearReviewComments,
@@ -27,6 +28,7 @@ import {
   removeReviewComment,
   removeSentReviewComments,
   type ReviewComment,
+  type ReviewCommentHandoff,
   startReviewComment,
   toggleReviewCommentHeld
 } from '@/store/review-comments'
@@ -110,6 +112,7 @@ export function ReviewComments() {
   const comments = useStore($reviewComments)
   const draft = useStore($reviewCommentDraft)
   const body = useStore($reviewCommentDraftText)
+  const sending = useStore($reviewCommentsSending)
   const setBody = (text: string) => $reviewCommentDraftText.set(text)
 
   if (!draft && comments.length === 0) {
@@ -129,55 +132,50 @@ export function ReviewComments() {
 
   // Every note is re-checked against its file's current diff first, so an
   // outdated note goes out labelled as such. Only the notes checked at the
-  // click go, to the chat the pane belonged to then; the held ones stay for
-  // a later send. If the pane moved to another chat meanwhile, nothing goes.
-  const sendToAgent = async () => {
-    const handoff = await prepareReviewCommentHandoff(reviewCommentReader())
-
-    if (!handoff) {
+  // click go, to the chat the pane belonged to then, and they leave the list
+  // only once that chat's composer has them. A click while an earlier hand-off
+  // is still running does nothing: it would carry the same notes again.
+  const handOff = async (label: string, deliver: (handoff: ReviewCommentHandoff) => boolean | Promise<boolean>) => {
+    if ($reviewCommentsSending.get()) {
       return
     }
 
-    if ('unreadable' in handoff) {
-      notifyError(new Error(c.commentsNotRechecked(handoff.unreadable.join(', '))), c.sendComments)
+    $reviewCommentsSending.set(true)
 
-      return
+    try {
+      const handoff = await prepareReviewCommentHandoff(reviewCommentReader())
+
+      if (!handoff) {
+        return
+      }
+
+      if ('unreadable' in handoff) {
+        notifyError(new Error(c.commentsNotRechecked(handoff.unreadable.join(', '))), label)
+      } else if (await deliver(handoff)) {
+        removeSentReviewComments(handoff.ids)
+      } else {
+        notifyError(new Error(c.commentsNotTaken), label)
+      }
+    } finally {
+      $reviewCommentsSending.set(false)
     }
-
-    if (!requestComposerSubmit(handoff.prompt, { target: handoff.target })) {
-      notifyError(new Error(c.agentShipUnavailable), c.sendComments)
-
-      return
-    }
-
-    removeSentReviewComments(handoff.ids)
   }
+
+  const sendToAgent = () =>
+    handOff(c.sendComments, ({ prompt, target }) => requestComposerSubmit(prompt, { requireAccepted: true, target }))
 
   // Same prompt, dropped into the owning chat's draft instead of sent, so the
   // user can add context before the agent sees it.
-  const editInComposer = async () => {
-    const handoff = await prepareReviewCommentHandoff(reviewCommentReader())
+  const editInComposer = () =>
+    handOff(c.editCommentsInComposer, async ({ prompt, target }) => {
+      const taken = await requestComposerInsertAcked(prompt, { mode: 'block', target })
 
-    if (!handoff) {
-      return
-    }
+      if (taken) {
+        requestComposerFocus(target)
+      }
 
-    if ('unreadable' in handoff) {
-      notifyError(new Error(c.commentsNotRechecked(handoff.unreadable.join(', '))), c.editCommentsInComposer)
-
-      return
-    }
-
-    // Keep the notes unless a composer actually took the prompt.
-    if (!(await requestComposerInsertAcked(handoff.prompt, { mode: 'block', target: handoff.target }))) {
-      notifyError(new Error(c.agentShipUnavailable), c.editCommentsInComposer)
-
-      return
-    }
-
-    requestComposerFocus(handoff.target)
-    removeSentReviewComments(handoff.ids)
-  }
+      return taken
+    })
 
   return (
     <div
@@ -294,7 +292,7 @@ export function ReviewComments() {
           <div className="flex items-center justify-center gap-1">
             <Button
               className="min-w-0 justify-center text-[0.7rem] text-muted-foreground/85 hover:text-foreground"
-              disabled={batchSize === 0}
+              disabled={batchSize === 0 || sending}
               onClick={() => void sendToAgent()}
               size="sm"
               variant="ghost"
@@ -305,7 +303,7 @@ export function ReviewComments() {
               <Button
                 aria-label={c.editCommentsInComposer}
                 className="size-6 shrink-0"
-                disabled={batchSize === 0}
+                disabled={batchSize === 0 || sending}
                 onClick={() => void editInComposer()}
                 size="icon-xs"
                 variant="ghost"

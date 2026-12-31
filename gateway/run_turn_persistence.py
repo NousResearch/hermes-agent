@@ -522,7 +522,7 @@ class GatewayTurnPersistenceMixin:
         if getattr(source, "platform", None) == Platform.API_SERVER or detached_route_of(source):
             return True
         from gateway.model_switch_mark import switch_unanswered
-        return switch_unanswered(self.session_store, session_key, model)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        return switch_unanswered(self, session_key, model)
 
     def _hmwa_replay_exhausted_request(self, event, agent_result, session_entry, session_key, source):
         """Re-run the request whose turn exhausted the context on the fresh session, once (#137565).

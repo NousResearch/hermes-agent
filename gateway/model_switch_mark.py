@@ -14,9 +14,12 @@ logger = logging.getLogger("gateway.run")
 _KEY = "person_model_switch"
 
 
-def mark_switch(store: Any, session_key: str, model: str, source: Any = None) -> None:
+def mark_switch(runner: Any, session_key: str, model: str, source: Any = None) -> None:
     """A person switched this chat to *model* (blocking: reads the usage rows). *source* is the sender of a
     ``/model`` in the chat; a bot's switch, or a chat no other model has answered, leaves no mark."""
+    store = getattr(runner, "session_store", None)
+    if store is None:
+        return
     try:
         pending = store.get_session_metadata(session_key, _KEY)
         answered: Optional[str] = (pending or {}).get("answered")
@@ -30,14 +33,15 @@ def mark_switch(store: Any, session_key: str, model: str, source: Any = None) ->
         logger.warning("Could not record the model switch of %s", session_key, exc_info=True)
 
 
-def switch_unanswered(store: Any, session_key: str, model: Any) -> bool:
+def switch_unanswered(runner: Any, session_key: Optional[str], model: Any) -> bool:
     """Whether *model* is what a person switched this chat to, and it has not completed a turn since."""
-    mark = store.get_session_metadata(session_key, _KEY)
-    return bool(mark and model and mark["model"] == model)
+    store = getattr(runner, "session_store", None)
+    mark = store.get_session_metadata(session_key, _KEY) if store is not None and session_key and model else None
+    return bool(mark and mark["model"] == model)
 
 
-def note_answer(store: Any, session_key: str, model: Any, result: dict) -> None:
+def note_answer(runner: Any, session_key: Optional[str], model: Any, result: dict) -> None:
     """A turn ended: once the new model completed one, the chat fitted it, and later growth is not the switch's."""
     if (result.get("final_response") and not result.get("failed") and not result.get("interrupted")
-            and switch_unanswered(store, session_key, model)):
-        store.set_session_metadata(session_key, _KEY, None)
+            and switch_unanswered(runner, session_key, model)):
+        runner.session_store.set_session_metadata(session_key, _KEY, None)

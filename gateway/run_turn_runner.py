@@ -1815,7 +1815,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         leave_rejected_persistent(self._runner, ctx.source, ctx.session_key, getattr(agent, "model", ""), result,
                                   session_reasoning)
         from gateway.model_switch_mark import note_answer
-        note_answer(self._runner.session_store, ctx.session_key, getattr(agent, "model", None), result)
+        note_answer(self._runner, ctx.session_key, getattr(agent, "model", None), result)
         self._finish_stream_consumer(result, agent_history, stream_consumer)
         if _finite_viewer_turn() and getattr(agent, "_codex_session", None) is not None:
             # The classic `chat -q` process exit bounded the codex app-server child; a finite turn

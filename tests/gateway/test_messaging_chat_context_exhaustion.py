@@ -45,10 +45,10 @@ class _Chat:
     def answered_by(self, model):
         self.db.usage.queue_usage(self.sid, UsageDelta(api_call_count=1, route=BillingRoute(model, "custom")))
         self.db.usage.flush_usage()
-        note_answer(self.store, self.key, model, ANSWERED)
+        note_answer(self.runner, self.key, model, ANSWERED)
 
     def switch(self, model, source=None):
-        mark_switch(self.store, self.key, model, source or self.source)
+        mark_switch(self.runner, self.key, model, source or self.source)
 
     async def exhaust(self, model="small", **result):
         reply, after = await self.runner._hmwa_compression_exhaustion_reset(
@@ -127,8 +127,8 @@ async def test_a_switch_counts_until_the_new_model_completes_a_turn(tmp_path):
         chat.switch("other")
         chat.switch("small")  # tried one after the other: "big" is still what answered last
         for unfinished in ({"failed": True, "final_response": "rate limited"}, {"interrupted": True, "final_response": "x"}, {}):
-            note_answer(chat.store, chat.key, "small", unfinished)
-        note_answer(chat.store, chat.key, "fallback", ANSWERED)
+            note_answer(chat.runner, chat.key, "small", unfinished)
+        note_answer(chat.runner, chat.key, "fallback", ANSWERED)
         assert await chat.exhaust()
 
 

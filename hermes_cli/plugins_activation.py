@@ -57,6 +57,7 @@ def plugin_activation_summary(manager: Any, plugin_key: str) -> dict[str, Any]:
     callbacks = sorted(platform for platform, factories in list(manager._platform_handler_factories.items())
                        if any(plugin == name for _f, plugin in factories))
     callbacks += [f"slack:{a}" for a in kinds.get("slack_action_handler", ())]
+    callbacks += kinds.get("ingress_consumer", ())
     if callbacks:
         now["callbacks"] = callbacks
     if kinds.get("locale"):  # language-pack layers: the i18n caches reset on registration, so live at once

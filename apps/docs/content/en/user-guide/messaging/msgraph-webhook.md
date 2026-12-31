@@ -8,7 +8,7 @@ description: "Receive Microsoft Graph change notifications (meetings, calendar, 
 
 The `msgraph_webhook` gateway platform is an inbound event listener. It's how Hermes receives **change notifications** from Microsoft Graph — "a Teams meeting ended," "a new message landed in this chat," "this calendar event was updated." Different from the `teams` platform (which is a chat bot users type to) — this one is M365 telling Hermes something happened, not a person.
 
-Right now the primary consumer is the Teams meeting summary pipeline, shipped as the official [`teams-pipeline`](https://github.com/NousResearch/hermes-official-plugins/tree/main/teams-pipeline) catalog plugin (`hermes plugins install teams-pipeline --enable`): Graph notifies when a meeting produces a transcript, the pipeline fetches it, and Hermes posts a summary back into Teams. The listener itself stays in core; the plugin binds to it through the plugin platform-handler API (`ctx.register_platform_handler("msgraph_webhook", ...)`), which the Python SDK [does not cover yet](../../developer-guide/plugins/sdk-guide.md#outside-the-current-sdk). Other Graph resources (`/chats/.../messages`, `/users/.../events`) use the same listener — the pipeline consumers land with their own PRs.
+Right now the primary consumer is the Teams meeting summary pipeline, shipped as the official [`teams-pipeline`](https://github.com/NousResearch/hermes-official-plugins/tree/main/teams-pipeline) catalog plugin (`hermes plugins install teams-pipeline --enable`): Graph notifies when a meeting produces a transcript, the pipeline fetches it, and Hermes posts a summary back into Teams. The listener itself stays in core; a plugin binds to it through the native platform-handler API (`ctx.register_platform_handler("msgraph_webhook", ...)`), or takes its notifications with the Python SDK's [`@plugin.ingress_consumer`](../../developer-guide/plugins/sdk-guide.md#consume-microsoft-graph-notifications). Other Graph resources (`/chats/.../messages`, `/users/.../events`) use the same listener — the pipeline consumers land with their own PRs.
 
 ## Prerequisites
 
@@ -124,6 +124,7 @@ Status code table:
 | Malformed JSON / missing `value` array / unknown resource | 400 |
 | Source IP not in allowlist | 403 |
 | Bare GET without `validationToken` | 400 |
+| The plugin that consumes notifications failed or timed out, or Hermes could not store the notification | 503 (Graph sends it again) |
 
 ## Troubleshooting
 

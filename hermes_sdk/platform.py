@@ -25,6 +25,7 @@ if TYPE_CHECKING:
         EditTransport,
         HomeChat,
         Inbound,
+        IngressNotification,
         IntakeAllowed,
         Media,
         Outbound,
@@ -54,6 +55,7 @@ _GATEWAY_ADAPTER_EXPORTS = frozenset({
     "EditTransport",
     "HomeChat",
     "Inbound",
+    "IngressNotification",
     "IntakeAllowed",
     "Media",
     "Outbound",
@@ -107,6 +109,9 @@ __all__ = [
     "HomeChat",
     "HttpMethod",
     "Inbound",
+    "IngressHandler",
+    "IngressNotification",
+    "IngressSource",
     "IntakeAllowed",
     "Media",
     "Outbound",
@@ -462,6 +467,10 @@ RouteHandler = Callable[[Services, "RouteRequest"], "RouteResponse | Awaitable[R
 """Handles an authorized API route request, synchronously or not."""
 HttpMethod = Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
 """HTTP methods a plugin route can serve."""
+IngressHandler = Callable[[Services, "IngressNotification"], None | Awaitable[None]]
+"""Accepts a verified webhook notification, synchronously or not. Returning acknowledges it."""
+IngressSource = Literal["msgraph_webhook"]
+"""Webhook sources a plugin can consume. Only Microsoft Graph has one."""
 
 _PREFIX = re.compile(r"[a-z][a-z0-9-]{3,15}")
 _PATH = re.compile(r"(?:/[A-Za-z0-9._~-]+|/\{[a-z_][a-z0-9_]*\})+")
@@ -509,3 +518,13 @@ class HttpRoute:
             raise ValueError(
                 "A route path starts with / and uses plain segments or {name} parameters"
             )
+
+
+@record(frozen=True, slots=True)
+class IngressConsumer:
+    source: IngressSource
+    callback: IngressHandler
+
+    def __post_init__(self) -> None:
+        if self.source != "msgraph_webhook":
+            raise ValueError(f"Unsupported webhook source: {self.source}")

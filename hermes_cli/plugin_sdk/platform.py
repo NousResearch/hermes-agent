@@ -1,4 +1,4 @@
-"""Bind SDK transports, buttons and API routes to the gateway's registrars."""
+"""Bind SDK transports, buttons, API routes and webhook consumers to the gateway's registrars."""
 
 import re
 import weakref
@@ -15,6 +15,8 @@ from hermes_sdk.platform import (
     Button,
     ButtonPress,
     HttpRoute,
+    IngressConsumer,
+    IngressNotification,
     Outbound,
     Platform,
     PlatformAdapter,
@@ -224,6 +226,8 @@ def bind_endpoints(
     for endpoint in declaration.endpoints:
         if isinstance(endpoint, Button):
             bind_button(ctx, endpoint, services)
+        elif isinstance(endpoint, IngressConsumer):
+            bind_ingress_consumer(ctx, endpoint, services)
         else:
             bind_route(ctx, endpoint, services)
 
@@ -243,6 +247,14 @@ def bind_button(ctx: "Registrar", button: Button, services: "Services") -> None:
         return button.callback(services, _as_button_press(tap))
 
     ctx.register_sdk_button(button.prefix, press)
+
+
+def bind_ingress_consumer(ctx: "Registrar", consumer: IngressConsumer, services: "Services") -> None:
+    def take(notification: object) -> None | Awaitable[None]:
+        # One that crossed the plugin host arrives as a field mapping.
+        return consumer.callback(services, _rebuilt(IngressNotification, notification))
+
+    ctx.register_sdk_ingress_consumer(consumer.source, take)
 
 
 def bind_route(ctx: "Registrar", route: HttpRoute, services: "Services") -> None:

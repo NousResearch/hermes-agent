@@ -28,7 +28,9 @@ from hermes_cli.plugins_state import PluginState
 
 if TYPE_CHECKING:
     from cron.execution_identity import CronExecution
-    from gateway.platform_adapter import ButtonPress, PlatformAdapter, PlatformSettings, RouteRequest, RouteResponse
+    from gateway.platform_adapter import (
+        ButtonPress, IngressNotification, PlatformAdapter, PlatformSettings, RouteRequest, RouteResponse,
+    )
     from gateway.platforms.plugin import ApiRoute, TelegramButtons
     from hermes_cli.plugin_events import PluginInventory, SubagentEvent
     from hermes_cli.plugin_media import PluginMedia
@@ -1027,6 +1029,29 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
 
         route = ApiRoute(self.plugin_id, method, path, serve)
         return self._track_platform_handler("api_server", route, f"route:{method} {path}")
+
+    def register_sdk_ingress_consumer(
+        self, source: str, take: Callable[[IngressNotification], None | Awaitable[None]],
+    ) -> PluginRegistration:
+        """Hand each verified *source* notification of this profile to ``take`` instead of the agent. Raises
+        ``ValueError`` when the manifest does not declare the source, the plugin's provenance does not allow
+        it, or another plugin consumes it."""
+        from gateway.platforms.ingress_consumer import IngressConsumer, consumer_refusal
+        from hermes_cli.plugins_loader import _plugin_home_scope
+
+        # The declaration keeps notifications from the agent while this plugin is enabled but failed to load.
+        if source not in self.manifest.provides_ingress:
+            raise self._refuse(f"a consumer for '{source}' without `provides_ingress: [{source}]` in plugin.yaml")
+        with _plugin_home_scope(self._manager.owner_home):
+            refusal = consumer_refusal(self.manifest)
+        if refusal:
+            raise self._refuse(f"a consumer for '{source}': {refusal}")
+        consumers = self._manager._ingress_consumers
+        if (current := consumers.get(source)) is not None:
+            raise self._refuse(f"a consumer for '{source}', which plugin '{current.plugin}' consumes")
+        return self._register_entry("ingress_consumer", source, consumers,
+                                    IngressConsumer(source, self.plugin_id, take),
+                                    "Plugin %s registered ingress consumer: %s", source)
 
     def _track_platform_handler(
         self, platform: str, factory: TelegramButtons | ApiRoute, key: str,

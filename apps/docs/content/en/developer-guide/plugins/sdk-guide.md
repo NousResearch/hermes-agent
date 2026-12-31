@@ -274,6 +274,35 @@ process handles and requires `in_process`.
 `BrowserPageBackend` requires `in_process` and a bundled, verified or official
 plugin. Its `evaluate` method returns a `PageValue`.
 
+### Consume Microsoft Graph notifications
+
+A plugin can take the change notifications that the [Microsoft Graph listener](../../user-guide/messaging/msgraph-webhook.md) receives for a profile. Declare the source in `plugin.yaml`:
+
+```yaml
+provides_ingress: [msgraph_webhook]
+```
+
+```python
+from hashlib import sha256
+
+from hermes_sdk import Plugin, Services
+from hermes_sdk.platform import IngressNotification
+
+plugin = Plugin()
+
+@plugin.ingress_consumer("msgraph_webhook")
+def accept(services: Services, notification: IngressNotification) -> None:
+    job = sha256(notification.notification_id.encode()).hexdigest()  # an ID can hold characters a key cannot
+    services.state.set(f"job.{job}", dict(notification.payload))
+```
+
+- Hermes checks the source address, resource and `clientState` first. The payload arrives without `clientState`.
+- Returning acknowledges the notification, and it never starts an agent turn. Store the work, return, and process it later.
+- If the handler raises or takes longer than 10 seconds, Hermes answers 503 and Graph sends the notification again. A synchronous handler keeps running after the timeout, so use `notification_id` to skip work you already accepted. When your plugin cannot run and a retry would not help, return normally.
+- Each profile has one consumer. A second plugin that declares one does not load.
+- Only plugins bundled with Hermes or installed from the catalog at tier official or verified, at the reviewed pin, can register a consumer. No setting changes that.
+- It works in both `plugins.isolation` modes. Only Microsoft Graph has this seam; the generic `webhook` platform does not.
+
 ## Outside the current SDK
 
 - **Global configuration:** plugins can read and write their own settings, not arbitrary keys in `config.yaml`. The host owns model selection and rollback.

@@ -389,6 +389,19 @@ class RouteResponse:
 
 
 @dataclass(frozen=True, slots=True)
+class IngressNotification:
+    """One webhook notification Hermes already verified, without the shared secret it carried.
+
+    `notification_id` is the same for every delivery of one notification. The sender repeats a delivery
+    that failed or timed out, so use the ID to recognize work you already accepted.
+    """
+
+    source: str
+    notification_id: str
+    payload: Mapping[str, object]
+
+
+@dataclass(frozen=True, slots=True)
 class PolicyEnv:
     """Environment names an ``access_policy`` adapter reads for a setting ``platforms.<name>`` leaves out, and
     how it compares an allowlist entry with an ID."""

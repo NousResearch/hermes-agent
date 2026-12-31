@@ -405,6 +405,38 @@ Inbound(
 
 See [`Attachment`](./platform.md#attachment).
 
+## IngressHandler [#ingress-handler]
+
+Accepts a verified webhook notification, synchronously or not. Returning acknowledges it.
+
+`from hermes_sdk.platform import IngressHandler`
+
+```python
+IngressHandler = Callable[[Services, 'IngressNotification'], None | Awaitable[None]]
+```
+
+See [`Services`](./services.md#services), [`IngressNotification`](./platform.md#ingress-notification).
+
+## IngressNotification [#ingress-notification]
+
+One webhook notification Hermes already verified, without the shared secret it carried.
+
+`from hermes_sdk.platform import IngressNotification`
+
+```python
+IngressNotification(source: str, notification_id: str, payload: Mapping[str, object])
+```
+
+## IngressSource [#ingress-source]
+
+Webhook sources a plugin can consume. Only Microsoft Graph has one.
+
+`from hermes_sdk.platform import IngressSource`
+
+```python
+IngressSource = Literal['msgraph_webhook']
+```
+
 ## IntakeAllowed [#intake-allowed]
 
 Asks whether `access_policy` lets a message in, before the transport downloads its files.

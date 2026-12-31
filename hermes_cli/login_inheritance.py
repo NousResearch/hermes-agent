@@ -183,6 +183,17 @@ def login_inherited_from_root(provider_id: str) -> bool:
         _load_global_auth_store(), provider_id, pool=not pool_is_per_profile(provider_id))
 
 
+def profile_inherits_login(home: str | Path, provider_id: str) -> bool:
+    """Whether the profile at ``home`` shows the default profile's *provider_id* login."""
+    from agent.runtime_scope import bind_profile_scope
+
+    try:
+        with bind_profile_scope(home):
+            return login_inherited_from_root(provider_id)
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return False
+
+
 def lent_row_ids(provider_id: str, entries: list[PooledCredential], read: Mapping[str, str]) -> frozenset[str]:
     """Ids of the pool *entries* that are the default profile's, in a profile whose store has no rows for
     *provider_id*. *read*: row id -> token as read through the root fallback, before this profile's own sources

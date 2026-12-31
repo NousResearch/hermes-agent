@@ -41,14 +41,28 @@ def register_session_authority(authority: Any) -> None:
             return
 
 
-def _session_matches_home(rec: Any, owner_home_key: Optional[str]) -> bool:
+def _owner_is_default_root(owner_key: str) -> bool:
+    from hermes_constants import get_default_hermes_root, hermes_home_key
+
+    try:
+        return hermes_home_key(get_default_hermes_root()) == owner_key
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _session_matches_home(rec: Any, owner_home_key: Optional[str], provider: Optional[str] = None) -> bool:
     if not owner_home_key:
         return True
     rec_home = rec.get("profile_home") if isinstance(rec, dict) else getattr(rec, "profile_home", None)
     try:
+        from hermes_cli.login_inheritance import profile_inherits_login
         from hermes_constants import get_process_hermes_home, hermes_home_key
 
-        return hermes_home_key(Path(rec_home) if rec_home else get_process_hermes_home()) == owner_home_key
+        home = Path(rec_home) if rec_home else get_process_hermes_home()
+        if hermes_home_key(home) == owner_home_key:
+            return True
+        return bool(provider and _owner_is_default_root(owner_home_key)
+                    and profile_inherits_login(home, provider))
     except (OSError, TypeError, ValueError):
         return False
 
@@ -76,7 +90,7 @@ def _hot_swap_live_sessions(provider: str, *, owner_home: Optional[Path] = None)
     with (globals().get("_sessions_lock") or nullcontext()):
         sessions = list(globals().get("_sessions", {}).values())
     for rec in sessions:
-        if not _session_matches_home(rec, owner_key):
+        if not _session_matches_home(rec, owner_key, slug):
             continue
         agent = rec.get("agent") if isinstance(rec, dict) else getattr(rec, "agent", None)
         if agent is not None and id(agent) not in seen_ids:
@@ -89,20 +103,28 @@ def _hot_swap_live_sessions(provider: str, *, owner_home: Optional[Path] = None)
 def _deliver_provider_auth_event(health: Any, owner_home: Path) -> None:
     payload = health.to_payload()
     try:
+        from hermes_cli.login_inheritance import profile_inherits_login
         from hermes_constants import get_process_hermes_home, hermes_home_key
 
         owner_key, launch_key = hermes_home_key(owner_home), hermes_home_key(get_process_hermes_home())
+        owner_is_root = _owner_is_default_root(owner_key)
+
+        def _peer_covers(p: Any) -> bool:
+            if getattr(p, "host_scoped", False):
+                return True
+            bound = getattr(p, "skin_home", None)
+            home = Path(bound) if bound else get_process_hermes_home()
+            peer_key = hermes_home_key(home)
+            return peer_key == owner_key or (
+                owner_is_root and peer_key != owner_key and profile_inherits_login(home, health.provider)
+            )
+
         lock, live, event_frame = globals().get("_live_transports_lock"), globals().get("_live_transports"), globals().get("_event_frame")
         if lock is not None and live is not None and callable(event_frame):
             with lock:
                 peers = list(live)
             if peers:
-                recipients = [
-                    p for p in peers
-                    if getattr(p, "host_scoped", False)
-                    or ((bound := getattr(p, "skin_home", None)) and hermes_home_key(Path(bound)) == owner_key)
-                    or (not getattr(p, "skin_home", None) and owner_key == launch_key)
-                ]
+                recipients = [p for p in peers if _peer_covers(p)]
                 if recipients:
                     frame = event_frame("provider.auth.changed", "", payload)
                     for peer in recipients:

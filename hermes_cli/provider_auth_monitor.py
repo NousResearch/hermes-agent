@@ -9,6 +9,7 @@ import os
 import threading
 import time
 from collections import deque
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
@@ -75,6 +76,18 @@ def _register_watched_home(home: Optional[Path] = None) -> tuple[str, Optional[s
     return key, prof
 
 
+def _retire_profile_slot(provider: str, home_key: str, profile: Optional[str], home: Path) -> None:
+    """Withdraw a profile's own stale payload once its login became root's: it no longer owns it."""
+    with _state_lock:
+        slot = _slots.get((home_key, provider))
+        prev = slot.health if slot is not None else None
+    if prev is None or prev.status == AuthHealthStatus.ABSENT:
+        return
+    _publish_if_changed(
+        home_key, make_health(provider, AuthHealthStatus.ABSENT, profile=profile), owner_home=home
+    )
+
+
 def _health_owner(
     provider: str, home_key: str, profile: Optional[str], home: Path
 ) -> tuple[str, Optional[str], Path]:
@@ -85,6 +98,8 @@ def _health_owner(
     """
     if not profile:
         return home_key, profile, home
+    if provider == "anthropic" and (home / ".anthropic_oauth.json").is_file():
+        return home_key, profile, home
     from hermes_cli.login_inheritance import login_inherited_from_root, root_auth_file_path
 
     if not login_inherited_from_root(provider):
@@ -92,7 +107,17 @@ def _health_owner(
     root_auth = root_auth_file_path()
     assert root_auth is not None  # an inherited login means the root store exists
     root_home = root_auth.parent
+    _retire_profile_slot(provider, home_key, profile, home)
     return _register_watched_home(root_home)[0], None, root_home
+
+
+def _owner_scope(owner_key: str, home_key: str, owner_home: Path):
+    """Bind root's scope when *owner_key* redirected away from the profile being evaluated."""
+    if owner_key == home_key:
+        return nullcontext()
+    from agent.runtime_scope import bind_profile_scope
+
+    return bind_profile_scope(owner_home)
 
 
 def _store_files_signature(home: Path) -> tuple[object, object]:
@@ -213,12 +238,13 @@ def snapshot_provider_auth_health() -> list[ProviderAuthHealth]:
     home_key, prof = _register_watched_home(home)
     out: list[ProviderAuthHealth] = []
     for provider in WATCHED_OAUTH_PROVIDERS:
-        owner_key, owner_prof, _ = _health_owner(provider, home_key, prof, home)
+        owner_key, owner_prof, owner_home = _health_owner(provider, home_key, prof, home)
         key = (owner_key, provider)
         with _state_lock:
             cached = _slots[key].health if key in _slots else None
         if cached is None:
-            evaluated = evaluate_provider_auth_health(provider, attempt_refresh=False, profile=owner_prof)
+            with _owner_scope(owner_key, home_key, owner_home):
+                evaluated = evaluate_provider_auth_health(provider, attempt_refresh=False, profile=owner_prof)
             with _state_lock:
                 slot = _slots.setdefault(key, _KeySlot())
                 if slot.health is None:
@@ -235,9 +261,10 @@ def report_provider_auth_failure(
     slug = (provider or "").strip().lower()
     home = _current_home_path()
     home_key, prof = _register_watched_home(home)
-    home_key, prof, owner_home = _health_owner(slug, home_key, prof, home)
-    health = make_health(slug, AuthHealthStatus.STALE, reason=reason, detail=detail, profile=prof)
-    _publish_if_changed(home_key, health, owner_home=owner_home)
+    owner_key, owner_prof, owner_home = _health_owner(slug, home_key, prof, home)
+    with _owner_scope(owner_key, home_key, owner_home):
+        health = make_health(slug, AuthHealthStatus.STALE, reason=reason, detail=detail, profile=owner_prof)
+    _publish_if_changed(owner_key, health, owner_home=owner_home)
     return health
 
 
@@ -280,17 +307,18 @@ def report_provider_auth_restored(provider: str) -> ProviderAuthHealth:
     slug = (provider or "").strip().lower()
     home = _current_home_path()
     home_key, prof = _register_watched_home(home)
-    home_key, prof, owner_home = _health_owner(slug, home_key, prof, home)
-    key = (home_key, slug)
+    owner_key, owner_prof, owner_home = _health_owner(slug, home_key, prof, home)
+    key = (owner_key, slug)
     with _state_lock:
         slot = _slots.setdefault(key, _KeySlot())
         verify_lock = slot.verify_lock
     with verify_lock:
         with _state_lock:
             rev_before = _slots[key].rev if key in _slots else 0
-        health = verify_and_restore_provider_auth(slug, profile=prof)
+        with _owner_scope(owner_key, home_key, owner_home):
+            health = verify_and_restore_provider_auth(slug, profile=owner_prof)
         if not _publish_if_changed(
-            home_key, health, force=(health.status == AuthHealthStatus.HEALTHY),
+            owner_key, health, force=(health.status == AuthHealthStatus.HEALTHY),
             expected_rev=rev_before, owner_home=owner_home,
         ):
             with _state_lock:
@@ -313,9 +341,10 @@ def _evaluate_home_once(home: Path, *, attempt_refresh: bool, changed_providers:
                 with _state_lock:
                     rev_before = _slots[key].rev if key in _slots else 0
                 try:
-                    health = evaluate_provider_auth_health(
-                        provider, attempt_refresh=attempt_refresh, profile=owner_prof, raise_on_transient=True
-                    )
+                    with _owner_scope(owner_key, home_key, owner_home):
+                        health = evaluate_provider_auth_health(
+                            provider, attempt_refresh=attempt_refresh, profile=owner_prof, raise_on_transient=True
+                        )
                     _publish_if_changed(
                         owner_key, health, preserve_stale=(changed_providers is None),
                         expected_rev=rev_before, owner_home=owner_home,

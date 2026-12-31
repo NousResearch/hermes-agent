@@ -10,19 +10,42 @@ from typing import Any, Optional
 logger = logging.getLogger(__name__)
 
 
-def _authority_matches_home(authority: Any, owner_home: Optional[Path]) -> bool:
+def _owner_is_default_root(owner_key: str) -> bool:
+    from hermes_constants import get_default_hermes_root, hermes_home_key
+
+    try:
+        return hermes_home_key(get_default_hermes_root()) == owner_key
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _home_inherits_provider(home: Path, owner_key: str, provider: Optional[str]) -> bool:
+    if not provider or not _owner_is_default_root(owner_key):
+        return False
+    from hermes_cli.login_inheritance import profile_inherits_login
+
+    return profile_inherits_login(home, provider)
+
+
+def _authority_matches_home(authority: Any, owner_home: Optional[Path], provider: Optional[str] = None) -> bool:
     if owner_home is None:
         return True
     auth_profile = getattr(authority, "profile_id", None)
     if not isinstance(auth_profile, str) or not auth_profile.strip():
         return False
-    from hermes_constants import hermes_home_key, profile_name_for_home
+    from hermes_constants import get_default_hermes_root, hermes_home_key, profile_name_for_home
 
     raw = auth_profile.strip()
     owner_path = Path(owner_home)
+    owner_key = hermes_home_key(owner_path)
     if "/" in raw or "\\" in raw or Path(raw).is_absolute():
-        return hermes_home_key(Path(raw)) == hermes_home_key(owner_path)
-    return (raw or "default") == ((profile_name_for_home(owner_path) or "").strip() or "default")
+        authority_home = Path(raw)
+        return hermes_home_key(authority_home) == owner_key or _home_inherits_provider(
+            authority_home, owner_key, provider
+        )
+    if (raw or "default") == ((profile_name_for_home(owner_path) or "").strip() or "default"):
+        return True
+    return _home_inherits_provider(Path(get_default_hermes_root()) / "profiles" / raw, owner_key, provider)
 
 
 def refresh_single_agent_credentials(agent: Any, provider: str, method_name: str, kwargs: dict[str, Any]) -> bool:
@@ -53,7 +76,7 @@ def refresh_authority_provider_credentials(
     authority: Any, provider: str, method_name: str, kwargs: dict[str, Any], *, owner_home: Optional[Path] = None
 ) -> int:
     """Refresh cached OAuth clients strictly for resident agents owned by *(authority, owner_home)*."""
-    if not _authority_matches_home(authority, owner_home):
+    if not _authority_matches_home(authority, owner_home, provider):
         return 0
     runner = getattr(authority, "runner", None)
     cache = getattr(runner, "_agent_cache", None) if runner is not None else None

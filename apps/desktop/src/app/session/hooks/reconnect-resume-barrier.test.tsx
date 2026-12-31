@@ -465,6 +465,7 @@ it.each([
   { outcome: 'recovered', attempts: 2 },
   { outcome: 'turn started during backoff', attempts: 2 },
   { outcome: 'live reply', attempts: 2 },
+  { outcome: 'caught up before the timeout', attempts: 2 },
   { outcome: 'newer resume', attempts: 2 },
   { outcome: 'socket closed', attempts: 1 },
   { outcome: 'opened from another chat', attempts: 1 },
@@ -475,11 +476,13 @@ it.each([
   const { result, requestGateway, getRouteToken, unmount, cache } = await mountRunningChat()
   vi.useFakeTimers()
   const timeout = new GatewayTransportError('no_reply', 'No activation response')
-  requestGateway.mockRejectedValueOnce(
-    outcome === 'socket closed' ? new GatewayTransportError('disconnected', 'Socket closed') : timeout
-  )
+  const caughtUp = outcome === 'caught up before the timeout'
+  requestGateway.mockImplementationOnce(async () => {
+    if (caughtUp) { await new Promise(resolve => setTimeout(resolve, 30_000)) }
+    throw outcome === 'socket closed' ? new GatewayTransportError('disconnected', 'Socket closed') : timeout
+  })
   if (outcome === 'opened from another chat') { cache.selectedStoredSessionIdRef.current = 'another-chat' }
-  if (outcome === 'live reply') { requestGateway.mockRejectedValueOnce(timeout) }
+  if (outcome === 'live reply' || caughtUp) { requestGateway.mockRejectedValueOnce(timeout) }
 
   await act(async () => {
     const reconnect = result.current.resumeSession(storedId, true)
@@ -491,7 +494,7 @@ it.each([
     if (outcome === 'turn started during backoff') {
       cache.updateSessionState(storedId, state => ({ ...state, turnStartedAt: Date.now() }), storedId)
     }
-    if (outcome === 'live reply') {
+    if (outcome === 'live reply' || caughtUp) {
       cache.updateSessionState(storedId, state => ({
         ...state, messages: toChatMessages(committed), busy: false, awaitingResponse: false,
         turnLive: false, turnStartedAt: null, streamId: null
@@ -501,7 +504,7 @@ it.each([
     if (outcome === 'removed during backoff') { $sessionMutationsInFlight.set(new Set([storedId])) }
     if (outcome === 'changed chats') { getRouteToken.mockReturnValue('another-chat') }
     if (outcome === 'unmounted') { unmount() }
-    await vi.advanceTimersByTimeAsync(10_000)
+    await vi.advanceTimersByTimeAsync(40_000)
     await reconnect
   })
 

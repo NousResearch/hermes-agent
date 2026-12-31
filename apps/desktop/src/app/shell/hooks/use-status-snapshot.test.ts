@@ -466,7 +466,11 @@ describe('useStatusSnapshot', () => {
     await flushAsync()
     expect(notice()).toBeUndefined()
 
+    // Past the boot grace `setup.ready` started, in which onboarding stays quiet.
     answer = beside
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(16_000)
+    })
     await refreshOnboarding({ requestGateway })
     expect(notice()).toBeTruthy()
     rerender({ scope: 'local\0home' })

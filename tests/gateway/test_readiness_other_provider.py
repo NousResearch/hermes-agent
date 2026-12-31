@@ -197,6 +197,17 @@ def test_a_sign_in_the_codex_app_server_would_replace_with_its_own_does_not_coun
     assert "other_provider" not in check()
 
 
+def test_looking_for_another_provider_asks_no_local_server_for_its_model(home, monkeypatch):
+    from hermes_cli import runtime_provider
+    from hermes_cli.runtime_readiness import name_other_provider
+    asked = []
+    monkeypatch.setattr(runtime_provider, "_auto_detect_local_model", lambda url: asked.append(url) or "")
+    (home / "config.yaml").write_text("model:\n  provider: nous\n  base_url: http://127.0.0.1:9/v1\n", encoding="utf-8")
+    _pool(home, deepseek=[_row(_DEEPSEEK)])
+    assert name_other_provider({"ok": False})["other_provider"] == "deepseek"
+    assert not asked
+
+
 _SECRET = {"openrouter": _KEY, "deepseek": _DEEPSEEK, "openai-api": "sk-proj-" + "5" * 32}
 _HOST = {"openrouter": "openrouter.ai", "deepseek": "api.deepseek.com", "openai-api": "api.openai.com",
          "openai-codex": "chatgpt.com", "minimax-oauth": "api.minimax.io", "anthropic": "api.anthropic.com",

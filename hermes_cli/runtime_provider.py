@@ -699,7 +699,8 @@ def _get_model_config() -> dict[str, Any]:
             cfg["provider"] = cfg_provider
         _default = cfg_model
     base_url = (cfg.get("base_url") or "").strip()
-    if not str(_default or "").strip() and base_url and base_url_hostname(base_url) in ("localhost", "127.0.0.1"):
+    if (not str(_default or "").strip() and base_url_hostname(base_url) in ("localhost", "127.0.0.1")
+            and not _STORED_LOGINS_ONLY.get()):
         detected = _auto_detect_local_model(base_url)
         if detected:
             cfg["default"] = detected

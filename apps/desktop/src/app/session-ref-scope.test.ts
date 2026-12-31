@@ -7,10 +7,7 @@ import { $sessions } from '@/store/session'
 import { $sessionTiles } from '@/store/session-states'
 import { makeSessionInfo } from '@/test/session-info'
 
-import { openReferencedSession, sessionRefScope } from './session-ref-scope'
-
-const openSession = vi.hoisted(() => vi.fn())
-vi.mock('./open-session', () => ({ openSession }))
+import { sessionRefScope } from './session-ref-scope'
 
 const api = vi.fn()
 
@@ -176,25 +173,6 @@ describe('sessionRefScope', () => {
     $sessionTiles.set([])
     $sessions.set([listed('gw-a')])
     expect(await target(on('gw-a'))).toEqual(on('gw-b', 'work'))
-  })
-
-  it('never lets a slow earlier link take the focus from a later one', async () => {
-    let answerSlow!: () => void
-    const slow = new Promise<void>(resolve => (answerSlow = resolve))
-    api.mockImplementation(async ({ path }: { path: string }) => {
-      if (path.includes('/first')) {
-        await slow
-      }
-
-      return makeSessionInfo({ id: 'target' })
-    })
-
-    const first = openReferencedSession('first', on('gw-a'))
-    await openReferencedSession('second', on('gw-a'))
-    answerSlow()
-    await first
-
-    expect(openSession.mock.calls.map(call => call[0])).toEqual(['second'])
   })
 
   it('takes a machine without the named agent as one that does not have the chat', async () => {

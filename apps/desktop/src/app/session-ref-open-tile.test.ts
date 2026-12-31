@@ -37,3 +37,25 @@ it('never turns the open tile of another machine into the linked chat in classic
   expect($sessionTiles.get().map(tile => tile.ownerRoute)).toEqual([gwB])
   expect($notifications.get()).toEqual([])
 })
+
+it('never lets a slow earlier link take the focus from a later one', async () => {
+  let answerSlow!: () => void
+  const slow = new Promise<void>(resolve => (answerSlow = resolve))
+  $connectionsRegistry.set({ connections: [{ id: 'gw-a' }, { id: 'gw-b' }] } as DesktopConnectionsRegistry)
+  window.hermesDesktop = {
+    api: vi.fn(async ({ path }: { path: string }) => {
+      if (path.includes('/first')) {
+        await slow
+      }
+
+      return { id: 'chat' }
+    })
+  } as unknown as Window['hermesDesktop']
+
+  const first = openReferencedSession('first', gwA)
+  await openReferencedSession('second', gwA)
+  answerSlow()
+  await first
+
+  expect($sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['second'])
+})

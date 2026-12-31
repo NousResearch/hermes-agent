@@ -185,6 +185,7 @@ describe('a Windows app update while Hermes is working', () => {
     startActiveUpdate('client')
 
     expect(await screen.findByText(/usually for up to 30 minutes, then updates and reopens\.$/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Update when idle' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Stop active work & update now' })).toBeNull()
   })
 

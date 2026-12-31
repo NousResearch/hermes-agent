@@ -139,7 +139,12 @@ def test_a_source_update_lists_only_the_gateways_it_would_stop(tmp_path, monkeyp
     monkeypatch.setattr("hermes_cli.update_fleet_scope.update_scope_homes", lambda: scope)
 
     stoppable = {11, 22}
-    monkeypatch.setattr("hermes_cli.update_cmd_posix_pause.stoppable_gateway_pids", lambda: stoppable)
+
+    def discover() -> set[int]:
+        print("  ↷ skipping another installation's gateway")  # a notice must not reach the JSON on stdout
+        return stoppable
+
+    monkeypatch.setattr("hermes_cli.update_cmd_posix_pause.stoppable_gateway_pids", discover)
 
     def listed():
         source_active_work.main()
@@ -160,9 +165,12 @@ def test_only_gateways_force_can_stop_count_as_stoppable(monkeypatch) -> None:
     units = [{"pid": 1, "scope": "user"}, {"pid": 2, "scope": "system"}]
     monkeypatch.setattr(pause, "_discover_systemd", lambda: units)
     monkeypatch.setattr(pause, "_discover_launchd", lambda: [{"pid": 3}])
-    monkeypatch.setattr(pause, "_discover_bare", lambda _services: ([{"pid": 4}, {"pid": 5, "unpausable": True}], []))
+    bare = [{"pid": 4}, *({"pid": pid, "unpausable": True} for pid in (5, 6, 7))]
+    monkeypatch.setattr(pause, "_discover_bare", lambda _services: (bare, []))
+    # 5 runs under another supervisor; 6 under the wrapper of launchd job 3; 7 under system unit 2.
+    monkeypatch.setattr("hermes_cli.dashboard_procs._process_ancestors", {5: [99], 6: [30, 3], 7: [2]}.get)
     monkeypatch.setattr(pause, "_manage_cmd", lambda scope: ["systemctl"] if scope == "user" else None)
-    assert pause.stoppable_gateway_pids() == {1, 3, 4}
+    assert pause.stoppable_gateway_pids() == {1, 3, 4, 6}
 
 
 def test_work_without_a_name_of_its_own_is_left_for_the_client_to_name(

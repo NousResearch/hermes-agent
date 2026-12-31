@@ -148,12 +148,16 @@ function UpdateChangeList({
   )
 }
 
-/** Whether running work stopped this install, and the update can stop that work instead of waiting. */
-function useCanStopWork(): boolean {
+/** What a source update can do about the running work that stopped this install; null when none did. */
+function useSourceWork(): 'stop' | 'wait' | null {
   const items = useStore($updateRunningWork)
   const canStop = useStore($updateCanStopWork)
 
-  return canStop === true && items.length > 0
+  if (items.length === 0 || canStop === undefined) {
+    return null
+  }
+
+  return canStop ? 'stop' : 'wait'
 }
 
 const THIS_MACHINE = { connectionId: 'local', profile: null }
@@ -205,7 +209,7 @@ function buildPreflightPitch(
   onForceInstall: (() => void) | undefined,
   updateWhenIdleLabel: string,
   rows: readonly string[] | undefined,
-  canStopWork: boolean
+  sourceWork: 'stop' | 'wait' | null
 ): { installDisabled: boolean; installLabelOverride?: string; notice: React.ReactNode } {
   const hasError = Boolean(backendWait.preflightError)
   const installDisabled = target === 'backend' && (backendWait.preflightLoading || hasError)
@@ -213,8 +217,8 @@ function buildPreflightPitch(
   if (target !== 'backend') {
     return {
       installDisabled,
-      installLabelOverride: canStopWork ? updateWhenIdleLabel : undefined,
-      notice: <RunningWorkNotice onStop={canStopWork ? onForceInstall : undefined} rows={rows} />
+      installLabelOverride: sourceWork ? updateWhenIdleLabel : undefined,
+      notice: <RunningWorkNotice onStop={sourceWork === 'stop' ? onForceInstall : undefined} rows={rows} />
     }
   }
 
@@ -404,7 +408,7 @@ export function UpdatesOverlayIdleView({
   const portal = usePortalShell()
   const machine = useWindowMachineLabel()
   const machineCopy = useMachineVersionCopy()
-  const canStopWork = useCanStopWork()
+  const sourceWork = useSourceWork()
 
   if (!status && checking) {
     return (
@@ -550,7 +554,7 @@ export function UpdatesOverlayIdleView({
   )
   const readyToRestart = target === 'client' && Boolean(status.preparedVersion)
 
-  const preflight = buildPreflightPitch(target, backendWait, onForceInstall, u.wait.updateWhenIdle, notes.items, canStopWork)
+  const preflight = buildPreflightPitch(target, backendWait, onForceInstall, u.wait.updateWhenIdle, notes.items, sourceWork)
 
   if (portal) {
     return (

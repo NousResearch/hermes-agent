@@ -1012,11 +1012,13 @@ def _pause_targets(force: bool) -> tuple[list[dict], list[dict], list[str]]:
 def stoppable_gateway_pids() -> set[int]:
     """Gateways ``--force`` can stop (:func:`_pause_targets`'s rule), asked without moving or stopping anything.
     One another supervisor runs, or a system unit without the privilege, finishes its work instead."""
+    from hermes_cli.dashboard_procs import _process_ancestors
     units, jobs = _discover_systemd(), _discover_launchd()
     manual, _notices = _discover_bare({entry["pid"] for entry in units + jobs})
-    return {entry["pid"] for entry in [
-        *(unit for unit in units if _manage_cmd(unit["scope"]) is not None), *jobs,
-        *(entry for entry in manual if not entry.get("unpausable"))]}
+    services = {entry["pid"] for entry in [*(u for u in units if _manage_cmd(u["scope"]) is not None), *jobs]}
+    # A service can run its gateway under a wrapper (the macOS job does): stopping it stops both.
+    return services | {entry["pid"] for entry in manual
+                       if not entry.get("unpausable") or not services.isdisjoint(_process_ancestors(entry["pid"]))}
 
 
 def _rollback_guarded_pause(token: dict) -> None:

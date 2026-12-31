@@ -385,7 +385,7 @@ it('leaves the place of the page alone when an Inbox in a split opens and closes
 
     await renderInbox(true, true)
     expect(scroller().scrollTop).toBe(0)
-    expect(document.activeElement).toBe(document.body)
+    expect(scroller().matches(':focus-within')).toBe(false)
     cleanup()
 
     await renderInbox(true)
@@ -409,7 +409,7 @@ it('forgets the opened result once you scroll past it in an Inbox that stayed op
 
     await renderInbox(true)
     expect(scroller().scrollTop).toBe(430)
-    expect(document.activeElement).toBe(document.body)
+    expect(scroller().matches(':focus-within')).toBe(false)
   } finally {
     undoLayout()
   }

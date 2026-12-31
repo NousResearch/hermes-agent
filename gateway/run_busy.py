@@ -568,8 +568,8 @@ class GatewayBusySessionMixin:
             from hermes_cli.goals import GoalManager, count_active_delegations
             from gateway.run_goals import goal_round_key
             mgr = GoalManager(session_id=session_id)
-            return (mgr.is_active() and (not round_key or goal_round_key(mgr.state) == round_key)
-                    and not mgr.is_waiting() and not count_active_delegations(session_id))
+            return (not mgr.is_waiting() and mgr.is_active()
+                    and (not round_key or goal_round_key(mgr.state) == round_key) and not count_active_delegations(session_id))
         except Exception as exc:
             logger.debug("goal continuation: active-state recheck failed: %s", exc)
             return False

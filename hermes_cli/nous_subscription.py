@@ -200,9 +200,9 @@ def _local_browser_runnable(browser_cfg: dict[str, object]) -> bool:
         return False
     if str(browser_cfg.get("engine") or "auto").strip().lower() == "lightpanda":
         return True
-    from hermes_cli.browser_runtime import chromium_executable
+    from hermes_cli.browser_runtime import resolved_chromium_executable
 
-    if chromium_executable() is not None:
+    if resolved_chromium_executable() is not None:
         return True
     from browser.launcher import chromium_installs_on_first_use
 

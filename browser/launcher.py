@@ -185,15 +185,8 @@ def _chromium_missing_hint() -> str:
 
 
 def _resolve_executable() -> Optional[str]:
-    from hermes_cli.browser_runtime import chromium_executable
-    exe = chromium_executable()
-    if not exe:
-        return None
-    if os.path.isfile(exe):
-        return exe
-    from hermes_platform.resolver import locate_command
-    found = locate_command(exe).command  # a bare command name pinned in browser.executable_path
-    return found[0] if found else None
+    from hermes_cli.browser_runtime import resolved_chromium_executable
+    return resolved_chromium_executable()
 
 
 def _explicit_executable_configured(chromium_executable) -> bool:

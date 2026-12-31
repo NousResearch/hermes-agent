@@ -118,6 +118,9 @@ _install_plugin_debug_handler()
 VALID_HOOKS: set[str] = {
     # on_tool_start: non-blocking fail-open observer right after pre_tool_call/guardrails approve execution.
     "pre_tool_call", "on_tool_start", "post_tool_call", "transform_terminal_output", "transform_tool_result",
+    # pre_file_write: write_file / patch resolved their targets and are about to write. Policy hook, fail-closed.
+    # Return None / {"action": "allow"}, {"action": "block", "message"} or an approve directive.
+    "pre_file_write",
     # transform_llm_output: return a replacement string (first non-None wins) or None.
     "transform_llm_output", "pre_llm_call", "post_llm_call",
     # Streaming observers (agent.plugin_stream_hooks), off the token path; payloads are immutable
@@ -234,7 +237,8 @@ VALID_HOOKS: set[str] = {
 
 # Hooks whose directive the shell-hook response parser has no channel for. VALID_HOOKS doubles as
 # the shell-hook allow-list, so these are refused loudly instead of having output silently ignored.
-SHELL_UNSUPPORTED_HOOKS: set[str] = {"transform_api_error_classification", "pre_background_review", "llm_http_response"}
+SHELL_UNSUPPORTED_HOOKS: set[str] = {"transform_api_error_classification", "pre_background_review", "llm_http_response",
+                                    "pre_file_write"}
 
 _env_enabled = env_var_enabled  # imported by plugins/memory
 

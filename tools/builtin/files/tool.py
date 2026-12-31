@@ -29,6 +29,7 @@ from tools.builtin.files.fuzzy import fuzzy_find_and_replace
 from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
 from tools.builtin.files.binary import has_binary_extension, is_sqlite_database
 from tools.builtin.files.result_paths import ResultPaths
+from tools.builtin.files.write_policy import require_write_allowed
 from tools.skill_provenance import is_background_review
 from tools.builtin.files.operations import ShellFileOperations
 from tools.builtin.files.search import PreviewMatch
@@ -1181,6 +1182,8 @@ def write_file_tool(path: str, content: str, task_id: str = "default",
                 current_versions={_resolved: current_ver} if _resolved else None,
             )
             rewrite_hint = _whole_file_rewrite_hint(task_id, _resolved, content)
+            require_write_allowed("write_file", {"path": path, "content": content}, task_id=task_id,
+                                  session_id=session_id, file_ops=file_ops, resolved=path_to_resolved)
             result = file_ops.write_file(_resolved or path, content)
             result_dict = result.to_dict()
             if warnings:
@@ -1299,13 +1302,20 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
                     return tool_error("path required")
                 if old_string is None or new_string is None:
                     return tool_error("old_string and new_string required")
+                require_write_allowed(
+                    "patch", {"mode": shape.value, "path": path, "old_string": old_string,
+                              "new_string": new_string, "replace_all": replace_all},
+                    task_id=task_id, session_id=session_id, file_ops=file_ops, resolved=_path_to_resolved)
                 _replace_target = _path_to_resolved.get(path) or path
                 result = file_ops.patch_replace(_replace_target, old_string, new_string, replace_all)
             else:
                 if patch is None:
                     return tool_error(PATCH_SHAPE_ERROR)
-                result = file_ops.patch_v4a(
-                    _rewrite_v4a_patch_paths_for_host(patch, _path_to_resolved, _path_to_entry, file_ops, task_id))
+                _effective_patch = _rewrite_v4a_patch_paths_for_host(
+                    patch, _path_to_resolved, _path_to_entry, file_ops, task_id)
+                require_write_allowed("patch", {"mode": shape.value, "patch": patch}, task_id=task_id, session_id=session_id,
+                                      file_ops=file_ops, resolved=_path_to_resolved, entries=_path_to_entry)
+                result = file_ops.patch_v4a(_effective_patch)
 
             result_dict = result.to_dict()
             if stale_warnings:

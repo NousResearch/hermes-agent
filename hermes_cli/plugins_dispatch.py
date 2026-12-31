@@ -59,11 +59,11 @@ _HOOK_TIMEOUT_BOUNDED_HOOKS: set[str] = {
 # sequence, so a still-running callback skips that session's next command, not another session's.
 _HOOK_CALL_IDENTITY_FIELDS: dict[str, tuple[str, ...]] = {
     "pre_background_review": ("session_id",),
-    "pre_command": ("session_key",), "post_compaction": ("session_id",), "on_session_open": ("session_id",),
+    "pre_file_write": ("write_id",), "pre_command": ("session_key",), "post_compaction": ("session_id",), "on_session_open": ("session_id",),
 }
 
 # Policy hooks: timeout / still-running must fail closed (block the tool).
-_HOOK_TIMEOUT_FAIL_CLOSED_HOOKS: set[str] = {"pre_tool_call"}
+_HOOK_TIMEOUT_FAIL_CLOSED_HOOKS: set[str] = {"pre_tool_call", "pre_file_write"}
 # Documented parent-thread serialization contract — never run on a timeout worker (hooks.md).
 _HOOK_CALLER_THREAD_HOOKS: set[str] = {"subagent_stop", "llm_http_response"}
 # After a timeout, suppress the same callback this long so a hung hook cannot pile up threads.
@@ -429,8 +429,8 @@ class PluginDispatchMixin:
         """Call all callbacks for *hook_name*; return their non-``None`` results.
 
         Payloads evolve additively: ``**kwargs`` callbacks get everything, narrow signatures only
-        what they declare. Each callback is isolated. Bounded hooks and ``pre_tool_call`` run under
-        ``plugins.hook_callback_timeout`` (worker abandoned, never joined); ``pre_tool_call`` fails
+        what they declare. Each callback is isolated. Bounded hooks and policy hooks run under
+        ``plugins.hook_callback_timeout`` (worker abandoned, never joined); a policy hook fails
         closed with a block directive, others skip. ``_HOOK_CALLER_THREAD_HOOKS`` always run on the
         caller thread. ``pre_llm_call`` may return ``{"context": "..."}`` (or a str) to inject, or
         ``{"action": "block", "message": "..."}`` to end the turn before any inference request.
@@ -469,7 +469,7 @@ class PluginDispatchMixin:
                 f"{hook_name} plugin '{owner}' timed out or is still running "
                 f"(disable or fix plugin '{owner}' if tools remain blocked)"
             )
-        return _PRE_TOOL_CALL_TIMEOUT_BLOCK_MESSAGE
+        return _PRE_TOOL_CALL_TIMEOUT_BLOCK_MESSAGE.replace("pre_tool_call", hook_name)
 
     def _run_hook_callbacks(self, delivery: Delivery, failed: Optional[list] = None) -> list[Any]:
         """Collect results in registration order and report raised or timed out callbacks."""

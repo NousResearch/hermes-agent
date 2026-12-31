@@ -108,7 +108,8 @@ def _handle_process(args, **kw):
         if not session_id:
             return tool_error("session_id is required for handoff")
         from tools.process_registry_handoff import handoff_process
-        return json.dumps(handoff_process(session_id, args, kw.get("task_id")), ensure_ascii=False)
+        result = _redact_process_result(handoff_process(session_id, args, kw.get("task_id")))
+        return json.dumps(_bound_command_echo(action, result), ensure_ascii=False)
     if action in _SESSION_ACTIONS:
         if not session_id:
             return tool_error(f"session_id is required for {action}")

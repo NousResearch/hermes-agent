@@ -134,3 +134,20 @@ def test_handoff_refuses_exited_foreign_or_non_child_callers(clean_queue):
     finally:
         process_registry.kill_all(source="test")
         _unregister_subagent(sid)
+
+
+def test_handoff_result_masks_and_bounds_the_launch_command(clean_queue):
+    """``handoff`` returns early in the handler; its echoed command is redacted and bounded like the other actions."""
+    sid, secret = "sa-0-handoff02", "ghp_" + "Ab3dE6gH9jK2mN5pQ8sT" * 2
+    command = f"sleep 30 # {secret} " + "x" * 1000
+    child = _Child(parent := _Parent())
+    _register(sid, child)
+    try:
+        session = process_registry.spawn_local(command, task_id=sid, owner_task_id=sid)
+        out = json.loads(_handle_process(
+            {"action": "handoff", "session_id": session.id, "data": "watcher"}, task_id=sid))
+        assert out["status"] == "handed_off" and parent._current_task_id == session.owner_task_id
+        assert secret not in out["command"] and len(out["command"]) < len(command) / 2
+    finally:
+        _unregister_subagent(sid)
+        process_registry.kill_all(source="test")

@@ -5,7 +5,7 @@
  *
  * `[data-chat-surface]` is what `stage.css` measures for the conversation column (`chat-stage`), so
  * the dock resolves the same card width the app does; the page sets `--chat-text-scale-relative` to
- * walk the chat-text presets.
+ * walk the chat-text presets. `onTranscribeAudio` lets the mic button start a real dictation.
  */
 
 import '@/app/redesign/tokens/index.css'
@@ -61,6 +61,7 @@ function Harness() {
               gateway={null}
               onCancel={() => {}}
               onSubmit={async () => true}
+              onTranscribeAudio={async () => ''}
               sessionId="portal-composer-alignment"
               state={state}
             />

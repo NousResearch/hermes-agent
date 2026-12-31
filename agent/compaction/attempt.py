@@ -440,6 +440,12 @@ def demote_stale_tail_tools(
         if len(content) < _LEAN_TAIL_DEMOTE_MIN_CHARS or SKILL_PRUNED_MARKER_PREFIX in content or _is_summary_stub(content):
             continue
         stub = _lean_recovery_stub(msg.get("tool_name") or "", len(content), session_id if searchable else "")
+        # A demoted result spilled to disk keeps the spillover pointer; without it the recovery stub
+        # names only session_search and the model loses the file the <persisted-output> block promised.
+        from tools.results import extract_persisted_path
+
+        if (path := extract_persisted_path(content)) and path not in stub:
+            stub += f"\nFull output saved to: {path}"
         name, args = calls.get(i, ("unknown", ""))
         skill = _json_dict(args).get("name") if name == "skill_view" else None
         if isinstance(skill, str) and skill and not _result_failure_suffix(content):

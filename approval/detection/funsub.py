@@ -14,7 +14,7 @@ from approval.detection.shell_heredoc import mask_heredoc_bodies_for_shell_scan
 _OPENER = r"\$\{(?=[ \t\n|])"
 _OPENER_RE = re.compile(_OPENER)
 _TEXT_OPENER_RE = re.compile(r"\\.|" + _OPENER, re.DOTALL)  # in a heredoc body, where a quote is plain text
-_PLACEHOLDER_RE = re.compile(r"\$\{\s*[^|;&\n{}\s][^;&|\n{}]*\}")  # `${ x }` of a template: bash wants a `;` or newline
+_BRACE_WORD_RE = re.compile(r"\$\{[^\s|{}][^{}]*\}|\{[^\s{}]*\}")  # `${name}` and `{a,b}`: braces inside a word
 _LITERAL_RE = re.compile(r"\$\{(\|?)([^{}`$]*)\}")
 
 
@@ -40,11 +40,18 @@ def _outer_bodies(command: str) -> list[str]:
         script += [command[cursor:start], re.sub(r"[^\n]", " ", command[start:end])]
         cursor = end
     text = "".join(script) + command[cursor:]
-    found, resume = [], 0
-    for kind, i, _, quote in _scan_shell(text, comments=True):
-        if kind == "char" and quote != "'" and i >= resume and text[i] == "$" and _OPENER_RE.match(text, i):
-            start, resume = _body_span(text, i)
-            found.append(command[start:resume])
+    found: list[str] = []
+    at: int | None = 0
+    outer = ""  # the quote open at *at*: a body has quotes of its own, so the scan goes on after it in this one
+    while at is not None:
+        base, chunk = at - len(outer), outer + text[at:]
+        at = None
+        for kind, i, _, quote in _scan_shell(chunk, comments=True):
+            if kind == "char" and quote != "'" and chunk[i] == "$" and _OPENER_RE.match(chunk, i):
+                spans, at = _body_spans(text, base + i)
+                found += [command[first:last] for first, last in spans]
+                outer = quote or ""
+                break
     for start, end in heredocs:
         body = command[start:end]
         if not _OPENER_RE.search(body):
@@ -59,26 +66,40 @@ def _outer_bodies(command: str) -> list[str]:
         resume = 0
         for match in _TEXT_OPENER_RE.finditer(body):
             if match[0] == "${" and match.start() >= resume:
-                first, resume = _body_span(body, match.start())
-                found.append(body[first:resume])
+                spans, resume = _body_spans(body, match.start())
+                found += [body[first:last] for first, last in spans]
     return [body for body in found if body.strip()]
 
 
-def _body_span(text: str, opener: int) -> tuple[int, int]:
-    """Where the body opened at *opener* starts and ends. It ends at the first ``}`` where a command could
-    start; when a brace or comment before that one leaves room for doubt, at the last ``}`` of *text*."""
+def _body_spans(text: str, opener: int) -> tuple[list[tuple[int, int]], int]:
+    """(where the body opened at *opener* may start and end, where to look for the next one). It ends at the ``}``
+    standing where a command could start. A brace group or a ``fi }`` leaves room for doubt: then the text up to
+    the last ``}`` is a reading too, and the next opener is looked for right after this one."""
     start = opener + (3 if text.startswith("|", opener + 2) else 2)
     last = text.rfind("}", start)
-    if last < 0 or _PLACEHOLDER_RE.match(text, opener):
-        return start, start
-    at_command = True
-    for kind, i, _, quote in _scan_shell(text, start, last + 1):
-        bare = kind == "char" and quote is None
-        if bare and at_command and text[i] == "}":
-            return start, i if not re.search(r"[{}#]", text[start:i]) else last
-        if not (bare and text[i].isspace() and text[i] != "\n"):
-            at_command = bare and text[i] in ";&|\n)"
-    return start, last
+    if last < 0:
+        return [], start
+    depth, skip, at_command, doubt = 1, start, True, False
+    separated = text[start - 1] == "|"
+    for kind, i, _, quote in _scan_shell(text, start, last + 1, comments=True):
+        if i < skip or kind == "comment":
+            continue
+        char = text[i] if kind == "char" and quote is None else ""
+        if char == "$" and _OPENER_RE.match(text, i):
+            depth, skip, at_command, separated = depth + 1, i + 3, True, True
+        elif char in ("$", "{") and (word := _BRACE_WORD_RE.match(text, i)):
+            skip, at_command = word.end(), False
+        elif char == "}" and at_command:
+            depth, at_command = depth - 1, False
+            if not depth:
+                return [(start, i), (start, last + 1)][:1 + doubt], start if doubt else i
+        elif char == "}" and not separated and not doubt:
+            return [], start  # `${ x }` of a template: bash wants a `;` or newline before the brace
+        elif char and char in ";&|\n)":
+            at_command, separated = True, separated or char != ")"
+        elif not char.isspace() or not char:
+            at_command, doubt = False, doubt or char in ("{", "}")
+    return [(start, last + 1)], start
 
 
 def literal_funsub(word: str, i: int) -> tuple[str, str, int] | None:

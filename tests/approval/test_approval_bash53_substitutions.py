@@ -53,15 +53,18 @@ def test_literal_output_naming_the_command_is_read_like_dollar_paren(generated, 
 @pytest.mark.parametrize("body", [
     "if true; then {{ :; }}; fi; {c};", "for i in 1; do {{ :; }}; done; {c};", "if true; then {c}; fi", ": # ; }}\n {c};",
     ": # it's\n {c};", "cat <<E\n}}\nE\n{c};", "f() {{ :; }}; {c};", "echo ${{ {c}; }};", "echo ${{x#y}}; {c};",
+    "echo '}}'; {c};", "printf '%s' \\}}; {c};", "rm {{a,b}}; {c};", "echo '\"'; {c};",
 ])
 @pytest.mark.parametrize("command", ["reboot", "mkfs.ext4 /dev/sda1"])
 def test_body_is_read_to_its_end(body, command):
     assert any(_verdicts('echo "${ ' + body.format(c=command) + ' }"')), body
 
 
-@pytest.mark.parametrize("before", ['echo "${ x }"; ', 'echo "${ if true; then :; fi }"; ', "echo ${ date; }; "])
+@pytest.mark.parametrize("before", ['echo "${ x }"; ', 'echo "${ if true; then :; fi }"; ', "echo ${ date; }; ", 'echo ${ basename "${f}"; }; ',
+                                    "echo ${ { :; }; }; "])
 def test_command_after_a_substitution_is_still_read(before):
     assert _verdicts(before + "reboot")[0] and _verdicts(before + "mkfs.ext4 /dev/sda1")[1]
+    assert _verdicts(before + "echo ${ reboot; }")[0] and _verdicts(before + 'echo "${ mkfs.ext4 /dev/sda1; }"')[1]
 
 
 @pytest.mark.parametrize("command", [

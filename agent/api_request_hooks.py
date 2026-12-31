@@ -45,14 +45,19 @@ def hook_usage_summary(usage: CanonicalUsage, response: Any) -> dict[str, Any]:
 class ApiRequestHooksMixin:
     """Hook payload sanitising + ``api_request_error`` dispatch (see module docstring)."""
 
-    def _usage_summary_for_api_request_hook(self, response: Any) -> Optional[dict[str, Any]]:
-        """Token buckets for ``post_api_request`` plugins (no raw ``response`` object)."""
+    def _usage_summary_for_api_request_hook(
+        self, response: Any, *, write_tier: Optional[str] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Token buckets for ``post_api_request`` plugins (no raw ``response`` object). ``write_tier`` names
+        the cache writes of a response that reports no split of its own."""
         if response is None:
             return None
         raw_usage = getattr(response, "usage", None)
         if not raw_usage:
             return None
-        cu = normalize_usage(raw_usage, provider=self.provider, api_mode=self.api_mode)
+        from agent.turn_usage import with_write_tier
+
+        cu = with_write_tier(normalize_usage(raw_usage, provider=self.provider, api_mode=self.api_mode), write_tier)
         return hook_usage_summary(cu, response)
 
     @staticmethod

@@ -137,11 +137,13 @@ def _fire_post_api_request_hook(
     effective_task_id: Any, turn_id: Any,
 ) -> None:
     from agent.conversation_loop import _moa_reference_metrics_for_hook
+    from agent.prompt_cache_clock import sent_write_tier
 
     if getattr(agent, "_loop_aux_task", None):  # a plugin session fork (begin_loop_aux_attempt)
         from agent.auxiliary_hooks import end_loop_aux_attempt
         end_loop_aux_attempt(agent, response, normalized=(
-            assistant_message, finish_reason, agent._usage_summary_for_api_request_hook(response)))
+            assistant_message, finish_reason,
+            agent._usage_summary_for_api_request_hook(response, write_tier=sent_write_tier(agent))))
         return
     try:
         from hermes_cli.lifecycle import has_hook, invoke_hook as _invoke_hook
@@ -170,7 +172,7 @@ def _fire_post_api_request_hook(
                 response=agent._api_response_payload_for_hook(
                     response, assistant_message, finish_reason=finish_reason
                 ),
-                usage=agent._usage_summary_for_api_request_hook(response),
+                usage=agent._usage_summary_for_api_request_hook(response, write_tier=sent_write_tier(agent)),
                 context_length=getattr(getattr(agent, "context_compressor", None), "context_length", None),
                 assistant_message=assistant_message,
                 assistant_content_chars=len(assistant_message.content or ""),

@@ -17,6 +17,7 @@ import pytest
 
 from agent.moa_loop import _RefAccounting
 from agent.moa_trace import _slot_trace, slot_metrics
+from agent.side_question_request import _send, capture_turn
 from agent.usage_pricing import CanonicalUsage
 
 
@@ -180,3 +181,87 @@ moa:
         for client in (object(), None, SimpleNamespace(last_aggregator_slot=None),
                        SimpleNamespace(last_aggregator_slot=object())):
             assert _moa_aggregator_for_hook(SimpleNamespace(client=client)) is None
+
+
+_CLAUDE = "anthropic/claude-sonnet-4.6"
+# OpenRouter's catalog rates: a one-hour write is 2x input, a five-minute one 1.25x.
+_RATES = {"prompt": "0.000003", "completion": "0.000015", "input_cache_write": "0.00000375",
+          "input_cache_write_1h": "0.000006"}
+
+
+@pytest.mark.parametrize(("split", "ceiling", "expected"), [
+    (None, None, 0.006),  # the request asked for 1h and the reply names no tier
+    ({"ephemeral_5m_input_tokens": 1000}, None, 0.00375),  # the provider's own split wins
+    (None, "5m", 0.00375),  # so does a route that keeps no more than five minutes
+], ids=["declared-1h", "provider-split", "route-ceiling"])
+@pytest.mark.parametrize("mode", ["direct", "moa", "fork", "side"])
+def test_a_plugin_sees_cache_writes_priced_as_the_session_books_them(
+    monkeypatch, tmp_path, mode, split, ceiling, expected,
+):
+    from agent import prompt_cache_clock, usage_pricing
+    from hermes_cli import lifecycle
+    from hermes_cli.plugin_sdk.delivery import SdkCallback
+    from hermes_sdk import hooks
+    from run_agent import AIAgent
+
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    (home / "config.yaml").write_text(f"""
+prompt_caching:
+  cache_ttl: 1h
+moa:
+  default_preset: review
+  presets:
+    review:
+      enabled: false
+      aggregator:
+        provider: openrouter
+        model: {_CLAUDE}
+""", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr(usage_pricing, "fetch_model_metadata", lambda *args, **kwargs: {_CLAUDE: {"pricing": _RATES}})
+    # Only accounting sees the ceiling: the request still asks for 1h, which is what the ceiling must override.
+    monkeypatch.setattr(prompt_cache_clock, "route_ttl_ceiling", lambda *args: ceiling)
+    folds = []
+    record = prompt_cache_clock.record_cache_response
+    monkeypatch.setattr(prompt_cache_clock, "record_cache_response",
+                        lambda *args, **kwargs: folds.append(record(*args, **kwargs)) or folds[-1])
+
+    usage = {"prompt_tokens": 1000, "completion_tokens": 0, "total_tokens": 1000,
+             "prompt_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 1000}}
+    if split:
+        usage["cache_creation"] = split
+    response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="done", tool_calls=[]), finish_reason="stop")],
+        usage=usage, model=_CLAUDE)
+    events = []
+    hook = hooks.model.auxiliary.finished if mode in {"fork", "side"} else hooks.model.request.finished
+    subscriber = SdkCallback(lambda event, _session_id: events.append(event), hook)
+    monkeypatch.setattr(lifecycle, "has_hook", lambda name: name == hook.name)
+    monkeypatch.setattr(lifecycle, "invoke_hook",
+                        lambda name, **payload: subscriber(**payload) if name == hook.name else [])
+    route = {"provider": "moa", "model": "review", "base_url": "http://127.0.0.1/v1"} if mode == "moa" else {
+        "provider": "openrouter", "model": _CLAUDE, "base_url": "https://openrouter.ai/api/v1"}
+    agent = AIAgent(api_key="test-key", quiet_mode=True, skip_context_files=True, skip_memory=True,
+                    enabled_toolsets=["file"], max_iterations=1, **route)
+    if mode == "moa":
+        monkeypatch.setattr("agent.moa_loop.call_llm", lambda **kwargs: response)
+    else:
+        agent._disable_streaming = True
+        monkeypatch.setattr(agent, "_interruptible_api_call", lambda api_kwargs: response)
+
+    if mode == "fork":
+        agent._loop_aux_task = ("plugin_fork", {"plugin_id": "observer"})
+    if mode == "side":
+        agent._cached_system_prompt = "Be helpful."
+        capture = capture_turn(agent, [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}], "turn")
+        audit = SimpleNamespace(task="plugin_side_question", plugin_id="observer")
+        assert _send(agent, capture, "solve this", audit).content == "done"
+    else:
+        assert agent.run_conversation("solve this")["final_response"] == "done"
+    [event] = events
+    assert agent.session_estimated_cost_usd == pytest.approx(expected)
+    assert event.cost["amount_usd"] == pytest.approx(expected)
+    [folded] = folds  # the reply reached the cache clock once, from session accounting
+    assert folded.requested_ttl == "1h" and agent._prompt_cache_clock is folded

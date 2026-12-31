@@ -205,6 +205,19 @@ def test_plugins_can_still_ask_for_whisper_by_its_former_name(monkeypatch):
         pm.install.sync_venv(["stt-whisper"], explicit=True)
     assert sent.value.args == (["whisper"],)
 
+    # Side environments (`hermes pm environment NAME --extra ...`) and the test environment take it too.
+    from pathlib import Path
+
+    from pm import cli, testenv
+
+    root = Path(__file__).resolve().parents[2]
+
+    assert cli._extra_requirements(root, ["stt-whisper"]) == cli._extra_requirements(root, ["whisper"])
+    built = []
+    monkeypatch.setattr("pm.ensure_project_environment", lambda *_a, extras, **_kw: built.append(extras))
+    testenv.ensure_testenv(root, ["stt-whisper"])
+    assert built == [["whisper"]]
+
 
 def test_faster_whisper_carriers_pin_av_below_pyav19():
     """faster-whisper 1.2.1 passes ``metadata_errors`` to ``av.open()``, a kwarg

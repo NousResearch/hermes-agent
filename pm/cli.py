@@ -976,6 +976,8 @@ def _extra_requirements(project: Path, extras: list[str]) -> list[str]:
     import re
     import tomllib
 
+    from pm.extras import current_name
+
     declared = tomllib.loads((project / "pyproject.toml").read_text(encoding="utf-8"))
     name = declared["project"]["name"]
     table = declared["project"].get("optional-dependencies", {})
@@ -983,6 +985,7 @@ def _extra_requirements(project: Path, extras: list[str]) -> list[str]:
     pending, seen = list(extras), set()
     while pending:
         extra = pending.pop()
+        extra = extra if extra in table else current_name(extra)
         if extra in seen:
             continue
         if extra not in table:

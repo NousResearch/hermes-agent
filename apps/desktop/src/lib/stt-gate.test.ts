@@ -2,11 +2,18 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { hermesApiAs } from '@/api/client'
 
-import { assertOwnerSttEnabled } from './stt-gate'
+import { assertOwnerSttEnabled, STT_GATE_TIMEOUT_MS } from './stt-gate'
 
 vi.mock('@/api/client', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   hermesApiAs: vi.fn()
+}))
+
+const host = vi.hoisted(() => ({ browser: false }))
+
+vi.mock('@/lib/platform', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  isBrowserHostedDesktop: () => host.browser
 }))
 
 const copy = { sttCheckFailed: 'could not check', sttDisabled: 'off' }
@@ -21,6 +28,7 @@ const answerAfter = (ms: number, enabled: boolean) =>
 beforeEach(() => vi.useFakeTimers())
 
 afterEach(() => {
+  host.browser = false
   vi.useRealTimers()
   vi.clearAllMocks()
 })
@@ -36,4 +44,12 @@ it('a slow connection that answers decides the take: on goes through, off refuse
   const off = expect(assertOwnerSttEnabled(sshAgent, copy)).rejects.toThrow(copy.sttDisabled)
   await vi.advanceTimersByTimeAsync(5_000)
   await off
+})
+
+// A browser's request timer covers reaching the gateway too, so a shorter one would cut the wait short.
+it('the Webapp request may take the whole wait', async () => {
+  host.browser = true
+  vi.mocked(hermesApiAs).mockResolvedValueOnce({ stt: { enabled: true } } as never)
+  await assertOwnerSttEnabled(sshAgent, copy)
+  expect(vi.mocked(hermesApiAs)).toHaveBeenCalledWith(sshAgent, expect.objectContaining({ timeoutMs: STT_GATE_TIMEOUT_MS }))
 })

@@ -133,8 +133,10 @@ for (const mode of ['advanced', 'simple']) {
   })
 }
 
-test('a second press at the same spot never reaches the tab beside a plugin tab', async () => {
+test('a second press at the same spot on a plugin tab keeps it and closes no tab', async () => {
   for (const [width, front] of [
+    // Cut off at 1100: the first press scrolls it into view.
+    [1100, FRONT],
     [1160, FRONT],
     [1180, FRONT],
     [1160, 'session-tile:chat-2'],
@@ -147,8 +149,7 @@ test('a second press at the same spot never reaches the tab beside a plugin tab'
     const end = Math.min(box.x + box.width, strip.x + strip.width)
     const ids = Object.keys(await widths(page))
 
-    // Cut off, it would scroll into view when picked: another matter.
-    expect(end - start, `the whole plugin tab shows at ${width}`).toBeCloseTo(box.width, 0)
+    expect(end - start, `the plugin tab shows at ${width}`).toBeGreaterThan(12)
     await page.mouse.dblclick((start + end) / 2, box.y + box.height / 2, { delay: 60 })
     await settle(page)
 

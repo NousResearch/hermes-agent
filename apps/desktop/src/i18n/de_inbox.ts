@@ -25,5 +25,6 @@ export const deInbox: InboxCopy = {
   markReadFailed: 'Ergebnis konnte nicht als gelesen markiert werden',
   markAllReadFailed: 'Es konnten nicht alle Ergebnisse als gelesen markiert werden',
   newResultsTitle: (count: number) => `${count} neue Ergebnisse geplanter Jobs`,
-  newResultsBody: 'Öffne den Posteingang, um sie zu lesen.'
+  newResultsBody: 'Öffne den Posteingang, um sie zu lesen.',
+  resultGone: 'Dieses Ergebnis ist nicht mehr im Posteingang.'
 }

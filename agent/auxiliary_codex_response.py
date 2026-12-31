@@ -30,9 +30,13 @@ def _parse_codex_final_response(
     )
     # Aux has no continuation to re-elicit a leaked tool call, so tool-call-shaped text stays content
     # and goes through the normalizer's own phase/completion gates (no clear, no WARNING).
-    message, finish_reason = _normalize_codex_response(
-        normalized_final, issuer_kind=issuer_kind, issuer_model=issuer_model, recover_leaked_tool_call=False,
-    )
+    try:
+        message, finish_reason = _normalize_codex_response(
+            normalized_final, issuer_kind=issuer_kind, issuer_model=issuer_model, recover_leaked_tool_call=False,
+        )
+    except RuntimeError as exc:  # a failed reply: masking finds the key it may repeat in the request
+        exc.request = getattr(final, "request", None)  # ty: ignore[unresolved-attribute]
+        raise
     # Aux consumers speak Chat Completions: "length" activates their existing
     # partial-summary rejection/fallback, whereas Codex's "incomplete" does not.
     # Any provider-incomplete response (token cap or content_filter) is a partial no aux consumer

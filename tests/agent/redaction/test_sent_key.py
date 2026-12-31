@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -41,7 +42,7 @@ class _Refusing(BaseHTTPRequestHandler):
         if self.server.stream:
             body = self.server.stream.replace("MESSAGE", message).encode()
         self.send_response(200 if self.server.stream else self.server.status)
-        self.send_header("Content-Type", "text/event-stream" if self.server.stream else "application/json")
+        self.send_header("Content-Type", "text/event-stream" if self.server.stream and not self.server.stream.startswith("{") else "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -76,11 +77,11 @@ def home(tmp_path, monkeypatch):
     handler.close()
 
 
-def _agent(server, api_mode="chat_completions"):
+def _agent(server, api_mode="chat_completions", api_key=KEY):
     from run_agent import AIAgent
 
     return AIAgent(
-        api_key=KEY, base_url=f"http://127.0.0.1:{server.server_address[1]}/v1", provider="custom", model="m",
+        api_key=api_key, base_url=f"http://127.0.0.1:{server.server_address[1]}/v1", provider="custom", model="m",
         api_mode=api_mode, max_iterations=2, enabled_toolsets=[], verbose_logging=True, skip_context_files=True,
         skip_memory=True, platform="cli",
     )
@@ -107,8 +108,8 @@ def test_a_refused_turn_leaves_the_key_nowhere(endpoint, home, capfd, status, ap
     _assert_the_key_is_nowhere(home, console, result)
 
 
-def _assert_the_key_is_nowhere(home, console, result):
-    assert "bad key *** (***)" in (home / "turn.log").read_text(encoding="utf-8")
+def _assert_the_key_is_nowhere(home, console, result, *, logged=True):
+    assert ("bad key *** (***)" in (home / "turn.log").read_text(encoding="utf-8")) is logged
     saved = {str(p.relative_to(home)): p.read_bytes().decode("utf-8", "replace") for p in home.rglob("*") if p.is_file()}
     assert [name for name, text in {**saved, "console": console, "result": repr(result)}.items() if TAIL in text] == []
 
@@ -139,6 +140,45 @@ def test_a_turn_refused_inside_its_stream_leaves_the_key_nowhere(endpoint, home,
     if "finish_reason" in stream:  # that text came as the answer, and was shown before the refusal
         assert TAIL in result.pop("answer_text")
     _assert_the_key_is_nowhere(home, "".join(capfd.readouterr()), result)
+
+
+@pytest.mark.parametrize("api_mode, reply", [
+    ("codex_responses", "event: response.failed\ndata: " + json.dumps({"type": "response.failed", "response": _FAILED}) + "\n\n"),
+    ("chat_completions", '{"error": {"message": "MESSAGE", "code": 400}}'),
+], ids=["failed response", "reply without choices"])
+def test_a_reply_that_repeats_a_key_set_in_extra_headers_leaves_it_nowhere(endpoint, home, capfd, api_mode, reply):
+    """No exception carries the request here, and the key that was sent is not ``agent.api_key``."""
+    url = f"http://127.0.0.1:{endpoint.server_address[1]}/v1"
+    (home / "config.yaml").write_text(json.dumps({"custom_providers": [
+        {"name": "proxied", "base_url": url, "extra_headers": {"Authorization": f"Bearer {KEY}"}}]}), encoding="utf-8")
+    endpoint.stream = reply
+    agent = _agent(endpoint, api_mode, api_key="another-key-1234")
+    agent._disable_streaming = reply.startswith("{")
+    result = agent.run_conversation("hello", conversation_history=[], task_id="t")
+    assert result["failed"] is True
+    console = "".join(capfd.readouterr())
+    assert "Provider message: " in console and "bad key *** (***)" in console
+    (home / "config.yaml").unlink()  # the key belongs in there, and in the copies Hermes keeps of it
+    shutil.rmtree(home / "backups" / "config", ignore_errors=True)
+    _assert_the_key_is_nowhere(home, console, result, logged=api_mode == "codex_responses")
+
+
+@pytest.mark.parametrize("field", ["default_headers", "default_query"])
+def test_a_credential_config_adds_to_every_request_is_masked_without_the_request(field):
+    agent = SimpleNamespace(api_key="another-key-1234", _client_kwargs={field: {"X-Custom-Key": KEY, "api-version": "2025-04-15"}})
+    assert without_sent_key(agent, f"bad key {KEY} another-key-1234 2025-04-15") == "bad key *** *** 2025-04-15"
+
+
+def test_a_failed_auxiliary_reply_is_logged_and_remembered_without_the_key(endpoint, home):
+    from agent.auxiliary_client import CodexAuxiliaryClient
+    from agent.compaction.summary import _short_error_text
+
+    endpoint.stream = "event: response.failed\ndata: " + json.dumps({"type": "response.failed", "response": _FAILED}) + "\n\n"
+    client = openai.OpenAI(api_key=KEY, base_url=f"http://127.0.0.1:{endpoint.server_address[1]}/v1", max_retries=0)
+    with pytest.raises(RuntimeError) as failed:
+        CodexAuxiliaryClient(client, "m").chat.completions.create(model="m", messages=[{"role": "user", "content": "hello"}])
+    assert "bad key *** (***)" in _short_error_text(failed.value)
+    _assert_the_key_is_nowhere(home, "", None)
 
 
 def test_a_turn_stopped_while_the_error_is_handled_does_not_show_the_key(endpoint, home, monkeypatch):

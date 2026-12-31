@@ -1096,7 +1096,7 @@ class _CodexResponseAssembler:
     saw_answer_item_added = False
     # Live consumption only: Relay's finalizer replays the same frames and must not raise again.
     abort_degenerate_args = False
-    stream_response: Callable[[], Any]
+    stream_response: Callable[[], Any]  # the HTTP response being read; its request goes along with a failure
     on_reasoning_started: Callable | None = None
 
     def __init__(self, *, model, on_text_delta, on_reasoning_delta, on_commentary_message, on_first_delta):
@@ -1391,7 +1391,8 @@ class _CodexResponseAssembler:
             output=output, output_text="".join(self.text_deltas), usage=self.terminal_usage, status=self.terminal_status,
             id=self.terminal_response_id, model=self.model, incomplete_details=self.terminal_incomplete_details,
             error=self.terminal_error, service_tier=self.terminal_service_tier,
-            cut_answer=cut_answer, cut_text=cut_text, saw_terminal=self.saw_terminal)
+            cut_answer=cut_answer, cut_text=cut_text, saw_terminal=self.saw_terminal,
+            request=request_of(self.stream_response()) if self.terminal_error else None)
 
 
 def _consume_codex_event_stream(

@@ -14,7 +14,7 @@ from typing import Any, Dict, Optional
 
 from agent.redact import redact_sensitive_text
 from agent.redaction.cut import hidden_head, hidden_strings
-from agent.redaction.sent_key import hide_sent_keys
+from agent.redaction.sent_key import configured_credentials, hide_sent_keys
 from agent.retry_utils import _status_of, unwrap_error_list
 
 logger = logging.getLogger("run_agent")
@@ -53,9 +53,10 @@ class ReportedCauseError(RuntimeError):
 
 
 def without_sent_key(agent: Any, text: str, error: Optional[BaseException] = None, limit: int = sys.maxsize) -> str:
-    """The first *limit* characters of *text*, provider wording to show or keep, without the key *agent* or
-    *error*'s request was sent with. ``_summarize_api_error`` does this for its one-liner."""
-    return hidden_head(text, limit, hide_sent_keys(redact_sensitive_text, error, getattr(agent, "api_key", None)))
+    """The first *limit* characters of *text*, provider wording to show or keep, without the credentials *agent*
+    or *error*'s request was sent with. ``_summarize_api_error`` does this for its one-liner."""
+    return hidden_head(text, limit, hide_sent_keys(
+        redact_sensitive_text, error, getattr(agent, "api_key", None), *configured_credentials(agent)))
 
 
 def error_debug_info(agent: Any, error: Exception) -> dict[str, Any]:

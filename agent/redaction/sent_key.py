@@ -39,6 +39,16 @@ def _credentials(request: Any) -> list[Any]:
     return values
 
 
+def configured_credentials(agent: Any) -> list[Any]:
+    """The credentials config adds to every request of *agent* (``extra_headers``, a query in the endpoint's URL). A
+    reply that reports the failure itself carries no request, and such a header can replace ``agent.api_key``."""
+    values: list[Any] = []
+    for field in ("default_headers", "default_query"):
+        with suppress(Exception):  # no client settings, or a stand-in agent
+            values += [value for name, value in agent._client_kwargs[field].items() if _CREDENTIAL_NAME_RE.fullmatch(name)]
+    return values
+
+
 def _sent_values(error: Any) -> list[Any]:
     """The credentials of every request *error* (or a response) or an exception it was raised from carries."""
     values: list[Any] = []
@@ -53,10 +63,10 @@ def _sent_values(error: Any) -> list[Any]:
     return values
 
 
-def sent_keys(error: Optional[BaseException], api_key: Any = None) -> list[str]:
-    """The credentials *error*'s request was sent with, and *api_key* when it is a string; longest first."""
+def sent_keys(error: Optional[BaseException], *known: Any) -> list[str]:
+    """The credentials *error*'s request was sent with, and those of *known* that are strings; longest first."""
     values = _sent_values(error)
-    keys = {_SCHEME_RE.sub("", value.strip(), count=1) for value in (*values, api_key) if isinstance(value, str)}
+    keys = {_SCHEME_RE.sub("", value.strip(), count=1) for value in (*values, *known) if isinstance(value, str)}
     return sorted((key for key in keys if len(key) >= _MIN_CHARS and not _WORDS_RE.fullmatch(key)),
                   key=len, reverse=True)
 
@@ -68,12 +78,12 @@ def spelled(key: str) -> "re.Pattern[str]":
         for char in key))
 
 
-def hide_sent_keys(hide: Callable[[str], str], error: Optional[BaseException], api_key: Any = None) -> Callable[[str], str]:
-    """*hide* that also masks the credentials *error*'s request was sent with, whatever ``security.redact_secrets``
+def hide_sent_keys(hide: Callable[[str], str], error: Optional[BaseException], *known: Any) -> Callable[[str], str]:
+    """*hide* that also masks *known* and the credentials *error*'s request was sent with, whatever ``security.redact_secrets``
     says. They go first: a shape rule that masks part of a key would leave the rest unrecognised. A key *hide*
     knows keeps the short form it gives it, which tells the user which of their keys was refused."""
     masks = []
-    for key in sent_keys(error, api_key):
+    for key in sent_keys(error, *known):
         shown = hide(key)
         # Only the short form of the whole key: a rule that knows part of it (``name=value``) leaves the rest readable.
         previewed = len(key) >= _MIN_PREVIEWED_CHARS and shown == f"{key[:6]}...{key[-4:]}"

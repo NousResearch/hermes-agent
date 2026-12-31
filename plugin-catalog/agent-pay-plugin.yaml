@@ -1,12 +1,12 @@
 name: agent-pay-plugin
 repo: https://github.com/clinkpay/agent-pay-plugin
-sha: 791473746c733906846ef537bd8c9af3234e0131
+sha: 40f51134c453a5ac24da0983b8bec9d807cc053b
 description: "Clink is the Agentic Commerce Layer for AI agents. Connect Hermes to Clink's remote Streamable HTTP MCP server (https://api.clink.ai/mcp) to discover products, check orders, create virtual payment cards with user-controlled spending limits, and complete purchases using Visa Intelligent Commerce and Mastercard Agent Pay — safely and without exposing raw card credentials; bundles the pinned clink-payment skill. plugin.json marks the clink server untrusted, so by default Hermes asks before write-capable calls, including purchases, and refuses them in unattended runs. Disclosure — network calls go to the Clink API; connecting your Clink account gives its remote server read/write access to wallet, order, payment and refund data; connecting does not change the untrusted tier. It can spend money only within your explicit purchase authorizations and pre-approved spending limits; Hermes asks before write-capable calls unless you remembered an approval or turned approvals off."
 maintainer: Clink
 tier: community
 category: tools
 title: Clink
-version: "1.0.6"
+version: "1.0.7"
 requires_hermes: ">=1.0.0"
 capabilities:
   provides_tools: []

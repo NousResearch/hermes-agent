@@ -127,10 +127,19 @@ beforeEach(async () => {
         return () => undefined
       }
     },
-    getBootProgress: async () => ({ error: null, message: '', phase: 'init', progress: 0, running: true, timestamp: 0 }),
+    getBootProgress: async () => ({
+      error: null,
+      message: '',
+      phase: 'init',
+      progress: 0,
+      running: true,
+      timestamp: 0
+    }),
     getConnection: async () => ownSocket,
     getConnectionFor: async ({ connectionId }: { connectionId: string }) =>
-      connectionId === 'team' ? { ...ownSocket, authMode: 'oauth', baseUrl: url, connectionId, mode: 'remote' } : ownSocket,
+      connectionId === 'team'
+        ? { ...ownSocket, authMode: 'oauth', baseUrl: url, connectionId, mode: 'remote' }
+        : ownSocket,
     getGatewayWsUrl: async () => ownSocket.wsUrl,
     getGatewayWsUrlFor: async ({ connectionId }: { connectionId: string }) => {
       if (connectionId !== 'team') {
@@ -203,20 +212,23 @@ it.each([
   ['cancelled', url, { cancelled: true, connected: false, ok: false }],
   ['failed', url, { connected: false, error: 'denied', ok: false }],
   ['for another address', 'https://other.example', null]
-])('a sign-in that was %s leaves the parked chat alone, and so does an ordinary save', async (_name, address, result) => {
-  if (result) {
-    login.mockResolvedValue(result)
+])(
+  'a sign-in that was %s leaves the parked chat alone, and so does an ordinary save',
+  async (_name, address, result) => {
+    if (result) {
+      login.mockResolvedValue(result)
+    }
+
+    await signInThroughMachines(address)
+    act(() => broadcast({ connectionId: 'team', reason: 'saved' }))
+    await settle()
+
+    expect(login).toHaveBeenCalledTimes(1)
+    expect(dials).not.toHaveBeenCalled()
+    expect(resumeSession).not.toHaveBeenCalled()
+    expect($historySignIn.get()).not.toBeNull()
   }
-
-  await signInThroughMachines(address)
-  act(() => broadcast({ connectionId: 'team', reason: 'saved' }))
-  await settle()
-
-  expect(login).toHaveBeenCalledTimes(1)
-  expect(dials).not.toHaveBeenCalled()
-  expect(resumeSession).not.toHaveBeenCalled()
-  expect($historySignIn.get()).not.toBeNull()
-})
+)
 
 it('the prompt does not outlive a reconnect of its machine, whatever caused it', async () => {
   // A history read alone was refused, so no socket ever marked the machine.

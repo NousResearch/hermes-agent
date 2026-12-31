@@ -21,7 +21,8 @@ import { dropProfileKeyedFamilies } from './profile-keyed-families'
 import { $connection, $sessions } from './session'
 
 const KEY = 'hermes.desktop.browserRecents.'
-const stored = (profile = 'default') => JSON.parse(window.localStorage.getItem(KEY + encodeURIComponent(profile)) ?? '[]') as RecentPage[]
+const stored = (profile = 'default') =>
+  JSON.parse(window.localStorage.getItem(KEY + encodeURIComponent(profile)) ?? '[]') as RecentPage[]
 const urls = (profile?: string) => stored(profile).map(page => page.url)
 
 beforeEach(() => {
@@ -150,7 +151,10 @@ describe('recent pages', () => {
 
   it('keeps a page another window added since this one last read', () => {
     recordRecentPage('default', 'https://a.test/')
-    window.localStorage.setItem(KEY + 'default', JSON.stringify([...stored(), { at: 1, title: '', url: 'https://b.test/', visits: 1 }]))
+    window.localStorage.setItem(
+      KEY + 'default',
+      JSON.stringify([...stored(), { at: 1, title: '', url: 'https://b.test/', visits: 1 }])
+    )
     recordRecentPage('default', 'https://c.test/')
 
     expect(urls().sort()).toEqual(['https://a.test/', 'https://b.test/', 'https://c.test/'])

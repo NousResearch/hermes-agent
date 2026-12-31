@@ -121,7 +121,8 @@ describe('what the user is looking at', () => {
   it('reports text a component draws as on screen, and as selected, by what the page text tells of it', () => {
     layOut('<p data-y="0">Shop</p><x-box></x-box>')
     const root = document.querySelector('x-box')!.attachShadow({ mode: 'open' })
-    root.innerHTML = '<p data-y="-900">Above it</p><p data-y="40" id="t">Terms of the offer</p><p data-y="60" data-secret>s3cret words here</p>'
+    root.innerHTML =
+      '<p data-y="-900">Above it</p><p data-y="40" id="t">Terms of the offer</p><p data-y="60" data-secret>s3cret words here</p>'
     const range = document.createRange()
     range.selectNodeContents(root.getElementById('t')!)
     const selection = { getRangeAt: () => range, isCollapsed: false, rangeCount: 1 }

@@ -31,6 +31,7 @@ from rich.progress import BarColumn, MofNCompleteColumn, Progress, SpinnerColumn
 
 from agent.compaction.persistence.store import checkpoint_required_from_config
 from agent.trajectory import redact_trajectory_value
+from approval.batch_run import batch_run
 from tools.schemas import get_all_tool_names
 from run_agent import AIAgent
 from toolset_distributions import (
@@ -232,6 +233,7 @@ def _prepare_container_image(
     return None
 
 
+@batch_run()
 def _process_single_prompt(
     prompt_index: int,
     prompt_data: dict[str, Any],

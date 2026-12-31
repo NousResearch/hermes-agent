@@ -33,6 +33,7 @@ from hermes_cli.config_worker_save import ABSENT as _ABSENT
 from hermes_cli.config_strict_read import require_readable_strict_config
 from approval import context as approval_context, preapproved
 from approval.allowlist_file import allowlist_of, roll_back_allowlist
+from approval.batch_run import in_batch_run
 from approval.boundary import card_boundary
 from approval.context import (
     _get_session_platform, _is_cron_approval_context,
@@ -57,7 +58,11 @@ from approval.policy_breaker import policy_denial
 from approval.provenance import allowlisted_result, nearest_saved_rule, preapproved_result, prompt_reason
 from approval.prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
 from approval.smart import _smart_verdict
+from approval.unattended import (
+    _BATCH_CTX, _CRON_CTX, _HERMES_LAUNCHED_SINGLE_QUERY_CTX, _SINGLE_QUERY_CTX, _Unattended,
+)
 from gateway.session_finite import hermes_launched_turn, unattended_turn
+from terminal_backends.terminal_scope import terminal_env
 
 logger = logging.getLogger(__name__)
 
@@ -971,51 +976,6 @@ def _pending_result(spec, session_key: str, *, command: str, description: str,
 
 # --- Unattended contexts (nobody present to answer a prompt) --------------------------------------------------------
 
-@dataclass(frozen=True)
-class _Unattended:
-    """One non-interactive context and the text every gate uses to explain it."""
-    name: str       # "single_query" | "cron" | "unattended"
-    cfg_key: str    # approvals.<cfg_key>: approve|deny
-    clause: str     # "why nobody can approve" (lower-case sentence fragment)
-    scope: str      # "in cron jobs" — completes "To allow ... {scope}"
-    trust: str      # execute_code: "approve only if {trust}"
-    # A person typed this turn's request and only cannot answer a prompt (-q). Hermes itself started
-    # every other context's turn (cron, an unattended platform, a wake), so only those refuse a remote
-    # repository write the person never asked for.
-    person_asked: bool = False
-
-    def mode(self) -> str:
-        # Looked up on the defining module at call time so tests patching the getters keep working.
-        return getattr(approval_context, f"_get_{self.name}_approval_mode")()
-
-    def block_message(self, subject: str, *, noun: str, advice: str) -> str:
-        return (f"BLOCKED: {subject} but {self.clause}. {advice} To allow {noun} {self.scope}, set "
-                f"approvals.{self.cfg_key}: approve in config.yaml.")
-
-    @property
-    def exec_tail(self) -> str:
-        return (f"{self.clause[0].upper()}{self.clause[1:]}. Use normal tools "
-                f"instead, or set approvals.{self.cfg_key}: approve only if {self.trust}.")
-
-
-_SINGLE_QUERY_CTX = _Unattended(
-    "single_query", "single_query_mode",
-    "single-query mode (-q) runs without a user present to approve it",
-    "in single-query mode", "this single-query run is intentionally trusted", person_asked=True,
-)
-# A person asked only when no Hermes turn launched the request: a `chat -q` a Kanban wake,
-# background process or delegate ran, or a Kanban worker, is that turn's request, not theirs.
-_HERMES_LAUNCHED_SINGLE_QUERY_CTX = _Unattended(
-    "single_query", "single_query_mode",
-    "this one-shot run (-q or -z) was started by a Hermes turn, not by a user present to approve it",
-    "in single-query mode", "this single-query run is intentionally trusted",
-)
-_CRON_CTX = _Unattended(
-    "cron", "cron_mode", "cron jobs run without a user present to approve it",
-    "in cron jobs", "this cron profile is intentionally trusted",
-)
-
-
 def _unattended_contexts() -> list[_Unattended]:
     """Active unattended contexts. Single-query is first (``hermes chat -q`` exports
     HERMES_INTERACTIVE=1 but nobody answers); cron beats a platform marker because cron
@@ -1025,6 +985,8 @@ def _unattended_contexts() -> list[_Unattended]:
     if _is_single_query_approval_context():
         contexts.append(_HERMES_LAUNCHED_SINGLE_QUERY_CTX if approval_context._is_hermes_launched_single_query()
                         else _SINGLE_QUERY_CTX)
+    if in_batch_run():
+        contexts.append(_BATCH_CTX)
     if _is_cron_approval_context():
         contexts.append(_CRON_CTX)
     elif _is_unattended_platform_approval_context():
@@ -1556,9 +1518,9 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
 def _presence(approval_callback=None) -> tuple:
     """``(approval_callback, is_cli, is_gateway, is_ask)`` for the current context.
 
-    Single-query ``-q`` and cron clear the presence trio: ``hermes chat -q`` exports
+    Single-query ``-q``, batch runs and cron clear the presence trio: ``hermes chat -q`` exports
     HERMES_INTERACTIVE=1 for sudo prompts, and a gateway sets HERMES_EXEC_ASK=1 at startup and
-    passes its environ to every external cron worker (#110932) — in neither can a human answer
+    passes its environ to every external cron worker (#110932) — in none of them can a human answer
     the card, so the gate must resolve from ``approvals.<ctx>_mode`` instead of parking on a
     pending approval. Unattended *platforms* keep ``is_ask`` only while a client on the session
     could actually answer: ``/v1/runs`` and streaming chat completions bridge an approval
@@ -1571,7 +1533,8 @@ def _presence(approval_callback=None) -> tuple:
     approval_callback = _resolve_cli_approval_callback(approval_callback)
     is_cli, is_gateway = _is_interactive_cli(), _is_gateway_approval_context()
     is_ask = env_var_enabled("HERMES_EXEC_ASK")
-    if _is_single_query_approval_context() or _is_cron_approval_context() or _is_unattended_turn_approval_context():
+    if (_is_single_query_approval_context() or in_batch_run() or _is_cron_approval_context()
+            or _is_unattended_turn_approval_context()):
         is_cli = is_gateway = is_ask = False
     elif is_ask and _is_unattended_platform_approval_context() \
             and (_gateway_notify_cb(get_current_session_key()) is None
@@ -1594,6 +1557,7 @@ def _run_approval_gate(
     subject: str = "", noun: str = "flagged actions",
     advice: str = "Find an alternative approach that avoids this action.",
     cron_deny_message: str = "", single_query_deny_message: str = "", unattended_deny_message: str = "",
+    batch_deny_message: str = "",
     autoapprove_log_prefix: str, fail_closed_when_no_human: bool = False, no_human_block_message: str = "",
     pattern_keys: list[str] | None = None, require_human: bool = False, effect=None, once_only=False, preview=None,
 ) -> dict:
@@ -1636,7 +1600,7 @@ def _run_approval_gate(
         # Any deny blocks, including one listed after an approve (#156677).
         deny_messages = {
             "single_query": single_query_deny_message, "cron": cron_deny_message,
-            "unattended": unattended_deny_message,
+            "unattended": unattended_deny_message, "batch": batch_deny_message,
         }
         contexts, denial = _unattended_scan()
         if denial is not None:
@@ -1785,6 +1749,7 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
         subject=subject,
         single_query_deny_message=plugin_deny(_SINGLE_QUERY_CTX.clause),
         cron_deny_message=plugin_deny(_CRON_CTX.clause),
+        batch_deny_message=plugin_deny(_BATCH_CTX.clause),
         unattended_deny_message=plugin_deny(_unattended_clause()),
         autoapprove_log_prefix=f"plugin-escalated tool call '{tool_name}' in non-interactive non-gateway context",
         no_human_block_message=(f"BLOCKED: {subject} but no interactive user or gateway is present "
@@ -1947,8 +1912,11 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
     # whose ask bridge _presence kept is not consulted: a client on this session (/v1/runs)
     # can answer the card, so it is asked, as the terminal guards do, instead of deciding
     # from unattended_mode.
+    # batch_mode is about runs whose commands reach this host: a container-backed batch run keeps its browser.
+    batch_browser = in_batch_run() and tool == "browser_exec" and _should_skip_container_guards(terminal_env("TERMINAL_ENV", "local"))
     contexts, denial = _unattended_scan(
-        [ctx for ctx in _unattended_contexts() if not (ctx.name == "unattended" and is_ask)])
+        [ctx for ctx in _unattended_contexts()
+         if not (ctx.name == "unattended" and is_ask) and not (ctx is _BATCH_CTX and batch_browser)])
     if denial is not None:
         return _denied(
             **policy_denial(f"BLOCKED: {tool} runs arbitrary local Python (including "

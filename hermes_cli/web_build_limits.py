@@ -12,8 +12,9 @@ one build can never monopolize a small host, and a heap ceiling sized from the
 container/cgroup limit (75% of it, same shape as the TUI launcher's sizing) so a
 constrained container gets a graceful V8 allocation failure instead of a silent
 cgroup OOM kill. A host with no cgroup limit (a plain VPS) sizes it from
-``MemAvailable`` instead (60% of it), so a 4 GB box never hands V8 a ceiling
-above its own RAM; without either reading the ceiling stays at the maximum.
+``MemAvailable`` instead (60% of it). That lowers the OOM risk but does not remove
+it: the floor can exceed what is available, and native allocations are not capped.
+Without either reading the ceiling stays at the maximum.
 
 User overrides always win: an explicit ``NODE_OPTIONS`` ``--max-old-space-size`` or
 ``RAYON_NUM_THREADS`` in the environment is left untouched, and

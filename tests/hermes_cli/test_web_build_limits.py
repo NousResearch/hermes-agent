@@ -134,8 +134,8 @@ class TestBuildSourceWebPropagatesLimits:
 
         source_build.build_source_web(tmp_path, env={"PATH": "/bin"})
 
-        heap_mb = _heap_mb(captured["env"]["NODE_OPTIONS"])
-        assert _MIN_WEB_BUILD_HEAP_MB <= heap_mb < _SMALL_VPS_AVAILABLE_MB
+        # 60% of the 2048 MB available, rounded down.
+        assert _heap_mb(captured["env"]["NODE_OPTIONS"]) == 1228
 
 
 class TestUncontainedHostHeapBounds:

@@ -293,6 +293,12 @@ def _setup_beat(turn, agent, payload):
     return result
 
 
+def _stopped(agent) -> bool:
+    """The turn was stopped, or the caller was: a worker asks through its chat's callbacks on its own thread."""
+    from tools.context import is_interrupted
+    return bool(getattr(agent, "_interrupt_requested", False)) or is_interrupted()
+
+
 def _ask(turn, agent, method, params, timeout):
     """One ``ValueResult`` server request to the session's attached viewers; "" when none answered."""
     return _ask_window(turn, agent, method, params, timeout)[0]
@@ -308,7 +314,7 @@ def _ask_window(turn, agent, method, params, timeout) -> tuple[str, bool]:
     # Automatic window requests (reads, a preview click, the tour) are not handed to a reconnecting
     # viewer again: a second delivery would repeat the action.
     return ask_window(live.event_stream, session_id, method, dict(params), timeout=timeout,
-                      cancelled=lambda: bool(getattr(agent, "_interrupt_requested", False)))
+                      cancelled=lambda: _stopped(agent))
 
 
 def _publish_page(turn, agent, event, payload):
@@ -362,7 +368,7 @@ def _preview_action(turn, agent, payload, room=None) -> str:
     with _lock:
         if answer:
             bridge["state"] = "answered"
-        elif bridge.get("state") != "answered" and not getattr(agent, "_interrupt_requested", False):
+        elif bridge.get("state") != "answered" and not _stopped(agent):
             bridge["state"] = "unanswered"
             bridge["retry_at"] = time.monotonic() + _PREVIEW_ACTION_REPROBE_COOLDOWN_S
     return answer or _PREVIEW_ACTION_BRIDGE_UNAVAILABLE

@@ -1106,7 +1106,7 @@ class ClientInfo:
 
 @dataclass(frozen=True, slots=True)
 class ClientPresence:
-    """One client connection showing the calling session. Reported by the client, not verified."""
+    """One live client connection. Reported by the client, not verified."""
 
     name: str | None = None
     kind: str | None = None
@@ -1129,6 +1129,7 @@ class _CallFacts(Protocol):
     def turn_origin(self) -> str | None: ...
     def turn_client(self) -> ClientInfo | None: ...
     def viewers(self) -> tuple[ClientPresence, ...]: ...
+    def active_clients(self) -> tuple[ClientPresence, ...]: ...
     def webhook_delivery_platforms(self) -> tuple[str, ...] | None: ...
     def in_delegated_child(self, include_subprocesses: bool) -> bool: ...
     def kanban_task_id(self) -> str | None: ...
@@ -1153,6 +1154,9 @@ class _NoFacts:
         return None
 
     def viewers(self) -> tuple[ClientPresence, ...]:
+        return ()
+
+    def active_clients(self) -> tuple[ClientPresence, ...]:
         return ()
 
     def webhook_delivery_platforms(self) -> tuple[str, ...] | None:
@@ -1399,6 +1403,19 @@ class SessionService:
     def viewers(self) -> tuple[ClientPresence, ...]:
         """Clients showing this session now, one per connection. Empty in a delegated child."""
         return self._facts.viewers()
+
+    @property
+    def active_clients(self) -> tuple[ClientPresence, ...]:
+        """Every client connected to this gateway now, whichever session or profile it shows.
+
+        Tells whether the user is active anywhere. Each entry has only `kind`, `idle_seconds`, `basis`
+        and `can_alert`: `name` and `connection_id` stay empty. Empty in a delegated child and outside a
+        gateway.
+
+        Raises `PermissionError` unless the plugin is bundled with Hermes or installed from the Hermes
+        plugin catalog at tier verified or official.
+        """
+        return self._facts.active_clients()
 
     @property
     def webhook_delivery_platforms(self) -> tuple[str, ...] | None:

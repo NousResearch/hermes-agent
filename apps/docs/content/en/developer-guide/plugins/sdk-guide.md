@@ -264,6 +264,9 @@ takes a synchronous receiver. Return `True` to request another chunk.
 
 `services.inventory()` lists registered plugins and tools for this profile.
 `ctx.session.cron` identifies the current cron execution, or returns `None` outside one.
+`ctx.session.viewers` lists the clients showing this session. `ctx.session.active_clients` lists every client
+connected to the gateway, across profiles, to tell whether the user is active anywhere. It requires a bundled,
+verified or official plugin and raises `PermissionError` for any other.
 A missing or non-mapping legacy `plugins.<id>` entry allows defaults.
 
 Use `hermes_sdk.context` for turn snapshots and compaction events, and

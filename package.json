@@ -45,7 +45,7 @@
     "npm": "npm is refused here: run pnpm install --frozen-lockfile at the repository root"
   },
   "dependencies": {
-    "js-yaml": "4.3.2",
+    "js-yaml": "4.3.3",
     "semver": "7.8.6"
   }
 }

@@ -15,12 +15,13 @@ from hermes_cli.auth import read_credential_pool
 
 def _load_config_safe() -> Optional[dict]:
     """Read-only config (``load_config_readonly`` skips the per-row deepcopy), None on any error.
-    Inside ``frozen_runtime_config`` it is the session's frozen config: a key rotated in config.yaml
-    must never seed a frozen session's pool."""
+    Inside ``frozen_runtime_config`` or a resolver snapshot (an empty one too) it is that config: a
+    key rotated in config.yaml must never seed a frozen session's pool."""
     try:
         from hermes_cli.config import load_config_readonly
         from hermes_cli.runtime_provider import _FROZEN_RUNTIME_CONFIG
-        return _FROZEN_RUNTIME_CONFIG.get() or load_config_readonly()
+        frozen = _FROZEN_RUNTIME_CONFIG.get()
+        return load_config_readonly() if frozen is None else frozen
     except Exception:
         return None
 

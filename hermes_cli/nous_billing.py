@@ -17,6 +17,7 @@ import urllib.request
 from enum import Enum
 from typing import Any, Optional
 
+from hermes_cli.nous_portal_reads import READS
 from hermes_cli.urllib_security import open_credentialed_url
 
 DEFAULT_PORTAL_BASE_URL = "https://portal.nousresearch.com"
@@ -359,7 +360,9 @@ def patch_auto_top_up(
 def patch_keep_going_on_credits(*, enabled: bool, timeout: float = DEFAULT_TIMEOUT) -> dict[str, Any]:
     """``PATCH /api/billing/keep-going-on-credits``: the window plan's "Keep going on credits" setting (scope
     required; strict ``{enabled}`` body). Turning it off skips the spending gates."""
-    return _request("PATCH", "/api/billing/keep-going-on-credits", body={"enabled": bool(enabled)}, timeout=timeout)
+    result = _request("PATCH", "/api/billing/keep-going-on-credits", body={"enabled": bool(enabled)}, timeout=timeout)
+    READS.invalidate()
+    return result
 
 
 def post_charge(*, amount_usd: float | str, idempotency_key: str, timeout: float = DEFAULT_TIMEOUT) -> dict[str, Any]:
@@ -378,7 +381,10 @@ def get_charge_status(charge_id: str, *, timeout: float = DEFAULT_TIMEOUT) -> di
     """
     charge_id = _require_str(charge_id, "A charge id is required.", "invalid_charge_id")
     safe_id = urllib.parse.quote(charge_id, safe="")  # a stray slash must not change the path shape
-    return _request("GET", f"/api/billing/charge/{safe_id}", timeout=timeout)
+    result = _request("GET", f"/api/billing/charge/{safe_id}", timeout=timeout)
+    if (result or {}).get("status") == "settled":
+        READS.invalidate()
+    return result
 
 
 def get_subscription_state(*, timeout: float = DEFAULT_TIMEOUT) -> dict[str, Any]:
@@ -428,6 +434,9 @@ def delete_subscription_pending_change(*, timeout: float = DEFAULT_TIMEOUT) -> d
     return _request("DELETE", "/api/billing/subscription/pending-change", timeout=timeout)
 
 
+_UPGRADE_NOT_APPLIED = frozenset({"requires_action", "payment_failed"})
+
+
 def post_subscription_upgrade(
     *, subscription_type_id: str, idempotency_key: str, timeout: float = DEFAULT_TIMEOUT
 ) -> dict[str, Any]:
@@ -435,6 +444,9 @@ def post_subscription_upgrade(
 
     One Stripe op prorates, charges the card on file, flips the plan. Reuse ``idempotency_key`` on retry.
     """
-    return _post_idempotent(
+    result = _post_idempotent(
         "/api/billing/subscription/upgrade", {"subscriptionTypeId": subscription_type_id}, idempotency_key, "an upgrade", timeout
     )
+    if (result or {}).get("status") not in _UPGRADE_NOT_APPLIED:  # an unknown status may have changed the plan
+        READS.invalidate()
+    return result

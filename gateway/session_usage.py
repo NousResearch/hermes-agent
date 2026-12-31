@@ -94,12 +94,17 @@ def account_plan_gauge() -> dict | None:
     """Window plans only, cache-only: the allowance from the signed-in account's last usage-window
     snapshot, which the model pickers already fetched. A resumed chat has no reply headers in this
     process yet, so this keeps the status bar's allowance (and its show/hide row) on screen without a
-    new round trip; signed-out accounts and non-window plans have no snapshot and answer None."""
+    new round trip; signed-out accounts and non-window plans have no snapshot and answer None. An expired
+    snapshot still answers, but not one that a newer read or a confirmed change has overtaken (``READS``)."""
     with contextlib.suppress(Exception):
         from agent.credits_tracker import _window_seed_fields
         from hermes_cli.nous_account import cached_nous_portal_account_info
-        window = getattr(cached_nous_portal_account_info(any_age=True), "usage_window", None)
-        fields = _window_seed_fields(window)
+        from hermes_cli.nous_portal_reads import READS
+        account = cached_nous_portal_account_info(any_age=True)
+        read = getattr(account, "portal_read", None)
+        if read is not None and READS.is_obsolete(read):
+            return None
+        fields = _window_seed_fields(getattr(account, "usage_window", None))
         if fields is not None:
             return _gauge_payload(fields["gauges"])
     return None

@@ -8,6 +8,8 @@ from types import SimpleNamespace
 import pytest
 
 from gateway.config import Platform
+from tests.agent.nous_portal_support import wire as wire  # noqa: PLC0414 -- pytest fixture import
+from tests.agent.nous_portal_support import workers as workers  # noqa: PLC0414 -- pytest fixture import
 
 FIELDS = {'input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens', 'prompt_tokens',
           'completion_tokens', 'total_tokens', 'reasoning_tokens', 'api_calls', 'last_prompt_tokens',
@@ -279,6 +281,42 @@ def test_a_reopened_window_plan_session_reads_the_accounts_cached_gauge(monkeypa
 
     monkeypatch.setattr(nous_account, 'cached_nous_portal_account_info', lambda **_kw: None)
     assert 'plan_gauge' not in snapshot_usage(authority, ref, None)
+
+
+@pytest.mark.parametrize('used_bp_now', [1_000, 9_000], ids=['agrees', 'disagrees'])
+def test_a_reopened_session_shows_no_allowance_that_a_newer_read_contradicts(wire, monkeypatch, used_bp_now):
+    """The account snapshot answers at any age until a read in either mode says something else. The plan's
+    shape still comes from it then, and the session's stored counters never depend on it."""
+    from agent.account_usage_nous import _fetch_portal_account
+    from gateway.session_usage import snapshot_usage
+    from hermes_cli.nous_account import cached_nous_portal_account_info, get_nous_portal_account_info
+    from hermes_constants import get_hermes_home
+    from tests.agent.nous_portal_support import _hand_clock, _persist_login
+    clock = _hand_clock(monkeypatch)
+    _persist_login(get_hermes_home(), 'a')
+    row = {'input_tokens': 150, 'output_tokens': 40, 'cache_read_tokens': 800, 'cache_write_tokens': 50,
+           'api_call_count': 3, 'model': 'm'}
+    record = SimpleNamespace(as_session_row=lambda: row)
+    authority = SimpleNamespace(sessions={'s': SimpleNamespace(compression_count=0)}, persistence=SimpleNamespace(
+        sessions=SimpleNamespace(get=lambda sid: record)))
+    ref = SimpleNamespace(session_id='s')
+    gauge = {'id': 'day', 'label': 'today', 'used_bp': 1_000, 'resets_at_ms': wire.resets_at_ms}
+
+    wire.used_bp = 1_000
+    picked = get_nous_portal_account_info(force_fresh=True)  # a picker leaves the snapshot
+    clock.now += 3_600  # long expired, and nothing contradicts it
+    assert cached_nous_portal_account_info() is None
+    before = snapshot_usage(authority, ref, None)
+    assert before['plan_gauge'] == gauge
+
+    wire.used_bp = used_bp_now
+    _fetch_portal_account(10, stored_token_only=True, max_age=30)  # session.usage of a session on another provider
+    after = snapshot_usage(authority, ref, None)
+    assert after.get('plan_gauge') == (gauge if used_bp_now == 1_000 else None)
+    assert {**after, 'plan_gauge': gauge} == before
+    assert (after['input'], after['output'], after['calls'], after['cache_hit_pct']) == (150, 40, 3, 80)
+    assert cached_nous_portal_account_info(any_age=True) is picked
+    assert len(wire.requests) == 2  # a snapshot never reads the portal
 
 
 @pytest.mark.asyncio

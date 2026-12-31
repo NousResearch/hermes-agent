@@ -7,14 +7,19 @@ reads the portal account. Late-imports the facade's snapshot types.
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import math
 import time
+from collections.abc import Callable
+from concurrent.futures import Future
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from functools import partial
 from typing import TYPE_CHECKING, Any, Optional
 
 from agent.usage_gauges import BP_FULL
+from hermes_cli.nous_portal_reads import READS, PortalRead
 
 if TYPE_CHECKING:
     from typing import TypeGuard
@@ -185,32 +190,86 @@ def _nous_logged_in() -> bool:
         return False
 
 
-def _fetch_portal_account(timeout: float, *, stored_token_only: bool = False):
-    """Wall-clock-bounded fresh portal account fetch (raises on any failure/timeout).
+# How old an account read ``session.usage`` may serve. While reads succeed and finish within a caller's
+# timeout, a client that polls the RPC costs the portal at most two requests a minute per account and read
+# mode, however many sessions it polls. While the portal fails, nothing is remembered and each poll reads.
+SESSION_USAGE_ACCOUNT_MAX_AGE = 30.0
 
-    No ``with`` block on purpose: ``Executor.__exit__`` joins the worker via
-    ``shutdown(wait=True)``, so a portal that accepts the connection but never
-    answers would hold the caller until the provider's own timeout instead of
-    ``timeout``. The abandoned daemon worker runs on to its own network timeout
-    and never blocks the caller or process exit; its eventual exception is
-    drained so GC never logs "exception was never retrieved". ``stored_token_only``: read with the stored
-    token, never refreshing it (``stored_token_account_info``)."""
-    import contextvars
-    from functools import partial
-    from hermes_cli.nous_account import get_nous_portal_account_info, stored_token_account_info
+
+def _account_identity(stored_token_only: bool) -> Optional[str]:
+    """Who is signed in to Nous in the current profile scope (portal and token owner, as
+    ``hermes_cli.nous_account`` names the account), or None when the login does not say. This is the account a
+    caller asks for; the one a read returned is in its ``portal_read``."""
+    try:
+        from hermes_cli.nous_account import _current_account_identity
+        return _current_account_identity(stored_token_only=stored_token_only) or None
+    except Exception:
+        logger.debug("Nous account identity unreadable; the account read is not shared", exc_info=True)
+        return None
+
+
+def _submit(call: Callable[[], Any]) -> Future[Any]:
+    """Run *call* on a daemon thread of its own, in this caller's context.
+
+    No ``with`` block on purpose: ``Executor.__exit__`` joins the worker via ``shutdown(wait=True)``, so a portal
+    that accepts the connection but never answers would hold the caller until the provider's own timeout. An
+    abandoned worker runs on to its own network timeout and never blocks the caller or process exit."""
     from agent.daemon_pool import DaemonThreadPoolExecutor
 
-    context = contextvars.copy_context()
     pool = DaemonThreadPoolExecutor(max_workers=1)
-    read = stored_token_account_info if stored_token_only else partial(get_nous_portal_account_info, force_fresh=True)
-    future = pool.submit(context.run, read)
+    future = pool.submit(contextvars.copy_context().run, call)
+    pool.shutdown(wait=False)
+    return future
+
+
+def _wait(future: Future[Any], timeout: float) -> Any:
     try:
         return future.result(timeout=timeout)
     except BaseException:
+        # Drained, so GC never logs "exception was never retrieved" for an abandoned read.
         future.add_done_callback(lambda f: f.exception())
         raise
-    finally:
-        pool.shutdown(wait=False)
+
+
+def _fetch_portal_account(timeout: float, *, stored_token_only: bool = False, max_age: float = 0.0):
+    """Wall-clock-bounded portal account read: fresh, unless ``max_age`` > 0 (raises on any failure/timeout).
+    ``stored_token_only``: read with the stored token, never refreshing it (``stored_token_account_info``).
+
+    0 (the default, for ``/usage`` and ``/billing``) always sends its own request and joins nothing.
+    ``max_age`` > 0 is for a caller that polls: it accepts a read of the same account that ended at most
+    that many seconds ago, and joins a read already in flight (one that began within its own ``timeout``,
+    since an older one may be stuck) instead of starting another, so, while reads succeed, any number of
+    callers cost one portal request per ``max_age`` for each account and read mode, plus one per mode when a
+    read shows that the account changed. A poll reads again, within what is left of its ``timeout``, when the
+    read it joined turns out to belong to another account, or when its answer, that second read's included, has
+    been overtaken meanwhile (``PortalReads.is_obsolete``). A failure is no account's data and is shared.
+
+    ``timeout`` covers the whole call: also saying who is signed in, which can wait on the config lock."""
+    from hermes_cli.nous_account import get_nous_portal_account_info, stored_token_account_info
+
+    deadline = time.monotonic() + timeout
+
+    def left() -> float:
+        return max(0.0, deadline - time.monotonic())
+
+    read = stored_token_account_info if stored_token_only else partial(get_nous_portal_account_info, force_fresh=True)
+    if max_age <= 0:
+        return _wait(_submit(read), timeout)
+    identity = _wait(_submit(partial(_account_identity, stored_token_only)), timeout)
+    joined = False
+    if identity is None:
+        future = _submit(read)
+    else:
+        future, joined = READS.poll(identity, stored_token_only, max_age=max_age, join_within=timeout,
+                                    submit=_submit, read=read)
+    account = _wait(future, left())
+    answered: Optional[PortalRead] = getattr(account, "portal_read", None)
+    if joined and getattr(account, "source", None) != "error" and (answered is None or answered.identity != identity):
+        account = _fetch_portal_account(left(), stored_token_only=stored_token_only)
+        answered = getattr(account, "portal_read", None)
+    if answered is not None and READS.is_obsolete(answered):
+        return _fetch_portal_account(left(), stored_token_only=stored_token_only, max_age=max_age)
+    return account
 
 
 def _header_gauge_percent(bp: Any) -> Optional[float]:
@@ -266,17 +325,18 @@ def nous_credits_lines(*, markdown: bool = False, timeout: float = 10.0, credits
 
 
 def nous_credits_view(*, markdown: bool = False, timeout: float = 10.0, credits_state: Any = None,
-                      nous_route: bool = True) -> tuple[list[str], bool]:
+                      nous_route: bool = True, max_age: float = 0.0) -> tuple[list[str], bool]:
     """``nous_credits_lines`` plus whether they are the usage-window layout (callers keep today's
     presentation for everyone else). ``nous_route=False`` (a session on another provider): the stored
-    token only, never refreshed, and no top-up lines. Fail-open → ``([], False)``."""
+    token only, never refreshed, and no top-up lines. ``max_age``: see ``_fetch_portal_account``.
+    Fail-open → ``([], False)``."""
     lines, is_window, _account = _nous_account_view(markdown=markdown, timeout=timeout, credits_state=credits_state,
-                                                    nous_route=nous_route)
+                                                    nous_route=nous_route, max_age=max_age)
     return lines, is_window
 
 
 def _nous_account_view(*, markdown: bool, timeout: float, credits_state: Any,
-                       nous_route: bool) -> tuple[list[str], bool, Any]:
+                       nous_route: bool, max_age: float = 0.0) -> tuple[list[str], bool, Any]:
     """``nous_credits_view`` plus the account it read (None: the dev fixture, signed out or a failed read)."""
     from agent.account_usage import render_account_usage_lines
     try:
@@ -291,7 +351,7 @@ def _nous_account_view(*, markdown: bool, timeout: float, credits_state: Any,
     if not _nous_logged_in():
         return [], False, None
     try:
-        account = _fetch_portal_account(timeout, stored_token_only=not nous_route)
+        account = _fetch_portal_account(timeout, stored_token_only=not nous_route, max_age=max_age)
         snapshot = apply_header_gauge(build_nous_credits_snapshot(account, cta=nous_route), credits_state)
         return render_account_usage_lines(snapshot, markdown=markdown), bool(snapshot and snapshot.usage_window), account
     except Exception:
@@ -303,10 +363,13 @@ def _nous_account_view(*, markdown: bool, timeout: float, credits_state: Any,
 def nous_credits_usage_fields(agent: Any = None, *, nous_route: bool = True) -> dict[str, Any]:
     """The ``session.usage`` fields for the Nous credits block: ``credits_lines`` (when there are any) and
     ``credits_usage_window`` for the usage-window layout. Reads *agent*'s live credits headers; off a Nous
-    route the lines are :func:`nous_usage_lines`' separate section. Never raises."""
+    route the lines are :func:`nous_usage_lines`' separate section. The account behind them may be up to
+    ``SESSION_USAGE_ACCOUNT_MAX_AGE`` old and is shared by every session of that account (a fresher read by
+    ``/usage`` or ``/billing`` updates it): a client polls this RPC, and each reply must not cost a portal
+    request. Never raises."""
     try:
         lines, is_window = nous_credits_view(credits_state=getattr(agent, "_credits_state", None) if agent else None,
-                                             nous_route=nous_route)
+                                             nous_route=nous_route, max_age=SESSION_USAGE_ACCOUNT_MAX_AGE)
     except Exception:
         logger.debug("credits ▸ /usage fields unavailable", exc_info=True)
         return {}

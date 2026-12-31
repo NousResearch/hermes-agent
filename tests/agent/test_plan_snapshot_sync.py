@@ -6,6 +6,8 @@ import pytest
 
 from agent import plan_snapshot_sync as sync
 from agent.usage_gauges import BP_FULL, SCOPE_ALL, WindowGauge
+from hermes_cli import nous_portal_reads
+from hermes_cli.nous_portal_reads import PortalRead, PortalReads
 
 
 def _state(window, full=()):
@@ -140,8 +142,10 @@ def test_never_raises(monkeypatch):
 def test_a_non_window_reply_without_a_window_snapshot_reads_nothing(monkeypatch):
     """Every other account: no snapshot read (no auth-state lookup) on any reply."""
     import hermes_cli.nous_account as na
-    monkeypatch.setattr(na, "_account_info_cache", None)
+    na.reset_nous_portal_account_info_cache()
     monkeypatch.setattr(na, "cached_nous_portal_account_info", lambda any_age=False: 1 / 0)
     assert sync.sync_plan_snapshot(_state(False)) is False
-    monkeypatch.setattr(na, "_account_info_cache", ("k", 0.0, _snap(None)))
+    reads = PortalReads()
+    reads.publish(PortalRead("a", False, reads.begin(), None), _snap(None), cache_key="k")
+    monkeypatch.setattr(nous_portal_reads, "READS", reads)
     assert sync.sync_plan_snapshot(_state(False)) is False

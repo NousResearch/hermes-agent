@@ -340,6 +340,22 @@ def test_cached_snapshot_is_only_served_to_the_login_that_fetched_it(monkeypatch
     assert cached_nous_portal_account_info(any_age=True) is None
 
 
+def test_a_read_that_accepts_the_cache_is_served_only_what_its_own_token_fetched(monkeypatch):
+    payload = _account_payload(allowed=True, subscription=None, subscription_credits=0, purchased_credits=5)
+    auth_state = {"state": _state("token-a")}  # opaque: no claims to answer from
+    sent: list[str] = []
+    monkeypatch.setattr("hermes_cli.auth.get_provider_auth_state", lambda provider: auth_state["state"])
+    monkeypatch.setattr("hermes_cli.auth.resolve_nous_access_token", lambda: auth_state["state"]["access_token"])
+    monkeypatch.setattr("hermes_cli.nous_account._fetch_nous_account_info",
+                        lambda token, *a, **kw: sent.append(token) or payload)
+
+    first = get_nous_portal_account_info()
+    assert get_nous_portal_account_info() is first
+    auth_state["state"] = _state("token-b")
+    assert get_nous_portal_account_info() is not first
+    assert sent == ["token-a", "token-b"]
+
+
 def test_cached_snapshot_survives_a_token_refresh_but_not_an_account_or_org_switch(monkeypatch):
     """A refresh (new token, same user + org) between the fetch and a picker's read must not hide the
     snapshot: ``hermes model`` refreshes runtime credentials right after its account fetch."""

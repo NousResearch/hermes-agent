@@ -22,7 +22,6 @@ import {
   waitForInteractive,
   writeProviderHome
 } from './harness'
-import { listProcesses } from './process-census'
 import { startScriptedProvider } from './provider'
 
 // WM_QUERYENDSESSION = 0x11, WM_ENDSESSION = 0x16; wParam 1: the session really ends; lParam 0: shutdown or restart.
@@ -52,17 +51,9 @@ async function endSession(app: ElectronApplication): Promise<void> {
   expect(sent.status, sent.stderr).toBe(0)
 }
 
-/** What a killed app leaves running: its children (Windows keeps a dead parent's id) and whatever names its sandbox. */
-function appProcesses(electronPid: number, sandboxRoot: string) {
-  const all = listProcesses()
-  const tree = new Set([electronPid])
-
-  for (let size = 0; size !== tree.size; ) {
-    size = tree.size
-    all.filter(proc => tree.has(proc.ppid)).forEach(proc => tree.add(proc.pid))
-  }
-
-  return all.filter(proc => proc.pid !== process.pid && (tree.has(proc.pid) || proc.cmdline.includes(sandboxRoot)))
+/** End the app and everything it started. Killing only the process Playwright holds leaves the app itself running. */
+function killApp(pid: number): void {
+  spawnSync('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { timeout: 30_000 })
 }
 
 for (const [name, end, state] of [
@@ -80,17 +71,16 @@ for (const [name, end, state] of [
     try {
       await waitForInteractive(app, page)
       await end(app)
-      electron.kill('SIGKILL')
+      killApp(electron.pid!)
       await expect.poll(() => electron.exitCode ?? electron.signalCode, { timeout: 30_000 }).not.toBeNull()
 
       const runState = JSON.parse(fs.readFileSync(path.join(sandbox.userDataDir, 'desktop-run-state.json'), 'utf8'))
       expect(runState.state).toBe(state)
     } finally {
-      electron.kill('SIGKILL')
+      killApp(electron.pid!)
       stopSandboxGateway(sandbox, { interrupt: true })
-      const left = [...sandboxProcesses(sandbox), ...appProcesses(electron.pid!, sandbox.root)]
 
-      for (const proc of left) {
+      for (const proc of sandboxProcesses(sandbox)) {
         try {
           process.kill(proc.pid, 'SIGKILL')
         } catch {
@@ -98,7 +88,6 @@ for (const [name, end, state] of [
         }
       }
 
-      console.log(`${name}: ended after the app: ${JSON.stringify(left.map(proc => proc.cmdline.slice(0, 160)))}`)
       await provider.close()
       sandbox.cleanup()
     }

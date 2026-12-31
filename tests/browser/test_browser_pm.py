@@ -10,6 +10,7 @@ import pytest
 
 import pm
 from pm import paths
+from pm.artifact_mirror import resolve_artifacts
 from tests.waiting import wait_until
 from browser import launcher
 
@@ -57,7 +58,7 @@ def browser_store(tmp_path, monkeypatch):
         binary.chmod(0o755)
         pm.Facts(store / "facts.json").record(
             name, version, entry.name, package.env(entry, target), store,
-            target=target, artifacts=[a["sha256"] for a in lock.artifacts(name, target)],
+            target=target, artifacts=[a["sha256"] for a in resolve_artifacts(lock.artifacts(name, target), target)],
         )
         installed = pm.installed_package(name)
         assert installed is not None and installed.binary == binary
@@ -364,7 +365,7 @@ def test_bundled_chromium_wins_over_an_earlier_first_use_copy(tmp_path, monkeypa
         binary.chmod(0o755)
         pm.Facts(store / "facts.json").record(
             "chromium", version, entry.name, package.env(entry, target), store,
-            target=target, artifacts=[a["sha256"] for a in lock.artifacts("chromium", target)],
+            target=target, artifacts=[a["sha256"] for a in resolve_artifacts(lock.artifacts("chromium", target), target)],
         )
         return binary
 

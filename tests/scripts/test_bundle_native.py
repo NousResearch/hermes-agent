@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from pm.artifact_mirror import resolve_artifacts
 from pm.uv_cache_archive import verify_archive
 from scripts.bundles import native
 from scripts.bundles.native_prepared import _check_links
@@ -119,7 +120,7 @@ def test_bundle_stages_git_tree_and_runs_native_children_before_manifest(tmp_pat
         entry = canonical / package.store_entry(lock.version(name), target)
         (entry / "payload").write_text(name, encoding="utf-8")
         facts.record(name, lock.version(name), entry.name, package.env(entry, target), canonical,
-                     target=target, artifacts=[row["sha256"] for row in lock.artifacts(name, target)],
+                     target=target, artifacts=[row["sha256"] for row in resolve_artifacts(lock.artifacts(name, target), target)],
                      digest=tree_digest(entry))
     canonical_before = {name: tree_digest(canonical / facts.get(name)["entry"]) for name in selected}
     canonical_facts = (canonical / "facts.json").read_bytes()
@@ -278,7 +279,7 @@ def test_bundle_stages_git_tree_and_runs_native_children_before_manifest(tmp_pat
         assert facts.get(name)["entry"] == entry
         assert facts.get(name)["version"] == lock.version(name)
         assert facts.get(name)["target"] == target
-        assert facts.get(name)["artifacts"] == [row["sha256"] for row in lock.artifacts(name, target)]
+        assert facts.get(name)["artifacts"] == [row["sha256"] for row in resolve_artifacts(lock.artifacts(name, target), target)]
         assert (output / "tools" / entry / "payload").read_text(encoding="utf-8-sig") == name
         assert not (output / "tools" / f"cached-{name}").exists()
     assert not (output / "tools/orphaned-version").exists()

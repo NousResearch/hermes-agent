@@ -99,16 +99,18 @@ def _answer_streamed(agent: Any) -> bool:
 
 def _limit_outlasts_ladder(agent: Any, api_error: Any) -> bool:
     """A limit to report now instead of sitting out: the provider names a reset past the ladder's reach
-    (a plan window), or a person is on the free model's long, service-wide cooldown (#134049)."""
+    (a plan window), a person is on the free model's long, service-wide cooldown (#134049), or this is a
+    Kanban worker, whose board frees the slot and runs the card again after its own cooldown."""
     from agent.agent_runtime_helpers import extract_api_error_context
     from agent.credential_pool import _parse_absolute_timestamp
+    from agent.delegation_context import owned_kanban_task
     from agent.turn_recovery import free_tier_cooldown_ends_turn
     # Claude words a weekly wall as a calendar date ("resets Nov 20, 3pm"), which only the second reader takes.
     reset_at = (_parse_absolute_timestamp(extract_api_error_context(api_error).get("reset_at"))
                 or retry_utils.reset_instant_from_message(str(api_error)))
     if reset_at is not None and reset_at - time.time() > _rate_limit_ladder_reach_seconds(auto_recovery_cycles(agent)):
         return True
-    return free_tier_cooldown_ends_turn(agent, api_error, agent.base_url)
+    return bool(owned_kanban_task()) or free_tier_cooldown_ends_turn(agent, api_error, agent.base_url)
 
 
 def ladder_eligible(agent: Any, api_error: Any, classified: Any, messages: Any) -> bool:

@@ -71,6 +71,15 @@
   :root[data-shell='portal'][data-portal-status-bar]:not([data-viewport-short], [data-virtual-keyboard='open']) {
     --portal-workspace-inset-bottom: var(--portal-status-bar-open-inset);
   }
+
+  /* Only the pane at the frame's bottom end shares the floating toggle's corner. */
+  :root[data-shell='portal'][data-portal-status-bar-collapsed]:not(
+      [data-viewport-short],
+      [data-virtual-keyboard='open']
+    )
+    [data-window-end][data-window-bottom] {
+    --portal-status-toggle-clearance: calc(var(--portal-status-bar-height) + var(--portal-status-bar-floor));
+  }
 }
 
 :root[data-shell='portal'] [data-slot='portal-status-bar-items'] {

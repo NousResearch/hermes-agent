@@ -43,6 +43,7 @@ async function measure(page: Page) {
 
     const name = [...document.querySelectorAll('[data-portal-composer] .portal-composer-model-name')].find(visible)
     const caret = document.querySelector('[data-portal-composer] [data-testid="model-pill"] .portal-composer-pill-caret')
+    const toggle = document.querySelector('[data-slot="portal-status-bar-toggle"]')
 
     return {
       actions: boxes('.portal-composer-mic, .portal-composer-more, [data-slot="composer-trailing-actions"] button'),
@@ -52,7 +53,8 @@ async function measure(page: Page) {
       field: boxes('.portal-composer-field')[0] ?? null,
       name: name ? { text: name.textContent ?? '', width: name.getBoundingClientRect().width } : null,
       pill: boxes('[data-testid="model-pill"]')[0] ?? null,
-      surface: boxes('[data-slot="composer-surface"]')[0] ?? null
+      surface: boxes('[data-slot="composer-surface"]')[0] ?? null,
+      toggle: toggle && visible(toggle) ? (toggle.getBoundingClientRect().toJSON() as DOMRect) : null
     }
   })
 }
@@ -92,6 +94,10 @@ async function sweep(page: Page, leg: string, draft: string) {
     }
 
     expect(overlaps(m.field!, m.pill!), label).toBe(false)
+
+    if (m.toggle) {
+      expect(overlaps(m.surface!, m.toggle), label).toBe(false)
+    }
 
     // One dropdown cue per lane: the Effort pill's ▾ while it is in the lane, the model pill's own
     // caret once Effort folds into `…` (it used to be dropped from the DOM, leaving no chevron).
@@ -165,6 +171,12 @@ test('the composer keeps the model name visible from wide down to a 320px card, 
     provider.script('U1-narrow', [{ holdAfterFirstChunk: held, text: ['A1-narrow ', 'done'] }])
     await send(page, 'U1-narrow hello', 'Enter')
     await expect(page.getByText('A1-narrow').first()).toBeVisible({ timeout: 120_000 })
+
+    // A populated chat docks the card in the same corner as the collapsed status toggle.
+    const toggle = page.locator('[data-slot="portal-status-bar-toggle"]')
+
+    await toggle.click()
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
     await input.click()
     await page.keyboard.type('a follow-up while it runs')
     await expect(page.locator('[data-portal-composer] [data-slot="composer-trailing-actions"] button')).toHaveCount(3)

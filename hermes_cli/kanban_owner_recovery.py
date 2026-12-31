@@ -196,6 +196,29 @@ def owner_attempt_provably_over(conn, task_id) -> bool:
     return settled or (bool(pids) and _owner_process_gone(receipt))
 
 
+def _attempt_evidence(conn, task_id, lost=None):
+    """``(note, outcome)``: why the owner says the attempt ended, and its ledger verdict.
+
+    The note names the reason in words. The outcome is the owner's own structural verdict:
+    ``"interrupted"`` says the turn was cut short from outside (host restart, container
+    restart, a lost managed execution) rather than that the card's work failed. One receipt
+    read serves both.
+    """
+    if lost is None:
+        lost = _latest_run_event(conn, task_id, 'worker_lost')
+    reason = str(lost.get('reason') or '')
+    receipt = _owner_receipt(conn, task_id)
+    admission = _admission_row(receipt) if receipt is not None else None
+    outcome = ''
+    if admission is not None and admission[0] == 'terminal':
+        outcome = admission[1] or 'terminal'
+    if reason:
+        return f"managed worker lost: {reason[:80]}", outcome
+    if outcome:
+        return f"owner admission settled {outcome}", outcome
+    return "", outcome
+
+
 def owner_attempt_note(conn, task_id, lost=None) -> str:
     """One clause naming why the owner says the attempt ended, or ``""``.
 
@@ -204,18 +227,8 @@ def owner_attempt_note(conn, task_id, lost=None) -> str:
     passed as ``lost`` when the caller already read it) is a different fault from a worker
     that never started.
     """
-    if lost is None:
-        lost = _latest_run_event(conn, task_id, 'worker_lost')
-    reason = str(lost.get('reason') or '')
-    if reason:
-        return f"managed worker lost: {reason[:80]}"
-    receipt = _owner_receipt(conn, task_id)
-    if receipt is None:
-        return ""
-    admission = _admission_row(receipt)
-    if admission is not None and admission[0] == 'terminal':
-        return f"owner admission settled {admission[1] or 'terminal'}"
-    return ""
+    note, _ = _attempt_evidence(conn, task_id, lost)
+    return note
 
 
 def reclaim_error(conn, task_id, claim_lock) -> str:
@@ -233,10 +246,17 @@ def apply_attempt_note(conn, task_id, pid, dead) -> None:
     protocol-violation streak (which reads the persisted payload) does not count it.
     """
     lost = _latest_run_event(conn, task_id, "worker_lost")
-    note = owner_attempt_note(conn, task_id, lost)
+    note, outcome = _attempt_evidence(conn, task_id, lost)
     if not note:
         return
     dead.event_payload["attempt_note"] = note
+    if outcome:
+        # The owner's own verdict on the attempt, in structural form: "interrupted"
+        # says the turn was cut short from outside (host restart, container
+        # restart, a lost managed execution) rather than that the card's work
+        # failed. The dispatcher reads it to keep a transport interruption out of
+        # the systemic work-failure breaker.
+        dead.event_payload["admission_outcome"] = outcome
     if lost:
         dead.event_payload["worker_lost"] = lost
         if dead.protocol_violation:

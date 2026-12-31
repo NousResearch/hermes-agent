@@ -212,6 +212,8 @@ def service_enabled(backend: str | None, *, system: bool | None = None) -> bool:
         return _launchd_login_enabled(gw)
     if backend == "windows":
         return bool(gw._gw_windows().is_installed())
+    if backend == "freebsd_rc":
+        return gw.freebsd_rc_enabled()
     return False
 
 

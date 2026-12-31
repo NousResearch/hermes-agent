@@ -346,11 +346,10 @@ def _remove_launchd_gateway() -> bool:
 def _remove_freebsd_gateway() -> bool:
     """FreeBSD: disable the rcvar via freebsd_rc_uninstall (delegates to sysrc/service).
     The rc.d script itself is pkg-owned and is removed by `pkg delete hermes-agent`."""
-    from hermes_cli.gateway import supports_freebsd_rc, freebsd_rc_uninstall
-    if not supports_freebsd_rc():
+    from hermes_cli.gateway import supports_freebsd_rc, freebsd_rc_installed, freebsd_rc_uninstall
+    if not (supports_freebsd_rc() and freebsd_rc_installed()):
         return False
-    freebsd_rc_uninstall()
-    return True
+    return freebsd_rc_uninstall()
 
 
 def _remove_windows_gateway() -> bool:

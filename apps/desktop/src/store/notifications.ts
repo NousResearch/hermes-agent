@@ -9,12 +9,16 @@ import { errorPageText } from '@/lib/error-page-text'
 import { isErrorTextTooLarge } from '@/lib/error-size'
 import { gatewayRefusalDetail, isOutOfSyncRpcParams } from '@/lib/gateway-rpc'
 import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
+import { isProviderSetupErrorMessage } from '@/lib/provider-setup-errors'
 import { isTimeoutError } from '@/lib/with-timeout'
 import type { AskOwner } from '@/store/ask-hermes'
+import { keepClosedError, readingTimeMs } from '@/store/closed-errors'
 import { type ErrorToastCategory, recordFriction } from '@/store/desktop-metrics'
 import { type ErrorOrigin, errorOrigin, needsAccount } from '@/store/error-origin'
 import { requestBackendRestart, requestRoute } from '@/store/recovery-requests'
 import { $connection } from '@/store/session'
+import { portalPresentation } from '@/store/shell-presentation'
+import { isHudWindow, isSecondaryWindow } from '@/store/windows'
 
 import {
   decodeSshGatewayAttachIpcMessage,
@@ -54,6 +58,13 @@ export interface AppNotification {
   placement?: NotificationPlacement
   /** Survives clearNotifications: a standing offer, not feedback on the last turn. */
   persistent?: boolean
+  /** Needs nothing from the person: closes once it was on view this long (components/notification-clock.ts),
+   *  and is kept in Notifications. */
+  closesAfterMs?: number
+  /** Equal for two messages that say and offer the same. */
+  sameAs?: string
+  /** How often it came up while open, when more than once. */
+  count?: number
 }
 
 export interface NotificationInput {
@@ -73,6 +84,8 @@ export interface NotificationInput {
   action?: NotificationAction
   secondaryAction?: NotificationAction
   onDismiss?: () => void
+  /** 0: stays until closed. An error or warning without a button closes by itself otherwise, so say 0 when it
+   *  reports lost or unsaved work, or something only the person can put right. */
   durationMs?: number
   placement?: NotificationPlacement
   persistent?: boolean
@@ -83,20 +96,12 @@ const timers = new Map<string, ReturnType<typeof setTimeout>>()
 
 export const $notifications = atom<AppNotification[]>([])
 
-// Errors and warnings that ask for a click (restart, sign in, open keys) stay
-// until answered; the rest are feedback and clear themselves. A plain error
-// used to stay forever, so a chain of them stayed on screen for as long as the
-// window did — nothing timed them out, only an explicit dismiss or a session
-// switch cleared them.
-const ERROR_DURATION_MS = 8_000
-const AMBIENT_DURATION_MS = 5_000
-
-function defaultDuration(kind: NotificationKind, action?: NotificationAction) {
+function defaultDuration(kind: NotificationKind) {
   if (kind === 'error' || kind === 'warning') {
-    return action ? 0 : ERROR_DURATION_MS
+    return 0
   }
 
-  return AMBIENT_DURATION_MS
+  return 5_000
 }
 
 // Only interruptions worth a top-center toast: errors, warnings, and anything
@@ -126,19 +131,51 @@ export function scrubLocalPaths(text: string): string {
   })
 }
 
-// Longer than this and the full text is repeated under Details.
-const MESSAGE_CLAMP_CHARS = 160
-
 function tidyToastCopy(input: NotificationInput): Pick<NotificationInput, 'detail' | 'message' | 'title'> {
-  const rawMessage = input.message
-  const message = scrubLocalPaths(rawMessage)
+  const message = scrubLocalPaths(input.message)
   const title = input.title === undefined ? undefined : scrubLocalPaths(input.title)
-  const changed = message !== rawMessage || title !== input.title
-  const long = rawMessage.length > MESSAGE_CLAMP_CHARS
 
-  const detail = input.detail ?? (changed || long ? [input.title, rawMessage].filter(Boolean).join('\n') : undefined)
+  const cut = [title !== input.title && input.title, message !== input.message && input.message].filter(
+    (text): text is string => Boolean(text) && !input.detail?.includes(text as string)
+  )
 
-  return { detail, message, title }
+  return { detail: [...cut, input.detail].filter(Boolean).join('\n') || undefined, message, title }
+}
+
+const needsNotice = (kind: NotificationKind) => kind === 'error' || kind === 'warning'
+
+/** Only the redesign's own window has Notifications: a popped-out chat, the HUD and the classic shell do not. */
+const hasNotificationsPage = () => portalPresentation() && !isSecondaryWindow() && !isHudWindow()
+
+/** How long a message has to be on view before it closes by itself, or undefined for one that stays. */
+function closingTime(input: NotificationInput, kind: NotificationKind): number | undefined {
+  const stays = input.action || input.secondaryAction || input.persistent || input.durationMs === 0
+
+  if (!needsNotice(kind) || stays || !hasNotificationsPage()) {
+    return undefined
+  }
+
+  const shown = [input.title, input.message, input.meta, input.detailOpen && input.detail].filter(Boolean).join(' ')
+
+  return Math.max(readingTimeMs(shown), input.durationMs ?? 0)
+}
+
+/** Everything a person could tell two messages apart by. */
+function sameAsKey(input: NotificationInput, kind: NotificationKind): string {
+  const { action, detail, id, message, meta, owner, secondaryAction, title } = input
+
+  return JSON.stringify([
+    id,
+    kind,
+    title,
+    message,
+    meta,
+    detail,
+    action?.label,
+    secondaryAction?.label,
+    owner?.connectionId,
+    owner?.profile
+  ])
 }
 
 function cleanErrorText(value: string) {
@@ -595,6 +632,7 @@ export function notifyClosedQuestion(requestId: string) {
   notify({
     id: `closed-question:${requestId}`,
     kind: 'warning',
+    durationMs: 0,
     message: translateNow('assistant.clarify.alreadyClosed')
   })
 }
@@ -606,22 +644,12 @@ function showNotification(input: NotificationInput, errorCategory: ErrorToastCat
     void recordFriction('error_toast', errorCategory)
   }
 
-  const copy = tidyToastCopy(input)
-
-  // The same error fired twice in a row replaces itself instead of stacking a
-  // second copy. Two toasts whose buttons differ are not the same toast.
-  const repeat = input.id
-    ? undefined
-    : $notifications
-        .get()
-        .find(
-          item =>
-            item.kind === kind &&
-            item.title === copy.title &&
-            item.message === copy.message &&
-            item.action?.label === input.action?.label
-        )
-
+  // The classic shell shows messages as it always did.
+  const redesign = needsNotice(kind) && portalPresentation()
+  const copy = redesign ? tidyToastCopy(input) : input
+  const sameAs = sameAsKey(input, kind)
+  const repeat = redesign ? $notifications.get().find(item => item.sameAs === sameAs) : undefined
+  const closesAfterMs = closingTime(input, kind)
   const id = input.id ?? repeat?.id ?? `${Date.now()}-${notificationCounter++}`
 
   const notification: AppNotification = {
@@ -640,7 +668,10 @@ function showNotification(input: NotificationInput, errorCategory: ErrorToastCat
     onDismiss: input.onDismiss,
     createdAt: Date.now(),
     placement: input.placement ?? defaultPlacement(kind, input.action),
-    persistent: input.persistent
+    persistent: input.persistent,
+    closesAfterMs,
+    sameAs,
+    count: repeat ? (repeat.count ?? 1) + 1 : undefined
   }
 
   globalThis.clearTimeout(timers.get(id))
@@ -648,7 +679,10 @@ function showNotification(input: NotificationInput, errorCategory: ErrorToastCat
   // Visual depth is capped by CardStack, not by discarding queued notifications.
   $notifications.set([notification, ...$notifications.get().filter(item => item.id !== id)])
 
-  const duration = input.durationMs ?? defaultDuration(kind, input.action ?? input.secondaryAction)
+  // One that closes by itself is timed while it is on view, not from here. In the redesign a button waits
+  // for its click, whatever time the caller gave.
+  const waits = closesAfterMs !== undefined || (redesign && Boolean(input.action ?? input.secondaryAction))
+  const duration = waits ? 0 : (input.durationMs ?? defaultDuration(kind))
 
   if (duration > 0) {
     timers.set(
@@ -679,6 +713,8 @@ export function notifyError(
   options: {
     action?: NotificationAction
     askHermes?: false
+    /** 0: stays until closed (see NotificationInput). */
+    durationMs?: 0
     id?: string
     note?: string
     secondaryAction?: NotificationAction
@@ -700,15 +736,22 @@ export function notifyError(
   const category: ErrorToastCategory =
     readable.category === 'unclassified' && isTimeoutError(error) ? 'timeout' : readable.category
 
+  const diskFull = isDiskFullFailure(error, readable)
+
+  // Only the person can free space, pay, sign in or set up a model.
+  const needsPerson =
+    diskFull || needsAccount(error) || [readable.message, readable.detail].some(isProviderSetupErrorMessage)
+
   return showNotification(
     {
       action: options.action ?? readable.action,
+      durationMs: options.durationMs ?? (needsPerson ? 0 : undefined),
       secondaryAction: options.secondaryAction,
       askHermes: options.askHermes ?? readable.askHermes ?? (needsAccount(error) ? false : undefined),
       // A caller that can fire again for the same cause names its toast, so the repeat replaces it.
       // A disk-full failure names itself per backend even when the caller forgot: a refused
       // prompt.submit retried N times is still one full disk.
-      id: options.id ?? (isDiskFullFailure(error, readable) ? activeDiskFullNotificationKey() : undefined),
+      id: options.id ?? (diskFull ? activeDiskFullNotificationKey() : undefined),
       kind: 'error',
       // Some summaries (disk-full) ARE the caller's label: render that sentence once.
       title: readable.message === fallback.trim() ? undefined : fallback,
@@ -727,9 +770,28 @@ export function dismissNotification(id: string) {
   dismissed?.onDismiss?.()
 }
 
+/** Its time on view is over: out of the way, and into Notifications. */
+export function closeByItself(id: string) {
+  const closed = $notifications.get().find(item => item.id === id)
+
+  if (closed) {
+    keepClosedError(closed)
+    dismissNotification(id)
+  }
+}
+
 export function clearNotifications() {
   const all = $notifications.get()
   const cleared = all.filter(item => !item.persistent)
+
+  // Nobody closed these: the next send or another chat did, perhaps before they were read.
+  if (hasNotificationsPage()) {
+    cleared
+      .filter(item => needsNotice(item.kind) && !item.action && !item.secondaryAction)
+      .reverse()
+      .forEach(keepClosedError)
+  }
+
   $notifications.set(all.filter(item => item.persistent))
 
   for (const item of cleared) {

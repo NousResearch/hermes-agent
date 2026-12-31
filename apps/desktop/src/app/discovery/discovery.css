@@ -1786,6 +1786,27 @@
   color: var(--portal-text-tertiary);
 }
 
+/* An error's summary is its own text, line breaks included. */
+:root[data-shell='portal'] .discovery-tray-card[data-category='error'] .discovery-tray-card-summary {
+  white-space: pre-line;
+}
+
+:root[data-shell='portal'] .discovery-tray-card-detail {
+  color: var(--portal-text-secondary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
+}
+
+:root[data-shell='portal'] .discovery-tray-card-detail > pre {
+  max-block-size: 12rem;
+  margin: 0.25rem 0 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  user-select: text;
+  white-space: pre-wrap;
+}
+
 :root[data-shell='portal'] .discovery-tray-card-foot {
   display: flex;
   flex-wrap: wrap;

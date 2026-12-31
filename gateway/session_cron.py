@@ -48,6 +48,11 @@ async def _admit_local_delivery(authority, chat_id, text, metadata) -> str | Non
     from gateway.session_persistence import authority_persistence
     from gateway.session_route_recovery import mountable, restore_routed_session
     with owner_scope(authority):
+        # A restart also leaves chats unmounted. Only skip recovery when the store
+        # confirms retirement, since deletion removes the local receipt (#155582).
+        if (chat_id not in authority.sessions
+                and await authority_persistence(authority).aio.runtime.retired_session(chat_id)):
+            return f"local chat {chat_id}: destination no longer exists. Update the cron job's delivery target."
         live = authority.sessions.get(chat_id)
         if live is None:  # a job may name a segment its chat was compressed past: the owner takes it
             chat_id = authority_persistence(authority).bindings.lineage_owner(chat_id)

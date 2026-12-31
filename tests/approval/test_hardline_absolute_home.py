@@ -57,6 +57,18 @@ def test_the_home_local_commands_run_with_is_refused(home, tmp_path, monkeypatch
             assert detect_dangerous_command(command)[0] is True
 
 
+@pytest.mark.parametrize("spelling", ["/c/Hermes/home", "/C/Hermes/home", "C:/Hermes/home", r"C:\Hermes\home"])
+def test_the_windows_home_of_local_commands_is_refused_in_every_spelling(home, monkeypatch, spelling):
+    """Git Bash writes the drive as /c."""
+    monkeypatch.setenv("HERMES_HOME", r"C:\Hermes")
+    monkeypatch.setattr("approval.detection.home_fold.get_subprocess_home", lambda: r"C:\Hermes\home")
+    for command in (f"rm -rf {spelling}", f'rm -rf "{spelling}"', f"rm -rf {spelling}/", f"rm -rf {spelling}/*"):
+        assert detect_hardline_command(command) == REFUSED
+        assert _hardline_fallback(command) == REFUSED[1]
+    for command in (f"rm -rf {spelling}/project/build", f"rm -rf {spelling}_other"):
+        assert detect_hardline_command(command)[0] is False
+
+
 def test_an_unused_folder_named_home_is_not_refused(home, tmp_path, monkeypatch):
     (tmp_path / "data/home").mkdir(parents=True)
     monkeypatch.setenv("TERMINAL_HOME_MODE", "real")

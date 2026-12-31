@@ -183,6 +183,7 @@ def fold_home_for_refusal(command: str) -> str:
     with a ``HOME`` of its own (``{HERMES_HOME}/home``); that is the ``~`` it deletes, so it counts too."""
     child_home = get_subprocess_home()
     child_homes = [child_home, os.path.realpath(child_home)] if child_home else []
+    child_homes += [spelling for path in child_homes for spelling in _msys_drive_spellings(path)]
     for path in sorted({*_user_home_paths(), *child_homes}, key=len, reverse=True):
         pattern = _user_home_word_regex(path)
         if pattern is not None:

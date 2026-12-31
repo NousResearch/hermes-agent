@@ -3,7 +3,7 @@
 The static and ``--live`` checks prove a provider answers ``/models`` with your key; they never send
 a completion. A route can pass all of them and still fail every chat: a model slug the provider does
 not serve, an entitlement the account lacks, the wrong ``api_mode``, or a model that cannot call tools.
-This check runs ONE real turn through the same runtime resolution ``hermes -z`` uses, with fallback
+This check runs ONE real turn through the same runtime resolution a chat uses, with fallback
 off (a healthy fallback would hide a dead primary), only the ``todo`` tool exposed, and no session
 row written. One short turn is a few small model requests (about 2-4, capped at 6 iterations), so it
 runs only when the user passes ``--turn``.
@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import time
+from typing import Any
 
 from hermes_cli.doctor import _section
 from hermes_cli.doctor_report import check_fail, check_ok, check_warn
@@ -37,23 +38,23 @@ def _called_todo(messages: list) -> bool:
 
 
 def _build_agent():
-    """Primary route only: same resolution as a ``hermes -z`` turn minus the fallback chain."""
+    """Primary route only: the resolution a gateway chat turn uses, minus the fallback chain."""
+    from gateway.run import _runtime_agent_kwargs
     from hermes_cli.config import load_config
-    from hermes_cli.oneshot import _resolve_model_and_provider
     from hermes_cli.runtime_provider import resolve_runtime_provider
     from hermes_constants import resolve_reasoning_config
     from run_agent import AIAgent
 
     cfg = load_config()
-    choice = _resolve_model_and_provider(cfg, None, None)
-    runtime = resolve_runtime_provider(requested=choice.provider, target_model=choice.model or None,
-                                       explicit_base_url=choice.base_url, explicit_api_key=choice.api_key)
-    agent = AIAgent(
-        api_key=runtime.get("api_key"), base_url=runtime.get("base_url"), provider=runtime.get("provider"),
-        requested_provider=runtime.get("requested_provider"), api_mode=runtime.get("api_mode"),
-        model=choice.model, enabled_toolsets=["todo"], quiet_mode=True, platform="cli",
-        credential_pool=runtime.get("credential_pool"), request_overrides=runtime.get("request_overrides"),
-        reasoning_config=resolve_reasoning_config(cfg, choice.model), max_iterations=6,
+    model = cfg.get("model") or ""
+    if isinstance(model, dict):
+        model = model.get("default") or model.get("model") or ""
+    model = str(model).strip()
+    runtime = resolve_runtime_provider(target_model=model or None)
+    agent: Any = AIAgent(
+        **_runtime_agent_kwargs(runtime), model=model or runtime.get("model") or "",
+        enabled_toolsets=["todo"], quiet_mode=True, platform="cli", max_iterations=6,
+        reasoning_config=resolve_reasoning_config(cfg, model),
         skip_context_files=True, skip_memory=True, skip_background_review=True,
     )
     # A health check is not a conversation: no state.db row, no MCP refresh, no streamed output.
@@ -79,7 +80,7 @@ def run_turn_check(issues: list[str]) -> str:
         if agent is not None:
             agent.close()
     elapsed = time.monotonic() - started
-    usage = f"{elapsed:.1f}s, {agent.session_input_tokens} in / {agent.session_output_tokens} out tokens"
+    usage = f"{elapsed:.1f}s, {agent.session_prompt_tokens} in / {agent.session_completion_tokens} out tokens"
     # Same outcome rules as a ``hermes -z`` exit code: a failed, partial or interrupted turn is a failure
     # even when it left explanatory text in final_response.
     from hermes_cli.oneshot import _oneshot_exit_code

@@ -12,7 +12,7 @@ _TODO_ROW = {"role": "tool", "name": "todo_list", "tool_name": "todo_list",
 
 class _FakeAgent:
     provider, model, api_mode = "xai", "grok-x", "codex_responses"
-    session_input_tokens, session_output_tokens = 100, 5
+    session_prompt_tokens, session_completion_tokens = 100, 5
 
     def __init__(self, result):
         self._result, self.closed = result, False

@@ -47,6 +47,86 @@ afterEach(() => {
 })
 
 describe('CopyButton feedback', () => {
+  it.each(['inline', 'icon', 'tool-row', 'button'] as const)(
+    'keeps feedback on the current %s item when the earlier write finishes first',
+    async appearance => {
+      const first = Promise.withResolvers<boolean>()
+      const second = Promise.withResolvers<boolean>()
+      const writeClipboard = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+      vi.stubGlobal('hermesDesktop', { writeClipboard })
+      const control = (text: string) => <CopyButton appearance={appearance} text={text} />
+      const { rerender } = render(control('first'))
+      const button = screen.getByRole('button', { name: 'Copy' })
+      act(() => button.focus())
+      fireEvent.click(button)
+      expect(button.dataset.copyFeedback).toBe('copying')
+      rerender(control('next'))
+      expect(button.dataset.copyFeedback).toBeUndefined()
+      fireEvent.click(button)
+      fireEvent.click(button)
+      expect(writeClipboard.mock.calls).toEqual([['first'], ['next']])
+      await act(async () => first.resolve(true))
+      fireEvent.pointerLeave(button)
+      expect(button.dataset.copyFeedback).toBe('copying')
+      await act(async () => second.resolve(true))
+      expect(button.dataset.copyFeedback).toBe('copied')
+      expect(button.ownerDocument.activeElement).toBe(button)
+      rerender(control('another'))
+      expect(screen.getByRole('button', { name: 'Copy' })).toBe(button)
+    }
+  )
+
+  it.each([true, false])('accepts A again after B, even when the old A finishes first: %s', async oldFirst => {
+    const old = Promise.withResolvers<string>()
+    const next = Promise.withResolvers<string>()
+    const supplier = vi.fn().mockReturnValueOnce(old.promise).mockReturnValueOnce(next.promise)
+    const writeClipboard = vi.fn().mockResolvedValue(true)
+    vi.stubGlobal('hermesDesktop', { writeClipboard })
+    render(
+      <>
+        <CopyButton label="Copy tool output" text={supplier} />
+        <CopyButton label="Copy code" text="code" />
+      </>
+    )
+    const tool = screen.getByRole('button', { name: 'Copy tool output' })
+    fireEvent.click(tool)
+    await act(async () => screen.getByRole('button', { name: 'Copy code' }).click())
+    fireEvent.click(tool)
+    fireEvent.click(tool)
+    expect(supplier).toHaveBeenCalledTimes(2)
+    if (oldFirst) {
+      await act(async () => old.resolve('obsolete'))
+      expect(tool.dataset.copyFeedback).toBe('copying')
+    }
+    await act(async () => next.resolve('latest'))
+    if (!oldFirst) {
+      await act(async () => old.resolve('obsolete'))
+    }
+    expect(writeClipboard.mock.calls).toEqual([['code'], ['latest']])
+    expect(tool.dataset.copyFeedback).toBe('copied')
+  })
+
+  it('ignores a recreated supplier for the same source and discards stale text after a newer copy', async () => {
+    const old = Promise.withResolvers<string>()
+    const supplier = vi.fn(() => old.promise)
+    const writeClipboard = vi.fn().mockResolvedValue(true)
+    vi.stubGlobal('hermesDesktop', { writeClipboard })
+    const control = (item: number) => <CopyButton copyKey={[item]} text={() => (item === 1 ? supplier() : 'new')} />
+    const { rerender } = render(control(1))
+    const button = screen.getByRole('button', { name: 'Copy' })
+    expect(supplier).not.toHaveBeenCalled()
+    fireEvent.click(button)
+    rerender(control(1))
+    expect(button.dataset.copyFeedback).toBe('copying')
+    fireEvent.click(button)
+    expect(supplier).toHaveBeenCalledTimes(1)
+    rerender(control(2))
+    await act(async () => button.click())
+    await act(async () => old.resolve('stale'))
+    expect(writeClipboard.mock.calls).toEqual([['new']])
+    expect(button.dataset.copyFeedback).toBe('copied')
+  })
+
   it.each([false, true])('keeps the code button busy until a single write completes (portal %s)', async portal => {
     act(() => $shellChoice.set(portal))
     const write = Promise.withResolvers<boolean>()
@@ -103,11 +183,13 @@ describe('CopyButton feedback', () => {
     await act(async () => retry.reject(error))
     expect(failed).toHaveBeenCalledWith(error)
     expect(copied).toHaveBeenCalledTimes(1)
+    expect(button.dataset.copyFeedback).toBe('error')
     expect(screen.getByRole('button', { name: 'Copy failed' })).toBe(button)
     act(() => {
       vi.advanceTimersByTime(2000)
     })
     expect(screen.getByRole('button', { name: 'Copy' })).toBe(button)
+    expect(button.dataset.copyFeedback).toBeUndefined()
   })
 })
 

@@ -96,6 +96,27 @@ describe('ArtifactPreview', () => {
     expect((screen.getByTitle('Dashboard') as HTMLIFrameElement).srcdoc).toContain('v1')
   })
 
+  it('copies the selected version immediately despite a pending write for another version', async () => {
+    const pending = Promise.withResolvers<boolean>()
+    const writeClipboard = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValueOnce(true)
+    window.hermesDesktop = { writeClipboard } as never
+    register('Dashboard', 'html', '<h1>v1</h1>')
+    const { artifactId } = register('Dashboard', 'html', '<h1>v2</h1>')
+    await renderArtifact(artifactId)
+    const button = screen.getByRole('button', { name: 'Copy content' })
+    fireEvent.click(button)
+    expect(button.dataset.copyFeedback).toBe('copying')
+    await act(async () => {
+      $artifactVersionSelection.set({ [artifactId]: 0 })
+    })
+    const previous = screen.getByRole('button', { name: 'Copy content' })
+    expect(previous.dataset.copyFeedback).toBeUndefined()
+    await act(async () => previous.click())
+    expect(writeClipboard.mock.calls).toEqual([['<h1>v2</h1>'], ['<h1>v1</h1>']])
+    await act(async () => pending.reject(new Error('superseded')))
+    expect(previous.dataset.copyFeedback).toBe('copied')
+  })
+
   it('hides the stepper for a single-version artifact', async () => {
     const { artifactId } = register('Dashboard', 'html', '<h1>only</h1>')
     await renderArtifact(artifactId)

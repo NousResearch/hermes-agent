@@ -115,7 +115,8 @@ export function LogTail({ className, emptyLabel, lines, search }: LogTailProps) 
         })}
         <CopyButton
           appearance="inline"
-          className={cn(HOVER_CONTROL, 'gap-0')}
+          className={cn(HOVER_CONTROL, 'gap-0 data-copy-feedback:opacity-100')}
+          copyKey={lines ?? undefined}
           iconClassName="size-3"
           showLabel={false}
           text={() => (lines ?? []).join('\n')}

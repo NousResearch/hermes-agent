@@ -695,7 +695,7 @@ function WebhookDetail({ sub }: { sub: WebhookRoute }) {
           ]}
         />
 
-        <CopyValueRow copyLabel={w.copy} value={sub.url} />
+        <CopyValueRow copyLabel={w.copy} key={sub.name} value={sub.url} />
       </header>
 
       {sub.description ? (

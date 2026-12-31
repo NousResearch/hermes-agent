@@ -44,15 +44,53 @@ export function copyTextThroughSelection(text: string): boolean {
   }
 }
 
+// A slow tool-output fetch and a rejected IPC write can both resume after
+// another Copy, even from a different button. Only the latest intent may
+// start a write or retry it through the native fallback.
+let latestCopy = 0
+
+export function beginClipboardCopy() {
+  const request = ++latestCopy
+
+  return () => request === latestCopy
+}
+
+export async function copyClipboardPayload(
+  text: string | (() => Promise<string> | string),
+  isCurrent = beginClipboardCopy()
+): Promise<boolean> {
+  try {
+    // Keep synchronous payloads inside the browser's activating click.
+    const payload = typeof text === 'function' ? text() : text
+    const value = typeof payload === 'string' ? payload : await payload
+
+    if (!value || !isCurrent()) {
+      return false
+    }
+
+    await writeText(value, isCurrent)
+
+    return isCurrent()
+  } catch (error) {
+    if (!isCurrent()) {
+      return false
+    }
+
+    throw error
+  }
+}
+
+export async function writeClipboardText(text: string) {
+  if (text) {
+    await writeText(text, beginClipboardCopy())
+  }
+}
+
 // Electron writes through IPC first: the main process writes the clipboard even after the document
 // loses focus (a portaled Radix menu), where the renderer's clipboard API refuses with "Write
 // permission denied". The native API is the fallback. The browser-hosted Desktop has only the native
 // API; its bridge's writeClipboard calls that same API. Without it, both copy through a selection.
-export async function writeClipboardText(text: string) {
-  if (!text) {
-    return
-  }
-
+async function writeText(text: string, isCurrent: () => boolean) {
   const clipboard = navigator.clipboard
 
   const native =
@@ -69,6 +107,9 @@ export async function writeClipboardText(text: string) {
       if (!native) {
         throw error
       }
+    }
+    if (!isCurrent()) {
+      return
     }
   }
 

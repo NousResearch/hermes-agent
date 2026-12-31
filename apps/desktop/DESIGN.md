@@ -1865,9 +1865,12 @@ that sit inside a heading/sentence; replaces `h-auto px-0 py-0`), `micro`
 `touch` provides a 44px minimum target for compact mobile navigation.
 
 `CopyButton` keeps focus and shows a busy glyph while it prepares the text and
-writes to the clipboard. Repeated clicks during that time share one write.
-Code fences keep the control visible through the result. Show the checkmark
-only after the clipboard confirms the write.
+writes to the clipboard. Repeat clicks for the same item share one write. A
+different item accepts its own click immediately. Literal text identifies
+itself. For a lazy payload, pass a stable `copyKey` such as a tool call ID or
+the selected rows. Keep hover-revealed buttons visible through the result with
+`data-copy-feedback:opacity-100`. Show a checkmark only after the clipboard
+confirms that item's write.
 
 **Tooltips only when hover teaches something new.** `<Tip>` is for discovery,
 not a tax on every icon. Ask: does hover reveal something the user cannot

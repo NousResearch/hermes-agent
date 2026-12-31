@@ -259,6 +259,7 @@ export const SyntaxHighlighter: FC<HermesSyntaxHighlighterProps> = ({
       <CopyButton
         appearance="inline"
         className="absolute right-4 top-1.5 z-10 h-5 gap-0 rounded-md px-1 opacity-0 transition-opacity group-hover/code:opacity-100 focus-visible:opacity-100 data-copy-feedback:opacity-100"
+        copyKey={content}
         iconClassName="size-3"
         label={t.assistant.tool.copyCode}
         showLabel={false}

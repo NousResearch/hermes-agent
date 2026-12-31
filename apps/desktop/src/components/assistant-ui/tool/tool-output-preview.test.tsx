@@ -15,11 +15,7 @@ import { $toolDisclosureStates, setToolDisclosureOpen } from '@/store/tool-view'
 
 import { toolEntryDisclosureId } from './fallback-model/targets'
 
-const writeClipboardText = vi.fn(async (_text: string) => undefined)
-
-vi.mock('@/lib/clipboard', () => ({
-  writeClipboardText: (text: string) => writeClipboardText(text)
-}))
+const writeClipboardText = vi.fn(async (_text: string) => true)
 
 vi.mock('@assistant-ui/react', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -41,7 +37,10 @@ describe('tool output previews and on-demand Show all (HADESK-352)', () => {
     setApiRequestLocalMode(true)
     setApiRequestProfile('work')
     setApiRequestConnection(null)
-    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { api } })
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { api, writeClipboard: writeClipboardText }
+    })
   })
 
   afterEach(() => {

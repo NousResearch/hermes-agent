@@ -50,6 +50,21 @@ describe('installClipboardShim', () => {
 })
 
 describe('writeClipboardText', () => {
+  it('does not fall back to an older IPC payload over a newer clipboard write', async () => {
+    const first = Promise.withResolvers<boolean>()
+    const writeClipboard = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValueOnce(true)
+    const nativeWrite = vi.fn().mockResolvedValue(undefined)
+    installClipboard(nativeWrite)
+    desktopWindow.hermesDesktop = { writeClipboard } as unknown as Window['hermesDesktop']
+    const old = writeClipboardText('old')
+    await writeClipboardText('new')
+    first.resolve(false)
+    await old
+
+    expect(writeClipboard.mock.calls).toEqual([['old'], ['new']])
+    expect(nativeWrite).not.toHaveBeenCalled()
+  })
+
   it('writes through Electron IPC first, so a copy from an unfocused document still lands', async () => {
     const nativeWrite = vi.fn().mockRejectedValue(new Error('Document is not focused'))
     const ipcWrite = vi.fn().mockResolvedValue(true)

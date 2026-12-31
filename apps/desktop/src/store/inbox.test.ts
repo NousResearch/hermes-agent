@@ -1,3 +1,4 @@
+import { GatewayTransportError } from '@hermes/shared'
 import { atom, type WritableAtom } from 'nanostores'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -40,11 +41,13 @@ import {
   $inboxItems,
   $inboxLoaded,
   $inboxLoadError,
+  $inboxMarkingAll,
   $inboxUnreadCount,
   $inboxUnsupported,
   _resetInboxForTests,
   INBOX_TICK_MIN_GAP_MS,
   type InboxItem,
+  markAllInboxRead,
   markInboxItemRead,
   refreshInbox,
   watchInbox
@@ -581,6 +584,78 @@ describe('inbox store', () => {
       read: true,
       session_id: 'a'
     })
+  })
+
+  it('marks every unread row read on its own agent, six at a time, leaving a result that lands meanwhile', async () => {
+    setProfiles('default', 'work')
+    const listed = Array.from({ length: 10 }, (_, i) => item(`run-${i}`, { unread: i > 0 }))
+    requestGatewayForAgent.mockImplementation(async () => ({ items: listed, unread_count: 9 }))
+    await refreshInbox()
+    requestGatewayForAgent.mockClear()
+
+    let active = 0
+    let peak = 0
+    const held: Array<() => void> = []
+    requestGatewayForAgent.mockImplementation(async (_, profile, method) => {
+      if (method === 'inbox.list') {
+        return profile === 'work'
+          ? { items: [item('late'), ...listed], unread_count: 10 }
+          : { items: listed, unread_count: 9 }
+      }
+
+      peak = Math.max(peak, ++active)
+      await new Promise<void>(resolve => held.push(resolve))
+      active--
+
+      return {}
+    })
+    const run = markAllInboxRead()
+    // Every row changes at once; a second press does nothing.
+    expect([$inboxUnreadCount.get(), $inboxMarkingAll.get()]).toEqual([0, true])
+    await markAllInboxRead()
+    await refreshInbox()
+    await vi.waitFor(() => {
+      held.splice(0).forEach(release => release())
+      expect($inboxMarkingAll.get()).toBe(false)
+    })
+    await run
+
+    const reads = requestGatewayForAgent.mock.calls.filter(call => call[2] === 'inbox.read')
+    const wanted = listed.slice(1).map(row => row.session_id)
+    for (const profile of ['default', 'work']) {
+      expect(reads.filter(call => call[1] === profile).map(call => call[3].session_id)).toEqual(wanted)
+    }
+    expect(peak).toBe(6)
+    expect($inboxItems.get().filter(row => row.unread).map(row => row.session_id)).toEqual(['late'])
+    expect($inboxUnreadCount.get()).toBe(1)
+  })
+
+  it('keeps saved rows read when some fail, throws once, and stops asking an agent that went silent', async () => {
+    setProfiles('default', 'work')
+    const listed = Array.from({ length: 20 }, (_, i) => item(`run-${i}`))
+    requestGatewayForAgent.mockImplementation(async () => ({ items: listed, unread_count: 20 }))
+    await refreshInbox()
+    requestGatewayForAgent.mockClear()
+    requestGatewayForAgent.mockImplementation(async (_, profile, __, params) => {
+      if (profile === 'work') {
+        throw new GatewayTransportError('no_reply', 'request timed out')
+      }
+
+      if (params.session_id === 'run-3' || params.session_id === 'run-7') {
+        throw new Error(`refused ${params.session_id}`)
+      }
+
+      return {}
+    })
+    await expect(markAllInboxRead()).rejects.toThrow()
+
+    const unread = (profile: string) =>
+      $inboxItems.get().filter(row => row.profile === profile && row.unread).map(row => row.session_id)
+    expect(unread('default')).toEqual(['run-3', 'run-7'])
+    expect(unread('work')).toHaveLength(20)
+    expect($inboxUnreadCount.get()).toBe(22)
+    expect($inboxMarkingAll.get()).toBe(false)
+    expect(requestGatewayForAgent.mock.calls.filter(call => call[1] === 'work').length).toBeLessThanOrEqual(6)
   })
 
   it('keeps Inbox and Retry reachable while a new scope loads and after a transient failure', async () => {

@@ -16,6 +16,7 @@ export const enInbox: InboxCopy = {
   refresh: 'Refresh',
   refreshing: 'Refreshing…',
   markReadFailed: 'Could not mark the result as read',
+  markAllReadFailed: 'Could not mark all results as read',
   newResultsTitle: (count: number) => `${count} new scheduled job results`,
   newResultsBody: 'Open the Inbox to read them.'
 }

@@ -7,12 +7,14 @@
  * anywhere (sidebar, another surface) clears it too; the next refresh shows
  * that. `markInboxItemRead` is the explicit write from the Inbox view:
  * optimistic, rolled back on failure, and a list page that lands mid-write
- * cannot repaint the old value over it.
+ * cannot repaint the old value over it. `markAllInboxRead` is the same write for
+ * every listed unread row.
  *
  * New-result notifications fire only for runs that FINISH after the first list
  * in a scope (the baseline): a run first seen while still running notifies
  * when it completes; nothing replays on launch, reconnect or profile switch.
  */
+import { GatewayTransportError } from '@hermes/shared'
 import { atom, batch } from 'nanostores'
 
 import { INBOX_ROUTE } from '@/app/routes'
@@ -435,33 +437,118 @@ function paintUnread(page: OwnerPage, key: string, unread: boolean): boolean {
   return true
 }
 
-/** Mark only the clicked owner's run. An old failure cannot undo a newer write. */
-export async function markInboxItemRead(item: InboxRow, read = true): Promise<void> {
+interface ReadWrite {
+  item: InboxRow
+  send: () => Promise<void>
+  undo: () => boolean
+}
+
+/** Paint one row's new read state now; `send` saves it, `undo` puts it back. Null when nothing changes.
+ *  An old failure cannot undo a newer write, nor paint over another scope. */
+function beginWrite(item: InboxRow, read: boolean): null | ReadWrite {
   const { connectionId, profile, key } = item
   const page = pages.get(profile)
 
   if (!scope || !isLive(scope) || !page || !paintUnread(page, key, !read)) {
-    return
+    return null
   }
 
   const write = { unread: !read }
   page.pendingWrites.set(key, write)
 
-  try {
-    await requestGatewayForAgent<InboxReadResponse>(connectionId, profile, 'inbox.read', {
-      read,
-      session_id: item.session_id
-    })
-  } catch (error) {
-    const current = pages.get(profile)
+  return {
+    item,
+    send: async () => {
+      await requestGatewayForAgent<InboxReadResponse>(connectionId, profile, 'inbox.read', {
+        read,
+        session_id: item.session_id
+      })
+    },
+    undo: () => {
+      const current = pages.get(profile)
 
-    if (!scope || !isLive(scope) || current?.pendingWrites.get(key) !== write) {
-      return
+      if (!scope || !isLive(scope) || current?.pendingWrites.get(key) !== write) {
+        return false
+      }
+
+      current.pendingWrites.delete(key)
+      paintUnread(current, key, read)
+
+      return true
     }
+  }
+}
 
-    current.pendingWrites.delete(key)
-    paintUnread(current, key, read)
-    throw error
+/** Mark only the clicked owner's run. */
+export async function markInboxItemRead(item: InboxRow, read = true): Promise<void> {
+  const write = beginWrite(item, read)
+
+  try {
+    await write?.send()
+  } catch (error) {
+    if (write?.undo()) {
+      throw error
+    }
+  }
+}
+
+const MAX_CONCURRENT_READS = 6
+
+/** True while `markAllInboxRead` is saving. */
+export const $inboxMarkingAll = atom(false)
+
+/** Mark every listed unread row read, each on its own machine and agent. All rows change at once and are
+ *  saved a few at a time; a result that lands meanwhile stays unread. Rows that could not be saved go back
+ *  to unread, and the first such error is thrown once the rest are done. */
+export async function markAllInboxRead(): Promise<void> {
+  if ($inboxMarkingAll.get()) {
+    return
+  }
+
+  const errors: unknown[] = []
+  // Agents whose gateway stopped answering: each further row would wait out its own two-minute deadline.
+  const silent = new Map<string, unknown>()
+  let writes: ReadWrite[] = []
+  let next = 0
+
+  const saveRows = async () => {
+    while (next < writes.length) {
+      const { item, send, undo } = writes[next++]
+
+      try {
+        if (silent.has(item.profile)) {
+          throw silent.get(item.profile)
+        }
+
+        await send()
+      } catch (error) {
+        if (error instanceof GatewayTransportError && error.kind === 'no_reply') {
+          silent.set(item.profile, error)
+        }
+
+        if (undo()) {
+          errors.push(error)
+        }
+      }
+    }
+  }
+
+  batch(() => {
+    $inboxMarkingAll.set(true)
+    writes = $inboxItems
+      .get()
+      .filter(item => item.unread)
+      .flatMap(item => beginWrite(item, true) ?? [])
+  })
+
+  try {
+    await Promise.all(Array.from({ length: MAX_CONCURRENT_READS }, saveRows))
+  } finally {
+    $inboxMarkingAll.set(false)
+  }
+
+  if (errors.length) {
+    throw errors[0]
   }
 }
 

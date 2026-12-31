@@ -15,6 +15,7 @@ export const jaInbox: InboxCopy = {
   refresh: '更新',
   refreshing: '更新中…',
   markReadFailed: '結果を既読にできませんでした',
+  markAllReadFailed: 'すべての結果を既読にすることはできませんでした',
   newResultsTitle: (count: number) => `スケジュール済みジョブの新しい結果が ${count} 件あります`,
   newResultsBody: '受信トレイを開いて確認してください。'
 }

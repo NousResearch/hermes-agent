@@ -11,8 +11,14 @@ from agent.redact import (
     redact_sensitive_text,
 )
 from agent.redact_headers import SECRET_HEADER_NAME_LIST
+from agent.redact_secret_sources import _MIN_VALUE_CHARS, _Applied, _exact_forms
+from agent.redaction.as_read import as_read
+from agent.secret_scope import build_profile_secret_scope
+from hermes_constants import get_hermes_home
 
 _REDACTED = "[REDACTED]"
+# Reads as part of a key, so the pattern passes still mask what is written directly beside it.
+_REDACTED_CONFIGURED = "REDACTED-ENV-VALUE"
 _EMAIL_ADDRESS_RE = re.compile(
     r"(?<![A-Za-z0-9._%+-])"
     r"[A-Za-z0-9._%+-]+@"
@@ -252,6 +258,20 @@ def _redact_headers_and_argv(text: str) -> str:
     )
 
 
+@as_read
+def _redact_exact(text: str, secrets: tuple[str, ...]) -> str:
+    for secret in secrets:
+        text = text.replace(secret, _REDACTED_CONFIGURED)
+    return text
+
+
+def _configured_secrets() -> tuple[str, ...]:
+    """The current profile's configured values that look like secrets, longest first. Ordinary settings
+    (paths, model names) stay readable: support needs them. Read per call and never registered, so
+    nothing outside support text is masked by them."""
+    return _exact_forms(_Applied(build_profile_secret_scope(get_hermes_home()), _MIN_VALUE_CHARS))
+
+
 def redact_debug_support_text(value: object, *, max_chars: int | None = None) -> str:
     """Strictly scrub one debug/support value, then apply an optional character cap.
 
@@ -263,6 +283,8 @@ def redact_debug_support_text(value: object, *, max_chars: int | None = None) ->
     if not text:
         return text
     try:
+        # First: a pattern pass can mask a part of a value, and the rest no longer matches it.
+        text = _redact_exact(text, _configured_secrets())
         text = redact_sensitive_text(text, force=True, redact_url_credentials=True)
         text = _redact_url_params(text)
         text = _redact_headers_and_argv(text)

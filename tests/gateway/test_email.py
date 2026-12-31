@@ -1398,22 +1398,19 @@ class TestSentFolderAppend(unittest.TestCase):
         # No IMAP connection should have been opened for APPEND
         mock_imap_cls.assert_not_called()
 
-    def test_append_default_folder_is_sent(self):
-        """When sent_folder is unconfigured, it defaults to "Sent"."""
+    def test_append_is_opt_in(self):
+        """When sent_folder is unconfigured, no IMAP connection is opened for APPEND."""
         import asyncio
         adapter = self._make_adapter()  # no extra config
 
-        mock_imap = self._ok_imap()
-
         with patch("smtplib.SMTP") as mock_smtp, \
-             patch("imaplib.IMAP4_SSL", return_value=mock_imap):
+             patch("imaplib.IMAP4_SSL") as mock_imap_cls:
             mock_smtp.return_value = MagicMock()
 
             result = asyncio.run(adapter.send("user@test.com", "Hello!"))
 
         self.assertTrue(result.success)
-        mock_imap.append.assert_called_once()
-        self.assertEqual(mock_imap.append.call_args[0][0], '"Sent"')
+        mock_imap_cls.assert_not_called()
 
     def test_append_failure_does_not_break_send(self):
         """If IMAP APPEND raises, send() must still return success."""
@@ -1672,7 +1669,7 @@ class TestStandaloneSentFolderAppend(unittest.TestCase):
         mock_imap = self._ok_imap()
         with patch("smtplib.SMTP") as mock_smtp, \
              patch("imaplib.IMAP4_SSL", return_value=mock_imap):
-            self._send({})
+            self._send({"sent_folder": "Sent"})
 
         submitted = mock_smtp.return_value.send_message.call_args[0][0]["Message-ID"]
         self.assertRegex(submitted, r"^<hermes-[0-9a-f]{12}@test\.com>$")
@@ -1686,7 +1683,7 @@ class TestStandaloneSentFolderAppend(unittest.TestCase):
         with patch("smtplib.SMTP") as mock_smtp, \
              patch("imaplib.IMAP4_SSL", return_value=mock_imap):
             mock_smtp.return_value.quit.side_effect = smtplib.SMTPServerDisconnected("gone")
-            result = self._send({})
+            result = self._send({"sent_folder": "Sent"})
 
         self.assertTrue(result["success"])
         mock_smtp.return_value.close.assert_called_once()
@@ -1696,7 +1693,7 @@ class TestStandaloneSentFolderAppend(unittest.TestCase):
     def test_standalone_and_live_resolve_the_same_imap_host(self):
         from gateway.config import PlatformConfig
         from plugins.platforms.email.adapter import EmailAdapter
-        extra = {"imap_host": "extra.imap.test"}
+        extra = {"imap_host": "extra.imap.test", "sent_folder": "Sent"}
         with patch("smtplib.SMTP"), \
              patch("imaplib.IMAP4_SSL", return_value=self._ok_imap()) as mock_imap_cls:
             self._send(extra)
@@ -1705,17 +1702,15 @@ class TestStandaloneSentFolderAppend(unittest.TestCase):
         self.assertEqual(EmailAdapter(PlatformConfig(enabled=True, extra=extra))._imap_host, "env.imap.test")
 
     @patch.dict(os.environ, _BASE_ENV, clear=False)
-    def test_standalone_default_folder_is_sent(self):
-        """Unconfigured sent_folder defaults to "Sent" on the standalone path."""
-        mock_imap = self._ok_imap()
+    def test_standalone_append_is_opt_in(self):
+        """Unconfigured sent_folder opens no IMAP connection on the standalone path."""
         with patch("smtplib.SMTP") as mock_smtp, \
-             patch("imaplib.IMAP4_SSL", return_value=mock_imap):
+             patch("imaplib.IMAP4_SSL") as mock_imap_cls:
             mock_smtp.return_value = MagicMock()
             result = self._send({})
 
         self.assertTrue(result["success"])
-        mock_imap.append.assert_called_once()
-        self.assertEqual(mock_imap.append.call_args[0][0], '"Sent"')
+        mock_imap_cls.assert_not_called()
 
     @patch.dict(os.environ, _BASE_ENV, clear=False)
     def test_standalone_append_disabled_when_empty(self):

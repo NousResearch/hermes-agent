@@ -637,8 +637,8 @@ class EmailAdapter(BasePlatformAdapter):
         self._poll_interval = _esecret_int("EMAIL_POLL_INTERVAL", 15)
         self._skip_attachments = extra.get("skip_attachments", False)  # platforms.email.skip_attachments
         # Sent-folder archival: platforms.email.sent_folder (config.yaml only, not env).
-        # Empty string is a deliberate opt-out — do NOT collapse with `or`.
-        self._sent_folder = extra.get("sent_folder", "Sent")
+        # Opt-in: unset or empty means no archival.
+        self._sent_folder = extra.get("sent_folder", "")
         # Require an authenticated From: domain (SPF/DKIM/DMARC) before trusting it for authorization
         # (GHSA-rxqh-5572-8m77). Default ON; opt out via require_authenticated_sender: false / EMAIL_TRUST_FROM_HEADER=true.
         if "require_authenticated_sender" in extra:
@@ -1166,8 +1166,7 @@ async def _standalone_send(pconfig, chat_id, message, *, thread_id=None, media_f
     smtp_tls_verify = _esecret_bool("EMAIL_SMTP_TLS_VERIFY", is_truthy_value(extra.get("smtp_tls_verify"), default=True))
     # Sent-folder archival: the standalone path only requires SMTP, so the helper no-ops without an IMAP host.
     imap_host, imap_port, imap_security, imap_tls_verify = _imap_settings(extra)
-    # Empty string is a deliberate opt-out — do NOT collapse with `or`.
-    sent_folder = extra.get("sent_folder", "Sent")
+    sent_folder = extra.get("sent_folder", "")
     if not all([address, password, smtp_host]):
         return send_error("Email not configured (EMAIL_ADDRESS, EMAIL_PASSWORD, EMAIL_SMTP_HOST required)")
     try:

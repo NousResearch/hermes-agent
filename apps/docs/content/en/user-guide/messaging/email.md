@@ -169,15 +169,15 @@ When enabled, attachment and inline parts are skipped before payload decoding. T
 
 ### Archiving Sent Replies
 
-Every reply Hermes sends over SMTP is also copied into an IMAP folder (via `APPEND`), so outbound mail shows up in your mail client's Sent view. By default the folder is `Sent`. Configure it in your `config.yaml`:
+Hermes can copy every reply it sends over SMTP into an IMAP folder (via `APPEND`), so outbound mail shows up in your mail client's Sent view. This is off by default. To enable it, name the folder in your `config.yaml`:
 
 ```yaml
 platforms:
   email:
-    sent_folder: "Sent"   # set to "" to disable IMAP archival entirely
+    sent_folder: "Sent"   # unset or "" (the default) disables IMAP archival
 ```
 
-Set the exact mailbox name your server uses (for example `Sent Items` or `INBOX.Sent`); quoting is handled for you. Some providers, Gmail among them, already store a copy of every SMTP submission in their own Sent mailbox, so set `sent_folder: ""` there.
+Set the exact mailbox name your server uses (for example `Sent Items` or `INBOX.Sent`); quoting is handled for you. Some providers, Gmail among them, already store a copy of every SMTP submission in their own Sent mailbox, so leave `sent_folder` unset there.
 
 The folder is created automatically if it does not exist. `CREATE` is attempted once per process, and a rejection (for instance an account that may not create folders) is warned about once, so you can simply create the folder by hand instead.
 

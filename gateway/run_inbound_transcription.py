@@ -6,8 +6,10 @@ import asyncio
 import hashlib
 import logging
 import os
+import re
 import threading
 from collections import OrderedDict
+from pathlib import Path
 from typing import Optional
 
 from gateway.run_common import _UNSET
@@ -44,6 +46,30 @@ def _dedupe_audio_paths(audio_paths: list[str]) -> list[str]:
                 duplicates.add(path)
             seen.add(digest)
     return [path for path in paths if path not in duplicates]
+
+
+# A voice message as phone apps already installed submit it: the uploaded recording and this note, without
+# having asked ``/api/audio/transcribe``. An app that did ask sends ``Transcript:`` and the words instead.
+_APP_UNTRANSCRIBED_NOTE = "[voice message could not be transcribed automatically; the audio is attached above]"
+_APP_VOICE_NOTE = re.compile(
+    # A whole message: alone, or one of several queued inputs joined into this turn (``session_queue_batch``).
+    r"(?:\A|(?<=\n\n)|(?<=\[User message\]\n))"
+    r"Listen to this voice message and respond to it\.\nMEDIA:(?P<path>[^\n]*[/\\]voice-message-[\w-]+\.m4a)\n"
+    r"(?:@file:[^\n]+\n)?\n" + re.escape(_APP_UNTRANSCRIBED_NOTE) + r"(?=\n\n|\s*\Z)")
+
+
+def _app_voice_clip(path: str, cwd) -> Path | None:
+    """The recording an app voice message names: a file a client uploaded into the profile's or the session
+    workspace's ``attachments/``, never another path."""
+    from hermes_constants import get_hermes_home
+    try:
+        clip = Path(path).resolve()
+        stores = [Path(get_hermes_home()) / "attachments"]
+        if cwd:
+            stores.append(Path(cwd).expanduser() / ".hermes" / "attachments")
+        return clip if clip.is_file() and any(clip.parent == store.resolve() for store in stores) else None
+    except (OSError, RuntimeError, ValueError):
+        return None
 
 
 def stt_enabled_for_turn(runner) -> bool:
@@ -350,6 +376,34 @@ class GatewayInboundTranscriptionMixin:
         """One minimal neutral marker for every STT failure. Never mention "no STT provider" or setup
         steps — persisted in history they make the model keep volunteering STT-setup advice."""
         return audio_marker(None, cls._agent_audio_path(path))
+
+    async def _transcribe_app_voice_note(self, source, sent: str, message_text: str) -> str:
+        """*message_text* with the words of each phone voice message in *sent*, in place of the app's note that
+        it has none. Runs after ``@`` expansion, so spoken words are never read as references. The note stays
+        when speech-to-text is off, fails or hears nothing."""
+        paths = [match["path"] for match in _APP_VOICE_NOTE.finditer(sent)]
+        if not paths:
+            return message_text
+        from gateway.session_context_refs import _inbound_cwd
+        from speech.transcription.transcriber import is_stt_enabled
+        try:
+            if not (stt_enabled_for_turn(self) and await asyncio.to_thread(is_stt_enabled)):
+                logger.info("Phone voice message not transcribed: speech-to-text is off")
+                return message_text
+            cwd = _inbound_cwd(self, source)
+            for path in paths:
+                if (clip := await asyncio.to_thread(_app_voice_clip, path, cwd)) is None:
+                    continue
+                transcript, _note = await transcribe_one_clip(str(clip))
+                before, media, after = message_text.partition(f"MEDIA:{path}\n")
+                if transcript is None or not media:
+                    continue
+                logger.info("Transcribed phone voice message %s (%d characters)", clip.name, len(transcript))
+                message_text = before + media + after.replace(
+                    _APP_UNTRANSCRIBED_NOTE, f"Transcript:\n{transcript.strip()}", 1)
+        except Exception as exc:
+            logger.warning("Phone voice message could not be transcribed: %s", exc, exc_info=True)
+        return message_text
 
     async def _transcribe_one_clip(self, path: str, transcribe_audio, transcribe_audio_local_fallback) -> tuple[Optional[str], str]:
         return await transcribe_one_clip(path, transcribe_audio, transcribe_audio_local_fallback)

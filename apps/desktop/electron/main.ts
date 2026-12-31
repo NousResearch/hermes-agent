@@ -240,6 +240,7 @@ import { liveWindowState, overlayWindowState } from './connection-window-state'
 import { describeCrashReason, installCrashForensics } from './crash-forensics'
 import { createCrashRecoveryTracker, fileRunStateStore } from './crash-recovery-notice'
 import { parseDataUrl } from './data-url'
+import { createDataUrlReadMaxSetting } from './data-url-read-max-setting'
 import { extractDeepLink, handleLaunchDeepLink, registerDeepLinkProtocol as registerDeepLinkProtocolWith } from './deep-link-protocol'
 import { createPreflightGatewayRunner, DEFAULT_PLUGINS_POOL_PREFLIGHT_TIMEOUT_SECONDS, defaultPluginsBootStep } from './default-plugins-preflight'
 import { looksLikeDesktopAppBinary } from './desktop-app-binary'
@@ -326,11 +327,8 @@ import { registerGitIpc } from './git-ipc'
 import {
   assertExistingPathForOpen,
   ATTACHMENT_UPLOAD_DEFAULT_MAX_BYTES,
-  clampDataUrlReadMaxMb,
   composerImageBufferFromIpc,
   composerPasteTextFromIpc,
-  DATA_URL_READ_DEFAULT_MAX_MB,
-  dataUrlReadMaxBytesFromMb,
   DEFAULT_FETCH_TIMEOUT_MS,
   enableBasicPasswordStoreEncryption,
   encryptDesktopSecret as encryptDesktopSecretStrict, errorCode, errorMessage,
@@ -625,10 +623,9 @@ import { registerSaveDialogIpc } from './save-text-file'
 import { dropOldScriptCache, privilegedSchemes } from './script-cache'
 import {
   classifyStoredSecret,
-  readSecretStoragePolicy,
+  createSecretStoragePolicyStore,
   SECRET_STORAGE_POLICY_FILE,
-  type SecretStoragePolicy,
-  writeSecretStoragePolicy
+  turnEncryptionOff
 } from './secret-storage-policy'
 import { selectPathsDialogProperties } from './select-paths-dialog'
 import { binaryRuns, cachedBinaryResolver, selectRunnableBinary } from './select-runnable-binary'
@@ -644,6 +641,7 @@ import {
   SESSION_WINDOW_MIN_HEIGHT,
   SESSION_WINDOW_MIN_WIDTH
 } from './session-windows'
+import { writeSettingFile } from './setting-file'
 import { ensureLoginShellPath } from './shell-path'
 import { adoptShellPreference, shellMessages } from './shell-wording'
 import { createSourcePythonBackend, resolveSourceInstallationBackend, type SourceBackend } from './source-backend'
@@ -4630,18 +4628,6 @@ function readDefaultProjectDir(usable = directoryExists) {
   return null
 }
 
-function writeDefaultProjectDir(dir) {
-  const target = defaultProjectDirConfigPath()
-  const payload = dir ? JSON.stringify({ dir: path.resolve(dir) }, null, 2) : JSON.stringify({}, null, 2)
-
-  try {
-    fs.mkdirSync(path.dirname(target), { recursive: true })
-    fs.writeFileSync(target, payload, 'utf8')
-  } catch (error) {
-    rememberLog(`[settings] write default project dir failed: ${errorMessage(error)}`)
-  }
-}
-
 const installedRuntimeGate = createInstalledRuntimeGate(process.env, rememberLog)
 // Boot rungs fall through to the first-run install card, so a timed-out probe is "unknown", not "absent" (#79087).
 const BOOT_RUNG_PROBE = { hermesHome: HERMES_HOME, onProbeTimeout: 'accept', log: rememberLog } as const
@@ -7108,25 +7094,12 @@ function purgeLegacyPortalCookiesAtStartup() {
 // ---------------------------------------------------------------------------
 const SECRET_STORAGE_POLICY_PATH = path.join(app.getPath('userData'), SECRET_STORAGE_POLICY_FILE)
 
-const _secretStoragePolicyIo = {
+const secretStoragePolicyStore = createSecretStoragePolicyStore({
   readText: () => fs.readFileSync(SECRET_STORAGE_POLICY_PATH, 'utf8'),
   writeText: (text: string) => writeSecretFileAtomic(SECRET_STORAGE_POLICY_PATH, text, { encoding: 'utf8' })
-}
+})
 
-let _secretStoragePolicy: SecretStoragePolicy | null = null
-
-function secretStoragePolicy(): SecretStoragePolicy {
-  if (!_secretStoragePolicy) {
-    _secretStoragePolicy = readSecretStoragePolicy(_secretStoragePolicyIo)
-  }
-
-  return _secretStoragePolicy
-}
-
-function setSecretStoragePolicy(next: SecretStoragePolicy) {
-  _secretStoragePolicy = { on: next.on === true, migrated: next.migrated === true }
-  writeSecretStoragePolicy(_secretStoragePolicy, _secretStoragePolicyIo)
-}
+const { get: secretStoragePolicy, set: setSecretStoragePolicy } = secretStoragePolicyStore
 
 /**
  * Keychain availability as the renderer should see it. With encryption
@@ -7280,9 +7253,14 @@ function applySecretStorageEncryption(on: boolean) {
     return { on: enable }
   }
 
-  if (enable) {
-    const needsEncrypt = (secret: any) => secret?.encoding === 'plain' && Boolean(secret.value)
+  const needsEncrypt = (secret: any) => secret?.encoding === 'plain' && Boolean(secret.value)
 
+  const encryptAll = () =>
+    rewriteAllStoredSecrets(needsEncrypt, secret =>
+      needsEncrypt(secret) ? encryptDesktopSecretStrict(String(secret.value), safeStorage) : secret
+    )
+
+  if (enable) {
     // Probe FIRST so an unusable keychain fails before any store is touched.
     if (
       !(() => {
@@ -7301,9 +7279,7 @@ function applySecretStorageEncryption(on: boolean) {
     setSecretStoragePolicy({ on: true, migrated: true })
 
     try {
-      rewriteAllStoredSecrets(needsEncrypt, secret =>
-        needsEncrypt(secret) ? encryptDesktopSecretStrict(String(secret.value), safeStorage) : secret
-      )
+      encryptAll()
     } catch (error) {
       // Encryption failed midway: revert the policy so reads keep working
       // against whatever encodings are on disk (mixed stores read fine —
@@ -7319,17 +7295,18 @@ function applySecretStorageEncryption(on: boolean) {
   // still readable, then flip the policy.
   const needsDecrypt = (secret: any) => secret?.encoding === SAFE_STORAGE_ENCODING
 
-  rewriteAllStoredSecrets(needsDecrypt, (secret: any) => {
-    if (!needsDecrypt(secret)) {
-      return secret
-    }
+  const decryptAll = () =>
+    rewriteAllStoredSecrets(needsDecrypt, (secret: any) => {
+      if (!needsDecrypt(secret)) {
+        return secret
+      }
 
-    const plaintext = decryptDesktopSecret(secret)
+      const plaintext = decryptDesktopSecret(secret)
 
-    return plaintext ? { encoding: 'plain', value: plaintext } : secret
-  })
+      return plaintext ? { encoding: 'plain', value: plaintext } : secret
+    })
 
-  setSecretStoragePolicy({ on: false, migrated: true })
+  turnEncryptionOff(secretStoragePolicyStore, { decryptAll, encryptAll })
 
   return { on: false }
 }
@@ -12073,15 +12050,6 @@ function readQuickEntrySettings() {
   }
 }
 
-function writeQuickEntrySettings(settings) {
-  try {
-    fs.mkdirSync(path.dirname(QUICK_ENTRY_CONFIG_PATH), { recursive: true })
-    fs.writeFileSync(QUICK_ENTRY_CONFIG_PATH, JSON.stringify(settings, null, 2), 'utf8')
-  } catch (error) {
-    rememberLog(`[quick-entry] write failed: ${errorMessage(error)}`)
-  }
-}
-
 function quickEntryUrl() {
   if (DEV_SERVER) {
     return `${DEV_SERVER.endsWith('/') ? DEV_SERVER.slice(0, -1) : DEV_SERVER}/?win=quick#/`
@@ -14802,48 +14770,10 @@ const nativeNotifications = registerNativeNotifications({
 // persisted MB value so every IPC read honours Settings → Chat without the
 // renderer having to pass maxBytes on each call. Default is 16 MB; clamp
 // lives in hardening.ts.
-const DATA_URL_READ_MAX_CONFIG_PATH = path.join(app.getPath('userData'), 'data-url-read-max.json')
+const dataUrlReadMax = createDataUrlReadMaxSetting(path.join(app.getPath('userData'), 'data-url-read-max.json'))
 
-function readPersistedDataUrlReadMaxMb() {
-  try {
-    return clampDataUrlReadMaxMb(JSON.parse(fs.readFileSync(DATA_URL_READ_MAX_CONFIG_PATH, 'utf8')).maxMb)
-  } catch {
-    return DATA_URL_READ_DEFAULT_MAX_MB
-  }
-}
-
-let dataUrlReadMaxMb = readPersistedDataUrlReadMaxMb()
-
-function persistDataUrlReadMaxMb(maxMb) {
-  const next = clampDataUrlReadMaxMb(maxMb)
-  dataUrlReadMaxMb = next
-
-  try {
-    fs.mkdirSync(path.dirname(DATA_URL_READ_MAX_CONFIG_PATH), { recursive: true })
-    fs.writeFileSync(DATA_URL_READ_MAX_CONFIG_PATH, JSON.stringify({ maxMb: next }, null, 2), 'utf8')
-  } catch (error) {
-    rememberLog(`[data-url-read-max] write failed: ${errorMessage(error)}`)
-  }
-
-  return next
-}
-
-ipcMain.handle('hermes:data-url-read-max:get', () => ({
-  maxMb: dataUrlReadMaxMb,
-  // Keep the default bytes constant visible for tests / diagnostics.
-  defaultMaxMb: DATA_URL_READ_DEFAULT_MAX_MB,
-  maxBytes: dataUrlReadMaxBytesFromMb(dataUrlReadMaxMb)
-}))
-
-ipcMain.handle('hermes:data-url-read-max:set', (_event, maxMb) => {
-  const next = persistDataUrlReadMaxMb(maxMb)
-
-  return {
-    maxMb: next,
-    defaultMaxMb: DATA_URL_READ_DEFAULT_MAX_MB,
-    maxBytes: dataUrlReadMaxBytesFromMb(next)
-  }
-})
+ipcMain.handle('hermes:data-url-read-max:get', () => dataUrlReadMax.get())
+ipcMain.handle('hermes:data-url-read-max:set', (_event, maxMb) => dataUrlReadMax.set(maxMb))
 
 ipcMain.handle('hermes:readFileDataUrl', async (_event, filePath, mode) => {
   // Backend-reported paths are WSL/POSIX (`/home/...`, `/mnt/c/...`); on a
@@ -14853,7 +14783,7 @@ ipcMain.handle('hermes:readFileDataUrl', async (_event, filePath, mode) => {
   try {
     return await readBridged(bridgedPath, readPath => readFileDataUrlForIpc(readPath, {
       automatic: mode === 'automatic',
-      maxBytes: dataUrlReadMaxBytesFromMb(dataUrlReadMaxMb),
+      maxBytes: dataUrlReadMax.get().maxBytes,
       mimeType: mimeTypeForPath(resolveRequestedPathForIpc(readPath, { purpose: 'File preview' })),
       purpose: 'File preview'
     }))
@@ -14868,7 +14798,7 @@ ipcMain.handle('hermes:readFileDataUrl', async (_event, filePath, mode) => {
 
 ipcMain.handle('hermes:uploadLocalFile', withCloudSignInSentinel(createLocalFileUploader({
   destination: (profile, path) => profileRequestSource(profile, path, profileRouteOptions, remoteRouteFor),
-  imageMaxBytes: () => dataUrlReadMaxBytesFromMb(dataUrlReadMaxMb),
+  imageMaxBytes: () => dataUrlReadMax.get().maxBytes,
   log: line => {
     rememberLog(line)
     scheduleDesktopLogFlush()
@@ -15354,7 +15284,7 @@ ipcMain.handle('hermes:quick-entry:settings:set', async (_event, patch) => {
     return { ...quickEntryShortcut.current(), enabled: current.enabled, error: 'invalid' }
   }
 
-  writeQuickEntrySettings(next)
+  writeSettingFile(QUICK_ENTRY_CONFIG_PATH, next)
   return applyQuickEntrySettings(next)
 })
 
@@ -15538,7 +15468,7 @@ ipcMain.handle('hermes:openPreviewInBrowser', async (_event, url) => {
 
 // User-configurable default project directory. The renderer reads this on
 // settings mount and seeds the value into the picker; writing back persists
-// it via writeDefaultProjectDir so resolveHermesCwd picks it up on the next
+// it via writeSettingFile so resolveHermesCwd picks it up on the next
 // session spawn (no app restart needed).
 ipcMain.handle('hermes:setting:defaultProjectDir:get', async () => ({
   dir: readDefaultProjectDir(),
@@ -15559,7 +15489,7 @@ ipcMain.handle('hermes:setting:defaultProjectDir:set', async (_event, dir) => {
     }
   }
 
-  writeDefaultProjectDir(next)
+  writeSettingFile(defaultProjectDirConfigPath(), next ? { dir: path.resolve(next) } : {})
 
   return { dir: next }
 })

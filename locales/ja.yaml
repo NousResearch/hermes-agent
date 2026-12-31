@@ -2993,6 +2993,7 @@ cli:
     import:
       usage: "使い方: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ プロファイル '{name}' を {path} にインポートしました"
+      left_out: "共有された config.yaml からコピーしなかった設定（必要なら自分で設定してください）: {settings}"
       wrapper_created: "ラッパーを作成しました: {path}"
       use_it: "使うには: hermes -p {name}"
     stop:

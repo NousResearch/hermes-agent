@@ -1,6 +1,7 @@
 import { type DragEvent as ReactDragEvent, useCallback, useEffect, useRef, useState } from 'react'
 
 import { dragHasAttachments } from '@/app/chat/composer/inline-refs'
+import { libraryDrag } from '@/app/library/library-drag'
 import { ESCAPE_PRIORITY, pushEscapeLayer } from '@/lib/escape-layers'
 
 import { type DroppedFile, extractDroppedFiles, HERMES_PATHS_MIME } from './use-composer-actions'
@@ -11,7 +12,7 @@ import { type DroppedFile, extractDroppedFiles, HERMES_PATHS_MIME } from './use-
 export type DragKind = 'files' | 'session' | null
 
 const dragKindOf = (event: ReactDragEvent): DragKind =>
-  dragHasAttachments(event.dataTransfer, HERMES_PATHS_MIME) ? 'files' : null
+  libraryDrag(event.dataTransfer) || dragHasAttachments(event.dataTransfer, HERMES_PATHS_MIME) ? 'files' : null
 
 interface FileDropZoneOptions {
   /** When false the zone ignores drags entirely. */
@@ -132,7 +133,8 @@ export function useFileDropZone({ enabled = true, onDropFiles }: FileDropZoneOpt
         return
       }
 
-      const files = extractDroppedFiles(event.dataTransfer)
+      const library = libraryDrag(event.dataTransfer)
+      const files = library ? [{ library, path: '' }] : extractDroppedFiles(event.dataTransfer)
 
       if (files.length) {
         onDropFiles(files)

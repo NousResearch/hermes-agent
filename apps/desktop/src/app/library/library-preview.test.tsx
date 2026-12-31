@@ -30,7 +30,12 @@ const FILES: Record<string, Record<string, unknown>> = {
   '/out/sales.csv': { text: 'Region,Note\nNorth,"up, 4%"\nSouth,flat' }
 }
 
-const requests = () => vi.mocked(window.hermesDesktop.api).mock.calls.map(([request]) => request)
+/** The file reads under test; the item index also syncs each chat's kept list over this bridge. */
+const requests = () =>
+  vi
+    .mocked(window.hermesDesktop.api)
+    .mock.calls.map(([request]) => request)
+    .filter(request => request.path.startsWith('/api/fs/'))
 
 beforeEach(() => {
   $shellChoice.set(true)

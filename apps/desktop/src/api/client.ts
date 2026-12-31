@@ -31,6 +31,7 @@ import {
   canonicalPromptParams,
   canonicalSessionKey,
   openGatewaySocket,
+  ownPluginRequest,
   recordCanonicalOwner,
   splitRewindSubmit
 } from './canonical-protocol'
@@ -176,7 +177,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     const off = super.onRequest(request => {
       this.questionSets.remember(request)
 
-      return handler(request)
+      return handler(ownPluginRequest(request, sid => this.frameProfiles(sid), this.displayProfiles))
     })
 
     return () => {

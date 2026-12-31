@@ -57,7 +57,7 @@ function start(chat = 'chat') {
   const request = { decline: vi.fn(), fail: vi.fn(), respond: vi.fn() }
   const params = { name: 'canvas.run', payload: null, plugin: 'pen-canvas', session_id: chat }
   handleServerRequest(
-    { ...request, connectionId: 'local', id: 'srq-1', method: 'plugin.request', params, profile: 'default' },
+    { ...request, connectionId: 'local', id: 'srq-1', method: 'plugin.request', params, profile: 'work' },
     deps,
     chat
   )

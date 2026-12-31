@@ -25,7 +25,6 @@ import type { PreviewActAction } from '@/lib/preview-act/act-in-page'
 import type { TourAction, TourStep } from '@/lib/tour'
 import { type AppearanceValues, applyAppearance, THEME_MODES } from '@/store/appearance-apply'
 import { type ClarifyRequest, normalizeQuestions, setClarifyRequest } from '@/store/clarify'
-import { $pluginAgent, windowConnectionId } from '@/store/focused-agent'
 import type { ScopedServerRequest } from '@/store/gateway'
 import { dispatchNativeNotification } from '@/store/native-notifications'
 import { previewTabIdsVisibleTo } from '@/store/preview'
@@ -41,24 +40,17 @@ import {
 import { noteRoomMemberSession, roomMemberIsOpen } from '@/store/room-views'
 import { rememberServerRequest } from '@/store/server-requests'
 import {
-  $connection,
   $selectedStoredSessionId,
   $sessions,
-  getSessionOwnerHints,
-  knownSessionOwner,
   lineageAliases,
-  ownerLookupSessionRows,
   sessionMatchesStoredId,
   setSessionOwnerHint
 } from '@/store/session'
-import { $focusedSessionIsTile, $focusedStoredSessionId } from '@/store/session-focus'
-import type { SessionOwnerScope } from '@/store/session-request-router'
-import { getRuntimeSessionOwner } from '@/store/session-runtime-owners'
+import { $focusedSessionIsTile } from '@/store/session-focus'
 import {
   $focusedRuntimeId,
   $sessionStates,
-  $sessionTiles,
-  storedSessionIdForRuntimeId
+  $sessionTiles
 } from '@/store/session-states'
 import { previewOwnerForRuntime } from '@/store/session-states/preview-owner'
 import { parkSetupBeat, type SetupBeatCard } from '@/store/setup-beat'
@@ -874,47 +866,6 @@ const setupBeat: Handler = ctx => {
 
 // ── plugin.request ──────────────────────────────────────────────────────────
 
-/** The agent of chat `sessionId` on machine `asking`, from the strongest source that knows that machine's
- *  copy: its tile, the owner it was opened with, its rows, its events, `$pluginAgent` when it is in front.
- *  An owner without a machine is the window's own. Undefined when none does, or when two agents claim it. */
-function chatProfileOn(sessionId: string, asking: string, machine: (id?: null | string) => string): string | undefined {
-  const storedId = storedSessionIdForRuntimeId(sessionId) ?? sessionId
-  const windowMachine = windowConnectionId($connection.get())
-  const agent = $pluginAgent.get()
-
-  const sources: SessionOwnerScope[][] = [
-    $sessionTiles
-      .get()
-      .filter(tile => tile.storedSessionId === storedId)
-      .map(tile => tile.ownerRoute ?? tile.ownerProfile),
-    getSessionOwnerHints(storedId),
-    ownerLookupSessionRows()
-      .filter(row => sessionMatchesStoredId(row, storedId))
-      .map(row => (!row.connection_id && row.profile?.trim()) || knownSessionOwner([row], storedId)),
-    [getRuntimeSessionOwner(sessionId)],
-    // In front while no list has it: the same answer `ctx.rest` gets.
-    storedId === $focusedStoredSessionId.get() ? [{ ...agent, connectionId: agent.connectionId ?? '' }] : []
-  ]
-
-  for (const owners of sources) {
-    const profiles = new Set<string>()
-
-    for (const owner of owners) {
-      const route = typeof owner === 'string' ? { connectionId: windowMachine, profile: owner } : owner
-
-      if (route?.profile && machine(route.connectionId) === asking) {
-        profiles.add(normalizeProfileKey(route.profile))
-      }
-    }
-
-    if (profiles.size) {
-      return profiles.size === 1 ? [...profiles][0] : undefined
-    }
-  }
-
-  return undefined
-}
-
 /** A plugin's Python half asking its own desktop half (`ctx.request_client` →
  *  `ctx.onRequest`). The plugin decides whether this window is the place to
  *  act (`windowShowsSession`, `request.decline()`); a window without the
@@ -936,12 +887,10 @@ const pluginRequest: Handler = ({ isPrimarySession, request, sessionId }) => {
   // handler talks to that one, so another agent's chat must never act on its data.
   // A request or scope without a machine is the primary's, which has a name only when it is this device.
   const machine = (id?: null | string) => id || (getApiRequestConnection() ? '' : (ambientOwnerConnectionId() ?? ''))
-  // The socket the request came on names the machine, always: a chat moved to another machine keeps its
-  // id there. One socket serves every agent and tags a request with the window's, so the agent is the
-  // chat's own where this machine's copy names one.
-  const asking = machine(request.connectionId)
-  const profile = normalizeProfileKey(chatProfileOn(sessionId, asking, machine) ?? request.profile)
-  const owner = `${asking}|${profile}`
+  // Both come from the socket the request arrived on, never from the chat's id: another machine or agent
+  // can hold a chat with the same one (moved, imported, cloned).
+  const profile = normalizeProfileKey(request.profile)
+  const owner = `${machine(request.connectionId)}|${profile}`
 
   const restOwner = () => {
     const scope = pluginRequestScope()

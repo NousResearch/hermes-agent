@@ -28,13 +28,13 @@ const deps = {
   upsertToolCall: () => undefined
 } as ServerRequestContext['deps']
 
-function deliver(method: string, params: Record<string, unknown>, activeSessionId: null | string) {
+function deliver(method: string, params: Record<string, unknown>, activeSessionId: null | string, profile = 'default') {
   const respond = vi.fn()
   const fail = vi.fn()
   const decline = vi.fn()
 
   const handled = handleServerRequest(
-    { decline, fail, id: 'srq-1', method, params, profile: 'default', respond },
+    { decline, fail, id: 'srq-1', method, params, profile, respond },
     deps,
     activeSessionId
   )
@@ -244,15 +244,14 @@ describe('plugin.request routing', () => {
     ] as never)
     $selectedStoredSessionId.set('work-chat')
 
-    // Every request arrives tagged with the window's agent (`default`), whichever chat it is from.
-    const from = (chat: string) =>
-      deliver('plugin.request', { name: 'canvas.run', payload: null, plugin: 'pen-canvas', session_id: chat }, chat)
+    const from = (chat: string, profile: string) =>
+      deliver('plugin.request', { name: 'canvas.run', payload: null, plugin: 'pen-canvas', session_id: chat }, chat, profile)
 
-    const background = from('home-chat')
+    const background = from('home-chat', 'default')
     await settled(background.respond, background.decline)
     expect(background.decline).toHaveBeenCalledTimes(1)
 
-    const inFront = from('work-chat')
+    const inFront = from('work-chat', 'work')
     await vi.waitFor(() => expect(signal).toBeDefined())
     $selectedStoredSessionId.set('home-chat')
     await settled(inFront.fail, inFront.decline)
@@ -296,8 +295,7 @@ describe('plugin.request routing', () => {
       for (const machine of ['local', 'studio']) {
         const request = { decline: vi.fn(), fail: vi.fn(), respond: vi.fn() }
         const params = { name: 'canvas.run', payload: null, plugin: 'pen-canvas', session_id: 'twin' }
-        // Tagged with the socket's machine and the window's agent, as every request is.
-        const wire = { connectionId: machine, id: `srq-${machine}`, method: 'plugin.request', params, profile: 'default' }
+        const wire = { connectionId: machine, id: `srq-${machine}`, method: 'plugin.request', params, profile: 'work' }
         handleServerRequest({ ...request, ...wire }, deps, 'other')
         await settled(request.respond, request.decline)
         request.respond.mock.calls.length && served[front].push(machine)
@@ -305,22 +303,6 @@ describe('plugin.request routing', () => {
     }
 
     expect(served).toEqual({ here: ['local'], there: ['studio'] })
-    disposers.forEach(dispose => dispose())
-  })
-
-  it("keeps the request's own agent when only another machine's copy is known", async () => {
-    const disposers: (() => void)[] = []
-    const pen = createPluginContext('pen-canvas', dispose => void disposers.push(dispose))
-    pen.onRequest('canvas.run', request => (request.windowServesProfile ? 'served' : request.decline()))
-    $apiRequestScope.set({ connectionId: 'local', profile: null })
-    $sessions.set([twin('studio')] as never)
-
-    const request = { decline: vi.fn(), fail: vi.fn(), respond: vi.fn() }
-    const params = { name: 'canvas.run', payload: null, plugin: 'pen-canvas', session_id: 'twin' }
-    const wire = { connectionId: 'local', id: 'srq-1', method: 'plugin.request', params, profile: 'default' }
-    handleServerRequest({ ...request, ...wire }, deps, 'other')
-    await settled(request.respond, request.decline)
-    expect(request.respond).toHaveBeenCalledWith({ ok: true, value: 'served' })
     disposers.forEach(dispose => dispose())
   })
 

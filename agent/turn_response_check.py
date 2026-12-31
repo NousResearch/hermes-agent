@@ -24,6 +24,7 @@ from agent.prompt_cache_lifecycle import start_prompt_cache_warming
 from agent.provider_outage_budget import note_model_response
 from agent.reply_delivery import reply_held
 from agent.repetition_guard import PROVIDER_REPETITION_FINISH_REASONS
+from agent.stream_ending import StreamEndKind, responses_stream_ending
 from agent.transports.chat_completions import is_metered_empty_completion
 from agent.turn_api_call import stop_thinking_spinner
 from agent.turn_failure_copy import invalid_response_failure_reason, provider_label_for, site_copy, stamp_failure
@@ -56,26 +57,6 @@ class ResponseCheckVerdict:
     result: Optional[dict[str, Any]] = None
 
 
-def _codex_finish_reason(response: Any) -> str:
-    """Responses API max-output exhaustion is a normal Codex incomplete turn: route it to
-    the Codex continuation path (``"incomplete"``), not the length rollback."""
-    status = getattr(response, "status", None)
-    if isinstance(status, str):
-        status = status.strip().lower()
-    incomplete_details = getattr(response, "incomplete_details", None)
-    if isinstance(incomplete_details, dict):
-        incomplete_reason = incomplete_details.get("reason")
-    else:
-        incomplete_reason = getattr(incomplete_details, "reason", None)
-    if incomplete_reason is not None:
-        incomplete_reason = str(incomplete_reason).strip().lower()
-    if status == "incomplete" and incomplete_reason in {"max_output_tokens", "length"}:
-        return "incomplete"
-    if status == "incomplete" and incomplete_reason == "content_filter":
-        return "content_filter"
-    return "stop"
-
-
 def _has_meaningful_value(value: Any) -> bool:
     if value is None:
         return False
@@ -99,15 +80,20 @@ def _derive_finish_reason(agent: Any, response: Any, messages: Any) -> tuple[str
     reasoning and only empty or whitespace text. Leave reasoning markup and rich content
     to final response assembly, outside the transport retry handler."""
     if agent.api_mode == "codex_responses":
-        if is_partial_stream_stub(response):
+        ending = responses_stream_ending(response, partial_stub=is_partial_stream_stub(response))
+        if ending.kind is StreamEndKind.CUT_ANSWER:
             return "length", False  # an answer cut mid-sentence: continue it (run_codex_stream)
-        finish_reason = _codex_finish_reason(response)
-        # A function_call cut off by max_output_tokens is not a text turn to continue: the
-        # Codex incomplete path would replay the partial and re-hit the same cap. Route it
-        # to the length path so the same call is retried with a boosted budget (#91770).
-        if finish_reason == "incomplete" and agent._get_transport().normalize_response(response).tool_calls:
+        if ending.kind is StreamEndKind.CONTENT_FILTER:
+            return "content_filter", False
+        if ending.kind is not StreamEndKind.LENGTH_CUT:
+            return "stop", False
+        # Max-output exhaustion is a normal Codex incomplete turn: the Codex continuation path, not the
+        # length rollback. But a function_call cut off by max_output_tokens is not a text turn to continue:
+        # the continuation would replay the partial and re-hit the same cap, so the length path retries the
+        # same call with a boosted budget (#91770).
+        if agent._get_transport().normalize_response(response).tool_calls:
             return "length", False
-        return finish_reason, False
+        return "incomplete", False
     transport = agent._get_transport()
     if agent.api_mode == "anthropic_messages":
         return transport.response_finish_reason(response), False

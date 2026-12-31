@@ -169,6 +169,20 @@ def test_every_engine_sends_the_shared_delegation_policy(keys, vendor, monkeypat
 
 
 @pytest.mark.parametrize("engine", _ENGINES)
+@pytest.mark.parametrize("body", [b"<html>upstream body</html>", b"\xff", b'["upstream body"]'])
+def test_unusable_live_response_is_a_vendor_error(keys, monkeypatch, engine, body):
+    # The session route maps ValueError to a bad client request and RuntimeError to a bad gateway.
+    keys.available = {engine}
+    _use_config(monkeypatch, {"voice_chat_mode": engine})
+    for module in (live, grok_live, gemini_live, elevenlabs_live):
+        monkeypatch.setattr(module, "open_credentialed_url", lambda req, timeout: io.BytesIO(body))
+
+    with pytest.raises(RuntimeError, match="JSON") as error:
+        create_live_session(LiveSessionRequest(engine=engine, sdp="v=0 offer\r\n"))
+    assert "upstream body" not in str(error.value)
+
+
+@pytest.mark.parametrize("engine", _ENGINES)
 def test_stock_config_dials_each_engine_with_its_default_voice(keys, vendor, monkeypatch, engine):
     from hermes_cli.config_defaults_voice import VOICE_DEFAULTS
 

@@ -27,7 +27,7 @@ import urllib.request
 from typing import Any, Optional
 
 from hermes_cli.urllib_security import open_credentialed_url
-from speech.voice.live_auth import KeyRejected, rejects_key, vendor_reason
+from speech.voice.live_auth import KeyRejected, rejects_key, vendor_json, vendor_reason
 from speech.voice.live_policy import MissingLiveCredential, openai_function_tools, realtime_instructions
 
 logger = logging.getLogger(__name__)
@@ -133,7 +133,7 @@ def create_elevenlabs_session(voice: dict[str, Any], history: Optional[list[Any]
     )
     try:
         with open_credentialed_url(req, timeout=HTTP_TIMEOUT) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
+            payload = vendor_json("ElevenLabs Realtime", resp.read())
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", "replace")[:400]
         logger.warning("ElevenLabs Realtime client secret mint failed: %s %s", exc.code, detail)

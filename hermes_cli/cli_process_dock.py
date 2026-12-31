@@ -15,8 +15,13 @@ from agent.i18n import t
 # leaves; the completion notification in the transcript is the durable record.
 RETAIN_SECONDS = 60
 
+# "starting" only means "just spawned, nothing printed yet". A daemon whose output goes to a
+# file (`exec x11vnc ... >log 2>&1`) never prints, so past this window a silent live process
+# reads as running, matching what `process_manage(action='list')` reports.
+STARTING_GRACE_SECONDS = 10
+
 # Reader-thread exits report "exited"; `kill_process` / `kill_all` stamp "killed".
-_STATUS_BY_REASON = {"killed": "killed", "lost": "lost", "failed_start": "failed"}
+_STATUS_BY_REASON = {"killed": "killed", "lost": "lost"}
 
 
 def _last_output_line(buffer: str) -> str:
@@ -43,7 +48,8 @@ def process_rows(now: float | None = None) -> list:
     spawns and any a child handed back) belongs to this dock; gateway-hosted surfaces scope
     by session key in ``tui_gateway`` instead.
     """
-    from tools.process_registry import process_registry
+    from hermes_cli.gateway_tools import process_registry as _registry
+    process_registry = _registry()  # the gateway session's processes (rewired CLI)
 
     now = time.time() if now is None else now
     rows = []
@@ -67,7 +73,7 @@ def process_rows(now: float | None = None) -> list:
             "since_exit": max(0, int(now - exited_at)) if exited_at else 0,
             "detail": _last_output_line(proc.output_buffer),
         })
-    rows.sort(key=lambda r: (r["status"] != "running", -r["elapsed"] if r["status"] == "running" else r["since_exit"]))
+    rows.sort(key=lambda r: (r["status"] != "running", -int(r["elapsed"]) if r["status"] == "running" else int(r["since_exit"])))
     return rows
 
 
@@ -81,8 +87,13 @@ def process_activity(row: dict) -> str:
     """The trailing ``· …`` part of a dock line: elapsed + latest output while running, the exit
     verdict + age once finished."""
     if row["status"] == "running":
-        return f"{row['elapsed']}s · " + (
-            t("cli.dock.last_output", detail=row["detail"]) if row["detail"] else t("cli.dock.starting"))
+        if row["detail"]:
+            state = t("cli.dock.last_output", detail=row["detail"])
+        elif row["elapsed"] < STARTING_GRACE_SECONDS:
+            state = t("cli.dock.starting")
+        else:
+            state = t("cli.dock.running")
+        return f"{row['elapsed']}s · {state}"
     verdict = _VERDICT_KEYS[row["status"]]
     verdict = t(verdict, code=row["exit_code"])
     return t("cli.dock.verdict_ago", verdict=verdict, seconds=row["since_exit"])
@@ -93,7 +104,8 @@ def process_glyph(row: dict) -> str:
 
 
 def process_tail(process_id: str) -> str:
-    from tools.process_registry import process_registry
+    from hermes_cli.gateway_tools import process_registry as _registry
+    process_registry = _registry()  # the gateway session's processes (rewired CLI)
 
     proc = process_registry.get(process_id)
     if proc is None:
@@ -104,6 +116,7 @@ def process_tail(process_id: str) -> str:
 
 
 def kill(process_id: str) -> dict:
-    from tools.process_registry import process_registry
+    from hermes_cli.gateway_tools import process_registry as _registry
+    process_registry = _registry()  # the gateway session's processes (rewired CLI)
 
     return process_registry.kill_process(process_id)

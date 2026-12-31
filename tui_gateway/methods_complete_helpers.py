@@ -21,11 +21,32 @@ _fuzzy_cache_lock = threading.Lock()
 _fuzzy_cache: dict[str, tuple[float, list[str]]] = {}
 
 
+def _nfc(text: str) -> str:
+    """Composed (NFC) form. macOS writes many names decomposed (NFD: ``e`` + combining accent,
+    Hangul as separate jamo) while keyboards type them composed, so a raw comparison never matches
+    an accented or Korean name. Imported here: rebound bodies see server.py's globals, not ours."""
+    import unicodedata
+
+    return unicodedata.normalize("NFC", text)
+
+
+def _name_key(text: str) -> str:
+    """Comparable form of a file name or typed query: NFC + lowercase."""
+    return _nfc(text).lower()
+
+
 def _git_repo_files(root: str):
     """Yield ``git ls-files`` paths (tracked + untracked) relative to ``root``; empty outside a
-    repo or on git failure/timeout. Entries above ``root`` are skipped (Cmd-P workspace scope)."""
-    from hermes_cli._subprocess_compat import windows_hide_flags
-    run_kw = dict(capture_output=True, timeout=2.0, check=False, stdin=subprocess.DEVNULL, creationflags=windows_hide_flags())
+    repo or on git failure/timeout. Entries above ``root`` are skipped (Cmd-P workspace scope).
+
+    :func:`noninteractive_git_env` (GHSA-7x36-8jrh-v4pw): runs on a keystroke in the session cwd,
+    and ``ls-files`` reads the index, which executes a repo-configured ``core.fsmonitor``."""
+    from hermes_platform.resolver.git import resolve_usable_git
+    if resolve_usable_git() is None:
+        return
+    from hermes_cli._subprocess_compat import noninteractive_git_env, windows_hide_flags
+    run_kw = dict(capture_output=True, timeout=2.0, check=False, stdin=subprocess.DEVNULL,
+                  creationflags=windows_hide_flags(), env=noninteractive_git_env())
     try:
         top_result = subprocess.run(["git", "-C", root, "rev-parse", "--show-toplevel"], **run_kw)
         if top_result.returncode != 0:
@@ -84,7 +105,8 @@ def _fuzzy_basename_rank(name: str, query: str) -> tuple[int, int] | None:
     · 3 substring · 4 subsequence (query chars appear in order)."""
     if not query:
         return (3, len(name))
-    nl, ql = name.lower(), query.lower()
+    name = _nfc(name)
+    nl, ql = _name_key(name), _name_key(query)
     if nl == ql:
         return (0, len(name))
     if nl.startswith(ql):
@@ -124,62 +146,10 @@ def _abs_completion_prefix_exists(path_part: str) -> bool:
         return False
 
 
-_DETAILS_SECTIONS = ("thinking", "tools", "subagents", "activity")
-_DETAILS_MODES = ("hidden", "collapsed", "expanded")
-
-
-def _details_root_meta(candidate: str) -> str:
-    if candidate in _DETAILS_SECTIONS:
-        return "section override"
-    return "cycle global mode" if candidate == "cycle" else "global mode"
-
-
-def _details_completions(text: str) -> list[dict] | None:
-    """Argument completions for ``/details [section] [mode]``; None when ``text`` is not that command."""
-    if not text.lower().startswith("/details"):
-        return None
-    stripped = text.strip()
-    if stripped and not "/details".startswith(stripped.lower().split()[0]):
-        return None
-    body = text[len("/details") :].removeprefix(" ")
-    parts = body.split()
-    trailing = text.endswith(" ")
-    root_candidates = (*_DETAILS_MODES, "cycle", *_DETAILS_SECTIONS)
-    if not body or (not parts and trailing):
-        lead = "" if trailing else " "
-        return [_item(f"{lead}{c}", _details_root_meta(c)) for c in root_candidates]
-    if len(parts) == 1 and not trailing:
-        prefix = parts[0].lower()
-        return [_item(c, _details_root_meta(c)) for c in root_candidates if c.startswith(prefix) and c != prefix]
-    section = parts[0].lower() if parts else ""
-    if section not in _DETAILS_SECTIONS:
-        return []
-
-    def section_meta(candidate: str) -> str:
-        return f"clear {section} override" if candidate == "reset" else f"set {section}"
-    mode_candidates = (*_DETAILS_MODES, "reset")
-    if len(parts) == 1:  # trailing space after the section
-        return [_item(c, section_meta(c)) for c in mode_candidates]
-    if len(parts) == 2 and not trailing:
-        prefix = parts[1].lower()
-        return [_item(c, section_meta(c)) for c in mode_candidates if c.startswith(prefix) and c != prefix]
-    return []
-
-
 def _model_picker_context(agent):
-    """Layer live session state onto config without losing custom identity."""
-    from hermes_cli.inventory import load_picker_context
-    ctx = load_picker_context()
-    provider, base_url, model = (getattr(agent, k, "") if agent else "" for k in ("provider", "base_url", "model"))
-    if str(provider or "").strip().lower() == "custom":
-        try:
-            from hermes_cli.runtime_provider import canonical_custom_identity
-            provider = canonical_custom_identity(
-                base_url=base_url or None, config_provider=ctx.current_provider, model=model or None) or provider
-        except Exception:
-            logger.debug("custom provider identity recovery failed (model picker)", exc_info=True)
-    return ctx.with_overrides(
-        current_provider=provider, current_model=model or _resolve_model(), current_base_url=base_url)
+    """Keep the legacy one-argument helper and its launch-model fallback."""
+    from hermes_cli.inventory import session_picker_context
+    return session_picker_context(agent, fallback_model=None if getattr(agent, "model", None) else _resolve_model())
 
 
 def register(server) -> None:

@@ -1,6 +1,7 @@
 import { getApiRequestConnection, getApiRequestProfile, type ProfileScope } from '@/hermes'
 import { RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 import { requestGatewayForAgent } from '@/store/gateway'
+import type { SessionOwnerScope } from '@/store/session-request-router'
 
 export interface OnboardingScope {
   connectionId?: null | string
@@ -18,6 +19,12 @@ export function captureOnboardingScope(scope?: ProfileScope): OnboardingScope {
       : { connectionId: getApiRequestConnection(), profile: scope === undefined ? getApiRequestProfile() : scope }
 
   return { connectionId: captured.connectionId ?? null, profile: captured.profile?.trim() || null }
+}
+
+/** Where setup for one chat saves; undefined (the window's agent) when nobody is known to own the chat. A bare
+ *  name is the legacy per-profile route, which has no machine of its own. */
+export function chatOnboardingScope(owner: SessionOwnerScope): OnboardingScope | undefined {
+  return owner ? captureOnboardingScope(typeof owner === 'string' ? { connectionId: null, profile: owner } : owner) : undefined
 }
 
 /** Desktop profile keys can be SSH aliases. Only shared descriptors interpret

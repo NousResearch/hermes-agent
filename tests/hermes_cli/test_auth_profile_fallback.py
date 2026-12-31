@@ -12,6 +12,7 @@ authenticated only at the global root.
 from __future__ import annotations
 
 import json
+import os
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -297,7 +298,7 @@ def test_write_credential_pool_targets_profile_not_global(profile_env):
 
 def test_auth_lock_reentrancy_is_scoped_after_profile_context_switch(profile_env):
     """Changing profile context cannot inherit another store's lock depth."""
-    import hermes_cli.auth as auth
+    from hermes_cli import auth
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
     profile_b = profile_env["global"] / "profiles" / "reviewer"
@@ -322,6 +323,83 @@ def test_auth_lock_reentrancy_is_scoped_after_profile_context_switch(profile_env
             reset_hermes_home_override(token)
 
     assert getattr(holder_a, "depth", 0) == 0
+
+
+@pytest.mark.platforms("posix")  # creating the symlink needs privileges on Windows
+def test_auth_lock_is_shared_by_homes_whose_auth_json_symlinks_one_store(tmp_path, monkeypatch):
+    """Homes whose auth.json symlinks one store (a supported way to share one grant; atomic_replace
+    writes through the link) must serialize: separate locks let a load-modify-save from one home
+    erase what the other just wrote."""
+    import threading
+
+    from hermes_cli import auth
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    shared = tmp_path / "shared" / "auth.json"
+    shared.parent.mkdir()
+    _write(shared, _make_auth_store(providers={}))
+    home_a, home_b = tmp_path / "agent-a", tmp_path / "agent-b"
+    for home in (home_a, home_b):
+        home.mkdir()
+        (home / "auth.json").symlink_to(shared)
+    monkeypatch.setenv("HERMES_HOME", str(home_a))
+
+    outcome: list = []
+
+    def home_b_takes_the_lock():
+        token = set_hermes_home_override(home_b)
+        try:
+            with auth._auth_store_lock(timeout_seconds=1.0):
+                outcome.append("acquired")
+        except TimeoutError:
+            outcome.append("waited")
+        finally:
+            reset_hermes_home_override(token)
+
+    with auth._auth_store_lock():  # home A holds the shared store
+        peer = threading.Thread(target=home_b_takes_the_lock)
+        peer.start()
+        peer.join(timeout=10)
+
+    assert outcome == ["waited"]
+
+
+@pytest.mark.platforms("posix")  # directory write bits; root bypasses them
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root writes any directory")
+def test_auth_lock_stays_beside_the_link_when_the_shared_directory_is_read_only(tmp_path, monkeypatch):
+    """A shared store whose directory we cannot write keeps working (atomic_replace's copy fallback
+    writes through the file): the lock must then stay beside the link, not fail to create."""
+    from hermes_cli import auth
+
+    shared = tmp_path / "shared" / "auth.json"
+    shared.parent.mkdir()
+    _write(shared, _make_auth_store(providers={}))
+    home = tmp_path / "agent-a"
+    home.mkdir()
+    (home / "auth.json").symlink_to(shared)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    shared.parent.chmod(0o555)
+    try:
+        with auth._auth_store_lock(timeout_seconds=1.0):
+            pass
+    finally:
+        shared.parent.chmod(0o755)
+
+    assert (home / "auth.lock").exists()
+    assert not (shared.parent / "auth.lock").exists()
+
+    # A lock that already exists in the shared directory is always the agreed one, even read-only:
+    # falling back beside each link would let two homes replace the store at once.
+    from hermes_cli.auth_store_paths import store_lock_path
+
+    shared_lock = shared.parent / "auth.lock"
+    shared_lock.write_text(" ", encoding="utf-8")
+    shared_lock.chmod(0o444)
+    assert store_lock_path(home / "auth.json") == shared_lock
+    # ...and actually taking it works: opening it for writing would fail with EACCES.
+    with auth._auth_store_lock(timeout_seconds=1.0):
+        auth._save_auth_store(_make_auth_store(providers={"p": {"api_key": "k"}}))
+    assert json.loads(shared.read_text())["providers"]["p"] == {"api_key": "k"}
 
 
 # ---------------------------------------------------------------------------
@@ -381,3 +459,103 @@ def test_write_pool_never_merges_cooldown_onto_reauthed_entry(classic_env):
     assert persisted["access_token"] == "sk-new"
     assert persisted.get("last_status") != "exhausted"
     assert persisted.get("last_error_code") is None
+
+
+# ---------------------------------------------------------------------------
+# `hermes auth list` / `hermes auth status` name the default profile's login
+# ---------------------------------------------------------------------------
+
+
+def _pool_row(**fields) -> dict:
+    return {"id": "row001", "label": "main", "auth_type": "oauth", "priority": 0, "source": "manual:device_code",
+            "access_token": "tok-TEST", "refresh_token": "ref-TEST", **fields}
+
+
+def _auth_output(capsys, provider: str) -> dict[str, str]:
+    from hermes_cli.auth_commands import auth_list_command, auth_status_command
+
+    args = type("Args", (), {"provider": provider})()
+    out = {}
+    for name, command in (("status", auth_status_command), ("list", auth_list_command)):
+        command(args)
+        out[name] = capsys.readouterr().out
+    return out
+
+
+def test_auth_cli_says_when_the_login_is_the_default_profiles(profile_env, capsys):
+    _write(profile_env["global"] / "auth.json", _make_auth_store(pool={"openai-codex": [_pool_row()]}))
+
+    out = _auth_output(capsys, "openai-codex")
+
+    assert "openai-codex: logged in" in out["status"]
+    for text in out.values():
+        assert "inherited from the default profile" in text
+        assert "`hermes -p coder auth add openai-codex`" in text
+
+
+def test_auth_cli_does_not_mark_a_profiles_own_login(profile_env, capsys):
+    _write(profile_env["global"] / "auth.json", _make_auth_store(pool={"openai-codex": [_pool_row()]}))
+    _write(profile_env["profile"] / "auth.json", _make_auth_store(
+        pool={"openai-codex": [_pool_row(id="row002", label="own", access_token="tok-OWN", refresh_token="ref-OWN")]}))
+
+    out = _auth_output(capsys, "openai-codex")
+
+    assert "openai-codex: logged in" in out["status"] and "own" in out["list"]
+    assert "inherited" not in out["status"] + out["list"]
+
+
+def test_auth_cli_does_not_mark_a_key_from_the_profiles_own_env(profile_env, capsys, monkeypatch):
+    """The default profile's saved ``env:`` row holds no key; the profile fills it from its own."""
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-TESTTESTTEST")
+    _write(profile_env["global"] / "auth.json", _make_auth_store(pool={"deepseek": [
+        {"id": "row001", "label": "DEEPSEEK_API_KEY", "auth_type": "api_key", "priority": 0,
+         "source": "env:DEEPSEEK_API_KEY"}]}))
+
+    out = _auth_output(capsys, "deepseek")
+
+    assert "deepseek: logged in" in out["status"] and "DEEPSEEK_API_KEY" in out["list"]
+    assert "inherited" not in out["status"] + out["list"]
+
+
+def test_auth_status_goes_by_the_credential_in_use(profile_env, capsys, monkeypatch):
+    """A default-profile key that is signed out is not the login in use; one that wins over the own key is."""
+    from hermes_cli.auth_commands import auth_status_command
+
+    def status(row: dict) -> str:
+        _write(profile_env["global"] / "auth.json", _make_auth_store(pool={"deepseek": [row]}))
+        auth_status_command(type("Args", (), {"provider": "deepseek"})())
+        assert not (profile_env["profile"] / "auth.json").exists()  # looking saves no copy of the key
+        return capsys.readouterr().out
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-own-TEST")
+    key = {"id": "row001", "label": "key", "auth_type": "api_key", "priority": 0, "source": "manual",
+           "access_token": "sk-root-TEST"}
+
+    assert "inherited" not in status({**key, "last_status": "dead"})
+    assert "inherited from the default profile" in status(key)
+
+
+def test_auth_cli_marks_the_login_when_the_profiles_own_state_is_empty(profile_env, capsys):
+    _write(profile_env["global"] / "auth.json", _make_auth_store(pool={"openai-codex": [_pool_row()]}))
+    _write(profile_env["profile"] / "auth.json", _make_auth_store(
+        providers={"openai-codex": {"tokens": {"access_token": "", "refresh_token": ""}}}))
+
+    out = _auth_output(capsys, "openai-codex")
+
+    assert "inherited from the default profile" in out["status"] and "inherited from the default profile" in out["list"]
+
+
+def test_auth_status_does_not_look_up_the_zai_endpoint(profile_env, capsys, monkeypatch):
+    """Asking whose login it is must not send requests with the key, or save what they found."""
+    from hermes_cli.auth_commands import auth_status_command
+
+    probes: list[str] = []
+    monkeypatch.setattr("hermes_cli.auth.detect_zai_endpoint", lambda key, *_a, **_kw: probes.append(key))
+    monkeypatch.setenv("GLM_API_KEY", "glm-own-TEST")
+    _write(profile_env["global"] / "auth.json", _make_auth_store())
+
+    auth_status_command(type("Args", (), {"provider": "zai"})())
+
+    out = capsys.readouterr().out
+    assert "zai: logged in" in out and "inherited" not in out
+    assert probes == [] and not (profile_env["profile"] / "auth.json").exists()

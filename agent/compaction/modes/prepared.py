@@ -67,14 +67,13 @@ from __future__ import annotations
 
 import copy
 import hashlib
-import json
 import logging
 import sqlite3
 import sys
 import threading
 import time
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Optional, Protocol, runtime_checkable
+from typing import Any, Callable, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -221,17 +220,10 @@ class _PendingPass:
             hook(seconds)
 
 
-@runtime_checkable
-class _ToolCallFunction(Protocol):
-    name: Any
-    arguments: Any
-
-
 def _message_identity(msg: Any) -> _Identity:
-    """Role, tool call ids/names/arguments digest and tool result ids; the durable ``message_uid`` when
-    the message has been persisted; and a digest of its text (compared even when a uid vouches for the
-    row). Tool result bodies are left out: the no-LLM prune rewrites them in place, whereas tool-call
-    arguments are canonical execution records."""
+    """Role, tool call ids/names and tool result ids; the durable ``message_uid`` when the message has
+    been persisted; and a digest of its text (compared even when a uid vouches for the row). Tool arguments
+    and result bodies are left out: the no-LLM prune rewrites them in place."""
     if not isinstance(msg, dict):
         return "?", None, ""
     from session_rules.turns import sanitize_context, flatten_message_text, message_uid_or_none
@@ -247,18 +239,9 @@ def _message_identity(msg: Any) -> _Identity:
     for tc in msg.get("tool_calls") or []:
         if isinstance(tc, dict):
             fn = tc.get("function") or {}
-            fn_name = fn.get("name", "") if isinstance(fn, dict) else ""
-            raw_args = fn.get("arguments", "") if isinstance(fn, dict) else ""
-            args_str = raw_args if isinstance(raw_args, str) else json.dumps(raw_args, sort_keys=True, default=str)
-            arg_digest = hashlib.blake2b(args_str.encode("utf-8", errors="replace"), digest_size=8).hexdigest()
-            parts.append(f"{tc.get('id', '')}:{fn_name}:{arg_digest}")
+            parts.append(f"{tc.get('id', '')}:{fn.get('name', '') if isinstance(fn, dict) else ''}")
         else:
-            fn_obj = getattr(tc, "function", None)
-            fn_name = fn_obj.name if isinstance(fn_obj, _ToolCallFunction) else ""
-            raw_args = fn_obj.arguments if isinstance(fn_obj, _ToolCallFunction) else ""
-            args_str = raw_args if isinstance(raw_args, str) else json.dumps(raw_args, sort_keys=True, default=str)
-            arg_digest = hashlib.blake2b(args_str.encode("utf-8", errors="replace"), digest_size=8).hexdigest()
-            parts.append(f"{getattr(tc, 'id', '')}:{fn_name}:{arg_digest}")
+            parts.append(f"{getattr(tc, 'id', '')}:{getattr(getattr(tc, 'function', None), 'name', '')}")
     return "\x1f".join(parts), uid, digest
 
 

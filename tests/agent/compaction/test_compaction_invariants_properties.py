@@ -1,6 +1,5 @@
 """Hypothesis property tests for core compaction invariants:
 - I1: _plan_compaction_window never splits an (assistant tool_calls, tool) pair across compress_end,
-- I2: PreparedCompaction._mismatch detects mutated assistant tool_call arguments under the same (id, name),
 - I3a/I3b: compute_threshold & compute_tail_budget monotonicity and strict window bounds,
 - I4: confirmed_window_budget never raises threshold and keeps new_threshold <= effective,
 - I5: salvage_grown_transcript strictly shrinks tokens and never creates orphan tool results,
@@ -8,13 +7,11 @@
 """
 from __future__ import annotations
 
-import json
 from unittest.mock import patch
 
 from hypothesis import given, settings, strategies as st
 
 from agent.compaction.context_compressor import ContextCompressor
-from agent.compaction.modes.prepared import _Window, _mismatch, prefix_identities
 from agent.compaction.policy import compute_tail_budget, compute_threshold
 from agent.compaction.route_plan import confirmed_window_budget
 from agent.compaction.summary import salvage_grown_transcript
@@ -102,42 +99,22 @@ def test_cut_planner_never_splits_tool_pairs_and_prune_preserves_pairing(
     assert answered <= declared
 
 
-@settings(max_examples=100, deadline=None)
-@given(
-    arg_a=st.text(min_size=1, max_size=40),
-    arg_b=st.text(min_size=1, max_size=40),
-)
-def test_prepared_mismatch_detects_mutated_tool_call_arguments(arg_a: str, arg_b: str) -> None:
-    if arg_a == arg_b:
-        return
-    m_orig = [{
-        "role": "assistant", "content": "ok",
-        "tool_calls": [{"id": "c1", "function": {"name": "terminal", "arguments": json.dumps({"cmd": arg_a})}}],
-    }]
-    m_mut = [{
-        "role": "assistant", "content": "ok",
-        "tool_calls": [{"id": "c1", "function": {"name": "terminal", "arguments": json.dumps({"cmd": arg_b})}}],
-    }]
-    window = _Window("s1", 0, 1, prefix_identities(m_orig, 1))
-    assert _mismatch(window, m_mut, "s1", 0) is not None
-
-
 def test_salvage_grown_transcript_strictly_shrinks_and_keeps_tool_pairing() -> None:
-    orig = [
-        {"role": "user", "content": "Start " + "x" * 2000},
-        {"role": "assistant", "content": "Run", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}]},
-        {"role": "tool", "tool_call_id": "c1", "content": "output " + "y" * 2000},
-        {"role": "user", "content": "Next"},
-    ]
-    cand = [
-        {"role": "user", "content": "Summary " + "z" * 6000},
-        {"role": "assistant", "content": "Run", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}]},
-        {"role": "tool", "tool_call_id": "c1", "content": "output " + "y" * 2000},
-        {"role": "user", "content": "Next"},
-    ]
+    # Include >2 tool results so salvage_grown_transcript actually trims older results (returns non-None)
+    orig: list[dict] = [{"role": "user", "content": "Start " + "x" * 2000}]
+    for i in range(5):
+        cid = f"c{i}"
+        orig.append({
+            "role": "assistant", "content": f"Run {i}",
+            "tool_calls": [{"id": cid, "type": "function", "function": {"name": "terminal", "arguments": "{}"}}],
+        })
+        orig.append({"role": "tool", "tool_call_id": cid, "content": f"output {i} " + "y" * 4000})
+    orig.append({"role": "user", "content": "Next"})
+
+    cand = [{"role": "user", "content": "Summary " + "z" * 4000}, *orig[1:]]
     out = salvage_grown_transcript(orig, cand)
-    if out is not None:
-        assert estimate_messages_tokens_rough(out) < estimate_messages_tokens_rough(orig)
-        declared = {tc["id"] for m in out if m.get("role") == "assistant" for tc in (m.get("tool_calls") or [])}
-        answered = {m.get("tool_call_id") for m in out if m.get("role") == "tool"}
-        assert answered <= declared
+    assert out is not None
+    assert estimate_messages_tokens_rough(out) < estimate_messages_tokens_rough(orig)
+    declared = {tc["id"] for m in out if m.get("role") == "assistant" for tc in (m.get("tool_calls") or [])}
+    answered = {m.get("tool_call_id") for m in out if m.get("role") == "tool"}
+    assert answered <= declared

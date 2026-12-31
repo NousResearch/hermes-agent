@@ -301,8 +301,9 @@ def test_f_input_is_saved_before_every_summary_and_kept_once(f_llm, f_pristine, 
         finally:
             fresh.close()
         (row,) = [r for r in durable if _f_LIVE in str(r["content"])]
-        if not kwargs:  # a persist override's row is pinned at the summary (property 2 checks it again)
-            assert "PLUGIN" in str(row["api_content"] or row["content"])
+        assert "PLUGIN" in str(row["api_content"] or row["content"])
+        if kwargs:  # the commit stores the clean override, the sidecar keeps what was sent
+            assert (row["content"], row["api_content"]) == (_f_LIVE, ask)
         assert _f_brief_uids(durable) == uids
         assert len(durable) < len(loaded) + 2 + len(uids)  # older rows were folded
         old = [r["content"] for r in durable if str(r["content"]).startswith(("step ", "DRAFT"))]
@@ -313,6 +314,22 @@ def test_f_input_is_saved_before_every_summary_and_kept_once(f_llm, f_pristine, 
             assert sum(_f_SUMMARY.split("\n")[1] in str(r["content"]) for r in durable) == 1
 
 
+
+
+def test_f_turn_start_commit_stores_the_persist_override_with_the_plugin_context(f_llm, f_pristine):
+    """A persist override plus plugin context on a turn whose start compacts: the commit rewrites the early-saved
+    row, which must stay the clean override, and the sidecar must then land on it with the sent bytes."""
+    with _f_chat(f_llm, f_pristine, _f_FITS) as chat, _f_pre_llm_call(lambda **_kw: {"context": "PLUGIN"}):
+        chat.turn(f"[voice] {_f_LIVE}", persist_user_message=_f_LIVE)
+        assert chat.summaries and chat.saved_at_summary[0] == [(_f_LIVE, f"[voice] {_f_LIVE}")]
+        ask = next(m["content"] for m in reversed(chat.sent()) if m["role"] == "user")
+        assert ask == f"[voice] {_f_LIVE}\n\nPLUGIN"
+        fresh = open_persistence(profile_scope(home=chat.home))
+        try:
+            rows = [(r["content"], r["api_content"]) for r in transcript_rows(fresh, _f_SID) if _f_LIVE in str(r["content"])]
+        finally:
+            fresh.close()
+        assert rows == [(_f_LIVE, ask)]
 
 
 # -- 3. a refused turn takes back only what it saved -----------------------------------------------------------

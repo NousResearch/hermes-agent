@@ -6,6 +6,8 @@ export interface InboxCopy {
   loading: string
   /** First list failed; shown above a Retry button. */
   loadFailed: string
+  /** Under `loadFailed` when no visible agent's Hermes knows the Inbox yet. */
+  unsupported: string
   emptyTitle: string
   emptyDesc: string
   /** Chip on a run the scheduler is still executing. */

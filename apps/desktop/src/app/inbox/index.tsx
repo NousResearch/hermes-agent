@@ -150,7 +150,7 @@ export function InboxView(props: InboxViewProps) {
   const body =
     unsupported || (loadError && items.length === 0) ? (
       <div className="grid h-full place-items-center px-6">
-        <ErrorState title={copy.loadFailed}>
+        <ErrorState description={unsupported ? copy.unsupported : undefined} title={copy.loadFailed}>
           <Button disabled={refreshing} onClick={() => void refresh()} size="sm" variant="outline">
             {t.common.retry}
           </Button>

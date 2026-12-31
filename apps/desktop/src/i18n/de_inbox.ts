@@ -5,6 +5,8 @@ export const deInbox: InboxCopy = {
   unreadCount: (count: number) => `${count} ungelesen`,
   loading: 'Posteingang wird geladen…',
   loadFailed: 'Posteingang konnte nicht geladen werden',
+  unsupported:
+    'Das verbundene Hermes ist zu alt für den Posteingang. Aktualisieren Sie Hermes auf diesem Rechner und versuchen Sie es erneut.',
   emptyTitle: 'Noch keine Ergebnisse',
   emptyDesc:
     'Dieser Posteingang zeigt Ergebnisse, die die geplanten Jobs hierher senden. Die Zustellungseinstellungen und letzten Läufe eines Jobs finden Sie unter Geplante Jobs.',

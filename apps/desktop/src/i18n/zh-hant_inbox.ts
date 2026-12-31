@@ -5,6 +5,7 @@ export const zhHantInbox: InboxCopy = {
   unreadCount: (count: number) => `${count} 則未讀`,
   loading: '正在載入收件匣…',
   loadFailed: '無法載入收件匣',
+  unsupported: '此應用程式連線的 Hermes 版本過舊，不支援收件匣。請在該機器上更新 Hermes 後再試一次。',
   emptyTitle: '尚無結果',
   emptyDesc: '此收件匣顯示排程工作傳送到這裡的結果。可在「排程工作」中查看工作的傳送設定與最近執行。',
   running: '執行中',

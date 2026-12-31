@@ -165,3 +165,94 @@ def test_a_gateway_whose_checkout_moved_waits_for_its_restart(tmp_path, monkeypa
     monkeypatch.setattr(skew, "_fingerprint", lambda: "git:main:" + "1" * 40)  # restarted onto it
     gateway._housekeeping_plugin_update_check()
     assert len(checks) == 1
+
+
+def test_a_review_a_later_pass_settles_is_never_delivered(tmp_path, monkeypatch):
+    """A pin left for review is news until it lands: the day a later pass applies it (the install is an
+    active official one by then, or the pin moved on), the queued "needs your review" line is withdrawn
+    instead of reaching the next chat as a command with nothing left to do."""
+    import hermes_constants
+    from hermes_cli.left_core_migration import claim_kept_notices
+    from hermes_cli.plugins_cmd import PluginOperationError
+
+    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: tmp_path)
+    refused = {"yes": True}
+
+    def apply(name):
+        if refused["yes"]:
+            raise PluginOperationError("adds hooks: on_tool_start. Confirm to continue.",
+                                       failure_class="scan_blocked")
+        return True
+
+    def tick(rows):
+        (tmp_path / "plugin-update-checks" / "last-run").unlink(missing_ok=True)
+        cad.run_scheduled_check(run_checks_fn=lambda _d: rows, plugins_dir=tmp_path / "plugins",
+                                apply_updates_fn=apply,
+                                config_get=lambda _s, k: None if k == "auto_apply" else 24)
+
+    rows = [_Row("demo", "3" * 40, "4" * 40)]
+    tick(rows)  # left for review; nobody has seen the notice yet
+    refused["yes"] = False
+    tick(rows)  # a later pass applies the same pin
+    seen = claim_kept_notices()
+    assert len(seen) == 1 and seen[0].startswith("✓ Plugins updated automatically: demo")
+    assert not any("needs your review" in line for line in seen)
+
+
+def test_a_withdrawn_review_leaves_a_similarly_named_plugins_notice_alone(tmp_path, monkeypatch):
+    import hermes_constants
+    from hermes_cli.left_core_migration import claim_kept_notices, keep_startup_notice
+    from hermes_cli.plugins_cadence import withdraw_plugin_update_notice
+
+    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: tmp_path)
+    nested = ("Plugin update for web/hybrid needs your review; nothing was changed. "
+              "Run `hermes plugins update web/hybrid` in a terminal. (adds hooks: on_tool_start)")
+    keep_startup_notice("Plugin update for web needs your review; nothing was changed. "
+                        "Run `hermes plugins update web` in a terminal. (adds hooks: on_tool_start)")
+    keep_startup_notice(nested)
+    assert withdraw_plugin_update_notice("web") == 1
+    assert claim_kept_notices() == [nested]
+    assert withdraw_plugin_update_notice("web") == 0
+
+
+def test_a_terminal_update_withdraws_the_queued_review_notice(tmp_path, monkeypatch):
+    """`hermes plugins update` in a terminal (and Desktop, which shares the update core) settles the
+    review the gateway queued, so the next chat does not ask for the update that just happened."""
+    import hermes_constants
+    from hermes_cli import plugins_cmd_update
+    from hermes_cli.left_core_migration import claim_kept_notices, keep_startup_notice
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: tmp_path)
+    target = tmp_path / "plugins" / "demo"
+    target.mkdir(parents=True)
+    keep_startup_notice("Plugin update for demo needs your review; nothing was changed. "
+                        "Run `hermes plugins update demo` in a terminal. (adds hooks: on_tool_start)")
+    other = ("Plugin update for other needs your review; nothing was changed. "
+             "Run `hermes plugins update other` in a terminal. (adds hooks: on_tool_start)")
+    keep_startup_notice(other)
+    monkeypatch.setattr(plugins_cmd_update, "_update_one_locked", lambda *a, **k: True)
+    assert plugins_cmd_update.update_one("demo", target, console=None) is True
+    assert claim_kept_notices() == [other]
+    # An update that changed nothing ("Already up to date") has nothing to settle: the notice stays.
+    keep_startup_notice(other)
+    monkeypatch.setattr(plugins_cmd_update, "_update_one_locked", lambda *a, **k: False)
+    assert plugins_cmd_update.update_one("other", target, console=None) is False
+    assert claim_kept_notices() == [other]
+
+
+def test_drop_kept_notices_keeps_lines_it_did_not_write(tmp_path, monkeypatch):
+    import hermes_constants
+    from hermes_cli.left_core_migration import claim_kept_notices, drop_kept_notices, keep_startup_notice
+    from hermes_cli.left_core_migration.notices import _notice_file
+
+    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: tmp_path)
+    assert drop_kept_notices(lambda _m: True) == 0  # nothing queued: no file, no lock
+    keep_startup_notice("Plugin update for demo needs your review; nothing was changed. "
+                        "Run `hermes plugins update demo` in a terminal. (adds hooks: on_tool_start)")
+    path = _notice_file(tmp_path)
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write("a line from outside Hermes\n")
+    assert drop_kept_notices(lambda m: m.startswith("Plugin update for demo ")) == 1
+    assert path.read_text(encoding="utf-8") == "a line from outside Hermes\n"
+    assert claim_kept_notices() == []

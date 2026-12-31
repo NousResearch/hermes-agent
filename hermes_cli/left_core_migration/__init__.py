@@ -66,7 +66,12 @@ from hermes_cli.left_core_migration.hints import (
     provider_install_hint, provider_left_core, retired_platform_keys, terminal_backend_install_hint,
 )
 from hermes_cli.left_core_migration.locks import gateway_start_lock_budget, installs_held, startup_lock_wait
-from hermes_cli.left_core_migration.notices import claim_kept_notices, defer_startup_notice, keep_startup_notice
+from hermes_cli.left_core_migration.notices import (
+    claim_kept_notices,
+    defer_startup_notice,
+    drop_kept_notices,
+    keep_startup_notice,
+)
 from hermes_cli.left_core_migration.migrate import (
     migrate_all_homes, migrate_home, record_core_use, recover_at_startup, recover_for_command, recover_for_platform,
     recover_for_provider, serve_notices_on_stderr, settings_fingerprint,
@@ -85,6 +90,7 @@ __all__ = [
     "copilot_relogin_notice",
     "defer_startup_notice",
     "dingtalk_in_use",
+    "drop_kept_notices",
     "feature_in_use",
     "feishu_in_use",
     "gateway_start_lock_budget",

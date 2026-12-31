@@ -299,6 +299,25 @@ def _clip(detail: str, limit: int = 200) -> str:
     return detail if len(detail) <= limit else detail[: limit - 1] + "…"
 
 
+#: Every notice :data:`_TOLD_ONCE` queues for a plugin starts with this and the plugin's name, so a later
+#: pass that settles the update can find the line again without parsing the detail text.
+_PLUGIN_NOTICE_PREFIX = "Plugin update for {name} "
+
+
+def withdraw_plugin_update_notice(name: str, *, home: Optional[Path] = None) -> int:
+    """Drop the kept "needs your review / needs a newer Hermes / failed" notice for *name*, if any.
+
+    A pin the gateway left for review can land on a later pass (the install is now an active official
+    one), from the terminal, or from a Desktop click. The queued line asks for an update that already
+    happened, so it is withdrawn before anyone sees it instead of arriving days later as a dead end.
+    The trailing space in the prefix keeps ``web`` from matching a notice about ``web/hybrid``.
+    """
+    from hermes_cli.left_core_migration import drop_kept_notices
+
+    prefix = _PLUGIN_NOTICE_PREFIX.format(name=name)
+    return drop_kept_notices(lambda message: message.startswith(prefix), home=home)
+
+
 def _report_auto_apply(outcomes: list[dict], log) -> None:
     """Tell the user, once, on the next turn someone sees (CLI, TUI, Desktop or chat): the gateway's log
     is the only other trace of an unattended update. Never raises."""
@@ -307,6 +326,9 @@ def _report_auto_apply(outcomes: list[dict], log) -> None:
     from utils import atomic_write_text
 
     try:
+        for o in outcomes:  # an update that landed settles whatever review an earlier pass left queued
+            if o["status"] in ("updated", "current"):
+                withdraw_plugin_update_notice(o["name"])
         path = _markers_dir() / "auto-apply.json"
         try:
             told = json.loads(path.read_text(encoding="utf-8-sig"))

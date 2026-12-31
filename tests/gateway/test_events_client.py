@@ -46,6 +46,7 @@ class Service:
         self.triggers = (200, {"triggers": MESSAGES["triggers"]}, {})  # one paused trigger
         self.dial_refusal = None  # (status, body, headers)
         self.refused_logins = set()
+        self.held_back_from = None  # the first number that does not go out yet
         self.close_after_hello = None
         self.restart_after = self.comes_back_as = None
         self.asks, self.hellos, self.acks, self.sent, self.open = [], [], [], [], 0
@@ -103,7 +104,7 @@ class Service:
         """The next frame goes out before the last is confirmed."""
         while True:
             async with self.changed:
-                await self.changed.wait_for(lambda: self.last_seq > sent)
+                await self.changed.wait_for(lambda: self.last_seq > sent and sent + 1 != self.held_back_from)
             frame = [item for item in self.items if item["seq"] > sent][:self.per_frame]
             expired = [gap for gap in self.expired if gap["to"] > sent]
             await socket.send(json.dumps({"type": "event.deliver", "from": sent + 1, "to": frame[-1]["seq"],
@@ -231,7 +232,13 @@ async def test_no_item_can_close_the_line(machine, monkeypatch, caplog):
 async def test_what_waited_comes_in_one_call(machine, monkeypatch):
     monkeypatch.setattr(events_client, "_TICK_SECONDS", 60)  # an arrival is handed over at once, not at the next tick
     service = Service(*(event(n) for n in range(1, 46)))
+    service.held_back_from = 41
     async with machine.receiving(service, monkeypatch):
+        await async_wait_until(lambda: service.acks == [20, 40], what="the first two deliveries")
+        await _several_ticks()
+        assert not machine.calls, "more is on its way"
+        service.held_back_from = None
+        await service.add()
         await async_wait_until(lambda: machine.calls, what="the call")
         await service.add(event(46))
         await async_wait_until(lambda: len(machine.taken()) == 46, what="the next event")
@@ -284,6 +291,24 @@ async def test_one_bad_item_does_not_hold_back_the_rest(machine, monkeypatch):
         await async_wait_until(lambda: len(machine.taken()) == 4, what="the other four")
     assert tried[:3] == [5, 5, 5] and set(tried[3:]) == {1}
     assert [item.id for item in machine.taken()] == ["dlv_1", "dlv_2", "dlv_4", "dlv_5"]
+
+
+@pytest.mark.asyncio
+async def test_an_event_that_arrives_while_a_hand_over_ends_does_not_wait_for_the_next_tick(machine, monkeypatch):
+    monkeypatch.setattr(events_client, "_TICK_SECONDS", 60)
+    service, look, loop, late = Service(event(1)), EventInbox.waiting, asyncio.get_running_loop(), []
+
+    def waiting(inbox, profile):
+        items = look(inbox, profile)
+        if machine.calls and not items and not late:
+            late.append(True)  # the hand-over has found nothing more, and now something arrives
+            asyncio.run_coroutine_threadsafe(service.add(event(2)), loop).result(10)
+            asyncio.run_coroutine_threadsafe(_several_ticks(), loop).result(10)
+        return items
+
+    monkeypatch.setattr(EventInbox, "waiting", waiting)
+    async with machine.receiving(service, monkeypatch):
+        await async_wait_until(lambda: len(machine.taken()) == 2, what="the late event")
 
 
 def test_a_call_holds_a_limited_amount_and_the_rest_follows(machine, monkeypatch):

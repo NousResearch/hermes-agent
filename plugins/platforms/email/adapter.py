@@ -522,6 +522,10 @@ class EmailAdapter(BasePlatformAdapter):
         # Pin Authentication-Results to the operator's receiving MTA. With sender auth on, an absent pin fails
         # closed for EVERY sender rather than trusting a sender-supplied result header; connect() warns once per account.
         self._authserv_id = (extra.get("authserv_id", "") or _get_secret("EMAIL_AUTHSERV_ID", "")).strip().lower()
+
+        # Not bool(): a string-typed "false" must not enable the backlog burst.
+        self._process_existing = is_truthy_value(extra.get("process_existing"), default=False)
+
         self._seen_uids: set = set()
         self._seen_uids_max: int = 2000   # cap to prevent unbounded memory growth
         self._poll_task: Optional[asyncio.Task] = None
@@ -601,12 +605,25 @@ class EmailAdapter(BasePlatformAdapter):
                     # arrived during the outage stays eligible for the next poll.
                     self._seen_uids = set(snapshot)
                     passed = "[Email] IMAP reconnect test passed. Restored %d seen UIDs; messages received during the outage will be processed."
-                else:  # first connect (or no snapshot): mark all existing messages seen
+                    passed_count = len(self._seen_uids)
+                elif not self._process_existing:  # first connect (or no snapshot): mark all existing messages seen
                     status, data = imap.uid("search", None, "ALL")
                     self._seen_uids.update(data[0].split() if status == "OK" and data and data[0] else ())
                     passed = "[Email] IMAP connection test passed. %d existing messages skipped."
+                    passed_count = len(self._seen_uids)
+                else:
+                    # No baseline, so the unread backlog stays eligible. This search only sizes it for the log.
+                    status, data = imap.uid("search", None, "UNSEEN")
+                    if status == "OK":
+                        passed_count = len(data[0].split()) if data and data[0] else 0
+                        passed = ("[Email] IMAP connection test passed. process_existing is enabled; %d unread message(s) "
+                                  "are candidates for the first poll (sender authorization and filters still apply).")
+                    else:
+                        passed_count = status
+                        passed = ("[Email] IMAP connection test passed. process_existing is enabled, but the unread "
+                                  "backlog could not be counted (SEARCH returned %s).")
                 self._trim_seen_uids()
-                logger.info(passed, len(self._seen_uids))
+                logger.info(passed, passed_count)
             self._seen_uids_snapshot[self._address] = set(self._seen_uids)
             return True
         except Exception as e:

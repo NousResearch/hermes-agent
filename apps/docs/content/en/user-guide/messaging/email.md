@@ -122,7 +122,7 @@ sudo hermes gateway install --system   # Linux only: boot-time system service
 
 On startup, the adapter:
 1. Tests IMAP and SMTP connections
-2. Marks all existing inbox messages as "seen" (only processes new emails)
+2. Records the messages already in the inbox and skips them, so only new emails are processed, unless `process_existing` is enabled (see [Processing Existing Inbox Mail](#processing-existing-inbox-mail) below). This list is kept in memory and does not change read flags on the server.
 3. Starts polling for new messages
 
 ---
@@ -166,6 +166,26 @@ platforms:
 ```
 
 When enabled, attachment and inline parts are skipped before payload decoding. The email body text is still processed normally.
+
+### Processing Existing Inbox Mail
+
+By default the adapter skips every message that is already in the inbox when it starts. To also process the unread (UNSEEN) backlog on the first poll, enable `process_existing` in your `config.yaml`:
+
+```yaml
+platforms:
+  email:
+    process_existing: true
+```
+
+The backlog goes through the same checks as new mail: [sender authorization](#access-control), sender authentication, and the filtering of self-messages and automated senders. Messages rejected by these checks are marked as read on the server without a reply. A message the server fails to return is retried on a later poll.
+
+Each accepted message can start an agent turn and send a reply, so a large backlog can cause a burst. The adapter logs the number of unread messages at startup. This is the number of candidates, not the number of replies:
+
+```
+[Email] IMAP connection test passed. process_existing is enabled; 137 unread message(s) are candidates for the first poll (sender authorization and filters still apply).
+```
+
+A reconnect within the same gateway process keeps the list of already handled messages, whatever this setting is.
 
 ---
 
@@ -238,3 +258,5 @@ Hermes acts on a message only when the `Authentication-Results` header stamped b
 | `EMAIL_SMTP_SECURITY` | No | `tls` on port 465, else `starttls` | SMTP connection security: `tls`, `starttls` or `plain` |
 | `EMAIL_IMAP_TLS_VERIFY` | No | `true` | Verify the IMAP server certificate; disable only for loopback bridges |
 | `EMAIL_SMTP_TLS_VERIFY` | No | `true` | Verify the SMTP server certificate; disable only for loopback bridges |
+
+[`skip_attachments`](#skipping-attachments) and [`process_existing`](#processing-existing-inbox-mail) are set in `config.yaml` under `platforms.email`; they have no environment variable.

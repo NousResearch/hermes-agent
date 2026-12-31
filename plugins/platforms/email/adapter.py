@@ -18,11 +18,9 @@ Behavioral toggles live in config.yaml under ``platforms.email`` (not env):
 
 The Done move waits for ``on_processing_complete`` SUCCESS and covers every mail merged
 into that turn; FAILURE goes to ``failed_folder``. A CANCELLED turn, a cancelled dispatch
-or a completion that never arrives leaves the mail where it is. Mail that never reaches
-background processing moves at once: rejected senders to ``rejected_folder``, errors to
-``failed_folder``, inline commands to Done. Mail dropped without a reply while the session
-is busy is re-dispatched from the poll loop once it is idle (5 attempts / 2 h, then
-``failed_folder``, or it stays in Working without one).
+or a completion that never arrives (including a mail refused or dropped while its session
+is busy) leaves the mail where it is. Rejected senders go to ``rejected_folder``, dispatch
+errors to ``failed_folder``, commands answered during dispatch to Done.
 """
 
 import asyncio
@@ -38,7 +36,6 @@ import socket
 import ssl
 import string
 import threading
-import time
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -69,9 +66,6 @@ from gateway.platforms.send_targets import StandaloneSendPolicy, regex_stripped_
 logger = logging.getLogger(__name__)
 
 _OPEN_MAILS_MAX = 500
-_ORPHAN_GRACE_SECONDS = 300.0
-_RETRY_MAX_ATTEMPTS = 5
-_RETRY_MAX_AGE_SECONDS = 7200.0
 
 
 @dataclass
@@ -648,10 +642,8 @@ class EmailAdapter(BasePlatformAdapter):
         self._finalize_lock = threading.Lock()
         # Keyed by a per-fetch delivery number: two deliveries may share a Message-ID.
         self._deliveries = itertools.count(1)
-        # delivery -> (message_id, source_folder, locator, event, tracked_at) until its turn ends.
+        # delivery -> (message_id, source_folder, locator) until its turn ends.
         self._open_mails: OrderedDict[int, tuple] = OrderedDict()
-        # delivery -> [msg_data, event, first_ts, attempts] for mails refused without a reply while busy.
-        self._retry: OrderedDict[int, list[Any]] = OrderedDict()
         # Message-IDs being dispatched that nothing has replied to yet.
         self._unanswered: set = set()
         # Folders whose CREATE already produced a warning — one signal per
@@ -1081,7 +1073,6 @@ class EmailAdapter(BasePlatformAdapter):
         with self._finalize_lock:
             self._drop_finalize_conn()
         self._open_mails.clear()
-        self._retry.clear()
         logger.info("[Email] Disconnected.")
 
     async def _poll_loop(self) -> None:
@@ -1110,8 +1101,6 @@ class EmailAdapter(BasePlatformAdapter):
                                            log_message="[Email] Could not schedule sender authorization")
             return fut is not None and fut.result()
 
-        await self._reap_orphaned_mails()
-        await self._retry_deferred()
         messages = await asyncio.to_thread(self._fetch_new_messages, gate)
         # Dispatch partial results BEFORE escalating a failure — a mid-batch exception returns what was fetched (already marked seen).
         for msg_data in messages:
@@ -1343,9 +1332,9 @@ class EmailAdapter(BasePlatformAdapter):
         except Exception:
             logger.error("[Email] Finalize of %s failed unexpectedly", message_id, exc_info=True)
 
-    def _track_open_mail(self, msg_data: dict[str, Any], event: MessageEvent) -> None:
+    def _track_open_mail(self, msg_data: dict[str, Any]) -> None:
         self._open_mails[msg_data["delivery"]] = (
-            msg_data["message_id"], msg_data["source_folder"], msg_data.get("locator"), event, time.monotonic())
+            msg_data["message_id"], msg_data["source_folder"], msg_data.get("locator"))
         while len(self._open_mails) > _OPEN_MAILS_MAX:
             _, evicted = self._open_mails.popitem(last=False)
             logger.warning("[Email] Open-mail tracking full; %s stays in its folder", evicted[0])
@@ -1381,34 +1370,6 @@ class EmailAdapter(BasePlatformAdapter):
         except Exception:
             logger.warning("[Email] Finalize on processing complete failed", exc_info=True)
 
-    def _session_idle(self, event: MessageEvent) -> bool:
-        """True only when neither the adapter nor the runner holds a turn or queue for the event's session."""
-        key = self._event_session_key(event)
-        if key in self._active_sessions or key in self._pending_messages or key in self._text_debounce_store():
-            return False
-        runner = self.gateway_runner
-        if runner is None:
-            return True
-        if runner._is_session_running(key):
-            return False
-        state = runner._peek_session_state(key)
-        return not (state is not None and state.conversation.queued_events)
-
-    async def _reap_orphaned_mails(self) -> None:
-        """Stop tracking mails whose completion hook never fired; outcome unknown, so they stay where they are."""
-        now = time.monotonic()
-        for delivery, (message_id, folder, _, event, ts) in list(self._open_mails.items()):
-            if now - ts < _ORPHAN_GRACE_SECONDS:
-                continue
-            try:
-                idle = self._session_idle(event)
-            except Exception as e:
-                logger.debug("[Email] Idle check failed for %s: %s", message_id, e, exc_info=True)
-                continue
-            if idle:
-                self._open_mails.pop(delivery, None)
-                logger.warning("[Email] No completion hook for %s; outcome unknown, leaving it in %r", message_id, folder)
-
     async def _dispatch_message(self, msg_data: dict[str, Any]) -> None:
         """Convert a fetched email into a MessageEvent and dispatch it."""
         sender_addr = msg_data["sender_addr"]
@@ -1416,10 +1377,9 @@ class EmailAdapter(BasePlatformAdapter):
         # Folder the mail lives in, set by _fetch_new_messages for every mail it hands over.
         # Mail dispatched without it was never moved, so there is nothing to finalize.
         source_folder = msg_data.get("source_folder")
-        delivery = msg_data.setdefault("delivery", next(self._deliveries))  # a re-dispatch keeps its number
-        tracked = deferred = defer = cancelled = False
+        delivery = msg_data["delivery"] = next(self._deliveries)
+        tracked = handed_over = cancelled = False
         target = self._failed_target()
-        event: Optional[MessageEvent] = None
         try:
             if not self._sender_accepted(sender_addr, msg_data):
                 target = self._rejected_target()
@@ -1442,97 +1402,27 @@ class EmailAdapter(BasePlatformAdapter):
             logger.debug("[Email] Message from %s, subject: %s", sender_addr, subject)
             # Tracked before handle_message: the turn may complete before it returns.
             if self._done_folder and source_folder and message_id:
-                self._track_open_mail(msg_data, event)
+                self._track_open_mail(msg_data)
                 tracked = True
             self._unanswered.add(message_id)
             await self.handle_message(event)
-            deferred = event._gateway_accepted is True or self._queued_by_base(event)
-            # A refusal the sender was told about is final; only a silent one is retried.
-            defer = not deferred and message_id in self._unanswered and self._deferrable(event, msg_data, source_folder)
-            if event.get_command():
+            # A command answered during dispatch ran inline; anything else reports via on_processing_complete.
+            if event.get_command() and message_id not in self._unanswered:
                 target = self._done_folder
+            else:
+                handed_over = True
         except asyncio.CancelledError:
             cancelled = True
             raise
         finally:
             self._unanswered.discard(message_id)
-            # Accepted events finalize from on_processing_complete (or the reaper); everything else never will.
-            if deferred:
-                self._retry.pop(delivery, None)
-            elif cancelled:  # outcome unknown: the mail stays where it is
+            if cancelled:  # outcome unknown: the mail stays where it is
                 self._open_mails.pop(delivery, None)
-                self._retry.pop(delivery, None)
-            elif defer:
-                self._open_mails.pop(delivery, None)
-                await self._retry_note(msg_data, event)
-            elif source_folder:
-                self._retry.pop(delivery, None)
+            elif not handed_over and source_folder:
                 if tracked:
                     await self._finalize_open_mail(delivery, target)
                 else:
                     await self._finalize_in_executor(message_id, source_folder, target, msg_data.get("locator"))
-
-    def _queued_by_base(self, event: MessageEvent) -> bool:
-        """The busy text debounce and the pending slot never set _gateway_accepted; the shared runtime does."""
-        if self._shared_runtime_owns_input(event) or event.get_command():
-            return False
-        key = self._event_session_key(event)
-        return key in self._text_debounce_store() or key in self._pending_messages
-
-    def _deferrable(self, event: MessageEvent, msg_data: dict[str, Any], source_folder: Optional[str]) -> bool:
-        """Refused because the sender's session was busy, not a deliberate drop."""
-        if not (self._done_folder and source_folder and msg_data["message_id"]) or event.get_command():
-            return False
-        try:
-            return not self._session_idle(event)
-        except Exception as e:
-            logger.debug("[Email] Busy check failed for %s: %s", msg_data["message_id"], e, exc_info=True)
-            return False
-
-    async def _give_up_retry(self, msg_data: dict[str, Any], reason: str) -> None:
-        """Stop retrying: the mail moves to the Failed folder, or stays in its folder when that is unset."""
-        mid = msg_data["message_id"]
-        self._retry.pop(msg_data["delivery"], None)
-        failed = self._failed_folder
-        logger.warning("[Email] %s for %s; %s", reason, mid,
-                       f"moving it to {failed!r}" if failed else "leaving it in its folder")
-        if failed:
-            await self._finalize_in_executor(mid, msg_data["source_folder"], failed, msg_data.get("locator"))
-
-    async def _retry_note(self, msg_data: dict[str, Any], event: MessageEvent) -> None:
-        """Keep a refused mail in its folder for re-dispatch; at the bound it is given up."""
-        mid, delivery = msg_data["message_id"], msg_data["delivery"]
-        entry = self._retry.get(delivery)
-        now = time.monotonic()
-        attempts, first = (entry[3], entry[2]) if entry else (0, now)
-        if attempts >= _RETRY_MAX_ATTEMPTS or now - first > _RETRY_MAX_AGE_SECONDS:
-            await self._give_up_retry(msg_data, f"Giving up re-dispatch after {attempts} attempts")
-            return
-        self._retry[delivery] = [msg_data, event, first, attempts]
-        while len(self._retry) > _OPEN_MAILS_MAX:
-            _, dropped = self._retry.popitem(last=False)
-            logger.warning("[Email] Retry map full; leaving %s in its folder", dropped[0]["message_id"])
-        logger.info("[Email] %s refused while the session is busy; will re-dispatch (attempt %d)", mid, attempts + 1)
-
-    async def _retry_deferred(self) -> None:
-        """Re-dispatch refused mails whose session is idle now."""
-        for delivery, (msg_data, event, first, attempts) in list(self._retry.items()):
-            mid = msg_data["message_id"]
-            if time.monotonic() - first > _RETRY_MAX_AGE_SECONDS:
-                await self._give_up_retry(msg_data, "Re-dispatch timed out")
-                continue
-            try:
-                if not self._session_idle(event):
-                    continue
-            except Exception as e:
-                logger.debug("[Email] Idle check failed for %s: %s", mid, e, exc_info=True)
-                continue
-            missing = [a["path"] for a in msg_data["attachments"] if not await asyncio.to_thread(os.path.exists, a["path"])]
-            if missing:
-                await self._give_up_retry(msg_data, f"Attachments are gone ({missing})")
-                continue
-            self._retry[delivery][3] = attempts + 1
-            await self._dispatch_message(msg_data)
 
     async def _run_send(self, fn, args: tuple, log_fmt: str, *log_args) -> SendResult:
         """Run a blocking SMTP sender in the executor; wrap its Message-ID in a SendResult."""

@@ -183,11 +183,10 @@ platforms:
 The flow is **INBOX → Working → Done / Failed**, with rejected senders going **INBOX → Rejected**:
 
 1. When the agent picks up a message it is moved to `working_folder`, so anything left there after a crash is visibly "interrupted mid-processing."
-2. When the agent turn for the message has finished successfully the mail is moved to `done_folder`. If the turn ran but failed (the sender gets an error reply) it goes to `failed_folder`. A turn cut short by an interrupt or gateway shutdown leaves the mail in `working_folder`. Follow-ups merged into a queued turn move together with that turn. Commands handled inline go to `done_folder`.
-3. Mail that could not be processed because of an error (dispatch exception, no gateway handler, unresolved identity or route, attachments gone on a retry) goes to `failed_folder` immediately.
+2. When the agent turn for the message has finished successfully the mail is moved to `done_folder`. If the turn ran but failed (the sender gets an error reply) it goes to `failed_folder`. A turn cut short by an interrupt or gateway shutdown leaves the mail in `working_folder`. Follow-ups merged into a queued turn move together with that turn. A command that is answered immediately (such as `/stop` while a turn is running) goes to `done_folder`.
+3. Mail whose dispatch raised an error goes to `failed_folder` immediately.
 4. Mail from senders the adapter refuses (allow-list, self, automated or bulk senders, unauthenticated `From:`) goes to `rejected_folder` immediately.
-5. Mail the gateway dropped without a reply because the sender's session was busy stays in `working_folder` and is re-dispatched once the session is idle, up to 5 attempts or 2 hours; after that it moves to `failed_folder` (or stays in `working_folder` when `failed_folder` is empty, never in `done_folder`). A refusal the sender is told about (such as "send this again") is delivered as usual and the mail is not retried.
-6. Mail whose turn never reported completion has an unknown outcome: it stays in `working_folder`, and a warning is logged once the sender's session is idle.
+5. Mail whose turn never reports completion has an unknown outcome and stays in `working_folder`. This includes mail refused or dropped because the sender's session was busy (a notice such as "send this again" is still delivered), text steered into a running turn, and answers to a question the agent asked. Hermes does not retry it.
 
 All folders are created automatically if they don't exist. The settings can be tuned independently:
 
@@ -195,7 +194,7 @@ All folders are created automatically if they don't exist. The settings can be t
 |--------------------------|---------------------------------------------------------------------------------------------------------------------|
 | `done_folder` set        | INBOX → Working → Done / Failed; rejected senders → Rejected                                                        |
 | `working_folder: ""`     | skip the Working stage — INBOX → Done / Failed directly                                                             |
-| `failed_folder: ""`      | failed and unprocessed mail goes to `done_folder` instead (a retry that hit its bound stays in `working_folder`)    |
+| `failed_folder: ""`      | failed mail goes to `done_folder` instead                                                                           |
 | `rejected_folder: ""`    | rejected mail goes to `done_folder` instead                                                                         |
 | `done_folder` unset      | **no moves (default)** — mail stays in INBOX with `\Seen`; the Working stage is skipped too                         |
 

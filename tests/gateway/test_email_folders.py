@@ -688,48 +688,6 @@ class TestFolderLifecycle(unittest.TestCase):
         self.assertEqual(finalize_called[0][0], "<crash@test.com>")
         self.assertEqual(finalize_called[0][1], "Hermes_Working")
 
-    def test_finalize_moves_to_done_after_dispatch(self):
-        """A handle_message that does not accept the event finalizes the mail at once."""
-        import asyncio
-        adapter = self._make_adapter({
-            "working_folder": "Hermes_Working",
-            "done_folder": "Hermes_Done",
-        })
-
-        finalize_calls = []
-
-        def fake_finalize(message_id, source_folder, target_folder=None, locator=None):
-            finalize_calls.append((message_id, source_folder))
-
-        adapter._finalize_message = fake_finalize
-
-        async def noop_handler(event):
-            pass
-
-        adapter.handle_message = noop_handler
-
-        msg_data = {
-            "uid": b"60",
-            "sender_addr": "user@test.com",
-            "sender_name": "User",
-            "subject": "Done test",
-            "message_id": "<done@test.com>",
-            "in_reply_to": "",
-            "body": "Process me",
-            "attachments": [],
-            "date": "",
-            "source_folder": "Hermes_Working",
-        }
-
-        # Authorize the sender so it reaches handle_message (upstream default-
-        # denies an unset allowlist); env is read at dispatch time.
-        with patch.dict(os.environ, {"EMAIL_ALLOW_ALL_USERS": "true"}):
-            asyncio.run(adapter._dispatch_message(msg_data))
-
-        self.assertEqual(len(finalize_calls), 1)
-        self.assertEqual(finalize_calls[0][0], "<done@test.com>")
-        self.assertEqual(finalize_calls[0][1], "Hermes_Working")
-
     def test_dispatch_skips_finalize_when_no_source_folder(self):
         """Mail dispatched without source_folder never went through the
         lifecycle fetch (nothing was moved), so _dispatch_message must not
@@ -755,7 +713,7 @@ class TestFolderLifecycle(unittest.TestCase):
         # Omit source_folder — a message dict that did not come from _fetch_new_messages
         msg_data = {
             "uid": b"70",
-            "sender_addr": "user@test.com",
+            "sender_addr": "hermes@test.com",
             "sender_name": "User",
             "subject": "Fallback test",
             "message_id": "<fallback@test.com>",
@@ -765,10 +723,7 @@ class TestFolderLifecycle(unittest.TestCase):
             "date": "",
         }
 
-        # Authorize the sender so it reaches handle_message (upstream default-
-        # denies an unset allowlist); env is read at dispatch time.
-        with patch.dict(os.environ, {"EMAIL_ALLOW_ALL_USERS": "true"}):
-            asyncio.run(adapter._dispatch_message(msg_data))
+        asyncio.run(adapter._dispatch_message(msg_data))
 
         self.assertEqual(finalize_calls, [])
 
@@ -845,8 +800,8 @@ class TestFolderLifecycle(unittest.TestCase):
         self.assertEqual(adapter._handled, [])
         self.assertEqual(adapter._finalized, [("<drop@test.com>", "Hermes_Working")])
 
-    def test_dispatch_finalizes_unknown_sender_handed_to_gateway_once(self):
-        """A stranger under unauthorized_dm_behavior=pair reaches the gateway and is finalized exactly once."""
+    def test_unknown_sender_handed_to_gateway_waits_for_the_hook(self):
+        """A stranger under unauthorized_dm_behavior=pair reaches the gateway and is not finalized by dispatch."""
         import asyncio
         adapter = self._dropping_adapter()
         adapter.config.extra = {"unauthorized_dm_behavior": "pair"}
@@ -856,11 +811,11 @@ class TestFolderLifecycle(unittest.TestCase):
             asyncio.run(adapter._dispatch_message(msg))
 
         self.assertEqual(len(adapter._handled), 1)
-        self.assertEqual(adapter._finalized, [("<drop@test.com>", "Hermes_Working")])
+        self.assertEqual(adapter._finalized, [])
 
 
 class TestDeferredFinalize(unittest.TestCase):
-    """The Done move waits for on_processing_complete when the gateway accepted the event."""
+    """The Done move waits for on_processing_complete."""
 
     _make_adapter = TestFolderLifecycle._make_adapter
 
@@ -874,7 +829,6 @@ class TestDeferredFinalize(unittest.TestCase):
 
         async def accepting_handler(event):
             adapter._handled.append(event)
-            event._gateway_accepted = True
 
         adapter.handle_message = accepting_handler
         return adapter
@@ -891,16 +845,12 @@ class TestDeferredFinalize(unittest.TestCase):
     def _open_ids(adapter):
         return [entry[0] for entry in adapter._open_mails.values()]
 
-    @staticmethod
-    def _retry_ids(adapter):
-        return [entry[0]["message_id"] for entry in adapter._retry.values()]
-
     def _dispatch(self, adapter, msg):
         import asyncio
         with patch.dict(os.environ, {"EMAIL_ALLOW_ALL_USERS": "true"}):
             asyncio.run(adapter._dispatch_message(msg))
 
-    def test_accepted_event_is_not_finalized_by_dispatch(self):
+    def test_dispatch_leaves_mail_for_the_completion_hook(self):
         adapter = self._lifecycle_adapter()
         self._dispatch(adapter, self._msg())
         self.assertEqual(adapter._finalized, [])
@@ -976,7 +926,6 @@ class TestDeferredFinalize(unittest.TestCase):
         adapter = self._lifecycle_adapter()
 
         async def fast_handler(event):
-            event._gateway_accepted = True
             await adapter.on_processing_complete(event, ProcessingOutcome.SUCCESS)
 
         adapter.handle_message = fast_handler
@@ -987,7 +936,6 @@ class TestDeferredFinalize(unittest.TestCase):
         adapter = self._lifecycle_adapter()
 
         async def raising(event):
-            event._gateway_accepted = True
             raise RuntimeError("boom")
 
         adapter.handle_message = raising
@@ -1012,7 +960,7 @@ class TestDeferredFinalize(unittest.TestCase):
         adapter = self._lifecycle_adapter()
         with patch.object(mod, "_OPEN_MAILS_MAX", 2):
             for i in range(3):
-                adapter._track_open_mail(dict(self._msg(f"<{i}@t>"), delivery=i), MagicMock())
+                adapter._track_open_mail(dict(self._msg(f"<{i}@t>"), delivery=i))
         self.assertEqual(self._open_ids(adapter), ["<1@t>", "<2@t>"])
 
     def test_absorbed_ids_finalize_with_the_turn_without_the_reaper(self):
@@ -1059,61 +1007,6 @@ class TestDeferredFinalize(unittest.TestCase):
         from plugins.platforms.email.adapter import EmailAdapter
         self.assertIsNot(EmailAdapter.on_processing_start, BasePlatformAdapter.on_processing_start)
 
-    def _reap(self, adapter):
-        import asyncio
-        asyncio.run(adapter._reap_orphaned_mails())
-
-    def _age(self, adapter):
-        import plugins.platforms.email.adapter as mod
-        return patch.object(mod, "_ORPHAN_GRACE_SECONDS", 0.0)
-
-    def test_reaper_respects_grace_period(self):
-        adapter = self._lifecycle_adapter()
-        self._dispatch(adapter, self._msg())
-        self._reap(adapter)
-        self.assertEqual(adapter._finalized, [])
-
-    def test_reaper_skips_busy_sessions(self):
-        adapter = self._lifecycle_adapter()
-        self._dispatch(adapter, self._msg())
-        key = adapter._event_session_key(adapter._handled[0])
-        with self._age(adapter):
-            for holder in (adapter._active_sessions, adapter._pending_messages, adapter._text_debounce_store()):
-                holder[key] = object()
-                self._reap(adapter)
-                del holder[key]
-            self.assertEqual(adapter._finalized, [])
-            runner = MagicMock()
-            runner._is_session_running.return_value = True
-            adapter.gateway_runner = runner
-            self._reap(adapter)
-            self.assertEqual(adapter._finalized, [])
-            runner._is_session_running.return_value = False
-            runner._peek_session_state.return_value.conversation.queued_events = [object()]
-            self._reap(adapter)
-            self.assertEqual(adapter._finalized, [])
-
-    def test_reaper_treats_idle_check_errors_as_not_idle(self):
-        adapter = self._lifecycle_adapter()
-        self._dispatch(adapter, self._msg())
-        runner = MagicMock()
-        runner._is_session_running.side_effect = RuntimeError("x")
-        adapter.gateway_runner = runner
-        with self._age(adapter):
-            self._reap(adapter)
-        self.assertEqual(adapter._finalized, [])
-        self.assertEqual(len(adapter._open_mails), 1)
-
-    def test_reaper_leaves_idle_orphan_in_place_with_warning(self):
-        import plugins.platforms.email.adapter as mod
-        adapter = self._lifecycle_adapter()
-        self._dispatch(adapter, self._msg())
-        with self._age(adapter), self.assertLogs(mod.logger, level="WARNING") as logs:
-            self._reap(adapter)
-        self.assertEqual(adapter._finalized, [])
-        self.assertEqual(len(adapter._open_mails), 0)
-        self.assertTrue(any("<m1@test.com>" in line for line in logs.output))
-
     def test_cancelled_dispatch_leaves_mail_in_place(self):
         import asyncio
         adapter = self._lifecycle_adapter()
@@ -1157,176 +1050,19 @@ class TestDeferredFinalize(unittest.TestCase):
             asyncio.run(adapter.on_processing_complete(restored, ProcessingOutcome.SUCCESS))
             self.assertEqual(len(adapter._finalized), expected, count)
 
-    def _refusing_adapter(self):
+    def test_reply_during_dispatch_does_not_move_a_non_command_mail(self):
+        """A queued ack and a refusal notice look alike, so only the completion hook may move the mail."""
         adapter = self._lifecycle_adapter()
 
-        async def refusing(event):
-            adapter._handled.append(event)
+        async def notifying(event):
+            await adapter.send("user@test.com", "notice", reply_to=event.message_id)
 
-        adapter.handle_message = refusing
-        return adapter
-
-    def _busy(self, adapter, event=None, busy=True):
-        key = adapter._event_session_key(event or adapter._handled[0])
-        if busy:
-            adapter._active_sessions[key] = object()
-        else:
-            adapter._active_sessions.pop(key, None)
-
-    def _dispatch_busy(self, adapter, message_id="<m1@test.com>"):
-        import asyncio
-        from gateway.config import Platform
-        from gateway.platforms.event import MessageEvent
-        from gateway.session import SessionSource
-        probe = MessageEvent(text="x", source=SessionSource(platform=Platform.EMAIL, chat_id="user@test.com", chat_type="dm", user_id="user@test.com"))
-        adapter._active_sessions[adapter._event_session_key(probe)] = object()
-        self._dispatch(adapter, self._msg(message_id))
-        return probe
-
-    def test_busy_refusal_keeps_mail_in_working(self):
-        adapter = self._refusing_adapter()
-        self._dispatch_busy(adapter)
-        self.assertEqual(adapter._finalized, [])
-        self.assertEqual(self._retry_ids(adapter), ["<m1@test.com>"])
-        self.assertEqual(self._open_ids(adapter), [])
-
-    def test_answered_refusal_reaches_the_sender_and_is_not_retried(self):
-        adapter = self._refusing_adapter()
-        self._busy_probe(adapter)
-
-        async def refusing_with_notice(event):
-            await adapter.send("user@test.com", "too many messages, send again", reply_to=event.message_id)
-
-        adapter.handle_message = refusing_with_notice
+        adapter.handle_message = notifying
         with patch.object(adapter, "_send_email", return_value="<r@t>") as smtp:
             self._dispatch(adapter, self._msg())
         smtp.assert_called_once()
-        self.assertEqual(adapter._retry, {})
-        self.assertEqual(adapter._targets, ["Hermes_Failed"])
-
-    def test_reply_to_another_mail_does_not_cancel_the_retry(self):
-        adapter = self._refusing_adapter()
-        self._busy_probe(adapter)
-
-        async def refusing_while_older_turn_replies(event):
-            await adapter.send("user@test.com", "earlier answer", reply_to="<older@test.com>")
-
-        adapter.handle_message = refusing_while_older_turn_replies
-        with patch.object(adapter, "_send_email", return_value="<r@t>"):
-            self._dispatch(adapter, self._msg())
-        self.assertEqual(self._retry_ids(adapter), ["<m1@test.com>"])
-
-    def test_no_retry_while_busy_then_retry_after_idle_and_finalize_after_turn(self):
-        import asyncio
-        from gateway.platforms.event import ProcessingOutcome
-        adapter = self._refusing_adapter()
-        probe = self._dispatch_busy(adapter)
-        asyncio.run(adapter._retry_deferred())
-        self.assertEqual(len(adapter._handled), 1, "still busy: no re-dispatch")
-        self._busy(adapter, probe, busy=False)
-
-        async def accepting(event):
-            adapter._handled.append(event)
-            event._gateway_accepted = True
-
-        adapter.handle_message = accepting
-        with patch.dict(os.environ, {"EMAIL_ALLOW_ALL_USERS": "true"}):
-            asyncio.run(adapter._retry_deferred())
-        self.assertEqual(len(adapter._handled), 2)
-        self.assertEqual(adapter._retry, {})
         self.assertEqual(adapter._finalized, [])
-        asyncio.run(adapter.on_processing_complete(adapter._handled[1], ProcessingOutcome.SUCCESS))
-        self.assertEqual(adapter._finalized, [("<m1@test.com>", "Hermes_Working")])
-
-    def test_reaper_skips_mails_in_retry_state(self):
-        adapter = self._refusing_adapter()
-        probe = self._dispatch_busy(adapter)
-        self._busy(adapter, probe, busy=False)
-        with self._age(adapter):
-            self._reap(adapter)
-        self.assertEqual(adapter._finalized, [])
-        self.assertEqual(self._retry_ids(adapter), ["<m1@test.com>"])
-
-    def test_retry_bound_moves_mail_to_failed_with_warning(self):
-        import asyncio
-        import plugins.platforms.email.adapter as mod
-        adapter = self._refusing_adapter()
-        probe = self._dispatch_busy(adapter)
-        self._busy(adapter, probe, busy=False)
-        with patch.object(mod, "_RETRY_MAX_ATTEMPTS", 2), patch.dict(os.environ, {"EMAIL_ALLOW_ALL_USERS": "true"}):
-            async def always_busy_refusal(event):
-                adapter._handled.append(event)
-                self._busy(adapter, probe)  # busy again by the time the gateway looks
-
-            adapter.handle_message = always_busy_refusal
-            with self.assertLogs(mod.logger, level="WARNING") as logs:
-                for _ in range(4):
-                    self._busy(adapter, probe, busy=False)
-                    asyncio.run(adapter._retry_deferred())
-        self.assertEqual(adapter._retry, {})
-        self.assertEqual(adapter._finalized, [("<m1@test.com>", "Hermes_Working")])
-        self.assertEqual(adapter._targets, ["Hermes_Failed"])
-        self.assertTrue(any("Giving up" in r for r in logs.output))
-
-    def test_retry_age_bound_moves_mail_to_failed(self):
-        import asyncio
-        import plugins.platforms.email.adapter as mod
-        adapter = self._refusing_adapter()
-        self._dispatch_busy(adapter)
-        with patch.object(mod, "_RETRY_MAX_AGE_SECONDS", -1.0), self.assertLogs(mod.logger, level="WARNING"):
-            asyncio.run(adapter._retry_deferred())
-        self.assertEqual(adapter._retry, {})
-        self.assertEqual(adapter._targets, ["Hermes_Failed"])
-
-    def test_missing_attachment_moves_mail_to_failed(self):
-        import asyncio
-        import plugins.platforms.email.adapter as mod
-        adapter = self._refusing_adapter()
-        probe = self._dispatch_busy(adapter)
-        next(iter(adapter._retry.values()))[0]["attachments"] = [{"path": "/nonexistent/x.bin", "type": "document", "media_type": "x"}]
-        self._busy(adapter, probe, busy=False)
-        with self.assertLogs(mod.logger, level="WARNING"):
-            asyncio.run(adapter._retry_deferred())
-        self.assertEqual(adapter._retry, {})
-        self.assertEqual(len(adapter._handled), 1)
-        self.assertEqual(adapter._targets, ["Hermes_Failed"])
-
-    def test_debounced_and_pending_mails_are_left_to_the_hook(self):
-        for holder in ("debounce", "pending"):
-            adapter = self._refusing_adapter()
-            probe = self._busy_probe(adapter)
-            key = adapter._event_session_key(probe)
-            (adapter._text_debounce_store() if holder == "debounce" else adapter._pending_messages)[key] = object()
-            self._dispatch(adapter, self._msg())
-            self.assertEqual(adapter._retry, {}, holder)
-            self.assertEqual(adapter._finalized, [], holder)
-            self.assertEqual(self._open_ids(adapter), ["<m1@test.com>"], holder)
-
-    def _busy_probe(self, adapter):
-        from gateway.config import Platform
-        from gateway.platforms.event import MessageEvent
-        from gateway.session import SessionSource
-        probe = MessageEvent(text="x", source=SessionSource(platform=Platform.EMAIL, chat_id="user@test.com", chat_type="dm", user_id="user@test.com"))
-        adapter._active_sessions[adapter._event_session_key(probe)] = object()
-        return probe
-
-    def test_rejected_sender_is_done_even_when_session_busy(self):
-        adapter = self._refusing_adapter()
-        self._busy_probe(adapter)
-        self._dispatch(adapter, self._msg(sender="hermes@test.com"))
-        self.assertEqual(adapter._finalized, [("<m1@test.com>", "Hermes_Working")])
-        self.assertEqual(adapter._retry, {})
-
-    def test_command_is_not_deferred(self):
-        adapter = self._refusing_adapter()
-        self._busy_probe(adapter)
-        self._dispatch(adapter, dict(self._msg(), subject="", body="/stop"))
-        self.assertEqual(adapter._finalized, [("<m1@test.com>", "Hermes_Working")])
-
-    def test_idle_refusal_is_finalized_immediately(self):
-        adapter = self._refusing_adapter()
-        self._dispatch(adapter, self._msg())
-        self.assertEqual(adapter._finalized, [("<m1@test.com>", "Hermes_Working")])
+        self.assertEqual(self._open_ids(adapter), ["<m1@test.com>"])
 
     # Routing targets
 
@@ -1361,13 +1097,7 @@ class TestDeferredFinalize(unittest.TestCase):
         self.assertEqual(self._targets_after({"rejected_folder": ""}, scenario), ["Hermes_Done"])
         self.assertEqual(self._targets_after({"rejected_folder": "R"}, scenario), ["R"])
 
-    def test_unaccepted_event_and_exception_go_to_failed(self):
-        def refused(adapter):
-            async def refusing(event):
-                return None
-            adapter.handle_message = refusing
-            self._dispatch(adapter, self._msg())
-
+    def test_dispatch_error_goes_to_failed(self):
         def raising(adapter):
             async def boom(event):
                 raise RuntimeError("x")
@@ -1375,29 +1105,23 @@ class TestDeferredFinalize(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 self._dispatch(adapter, self._msg())
 
-        for scenario in (refused, raising):
-            self.assertEqual(self._targets_after({}, scenario), ["Hermes_Failed"])
-            self.assertEqual(self._targets_after({"failed_folder": ""}, scenario), ["Hermes_Done"])
+        self.assertEqual(self._targets_after({}, raising), ["Hermes_Failed"])
+        self.assertEqual(self._targets_after({"failed_folder": ""}, raising), ["Hermes_Done"])
 
-    def test_inline_command_goes_to_done(self):
-        def scenario(adapter):
-            async def refusing(event):
-                return None
-            adapter.handle_message = refusing
-            self._dispatch(adapter, dict(self._msg(), subject="", body="/stop"))
+    def test_command_answered_during_dispatch_goes_to_done(self):
+        def scenario(answered):
+            def run(adapter):
+                async def handler(event):
+                    if answered:
+                        await adapter.send("user@test.com", "stopped", reply_to=event.message_id)
 
-        self.assertEqual(self._targets_after({}, scenario), ["Hermes_Done"])
+                adapter.handle_message = handler
+                with patch.object(adapter, "_send_email", return_value="<r@t>"):
+                    self._dispatch(adapter, dict(self._msg(), subject="", body="/stop"))
+            return run
 
-    def test_retry_bound_without_failed_folder_stays_in_working(self):
-        import asyncio
-        import plugins.platforms.email.adapter as mod
-        adapter = self._lifecycle_adapter({"working_folder": "Hermes_Working", "done_folder": "Hermes_Done", "failed_folder": ""})
-        adapter.handle_message = lambda event: asyncio.sleep(0)
-        self._dispatch_busy(adapter)
-        with patch.object(mod, "_RETRY_MAX_AGE_SECONDS", -1.0), self.assertLogs(mod.logger, level="WARNING"):
-            asyncio.run(adapter._retry_deferred())
-        self.assertEqual(adapter._retry, {})
-        self.assertEqual(adapter._finalized, [])
+        self.assertEqual(self._targets_after({}, scenario(True)), ["Hermes_Done"])
+        self.assertEqual(self._targets_after({}, scenario(False)), [])
 
     def test_done_folder_empty_disables_all_routing(self):
         adapter = self._make_adapter({"done_folder": "", "working_folder": ""})

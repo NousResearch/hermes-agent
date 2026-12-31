@@ -3,6 +3,8 @@ import type { ApprovalCopy } from './types_approval'
 export const frApproval: Partial<ApprovalCopy> = {
   gatewayDisconnected: "La Gateway Hermes n'est pas connectée",
   sendFailed: "Impossible d'envoyer la réponse d'approbation",
+  alreadyAnswered: 'Cette demande a déjà reçu une réponse. Votre choix n’a pas été confirmé.',
+  permanentUnconfirmed: 'Cette demande a déjà reçu une réponse. L’accès permanent n’a pas été confirmé.',
   reconnect: 'Se reconnecter',
   timedOutSystemLine:
     "Le délai d'approbation a expiré — la commande n'a pas été exécutée. Demandez à Hermes de réessayer ou augmentez la limite dans Paramètres → Sécurité → Délai d'approbation.",
@@ -45,9 +47,20 @@ export const frApproval: Partial<ApprovalCopy> = {
     askTitle: (agent, machine) => `Laisser ${agent} sur ${machine} utiliser cet ordinateur ?`,
     askBody:
       'Il pourra exécuter des commandes, modifier des fichiers et utiliser des apps ici, avec vos approbations de commandes habituelles. « Ne pas autoriser » le désactive pour cet agent ; vous pourrez le réactiver depuis sa page.',
+    askBodyUnsaved:
+      'Il pourra exécuter des commandes, modifier des fichiers et utiliser des apps ici, avec vos approbations de commandes habituelles. Votre réponse n’est pas enregistrée : « Autoriser » vaut pour ce chat, « Ne pas autoriser » pour cette demande seulement.',
     allow: 'Autoriser',
     deny: 'Ne pas autoriser',
     askFailed: 'Impossible d’enregistrer votre réponse'
+  },
+  fileEdit: {
+    title: 'Autoriser cette modification du fichier ?',
+    partial: 'Cette modification est trop longue pour être affichée en entier : la partie centrale est omise.'
+  },
+  spend: {
+    title: 'Lancer cette vidéo payante ?',
+    timedOutSystemLine:
+      'Approbation expirée — la vidéo n’a pas été lancée et rien n’a été facturé. Demande à Hermes de réessayer si tu la veux toujours.'
   },
   schedule: {
     title: 'Planifier cette tâche ?',

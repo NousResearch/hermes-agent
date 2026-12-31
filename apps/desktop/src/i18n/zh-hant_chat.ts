@@ -1,4 +1,5 @@
 import type { TranslationOverrides } from './define-locale'
+import { zhHantReviewContext } from './zh-hant_review_context'
 
 export const zhHantChat = {
   composer: {
@@ -8,6 +9,7 @@ export const zhHantChat = {
     switchProfileFailed: profile => `無法切換到 ${profile}`,
     willSendTo: profile => `將傳送給 ${profile}`,
     placeholderStarting: '正在啟動 Hermes...',
+    placeholderPreparingPlugins: '正在準備更新後的外掛（需要幾分鐘）…',
     placeholderReconnecting: '正在重新連線至 Hermes…',
     placeholderFollowUp: '傳送後續訊息',
     useSuggestion: '使用建議',
@@ -164,7 +166,7 @@ export const zhHantChat = {
       '/hatch': '產生新的寵物（開啟寵物產生器）',
       '/learn': '從你描述的任何內容（目錄、URL、此聊天、筆記）學習可重用的技能',
       '/init': '掃描儲存庫並產生或更新 AGENTS.md 專案指引',
-      '/suggestions': '檢視建議的自動化項目（接受或略過）',
+      '/suggestions': '檢視建議的自動化項目',
       '/blueprint': '使用 blueprint 範本設定自動化',
       '/browser': '管理代理瀏覽器 [connect|disconnect|status]',
       '/palette': '開啟模糊搜尋指令面板（也可使用 Ctrl+P）',
@@ -191,6 +193,9 @@ export const zhHantChat = {
     attach: '附加',
     queued: count => `${count} 個排隊中`,
     queuedPaused: count => `${count} 個排隊中 — 已暫停`,
+    queuedOffline: count => `${count} 個排隊中 — 等待重新連線`,
+    queueUnconfirmedNote: '可能已經執行。再次傳送前請先查看對話。',
+    queueNotSentNote: '無法傳送，請再次傳送。',
     queuedAutomatic: count => `${count} 個自動`,
     queueAutomaticNote: '自動加入，並非由你傳送',
     attachmentOnly: '僅附件回合',
@@ -211,6 +216,8 @@ export const zhHantChat = {
     queueResumeTip: '已被停止操作暫停 — 繼續傳送排隊的回合',
     queueStuckTitle: '佇列訊息未送出',
     queueStuckBody: '佇列中的對話多次傳送失敗。它仍在佇列中，請重試傳送。',
+    queueUnsavedTitle: '佇列訊息未儲存',
+    queueUnsavedBody: 'Hermes 無法在此裝置上儲存佇列中的訊息。訊息仍會送出，但在送出前請保持 Hermes 開啟，否則訊息會遺失。',
     queueDroppedTitle: '已捨棄佇列內容',
     queueDroppedBody: '該背景佇列項目因工作階段多次嘗試後仍無法恢復而遭捨棄。佇列中的其他內容不受影響。',
     terminalSelectionMissingTitle: '無法使用終端選區',
@@ -261,6 +268,7 @@ export const zhHantChat = {
   },
 
   statusStack: {
+    rosterDelayed: seconds => `子代理更新延遲 · ${seconds} 秒`,
     hideStack: '隱藏狀態面板',
     showStack: '顯示狀態面板',
     agents: '代理',
@@ -398,7 +406,12 @@ export const zhHantChat = {
       revert: '還原',
       revertAll: '全部還原',
       revertConfirm: '捨棄對此檔案的變更並將其還原至已提交狀態？此操作無法復原。',
+      revertFolderConfirm: '整個資料夾都是新建的。要刪除它及其全部內容嗎？此操作無法復原。',
       revertAllConfirm: '捨棄所有變更並將檔案還原至已提交狀態？此操作無法復原。',
+      revertAllCount: (count: number, newFolders: number) =>
+        `將捨棄 ${count} 項變更${newFolders > 0 ? `，包括 ${newFolders} 個新資料夾及其全部內容` : ''}。`,
+      listTruncated: (shown: number, total: number) =>
+        `正在顯示 ${total} 項變更中的 ${shown} 項。批次操作和提交也會涉及未顯示的變更。`,
       staged: '已暫存',
       noChanges: '沒有變更',
       notRepo: '不是 Git 儲存庫',
@@ -409,6 +422,7 @@ export const zhHantChat = {
       pinnedTo: title => `已固定到 ${title}`,
       pinnedToOtherChat: '已固定到另一個對話',
       readOnlyScope: '唯讀檢視 — 暫存、還原和提交操作僅適用於「未提交」',
+      ...zhHantReviewContext,
       commit: '提交',
       commitAndPush: '提交並推送',
       commitPlaceholder: shortcut => `訊息（${shortcut} 提交）`,

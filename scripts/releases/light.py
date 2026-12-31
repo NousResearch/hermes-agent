@@ -21,7 +21,7 @@ import xml.etree.ElementTree as ET
 
 from hermes_cli.update_channel import artifact_version, is_canary_tag, release_version
 from scripts.bundles import release_artifacts
-from scripts.releases import darwin, downloads_page, handoff, linux, r2, stable
+from scripts.releases import channel_page, darwin, handoff, linux, r2, stable
 from scripts.releases.channels import R2ChannelStore
 
 PREFIX = "light-"
@@ -31,12 +31,13 @@ FEEDS: dict[str, tuple[str, ...]] = {
     "windows": (WINDOWS_FEED,),
     "linux": ("releases/linux/light/canary/canary-linux.yml", "releases/linux/light/canary/canary-linux-arm64.yml"),
 }
-# What the canary page offers per platform, by the end of the package's name. Windows has only its
-# App Installer feed: the smokes run the universal bundle that installs, not the per-arch ones.
-DOWNLOADS: dict[str, tuple[str, ...]] = {
-    "macos": ("mac-arm64.dmg",),
-    "windows": (),
-    "linux": ("linux-x86_64.AppImage", "linux-arm64.AppImage"),
+# What the canary page offers per platform: the architectures of each download and the packages that
+# measure it, by the end of their names. Windows offers only its App Installer feed: the smokes run
+# the universal bundle that installs, and each architecture's .msix is what a computer downloads.
+DOWNLOADS: dict[str, tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...]] = {
+    "macos": (("mac", ("arm64",), ("mac-arm64.dmg",)),),
+    "windows": (("win", ("x64", "arm64"), ("win-x64.msix", "win-arm64.msix")),),
+    "linux": (("linux", ("x64",), ("linux-x86_64.AppImage",)), ("linux", ("arm64",), ("linux-arm64.AppImage",))),
 }
 
 
@@ -158,20 +159,31 @@ def _serves(claim: Claim, platform: str) -> bool:
     return all(feed and f"releases/tag/{claim.archive}/" in feed[0].decode("utf-8-sig") for feed in live)
 
 
+def _page_packages(claim: Claim, platform: str, version: str) -> list[channel_page.Package]:
+    creds, base, bucket = r2.credentials()
+    packages = []
+    for system, arches, suffixes in DOWNLOADS[platform]:
+        keys = [r2.staging_key_for(claim.archive, f"HermesLight-{artifact_version(version)}-{suffix}") for suffix in suffixes]
+        heads = [r2.head_object(creds, base, bucket, key, r2.amz_timestamp()) for key in keys]
+        if platform != "windows" and None in heads:
+            continue  # these keys are the downloads themselves
+        sizes = [int(head.header("content-length") or 0) if head else 0 for head in heads]
+        packages.append(channel_page.Package(
+            "light", system, arches, WINDOWS_FEED if platform == "windows" else keys[0], tuple(sizes) if all(sizes) else ()))
+    return packages
+
+
 def _list_downloads(claim: Claim, html: str) -> str | None:
-    """The canary page with a Light table of every platform this canary is live on.
+    """The canary page offering Light on every platform this canary is live on.
 
     A retry renders the page again without Light. What an earlier run published must not depend on
-    this run publishing it again, so only the live feeds and the canary's own tag decide the table."""
-    live = [platform for platform in PUBLISHERS if _serves(claim, platform)]
+    this run publishing it again, so only the live feeds and the canary's own tag decide."""
     version = release_version(claim.tag)
+    live = [platform for platform in PUBLISHERS if _serves(claim, platform)]
     if not live or not version:
         return html
-    return downloads_page.insert_light_section_into_channel_page(
-        html, tag=claim.tag, base_url=claim.public_base,
-        light_keys=[r2.staging_key_for(claim.archive, f"HermesLight-{artifact_version(version)}-{suffix}")
-                    for platform in live for suffix in DOWNLOADS[platform]],
-        windows_appinstaller_key=WINDOWS_FEED if "windows" in live else None)
+    packages = tuple(package for platform in live for package in _page_packages(claim, platform, version))
+    return channel_page.with_light(html, tag=claim.tag, packages=packages)
 
 
 def publish(claim: Claim, ready: Mapping[str, bool]) -> dict:

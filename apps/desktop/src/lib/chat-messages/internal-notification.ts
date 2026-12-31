@@ -29,6 +29,10 @@ const CRON_BRIEF_RE = /^\[Cronjob "(.+)" output — [^\]\n]*\]$/
 
 const TRANSCRIPT_LINE_RE = /\nFull live transcript \(complete tool\/assistant trace\): [^\n]*\n*$/
 
+// agent/completion_notices/rendering.py::_frame_subagent_text: a tag, one boundary paragraph for the
+// model, a blank line, the child's text. The producer defangs the tag inside that text.
+const SUBAGENT_FRAME_RE = /<subagent_result>\n[^\n]*\n\n([\s\S]*?)\n<\/subagent_result>/g
+
 export interface InternalNotice {
   title: string
   body: string
@@ -80,7 +84,9 @@ export function asyncResultBody(raw: string): string | undefined {
 
         // A child's transcript line between two task results is plumbing, as on main; the final child's
         // path stays visible (main showed it, the footer still followed it): it is the user's way into the trace.
-        return (index < bodies.length - 1 ? result.replace(TRANSCRIPT_LINE_RE, '') : result).trim()
+        const shown = index < bodies.length - 1 ? result.replace(TRANSCRIPT_LINE_RE, '') : result
+
+        return shown.replace(SUBAGENT_FRAME_RE, (_frame, report: string) => report).trim()
       })
       .filter(Boolean)
       .join('\n\n') || undefined

@@ -13,6 +13,9 @@ from typing import Any, Callable, Optional
 # split_command_line, not shlex: shlex eats Windows path backslashes.
 from hermes_cli._subprocess_compat import IS_WINDOWS, kill_process_tree, split_command_line, windows_hide_flags
 
+from hermes_cli.profile_env import is_process_home
+from hermes_constants import get_hermes_home
+
 from agent.memory_provider import spawn_context_thread
 from agent.shell_hooks.spec import ShellHookSpec
 
@@ -75,14 +78,21 @@ def spawn_hook(spec: ShellHookSpec, stdin_json: str, on_spawn: Optional[Callable
     # under multiplexing os.environ carries the DEFAULT profile's secrets, which a secondary's hook
     # script must not inherit; single-profile runs keep the process env byte-for-byte as before.
     from agent.secret_scope import is_multiplex_active
+    from agent.session_client_env import cron_origin_env
     from terminal_backends.local import build_subprocess_env
     try:
+        env = build_subprocess_env(scrub_secrets=is_multiplex_active()) | cron_origin_env()
+        if not is_process_home(get_hermes_home()):
+            # The launch profile's name: a guard that reads it before HERMES_HOME would judge a routed
+            # profile's call with the launch profile's rights. The process's own profile keeps the name
+            # (a Kanban worker's hook reads it there).
+            env.pop("HERMES_PROFILE", None)
         if IS_WINDOWS:
             argv = _windows_script_argv(argv)
         proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, encoding='utf-8', errors='replace', shell=False,
-                                env=build_subprocess_env(scrub_secrets=is_multiplex_active()), **popen_kwargs)
-    except Exception as exc:  # health: allow BLE001 -- every Popen failure becomes the run's error result
+                                env=env, **popen_kwargs)
+    except Exception as exc:  # health: allow BLE001 -- every environment or Popen failure becomes the run's error result
         for cls, msg in _POPEN_ERRORS:
             if isinstance(exc, cls):
                 return failed(msg)

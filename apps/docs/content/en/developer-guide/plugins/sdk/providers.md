@@ -194,6 +194,22 @@ Real session boundary (CLI exit, /reset, gateway expiry) — never per-turn.
 ContextEngine.on_session_end(session_id: str, messages: list[dict[str, Any]]) -> None
 ```
 
+### ContextEngine.compaction_session [#context-engine-compaction-session]
+
+Host-owned `CompactionSession` for this engine: its window follows `context_length` and `threshold_tokens` (`agent.compaction.turn.runtime_bridge.engine_policy`); the host reads it for provider-stated window clamping and resets it at session boundaries. Engines need not touch it.
+
+```python
+ContextEngine.compaction_session: CompactionSession
+```
+
+### ContextEngine.reset_compaction_session [#context-engine-reset-compaction-session]
+
+Host-called at a session boundary: clear the `compaction_session` latches and window clamp.
+
+```python
+ContextEngine.reset_compaction_session() -> None
+```
+
 ### ContextEngine.discard_pending_compaction_verdict [#context-engine-discard-pending-compaction-verdict]
 
 Host-called when the compacted thread or session is replaced (retired Codex thread, prompt or provider change, session reset): the pending verdict (`awaiting_real_usage_after_compression`) goes.
@@ -1929,12 +1945,12 @@ resolve_output_format(value: Optional[str]) -> str
 
 ## save_b64_image [#save_b64_image]
 
-Decode base64 image data into `$HERMES_HOME/cache/generated/images/`; return the path.
+Decode base64 image data into `$HERMES_HOME/cache/generated/images/`; return the path. Without an *extension* the file is named by what its bytes are (xAI answers in JPEG), `png` when unrecognised. Raises `ValueError` when the data is empty or decodes to more than 100 MB.
 
 `from hermes_sdk.providers import save_b64_image`
 
 ```python
-save_b64_image(b64_data: str, *, prefix: str = 'image', extension: str = 'png') -> Path
+save_b64_image(b64_data: str, *, prefix: str = 'image', extension: Optional[str] = None) -> Path
 ```
 
 ## save_url_image [#save_url_image]

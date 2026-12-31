@@ -70,7 +70,7 @@ hermes-agent/
 │   ├── anthropic_adapter.py  # Anthropic Messages API format conversion
 │   ├── display.py            # KawaiiSpinner, tool preview formatting
 │   ├── skill_commands.py     # Skill slash commands
-│   ├── memory_manager.py    # Memory manager orchestration
+│   ├── memory_manager/      # Memory manager orchestration (manager, prefetch)
 │   ├── memory_provider.py   # Memory provider ABC
 │   └── trajectory.py         # Trajectory saving helpers
 │
@@ -126,14 +126,14 @@ hermes-agent/
 │                             #   msgraph_webhook
 │
 ├── plugins/platforms/        # Bundled platform plugins: telegram, discord, slack,
-│                             #   whatsapp, matrix, mattermost, email, sms,
+│                             #   whatsapp, matrix, mattermost, email,
 │                             #   irc, line, teams, google_chat, a2a,
-│                             #   buzz, ntfy, photon, raft, simplex, whatsapp_cloud,
+│                             #   buzz, ntfy, photon, whatsapp_cloud,
 │                             #   signal, bluebubbles
 │                             #   (Catalog plugins, installed separately:
 │                             #    official: feishu, weixin, homeassistant, and
 │                             #    qqbot (installed by default);
-│                             #    Hermes Labs: yuanbao, dingtalk, wecom)
+│                             #    Hermes Labs: sms, simplex, yuanbao, dingtalk, wecom, raft)
 │
 ├── acp_adapter/              # ACP server (VS Code / Zed / JetBrains)
 ├── cron/                     # Scheduler (jobs.py, scheduler.py)
@@ -243,9 +243,9 @@ Long-running process with 25+ platform adapters (built-in + bundled plugins), un
 
 ### Plugin System
 
-Three discovery sources: `~/.hermes/plugins/` (user), `.hermes/plugins/` (project), and pip entry points. Plugins register tools, hooks, and CLI commands through a context API. Two specialized plugin types exist: memory providers (`plugins/memory/`) and context engines (`plugins/context_engine/`). Both are single-select — only one of each can be active at a time, configured via `hermes plugins` or `config.yaml`.
+Three discovery sources: `~/.hermes/plugins/` (user), `.hermes/plugins/` (project), and pip entry points. Plugins register tools, hooks, and CLI commands through the Python SDK (`hermes_sdk`). Two specialized plugin types exist: memory providers (`plugins/memory/`) and context engines (`plugins/context_engine/`). Both are single-select — only one of each can be active at a time, configured via `hermes plugins` or `config.yaml`.
 
-→ [Plugin Guide](./plugins/index.md), [Memory Provider Plugin](./memory-provider-plugin.md)
+→ [Python SDK guide](./plugins/sdk-guide.md), [Memory Provider Plugin](./memory-provider-plugin.md)
 
 ### Cron
 

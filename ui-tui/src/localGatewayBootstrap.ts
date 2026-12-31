@@ -1,7 +1,7 @@
 /** Local gateway bootstrap for the Ink TUI: run ui-tui's `gateway_bootstrap.py` on the install's
 interpreter and parse its grant (or its named terminal failure). Kept out of the transport class;
 Ink's `GatewayClient` passes it as the shared client's `connect`. */
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { resolve } from 'node:path'
 import { promisify } from 'node:util'
 
@@ -39,12 +39,38 @@ export const isTerminalBootstrapFailure = (message: string) => /^gateway unavail
 const BOOTSTRAP_ENSURE_DEADLINE_MS = 60_000
 const BOOTSTRAP_HELPER_GRACE_MS = 15_000
 
-export const bootstrapLocalGateway = async (start: boolean, recover = false): Promise<GatewayConnection> => {
+/** How every helper run starts: the script's path, and the working directory and environment it needs. */
+const helper = () => {
   const root = process.env.HERMES_PYTHON_SRC_ROOT ?? resolve(import.meta.dirname, '../../')
 
+  return {
+    options: { cwd: root, env: { ...process.env, PYTHONPATH: root, HERMES_PYTHON_SRC_ROOT: root } },
+    script: pythonHelperPath('gateway_bootstrap.py', root)
+  }
+}
+
+/** Save prompts the gateway did not, with the gateway's own credential check (`--save-prompts`). The child
+ *  is detached: it finishes on its own when the TUI exits first. Rejects when the helper cannot run. */
+export const savePromptsLocally = (prompts: string[]): Promise<void> =>
+  new Promise((done, fail) => {
+    const { options, script } = helper()
+
+    const child = spawn(resolvePython(), [script, '--save-prompts'], {
+      ...options, detached: true, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true
+    })
+
+    child.on('error', fail)
+    child.on('exit', code => (code === 0 ? done() : fail(new Error(`saving prompt history exited with ${code}`))))
+    child.stdin.on('error', () => undefined) // a helper that died early: its exit code reports it
+    child.stdin.end(JSON.stringify(prompts))
+  })
+
+export const bootstrapLocalGateway = async (start: boolean, recover = false): Promise<GatewayConnection> => {
+  const { options, script } = helper()
+
   const { stdout } = await promisify(execFile)(resolvePython(),
-    [pythonHelperPath('gateway_bootstrap.py', root), ...(start ? ['--start'] : recover ? ['--recover'] : [])],
-    { cwd: root, env: { ...process.env, PYTHONPATH: root, HERMES_PYTHON_SRC_ROOT: root },
+    [script, ...(start ? ['--start'] : recover ? ['--recover'] : [])],
+    { ...options,
       timeout: BOOTSTRAP_ENSURE_DEADLINE_MS + BOOTSTRAP_HELPER_GRACE_MS, maxBuffer: 1024 * 1024 })
 
   return JSON.parse(stdout) as GatewayConnection

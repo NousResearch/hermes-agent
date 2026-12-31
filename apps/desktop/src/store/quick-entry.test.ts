@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { $notifications, clearNotifications } from '@/store/notifications'
+
 import {
   $quickEntry,
   canUseQuickEntry,
@@ -519,7 +521,7 @@ describe('Quick Entry settings bridge', () => {
     $quickEntry.set(initialState)
   })
 
-  it('reads and writes through the bridge, adopting its reply and rolling back a failed write', async () => {
+  it('reads and writes through the bridge, adopting its reply and rolling back a failed write out loud', async () => {
     const getSettings = vi.fn().mockResolvedValue(status('Alt+Space'))
 
     const setSettings = vi
@@ -538,6 +540,8 @@ describe('Quick Entry settings bridge', () => {
     const adopted = $quickEntry.get()
     await saveQuickEntrySettings({ enabled: false })
     expect($quickEntry.get()).toBe(adopted)
+    expect($notifications.get()).toMatchObject([{ kind: 'error', message: 'ipc closed' }])
+    clearNotifications()
   })
 
   it('changes nothing where the shell has no Quick Entry bridge', async () => {

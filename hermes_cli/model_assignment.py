@@ -39,11 +39,12 @@ def normalize_main_model_assignment(provider: str, model: str) -> tuple[str, str
        Matching only that syntax (not ``startswith("custom")``) avoids swallowing
        unconfigured vendors like ``customproxy``.
     2. Model-format normalization for the resolved provider via
-       ``normalize_model_for_provider`` (custom/user providers keep the model verbatim).
+       ``normalize_model_for_provider`` (custom/user providers keep the model verbatim,
+       except a redundant ``ollama/`` on an Ollama endpoint).
     """
     from hermes_cli.config import get_compatible_custom_providers, load_config
     from hermes_cli.models import _AGGREGATOR_PROVIDERS, _KNOWN_PROVIDER_NAMES, normalize_provider
-    from hermes_cli.model_normalize import normalize_model_for_provider
+    from hermes_cli.model_normalize import normalize_model_for_provider, strip_ollama_prefix
     from hermes_cli.providers import resolve_custom_provider, resolve_user_provider
 
     prov_in = (provider or "").strip()
@@ -62,7 +63,7 @@ def normalize_main_model_assignment(provider: str, model: str) -> tuple[str, str
         prov_in, user_providers if isinstance(user_providers, dict) else {}
     ) or resolve_custom_provider(prov_in, get_compatible_custom_providers(cfg))
     if declared is not None:
-        return declared.id, model_in
+        return declared.id, strip_ollama_prefix(model_in, declared.base_url)
 
     is_custom_provider_slug = canonical == "custom" or canonical.startswith("custom:")
     if canonical not in _KNOWN_PROVIDER_NAMES and not is_custom_provider_slug and "/" in model_in:
@@ -110,12 +111,13 @@ def is_explicit_custom_endpoint(provider: str, base_url: str) -> bool:
 
 def validated_main_model_selection(
     cfg: dict, provider: str, model: str, base_url: str = "", api_key: str = "",
-    explicit_endpoint: Optional[bool] = None,
+    explicit_endpoint: Optional[bool] = None, saving_endpoint: bool = False,
 ) -> ModelSwitchResult:
     """Route a main-slot pick through ``switch_model`` (catalog/alias/credential
     validation) seeded with the configured route, exactly like a ``/model <model> --provider
     <provider> --global``. A bare ``custom`` target carries the submitted endpoint as the current
-    one, which is how ``switch_model`` binds a custom base_url/key. A rejection raises
+    one, which is how ``switch_model`` binds a custom base_url/key. ``saving_endpoint``: *cfg* holds the
+    endpoint as it is being saved, so its model names are checked with it. A rejection raises
     :class:`ModelAssignmentRejected`."""
     from hermes_cli.config import get_compatible_custom_providers
     from hermes_cli.model_switch import switch_model
@@ -144,7 +146,8 @@ def validated_main_model_selection(
         current_base_url=base_url if is_bare_custom else str(model_cfg.get("base_url") or ""),
         current_api_key=api_key if is_bare_custom else "",
         user_providers=user_providers,
-        custom_providers=[] if explicit_endpoint else get_compatible_custom_providers(cfg))
+        custom_providers=[] if explicit_endpoint else get_compatible_custom_providers(cfg),
+        trust_config=not (explicit_endpoint or saving_endpoint))
     if not result.success:
         raise ModelAssignmentRejected(result.error_message or "model switch rejected")
     if is_bare_custom and base_url.strip():

@@ -1,5 +1,6 @@
 import { hermesApiAs, type OwnerScope, ownerScoped, type ResolvedOwner } from '@/api/client'
 import { getApiRequestConnection, getApiRequestProfile, hermesApi } from '@/hermes'
+import { unlessNobodySpoke } from '@/lib/voice-speech-check'
 
 /**
  * Client-direct voice: call the active profile's STT/TTS providers straight
@@ -51,6 +52,8 @@ export interface DirectTtsConfig {
   extra_body?: Record<string, unknown>
   /** tts.openai.pcm_sample_rate: the rate a compatible server streams PCM at; absent on older backends. */
   pcm_sample_rate?: null | number
+  /** The gateway itself can synthesize, which `available` does not say here; absent on older backends. */
+  relay_available?: boolean
 }
 
 interface RelayConfig {
@@ -113,6 +116,54 @@ export async function fetchVoiceClientConfigFor(owner: ResolvedOwner): Promise<n
 
 type VoiceConfigResponse = { ok: boolean } & VoiceClientConfig
 
+/**
+ * Whether a provider address names a server other than the one that served this page. In the Webapp
+ * the page's own origin is the gateway, which has its own audio relay.
+ *
+ * The address is read the way a request reads it: with the start of the endpoint path added, and
+ * against the page. `http:host` is a full address on its own but a relative path on an http page, so
+ * both readings have to agree. A browser can load an `http:` address over https when the page itself
+ * is https, so there the two count as the same server.
+ */
+function hasOwnAddress(baseUrl: string): boolean {
+  try {
+    const address = `${baseUrl.replace(/\/+$/, '')}/`
+    const url = new URL(address)
+
+    if (!['http:', 'https:'].includes(url.protocol) || url.origin !== new URL(address, document.baseURI).origin) {
+      return false
+    }
+
+    if (window.location.protocol === 'https:') {
+      url.protocol = 'https:'
+    }
+
+    return url.origin !== window.location.origin
+  } catch {
+    return false
+  }
+}
+
+/**
+ * A direct entry without an address of its own uses the gateway's relay. Its live dictation flags are
+ * about the gateway already; speech is available there when the gateway itself can synthesize.
+ */
+function directOrRelay({ stt, tts }: VoiceClientConfig): VoiceClientConfig {
+  return {
+    stt:
+      stt.mode === 'direct' && !hasOwnAddress(stt.base_url)
+        ? {
+            mode: 'relay',
+            preview: stt.preview,
+            preview_conversation: stt.preview_conversation,
+            streaming: stt.streaming,
+            streaming_conversation: stt.streaming_conversation
+          }
+        : stt,
+    tts: tts.mode === 'direct' && !hasOwnAddress(tts.base_url) ? { mode: 'relay', available: tts.relay_available } : tts
+  }
+}
+
 async function loadVoiceClientConfig(
   key: string,
   fetchConfig: () => Promise<VoiceConfigResponse>
@@ -133,7 +184,7 @@ async function loadVoiceClientConfig(
         return null
       }
 
-      const config: VoiceClientConfig = { stt: response.stt, tts: response.tts }
+      const config = directOrRelay(response)
       cached = { key, at: Date.now(), config }
 
       return config
@@ -276,8 +327,8 @@ export function sttTimeoutSeconds(stt: Pick<DirectSttConfig, 'timeout_s'>): numb
 /**
  * The relay path's Whisper-silence filter (`is_whisper_hallucination`,
  * speech/voice_mode_transcript.py): empty, an exact known hallucination
- * (lowercased, trailing `.!` stripped), or repetitive filler like
- * "Thank you. Thank you." A client-direct transcript must agree with a
+ * (lowercased, trailing `.!` and emoji stripped), only fillers and sign-offs
+ * ("Thank you. Thank you."), or only a sound caption ("**BEEP**"). A client-direct transcript must agree with a
  * relayed one instead of submitting "thank you" on silence as a real turn.
  * No filter on the config (older backend) → the transcript passes through.
  */
@@ -295,10 +346,10 @@ export function isSttSilenceHallucination(
     return true
   }
 
-  // Trailing `.!` only — the relay strips `cleaned.rstrip('.!')`, so an
+  // Trailing `.!` and emoji only, like the relay's `_TRAILING_MARKS_RE`, so an
   // internal period (`thank. you`) stays internal and the transcript stays
   // a real turn on both paths, never just one.
-  if (filter.phrases.includes(cleaned.replace(/[.!]+$/, ''))) {
+  if (filter.phrases.includes(cleaned.replace(/(?:[.!\s\u2600-\u27bf\u{1f300}-\u{1faff}]|\ufe0f)+$/u, ''))) {
     return true
   }
 
@@ -366,8 +417,13 @@ function xaiSttForm(audio: Blob, stt: DirectSttConfig): FormData {
  * re-running the same request through the gateway would just fail again
  * slower and hide the real error. `owner` pins the provider config to the
  * recording's owner (resolved when the mic opened); omitted → the active scope.
+ * `handsFree`: an open-mic take; '' when the owner's machine hears no speech in it.
  */
-export async function transcribeAudioClientDirect(audio: Blob, owner?: ResolvedOwner): Promise<null | string> {
+export async function transcribeAudioClientDirect(
+  audio: Blob,
+  owner?: ResolvedOwner,
+  handsFree = false
+): Promise<null | string> {
   const config = await (owner ? fetchVoiceClientConfigFor(owner) : fetchVoiceClientConfig())
   const stt = config?.stt
 
@@ -375,6 +431,12 @@ export async function transcribeAudioClientDirect(audio: Blob, owner?: ResolvedO
     return null
   }
 
+  const words = transcribeWithProvider(audio, stt)
+
+  return handsFree ? unlessNobodySpoke(words, audio, owner) : words
+}
+
+async function transcribeWithProvider(audio: Blob, stt: DirectSttConfig): Promise<null | string> {
   if (stt.wire === 'openai-multipart') {
     const form = new FormData()
     form.set('file', audio, sttFileName(audio))

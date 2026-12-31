@@ -5,8 +5,8 @@ sidebar_position: 9
 # Adding a Platform Adapter
 
 :::caution[Legacy native API]
-`ctx.register_platform` is deprecated for new Python plugins. Use `plugin.platform(...)` with [`Platform` and `PlatformAdapter`](./plugins/sdk/platform.md); start with the [Python SDK guide](./plugins/sdk-guide.md).
-Existing plugins keep loading, and this page documents their API. The built-in path for core contributors is unchanged.
+`ctx.register_platform` is deprecated for Python plugins. Use `plugin.platform(...)` with [`Platform` and `PlatformAdapter`](./plugins/sdk/platform.md); start with the [Python SDK guide](./plugins/sdk-guide.md).
+Starting January 31, 2027, plugin catalog CI rejects Python plugins that still use it. [Migrate now](./plugins/sdk-guide.md#migrate-a-native-plugin). The built-in path for core contributors is unchanged.
 :::
 
 This guide covers adding a new messaging platform to the Hermes gateway. A platform adapter connects Hermes to an external messaging service (Telegram, Discord, WeCom, etc.) so users can interact with the agent through that service.
@@ -352,6 +352,7 @@ lists each import of it.
 | SSRF-safe HTTP client: connect-time IP validation, per-redirect re-check, shared keepalive limits | `from gateway.platforms.helpers import platform_http_client` |
 | The pieces of that client, to build your own | `gateway.platforms.base.ssrf_redirect_guard` (httpx `response` hook), `tools.url_safety.create_ssrf_safe_async_client` (sync: `create_ssrf_safe_client`), `tools.url_safety.is_safe_url`, `gateway.platforms._http_client_limits.platform_httpx_limits` |
 | Fetch a URL with an existing `aiohttp.ClientSession`, every redirect hop SSRF-checked (credential-bearing cross-origin hops refused, one `total` timeout for the chain) | `async with gateway.platforms.helpers.ssrf_checked_aiohttp_get(session, url, **get_kwargs) as resp:` (raises `ValueError` on a blocked hop) |
+| An `aiohttp.ClientSession` that validates the address of every direct connection it opens (literal IPs too), so a name that passes `is_safe_url` and then resolves to a private address (DNS rebinding) is refused | `tools.url_safety.create_ssrf_safe_aiohttp_session(**session_kwargs)`: only a proxy connection is exempt, so keep a plain session for your own configured server; raises `SSRFConnectionBlocked` (a `ValueError`) at connect. Fetch through `ssrf_checked_aiohttp_get` so redirects are checked |
 | Own DM/group policy (`dm_policy` / `group_policy` / allowlists) | `from gateway.platforms.access_policy_mixin import OwnAccessPolicyMixin` |
 | Resolve an approval from a native button | `from tools.approval import resolve_gateway_approval_card` (pass the card's request id; a call without one resolves nothing. Every request starts Deny-only: render through `_send_exec_approval_prompt` so the base `send_exec_approval` can lift the mark once the card shows the whole command. `resolve_gateway_approval` answers the oldest pending request) |
 | Refuse a click from someone who may not answer the approval (not its requester when `approvals.approvers` is narrowed; not allowed `/approve` / `/deny` when the chat sets `allow_admin_from`) | `from gateway.approval_actor import approval_refusal, approval_is_list_only, refusal_text`: call `approval_refusal(session_key, clicker_id, extra=self.config.extra, request_id=..., choice=choice)` before resolving (the `choice` lets the chat's slash admin gate check the answer's own `/approve` or `/deny`); a non-`None` result is the requester's name, reply privately with `refusal_text(name)` and leave the approval pending (stay silent instead when `approval_is_list_only(session_key, request_id)` is true: under `approvals.approvers_only` a visible refusal in a peer-bot room can become another bot's input). Then settle with `resolve_gateway_approval_card(session_key, choice, request_id, actor_id=clicker_id, extra=self.config.extra)`, which rechecks the clicker against the entry it settles in the same critical section. Slash-confirm and clarify taps use `slash_confirm_refusal(session_key, confirm_id, clicker_id, extra=...)` and `clarify_refusal(clarify_id, clicker_id, extra=...)` the same way, before `approval.slash_confirm.resolve` (§ Resolve a slash-command confirm from a native card) / `resolve_gateway_clarify` / `mark_awaiting_text` |
@@ -1032,6 +1033,14 @@ async def _handle_callback(self, request):
 
 For platforms with tight response deadlines (e.g., WeCom's 5-second limit), always acknowledge immediately and deliver the agent's reply proactively via API later. Agent sessions run 3–30 minutes — inline replies within a callback response window are not feasible.
 
+### Native Streams That Can Only Grow
+
+An adapter with `SUPPORTS_NATIVE_STREAMING` gets every frame through `send_stream_frame()`. If the platform refuses a
+frame that does not start with the previous one (QQ private chats), also set the class attribute
+`NATIVE_STREAM_PREFIX_STABLE = True`. Frames then carry no cursor, no tool lines and no temporary closing code fence,
+and the final frame keeps the text shown before the last tool call. A final that does not continue the shown text is
+sent as its own message after the bubble was closed. The default is `False`.
+
 ### Inbound Deduplication
 
 Platforms redeliver: websocket resumes replay recent events, webhooks retry, and an unacknowledged poll batch comes back. Drop repeats with the shared helper, keyed on the platform's message ID:
@@ -1046,6 +1055,18 @@ if self._dedup.is_duplicate(msg_id):  # in the inbound handler
 ```
 
 When the gateway's reconnect watcher replaces a failed adapter with a new instance, it copies every `MessageDeduplicator` attribute's live IDs from the old instance to the new one, so a replay right after the reconnect is still dropped. A cache kept in another structure (a plain dict or set) starts empty on the new instance.
+
+### Platforms That Only Take Replies
+
+Some platforms refuse a bot's message until the contact has written again. If nothing of a send was accepted for that
+reason, start `SendResult.error` (and the `error` of a standalone sender's result) with
+`gateway.delivery_ledger.PEER_WAIT_ERROR`. Nothing else is needed: Hermes then neither retries nor resends as plain text.
+Do not use it once part of the message was accepted.
+
+Then call `await self.redeliver_after_peer_wrote(chat_id, text)` once for each accepted inbound message. Hermes keeps
+the text of a final reply or cron report for up to 24 hours and sends it once, marked as delayed, when that contact
+writes. It is dropped if the conversation was reset or deleted, and only the newest 20 per chat are sent. Attachments
+are not kept.
 
 ### Token Locks
 

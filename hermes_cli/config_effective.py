@@ -24,20 +24,21 @@ import copy
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
+from home_retirement import per_home
 from agent.safe_worker_policy import worker_config_snapshot
 from hermes_cli import config as _config
 from hermes_cli import managed_scope
 from hermes_cli.config_backend import (
     config_cache_version_or_none, read_config_doc, user_config_ignored, versioned_cache_entry)
-from hermes_cli.config_env_refs import env_snapshot_current, one_override_scope_per_read
+from hermes_cli.config_env_refs import env_snapshot_current, expand_config_refs, one_override_scope_per_read
 from hermes_cli.config_read_errors import FailedConfigRead, _warn_config_parse_failure, section_mapping
 
 # path -> raw user mapping from the last successful parse in this process; served (through the
 # normal pipeline) when the file is later found mid-edit as broken YAML.
-_LAST_GOOD_USER_RAW: dict[str, dict[str, Any]] = {}
+_LAST_GOOD_USER_RAW: dict[str, dict[str, Any]] = per_home({})
 # path -> (*user_signature, *managed_signature, effective, env_snapshot, root_is_mapping);
 # see utils.file_signature.
-_EFFECTIVE_CACHE: dict[str, tuple[Any, ...]] = {}
+_EFFECTIVE_CACHE: dict[str, tuple[Any, ...]] = per_home({})
 # path -> (failed_file_signature, recovered_raw); caches parse-failure recovery for
 # load_user_config_raw_last_good so a broken file isn't re-parsed / re-globbed on every read.
 _RAW_RECOVERED: dict[str, tuple[tuple[Any, ...], dict[str, Any]]] = {}
@@ -85,8 +86,10 @@ def _effective_cache_hit(
     return payload[0], payload[1], payload[2]
 
 
-def _unlocked_effective_hit(config_path: Path, path_key: str, fail_closed: bool) -> Optional[dict[str, Any]]:
-    """A copy of the cached effective config without taking ``_CONFIG_LOCK``, or ``None``.
+def _unlocked_effective_hit(config_path: Path, path_key: str, fail_closed: bool,
+                            want_deepcopy: bool = True) -> Optional[dict[str, Any]]:
+    """The cached effective config (a copy unless *want_deepcopy* is False) without taking ``_CONFIG_LOCK``, or
+    ``None``.
 
     Same publication contract as ``_load_config_impl``: entries are replaced as whole tuples, so a
     warm read never waits behind another profile's rebuild or a save (#142145). A strict read of a
@@ -96,13 +99,15 @@ def _unlocked_effective_hit(config_path: Path, path_key: str, fail_closed: bool)
     if (hit := _effective_cache_hit(path_key, cache_sig)) is None:
         return None
     effective, _, root_is_mapping = hit
-    return None if fail_closed and root_is_mapping is not True else copy.deepcopy(effective)
+    if fail_closed and root_is_mapping is not True:
+        return None
+    return copy.deepcopy(effective) if want_deepcopy else effective
 
 
 def _effective(raw: dict[str, Any]) -> dict[str, Any]:
     if "agent" in raw:  # a non-mapping `agent:` reads as {}, as in load_config (#144067)
         raw = {**raw, "agent": section_mapping(raw, "agent")}
-    expanded = _config._expand_env_vars(raw)
+    expanded = expand_config_refs(raw)
     merged = managed_scope.apply_managed_overlay(expanded if isinstance(expanded, dict) else {})
     return _config._normalize_root_model_keys(merged if isinstance(merged, dict) else {})
 
@@ -134,11 +139,13 @@ def _recover_user_raw(
 
 @one_override_scope_per_read
 def load_user_config_effective(config_path: Optional[Path] = None, *, fail_closed: bool = False,
-                               backup: bool = True, allow_backup: Optional[bool] = None) -> dict[str, Any]:
+                               backup: bool = True, allow_backup: Optional[bool] = None,
+                               want_deepcopy: bool = True) -> dict[str, Any]:
     """User ``config.yaml`` → ``${VAR}`` expansion → managed overlay → model-key canonicalization.
     NO ``DEFAULT_CONFIG`` merge: a key absent from the file (and from the managed layer) is absent
     here, so ``{}`` sentinels and presence-sensitive bridges keep working. An absent file is an
-    empty user layer (the managed layer still applies). Returns a fresh deepcopy.
+    empty user layer (the managed layer still applies). Returns a fresh deepcopy; with *want_deepcopy* False a
+    warm read returns the shared cache itself: never mutate or keep it.
 
     Broken YAML: ``fail_closed=True`` raises the parse error, including a non-mapping YAML root
     (for callers that keep their own last-good state); otherwise the last successfully parsed
@@ -161,7 +168,7 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
     if config_path is None:
         config_path = _config.get_config_path()
     path_key = str(config_path)
-    if (warm := _unlocked_effective_hit(config_path, path_key, fail_closed)) is not None:
+    if (warm := _unlocked_effective_hit(config_path, path_key, fail_closed, want_deepcopy)) is not None:
         return warm
     with _config._CONFIG_LOCK:
         user_sig, cache_sig = _config._load_config_cache_sig(config_path)

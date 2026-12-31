@@ -5,10 +5,12 @@ import { useRootAttribute } from '@/lib/root-attribute'
 
 import type { Rect } from '../../geometry'
 
+import { useZoneExpansion } from './expanded-zone'
 import { paneChrome } from './track-model'
 
 /** Which window edges a zone touches. The split passes left/right in DOM order (inline start/end). */
 export interface ZoneEdges {
+  bottom?: boolean
   left: boolean
   right: boolean
   top: boolean
@@ -20,6 +22,7 @@ interface ZoneFrameAttrsInput {
   edges: ZoneEdges
   headerVisible: boolean
   isEmpty: boolean
+  minimized?: boolean
   /** Only the redesign's chrome reads the frame beyond the top edge and the header. */
   portal: boolean
 }
@@ -40,9 +43,9 @@ export function zoneFrameAttrs({ active, activeId, edges, headerVisible, isEmpty
   return {
     ...shared,
     // Window edges, so shell chrome can round only the outer corners of the panel row.
+    'data-window-bottom': edges.bottom || undefined,
     'data-window-end': edges.right || undefined,
     'data-window-start': edges.left || undefined,
-    // The active pane shows a full page (not a tab-able surface): shell chrome
     // frames it as a page rather than a chat panel.
     'data-zone-page': paneChrome(active).headerVeto || undefined,
     'data-zone-pane': isEmpty ? undefined : activeId
@@ -53,11 +56,16 @@ export function zoneFrameAttrs({ active, activeId, edges, headerVisible, isEmpty
  *  docked at the window's start: the artwork's veil follows it from the root (portal-artwork.css),
  *  where a :has() would restyle the whole document on every DOM change. */
 export function useZoneFrameAttrs(input: ZoneFrameAttrsInput) {
-  const { activeId, edges, isEmpty, portal } = input
+  const { activeId, edges, headerVisible, isEmpty, minimized = false, portal } = input
+  const dockedSessions = portal && !isEmpty && !minimized && activeId === 'sessions' && edges.left
 
-  useRootAttribute('data-sessions-docked', portal && !isEmpty && activeId === 'sessions' && edges.left)
+  useRootAttribute('data-sessions-docked', dockedSessions)
+  useRootAttribute('data-sessions-corner-top', dockedSessions && edges.top && !headerVisible)
+  useRootAttribute('data-sessions-corner-bottom', dockedSessions && Boolean(edges.bottom))
 
-  return zoneFrameAttrs(input)
+  const { covered, expanded } = useZoneExpansion(activeId, minimized)
+
+  return { ...zoneFrameAttrs(input), 'data-pane-expanded': expanded || undefined, inert: covered || undefined }
 }
 
 interface ZoneFrameStyleInput {
@@ -86,8 +94,14 @@ export function zoneFrameStyle({
   }
 
   if (verticalCollapse) {
-    return { paddingTop: titlebarHeight }
+    // A rail under the self-drawn window buttons starts below them (window-controls-reserve.ts).
+    return { paddingTop: portal ? `var(--zone-controls-reach, ${titlebarHeight}px)` : titlebarHeight }
   }
 
   return portal ? ({ '--zone-band-height': '0px' } as CSSProperties) : undefined
+}
+
+/** `zoneFrameStyle` for a mounted zone, which may be the one filling the work area. */
+export function useZoneFrameStyle({ activeId, minimized, ...input }: ZoneFrameStyleInput & Pick<ZoneFrameAttrsInput, 'activeId' | 'minimized'>) {
+  return { ...zoneFrameStyle(input), ...useZoneExpansion(activeId, minimized).style }
 }

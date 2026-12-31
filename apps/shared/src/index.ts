@@ -51,6 +51,7 @@ export {
   type Rgb,
   toHex
 } from './color'
+export { isAgentToolsOnlyConnection } from './connection-role'
 export {
   createCronTriggerController,
   type CronTriggerController,
@@ -64,7 +65,7 @@ export {
 } from './data-url-read-max'
 export { INSTALL_ORIGIN, PACKAGE_MARKER, PLUGIN_CATALOG_NAME_RE } from './desktop-plugin-files'
 export { type ExternalUrlTarget, externalUrlTarget } from './external-url'
-export { fileUrlToNativePath, pathToFileUrl } from './file-url'
+export { fileUrlToNativePath, isRootedPosixPath, pathToFileUrl, withoutLineReference } from './file-url'
 export { compactNumber } from './format'
 export { type FuzzyMatch, fuzzyRank, fuzzyScore, fuzzyScoreMulti, type RankedItem } from './fuzzy'
 export * from './gateway-events'
@@ -77,6 +78,7 @@ export {
   type LivenessForceCloseDecision,
   type LivenessForceCloseInput,
   type LivenessForceCloseReason,
+  type LivenessTarget,
   probeGatewayLiveness
 } from './gateway-liveness-policy'
 export { HERMES_CLOUD_MANAGED, isHermesCloudUrl } from './hermes-cloud'
@@ -122,6 +124,7 @@ export {
   WS_CLOSE_GATEWAY_LOST,
   WS_CLOSE_GATEWAY_UNAVAILABLE
 } from './json-rpc-gateway'
+export { updatingMachine } from './machine-updating'
 export { modelSearchText } from './model-search-text'
 export {
   formatUsageMultiplier,
@@ -182,6 +185,7 @@ export {
   type SkinColors,
   type SkinColorToken
 } from './skin'
+
 export {
   type AliasCommandDispatchResponse,
   type CommandDispatchResponse,
@@ -198,13 +202,14 @@ export {
   type SkillCommandDispatchResponse,
   SLASH_COMMAND_RE
 } from './slash'
-
+export { macOptionComposedText, type OptionKeyEventLike } from './terminal-option-text'
 export {
   THEME_PRESET_PALETTES,
   type ThemePresetColors,
   type ThemePresetName,
   type ThemePresetPalette
 } from './theme-presets'
+
 export {
   backgroundMaterialFor,
   clampIntensity,
@@ -237,7 +242,6 @@ export {
   WINDOWS_GLASS_MIN_BUILD,
   type WindowsBackgroundMaterial
 } from './translucency'
-
 export { type UpdateDebt, updateDebt, type UpdateDebtReceipt, type UpdateDebtStep } from './update-debt'
 export {
   mergeUsage,
@@ -251,6 +255,7 @@ export * from './user-device'
 export {
   BROWSER_NATIVE_DIAL,
   buildHermesWebSocketUrl,
+  errorMessageOf,
   type GatewayAuthMode,
   GatewayReauthRequiredError,
   type GatewayWsConnection,

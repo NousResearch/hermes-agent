@@ -19,6 +19,7 @@ from utils import safe_json_loads
 from agent.i18n import t
 from agent.redact import redact_sensitive_text, sanitize_command_for_display
 from agent.redaction.url_display import drop_url_logins
+from session_rules.tool_call_entries import LEGACY_TOOL_ALIASES, TOOL_CALL_NAME, normalize_tool_call_entries
 from tools.results import (
     shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal, is_user_decline)
 
@@ -329,10 +330,21 @@ def _read_file_line_label(args: dict) -> str:
     return f"L{offset}-{offset + limit - 1}" if isinstance(limit, int) and limit > 1 else f"L{offset}"
 
 
+# What answers a yes/no prompt or picks a menu entry; anything else sent to a process can be a password.
+_PLAIN_ANSWER_RE = re.compile(r"\s*(?:y|n|yes|no|[0-9]{1,2})?\s*", re.IGNORECASE)
+
+
 def redact_tool_args_for_display(tool_name: str, args: dict | None) -> dict | None:
-    """Return a copy of tool args safe for logs/progress UI (masks typed browser secrets, drops URL logins)."""
+    """Return a copy of tool args safe for logs/progress UI (masks text typed into a browser or process, drops URL logins)."""
     if not isinstance(args, dict):
         return args
+    if tool_name == TOOL_CALL_NAME:  # each wrapped call by its own rule
+        entries, _error = normalize_tool_call_entries(args)
+        shown = [{**e, "arguments": redact_tool_args_for_display(e["name"], e["arguments"])} for e in entries]
+        return args if shown == entries else {"calls": shown}
+    if (LEGACY_TOOL_ALIASES.get(tool_name, tool_name) == "process_manage" and args.get("action") in ("write", "submit")
+            and not _PLAIN_ANSWER_RE.fullmatch(str(args.get("data", "")))):
+        return {**args, "data": "***"}
     if tool_name == "browser_type" and isinstance(args.get("text"), str):
         return {**args, "text": redact_sensitive_text(args["text"], force=True)}
     if tool_name == "browser_exec" and isinstance(args.get("code"), str):

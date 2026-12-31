@@ -370,6 +370,8 @@ def _remove_runit_gateway() -> bool:
         enabled_path = runit.get_runit_enabled_path(system=is_system)
         if not svc_dir.exists() and not enabled_path.is_symlink():
             continue
+        if not runit.service_belongs_to_current_home(is_system, "uninstall"):
+            continue
         try:
             if is_system and os.geteuid() != 0:  # windows-footgun: ok — Linux-only runit path
                 log_warn(f"System runit gateway service exists at {svc_dir} but needs sudo to remove")
@@ -377,7 +379,7 @@ def _remove_runit_gateway() -> bool:
             runit.uninstall(system=is_system, stop=True)
             log_success(f"Removed {scope} runit gateway service ({svc_dir})")
             removed_any = True
-        except Exception as e:
+        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as e:
             log_warn(f"Could not remove {scope} runit gateway service: {e}")
     return removed_any
 

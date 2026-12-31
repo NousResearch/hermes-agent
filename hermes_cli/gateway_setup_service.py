@@ -131,38 +131,57 @@ def with_service_choice(cmd_gateway):
     return run
 
 
+def _disable_systemd_login(gw, args, warning: str) -> bool | None:
+    system = gw._systemd_scope_preamble("uninstall", getattr(args, "system", False), require_installed=False)
+    if gw.get_systemd_unit_path(system=system).exists():
+        if not gw._systemd_unit_belongs_to_current_home(system):
+            raise SystemExit(1)
+        gw._run_systemctl(["disable", gw.get_service_name()], system=system, check=False, timeout=30)
+    return _probe_login_enabled(gw, "systemd", system=system, warning=warning)
+
+
+def _disable_runit_login(gw, args, warning: str) -> bool | None:
+    runit = gw._gw_runit()
+    system = runit.select_runit_scope(getattr(args, "system", False))
+    runit.uninstall(system=system, stop=False)
+    return _probe_login_enabled(gw, "runit", system=system, warning=warning)
+
+
+def _disable_launchd_login(gw, _args, warning: str) -> bool | None:
+    gw.gateway_service_owner.refuse_foreign_launchd_plist("uninstall")
+    gw.get_launchd_plist_path().unlink(missing_ok=True)
+    return _probe_login_enabled(gw, "launchd", warning=warning)
+
+
+def _disable_windows_login(gw, _args, warning: str) -> bool | None:
+    if gw._gw_windows().uninstall() is False:
+        return True
+    return _probe_login_enabled(gw, "windows", warning=warning)
+
+
+_LOGIN_DISABLERS = {
+    "systemd": _disable_systemd_login,
+    "runit": _disable_runit_login,
+    "launchd": _disable_launchd_login,
+    "windows": _disable_windows_login,
+}
+
+
 def disable_login_service(args) -> None:
     """``gateway uninstall --keep-running``: turn off login start; the live gateway keeps running.
-    systemd disables the unit (no stop), launchd drops the plist (no bootout), Windows removes the
-    Scheduled Task and Startup launcher (neither stops the gateway). Exits 1 if login start stays on
-    for the scope it targeted (systemd checks only that scope, never the other one)."""
+    systemd disables the unit (no stop), runit writes a ``down`` marker (no stop), launchd drops
+    the plist (no bootout), Windows removes the Scheduled Task and Startup launcher (neither stops
+    the gateway). Exits 1 if login start stays on for the scope it targeted."""
     from hermes_cli import gateway as gw
 
     gw._refuse_from_inside_gateway("uninstall", "the gateway from modifying its own service")
     backend = None if gw._service_mgmt_blocked() else gw._service_backend()
-    still_on: bool | None = False
-    probe_warning = "Could not confirm start-at-login state after disabling"
-    if backend == "systemd":
-        system = gw._systemd_scope_preamble("uninstall", getattr(args, "system", False), require_installed=False)
-        if gw.get_systemd_unit_path(system=system).exists():
-            if not gw._systemd_unit_belongs_to_current_home(system):
-                raise SystemExit(1)
-            gw._run_systemctl(["disable", gw.get_service_name()], system=system, check=False, timeout=30)
-        still_on = _probe_login_enabled(gw, backend, system=system, warning=probe_warning)
-    elif backend == "runit":
-        runit = gw._gw_runit()
-        system = runit.select_runit_scope(getattr(args, "system", False))
-        runit.uninstall(system=system, stop=False)
-        still_on = _probe_login_enabled(gw, backend, system=system, warning=probe_warning)
-    elif backend == "launchd":
-        gw.gateway_service_owner.refuse_foreign_launchd_plist("uninstall")
-        gw.get_launchd_plist_path().unlink(missing_ok=True)
-        still_on = _probe_login_enabled(gw, backend, warning=probe_warning)
-    elif backend == "windows":
-        if gw._gw_windows().uninstall() is False:
-            still_on = True
-        else:
-            still_on = _probe_login_enabled(gw, backend, warning=probe_warning)
+    disabler = _LOGIN_DISABLERS.get(backend or "")
+    still_on: bool | None = (
+        disabler(gw, args, "Could not confirm start-at-login state after disabling")
+        if disabler is not None
+        else False
+    )
     if still_on is True:
         gw.print_error("Could not turn off start at login; the gateway service is still enabled.")
         raise SystemExit(1)
@@ -468,6 +487,100 @@ def service_status() -> dict:
             "enabled": bool(enabled),
             "choice": choice if choice in ("install", "decline") else None,
             "managed": bool(is_managed()), "reason": reason}
+
+
+def _cli_install_flag(gw, args, name: str, question: str, *, non_interactive: bool) -> bool:
+    value = getattr(args, name, None)
+    if value is not None:
+        return value
+    return gw.prompt_yes_no(question, True) if not non_interactive else True
+
+
+def install_systemd_from_cli(args, *, force: bool, system: bool, run_as_user) -> None:
+    from hermes_cli import gateway as gw
+
+    if gw.is_wsl():
+        gw.print_warning("WSL detected — systemd services may not survive WSL restarts.")
+        gw._print_info_lines(
+            "  Consider running in foreground instead: hermes gateway run",
+            "  Or use tmux/screen for persistence: tmux new -s hermes 'hermes gateway run'",
+        )
+        print()
+    non_interactive = not (hasattr(sys.stdin, "isatty") and sys.stdin.isatty())
+    start_now = _cli_install_flag(
+        gw, args, "start_now", "Start the gateway now after installing the service?",
+        non_interactive=non_interactive,
+    )
+    start_on_login = _cli_install_flag(
+        gw, args, "start_on_login", "Start the gateway automatically on login/boot with systemd?",
+        non_interactive=non_interactive,
+    )
+    gw.systemd_install(
+        force=force, system=system, run_as_user=run_as_user,
+        enable_on_startup=start_on_login, non_interactive=non_interactive,
+        force_unit_path=getattr(args, "force_unit_path", False),
+    )
+    if start_now:
+        gw.systemd_start(system=system)
+
+
+def _install_systemd_cli(gw, args, *, force: bool, system: bool, run_as_user) -> None:
+    if gw.refuses_container_user_scope_install(system):
+        raise SystemExit(1)
+    gw._install_systemd_from_cli(args, force=force, system=system, run_as_user=run_as_user)
+
+
+def _install_runit_cli(gw, args, *, force: bool, system: bool, run_as_user) -> None:
+    non_interactive = not (hasattr(sys.stdin, "isatty") and sys.stdin.isatty())
+    start_now = _cli_install_flag(
+        gw, args, "start_now", "Start the gateway now after installing the service?",
+        non_interactive=non_interactive,
+    )
+    start_on_login = _cli_install_flag(
+        gw, args, "start_on_login", "Start the gateway automatically on boot/login with runit?",
+        non_interactive=non_interactive,
+    )
+    runit = gw._gw_runit()
+    runit.install(force=force, system=system, run_as_user=run_as_user, enable_on_startup=start_on_login)
+    if start_now:
+        runit.start(system=system)
+
+
+def _install_launchd_cli(gw, args, *, force: bool, system: bool, run_as_user) -> None:
+    gw.launchd_install(
+        force,
+        start_now=getattr(args, "start_now", None) is not False,
+        force_unit_path=getattr(args, "force_unit_path", False),
+        enable_on_startup=getattr(args, "start_on_login", None) is True,
+    )
+
+
+def _install_windows_cli(gw, args, *, force: bool, system: bool, run_as_user) -> None:
+    gw._gw_windows().install(
+        force=force,
+        start_now=getattr(args, "start_now", None),
+        start_on_login=getattr(args, "start_on_login", None),
+        elevated_handoff=getattr(args, "elevated_handoff", False),
+    )
+
+
+_INSTALL_CLI_HANDLERS = {
+    "systemd": _install_systemd_cli,
+    "runit": _install_runit_cli,
+    "launchd": _install_launchd_cli,
+    "windows": _install_windows_cli,
+}
+
+
+def install_backend_from_cli(backend: str | None, args, *, force: bool, system: bool, run_as_user) -> None:
+    """Dispatch ``hermes gateway install`` by backend via table lookup."""
+    from hermes_cli import gateway as gw
+
+    handler = _INSTALL_CLI_HANDLERS.get(backend or "")
+    if handler is None:
+        gw._handle_no_backend("install", wsl=True, s6=True)
+        return
+    handler(gw, args, force=force, system=system, run_as_user=run_as_user)
 
 
 def _wizard_install_service(backend: str) -> None:

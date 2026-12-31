@@ -200,6 +200,57 @@ class TestRunitLifecycle:
         with pytest.raises(SystemExit):
             runit.install(force=True, system=False)
 
+    def test_sudo_default_root_home_allows_system_service_lifecycle(self, monkeypatch, tmp_path):
+        sys_sv, sys_runsv, _user_home, alice_home = _patch_runit_dirs(monkeypatch, tmp_path)
+        root_default = tmp_path / "root" / ".hermes"
+        root_default.mkdir(parents=True)
+        svc_dir = sys_sv / "hermes-gateway"
+        svc_dir.mkdir(parents=True)
+        (svc_dir / "run").write_text(
+            f"#!/bin/sh\nexport USER=alice\nexport HERMES_HOME={alice_home}\n",
+            encoding="utf-8",
+        )
+        enabled = sys_runsv / "hermes-gateway"
+        enabled.symlink_to(svc_dir)
+
+        monkeypatch.setattr(gateway_cli, "get_hermes_home", lambda: root_default)
+        monkeypatch.setattr(gateway_cli, "_require_root_for_system_service", lambda action: None)
+        monkeypatch.setattr("hermes_constants.account_default_hermes_home", lambda: root_default)
+
+        assert runit.service_belongs_to_current_home(True, "start") is True
+        assert runit.service_belongs_to_current_home(True, "stop") is True
+        assert runit.service_belongs_to_current_home(True, "restart") is True
+        assert runit.service_belongs_to_current_home(True, "uninstall") is True
+        assert runit.service_belongs_to_current_home(True, "overwrite") is True
+
+        # Non-default (foreign) home must still be refused even for system scope.
+        other_home = tmp_path / "other" / ".hermes"
+        other_home.mkdir(parents=True)
+        monkeypatch.setattr(gateway_cli, "get_hermes_home", lambda: other_home)
+        assert runit.service_belongs_to_current_home(True, "stop") is False
+
+    def test_uninstall_py_skips_foreign_runit_service(self, monkeypatch, tmp_path):
+        import hermes_cli.uninstall as uninstall_mod
+
+        _sys_sv, _sys_runsv, user_home, _hermes_home = _patch_runit_dirs(monkeypatch, tmp_path)
+        svc_dir = user_home / ".config" / "runit" / "sv" / "hermes-gateway"
+        svc_dir.mkdir(parents=True)
+        (svc_dir / "run").write_text("#!/bin/sh\nexport HERMES_HOME=/other/install/.hermes\n", encoding="utf-8")
+
+        assert uninstall_mod._remove_runit_gateway() is False
+        assert svc_dir.exists()
+
+    def test_uninstall_py_removes_owned_user_runit_service(self, monkeypatch, tmp_path):
+        import hermes_cli.uninstall as uninstall_mod
+
+        _sys_sv, _sys_runsv, user_home, _hermes_home = _patch_runit_dirs(monkeypatch, tmp_path)
+        monkeypatch.setattr(runit, "is_user_runsvdir_running", lambda svdir=None: True)
+        runit.install(system=False, enable_on_startup=True)
+        monkeypatch.setattr(runit, "_run_sv", lambda args, **kw: SimpleNamespace(returncode=0, stdout="", stderr=""))
+
+        assert uninstall_mod._remove_runit_gateway() is True
+        assert not (user_home / ".config" / "runit" / "sv" / "hermes-gateway").exists()
+
     def test_uninstall_keep_running_writes_down_without_stopping(self, monkeypatch, tmp_path):
         _sys_sv, _sys_runsv, user_home, _hermes_home = _patch_runit_dirs(monkeypatch, tmp_path)
         monkeypatch.setattr(runit, "is_user_runsvdir_running", lambda svdir=None: True)
@@ -314,7 +365,7 @@ class TestRunitLifecycle:
                 stderr="",
             ),
         )
-        monkeypatch.setattr(gateway_cli, "_runtime_health_lines", lambda: [])
+        monkeypatch.setattr(gateway_cli, "_runtime_health_lines", list)
 
         runit.status(deep=True, system=False, full=False)
         out = capsys.readouterr().out
@@ -391,3 +442,46 @@ class TestRunitIntegration:
 
         assert calls[0] == ("install", {"force": False, "system": False, "enable_on_startup": True})
         assert calls[1] == ("start", {"failed_label": "Start failed", "system": False})
+
+    def test_cmd_install_dispatches_runit_and_honors_flags(self, monkeypatch, tmp_path):
+        _patch_runit_dirs(monkeypatch, tmp_path)
+        calls = []
+        fake_runit = SimpleNamespace(
+            install=lambda **kw: calls.append(("install", kw)),
+            start=lambda **kw: calls.append(("start", kw)),
+        )
+        monkeypatch.setattr(gateway_cli, "is_managed", lambda: False)
+        monkeypatch.setattr(gateway_cli, "_guard_named_profile_under_multiplexer", lambda force=False: None)
+        monkeypatch.setattr(gateway_cli, "_service_mgmt_blocked", lambda: False)
+        monkeypatch.setattr(gateway_cli, "_service_backend", lambda: "runit")
+        monkeypatch.setattr(gateway_cli, "_gw_runit", lambda: fake_runit)
+        monkeypatch.setattr("hermes_cli.gateway_setup_service.record_installed_choice", lambda backend, args: None)
+
+        args = SimpleNamespace(
+            if_missing=False,
+            force=False,
+            system=False,
+            run_as_user=None,
+            start_now=False,
+            start_on_login=True,
+        )
+        gateway_cli._cmd_install(args)
+        assert calls == [("install", {"force": False, "system": False, "run_as_user": None, "enable_on_startup": True})]
+
+    def test_container_snapshot_reports_runit_when_active(self, monkeypatch, tmp_path):
+        _patch_runit_dirs(monkeypatch, tmp_path)
+        monkeypatch.setattr(gateway_cli, "is_linux", lambda: True)
+        monkeypatch.setattr("hermes_constants.is_container", lambda: True)
+        monkeypatch.setattr(gateway_cli, "is_termux", lambda: False)
+        monkeypatch.setattr(gateway_cli, "find_gateway_pids", lambda: [901])
+        monkeypatch.setattr(gateway_cli, "_s6_gateway_snapshot", lambda pids: None)
+        monkeypatch.setattr(gateway_cli, "supports_runit_services", lambda: True)
+        monkeypatch.setattr(runit, "is_installed", lambda system=None: True)
+        monkeypatch.setattr(runit, "probe_service_running", lambda system=False: (True, True, 901))
+
+        snap = gateway_cli.get_gateway_runtime_snapshot(system=True)
+        assert snap.manager == "runit (system)"
+        assert snap.service_installed is True
+        assert snap.service_running is True
+        assert snap.service_scope == "system"
+        assert snap.gateway_pids == (901,)

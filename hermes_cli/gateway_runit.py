@@ -65,7 +65,7 @@ def _gw():
 def is_runit_pid1() -> bool:
     """True when ``runit`` is running as PID 1 (fails closed on unreadable ``/proc/1/comm``)."""
     try:
-        comm = Path("/proc/1/comm").read_text(encoding="utf-8").strip()
+        comm = Path("/proc/1/comm").read_text(encoding="utf-8-sig").strip()
     except OSError:
         return False
     return comm == "runit"
@@ -176,16 +176,23 @@ def _run_sv(
     capture_output: bool = True,
 ) -> subprocess.CompletedProcess:
     cmd = ["sv", *args]
-    kwargs: dict = {"check": check, "timeout": timeout}
     if capture_output:
-        kwargs.update({"capture_output": True, "text": True, "encoding": "utf-8", "errors": "replace"})
-    return subprocess.run(cmd, **kwargs)
+        return subprocess.run(
+            cmd,
+            check=check,
+            timeout=timeout,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+    return subprocess.run(cmd, check=check, timeout=timeout)
 
 
 def read_run_script_env(run_path: Path, name: str) -> str | None:
     """Extract an ``export NAME=...`` value from a generated runit ``run`` script."""
     try:
-        lines = run_path.read_text(encoding="utf-8").splitlines()
+        lines = run_path.read_text(encoding="utf-8-sig").splitlines()
     except OSError:
         return None
     prefix = f"export {name}="
@@ -202,8 +209,13 @@ def read_run_script_env(run_path: Path, name: str) -> str | None:
     return None
 
 
-def _run_script_belongs_to_home(system: bool, action: str) -> bool:
-    """Refuse to act on a runit service directory pinning another install's ``HERMES_HOME``."""
+def service_belongs_to_current_home(system: bool, action: str) -> bool:
+    """Return False (with refusal printed) when the runit service pins another ``HERMES_HOME``.
+
+    Mirrors ``gateway_service_owner.foreign_systemd_unit_home`` (#108674): for system scope,
+    root's default home under ``sudo`` (``HERMES_HOME`` stripped, ``HOME=/root``) operating a
+    service pinned to the invoking user's home is the operator, not a foreign install.
+    """
     gw = _gw()
     run_path = get_runit_service_dir(system=system) / "run"
     if not run_path.exists():
@@ -213,8 +225,15 @@ def _run_script_belongs_to_home(system: bool, action: str) -> bool:
         return True
     current = gw.get_hermes_home()
     try:
-        if Path(pinned).expanduser().resolve() == Path(current).expanduser().resolve():
+        pinned_resolved = Path(pinned).expanduser().resolve()
+        current_resolved = Path(current).expanduser().resolve()
+        if pinned_resolved == current_resolved:
             return True
+        if system:
+            from hermes_constants import account_default_hermes_home
+
+            if current_resolved == account_default_hermes_home().resolve():
+                return True
     except (OSError, RuntimeError, ValueError):
         return True
     print(
@@ -223,6 +242,9 @@ def _run_script_belongs_to_home(system: bool, action: str) -> bool:
     )
     print("  That service belongs to another Hermes install.")
     return False
+
+
+_run_script_belongs_to_home = service_belongs_to_current_home
 
 
 def _sync_hermes_home_from_service(system: bool) -> None:
@@ -249,6 +271,28 @@ def probe_service_running(system: bool = False) -> tuple[bool, bool, int | None]
         return (selected_system, False, None)
     state, pid = parse_sv_status(result.stdout or result.stderr or "")
     return (selected_system, state == "run", pid)
+
+
+def add_service_pids_if_supported(pids: set[int], *, all_profiles: bool = False) -> None:
+    """Add supervised runit gateway PIDs into *pids* when runit is active on this host."""
+    if _gw().supports_runit_services():
+        pids.update(get_service_pids(all_profiles=all_profiles))
+
+
+def snapshot_if_supported(gateway_pids: tuple[int, ...], *, system: bool = False):
+    """Return a ``GatewayRuntimeSnapshot`` when runit manages this host/container, else None."""
+    gw = _gw()
+    if not gw.supports_runit_services():
+        return None
+    selected_system, service_running, _pid = probe_service_running(system=system)
+    scope_label = "system" if selected_system else "user"
+    return gw.GatewayRuntimeSnapshot(
+        manager=f"runit ({scope_label})",
+        service_installed=is_installed(system=selected_system),
+        service_running=service_running,
+        gateway_pids=gateway_pids,
+        service_scope=scope_label,
+    )
 
 
 def get_service_pids(all_profiles: bool = False) -> set[int]:
@@ -429,8 +473,8 @@ def runit_service_is_current(system: bool = False) -> bool:
     run_as_user = _read_existing_run_user(system)
     try:
         return (
-            run_path.read_text(encoding="utf-8") == generate_run_script(system=system, run_as_user=run_as_user)
-            and log_run_path.read_text(encoding="utf-8") == generate_log_run_script(system=system, run_as_user=run_as_user)
+            run_path.read_text(encoding="utf-8-sig") == generate_run_script(system=system, run_as_user=run_as_user)
+            and log_run_path.read_text(encoding="utf-8-sig") == generate_log_run_script(system=system, run_as_user=run_as_user)
         )
     except OSError:
         return False
@@ -641,8 +685,9 @@ def start(system: bool = False) -> None:
     if system:
         gw._require_root_for_system_service("start")
     _require_installed(system)
-    if not _run_script_belongs_to_home(system, "start"):
+    if not service_belongs_to_current_home(system, "start"):
         raise SystemExit(1)
+    _sync_hermes_home_from_service(system)
     refresh_runit_service_if_needed(system=system)
 
     svc_dir = get_runit_service_dir(system=system)
@@ -679,8 +724,8 @@ def stop(system: bool = False) -> None:
         pid = get_running_pid(cleanup_stale=False)
         if pid is not None:
             write_planned_stop_marker(pid)
-    except Exception:
-        pass
+    except (ImportError, OSError, ValueError):
+        logger.debug("could not write planned stop marker for runit gateway", exc_info=True)
 
     enabled_path = get_runit_enabled_path(system=system)
     wait_s = max(int(gw._get_restart_drain_timeout() or 0), _SV_DEFAULT_TIMEOUT_S)
@@ -703,10 +748,10 @@ def restart(system: bool = False) -> None:
     if system:
         gw._require_root_for_system_service("restart")
     _require_installed(system)
-    if not _run_script_belongs_to_home(system, "restart"):
+    if not service_belongs_to_current_home(system, "restart"):
         raise SystemExit(1)
-    refresh_runit_service_if_needed(system=system)
     _sync_hermes_home_from_service(system)
+    refresh_runit_service_if_needed(system=system)
 
     enabled_path = get_runit_enabled_path(system=system)
     if not system and not is_user_runsvdir_running(enabled_path.parent):
@@ -800,7 +845,7 @@ def status(deep: bool = False, system: bool = False, full: bool = False) -> None
         print("Recent logs:")
         if current_log.exists():
             try:
-                lines = current_log.read_text(encoding="utf-8", errors="replace").splitlines()
+                lines = current_log.read_text(encoding="utf-8-sig", errors="replace").splitlines()
             except OSError as exc:
                 print(f"  (unable to read {current_log}: {exc})")
                 return

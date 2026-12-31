@@ -165,6 +165,10 @@ def _question(f: FormField, header: str, error: str) -> dict:
         "choices": choices,
         "choices_offered": choices,
         "multi_select": f.kind == "multi" and bool(choices),
+        # The schema coerces answers against exactly these options; a surface must not offer a
+        # free-text "Other" (its reply would only bounce off coerce_answer). The clarify TOOL's
+        # questions never set this: a chat reply naming something else is a real answer there.
+        "fixed_choices": bool(choices),
     }
 
 
@@ -337,6 +341,7 @@ def ask_consent(asker: FormAsker, message: str) -> FormOutcome:
             "choices": ["Yes", "No"],
             "choices_offered": ["Yes", "No"],
             "multi_select": False,
+            "fixed_choices": True,
         }
     ]) or {}
     outcome = str(reply.get("outcome") or "submitted")

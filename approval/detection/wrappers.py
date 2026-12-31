@@ -20,7 +20,7 @@ import itertools
 import os
 import re
 
-from approval.detection.awk_commands import awk_shell_commands
+from approval.detection.awk_commands import awk_programs, awk_shell_commands
 from approval.detection.ansi_c import expand_ansi_c_quotes
 from approval.detection.env_split import _env_split_payload
 from approval.detection.parser_budget import _scan_shell
@@ -502,8 +502,14 @@ def _su_payloads(command: str, script: bool = False):
     yield from filter(None, (_su_command_payload(argv[1:], script) for argv in _argv_readings(command)))
 
 
+# A word that starts with `$x`, `$(...)` or a backtick, quoted or not (`$"..."` is a string).
+_LEADING_EXPANSION_RE = re.compile(r"""(?:""|'')*+"?(?:\$(?!")|`)""")
+
+
 def _awk_payloads(command: str):
-    yield from filter(None, awk_shell_commands((_shell_segment_tokens(command, 0) or [])[1:]))
+    words = _command_words(command)[1:]
+    expansions = {index for index, (_, start, _) in enumerate(words) if _LEADING_EXPANSION_RE.match(command, start)}
+    yield from filter(None, awk_shell_commands(awk_programs([word[0] for word in words], expansions)))
 
 
 # Carrier name -> reader of one bounded command, yielding what that command runs.

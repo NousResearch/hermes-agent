@@ -60,9 +60,45 @@ def test_a_quoted_angle_bracket_argument_is_no_redirection():
     "awk '# strip the \" mark\n{system(\"reboot\")}' f",
     # Joined with a value that is not literal.
     "awk '{system(\"reboot \" $1)}' f",
+    # The regex literal is one: a bracket holds a `/`, and awk reads one after these words and headers.
+    "awk 'BEGIN{gsub(/[/\"]/, \"\"); system(\"reboot\")}'",
+    "awk 'BEGIN{gsub(/[^]/\"#]/, \"\"); system(\"reboot\")}'",
+    "awk 'BEGIN{gsub(/[[:alpha:]/\"]/, \"\"); system(\"reboot\")}'",
+    "awk 'function f(){return /\"/} BEGIN{system(\"reboot\")}'",
+    "awk '{x = $1 ? /\"/ : 0; system(\"reboot\")}' f",
+    "awk '{if (1) x = 1; else /\"/; system(\"reboot\")}' f",
+    "awk '{if ((1)) /\"/; system(\"reboot\")}' f",
+    "awk '{print /\"/; system(\"reboot\")}' f",
+    # A `/` that divides starts none.
+    "awk 'BEGIN{x = (a)/2; system(\"reboot\"); y = 1/2}'",
+    "awk 'BEGIN{x = a++ / 2; system(\"reboot\"); y = b / 2}'",
+    "awk 'BEGIN{x = a[1] / 2; system(\"reboot\"); y = b / 2}'",
+    # A continued line, around the string and inside it.
+    "awk 'BEGIN{print 1 | \\\n\"reboot\"}'",
+    "awk 'BEGIN{system( \\\n\"re\\\nboot\" \\\n)}'",
+    # Characters by number.
+    "awk 'BEGIN{system(\"\\162eboot\")}'",
+    "awk 'BEGIN{system(\"\\x72eboot\")}'",
+    # The program behind options and their values.
+    "awk -F '>' -v x=1 -- 'BEGIN{system(\"reboot\")}'",
+    "gawk -f lib.awk -be 'BEGIN{system(\"reboot\")}'",
+    "gawk --sou='BEGIN{system(\"reboot\")}'",
+    "gawk --include lib 'BEGIN{system(\"reboot\")}'",
+    "mawk -W dump 'BEGIN{system(\"reboot\")}'",
+    "awk $OPTS 'BEGIN{system(\"reboot\")}'",
+    "awk -F $SEP 'BEGIN{system(\"reboot\")}'",
+    "awk `opts` 'BEGIN{system(\"reboot\")}'",
+    "awk ''\"$OPT\" 'BEGIN{system(\"reboot\")}' f",
+    "awk -F: \"${opts[@]}\" 'BEGIN{system(\"reboot\")}' f",
+    "gawk \"$@\" -e 'BEGIN{system(\"reboot\")}'",
+    "awk $n'==1{system(\"reboot\")}' f",
 ])
 def test_awk_shell_command_reaches_the_hardline_floor(command):
     assert detect_hardline_command(command) == _REBOOT
+
+
+def test_a_continued_line_behind_the_string_leaves_the_command_whole():
+    assert detect_hardline_command("awk 'BEGIN{system(\"rm -rf /\" \\\n)}'") == detect_hardline_command("rm -rf /")
 
 
 @pytest.mark.parametrize("command", [
@@ -77,7 +113,9 @@ def test_the_start_of_a_joined_path_asks_and_is_not_refused(command):
 def test_an_unclosed_awk_string_is_read_in_one_pass():
     # Subprocess with a timeout: a search that restarts at every escaped quote holds the GIL for minutes.
     code = ("from approval.detection.awk_commands import awk_shell_commands\n"
-            "assert awk_shell_commands(['{x' + chr(92) + chr(34) + (chr(92) + chr(34)) * 200_000]) == []\n")
+            "assert awk_shell_commands(['{x' + chr(92) + chr(34) + (chr(92) + chr(34)) * 200_000]) == []\n"
+            "for text in ('/[', '/', '(/', '~[/', '\\\\'):\n"
+            "    assert awk_shell_commands([text * 100_000]) == []\n")
     env = {**os.environ, "PYTHONPATH": REPO_ROOT}
     subprocess.run([sys.executable, "-c", code], check=True, timeout=60, cwd=REPO_ROOT, env=env)
 
@@ -100,6 +138,15 @@ def test_an_unclosed_awk_string_is_read_in_one_pass():
     "awk '/a|b/ {print \"reboot\"}' f",
     # The escaped quotes belong to the command awk runs: its `;` is text.
     "awk '{system(\"echo \\\"a; reboot\\\"\")}' f",
+    # Text that awk compares or matches, and arguments that are not its program.
+    "awk '{print /\"start\"|\"reboot\"/}' logs",
+    "awk '{system(\"reboot\" == $1 ? \"true\" : \"false\")}' logs",
+    "awk -v pat='system(\"reboot\")' 'index($0, pat)' src.c",
+    "awk '$0 ~ pat' pat='system(\"reboot\")' \"$file\"",
+    "awk -F 'system(\"reboot\")' '{print $1}' f",
+    "awk '{print pat}' pat='system(\"reboot\")' 'system(\"reboot\")'",
+    "awk '{print}' f > 'system(\"reboot\")'",
+    "awk -f prog.awk 'system(\"reboot\")'",
     # A quoted `>` is an argument, and a number apart from the operator is one too: `-c` belongs to the script.
     "bash -s '>' output -c reboot < parser.sh",
     "bash -s 1 >log -c reboot < parser.sh",

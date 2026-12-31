@@ -30,6 +30,7 @@ def test_deny_rule_reads_the_program_behind_a_wrapper(deny_rule, prefix):
     "watch 'cd /srv; {}'", "watch 'nice {}'",
     "xargs -n1 su -c '{}'", "su -c 'doas {}'", "find . -maxdepth 0 -exec {} \\;",
     "su -c 2>&1 '{}'", "bash 2> >(cat) -c '{}'", "eval 2>/dev/null '{}'", "env 2>/dev/null -S '${{X}} {}'",
+    "awk 'BEGIN{{system(\"{}\")}}'",
 ])
 def test_deny_rule_reads_a_carried_command(deny_rule, template):
     assert floors._match_user_deny_rule(template.format(f"{_R} -rf /tmp/x")) == deny_rule

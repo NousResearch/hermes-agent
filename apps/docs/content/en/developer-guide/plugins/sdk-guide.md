@@ -271,6 +271,12 @@ body is compressed, verify the signature first, then decompress it with a size l
 listener may decompress a body before Hermes can pass it on, so another profile's webhook answers 415 to any
 `Content-Encoding` other than `identity`. Set the service to send uncompressed requests there.
 
+`max_body_bytes` can be up to 16 MiB on the platform's own port or a shared webhook listener. A shared API
+server refuses requests that declare more than 10,000,000 bytes, whatever `max_body_bytes` says.
+
+Delivery is at-least-once, because a service may resend after a 503 or a timeout: deduplicate by the
+provider's message ID, and answer promptly instead of awaiting a slow dispatch.
+
 For Telegram, pair `button_data(prefix, value)` with `@plugin.button(prefix)`.
 `@plugin.http_route(method, path)` mounts under `/plugins/<id>` on the API server.
 The host checks access before calling either handler. Use `services.media.save_inbound`

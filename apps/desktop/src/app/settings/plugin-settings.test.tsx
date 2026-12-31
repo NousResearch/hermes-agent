@@ -178,22 +178,21 @@ describe('Settings ▸ Plugins', () => {
 
       expect(screen.getByText('Notes home')).toBeTruthy()
 
-      const switcher = () => screen.getByTestId('plugin-settings-subpages-desktop:notes:main')
-      const tab = (name: string) => within(switcher()).getByRole('button', { name }) as HTMLButtonElement
+      const tab = (name: string) => within(screen.getByRole('tablist', { name: 'Notes' })).getByRole('tab', { name })
 
       // The landing page is the first segment; the folded config_schema form
       // (this row's own plugin) joins its child sub-page.
-      expect(tab('Notes').getAttribute('aria-pressed')).toBe('true')
-      expect(tab('History').getAttribute('aria-pressed')).toBe('false')
-      expect(tab('Agent settings').getAttribute('aria-pressed')).toBe('false')
+      expect(tab('Notes').getAttribute('aria-selected')).toBe('true')
+      expect(tab('History').getAttribute('aria-selected')).toBe('false')
+      expect(tab('Agent settings').getAttribute('aria-selected')).toBe('false')
 
       fireEvent.click(tab('History'))
       expect(screen.getByText('History content')).toBeTruthy()
-      expect(tab('History').getAttribute('aria-pressed')).toBe('true')
+      expect(tab('History').getAttribute('aria-selected')).toBe('true')
 
       fireEvent.click(tab('Agent settings'))
       await waitFor(() => expect(screen.getByLabelText(/Region/)).toBeTruthy())
-      expect(tab('Agent settings').getAttribute('aria-pressed')).toBe('true')
+      expect(tab('Agent settings').getAttribute('aria-selected')).toBe('true')
 
       fireEvent.click(tab('Notes'))
       expect(screen.getByText('Notes home')).toBeTruthy()
@@ -219,7 +218,7 @@ describe('Settings ▸ Plugins', () => {
       render(<Harness />)
       fireEvent.click(railItem('plugins:desktop:weather:main')!)
       expect(screen.getByText('Weather home')).toBeTruthy()
-      expect(screen.queryByTestId('plugin-settings-subpages-desktop:weather:main')).toBeNull()
+      expect(screen.queryByRole('tablist')).toBeNull()
     } finally {
       $shellChoice.set(previousChoice)
     }

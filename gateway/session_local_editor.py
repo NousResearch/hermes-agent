@@ -35,6 +35,7 @@ def validate_editor(source, editor):
 
 
 def request_editor_edit(proposal):
+    from acp_adapter.edit_approval import edit_changes
     from approval import gate as approval
     from approval.context import get_current_session_key
     from approval.gateway_wait import _await_gateway_decision
@@ -45,7 +46,9 @@ def request_editor_edit(proposal):
     # Each diff is a one-use consent, never a command-pattern or session grant.
     data = {'command': f'Edit {proposal.path}', 'description': 'Approve proposed file change',
             'pattern_key': 'editor-' + uuid.uuid4().hex,
-            'allow_session': False, 'allow_permanent': False, 'edit': asdict(proposal)}
+            'allow_session': False, 'allow_permanent': False, 'edit': asdict(proposal),
+            # Beside ``edit``, not in it: an editor process from before an update reads ``edit`` as a whole.
+            'edit_changes': [list(change) for change in edit_changes(proposal)]}
     data['pattern_keys'] = [data['pattern_key']]
     decision = _await_gateway_decision(route, notify, data, surface='acp')
     return decision.get('resolved') and decision.get('choice') == 'once'

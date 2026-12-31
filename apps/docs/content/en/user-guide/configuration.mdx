@@ -711,6 +711,8 @@ TERMINAL_SSH_USER=ubuntu
 
 **How it works:** Connects at init time with `BatchMode=yes` and `StrictHostKeyChecking=accept-new`, then captures the remote login shell's environment once into a snapshot file. Every command runs as a fresh `bash -c` that sources that snapshot, `cd`s to the tracked working directory, and runs your command.
 
+**Slow hosts and jump hosts:** `TERMINAL_SSH_HOST` can be an alias from your `~/.ssh/config`. Hermes gives a host 10 seconds to connect (5 in `hermes doctor` and the connection test in `hermes setup terminal`). If yours needs longer, for example behind a slow jump host, set `ConnectTimeout` for it in your SSH config.
+
 **Skill / config env passthrough:** Set `terminal.ssh_passthrough_env: false` in `config.yaml` to disable Hermes environment forwarding independently of file sync. By default (`true`), variables a skill declares in `required_environment_variables`, or that you list under `terminal.env_passthrough`, are forwarded with OpenSSH `SendEnv` — the names go on the `ssh` command line and the values travel in the client's environment, never in the remote command text. The remote `sshd` must accept them; add to `/etc/ssh/sshd_config` on the server and reload sshd:
 
 ```
@@ -2869,9 +2871,10 @@ stt:
   cloud_trim_keep_ms: 300      # how much of each pause survives the trim (keeps natural pacing)
   # prompt: "Hermes, Teknium, Nous Research, kanban"   # Static vocabulary hint (see below)
   local:
-    model: "base"              # tiny, base, small, medium, large-v3, turbo
-    language: ""               # blank inherits stt.language, then HERMES_LOCAL_STT_LANGUAGE
-    initial_prompt: ""         # optional whisper prompt to bias vocabulary/script (e.g. Simplified Chinese)
+    model: "tinyasr"           # tinyasr, or a Whisper size: tiny, base, small, medium, large-v3, turbo
+    language: ""               # blank: detected per clip (Whisper inherits stt.language)
+    initial_prompt: ""         # optional names and terms to expect
+    # Whisper only, as is everything below:
     vad: true                  # Silero VAD filter (default on) — silence never reaches whisper; false = raw behavior (music/ambient)
     vad_min_silence_ms: 500    # min silence (ms) that splits speech chunks when vad is on
     no_speech_prob_threshold: 0.6  # drop a segment only when no_speech_prob > this...
@@ -2898,6 +2901,8 @@ stt.<provider>.language -> stt.language -> HERMES_LOCAL_STT_LANGUAGE -> no langu
 
 A blank value means **continue to the next source**, not "force auto-detection". ElevenLabs also accepts `stt.elevenlabs.language_code` as a provider-specific alias. **The global default is `stt.language: "en"`**, so leaving only the provider language blank still resolves to English. To pin another language, set a provider or global language code such as `"zh"`, `"es"`, or `"uk"`.
 
+The default local engine, TinyASR, is the exception: it detects the language of every clip, so it treats the shipped `stt.language: "en"` as "not set". Any other value there, or any value in `stt.local.language` (`"en"` included), pins the language.
+
 Without a request-level plugin hook override:
 
 | Provider language | Global language | `HERMES_LOCAL_STT_LANGUAGE` | Resolved hint |
@@ -2907,13 +2912,14 @@ Without a request-level plugin hook override:
 | `""` | `""` | `en` | `en` |
 | `""` | `""` | unset | none |
 
-For automatic language detection with **local faster-whisper**, use:
+For automatic language detection with a **Whisper model** on your machine, use:
 
 ```yaml
 stt:
   provider: local
   language: ""
   local:
+    model: small
     language: ""
 ```
 
@@ -2921,7 +2927,7 @@ Also remove any `HERMES_LOCAL_STT_LANGUAGE` override from the process environmen
 
 When no hint is resolved, faster-whisper and the native cloud handlers omit the language argument; plugin providers receive `None`.
 
-Command backends have additional behavior. `local_command` uses `stt.local.language` as its provider setting. Named command providers first use `language` from their command configuration (`stt.providers.<name>`, or the legacy `stt.<name>` block), then fall back through the shared resolver. Both paths use `en` for the `{language}` placeholder if no language is resolved. Custom templates may omit that placeholder or use their own engine's detection option. If `local` falls back to a Whisper CLI because faster-whisper is unavailable, the same blank settings therefore do not currently guarantee auto-detection. See [command providers](features/tts.md#stt-custom-command-providers) for their configuration.
+Command backends have additional behavior. `local_command` uses `stt.local.language` as its provider setting. Named command providers first use `language` from their command configuration (`stt.providers.<name>`, or the legacy `stt.<name>` block), then fall back through the shared resolver. Both paths use `en` for the `{language}` placeholder if no language is resolved. Custom templates may omit that placeholder or use their own engine's detection option. If `local` falls back to a Whisper CLI because no local engine is available, the same blank settings therefore do not currently guarantee auto-detection. See [command providers](features/tts.md#stt-custom-command-providers) for their configuration.
 
 `stt.openai.timeout` and `stt.openai.max_retries` shape the OpenAI-SDK transcription client that the `openai`, `groq` and `deepinfra` providers share (there are no per-provider siblings yet, and the SDK reads no environment variables for these). The defaults are `60` / `1` rather than the previous fixed 30 s / no retries because a self-hosted OpenAI-compatible endpoint can take longer than 30 s to load its model on the first request, which used to lose that voice message outright. The trade-off: an unreachable backend now holds a voice message for up to two attempts × the timeout before Hermes gives up; set `timeout: 30` and `max_retries: 0` for the old shape.
 
@@ -2929,7 +2935,8 @@ Set `stt.echo_transcripts: false` when the gateway should transcribe voice notes
 
 Provider behavior:
 
-- `local` uses `faster-whisper` running on your machine. Install it separately with `python -c "import pm; pm.sync_venv(['stt-whisper'], explicit=True)"`. Silence-hallucination hardening is on by default: a Silero VAD filter keeps silence/noise from ever reaching Whisper, cross-window conditioning is disabled, and segments the model itself flags as probably-not-speech *and* low-confidence are dropped. Set `stt.local.vad: false` to transcribe non-speech audio (music, ambient) with the raw behavior. The model stays loaded in memory between voice messages for low-latency transcription; set `stt.local.unload_after_idle_seconds` (e.g. `300` for 5 minutes) to automatically release the model when idle. This frees GPU memory on CUDA hosts (the main win when a local LLM shares the GPU); on CPU the memory becomes reusable by the process, though the OS-visible footprint may not shrink until the process needs the space for something else. The next voice message reloads the model transparently.
+- `local` runs on your machine. The default model, `tinyasr` ([TinyASR](https://github.com/dkaraush/tinyasr) through [hermes-asr](https://github.com/NousResearch/hermes-asr)), covers 75 languages, detects which one is spoken, and works on every platform Hermes supports. Its engine comes with Hermes; the model for a language (about 35 MB) downloads the first time you speak it.
+- `local` with a Whisper size in `stt.local.model` (`tiny`, `base`, `small`, `medium`, `large-v3`, `turbo`) runs `faster-whisper` instead, installed on first use. Hermes also uses Whisper `base` when you set a language TinyASR does not cover, such as Catalan or Swahili. Whisper models are not available on Intel Macs; Windows ARM64 has `base` only. Silence-hallucination hardening is on by default: a Silero VAD filter keeps silence/noise from ever reaching Whisper, cross-window conditioning is disabled, and segments the model itself flags as probably-not-speech *and* low-confidence are dropped. Set `stt.local.vad: false` to transcribe non-speech audio (music, ambient) with the raw behavior. The model stays loaded in memory between voice messages for low-latency transcription; set `stt.local.unload_after_idle_seconds` (e.g. `300` for 5 minutes) to automatically release the model when idle. This frees GPU memory on CUDA hosts (the main win when a local LLM shares the GPU); on CPU the memory becomes reusable by the process, though the OS-visible footprint may not shrink until the process needs the space for something else. The next voice message reloads the model transparently.
 - `groq` uses Groq's Whisper-compatible endpoint and reads `GROQ_API_KEY`. Set `stt.groq.language` or `stt.language` to pin a hint; `HERMES_LOCAL_STT_LANGUAGE` is used only when both are empty.
 - `openai` uses the OpenAI speech API and reads `VOICE_TOOLS_OPENAI_KEY`.
 - `gemini` uses Gemini Transcribe 1 (`stt.gemini.model`, default `gemini-transcribe-1`) and reads `GEMINI_API_KEY` or `GOOGLE_API_KEY`. `stt.gemini.mode: smart` drops filler words and applies spoken self-corrections; the default `verbatim` keeps every word. `stt.gemini.language` wins over `stt.language`; blank auto-detects.
@@ -2938,7 +2945,7 @@ Cloud providers (groq, openai, mistral, xai, elevenlabs, deepinfra, gemini) get 
 
 Recordings over the provider's per-request upload limit (25 MB for OpenAI/Groq/DeepInfra, 500 MB for Mistral and xAI, 70 MB for Gemini (inline audio), about 5 GB for ElevenLabs, plus per-model length limits for OpenAI's `gpt-4o-transcribe` family and `whisper-1`) are re-encoded to compact AAC and, if still too large, split at pauses and transcribed piece by piece. See [Long recordings and upload limits](features/voice-mode.md#long-recordings-and-upload-limits).
 
-An explicitly selected `stt.provider` is honored strictly — if it's unavailable, transcription errors with guidance to run `hermes tools` rather than switching providers. When no provider has ever been selected, Hermes uses the Nous Subscription route if this profile is signed in to a Nous Portal plan that includes speech-to-text, and Local Whisper otherwise (installed on first use). A cloud API key alone (Groq, OpenAI, Mistral, xAI, ElevenLabs, DeepInfra, Gemini) never selects that paid provider: set `stt.provider` to use it.
+An explicitly selected `stt.provider` is honored strictly — if it's unavailable, transcription errors with guidance to run `hermes tools` rather than switching providers. When no provider has ever been selected, Hermes transcribes on your machine, whether or not you are signed in to Nous Portal. Only where no local engine can run does it use the Nous Subscription route, if your plan includes speech-to-text. A cloud API key alone (Groq, OpenAI, Mistral, xAI, ElevenLabs, DeepInfra, Gemini) never selects that paid provider: set `stt.provider` to use it.
 
 Groq and OpenAI model overrides are environment-driven:
 
@@ -2966,7 +2973,7 @@ stt:
 
 | Provider | Prompt parameter | Behavior |
 |----------|-----------------|----------|
-| `local` (faster-whisper) | `initial_prompt` | Forwarded unchanged to the local model |
+| `local` | context (Whisper: `initial_prompt`) | Given to the local model as names and terms to expect |
 | `openai` | `prompt` | Forwarded unchanged in the transcription request |
 | `groq` | `prompt` | Forwarded unchanged in the transcription request |
 | `mistral` | `prompt` | Forwarded unchanged in the transcription request |
@@ -2981,7 +2988,7 @@ stt:
 **Length.** Whisper-family models only condition on the final ~224 prompt tokens. For the whisper-family backends (`local`, `openai`, `groq`, `deepinfra`) Hermes enforces that cap client-side: an over-long final prompt is truncated to its tail with a logged warning — the request never errors because of prompt length. Other backends (`mistral`, plugin providers) receive the prompt unchanged and own their own validation. Keep hints short and specific either way.
 
 :::warning[Prompts are uploaded with your audio]
-The final prompt is sent to the configured STT provider alongside the audio file. Keep secrets and session-derived context out of `stt.prompt` and out of anything a `pre_transcription` hook returns, especially when the provider is a hosted API rather than local `faster-whisper`.
+The final prompt is sent to the configured STT provider alongside the audio file. Keep secrets and session-derived context out of `stt.prompt` and out of anything a `pre_transcription` hook returns, especially when the provider is a hosted API rather than `local`.
 :::
 
 ## Voice Mode (CLI)
@@ -3298,6 +3305,7 @@ browser:
   # Chromium-family browser (as /browser connect does) instead of launching one.
   cdp_url: ""
   use_real_profile: false        # Browse on a managed copy of your real browser profile (opt-in)
+                                 # (it can share logins with your browser; some sites may sign yours out)
   # Dialog supervisor — how native JS dialogs (alert / confirm / prompt / beforeunload) are handled
   dialog_policy: must_respond    # must_respond | auto_dismiss | auto_accept
   dialog_timeout_s: 300          # Safety auto-dismiss under must_respond (seconds)
@@ -3384,7 +3392,7 @@ security:
     shared_files: []
 ```
 
-- `redact_secrets` — when `true`, automatically detects and redacts patterns that look like API keys, tokens, and passwords in tool output before it enters the conversation context and logs. **On by default**. Set to `false` explicitly only when you need raw credential-like strings for debugging or redactor development. Reading a secret-bearing file (`.env`-style files, shell rc/profile files, credential stores such as `~/.aws/credentials`, `~/.aws/config`, `.netrc` (`_netrc`), `.pgpass`, `.npmrc`, `.pypirc` and `.git-credentials`, the Hermes `config.yaml` under `HERMES_HOME` and its `backups/config/` copies) with `read_file`, `search_files` or a terminal `cat`/`grep` also masks credential-shaped assignments (`SOME_API_TOKEN: …`) and the password field of those credential stores with a non-reusable `«redacted-secret»` marker, whatever the value looks like; ordinary source and project config files keep only the vendor-prefix patterns so fixtures such as `MAX_TOKENS: 100` are never mangled.
+- `redact_secrets` — when `true`, automatically detects and redacts patterns that look like API keys, tokens, and passwords in tool output before it enters the conversation context and logs. **On by default**. Set to `false` explicitly only when you need raw credential-like strings for debugging or redactor development. Results of MCP servers, web and browser tools and plugin tools, Discord messages, the Desktop terminal and preview panes, `computer_use` and image or video descriptions get the vendor-prefix patterns too (plus private keys, auth headers, JWTs and the login in a connection string or URL; a token in a link's query stays), so a setup where such a tool hands the agent a key to use or store needs `false`; phone numbers and base64 page cursors in those results are left as they are. Reading a secret-bearing file (`.env`-style files, shell rc/profile files, credential stores such as `~/.aws/credentials`, `~/.aws/config`, `.netrc` (`_netrc`), `.pgpass`, `.npmrc`, `.pypirc` and `.git-credentials`, the Hermes `config.yaml` under `HERMES_HOME` and its `backups/config/` copies) with `read_file`, `search_files` or a terminal `cat`/`grep` also masks credential-shaped assignments (`SOME_API_TOKEN: …`) and the password field of those credential stores with a non-reusable `«redacted-secret»` marker, whatever the value looks like; ordinary source and project config files keep only the vendor-prefix patterns so fixtures such as `MAX_TOKENS: 100` are never mangled.
 - `redact_phone_numbers` — when `true` (default), phone numbers in E.164 form (`+15551234567`) are masked (`+155****4567`) in the agent's replies and in everything the gateway sends to a chat platform, even with `redact_secrets: false`. Set it to `false` on a trusted single-operator setup whose assistant must show exact phone numbers (a contact list, a call log). Only E.164 numbers are affected: API keys, bot tokens, bearer tokens, passwords and every other secret pattern stay masked in chat, and logs and tool output keep masking phone numbers. Any value other than `true` or `false` keeps them masked and logs a warning.
 
 Earlier releases also had `tirith_*` keys for a bundled command scanner; it was removed and upgrading drops those keys. Content-level command checks are described in [Content-Level Command Checks](security.md#content-level-command-checks).
@@ -3559,7 +3567,7 @@ agent:
   clarify_timeout: 90          # Seconds to wait for user clarification response (0 or less = unlimited)
 ```
 
-When the timeout expires, the agent unblocks with `"outcome": "timed_out"` (answers the user already locked are kept) and continues on its own. On a messaging platform, sending any other message instead of an answer cancels the question at once, and the agent carries on with that message. A clarify prompt is never cut by the generic per-tool deadline (`timeouts.tools.sequential_call`); only `agent.clarify_timeout` bounds the wait.
+When the timeout expires, the agent unblocks with `"outcome": "timed_out"` (answers the user already locked are kept) and continues on its own. In Hermes Desktop, picking an option or typing in the card starts the timeout again, so a question is not skipped while you answer it. On a messaging platform, sending any other message instead of an answer cancels the question at once, and the agent carries on with that message. A clarify prompt is never cut by the generic per-tool deadline (`timeouts.tools.sequential_call`); only `agent.clarify_timeout` bounds the wait.
 
 ## Context Files (SOUL.md, AGENTS.md)
 

@@ -4,6 +4,10 @@ import type { TranslationOverrides } from './define-locale'
 export const arAssistant = {
   assistant: {
     mcpSetup: {
+      signInGatewayOld: 'إصدار Hermes على الجهاز الآخر قديم جدًا لإكمال تسجيل الدخول من هنا. حدّثه ثم حاول مرة أخرى.',
+      signInNoAddress: 'لا يملك الجهاز الذي يشغّل Hermes عنوان ويب عامًا، لذا لا يمكن لصفحة تسجيل الدخول العودة إلى هذا المتصفح. اضبط webapp.public_url هناك، أو سجّل الدخول من Hermes Desktop.',
+      signInDeclined: 'رُفض تسجيل الدخول في المتصفح.',
+      signInTimedOut: 'لم يكتمل تسجيل الدخول في الوقت المحدد.',
       launchCommand: target => `يشغّل: ${target}`,
       launchRemote: target => `يتصل بـ: ${target}`,
       updateTitle: 'تحديث خوادم MCP',
@@ -49,6 +53,8 @@ export const arAssistant = {
       loadingResponse: 'جار تحميل الرد...',
       waitingForModel: model => `بانتظار ${model}`,
       waitingForResponse: 'بانتظار الرد',
+      waitingForNetwork: host =>
+        `بانتظار الشبكة: تعذّر الوصول إلى ${host}. سيتابع Hermes تلقائيًا عند عودتها. اضغط «إيقاف» للإنهاء.`,
       waitingSlowModel: model => `بانتظار ${model} · يستغرق وقتاً أطول من المعتاد`,
       waitingSlowResponse: 'يستغرق وقتاً أطول من المعتاد',
       stillThinking: 'ما زال يفكّر',
@@ -90,6 +96,11 @@ export const arAssistant = {
         streaming: 'خطأ في اتصال البث'
       },
       errorCodes: {
+        compression_deferred: {
+          title: 'يجب تلخيص هذه المحادثة أولًا',
+          body: 'يختصر Hermes المحادثة الطويلة قبل أن يتمكن من الرد. لم يُفقد شيء. أرسل رسالتك مجددًا بعد قليل.',
+          bodyNoRetry: 'ربما نُفّذت بعض الأدوات بالفعل. تحقّق من النتائج قبل المتابعة.'
+        },
         auth: {
           title: provider => `رفض ${provider} مفتاح API الخاص بك`,
           body: () => 'المفتاح المحفوظ غير صالح أو أُلغي. حدّثه، ثم أرسل رسالتك مجددًا.'
@@ -384,6 +395,8 @@ export const arAssistant = {
         askTitle: (agent, machine) => `السماح لـ ${agent} على ${machine} باستخدام هذا الحاسوب؟`,
         askBody:
           'سيتمكن من تشغيل الأوامر وتعديل الملفات واستخدام التطبيقات هنا، عبر موافقات الأوامر المعتادة. «عدم السماح» يوقف ذلك لهذا الوكيل؛ ويمكنك إعادة تشغيله من صفحته.',
+        askBodyUnsaved:
+          'سيتمكن من تشغيل الأوامر وتعديل الملفات واستخدام التطبيقات هنا، عبر موافقات الأوامر المعتادة. لن يُحفظ ردك: «السماح» يسري على هذه المحادثة، و«عدم السماح» على هذا الطلب فقط.',
         allow: 'السماح',
         deny: 'عدم السماح',
         askFailed: 'تعذّر حفظ إجابتك'
@@ -655,6 +668,7 @@ export const arAssistant = {
         },
         image_generate: {
           done: 'تم إنشاء الصورة',
+          failed: 'تعذّر إنشاء الصورة',
           pending: 'جار إنشاء الصورة',
           pendingAction: 'جار الإنشاء'
         },

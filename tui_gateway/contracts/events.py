@@ -356,6 +356,9 @@ class MessageCompletePayload(Payload):
     persisted_turn: PersistedTurn | None = None
     #: An interrupted turn its interrupter will continue (``session.interrupt`` ``resume``): not stopped for good.
     paused: bool | None = None
+    #: The chat this turn runs in instead: a reply typed into a scheduled job's chat continues in a new
+    #: one (``gateway/session_cron_fork.py``), which a viewer showing the job's chat opens.
+    continued_session_id: str | None = None
     #: The session store did not take this turn's reply (``storage_errors.classify_persistence_error``
     #: cause, e.g. ``disk``); ``warning`` says so. A viewer offers no resume for it.
     unsaved: str | None = None
@@ -1001,6 +1004,8 @@ event("cron.changed", ChangeSignalPayload, doc="cron/jobs.json moved; refetch th
 event("sessions.changed", SessionsChangedPayload,
       doc="state.db moved; names affected profile(s) and changed chat ids (empty {} = legacy full refresh).")
 event("platforms.changed", ChangeSignalPayload, doc="gateway_state.json moved; refetch platform status.")
+event("plugins.changed", ChangeSignalPayload,
+      doc="An installed plugin's own page (its desktop half) was added, replaced or removed; refresh the app's copy.")
 event("projects.changed", ProjectsChangedPayload,
       doc="projects.db moved; names affected profile(s) (empty {} = legacy full refresh).")
 event("pairing.changed", ChangeSignalPayload, doc="Pairing state moved; refetch pairing.")

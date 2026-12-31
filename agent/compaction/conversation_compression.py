@@ -61,7 +61,6 @@ from agent.compaction.transcript_anchors import (
     _is_real_user_message, _replace_message_content, _pruned_skill_reload_notice, _ensure_compressed_has_user_turn,
     _ensure_compressed_keeps_last_assistant_reply,
 )
-from agent.compaction.context_accounting import set_usage_anchor
 from agent.compaction._scaffolding import (
     _message_text, _strip_stale_todo_snapshot, _strip_stale_todo_snapshot_from_row, _todo_snapshot_is_only_content,
     close_todo_snapshot, strip_stale_todo_snapshot_from_merge_prefix,
@@ -82,7 +81,8 @@ from agent.session_activity import ActivityProvenance, compaction_persists_sessi
 from process_identity import holder_namespace_token
 from agent.compaction.persistence.store import (
     UNREAD_ROWS_BLOCK, _active_watermark, _capture_authoritative_cooldown_under_lease, _checkpoint_blocked,
-    _checkpoint_incapable, _cover_unseen_rows, held_history_predates_commit, held_watermark,
+    _checkpoint_incapable, _cover_unseen_rows, forget_replaced_usage, held_history_predates_commit, held_watermark,
+    release_to_committed_history,
 )
 # Rolling-update shims: the previous release's modules import these from this hub at call time (e.g. its
 # ``runtime_bridge._sync_persisted_markers``), and a process updated in place may hold those modules while
@@ -907,6 +907,15 @@ def _arm_split_failure_cooldown(agent: Any, error: Exception) -> None:
             _SPLIT_FAILURE_COOLDOWN_SECONDS, f"session_split_failed: {error}")
 
 
+def _refuse_unmeasurable_candidate(agent: Any, error: Exception, *, attempt: _Attempt) -> None:
+    """A candidate row the size estimator cannot read (a plugin engine's malformed row): a failed attempt with a
+    cooldown, never a failed turn. Shared by every pass that sizes the candidate before it is stored; each caller
+    logs the traceback in its own handler."""
+    _arm_split_failure_cooldown(agent, error)
+    _emit_aborted_attempt_telemetry(agent, attempt.started_at, "session_split_failed", attempt.seed)
+    _restore_prune_rearm_tokens(agent.context_compressor, attempt.snapshot)
+
+
 def _salvage_or_refuse_grown_transcript(
     agent: Any, messages: list, compressed: list, messages_before_compression: Optional[list], *, attempt: _Attempt,
 ) -> tuple[Optional[list], set[int]]:
@@ -938,9 +947,7 @@ def _salvage_or_refuse_grown_transcript(
                     _rough_out = _salv_est
     except Exception as e:  # a plugin engine's malformed row: a failed attempt, never a failed turn
         logger.warning("Compression candidate not measurable (session=%s)", agent.session_id or "none", exc_info=True)
-        _arm_split_failure_cooldown(agent, e)
-        _emit_aborted_attempt_telemetry(agent, attempt.started_at, "session_split_failed", attempt.seed)
-        _restore_prune_rearm_tokens(agent.context_compressor, attempt.snapshot)
+        _refuse_unmeasurable_candidate(agent, e, attempt=attempt)
         return None, set()
     if _rough_out > _rough_in:
         logger.warning(
@@ -1058,12 +1065,7 @@ def _finish_compaction_boundary(
         compressed, system_prompt=new_system_prompt or "", tools=request_tools(agent, agent.tools) or None
     )
     compressor.last_compression_rough_tokens = _compressed_est
-    compressor.last_prompt_tokens = -1
-    compressor.last_completion_tokens = 0
-    compressor.awaiting_real_usage_after_compression = True
-    # Transcript rewritten: invalidate the usage anchor's base snapshot explicitly
-    # (its structural check would fail closed anyway); estimate until re-anchored.
-    set_usage_anchor(agent, None)
+    forget_replaced_usage(agent)
     # Arm the effectiveness verdict only after a completed rewrite crosses the
     # boundary so later usage isn't charged to an attempt that changed nothing.
     if compression_made_progress:
@@ -1515,6 +1517,13 @@ def _announce_compression_start(
     return CompactionLifecycle(agent, bool(status), deferred=deferred, emit_done=lambda: _emit_compaction_done(agent))
 
 
+def _forget_reads_if_adopted(agent: Any, task_id: Any, held: list, adopted: list) -> list:
+    """``adopted``; a history compacted elsewhere may have summarized earlier reads away, so a reread returns them."""
+    if adopted is not held:
+        _reset_read_dedup_caches(task_id, session_id=agent.session_id or "", agent=agent, messages=adopted)
+    return adopted
+
+
 def compress_context(
     agent: Any, messages: list, system_message: str, *, approx_tokens: Optional[int] = None,
     task_id: str = "default", focus_topic: Optional[str] = None, force: bool = False,
@@ -1621,15 +1630,14 @@ def compress_context(
     _adopted = current and _adopt_if_parent_rotated(
         agent, lease, messages, system_message, attempt=attempt, approx_tokens=approx_tokens)
     if _adopted:
-        if _adopted[0] is not messages:  # the adopted chat was compacted elsewhere: earlier reads may be gone
-            _reset_read_dedup_caches(task_id, session_id=agent.session_id or "", agent=agent, messages=_adopted[0])
+        _forget_reads_if_adopted(agent, task_id, messages, _adopted[0])
         return _adopted
     # A contender queued behind a committed compaction holds pre-commit history (#134239).
     if not (current and _rows_known) or held_history_predates_commit(
             lease.sid, messages, verbatim_tail, persistence=lease.store):
         _emit_aborted_attempt_telemetry(agent, attempt.started_at, "snapshot_stale", attempt.seed)
-        lease.release()
-        return messages, _existing_system_prompt(agent, system_message)
+        adopted = _forget_reads_if_adopted(agent, task_id, messages, release_to_committed_history(agent, lease, messages))
+        return adopted, _existing_system_prompt(agent, system_message)
 
     # Snapshot durable cooldown only once we own the lease. Runs for force=True
     # too but skips the automatic breaker gate: manual compression retries now.
@@ -1714,9 +1722,17 @@ def compress_context(
         # separately: the head's last assistant is an OLD reply the user explicitly asked to
         # fold, not the just-delivered one (which lives in the verbatim tail), so the guard
         # must not undo the compression it was asked for.
-        reinserted_reply = None if verbatim_tail else _ensure_compressed_keeps_last_assistant_reply(
-            messages, compressed, session_id=agent.session_id, agent=agent, system_message=system_message,
-        )
+        # The re-anchor sizes the candidate for its shrink check, so an unmeasurable row is refused here exactly as
+        # the anti-growth guard below would refuse it.
+        try:
+            reinserted_reply = None if verbatim_tail else _ensure_compressed_keeps_last_assistant_reply(
+                messages, compressed, session_id=agent.session_id, agent=agent, system_message=system_message,
+            )
+        except Exception as e:
+            logger.warning("Compression candidate not measurable (session=%s)", agent.session_id or "none", exc_info=True)
+            _refuse_unmeasurable_candidate(agent, e, attempt=attempt)
+            _restore_messages_snapshot(messages, messages_before_compression)
+            return messages, _existing_system_prompt(agent, system_message)
         if reinserted_reply is not None:
             logger.info(
                 "Compression: engine folded away the just-delivered assistant reply; reinserted it into the "

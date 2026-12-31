@@ -526,9 +526,13 @@ export function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
   const tools = useToolsetsQuery(owner)
   const key = toolsetsQueryKey(owner)
   const importInputRef = useRef<HTMLInputElement | null>(null)
-  const [setup, setSetup] = useState<ToolsetInfo | null>(null)
+  // Hold the open action's name, not its snapshot: saving or clearing a key
+  // refetches the list, and the sheet must read the fresh row so its header
+  // ("Needs a key" / "Needs keys") updates without closing and reopening.
+  const [setupName, setSetupName] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  useRootAttribute('data-agent-sheet', setup !== null)
+  const setup = setupName ? (tools.data?.find(row => row.name === setupName) ?? null) : null
+  useRootAttribute('data-agent-sheet', setupName !== null)
 
   async function setMany(targets: ToolsetInfo[], enabled: boolean) {
     const names = new Set(targets.map(toolset => toolset.name))
@@ -570,9 +574,9 @@ export function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
         findMore={() => navigate(agentCapabilityHref('toolsets', owner))}
         items={items}
         loading={tools.isPending}
-        onConfigure={item => setSetup(tools.data?.find(row => row.name === item.id) ?? null)}
+        onConfigure={item => setSetupName(item.id)}
         onRetry={() => void tools.refetch()}
-        onSetup={item => setSetup(tools.data?.find(row => row.name === item.id) ?? null)}
+        onSetup={item => setSetupName(item.id)}
         onToggle={async (item, enabled) => {
           const toolset = tools.data?.find(row => row.name === item.id)
 
@@ -631,7 +635,7 @@ export function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
         </RareFieldsNotePage>
       </div>
       {setup && (
-        <Sheet onOpenChange={open => !open && setSetup(null)} open>
+        <Sheet onOpenChange={open => !open && setSetupName(null)} open>
           <SheetContent className="agent-sheet" data-page-surface="" showCloseButton={false}>
             <div className="agent-sheet-toprow">
               <SheetCloseButton aria-label={t.common.close} asDialogClose className="agent-sheet-close" srLabel={t.common.close} />

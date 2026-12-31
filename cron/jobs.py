@@ -2894,12 +2894,11 @@ def get_due_jobs() -> list[dict[str, Any]]:
     """Return all jobs due now. A recurring job more than one period stale (gateway down, or a run
     overran the interval) has its backlog collapsed — next_run_at fast-forwards so nothing
     burst-fires — but still fires ONCE now (via mark_job_run, consuming one ``repeat.times`` run),
-    avoiding the perpetual-defer loop for runs longer than interval + grace.
-
-    This prevents the perpetual-defer loop (#33315) where a job whose runtime exceeds ``interval + grace``
-    would be skipped forever.
+    avoiding the perpetual-defer loop (#33315) for runs longer than interval + grace.
     """
-    with _jobs_lock():
+    from cron.occurrences import shared_ledger_connection
+
+    with _jobs_lock(), shared_ledger_connection():  # one executions.db open per scan (#133883)
         return _get_due_jobs_locked()
 
 

@@ -22,6 +22,7 @@ import { useViewedInterval } from '@/hooks/use-viewed-interval'
 import { useI18n } from '@/i18n'
 import { writeClipboardText } from '@/lib/clipboard'
 import { newGoalDraftId, setGoalCriterionDraft, setGoalEditDraft } from '@/store/goal-editor-drafts'
+import { gatewayFailureText } from '@/store/notifications'
 import {
   runSessionControlAction,
   type SessionControlAction,
@@ -202,7 +203,7 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
         return true
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
-        const failure = ctrl.actionFailed(msg)
+        const failure = gatewayFailureText(err) ?? ctrl.actionFailed(msg)
         onFeedback(failure, null)
 
         return false

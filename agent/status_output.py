@@ -22,7 +22,8 @@ def deliver_kept_startup_notices(agent) -> None:
     """Hand *agent*'s turn the notices a migration kept for the home (a gateway start, a CLI resolution, an
     agent's own start, in any process) when someone sees them: the CLI's print sink or a driver's
     ``notice_callback``. A cron run, subagent, curator, kanban worker or background fork leaves them in the
-    home for the next such turn: claiming them there would drop them."""
+    home for the next such turn: claiming them there would drop them. A turn a whole group or channel reads
+    (``_shared_chat_turn``, set by the messaging gateway) leaves the ones that ask nothing of anyone."""
     from agent.agent_init_plugin_deps import warn_dependency_blocked_plugins
     from agent.side_question_lease import is_unattended_turn
     watched = not (getattr(agent, "suppress_status_output", False) or is_unattended_turn(agent)) and (
@@ -35,7 +36,7 @@ def deliver_kept_startup_notices(agent) -> None:
     from agent.compaction.ui.display import offer_codex_native_compaction
     offer_codex_native_compaction(agent)
     from hermes_cli.left_core_migration import claim_kept_notices
-    for message in claim_kept_notices():
+    for message in claim_kept_notices(shared=getattr(agent, "_shared_chat_turn", False)):
         agent._emit_startup_warning(message)
 
 

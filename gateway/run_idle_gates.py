@@ -98,6 +98,34 @@ def watched_heartbeat_ids(profile_home: Path) -> Optional[set[str]]:
     return ids
 
 
+def watched_loop_ids(profile_home: Path) -> set[str]:
+    """Sessions in *profile_home* whose loop will run again, for a client's sidebar poll: a store unchanged since
+    it held none is not read. A store that cannot be read names none, and is read again by the next call.
+
+    An active row is not enough. Quitting the classic CLI ends the chat and leaves its route-less loop active but
+    dormant for good (``_orphaned_loop_source`` never fires it), so that one counts only while its chat is open."""
+    from hermes_cli.loops import store_active_loops
+    from persistence.core.identity import SessionId
+
+    ids: set[str] = set()
+
+    def read() -> bool:
+        db = _profile_session_db_probe(profile_home)
+        if db is None:
+            return True
+        try:
+            ids.update(sid for sid, state in store_active_loops(db)
+                       if (state.route.get("platform") and state.route.get("chat_id"))
+                       or ((row := db.sessions.get(SessionId(sid))) is not None and row.ended_at is None))
+        except Exception:
+            logger.debug("loop id probe failed for %s", profile_home, exc_info=True)
+            return True
+        return bool(ids)
+
+    _watched_stores.has_work(("loop-ids", str(profile_home)), store_files(profile_home), read)
+    return ids
+
+
 async def scopes_with_work(runner: object, scopes: list, gate: Callable[[Path], bool]) -> list:
     """The ``(profile name, home)`` scopes a watcher tick must enter: the root poll (home None) always, a served
     profile when *gate* finds work in its store. One executor hop for the whole tick, and a store unchanged since

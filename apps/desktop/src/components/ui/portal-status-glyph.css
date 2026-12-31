@@ -27,8 +27,20 @@
   height: 100%;
 }
 
-.portal-indicator-done {
+.portal-indicator-done,
+.portal-indicator-loop {
   color: var(--portal-status-online);
+}
+
+/* Two arrows need a little more room than the ring glyphs to read as arrows. */
+.portal-indicator-loop {
+  width: 0.8125rem;
+  height: 0.8125rem;
+}
+
+/* A chat with an unread reply keeps its unread dot, inside the loop's arrows. */
+.portal-indicator-loop-unread {
+  fill: var(--portal-text-primary);
 }
 
 .portal-indicator-error {

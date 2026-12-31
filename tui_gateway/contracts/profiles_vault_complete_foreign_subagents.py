@@ -778,6 +778,7 @@ class SubagentRosterEntry(Result):
     subagents: int = 0
     background: int = 0
     tasks: list[SubagentRosterTask] = Field(default_factory=list)
+    loop: bool | None = None  # true: an active /loop, whether or not a run is in progress; absent otherwise
 
 
 class SubagentRosterResult(Result):
@@ -785,7 +786,8 @@ class SubagentRosterResult(Result):
 
 
 method("subagent.roster", params=ProfileParams, result=SubagentRosterResult,
-       doc="Per-conversation counts of live delegated children and running background processes, limited to "
+       doc="Per-conversation counts of live delegated children and running background processes, plus the "
+           "conversations with an active /loop, limited to "
            "conversations stored in the named profile (launch profile when omitted). Needs no attached session.")
 
 

@@ -16,7 +16,7 @@ import { $subagentsBySession, type SubagentStatus } from './subagents'
 // never wipes another's rows. Each bucket carries the time its read was SENT,
 // so an event-fed entry is authoritative only when it is newer than that read.
 
-export type LiveWorkKind = 'background' | 'subagents'
+export type LiveWorkKind = 'background' | 'loop' | 'subagents'
 
 export interface RosterSubagentTask {
   goal: string
@@ -27,6 +27,8 @@ export interface RosterSubagentTask {
 
 export interface LiveWorkCounts {
   background: number
+  /** 1 while the conversation has an active /loop. A schedule, not running work: `bucketHasWork` ignores it. */
+  loop?: number
   subagents: number
   tasks?: readonly RosterSubagentTask[]
 }
@@ -140,6 +142,7 @@ function sameRosterSessions(a: Record<string, LiveWorkCounts>, b: Record<string,
     return (
       prev !== undefined &&
       prev.background === next.background &&
+      prev.loop === next.loop &&
       prev.subagents === next.subagents &&
       sameRosterTasks(prev.tasks, next.tasks)
     )
@@ -240,6 +243,7 @@ export function setLiveWorkRosterSource(
 
     bucket[sid] = {
       background: Number(row.background) || 0,
+      ...(row.loop === true ? { loop: 1 } : {}),
       subagents: Number(row.subagents) || 0,
       ...(tasks !== undefined ? { tasks } : {})
     }
@@ -338,7 +342,9 @@ export function rosterLiveEntries(
     const byConversation = new Map<string, RosterLiveEntry>()
 
     for (const [storedId, counts] of Object.entries(bucket)) {
-      if (counts[kind] <= 0) {
+      const count = counts[kind] ?? 0
+
+      if (count <= 0) {
         continue
       }
 
@@ -359,7 +365,7 @@ export function rosterLiveEntries(
 
         addConversationEntry(byConversation, {
           aliases,
-          count: counts[kind],
+          count,
           tasks: kind === 'subagents' ? (counts.tasks ?? []) : []
         })
 
@@ -368,7 +374,7 @@ export function rosterLiveEntries(
 
       addConversationEntry(byConversation, {
         aliases,
-        count: counts[kind],
+        count,
         tasks: kind === 'subagents' && totalSources <= 1 ? (counts.tasks ?? []) : []
       })
     }

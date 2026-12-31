@@ -273,3 +273,32 @@ def test_child_task_labels_never_cross_profiles_even_with_colliding_session_ids(
         assert sessions["bot2-conv"]["tasks"] == [
             {"subagent_id": "c-bot2-ov", "goal": "BOT2_OVERRIDE_TASK", "status": "running", "started_at": 30.0},
         ], label
+
+
+def test_a_chat_waiting_on_its_loop_is_listed_by_its_own_profile_only(two_profiles, opened):
+    """Desktop marks these rows, so a loop nothing will fire again must not be listed: a classic CLI that quit
+    ends its chat and leaves the route-less loop active, while a routed loop fires in an ended chat too."""
+    from hermes_cli.loops import LoopState
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
+    from tui_gateway import server
+    route = {"platform": "local", "chat_id": "c"}
+    with open_persistence(profile_scope(home=server._hermes_home / "profiles" / "bot2")) as db:
+        for sid, state, ended in (
+            ("cli-open", LoopState(prompt="p"), False), ("cli-quit", LoopState(prompt="p"), True),
+            ("routed", LoopState(prompt="p", route=route), True),
+            ("paused", LoopState(prompt="p", status="paused", route=route), False),
+        ):
+            seed_session(db, sid, "cli")
+            db.state_meta.set(f"loop:{sid}", state.to_json())
+            if ended:
+                db.sessions.end(sid, "cli_close")
+
+    def loops(profile=None):
+        resp = server.handle_request({"jsonrpc": "2.0", "id": 1, "method": "subagent.roster",
+                                      "params": {"profile": profile} if profile else {}})
+        assert not any(e["subagents"] or e["background"] for e in resp["result"]["sessions"])
+        return {e["session_id"] for e in resp["result"]["sessions"] if e["loop"]}
+
+    assert loops("bot2") == {"cli-open", "routed"}
+    assert loops() == set()

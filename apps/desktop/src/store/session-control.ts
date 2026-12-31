@@ -149,6 +149,8 @@ const DISPATCH_TYPES = new Set<SessionControlDispatch['type']>(['exec', 'send'])
 const ERROR_LIMIT = 240
 
 const versions = new Map<string, number>()
+/** When this window first held each snapshot, on its own clock (`updated_at` is the gateway's). */
+const heardAt = new WeakMap<SessionControlSnapshot, number>()
 const eventVersions = new Map<string, number>()
 
 export const $sessionControlBySession = atom<Record<string, SessionControlEntry>>({})
@@ -470,7 +472,10 @@ export function parseSessionControlSnapshot(value: unknown): SessionControlSnaps
     return null
   }
 
-  return { goal, heartbeat, loop, revision: value.revision, updated_at: value.updated_at }
+  const snapshot = { goal, heartbeat, loop, revision: value.revision, updated_at: value.updated_at }
+  heardAt.set(snapshot, Date.now())
+
+  return snapshot
 }
 
 function parseSessionControlDispatch(value: unknown): SessionControlDispatch | null {
@@ -496,6 +501,9 @@ function parseSessionControlDispatch(value: unknown): SessionControlDispatch | n
     type: value.type as SessionControlDispatch['type']
   }
 }
+
+/** When `snapshot` arrived; a snapshot no read or event delivered never outranks another source. */
+export const sessionControlHeardAt = (snapshot: SessionControlSnapshot): number => heardAt.get(snapshot) ?? -Infinity
 
 function emptyEntry(): SessionControlEntry {
   return { capability: 'unknown', error: null, loading: false, pendingAction: null, snapshot: null }

@@ -4418,7 +4418,7 @@
     },
     {
       "name": "subagent.roster",
-      "summary": "Per-conversation counts of live delegated children and running background processes, limited to conversations stored in the named profile (launch profile when omitted). Needs no attached session.",
+      "summary": "Per-conversation counts of live delegated children and running background processes, plus the conversations with an active /loop, limited to conversations stored in the named profile (launch profile when omitted). Needs no attached session.",
       "params": [
         {
           "name": "params",
@@ -52449,6 +52449,18 @@
             },
             "title": "Tasks",
             "type": "array"
+          },
+          "loop": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Loop"
           }
         },
         "required": [

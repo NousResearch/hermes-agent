@@ -88,6 +88,8 @@ def build_stock_compressor(
         min_tail_user_messages=cs.min_tail_users,
         tail_mode=cs.tail_mode, custom_providers=custom_providers,
     )
+    # Policy URL (``agent/compaction`` reads it): the Bedrock wire identity behind a BEDROCK_BASE_URL relay.
+    compressor._anthropic_base_url = getattr(agent, "_anthropic_base_url", "") or ""
     compressor.bind_tool_names(callable_tool_names_reader(agent))
     return compressor
 

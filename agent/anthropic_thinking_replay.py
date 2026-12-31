@@ -48,10 +48,11 @@ def _fingerprint(block: Any) -> str | None:
 def tracks_rejected_thinking(agent: Any) -> bool:
     """Signed-replay routes only (Anthropic and its cloud platforms, MiniMax): Kimi, DeepSeek and
     third-party routes keep their own replay contract and the one-request ``reasoning_details`` repair."""
+    from agent.anthropic_endpoints import anthropic_policy_base_url
     from agent.anthropic_thinking_policy import SIGNED_REPLAY_ROUTES, anthropic_thinking_route
 
     return getattr(agent, "api_mode", None) == "anthropic_messages" and anthropic_thinking_route(
-        getattr(agent, "base_url", None), getattr(agent, "model", None)
+        anthropic_policy_base_url(agent), getattr(agent, "model", None)
     ) in SIGNED_REPLAY_ROUTES
 
 

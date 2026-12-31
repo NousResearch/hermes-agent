@@ -8,11 +8,22 @@ predicates live together here as pure functions (no I/O, SDK or credentials) tha
 cycle.
 """
 
+from typing import Any
 from urllib.parse import urlparse
 
 from utils import base_url_host_matches, base_url_hostname
 
 _MINIMAX_ANTHROPIC_PREFIXES = ("https://api.minimax.io/anthropic", "https://api.minimaxi.com/anthropic")
+
+
+def anthropic_policy_base_url(owner: Any) -> str:
+    """The URL the Anthropic wire's policy judges *owner* by: the Bedrock wire's canonical runtime URL
+    (``_anthropic_base_url``) on a bedrock route, else its active ``base_url``. A ``BEDROCK_BASE_URL``
+    relay changes the destination, never the wire identity."""
+    policy = getattr(owner, "_anthropic_base_url", None)
+    if policy and str(getattr(owner, "provider", "") or "").strip().lower() == "bedrock":
+        return str(policy)
+    return str(getattr(owner, "base_url", None) or "")
 
 
 def _normalize_base_url_text(base_url) -> str:

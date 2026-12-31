@@ -116,6 +116,7 @@ _CREDENTIAL_NAMES = frozenset({
     "XAI_BASE_URL",
     "AI_GATEWAY_BASE_URL",
     "ANTHROPIC_BASE_URL",
+    "BEDROCK_BASE_URL",
 })
 
 

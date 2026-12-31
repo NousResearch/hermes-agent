@@ -155,3 +155,20 @@ def test_agent_close_closes_cached_request_client():
 
         # Idempotent: a second teardown must not error or double-act.
         agent._close_cached_request_anthropic_client(reason="agent_close")
+
+
+def test_bedrock_client_key_includes_the_resolved_endpoint(monkeypatch):
+    """Changing ``BEDROCK_BASE_URL`` (or the SDK-native ``ANTHROPIC_BEDROCK_BASE_URL``) must rebuild the
+    per-request AnthropicBedrock client instead of reusing one pinned to the old endpoint (#179819)."""
+    for var in ("ANTHROPIC_BEDROCK_BASE_URL", "BEDROCK_BASE_URL"):
+        monkeypatch.delenv(var, raising=False)
+    agent = AIAgent.__new__(AIAgent)
+    agent.provider, agent.model, agent._bedrock_region = "bedrock", "global.anthropic.claude-sonnet-4-6", "us-east-1"
+
+    regional = agent._request_anthropic_client_key()
+    monkeypatch.setenv("BEDROCK_BASE_URL", "http://127.0.0.1:18744/bedrock/api")
+    override = agent._request_anthropic_client_key()
+    monkeypatch.setenv("ANTHROPIC_BEDROCK_BASE_URL", "http://127.0.0.1:18796/sdk-native")
+    sdk_override = agent._request_anthropic_client_key()
+
+    assert len({regional, override, sdk_override}) == 3

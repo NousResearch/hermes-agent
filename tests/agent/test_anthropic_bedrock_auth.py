@@ -127,3 +127,36 @@ def test_multiplex_profiles_sign_converse_with_their_own_credential(tmp_path, mo
         assert authorization("keys").startswith("AWS4-HMAC-SHA256 Credential=AKIAPROFILEK/")
     finally:
         bedrock_adapter.reset_client_cache()
+
+
+def test_bedrock_base_url_override_sets_the_anthropic_bedrock_endpoint(monkeypatch):
+    """The documented ``BEDROCK_BASE_URL`` must reach the AnthropicBedrock client, not just the
+    resolved runtime metadata (#179819)."""
+    monkeypatch.delenv("ANTHROPIC_BEDROCK_BASE_URL", raising=False)
+    monkeypatch.setenv("BEDROCK_BASE_URL", "http://127.0.0.1:18744/bedrock/api/")
+
+    with anthropic_adapter.build_anthropic_bedrock_client("us-east-1") as client:
+        assert str(client.base_url).rstrip("/") == "http://127.0.0.1:18744/bedrock/api"
+
+
+def test_anthropic_bedrock_base_url_env_keeps_precedence(monkeypatch):
+    """``ANTHROPIC_BEDROCK_BASE_URL`` is the SDK-native override; ``BEDROCK_BASE_URL`` never pre-empts it."""
+    monkeypatch.setenv("ANTHROPIC_BEDROCK_BASE_URL", "http://127.0.0.1:18745/sdk-native")
+    monkeypatch.setenv("BEDROCK_BASE_URL", "http://127.0.0.1:18744/bedrock/api")
+
+    with anthropic_adapter.build_anthropic_bedrock_client("us-east-1") as client:
+        assert str(client.base_url).rstrip("/") == "http://127.0.0.1:18745/sdk-native"
+
+
+def test_explicit_region_skips_a_mismatched_aws_bedrock_base_url(monkeypatch):
+    """``build_anthropic_bedrock_client("us-east-1")`` must not route to a us-west-2 AWS override while
+    signing us-east-1; same-region hosts and relays still apply, ANTHROPIC_BEDROCK_BASE_URL first."""
+    monkeypatch.delenv("ANTHROPIC_BEDROCK_BASE_URL", raising=False)
+    for override, expected in (
+        ("https://bedrock-runtime.us-west-2.amazonaws.com/", "https://bedrock-runtime.us-east-1.amazonaws.com"),
+        ("https://bedrock-runtime.us-east-1.amazonaws.com/", "https://bedrock-runtime.us-east-1.amazonaws.com"),
+        ("http://127.0.0.1:18744/bedrock/api/", "http://127.0.0.1:18744/bedrock/api"),
+    ):
+        monkeypatch.setenv("BEDROCK_BASE_URL", override)
+        with anthropic_adapter.build_anthropic_bedrock_client("us-east-1") as client:
+            assert str(client.base_url).rstrip("/") == expected

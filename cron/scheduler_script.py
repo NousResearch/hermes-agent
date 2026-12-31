@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 from cron.env_settings import cron_env_setting
-from cron.jobs import _ensure_cron_dir
+from cron.jobs import _ensure_cron_dir, get_cron_store_id
 from pathlib import Path
 from typing import Any, Callable, Optional, TYPE_CHECKING
 
@@ -458,6 +458,7 @@ def _script_argv(
 def _run_job_script(
     script_path: str, workdir: Optional[str] = None,
     cancel_event: Optional[_CancelEventLike] = None, interpreter: Optional[str] = None,
+    job_id: Optional[str] = None,
 ) -> tuple[bool, str]:
     """Execute a cron job's script and return ``(success, output)``; on failure *output* is the
     error message for the LLM to report. Env goes through ``build_subprocess_env`` (SECURITY.md
@@ -513,6 +514,13 @@ def _run_job_script(
         # Tells a `hermes kanban` command in the script that no person ran it. Not HERMES_CRON_SESSION: that
         # would also put `hermes chat -q` in a script under approvals.cron_mode.
         env["HERMES_CRON_SCRIPT"] = "1"
+        # Lets `hermes cron doctor` inside the script leave its own job out (#133135). Dropped first: a
+        # scheduler that another job's script started inherits that job's pair.
+        env.pop("HERMES_CRON_JOB_ID", None)
+        env.pop("HERMES_CRON_JOB_STORE", None)
+        if job_id:
+            env["HERMES_CRON_JOB_ID"] = job_id
+            env["HERMES_CRON_JOB_STORE"] = get_cron_store_id()
         # Subprocess cwd only (default: scripts-dir parent). NEVER os.chdir() the process.
         # Use the job's workdir as the subprocess cwd when configured, otherwise default to the scripts-dir
         # parent (back-compat). NEVER mutate the Python process cwd — that would leak into concurrent
@@ -593,7 +601,7 @@ def _run_job_script_with_claim_heartbeat(
     dispatched job, never re-read, so a stale runner cannot extend a replacement owner's claim."""
     def run() -> tuple[bool, str]:
         return _run_job_script(script_path, workdir=workdir, cancel_event=cancel_event,
-                               interpreter=job.get("interpreter"))
+                               interpreter=job.get("interpreter"), job_id=str(job.get("id") or ""))
 
     schedule = job.get("schedule")
     claim = job.get("run_claim")

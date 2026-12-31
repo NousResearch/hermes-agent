@@ -207,6 +207,11 @@ def get_cron_output_dir() -> Path:
     return _current_cron_store().output_dir
 
 
+def get_cron_store_id() -> str:
+    """Name the active cron store. A job id is only unique within one: a profile import keeps the ids."""
+    return str(_current_cron_store().cron_dir.resolve())
+
+
 # Fallback stale-recovery window for a one-shot's running-claim when HERMES_CRON_TIMEOUT=0
 # (unlimited, no bound to derive from); also the floor so a tiny timeout can't expire a claim
 # mid-run.

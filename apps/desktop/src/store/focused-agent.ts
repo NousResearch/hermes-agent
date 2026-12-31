@@ -46,7 +46,7 @@ export interface FocusedAgentOwner {
 }
 
 /** The machine the window talks to; '' for a remote one without a name. */
-export const windowConnectionId = (connection: ReturnType<typeof $connection.get>): string =>
+const windowConnectionId = (connection: ReturnType<typeof $connection.get>): string =>
   String(connection?.connectionId || (connection?.mode === 'local' ? 'local' : '')).trim()
 
 interface ChatClaim {

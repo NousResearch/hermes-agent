@@ -7,8 +7,8 @@ description: "Run any LLM call from inside a plugin via ctx.llm — chat or stru
 # Plugin LLM Access
 
 :::caution[Legacy native API]
-`ctx.llm` is deprecated for new Python plugins. Use `services.llm` ([`LlmService`](./plugins/sdk/services.md#llm-service)); start with the [Python SDK guide](./plugins/sdk-guide.md).
-Existing plugins keep loading, and this page documents their API. `ctx.side_question` and `ctx.fork_session` have no SDK equivalent; a plugin that needs them stays on this API.
+`ctx.llm` is deprecated for Python plugins. Use `services.llm` ([`LlmService`](./plugins/sdk/services.md#llm-service)); start with the [Python SDK guide](./plugins/sdk-guide.md).
+Starting January 31, 2027, plugin catalog CI rejects Python plugins that still use it. [Migrate now](./plugins/sdk-guide.md#migrate-a-native-plugin). `ctx.side_question` and `ctx.fork_session` have no SDK equivalent yet; if your plugin needs them, [ask for a seam now](./plugins/sdk-guide.md#outside-the-current-sdk).
 :::
 
 `ctx.llm` is the supported way for a plugin to make an LLM call.

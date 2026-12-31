@@ -16,12 +16,14 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Textarea } from '@/components/ui/textarea'
 import type { DelegationModelRoute, ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { findCatalogProvider, persistentReasoningOffered } from '@/lib/model-options'
+import { persistentReasoningOffered } from '@/lib/model-options'
 import { offeredEfforts } from '@/lib/reasoning-effort'
 
-import { displayProviders, useOwnerCatalog } from '../delegation-model-provider-field'
+import { useOwnerCatalog } from '../delegation-model-provider-field'
 import { ModelSelect } from '../model-select'
+import { providerSelectOptions, resolveCatalogProvider } from '../provider-identity'
 
+import { RouteFallbacks } from './route-fallbacks'
 import {
   draftFromRoute,
   emptyRouteDraft,
@@ -58,14 +60,18 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
   const [touched, setTouched] = useState<Partial<Record<RouteField, boolean>>>({})
   const [busy, setBusy] = useState(false)
   const errors = validateRouteDraft(draft, taken, Boolean(route?.base_url))
-  const selected = findCatalogProvider(providers, draft.provider)
+
+  const resolveProvider = (provider: string) =>
+    resolveCatalogProvider(providers, provider, provider === (route?.provider ?? '') ? route?.base_url : undefined)
+
+  const selected = resolveProvider(draft.provider)
 
   // Offered only when the installed backend runs it (an older plugin would ignore the key) and this account's
   // Codex catalog lists Daybreak for the model (the main model menu's gate).
   const daybreakSupported = routeKeys.includes('daybreak')
 
   const daybreakFor = (provider: string, model: string) =>
-    daybreakSupported && findCatalogProvider(providers, provider)?.capabilities?.[model]?.daybreak === true
+    daybreakSupported && resolveProvider(provider)?.capabilities?.[model]?.daybreak === true
 
   const daybreakOffered = daybreakFor(draft.provider, draft.model)
 
@@ -86,7 +92,7 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
     (submitted || touched[field]) && errors[field] ? r.errors[errors[field]] : null
 
   const forRoute = (current: ModelRouteDraft, provider: string, model: string) => {
-    const capabilities = findCatalogProvider(providers, provider)?.capabilities
+    const capabilities = resolveProvider(provider)?.capabilities
     const resetEffort = current.reasoning_effort === 'persistent' && !persistentReasoningOffered(capabilities, model)
 
     return {
@@ -99,7 +105,7 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
   }
 
   const chooseProvider = (slug: string) => {
-    const models = findCatalogProvider(providers, slug)?.models ?? []
+    const models = resolveProvider(slug)?.models ?? []
 
     // Never carry a model id (or a Daybreak opt-in) over to a provider that does not list it.
     setDraft(current => {
@@ -141,7 +147,16 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
 
   return (
     <Dialog onOpenChange={open => !open && !busy && onClose()} open>
-      <DialogContent className="max-w-lg" data-slot="delegation-route-dialog">
+      <DialogContent
+        className="max-w-lg"
+        data-slot="delegation-route-dialog"
+        onEscapeKeyDown={event => {
+          // Escape in a "Custom model…" input only leaves that input; the dialog and its draft stay.
+          if (event.target instanceof Element && event.target.closest('[data-custom-model-input]')) {
+            event.preventDefault()
+          }
+        }}
+      >
         <DialogHeader>
           <DialogTitle>{route ? r.dialogEdit : r.dialogNew}</DialogTitle>
           <DialogDescription>{r.dialogDesc}</DialogDescription>
@@ -188,7 +203,7 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
                   <SelectValue placeholder={r.providerPlaceholder} />
                 </SelectTrigger>
                 <SelectContent>
-                  {displayProviders(providers, draft.provider).map(provider => (
+                  {providerSelectOptions(providers, draft.provider, selected).map(provider => (
                     <SelectItem key={provider.slug} value={provider.slug}>
                       {provider.name}
                     </SelectItem>
@@ -211,6 +226,7 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
                   onValueChange={chooseModel}
                   provider={selected}
                   providerSlug={draft.provider}
+                  resolvedSlug={selected?.slug}
                   value={modelChoice.baseId}
                 />
               </div>
@@ -266,6 +282,13 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
               onChange: on => setDraft(current => ({ ...current, daybreak: on }))
             }}
             onChooseModel={chooseModel}
+          />
+
+          <RouteFallbacks
+            error={submitted && errors.fallbacks ? r.errors[errors.fallbacks] : null}
+            onChange={patch => setDraft(current => ({ ...current, ...patch }))}
+            scope={scope}
+            value={draft.fallbacks ?? route?.fallback_providers}
           />
 
           <DialogFooter>

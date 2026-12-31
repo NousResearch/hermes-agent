@@ -41,6 +41,8 @@ export interface CatalogEntry {
   imageUrl: string | null
   screenshots?: string[]
   addedAt?: string
+  /** Where an installed skill lives on its machine. */
+  folder?: string
   /** Installed skill the user locked against agent edits. */
   locked?: boolean
   /** Installed skill's use count (skills only). */

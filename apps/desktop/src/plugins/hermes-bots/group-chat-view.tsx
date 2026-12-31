@@ -125,7 +125,13 @@ import { groupReplyMentionTag, sendToGroupChat, stopGroupThread } from './group-
 import { clearGroupClarify, renameGroupClarify } from './group-turns'
 import { botsText, useBots } from './i18n'
 import { displayName, slugifyProfileName } from './labels'
-import { botRosterMeta, groupTranscriptSpeaker, groupTranscriptSpeakerMeta, setBotsWorkspaceOwner } from './routing'
+import {
+  botRosterMeta,
+  groupMessageOwner,
+  groupTranscriptSpeaker,
+  groupTranscriptSpeakerMeta,
+  setBotsWorkspaceOwner
+} from './routing'
 import { bumpBotOpenGeneration, ID } from './shared'
 import type { Attachment, BotMeta, GroupChat, GroupMember, GroupMessage, RosterRow } from './types'
 
@@ -244,11 +250,14 @@ export async function disbandGroupChat(group: string, members: RosterRow[]) {
   // ui_meta (the write-fence in mergeServerMeta keeps it from resurrecting
   // the membership, but a fresh snapshot is what makes every surface agree).
   if (typeof queryClient !== 'undefined' && queryClient?.invalidateQueries) {
-    queryClient.invalidateQueries({
+    void queryClient.invalidateQueries({
       queryKey: ROSTER_KEY
     })
   }
 }
+
+/** Old names of the renames running here: `renameGroupChat` moves their tab itself, once memberships moved. */
+const renamingHere = new Set<string>()
 
 /** Rename a group chat. The group's NAME is its identity everywhere — the
  *  room-map key, each local member's ui_meta membership list, and derived
@@ -307,6 +316,8 @@ export async function renameGroupChat(oldName: string, newName: string, members:
     all[next] = room
   }
 
+  renamingHere.add(oldName)
+
   $groupChats.set(all)
 
   const needs: Record<string, boolean> = {
@@ -361,10 +372,12 @@ export async function renameGroupChat(oldName: string, newName: string, members:
     openGroupChat(next, 'name')
   }
 
+  renamingHere.delete(oldName)
+
   // Same convergence as disband: drop the pre-rename roster snapshot so the
   // old name can't linger anywhere the fence doesn't cover.
   if (typeof queryClient !== 'undefined' && queryClient?.invalidateQueries) {
-    queryClient.invalidateQueries({
+    void queryClient.invalidateQueries({
       queryKey: ROSTER_KEY
     })
   }
@@ -841,7 +854,7 @@ function DesktopGroupChatWorkspace(props: GroupChatWorkspaceProps) {
   return <LegacyGroupChatWorkspace {...props} />
 }
 
-function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: GroupChatWorkspaceProps) {
+function LegacyGroupChatWorkspace({ group, members, onBack, paneId, visible = true }: GroupChatWorkspaceProps) {
   const { locale } = useI18n()
   const b = useBots()
   const allMeta: Record<string, BotMeta> = useValue($botMeta)
@@ -1542,6 +1555,7 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
         avatar={isUser ? undefined : speakerFace(entry.from.name, meta)}
         isUser={isUser}
         key={entryKey}
+        text={entry.text}
         timestampMs={entry.at}
       >
           <div
@@ -1551,7 +1565,12 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
           data-slot="group-chat-message-content"
         >
           {MessageTextContent ? (
-            <MessageTextContent decorateText={mentionText} media={!member?.remoteSource} text={entry.text} />
+            <MessageTextContent
+              decorateText={mentionText}
+              media={!member?.remoteSource}
+              owner={groupMessageOwner(entry, members, liveRoster)}
+              text={entry.text}
+            />
           ) : Streamdown ? (
             <Streamdown components={mentionComponents}>{entry.text}</Streamdown>
           ) : (
@@ -1659,7 +1678,7 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
       data-preview-annotate-composer-key={composerKey}
       data-preview-annotate-destination="group"
       data-preview-annotate-group={group}
-      data-preview-annotate-owner-key={groupWorkspaceOwnerKey(group)} data-room-surface=""
+      data-preview-annotate-owner-key={groupWorkspaceOwnerKey(group)} data-preview-annotate-pane={paneId} data-room-surface=""
       onDragLeave={event => {
         // Only clear when leaving the room container itself, not when the
         // cursor moves between its children. React types relatedTarget as a
@@ -1790,6 +1809,23 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
   )
 }
 
+/** A room kept on this Desktop is keyed by its name. Renamed in another window or on another machine, its
+ *  record moves away from under the open tab, which then follows as after a rename here. */
+function useFollowRename(group: string, roomId: null | string | undefined, visible: boolean) {
+  const rooms: Record<string, GroupChatRoom> = useValue($groupChats)
+
+  useEffect(() => {
+    if (!roomId || rooms[group] || !visible || renamingHere.has(group)) {return}
+
+    const next = Object.keys(rooms).find(name => rooms[name].roomId === roomId && !rooms[name].tombstone)
+
+    if (next && !gatewayGroupEngine(rooms[next]).engine) {
+      closeGroupChatMainTab(group)
+      openGroupChat(next, 'name')
+    }
+  }, [group, roomId, rooms, visible])
+}
+
 /** Main-window wrapper: seats the member roster reactively (live roster +
  *  bot meta + the room's stored cross-connection descriptors) so the room
  *  keeps working as members change while the tab is open. Also subscribes to
@@ -1799,9 +1835,10 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
 interface GroupChatMainViewProps {
   group: string
   origin: CanonicalGroupOrigin
+  roomId?: null | string
 }
 
-function GroupChatMainView({ group, origin }: GroupChatMainViewProps) {
+function GroupChatMainView({ group, origin, roomId }: GroupChatMainViewProps) {
   const allMeta = useValue($botMeta)
   // Subscribe: membership changes ride bot meta AND the room record.
   useValue($groupChats)
@@ -1818,6 +1855,7 @@ function GroupChatMainView({ group, origin }: GroupChatMainViewProps) {
   )
 
   const visible = useValue($visible)
+  useFollowRename(group, roomId, visible)
 
   return (
     <GroupChatWorkspace group={group} inMainTab members={members} onBack={() => closeGroupChatMainTab(group)} origin={origin} paneId={paneId} visible={visible} />
@@ -1855,13 +1893,14 @@ export function openGroupChat(group: string, origin: CanonicalGroupOrigin): void
     try {
       const route = { connectionId: host.state.connectionId.get() ?? '', profile: host.state.gatewayProfile.get() }
       const title = canonicalGroupBindingFor($canonicalGroupBindings.get(), route, group, origin)?.roomName || group
+      const roomId = $groupChats.get()[group]?.roomId
 
       const close = host.openWorkspace(`${ID}:group:${slugifyProfileName(group)}`, {
         approvalScope: 'per-profile',
         conversation: true,
         title,
         minWidth: '24rem',
-        render: () => <GroupChatMainView group={group} origin={origin} />,
+        render: () => <GroupChatMainView group={group} origin={origin} roomId={roomId} />,
         onClose: () => {
           dropGroupMainTab(group)
 

@@ -94,7 +94,9 @@ def _replay(tmp_path, *, pick=None, unnamed=False):
 
 
 def test_a_chat_started_with_no_provider_takes_the_connected_one_once_and_keeps_it(tmp_path):
-    assert _replay(tmp_path) == (["first"] * 3, [])
+    asked, elsewhere = _replay(tmp_path)
+    # The two quick messages may be answered in one request.
+    assert (set(asked), len(asked) in {2, 3}, elsewhere) == ({"first"}, True, [])
 
 
 def test_a_model_picked_in_that_chat_holds_after_the_default_changes(tmp_path):
@@ -104,4 +106,4 @@ def test_a_model_picked_in_that_chat_holds_after_the_default_changes(tmp_path):
 
 def test_a_chat_served_by_an_endpoint_with_no_model_name_stays_there(tmp_path):
     asked, elsewhere = _replay(tmp_path, unnamed=True)
-    assert (len(asked), elsewhere) == (4, [])
+    assert (len(asked) in {3, 4}, elsewhere) == (True, [])

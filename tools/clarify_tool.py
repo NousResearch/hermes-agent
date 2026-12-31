@@ -198,7 +198,13 @@ CLARIFY_SCHEMA = {
                 "items": {
                     "type": "object",
                     "properties": {
-                        "question": {"type": "string"},
+                        "question": {
+                            "type": "string",
+                            "description": (
+                                "Self-contained: briefly state any findings or plan the user needs to answer. "
+                                "Never refer to text above: they may not see it."
+                            ),
+                        },
                         "choices": {
                             "type": "array",
                             "items": {"type": "string"},  # no maxLength: llama.cpp's grammar converter rejects >=2000 (#131278); the limit is enforced above

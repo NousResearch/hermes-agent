@@ -13,7 +13,7 @@ The invariants live here so every test file asserts the SAME properties:
   the request carries; the rest is only the in-flight turn (persisted == sent).
 * ``assert_db_recoverable``       — no user message is lost: each is live (``active=1``) or archived
   as summarized history (``compacted=1``); a superseded duplicate (``active=0, compacted=0``) always
-  has an identical live/archived copy.
+  has a live/archived copy of its own words, and a summary merged into it always has a live successor.
 * ``assert_db_matches_history``   — the live rows in replay order equal the in-memory history the host keeps.
 """
 
@@ -31,6 +31,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+from session_rules.turns import (
+    SUMMARY_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER, _MERGED_SUMMARY_DELIMITER, _SUMMARY_END_MARKER,
+)
 from tests.fakes.fake_llm_provider import MODEL_ID, Error, FakeLLMServer, Hang, Text, ToolCall
 import itertools
 
@@ -328,7 +331,7 @@ def db_rows(db_path: Path, session_id: str) -> list[dict[str, Any]]:
     try:
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
-            "SELECT id, role, content, tool_call_id, tool_calls, active, compacted FROM messages "
+            "SELECT id, role, content, tool_call_id, tool_calls, active, compacted, _compressed_summary FROM messages "
             "WHERE session_id = ? ORDER BY id", (session_id,)).fetchall()
         out = []
         for r in rows:
@@ -454,6 +457,20 @@ def assert_persisted_prefix(snapshot: list[tuple], body: dict[str, Any], turn_ma
                     f"{where}: unpersisted tool call {call_id} from an earlier turn in the request")
 
 
+def _split_summary(row: dict[str, Any]) -> tuple[str, str]:
+    """(a stored row's own words, the summary compaction merged into it): the next compaction folds that summary
+    into its own and carries the row on without it, trimmed. The summary is "" when the wrapper holds no body."""
+    text = row["content"] or ""
+    if row["_compressed_summary"] and _MERGED_SUMMARY_DELIMITER in text:
+        own, summary = text.split(_MERGED_SUMMARY_DELIMITER, 1)
+        own, summary = own.strip().removeprefix(_MERGED_PRIOR_CONTEXT_HEADER), summary.split(_SUMMARY_END_MARKER, 1)[0]
+    elif row["_compressed_summary"] and _SUMMARY_END_MARKER in text:
+        summary, own = text.split(_SUMMARY_END_MARKER, 1)
+    else:
+        own, summary = text, ""
+    return own.strip(), summary.strip().removeprefix(SUMMARY_PREFIX).strip()
+
+
 def assert_db_recoverable(rows: list[dict[str, Any]], sent_markers: Iterable[str], where: str) -> None:
     live_or_archived = [r for r in rows if r["active"] or r["compacted"]]
     marks_kept: set[str] = set()
@@ -462,22 +479,28 @@ def assert_db_recoverable(rows: list[dict[str, Any]], sent_markers: Iterable[str
             marks_kept.update(MARKER_RE.findall(r["content"] or ""))
     lost = [m for m in sent_markers if m not in marks_kept]
     assert not lost, f"{where}: user message(s) {lost} are neither live nor archived in state.db (data loss)"
-    # A carried row may be re-inserted with the summary merged into its content, so the live copy only
-    # has to contain the original bytes (same role, same tool linkage).
+    # A carried row may be re-inserted with the summary merged into its content, so the live copy's own words only
+    # have to contain the original bytes (same role, same tool linkage).
     keep: dict[tuple, list[str]] = {}
     for r in live_or_archived:
-        keep.setdefault(_row_key(r), []).append(r["content"] or "")
+        keep.setdefault(_row_key(r), []).append(_split_summary(r)[0])
+    newest_summary = max((r["id"] for r in rows if r["active"] and _split_summary(r)[1]), default=0)
     # Tool outputs are exempt: pruning old tool results to stubs is a designed, lossy compaction step.
     for r in rows:
+        if not r["active"] and not r["compacted"]:
+            assert not _split_summary(r)[1] or newest_summary > r["id"], (
+                f"{where}: row {r['id']} ({r['role']}) was retired with the summary merged into it, but no live row "
+                "holds a newer summary")
         if not r["active"] and not r["compacted"] and r["role"] in ("user", "assistant"):
             copies = keep.get(_row_key(r), [])
-            if r["role"] == "user" and MARKER_RE.search(r["content"] or ""):
+            words = _split_summary(r)[0]
+            if r["role"] == "user" and MARKER_RE.search(words):
                 # Multimodal user rows are stored as a placeholder by the turn flush but as the full parts
                 # list when carried; identity is the seeded marker.
-                marks = set(MARKER_RE.findall(r["content"]))
+                marks = set(MARKER_RE.findall(words))
                 covered = any(marks <= set(MARKER_RE.findall(c)) for c in copies)
             else:
-                covered = any((r["content"] or "") in c for c in copies)
+                covered = any(words in c for c in copies)
             assert covered, (
                 f"{where}: row {r['id']} ({r['role']}) was retired as a carried duplicate but no live or "
                 f"archived copy exists: {str(r['content'])[:80]!r}; same-linkage copies: "

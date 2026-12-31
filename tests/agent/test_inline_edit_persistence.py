@@ -161,7 +161,7 @@ def test_edit_preview_is_durable_before_emission_and_display_only(
             compacted = copy.deepcopy(conversation)
             tool_index = next(i for i, m in enumerate(compacted) if m["role"] == "tool")
             assert ContextCompressor._demote_tool_result_at(
-                compacted, tool_index, {call_id: (tool_name, json.dumps(args))}, 0,
+                compacted, tool_index, {tool_index: (tool_name, json.dumps(args))}, 0,
             )
             assert compacted[tool_index].get("display_metadata") == row.get("display_metadata")
             db.messages.compact(name, [NewMessage.from_live(m) for m in compacted])

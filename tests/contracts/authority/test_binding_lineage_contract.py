@@ -75,6 +75,21 @@ def test_lineage_owner_and_conversation_ids_follow_the_receipt(backend, scope_a)
     assert store_a.bindings.conversation_ids(SessionId("copied")) == ["copied"]
 
 
+def test_delete_owner_names_the_owner_and_who_its_receipt_names(backend, scope_a):
+    # CONTRACT: ``delete_owner``: the owner a delete answers for with the principal and route its stored receipt names (both None without a readable one); a row a readable receipt's lineage leaves out owns itself.
+    store_a = backend.open(scope_a)
+    epoch, sid, binding = _local(store_a)
+    _reset(store_a, epoch, sid, "seg-2", binding)
+    named = store_a.bindings.delete_owner(SessionId("seg-2"))
+    assert (named.owner, named.principal_id, named.route) == (sid, binding.principal_id, binding.route)
+    store_a.sessions.create(NewSession(session_id=SessionId("plain"), source="cli"))
+    plain = store_a.bindings.delete_owner(SessionId("plain"))
+    assert (plain.owner, plain.principal_id, plain.route) == ("plain", None, None)
+    # A fork carrying the owner's id that a readable receipt's lineage leaves out stays its own.
+    store_a.sessions.create(NewSession(session_id=SessionId("copied"), source="cli", chat_id=sid))
+    assert store_a.bindings.delete_owner(SessionId("copied")).owner == "copied"
+
+
 def test_marks_ids_and_lineages(backend, scope_a):
     # CONTRACT: ``binding_marks`` reads both markers and the lineage owner only when asked and marked; ``local_session_ids`` lists receipt ids; ``list_lineages`` skips a receipt without a list lineage.
     store_a = backend.open(scope_a)
@@ -88,6 +103,28 @@ def test_marks_ids_and_lineages(backend, scope_a):
     _reset(store_a, epoch, sid, "seg-2", binding)
     lineages = store_a.bindings.list_lineages()
     assert [(item.owner, item.lineage) for item in lineages] == [(sid, (sid, "seg-2"))]
+
+
+def test_acp_session_targets_follow_the_receipts_target(backend, scope_a):
+    # CONTRACT: ``acp_session_targets`` names each ACP receipt's CURRENT target: a ``/new`` reset moves the
+    # pair to the child segment, and a receipt of another source never appears. ``end_idle`` with
+    # ``require_current_target`` stamps only the row the receipt still names, so a sweep that read the pair
+    # before a ``/new`` leaves the target it no longer names open (#180415).
+    store_a = backend.open(scope_a)
+    epoch, _sid, _binding = _local(store_a)
+    assert store_a.bindings.acp_session_targets() == []
+    acp = local_session_id("default", PRINCIPAL, "req-acp")
+    store_a.bindings.reserve(epoch=epoch, binding=make_binding(acp, route="route-acp", request_id="req-acp",
+                                                              policy={"source": "acp"}, created_source="acp"), owner=None)
+    assert store_a.bindings.acp_session_targets() == [(SessionId(acp), SessionId(acp))]
+    _reset(store_a, epoch, acp, "seg-acp-2", store_a.bindings.receipt(SessionId(acp)))
+    assert store_a.bindings.acp_session_targets() == [(SessionId(acp), SessionId("seg-acp-2"))]
+    assert store_a.bindings.end_idle(epoch=epoch, session_id=SessionId(acp), target_id=_sid,
+                                     reason="acp_disconnect", require_current_target=True) == 0
+    assert store_a.sessions.get(_sid).end_reason is None
+    assert store_a.bindings.end_idle(epoch=epoch, session_id=SessionId(acp), target_id=SessionId("seg-acp-2"),
+                                     reason="acp_disconnect", require_current_target=True) == 1
+    assert store_a.sessions.get(SessionId("seg-acp-2")).end_reason == "acp_disconnect"
 
 
 def test_validate_lineage_refuses_receipts_the_rows_do_not_support(backend, scope_a):

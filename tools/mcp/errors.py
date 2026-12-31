@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import shlex
+import time
 from pathlib import Path
 from dataclasses import dataclass
 from dataclasses import replace as _dc_replace
@@ -25,8 +26,11 @@ from hermes_platform.resolver.base import Effort
 from hermes_platform.resolver.core import CheckState
 from typing import Any, List, Optional
 from urllib.parse import urlparse
+from agent.retry_utils import parse_retry_after_seconds
 from tools.mcp.call_failures import _TOOL_CALL_REJECTIONS, _http_rejection_detail, _unwrap_exception_group
+from tools.mcp.missing_scope import insufficient_scope
 from tools.mcp.models import _sanitize_error
+from tools.mcp.unsent_calls import RPC_NOT_SENT, apply_connect_limit
 
 logger = logging.getLogger("tools.mcp.client")
 from tools.mcp import models as _models
@@ -157,6 +161,16 @@ class McpCredentialsRejectedError(ConnectionError):
         self.status = status
 
 
+class McpRateLimitedError(ConnectionError):
+    """An HTTP MCP server answered a connect with 429. A throttled host says nothing about protocol or
+    transport support, so no fallback runs; ``retry_after`` (seconds, None when the server named none)
+    is the wait its ``Retry-After`` header asked for."""
+
+    def __init__(self, message: str, retry_after: Optional[float]):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
 # Streamable-HTTP rejection statuses an SSE-only server (or its load balancer) produces for the
 # chunked ``initialize`` POST: Bad Request, Method Not Allowed, Not Acceptable, Length Required.
 _STREAMABLE_REJECT_STATUSES = (400, 405, 406, 411)
@@ -201,11 +215,20 @@ def _tools_call_id(request):
     return rid if isinstance(rid, (int, str)) else None
 
 
+def _note_rpc_not_sent(request) -> None:
+    """The SDK folds a refused connection into the ``-32000 Connection closed`` it also raises for an answer lost
+    mid-call, so only the transport can still tell the two apart."""
+    statuses = _TOOL_CALL_STATUSES.get()
+    if statuses is not None and (rid := _tools_call_id(request)) is not None:
+        statuses[rid] = RPC_NOT_SENT
+
+
 async def _clear_prior_rpc_status(request) -> None:
     """An OAuth resend can run without returning headers to the response hook."""
-    statuses = _TOOL_CALL_STATUSES.get()
-    if statuses and (rid := _tools_call_id(request)) is not None:
-        statuses.pop(rid, None)
+    prior = [seen for seen in (_TOOL_CALL_STATUSES.get(), _TOOL_CALL_REJECTIONS.get()) if seen]
+    if prior and (rid := _tools_call_id(request)) is not None:
+        for seen in prior:
+            seen.pop(rid, None)
 
 
 def _make_http_rejection_recorder(sink: dict):
@@ -214,7 +237,10 @@ def _make_http_rejection_recorder(sink: dict):
     parse as a JSON-RPC error into the opaque ``-32603 Server returned an error response`` — the
     status and the server's own words (e.g. ``400 {"code":-32020,"message":"Unsupported
     MCP-Protocol-Version"}``) never reach the exception, so this is the only place they can be
-    observed. SSE bodies are never read (a stream would block the hook).
+    observed. SSE bodies are never read (a stream would block the hook). A 429 also stores ``retry_at``,
+    the monotonic deadline its ``Retry-After`` header names (None when absent), so the reconnect loop
+    waits the server out instead of hammering a rate-limited host. The deadline is clamped here, once, to
+    the parked self-probe interval: every later wait, error and cooldown reads what is left of it.
 
     Every response to a ``tools/call`` POST also lands in the sending handler's :data:`_TOOL_CALL_STATUSES`
     under the request's JSON-RPC id: a folded 401 is the only sign that call needs sign-in. The last leg
@@ -227,8 +253,13 @@ def _make_http_rejection_recorder(sink: dict):
         rid = _tools_call_id(response.request) if (statuses is not None or rejections is not None) else None
         if statuses is not None and rid is not None:
             statuses[rid] = response.status_code
-        if response.status_code < 400:
-            if rejections is not None and rid is not None:
+        # A session-termination DELETE is best effort and runs during teardown, after the request that
+        # failed: its answer (often 405) must not replace that request's rejection. Nor may the SDK's
+        # optional background GET stream (servers without one answer 405) replace a throttled request's
+        # 429; GET rejections are still recorded otherwise, since the SSE transport needs them.
+        method = response.request.method
+        if response.status_code < 400 or method == "DELETE" or (method == "GET" and sink.get("status") == 429):
+            if response.status_code < 400 and rejections is not None and rid is not None:
                 rejections.pop(rid, None)  # last leg wins, as with the status above
             return
         body = ""
@@ -239,6 +270,9 @@ def _make_http_rejection_recorder(sink: dict):
             except Exception:
                 body = ""
         from agent.redact import redact_sensitive_text
+        retry_after = parse_retry_after_seconds(response.headers) if response.status_code == 429 else None
+        if retry_after is not None:
+            retry_after = min(retry_after, _models._PARKED_RETRY_INTERVAL)
         detail = dict(status=response.status_code, method=response.request.method,
                       url=_shown_url(str(response.request.url)),
                       # _sanitize_error too: the log lines that append this detail do not
@@ -247,10 +281,11 @@ def _make_http_rejection_recorder(sink: dict):
                       # value in half, and the field patterns then miss the
                       # unterminated remainder and leak its head.
                       body=_sanitize_error(redact_sensitive_text(
-                          body, redact_url_credentials=True))[:_HTTP_REJECTION_BODY_CHARS])
+                          body, redact_url_credentials=True))[:_HTTP_REJECTION_BODY_CHARS],
+                      retry_at=None if retry_after is None else time.monotonic() + retry_after)
         sink.update(detail)
         if rejections is not None and rid is not None:
-            rejections[rid] = detail
+            rejections[rid] = {**detail, "missing_scope": insufficient_scope(response)}
 
     return _record
 
@@ -275,6 +310,16 @@ def _credentials_rejected_error(server_name: str, rejection: dict, *,
     return McpCredentialsRejectedError(
         f"MCP server '{server_name}': {what} (HTTP {status} from {method} {url}"
         f"{': ' + body if body else ''}); {fix}, then run /reload mcp", status=status)
+
+
+def _rate_limited_error(server_name: str, rejection: dict, wait: Optional[float]) -> McpRateLimitedError:
+    """The error for a 429 the recorder saw on a connect; ``wait`` is what is left of its ``Retry-After``
+    (already capped), i.e. how long Hermes holds off before asking that server again."""
+    method, url, body = rejection["method"], rejection["url"], rejection["body"]
+    return McpRateLimitedError(
+        f"MCP server '{server_name}': rate limited (HTTP 429 from {method} {url}{': ' + body if body else ''})"
+        + (f"; retrying in {wait:.0f}s as its Retry-After asks" if wait is not None and wait >= 0.5 else ""),
+        retry_after=wait)
 
 
 def _auth_error_detail(exc: BaseException) -> str:
@@ -508,7 +553,13 @@ def _make_mcp_body_cap_transport(httpx_mod, inner_transport, limit: int = _MCP_H
             self._inner = inner
 
         async def handle_async_request(self, request):
-            response = await self._inner.handle_async_request(request)
+            if _tools_call_id(request) is not None:
+                apply_connect_limit(request)
+            try:
+                response = await self._inner.handle_async_request(request)
+            except (httpx_mod.ConnectError, httpx_mod.ConnectTimeout, httpx_mod.PoolTimeout):
+                _note_rpc_not_sent(request)
+                raise
             declared = response.headers.get("content-length")
             with contextlib.suppress(ValueError):
                 if declared is not None and int(declared) > limit:

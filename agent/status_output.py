@@ -22,7 +22,8 @@ def deliver_kept_startup_notices(agent) -> None:
     """Hand *agent*'s turn the notices a migration kept for the home (a gateway start, a CLI resolution, an
     agent's own start, in any process) when someone sees them: the CLI's print sink or a driver's
     ``notice_callback``. A cron run, subagent, curator, kanban worker or background fork leaves them in the
-    home for the next such turn: claiming them there would drop them."""
+    home for the next such turn: claiming them there would drop them. A turn a whole group or channel reads
+    (``_shared_chat_turn``, set by the messaging gateway) leaves the ones that ask nothing of anyone."""
     from agent.agent_init_plugin_deps import warn_dependency_blocked_plugins
     from agent.side_question_lease import is_unattended_turn
     watched = not (getattr(agent, "suppress_status_output", False) or is_unattended_turn(agent)) and (
@@ -35,7 +36,7 @@ def deliver_kept_startup_notices(agent) -> None:
     from agent.compaction.ui.display import offer_codex_native_compaction
     offer_codex_native_compaction(agent)
     from hermes_cli.left_core_migration import claim_kept_notices
-    for message in claim_kept_notices():
+    for message in claim_kept_notices(shared=getattr(agent, "_shared_chat_turn", False)):
         agent._emit_startup_warning(message)
 
 
@@ -134,13 +135,13 @@ class StatusOutputMixin:
     def _emit_startup_warning(self, message: str) -> None:
         """A warning raised during ``__init__`` that the user must see (e.g. a memory provider that
         could not be recovered). The CLI prints it; a CLI session the gateway hosts (``hermes chat``) has
-        no viewer sink until its first turn wires one, so the line waits for that turn. Other drivers get
+        no viewer sink outside a turn, so a line raised then waits for the next one. Other drivers get
         a sticky warn ``AgentNotice``: Desktop renders notices but no warn-kind ``status.update``, and the
         messaging gateway wires its callbacks per turn, after init, so a notice raised before then waits
         for :meth:`_replay_startup_warnings` on the first turn."""
         message = message.strip()
         if (getattr(self, "platform", None) or "cli") == "cli":
-            if getattr(self, "_gateway_session_key", None):
+            if getattr(self, "_gateway_session_key", None) and getattr(self, "_print_fn", None) is None:
                 self._pending_startup_prints = [*getattr(self, "_pending_startup_prints", ()), message]
                 return
             self._emit_warning(message)

@@ -87,8 +87,7 @@ def test_single_local_unwrap_keeps_session_db_todo_store_and_setup_callback(tmp_
                 name, args, error = _unwrap_tool_search_call(
                     agent, "tool_call", {"calls": [entry]}, flatten_probe=flatten_probe)
             assert name == entry["name"] and error is None
-            results.append(json.loads(invoke_tool(
-                agent, name, args, "task", tool_call_id="call", pre_tool_block_checked=True)))
+            results.append(json.loads(invoke_tool(agent, name, args, "task", tool_call_id="call")))
         assert "live-db-proof" in json.dumps(results[0])
         assert agent._todo_store.read()[0]["content"] == "live-store-proof"
         assert results[2]["targets"][0] == {

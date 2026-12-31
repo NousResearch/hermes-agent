@@ -9,9 +9,12 @@ not reset anything.
 from __future__ import annotations
 
 import json
+import threading
 from unittest.mock import patch
 
 import pytest
+
+from agent.compaction.host_defaults import CompactionHostDefaults
 
 SESSION_ID = "compaction-atof-session"
 SECRET = "TOPSECRET_TRANSCRIPT_TEXT"
@@ -24,7 +27,7 @@ class _TodoStore:
         return ""
 
 
-class _Agent:
+class _Agent(CompactionHostDefaults):
     def __init__(self, compressor):
         self.context_compressor = compressor
         self.session_id = SESSION_ID
@@ -33,11 +36,18 @@ class _Agent:
         self.provider = "test-provider"
         self.tools = []
         self._compression_feasibility_checked = True
+        self._compression_feasibility_route = None
         self.compression_in_place = True
         self._memory_manager = None
         self._session_db = None
         self._todo_store = _TodoStore()
         self._cached_system_prompt = None
+        self.api_mode = "chat_completions"
+        # Always set on a real AIAgent (agent_init); the rest come from CompactionHostDefaults like AIAgent's.
+        self._hard_interrupt_requested = threading.Event()
+        self.compression_checkpoint_required = False
+        self._persist_disabled = False
+        self._persist_user_message_idx = None
 
     def _emit_status(self, _message):
         pass
@@ -51,7 +61,7 @@ class _Agent:
     def _build_system_prompt(self, system_message):
         return system_message
 
-    def commit_memory_session(self, _messages):
+    def flush_memory_session(self, _messages):
         pass
 
 

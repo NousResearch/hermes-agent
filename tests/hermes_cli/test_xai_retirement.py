@@ -1,4 +1,4 @@
-"""Unit tests for hermes_cli.xai_retirement (May 15, 2026 model retirement)."""
+"""Unit tests for hermes_cli.xai_retirement (xAI model retirements)."""
 from __future__ import annotations
 
 import pytest
@@ -103,6 +103,18 @@ class TestMigrationSemantics:
         cfg = {"plugins": {"image_gen": {"xai": {"model": "grok-imagine-image-pro"}}}}
         issue = find_retired_xai_refs(cfg)[0]
         assert issue.replacement == "grok-imagine-image-quality"
+
+    def test_image_gen_keys_the_picker_and_plugin_use_are_scanned(self):
+        """``hermes tools`` writes ``image_gen.model``; the plugin also reads ``image_gen.xai.model``."""
+        picked = {"image_gen": {"provider": "xai", "model": "grok-imagine-image-quality"}}
+        nested = {"image_gen": {"provider": "xai", "xai": {"model": "grok-imagine-image-pro"}}}
+        other = {"image_gen": {"provider": "fal", "model": "grok-imagine-image-quality"}}
+        assert [i.config_path for i in find_retired_xai_refs(picked)] == ["image_gen.model"]
+        assert [i.config_path for i in find_retired_xai_refs(nested)] == ["image_gen.xai.model"]
+        assert find_retired_xai_refs(other) == []
+        assert {i.replacement for i in find_retired_xai_refs(picked) + find_retired_xai_refs(nested)} == {"grok-imagine-image-2.0"}
+        spaced = {"image_gen": {"provider": " xai ", "model": "grok-imagine-image-quality"}}
+        assert [i.config_path for i in find_retired_xai_refs(spaced)] == ["image_gen.model"]
 
     def test_all_retired_have_replacement(self):
         for name, entry in _RETIRED_MODELS.items():

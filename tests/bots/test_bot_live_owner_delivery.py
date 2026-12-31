@@ -2,6 +2,7 @@
 immutable receipts. The mailbox is receipt storage, never an execution queue."""
 import json
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -363,3 +364,115 @@ def test_pre_dial_failure_on_a_retried_intent_stays_ambiguous(tmp_path, monkeypa
     with pytest.raises(live.PreDialError):
         bot_mode_dm._admit_live_dm(None, dm_file)
     assert intent.exists() and Path(dm_file).exists()
+
+
+CORRUPT_PINNED_INTENTS = [b"{bad", b"", b"\xff\xfe", b"[]", b"null", b"12"]
+
+
+def _without(home, *keys):
+    return {key: value for key, value in _owner(home).items() if key not in keys}
+
+
+# Every shape ``_admit_live_dm`` and the owner door read back: a pin missing any of it can
+# neither admit nor stand as the evidence of the attempt that admitted.
+NOT_PINS = {
+    "empty-object": lambda home: {},
+    "owner-is-not-an-object": lambda home: dict(owner="local", message="hi", delivery_id="a" * 64),
+    "owner-is-empty": lambda home: dict(owner={}, message="hi", delivery_id="a" * 64),
+    "owner-without-profile-home": lambda home: dict(owner=_without(home, "profile_home"),
+                                                    message="hi", delivery_id="a" * 64),
+    "profile-home-is-not-a-string": lambda home: dict(owner=dict(_owner(home), profile_home=7),
+                                                      message="hi", delivery_id="a" * 64),
+    "profile-home-is-empty": lambda home: dict(owner=dict(_owner(home), profile_home=""),
+                                               message="hi", delivery_id="a" * 64),
+    "owner-without-a-lease": lambda home: dict(owner=_without(home, "lease_id"),
+                                               message="hi", delivery_id="a" * 64),
+    "owner-without-a-live-session": lambda home: dict(owner=_without(home, "live_session_id"),
+                                                      message="hi", delivery_id="a" * 64),
+    "message-is-not-a-string": lambda home: dict(owner=_owner(home), message=None, delivery_id="a" * 64),
+    "message-missing": lambda home: dict(owner=_owner(home), delivery_id="a" * 64),
+    "delivery-id-is-not-a-string": lambda home: dict(owner=_owner(home), message="hi", delivery_id=7),
+    "delivery-id-missing": lambda home: dict(owner=_owner(home), message="hi"),
+}
+
+
+def _pin(dm_file, payload):
+    """Pin a live intent beside a DM file exactly as an earlier attempt would have."""
+    from bots import dm_delivery as bot_mode_dm
+
+    intent = Path(bot_mode_dm._live_intent_file(dm_file))
+    if isinstance(payload, bytes):
+        intent.write_bytes(payload)
+    else:
+        intent.write_text(json.dumps(payload), encoding="utf-8")
+    return intent
+
+
+def _dm(tmp_path, content="hello"):
+    dm_file = tmp_path / "dm.txt"
+    dm_file.write_text(content, encoding="utf-8")
+    return dm_file
+
+
+@pytest.mark.parametrize("raw", CORRUPT_PINNED_INTENTS, ids=lambda raw: raw.hex() or "empty")
+def test_unreadable_pinned_intent_is_the_controlled_ambiguous_refusal(tmp_path, raw):
+    """The pin is what every retry reads first: a truncated, mis-encoded or non-object intent
+    must be the controlled ambiguous refusal — never a leaked decoder error, never a resend —
+    and the file stays so an admission it may stand for is still evidenced."""
+    from bots import dm_delivery as bot_mode_dm
+
+    dm_file = _dm(tmp_path)
+    intent = _pin(str(dm_file), raw)
+
+    with pytest.raises(bot_mode_dm.LiveTargetIntentInvalidError, match="pinned live DM intent"):
+        bot_mode_dm._admit_live_dm(None, str(dm_file))
+    assert intent.read_bytes() == raw
+    assert dm_file.read_text(encoding="utf-8") == "hello"
+
+
+@pytest.mark.parametrize("payload", list(NOT_PINS.values()), ids=list(NOT_PINS))
+def test_pinned_intent_of_the_wrong_shape_is_the_controlled_ambiguous_refusal(tmp_path, payload):
+    from bots import dm_delivery as bot_mode_dm
+
+    dm_file = _dm(tmp_path)
+    pinned = payload(tmp_path)
+    intent = _pin(str(dm_file), pinned)
+
+    with pytest.raises(bot_mode_dm.LiveTargetIntentInvalidError, match="not a usable delivery pin"):
+        bot_mode_dm._admit_live_dm(None, str(dm_file))
+    assert json.loads(intent.read_text(encoding="utf-8")) == pinned
+    assert dm_file.exists()
+
+
+def test_pinned_intent_that_loses_the_create_race_is_read_through_the_same_check(tmp_path, monkeypatch):
+    """The ``FileExistsError`` branch reads the intent another attempt pinned winning the
+    exclusive create: a corrupt file there earns the same refusal, and survives it."""
+    from bots import live_delivery as live
+    from bots import dm_delivery as bot_mode_dm
+
+    dm_file = _dm(tmp_path)
+    intent = _pin(str(dm_file), b"{bad")
+    real_exists = Path.exists
+    monkeypatch.setattr(Path, "exists", lambda self: False if self == intent else real_exists(self))
+    monkeypatch.setattr(live, "find_canonical_live_owner", lambda home: _owner(tmp_path))
+
+    with pytest.raises(bot_mode_dm.LiveTargetIntentInvalidError, match="is unreadable"):
+        bot_mode_dm._admit_live_dm(tmp_path, str(dm_file))
+    assert intent.read_bytes() == b"{bad"
+    assert dm_file.exists()
+
+
+def test_retried_runner_reports_a_corrupt_pin_as_ambiguous_and_keeps_both_files(tmp_path, capsys):
+    """The runner's stdout is the sender's receipt: a corrupt pin is "do not resend" with its
+    evidence retained, not the raw decoder error a sender could read as a failed delivery."""
+    from bots import dm_delivery as bot_mode_dm
+
+    dm_file = _dm(tmp_path)
+    intent = _pin(str(dm_file), b"{bad")
+
+    assert bot_mode_dm._run_delivery([sys.executable, "-c", "pass"], str(dm_file), stdin_file=False) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "ambiguous"
+    assert "pinned live DM intent" in payload["error"]
+    assert "Do not resend" in payload["error"] and "safe to resend" not in payload["error"]
+    assert intent.exists() and dm_file.exists()

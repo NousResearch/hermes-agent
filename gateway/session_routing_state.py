@@ -56,6 +56,7 @@ class RoutingIndexState:
     db_replace_floor: int = 0
     key_revisions: dict[str, int] = field(default_factory=dict)
     key_persistence_fences: dict[str, tuple[int, str]] = field(default_factory=dict)
+    fences_pruned_generation: int = 0  # the full save the fences were last pruned against
     persisted_routing_generation: int = 0  # ``save_lock`` from here down
     fast_persisted_entries: dict[str, tuple[int, str]] = field(default_factory=dict)
     routing_db_sync_pending: bool = False
@@ -90,11 +91,15 @@ class RoutingIndexState:
         return revision
 
     def fence_route_locked(self, session_key: str, entry_json: str) -> int:
-        """Fence *session_key* at a new revision, dropping fences a full save has covered."""
+        """Fence *session_key* at a new revision, dropping fences a full save has covered. Revisions only
+        grow, so nothing new is covered until another full save lands: walking the fences once per save,
+        not per route, keeps a boot that publishes every session under ``lock`` linear."""
         revision = self.bump_key_revision_locked(session_key)
-        fences = self.key_persistence_fences
-        for stale in [k for k, (rev, _) in fences.items() if rev <= self.persisted_routing_generation]:
-            del fences[stale]
+        fences, covered = self.key_persistence_fences, self.persisted_routing_generation
+        if covered > self.fences_pruned_generation:
+            for stale in [k for k, (rev, _) in fences.items() if rev <= covered]:
+                del fences[stale]
+            self.fences_pruned_generation = covered
         fences[session_key] = (revision, entry_json)
         return revision
 
@@ -182,6 +187,13 @@ class SessionStoreHost:
         def _persistence_for_key(self, session_key: Optional[str]) -> Any: ...
         def _persistence_for_session_id(self, session_id: Optional[str]) -> Any: ...
         def _owner_key_for_session_id(self, session_id: Optional[str]) -> Optional[str]: ...
+        def _transcript_queue_id(self, session_id: str, owner_key: Optional[str]) -> str: ...
+        @staticmethod
+        def _profile_queue_id(session_id: str, profile: Optional[str]) -> str: ...
+        @staticmethod
+        def _split_queue_id(queue_id: str) -> tuple[str, str]: ...
+        def _home_unresolved(self, session_key: Optional[str]) -> bool: ...
+        def _owner_home_scope(self, owner_key: Optional[str]) -> Any: ...
         def _routing_data_locked(self) -> dict[str, Any]: ...
         def _routing_save_locked(self, *replaced: str) -> tuple[dict[str, Any], int]: ...
         def _persist_routing_data(self, data: dict[str, Any], generation: int) -> bool: ...

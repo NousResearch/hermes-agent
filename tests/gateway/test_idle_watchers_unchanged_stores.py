@@ -91,10 +91,13 @@ async def test_handoff_poll_reads_an_unchanged_store_once_and_still_sees_another
     assert handled == [(target.name, "s1")]
 
 
-def test_disabled_auto_resume_enters_an_unchanged_profile_once(served, monkeypatch):
+def test_disabled_auto_resume_reads_an_unchanged_profile_once(served, monkeypatch):
+    from gateway import run_idle_gates
     from gateway.run_auto_resume import tick_profiles
 
-    entered = []
+    reads, entered = [], []
+    probe = run_idle_gates._profile_session_db_probe
+    monkeypatch.setattr(run_idle_gates, "_profile_session_db_probe", lambda home: (reads.append(home), probe(home))[1])
     scope = run._profile_runtime_scope
     monkeypatch.setattr(run, "_profile_runtime_scope", lambda home, *a: (entered.append(Path(home)), scope(home, *a))[1])
     first, second, _third = served
@@ -102,20 +105,21 @@ def test_disabled_auto_resume_enters_an_unchanged_profile_once(served, monkeypat
 
     for _ in range(3):
         tick_profiles(runner)
-    assert sorted(entered) == sorted(served), "one pass per profile while nothing moves"
+    assert sorted(reads) == sorted(served), "one read per profile while nothing moves"
+    assert entered == []
 
-    entered.clear()
+    reads.clear()
     commit_elsewhere(first, "UPDATE sessions SET title='moved'")
     (second / "config.yaml").write_text("delegation:\n  auto_resume: true\n", encoding="utf-8")
     tick_profiles(runner)
-    assert entered == [first, second], "a store commit and a config edit each bring the profile back"
+    assert reads == [first], "a store commit is read again"
+    assert entered == [second], "a config edit turns the full pass on"
 
     entered.clear()
-    settle(first)
     settle(second)
     tick_profiles(runner)
     tick_profiles(runner)
-    assert entered == [first, second, second], "auto-resume on is time-driven: never skipped"
+    assert entered == [second, second], "auto-resume on is time-driven: never skipped"
 
 
 def test_a_commit_to_a_linked_store_is_seen_on_the_next_poll(served):

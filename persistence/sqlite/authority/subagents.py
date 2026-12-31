@@ -8,7 +8,8 @@ inside the write. The parent-supersession check walks the compression chain on t
 
 A verb for a profile whose store was removed creates nothing: the store's opener refuses the missing home and the verb
 answers as a write that did nothing (a read answers no row). The worktree sweep's pinned read and the owed probe never
-open the store for writing: each reads through its own read-only connection, and a missing store answers empty.
+open the store for writing, and a missing store answers empty: the sweep reads through its own read-only connection, the
+owed probe through the handle's pooled reader or, when there is none, its own.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from typing import Any, Callable, Literal, Optional, TypeVar, cast
 
 from hermes_cli.sqlite_safe_read import connect_tracked
 from persistence.sqlite._state.holders import read_only_db_uri
-from persistence import AuthorityRefusal, DelegationId, JsonValue, SessionId
+from persistence import AuthorityRefusal, DelegationId, JsonValue, PersistenceError, SessionId
 from persistence.authority.subagents import (
     AUTO_RESUME_CANCELLED, AUTO_RESUME_MAX_ATTEMPTS, GATEWAY_SHUTDOWN, SUBAGENT_EXPIRED_RETENTION_SECONDS, AutoRefusal,
     AutoResumeClaim, AutoStart, DelegationRoute, GaveUpCompletion, GiveUpOutcome, SubagentLimits, SubagentRecord,
@@ -310,14 +311,21 @@ class SubagentLedgerVerbs:
         db = self._store.store_path
         if not db.exists():
             return False
+        sql = f"SELECT 1 FROM resumable_subagents WHERE state IN ('resumable','expired') AND {OWED_SQL} LIMIT 1"
         try:
+            # Asked every few seconds per profile: an open writable handle's warm pooled reader skips re-parsing the
+            # schema, never the writer connection. The probe opens no holder for this: a reader's handle, one not
+            # opened yet, a closed one and a non-WAL store use a connection of their own.
+            if self._store.has_open_writer():
+                with self._store.holder(reacquire=False)._read_ctx(reopen=False, pooled_only=True) as pooled:
+                    if pooled is not None:
+                        return pooled.execute(sql).fetchone() is not None
             conn = connect_tracked(read_only_db_uri(db), uri=True, timeout=5.0, tracking_path=db)
             try:
-                return conn.execute(f"SELECT 1 FROM resumable_subagents WHERE state IN ('resumable','expired') "
-                                    f"AND {OWED_SQL} LIMIT 1").fetchone() is not None
+                return conn.execute(sql).fetchone() is not None
             finally:
                 conn.close()
-        except sqlite3.Error:  # unreadable here: the caller's writer pass decides
+        except (sqlite3.Error, OSError, PersistenceError):  # unreadable here: the caller's writer pass decides
             return True
 
     def list_waiting_subagents(self, *, now: Optional[float] = None) -> tuple[SubagentRecord, ...]:

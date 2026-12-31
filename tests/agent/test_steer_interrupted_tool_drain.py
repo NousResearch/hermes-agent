@@ -127,8 +127,9 @@ def test_correction_drained_after_the_interrupt_but_never_dispatched_stays_unrea
     assert not any(TRANSFER in text for text in transcript), transcript
 
 
-def test_over_window_lock_defer_returns_undispatched_correction(tmp_path):
-    """A preflight defer after a tool run must leave the queued correction unread."""
+@pytest.mark.parametrize("fits_after_wait", [True, False])
+def test_over_window_lock_defer_preserves_undispatched_correction(tmp_path, fits_after_wait):
+    """Keep corrections for a retry and hand them back only if the turn ends unsent."""
     db = SessionDB(tmp_path / "state.db")
     agent = _agent(db)
     agent.compression_enabled = True
@@ -139,7 +140,7 @@ def test_over_window_lock_defer_returns_undispatched_correction(tmp_path):
     call = SimpleNamespace(id="c1", type="function", function=SimpleNamespace(name=_PROBE, arguments="{}"))
     agent._interruptible_api_call = MagicMock(side_effect=[
         _mock_response(content=None, finish_reason="tool_calls", tool_calls=[call]),
-        _mock_response(content="unexpected second call", finish_reason="stop"),
+        _mock_response(content="done", finish_reason="stop"),
     ])
 
     def busy(messages, system_message, **kwargs):
@@ -147,10 +148,25 @@ def test_over_window_lock_defer_returns_undispatched_correction(tmp_path):
         agent._compression_skipped_due_to_lock = True
         return messages, system_message
 
-    agent._compress_context = busy
+    agent._compress_context = MagicMock(side_effect=busy)
+
+    def estimate(messages, anchor):
+        if fits_after_wait and agent._compress_context.called:
+            return 100
+        return 264_936 if any(row["role"] == "tool" for row in messages) else 100
+
     try:
-        with patch("agent.turn_request_assembly.anchored_context_tokens", side_effect=[100, 264_936]):
+        with patch("agent.turn_request_assembly.anchored_context_tokens", side_effect=estimate):
             result = agent.run_conversation("do the task")
+        if fits_after_wait:
+            agent._compress_context.assert_called_once()
+            assert agent._interruptible_api_call.call_count == result["api_calls"] == agent.iteration_budget.used == 2
+            sent = agent._interruptible_api_call.call_args.args[0]["messages"]
+            for correction in ("use yaml", TRANSFER):
+                assert sum(correction in (row.get("content") or "") for row in sent) == 1
+            assert not result.get("pending_steer")
+            assert not agent.withdraw_steer("unsent")
+            return
         agent._interruptible_api_call.assert_called_once()
         assert result["compression_deferred"] is True
         assert result["api_calls"] == agent.iteration_budget.used == 1

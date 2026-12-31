@@ -189,6 +189,7 @@ class TurnCompactionGuard:
         self._total_chars = 0
         self.strikes = 0
         self.paused = False
+        self.waits = 0  # other paths' compactions this turn waited out (``turn.deferral``)
 
     def observe_tool_rows(self, rows: Iterable[Any]) -> None:
         """Fingerprint the tool results one round appended (deduping within each row)."""
@@ -341,9 +342,7 @@ def _refund_api_call(agent: Any, api_call_count: int) -> int:
     # compression again on the same transcript with the wait budget already spent.
     api_call_count -= 1
     agent._api_call_count = api_call_count
-    # begin_iteration counted a grace call without charging the iteration budget.
-    if getattr(agent, "_current_call_is_grace", False) is not True:
-        agent.iteration_budget.refund()
+    agent.iteration_budget.refund()
     return api_call_count
 
 
@@ -886,7 +885,8 @@ class PreflightGateVerdict:
     history compacted — the call/budget was refunded, re-enter the turn loop and
     re-measure), ``"break"`` (turn ends: compression timeout or non-actionable compaction
     handoff — ``final_response``/``failed``/``_turn_exit_reason`` set) or ``"return"``
-    (``result`` is the turn's result dict). The other fields are the loop locals the gate
+    (``result`` is the turn's result dict). ``defer_unsent`` asks the loop to wait out a busy
+    lock before returning the undispatched turn. The other fields are the loop locals the gate
     rebinds; ``_last_preflight_pressure`` is re-armed only by a compression pass."""
 
     action: str
@@ -1105,8 +1105,7 @@ def run_preflight_compression(
     call/budget in every branch (skip, re-run, timeout) so ``api_call_count`` never
     over-reports; a lock/transient skip, or a proactive pass that timed out on a request
     that fits the window (sent uncompressed), refunds the attempt and leaves the progress
-    blocker unarmed. A lock skip above a known window asks the user to retry once the
-    other pass finishes. A forced provider-overflow preflight that any gate blocks fails
+    blocker unarmed. A lock skip above a known window defers to the other pass. A forced provider-overflow preflight that any gate blocks fails
     closed while still over the window (llama.cpp may silently truncate). ``turn_compaction_guard`` may pause the elective
     pass for the rest of the turn (#163542); a provider-proven overflow pass never consults it."""
     from agent.compaction._feasibility import ensure_compression_feasibility_checked
@@ -1121,7 +1120,7 @@ def run_preflight_compression(
     from agent.compaction.route_plan import route_plan_for_agent
     from agent.conversation_loop import (
         _COMPRESSION_TIMEOUT_FINAL_RESPONSE, _HANDOFF_SKIP_FINAL_RESPONSE,
-        _compression_deferred_result, _maybe_grow_local_window, _provider_overflow_exhausted_result,
+        _maybe_grow_local_window, _provider_overflow_exhausted_result,
         _should_skip_model_call_for_reference_handoff,
     )
 
@@ -1210,7 +1209,6 @@ def run_preflight_compression(
         _pre_api_input = v.messages
         from agent.interrupt_control import (
             detach_undispatched_steer_rows,
-            take_back_undispatched_steers,
             reattach_undispatched_steer_rows,
         )
         _detached_steers = detach_undispatched_steer_rows(agent, v.messages)
@@ -1284,16 +1282,9 @@ def run_preflight_compression(
             not provider_overflow_preflight and _noop_signal == "lock"
             and request_exceeds_model_window(agent, request_pressure_tokens) is True
         ):
-            # This return bypasses finalize_turn. Hand back any staged correction
-            # before persisting the turn that never reached the provider.
-            from agent.turn_finalizer import _settle_leftover_steer
-
-            take_back_undispatched_steers(agent, v.messages)
-            v.api_call_count = _refund_api_call(agent, v.api_call_count)
-            agent._persist_session(v.messages, v.conversation_history)
-            result = _compression_deferred_result(agent, v.messages, v.api_call_count)
-            _settle_leftover_steer(agent, result)
-            return _done("return", result)
+            # The turn loop can wait out the holder. Until then the staged
+            # corrections and the provisional iteration still belong to it.
+            return _done("defer_unsent")
     elif (
         _verdict is not None and _engine_reading is not None and not provider_overflow_preflight
         and _facts.cooldown and _verdict.reason == _facts.cooldown

@@ -457,9 +457,9 @@ _PROVIDER_POLICY_BLOCKED_PATTERNS = (
 _ACCOUNT_POLICY_BLOCK_PATTERNS = ("blocked for a previous policy violation",)
 
 # Per-prompt safety-filter blocks, deterministic for the unchanged request (fall back at once). Each phrase
-# is verbatim from one provider (#18028, #32421, #115218, Alibaba guardrail in/out, z-ai, opencode's provider-
-# error corpus) — never a bare word like "policy" that collides with billing/auth, nor the spaced "content
-# filter" of echoed config (z-ai's 403, 61 misrouted auth-fallback retries on 2026-09-12, is matched whole).
+# is verbatim from one provider (#18028, #32421, #115218, Alibaba guardrail in/out, z-ai, opencode's error corpus)
+# — never a bare word like "policy" that collides with billing/auth, nor the spaced "content filter" of echoed
+# config (z-ai's 403 is matched whole), nor xAI's 403 code "permission-denied", which account denials share.
 _CONTENT_POLICY_BLOCKED_PATTERNS = (
     "flagged for possible cybersecurity risk", "trusted access for cyber",
     "violates our usage policies", "violates openai's usage policies", "your request was flagged by",
@@ -469,7 +469,7 @@ _CONTENT_POLICY_BLOCKED_PATTERNS = (
     "request blocked by content filter", "potentially violating our usage policy", "claude refused to respond",
     "blocked by content filtering policy", "rejected by the safety system", "blocked due to safety violations",
     "rejected as a result of our safety system", "request rejected in accordance with our terms of use",
-    "detected potentially unsafe or sensitive content",
+    "detected potentially unsafe or sensitive content", "i can't help with that request", "content violates usage guidelines",
 )
 # Structured refusal codes (error.code/type, OpenRouter metadata.error_type, its Anthropic skin's
 # error.error_type); sensitive_words_detected is NewAPI relays' word filter, sent as a generic 500.

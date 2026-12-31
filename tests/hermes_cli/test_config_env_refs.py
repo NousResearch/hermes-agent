@@ -1,6 +1,11 @@
 import textwrap
+import time
 
-from hermes_cli.config import load_config, save_config
+from hermes_cli.config import _env_ref_snapshot, _expand_env_vars, load_config, save_config
+
+# A damaged value pasted into config.yaml: thousands of ``${`` and nothing to close them.
+_REF_SCAN_SIZE = 30_000
+_REF_SCAN_BUDGET_SECONDS = 2.0  # generous: the quadratic form needs >10s for this input
 
 
 def _write_config(tmp_path, body: str):
@@ -92,3 +97,31 @@ def test_save_config_keeps_typed_env_refs_until_the_user_changes_the_value(monke
     config = load_config()
     assert config["checkpoints"]["enabled"] is False and config["checkpoints"]["max_snapshots"] == 1
     assert config["approvals"]["deny"] == ["*curl*", "*wget*"] and config["agent"]["max_turns"] == 9
+
+
+def test_env_refs_keep_unmatchable_braces_verbatim(monkeypatch):
+    monkeypatch.setenv("HAM_REF_A", "value-a")
+    monkeypatch.delenv("HAM_REF_B", raising=False)
+    unclosed = "${" * 300
+
+    assert _expand_env_vars("${HAM_REF_A}" + unclosed) == "value-a" + unclosed
+    assert _expand_env_vars(unclosed) == unclosed
+    assert _expand_env_vars("${" * 2000 + "}") == "${" * 2000 + "}"
+    assert _expand_env_vars("${HAM_REF_A:-${HAM_REF_B}}") == "${HAM_REF_A:-${HAM_REF_B}}"
+    assert _expand_env_vars("${}") == "${}"
+    assert _expand_env_vars("") == ""
+    assert _env_ref_snapshot("${HAM_REF_A}" + unclosed) == {"HAM_REF_A": "value-a"}
+    assert _env_ref_snapshot(unclosed) == {}
+    assert _env_ref_snapshot("") == {}
+
+
+def test_env_ref_expansion_is_linear_on_unclosed_brace_floods(monkeypatch):
+    monkeypatch.setenv("HAM_REF_A", "value-a")
+    unclosed = "${" * _REF_SCAN_SIZE
+
+    started = time.perf_counter()
+    assert _expand_env_vars("${HAM_REF_A}" + unclosed) == "value-a" + unclosed
+    assert _expand_env_vars(unclosed) == unclosed
+    assert _env_ref_snapshot("${HAM_REF_A}" + unclosed) == {"HAM_REF_A": "value-a"}
+    assert _env_ref_snapshot(unclosed) == {}
+    assert time.perf_counter() - started < _REF_SCAN_BUDGET_SECONDS

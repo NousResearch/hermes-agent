@@ -467,8 +467,7 @@ def begin_iteration(
 
     # Grace call: budget exhausted but the model gets one more call. Consume the
     # flag so the loop exits after this iteration regardless of outcome.
-    agent._current_call_is_grace = agent._budget_grace_call
-    if agent._current_call_is_grace:
+    if agent._budget_grace_call:
         # Exhaustion retains one toolless grace call regardless of whether an opt-in
         # checkpoint was emitted; the warning never extends the hard budget.
         agent._budget_grace_call = False

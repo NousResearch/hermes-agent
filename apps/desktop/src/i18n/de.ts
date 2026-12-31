@@ -1700,7 +1700,8 @@ export const deOverrides = {
       deleteFailed: 'Löschen fehlgeschlagen',
       title: 'Eigene Endpunkte',
       deleteEndpoint: 'Endpunkt löschen',
-      emptyDescription: 'Fügen Sie unten einen OpenAI-kompatiblen Endpunkt hinzu.',
+      emptyDescription:
+        'Jeder Agent hat eigene benutzerdefinierte Endpunkte. Fügen Sie unten einen OpenAI-kompatiblen Endpunkt hinzu.',
       emptyTitle: 'Keine eigenen Endpunkte',
       namePlaceholder: 'Axet Proxy',
       contextPlaceholder: 'Automatisch'
@@ -3633,6 +3634,7 @@ export const deOverrides = {
     importProfile: 'Profil importieren…',
     exportProfile: 'Profil exportieren…',
     imported: 'Profil importiert',
+    importLeftOut: 'Nicht aus der geteilten config.yaml übernommen (bei Bedarf selbst setzen)',
     exported: 'Profil exportiert',
     failedImport: 'Profil konnte nicht importiert werden',
     failedExport: 'Profil konnte nicht exportiert werden',
@@ -4365,6 +4367,9 @@ export const deOverrides = {
     attach: 'Anhängen',
     queued: count => `${count} eingereiht`,
     queuedPaused: count => `${count} eingereiht — pausiert`,
+    queuedOffline: count => `${count} eingereiht — wartet auf Verbindung`,
+    queueUnconfirmedNote: 'Wurde möglicherweise schon ausgeführt. Prüfen Sie den Chat, bevor Sie sie erneut senden.',
+    queueNotSentNote: 'Konnte nicht gesendet werden. Senden Sie sie erneut.',
     queuedAutomatic: count => `${count} automatisch`,
     queueAutomaticNote: 'Automatisch, nicht von dir',
     attachmentOnly: 'Nur-Anhang-Turn',
@@ -4901,7 +4906,7 @@ export const deOverrides = {
     library: 'Bilder, Dateien und Links, die deine Agenten erstellt oder gespeichert haben – alles an einem Ort.',
     agent: 'Was dieser Agent kann, was er weiß und wann er selbstständig arbeitet.',
     providers:
-      'Die KI-Dienste, auf denen deine Agenten laufen. Melde dich mit einem Konto an oder füge einen Schlüssel hinzu.',
+      'Die KI-Dienste, auf denen dieser Agent läuft. Melde dich mit einem Konto an oder füge einen Schlüssel hinzu.',
     toolsKeys: 'Schlüssel, mit denen deine Agenten externe Werkzeuge wie Websuche oder Sprache nutzen können.',
     mainModel: 'Das Modell, mit dem neue Chats starten, und wie gründlich es nachdenkt.',
     behavior: 'Wie deine Agenten mit dir sprechen und was sie in einem Chat anzeigen.',
@@ -5120,7 +5125,14 @@ export const deOverrides = {
       off: 'Aus',
       offDescription: 'Ohne Genehmigungs-Abfragen ausführen',
       unread: 'Unbekannt',
-      unreadDescription: 'Dieser Agent ist gerade nicht verbunden, daher lässt sich sein Genehmigungsmodus noch nicht lesen.'
+      unreadDescription: 'Dieser Agent ist gerade nicht verbunden, daher lässt sich sein Genehmigungsmodus noch nicht lesen.',
+      managedDescription: 'Von deinem Administrator oder dem Paketmanager festgelegt, der Hermes installiert hat, und kann hier nicht geändert werden.',
+      notSaved: 'Der neue Modus konnte nicht in den Einstellungen dieses Agenten gespeichert werden.',
+      yoloDescription:
+        'YOLO ist für diesen Chat an, er läuft also ohne Genehmigungsabfragen. Gib /yolo im Chat ein, um es auszuschalten. Der Modus unten gilt für die anderen Chats dieses Agenten.',
+      unchangedTitle: 'Genehmigungsmodus unverändert',
+      unchangedMessage: mode => `Der Genehmigungsmodus bleibt ${mode}; die angeforderte Änderung wurde nicht übernommen.`,
+      updateFailed: mode => `Der Genehmigungsmodus bleibt ${mode}`
     },
     statusbar: {
       unknown: 'unbekannt',
@@ -6017,6 +6029,7 @@ export const deOverrides = {
         },
         image_generate: {
           done: 'Bild generiert',
+          failed: 'Bild konnte nicht erzeugt werden',
           pending: 'Generiert Bild',
           pendingAction: 'Generiert'
         },

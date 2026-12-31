@@ -298,6 +298,16 @@ export function paneMirror<T>(cfg: PaneMirror<T>): () => void {
     const wanted = new Set(tiles.map(cfg.key))
     let unparked = false
 
+    // A tile whose pane already left the tree (its id changed there first) goes before its
+    // replacement registers, or adoption docks the old pane once more and the splits change size.
+    const inTree = new Set(treePanesWithPrefix(`${cfg.prefix}:`))
+
+    for (const key of [...registered.keys()]) {
+      if (!wanted.has(key) && !inTree.has(paneId(key)) && !cfg.retain?.(key)) {
+        dispose(key)
+      }
+    }
+
     for (const tile of tiles) {
       const key = cfg.key(tile)
       const current = registered.get(key)

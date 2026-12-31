@@ -105,7 +105,7 @@ When YOLO is active, Hermes shows two persistent visual reminders so it's hard t
 - A `⚠ YOLO` fragment in the status bar across all width tiers, updated live as you toggle YOLO on or off (rich-text renderer and plain-text fallback).
 
 :::danger
-YOLO mode disables **all** dangerous command safety checks for the session — **except** the hardline blocklist (see below). Use only when you fully trust the commands being generated (e.g., well-tested automation scripts in disposable environments).
+YOLO mode disables **all** dangerous command safety checks for the session — **except** the hardline blocklist and the question before [erasing a disk](#erasing-a-disk) (see below). Use only when you fully trust the commands being generated (e.g., well-tested automation scripts in disposable environments).
 :::
 
 YOLO and `approvals.mode: off` also skip the [`trust: untrusted`](../reference/mcp-config-reference.md) MCP prompt: a write-capable tool on an untrusted server runs without asking, with each source's usual reach. `/yolo` covers only the chat it was typed in (another chat is still asked); `--yolo` and `HERMES_YOLO_MODE` cover the sessions of the Hermes process they were given to; `approvals.mode: off` covers every chat and cron job of that agent. They do **not** skip:
@@ -155,7 +155,7 @@ does not change the terminal guard's policy.
 
 ### Hardline Blocklist (Always-On Floor)
 
-Some commands are so catastrophic — irreversible filesystem wipes, fork bombs, direct block-device writes — that Hermes refuses to run them **regardless** of:
+Some commands are so catastrophic — irreversible filesystem wipes, fork bombs, shutting the machine down — that Hermes refuses to run them **regardless** of:
 
 - `--yolo` / `/yolo` toggled on
 - `approvals.mode: off`
@@ -170,17 +170,45 @@ The blocklist is the floor below `--yolo`. It trips **before** the approval laye
 | `rm -rf /` and obvious variants | Wipes the filesystem root |
 | `rm -rf --no-preserve-root /` | The explicit "yes I mean root" variant |
 | `:(){ :\|:& };:` (bash fork bomb) | Pegs the host until reboot |
-| `mkfs.*` on a mounted root device | Formats the live system |
-| `dd if=/dev/zero of=/dev/sd*` | Zeroes a physical disk |
 | `format C:`, `Format-Volume`, `Clear-Disk`, `rd /s /q C:\`, `Remove-Item -Recurse C:\` (a literal `-Include *.tmp` filter and a plain `Clear-Disk -WhatIf` preview stay approvable) | Windows analogues: format/wipe a volume or recursively delete a drive root |
 | `Restart-Computer` / `Stop-Computer` (a plain `-WhatIf` preview stays approvable) | Windows analogue of `shutdown`/`reboot` |
 | Piping untrusted URLs to `sh` at the rootfs top level | Remote-code-execution attack vector too broad to approve |
 
-If you hit the blocklist, the tool call returns an explanatory error to the agent and nothing runs. If a legitimate workflow needs one of these commands (you're the operator of a wipe-and-reinstall pipeline, for example), run it outside the agent.
+If you hit the blocklist, the tool call returns an explanatory error to the agent and nothing runs. If a legitimate workflow needs one of these commands, run it outside the agent. Erasing or formatting a disk (`mkfs`, `dd of=/dev/sda`, `wipefs -a`) is not on this list: a person can approve it, see [Erasing a disk](#erasing-a-disk).
 
 The floor also fails closed on a command whose shell quoting cannot be parsed (`grep 'unterminated`): the error says `malformed executable payload`. Quoting is judged on the command exactly as written, so shell-valid escapes inside a quoted pattern (`grep -o "[^\"]*" file`) are not malformed, and an escaped quote before a separator (`echo "a\"b"; reboot`) does not hide the command that follows it.
 
 Where the dangerous-command checks are active (not in the isolated container backends under **Container bypass** below, where only deny rules apply), a command that may expand a variable as a prompt string (any `${name@P}`, quoted, commented or not) or that contains the text `PS4` anywhere (it is expanded as a prompt string for each `set -x` trace line, and a name glued to an option such as `printf -vPS4` still sets it) is handled like a command too complex to scan fully; both are also looked for after `$'…'` escapes are decoded (`bash -c $'${a@\x50}'`). Only a person may approve such a command, once (smart approval does not decide it), and YOLO, `approvals.mode: off` and unattended approve modes refuse it. With Bash's `promptvars` option (on by default), prompt expansion runs command substitutions held in such a value, which the scan reads as plain data. Because quoting cannot be judged reliably here, a literal `@P}` or `PS4` in a quoted argument (a `grep` pattern, an `echo` text) gets the same prompt. The other `${name@…}` transforms (`@Q`, `@E`, `@A`, `@U` and so on) do not perform prompt expansion and are unaffected.
+
+### Erasing a disk
+
+Erasing, formatting or overwriting a disk is not on the blocklist, because wiping a spare disk is a normal job, but
+Hermes asks a person every single time:
+
+| Command | On |
+|---|---|
+| `wipefs -a`, `sgdisk --zap-all`/`--clear`, `blkdiscard`, `shred`, `mke2fs`, `mkswap`, `newfs_*`, `diskutil eraseDisk`/`zeroDisk`/`partitionDisk` | A whole disk, partition or LVM/RAID volume (`/dev/sda1`, `/dev/disk0`, `/dev/mapper/*`) |
+| `mkfs`, `mkfs.ext4` and the other `mkfs.*` | Anything, a disk image included |
+| `dd of=` and `>` (`cat x > /dev/sda`) | A disk or partition named `/dev/sd*`, `/dev/nvme*`, `/dev/hd*`, `/dev/vd*`, `/dev/xvd*` or `/dev/mmcblk*` |
+
+- **With a person there** (CLI, TUI, Desktop, a messaging app) the card shows the full command and the disk, also under
+  `--yolo`, `/yolo` and `approvals.mode: off`. The answer is **once** or **deny** and covers that one command. It cannot
+  be saved, a `command_allowlist` entry does not skip it, and smart approval does not decide it.
+- **With nobody there** (cron, `-q`, `hermes -z`, webhook and API sessions without a client that answers, turns Hermes
+  starts itself, a pre-confirmed internal command) it is refused, also with `cron_mode`, `single_query_mode` or
+  `unattended_mode` set to `approve`. The message says to run it from an interactive chat. The direct `!command` route
+  has no prompt, so it is refused there too: ask the agent to run it.
+
+Hermes recognizes these commands by their text. It does not look up what a path points to, so a relative path
+(`../dev/sda`), a symlink to a disk, or a device name held in a variable can get past the question. It guards against
+accidents and is not a security boundary: to protect a disk from the agent, run Hermes as a user or in a container that
+cannot write to it.
+
+Rehearsals (`wipefs -n`, `mke2fs -n`, `sgdisk --pretend`), disk images and loop devices (except with `mkfs`), and
+commands sent to another machine (`ssh host '...'`, `adb shell ...`, `fastboot ...`) are not affected, and neither is an
+isolated container backend. `dd` or `>` onto any other disk path (`/dev/rdisk4`, `/dev/disk/by-id/*`), as when flashing an SD card, is an
+ordinary prompt that YOLO skips and a saved approval covers. A line that also holds a command from the blocklist above
+(`mkfs.ext4 /dev/sdb1 && reboot`) is refused.
 
 ### User-Defined Deny Rules (`approvals.deny`)
 
@@ -203,7 +231,7 @@ Details:
 - In the additional executable candidates, whitespace **between** words is collapsed, but quoted argument content and argument paths are retained. An exact rule such as `git status` therefore also matches `env git\tstatus; echo done` (where `\t` represents a tab). Quoted mentions such as `echo 'sudo -n id'` are not promoted to commands. Existing whole-input globs such as `*sudo*` still intentionally match mentions anywhere.
 - **YAML quoting:** always quote patterns. A bare leading `*` is a YAML alias and fails to parse; `{`, `!`, and `: ` have their own YAML meanings. Single quotes are safest for shell-ish content.
 - User-defined deny rules apply to all terminal backends, including isolated containers, before any backend-specific approval shortcut.
-- A pre-confirmed internal command (`terminal(force=True)`) skips the approval layer (the prompt, smart approval, the allowlist, and the `cron_mode` / `single_query_mode` / `unattended_mode` deny) but not the floor: deny rules, the hardline blocklist and the `sudo -S` guard still apply, and a command too long or complex for the hardline scan to read to the end is refused, as it is under YOLO and `approvals.mode: off`. In an isolated container only the deny rules apply, as for any other command there.
+- A pre-confirmed internal command (`terminal(force=True)`) skips the approval layer (the prompt, smart approval, the allowlist, and the `cron_mode` / `single_query_mode` / `unattended_mode` deny) but not the floor: deny rules, the hardline blocklist and the `sudo -S` guard still apply, a command that [erases a disk](#erasing-a-disk) is refused, and a command too long or complex for the hardline scan to read to the end is refused, as it is under YOLO and `approvals.mode: off`. In an isolated container only the deny rules apply, as for any other command there.
 - A denied command returns a BLOCKED error to the agent telling it not to retry or rephrase. Nothing runs.
 - A `config.yaml` that cannot be read or parsed keeps its rules through the last-known-good copy. When there is none (typically a file that has never loaded on this machine) and the file might declare a `deny` or `tools` key, or cannot be read at all, **every** terminal command is blocked until the file is fixed (`hermes config check`): rules that could not be read are not treated as an empty list. A file that isn't UTF-8 text (for example UTF-16, which Windows PowerShell 5.1's `>` writes) counts as unreadable. A broken file that never mentions `deny` or `tools` keeps working as before.
 
@@ -264,9 +292,9 @@ The following patterns trigger approval prompts (defined in `approval/gate.py`):
 | `chmod 777/666` / `o+w` / `a+w` | World/other-writable permissions |
 | `chmod --recursive` with unsafe perms | Recursive world/other-writable (long flag) |
 | `chown -R root` / `chown --recursive root` | Recursive chown to root |
-| `mkfs` | Format filesystem |
+| `mkfs` | Format raw block device (asked every time, see [Erasing a disk](#erasing-a-disk)) |
 | `dd if=` | Disk copy |
-| `> /dev/sd` | Write to block device |
+| `tee`, `cp`, `mv` or `install` onto a disk, and `dd of=` or `>` onto a disk, partition or RAID volume such as `/dev/rdisk4`, `/dev/disk/by-id/*` or `/dev/mapper/*` (`/dev/sda` and the like: see [Erasing a disk](#erasing-a-disk)) | Write to block device |
 | `DROP TABLE/DATABASE` | SQL DROP |
 | `DELETE FROM` (without WHERE) | SQL DELETE without WHERE |
 | `TRUNCATE TABLE` | SQL TRUNCATE |
@@ -281,8 +309,10 @@ The following patterns trigger approval prompts (defined in `approval/gate.py`):
 | `bash <(curl ...)` / `sh <(wget ...)` | Execute remote script via process substitution |
 | `tee` to `/etc/`, `~/.ssh/`, `~/.hermes/.env` | Overwrite sensitive file via tee |
 | `>` / `>>` to `/etc/`, `~/.ssh/`, `~/.hermes/.env` | Overwrite sensitive file via redirection |
+| `git checkout --force`, `git switch --discard-changes` / `--force` | Discards uncommitted changes |
+| `git push --mirror` / `--prune` (not with `--dry-run`) | Deletes remote branches missing locally |
 | `xargs rm` | xargs with rm |
-| `find -exec rm` / `find -delete` | Find with destructive actions |
+| `find -exec rm` / `find -delete` | Find with destructive actions, in any `-exec` and behind a wrapper (`-exec sudo rm`) |
 | `cp`/`mv`/`install` to `/etc/` | Copy/move file into system config |
 | `sed -i` / `sed --in-place` on `/etc/` | In-place edit of system config |
 | `pkill`/`killall` hermes/gateway | Self-termination prevention |
@@ -298,6 +328,20 @@ The following patterns trigger approval prompts (defined in `approval/gate.py`):
 **Container bypass**: When running in `docker`, `modal`, `daytona`, or `vercel_sandbox` backends (or a container plugin backend such as `singularity` or `sprites`), dangerous command checks are **skipped** because the container itself is the security boundary. Destructive commands inside a container can't harm the host. On Docker Desktop and OrbStack a networked container can still reach services on the host's loopback address; set `terminal.docker_network: false` to cut it off.
 :::
 
+A cron job or `-q` run with nobody to answer refuses these commands. If a job needs a forced checkout (for example
+`git fetch origin main && git checkout -f FETCH_HEAD`), allow only that instead of setting `cron_mode: approve`:
+
+```yaml
+command_allowlist:
+  - "git checkout --force (discards uncommitted changes)"
+```
+
+The entry also applies when the checkout follows other harmless commands, as in `cd repo && git checkout -f main`.
+
+For a mirror or prune push the refusal names the entry to add. `git push --all/--mirror (includes the default branch)`
+allows `git push --mirror`, and `git push --mirror/--prune (deletes remote branches missing locally)` is needed for
+`--prune`. **Upgrading:** a mirror job you already allowed with the first entry keeps running unchanged.
+
 ### Remote repository writes with nobody present
 
 A turn a person asked for merges, publishes and pushes with no prompt: an attended session, or your own
@@ -306,6 +350,10 @@ session, or a turn a Kanban wake, a background process or a delegation result st
 `cron_mode`/`unattended_mode` is `deny`, refuses these instead:
 
 - `gh pr merge`
+- `gh repo delete`, `edit`, `archive`, `unarchive` and `rename`
+- `gh secret` and `gh variable` `set` / `delete`
+- `gh issue delete` and `gh issue transfer`
+- `gh workflow run`, and `gh run rerun` / `cancel` / `delete` (its own rule key)
 - `gh release create` / `gh release delete`, and `gh release edit` (its own rule key)
 - `gh api` writes: `-X`/`--method` POST, PUT, PATCH or DELETE, field flags (`-f`/`-F`/`--input`) on a REST endpoint, and GraphQL mutations
 - `git push` to `main` or `master` (including `HEAD:main`, `+main`, `:main` and `--delete main`), `git push --all` and `--mirror`, past any git global options (`git --git-dir=<repo>/.git push origin main`)
@@ -325,8 +373,14 @@ still apply). A `hermes -z` that a Hermes turn ran follows `single_query_mode` l
 blocks them. Set `approvals.single_query_mode: approve` if your agent's own one-shot runs need them.
 
 A push to any other branch still runs, so cron jobs and woken turns keep pushing their work branches.
-To let an unattended job do one of these, add its rule key (shown in the refusal, e.g.
+So do the other `gh` subcommands: opening, reviewing, commenting on, editing and closing pull requests and
+issues is ordinary unattended work. `gh repo sync --force` and `gh release upload --clobber` are not refused
+either: the rules for these subcommands do not read options.
+To let an unattended job run a refused command, add its rule key (shown in the refusal, e.g.
 `git push to main/master (default branch)`) to `command_allowlist`, or set the context's mode to `approve`.
+
+All of this comes on top of the dangerous-command rules above, which still apply to every push, your own `-q` runs
+included: a force, mirror or prune push asks first, and is refused where nobody can answer.
 
 ### What a connected-app action will do
 

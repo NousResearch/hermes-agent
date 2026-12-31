@@ -40,26 +40,58 @@ _SUBSYSTEMS = (MEMORY, SKILLS)
 # state — to disable a subsystem use its own enable flag (e.g. ``memory.memory_enabled``).
 CONFIG_KEY = "write_approval"
 _TRUTHY_STRINGS = frozenset({"on", "true", "yes", "1", "approve", "enabled"})
+# The key in raw YAML with any value but a plain "off" one (comments included), for a config.yaml
+# that does not parse.
+_MAYBE_ON_RE = re.compile(CONFIG_KEY + r"""["']?\s*+:\s*+(?!["']?(?:false|off|no|0)\b)""", re.IGNORECASE)
 
 
 # --- Config resolution ---
 
+def _administrator_value(subsystem: str) -> bool | None:
+    """The gate as the managed config sets it, None when it does not or cannot be read. It holds
+    whatever state the user's config.yaml is in."""
+    try:
+        from hermes_cli.config import cfg_get  # health: allow PLC0415 -- deferred as in write_approval_enabled
+        from hermes_cli.managed_scope import apply_managed_overlay  # health: allow PLC0415 -- same
+        value = cfg_get(apply_managed_overlay({}), subsystem, CONFIG_KEY)
+    except Exception:
+        logger.warning("managed %s.%s could not be read", subsystem, CONFIG_KEY, exc_info=True)
+        return None
+    return None if value is None else _normalize_enabled(value)
+
+
 def write_approval_enabled(subsystem: str) -> bool:
-    """Read ``<subsystem>.write_approval``; any unset/invalid value means gate off."""
+    """Read ``<subsystem>.write_approval``; any unset/invalid value means gate off. A config.yaml that
+    cannot be read, and may turn the gate on, means gate on: the staged write can still be approved,
+    an unreviewed one is already saved."""
     if subsystem not in _SUBSYSTEMS:
         return False
     try:
         from hermes_cli.config import load_config, cfg_get
-        return _normalize_enabled(cfg_get(load_config(), subsystem, CONFIG_KEY, default=False))
+        config = load_config()
+        if _normalize_enabled(cfg_get(config, subsystem, CONFIG_KEY, default=False)):
+            return True
+        from hermes_cli.config_read_errors import FailedConfigRead  # health: allow PLC0415 -- deferred like the config loader above
+        if not (isinstance(config, FailedConfigRead) and config.fallback == "defaults"):
+            return False
+        if (pinned := _administrator_value(subsystem)) is not None:
+            return pinned
+        # Only once the file failed: a process that outlived an update may hold an approval.context without
+        # this name, and must keep honouring a config it can read.
+        from approval.context import setting_unverifiable  # health: allow PLC0415 -- deferred like the config loader above
+        return setting_unverifiable(config, _MAYBE_ON_RE)
     except Exception:
-        return False
+        if (pinned := _administrator_value(subsystem)) is not None:
+            return pinned
+        logger.warning("%s.%s could not be read; holding the write for approval", subsystem, CONFIG_KEY, exc_info=True)
+        return True
 
 
 def _normalize_enabled(value: Any) -> bool:
     """Coerce a config value to bool; unknown → False (gate off). The string branch
-    covers hand-edited configs (YAML already parses bare on/off/yes/no)."""
-    if isinstance(value, bool):
-        return value
+    covers hand-edited configs (YAML already parses bare on/off/yes/no, but 1 stays a number)."""
+    if isinstance(value, (bool, int)):
+        return value == 1
     return isinstance(value, str) and value.strip().lower() in _TRUTHY_STRINGS
 
 

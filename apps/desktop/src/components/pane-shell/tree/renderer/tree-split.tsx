@@ -949,10 +949,23 @@ export function TreeSplit({
   // the content side (left rail → stroke right, right rail → stroke left).
   const visibleOrder = tracks.map((t, j) => (t.collapsed ? -1 : j)).filter(j => j >= 0)
 
+  // A column with nothing open in it is a 28px strip of its row (fixedTrackSize): its zones collapse
+  // to the vertical rail that fits there, where a horizontal header ran out of the window with its
+  // Restore button.
+  const railColumn = !horizontal && visibleOrder.length > 0 && visibleOrder.every(i => tracks[i].minimized)
+
   const railSideFor = (i: number): 'left' | 'right' => {
     const pos = visibleOrder.indexOf(i)
 
     return pos >= 0 && (pos + 0.5) / visibleOrder.length > 0.5 ? 'right' : 'left'
+  }
+
+  const railPropsFor = (i: number) => {
+    if (railColumn) {
+      return { parentAxis: 'row', railSide: rightEdge ? 'right' : 'left' } as const
+    }
+
+    return { parentAxis: axis, railSide: horizontal && tracks[i].minimized ? railSideFor(i) : undefined }
   }
 
   return (
@@ -971,7 +984,7 @@ export function TreeSplit({
           <div
             className="relative flex min-h-0 min-w-0"
             key={child.id}
-            style={trackStyle({ collapsed, minimized, sizing, track }, horizontal, absorbs, grow(i))}
+            style={trackStyle({ collapsed, minimized, rail: railColumn, sizing, track }, horizontal, absorbs, grow(i))}
           >
             {partner >= 0 && (
               <Sash
@@ -991,8 +1004,7 @@ export function TreeSplit({
                   bottomEdge={trackBottom}
                   leftEdge={leftEdge && (!horizontal || i === visibleOrder[0])}
                   node={child}
-                  parentAxis={axis}
-                  railSide={horizontal && minimized ? railSideFor(i) : undefined}
+                  {...railPropsFor(i)}
                   rightEdge={rightEdge && (!horizontal || i === visibleOrder[visibleOrder.length - 1])}
                   rootRow={rootRow || childRootRow(child)}
                   topEdge={trackTop}
@@ -1045,19 +1057,27 @@ function useLeadingShare(
 interface TrackBox {
   collapsed: boolean
   minimized: boolean
+  /** One of the rails of a column that holds nothing else. */
+  rail: boolean
   sizing: null | PaneSizing
   track: null | string
 }
 
 /** A track wrapper's box along its split's axis. */
 function trackStyle(
-  { collapsed, minimized, sizing, track }: TrackBox,
+  { collapsed, minimized, rail, sizing, track }: TrackBox,
   horizontal: boolean,
   absorbs: boolean,
   grow: number
 ): CSSProperties {
   if (collapsed) {
     return { display: 'none' }
+  }
+
+  if (minimized && rail && !horizontal) {
+    // Rails stacked in one column are as long as their tabs. When they do not all fit they shrink and
+    // scroll, so the last one stays inside the window.
+    return { flex: '0 1 auto', minHeight: MINIMIZED_TRACK }
   }
 
   if (minimized) {

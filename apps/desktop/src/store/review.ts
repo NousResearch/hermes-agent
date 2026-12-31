@@ -8,7 +8,7 @@ import { desktopFsCacheKey, type DesktopFsSessionScope, desktopGitRoot } from '@
 import { desktopGit, desktopGitFor, type GitOwnerRoute } from '@/lib/desktop-git'
 import { hostHas } from '@/lib/host-capabilities'
 import { requestOneShot } from '@/lib/oneshot'
-import { isUnderPath } from '@/lib/path-compare'
+import { cleanPath, comparisonPath, isUnderPath } from '@/lib/path-compare'
 import { Codecs, persistentAtom } from '@/lib/persisted'
 import { modeBound } from '@/store/interface-mode'
 
@@ -30,7 +30,8 @@ import {
   toReviewTurnFiles,
   turnFilesForRepo,
   turnFilesToReviewFiles,
-  type TurnRepoDiscovery
+  type TurnRepoDiscovery,
+  withoutDotSegments
 } from './review-helpers'
 import { $activeSessionId, $busy, $connection, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
 import { sessionWorkspaceCwd } from './session-cwd'
@@ -202,7 +203,9 @@ function reviewDiffProblem(error: unknown): ReviewDiffProblem {
 
 // Files a gateway refused, until it shows them again: no later view may show the change recorded in one.
 const refusedFiles = new Map<string, ReviewDiffProblem>()
-const refusalKey = (root: null | string, path: string) => `${currentGatewayKey()}\0${root ? `${root}/` : ''}${path}`
+// One key per file: Git lists `src/a.ts` where a captured edit may keep `src/./a.ts`.
+const refusalKey = (root: null | string, path: string) =>
+  `${currentGatewayKey()}\0${comparisonPath(withoutDotSegments(cleanPath(resolvePathAgainstBase(path, root))))}`
 
 // Ship state: gh availability + this branch's PR, and a busy flag for the
 // commit/push/PR action bar (disables buttons + shows progress).

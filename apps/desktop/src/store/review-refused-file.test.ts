@@ -130,6 +130,28 @@ it('keeps a refused file hidden when the chat change stands in for Git, until th
   expect([$reviewDiffProblem.get(), $reviewDiff.get()]).toEqual([null, 'live'])
 })
 
+it.each([
+  ['/repo-dots', '/repo-dots/src/./a.ts'],
+  ['/repo-dots', '/repo-dots/lib/../src/a.ts'],
+  ['C:/Repo-dots', 'c:\\repo-dots\\src\\.\\A.ts']
+])('knows a refused file by every spelling of its path: %s, %s', async (cwd, spelled) => {
+  const files = [file('src/a.ts')]
+  stubReview(vi.fn(async () => Promise.reject(new Error('403: {"detail":"Path is outside the managed read boundary"}'))), files)
+  $currentCwd.set(cwd)
+
+  await openReviewForPath(`${cwd}/src/a.ts`, null, 'main', { baseCwd: cwd, turnFiles: [turnFile(spelled)] })
+  expect($reviewDiffProblem.get()).toBe('outside')
+
+  files.length = 0
+  selectReviewScope('lastTurn')
+  await vi.waitFor(() => expect($reviewFallbackMode.get()).toBe(true))
+  // The row keeps the spelling the tool used.
+  const [row] = $reviewFiles.get()
+  expect(row.path).not.toBe('src/a.ts')
+  await selectReviewFile(row)
+  expect([$reviewDiffProblem.get(), $reviewDiff.get(), $reviewDiffFromTurn.get()]).toEqual(['outside', '', false])
+})
+
 it('reads the file again on Refresh after a failed read', async () => {
   const diff = vi.fn(async () => 'live')
   diff.mockRejectedValueOnce(new Error('fetch failed'))

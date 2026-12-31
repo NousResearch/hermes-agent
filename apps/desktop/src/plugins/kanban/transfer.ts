@@ -35,7 +35,7 @@ export async function runExportBoardFlow(os: PluginOs, k: KanbanText, slug: stri
 
     return result.archive
   } catch (error) {
-    host.notify({ kind: 'error', message: errText(error) })
+    host.notify({ kind: 'error', durationMs: 0, message: errText(error) })
 
     return null
   }

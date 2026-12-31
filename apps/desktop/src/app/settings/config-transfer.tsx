@@ -37,7 +37,7 @@ export function useConfigTransfer(importInputRef: RefObject<HTMLInputElement | n
       URL.revokeObjectURL(url)
       triggerHaptic('success')
     } catch (err) {
-      notifyError(err, t.settings.exportFailed)
+      notifyError(err, t.settings.exportFailed, { durationMs: 0 })
     }
   }
 

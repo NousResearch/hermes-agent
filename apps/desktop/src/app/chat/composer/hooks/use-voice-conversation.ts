@@ -608,7 +608,7 @@ export function useVoiceConversation({
       }
 
       meterFailuresRef.current = 0
-      notifyError(new Error(voiceCopy.recordingFailed), voiceCopy.microphoneFailed)
+      notifyError(new Error(voiceCopy.recordingFailed), voiceCopy.microphoneFailed, { durationMs: 0 })
       pendingStartRef.current = false
       setStatus('idle')
       onFatalError?.()
@@ -731,7 +731,7 @@ export function useVoiceConversation({
             quietRef.current.since = null
           }
 
-          notifyError(error, voiceCopy.transcriptionFailed)
+          notifyError(error, voiceCopy.transcriptionFailed, { durationMs: 0 })
 
           // Also when a typed turn is running: the listen waits for that work to be done.
           if (enabledRef.current && !mutedRef.current) {
@@ -838,7 +838,7 @@ export function useVoiceConversation({
         onSpeechStart: take.speechStarted,
         onPcm: take.pushPcm,
         onError: error => {
-          notifyError(error, voiceCopy.microphoneFailed)
+          notifyError(error, voiceCopy.microphoneFailed, { durationMs: 0 })
           pendingStartRef.current = false
           onFatalError?.()
         },
@@ -1123,7 +1123,7 @@ export function useVoiceConversation({
         }
       } catch (error) {
         if (live()) {
-          notifyError(error, voiceCopy.transcriptionFailed)
+          notifyError(error, voiceCopy.transcriptionFailed, { durationMs: 0 })
           resumeListening()
         }
       } finally {

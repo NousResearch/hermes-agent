@@ -61,7 +61,7 @@ export interface AppNotification {
   /** Needs nothing from the person: closes once it was on view this long (components/notification-clock.ts),
    *  and is kept in Notifications. */
   closesAfterMs?: number
-  /** Equal for two messages that say and offer the same. */
+  /** Equal for two messages that are the same (sameAsKey); its own for one with a callback. */
   sameAs?: string
   /** How often it came up while open, when more than once. */
   count?: number
@@ -119,39 +119,37 @@ function defaultPlacement(kind: NotificationKind, action?: NotificationAction): 
   return 'bottom-right'
 }
 
-// A toast headline is read at a glance, so local file paths are cut down to
-// their last segment ("…/.env"); the untouched text moves into Details.
-const LOCAL_PATH_RE = /(?:~|\/home\/[^/\s'"`]+|\/Users\/[^/\s'"`]+|[A-Za-z]:\\Users\\[^\\\s'"`]+)(?:[/\\][^/\\\s'"`),;]+)+/g
-
-export function scrubLocalPaths(text: string): string {
-  return text.replace(LOCAL_PATH_RE, match => {
-    const parts = match.split(/[/\\]/).filter(Boolean)
-
-    return `…/${parts[parts.length - 1] ?? ''}`
-  })
-}
-
-function tidyToastCopy(input: NotificationInput): Pick<NotificationInput, 'detail' | 'message' | 'title'> {
-  const message = scrubLocalPaths(input.message)
-  const title = input.title === undefined ? undefined : scrubLocalPaths(input.title)
-
-  const cut = [title !== input.title && input.title, message !== input.message && input.message].filter(
-    (text): text is string => Boolean(text) && !input.detail?.includes(text as string)
-  )
-
-  return { detail: [...cut, input.detail].filter(Boolean).join('\n') || undefined, message, title }
-}
-
 const needsNotice = (kind: NotificationKind) => kind === 'error' || kind === 'warning'
 
 /** Only the redesign's own window has Notifications: a popped-out chat, the HUD and the classic shell do not. */
 const hasNotificationsPage = () => portalPresentation() && !isSecondaryWindow() && !isHudWindow()
 
-/** How long a message has to be on view before it closes by itself, or undefined for one that stays. */
-function closingTime(input: NotificationInput, kind: NotificationKind): number | undefined {
-  const stays = input.action || input.secondaryAction || input.persistent || input.durationMs === 0
+/** Whether only the person can put it right: free space, sign in, pay, or set up a model. `error` is what was
+ *  raised, when there is one: its status and raw text say more than the sentence shown. */
+function needsPerson({ detail, message, title }: NotificationInput, error: unknown): boolean {
+  return (
+    needsAccount(error) ||
+    [title, message, detail, errorText(error, '')].some(
+      text =>
+        text &&
+        !isErrorTextTooLarge(text) &&
+        (isDiskFullErrorMessage(text) ||
+          STORAGE_CODE_RE.test(text) ||
+          needsAccount({ message: text }) ||
+          isProviderSetupErrorMessage(text))
+    )
+  )
+}
 
-  if (!needsNotice(kind) || stays || !hasNotificationsPage()) {
+/** Whether a message is there until the person closes it, whatever time the caller gave. */
+const staysOpen = (input: NotificationInput, error: unknown): boolean =>
+  Boolean(input.action ?? input.secondaryAction ?? input.persistent) ||
+  input.durationMs === 0 ||
+  needsPerson(input, error)
+
+/** How long one that may close has to be on view; undefined where it would be gone for good. */
+function closingTime(input: NotificationInput): number | undefined {
+  if (!hasNotificationsPage()) {
     return undefined
   }
 
@@ -160,22 +158,11 @@ function closingTime(input: NotificationInput, kind: NotificationKind): number |
   return Math.max(readingTimeMs(shown), input.durationMs ?? 0)
 }
 
-/** Everything a person could tell two messages apart by. */
-function sameAsKey(input: NotificationInput, kind: NotificationKind): string {
-  const { action, detail, id, message, meta, owner, secondaryAction, title } = input
+/** Equal for two messages that say the same about the same agent on the same page, and stay or close alike. */
+function sameAsKey(input: NotificationInput, stays: boolean, origin: ErrorOrigin | undefined): string {
+  const { detail, id, kind, message, meta, owner, title } = input
 
-  return JSON.stringify([
-    id,
-    kind,
-    title,
-    message,
-    meta,
-    detail,
-    action?.label,
-    secondaryAction?.label,
-    owner?.connectionId,
-    owner?.profile
-  ])
+  return JSON.stringify([id, kind, title, message, meta, detail, stays, owner, origin, window.location.hash])
 }
 
 function cleanErrorText(value: string) {
@@ -637,7 +624,11 @@ export function notifyClosedQuestion(requestId: string) {
   })
 }
 
-function showNotification(input: NotificationInput, errorCategory: ErrorToastCategory | null): string {
+function showNotification(
+  input: NotificationInput,
+  errorCategory: ErrorToastCategory | null,
+  error?: unknown
+): string {
   const kind = input.kind ?? 'info'
 
   if (errorCategory) {
@@ -646,11 +637,16 @@ function showNotification(input: NotificationInput, errorCategory: ErrorToastCat
 
   // The classic shell shows messages as it always did.
   const redesign = needsNotice(kind) && portalPresentation()
-  const copy = redesign ? tidyToastCopy(input) : input
-  const sameAs = sameAsKey(input, kind)
-  const repeat = redesign ? $notifications.get().find(item => item.sameAs === sameAs) : undefined
-  const closesAfterMs = closingTime(input, kind)
-  const id = input.id ?? repeat?.id ?? `${Date.now()}-${notificationCounter++}`
+  const stays = redesign && staysOpen(input, error)
+  const origin = errorOrigin({ ...input, kind })
+  const fresh = `${Date.now()}-${notificationCounter++}`
+
+  // A callback belongs to its own message, so one that has any is never the same as another.
+  const mayRepeat = redesign && !(input.action ?? input.secondaryAction ?? input.onDismiss)
+  const sameAs = mayRepeat ? sameAsKey(input, stays, origin) : fresh
+  const repeat = $notifications.get().find(item => item.sameAs === sameAs)
+  const id = input.id ?? repeat?.id ?? fresh
+  const closesAfterMs = redesign && !stays ? closingTime(input) : undefined
 
   const notification: AppNotification = {
     id,
@@ -658,13 +654,13 @@ function showNotification(input: NotificationInput, errorCategory: ErrorToastCat
     icon: input.icon,
     accentColor: input.accentColor,
     meta: input.meta,
-    title: copy.title,
-    message: copy.message,
-    detail: copy.detail,
+    title: input.title,
+    message: input.message,
+    detail: input.detail,
     detailOpen: input.detailOpen,
     action: input.action,
     secondaryAction: input.secondaryAction,
-    origin: errorOrigin({ ...input, kind }),
+    origin,
     onDismiss: input.onDismiss,
     createdAt: Date.now(),
     placement: input.placement ?? defaultPlacement(kind, input.action),
@@ -679,10 +675,9 @@ function showNotification(input: NotificationInput, errorCategory: ErrorToastCat
   // Visual depth is capped by CardStack, not by discarding queued notifications.
   $notifications.set([notification, ...$notifications.get().filter(item => item.id !== id)])
 
-  // One that closes by itself is timed while it is on view, not from here. In the redesign a button waits
-  // for its click, whatever time the caller gave.
-  const waits = closesAfterMs !== undefined || (redesign && Boolean(input.action ?? input.secondaryAction))
-  const duration = waits ? 0 : (input.durationMs ?? defaultDuration(kind))
+  // One that closes by itself is timed while it is on view, not from here. In the redesign one that stays does
+  // so whatever time the caller gave.
+  const duration = stays || closesAfterMs ? 0 : (input.durationMs ?? defaultDuration(kind))
 
   if (duration > 0) {
     timers.set(
@@ -738,14 +733,10 @@ export function notifyError(
 
   const diskFull = isDiskFullFailure(error, readable)
 
-  // Only the person can free space, pay, sign in or set up a model.
-  const needsPerson =
-    diskFull || needsAccount(error) || [readable.message, readable.detail].some(isProviderSetupErrorMessage)
-
   return showNotification(
     {
       action: options.action ?? readable.action,
-      durationMs: options.durationMs ?? (needsPerson ? 0 : undefined),
+      durationMs: options.durationMs,
       secondaryAction: options.secondaryAction,
       askHermes: options.askHermes ?? readable.askHermes ?? (needsAccount(error) ? false : undefined),
       // A caller that can fire again for the same cause names its toast, so the repeat replaces it.
@@ -758,7 +749,8 @@ export function notifyError(
       message: options.note ? `${sentence} ${options.note}` : readable.message,
       detail: readable.detail
     },
-    category
+    category,
+    error
   )
 }
 

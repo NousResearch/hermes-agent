@@ -11,10 +11,10 @@ import {
   $notifications,
   clearNotifications,
   diskFullNotificationKey,
+  dismissNotification,
   isDiskFullErrorMessage,
   notify,
-  notifyError,
-  scrubLocalPaths
+  notifyError
 } from './notifications'
 import { $backendRestartRequest, $routeRequest } from './recovery-requests'
 import { $connection } from './session'
@@ -490,22 +490,80 @@ test('the same error again replaces itself and is counted; one that differs in a
   const failure = { kind: 'error', message: 'Same thing', title: 'Oops' } as const
   notify(failure)
   notify({ ...failure, detail: 'another cause' })
-  notify({ ...failure, action: { label: 'Fix', onClick: () => undefined } })
+  notify(failure)
+  // Work that is lost waits; the same words about something harmless close. Neither takes the other's place.
+  notify({ ...failure, durationMs: 0 })
   notify(failure)
 
-  expect($notifications.get().map(item => [item.detail, item.action?.label, item.count])).toEqual([
-    [undefined, undefined, 2],
-    [undefined, 'Fix', undefined],
-    ['another cause', undefined, undefined]
+  expect($notifications.get().map(item => [item.detail, item.closesAfterMs === undefined, item.count])).toEqual([
+    [undefined, false, 3],
+    [undefined, true, undefined],
+    ['another cause', false, undefined]
+  ])
+
+  // Another agent, or another page, is another error, and Ask Hermes keeps each.
+  clearNotifications()
+  notify({ ...failure, owner: { connectionId: null, profile: 'one' } })
+  notify({ ...failure, owner: { connectionId: null, profile: 'two' } })
+  window.location.hash = '#/settings'
+  notify({ ...failure, owner: { connectionId: null, profile: 'two' } })
+  window.location.hash = ''
+  expect($notifications.get().map(item => [item.origin?.owner.profile, item.origin?.path])).toEqual([
+    ['two', '/settings'],
+    ['two', '/'],
+    ['one', '/']
   ])
 })
 
-test('local paths are cut from the headline and the whole sentence stays under Details', () => {
-  inRedesign()
-  notify({ detail: 'EACCES', kind: 'error', message: 'No key in ~/Code/stage/home/.env or /home/someone/x/config.yaml' })
+test.each(['action', 'secondaryAction', 'onDismiss'] as const)(
+  'two agents or chats that report the same keep their own %s; only a shared id replaces',
+  callback => {
+    inRedesign()
+    const ran: string[] = []
 
-  const [toast] = $notifications.get()
-  expect(toast?.message).toBe('No key in …/.env or …/config.yaml')
-  expect(toast?.detail).toBe('No key in ~/Code/stage/home/.env or /home/someone/x/config.yaml\nEACCES')
-  expect(scrubLocalPaths('ratio 3/4, ~ 5 min')).toBe('ratio 3/4, ~ 5 min')
+    const report = (who: string, id?: string) => {
+      const run = () => void ran.push(who)
+
+      return notify({
+        id,
+        kind: 'error',
+        message: 'Restart failed',
+        [callback]: callback === 'onDismiss' ? run : { label: 'Retry', onClick: run }
+      })
+    }
+
+    report('first')
+    report('second')
+
+    for (const item of $notifications.get()) {
+      if (callback === 'onDismiss') {
+        dismissNotification(item.id)
+      } else {
+        item[callback]?.onClick()
+      }
+    }
+
+    expect(ran).toEqual(['second', 'first'])
+
+    clearNotifications()
+    report('first', 'restart')
+    report('second', 'restart')
+    expect($notifications.get()).toHaveLength(1)
+  }
+)
+
+test.each([
+  ['a full disk', 'write failed: No space left on device'],
+  ['a sign-in', '401: {"detail":"expired"}'],
+  ['a payment', '402: {"detail":"no credits"}'],
+  ['a missing model', 'No inference provider configured. Run `hermes model`.']
+])('%s waits for the person however it was raised', (_, message) => {
+  inRedesign()
+  vi.useFakeTimers()
+  notify({ durationMs: 5_000, kind: 'warning', message })
+  notifyError(new Error(message), 'Could not send')
+  vi.advanceTimersByTime(120_000)
+  vi.useRealTimers()
+
+  expect($notifications.get().map(item => item.closesAfterMs)).toEqual([undefined, undefined])
 })

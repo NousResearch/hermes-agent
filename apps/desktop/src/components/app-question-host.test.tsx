@@ -3,11 +3,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { isTourActive, startTour } from '@/lib/tour/run-tour'
 import { $confirmRequest, confirm } from '@/store/confirm'
+import { clearAllPrompts, setSudoRequest } from '@/store/prompts'
 
 import type { AppQuestionEvent } from '../../electron/app-question'
 
 import { AppQuestionHost } from './app-question-host'
 import { ConfirmHost } from './confirm-host'
+import { PromptOverlays } from './prompt-overlays'
 
 const desktop = window as unknown as { hermesDesktop?: unknown }
 const original = desktop.hermesDesktop
@@ -92,6 +94,30 @@ it('keeps a confirm that comes later waiting, and its keys with the question', a
   expect(isAllowed).toBeUndefined()
   fireEvent.keyDown(later, { key: 'Enter' })
   await waitFor(() => expect(isAllowed).toBe(true))
+})
+
+it('keeps the password prompt of a running chat waiting too', async () => {
+  render(<PromptOverlays sessionId="s1" />)
+  ask({ id: 1, prompt: PROMPT })
+  const cancel = await screen.findByRole('button', { name: 'Cancel' })
+  await waitFor(() => expect(window.document.activeElement).toBe(cancel))
+
+  act(() => setSudoRequest({ requestId: 'sudo', sessionId: 's1' }))
+  expect(window.document.querySelector('input[type=password]')).toBeNull()
+  expect(window.document.activeElement).toBe(cancel)
+
+  fireEvent.click(cancel)
+  await waitFor(() => expect(window.document.activeElement).toBe(window.document.querySelector('input[type=password]')))
+  expect(window.document.activeElement?.tagName).toBe('INPUT')
+  act(() => clearAllPrompts())
+})
+
+it('leaves a dialog that was open already where it is', async () => {
+  act(() => void confirm({ title: 'Delete it?' }))
+  await screen.findByText('Delete it?')
+  ask({ id: 1, prompt: PROMPT })
+  expect(screen.getByText('Delete it?')).toBeTruthy()
+  expect(screen.getByText('Unsaved changes')).toBeTruthy()
 })
 
 it.each(['before', 'after'])('ends a tour that starts %s it, which would cover the question', async when => {

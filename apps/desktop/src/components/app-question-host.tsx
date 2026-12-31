@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { $tourActive } from '@/lib/tour/tour-active'
-import { $isAppQuestionOpen } from '@/store/confirm'
+import { $isAppQuestionOpen } from '@/store/app-question'
 
 import type { AppQuestionEvent, AppQuestionReply } from '../../electron/app-question'
 

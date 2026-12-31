@@ -153,7 +153,7 @@ export function ConfirmDialog({
   }
 
   return (
-    <Dialog onOpenChange={value => !value && !busy && onClose()} open={open}>
+    <Dialog isAppQuestion={overEverything} onOpenChange={value => !value && !busy && onClose()} open={open}>
       <DialogContent
         className={cn('max-w-md', overEverything && 'z-(--z-app-question)')}
         onKeyDown={event => {

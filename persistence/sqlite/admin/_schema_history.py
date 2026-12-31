@@ -223,6 +223,8 @@ SCHEMA_HISTORY: dict[str, _TableHistory] = {
         ('35 2026-12-26T12:00Z feat/gateway-turn-started-at', (('+', 'turn_started_at', 'last_activity_provenance'),)),
         # Durable compressor compaction count (#146153), restored when a compressor binds to a resumed session.
         ('36 2026-12-28T12:00Z fix/compression-count-durable', (('+', 'compression_count', 'compression_overload_streak'),)),
+        # A verified linked checkout can differ from the common repository on an offline share.
+        ('37 2026-12-31T06:00Z fix/project-history-skip-unc-lookups', (('+', 'git_worktree_root', 'git_repo_root'),)),
         ),
     ),
     "messages": _TableHistory(

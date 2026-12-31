@@ -99,9 +99,10 @@ def workspace_in_transaction(holder, conn, session_id, payload, prepared):
     snapshot, generation = _commit_policy(holder, conn, session_id, prepared)
     cwd, git = prepared['policy']['cwd'], prepared['git']
     rows = list(dict.fromkeys([*local_conversation_ids(conn, session_id), snapshot['target']]))
-    conn.executemany('UPDATE sessions SET cwd=?, git_branch=?, git_repo_root=?, '
+    conn.executemany('UPDATE sessions SET cwd=?, git_branch=?, git_repo_root=?, git_worktree_root=?, '
                      'git_metadata_generation=COALESCE(git_metadata_generation, 0)+1 WHERE id=?',
-                     [(path_text(cwd), git['branch'] or None, repo_root_text(cwd, git['root']) or None, sid) for sid in rows])
+                     [(path_text(cwd), git['branch'] or None, repo_root_text(cwd, git['root']) or None,
+                       path_text(repo_root_text(cwd, git.get('git_worktree_root'))) or None, sid) for sid in rows])
     return {session_id, snapshot['target']}, {'cwd': cwd, 'branch': git['branch'] or None,
                                               'git_repo_root': git['root'] or None, 'execution_generation': generation}
 

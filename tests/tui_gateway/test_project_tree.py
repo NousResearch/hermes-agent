@@ -344,6 +344,19 @@ def test_wsl_localhost_cwds_collapse_into_one_auto_project():
     assert tree["projects"][0]["sessionCount"] == 2
 
 
+def test_extended_unc_folder_owns_git_paths_without_duplicating_the_repo():
+    folder = r"\\?\UNC\Files.Example.Invalid\team\repo"
+    explicit = _project("p_remote", "Remote", [folder])
+    session = _session("//files.example.invalid/team/repo")
+
+    tree = pt.build_tree([explicit], [session], [], resolve=lambda _cwd: None, hydrate=True)
+
+    project, = tree["projects"]
+    assert project["id"] == "p_remote"
+    assert project["sessionIds"] == [session["id"]]
+    assert len(project["repos"]) == 1
+
+
 def test_posix_path_identity_remains_case_sensitive():
     explicit = _project("p_notes", "Notes", ["/Work/Notes"])
     session = _session("/work/notes")

@@ -114,6 +114,42 @@ describe('sortWorktreeGroups', () => {
 })
 
 describe('mergeRepoWorktreeGroups (visual enhancer)', () => {
+  it.each([String.raw`\\Host\Share\Checkouts\Topic`, String.raw`\\?\UNC\Host\Share\Checkouts\Topic`])(
+    'matches saved checkout %s before the branch even if Git uses different separators',
+    saved => {
+      const other = '//host/share/checkouts/elsewhere'
+      const repo = {
+        id: '//host/share/repo',
+        path: '//host/share/repo',
+        groups: [lane({ id: saved, label: 'Topic', isMain: false, path: saved, sessions: [makeCwdSession(saved)] })]
+      }
+      const discovered: HermesGitWorktree[] = [
+        { branch: 'Topic', detached: false, isMain: false, locked: false, path: other },
+        { branch: 'fix/actual', detached: false, isMain: false, locked: false, path: '//host/share/checkouts/topic/' }
+      ]
+
+      const groups = mergeRepoWorktreeGroups(repo, discovered)
+
+      expect(groups).toHaveLength(2)
+      expect(groups.find(group => group.sessions.length)).toMatchObject({
+        id: saved,
+        label: 'fix/actual',
+        path: saved
+      })
+      expect(groups.find(group => group.path === other)?.sessions).toEqual([])
+    }
+  )
+
+  it('does not add an empty detached lane for another spelling of a known worktree', () => {
+    const saved = String.raw`\\Host\Share\Work`
+    const group = lane({ id: saved, label: 'topic', isMain: false, path: saved, sessions: [makeCwdSession(saved)] })
+    const discovered = [{ branch: '', detached: true, isMain: false, locked: false, path: '//host/share/work' }]
+
+    expect(mergeRepoWorktreeGroups({ id: 'repo', path: '//host/share/repo', groups: [group] }, discovered)).toEqual([
+      group
+    ])
+  })
+
   it('injects a linked worktree lane discovered by git that has no sessions yet', () => {
     const repo = {
       id: '/repo',

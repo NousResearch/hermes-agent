@@ -1617,7 +1617,7 @@ def _hydrate_session_cwd(sid: str, key: str, session_db, profile_home: str | Non
                 # Lazy desktop rows already carry their explicitly chosen cwd, so they never reach the fresh-cwd
                 # branch below. Claim a generation before probing to keep an older probe from overwriting a later
                 # workspace move; complete rows do not need another probe on every resume.
-                if not row.git_branch or not row.git_repo_root:
+                if git_probe.needs_git_metadata(row):
                     try:
                         _persist_session_cwd_and_schedule_git_meta(_sessions[sid], row.cwd, db=db)
                     except Exception:

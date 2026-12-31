@@ -329,6 +329,8 @@ class InMemoryLineageRepository:
         )
         for name in ("git_branch", "git_repo_root", "user_id", "session_key", "chat_id", "chat_type", "thread_id", "display_name", "origin", "tool_pin"):
             row[name] = parent[name]
+        if row["cwd"] == parent["cwd"]:
+            row["git_worktree_root"] = parent.get("git_worktree_root")
         row["project_id"] = parent.get("project_id") if "_reset_from" not in (child.model_config or {}) else None
         row["turn_started_at"] = parent["turn_started_at"] if continuation and parent["ended_at"] is None else None
         if continuation and row["turn_started_at"] is None:

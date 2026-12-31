@@ -76,7 +76,13 @@ def _comparison_segments(path: str) -> list[str]:
     ``comparisonSegments`` in the desktop's ``workspace-groups.ts``.
     """
     segs = [unicodedata.normalize("NFC", segment) for segment in _segments(path)]
-    return [segment.casefold() for segment in segs] if _is_windows_path(path) else segs
+    if not _is_windows_path(path):
+        return segs
+    folded = [segment.casefold() for segment in segs]
+    # Compare extended UNC and ordinary Git paths alike. Keep the original path on the wire.
+    if path.startswith(("\\\\", "//")) and folded[:2] in (["?", "unc"], [".", "unc"]):
+        return folded[2:]
+    return folded
 
 
 def _path_key(path: str) -> str:

@@ -67,6 +67,15 @@ class _RootCache:
                 and not (cwd in roots and (f"common:{cwd}" in roots or neg.get(f"common:{cwd}", 0.0) > now))
             ]
 
+    def cached_pair(self, cwd: str) -> dict[str, str] | None:
+        """One snapshot. Never start a probe or join one that might be blocked on a share."""
+        with self._lock:
+            checkout = self._roots.get(cwd)
+            common = self._roots.get(f"common:{cwd}")
+        if checkout and common:
+            return {"worktree_root": checkout, "repo_root": common}
+        return None
+
     def resolve(self, key: str, probe) -> str:
         while True:
             with self._lock:
@@ -108,7 +117,7 @@ def invalidate() -> None:
 
 def repo_root(cwd: str) -> str:
     """Top-level git repo root for ``cwd`` (``""`` when not a repo)."""
-    return _cache.resolve(cwd, lambda: run_git(cwd, "rev-parse", "--show-toplevel")) if cwd else ""
+    return _cache.resolve(root_key(cwd), lambda: run_git(cwd, "rev-parse", "--show-toplevel")) if cwd else ""
 
 
 def common_repo_root(cwd: str) -> str:
@@ -124,21 +133,85 @@ def common_repo_root(cwd: str) -> str:
     def _probe() -> str:
         gitdir = run_git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
         if gitdir:
-            gitdir = os.path.realpath(gitdir)
+            gitdir = os.path.normpath(gitdir) if is_unc_path(gitdir) else os.path.realpath(gitdir)
             if os.path.basename(gitdir) == ".git":
                 return os.path.dirname(gitdir).replace(os.sep, "/")
-        return repo_root(cwd)
+        # A failed second probe on a share does not prove this is the main checkout.
+        return "" if is_unc_path(cwd) else repo_root(cwd)
 
-    return _cache.resolve(f"common:{cwd}", _probe)
+    return _cache.resolve(f"common:{root_key(cwd)}", _probe)
 
 
 def is_unc_path(path: str) -> bool:
     """Recognize network shares without opening them. POSIX //paths have no drive."""
+    if not path or path[0] not in ("/", "\\"):
+        return False
     drive = os.path.splitdrive(path)[0].replace("/", "\\")
     if drive.startswith(("\\\\?\\", "\\\\.\\")):
         # Extended UNC paths name shares, but \\?\C: is still a local drive.
         return drive[4:].partition("\\")[0].lower() == "unc"
     return drive.startswith("\\\\")
+
+
+def root_key(path: str) -> str:
+    """Match Windows share spellings without changing the display path or probing it."""
+    if not is_unc_path(path):
+        return path
+    key = os.path.normcase(os.path.normpath(path))
+    # Windows file pickers may use the extended namespace for Git's ordinary share.
+    if key.startswith(("\\\\?\\unc\\", "\\\\.\\unc\\")):
+        return "\\\\" + key[8:]
+    return key
+
+
+def checkout_fields(cwd: str, root: str) -> dict[str, str]:
+    """Snapshot a successful explicit lookup for the session's generation-fenced write."""
+    if root and is_unc_path(cwd):
+        pair = _cache.cached_pair(root_key(cwd))
+        if pair and pair["repo_root"] == root:
+            return {"git_worktree_root": pair["worktree_root"]}
+    return {}
+
+
+def needs_git_metadata(row) -> bool:
+    """A user opening a chat on a share can fill in a checkout missing from older versions."""
+    return not (row.git_branch and row.git_repo_root) or (
+        is_unc_path(row.cwd) and not row.git_worktree_root
+    )
+
+
+def history_resolver(persistence, sessions):
+    """Use stored checkout pairs for this profile and tree only. Never populate the process cache from a DB."""
+    if os.name != "nt" or persistence is None:
+        return resolve
+    shared = {s["id"]: s for s in sessions if is_unc_path(s.get("cwd") or "")}
+    if not shared:
+        return resolve
+    # One indexed batch, even on compact project pages. Recheck the session identity in case a move
+    # committed between the listing and this read. A branch or subfolder alone never proves a checkout.
+    saved = persistence.sessions.picker_session_facts(tuple(shared), (), ()).roots
+    pairs: dict[str, dict[str, str] | None] = {}
+    for sid, row in saved.items():
+        root, checkout = row.git_repo_root, row.git_worktree_root
+        if not root or not checkout or not row.cwd or not is_unc_path(checkout):
+            continue
+        if row.cwd != shared[sid]["cwd"] or root != shared[sid].get("git_repo_root"):
+            continue
+        path, top = root_key(row.cwd), root_key(checkout)
+        if path != top and not path.startswith(top.rstrip(os.sep) + os.sep):
+            continue
+        pair = {"repo_root": root, "worktree_root": checkout}
+        for key in (path, top):
+            previous = pairs.setdefault(key, pair)
+            if previous and (root_key(previous["repo_root"]) != root_key(root)
+                             or root_key(previous["worktree_root"]) != top):
+                # A reused directory with conflicting identities is not safe to retarget.
+                pairs[key] = None
+
+    def lookup(path):
+        return resolve(path) or pairs.get(root_key(path))
+
+    return lookup
 
 
 def resolve(cwd: str) -> dict | None:
@@ -147,7 +220,7 @@ def resolve(cwd: str) -> dict | None:
     # History reads can fall back to the saved root. Even the isdir before
     # Git's timeout can block on an offline share or wake a WSL distribution.
     if is_unc_path(cwd):
-        return None
+        return _cache.cached_pair(root_key(cwd))
     worktree_root = repo_root(cwd)
     if not worktree_root:
         return None

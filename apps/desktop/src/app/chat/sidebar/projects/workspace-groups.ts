@@ -135,7 +135,10 @@ const isWindowsPath = (path: string): boolean =>
  * `_comparison_segments` in `tui_gateway/project_tree.py`.
  */
 const comparisonSegments = (path: string): string[] => {
-  const segs = segments(path).map(seg => seg.normalize('NFC'))
+  // The Windows API may preserve an extended UNC prefix that Git omits.
+  // Strip only that namespace for comparison, never for the emitted path.
+  const comparable = path.replace(/^[/\\]{2}[?.][/\\]unc[/\\]/i, '//')
+  const segs = segments(comparable).map(seg => seg.normalize('NFC'))
 
   return isWindowsPath(path) ? segs.map(seg => seg.toLowerCase()) : segs
 }
@@ -267,7 +270,7 @@ export function mergeRepoWorktreeGroups(
   const livePathByBranch = new Map<string, string>()
 
   for (const worktree of discoveredWorktrees ?? []) {
-    const wtPath = normalizePath(worktree.path)
+    const wtPath = pathKey(worktree.path)
     const branch = worktree.branch?.trim()
 
     if (wtPath && branch && !worktree.detached) {
@@ -297,7 +300,7 @@ export function mergeRepoWorktreeGroups(
       return group
     }
 
-    const branchForPath = liveBranchByPath.get(normalizePath(group.path))
+    const branchForPath = liveBranchByPath.get(pathKey(group.path))
 
     if (branchForPath) {
       return branchForPath !== group.label ? { ...group, label: branchForPath } : group
@@ -305,7 +308,7 @@ export function mergeRepoWorktreeGroups(
 
     const livePath = livePathByBranch.get(normalize(group.label))
 
-    if (livePath && normalizePath(livePath) !== normalizePath(group.path)) {
+    if (livePath && pathKey(livePath) !== pathKey(group.path)) {
       return { ...group, id: livePath, path: livePath }
     }
 
@@ -348,7 +351,7 @@ export function mergeRepoWorktreeGroups(
   const merged: SidebarSessionGroup[] = []
 
   for (const group of reconciled) {
-    const key = !group.isMain && group.path ? normalizePath(group.path) : ''
+    const key = !group.isMain && group.path ? pathKey(group.path) : ''
     const existing = key ? byPath.get(key) : undefined
 
     if (existing) {
@@ -368,7 +371,7 @@ export function mergeRepoWorktreeGroups(
   }
 
   const seenIds = new Set(merged.map(group => group.id))
-  const seenPaths = new Set(merged.map(group => group.path).filter((path): path is string => Boolean(path)))
+  const seenPaths = new Set(merged.map(group => pathKey(group.path)).filter(Boolean))
   // Dedupe by branch label too: a branch shows once even if it's checked out in
   // a linked worktree AND already has a session lane.
   const seenLabels = new Set(merged.map(group => group.label.toLowerCase()))
@@ -400,7 +403,7 @@ export function mergeRepoWorktreeGroups(
     const id = worktree.isMain ? branchLaneId(repo.id, label) : wtPath
 
     const alreadySeen =
-      seenIds.has(id) || seenLabels.has(label.toLowerCase()) || (!worktree.isMain && seenPaths.has(wtPath))
+      seenIds.has(id) || seenLabels.has(label.toLowerCase()) || (!worktree.isMain && seenPaths.has(pathKey(wtPath)))
 
     if (alreadySeen) {
       continue
@@ -408,7 +411,7 @@ export function mergeRepoWorktreeGroups(
 
     merged.push({ id, isMain: worktree.isMain, label, path: wtPath, sessions: [] })
     seenIds.add(id)
-    seenPaths.add(wtPath)
+    seenPaths.add(pathKey(wtPath))
     seenLabels.add(label.toLowerCase())
   }
 

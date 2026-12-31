@@ -129,6 +129,13 @@ def _insert_rows(db, session_key, messages):
         message.update(_row_id=row["id"], message_uid=row["message_uid"], timestamp=row["timestamp"])
 
 
+def _hold_submit_after_persistence(monkeypatch, db):
+    """Keep the actual rewind and submit writes, then stop before the dummy agent runs."""
+    monkeypatch.setattr(server, "_get_db", lambda: db)
+    monkeypatch.setattr(server, "_start_agent_build", lambda *a, **k: None)
+    monkeypatch.setattr(server, "_start_submit_turn_thread", lambda *a, **k: None)
+
+
 def test_prompt_submit_row_id_real_sessiondb_resolve_without_memory_stamps(
     monkeypatch, tmp_path
 ):
@@ -161,9 +168,7 @@ def test_prompt_submit_row_id_real_sessiondb_resolve_without_memory_stamps(
     sess = _session(history=list(live_history), session_key=session_key)
     sid = "real-db-row-trunc-sid"
     server._sessions[sid] = sess
-    monkeypatch.setattr(server, "_get_db", lambda: db)
-    monkeypatch.setattr(server, "_start_agent_build", lambda *a, **k: None)
-    monkeypatch.setattr(server, "_start_inflight_turn", lambda *a, **k: None)
+    _hold_submit_after_persistence(monkeypatch, db)
 
     try:
         # Cut before second user turn (row_ids[2]) — leave first exchange only.
@@ -345,9 +350,7 @@ def test_prompt_submit_row_id_misaligned_memory_role_shift_targets_real_turn(
     sess = _session(history=list(live_history), session_key=session_key)
     sid = "misalign-role-sid"
     server._sessions[sid] = sess
-    monkeypatch.setattr(server, "_get_db", lambda: db)
-    monkeypatch.setattr(server, "_start_agent_build", lambda *a, **k: None)
-    monkeypatch.setattr(server, "_start_inflight_turn", lambda *a, **k: None)
+    _hold_submit_after_persistence(monkeypatch, db)
 
     try:
         resp = server.handle_request(
@@ -617,9 +620,7 @@ def test_prompt_submit_rebind_map_clears_active_row_hidden_by_sequence_repair(
     )
     sid = "rowid-repaired-wedge-sid"
     server._sessions[sid] = sess
-    monkeypatch.setattr(server, "_get_db", lambda: db)
-    monkeypatch.setattr(server, "_start_agent_build", lambda *a, **k: None)
-    monkeypatch.setattr(server, "_start_inflight_turn", lambda *a, **k: None)
+    _hold_submit_after_persistence(monkeypatch, db)
 
     try:
         response = server.handle_request(

@@ -82,6 +82,29 @@ def test_history_skips_unc_shares_but_explicit_git_and_local_drives_still_probe(
     assert counted[-1][0] == shares[0]
 
 
+@pytest.mark.platforms("windows")
+def test_history_reuses_only_complete_share_identity_without_probing(monkeypatch, counted):
+    root = "//files.example.invalid/group/main"
+    checkout = "//files.example.invalid/group/linked"
+    cwd = checkout + "/src"
+
+    def responds(path, *args):
+        assert path == cwd
+        return checkout if "--show-toplevel" in args else root + "/.git"
+
+    with monkeypatch.context() as online:
+        online.setattr(git_probe, "run_git", responds)
+        assert git_probe.repo_root(cwd) == checkout
+        assert git_probe.resolve(cwd) is None  # no common directory yet
+        assert git_probe.common_repo_root(cwd) == root
+
+    alternate = cwd.upper().replace("/", "\\")
+    assert git_probe.resolve(alternate) == {"repo_root": root, "worktree_root": checkout}
+    git_probe.invalidate()
+    assert git_probe.resolve(cwd) is None
+    assert counted == []
+
+
 @pytest.mark.platforms("linux")
 def test_forked_child_can_warm_new_roots(counted):
     import signal

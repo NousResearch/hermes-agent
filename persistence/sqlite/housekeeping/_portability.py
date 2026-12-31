@@ -95,7 +95,7 @@ def _export_row(session: dict[str, Any], recency: Optional[float] = None) -> Ses
     """The contract record of one session row dict: the ``search_sessions`` shape, or the ``get_session`` one with its
     ``recency`` beside it. A session that is not active exports no ``turn_started_at``: its process was killed mid-turn."""
     # READER_OPTIONAL_COLUMNS: an unmigrated store's row lacks them.
-    session = {"turn_started_at": None, "compression_count": 0, **session}
+    session = {"turn_started_at": None, "compression_count": 0, "git_worktree_root": None, **session}
     if session["turn_started_at"] is not None and not session_is_active(
             session["ended_at"], session.get("last_active", recency), time.time()):
         session["turn_started_at"] = None

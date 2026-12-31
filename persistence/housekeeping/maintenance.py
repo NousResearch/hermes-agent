@@ -290,6 +290,7 @@ class SessionExportRow:
     cwd: Optional[str]
     git_branch: Optional[str]
     git_repo_root: Optional[str]
+    git_worktree_root: Optional[str]
     git_metadata_generation: int
     billing_provider: Optional[str]
     billing_base_url: Optional[str]

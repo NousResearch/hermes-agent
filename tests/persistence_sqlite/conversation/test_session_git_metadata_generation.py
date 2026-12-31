@@ -5,6 +5,8 @@ from __future__ import annotations
 import sqlite3
 import threading
 
+from persistence import SessionId
+from persistence_assembly import open_persistence_reader
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite._schema_ddl import SCHEMA_VERSION
 from persistence.sqlite.conversation._store.sessions import (
@@ -194,6 +196,33 @@ def test_generation_authority_is_scoped_to_each_profile_database(tmp_path):
     finally:
         first.close()
         second.close()
+
+
+def test_missing_checkout_column_is_optional_until_writer_reconciles(tmp_path):
+    path = tmp_path / "state.db"
+    db = StoreHolder(path)
+    try:
+        create_session(db, "s", "desktop", cwd="/repo/subdir", git_repo_root="/repo")
+    finally:
+        db.close()
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute("ALTER TABLE sessions DROP COLUMN git_worktree_root")
+        conn.commit()
+    finally:
+        conn.close()
+    with open_persistence_reader(path, check_drift=True) as reader:
+        sid = SessionId("s")
+        assert reader.sessions.get(sid).git_worktree_root is None
+        saved = reader.sessions.picker_session_facts([sid], [], []).roots[sid]
+        assert (saved.git_repo_root, saved.git_worktree_root) == ("/repo", None)
+    writer = StoreHolder(path)
+    try:
+        assert get_session(writer, "s")["git_worktree_root"] is None
+        update_session_cwd(writer, "s", "/repo/subdir", "main", "/repo", git_worktree_root="/repo")
+        assert get_session(writer, "s")["git_worktree_root"] == "/repo"
+    finally:
+        writer.close()
 
 
 def test_legacy_sessions_table_reconciles_generation_column(tmp_path):

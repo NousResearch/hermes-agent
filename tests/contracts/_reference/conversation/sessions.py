@@ -127,6 +127,7 @@ def blank_session_row(session_id: str, *, lineage_kind: Any, model_config: Optio
         "transport_profile": None,
         # No create path writes it; a child inherits its parent's.
         "git_branch": None,
+        "git_worktree_root": None,
         "last_activity_at": None,
         "last_activity_description": None,
         "last_activity_provenance": None,
@@ -278,6 +279,7 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
             cwd=row["cwd"],
             git_branch=row["git_branch"],
             git_repo_root=row["git_repo_root"],
+            git_worktree_root=row.get("git_worktree_root"),
             # Counter cells as stored: rows reach the caller without coercion.
             git_metadata_generation=row.get("cwd_generation", 0),
             title=row["title"],
@@ -483,6 +485,8 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
         for field in ("cwd", "git_repo_root", "git_branch"):
             if row[field] is None:
                 row[field] = parent[field]
+        if row["cwd"] == parent["cwd"] and row["git_repo_root"] == parent["git_repo_root"] and not row.get("git_worktree_root"):
+            row["git_worktree_root"] = parent.get("git_worktree_root")
         config = row["model_config"]
         if inherit_project and row.get("project_id") is None and parent["session_id"] not in (
             config.get("_delegate_from"),

@@ -186,10 +186,10 @@ def _is_repo_junk(root: str) -> bool:
     if not root:
         return True
     from hermes_constants import get_hermes_home
-    real = _history_realpath(root)
-    hermes_home = _history_realpath(str(get_hermes_home()))
+    real = os.path.normcase(_history_realpath(root))
+    hermes_home = os.path.normcase(_history_realpath(str(get_hermes_home())))
     return (
-        os.path.normcase(real) in _non_workspace_dirs()
+        real in _non_workspace_dirs()
         or real == hermes_home
         or real.startswith(hermes_home + os.sep))
 
@@ -343,23 +343,23 @@ def _discover_repos_payload(
 
     def _agg(root: str) -> dict:
         return repos.setdefault(
-            root, {"root": root, "label": "", "sessions": 0, "last_active": 0.0})
+            git_probe.root_key(root), {"root": root, "label": "", "sessions": 0, "last_active": 0.0})
     with contextlib.nullcontext(persistence) if persistence is not None else _persistence_for(db) as persistence:
         # No handle for a profile whose session store was never initialized (read-only foreign
         # handles never bootstrap it): the scan cache in projects.db is still authoritative.
-        cwd_rows = list(persistence.sessions.distinct_session_cwds()) if persistence is not None else []
+        cwd_rows = persistence.sessions.distinct_session_cwds(by_repo=os.name == "nt") if persistence is not None else ()
         # Parallel-warm the per-cwd git probes so a cold first paint doesn't serialize them.
         git_probe.warm_roots(str(r.cwd or "") for r in cwd_rows)
         cwd_to_root: dict[str, str] = {}
         for row in cwd_rows:
             cwd = str(row.cwd or "")
             if git_probe.is_unc_path(cwd):
-                continue
-            root = git_probe.common_repo_root(cwd)
-            if not root:
-                continue
-            cwd_to_root[cwd] = root
-            if _is_repo_junk(root):
+                root = row.git_repo_root or (git_probe.resolve(cwd) or {}).get("repo_root")
+            else:
+                root = git_probe.common_repo_root(cwd)
+                if root:
+                    cwd_to_root[cwd] = root
+            if not root or _is_repo_junk(root):
                 continue
             agg = _agg(root)
             agg["sessions"] += int(row.sessions or 0)
@@ -542,6 +542,7 @@ def _build_project_tree(
         sessions, projects, discovered, active_id = _project_tree_inputs(
             persistence, session_limit, include_discovered=include_discovered, include_pinned=include_pinned,
             include_preview=include_preview)
+        resolve = git_probe.history_resolver(persistence, sessions)
     if fetched_count_out is not None:
         fetched_count_out[:] = [len(sessions)]
     # build_tree also resolves declared project folders and discovered roots — warm them too.
@@ -550,7 +551,7 @@ def _build_project_tree(
          for f in (p.get("folders") or [])]
         + [str(r.get("root") or "") for r in discovered])
     tree = project_tree.build_tree(
-        projects, sessions, discovered, git_probe.resolve, preview_limit=preview_limit,
+        projects, sessions, discovered, resolve, preview_limit=preview_limit,
         hydrate=hydrate, is_junk_root=_per_build_memo(_is_repo_junk),
         is_junk_cwd=_per_build_memo(_is_session_cwd_junk), exists=_per_build_memo(_history_dir_exists),
         only_project_id=only_project_id, include_lane_counts=include_lane_counts,

@@ -74,10 +74,11 @@ async def prepare_workspace(authority, live, payload, prepared):
         if not os.path.isdir(cwd):
             raise AuthorityRefusal('invalid_params')
         terminal = workspace_terminal(old, cwd, authority_persistence(authority).scope.profile_dir)
-        return cwd, git_probe.branch(cwd), git_probe.common_repo_root(cwd), terminal
-    cwd, branch, root, terminal = await asyncio.to_thread(probe)
+        branch, root = git_probe.branch(cwd), git_probe.common_repo_root(cwd)
+        return cwd, {'branch': branch, 'root': root, **git_probe.checkout_fields(cwd, root)}, terminal
+    cwd, git, terminal = await asyncio.to_thread(probe)
     policy = replace(old, cwd=cwd, terminal_json=json.dumps(terminal))
-    return _rebind(authority, prepared, old, policy, git={'branch': branch, 'root': root})
+    return _rebind(authority, prepared, old, policy, git=git)
 
 
 async def apply_pending_workspace(authority, ref, live):

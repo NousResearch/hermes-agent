@@ -132,7 +132,7 @@ SCHEMA_VERSION = 35
 # reconciled). ``turn_started_at`` only says when a running turn started, so a reader answers NULL instead of
 # failing; ``compression_count`` (#146153) is a counter every reader coerces from NULL to 0.
 READER_OPTIONAL_COLUMNS = {
-    "sessions": frozenset({"turn_started_at", "compression_count"}),
+    "sessions": frozenset({"turn_started_at", "compression_count", "git_worktree_root"}),
     "session_admissions": frozenset({"started_at"}),
 }
 
@@ -231,6 +231,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     cwd TEXT,
     git_branch TEXT,
     git_repo_root TEXT,
+    git_worktree_root TEXT,
     git_metadata_generation INTEGER NOT NULL DEFAULT 0,
     billing_provider TEXT,
     billing_base_url TEXT,

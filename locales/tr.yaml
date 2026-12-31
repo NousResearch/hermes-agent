@@ -3054,6 +3054,7 @@ cli:
       already_in_flight: "Oturum zaten devredilmekte. Yerleşmesini bekleyin, sonra yeniden deneyin."
       queued: "'{title}' oturumunun devri sıraya alındı → {platform} (ana kanal: {home})."
       waiting: "Gateway'in devralması bekleniyor..."
+      waiting_login: "{platform} oturumunun açılması bekleniyor..."
       config_load_failed: "Gateway yapılandırması yüklenemedi: {error}"
       unknown_platform: "Bilinmeyen platform '{platform}'."
       platform_not_enabled: "'{platform}' platformu gateway'de yapılandırılmamış/etkin değil."

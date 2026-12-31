@@ -3054,6 +3054,7 @@ cli:
       already_in_flight: "الجلسة قيد التسليم بالفعل. انتظر حتى تستقر، ثم أعد المحاولة."
       queued: "أُضيف تسليم '{title}' ← {platform} إلى قائمة الانتظار (القناة الرئيسية: {home})."
       waiting: "في انتظار أن تلتقطها البوّابة..."
+      waiting_login: "في انتظار تسجيل دخول {platform}..."
       config_load_failed: "تعذّر تحميل إعدادات البوّابة: {error}"
       unknown_platform: "منصة غير معروفة '{platform}'."
       platform_not_enabled: "المنصة '{platform}' غير مُعدّة/مفعّلة في البوّابة."

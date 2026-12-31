@@ -1687,7 +1687,7 @@
         {
           "name": "params",
           "schema": {
-            "$ref": "#/components/schemas/SessionParams"
+            "$ref": "#/components/schemas/HandoffStateParams"
           }
         }
       ],
@@ -24886,9 +24886,48 @@
         "title": "HandoffRequestResult",
         "type": "object"
       },
+      "HandoffStateParams": {
+        "additionalProperties": false,
+        "description": "``wait``: sent only after a reply said ``waiting``; the client goes on waiting for the login.",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "wait": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Wait"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "HandoffStateParams",
+        "type": "object"
+      },
       "HandoffStateResult": {
         "additionalProperties": false,
-        "description": "``state`` is pending | running | completed | failed, or '' when nothing was requested.",
+        "description": "``state`` is pending | running | completed | failed, or '' when nothing was requested.\n``waiting``: pending until the platform's bot has logged in.",
         "properties": {
           "state": {
             "title": "State",
@@ -24901,6 +24940,18 @@
           "error": {
             "title": "Error",
             "type": "string"
+          },
+          "waiting": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Waiting"
           }
         },
         "required": [

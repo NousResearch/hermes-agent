@@ -3149,6 +3149,7 @@ cli:
       already_in_flight: "Session is already in flight for handoff. Wait for it to settle, then retry."
       queued: "Queued handoff of '{title}' → {platform} (home: {home})."
       waiting: "Waiting for the gateway to pick it up..."
+      waiting_login: "Waiting for {platform} to log in..."
       config_load_failed: "Could not load gateway config: {error}"
       unknown_platform: "Unknown platform '{platform}'."
       platform_not_enabled: "Platform '{platform}' is not configured/enabled in the gateway."

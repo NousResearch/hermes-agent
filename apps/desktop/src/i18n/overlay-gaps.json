@@ -684,6 +684,7 @@
   "cron.tabs.jobs": ["ar"],
   "cron.title": ["ar"],
   "desktop.handoff.startMessaging": ["ar","ja","ru","zh","zh-hant"],
+  "desktop.handoff.waitingForLogin": ["ar","ja","ru","zh","zh-hant"],
   "desktop.hydrationSyncing": ["ru"],
   "desktop.pasteAttachFailed": ["ru"],
   "desktop.pastedContent": ["ru"],

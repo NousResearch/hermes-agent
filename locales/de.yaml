@@ -3054,6 +3054,7 @@ cli:
       already_in_flight: "Für diese Sitzung läuft bereits eine Übergabe. Warten Sie, bis sie abgeschlossen ist, und versuchen Sie es erneut."
       queued: "Übergabe von '{title}' → {platform} eingereiht (Heimkanal: {home})."
       waiting: "Warte, bis das Gateway sie übernimmt..."
+      waiting_login: "Warte, bis {platform} angemeldet ist..."
       config_load_failed: "Gateway-Konfiguration konnte nicht geladen werden: {error}"
       unknown_platform: "Unbekannte Plattform '{platform}'."
       platform_not_enabled: "Plattform '{platform}' ist im Gateway nicht konfiguriert/aktiviert."

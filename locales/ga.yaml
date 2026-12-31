@@ -3054,6 +3054,7 @@ cli:
       already_in_flight: "Tá an seisiún á thabhairt ar láimh cheana féin. Fan go socróidh sé, ansin bain triail eile as."
       queued: "Tabhairt ar láimh '{title}' → {platform} curtha i scuaine (baile: {home})."
       waiting: "Ag fanacht leis an gateway é a phiocadh suas..."
+      waiting_login: "Ag fanacht le {platform} logáil isteach..."
       config_load_failed: "Níorbh fhéidir cumraíocht an gateway a lódáil: {error}"
       unknown_platform: "Ardán anaithnid '{platform}'."
       platform_not_enabled: "Níl an t-ardán '{platform}' cumraithe/cumasaithe sa gateway."

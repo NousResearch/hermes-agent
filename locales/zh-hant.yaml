@@ -3054,6 +3054,7 @@ cli:
       already_in_flight: "此工作階段已在交接中。請等它完成後再重試。"
       queued: "已排入「{title}」→ {platform} 的交接（主頻道：{home}）。"
       waiting: "正在等待閘道接手…"
+      waiting_login: "正在等待 {platform} 登入…"
       config_load_failed: "無法載入閘道設定：{error}"
       unknown_platform: "未知的平台「{platform}」。"
       platform_not_enabled: "平台「{platform}」尚未在閘道中設定或啟用。"

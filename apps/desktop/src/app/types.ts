@@ -120,6 +120,8 @@ export interface HandoffRequestResponse {
 export interface HandoffStateResponse {
   // '' | 'pending' | 'running' | 'completed' | 'failed'
   state?: string
+  // Pending until the platform's bot has logged in.
+  waiting?: boolean
   platform?: string
   error?: string
 }

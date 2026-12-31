@@ -3054,6 +3054,7 @@ cli:
       already_in_flight: "セッションはすでに引き継ぎ処理中です。落ち着くのを待ってから再試行してください。"
       queued: "'{title}' の引き継ぎを {platform} にキューしました（ホーム: {home}）。"
       waiting: "ゲートウェイが受け取るのを待っています..."
+      waiting_login: "{platform} のログインを待っています..."
       config_load_failed: "ゲートウェイ設定を読み込めませんでした: {error}"
       unknown_platform: "不明なプラットフォーム '{platform}' です。"
       platform_not_enabled: "プラットフォーム '{platform}' はゲートウェイで設定/有効化されていません。"

@@ -3071,6 +3071,7 @@ cli:
       already_in_flight: "A munkamenet átadása már folyamatban van. Várd meg, míg lezajlik, majd próbáld újra."
       queued: "'{title}' átadása sorba állítva → {platform} (otthon: {home})."
       waiting: "Várakozás, hogy az átjáró felvegye..."
+      waiting_login: "Várakozás a(z) {platform} bejelentkezésére..."
       config_load_failed: "Nem sikerült betölteni az átjáró konfigurációját: {error}"
       unknown_platform: "Ismeretlen platform: '{platform}'."
       platform_not_enabled: "A(z) '{platform}' platform nincs beállítva/bekapcsolva az átjáróban."

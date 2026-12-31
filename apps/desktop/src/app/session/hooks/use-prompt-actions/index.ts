@@ -756,7 +756,7 @@ export function usePromptActions({
         return { ok: true }
       }
 
-      const deadline = Date.now() + 60_000
+      let deadline = Date.now() + 60_000
       let lastState = 'pending'
 
       while (Date.now() < deadline) {
@@ -765,14 +765,26 @@ export function usePromptActions({
         let record: HandoffStateResponse
 
         try {
-          record = await requestGateway<HandoffStateResponse>('handoff.state', { session_id: sid })
+          record = await requestGateway<HandoffStateResponse>('handoff.state', {
+            session_id: sid,
+            // Only a gateway that answered `waiting` knows this parameter.
+            ...(lastState === 'waiting' ? { wait: true } : {})
+          })
         } catch {
           continue
         }
 
-        const state = record.state || 'pending'
+        const state = record.waiting ? 'waiting' : record.state || 'pending'
+
+        if (state === 'waiting') {
+          deadline = Date.now() + 60_000 // the gateway ends this wait
+        }
 
         if (state !== lastState) {
+          if (state === 'waiting') {
+            notify({ kind: 'info', message: copy.handoff.waitingForLogin(target) })
+          }
+
           options?.onProgress?.(state)
           lastState = state
         }

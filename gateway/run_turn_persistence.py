@@ -473,8 +473,8 @@ class GatewayTurnPersistenceMixin:
                 "session intact; the next message retries normally.",
                 session_entry.session_id if session_entry else "?",
             )
-        elif agent_result.get("compression_exhausted") and self._keeps_exhausted_session(
-                source, event, session_key, agent_result.get("model")):
+        elif agent_result.get("compression_exhausted") and await self._keeps_exhausted_session(
+                source, event, session_key, agent_result.get("exhausted_route")):
             # Never announce a reset that did not happen: a detached conversation's app viewer gets the
             # start-fresh guidance a failed overflow turn gives, any other turn's own failure copy
             # already says how to go on.
@@ -506,7 +506,7 @@ class GatewayTurnPersistenceMixin:
                 response = (response or "") + t("gateway.session.auto_reset_context_exhausted")
         return response, session_entry
 
-    def _keeps_exhausted_session(self, source, event, session_key, model) -> bool:
+    async def _keeps_exhausted_session(self, source, event, session_key, failed_route) -> bool:
         """Whether a turn that exhausted compression leaves its conversation in place.
 
         An API caller addresses its conversation by id and every API door re-validates that binding
@@ -515,14 +515,14 @@ class GatewayTurnPersistenceMixin:
         (gateway/session_detached.py). A local chat (Desktop, TUI, CLI) is one its user can carry on with
         a bigger model, /compress or /new; a reset emptied it under them and dropped its project
         (#173654, #172717). A bot's DM (``bot:`` identity) lands in a Bot Chat nobody may be watching,
-        so that turn still resets. A messaging chat stays only when a person's switch to *model* is what
-        made it too big (gateway/model_switch_mark.py): switching back carries on with it."""
+        so that turn still resets. A messaging chat stays only when a person's switch to *failed_route*
+        is what made it too big (gateway/model_switch_mark.py): switching back carries on with it."""
         if getattr(source, "platform", None) == Platform.LOCAL and not detached_route_of(source):
             return not str(getattr(event, "message_id", None) or "").startswith("bot:")
         if getattr(source, "platform", None) == Platform.API_SERVER or detached_route_of(source):
             return True
         from gateway.model_switch_mark import switch_unanswered
-        return switch_unanswered(self, session_key, model)
+        return await asyncio.to_thread(switch_unanswered, self, session_key, failed_route)
 
     def _hmwa_replay_exhausted_request(self, event, agent_result, session_entry, session_key, source):
         """Re-run the request whose turn exhausted the context on the fresh session, once (#137565).

@@ -2,11 +2,12 @@
 big: same chat, same rows, no reset notice, its wakes paused. Any other one moves to a fresh session (#9893, #137565)."""
 from contextlib import asynccontextmanager
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from gateway.config import GatewayConfig, Platform, PlatformConfig
-from gateway.model_switch_mark import mark_switch, note_answer
+from gateway.model_switch_mark import mark_switch
 from gateway.platforms.event import MessageEvent
 from gateway.run import GatewayRunner
 from gateway.run_heartbeat_acceptance import resolve_heartbeat_owner
@@ -20,12 +21,12 @@ from persistence_assembly import close_stores_under
 from tests.fixtures.storage_read import transcript_rows
 from tests.fixtures.storage_seed import seed_messages
 
-ANSWERED = {"final_response": "done"}
 DM = dict(platform=Platform.TELEGRAM, chat_id="42", chat_type="dm", user_id="7")
 
 
 class _Chat:
-    """A chat *big* answered, on a real store; ``exhaust(model)`` settles a turn that did not fit *model*."""
+    """A chat *big* answered, on a real store; ``exhaust(model)`` settles a turn that did not fit *model*. A model
+    is ``name`` or ``name@provider@address``."""
 
     def __init__(self, tmp_path, source):
         self.path, self.source, self.replies = tmp_path / "sessions", source, []
@@ -43,16 +44,21 @@ class _Chat:
         self.runner.session_store, self.runner._async_session_store = self.store, AsyncSessionStore(self.store)
 
     def answered_by(self, model):
-        self.db.usage.queue_usage(self.sid, UsageDelta(api_call_count=1, route=BillingRoute(model, "custom")))
+        self.db.usage.queue_usage(self.sid, UsageDelta(api_call_count=1, route=BillingRoute(*self.route(model))))
         self.db.usage.flush_usage()
-        note_answer(self.runner, self.key, model, ANSWERED)
 
-    def switch(self, model, source=None):
-        mark_switch(self.runner, self.key, model, source or self.source)
+    @staticmethod
+    def route(model):
+        name, provider, address = (model.split("@") + ["custom", "http://one/v1"][model.count("@"):])[:3]
+        return [name, provider, address]
+
+    def switch(self, source=None):
+        mark_switch(self.runner, self.key, source or self.source)
 
     async def exhaust(self, model="small", **result):
         reply, after = await self.runner._hmwa_compression_exhaustion_reset(
-            {"failed": True, "compression_exhausted": True, "messages": [], "model": model, **result}, "Too long.",
+            {"failed": True, "compression_exhausted": True, "messages": [],
+             **({"exhausted_route": self.route(model)} if model else {}), **result}, "Too long.",
             self.store.lookup_by_session_key(self.key), self.key, self.source,
             MessageEvent(text="is it done?", source=self.source, message_id="m-1"))
         assert ("auto-reset" in reply) is (after.session_id != self.sid)
@@ -74,7 +80,7 @@ async def _chat(tmp_path, **source):
                          ids=["dm", "topic", "group"])
 async def test_a_chat_switched_to_a_model_too_small_for_it_stays_also_after_a_restart(tmp_path, source):
     async with _chat(tmp_path, **source) as chat:
-        chat.switch("small")
+        chat.switch()
         chat.restart()
         before = transcript_rows(chat.db, chat.sid)
         assert await chat.exhaust() and await chat.exhaust()
@@ -85,36 +91,35 @@ def _never_switched(chat):
     pass
 
 
+def _switched(chat):
+    chat.switch()
+
+
 def _answered_since(chat):
-    chat.switch("small")
+    chat.switch()
     chat.answered_by("small")
 
 
-def _switched_back(chat):
-    chat.switch("other")
-    chat.switch("small")
-    chat.switch("big")
-
-
-def _same_model(chat):
-    chat.switch("big")
+def _switched_back_and_answered(chat):
+    chat.switch()
+    chat.switch()
+    chat.answered_by("big")
 
 
 def _by_a_bot(chat):
-    chat.switch("small", SessionSource(**DM, is_bot=True))
+    chat.switch(SessionSource(**DM, is_bot=True))
 
 
 def _new_chat_since(chat):
-    chat.switch("small")
+    chat.switch()
     chat.sid = chat.store.reset_session(chat.key).session_id
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("arrange", "model"), [
-    (_never_switched, "small"), (_answered_since, "small"), (_switched_back, "big"), (_same_model, "big"),
-    (_by_a_bot, "small"), (_new_chat_since, "small"), (lambda chat: chat.switch("small"), "fallback"),
-    (lambda chat: chat.switch("small"), None),
-], ids=["never-switched", "answered-since", "switched-back", "same-model", "by-a-bot", "after-new", "fallback-model", "unknown-model"])
+    (_never_switched, "small"), (_answered_since, "small"), (_switched, "big"), (_switched_back_and_answered, "small"),
+    (_by_a_bot, "small"), (_new_chat_since, "small"), (_switched, None),
+], ids=["never-switched", "answered-since", "switched-back", "default-changed-later", "by-a-bot", "after-new", "fallback-or-unknown"])
 async def test_a_chat_too_big_for_any_other_reason_moves_to_a_fresh_session(tmp_path, arrange, model):
     async with _chat(tmp_path) as chat:
         arrange(chat)
@@ -122,20 +127,70 @@ async def test_a_chat_too_big_for_any_other_reason_moves_to_a_fresh_session(tmp_
 
 
 @pytest.mark.asyncio
-async def test_a_switch_counts_until_the_new_model_completes_a_turn(tmp_path):
+@pytest.mark.parametrize(("failed", "kept"), [
+    ("big@other@http://one/v1", True), ("big@custom@http://two/v1", True), ("big@custom@http://one/v1/", False),
+], ids=["another-provider", "another-address", "the-same-route"])
+async def test_the_same_model_name_elsewhere_is_a_switch_too(tmp_path, failed, kept):
     async with _chat(tmp_path) as chat:
-        chat.switch("other")
-        chat.switch("small")  # tried one after the other: "big" is still what answered last
-        for unfinished in ({"failed": True, "final_response": "rate limited"}, {"interrupted": True, "final_response": "x"}, {}):
-            note_answer(chat.runner, chat.key, "small", unfinished)
-        note_answer(chat.runner, chat.key, "fallback", ANSWERED)
-        assert await chat.exhaust()
+        chat.switch()
+        assert await chat.exhaust(failed) is kept
+
+
+@pytest.mark.asyncio
+async def test_models_tried_one_after_the_other_keep_the_chat(tmp_path):
+    async with _chat(tmp_path) as chat:
+        chat.switch()
+        assert await chat.exhaust("other")
+        chat.switch()
+        assert await chat.exhaust("small")
+
+
+@pytest.mark.asyncio
+async def test_a_switch_that_cannot_be_read_costs_no_reply_and_resets(tmp_path, monkeypatch, caplog):
+    async with _chat(tmp_path) as chat:
+        chat.switch()
+        monkeypatch.setattr(chat.store, "get_session_metadata", lambda *_a, **_k: 1 / 0)
+        assert not await chat.exhaust()
+        assert "Too long." in chat.replies[0]
+        assert sum("Could not read the model switch" in r.message for r in caplog.records) == 1
+        mark_switch(SimpleNamespace(session_store=SimpleNamespace()), chat.key)  # nor does a switch fail
+
+
+@pytest.mark.asyncio
+async def test_an_ordinary_turn_is_answered_without_the_mark(monkeypatch, tmp_path):
+    """Nobody switched: the turn never asks the store for the mark, so a store that raises costs nothing."""
+    import run_agent
+    from gateway import run as gateway_run
+    from tests.gateway.test_run_progress_topics import ProgressCaptureAdapter, _make_runner
+    asked = []
+
+    class Agent:
+        def __init__(self, **kwargs):
+            self.tools = []
+
+        def run_conversation(self, message, conversation_history=None, task_id=None, **_kwargs):
+            return {"final_response": "done", "messages": [], "api_calls": 1}
+
+    monkeypatch.setattr(run_agent, "AIAgent", Agent)
+    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
+    monkeypatch.setattr(gateway_run, "_resolve_runtime_agent_kwargs", lambda: {"api_key": "sk-fake"})
+    runner = _make_runner(ProgressCaptureAdapter())
+
+    def get_session_metadata(_key, name, default=None):
+        asked.append(name)
+        raise OSError("disk")
+
+    monkeypatch.setattr(runner.session_store, "get_session_metadata", get_session_metadata, raising=False)
+    result = await runner._run_agent(message="hi", context_prompt="", history=[], source=SessionSource(**DM),
+                                     session_id="s-1", session_key="agent:main:telegram:dm:42")
+    assert result["final_response"] == "done"
+    assert "person_model_switch" not in asked
 
 
 @pytest.mark.asyncio
 async def test_the_failed_message_of_a_kept_chat_is_closed_once(tmp_path):
     async with _chat(tmp_path) as chat:
-        chat.switch("small")
+        chat.switch()
         seed_messages(chat.db, chat.sid, {"role": "user", "content": "is it done?"})
         assert await chat.exhaust() and await chat.exhaust()  # a redelivery finds it closed
         rows = transcript_rows(chat.db, chat.sid)
@@ -146,7 +201,7 @@ async def test_the_failed_message_of_a_kept_chat_is_closed_once(tmp_path):
 @pytest.mark.asyncio
 async def test_a_kept_chat_pauses_its_loop_says_so_once_and_drops_the_queued_run(tmp_path):
     async with _chat(tmp_path) as chat:
-        chat.switch("small")
+        chat.switch()
         for sid in (chat.sid, "another-chat"):
             dispatch_loop_command(LoopManager(sid), "1m check CI --forever")
         mgr = LoopManager(chat.sid)
@@ -170,7 +225,7 @@ async def test_a_kept_chat_pauses_its_loop_says_so_once_and_drops_the_queued_run
 @pytest.mark.asyncio
 async def test_a_paused_saved_heartbeat_does_nothing_and_stops_no_quiet_loop(tmp_path):
     async with _chat(tmp_path) as chat:
-        chat.switch("small")
+        chat.switch()
         HeartbeatManager(chat.sid).set("check CI", 600)
 
         def quiet(message_id="beat-1", metadata=None):
@@ -190,7 +245,7 @@ async def test_a_paused_saved_heartbeat_does_nothing_and_stops_no_quiet_loop(tmp
 async def test_a_local_viewer_reads_the_pause_beside_the_error_card(tmp_path):
     """Desktop, the TUI and the CLI, also on a messaging chat's conversation that moved on: ``message.complete.warning``."""
     async with _chat(tmp_path) as chat:
-        chat.switch("small")
+        chat.switch()
         dispatch_loop_command(LoopManager(chat.sid), "1m check CI --forever")
         result = {"local_viewer": True}
         token = execution_result.set({"result": result})

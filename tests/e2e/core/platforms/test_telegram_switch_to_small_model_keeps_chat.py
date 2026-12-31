@@ -19,21 +19,21 @@ from tests.fakes.platforms._standin import wait_until
 pytestmark = [pytest.mark.spawns_gateway_lookalike, pytest.mark.platforms("posix")]
 
 
-class _SmallModelOverflows(Director):
-    def __call__(self, record):
-        if record["body"].get("model") == "small-model":
-            return Error(400, "prompt is too long: 233153 tokens > 200000 maximum")
-        return super().__call__(record)
+def _too_small(_record):
+    return Error(400, "prompt is too long: 233153 tokens > 200000 maximum")
 
 
-def test_a_chat_switched_to_a_model_too_small_for_it_goes_on_after_switching_back(tmp_path):
+@pytest.mark.parametrize("small_model", ["small-model", "big-model"], ids=["another-model", "same-name-elsewhere"])
+def test_a_chat_switched_to_a_model_too_small_for_it_goes_on_after_switching_back(tmp_path, small_model):
     drv = TelegramDriver()
     drv.start()
-    director = _SmallModelOverflows()
-    llm = FakeLLMServer(director)
+    director = Director()
+    llm, small = FakeLLMServer(director), FakeLLMServer(_too_small)
     llm.start()
-    routes = {"custom_providers": [{"name": name, "base_url": llm.base_url, "api_key": "sk-fake", "model": f"{name}-model",
-                                    "models": {f"{name}-model": {"context_length": 200000}}} for name in ("big", "small")]}
+    small.start()
+    routes = {"custom_providers": [{"name": name, "base_url": server.base_url, "api_key": "sk-fake", "model": model,
+                                    "models": {model: {"context_length": 200000}}}
+                                   for name, server, model in (("big", llm, "big-model"), ("small", small, small_model))]}
     gw = GatewayUnderTest(tmp_path / "rig", llm_base_url=llm.base_url, config={**drv.gateway_config(), **routes},
                           env=drv.gateway_env(), ready=drv.connected)
 
@@ -45,18 +45,20 @@ def test_a_chat_switched_to_a_model_too_small_for_it_goes_on_after_switching_bac
 
     try:
         gw.start()
+        say("/model big-model --provider custom:big", "big-model")
         say("warm [in:warm]", "reply to warm")
-        say("/model small-model --provider custom:small", "small-model")
+        say(f"/model {small_model} --provider custom:small", "Provider: small")
         gw.stop()
         gw.start()
         say("book the dentist [in:ex]", "grown too long", timeout=120)
-        say("/model big-model --provider custom:big", "big-model")
+        say("/model big-model --provider custom:big", "Provider: big")
         say("what now [in:next]", "reply to next")
         with closing(sqlite3.connect(f"file:{gw.hermes_home / 'state.db'}?mode=ro", uri=True)) as db:
             sessions = db.execute("SELECT end_reason FROM sessions").fetchall()
     finally:
         gw.stop()
         llm.stop()
+        small.stop()
         drv.stop()
     assert not any("auto-reset" in (v.text or "").lower() for v in drv.standin.visible(drv.user_id))
     assert sessions == [(None,)]

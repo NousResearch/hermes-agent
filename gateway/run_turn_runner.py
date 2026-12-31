@@ -1814,8 +1814,6 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         from gateway.session_setting_commands import leave_rejected_persistent
         leave_rejected_persistent(self._runner, ctx.source, ctx.session_key, getattr(agent, "model", ""), result,
                                   session_reasoning)
-        from gateway.model_switch_mark import note_answer
-        note_answer(self._runner, ctx.session_key, getattr(agent, "model", None), result)
         self._finish_stream_consumer(result, agent_history, stream_consumer)
         if _finite_viewer_turn() and getattr(agent, "_codex_session", None) is not None:
             # The classic `chat -q` process exit bounded the codex app-server child; a finite turn
@@ -1866,6 +1864,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             **({"runtime_reply": True} if result.get("answer_kept") is False else {}),
             **{key: result[key] for key in _FAILURE_DESCRIPTOR_KEYS if key in result},
             "compression_exhausted": result.get("compression_exhausted", False),
+            # What a person's model switch is judged by (gateway/model_switch_mark.py); a fallback was nobody's switch.
+            **({"exhausted_route": [getattr(agent, key, None) for key in ("model", "provider", "base_url")]}
+               if result.get("compression_exhausted") and not any(
+                   getattr(agent, flag, False) is True for flag in ("_provider_fallback_active", "_pre_agent_fallback")) else {}),
             "compression_deferred": result.get("compression_deferred", False),
             "tools": ctx.tools_holder[0] or [],
             "history_offset": history_offset, "compacted_in_place": compacted_in_place, "session_id": effective_session_id,

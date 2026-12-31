@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 
 import { prepareElectronRuntime } from './electron-runtime.mjs'
+import { heldCodes, retryHeld } from './frontend-common.mjs'
 import { JOB_SIGNALS, lockCheckout } from './node-deps-lock.mjs'
 import { lockImporters } from './pnpm-lock.mjs'
 
@@ -126,11 +127,11 @@ function previousTrees(source, check) {
   // Every step that changes the trees first checks that this run still holds the lock.
   const discard = () => {
     check()
-    if (existsSync(aside)) renameSync(aside, join(cache, `node-deps-discard-${process.pid}-${Date.now()}`))
+    if (existsSync(aside)) retryHeld(() => renameSync(aside, join(cache, `node-deps-discard-${process.pid}-${Date.now()}`)))
     for (const name of existsSync(cache) ? readdirSync(cache) : []) {
       if (!name.startsWith('node-deps-discard-')) continue
       check()
-      rmSync(join(cache, name), { recursive: true, force: true, maxRetries: 3 })
+      rmSync(join(cache, name), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
     }
   }
   const tree = project => join(source, project, 'node_modules')
@@ -142,7 +143,7 @@ function previousTrees(source, check) {
     const { moved = [], absent = [] } = existsSync(record) ? JSON.parse(readFileSync(record, 'utf8')) : {}
     for (const project of absent) {
       check()
-      rmSync(tree(project), { recursive: true, force: true, maxRetries: 3 })
+      rmSync(tree(project), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
     }
     for (const project of moved) {
       const kept = join(aside, project, 'node_modules')
@@ -150,9 +151,9 @@ function previousTrees(source, check) {
       // dropped it) is discarded with the set.
       if (!existsSync(kept) || !existsSync(join(source, project, 'package.json'))) continue
       check()
-      rmSync(tree(project), { recursive: true, force: true, maxRetries: 3 })
+      rmSync(tree(project), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
       check()
-      renameSync(kept, tree(project))
+      retryHeld(() => renameSync(kept, tree(project)))
     }
     discard()
   }
@@ -167,7 +168,7 @@ function previousTrees(source, check) {
     // Renamed into place: a run killed (or out of space) mid-write must never leave a record
     // that every later run fails to parse.
     writeFileSync(`${record}.tmp`, JSON.stringify({ moved, absent: projects.filter(project => !moved.includes(project)) }))
-    renameSync(`${record}.tmp`, record)
+    retryHeld(() => renameSync(`${record}.tmp`, record))
     try {
       for (const project of moved) {
         check()
@@ -186,15 +187,22 @@ function previousTrees(source, check) {
 
 // A node_modules that is a mount point (a container volume) cannot be renamed (EBUSY),
 // nor one whose .cache is another filesystem (EXDEV): it is emptied in place, as before
-// #150031, and only that tree cannot come back. On Windows EBUSY is an open file; deleting
-// around it would gut the tree, so the move fails and the set is restored.
-function moveTree(from, to) {
+// #150031, and only that tree cannot come back. On Windows EBUSY/EPERM/EACCES is an open file
+// or Windows Defender scan lock; retry via retryHeld before failing, never deleting around it.
+// Exported for tests only.
+export function moveTree(from, to) {
   try {
-    renameSync(from, to)
+    if (process.platform === 'win32') retryHeld(() => renameSync(from, to))
+    else renameSync(from, to)
   } catch (error) {
-    if (error.code !== 'EXDEV' && !(error.code === 'EBUSY' && process.platform !== 'win32')) throw error
+    if (error?.code !== 'EXDEV' && !(error?.code === 'EBUSY' && process.platform !== 'win32')) {
+      if (process.platform === 'win32' && heldCodes.has(error?.code)) {
+        error.message = `cannot move ${from} -> ${to} (${error.code}): ${error.message}; a transient Windows Defender scan or open handle may still hold files in the tree`
+      }
+      throw error
+    }
     console.warn(`node-deps: cannot move ${from} aside (${error.code}); deleting it, so a failed install cannot restore it`)
-    for (const entry of readdirSync(from)) rmSync(join(from, entry), { recursive: true, force: true, maxRetries: 3 })
+    for (const entry of readdirSync(from)) rmSync(join(from, entry), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
   }
 }
 

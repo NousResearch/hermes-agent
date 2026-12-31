@@ -46,7 +46,7 @@ def _options(subcommand: str, args: list[str]) -> set[str]:
         arg = args[index]
         index += 1
         if arg.startswith("--"):
-            if arg in _VALUED[subcommand]:
+            if arg not in _LONG[subcommand] and any(name.startswith(arg) for name in _VALUED[subcommand]):
                 index += 1
                 continue
             spelled = arg.replace("--no-", "--", 1)

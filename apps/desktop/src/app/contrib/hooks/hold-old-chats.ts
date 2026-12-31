@@ -15,7 +15,11 @@ let holdKey: ((event: KeyboardEvent) => void) | undefined
 /** For the app's key dispatcher, which hears a key before the hold's own listener and would answer an old chat's
  *  approval with it: whether the hold took this key. */
 export function heldFromOldChats(event: KeyboardEvent): boolean {
-  holdKey?.(event)
+  if (!holdKey) {
+    return false
+  }
+
+  holdKey(event)
 
   return event.defaultPrevented
 }

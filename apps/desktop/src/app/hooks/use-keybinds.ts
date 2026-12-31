@@ -171,6 +171,10 @@ function keybindYieldsToActiveLayer(event: KeyboardEvent, combo: string): boolea
 }
 
 function handlePreComboKey(event: KeyboardEvent): boolean {
+  if (heldFromOldChats(event)) {
+    return true
+  }
+
   if (switcherActive()) {
     if (event.key === 'Escape') {
       event.preventDefault()
@@ -802,7 +806,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
         return
       }
 
-      if (heldFromOldChats(event) || handleApprovalKey(event)) {
+      if (handleApprovalKey(event)) {
         return
       }
 

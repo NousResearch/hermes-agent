@@ -160,3 +160,24 @@ def test_shared_reply_recovers_attachment_after_process_exit(tmp_path, monkeypat
     second = restart(tmp_path, simulate_dead_owner=False)
     assert second['documents'] == []
     assert second['sent'] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('fails', [False, True])
+async def test_shared_delivery_releases_typing_for_next_turn(world, fails):
+    source, adapter, _, key = world
+    incoming = event(source, 'typing', 'question')
+    if fails:
+        adapter._send_with_retry = AsyncMock(side_effect=RuntimeError('send failed'))
+        with pytest.raises(RuntimeError, match='send failed'):
+            await ingress.deliver_response(adapter, incoming, key, 'answer')
+    else:
+        assert await ingress.deliver_response(adapter, incoming, key, 'answer')
+    stop = asyncio.Event()
+
+    async def send_typing(chat_id, metadata=None):
+        stop.set()
+
+    adapter.send_typing = AsyncMock(side_effect=send_typing)
+    await asyncio.wait_for(adapter._keep_typing(source.chat_id, stop_event=stop), timeout=2)
+    adapter.send_typing.assert_awaited_once_with(source.chat_id, metadata=None)

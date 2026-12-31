@@ -130,6 +130,20 @@ def test_crash_left_reply_is_unowned_attempting_and_idempotent(backend, scope_a,
     coord.record_crash_left_reply(obligation_id="o-crash-1", session_key="sk-o-ledgered", platform="telegram", chat_id="42", thread_id=None, content="hello", since=NOW - 1)
     coord.record_crash_left_reply(obligation_id="o-crash-2", session_key="sk-new", platform="telegram", chat_id="42", thread_id="7", content="hello", since=NOW - 1)
     coord.record_crash_left_reply(obligation_id="o-crash-2", session_key="sk-new", platform="telegram", chat_id="42", thread_id="7", content="other", since=NOW + 1)
+    route = {"session_key": "stream", "platform": "telegram", "chat_id": "42", "thread_id": None}
+    coord.record_delivery_obligation(
+        obligation_id="live", owner=OLD, content="hello", text_receipt_ids=["stream-id"], inbound_ids=["a", "b"],
+        output_payload={"recovery_id": "crash-stream", "attachments": [{"complete": False}]}, **route)
+    coord.record_crash_left_reply(
+        obligation_id="crash-stream", content="hello ![chart](https://example.org/chart.png)", since=NOW, **route)
+    assert coord.obligation_state("crash-stream") is None
+    coord.record_crash_left_reply(
+        obligation_id="duplicate", content="rendered differently", inbound_ids=["b"], since=NOW, **route)
+    assert coord.obligation_state("duplicate") is None
+    coord.record_crash_left_reply(
+        obligation_id="next", content="hello", inbound_ids=["c", "d"], since=NOW - 1, **route)
+    assert coord.inbound_transfer_state("stream", "c") == coord.inbound_transfer_state("stream", "d") == "attempting"
+    coord.mark_obligation_delivered(obligation_id="next")
     assert coord.list_obligation_owners() == frozenset({RecordedOwner(11, 111), RecordedOwner(None, None)})
     claimed = coord.sweep_recoverable_obligations(owner=ME, dead_owners=frozenset({RecordedOwner(None, None)}))
     assert [(c.obligation_id, c.thread_id, c.content, c.needs_marker) for c in claimed] == [("o-crash-2", "7", "hello", True)]

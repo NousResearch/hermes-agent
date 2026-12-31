@@ -425,12 +425,15 @@ class GatewayInboundMixin(
         # releases the question and leaves the file to a normal turn.
         if not _raw_clarify_reply and not _has_file:
             return None
-        # Settle only the clarify the sender was checked against: transcription awaits, and the
-        # session may hold another member's question by now. If ours is gone, this is a message.
-        _text_outcome = _clarify_mod.attempt_text_response(
-            _pending_clarify.clarify_id, _raw_clarify_reply,
-            before_wake=lambda: acknowledge_durable_inbound_event(event),
-        )
+        # Transcription awaited, so settle only the prompt this sender was checked against.
+        try:
+            _text_outcome = _clarify_mod.attempt_text_response(
+                _pending_clarify.clarify_id, _raw_clarify_reply,
+                before_wake=lambda: acknowledge_durable_inbound_event(event, raise_on_failure=True),
+            )
+        except OSError:
+            # The spool still owns the answer. Keep the waiter pending and end this dispatch.
+            return ""
         if _text_outcome == _clarify_mod.TEXT_RESOLVED:
             logger.info(
                 "Gateway intercepted clarify text response (session=%s, id=%s)",

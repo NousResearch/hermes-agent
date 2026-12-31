@@ -21,9 +21,39 @@ from tests.fixtures.storage_seed import seed_messages, seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 from gateway.platforms.event import MessageEvent
 from gateway.run import GatewayRunner
+from gateway.session_envelope import _snapshot_input_members
+from gateway.session_ingress_media import ingress_fingerprint, reconcile_native_retry
 from tests.gateway.test_durable_batch_transfer import inputs
 
 pytest_plugins = ("tests.gateway.test_durable_batch_transfer",)
+
+
+def test_native_batch_retry_reconciles_member_arrival_times_but_binds_content(world):
+    _, source, key = world
+    _, batch = inputs(source, key, count=2)
+    first = {"text": batch.text, "native_text_v1": {
+        "timestamp": batch.timestamp.isoformat(), "event": {"message_id": batch.message_id},
+        "input_members": _snapshot_input_members(batch),
+    }}
+    retry = copy.deepcopy(first)
+    fresh = retry["native_text_v1"]
+    fresh["timestamp"] = "2026-01-02T00:00:00"
+    for member in fresh["input_members"]:
+        member["timestamp"] = fresh["timestamp"]
+    retained = copy.deepcopy(first)
+    row = SimpleNamespace(payload=retained, status="terminal")
+    store = SimpleNamespace(admissions=SimpleNamespace(find=lambda **kwargs: row))
+
+    def reconcile():
+        return reconcile_native_retry(store, principal_id="p", session_id="s", request_id="r", payload=retry)
+
+    assert ingress_fingerprint(retry) == ingress_fingerprint(first)
+    assert reconcile() == first
+    for legacy in (True, False):
+        retained["native_text_v1"]["ingress_sha256"] = ingress_fingerprint(first, legacy_batch=legacy)
+        assert reconcile() is retained
+    fresh["input_members"][1]["text"] = "changed"
+    assert ingress_fingerprint(reconcile()) != ingress_fingerprint(first)
 
 
 @pytest.fixture(autouse=True)

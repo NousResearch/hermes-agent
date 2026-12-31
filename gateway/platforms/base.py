@@ -3967,12 +3967,12 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         delivery_adapter: "BasePlatformAdapter", is_ephemeral_response: bool,
         routing_metadata: Optional[dict[str, Any]] = None, *,
         attachments: Optional[list] = None, metadata: Optional[dict] = None,
-        reply_to: Optional[str] = None, text_receipt_ids: Optional[list[str]] = None) -> tuple[Optional[str], bool]:
-        """Ledger a final before its send (``base_delivery_ledger.record_final_obligation``); the per-adapter seam."""
+        reply_to: Optional[str] = None, text_receipt_ids: Optional[list[str]] = None,
+        recovery_id: Optional[str] = None) -> tuple[Optional[str], bool]:
         return await record_final_obligation(
             self, event, session_key, text_content, delivery_adapter, is_ephemeral_response,
             routing_metadata=routing_metadata, attachments=attachments, metadata=metadata,
-            reply_to=reply_to, text_receipt_ids=text_receipt_ids)
+            reply_to=reply_to, text_receipt_ids=text_receipt_ids, recovery_id=recovery_id)
 
     redeliver_after_peer_wrote = redeliver_after_peer_wrote
 

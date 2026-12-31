@@ -356,8 +356,14 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
             legacy['native_text_v1'].pop('provenance')
             for row in authority_persistence(authority).admissions.match(
                     session_id=entry.session_id, request_id=event.message_id):
-                if row.request_id == event.message_id and row.payload == legacy:
-                    return legacy
+                if row.request_id != event.message_id:
+                    continue
+                candidate = legacy
+                if 'durable_inbound_id' not in row.payload.get('native_text_v1', {}):
+                    candidate = {**legacy, 'native_text_v1': {
+                        k: v for k, v in legacy['native_text_v1'].items() if k != 'durable_inbound_id'}}
+                if row.payload == candidate:
+                    return candidate
     return payload
 
 

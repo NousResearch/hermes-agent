@@ -161,11 +161,25 @@ class ObligationLedger:
         members = sorted(inbound_id for (_, inbound_id), owner in links.items() if owner == oid)
         return {"obligation_id": oid, "delivery_state": row["state"], "inbound_ids": members}
 
-    def record_crash_left_reply(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str, thread_id: Optional[str], content: str, since: float, adapter_profile: Optional[str] = None) -> None:
+    def record_crash_left_reply(
+        self, *, obligation_id: str, session_key: str, platform: str, chat_id: str,
+        thread_id: Optional[str], content: str, since: float, adapter_profile: Optional[str] = None,
+        inbound_ids: Optional[list[str]] = None,
+    ) -> None:
         now = time.time()
         rows = self._obligations()
-        if obligation_id in rows or any(row["session_key"] == session_key and row["content"] == content and row["created_at"] >= since for row in rows.values()):
+        links = self._table("delivery_input_links")
+        members = [(session_key, inbound_id) for inbound_id in inbound_ids or ()]
+        if obligation_id in rows or any(member in links for member in members):
             return
+        if not members and any(
+            row["session_key"] == session_key and (
+                (row["content"] == content and row["created_at"] >= since)
+                or (row.get("output_payload") or {}).get("recovery_id") == obligation_id
+            ) for row in rows.values()
+        ):
+            return
+        links.update(dict.fromkeys(members, obligation_id))
         rows[obligation_id] = {
             "obligation_id": obligation_id, "session_key": session_key, "platform": platform, "chat_id": str(chat_id),
             "thread_id": str(thread_id) if thread_id else None, "content": content, "state": "attempting", "attempts": 0,

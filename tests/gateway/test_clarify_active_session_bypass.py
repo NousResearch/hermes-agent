@@ -1,6 +1,7 @@
 """Regression tests for clarify replies while a gateway session is busy."""
 
 import asyncio
+import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -12,6 +13,7 @@ from gateway.platforms.base import (
 )
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource, build_session_key
+from tests.waiting import async_wait_until
 
 
 class _ClarifyBypassAdapter(BasePlatformAdapter):
@@ -191,6 +193,50 @@ async def test_gateway_clarify_document_reply_reaches_waiting_agent_with_file_co
     assert "[The user sent a document:" in entry.response
     assert "SIE_Regions_Offline_Reference.pdf" in entry.response
     assert str(pdf_path) in entry.response
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.asyncio
+async def test_failed_spool_unlink_leaves_clarify_answer_for_recovery(tmp_path, monkeypatch):
+    from approval import clarify_gateway as cm
+    from gateway import shutdown_flush
+    from gateway.run import GatewayRunner
+
+    spool = tmp_path / "pending_messages"
+    spool.mkdir()
+    monkeypatch.setattr(shutdown_flush, "_get_inbound_dir", lambda: spool)
+    event = _event("2")
+    session_key = build_session_key(event.source)
+    assert shutdown_flush.record_durable_inbound_event(session_key, event)
+    queued = shutdown_flush.recover_durable_inbound_events()[0]
+    runner = GatewayRunner.__new__(GatewayRunner)
+    runner._refused_clarify = lambda _event, _clarify_id: None
+    runner._delivery_adapter_for = lambda _source: None
+
+    spool.chmod(0o500)
+    try:
+        if os.access(spool, os.W_OK):
+            pytest.skip("test requires directory permissions to prevent unlink")
+        entry = cm.register("spooled-clarify", session_key, "Which one?", ["staging", "prod"])
+        waiter = asyncio.create_task(asyncio.to_thread(cm.wait_for_response, entry.clarify_id, 10))
+        try:
+            await async_wait_until(lambda: entry.wait_window is not None, timeout=2)
+            assert await runner._hm_clarify_reply(queued, queued.source, session_key) == ""
+            recovered = shutdown_flush.recover_durable_inbound_events()
+            assert [item.text for item in recovered] == ["2"]
+            assert entry.response is None
+            assert not entry.event.is_set()
+
+            spool.chmod(0o700)
+            answer = recovered[0]
+            assert await runner._hm_clarify_reply(answer, answer.source, session_key) == ""
+            assert await asyncio.wait_for(waiter, timeout=2) == "prod"
+            assert shutdown_flush.recover_durable_inbound_events() == []
+        finally:
+            cm.resolve_gateway_clarify(entry.clarify_id, cm.CANCELLED)
+            await waiter
+    finally:
+        spool.chmod(0o700)
 
 
 DOC, IMG = ("cache/documents", "doc_abc_q3.csv", "text/csv"), ("cache/images", "img_abc_bug.png", "image/png")

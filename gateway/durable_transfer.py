@@ -85,9 +85,9 @@ def resolve_durable_inbound_provenance(
 def attach_durable_ingress_provenance(
     event: Any, members: list[dict[str, Any]], provenance: list[dict[str, Any]], message_text: str,
 ) -> str:
-    """Attach canonical ingress provenance to *event* and prepend it to turn text when durable."""
+    """Persist every input on the event. Only batches and replies need context in the prompt."""
     event.ingress_provenance = provenance
-    if event.input_members or any(m["inbound_id"] for m in members):
+    if event.input_members or any(m["inbound_id"] and m.get("reply_to_message_id") for m in members):
         return "[Gateway ingress provenance]\n" + json.dumps(provenance, ensure_ascii=False) + "\n\n" + message_text
     return message_text
 
@@ -124,6 +124,7 @@ async def record_queued_durable_obligation(
     image_exts: frozenset[str],
 ) -> tuple[Optional[str], bool]:
     """Record a queued/streamed output obligation with any confirmed stream receipt."""
+    from gateway.delivery_ledger import crash_reply_id, crash_reply_text
     from gateway.platforms.base import BasePlatformAdapter
     from gateway.run import _strip_response_attachments_for_direct_send
 
@@ -136,14 +137,22 @@ async def record_queued_durable_obligation(
         if deliver_media else []
     )
     attach_runtime_footer_to_manifest(adapter, manifest, footer_line, image_exts)
-    text_receipt_ids = None
+    text_receipt_ids = recovery_id = None
     if text_already_delivered and getattr(stream_consumer, "delivery_uncertain", False) is not True:
         text_receipt_ids = adapter._delivery_receipt_ids(stream_consumer)
+        # Startup sees the transcript before image extraction. Commit its identity with the
+        # receipt so removing the inbound spool cannot leave two owners for the same reply.
+        token = getattr(transfer_event, "_gateway_active_turn_token", None) or getattr(
+            transfer_event, "_stream_owner_token", None)
+        if token:
+            reply = crash_reply_text(transfer_event.source.platform, response)
+            recovery_id = crash_reply_id(session_key, token, reply)
     delivery_adapter = adapter._final_delivery_adapter(transfer_event.source)
     recorded = await adapter._record_delivery_obligation(
         transfer_event, session_key,
         _strip_response_attachments_for_direct_send(response, adapter), delivery_adapter, False,
-        attachments=manifest, metadata=metadata, reply_to=event_message_id, text_receipt_ids=text_receipt_ids,
+        attachments=manifest, metadata=metadata, reply_to=event_message_id,
+        text_receipt_ids=text_receipt_ids, recovery_id=recovery_id,
     )
     if recorded is None:  # Local sessions publish through their own transcript.
         return None, False

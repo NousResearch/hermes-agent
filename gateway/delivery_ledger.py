@@ -240,6 +240,22 @@ def compute_obligation_id(session_key: str, message_ref: str, content: str, *, s
     return hashlib.sha256(payload.encode("utf-8", "replace")).hexdigest()[:24]
 
 
+def crash_reply_text(platform: Any, response: str) -> str:
+    """Match the persisted final reply before live delivery splits out Markdown images."""
+    from gateway.platforms.base import _strip_media_directives
+    from gateway.response_filters import strip_trailing_silence_marker
+    from gateway.run import _sanitize_gateway_final_response
+
+    reply = strip_trailing_silence_marker(response)
+    return _strip_media_directives(_sanitize_gateway_final_response(platform, reply)).strip()
+
+
+def crash_reply_id(session_key: str, token: str, content: str, inbound_ids: Optional[list[str]] = None) -> str:
+    """The same turn marker can span multiple queued answers. Identify the particular reply."""
+    return compute_obligation_id(session_key, f"crash:{token}", content,
+                                 stable_inbound_id=inbound_ids[0] if inbound_ids else None)
+
+
 def obligation_state(obligation_id: str) -> Optional[str]:
     with _DB_LOCK, _store() as store:
         return store.coordination.obligation_state(obligation_id)
@@ -285,7 +301,7 @@ def resolve_reply_receipt(session_key: str, platform: str, chat_id: str, thread_
 
 def record_crash_left_reply(*, obligation_id: str, session_key: str, platform: str, chat_id: str,
                             thread_id: Optional[str], content: str, since: float,
-                            adapter_profile: Optional[str] = None) -> None:
+                            adapter_profile: Optional[str] = None, inbound_ids: Optional[list[str]] = None) -> None:
     """Adopt a reply a killed process persisted but never ledgered. Unowned, so this boot's sweep
     claims it, and 'attempting', because a streamed reply may already be on screen: it is
     redelivered once, with the recovered marker. A no-op when the same reply was already ledgered
@@ -293,7 +309,7 @@ def record_crash_left_reply(*, obligation_id: str, session_key: str, platform: s
     with _DB_LOCK, _store() as store:
         store.coordination.record_crash_left_reply(
             obligation_id=obligation_id, session_key=session_key, platform=platform, chat_id=chat_id,
-            thread_id=thread_id, content=content, since=since, adapter_profile=adapter_profile)
+            thread_id=thread_id, content=content, since=since, adapter_profile=adapter_profile, inbound_ids=inbound_ids)
 
 
 def mark_attempting(obligation_id: str) -> None:

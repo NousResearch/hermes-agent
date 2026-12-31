@@ -439,6 +439,9 @@ def mark_durable_inbound_output_started(event: Any, *, recovery_owner: Any = Non
     owner = recovery_owner if recovery_owner is not None else event
     session_key = getattr(owner, "_gateway_active_turn_session_key", None)
     token = getattr(owner, "_gateway_active_turn_token", None)
+    if owner is not event:
+        # An in-band follow-up shares the opener's crash marker but never owns its cleanup.
+        event._stream_owner_token = token
     flush_dir = _get_inbound_dir()
     with _DURABLE_INBOUND_LOCK:
         for obligation_id in ids:
@@ -459,14 +462,16 @@ def mark_durable_inbound_output_started(event: Any, *, recovery_owner: Any = Non
     return stamped
 
 
-def acknowledge_durable_inbound_event(event: Any) -> None:
-    """Remove one durable input only after its terminal response/transfer."""
+def acknowledge_durable_inbound_event(event: Any, *, raise_on_failure: bool = False) -> None:
+    """Retire a durable input. Clarify settlement requires successful retirement before wake."""
     event = getattr(event, "terminal_event", None) or event
     if getattr(event, "input_members", None):
         from types import SimpleNamespace
         for member in event.input_members:
-            acknowledge_durable_inbound_event(SimpleNamespace(metadata={
-                _DURABLE_INBOUND_ID_KEY: member["inbound_id"]}))
+            acknowledge_durable_inbound_event(
+                SimpleNamespace(metadata={_DURABLE_INBOUND_ID_KEY: member["inbound_id"]}),
+                raise_on_failure=raise_on_failure,
+            )
         return
     metadata = getattr(event, "metadata", None)
     obligation_id = str(metadata.get(_DURABLE_INBOUND_ID_KEY) or "") if isinstance(metadata, dict) else ""
@@ -481,15 +486,16 @@ def acknowledge_durable_inbound_event(event: Any) -> None:
         if file_name and Path(file_name).name == file_name:
             (flush_dir / file_name).unlink(missing_ok=True)
             return
-        # Compatibility with records written before arrival-order filenames.
-        legacy_path = flush_dir / f"inbound-{obligation_id}.json"
-        if legacy_path.exists():
-            legacy_path.unlink()
-            return
-        for path in flush_dir.glob(f"inbound-*-{obligation_id}.json"):
-            path.unlink(missing_ok=True)
+        # Group members carry only an id. Unlike glob(), iterdir() reports scan failures.
+        legacy_name = f"inbound-{obligation_id}.json"
+        ordered_pattern = f"inbound-*-{obligation_id}.json"
+        for path in flush_dir.iterdir():
+            if path.name == legacy_name or path.match(ordered_pattern):
+                path.unlink(missing_ok=True)
     except Exception as exc:
         logger.warning("Unable to acknowledge durable inbound event %s: %s", obligation_id, exc, exc_info=True)
+        if raise_on_failure:
+            raise
 
 
 

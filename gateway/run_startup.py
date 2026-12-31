@@ -743,7 +743,7 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
         auto-resume does not regenerate it: a reply live delivery would have suppressed is owed
         nothing, any other goes to the delivery ledger for the boot sweep. Without the ledger a
         presentable reply stays marked and resumes."""
-        from gateway.delivery_ledger import compute_obligation_id, ledger_enabled, record_crash_left_reply
+        from gateway.delivery_ledger import crash_reply_id, ledger_enabled, record_crash_left_reply
         ledger_on = await asyncio.to_thread(ledger_enabled)
         cutoff = time.time() - max_age_seconds  # older markers are cleared, never acted on
         store = self.session_store
@@ -763,14 +763,17 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
             if started < cutoff:
                 continue
             decision = await self.async_session_store.get_session_metadata(key, "room_silence_decision", {})
-            text = self._crash_left_reply(await self.async_session_store.load_transcript(session_id),
-                                          started, origin, silence_decision=decision, active_token=token)
+            history = await self.async_session_store.load_transcript(session_id)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            text = self._crash_left_reply(history, started, origin, silence_decision=decision, active_token=token)
             if text is None or (text and not ledger_on):
                 continue  # no final reply to deliver: the turn resumes
             if text:
+                prompt = next((m for m in reversed(history) if m.get("role") == "user"), {})
+                members = (prompt.get("display_metadata") or {}).get("original_inputs") or []
+                inbound_ids = [m["inbound_id"] for m in members if isinstance(m, dict) and m.get("inbound_id")]
                 await asyncio.to_thread(
-                    record_crash_left_reply,
-                    obligation_id=compute_obligation_id(key, f"crash:{token}", text), session_key=key,
+                    record_crash_left_reply, inbound_ids=inbound_ids,
+                    obligation_id=crash_reply_id(key, token, text, inbound_ids), session_key=key,
                     platform=str(getattr(origin.platform, "value", origin.platform)), chat_id=origin.chat_id,
                     thread_id=origin.thread_id, content=text, since=started, adapter_profile=profile)
             if await self.async_session_store.clear_turn_active(key, token) and text:
@@ -785,12 +788,10 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
         silence marker on a machinery turn or on a turn the adapter reported as not addressed to the
         bot, a muted diagnostic wake); else the text to send, with any other bare silence marker
         replaced by the same notice the live path sends."""
-        from gateway.platforms.base import _strip_media_directives
+        from gateway.delivery_ledger import crash_reply_text
         from gateway.response_filters import (
             is_intentional_silence_response, is_machinery_display_kind, silence_allowed,
-            strip_trailing_silence_marker,
         )
-        from gateway.run import _sanitize_gateway_final_response
         from gateway.run_turn import _unexpected_silence_reply
         from gateway.warning_notifications import diagnostic_turn_muted
         from hermes_cli.timefmt import coerce_epoch
@@ -819,8 +820,7 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
                 prompt.get("display_kind"), (prompt.get("display_metadata") or {}).get("reply_expected"),
                 allow_silence=proven_silent, agent_result={})
             return "" if silent_ok else _unexpected_silence_reply()
-        reply = strip_trailing_silence_marker(last["content"])
-        return _strip_media_directives(_sanitize_gateway_final_response(origin.platform, reply)).strip() or None
+        return crash_reply_text(origin.platform, last["content"]) or None
 
     @staticmethod
     def _start_hosted_room_worker_sync():

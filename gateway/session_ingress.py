@@ -693,15 +693,18 @@ async def deliver_response(adapter, event, session_key, response):
     # mirrored, attachments still go (``_process_message_background``'s rule).
     voice_only = event.voice_reply_consumed and not event.voice_text_mirror
     results = []
-    async with prefetched_delivery_scopes(adapter, event), AsyncExitStack() as cleanup:
-        delivered_response = await deliver_adapter_turn_response(
-            adapter, event, session_key, text,
-            is_ephemeral_response=ttl > 0, ephemeral_ttl=ttl,
-            thread_metadata=_thread_metadata_for_event(event), interrupt_event=None,
-            record_delivery=results.append, anything_sent=lambda: bool(results),
-            reply_anchor_fn=_reply_anchor_for_event, mark_notify_fn=_mark_notify_metadata,
-            cleanup=cleanup, voice_only=voice_only, image_exts=_IMAGE_EXTS,
-        )
+    try:
+        async with prefetched_delivery_scopes(adapter, event), AsyncExitStack() as cleanup:
+            delivered_response = await deliver_adapter_turn_response(
+                adapter, event, session_key, text,
+                is_ephemeral_response=ttl > 0, ephemeral_ttl=ttl,
+                thread_metadata=_thread_metadata_for_event(event), interrupt_event=None,
+                record_delivery=results.append, anything_sent=lambda: bool(results),
+                reply_anchor_fn=_reply_anchor_for_event, mark_notify_fn=_mark_notify_metadata,
+                cleanup=cleanup, voice_only=voice_only, image_exts=_IMAGE_EXTS,
+            )
+    finally:
+        adapter.resume_typing_for_chat(event.source.chat_id)
     if not delivered_response or (voice_only and not results):
         return True  # already owned, or the voice delivered it
     return any(getattr(result, 'success', False) for result in results if result is not None)

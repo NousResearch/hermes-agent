@@ -265,7 +265,7 @@ def admit_attachments(attachments, *, admitted=None):
     return {'attachments_v1': {'media': capture_native_media(paths), 'media_types': mimes}}
 
 
-def ingress_fingerprint(payload, raw=None):
+def ingress_fingerprint(payload, raw=None, *, legacy_batch=False):
     """SHA-256 of a delivery as received: its prepared payload and the provider payload the hook also
     sees (``raw_message``: a webhook's parsed, route-script-transformed body; None on relay, whose
     wire fields are all in the payload). Transport headers (delivery id, signature, attempt counters,
@@ -273,6 +273,12 @@ def ingress_fingerprint(payload, raw=None):
     re-captures them under a fresh staging name (``reconcile_native_retry``)."""
     envelope = {**payload['native_text_v1']}
     envelope.pop('ingress_sha256', None)
+    if envelope.get('input_members') and not legacy_batch:
+        # Batch arrival times belong in transcript provenance, never in retry identity.
+        envelope.pop('timestamp', None)
+        envelope['input_members'] = [
+            {k: v for k, v in member.items() if k != 'timestamp'} for member in envelope['input_members']
+        ]
     if 'media' in envelope:
         envelope['media'] = [[media['sha256'], media['size']] for media in envelope['media']]
     received = {**payload, 'native_text_v1': envelope}
@@ -299,7 +305,19 @@ def _committed_arrival_context(payload, retained):
              if key not in _ARRIVAL_EVENT_FIELDS}
     committed = retained['native_text_v1'].get('event', {})
     event.update({key: committed[key] for key in _ARRIVAL_EVENT_FIELDS if key in committed})
+    # Order and every other member field still participate in the comparison.
+    members = envelope.get('input_members')
+    prior_members = retained['native_text_v1'].get('input_members', [])
+    if members and len(members) == len(prior_members):
+        envelope = {**envelope, 'input_members': [
+            {**member, 'timestamp': prior['timestamp']} if 'timestamp' in member and 'timestamp' in prior else member
+            for member, prior in zip(members, prior_members)
+        ]}
     envelope = {**envelope, 'event': event}
+    # A pre-spool admission has no transfer id. Preserve its shape on redelivery,
+    # but never overwrite an id the admission actually bound.
+    if 'durable_inbound_id' not in retained['native_text_v1']:
+        envelope.pop('durable_inbound_id', None)
     source = envelope.get('source', {})
     prior = retained['native_text_v1'].get('source', {})
     if (source.get('chat_type') == prior.get('chat_type') == 'dm'
@@ -348,7 +366,10 @@ def reconcile_native_retry(store, *, principal_id, session_id, request_id, paylo
     if row is not None and 'native_text_v1' in retained and 'native_text_v1' in payload:
         payload = _committed_arrival_context(payload, retained)
     recorded = retained.get('native_text_v1', {}).get('ingress_sha256')
-    if recorded is not None and recorded == ingress_fingerprint(payload, raw):
+    # Older batch fingerprints included the arrival times just restored from the row.
+    if recorded is not None and (recorded == ingress_fingerprint(payload, raw) or (
+            payload['native_text_v1'].get('input_members')
+            and recorded == ingress_fingerprint(payload, raw, legacy_batch=True))):
         resolved = retained
     else:
         committed = retained.get('native_text_v1', {}).get('media')

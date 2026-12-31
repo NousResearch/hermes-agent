@@ -656,8 +656,13 @@ class CoordinationRepository(SubagentLedger, Protocol):
     def record_component_receipt(self, obligation_id: str, component: Optional[int] = None, message_ids: Optional[list[str]] = None) -> None: ...
     def resolve_reply_receipt(self, session_key: str, platform: str, chat_id: str, thread_id: Optional[str], message_id: str) -> Optional[dict[str, Any]]: ...
 
-    def record_crash_left_reply(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str, thread_id: Optional[str], content: str, since: float, adapter_profile: Optional[str] = None) -> None:
-        """Insert-or-ignore an unowned ``attempting`` row unless a row with this session key and content was created at or after ``since``."""
+    def record_crash_left_reply(
+        self, *, obligation_id: str, session_key: str, platform: str, chat_id: str,
+        thread_id: Optional[str], content: str, since: float, adapter_profile: Optional[str] = None,
+        inbound_ids: Optional[list[str]] = None,
+    ) -> None:
+        """Atomically adopt a crash-left reply and its inputs unless already owned.
+        Without input links, match the recovery id or content ledgered since the turn started."""
         ...
 
     def mark_obligation_attempting(self, *, obligation_id: str) -> None:

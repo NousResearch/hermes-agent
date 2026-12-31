@@ -235,24 +235,41 @@ class DeliveryObligationVerbs:
         with translated():
             return self._obligation_read(_read)
 
-    def record_crash_left_reply(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str,
-                                thread_id: Optional[str], content: str, since: float,
-                                adapter_profile: Optional[str] = None) -> None:
-        """Adopt a reply a killed process persisted but never ledgered: unowned and ``attempting``, a no-op when the
-        same reply was ledgered since ``since``."""
+    def record_crash_left_reply(
+        self, *, obligation_id: str, session_key: str, platform: str, chat_id: str,
+        thread_id: Optional[str], content: str, since: float, adapter_profile: Optional[str] = None,
+        inbound_ids: Optional[list[str]] = None,
+    ) -> None:
+        """Prefer the persisted input links. A queued turn can repeat an earlier answer verbatim."""
         now = time.time()
+        members = tuple(dict.fromkeys(inbound_ids or ()))
+
         def _do(conn):
-            conn.execute(
+            for inbound_id in members:
+                if conn.execute(
+                    "SELECT 1 FROM delivery_input_links WHERE session_key=? AND inbound_id=?",
+                    (session_key, inbound_id),
+                ).fetchone():
+                    return
+            if not members and conn.execute(
+                """SELECT 1 FROM delivery_obligations WHERE session_key = ? AND (
+                       (content = ? AND created_at >= ?) OR json_extract(output_payload, '$.recovery_id') = ?)""",
+                (session_key, content, since, obligation_id),
+            ).fetchone():
+                return
+            cursor = conn.execute(
                 """INSERT OR IGNORE INTO delivery_obligations
                    (obligation_id, session_key, platform, chat_id, thread_id,
                     content, state, attempts, created_at, updated_at,
                     owner_pid, owner_started_at, adapter_profile)
-                   SELECT ?, ?, ?, ?, ?, ?, 'attempting', 0, ?, ?, NULL, NULL, ?
-                   WHERE NOT EXISTS (SELECT 1 FROM delivery_obligations
-                                     WHERE session_key = ? AND content = ? AND created_at >= ?)""",
+                   VALUES (?, ?, ?, ?, ?, ?, 'attempting', 0, ?, ?, NULL, NULL, ?)""",
                 (obligation_id, session_key, platform, str(chat_id), str(thread_id) if thread_id else None,
-                 content, now, now, str(adapter_profile).strip() if adapter_profile else "default",
-                 session_key, content, since))
+                 content, now, now, str(adapter_profile).strip() if adapter_profile else "default"))
+            if cursor.rowcount:
+                conn.executemany(
+                    "INSERT INTO delivery_input_links (session_key, inbound_id, obligation_id) VALUES (?, ?, ?)",
+                    ((session_key, inbound_id, obligation_id) for inbound_id in members),
+                )
         with translated():
             self._obligation_write(_do)
 

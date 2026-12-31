@@ -137,7 +137,14 @@ async def multiplex_probe(runner, authority, primary, state, mode, peer):
         # A queued storage fixture derived from the actual committed callback envelope.
         # This is restart reauthorization evidence, not a native post-ACK kill claim.
         payload = deepcopy(committed[0]['payload'])
-        payload['text'] = 'RESTART_SOURCE_REAUTH'
+        # The queued message is a new input. Reusing mux-1's transfer id would correctly
+        # suppress it as an already answered redelivery before the worker runs.
+        from gateway.shutdown_flush import _durable_inbound_id
+        queued = MessageEvent(text='RESTART_SOURCE_REAUTH', source=source, message_id='restart-fixture')
+        payload['text'] = queued.text
+        envelope = payload['native_text_v1']
+        envelope['event']['message_id'] = queued.message_id
+        envelope['durable_inbound_id'] = _durable_inbound_id(envelope['route'], queued)
         authority.persistence.admissions.admit(epoch=authority.epoch, principal_id=committed[0]['principal_id'],
                                                session_id=entry.session_id, request_id='restart-fixture',
                                                payload=payload)

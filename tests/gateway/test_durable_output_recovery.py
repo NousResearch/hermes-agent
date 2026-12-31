@@ -27,6 +27,7 @@ from gateway.platforms.event import MessageEvent
 from gateway.run import GatewayRunner
 from plugins.platforms.telegram.adapter import TelegramAdapter
 from tests.gateway.durable_crash import run_crashing_child
+from tests.gateway.test_active_turn_recovery import _make_db_store
 from tests.gateway.test_durable_batch_transfer import inputs
 
 pytest_plugins = ("tests.gateway.test_durable_batch_transfer",)
@@ -71,7 +72,7 @@ def recovery_snapshot(home, simulate_dead_owner):
     os.environ["HERMES_HOME"] = home
     socket.socket.connect = refuse_network
     socket.socket.connect_ex = refuse_network
-    sent, documents = [], []
+    sent, documents, images = [], [], []
     adapter = TelegramAdapter(PlatformConfig(enabled=True, token="fixture", extra={}))
 
     async def send(chat_id, content, **kwargs):
@@ -84,6 +85,11 @@ def recovery_snapshot(home, simulate_dead_owner):
         documents.append(kwargs)
         return SendResult(success=True, message_id="recovery-file")
 
+    async def send_images(**kwargs):
+        images.extend(kwargs["images"])
+        return SendResult(success=True, message_id="recovery-image")
+
+    adapter.send_multiple_images = send_images
     adapter.send = send
     adapter._send_with_retry = send
     adapter.send_document = document
@@ -94,6 +100,12 @@ def recovery_snapshot(home, simulate_dead_owner):
     # liveness probe is replaced; the real atomic claim and sender are exercised.
     if simulate_dead_owner:
         dl._owner_alive = lambda *args: False
+    runner.session_store = _make_db_store(Path(home))
+    try:
+        resumed, _ = asyncio.run(runner._recover_unclean_sessions())
+        assert not resumed
+    finally:
+        runner.session_store.close_all_db_handles()
     pending = spool.recover_durable_inbound_events()
     claimed = dl.sweep_recoverable()
     asyncio.run(runner._redeliver_claimed_obligations(claimed))
@@ -101,7 +113,7 @@ def recovery_snapshot(home, simulate_dead_owner):
         rows = [tuple(row) for row in conn.execute("SELECT obligation_id, state FROM delivery_obligations")]
         links = [tuple(row) for row in conn.execute("SELECT inbound_id, obligation_id FROM delivery_input_links")]
     return {"pending": [e.original_inputs() for e in pending], "claimed": claimed,
-            "sent": sent, "documents": documents, "rows": rows, "links": links}
+            "sent": sent, "images": images, "documents": documents, "rows": rows, "links": links}
 
 
 def restart(home, *, simulate_dead_owner=True):
@@ -121,42 +133,82 @@ def runner_for(adapter):
     return runner
 
 
-def crash_after_stream_obligation_commit(tmp_path, source, key, with_attachment):
+def crash_after_stream_obligation_commit(tmp_path, source, key, boundary):
     socket.socket.connect = socket.socket.connect_ex = refuse_network
     adapter = TelegramAdapter(PlatformConfig(enabled=True, token="fixture", extra={}))
-    _, batch = inputs(source, key)
+    events, batch = inputs(source, key)
+    runner = runner_for(adapter)
+    runner.session_store = store = _make_db_store(tmp_path)
+    entry = store.get_or_create_session(source)
+    assert entry.session_key == key
+    runner._reply_is_private = lambda event: False
+    assert asyncio.run(runner._mark_durable_active_turn(batch, key))
+    assert spool.mark_durable_inbound_output_started(batch) == len(events)
     response = "streamed final"
-    if with_attachment:
+    if boundary == "document":
         response += f"\nMEDIA:{tmp_path / 'deliverable.txt'}"
-    record = dl.record_obligation
+    elif boundary in ("image", "legacy-image", "followup", "repeat"):
+        response += "\n![plot](https://example.org/plot.png)"
+    prompt = {"role": "user", "content": batch.text}
+    if boundary != "legacy-image":
+        prompt["display_metadata"] = {"original_inputs": batch.original_inputs()}
+    store.append_to_transcript(entry.session_id, prompt)
+    store.append_to_transcript(entry.session_id, {"role": "assistant", "content": response})
 
-    def commit_then_crash(**kwargs):
-        assert record(**kwargs)
+    def crash_at_transfer(_):
+        assert bool(list(spool._get_inbound_dir().glob("inbound-*.json"))) == (boundary == "commit")
+        assert store.lookup_by_session_key(key).active_turn_token
+        if boundary in ("followup", "repeat"):
+            # A queued follow-up shares the opener's marker but still needs its own answer.
+            next_event = MessageEvent(text="and next?", source=source, message_id="next")
+            assert spool.record_durable_inbound_event(key, next_event)
+            store.append_to_transcript(entry.session_id, {
+                "role": "user", "content": next_event.text,
+                "display_metadata": {"original_inputs": next_event.original_inputs()}})
+            store.append_to_transcript(entry.session_id, {
+                "role": "assistant", "content": response if boundary == "repeat" else "next answer"})
         os._exit(73)
 
-    dl.record_obligation = commit_then_crash
-    asyncio.run(runner_for(adapter)._deliver_queued_first_response(
+    if boundary == "commit":
+        spool.acknowledge_durable_inbound_event = crash_at_transfer
+    else:
+        dl.mark_attempting = crash_at_transfer  # after spool removal, before attachment dispatch
+    asyncio.run(runner._deliver_queued_first_response(
         response, source, adapter, session_key=key, inbound_event=batch,
         text_already_delivered=True, stream_consumer=SimpleNamespace(message_id="stream-receipt")))
 
 
-@pytest.mark.parametrize("with_attachment", [False, True])
-def test_confirmed_stream_survives_first_obligation_commit(world, tmp_path, with_attachment):
+@pytest.mark.parametrize("boundary", ["commit", "document", "image", "legacy-image"])
+def test_confirmed_stream_survives_first_obligation_commit(world, tmp_path, boundary):
     _, source, key = world
     document = tmp_path / "deliverable.txt"
-    if with_attachment:
+    if boundary == "document":
         document.write_text("synthetic deliverable", encoding="utf-8")
-    run_crashing_child(tmp_path, crash_after_stream_obligation_commit, source, key, with_attachment)
+    run_crashing_child(tmp_path, crash_after_stream_obligation_commit, source, key, boundary)
 
     snapshot = restart(tmp_path, simulate_dead_owner=False)
+    assert snapshot["images"] == ([["https://example.org/plot.png", "plot"]] if boundary.endswith("image") else [])
     assert snapshot["sent"] == [], "the first durable commit must already confirm the streamed text"
     assert snapshot["pending"] == []
-    assert [item["file_path"] for item in snapshot["documents"]] == ([str(document)] if with_attachment else [])
+    assert [item["file_path"] for item in snapshot["documents"]] == ([str(document)] if boundary == "document" else [])
     (oid, state), = snapshot["rows"]
     assert state == "delivered"
+    assert len(snapshot["links"]) == 5
     assert dl.resolve_reply_receipt(key, "telegram", source.chat_id, None, "stream-receipt") == {
         "obligation_id": oid, "delivery_state": "delivered", "inbound_ids": sorted(dict(snapshot["links"])),
     }
+
+
+@pytest.mark.parametrize("boundary", ["followup", "repeat"])
+def test_stream_receipt_does_not_settle_a_later_reply_under_the_same_marker(world, tmp_path, boundary):
+    _, source, key = world
+    run_crashing_child(tmp_path, crash_after_stream_obligation_commit, source, key, boundary)
+    snapshot = restart(tmp_path, simulate_dead_owner=False)
+    assert snapshot["images"] == [["https://example.org/plot.png", "plot"]]
+    expected = "streamed final\n![plot](https://example.org/plot.png)" if boundary == "repeat" else "next answer"
+    assert [item["content"] for item in snapshot["sent"]] == [dl.RECOVERED_MARKER + expected]
+    assert not snapshot["pending"]
+    assert len(snapshot["links"]) == 6
 
 
 @pytest.mark.asyncio

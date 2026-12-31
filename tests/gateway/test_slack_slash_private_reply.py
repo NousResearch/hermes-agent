@@ -992,8 +992,13 @@ class TestSlashRestartRecovery:
         runner.session_store.mark_turn_active = lambda _sk, **_kw: marks.append("active") or "tok"
         runner.session_store.mark_resume_pending = lambda _sk, _why: marks.append("shutdown")
         monkeypatch.setattr(ledger, "ledger_enabled", lambda: True)
-        monkeypatch.setattr(ledger, "record_obligation", lambda **_kw: marks.append("ledger"))
-        monkeypatch.setattr(ledger, "mark_attempting", lambda _oid: None)
+        record = ledger.record_obligation
+
+        def record_and_track(**kwargs):
+            marks.append("ledger")
+            return record(**kwargs)
+
+        monkeypatch.setattr(ledger, "record_obligation", record_and_track)
         committed, release_write = threading.Event(), threading.Event()
         write = authority._admit_native_write
 

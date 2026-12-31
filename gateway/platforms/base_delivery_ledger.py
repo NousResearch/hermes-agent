@@ -133,7 +133,7 @@ async def record_final_obligation(
     delivery_adapter: Any, is_ephemeral_response: bool,
     routing_metadata: Optional[dict[str, Any]] = None, *,
     attachments: Optional[list] = None, metadata: Optional[dict] = None,
-    reply_to: Optional[str] = None, text_receipt_ids: Optional[list[str]] = None,
+    reply_to: Optional[str] = None, text_receipt_ids: Optional[list[str]] = None, recovery_id: Optional[str] = None,
 ) -> tuple[Optional[str], bool]:
     """Ledger the final response BEFORE the send so a crash before platform ACK redelivers on
     next boot; best-effort, skips slash-command, private-reply, and ephemeral replies. Returns the
@@ -179,7 +179,7 @@ async def record_final_obligation(
             output_payload={"version": 1, "attachments": attachments or [],
                             "text_complete": not bool(text_content),
                             "metadata": send_metadata, "reply_to": reply_to,
-                            "session_key": session_key})
+                            "session_key": session_key, "recovery_id": recovery_id})
         if inbound_id:
             await asyncio.to_thread(acknowledge_durable_inbound_event, event)
             if not created:

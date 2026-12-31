@@ -151,7 +151,13 @@ import { SidebarFilterMenu } from './filter-menu'
 import { buildGatewaySessionGroups, scopeGatewaySessionGroups, useGatewaySessionGroups } from './gateway-group-model'
 import { SidebarLoadMoreRow } from './load-more-row'
 import { navItemActive, NavItemTrailing, useSidebarNavItems } from './nav-items'
-import { orderByIds, reconcileOrderIds, resolveManualSessionOrderIds, sameIds } from './order'
+import {
+  orderByIds,
+  reconcileOrderIds,
+  reorderListedSessions,
+  resolveManualSessionOrderIds,
+  sameIds
+} from './order'
 import { filterSessionsByProfileScope } from './profile-scope'
 import { ProfileRail } from './profile-switcher'
 import { ProjectDialog } from './project-dialog'
@@ -667,15 +673,17 @@ export function ChatSidebar({
   )
 
   useEffect(() => {
-    // No chats listed: a launch still loading them, which says nothing about the saved order.
-    if (!unpinnedAgentSessions.length) {
+    // No chats listed (a launch still loading them), or a view of some or of other agents' chats:
+    // that says nothing about where a chat belongs in the saved order.
+    if (!unpinnedAgentSessions.length || filtersNarrow || showAllProfiles) {
       return
     }
 
     const next = resolveManualSessionOrderIds(
       unpinnedAgentSessions.map(s => s.id),
       agentOrderIds,
-      agentOrderManual
+      agentOrderManual,
+      removedSessionIds
     )
 
     if (!next.length && agentOrderManual) {
@@ -691,7 +699,7 @@ export function ChatSidebar({
     if (next.length && !sameIds(next, agentOrderIds)) {
       setSidebarSessionOrderIds(next)
     }
-  }, [agentOrderIds, agentOrderManual, unpinnedAgentSessions])
+  }, [agentOrderIds, agentOrderManual, filtersNarrow, removedSessionIds, showAllProfiles, unpinnedAgentSessions])
 
   // Recents render in recency order. The hand-picked order is layered on per date group inside the
   // section (orderRowsWithinGroups) rather than baked into the list here, so a drag ranks a row
@@ -1444,7 +1452,7 @@ export function ChatSidebar({
   // typed write — no id-prefix sniffing to figure out which level moved.
   const reorderSessions = (ids: string[]) => {
     setSidebarSessionOrderManual(true)
-    setSidebarSessionOrderIds(ids)
+    setSidebarSessionOrderIds(reorderListedSessions(agentOrderManual ? agentOrderIds : [], ids))
   }
 
   // Persist the new project overview order (drag-to-reorder); orderByIds applies

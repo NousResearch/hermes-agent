@@ -39,7 +39,7 @@ import {
   $sessionsLoading,
   $workspaceCwdOwner
 } from '@/store/session'
-import { $removedSessionIds } from '@/store/session-removal'
+import { $removedSessionIds, tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
 import { $archivedSessions } from '@/store/sidebar-archive'
 import { resetSidebarMessagingStateForTests } from '@/store/sidebar-messaging'
 import { SIDEBAR_NAV_PREFS_AREA } from '@/store/sidebar-nav'
@@ -318,6 +318,37 @@ describe('ChatSidebar dragged order', () => {
 
     expect($sidebarSessionOrderManual.get()).toBe(true)
     expect($sidebarSessionOrderIds.get()).toEqual(['tile-two', 'tile-one'])
+  })
+
+  // No connection is set here: this is This device, whose keys carry no suffix.
+  it('keeps the ranks of chats that are not loaded, from an empty list to Load more', () => {
+    const rows = Array.from({ length: 70 }, (_, index) =>
+      makeSessionInfo({ id: `chat-${index}`, last_active: 1000 - index, profile: 'default', started_at: 1 })
+    )
+
+    const newest = makeSessionInfo({ id: 'brand-new', last_active: 2000, profile: 'default', started_at: 1 })
+    // The oldest chat was dragged to the top.
+    const saved = ['chat-69', ...rows.slice(0, 69).map(row => row.id)]
+    const stored = () => JSON.parse(window.localStorage.getItem('hermes.desktop.sessionOrder') ?? '[]')
+
+    $sessions.set([])
+    setSidebarSessionOrderIds(saved)
+    setSidebarSessionOrderManual(true)
+    renderSidebar('/', 'chat')
+    expect(stored()).toEqual(saved)
+
+    for (const listed of [rows.slice(0, 5), rows.slice(0, 50), rows]) {
+      act(() => $sessions.set(listed))
+      expect(stored()).toEqual(saved)
+    }
+
+    // A new chat still goes on top; only a deleted or archived one gives up its place.
+    act(() => $sessions.set([newest, ...rows.slice(0, 50)]))
+    expect(stored()).toEqual(['brand-new', ...saved])
+
+    act(() => tombstoneSessions(['chat-69']))
+    expect(stored()).toEqual(['brand-new', ...saved.slice(1)])
+    act(() => untombstoneSessions(['chat-69']))
   })
 })
 

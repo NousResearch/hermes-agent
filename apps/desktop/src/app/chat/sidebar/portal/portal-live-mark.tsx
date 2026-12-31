@@ -53,11 +53,10 @@ export function useCollapsedLiveSummary(
       return encodeSummary(summarizeLiveDotStates(folded, states))
     }
 
-    const { id, state } = unlisted
+    const own = { id: unlisted.id, state: unlisted.state }
+    const counted = folded.some(session => session.id === own.id) ? folded : [...folded, own]
 
-    return encodeSummary(
-      summarizeLiveDotStates([...folded.filter(session => session.id !== id), { id }], { ...states, [id]: state })
-    )
+    return encodeSummary(summarizeLiveDotStates(counted, states, own))
   })
 
   const summary = useMemo(() => decodeSummary(encoded), [encoded])

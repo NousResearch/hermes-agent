@@ -1563,6 +1563,39 @@ it('lights no card while a group chat is in front, and the card again on the way
   $layoutTree.set(tree)
 })
 
+it('leaves the scrolled list alone on the way back from a group chat, and still brings another agent into view', () => {
+  const room = 'plugin-workspace:hermes-bots:group:launch'
+  const tree = $layoutTree.get()
+  const front = (active: string) => act(() => $layoutTree.set(group(['workspace', room], { active, id: 'main' })))
+  const open = (profile: string) =>
+    act(() => {
+      $sessionTiles.set([{ ownerRoute: { connectionId: 'studio', profile }, storedSessionId: `${profile}-chat` } as never])
+      $selectedStoredSessionId.set(`${profile}-chat`)
+    })
+
+  open('juno')
+  $activeTreeGroup.set('main')
+  front('workspace')
+  const view = mount([agent('studio', 'atlas', 'Studio'), agent('studio', 'juno', 'Studio')])
+  // Every card lies below the 300px the list shows.
+  const box = (top: number, height: number) => ({ bottom: top + height, height, top }) as DOMRect
+  const boxes = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => box(600, 40))
+  view.container.style.overflowY = 'auto'
+  view.container.getBoundingClientRect = () => box(0, 300)
+
+  front(room)
+  front('workspace')
+  expect(framed(view.container)).toEqual(['juno · Studio'])
+  expect(view.container.scrollTop).toBe(0)
+  open('atlas')
+  expect(view.container.scrollTop).toBeGreaterThan(0)
+
+  boxes.mockRestore()
+  view.unmount()
+  $activeTreeGroup.set(null)
+  $layoutTree.set(tree)
+})
+
 it('frames no card once the window holds no chat', () => {
   $sessionTiles.set([{ ownerRoute: { connectionId: 'studio', profile: 'juno' }, storedSessionId: 'juno-chat' } as never])
   $selectedStoredSessionId.set('juno-chat')

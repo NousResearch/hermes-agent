@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
+import json
 from contextlib import suppress
 import logging
 import os
@@ -55,6 +57,40 @@ def _turn_failed(terminal):
 
     surface = terminal.get("error_surface")
     data = {"details": "admitted_turn_failed", **({"error_surface": masked(surface)} if isinstance(surface, dict) else {})}
+    return GatewayClientError(json.dumps(data, default=str))
+
+
+def _receipt_failure(result):
+    """What a live ``message.complete`` says of a failed turn, from its saved result."""
+    surface = result.get("error_surface")
+    if not isinstance(surface, dict):
+        from agent.error_surface import build_error_surface_from_result
+        surface = build_error_surface_from_result(result, provider=str(result.get("provider") or ""),
+                                                  model=str(result.get("model") or ""))
+    return {"text": result.get("final_response") or "", "error_surface": surface}
+
+
+# ACP's quota-exceeded error: a client shows the message as a usage limit, with ``data.resetsAt``.
+_QUOTA_EXCEEDED = -32003
+
+
+def _turn_failed(terminal):
+    """The failed prompt's error, with the turn's ``error_surface`` (layer, code such as ``usage_window``
+    or ``model_not_found``, ``retryable``, ``resets_at``) in ``error.data`` beside the same
+    ``details: admitted_turn_failed``, so an editor can tell a plan limit from a crash and fail over or
+    wait without parsing the reply text. A spent balance or plan limit is ACP's own quota error.
+    The SDK turns a JSON ``str(exc)`` into ``error.data``."""
+    surface = terminal.get("error_surface")
+    if not isinstance(surface, dict):
+        surface = {}
+    data = {"details": "admitted_turn_failed", **({"error_surface": surface} if surface else {})}
+    resets_at = surface.get("resets_at") or surface.get("quota_resets_at")
+    if (surface.get("layer") == "billing" or surface.get("code") == "free_plan_limit"
+            or (surface.get("code") == "rate_limit" and resets_at)):
+        if resets_at:
+            data["resetsAt"] = datetime.fromtimestamp(resets_at, UTC).isoformat(timespec="seconds")
+        text = str(surface.get("message") or terminal.get("text") or "").strip()
+        return acp.RequestError(_QUOTA_EXCEEDED, text.partition("\n")[0] or "Usage limit reached", data)
     return GatewayClientError(json.dumps(data, default=str))
 
 
@@ -1200,7 +1236,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
                 "text": result.get("final_response") or "", "outcome": outcome,
                 "response_reused": result.get("response_reused"), "receipt": True})
             async with self._changed:
-                self._terminals[admission_id] = {"outcome": outcome}
+                self._terminals[admission_id] = {"outcome": outcome, **(_receipt_failure(result) if outcome == "failed" else {})}
                 self._changed.notify_all()
         finally:
             self._settling.discard(admission_id)

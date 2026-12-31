@@ -1,6 +1,6 @@
 name: operations
 repo: https://github.com/c-pompa/operations-hermes-desktop-plugin
-sha: 56e4d650652770acc634ad65d6d9b1c4b29907e5
+sha: 4d3275e0764b6cec0a17eebcffc2419828797e58
 subdir: plugins/operations
 title: Operations
 description: "Fleet operations page for Hermes Agent: vitals for the selected range, an hourly strip of today's requests, errors, incidents and changes, and a Needs-attention list including kanban cards stuck waiting on a person; a topology map of hosts, gateways and devices with replay; request Flow tracing; an Activity log (errors, gateway up/down, kanban events, host-check changes, merged MRs, model loads) with optional model-written summaries; Handoffs lanes for kanban cards and subagents (assign, start now/scheduled, answer blocked workers, close); Trace timelines with slow-call analysis; Merge requests with pipeline stages; Conformance checks for leaked keys, conflict markers and hard-coded homes; and a Notifications tab (Desktop, optionally Discord). Backend routes mount at /api/plugins/operations/ (gateway plugin half); the desktop half renders the page. Disclosure - reads Hermes state (state.db sessions, kanban store, git repos/MRs, model-router roles) and the local dashboard/metrics endpoints for the vitals; read-only except kanban card moves and conformance host fixes."
@@ -8,12 +8,12 @@ maintainer: c-pompa
 tier: community
 category: desktop
 docs_url: https://github.com/c-pompa/operations-hermes-desktop-plugin#readme
-version: "0.3.5"
+version: "0.3.6"
 requires_hermes: ">=0.21.5"
-image: https://raw.githubusercontent.com/c-pompa/operations-hermes-desktop-plugin/56e4d650652770acc634ad65d6d9b1c4b29907e5/screenshots/overview.png
+image: https://raw.githubusercontent.com/c-pompa/operations-hermes-desktop-plugin/4d3275e0764b6cec0a17eebcffc2419828797e58/screenshots/overview.png
 screenshots:
-  - https://raw.githubusercontent.com/c-pompa/operations-hermes-desktop-plugin/56e4d650652770acc634ad65d6d9b1c4b29907e5/screenshots/overview.png
-  - https://raw.githubusercontent.com/c-pompa/operations-hermes-desktop-plugin/56e4d650652770acc634ad65d6d9b1c4b29907e5/screenshots/card.png
+  - https://raw.githubusercontent.com/c-pompa/operations-hermes-desktop-plugin/4d3275e0764b6cec0a17eebcffc2419828797e58/screenshots/overview.png
+  - https://raw.githubusercontent.com/c-pompa/operations-hermes-desktop-plugin/4d3275e0764b6cec0a17eebcffc2419828797e58/screenshots/card.png
 readme: true
 platforms: []
 known_issues:

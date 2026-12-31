@@ -3,6 +3,17 @@ import { atom } from 'nanostores'
 import { LIGHTBOX_OWNER_ATTR, LIGHTBOX_SRC_ATTR, lightboxOccurrence } from '@/lib/lightbox-gallery'
 import { $activeSessionId } from '@/store/session'
 
+/** An image shown by its chat's `TranscriptLightboxHost` instead of by its own thumbnail. */
+export interface HostedLightboxImage {
+  alt?: string
+  /** The chat's element, to find the thumbnail again when its row has remounted. */
+  chat: Element | null
+  filePath?: string
+  /** The host that shows it: every mounted chat has one. */
+  host: string
+  opener: HTMLElement | null
+}
+
 export interface TranscriptLightbox {
   /** The full-resolution source the viewer shows. */
   src: string
@@ -10,6 +21,8 @@ export interface TranscriptLightbox {
   owner: string
   /** Where that instance sits among the copies of its source, so a remount can recognize it. */
   occurrence: string | null
+  /** Set inside a chat: the chat draws the viewer, and no thumbnail does. */
+  hosted?: HostedLightboxImage
 }
 
 /**
@@ -21,20 +34,33 @@ export interface TranscriptLightbox {
  * draw a viewer (#175935). The entry therefore names the clicked instance and
  * its stable transcript occurrence: exactly that copy presents the dialog, and
  * when a remount replaces its nodes, the copy that inherits the occurrence
- * takes over. One preview at a time, process-memory only, cleared by an
- * explicit close (Escape, backdrop, or click) — never by a remount — and on a
- * session switch, so a new transcript never inherits the previous preview.
+ * takes over. A thumbnail can also unmount for good: the tool drawer retracts
+ * when the agent moves on (#177595). Inside a chat the entry therefore carries
+ * what the viewer needs (`hosted`), and the chat shows it. One preview at a
+ * time, process-memory only, cleared by an explicit close (Escape, backdrop, or
+ * click) — never by a remount — and on a session switch, so a new transcript
+ * never inherits the previous preview.
  */
 export const $transcriptLightbox = atom<TranscriptLightbox | null>(null)
 
 // A stale open entry must not follow the user into another chat: the same
 // media path can legitimately appear in two sessions, and a lightbox opening
-// with no gesture there would be the bug again, inverted.
-$activeSessionId.subscribe(() => resetTranscriptLightbox())
+// with no gesture there would be the bug again, inverted. A hosted one is closed by its chat, which
+// can tell a switch from a reconnect (that only changes the runtime id).
+$activeSessionId.subscribe(() => {
+  if (!$transcriptLightbox.get()?.hosted) {
+    resetTranscriptLightbox()
+  }
+})
 
-export function openTranscriptLightbox(src: string, owner: string, occurrence: string | null): void {
+export function openTranscriptLightbox(
+  src: string,
+  owner: string,
+  occurrence: string | null,
+  hosted?: HostedLightboxImage
+): void {
   if (src && owner) {
-    $transcriptLightbox.set({ src, owner, occurrence })
+    $transcriptLightbox.set({ src, owner, occurrence, hosted })
   }
 }
 
@@ -43,6 +69,13 @@ export function closeTranscriptLightbox(src: string, owner: string): void {
   const open = $transcriptLightbox.get()
 
   if (open?.src === src && open.owner === owner) {
+    $transcriptLightbox.set(null)
+  }
+}
+
+/** The chat behind `host` closed, switched sessions, or its viewer was dismissed. */
+export function closeHostedLightbox(host: string): void {
+  if ($transcriptLightbox.get()?.hosted?.host === host) {
     $transcriptLightbox.set(null)
   }
 }
@@ -56,7 +89,7 @@ export function closeTranscriptLightbox(src: string, owner: string): void {
 export function adoptTranscriptLightbox(src: string, owner: string, anchor: HTMLElement): void {
   const open = $transcriptLightbox.get()
 
-  if (!open || open.src !== src || open.owner === owner) {
+  if (!open || open.hosted || open.src !== src || open.owner === owner) {
     return
   }
 

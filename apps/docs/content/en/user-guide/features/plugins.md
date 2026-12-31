@@ -548,6 +548,10 @@ never delays starting a session, and an offline check costs one warning.
 Code the scheduled check updates loads in new sessions; a running session keeps
 the code it already imported. The setting is per agent.
 
+**An open Desktop app needs no restart.** When a plugin is updated on the same computer, from a terminal or by
+auto-update, its page changes in every open window within about ten seconds. Other plugins and your chats are left
+alone. A window where you have typed something that is not sent yet keeps its page until the text is sent, cleared or closed.
+
 **Desktop connected to Hermes on another computer.** A plugin's page runs in the app, so Desktop keeps
 its own copy. When the plugin is updated on the other computer, from its terminal, by auto-update or from
 Desktop, the app fetches the same commit from the plugin's repository the next time it connects, within an

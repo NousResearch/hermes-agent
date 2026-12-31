@@ -3896,7 +3896,7 @@ tips:
   t149: "Si una respuesta de cron empieza con [SILENT], se suprime la entrega; útil para tareas de solo monitoreo."
   t150: "Cron admite retrasos relativos (30m), intervalos (every 2h), expresiones cron y marcas de tiempo ISO."
   t151: "Las tareas programadas (cron) se ejecutan en sesiones de agente completamente nuevas: los prompts deben ser autocontenidos."
-  t152: "El modo de voz funciona sin ninguna clave de API si faster-whisper está instalado (voz a texto local y gratuito)."
+  t152: "El modo de voz funciona sin ninguna clave de API: la conversión de voz a texto se ejecuta gratis en este equipo."
   t153: "Hay cinco proveedores de TTS disponibles: Edge TTS (gratis), ElevenLabs, OpenAI, NeuTTS (local y gratis) y MiniMax."
   t154: "/voice on activa el modo de voz en la CLI. Ctrl+B alterna la grabación pulsar-para-hablar."
   t155: "El TTS en streaming reproduce las frases a medida que se generan: no tienes que esperar la respuesta completa."

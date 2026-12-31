@@ -16,13 +16,11 @@ import { canonicalOwnerProfile } from '@/api/canonical-protocol'
 import { clearLibraryItemsUnsupported } from '@/api/library-items'
 import { createGatewayEventDedupe } from '@/app/gateway/gateway-event-dedupe'
 import { reportStartupLatency } from '@/app/gateway/report-startup-latency'
-import { routeSessionId, routeSessionOwnerFromHash } from '@/app/routes'
 import { shouldApplyPostBootProgressError } from '@/components/boot-failure-reauth'
 import type { DesktopBootProgress, HermesConnection, HermesWindowState } from '@/global'
 import { HermesGateway } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { bootStepCopy } from '@/lib/boot-copy'
-import { browserDraftOwnerFromHash } from '@/lib/browser-session-url'
 import { desktopDefaultCwd } from '@/lib/desktop-fs'
 import { resolveDesktopGatewayWsUrl } from '@/lib/gateway-ws-url'
 import { hostHas } from '@/lib/host-capabilities'
@@ -75,6 +73,7 @@ import { liveSecondaryConnectionIds, liveSecondaryGatewayScopes } from '@/store/
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import {
   type GatewayReconnectOptions,
+  reconnectGateway,
   registerGatewayReconnect,
   registerPrimaryGatewayRecovery
 } from '@/store/gateway-reconnect'
@@ -90,6 +89,7 @@ import {
 import { forgetItemHistoryOwner } from '@/store/item-history'
 import { forgetItemIndexOwner } from '@/store/item-index'
 import { watchLocalRuntimeJobs } from '@/store/local-runtime-jobs'
+import { machineSignedIn } from '@/store/machine-sign-in'
 import { noteMachineUpdating } from '@/store/machine-updating'
 import { notify, notifyError } from '@/store/notifications'
 import { startPresenceReporter } from '@/store/presence'
@@ -136,8 +136,11 @@ import { isMainWindow, isPeerInstanceWindow, isRestartedWindow, relayedWindowOwn
 import { sshGatewayAttachErrorKind } from '../../../../../shared/src/ssh-gateway-attach-errors'
 
 import * as cloudPrimary from './cloud-primary'
+import { followMachineSignIn } from './follow-machine-sign-in'
 import { noteOpening } from './follow-saved-gateways'
 import { stashGatewaySurvivor, survivorIsStale, takeGatewaySurvivor } from './gateway-hmr-survivor'
+import { openWebappTabProfile } from './open-webapp-tab-profile'
+import { createPrimaryEditRedial } from './primary-edit-redial'
 import { createPrimaryReauthState } from './primary-reauth-notice'
 import { fetchPrimaryRouteConnection, syncMovedPrimaryConnection } from './primary-reconnect-route'
 import { escalateLostConnection } from './reconnect-escalation'
@@ -181,50 +184,6 @@ export function primaryRuntimeConnectionId(connection: Pick<HermesConnection, 'c
   }
 
   return connection.mode === 'local' ? 'local' : null
-}
-
-/**
- * Open a Webapp tab on the profile it was loaded for, the way a live switch reaches it. The tab's one
- * socket answers for the profile its gateway runs as (`primary`) when a request names none, as its REST
- * does; any other profile rides that socket with `profile` on every request. So the profile the restored
- * chat's own route names (opening it drops the tab's `?profile=`), else the tab's `?profile=` (which a live
- * switch keeps current, so a reload lands where the user was), else on a cold boot the origin's saved
- * default, is selected on top of the primary instead of becoming it.
- */
-async function openWebappTabProfile(desktop: Window['hermesDesktop'], primary: string, startup: boolean) {
-  const chatOwner = routeSessionOwnerFromHash()
-
-  const profile = browserDraftOwnerFromHash()
-    ? null
-    : ((chatOwner?.connectionId === LOCAL_CONNECTION_ID ? chatOwner.profile : windowProfileOverride()) ??
-      (startup && !isPeerInstanceWindow() && !routeSessionId(window.location.hash.replace(/^#/, ''))
-        ? (await desktop.profile?.getDefault?.())?.profile?.trim()
-        : null))
-
-  if (!profile || normalizeProfileKey(profile) === primary) {
-    return
-  }
-
-  // A stale link or bookmark can name a profile this gateway no longer has or does not serve: stay on its own.
-  const routes = await desktop.getProfileRoutes?.([profile]).catch(() => null)
-
-  if (routes && !routes.some(route => normalizeProfileKey(route.profile) === normalizeProfileKey(profile))) {
-    console.warn(
-      `[gateway] this gateway has no profile "${profile}" or does not serve it; this tab stays on "${primary}"`
-    )
-    await desktop.profile?.remember?.(primary)
-
-    return
-  }
-
-  try {
-    await ensureGatewayProfile(profile)
-    // As a live switch does: the address names the profile the tab is on, so a reload lands here and
-    // files and the terminal, which fall back to the address's profile, follow it.
-    await desktop.profile?.remember?.(normalizeProfileKey(profile))
-  } catch (error) {
-    console.warn('[gateway] could not open this tab on profile "%s"; it stays on "%s"', profile, primary, error)
-  }
 }
 
 // A freshly spawned backend can block its event loop for 15-30s while it
@@ -1255,6 +1214,7 @@ export function useGatewayBoot({
         desktop.gatewayConnected?.()
         openedAt = Date.now()
         primaryReauth.clear()
+        machineSignedIn(primaryConnection?.connectionId)
         clearReconnectTimer()
         wakeRecovery.noteSocketOpen()
 
@@ -1379,7 +1339,7 @@ export function useGatewayBoot({
     })
     const offPrimaryRecovery = registerPrimaryGatewayRecovery(gateway, primaryRecovery)
 
-    const offGatewayReconnect = registerGatewayReconnect(async (options?: GatewayReconnectOptions) => {
+    const reconnectActive = async (options?: GatewayReconnectOptions) => {
       if (cancelled || !bootCompleted || $gatewaySwitching.get()) {
         return
       }
@@ -1482,21 +1442,38 @@ export function useGatewayBoot({
         },
         'manual'
       )
+    }
+    const offGatewayReconnect = registerGatewayReconnect(reconnectActive)
+
+    const primaryEdit = createPrimaryEditRedial({
+      canRedial: () => bootCompleted && isActivePrimary() && !$gatewaySwitching.get(),
+      connection: () => primaryConnection,
+      redial: options =>
+        void reconnectActive(options).catch(error => notifyError(error, translateNow('boot.errors.desktopBootFailed')))
     })
 
-    // Registry lifecycle: a removed connection's secondaries must close NOW
-    // (remote/cloud have no local process whose death would drop the socket —
-    // they'd keep streaming ghost events); a materially edited one is
-    // disposed AND re-dialed so its sockets target the new endpoint.
+    // The machine this window's own socket serves was signed in to while that socket was down.
+    const redialSignedInPrimary = () => {
+      primaryReauth.clear()
+      void (isActivePrimary()
+        ? reconnectGateway({ forceRevalidate: true }).catch(() => undefined)
+        : attemptReconnect(undefined, 'manual', { forceRevalidate: true }))
+    }
+
+    // Removal stops ghost events immediately; a material edit redials the affected sockets.
     const offConnectionsChanged = desktop.connections?.onChanged?.(payload => {
-      if (!payload || typeof payload.connectionId !== 'string') {
+      // A new row or label rename only refreshes the registry (#95393).
+      if (!payload || typeof payload.connectionId !== 'string' || payload.reason === 'saved') {
         return
       }
 
-      // 'saved' is a pure registry-refresh push (new connection or label
-      // rename — #95393): no endpoint moved, so there is nothing to dispose,
-      // redial, or forget. useConnectionsRegistry re-pulls the snapshot.
-      if (payload.reason === 'saved') {
+      if (payload.reason === 'signed-in') {
+        void followMachineSignIn(payload.connectionId, {
+          connectionId: bootCompleted ? primaryConnection?.connectionId : null,
+          isOpen: gatewayOpen,
+          redial: redialSignedInPrimary
+        })
+
         return
       }
 
@@ -1506,7 +1483,10 @@ export function useGatewayBoot({
       forgetItemHistoryOwner(payload.connectionId)
       clearLibraryItemsUnsupported(payload.connectionId)
 
-      if (payload.reason !== 'updated') {
+      if (payload.reason === 'updated') {
+        primaryEdit.edited(payload.connectionId)
+      } else {
+        primaryEdit.removed(payload.connectionId)
         // Nothing can dial the removed source again: drop the persisted exact
         // owner hints naming it so its sessions are not pinned (fail-closed)
         // to a route that no longer exists.
@@ -1540,12 +1520,7 @@ export function useGatewayBoot({
     // (the gateway behind it keeps running). The active profile is always spared.
     // Do not key this off `entry.retained` — that flag only skips dispose-after-
     // RPC; idle prune is what reclaims hover-warmed sockets after you leave.
-    // Scopes with a running or needs-input session: registry-scoped
-    // (connectionId, profile) keys plus the bare profile of every live local
-    // session. Two sources can expose the same profile name (every source has
-    // a 'default'), so bare profile names can't represent a non-local
-    // source's liveness without keeping the wrong gateway alive. Feeds the
-    // pruner's keep-set and the wake probe's in-flight-work signal.
+    // Keep exact registry scopes alongside local profile names: every source has a 'default'.
     const liveWorkScopes = (): Set<string> => {
       const live = new Set([...$workingSessionIds.get(), ...$attentionSessionIds.get()])
       const scopes = liveSessionScopes()
@@ -1560,6 +1535,7 @@ export function useGatewayBoot({
     }
 
     const recomputeKeptGateways = () => {
+      primaryEdit.drain()
       const keep = new Set([...liveWorkScopes(), ...foregroundSessionScopes()])
 
       for (const scope of openTileGatewayScopes()) {
@@ -1931,6 +1907,7 @@ export function useGatewayBoot({
       wakeRecovery.dispose()
       reconnectGate.dispose()
       clearInterval(pruneTimer)
+      primaryEdit.dispose()
       offWorking()
       offAttention()
       offActiveSession()

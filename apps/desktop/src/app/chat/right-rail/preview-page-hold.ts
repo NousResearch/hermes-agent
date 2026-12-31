@@ -1,8 +1,11 @@
 /**
  * Which hidden Browser pages must not be let go to save memory: one with
- * something typed into it, one playing sound, one an agent is acting on. A page
+ * something typed into it, one playing sound, one that was given the camera or
+ * microphone, one an agent is acting on. A page
  * that is let go comes back from its address, so everything else in it is lost.
  */
+
+import { pageCaptures } from '@/store/preview-captures'
 
 import { previewGuestActive } from './preview-drive-channels'
 
@@ -58,7 +61,7 @@ export function watchPreviewPageUse(guest: HoldableGuest, tabId: string | undefi
 export function previewPageHeld(tabId: string): boolean | Promise<boolean> {
   const guest = guests.get(tabId)
 
-  return Boolean(guest) && (previewGuestActive(guest!) || pageInUse(guest!))
+  return Boolean(guest) && (previewGuestActive(guest!) || pageCaptures(tabId) || pageInUse(guest!))
 }
 
 async function pageInUse(guest: HoldableGuest): Promise<boolean> {

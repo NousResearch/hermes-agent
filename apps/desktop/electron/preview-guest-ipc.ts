@@ -1,9 +1,17 @@
-import { app, BrowserWindow, ipcMain, webContents } from 'electron'
+import { app, BrowserWindow, ipcMain, systemPreferences, webContents } from 'electron'
 
 import { notePreviewNavClaim } from './browser-nav-gestures'
+import { askSystemForCapture } from './media-capture-permission'
 import { acceptPreviewCertificate, watchPreviewGuestCertificates } from './preview-guest-certificates'
 import { readPreviewGuestFrame } from './preview-guest-frames'
 import { notePreviewGuestHidden } from './preview-guest-offscreen'
+import {
+  answerPreviewPermission,
+  notePreviewGuestMachine,
+  type PreviewCapture,
+  stopPreviewCapture,
+  watchPreviewGuestPermissions
+} from './preview-guest-permissions'
 import { answerPreviewSignIn, watchPreviewGuestSignIn } from './preview-guest-sign-in'
 import {
   beginPreviewGuestActivity,
@@ -11,6 +19,11 @@ import {
   executePreviewGuestScript,
   isPreviewGuestSession
 } from './preview-guest-throttle'
+
+/** Windows never asks: it has one switch for all desktop apps, and a page would fail without a word. */
+const systemCaptureAccess = async (kind: PreviewCapture) =>
+  !(process.platform === 'win32' && systemPreferences.getMediaAccessStatus(kind) === 'denied') &&
+  askSystemForCapture(kind, systemPreferences)
 
 export function registerPreviewGuestIpc(holdWindow: (owner: BrowserWindow) => () => void): void {
   // Kept-alive, off-screen pages must not receive focused-guest gestures.
@@ -62,6 +75,7 @@ export function registerPreviewGuestIpc(holdWindow: (owner: BrowserWindow) => ()
     if (contents.getType() === 'webview' && isPreviewGuestSession(contents.session)) {
       watchPreviewGuestSignIn(contents)
       watchPreviewGuestCertificates(contents)
+      watchPreviewGuestPermissions(contents, systemCaptureAccess)
     }
   })
 
@@ -72,6 +86,28 @@ export function registerPreviewGuestIpc(holdWindow: (owner: BrowserWindow) => ()
       id,
       credentials ? { password: String(credentials.password), username: String(credentials.username) } : null
     )
+  )
+
+  ipcMain.on('hermes:preview-guest-machine', (event, webContentsId: unknown, machine: unknown, tabId: unknown) =>
+    notePreviewGuestMachine(
+      event.sender,
+      webContents.fromId(Number(webContentsId)) ?? undefined,
+      machine,
+      String(tabId)
+    )
+  )
+
+  ipcMain.handle('hermes:preview-permission:answer', (event, webContentsId: unknown, id: unknown, allow: unknown) =>
+    answerPreviewPermission(
+      event.sender,
+      webContents.fromId(Number(webContentsId)) ?? undefined,
+      id,
+      typeof allow === 'boolean' ? allow : null
+    )
+  )
+
+  ipcMain.handle('hermes:preview-permission:stop', (event, webContentsId: unknown) =>
+    stopPreviewCapture(event.sender, webContents.fromId(Number(webContentsId)) ?? undefined)
   )
 
   ipcMain.handle('hermes:preview-certificate:accept', (event, webContentsId: unknown) =>

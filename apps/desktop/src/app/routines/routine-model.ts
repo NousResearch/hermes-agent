@@ -177,7 +177,7 @@ export const STATUS_TONE: Record<RoutineStatus, 'bad' | 'good' | 'muted' | 'runn
 export function filterRoutines(
   jobs: readonly CronJob[],
   query: string,
-  agentLabel: (profile: string) => string
+  ownerLabel: (job: CronJob) => string
 ): CronJob[] {
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
 
@@ -187,7 +187,7 @@ export function filterRoutines(
         return true
       }
 
-      const haystack = [jobTitle(job), job.prompt ?? '', agentLabel(job.profile ?? ''), job.schedule_display ?? '']
+      const haystack = [jobTitle(job), job.prompt ?? '', ownerLabel(job), job.schedule_display ?? '']
         .join(' ')
         .toLowerCase()
 

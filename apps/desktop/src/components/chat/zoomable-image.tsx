@@ -1,7 +1,17 @@
 'use client'
 
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, type CSSProperties, type ReactNode, useEffect, useRef, useState } from 'react'
+import {
+  type ComponentProps,
+  createContext,
+  type CSSProperties,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState
+} from 'react'
 
 import { ShowInFolder } from '@/components/chat/show-in-folder'
 import { Dialog, DialogContent } from '@/components/ui/dialog'
@@ -15,6 +25,7 @@ import {
   lightboxNeighbors,
   type LightboxNeighbors,
   lightboxOccurrence,
+  lightboxThumbnailButton,
   NO_LIGHTBOX_NEIGHBORS,
   revealLightboxThumbnail
 } from '@/lib/lightbox-gallery'
@@ -22,8 +33,10 @@ import { cn } from '@/lib/utils'
 import {
   $transcriptLightbox,
   adoptTranscriptLightbox,
+  closeHostedLightbox,
   closeTranscriptLightbox,
-  openTranscriptLightbox
+  openTranscriptLightbox,
+  type TranscriptLightbox
 } from '@/store/transcript-lightbox'
 
 export interface ZoomableImageProps extends ComponentProps<'img'> {
@@ -68,6 +81,52 @@ function openThumbnail(src: string, anchor: HTMLElement | null | undefined) {
   }
 }
 
+const LightboxHostContext = createContext<string | null>(null)
+
+/**
+ * Shows the open image of the chat it wraps. A thumbnail in a tool drawer
+ * unmounts when the agent moves to its next step, so a viewer mounted beside it
+ * would close under the reader (#177595); mounted here it keeps its zoom and pan
+ * until it is dismissed or the chat changes. Hosted images have no gallery:
+ * those exist only outside chats (a plugin's screenshots).
+ */
+export function TranscriptLightboxHost({ children, sessionId }: { children: ReactNode; sessionId: string | null }) {
+  const { t } = useI18n()
+  const host = useId()
+  const openLightbox = useStore($transcriptLightbox)
+  const current = openLightbox?.hosted?.host === host ? openLightbox : null
+  // The last image stays rendered while the dialog animates out.
+  const shownRef = useRef<TranscriptLightbox | null>(null)
+  shownRef.current = current ?? shownRef.current
+  const src = shownRef.current?.src ?? ''
+  const image = shownRef.current?.hosted
+  const { download, saving } = useImageDownload(src)
+
+  useEffect(() => () => closeHostedLightbox(host), [host, sessionId])
+
+  return (
+    <LightboxHostContext.Provider value={host}>
+      {children}
+      {src && (
+        <ImageLightbox
+          alt={image?.alt}
+          copy={t.desktop}
+          filePath={image?.filePath}
+          onClick={download}
+          onOpenChange={open => !open && closeHostedLightbox(host)}
+          open={current !== null}
+          // A remounted row has a new thumbnail; a retracted drawer has none.
+          returnFocus={() =>
+            image?.opener?.isConnected ? image.opener : lightboxThumbnailButton(image?.chat ?? null, src)
+          }
+          saving={saving}
+          src={src}
+        />
+      )}
+    </LightboxHostContext.Provider>
+  )
+}
+
 export function ZoomableImage({
   buttonClassName,
   className,
@@ -93,7 +152,9 @@ export function ZoomableImage({
   // of an image with the same source does not draw a second viewer (#175935).
   const [owner] = useState(() => `lightbox-${++lightboxOwnerSequence}`)
   const lightbox = useStore($transcriptLightbox)
-  const lightboxOpen = lightbox !== null && lightbox.src === fullSrc && lightbox.owner === owner
+  const lightboxOpen =
+    lightbox !== null && !lightbox.hosted && lightbox.src === fullSrc && lightbox.owner === owner
+  const host = useContext(LightboxHostContext)
   const canOpen = Boolean(src)
   const anchorRef = useRef<HTMLSpanElement>(null)
   const thumbnailRef = useRef<HTMLButtonElement>(null)
@@ -121,6 +182,17 @@ export function ZoomableImage({
     onStep: target => openThumbnail(target, revealLightboxThumbnail(anchorRef.current, target))
   }
 
+  const openImage = () => {
+    if (!host) {
+      return openThumbnail(fullSrc, anchorRef.current)
+    }
+
+    const opener = thumbnailRef.current
+    const chat = opener?.closest('[data-slot="thread"]') ?? null
+
+    openTranscriptLightbox(fullSrc, owner, null, { alt, chat, filePath, host, opener })
+  }
+
   return (
     <>
       <span
@@ -136,7 +208,7 @@ export function ZoomableImage({
             buttonClassName
           )}
           disabled={!canOpen}
-          onClick={() => canOpen && openThumbnail(fullSrc, anchorRef.current)}
+          onClick={() => canOpen && openImage()}
           ref={thumbnailRef}
           type="button"
         >
@@ -147,7 +219,7 @@ export function ZoomableImage({
         )}
         {src && filePath && <ShowImageInFolder className="group-hover/image:opacity-100" path={filePath} />}
       </span>
-      {src && (
+      {src && !host && (
         <ImageLightbox
           alt={alt}
           copy={copy}
@@ -155,7 +227,7 @@ export function ZoomableImage({
           gallery={gallery}
           onClick={download}
           onOpenChange={open =>
-            open ? openThumbnail(fullSrc, anchorRef.current) : closeTranscriptLightbox(fullSrc, owner)
+            open ? openImage() : closeTranscriptLightbox(fullSrc, owner)
           }
           open={lightboxOpen}
           // Closing returns to this image's own thumbnail, also when the

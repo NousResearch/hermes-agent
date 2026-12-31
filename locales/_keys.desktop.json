@@ -1177,6 +1177,7 @@
     "commandCenter.pets.installed",
     "commandCenter.pets.loading",
     "commandCenter.pets.noneAvailable",
+    "commandCenter.pets.otherConnection",
     "commandCenter.pets.placeholder",
     "commandCenter.pets.staleBackend",
     "commandCenter.pets.title",

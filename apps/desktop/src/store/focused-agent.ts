@@ -223,16 +223,18 @@ export const $pluginAgent = computed(
 /** The focused agent's profile, as plugins and this window's appearance read it. */
 export const $focusedAgentProfile = computed($pluginAgent, agent => agent.profile)
 
+/** The machine of the focused chat when it is not the one this window talks to, else ''. */
+export const $focusedForeignMachine = computed([$focusedAgentOwner, $connection], (owner, connection): string => {
+  const windowConnection = windowConnectionId(connection)
+  const ownerConnection = (owner?.connectionId ?? '').trim()
+
+  return windowConnection && ownerConnection !== windowConnection ? ownerConnection : ''
+})
+
 // A chat on another gateway must not select a namesake profile for this window's theme or pet.
 export const $focusedWindowProfile = computed(
-  [$focusedAgentOwner, $focusedAgentProfile, $activeGatewayProfile, $connection],
-  (owner, focusedProfile, activeProfile, connection): string => {
-    const windowConnection = windowConnectionId(connection)
-    const ownerConnection = (owner?.connectionId ?? '').trim()
-    const foreign = Boolean(ownerConnection && windowConnection && ownerConnection !== windowConnection)
-
-    return normalizeProfileKey(foreign ? activeProfile : focusedProfile)
-  }
+  [$focusedForeignMachine, $focusedAgentProfile, $activeGatewayProfile],
+  (foreign, focusedProfile, activeProfile): string => normalizeProfileKey(foreign ? activeProfile : focusedProfile)
 )
 
 // A plugin's `ctx.rest` / `ctx.socket` go to the same agent `host.state.profile` names.

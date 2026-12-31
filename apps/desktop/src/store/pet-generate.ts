@@ -1,7 +1,6 @@
 import { randomUuid } from '@hermes/shared'
 import { atom } from 'nanostores'
 
-import { translateNow } from '@/i18n'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { persistBoolean, persistString, storedBoolean, storedString } from '@/lib/storage'
 import { capitalize } from '@/lib/text'
@@ -9,7 +8,7 @@ import { $gateway } from '@/store/gateway'
 import { dispatchNativeNotification } from '@/store/native-notifications'
 import { notify } from '@/store/notifications'
 import { type PetInfo } from '@/store/pet'
-import { applyAdoptedPet, type GatewayRequest, petOwnerIsForeign } from '@/store/pet-gallery'
+import { applyAdoptedPet, type GatewayRequest, petChangeRefusal } from '@/store/pet-gallery'
 /**
  * Feature store for the "generate a pet" flow (Cmd-K → Pets → Generate).
  *
@@ -336,6 +335,16 @@ export async function generateDrafts(request: GatewayRequest, options: GenerateO
     return false
   }
 
+  // Before any image is paid for: the finished pet could not be adopted for this chat's agent.
+  const refusal = petChangeRefusal()
+
+  if (refusal) {
+    $petGenStatus.set('error')
+    $petGenError.set(refusal)
+
+    return false
+  }
+
   const runId = gen.begin()
   const controller = new AbortController()
   gen.arm(() => {
@@ -588,8 +597,10 @@ export async function adoptHatched(request: GatewayRequest, name?: string): Prom
   }
 
   // Same rule as the gallery: this write lands on the window's agent, not the focused peer's.
-  if (petOwnerIsForeign()) {
-    $petGenError.set(translateNow('commandCenter.pets.otherConnection'))
+  const refusal = petChangeRefusal()
+
+  if (refusal) {
+    $petGenError.set(refusal)
 
     return { ok: false }
   }

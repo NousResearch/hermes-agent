@@ -3057,7 +3057,7 @@ export const esOverrides = {
       adoptFailed: 'No se pudo adoptar esa mascota.',
       toggleFailed: enabled => `No se pudo ${enabled ? 'encender' : 'apagar'} la mascota.`,
       noneAvailable: 'No hay mascotas disponibles. Elige una de abajo para instalarla.',
-      otherConnection: 'Este chat usa otra conexión. Cambia a esa conexión para modificar su mascota.'
+      otherConnection: machine => `Este chat se ejecuta en ${machine}. Cambia a ${machine} para modificar su mascota.`
     },
     generatePet: {
       title: 'Generar una mascota',

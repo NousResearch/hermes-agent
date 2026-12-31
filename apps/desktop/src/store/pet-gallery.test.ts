@@ -1,7 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $connectionsRegistry } from './connection-registry-state'
 import { $petInfo, setPetInfo } from './pet'
-import { $petGallery, adoptPet, type GatewayRequest, loadPetGallery, resetPetGallery, setPetScale } from './pet-gallery'
+import {
+  $petGallery,
+  $petGalleryError,
+  $petGalleryStatus,
+  adoptPet,
+  type GatewayRequest,
+  loadPetGallery,
+  resetPetGallery,
+  setPetScale
+} from './pet-gallery'
+import { $petGenError, generateDrafts, resetPetGen } from './pet-generate'
 import { $activeGatewayProfile, $newChatProfile, $newChatRoute, pinNewChatProfile } from './profile'
 import { $selectedStoredSessionId, setConnection } from './session'
 
@@ -270,14 +281,32 @@ describe('pet RPCs stay with the agent they started for (HADESK-675)', () => {
 
   it('sends no selection while the focused chat belongs to another connection', async () => {
     setConnection({ mode: 'local' } as never)
+    $connectionsRegistry.set({ connections: [{ id: 'homelab', label: 'Studio box' }] } as never)
     $newChatRoute.set({ connectionId: 'homelab', profile: 'default' })
     $petGallery.set(localGallery())
     const request = vi.fn(async () => ({ ok: true }))
 
-    await expect(adoptPet(request as unknown as GatewayRequest, 'boba', 'failed')).resolves.toBe(false)
+    const send = request as unknown as GatewayRequest
+    await expect(adoptPet(send, 'boba', 'failed')).resolves.toBe(false)
+    await expect(generateDrafts(send, { prompt: 'a fox' })).resolves.toBe(false)
 
     expect(request).not.toHaveBeenCalled()
+    expect($petGalleryError.get()).toContain('Studio box')
+    expect($petGenError.get()).toContain('Studio box')
+
+    // Back on a chat of this window's machine the picker works again and the notice is gone.
     $newChatRoute.set(null)
+    await loadPetGallery(send)
+    $petGallery.set(localGallery())
+    $petGalleryStatus.set('ready')
+    $petGalleryError.set('old notice')
+    await loadPetGallery(send)
+    expect($petGalleryError.get()).toBeNull()
+    await expect(adoptPet(send, 'boba', 'failed')).resolves.toBe(true)
+    expect(request).toHaveBeenCalledWith('pet.select', { profile: 'default', slug: 'boba' })
+
+    resetPetGen()
+    $connectionsRegistry.set(null)
     setConnection(null)
   })
 })

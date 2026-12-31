@@ -1881,7 +1881,7 @@ export const jaOverrides = {
       adoptFailed: 'ペットを採用できませんでした。',
       toggleFailed: enabled => `ペットを${enabled ? 'オン' : 'オフ'}にできませんでした。`,
       noneAvailable: '利用可能なペットがありません。',
-      otherConnection: 'このチャットは別の接続で実行されています。ペットを変更するには、その接続に切り替えてください。'
+      otherConnection: machine => `このチャットは${machine}で実行されています。ペットを変更するには${machine}に切り替えてください。`
     },
     generatePet: {
       title: 'ペットを生成',

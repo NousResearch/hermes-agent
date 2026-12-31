@@ -3,7 +3,8 @@ import { atom } from 'nanostores'
 import { translateNow } from '@/i18n'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { normalize } from '@/lib/text'
-import { $focusedAgentOwner } from '@/store/focused-agent'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $focusedForeignMachine } from '@/store/focused-agent'
 import {
   $petInfo,
   hasPetSpriteForMeta,
@@ -13,7 +14,6 @@ import {
   petProfile,
   setPetInfo
 } from '@/store/pet'
-import { $connection } from '@/store/session'
 
 /**
  * Feature store for the petdex gallery picker (Cmd+K "Pets…" + Settings).
@@ -126,6 +126,9 @@ export function loadPetThumb(request: GatewayRequest, slug: string, url?: string
  */
 export function loadPetGallery(request: GatewayRequest, options: { force?: boolean } = {}): Promise<void> {
   if (!options.force && $petGallery.get() && $petGalleryStatus.get() === 'ready') {
+    // Reopened: what refused the last change may no longer hold.
+    $petGalleryError.set(null)
+
     return Promise.resolve()
   }
 
@@ -305,25 +308,28 @@ function patchGallery(fn: (gallery: PetGallery) => PetGallery): void {
   }
 }
 
-/** The focused chat belongs to another connection. Pet RPCs go out on the window's own connection,
- *  so a write now would change the window's agent behind the user's back. */
-export function petOwnerIsForeign(): boolean {
-  const connection = $connection.get()
-  const windowConnection = String(connection?.connectionId || (connection?.mode === 'local' ? 'local' : '')).trim()
-  const ownerConnection = ($focusedAgentOwner.get()?.connectionId ?? '').trim()
+/** Why no pet may be changed now, or null. Pet RPCs go out on the window's own connection, so with a chat of
+ *  another machine in front a write would change the window agent's pet behind the user's back. */
+export function petChangeRefusal(): null | string {
+  const machine = $focusedForeignMachine.get()
 
-  return Boolean(ownerConnection && windowConnection && ownerConnection !== windowConnection)
-}
-
-/** Refuses a pet write while another connection's chat is focused, and says why. */
-function refuseForeignOwner(): boolean {
-  if (!petOwnerIsForeign()) {
-    return false
+  if (!machine) {
+    return null
   }
 
-  $petGalleryError.set(translateNow('commandCenter.pets.otherConnection'))
+  const label = $connectionsRegistry.get()?.connections.find(row => row.id === machine)?.label
 
-  return true
+  return translateNow('commandCenter.pets.otherConnection', label || machine)
+}
+
+function refuseForeignOwner(): boolean {
+  const refusal = petChangeRefusal()
+
+  if (refusal) {
+    $petGalleryError.set(refusal)
+  }
+
+  return refusal !== null
 }
 
 /** Shared mutation wrapper: spin, fire, patch on success, surface failures. */

@@ -3073,7 +3073,7 @@ export const frOverrides = {
       adoptFailed: "Impossible d'adopter cet animal.",
       toggleFailed: enabled => `Impossible d'${enabled ? 'activer' : 'désactiver'} l'animal.`,
       noneAvailable: "Aucun animal disponible — choisissez-en un ci-dessous pour l'installer.",
-      otherConnection: 'Cette discussion utilise une autre connexion. Passez à cette connexion pour changer son animal.'
+      otherConnection: machine => `Cette discussion s'exécute sur ${machine}. Passez à ${machine} pour changer son animal.`
     },
     generatePet: {
       title: 'Générer un animal',

@@ -16,7 +16,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from agent.image_eviction_policy import outbound_image_retire_count, outbound_retired_image_ids
 from agent.audio_eviction_policy import AUDIO_PART_TYPES, audio_part_context_tokens, strip_stale_audio_and_video
 from agent.compaction.stubs import (
-    ELISION_MARKER_MAX_LEN, elide, elide_middle, SKILL_PRUNED_MARKER_PREFIX, _MAX_PRUNED_SKILL_MARKERS,
+    ELISION_MARKER_MAX_LEN, elide, SKILL_PRUNED_MARKER_PREFIX, _MAX_PRUNED_SKILL_MARKERS,
     _PRUNED_TOOL_PLACEHOLDER, _PRUNE_MIN_CHARS, _extract_pruned_skill_names, _is_demotable_text,
     _is_protected_skill_row, _is_summary_stub, _skill_pruned_marker, _skill_view_failed, _str_arg, _sum_clarify,
     _summarize_tool_result, _summarize_tool_result_unguarded, _json_dict, _result_failure_suffix, ProactivePruneMixin,
@@ -80,7 +80,7 @@ from agent.compaction.summary import (
     SummaryGenerationMixin, format_tool_result_for_summary, render_tool_call_for_summary, render_tool_calls_for_summary,
 )
 from agent.compaction.summary_input import (
-    TYPED_TURNS_POINTER, PreLlmSkipMixin, SummaryInputSamplingMixin, typed_summary_messages,
+    TYPED_TURNS_POINTER, PreLlmSkipMixin, SummaryInputSamplingMixin, call_arguments, typed_summary_messages,
 )
 from agent.compaction.ui.telemetry import CompressionTelemetryMixin
 from agent.compaction.cut_plan import (
@@ -1520,13 +1520,11 @@ class ContextCompressor(
         budget = int(content_tokens * _SUMMARY_RATIO)
         return max(_MIN_SUMMARY_TOKENS, min(budget, self.max_summary_tokens))
 
-    # Summarizer-input limits: the budget is the summary model's window, not the main model's.
-    _CONTENT_MAX = 6000       # total chars per message body
-    _CONTENT_HEAD = 4000      # chars kept from the start
-    _CONTENT_TAIL = 1500      # chars kept from the end
+    # Summarizer-input limits: the budget is the summary model's window, not the main model's. Message bodies
+    # are not cut here: ``_sample_summary_records`` owns bounding and keeps records whole when they fit.
     _TOOL_ARGS_MAX = 1500     # tool call argument chars
     _TOOL_ARGS_HEAD = 1200    # kept from the start of tool args
-    # Aggregate cap applied after per-message limits; class alias so subclasses/tests can override.
+    # Aggregate input cap enforced by the sampler; class alias so subclasses/tests can override.
     _SUMMARY_INPUT_MAX_CHARS = _SUMMARY_INPUT_MAX_CHARS
 
     def _render_tool_args_for_summary(self, arguments: str) -> str:
@@ -1534,7 +1532,9 @@ class ContextCompressor(
         # Redact the FULL args before cutting: delimited secrets (PEM BEGIN…END) only match whole, so a
         # pre-redaction cut would leave a key body straddling the cut unredacted in the persisted summary.
         args = _redact_compaction_text(arguments or "")
-        return args[:self._TOOL_ARGS_HEAD] + "..." if len(args) > self._TOOL_ARGS_MAX else args
+        args = args[:self._TOOL_ARGS_HEAD] + "..." if len(args) > self._TOOL_ARGS_MAX else args
+        # Legacy records carry the JSON form typed input sends, so the input cap counts its escaped quotes too.
+        return call_arguments(args) if self.tail_mode == "legacy" else args
 
     def _render_tool_call_for_summary(self, tc: Any, index: Optional[int] = None) -> str:
         return render_tool_call_for_summary(tc, self._render_tool_args_for_summary, index)
@@ -1554,8 +1554,6 @@ class ContextCompressor(
             # Strip inline <think>-style blocks: scratch work wastes summarizer context and risks being kept as fact.
             if role == "assistant" and content:
                 content = strip_think_blocks(None, content)
-            if len(content) > self._CONTENT_MAX:
-                content = elide_middle(content, self._CONTENT_HEAD, self._CONTENT_TAIL)
             if role == "tool":
                 parts.append(format_tool_result_for_summary(msg, call_index, content))
                 continue
@@ -1889,7 +1887,7 @@ class ContextCompressor(
             return canonical_messages
         prepared = self._take_prepared_summary(
             messages, compress_start, fresh=bool(fresh_summary or focus_topic or bypass_cooldown),
-            provider_context=bool(memory_context.strip()),
+            provider_context=bool(memory_context.strip()), canonical_messages=canonical_messages,
         )
         compress_end = prepared.compress_end if prepared is not None else compress_end
         # Summarize first, archive after: the summarizer reads the ORIGINAL rows; _commit_window writes later.

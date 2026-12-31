@@ -6,6 +6,9 @@ config layer is the only shared signal: the change watcher polls each served pro
 signature, re-reads the mode only when the signature moved, and re-publishes ``session.info`` only
 when the mode itself changed. The owner's own write publishes at once and records the mode here, so
 the watcher does not publish it a second time.
+
+A chat's own ``/yolo`` rides the same frame: ``session_yolo`` is what it reports, and a toggle
+re-publishes that one chat.
 """
 from __future__ import annotations
 
@@ -43,17 +46,39 @@ def publish_approval_mode(authority) -> None:
 
     The whole publish runs in the owning profile's scope: the watcher queues it as a bare loop
     callback, and a session whose agent is not built yet reads its model route from config."""
+    _repaint(authority, list(authority.sessions.items()))
+
+
+def _repaint(authority, sessions) -> None:
     from gateway.session_authorities import owner_scope
     from gateway.session_contract import SessionRef
     from gateway.session_local import publish_local_session_info
     with owner_scope(authority):
-        for session_id, live in list(authority.sessions.items()):
+        for session_id, live in sessions:
             if not live.subscribers:  # a later attach reads the current mode in its snapshot
                 continue
             try:
                 publish_local_session_info(authority, SessionRef(authority.profile_id, session_id), live=live)
             except Exception:  # health: allow BLE001 -- one session's failed repaint must not skip the profile's others
                 logger.warning('Approval mode repaint failed for %s', session_id, exc_info=True)
+
+
+def session_yolo(runner, route, policy) -> bool:
+    """Whether *route*'s next turn bypasses approvals: its stored ``/yolo``, else its ``--yolo`` launch,
+    by the precedence turn preparation arms them with."""
+    from approval.yolo import gateway_yolo_enabled
+    store = getattr(runner, 'session_store', None)
+    entry = store.lookup_by_session_key(route) if store is not None else None
+    return gateway_yolo_enabled(route, getattr(entry, 'yolo', None), launch=bool(policy is not None and policy.yolo))
+
+
+def publish_session_yolo(runner, route) -> None:
+    """``/yolo`` changed on *route*: every window showing that chat repaints. Off the loop."""
+    from gateway.session_authorities import serving_authorities
+    for authority in serving_authorities(runner):
+        shown = [(sid, live) for sid, live in list(authority.sessions.items()) if live.route == route]
+        if shown:
+            _repaint(authority, shown)
 
 
 def _managed_config_signature():

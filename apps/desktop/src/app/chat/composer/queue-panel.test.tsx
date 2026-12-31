@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/context'
-import type { QueuedPromptEntry } from '@/store/composer-queue'
+import { MAX_AUTO_DRAIN_ATTEMPTS, type QueuedPromptEntry } from '@/store/composer-queue'
 
 import { QueuePanel } from './queue-panel'
 
@@ -13,13 +13,14 @@ const entry = (id: string, text: string): QueuedPromptEntry => ({
   text
 })
 
-function renderPanel(entries: QueuedPromptEntry[], onDiscardLost?: (id: string) => void) {
+function renderPanel(entries: QueuedPromptEntry[], onDiscardLost?: (id: string) => void, offline = false) {
   return render(
     <I18nProvider configClient={{ getConfig: async () => ({}), saveConfig: async () => ({ ok: true }) }}>
       <QueuePanel
         busy={false}
         editingId={null}
         entries={entries}
+        offline={offline}
         onDelete={vi.fn()}
         onDiscardLost={onDiscardLost}
         onEdit={vi.fn()}
@@ -129,5 +130,29 @@ describe('QueuePanel lost turn', () => {
       </I18nProvider>
     )
     expect(await screen.findByText('Turn lost during restart')).toBeTruthy()
+  })
+})
+
+describe('QueuePanel says why a message is not going (#178324)', () => {
+  it('names the lost connection for messages this app holds, not for ones the gateway holds', async () => {
+    renderPanel([entry('local', 'Quick note')], undefined, true)
+    await screen.findByText('1 Queued — waiting to reconnect')
+    cleanup()
+
+    renderPanel([{ ...entry('server', 'Quick note'), serverStatus: 'queued' }], undefined, true)
+    await screen.findByText('1 Queued')
+  })
+
+  it('shows a message that may already have run without expanding, and one that could not be sent', async () => {
+    renderPanel([
+      { ...entry('maybe', 'Lentil soup'), deliveryUnknown: true },
+      { ...entry('refused', 'Apple cake'), drainFailures: MAX_AUTO_DRAIN_ATTEMPTS }
+    ])
+
+    await screen.findByText('Lentil soup')
+    expect(screen.getByText('May already have run. Check the chat before you send it again.')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: /queued/i }))
+    expect(await screen.findByText('Could not be sent. Send it again.')).toBeTruthy()
   })
 })

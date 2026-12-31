@@ -62,6 +62,11 @@ class ProviderBound(Protocol):
 
 
 @runtime_checkable
+class RequestedProviderBound(Protocol):
+    requested_provider: Optional[str]
+
+
+@runtime_checkable
 class BaseUrlBound(Protocol):
     base_url: Optional[str]
 

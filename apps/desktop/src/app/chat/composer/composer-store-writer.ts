@@ -13,9 +13,6 @@ export function composerTextEdges(text: string): string {
 
   return [
     text.length === 0,
-    // The Portal headline hides for any typed character, spaces included, but not for a line break
-    // alone (use-composer-composing.ts).
-    /[^\r\n]/.test(text),
     trimmed.length > 0,
     text === '?',
     trimmed.length > 0 && !SLASH_COMMAND_RE.test(trimmed),

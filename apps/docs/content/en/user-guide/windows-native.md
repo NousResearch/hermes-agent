@@ -144,8 +144,8 @@ unavailable; WSL is an alternative, not a requirement of the current design.
 - Native Windows ARM64 excludes the `google-chat` SDK extra and
   the openWakeWord engine. Sherpa supports native Windows ARM64 and is the
   automatic wake-word default on that target.
-- Local Faster-Whisper STT is excluded on native Windows ARM64. Use a cloud
-  or command-based STT provider. Porcupine remains a wake-engine alternative.
+- Local speech-to-text (TinyASR) runs natively on Windows ARM64. Of the optional Whisper
+  models only `base` is available there. Porcupine remains a wake-engine alternative.
 
 The platform markers in `pyproject.toml` define the packaged dependency set.
 A general gateway or voice feature claim does not override those markers.

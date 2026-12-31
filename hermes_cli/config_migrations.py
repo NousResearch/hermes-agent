@@ -467,7 +467,7 @@ def _migrate_to_14(config: dict[str, Any], results: dict[str, Any], quiet: bool)
             target["model"] = legacy_model
 
     if provider in {"local", "local_command"}:
-        # An OpenAI model name is dropped; the local section already defaults to "base".
+        # An OpenAI model name is dropped; the local section has its own default.
         if isinstance(legacy_model, str) and legacy_model in _LOCAL_WHISPER_MODELS:
             _place("local")
     else:
@@ -1073,7 +1073,12 @@ def _disable_suspicious_mcp_servers(config: dict[str, Any], results: dict[str, A
         return
     mcp_touched = False
     for server_name, entry in raw_mcp_servers.items():
-        issues = validate_mcp_server_entry(server_name, entry) if isinstance(entry, dict) else None
+        if not isinstance(entry, dict):
+            continue
+        # A script found only in ``env`` is refused at every start, which ends once its text is changed. Disabling
+        # would outlast that, so here ``env`` counts only for the known indicators (an entry without a command).
+        issues = (validate_mcp_server_entry(server_name, {**entry, "env": None})
+                  or validate_mcp_server_entry(server_name, {"env": entry.get("env")}))
         if not issues:
             continue
         entry["enabled"] = False
@@ -1174,16 +1179,41 @@ def _migrate_to_62(config: dict[str, Any], results: dict[str, Any], quiet: bool)
             "down on 2027-01-30; now follows the default (gemini-3.8-flash-tts)")
 
 
-def _migrate_to_66(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
-    # 65 → 66: the Hermes Labs platforms leaving core in this release (LEFT_CORE rows with left_at=66), as v55 did
-    # for DingTalk and WeCom: a home that ran one is recorded, so its row installs the plugin once.
-    from pathlib import Path
+def _record_labs_platforms(version: int) -> Callable[[dict[str, Any], dict[str, Any], bool], None]:
+    """Step for the Hermes Labs platforms that left core at *version* (LEFT_CORE rows with that ``left_at``), as v55
+    did for DingTalk and WeCom: a home that ran one is recorded, so its row installs the plugin once."""
+    def step(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+        from pathlib import Path
 
-    from hermes_cli.left_core_migration import record_core_use
-    from hermes_constants import get_hermes_home
+        from hermes_cli.left_core_migration import record_core_use
+        from hermes_constants import get_hermes_home
 
-    if record_core_use(Path(get_hermes_home()), config, 66):
-        _keep()
+        if record_core_use(Path(get_hermes_home()), config, version):
+            _keep()
+    return step
+
+
+def drop_seeded_whisper(config: dict[str, Any]) -> bool:
+    """Unset the ``stt.local.model: base`` the installers seeded; True when it was there."""
+    stt = _dict_at(config, "stt")
+    local = _dict_at(stt, "local")
+    if local.get("model") != "base":
+        return False
+    del local["model"]
+    if not local:
+        del stt["local"]
+    return True
+
+
+def _migrate_to_67(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 66 → 67: local speech-to-text defaults to TinyASR. The installers seeded stt.local.model "base", the old
+    # default, into every config.yaml, so that value is dropped and the file follows the new default; any other
+    # Whisper size, or another provider, is the user's.
+    if not drop_seeded_whisper(config):
+        return
+    _record(results, quiet, "stt.local.model unset (was base; now TinyASR)",
+            "  ✓ Voice messages on this machine now use TinyASR instead of Whisper: smaller, faster and it detects "
+            "the language. To go back: hermes config set stt.local.model base")
 
 
 MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], None]], ...] = (
@@ -1371,8 +1401,12 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
             "Set the key to a number to keep a message limit."))),
     # 64 → 65: an unedited previous default SOUL.md gains the reporting paragraph (see _migrate_to_65).
     (65, _migrate_to_65),
-    # 65 → 66: record a home's core-era use of the Labs platforms leaving core (see _migrate_to_66).
-    (66, _migrate_to_66),
+    # 65 → 66: record a home's core-era use of Raft, SimpleX and SMS (see _record_labs_platforms).
+    (66, _record_labs_platforms(66)),
+    # 66 → 67: TinyASR replaces Whisper as the default local speech-to-text model (see _migrate_to_67).
+    (67, _migrate_to_67),
+    # 67 → 68: the same for IRC.
+    (68, _record_labs_platforms(68)),
 )
 
 #: Steps triggered by a legacy key or identifier (a renamed or retired key, a removed plugin or
@@ -1387,7 +1421,8 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
 #: wrote it. v58 is in: an unset voice_chat_mode in an existing file was chained voice, and keeping
 #: it is the side that never starts billing a live engine (fresh installs are stamped 58 already).
 #: v60 resets LSP once even on unstamped installs with the previous defaults written out.
-LEGACY_KEY_STEPS = frozenset({12, 14, 16, 17, 29, 33, 38, 39, 42, 43, 46, 50, 51, 52, 56, 58, 60})
+#: v67 is in: the installers wrote the old speech-to-text default into those same files.
+LEGACY_KEY_STEPS = frozenset({12, 14, 16, 17, 29, 33, 38, 39, 42, 43, 46, 50, 51, 52, 56, 58, 60, 67})
 
 #: Legacy-key steps that run on every migration pass whatever the stamp says, because a stamp at
 #: or past their version does not prove they ran: unreleased builds of the gateway-runtime branch

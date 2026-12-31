@@ -79,6 +79,13 @@ export function lightboxNeighbors(anchor: Element | null, currentSrc: string): L
   return { next: sources[index + 1] ?? null, previous: sources[index - 1] ?? null }
 }
 
+/** The button of the thumbnail showing `src` inside `scope`, if one is mounted. */
+export function lightboxThumbnailButton(scope: Element | null, src: string): HTMLElement | null {
+  const thumbs = [...(scope?.querySelectorAll<HTMLElement>(`[${LIGHTBOX_SRC_ATTR}]`) ?? [])]
+
+  return thumbs.find(el => el.getAttribute(LIGHTBOX_SRC_ATTR) === src)?.querySelector('button') ?? null
+}
+
 /** Scroll the thumbnail for `src` into view, so closing the lightbox lands where the user stepped to. */
 export function revealLightboxThumbnail(anchor: Element | null, src: string): HTMLElement | undefined {
   const thumb = galleryThumbnails(anchor).find(el => el.getAttribute(LIGHTBOX_SRC_ATTR) === src)

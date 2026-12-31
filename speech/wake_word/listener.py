@@ -282,9 +282,9 @@ def _stt_ready() -> bool:
     """Is a speech-to-text provider configured and enabled? (A wake without STT arms the
     mic but every utterance dies at transcription — same bar as ``check_voice_requirements``.)"""
     with suppress(Exception):
-        from speech.transcription.transcriber import _get_provider, _load_stt_config, is_stt_enabled
+        from speech.transcription.transcriber import _action_provider, _load_stt_config, is_stt_enabled
         stt_config = _load_stt_config()
-        return is_stt_enabled(stt_config) and _get_provider(stt_config) != "none"
+        return is_stt_enabled(stt_config) and _action_provider(stt_config) != "none"
     return False
 
 

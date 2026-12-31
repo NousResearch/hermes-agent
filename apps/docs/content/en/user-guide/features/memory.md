@@ -397,6 +397,10 @@ first, set `memory.write_approval: true`. It's a simple on/off gate applied to
 | `false` (default) | Write freely — the gate is off (the pre-gate behaviour). |
 | `true` | Require approval before anything is saved. In the interactive CLI, foreground writes prompt you inline (entries are small enough to read in full). Everywhere else — messaging platforms, scripts, and the background self-improvement review — writes are **staged** for review with `/memory pending`. |
 
+If `config.yaml` can't be read or parsed and there is no last good copy of it, writes are staged
+when the file may turn the gate on, until you fix the file (`hermes config check`). The same holds
+for `skills.write_approval`. A value set in the administrator's managed config applies either way.
+
 > To turn memory off entirely (not just gate it), set both `memory_enabled: false` and `user_profile_enabled: false`. When both built-in stores are disabled, the built-in `memory` tool is automatically hidden.
 
 Review staged writes from the CLI or any messaging platform:
@@ -524,7 +528,7 @@ cloud-scale default would never bite. If the window cannot be resolved, a
 conservative 120,000-token fallback applies. Note the key lives under
 `auxiliary:`; a top-level `background_review:` block is not read.
 
-Fork usage is persisted in `session_model_usage` with `task='background_review'`
+Fork usage, and that of the small question that [may come before it](./skills.md#when-the-background-review-runs), is persisted in `session_model_usage` with `task='background_review'`
 and a completion line is written to `agent.log`
 (`Background review complete: thread=bg-review calls=… in=… out=… result=…`).
 

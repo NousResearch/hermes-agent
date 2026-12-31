@@ -13,7 +13,7 @@
 import { isElementInHiddenPane, queryAllVisible, queryVisible } from '@/components/pane-shell/pane-visibility'
 import { $hoveredTreeGroup } from '@/components/pane-shell/tree/store'
 import { isEditableTarget, overlayHoldsFocusFrom } from '@/lib/keybinds/combo'
-import { subscribePreviewAnnotateHandoff } from '@/lib/preview-annotate/handoff'
+import { composerForDestination, subscribePreviewAnnotateHandoff } from '@/lib/preview-annotate/handoff'
 import { dataUrlToBlob } from '@/lib/preview-annotate/pack'
 import { newSessionDraftAnnouncedFor, pendingNewSessionDraftKey } from '@/store/composer'
 
@@ -810,18 +810,16 @@ export const requestComposerSubmit = (
 
 // A popped-out Browser is a separate renderer, so its Comment Mode cannot use
 // this file's window-local CustomEvent bus directly. The source renderer pins
-// an exact target + surface id before opening the pop-out; accept the batch only
-// while that exact surface is still visible. Never fall through to `active`.
+// the exact chat before opening the pop-out; accept the batch only while that chat
+// is on screen, in whichever pane. Never fall through to `active`.
 subscribePreviewAnnotateHandoff(async request => {
   if (request.destination.kind !== 'composer') {
     return null
   }
 
-  const { surfaceId, target } = request.destination
-  const typedTarget = target as ComposerTarget
-  const surface = queryVisible<HTMLElement>(`[data-composer-target="${cssEscape(typedTarget)}"]`)
+  const typedTarget = composerForDestination(request.destination) as ComposerTarget | null
 
-  if (!surface || surface.dataset.composerSurfaceId !== surfaceId) {
+  if (!typedTarget) {
     return { error: 'The original chat composer is no longer visible.', ok: false }
   }
 
@@ -862,9 +860,7 @@ const visibleModelMenuSurfaces = (): HTMLElement[] =>
     ? []
     : queryAllVisible<HTMLElement>('[data-composer-target]').filter(el => !el.closest('[data-route-covered]'))
 
-/** The chat surface inside the zone the pointer is over, if any. Mirrors the
- *  tab verbs' hover-first targeting (`tabTargetGroupId`, #74447): the model
- *  hotkey lands in the pane you're pointing at without clicking into it first.
+/** The chat surface inside the zone the pointer is over, if any.
  *  Hidden keep-alive tabs and route-covered surfaces are skipped. */
 const composerTargetInHoveredZone = (surfaces: readonly HTMLElement[]): ComposerTarget | null => {
   const zone = $hoveredTreeGroup.get()
@@ -879,8 +875,8 @@ const composerTargetInHoveredZone = (surfaces: readonly HTMLElement[]): Composer
 }
 
 /** Toggle ONE composer's model menu — the `composer.modelPicker` hotkey.
- *  Targets the pane under the pointer first (the tab-verb convention), then
- *  the active visible composer. Returns false when no visible chat surface is
+ *  Targets the chat in use, never another one the pointer rests on; only when
+ *  that chat is off screen does the pointer pick one. Returns false when no visible chat surface is
  *  on screen (settings, library, profiles…), so the caller can fall back to the
  *  full model-picker dialog instead of dispatching into a hidden pill. The
  *  hotkey passes `now`: the next key is already meant for the menu's search. */
@@ -891,7 +887,6 @@ export const requestModelMenuToggle = ({ now = false } = {}): boolean => {
     return false
   }
 
-  const hovered = composerTargetInHoveredZone(surfaces)
   const active = resolveActive('modelMenu')
   const activeVisible = surfaces.some(el => el.dataset.composerTarget === active)
   const fallback = (surfaces[0]?.dataset.composerTarget as ComposerTarget | undefined) ?? active
@@ -899,7 +894,7 @@ export const requestModelMenuToggle = ({ now = false } = {}): boolean => {
   const send = now ? dispatchNow : dispatch
 
   send<{ target: ComposerTarget }>(MODEL_MENU_EVENT, {
-    target: hovered ?? (activeVisible ? active : fallback)
+    target: activeVisible ? active : (composerTargetInHoveredZone(surfaces) ?? fallback)
   })
 
   return true
@@ -999,6 +994,11 @@ export const focusComposerInput = (el: HTMLElement | null) => {
   window.requestAnimationFrame(retry)
   window.setTimeout(retry, 0)
 }
+
+/** *target* is a chat's message box. The editor of an earlier message shares its input slot, not its root. */
+export const isMessageBoxInput = (target: EventTarget | null) =>
+  target instanceof HTMLElement &&
+  Boolean(target.closest(`[data-slot="composer-root"] [data-slot="${RICH_INPUT_SLOT}"]`))
 
 /** Take focus off a composer editor on purpose (another surface takes the keyboard): retries queued by
  *  an earlier {@link focusComposerInput} must not hand it back. */

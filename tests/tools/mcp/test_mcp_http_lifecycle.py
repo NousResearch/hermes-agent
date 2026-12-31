@@ -1371,6 +1371,8 @@ def test_429_settlement_uses_original_deadline_across_slow_sibling(
     cfg_a = {"url": "http://127.0.0.1:1/a", "connect_timeout": 10, "skip_preflight": True}
     cfg_b = {"url": "http://127.0.0.1:2/b", "connect_timeout": 10, "skip_preflight": True}
     retry_at = fake_clock.monotonic_now + 60.0
+    expired_err = mcp_errors._rate_limited_error(
+        "expired", {"status": 429, "method": "POST", "url": cfg_a["url"], "body": "", "retry_at": retry_at}, 60.0)
 
     async def _fake_discover(name: str, _cfg: dict, **_kw: Any) -> list[str]:
         if name == "limited":
@@ -1382,13 +1384,77 @@ def test_429_settlement_uses_original_deadline_across_slow_sibling(
     monkeypatch.setattr(mcp_manager, "_discover_and_register_server", _fake_discover)
     asyncio.run(mcp_manager._discover_all({"limited": cfg_a, "slow": cfg_b}))
     key = mcp_manager._server_key("limited")
-    expected_deadline = max(retry_at, fake_clock.monotonic_now + mcp_models._CONNECT_RETRY_BASE_BACKOFF_SEC)
     store = get_runtime_store()
     with store.lock:
-        assert store.connect_retry_after[key] == pytest.approx(expected_deadline, abs=0.01)
+        assert store.connect_retry_after[key] == pytest.approx(retry_at, abs=0.01)
         assert store.connect_retry_identity[key] == mcp_models.ServerSpec.from_config("limited", cfg_a).transport_identity
-        assert mcp_manager._connect_cooldown_active("limited", cfg_a)
+        assert mcp_manager._connect_cooldown_active("limited", cfg_a) is (sibling_delay < 60.0)
         assert not mcp_manager._connect_cooldown_active("limited", cfg_b)
+    if sibling_delay > 60.0:
+        mcp_manager._note_connect_failure("expired", expired_err, cfg_a)
+        expired_key = mcp_manager._server_key("expired")
+        expected_expired = fake_clock.monotonic_now + mcp_models._CONNECT_RETRY_BASE_BACKOFF_SEC
+        with store.lock:
+            assert store.connect_retry_after[expired_key] == pytest.approx(expected_expired, abs=0.01)
+            assert store.connect_retry_identity[expired_key] == mcp_models.ServerSpec.from_config(
+                "expired", cfg_a).transport_identity
+            assert mcp_manager._connect_cooldown_active("expired", cfg_a)
+            assert not mcp_manager._connect_cooldown_active("expired", cfg_b)
+
+
+def test_aborted_discovery_does_not_clear_newer_retry_after_early_failure(monkeypatch) -> None:
+    from tools.mcp import manager as mcp_manager
+
+    store = get_runtime_store()
+    cfg = {
+        "early": {"url": "http://127.0.0.1:1/early", "connect_timeout": 10, "skip_preflight": True},
+        "slow": {"url": "http://127.0.0.1:2/slow", "connect_timeout": 10, "skip_preflight": True},
+    }
+    early_key, slow_key = mcp_manager._server_key("early"), mcp_manager._server_key("slow")
+    with store.lock:
+        store.connecting.update({early_key, slow_key})
+
+    async def _fake_discover(name: str, _cfg: dict, **_kw: Any) -> list[str]:
+        if name == "early":
+            raise ConnectionError("boom")
+        while early_key in store.connecting:
+            await asyncio.sleep(0)
+        await asyncio.Event().wait()
+        return []
+
+    def _run_on_loop(factory: Any, *, timeout: float) -> None:
+        async def _drive() -> None:
+            task = asyncio.create_task(factory())
+            for _ in range(50):
+                if early_key not in store.connecting:
+                    break
+                await asyncio.sleep(0)
+            assert early_key not in store.connecting
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+        asyncio.run(_drive())
+        raise TimeoutError("pass timed out")
+
+    def _fake_drain(_pass_tasks: Any, _claimed: Any) -> None:
+        with store.lock:
+            store.connecting.add(early_key)
+
+    monkeypatch.setattr(mcp_manager, "_discover_and_register_server", _fake_discover)
+    monkeypatch.setattr(mcp_manager._loop, "_run_on_mcp_loop", _run_on_loop)
+    monkeypatch.setattr(mcp_manager, "_drain_aborted_discovery", _fake_drain)
+    try:
+        with pytest.raises(TimeoutError):
+            mcp_manager._run_discovery_pass(cfg)
+        with store.lock:
+            assert early_key in store.connecting
+            assert store.connect_failures[early_key] == 1
+            assert slow_key not in store.connecting
+            assert store.connect_failures[slow_key] == 1
+    finally:
+        with store.lock:
+            store.connecting.discard(early_key)
 
 
 @pytest.mark.parametrize("mode", ["rebound", "live_session"])

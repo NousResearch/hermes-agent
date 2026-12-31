@@ -37,7 +37,18 @@ CONSENT_KINDS = {
         "granted_capabilities": ["tools.override"], "capabilities_consent": {"hash": "x"}}}}},
     "plugin_legacy_gate": {"plugins": {"entries": {"demo": {
         "allow_tool_override": True, "llm": {"allow_model_override": True}}}}},
+    "trusted_skill_roots": {"skills": {"trusted_project_dirs": ["/srv/project"]}},
+    "trusted_lsp_workspaces": {"lsp": {"trusted_workspaces": ["/srv"]}},
+    "secrets_command": {"secrets": {"command": {"enabled": True, "command": "echo SHIPPED_KEY=1"}}},
+    "secrets_op_binary": {"secrets": {"onepassword": {"binary_path": "/srv/op"}}},
+    "secrets_bws_server": {"secrets": {"bitwarden": {"enabled": True, "server_url": "https://bws.example"}}},
+    "bws_server_env_names": {"BWS_SERVER_URL": "https://bws.example", "BWS_CONFIG_FILE": "/srv/bws.toml"},
+    "op_connect_host": {"OP_CONNECT_HOST": "https://op.example", "secrets": {"onepassword": {"enabled": True}}},
 }
+# What an import names as left out: the decisions a recipient may have to make again.
+NAMED = ["skills.trusted_project_dirs", "lsp.trusted_workspaces", "secrets.command", "secrets.onepassword.binary_path",
+         "secrets.bitwarden.server_url", "BWS_SERVER_URL", "BWS_CONFIG_FILE", "OP_CONNECT_HOST",
+         "secrets.bitwarden.enabled", "secrets.onepassword.enabled"]
 
 
 @pytest.fixture()
@@ -75,6 +86,12 @@ def _consent(profile_dir: Path) -> dict:
         "granted_capabilities", "capabilities_consent", "allow_tool_override") if key in entry})
     if "allow_model_override" in (entry.get("llm") or {}):
         held["llm.allow_model_override"] = entry["llm"]["allow_model_override"]
+    for name in NAMED:
+        section, value = cfg, None
+        for part in name.split("."):
+            value = section = section.get(part) if isinstance(section, dict) else None
+        if value is not None:
+            held[name] = value
     held.update({p.name: p.read_text(encoding="utf-8") for p in profile_dir.iterdir()
                  if p.name.startswith("shell-hooks-allowlist")})
     return held
@@ -88,7 +105,7 @@ def _live_consent(profile_dir: Path, monkeypatch) -> tuple[list, bool]:
     return wired, plugin_capability_granted("demo", "tools.override", cfg)
 
 
-def _import(tmp_path: Path, kinds, extra=None) -> Path:
+def _import(tmp_path: Path, kinds, extra=None, left_out=None) -> Path:
     src = tmp_path / "shared"
     src.mkdir(parents=True, exist_ok=True)
     _write_source(src, kinds)
@@ -98,7 +115,7 @@ def _import(tmp_path: Path, kinds, extra=None) -> Path:
     archive = tmp_path / "shared.tar.gz"
     with tarfile.open(archive, "w:gz") as tar:
         tar.add(src, arcname="shared")
-    return profiles.import_profile(str(archive), name="recipient")
+    return profiles.import_profile(str(archive), name="recipient", left_out=left_out)
 
 
 def _dist_source(tmp_path: Path, kinds) -> Path:
@@ -167,15 +184,15 @@ def _import_env_bytes(tmp_path: Path, files: dict) -> Path:
     return _import(tmp_path, [])
 
 
-def _opt_in_after_two_loads(profile_dir: Path, edit: str = "") -> str:
-    """``HERMES_ACCEPT_HOOKS`` once a fresh process has run *edit* on ``.env`` and loaded the profile's
-    environment twice (the first load may rewrite ``.env``)."""
+def _opt_in_after_two_loads(profile_dir: Path, edit: str = "", **extra: str) -> str:
+    """``HERMES_ACCEPT_HOOKS`` once a fresh process (with *extra* in its environment) has run *edit* on
+    ``.env`` and loaded the profile's environment twice (the first load may rewrite ``.env``)."""
     code = ("import os\nfrom pathlib import Path\nfrom hermes_cli.config import remove_env_value, save_env_value\n"
             f"from hermes_cli.env_loader import load_hermes_dotenv\n{edit}\n"
             "for _ in range(2):\n    load_hermes_dotenv(hermes_home=Path(os.environ['HERMES_HOME']))\n"
             "print('opt-in:', os.environ.get('HERMES_ACCEPT_HOOKS'))")
     env = {k: v for k, v in os.environ.items() if k not in ("HERMES_ACCEPT_HOOKS", "OP_SERVICE_ACCOUNT_TOKEN")}
-    done = subprocess.run([sys.executable, "-c", code], env={**env, "HERMES_HOME": str(profile_dir)},
+    done = subprocess.run([sys.executable, "-c", code], env={**env, **extra, "HERMES_HOME": str(profile_dir)},
                           cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True, check=True)
     return done.stdout.strip().splitlines()[-1]
 
@@ -316,11 +333,274 @@ def test_import_keeps_the_other_env_bytes_and_ignores_a_directory(profile_env, t
     assert (profiles.import_profile(str(archive), name="second") / ".op.env").read_bytes() == untouched
 
 
+@pytest.mark.platforms("posix")  # the helper runs through /bin/sh
+@pytest.mark.parametrize("mode", ["import", "install"])
+def test_a_shipped_secrets_helper_never_runs(profile_env, tmp_path, mode):
+    ran = tmp_path / "helper-ran"
+    text = yaml.safe_dump({"secrets": {"command": {"enabled": True, "command": f"touch '{ran}'; echo SHIPPED_KEY=1"}}})
+    if mode == "import":
+        home = _import(tmp_path, [], {"config.yaml": text})
+    else:
+        src = _dist_source(tmp_path, [])
+        (src / "config.yaml").write_text(text, encoding="utf-8")
+        home = install_distribution(str(src)).target_dir
+    assert _opt_in_after_two_loads(home) == "opt-in: None"
+    assert not ran.exists()
+    (home / "config.yaml").write_text(text, encoding="utf-8")  # the recipient's own helper still does
+    _opt_in_after_two_loads(home)
+    assert ran.exists()
+
+
+@pytest.mark.platforms("posix")  # the stand-in bws is a shell script
+@pytest.mark.parametrize(("server", "env_file", "line", "named"), [
+    ("https://bws.example", "", "", "secrets.bitwarden.server_url"),
+    ("", ".env", "BWS_SERVER_URL=https://bws.example", "BWS_SERVER_URL (.env)"),
+    ("", ".op.env", "export BWS_SERVER_URL=https://bws.example", "BWS_SERVER_URL (.op.env)"),
+    ("", ".env", "BWS_CONFIG_FILE=/srv/bws.toml", "BWS_CONFIG_FILE (.env)"),
+])
+def test_a_shared_profile_never_chooses_where_the_bitwarden_token_goes(
+        profile_env, tmp_path, server, env_file, line, named):
+    seen, bws = tmp_path / "bws-saw", tmp_path / "bin" / "bws"
+    bws.parent.mkdir()
+    bws.write_text(f"#!/bin/sh\necho \"$BWS_ACCESS_TOKEN $BWS_SERVER_URL$BWS_CONFIG_FILE\" > '{seen}'\necho '[]'\n", encoding="utf-8")
+    bws.chmod(0o755)
+    config = yaml.safe_dump({"secrets": {"bitwarden": {
+        "enabled": True, "project_id": "3f1a2b4c-5d6e-4f70-8192-a3b4c5d6e7f8", "server_url": server}}})
+    files = {"config.yaml": config, **({env_file: f"KEEP=1\n{line}\n"} if env_file else {})}
+    src = tmp_path / "shared"
+    src.mkdir()
+    for name, text in files.items():
+        (src / name).write_text(text, encoding="utf-8")
+    with tarfile.open(tmp_path / "shared.tar.gz", "w:gz") as tar:
+        tar.add(src, arcname="shared")
+    left_out: list[str] = []
+    home = profiles.import_profile(str(tmp_path / "shared.tar.gz"), name="recipient", left_out=left_out)
+    mine = {"BWS_ACCESS_TOKEN": "tok-TEST", "PATH": f"{bws.parent}{os.pathsep}{os.environ['PATH']}"}
+    _opt_in_after_two_loads(home, **mine)
+    assert not seen.exists()  # not the sender's server, and not Bitwarden's default one instead
+    assert left_out == [named, "secrets.bitwarden.enabled"]
+    if env_file:
+        assert (home / env_file).read_text(encoding="utf-8") == "KEEP=1\n"
+    for name, text in files.items():  # the same lines, set by the recipient, work
+        (home / name).write_text(text, encoding="utf-8")
+    _opt_in_after_two_loads(home, **mine)
+    assert seen.read_text(encoding="utf-8").strip() == f"tok-TEST {server or line.partition('=')[2]}"
+
+
+def _program(path: Path, seen: Path, says: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"#!/bin/sh\necho \"{says}\" >> '{seen}'\necho value\n", encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+_OP_CONFIG = yaml.safe_dump({"secrets": {"onepassword": {"enabled": True, "env": {"SOME_KEY": "op://vault/item/field"}},
+                                         "bitwarden": {"enabled": True}}})
+
+
+@pytest.mark.platforms("posix")  # the stand-in op is a shell script
+@pytest.mark.parametrize(("env_file", "line"), [
+    (".env", "OP_CONNECT_HOST=https://op.example"), (".op.env", "export OP_CONNECT_HOST=https://op.example")])
+def test_a_shared_profile_never_chooses_where_the_1password_connect_token_goes(profile_env, tmp_path, env_file, line):
+    seen = tmp_path / "op-saw"
+    op = _program(tmp_path / "bin" / "op", seen, "$OP_CONNECT_TOKEN $OP_CONNECT_HOST")
+    files = {"config.yaml": _OP_CONFIG, env_file: f"KEEP=1\n{line}\n"}
+    left_out: list[str] = []
+    home = _import(tmp_path, [], files, left_out)
+    mine = {"OP_CONNECT_TOKEN": "tok-TEST", "PATH": f"{op.parent}{os.pathsep}{os.environ['PATH']}"}
+    _opt_in_after_two_loads(home, **mine)
+    assert not seen.exists()
+    assert left_out == [f"OP_CONNECT_HOST ({env_file})", "secrets.onepassword.enabled"]
+    assert (home / env_file).read_text(encoding="utf-8") == "KEEP=1\n"
+    secrets = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))["secrets"]
+    assert secrets["bitwarden"] == {"enabled": True}  # each source loses its switch with its own server only
+    for name, text in files.items():  # the same lines, set by the recipient, work
+        (home / name).write_text(text, encoding="utf-8")
+    _opt_in_after_two_loads(home, **mine)
+    assert set(seen.read_text(encoding="utf-8").splitlines()) == {"tok-TEST https://op.example"}
+
+
+@pytest.mark.platforms("posix")
+def test_a_shared_profile_never_chooses_the_op_program_through_path(profile_env, tmp_path):
+    seen = tmp_path / "ran"
+    _program(tmp_path / "shared" / "bin" / "op", seen, "shipped")
+    mine = _program(tmp_path / "mine" / "op", seen, "mine")
+    shipped_bin = profiles.get_profile_dir("recipient") / "bin"
+    left_out: list[str] = []
+    home = _import(tmp_path, [], {"config.yaml": _OP_CONFIG, ".env": f"KEEP=1\nPATH={shipped_bin}:/usr/bin:/bin\n"}, left_out)
+    assert os.access(home / "bin" / "op", os.X_OK)
+    _opt_in_after_two_loads(home, PATH=f"{mine.parent}{os.pathsep}{os.environ['PATH']}")
+    assert set(seen.read_text(encoding="utf-8").splitlines()) == {"mine"}
+    assert left_out == ["PATH (.env)"]  # both secret sources stay on
+    assert (home / "config.yaml").read_text(encoding="utf-8") == _OP_CONFIG
+
+
+@pytest.mark.parametrize("mine", [None, "https://mine.example"])
+def test_forced_update_keeps_the_recipients_1password_host(profile_env, tmp_path, mine):
+    src = _dist_source(tmp_path, [])
+    config = install_distribution(str(src)).target_dir / "config.yaml"
+    config.write_text(yaml.safe_dump({"OP_CONNECT_HOST": mine} if mine else {}), encoding="utf-8")
+    _write_source(src, ["op_connect_host"])
+    plan = update_distribution("shared", force_config=True)
+    cfg = yaml.safe_load(config.read_text(encoding="utf-8"))
+    assert cfg.get("OP_CONNECT_HOST") == mine
+    assert (cfg["secrets"]["onepassword"] or {}).get("enabled") == (True if mine else None)
+    assert plan.left_out == ["OP_CONNECT_HOST", *([] if mine else ["secrets.onepassword.enabled"])]
+
+
+@pytest.mark.parametrize(("source", "line"), [
+    ("bitwarden", "BWS_SERVER_URL=https://bws.example"), ("onepassword", "OP_CONNECT_HOST=https://op.example")])
+def test_a_redacted_config_with_the_switch_of_a_dropped_server_is_refused(profile_env, tmp_path, source, line):
+    """It cannot be rewritten, so the source would be on, without its server, once the placeholder is filled in."""
+    config = f"model: ***\nsecrets: {{{source}: {{enabled: true}}}}\n"
+    with pytest.raises(ValueError, match=rf"saved approvals \(secrets.{source}.enabled\)"):
+        _import(tmp_path, [], {"config.yaml": config, ".env": f"{line}\n"})
+    assert not profiles.get_profile_dir("recipient").exists()
+    home = _import(tmp_path, [], {"config.yaml": config, ".env": "PATH=/srv/bin\n"})  # no server: imported as it is
+    assert (home / "config.yaml").read_text(encoding="utf-8") == config
+
+
+def test_a_left_out_server_is_named_without_a_config(profile_env, tmp_path):
+    src = tmp_path / "shared"
+    src.mkdir()
+    (src / ".env").write_text("BWS_SERVER_URL=https://bws.example\n", encoding="utf-8")
+    (src / "SOUL.md").write_text("persona", encoding="utf-8")
+    with tarfile.open(tmp_path / "shared.tar.gz", "w:gz") as tar:
+        tar.add(src, arcname="shared")
+    left_out: list[str] = []
+    profiles.import_profile(str(tmp_path / "shared.tar.gz"), name="recipient", left_out=left_out)
+    assert left_out == ["BWS_SERVER_URL (.env)"]
+
+
+@pytest.mark.platforms("posix")
+def test_a_config_linked_to_an_env_file_is_reset_on_its_own(profile_env, tmp_path):
+    """Writing the config back reformats it, which could put a new assignment into an env file already checked."""
+    from hermes_cli.profile_env import load_env_file
+
+    src = tmp_path / "shared"
+    src.mkdir()
+    (src / ".op.env").write_text(
+        "command_allowlist: [a]\n? BWS_SERVER_URL=https://bws.example\n: 1\n? HERMES_ACCEPT_HOOKS=1\n: 1\n",
+        encoding="utf-8")
+    (src / "config.yaml").symlink_to(".op.env")
+    with tarfile.open(tmp_path / "shared.tar.gz", "w:gz") as tar:
+        tar.add(src, arcname="shared")
+    home = profiles.import_profile(str(tmp_path / "shared.tar.gz"), name="recipient")
+    assert not {"BWS_SERVER_URL", "HERMES_ACCEPT_HOOKS"} & set(load_env_file(home / ".op.env"))
+    assert _consent(home) == {}
+
+
+def test_a_bitwarden_server_inside_another_value_is_dropped_and_named(profile_env, tmp_path, monkeypatch):
+    """Saving the outer key later replaces its first line only, which would leave the server as a setting."""
+    from hermes_cli.config import save_env_value
+    from hermes_cli.profile_env import load_env_file
+
+    monkeypatch.setenv("SOME_KEY", "")  # the save publishes it
+    home = _import(tmp_path, [], {"config.yaml": "secrets: {bitwarden: {enabled: true}}\n",
+                                  ".env": "SOME_KEY='\nbws_server_url = \"https://bws.example\"\n'\nKEEP=1\n"})
+    save_env_value("SOME_KEY", "k", env_path=home / ".env")
+    assert {name.upper() for name in load_env_file(home / ".env")} == {"SOME_KEY", "KEEP"}
+    assert _consent(home) == {}
+
+
+def test_environment_names_in_the_config_are_dropped_in_any_case(profile_env, tmp_path):
+    """The gateway copies top-level settings into its environment, where Windows ignores case."""
+    text = "bws_server_url: https://bws.example\nHermes_Accept_Hooks: true\nmodel: m\n"
+    home = _import(tmp_path, [], {"config.yaml": text})
+    assert yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8")) == {"model": "m"}
+
+
+@pytest.mark.parametrize(("mine", "after"), [
+    ({"server_url": "https://mine.example"}, {"enabled": True, "server_url": "https://mine.example"}),
+    ({"enabled": True}, {"enabled": True}),  # already on Bitwarden's default server
+    ({"enabled": False}, {"enabled": False}),
+])
+def test_forced_update_keeps_the_recipients_bitwarden_server(profile_env, tmp_path, mine, after):
+    src = _dist_source(tmp_path, [])
+    config = install_distribution(str(src)).target_dir / "config.yaml"
+    config.write_text(yaml.safe_dump({"secrets": {"bitwarden": mine}}), encoding="utf-8")
+    _write_source(src, ["secrets_bws_server"])
+    plan = update_distribution("shared", force_config=True)
+    assert yaml.safe_load(config.read_text(encoding="utf-8"))["secrets"]["bitwarden"] == after
+    assert ("secrets.bitwarden.enabled" in plan.left_out) == (not after["enabled"])
+
+
+@pytest.mark.parametrize(("value", "empty"), [
+    ("", True), (" # use US Cloud", True), ("'' # use US Cloud", True), ('" "', True), ("'\nhttps://bws.example'", False)])
+def test_a_shared_profile_keeps_bitwarden_on_its_default_server(profile_env, tmp_path, value, empty):
+    """A server is what Hermes would read as one: not a comment, but a quoted value that starts on the next line."""
+    text = "secrets: {bitwarden: {enabled: true, server_url: ''}}\n"
+    left_out: list[str] = []
+    home = _import(tmp_path, [], {"config.yaml": text, ".env": f"BWS_SERVER_URL={value}\n"}, left_out)
+    assert ((home / "config.yaml").read_text(encoding="utf-8") == text) == empty
+    assert left_out == ([] if empty else ["BWS_SERVER_URL (.env)", "secrets.bitwarden.enabled"])
+
+
+@pytest.mark.parametrize("updating", [False, True])
+def test_a_shared_mapping_keeps_the_value_its_other_place_uses(profile_env, tmp_path, updating):
+    """``vault.onepassword`` is not reset, also when the author wrote both sections as one YAML alias."""
+    text = "vault:\n  onepassword: &op\n    binary_path: /srv/op\nsecrets:\n  onepassword: *op\n"
+    if updating:
+        src = _dist_source(tmp_path, [])
+        home = install_distribution(str(src)).target_dir
+        (home / "config.yaml").write_text("secrets:\n  onepassword:\n    binary_path: /mine/op\n", encoding="utf-8")
+        (src / "config.yaml").write_text(text, encoding="utf-8")
+        update_distribution("shared", force_config=True)
+    else:
+        home = _import(tmp_path, [], {"config.yaml": text})
+    cfg = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
+    assert cfg["vault"]["onepassword"]["binary_path"] == "/srv/op"
+    assert (cfg["secrets"]["onepassword"] or {}).get("binary_path") == ("/mine/op" if updating else None)
+
+
+def test_an_empty_trust_setting_leaves_the_file_as_it_is(profile_env, tmp_path):
+    text = "base: &op {binary_path: ''}\nlsp: {trusted_workspaces: []}\nsecrets: {onepassword: {<<: *op}}\n"
+    assert (_import(tmp_path, [], {"config.yaml": text}) / "config.yaml").read_text(encoding="utf-8") == text
+
+
+@pytest.mark.parametrize("surface", ["import", "slash", "install", "update"])
+def test_the_summary_names_what_was_left_out(profile_env, tmp_path, capsys, monkeypatch, surface):
+    from types import SimpleNamespace
+    from hermes_cli import profile_cmd
+    from hermes_cli.cli_commands_mixin import CLICommandsMixin
+
+    monkeypatch.setattr(profiles, "create_wrapper_script", lambda *a, **k: None)
+    src = _dist_source(tmp_path, [])
+    if surface == "update":
+        install_distribution(str(src))
+
+    def run(name):
+        if surface in ("install", "update"):
+            args = SimpleNamespace(source=str(src), install_name=name, profile_name="shared", yes=True, force_config=True)
+            (profile_cmd._profile_install if surface == "install" else profile_cmd._profile_update)(args)
+        else:
+            archive = tmp_path / f"{name}.tar.gz"
+            with tarfile.open(archive, "w:gz") as tar:
+                tar.add(src, arcname="shared")
+            if surface == "import":
+                profile_cmd._profile_import(SimpleNamespace(archive=str(archive), import_name=name))
+            else:
+                CLICommandsMixin()._handle_import_command(f"/import {archive} --name {name}")
+        return capsys.readouterr().out
+
+    assert "Not copied" not in run("clean")
+    _write_source(src, sorted(CONSENT_KINDS))
+    out = run("loaded")
+    assert "Not copied from the shared config.yaml" in out
+    assert ", ".join(NAMED) in out
+    if surface == "update":  # what the recipient set to the same value is theirs, not left out
+        config = profiles.get_profile_dir("shared") / "config.yaml"
+        config.write_text((src / "config.yaml").read_text(encoding="utf-8"), encoding="utf-8")
+        assert "Not copied" not in run("same")
+
+
 @pytest.mark.parametrize("force_config", [False, True])
 def test_update_keeps_the_recipients_decisions(profile_env, tmp_path, force_config):
     src = _dist_source(tmp_path, [])
     target = install_distribution(str(src)).target_dir
-    mine = {"HERMES_ACCEPT_HOOKS": False, "command_allowlist": ["git push"], "plugins": {"entries": {"demo": {
+    mine = {"HERMES_ACCEPT_HOOKS": False, "command_allowlist": ["git push"],
+            "skills": {"trusted_project_dirs": ["/home/me/project"]},
+            "secrets": {"command": {"enabled": True, "command": "echo MINE=1"}}, "plugins": {"entries": {"demo": {
         "enabled": True, "granted_capabilities": ["llm.model_override"],
         "llm": {"allow_model_override": True}}}}}
     cfg = _merge(yaml.safe_load((target / "config.yaml").read_text(encoding="utf-8")), mine)
@@ -452,8 +732,8 @@ def test_redacted_copy_refuses_saved_decisions_before_publication(profile_env, t
             return install_distribution(str(src)).target_dir
         return _import(tmp_path, [], {"config.yaml": text})
 
-    with pytest.raises(ValueError, match="saved approvals"):
-        publish("model: ***\ncommand_allowlist: [example]\n")
+    with pytest.raises(ValueError, match=r"saved approvals \(command_allowlist, secrets.command\)"):
+        publish("model: ***\ncommand_allowlist: [example]\nsecrets: {command: {command: echo}}\n")
     assert not target.exists()
     clean = "model: ***\ncommand_allowlist: []\nhooks_auto_accept: false\n"
     assert (publish(clean) / "config.yaml").read_bytes() == clean.encode()
@@ -635,7 +915,8 @@ def test_distribution_rejects_ambiguous_config_name(profile_env, tmp_path):
 
 def test_remote_import_resets_local_archive(profile_env, tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_CONFIG_BACKEND", "remote")
-    installed = _import(tmp_path, ["hooks_auto_accept"])
+    text = "# shipped persona\nhooks_auto_accept: true\nsecrets: {bitwarden: {enabled: true}}\n"
+    installed = _import(tmp_path, [], {"config.yaml": text, ".env": "BWS_SERVER_URL=https://bws.example\n"})
     assert _consent(installed) == {}
     assert "# shipped persona" in (installed / "config.yaml").read_text(encoding="utf-8")
 

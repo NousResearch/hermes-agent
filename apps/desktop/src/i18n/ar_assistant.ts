@@ -4,6 +4,10 @@ import type { TranslationOverrides } from './define-locale'
 export const arAssistant = {
   assistant: {
     mcpSetup: {
+      signInGatewayOld: 'إصدار Hermes على الجهاز الآخر قديم جدًا لإكمال تسجيل الدخول من هنا. حدّثه ثم حاول مرة أخرى.',
+      signInNoAddress: 'لا يملك الجهاز الذي يشغّل Hermes عنوان ويب عامًا، لذا لا يمكن لصفحة تسجيل الدخول العودة إلى هذا المتصفح. اضبط webapp.public_url هناك، أو سجّل الدخول من Hermes Desktop.',
+      signInDeclined: 'رُفض تسجيل الدخول في المتصفح.',
+      signInTimedOut: 'لم يكتمل تسجيل الدخول في الوقت المحدد.',
       launchCommand: target => `يشغّل: ${target}`,
       launchRemote: target => `يتصل بـ: ${target}`,
       updateTitle: 'تحديث خوادم MCP',
@@ -49,6 +53,8 @@ export const arAssistant = {
       loadingResponse: 'جار تحميل الرد...',
       waitingForModel: model => `بانتظار ${model}`,
       waitingForResponse: 'بانتظار الرد',
+      waitingForNetwork: host =>
+        `بانتظار الشبكة: تعذّر الوصول إلى ${host}. سيتابع Hermes تلقائيًا عند عودتها. اضغط «إيقاف» للإنهاء.`,
       waitingSlowModel: model => `بانتظار ${model} · يستغرق وقتاً أطول من المعتاد`,
       waitingSlowResponse: 'يستغرق وقتاً أطول من المعتاد',
       stillThinking: 'ما زال يفكّر',
@@ -90,6 +96,11 @@ export const arAssistant = {
         streaming: 'خطأ في اتصال البث'
       },
       errorCodes: {
+        compression_deferred: {
+          title: 'يجب تلخيص هذه المحادثة أولًا',
+          body: 'يختصر Hermes المحادثة الطويلة قبل أن يتمكن من الرد. لم يُفقد شيء. أرسل رسالتك مجددًا بعد قليل.',
+          bodyNoRetry: 'ربما نُفّذت بعض الأدوات بالفعل. تحقّق من النتائج قبل المتابعة.'
+        },
         auth: {
           title: provider => `رفض ${provider} مفتاح API الخاص بك`,
           body: () => 'المفتاح المحفوظ غير صالح أو أُلغي. حدّثه، ثم أرسل رسالتك مجددًا.'
@@ -377,6 +388,21 @@ export const arAssistant = {
         alwaysTitle: 'السماح دائمًا بهذا الموقع؟',
         alwaysDescription:
           'تتم إضافة الموقع إلى المواقع المسموح بها لهذا الملف الشخصي. لن يسأل Hermes عنه مرة أخرى في أي محادثة.'
+      },
+      spoken: {
+        asksCommand: who => `${who} يطلب تشغيل أمر`,
+        asksAccess: who => `${who} يطلب الوصول إلى مجلد`,
+        asksNetwork: who => `${who} يطلب الوصول إلى موقع`,
+        position: (index, total) => `${index} من ${total}`,
+        needed: card => `الموافقة مطلوبة: ${card}`,
+        runLasts: run => `«${run}» يسمح بذلك هذه المرة فقط.`,
+        allowLasts: (allow, until) => `«${allow}»: ${until}.`,
+        approvedOnce: target => `تمت الموافقة مرة واحدة: ${target}`,
+        allowed: target => `تم السماح: ${target}`,
+        allowedSession: target => `تم السماح لهذه الجلسة: ${target}`,
+        alwaysAllowed: target => `مسموح دائمًا: ${target}`,
+        rejected: target => `تم الرفض: ${target}`,
+        denied: target => `تم الرفض: ${target}`
       },
       device: {
         badge: 'حاسوبك',

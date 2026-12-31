@@ -1,6 +1,11 @@
 import { atom } from 'nanostores'
 
-import { $agentChatDepths, agentSidebarKey, type AgentSidebarOwner, savedAgentDepths } from './agent-sidebar-preferences'
+import {
+  $agentChatDepths,
+  agentSidebarKey,
+  type AgentSidebarOwner,
+  savedAgentDepths
+} from './agent-sidebar-preferences'
 
 export { $agentChatDepths }
 

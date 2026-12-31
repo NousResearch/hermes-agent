@@ -526,7 +526,10 @@ function ownerScopedDeletion(
       Boolean(id && ownsRuntime(id, storedSessionId) && canClearId(id))
     )
 
-    untombstoneSessions(mutationIds.filter(id => id && !canClearId(id)), owner)
+    untombstoneSessions(
+      mutationIds.filter(id => id && !canClearId(id)),
+      owner
+    )
 
     if (cleanupIds.length !== removedIds.filter(Boolean).length) {
       // A global tombstone would hide the surviving twin. Refresh the tree
@@ -604,7 +607,8 @@ function idScopedDeletion(profile: string | undefined, listed: ListedSession): S
       ...removed,
       id: removed?.id ?? storedSessionId,
       profile:
-        removed?.profile?.trim() || (removed?.connection_id ? 'default' : profile?.trim() || getApiRequestProfile() || undefined)
+        removed?.profile?.trim() ||
+        (removed?.connection_id ? 'default' : profile?.trim() || getApiRequestProfile() || undefined)
     } as SessionInfo)
     // Pins are keyed on the durable lineage-root id; the stored id may be the
     // live tip after compression. Drop both so the pin can't linger.
@@ -614,9 +618,7 @@ function idScopedDeletion(profile: string | undefined, listed: ListedSession): S
     lineageIds = removed?._lineage_ids ?? []
     owner = sessionOwnerRouteFromRow(removed) ?? profile
     forgetLibraryRecords = captureLibraryRecords(
-      removed?.connection_id
-        ? { connectionId: removed.connection_id, profile: removed.profile || 'default' }
-        : profile,
+      removed?.connection_id ? { connectionId: removed.connection_id, profile: removed.profile || 'default' } : profile,
       removed
     )
 

@@ -28,8 +28,7 @@ export interface HeldDelete {
   dismiss: () => Promise<void>
 }
 
-const heldRef = ({ id, scope }: HeldRoutine) =>
-  refOf({ connection_id: scope.connectionId, id, profile: scope.profile })
+const heldRef = ({ id, scope }: HeldRoutine) => refOf({ connection_id: scope.connectionId, id, profile: scope.profile })
 
 /** The Routines page's Delete with Undo, bound to the page's source. Leaving the page or closing the
  *  window makes a held delete final; a launch after a crash finishes it (commitAbandonedRoutineDeletes). */

@@ -100,7 +100,9 @@ export function overlayInstallScript(source: string, session = ++nextOverlaySess
     `if ((window.__hermesAnnotateSession || 0) >= ${session}) return;` +
     `window.__hermesAnnotateSession = ${session};` +
     'if (window.__hermesAnnotate) window.__hermesAnnotate.teardown();' +
-    'var api=' + source + ';window.__hermesAnnotate=api;api.install();})()'
+    'var api=' +
+    source +
+    ';window.__hermesAnnotate=api;api.install();})()'
   )
 }
 
@@ -210,7 +212,8 @@ function isAt(url: string): string {
 }
 
 /** The same page, wherever in it the address points. */
-const samePage = (one: string, other: string): boolean => one.replace(/#(?![!/]).*$/, '') === other.replace(/#(?![!/]).*$/, '')
+const samePage = (one: string, other: string): boolean =>
+  one.replace(/#(?![!/]).*$/, '') === other.replace(/#(?![!/]).*$/, '')
 
 export async function showAnnotateDraft(
   guest: PreviewAnnotateGuest,

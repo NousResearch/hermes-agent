@@ -189,7 +189,12 @@ export function useVoiceRecorder({
       }
 
       if (!transcript && !quiet) {
-        notify({ kind: 'warning', durationMs: 0, title: voiceCopy.noSpeechDetected, message: voiceCopy.tryRecordingAgain })
+        notify({
+          kind: 'warning',
+          durationMs: 0,
+          title: voiceCopy.noSpeechDetected,
+          message: voiceCopy.tryRecordingAgain
+        })
       }
 
       settle(transcript)
@@ -431,7 +436,10 @@ export function useVoiceRecorder({
  *  delay or block the take. null when the read fails (the take keeps the last known cap). */
 async function readOwnerCap(owner: ResolvedOwner): Promise<null | number> {
   try {
-    return rememberVoiceMaxRecordingSeconds(owner, await hermesApiAs<Record<string, unknown>>(owner, { path: '/api/config' }))
+    return rememberVoiceMaxRecordingSeconds(
+      owner,
+      await hermesApiAs<Record<string, unknown>>(owner, { path: '/api/config' })
+    )
   } catch {
     return null
   }

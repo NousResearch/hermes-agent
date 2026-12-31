@@ -517,7 +517,10 @@ class TestRestartWaitsForApiServerPort:
     def test_port_timeout_is_checked_with_a_bind(self, monkeypatch):
         import socket
 
-        port = 43123
+        # A real bind follows the forced timeout, so the port must be one nothing else holds.
+        with socket.socket() as reservation:
+            reservation.bind(("127.0.0.1", 0))
+            port = reservation.getsockname()[1]
         monkeypatch.setattr(gateway.time, "sleep", lambda _: None)
         monkeypatch.setattr(socket, "create_connection", lambda *args, **kwargs: (_ for _ in ()).throw(TimeoutError))
         assert gateway._wait_for_tcp_port_free("127.0.0.1", port, timeout=0.01) is True
@@ -692,7 +695,11 @@ class TestStopProfileGateway:
         monkeypatch.setattr("gateway.status.get_running_pid", lambda: pid)
         monkeypatch.setattr("gateway.status.get_process_start_time", lambda target: 100)
         monkeypatch.setattr(gateway_windows, "_windows_stop_drain_timeout", lambda: 7.0)
-        monkeypatch.setattr(gateway_windows, "_drain_gateway_pid", lambda target, timeout: False)
+        monkeypatch.setattr(
+            gateway_windows,
+            "_drain_gateway_pid",
+            lambda target, timeout, *, restart: False,
+        )
         monkeypatch.setattr(
             gateway_windows,
             "_force_terminate_known_gateway_pids",

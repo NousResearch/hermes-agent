@@ -28,6 +28,12 @@ export function activeFilters(filters: Browse) {
   return [filters.profile, filters.chat, filters.connection, filters.days].filter(Boolean).length
 }
 
+/** The filters a list's contents depend on, as one key: `view` and `sort` only change how the
+ *  same items are drawn. A change here means work done for the old filters no longer applies. */
+export function browseScope(filters: Browse) {
+  return [filters.profile, filters.connection, filters.chat, filters.days].join('|')
+}
+
 /** True when a stage lists many items at once, where reading every unseen link's title would be a
  *  burst of requests: those views reuse cached titles only. */
 export function bulkBrowse(filters: Browse) {

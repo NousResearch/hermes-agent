@@ -308,6 +308,7 @@ def _collect_ledger_runtimes(plan: UpdatePlan, seen: set[int]) -> None:
             detail = {
                 "argv": entry.get("argv") or "", "host": entry.get("host") or "",
                 "port": entry.get("port"), "create_time": entry.get("create_time"),
+                "hermes_home": entry.get("hermes_home"),
             }
             job = _launchd_owner_for_ledger_entry(entry, pid, launchd_jobs) if launchd_jobs else None
             if job:
@@ -322,6 +323,10 @@ def _collect_ledger_runtimes(plan: UpdatePlan, seen: set[int]) -> None:
                 supervisor, detail["systemd_unit"], detail["systemd_scope"] = "systemd", unit[0], unit[1]
             else:
                 supervisor = "manual-serve"
+            if purpose == "dashboard" and supervisor == "manual-serve":
+                from hermes_cli.update_dashboard_successor import capture_local_dashboard
+                if capture_local_dashboard(entry):
+                    detail["local_headless_dashboard"] = True
             plan.runtimes.append(_runtime(
                 str(purpose), str(entry.get("profile") or "default"), pid, supervisor, detail=detail,
             ))
@@ -423,8 +428,8 @@ def match_runtime_outcomes(
     ``restart_pending`` or ``unaccounted`` (no bookkeeping mentions it — the blind-spot tripwire). Never raises.
     Serve/dashboard runtimes are reconciled in their OWN vocabulary and never borrow the gateway's
     outcome: with ``stale_serve_pids`` a pre-update serve whose incarnation is gone counts as
-    ``restarted``, one still alive is ``unaccounted``; without the probe an untouched serve stays
-    ``unaccounted``. A Desktop-supervised serve is ``deferred`` only when the survivor probe RAN
+    ``restarted`` unless ``failed_respawn_pids`` names it, one still alive is ``unaccounted``; without
+    the probe an untouched serve stays ``unaccounted``. A Desktop-supervised serve is ``deferred`` only when the survivor probe RAN
     and still lists its pid: the restart phase is forbidden to restart it out from under the app (it
     hosts the live Desktop chats), so it is handed back to its supervisor and surfaced. Without a
     probe result it remains ``unaccounted``, rather than claiming the app owns an unknown
@@ -513,7 +518,8 @@ def match_runtime_outcomes(
                     return "failed"
                 if stale_serves is not None and r.pid not in stale_serves:
                     # Incarnation-verified: the pre-update process is gone (replaced by its unit / the
-                    # dashboard cleanup respawn / the Desktop app).
+                    # dashboard cleanup respawn / the Desktop app). A manual one that never came back
+                    # is already in ``failed_respawn_pids`` (#176406).
                     return "restarted"
                 if r.supervisor in CLIENT_OWNED_SERVE_SUPERVISORS:
                     if stale_serves is not None:

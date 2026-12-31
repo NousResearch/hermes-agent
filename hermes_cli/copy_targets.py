@@ -12,9 +12,8 @@ from typing import Any
 
 from agent.compaction.ui.display import project_compaction_message_for_display
 from hermes_cli.code_fences import parse_code_fences
+from session_rules.shell_tool_names import is_shell_tool
 from session_rules.tool_outcomes import is_refused_tool_result
-
-SHELL_TOOL_NAMES = frozenset({"terminal"})
 
 
 def _text(content: Any) -> str:
@@ -41,7 +40,7 @@ def latest_code_blocks(history: list[dict]) -> list[dict]:
 
 def _shell_command(tool_call: dict) -> str:
     fn = tool_call.get("function") or {}
-    if fn.get("name") not in SHELL_TOOL_NAMES:
+    if not is_shell_tool(fn.get("name")):
         return ""
     args = fn.get("arguments")
     if isinstance(args, str):

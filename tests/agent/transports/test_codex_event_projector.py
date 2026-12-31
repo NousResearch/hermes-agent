@@ -93,6 +93,21 @@ class TestCommandExecutionProjection:
         assert tool["tool_call_id"] == assistant["tool_calls"][0]["id"]
         assert "hello" in tool["content"]
 
+    def test_declined_command_records_no_effect_disposition(self) -> None:
+        """CommandExecutionStatus.Declined means the command never started: the row carries
+        effect_disposition none (the marker Hermes' refused terminal rows use) so /copy cmd and
+        the gateway's not_run projection skip it. A completed command keeps no disposition."""
+        declined = {"type": "commandExecution", "id": "d1", "command": "rm -rf /", "cwd": "/tmp",
+                    "status": "declined", "aggregatedOutput": None, "exitCode": None}
+        msgs = CodexEventProjector().project(
+            {"method": "item/completed", "params": {"item": declined}}
+        ).messages
+        assert msgs[0]["tool_calls"][0]["function"]["name"] == "exec_command"
+        assert msgs[1]["effect_disposition"] == "none"
+
+        completed = CodexEventProjector().project(COMMAND_EXEC_COMPLETED).messages
+        assert "effect_disposition" not in completed[1]
+
 
 
 

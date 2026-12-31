@@ -31,6 +31,7 @@ from agent.stream_diag import api_timed_open, api_timing_mark, buffer_connect_ex
 from agent.compaction.context_accounting import set_usage_anchor
 from hermes_constants import PARTIAL_STREAM_STUB_ID
 from persistence.workers.vocabulary import CODEX_THREAD_ID_MODEL_CONFIG_KEY
+from session_rules.shell_tool_names import CODEX_EXEC_COMMAND_TOOL_NAME
 
 logger = logging.getLogger(__name__)
 _codex_watchdog_state_var: contextvars.ContextVar[Any | None] = contextvars.ContextVar(
@@ -348,7 +349,7 @@ _CODEX_PROGRESS_DELTA_METHODS = frozenset(m for m, _ in _CODEX_TEXT_DELTA_METHOD
 _CODEX_PROGRESS_ITEM_TYPES = _CODEX_TOOL_ITEM_TYPES | {"agentMessage", "reasoning"}
 # Internal MCP server wrapping Hermes' native tools: its inner dispatch has no tool_progress_callback, so the
 # codex-level mcpToolCall IS the display event and the mcp.hermes-tools.* prefix is stripped (users see Hermes tools).
-_STATIC_TOOL_NAMES = {"commandExecution": "exec_command", "fileChange": "apply_patch", "webSearch": "web_search"}
+_STATIC_TOOL_NAMES = {"commandExecution": CODEX_EXEC_COMMAND_TOOL_NAME, "fileChange": "apply_patch", "webSearch": "web_search"}
 _STABLE_ID_PREFIXES = {"commandExecution": "exec", "fileChange": "apply_patch"}
 _MCP_LIKE_ITEM_TYPES = {"mcpToolCall", "dynamicToolCall"}
 # Item types whose preview is the first 120 chars of one string field.
@@ -414,7 +415,7 @@ def _codex_display_args(name: str, args: dict) -> dict:
 
     Native ``exec_command`` text gets the same forced secret redaction as the terminal tool's display
     path; Hermes-tools MCP items carry the bare Hermes tool name, so the shared display redactor applies."""
-    if name == "exec_command" and isinstance(args.get("command"), str):
+    if name == CODEX_EXEC_COMMAND_TOOL_NAME and isinstance(args.get("command"), str):
         return {**args, "command": redact_sensitive_text(args["command"], force=True)}
     return redact_tool_args_for_display(name, args) or args
 

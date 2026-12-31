@@ -729,6 +729,8 @@ def _action_create(a: dict[str, Any]) -> str:
         return tool_error("schedule is required for create", success=False)
     canonical_skills = _canonical_skills(a["skill"], a["skills"])
     _no_agent = bool(a["no_agent"])
+    failure_deliver = _normalize_deliver_param(a["failure_deliver"])
+    origin = _origin_from_env(a["schedule"], _normalize_optional_job_value(a["timezone"]))
     # no_agent=True -> the script IS the job (prompt/skills optional); else prompt or skills.
     if _no_agent:
         if not script:
@@ -751,13 +753,12 @@ def _action_create(a: dict[str, Any]) -> str:
         # bot-chat targets are machine-local: fail the CREATE, not the run.
         or _validate_bot_chat_deliver(deliver)
         # failure_deliver shares deliver's grammar and validators.
-        or _validate_bot_chat_deliver(_normalize_deliver_param(a["failure_deliver"]))
-        or _inbox_script_job_error(_no_agent, deliver, _normalize_deliver_param(a["failure_deliver"]))
+        or _validate_bot_chat_deliver(failure_deliver)
+        or _inbox_script_job_error(_no_agent, deliver, failure_deliver)
         or (a["context_from"] and _validate_context_from_refs(
             [a["context_from"]] if isinstance(a["context_from"], str) else a["context_from"]))
         # Last: the only check that asks the platform.
-        or unreachable_target_error(deliver)
-        or unreachable_target_error(_normalize_deliver_param(a["failure_deliver"])))
+        or unreachable_target_error(deliver, failure_deliver, origin=origin))
     if error:
         return tool_error(error, success=False)
 
@@ -772,7 +773,7 @@ def _action_create(a: dict[str, Any]) -> str:
             # (cron/inbox.py); a script-only job writes no run session to file, so it keeps its default.
             deliver=(_resolve_cron_context_deliver(deliver) if _no_agent
                      else _inbox_default_deliver(_resolve_cron_context_deliver(deliver))),
-            origin=_origin_from_env(a["schedule"], _normalize_optional_job_value(a["timezone"])),
+            origin=origin,
             skills=canonical_skills,
             model=_normalize_optional_job_value(a["model"]), provider=_normalize_optional_job_value(a["provider"]),
             base_url=_normalize_optional_job_value(a["base_url"], strip_trailing_slash=True),
@@ -789,7 +790,7 @@ def _action_create(a: dict[str, Any]) -> str:
             grace_minutes=a["grace_minutes"],
             jitter_seconds=a["jitter_seconds"],
             pinned=bool(a["pinned"]),
-            failure_deliver=_resolve_cron_context_deliver(_normalize_deliver_param(a["failure_deliver"])),
+            failure_deliver=_resolve_cron_context_deliver(failure_deliver),
             catch_up=a["catch_up"], wrap_response=_wrap_response_override(a["wrap_response"]),
             # A model-initiated create asks inside create_job, once the record is final and valid.
             approve=(job_consent := consent.NewJobConsent(a["raw_args"] or {})) if a["approve"] else None,
@@ -948,9 +949,9 @@ def _update_core_fields(job: dict[str, Any], a: dict[str, Any], updates: dict[st
         # Blank name is a no-op, not a clear: a model re-sending the whole schema with
         # type-default empties must not wipe untouched fields.
         updates["name"] = a["name"]
+    _norm_deliver, _norm_fd = _normalize_deliver_param(deliver), _normalize_deliver_param(a["failure_deliver"])
     if deliver is not None:
-        _norm_deliver = _normalize_deliver_param(deliver)
-        target_error = _validate_bot_chat_deliver(_norm_deliver) or unreachable_target_error(_norm_deliver)
+        target_error = _validate_bot_chat_deliver(_norm_deliver)
         if target_error:
             return target_error
         updates["deliver"] = _resolve_update_deliver(job, _norm_deliver)
@@ -958,13 +959,15 @@ def _update_core_fields(job: dict[str, Any], a: dict[str, Any], updates: dict[st
         # '' clears the override (failures fall back to deliver); non-empty values share
         # deliver's validation AND its update-path origin resolution (an origin-less job edited
         # from inside a cron run still resolves the running job's ephemeral origin).
-        _norm_fd = _normalize_deliver_param(a["failure_deliver"])
         if _norm_fd:
-            target_error = _validate_bot_chat_deliver(_norm_fd) or unreachable_target_error(_norm_fd)
+            target_error = _validate_bot_chat_deliver(_norm_fd)
             if target_error:
                 return target_error
-            _norm_fd = _resolve_update_deliver(job, _norm_fd)
-        updates["failure_deliver"] = _norm_fd
+        updates["failure_deliver"] = _resolve_update_deliver(job, _norm_fd) if _norm_fd else _norm_fd
+    # One call for both fields: they share its wait and lookups.
+    target_error = unreachable_target_error(_norm_deliver, _norm_fd, origin=job.get("origin"))
+    if target_error:
+        return target_error
     if a["catch_up"] is not None:
         updates["catch_up"] = a["catch_up"]
     if a["wrap_response"] is not None:

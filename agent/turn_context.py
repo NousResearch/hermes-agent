@@ -1188,7 +1188,7 @@ def _merge_gateway_notes(
         return plugin_user_context
     if isinstance(_gw_turn_content, list):
         from copy import deepcopy
-        from agent.session_persistence import refresh_persist_user_anchor
+        from session_rules.persist_anchor import refresh_persist_user_anchor
 
         turn_user_msg = messages[current_turn_user_idx]
         _stamp_typed_ask_once(agent, turn_user_msg)
@@ -1439,7 +1439,7 @@ def _append_multimodal_context(
         memory_context.stamp_recall_origin(turn_user_msg, ext_prefetch_cache)
     # A stamp means injected context landed on the parts (here or as gateway notes): backfill either way.
     from copy import deepcopy
-    from agent.session_persistence import refresh_persist_user_anchor
+    from session_rules.persist_anchor import refresh_persist_user_anchor
 
     previous_content = deepcopy(turn_user_msg.get("content"))
     appended = append_notes_to_multimodal_content(turn_user_msg.get("content"), _mm_ctx)
@@ -1674,7 +1674,7 @@ def build_turn_context(
     agent._persist_user_message_idx = current_turn_user_idx
     # Freeze the ask this row holds: the turn-end override must not overwrite a row a context engine
     # compacted in place over during this turn (its summary is the live context, #157402).
-    from agent.session_persistence import note_persist_user_anchor
+    from session_rules.persist_anchor import note_persist_user_anchor
     note_persist_user_anchor(agent, messages)
 
     agent._user_turn_count += 1

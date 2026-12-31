@@ -56,3 +56,15 @@ def merged_persist_user_anchor(agent, target: dict, source: dict, before: str) -
             refresh_persist_user_anchor(agent, target, before)
     else:
         adopt_persist_user_anchor(agent, target, source)
+
+
+def record_merged_spans(prev: dict, msg: dict, prev_content: str, new_content: str) -> None:
+    """Capture constituent identities before the merge changes either payload."""
+    from session_rules.turns import MERGED_TURN_SPANS
+    from session_rules.turn_spans import constituents
+    layout = (constituents(prev, prev_content) if prev_content else []) + (
+        constituents(msg, new_content) if new_content else [])
+    if any(u for u, _ in layout):
+        prev[MERGED_TURN_SPANS] = layout
+    else:
+        prev.pop(MERGED_TURN_SPANS, None)

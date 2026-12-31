@@ -3,10 +3,6 @@ with intrinsic ``_DB_PERSISTED_MARKER`` dedup, ephemeral-scaffolding filtering, 
 trajectory export."""
 import logging
 from contextlib import nullcontext
-from session_rules.persist_anchor import (
-    adopt_persist_user_anchor as adopt_persist_user_anchor, note_persist_user_anchor as note_persist_user_anchor,
-    owns_persist_user_row, refresh_persist_user_anchor as refresh_persist_user_anchor,
-)
 
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -14,6 +10,7 @@ from agent.compaction.context_compressor import (
     COMPRESSED_SUMMARY_METADATA_KEY, _DB_PERSISTED_MARKER, ContextCompressor,
     _strip_persistence_markers, drop_shadowed_checkpoints,
 )
+from session_rules.persist_anchor import owns_persist_user_row
 from session_rules.checkpoints import newest_checkpoint_carrier
 from session_rules.turns import user_originated_turn_view, sanitize_context
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static

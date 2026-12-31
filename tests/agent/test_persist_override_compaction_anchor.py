@@ -9,7 +9,8 @@ continuation history (#157402, #144581). The row is rewritten only while it stil
 import pytest
 
 from agent.message_metadata import MERGED_TURN_PREFIX
-from agent.session_persistence import SessionPersistenceMixin, note_persist_user_anchor
+from agent.session_persistence import SessionPersistenceMixin
+from session_rules.persist_anchor import note_persist_user_anchor
 from session_rules.turns import repair_message_sequence
 
 SUMMARY_HEAD = "<summary>\n\nUser: fix the flaky test"
@@ -329,7 +330,7 @@ def test_a_following_summary_stays_separate_and_survives_the_override():
 def test_an_equal_historical_row_cannot_refresh_or_adopt_ownership():
     from copy import deepcopy
 
-    from agent.session_persistence import adopt_persist_user_anchor, refresh_persist_user_anchor
+    from session_rules.persist_anchor import adopt_persist_user_anchor, refresh_persist_user_anchor
 
     for payload in ("ask", [{"type": "text", "text": "ask"}]):
         owner = {"role": "user", "content": deepcopy(payload)}

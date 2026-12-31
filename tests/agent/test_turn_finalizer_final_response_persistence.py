@@ -3,7 +3,8 @@ from typing import Any
 
 import pytest
 
-from agent.session_persistence import SessionPersistenceMixin, note_persist_user_anchor
+from agent.session_persistence import SessionPersistenceMixin
+from session_rules.persist_anchor import note_persist_user_anchor
 from agent.turn_finalizer import finalize_turn
 from tests.gateway.fixtures.storage_handles import storage_handle
 

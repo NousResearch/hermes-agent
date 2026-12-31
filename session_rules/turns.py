@@ -1687,14 +1687,8 @@ def _merge_consecutive_users(messages: list[dict], agent=None) -> tuple[list[dic
             merged_content = (
                 (prev_content + "\n\n" + new_content) if prev_content and new_content else (prev_content or new_content)
             )
-            # Which constituent text is whose, by uid (read before merge rewrites either dict).
-            from session_rules.turn_spans import constituents
-            layout = (constituents(prev, prev_content) if prev_content else []) + (
-                constituents(msg, new_content) if new_content else [])
-            if any(u for u, _ in layout):
-                prev[MERGED_TURN_SPANS] = layout
-            else:
-                prev.pop(MERGED_TURN_SPANS, None)
+            from session_rules.persist_anchor import record_merged_spans
+            record_merged_spans(prev, msg, prev_content, new_content)
             had_api_sidecar = "api_content" in prev
             # Read before the marker is popped below. An unpersisted turn folded in ends the claim:
             # the dict no longer stands for durable rows only.

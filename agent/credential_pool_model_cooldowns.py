@@ -292,8 +292,11 @@ class CredentialPoolModelCooldownMixin:
         for scoped in list(self._entries):
             if scoped.id != entry.id and not (failed_key and scoped.runtime_api_key == failed_key):
                 continue
-            cooldowns = merge_model_cooldowns(scoped.model_cooldowns, {model: until})
-            kinds = {**(scoped.model_cooldown_kinds or {}), model: kind}
+            # A late 429 must not relabel a longer bench it does not replace: the kind goes with the winning reset.
+            prior = {"model_cooldowns": scoped.model_cooldowns, "model_cooldown_kinds": scoped.model_cooldown_kinds}
+            latest = {"model_cooldowns": {model: until}, "model_cooldown_kinds": {model: kind}}
+            cooldowns = merge_model_cooldowns(scoped.model_cooldowns, latest["model_cooldowns"])
+            kinds = merge_model_cooldown_kinds(cooldowns, prior, latest)
             extra = scoped.extra if strike is None else {**scoped.extra, "transient_strikes": strike, "transient_at": now}
             self._adopt(scoped, persist=False, model_cooldowns=cooldowns, model_cooldown_kinds=kinds, extra=extra)
         self._persist()

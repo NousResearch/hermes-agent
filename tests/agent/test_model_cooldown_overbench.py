@@ -169,3 +169,59 @@ def test_writer_that_replaced_the_key_still_drops_the_old_bench(home, monkeypatc
     relogged = load_pool("anthropic")
     relogged.move_entry(relogged.entries()[0].id, 0)
     assert load_pool("anthropic").select(model=model) is not None
+
+
+def _twin_seats(home, **twin_fields):
+    """Two rows backed by one key; *twin_fields* preloads the second row's benches."""
+    seats = [{"id": name, "label": name, "auth_type": "api_key", "priority": priority, "source": "manual",
+              "access_token": "fake-shared-key"} for priority, name in enumerate(("seat", "twin"))]
+    seats[1].update(twin_fields)
+    (home / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {"anthropic": seats}}))
+
+
+def _refuse(pool, reason):
+    pool.mark_exhausted_and_rotate(
+        status_code=429 if reason == "rate_limit" else 400, api_key_hint="fake-shared-key", credential_id="seat",
+        failure_reason=reason, model="claude-sonnet-4-5", error_context={"message": reason})
+
+
+@pytest.mark.parametrize("order", [("model_entitlement", "rate_limit"), ("rate_limit", "model_entitlement")])
+def test_bench_kind_follows_the_expiry_that_wins(home, order):
+    """A 429 still in flight when the entitlement rejection lands keeps the year-long expiry, so it must
+    not relabel it a window: a model-less caller would then refuse the whole login for a year."""
+    _twin_seats(home)
+    from agent.credential_pool import load_pool
+    from agent.credential_pool_errors import COOLDOWN_KIND_ENTITLEMENT
+
+    pool = load_pool("anthropic")
+    for reason in order:
+        _refuse(pool, reason)
+
+    fresh = load_pool("anthropic")
+    assert [e.id for e in fresh.entries()] == ["seat", "twin"]
+    for entry in fresh.entries():
+        assert entry.model_cooldowns["claude-sonnet-4-5"] > time.time() + 300 * 86400
+        assert entry.model_cooldown_kinds["claude-sonnet-4-5"] == COOLDOWN_KIND_ENTITLEMENT
+    assert fresh.select() is not None
+    assert fresh.select(model="claude-sonnet-4-5") is None
+
+
+@pytest.mark.parametrize("stored_kind", [True, False], ids=["with-kind", "kindless-legacy-row"])
+def test_late_429_leaves_a_same_key_rows_longer_bench_labelled(home, stored_kind):
+    """Each row sharing the key decides for itself: the clean row takes the 429, the row already benched
+    for a year keeps reading as an entitlement, whether or not its kind was ever recorded."""
+    from agent.credential_pool_errors import COOLDOWN_KIND_ENTITLEMENT
+
+    until = time.time() + 365 * 86400
+    kinds = {"model_cooldown_kinds": {"claude-sonnet-4-5": COOLDOWN_KIND_ENTITLEMENT}} if stored_kind else {}
+    _twin_seats(home, model_cooldowns={"claude-sonnet-4-5": until}, **kinds)
+    from agent.credential_pool import load_pool
+    from agent.credential_pool_model_cooldowns import is_entitlement_bench
+
+    _refuse(load_pool("anthropic"), "rate_limit")
+
+    seat, twin = load_pool("anthropic").entries()
+    assert seat.model_cooldowns["claude-sonnet-4-5"] < until
+    assert not is_entitlement_bench(seat, "claude-sonnet-4-5", seat.model_cooldowns["claude-sonnet-4-5"], time.time())
+    assert twin.model_cooldowns["claude-sonnet-4-5"] == pytest.approx(until)
+    assert is_entitlement_bench(twin, "claude-sonnet-4-5", until, time.time())

@@ -150,6 +150,26 @@ def test_status_checks_do_not_count_on_a_chromium_pm_does_not_build(browser_stor
     assert feature.available is False
 
 
+def test_status_checks_do_not_count_on_repairing_a_damaged_chromium(browser_store, monkeypatch, capsys):
+    """PM still records the install after its executable is deleted, so a first-use install acquires nothing."""
+    import pm.client
+    from hermes_cli import doctor_tools, nous_subscription
+
+    _, _, publish = browser_store
+    monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "0")
+    monkeypatch.delenv("BROWSER_CDP_URL", raising=False)
+    monkeypatch.setattr(launcher, "running_in_docker", lambda: False)
+    monkeypatch.setattr("tools.browser_use_cli._find_cli", lambda: ["harness"])
+    monkeypatch.setattr(pm.client, "_request", lambda *args, **kwargs: pytest.fail("PM acquired Chromium"))
+    publish("chromium").unlink()
+
+    feature = nous_subscription._browser_feature({"cloud_provider": "local"}, True, False, False, False)
+    assert feature.available is False
+    doctor_tools._check_chromium(False)
+    assert "cannot start a local browser" in capsys.readouterr().out
+    assert launcher.chromium_ready()[0] is False
+
+
 def test_termux_ownership_policy_never_provisions(browser_store, monkeypatch):
     # Exercise the real environment policy, not an emulated Android binary.
     from hermes_cli import doctor_tools

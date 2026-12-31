@@ -96,7 +96,7 @@ _CLONE_ALL_DEFAULT_EXCLUDE_ROOT: frozenset[str] =  frozenset({
 # that inherits jobs.json runs every job twice (two gateways, same job ids, double spend,
 # duplicate deliveries) the moment its gateway starts. The empty dir is recreated below.
 _CLONE_ALL_HISTORY_EXCLUDE_ROOT: frozenset[str] = frozenset({
-    "projects.db", "projects.db-wal", "projects.db-shm", "projects.db-journal", "event_inbox.db", "event_inbox.db-wal", "event_inbox.db-shm",
+    "projects.db", "projects.db-wal", "projects.db-shm", "projects.db-journal", "event_inbox.db", "event_inbox.db-wal", "event_inbox.db-shm", "event_inbox.db-journal",
     "state.db", "state.db-wal", "state.db-shm", "sessions", "backups", "state-snapshots", "checkpoints", ".transferred-by",
     "cron", "webapp", "backend_migration", "backend_migration.json", "proxy_token",  # webapp/: its sign-in; backend_migration*: its migration; proxy_token: source proxy caller token
 })
@@ -239,7 +239,7 @@ _DEFAULT_EXPORT_EXCLUDE_ROOT = DEFAULT_EXPORT_EXCLUDE_ROOT = frozenset({
     "node",                 # legacy pre-split managed Node tree
     # Databases & runtime state
     "state.db", "state.db-shm", "state.db-wal",
-    "hermes_state.db", "event_inbox.db", "event_inbox.db-wal", "event_inbox.db-shm",
+    "hermes_state.db", "event_inbox.db", "event_inbox.db-wal", "event_inbox.db-shm", "event_inbox.db-journal",
     "response_store.db", "response_store.db-shm", "response_store.db-wal",
     "gateway.pid", "gateway_state.json", "processes.json",
     "auth.json",            # API keys, OAuth tokens, credential pools

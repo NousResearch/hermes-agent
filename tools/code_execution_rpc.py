@@ -8,6 +8,7 @@ files via ``env.execute()``.
 
 import base64
 import functools
+import itertools
 import json
 import logging
 import secrets
@@ -15,12 +16,15 @@ import shlex
 import socket
 import threading
 import time
+from collections.abc import Iterator
 
+from agent.daemon_pool import DaemonThreadPoolExecutor
 from agent.redaction.cut import CONTEXT_CHARS, hidden_head, hidden_strings
 from agent.session_worktrees import note_nested_tool_call
 from agent.thread_scoped_output import thread_scoped_silence
+from agent.tool_dispatch_helpers import classify_admission
 from tools.builtin.files.tracking import programmatic_file_read
-from tools.context import CallIds, outside_script_stop
+from tools.context import CallIds, outside_script_stop, propagate_context_to_thread
 from tools.registry import tool_error
 from tools.user_device.dispatch import routes_device
 
@@ -39,11 +43,27 @@ _ERROR_CHARS = 300
 _TERMINAL_BLOCKED_PARAMS = {"background", "pty", "notify", "notify_on_complete", "watch_patterns", "heartbeat", "persist_on_release"}
 
 
-def dispatch_sandbox_call(tool_name: str, tool_args: dict, task_id: str, **identity) -> str:
-    """Run one tool call a sandbox script made, then record it like the same call made directly."""
+def inner_call_ids(owner_tool_call_id: str | None) -> Iterator[str | None]:
+    """``<owner>#1``, ``<owner>#2``, ... for the calls one cell dispatches, so an observer can pair each
+    with its own result; ``None`` when the owning ``execute_code`` call has no id. A refused request
+    never reaches the dispatcher, so it takes no number."""
+    if not owner_tool_call_id:
+        return itertools.repeat(None)
+    return map(lambda n: f"{owner_tool_call_id}#{n}", itertools.count(1))
+
+
+def dispatch_sandbox_call(tool_name: str, tool_args: dict, task_id: str, *, tool_call_id: str | None = None,
+                          **identity) -> str:
+    """Run one tool call a sandbox script made, then record it like the same call made directly.
+
+    The agent loop runs every registry tool inside ``suppress_post_tool_call_hook()`` because it emits
+    ``execute_code``'s own post event, and that ContextVar is copied to the thread serving the script. A
+    script's call is a call of its own, so its post event is switched back on here."""
     # health: allow PLC0415 -- tools.calls triggers discovery of code_execution_tool, which imports this module.
     from tools import calls as tool_calls
 
+    if tool_call_id is not None:
+        identity["tool_call_id"] = tool_call_id
     # ``device`` sends a call to another machine (the user's computer, a saved SSH machine). The
     # model picks that in a tool call of its own; a script's calls stay on the agent's own backend,
     # where the script runs next to whatever else can read its RPC token, and the stubs never send
@@ -59,16 +79,18 @@ def dispatch_sandbox_call(tool_name: str, tool_args: dict, task_id: str, **ident
         # Plugins that watch tool calls saw this attempt while it was still dispatched; they still do.
         tool_calls.notify_refused_call(tool_name, tool_args, result, CallIds(task_id=task_id, **identity))
         return result
-    with programmatic_file_read():
+    with programmatic_file_read(), tool_calls.suppress_post_tool_call_hook(False):
         result = tool_calls.handle_function_call(tool_name, tool_args, task_id=task_id, **identity)
     note_nested_tool_call(tool_name, tool_args, task_id, result)
     return result
 
 
-def _default_dispatch(task_id, session_id=None, turn_id=None, conversation_id=None):
+def _default_dispatch(task_id, session_id=None, turn_id=None, conversation_id=None, owner_tool_call_id=None):
+    call_ids = inner_call_ids(owner_tool_call_id)  # one dispatcher per cell, so numbering starts over with it
+
     def dispatch(tool_name, tool_args):
-        return dispatch_sandbox_call(tool_name, tool_args, task_id, session_id=session_id,
-                                     turn_id=turn_id, conversation_id=conversation_id)
+        return dispatch_sandbox_call(tool_name, tool_args, task_id, session_id=session_id, turn_id=turn_id,
+                                     conversation_id=conversation_id, tool_call_id=next(call_ids))
     return dispatch
 
 
@@ -134,17 +156,29 @@ class RpcLog(list):
     """Dispatch receipts only. Keep the first over-budget refusal separately per cell."""
 
     limit_error: dict[str, str] | None = None
-    in_flight: str | None = None  # dispatched, not yet answered: its effects may already exist
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.dispatched: list[str] = []  # not yet answered (parallel() has several): effects may already exist
+
+    @property
+    def in_flight(self) -> str | None:
+        return ", ".join(tuple(self.dispatched)) or None
 
 
 def _handle_rpc_request(request: dict, *, allowed_tools: frozenset, tool_call_counter: list,
                         max_tool_calls: int, dispatch, tool_call_log: list, call_start: float,
-                        where: str) -> str:
+                        where: str, stop_event: threading.Event | None = None) -> str:
     """Enforce allow-list + budget, then dispatch one authenticated request. Only a dispatched
     call consumes budget and is logged; refusals made here are free, one made by the dispatch
     counts as a failed call."""
     tool_name = request.get("tool", "")
     tool_args = request.get("args", {})
+    if tool_name == PARALLEL_RPC and isinstance(tool_args, dict):
+        return _handle_rpc_batch(tool_args.get("calls"), allowed_tools=allowed_tools,
+                                 tool_call_counter=tool_call_counter, max_tool_calls=max_tool_calls,
+                                 dispatch=dispatch, tool_call_log=tool_call_log,
+                                 call_start=call_start, where=where, stop_event=stop_event)
     if tool_name not in allowed_tools:
         return tool_error(f"Tool '{tool_name}' is not available in execute_code. "
                           f"Available: {', '.join(sorted(allowed_tools))}")
@@ -159,7 +193,7 @@ def _handle_rpc_request(request: dict, *, allowed_tools: frozenset, tool_call_co
             tool_args.pop(param, None)
     # Silence handler status prints so they don't leak into the CLI spinner.
     if isinstance(tool_call_log, RpcLog):
-        tool_call_log.in_flight = tool_name
+        tool_call_log.dispatched.append(tool_name)
     try:
         with thread_scoped_silence():
             result = dispatch(tool_name, tool_args)
@@ -173,8 +207,72 @@ def _handle_rpc_request(request: dict, *, allowed_tools: frozenset, tool_call_co
         entry["error"] = error
     tool_call_log.append(entry)
     if isinstance(tool_call_log, RpcLog):
-        tool_call_log.in_flight = None  # after counting: a racing reader may see both, never neither
+        tool_call_log.dispatched.remove(tool_name)  # after counting: a racing reader may see both, never neither
     return result
+
+
+# Sentinel tool name for hermes_tools.parallel(): one request carrying a list of calls.
+PARALLEL_RPC = "_parallel"
+
+
+def _handle_rpc_batch(calls, *, allowed_tools: frozenset, tool_call_counter: list,
+                      max_tool_calls: int, dispatch, tool_call_log: list, call_start: float,
+                      where: str, stop_event: threading.Event | None = None) -> str:
+    """Run a ``parallel()`` batch; returns a JSON list of per-call results in call order.
+
+    Consecutive read-only calls (the agent loop's own parallel-safe readers, admitted by
+    ``classify_admission``) run concurrently; every other call is a barrier that runs alone,
+    in order, so writes and terminal commands keep sequential semantics. Each call goes
+    through ``_handle_rpc_request`` (allow-list, budget, silence, log), and a concurrent run
+    dispatches only as many calls as the budget has room for. Once the cell has ended
+    (``stop_event`` set: timeout, interrupt), queued calls are refused instead of started, so
+    a write behind a slow read never lands after the caller reported the cell over. Inspired by
+    Perplexity Agent API Code Mode, where one program fans tool calls out with ``Promise.all``."""
+    # health: allow PLC0415 -- tool discovery imports this module; the tool executor loads with the first turn
+    from agent.tool_executor import _MAX_TOOL_WORKERS
+
+    if not isinstance(calls, list) or not calls:
+        return tool_error("parallel() takes a non-empty list of (tool_name, args) pairs.")
+    requests = [c if isinstance(c, dict) else {} for c in calls]
+    batch: list[tuple[str, dict]] = [
+        (str(r.get("tool", "")), args if isinstance(args := r.get("args"), dict) else {}) for r in requests]
+    results: list = [None] * len(batch)
+    run: list[int] = []
+
+    def one(i: int, counter: list) -> str:
+        tool, args = batch[i]
+        if tool == PARALLEL_RPC:
+            return tool_error("parallel() calls cannot be nested.")
+        if stop_event is not None and stop_event.is_set():
+            return tool_error("execute_code cell ended before this parallel() call started.")
+        return _handle_rpc_request({"tool": tool, "args": args}, allowed_tools=allowed_tools, tool_call_counter=counter,
+                                   max_tool_calls=max_tool_calls, dispatch=dispatch,
+                                   tool_call_log=tool_call_log, call_start=call_start, where=where)
+
+    def flush() -> None:
+        if len(run) == 1:
+            results[run[0]] = one(run[0], tool_call_counter)
+        elif run:
+            start = tool_call_counter[0]
+            room = max(0, max_tool_calls - start)
+            # Per-call counters: the first `room` calls may dispatch, the rest refuse on budget.
+            counters = {i: [start if k < room else max_tool_calls] for k, i in enumerate(run)}
+            with DaemonThreadPoolExecutor(max_workers=min(len(run), _MAX_TOOL_WORKERS)) as pool:
+                futures = {i: pool.submit(propagate_context_to_thread(one), i, counters[i]) for i in run}
+                for i, future in futures.items():
+                    results[i] = future.result()
+            tool_call_counter[0] += sum(counters[i][0] - start for i in run[:room])
+        run.clear()
+
+    for i, (tool, args) in enumerate(batch):
+        admission = classify_admission(tool, args, None) if tool in allowed_tools else None
+        if admission is not None and admission.barrier is None and not admission.is_writer:
+            run.append(i)
+            continue
+        flush()
+        results[i] = one(i, tool_call_counter)
+    flush()
+    return json.dumps(results)
 
 
 def _result_error(result):
@@ -266,7 +364,7 @@ def _rpc_server_loop(server_sock: socket.socket, task_id: str, tool_call_log: li
                     resp = _handle_rpc_request(
                         request, allowed_tools=allowed_tools, tool_call_counter=tool_call_counter,
                         max_tool_calls=max_tool_calls, dispatch=dispatch, tool_call_log=tool_call_log,
-                        call_start=call_start, where="sandbox",
+                        call_start=call_start, where="sandbox", stop_event=stop_event,
                     ) if _rpc_token_ok(request, rpc_token) else tool_error("Unauthorized RPC request")
                 # Tool results may contain surrogateescaped filesystem text.
                 # JSON can represent lone surrogates as ``\\uXXXX`` escapes;
@@ -309,12 +407,13 @@ def _send_reply(env, path: str, tool_result: str) -> str:
 
 def _rpc_poll_loop(env, rpc_dir: str, task_id: str, tool_call_log: list, tool_call_counter: list,
                    max_tool_calls: int, allowed_tools: frozenset, stop_event: threading.Event,
-                   rpc_token: str, session_id=None, turn_id=None, conversation_id=None):
+                   rpc_token: str, session_id=None, turn_id=None, conversation_id=None,
+                   owner_tool_call_id=None):
     """Poll the remote filesystem for request files and answer them. Background thread; each
     ``env.execute()`` is an independent process, so this is safe alongside the script-execution
     thread. Malformed or unauthorized requests are removed without a response. A stop of the script reaches
     the dispatched calls only: an interrupted bridge command would lose a reply or leave its request to run again."""
-    dispatch = _default_dispatch(task_id, session_id, turn_id, conversation_id)
+    dispatch = _default_dispatch(task_id, session_id, turn_id, conversation_id, owner_tool_call_id)
     run = functools.partial(outside_script_stop, env.execute)
     poll_interval = 0.1
     quoted_rpc_dir = shlex.quote(rpc_dir)
@@ -355,7 +454,7 @@ def _rpc_poll_loop(env, rpc_dir: str, task_id: str, tool_call_log: list, tool_ca
                 tool_result = _handle_rpc_request(
                     request, allowed_tools=allowed_tools, tool_call_counter=tool_call_counter,
                     max_tool_calls=max_tool_calls, dispatch=dispatch, tool_call_log=tool_call_log,
-                    call_start=call_start, where="remote sandbox",
+                    call_start=call_start, where="remote sandbox", stop_event=stop_event,
                 )
                 # Atomic (tmp + rename) and owner-only; results carry tool output
                 # on a shared-host backend.

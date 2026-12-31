@@ -368,7 +368,11 @@ def _classify_batch_admission(tool_call, execution_cwd: Optional[Path], *, agent
     if not isinstance(function_args, dict):
         logging.debug("Non-dict args for %s (%s) — treating as sequential barrier", tool_name, type(function_args).__name__)
         return BatchAdmission(tool_name, barrier=SERIAL_UNPARSEABLE_ARGS)
+    return classify_admission(tool_name, function_args, execution_cwd, agent=agent)
 
+
+def classify_admission(tool_name: str, function_args: dict, execution_cwd: Optional[Path], *, agent=None) -> BatchAdmission:
+    """``_classify_batch_admission`` on decoded arguments (also execute_code's ``parallel()``)."""
     name, args = _peel_bridge_call(tool_name, function_args)
     # A registry name's parallel safety does not transfer to a context engine or memory
     # provider that serves the name on this agent (the same route both executors run).

@@ -550,12 +550,20 @@ def propagate_context_to_thread(target: Callable) -> Callable:
     except Exception:
         logger.debug("Could not capture parent approval/sudo callbacks", exc_info=True)
 
+    entered = threading.Lock()
+
     def _runner(*args, **kwargs):
         def _inner():
             with _installed_thread_state(whitelist, prompts):
                 return target(*args, **kwargs)
 
-        return ctx.run(_inner)
+        # One thread at a time may be inside a Context; a concurrent call runs in a snapshot of it.
+        if not entered.acquire(blocking=False):
+            return ctx.copy().run(_inner)
+        try:
+            return ctx.run(_inner)
+        finally:
+            entered.release()
 
     return _runner
 

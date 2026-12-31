@@ -19,7 +19,7 @@ from hermes_constants import display_hermes_home
 from persistence.conversation.messages import (
     CONTENT_REFUSED_DISPLAY_KIND, CONTENT_REFUSED_METADATA_KEY, CONTENT_REFUSED_NOTICE,
 )
-from session_rules.turns import FAILED_TURN_DISPLAY_KIND, PARTIAL_FAILED_TURN_NOTICE
+from session_rules.turns import FAILED_TURN_DISPLAY_KIND, PARTIAL_FAILED_TURN_NOTICE, PRE_LLM_BLOCK_EXIT_REASON
 
 # Failure codes minted by loop sites that are not provider verdicts (see module docstring).
 SITE_FAILURE_CODES = frozenset({
@@ -287,6 +287,9 @@ def without_stream_notices(text: str) -> str:
 
 def is_goal_evidence_turn(result: Any) -> bool:
     """Whether the turn's reply is an answer the ``/goal`` and ``/loop --until`` judges may grade."""
+    # A veto completes the turn with a policy notice, not an answer from the model.
+    if isinstance(result, dict) and result.get("turn_exit_reason") == PRE_LLM_BLOCK_EXIT_REASON:
+        return False
     return classify_turn_outcome(result) in ("complete", "budget_handoff")
 
 

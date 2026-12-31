@@ -27,6 +27,7 @@ from agent.turn_api_content_backfill import backfill_committed_api_content as _b
 from agent.turn_api_content_backfill import restamp_turn_row as _restamp_turn_row
 from agent.memory_provider import is_trivial_prompt
 from session_rules.turns import (
+    PRE_LLM_BLOCK_EXIT_REASON as PRE_LLM_BLOCK_EXIT_REASON,
     PRE_LLM_BLOCK_WITHHELD_PROMPT, VOICE_ASIDE_DISPLAY_METADATA_KEY, flatten_message_text, message_uid_or_none,
     stamp_message_uid,
 )
@@ -1026,11 +1027,6 @@ def _ensure_session_row(agent: Any, pending_cli_message: Any) -> None:
         agent, agent._ensure_db_session,
         "Turn-start session row creation failed for session=%s", pending_cli_message,
     )
-
-
-# ``turn_exit_reason`` of a turn a ``pre_llm_call`` hook vetoed before any inference request, and
-# the stored ``content`` of the vetoed user row (what the user typed is display-only metadata).
-PRE_LLM_BLOCK_EXIT_REASON = "blocked_by_plugin_pre_llm_call"
 
 
 def _withhold_blocked_prompt(agent: Any, turn_user_msg: dict[str, Any], typed: Any) -> None:

@@ -11,6 +11,7 @@
  * removes the host entirely so nothing can stick over the page.
  */
 
+import { spotsKit } from '../preview-act/spots'
 import { visibilityKit } from '../preview-act/visibility'
 import type { VisibilityKit } from '../preview-act/visibility'
 import { secretKit } from '../preview-secret'
@@ -121,7 +122,7 @@ export interface AnnotateInPage {
 export function annotateInPage(doc: Document): AnnotateInPage {
   const secrets = secretKit()
 
-  const visibility = visibilityKit(doc, doc.defaultView, secrets)
+  const visibility = visibilityKit(doc, doc.defaultView, secrets, spotsKit)
 
   return annotateInPageCore(doc, secrets, visibility, coverKit(doc, doc.defaultView, secrets, visibility))
 }
@@ -1330,7 +1331,7 @@ function annotateInPageCore(
 /** Source for `executeJavaScript` — the guest page has no module graph. */
 export function annotateInPageSource(): string {
   return `(function (secrets) {
-  var visibility = (${visibilityKit.toString()})(document, window, secrets);
+  var visibility = (${visibilityKit.toString()})(document, window, secrets, ${spotsKit.toString()});
   var cover = (${coverKit.toString()})(document, window, secrets, visibility);
   return (${annotateInPageCore.toString()})(document, secrets, visibility, cover);
 })((${secretKit.toString()})())`

@@ -122,15 +122,16 @@ def _executable_lines(text: str, tree: ast.Module) -> list[str]:
     return _physical_lines("".join("".join(row) for row in rows))
 
 
-_SUPPRESSION = r"#\s*(?:(?:type|pyright|ty):\s*ignore|noqa)\b"
+# Each rule's own directive, naming no code.
+_BLANKET = {"PGH003": r"#\s*(?:type|pyright|ty):\s*ignore\b(?!\[)", "PGH004": r"#\s*(?:(?:ruff|flake8):\s*)?noqa\b(?!:)"}
 
 
-def _suppresses(fm: FileMeasure, line: int) -> bool:
-    """Whether the comment on ``line`` is a suppression, not prose that mentions one (ruff reports both):
-    it opens with the directive, or, after code, holds it as a ``#`` part of its own."""
+def _suppresses(fm: FileMeasure, code: str, line: int) -> bool:
+    """Whether the comment on ``line`` is the blanket suppression ``code`` is about, not prose that mentions
+    one (ruff reports both): it opens with the directive, or, after code, holds it as a ``#`` part of its own."""
     comment = fm.comments.get(line, "")
-    return bool(re.match(_SUPPRESSION, comment, re.IGNORECASE)
-                or fm.code_line(line) and re.search(_SUPPRESSION + r"\s*(?:#|$)", comment, re.IGNORECASE))
+    return bool(re.match(_BLANKET[code], comment, re.IGNORECASE)
+                or fm.code_line(line) and re.search(_BLANKET[code] + r"\s*(?:#|$)", comment, re.IGNORECASE))
 
 
 _OTHER_ENCODING = re.compile(r"coding[:=]\s*(?!utf-?8)", re.IGNORECASE)
@@ -219,7 +220,7 @@ class Measurer:
         else:
             _own_complexity(fm, ruff_file.cc_by_line)
             for code, row in ruff_file.hits:
-                if code in ("PGH003", "PGH004") and not _suppresses(fm, row):
+                if code in _BLANKET and not _suppresses(fm, code, row):
                     continue
                 if code in RULES_BY_ID and applies(RULES_BY_ID[code], fm.path):
                     fm.add_hit(code, scopes.scope(row), row)

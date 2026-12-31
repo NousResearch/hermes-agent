@@ -59,8 +59,15 @@ CLI `show --json` and `kanban_show` expose the persisted contract.
 The shared `complete_task` boundary covers worker tools, CLI, review approval and
 dashboard completion. It reads classic branch protection and active ruleset
 required contexts, paginates exact-head check runs and legacy statuses, then
-re-reads the PR head/base. Optional failed/skipped telemetry does not veto accepted
-required checks. Missing, pending, failed, cancelled, timed-out, stale, skipped or
+re-reads the PR head/base. When a required check ran more than once on that head
+(a rerun, or a workflow re-triggered under `cancel-in-progress`), only the newest
+run of the same workflow and trigger counts, so a cancelled earlier attempt never
+vetoes its green rerun and a queued rerun keeps the card pending. Checks with the
+same name from different workflows must all pass, and when `gh` cannot read which
+workflow a run belongs to (Actions read access), every run counts. A required gate job that failed only
+because its run was cancelled (its check suite concluded `cancelled`) also reads
+as pending until the replacement run reports. Optional failed/skipped telemetry does not
+veto accepted required checks. Missing, pending, failed, cancelled, timed-out, stale, skipped or
 neutral **required** evidence cannot complete the card. Neither can zero-run
 acceptance, unreadable policy or GitHub API failures. A repository without required
 checks needs a local-only contract. `gh` must be authenticated with read access to
@@ -132,8 +139,8 @@ They also coexist inside one run. A kanban task executes in an isolated managed 
 - **Link** — `task_links` row recording a parent → child dependency. The dispatcher promotes `todo → ready` when all parents are `done`. Adding a link to a running child is rejected because it cannot gate work already claimed; the one exception is an active worker linking its own card, with dispatcher-provided run ownership, immediately before a dependency-block handoff.
 - **Comment** — the inter-agent protocol. Agents and humans append comments; when a worker is (re-)spawned it reads the full comment thread as part of its context.
 - **Workspace** — the directory a worker operates in. Three kinds:
-  - `scratch` (default) — fresh tmp dir under `~/.hermes/kanban/workspaces/<id>/` (or `~/.hermes/kanban/boards/<slug>/workspaces/<id>/` on non-default boards). **Deleted when the task completes** — scratch is ephemeral by design. Files explicitly declared through `kanban_complete(artifacts=[...])` or `kanban_request_review(artifacts=[...])` are copied into durable per-task attachment storage before cleanup (a review handoff stages them at handoff time, since the reviewer's later completion is what deletes the scratch workspace); existing deliverable paths in legacy completion summaries receive the same treatment. Other scratch files are removed. A missing declared scratch artifact keeps the task in-flight so the worker can correct the path and retry. Use `worktree:` or `dir:<path>` when the whole workspace should remain available. The first time a scratch workspace is created on an install, the dispatcher logs a warning and emits a `tip_scratch_workspace` event on the task (visible via `hermes kanban show <id>`).
-  - `dir:<path>` — an existing shared directory (Obsidian vault, mail ops dir, per-account folder). **Must be an absolute path.** Relative paths like `dir:../tenants/foo/` are rejected at dispatch because they'd resolve against whatever CWD the dispatcher happens to be in, which is ambiguous and a confused-deputy escape vector. The path is otherwise trusted — it's your box, your filesystem, the worker runs with your uid. That trust is about which path is used: the dispatcher's worker launcher does not import Python files from the workspace, so a file such as `inspect.py` or a Hermes checkout in the workspace cannot replace the installed Hermes or the standard library for the launcher. This is the trusted-local-user threat model; kanban is single-host by design. **Preserved on completion.**
+  - `scratch` (default) — fresh tmp dir under `~/.hermes/kanban/workspaces/<id>/` (or `~/.hermes/kanban/boards/<slug>/workspaces/<id>/` on non-default boards). **Deleted when the task completes** — scratch is ephemeral by design. Files explicitly declared through `kanban_complete(artifacts=[...])` or `kanban_request_review(artifacts=[...])` are copied into durable per-task attachment storage before cleanup (a review handoff stages them at handoff time, since the reviewer's later completion is what deletes the scratch workspace); existing deliverable paths in legacy completion summaries receive the same treatment. Other scratch files are removed. A relative path in `artifacts` is read from the task's workspace, for every workspace kind; one that leads outside the workspace is refused. If the worker's terminal is in a subfolder of the workspace, a file that exists only there is used; if the subfolder and the workspace root hold different files of that name, the handoff is refused and names both, so the worker can give the full path. A missing declared scratch artifact keeps the task in-flight so the worker can correct the path and retry. In a `dir:` or `worktree` workspace the task still completes, and the completion message names the files that were not found (`hermes kanban show <id>` lists them as `missing_artifacts`). Use `worktree:` or `dir:<path>` when the whole workspace should remain available. The first time a scratch workspace is created on an install, the dispatcher logs a warning and emits a `tip_scratch_workspace` event on the task (visible via `hermes kanban show <id>`).
+  - `dir:<path>` — an existing shared directory (Obsidian vault, mail ops dir, per-account folder). **Must be an absolute path.** Relative paths like `dir:../tenants/foo/` are rejected at dispatch because they'd resolve against whatever CWD the dispatcher happens to be in, which is ambiguous and a confused-deputy escape vector. The path is otherwise trusted — it's your box, your filesystem, the worker runs with your uid. That trust is about which path is used: the dispatcher's worker launcher does not import Python files from the workspace, so a file such as `inspect.py` or a Hermes checkout in the workspace cannot replace the installed Hermes or the standard library for the launcher. This is the trusted-local-user threat model; kanban is single-host by design. **Preserved on completion.** **One card at a time per directory:** while a card is running in a directory, other cards for the same directory stay in `ready` (or `review`) and start once its worker has exited (a worker that hangs after finishing is ended after about two minutes). `hermes kanban show <id>` names the card it is waiting for (`claim_rejected`, `workspace_busy`). Cards in different directories, and `scratch` or `worktree` cards, still run in parallel. The check covers one board and exact directories, not a directory inside another one.
   - `worktree` — a git worktree under `.worktrees/<id>/` for coding tasks. Use `worktree:<path>` to pin the exact target path. Worker-side `git worktree add` creates it, using `--branch` when provided. **Preserved on completion.**
 - **Dispatcher** — a long-lived loop that, every N seconds (default 60): reclaims stale claims, reclaims crashed workers (PID gone but TTL not yet expired), reaps workers that outlived their finished run (a worker still alive after its own `kanban_complete`/`kanban_block` is terminated once its run has been closed for two minutes, leaving it time to finish its final turn — matched by PID *and* spawn-time fingerprint, so a recycled PID is never signalled; recorded as a `terminal_worker_reaped` event), promotes ready tasks, atomically claims, spawns assigned agents. Runs **inside the gateway** by default (`kanban.dispatch_in_gateway: true`). One dispatcher sweeps all boards per tick; workers are spawned with `HERMES_KANBAN_BOARD` pinned so they can't see other boards. After `kanban.failure_limit` consecutive spawn failures on the same task (default: 2) the dispatcher auto-blocks it with the last error as the reason — prevents thrashing on tasks whose agent doesn't exist, workspace can't mount, etc.
 - **Tenant** — optional string namespace *within* a board. One specialist fleet can serve multiple businesses (`--tenant business-a`) with data isolation by workspace path and memory key prefix. Tenants are a soft filter; boards are the hard isolation boundary.
@@ -443,12 +450,22 @@ what put it there. A subsequent *re-block for the same reason* did: after a task
 is blocked → unblocked → re-blocked for the same cause `BLOCK_RECURRENCE_LIMIT`
 times (default `2`), the unblock-loop breaker stops sending it back to `blocked`
 — where a cron would just keep unblocking it — and routes it to `triage` for
-orchestration attention. This is a deterministic DB guard, not an LLM judgment call, and
+a person. This is a deterministic DB guard, not an LLM judgment call, and
 a task's body text cannot opt out of it: the recurrence counter deliberately
 survives each unblock (it resets only on a successful `complete`). To keep an
 unblocked task in the work pool, resolve *why it keeps re-blocking* (unfinished
 parent, missing input, unmet capability) before unblocking, or raise
 `BLOCK_RECURRENCE_LIMIT` if the loop is expected.
+
+A card parked this way is **held**: automatic decomposition, `specify --all`,
+`decompose --all`, moving several selected cards on the board, scheduled jobs (with
+their scripts) and the `kanban_unblock` tool leave it alone and make no model call
+for it. A person releases it by naming that one card:
+`hermes kanban unblock <id>` sends it back to work as it is, `specify <id>` or
+`decompose <id>` rewrites it first, and the board's **Specify**, **Decompose** and
+**→ ready** buttons do the same. Editing or commenting does not release it. After
+`unblock` or **→ ready**, the same block holds the card again at once; a rewrite
+gives it a fresh block count.
 :::
 
 ## Enabling tools for a chat agent [#enabling-tools-for-a-chat-profile]
@@ -471,7 +488,10 @@ prompt cache. `agent.disabled_toolsets` remains authoritative. Legacy top-level
 `toolsets: [kanban]` is honoured as a fallback only when no platform selection was
 saved; `all` alone is not a Kanban opt-in.
 
-Dispatcher-owned workers receive their task lifecycle tools automatically.
+Dispatcher-owned workers receive their task lifecycle tools automatically, also when the
+profile lists `kanban` under `agent.disabled_toolsets`: that entry removes the tools from its
+chats, not from a card's worker. Other entries, such as `terminal`, stay
+off in the worker.
 `delegate_task` children do not gain permission to mutate the board.
 
 ## How workers interact with the board
@@ -724,6 +744,11 @@ For the occasional quality-sensitive card, pin just that task back to a stronger
 
 ### Lifecycle plugin hooks
 
+:::caution[Legacy native API]
+`ctx.register_hook` is deprecated for Python plugins. Use `@plugin.on(kanban.task.blocked)` and the other [kanban hook targets](../../developer-guide/plugins/sdk/hooks.md); start with the [Python SDK guide](../../developer-guide/plugins/sdk-guide.md). `services.tools.call` needs a running tool, so the SDK does not cover the `ctx.dispatch_tool` call in this example yet: [ask for a seam](../../developer-guide/plugins/sdk-guide.md#outside-the-current-sdk) if you need it.
+Starting January 31, 2027, plugin catalog CI rejects Python plugins that still use it. [Migrate now](../../developer-guide/plugins/sdk-guide.md#migrate-a-native-plugin).
+:::
+
 Board transitions fire [plugin hooks](./hooks.md#plugin-hooks): `kanban_task_claimed`, `kanban_task_completed`, and `kanban_task_blocked`, each carrying `task_id` and `profile_name`. Hooks fire **after** the board DB change commits, so callbacks always see durable state. Note the process split: `kanban_task_claimed` fires in the **dispatcher** process, while `kanban_task_completed`/`kanban_task_blocked` fire in the **worker** process — register the hook in the dispatcher agent to observe every transition centrally.
 
 ```python
@@ -822,6 +847,11 @@ Visually the target is the familiar Linear / Fusion layout: dark theme, column h
 The kanban board has two ways to handle a task you drop into the Triage column:
 
 **Auto (default)** — `kanban.auto_decompose: true`. The gateway-embedded dispatcher runs the **decomposer** on each tick, capped by `kanban.auto_decompose_per_tick` (default 3 tasks per tick) so a bulk-load of triage tasks doesn't burst-spend the auxiliary LLM. The decomposer uses the built-in decomposition prompt plus the `auxiliary.kanban_decomposer` model path, reads your installed agents + their descriptions, and asks the LLM to produce a JSON task graph: which tasks to spawn, who they go to, and which depend on which. The original triage task becomes the parent of every leaf in the graph, so it stays alive until the whole graph completes - and then promotes back to `ready` so its assignee (`kanban.orchestrator_profile`, else the assignee the task already had, else the active default agent) can judge completion and add more tasks if the work isn't done. This is the "drop a one-liner, walk away" flow.
+
+If automatic decomposition fails (the model is unreachable, or its reply is unusable), the card stays in Triage
+and the dispatcher waits before trying it again: 5 minutes, doubling up to one hour, even across a gateway
+restart. Each failure is recorded on the card as an `auto_decompose_failed` event. Editing the card makes the
+next tick try it again, and **⚗ Decompose** or `hermes kanban decompose <id>` runs it straight away.
 
 A completed built-in fan-out is recorded atomically with its child graph. Moving
 that root back to Triage does not create another graph; ordinary prerequisite
@@ -1115,7 +1145,7 @@ The resulting graph is committed atomically: dispatchers and dashboard readers s
 
 ## `/kanban` slash command [#kanban-slash-command]
 
-Every `hermes kanban <action>` verb is also reachable as `/kanban <action>` — from inside an interactive `hermes chat` session **and** from any gateway platform (Telegram, Discord, Slack, WhatsApp, Signal, Matrix, Mattermost, email, SMS). Both surfaces call the exact same `hermes_cli.kanban.run_slash()` entry point that reuses the `hermes kanban` argparse tree, so the argument surface, flags, and output format are identical across CLI, `/kanban`, and `hermes kanban`. You don't have to leave the chat to drive the board.
+Every `hermes kanban <action>` verb is also reachable as `/kanban <action>` — from inside an interactive `hermes chat` session **and** from any gateway platform (Telegram, Discord, Slack, WhatsApp, Signal, Matrix, Mattermost, email, SMS). Both surfaces call the exact same `hermes_cli.kanban.run_slash()` entry point that reuses the `hermes kanban` argparse tree, so the argument surface, flags, and output format are identical across CLI, `/kanban`, and `hermes kanban`. The one exception: on a platform with an admin list, a non-admin who holds `kanban` does not get the forms that use files or processes on the machine running Hermes, `dispatch` among them, and cannot have files attached (see [Admins vs Regular Users](../messaging/index.md#admins-vs-regular-users)). You don't have to leave the chat to drive the board.
 
 ```
 /kanban list

@@ -39,7 +39,8 @@ vi.mock('@/components/pane-shell/tree/store', async () => {
     $hiddenTreePanes: atom(new Set()),
     $layoutTree: atom(null),
     $narrowViewport: atom(false),
-    $paneVisible: () => atom(false)
+    $paneVisible: () => atom(false),
+    $userPlacedPanes: atom(new Set())
   }
 })
 vi.mock('@/contrib/events', () => ({ onGatewayEvent: vi.fn() }))
@@ -67,7 +68,9 @@ vi.mock('@/store/session', async () => {
     $unlistedSessionOwnerRows: atom([]),
     $unreadFinishedSessionIds: atom([]),
     getSessionOwnerHints: () => [],
+    knownSessionOwner: () => undefined,
     lineageAliases: (storedId: string) => [storedId],
+    ownerLookupSessionRows: () => [],
     rememberedSessionProfile: (_sessions: unknown, _sessionId: null | string, activeProfile: null | string) =>
       (activeProfile ?? '').trim() || 'default',
     requestSessionResume: vi.fn(),
@@ -86,6 +89,7 @@ vi.mock('@/store/session-states', async () => {
     $draftSessionIds: atom([]),
     $focusedRuntimeId: atom(null),
     $focusedSessionState: atom(null),
+    $runtimeStatus: atom({}),
     $sessionTiles: atom([]),
     $sessionStates: atom({}),
     $stalledSessionIds: atom([]),
@@ -114,6 +118,7 @@ vi.mock('@/store/profile', async () => {
     $newChatConnectionId: atom(null),
     $newChatProfile: atom(null),
     $newChatRoute: atom(null),
+    $profilesByConnection: atom(new Map()),
     $gatewaySwapTarget: atom(null),
     $hydrationSyncProfile: atom(null),
     $profiles: profiles,

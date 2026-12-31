@@ -10,7 +10,7 @@ from agent import audio_eviction_policy, image_replay, media_input, native_video
 from agent.audio_eviction_policy import retire_outbound_audio
 from agent.image_replay import replay_newest_clips, replay_recent_images
 from agent.media_input import MediaDigests, audio_payload_digest, frames_digest
-from agent.compaction.usage_anchor import capture_usage_anchor, set_usage_anchor
+from agent.compaction.context_accounting import capture_usage_anchor, set_usage_anchor
 from session_rules.turns import _durable_content
 from tests.agent.test_image_replay import _PNG, _live_turn
 from tests.agent.test_session_reset_fix import _make_minimal_agent

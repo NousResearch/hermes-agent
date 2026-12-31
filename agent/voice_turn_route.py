@@ -26,7 +26,9 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
+from agent.quoted_memory_block import relabel_imitated_memory_block
 from agent.route_verdicts import ROUTE_VERDICT_FIELDS
+from agent.turn_surface_tools import request_tools
 from session_rules.turns import VOICE_ASIDE_DISPLAY_METADATA_KEY
 
 logger = logging.getLogger(__name__)
@@ -39,6 +41,7 @@ TASK = "voice_chat"
 _EXTRA_FIELDS = (
     "_fallback_activated", "_fallback_index", "_provider_fallback_active", "_provider_fallback_route",
     "_rate_limit_backoff_count", "_credential_pool", "_credential_pool_entry_id", "_config_context_length",
+    "_fallback_reasoning",
     *ROUTE_VERDICT_FIELDS,
 )
 
@@ -166,14 +169,15 @@ def framed_steer_text(parts: Any) -> str:
 
 def spoken_steer_row(agent: Any, steer_text: str) -> dict[str, Any]:
     """The mid-turn steer row for the text the steer buffer just handed over (``_drain_pending_steer``):
-    spoken parts are framed in ``api_content``; the row is flagged a voice aside when all of it was spoken."""
+    spoken parts are framed, and an imitated memory block marked as quoted, in ``api_content``; the row is flagged a voice aside when all of it was spoken."""
     from agent.interrupt_control import last_drained_steer_parts, stage_steer_row
     from agent.message_metadata import tag_turn_row
     from agent.prompt_builder import format_steer_marker, steer_user_row
     row = tag_turn_row(steer_user_row(steer_text))
     parts = last_drained_steer_parts(agent, steer_text)
-    if any(mode for _, mode in parts):
-        row["api_content"] = format_steer_marker(framed_steer_text(parts)).lstrip()
+    framed = framed_steer_text(parts) if any(mode for _, mode in parts) else steer_text
+    if (sent := relabel_imitated_memory_block(framed)) != steer_text:
+        row["api_content"] = format_steer_marker(sent).lstrip()
     if spoken_mode(mode for _, mode in parts):
         row["display_metadata"] = {VOICE_ASIDE_DISPLAY_METADATA_KEY: True}
     stage_steer_row(agent, steer_text, row)  # a ticketed one is sent only once a request carries it
@@ -265,7 +269,7 @@ def _fits(agent: Any, messages: list[dict[str, Any]], system_prompt: str) -> boo
     if not limit:
         return True
     tokens = estimate_request_tokens_rough(
-        messages, system_prompt=system_prompt or "", tools=getattr(agent, "tools", None) or None)
+        messages, system_prompt=system_prompt or "", tools=request_tools(agent, getattr(agent, "tools", None)) or None)
     return tokens < limit
 
 
@@ -348,7 +352,7 @@ def begin_voice_turn_route(agent: Any, messages: list[dict[str, Any]], system_pr
         # Nothing to bind or undo; the finalizer still records what this route accepted.
         agent._voice_turn_unrouted = True
         return system_prompt
-    state: dict[str, Any] = {"reasoning_config": copy.deepcopy(getattr(agent, "reasoning_config", None))}
+    state: dict[str, Any] = {"reasoning_config": getattr(agent, "reasoning_config", None)}  # same object back
     agent._voice_route_state = state
     if target is not None:
         state.update(_capture(agent))
@@ -412,7 +416,8 @@ def session_route_view(agent: Any) -> Any:
     view = session_runtime_view(agent)
     primary = getattr(agent, "_primary_runtime", None)
     if getattr(agent, "_provider_fallback_active", False) is True and isinstance(primary, dict) and primary.get("model"):
-        view = _SessionRuntimeView(view, {"snapshot": primary, "reasoning_config": getattr(view, "reasoning_config", None)})
+        from agent.route_binding import reasoning_after_restore
+        view = _SessionRuntimeView(view, {"snapshot": primary, "reasoning_config": reasoning_after_restore(view, primary)})
     return view
 
 

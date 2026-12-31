@@ -7,14 +7,14 @@ description: "How to build a web-search/extract/crawl backend plugin for Hermes 
 # Building a Web Search Provider Plugin
 
 :::caution[Legacy native API]
-`ctx.register_web_search_provider` is deprecated for new Python plugins. Use `plugin.provider(...)` with [`WebSearchProvider`](./plugins/sdk/providers.md#web-search-provider); start with the [Python SDK guide](./plugins/sdk-guide.md).
-Existing plugins keep loading, and this page documents their API.
+`ctx.register_web_search_provider` is deprecated for Python plugins. Use `plugin.provider(...)` with [`WebSearchProvider`](./plugins/sdk/providers.md#web-search-provider); start with the [Python SDK guide](./plugins/sdk-guide.md).
+Starting January 31, 2027, plugin catalog CI rejects Python plugins that still use it. [Migrate now](./plugins/sdk-guide.md#migrate-a-native-plugin).
 :::
 
 Web-search provider plugins register a backend that services `web_search`, `web_extract`, and (optionally) deep-crawl tool calls. Built-in providers — Firecrawl, SearXNG, Tavily, Perplexity, Exa, Parallel, Keenable, Brave Search (free tier), xAI, and DDGS — all ship as plugins under `plugins/web/<name>/`. You can add a new one, or override a bundled one, by dropping a directory next to them.
 
 :::tip
-Web search is one of several **backend plugins** Hermes supports. The others (with their own ABCs) are [Image Generation Provider Plugins](./image-gen-provider-plugin.md), [Video Generation Provider Plugins](./video-gen-provider-plugin.md), [Memory Provider Plugins](./memory-provider-plugin.md), [Context Engine Plugins](./context-engine-plugin.md), and [Model Provider Plugins](./model-provider-plugin.md). General tool/hook/CLI plugins live in [Build a Hermes Plugin](./plugins/index.md).
+Web search is one of several **backend plugins** Hermes supports. The others (with their own ABCs) are [Image Generation Provider Plugins](./image-gen-provider-plugin.md), [Video Generation Provider Plugins](./video-gen-provider-plugin.md), [Memory Provider Plugins](./memory-provider-plugin.md), [Context Engine Plugins](./context-engine-plugin.md), and [Model Provider Plugins](./model-provider-plugin.md). General tool/hook/CLI plugins start with the [Python SDK guide](./plugins/sdk-guide.md).
 :::
 
 ## How discovery works
@@ -269,4 +269,4 @@ my-backend-web = "my_backend_web_package"
 
 - [Web Search](../user-guide/features/web-search.md) — user-facing feature documentation and per-backend configuration
 - [Plugins overview](../user-guide/features/plugins.md) — all plugin types at a glance
-- [Build a Hermes Plugin](./plugins/index.md) — general tools/hooks/slash commands guide
+- [Write a Python plugin](./plugins/sdk-guide.md) — tools, hooks and slash commands with the Python SDK

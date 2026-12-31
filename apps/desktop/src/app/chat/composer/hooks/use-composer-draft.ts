@@ -40,6 +40,7 @@ import { migrateQueuedPrompts } from '@/store/composer-queue'
 import { notify } from '@/store/notifications'
 import { clearReplyTarget, replyTargetFor, setReplyTarget } from '@/store/reply-target'
 import { $portalShell } from '@/store/shell-variant'
+import { trackUnsentInput } from '@/store/unsent-input'
 
 import { type ComposerStoreWriter, createComposerStoreWriter } from '../composer-store-writer'
 import {
@@ -177,6 +178,13 @@ export function useComposerDraft({
   const draftRef = useRef('')
   const fileGeneration = useRef({ pendingPastes: 0 })
   const hasPendingFiles = () => fileGeneration.current.pendingPastes > 0
+
+  useEffect(
+    () =>
+      trackUnsentInput(() => attachmentScope.$attachments.get().length > 0 || fileGeneration.current.pendingPastes > 0),
+    [attachmentScope]
+  )
+
   // The uncertain send this draft was restored from, while the text is still exactly that send.
   const draftRetryRef = useRef<ComposerDraftRetry | undefined>(undefined)
   const pendingDraftPersistRef = useRef<{ scope: string | null; text: string } | null>(null)
@@ -227,7 +235,10 @@ export function useComposerDraft({
   // restores run mid-focus, and the runtime sync only repaints an unfocused
   // editor — so the visible text never lags the store.
   const paintDraft = useCallback(
-    (next: string, focus = true, preserveFocusedCaret = false) => {
+    (text: string, focus = true, preserveFocusedCaret = false) => {
+      // An older build saved the break an emptied editor keeps; it is not a line the person typed.
+      const next = text === '\n' ? '' : text
+
       draftRef.current = next
       setComposerText(next)
 
@@ -960,12 +971,21 @@ export function useComposerDraft({
 
   useEffect(
     () =>
-      onComposerDraftSyncRequest(({ mode, target: requested }) => {
-        if (requested === target) {
-          syncDraftRef.current(mode)
+      onComposerDraftSyncRequest(({ mode, scope, target: requested }) => {
+        if (requested !== target || (scope !== undefined && draftKey(scope) !== draftKey(draftScopeRef.current))) {
+          return true
         }
+
+        // The visible text belongs to a queue row, not the preserved draft Library would replace.
+        if (scope !== undefined && queueEditRef.current) {
+          return false
+        }
+
+        syncDraftRef.current(mode)
+
+        return true
       }),
-    [target]
+    [queueEditRef, target]
   )
 
   // pagehide is load-bearing: React skips effect cleanups on reload, so Cmd+R

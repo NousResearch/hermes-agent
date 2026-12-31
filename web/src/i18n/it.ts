@@ -217,7 +217,6 @@ export const it: Translations = {
 
   models: {
     modelsUsed: "Modelli utilizzati",
-    estimatedCost: "Costo stim.",
     tokens: "token",
     sessions: "sessioni",
     avgPerSession: "media/sessione",
@@ -797,6 +796,12 @@ export const it: Translations = {
       "percorso del workspace (facoltativo, derivato dall'assegnatario se vuoto)",
     logTruncated: "(mostrando ultimi 100 KB — log completo in ",
     logAt: ")",
+  },
+  mcpSignIn: {
+    kept: (name: string) => `L'accesso precedente a ${name} è ancora in uso.`,
+    keep: "Mantieni",
+    signOut: "Esci",
+    signedOut: (name: string) => `Disconnesso da ${name}.`,
   },
   channelsCatalog: {
     title: "Disponibile per l’installazione",

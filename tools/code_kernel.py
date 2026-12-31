@@ -1,4 +1,4 @@
-"""Session-persistent Python kernels for execute_code: one child per (owner, mode,
+"""Session-persistent Python kernels for execute_code: one child per (owner, profile home, mode,
 interpreter, tool-set), one code cell per call, state survives across cwd changes.
 
 Constraints, in order: (1) SAME security envelope as per-call (``_build_child_env``
@@ -39,11 +39,14 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict
 
 from agent import deadline as agent_deadline
 from agent.delegation_context import current_delegation_id, is_delegated_child_context
+from agent.redaction.cut import CONTEXT_CHARS, seal
 from hermes_cli._subprocess_compat import agent_job_prefix
+from hermes_constants import hermes_home_key
 from tools.code_execution_rpc import RpcLog, dispatch_sandbox_call, in_flight_fields, tool_errors_since
-from tools.context import prompt_callback_accessors
+from tools.context import propagate_context_to_thread, script_stop_scope
 from tools.results import truncation_notice
 from tools.code_output_advice import saved_output_advice
+from tools.clean_truncation import capped_spill, captured_stream
 from tools.terminal_tool_result import _cwd_fallback_note
 
 logger = logging.getLogger(__name__)
@@ -62,15 +65,26 @@ _RUNNER_CAPTURE_BYTES = 1_000_000
 # Runner-side cap on a cell's full-stdout spill, in characters (the runner slices str).
 _RUNNER_SPILL_CHARS = 5_000_000
 
+# Where a running cell's printed text is mirrored, in the kernel's own directory. At most this many
+# characters are shown from it; the runner keeps 8192 more, to spot a secret the cut goes through.
+_LIVE_OUTPUT_NAME = "cell_live_output.txt"
+_LIVE_OUTPUT_CHARS = 1_000_000
+
 # Read bound for a cell spill file, in bytes: the runner writes at most _RUNNER_SPILL_CHARS
 # characters as UTF-8 (<= 4 bytes each) plus a short marker, so anything larger at that
 # name is a swapped-in file, not our spill. A char-count bound here would refuse genuine
 # multibyte (CJK, accented) spills and drop them to the clipped-head fallback.
 _CELL_SPILL_READ_CAP = 4 * _RUNNER_SPILL_CHARS + 4096
 
-# Shared by both generated runners (which define _CAPTURE_LIMIT first): exec one request in the
+# The reply and raw stderr arrive through two pipes. How long a settled cell waits for the rest of its
+# stderr: only a kernel that lost its stderr pipe, or died with a child still holding it, takes this long.
+_STDERR_END_WAIT_S = 2.0
+
+# Shared by both generated runners (which define _CAPTURE_LIMIT and _LIVE_PATH first): exec one request in the
 # persistent GLOBALS namespace, build the payload. `__name__` is `__main__` as on the per-call path.
 RUNNER_CELL_SOURCE = '''\
+import linecache
+
 GLOBALS = {"__name__": "__main__", "__builtins__": __builtins__}
 # Only terminal-initiated cwd changes override Python's own os.chdir between cells.
 _LAST_TERMINAL_CWD = None
@@ -130,8 +144,66 @@ def _move_to_terminal_cwd(new_cwd):
     _PYTHONPATH_BLOCK = moved
 
 
+# Up to the last cut (only the local runner saves a file), and the 8192 characters behind it that the
+# host needs to spot a secret the cut went through.
+_KEEP_LIMIT = max(_CAPTURE_LIMIT, globals().get("_SPILL_CAP", 0)) + 8192
+
+
+class _CappedText(io.StringIO):
+    """Captured cell text that stops growing at _KEEP_LIMIT and counts what it drops: a print loop
+    must not fill the memory with text nobody reads."""
+    dropped = 0
+
+    def write(self, text):
+        room = max(_KEEP_LIMIT - self.tell(), 0)
+        super().write(text if len(text) <= room else text[:room])
+        self.dropped += max(len(text) - room, 0)
+        return len(text)
+
+
+class _Mirror:
+    """The start of what a cell prints, stdout and stderr together, on disk as it is printed: a cell
+    killed at its time limit never replies, so the host reads it from there."""
+    def __init__(self):
+        self._file, self._room = None, 1_000_000 + 8192
+        try:
+            self._file = os.fdopen(os.open(_LIVE_PATH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb", buffering=0)
+        except OSError:
+            self._room = 0
+
+    def add(self, text):
+        if self._room > 0:
+            try:
+                self._file.write(text[:self._room].encode("utf-8", "replace"))
+                self._room -= len(text)
+            except Exception:  # closed, or disk full: the capture still holds the text
+                self._room = 0
+
+    def drop(self):
+        try:
+            self._file.close()
+            os.unlink(_LIVE_PATH)
+        except Exception:
+            pass
+
+
+class _LiveText(_CappedText):
+    def __init__(self, mirror):
+        super().__init__()
+        self._mirror = mirror
+
+    def write(self, text):
+        written = super().write(text)
+        self._mirror.add(text)
+        return written
+
+
 def _clip(text):
     return (text, False) if len(text) <= _CAPTURE_LIMIT else (text[:_CAPTURE_LIMIT], True)
+
+
+def _after_clip(text):
+    return text[_CAPTURE_LIMIT:_CAPTURE_LIMIT + 8192]
 
 
 _MODULE_RECORDS = {}
@@ -180,14 +252,19 @@ def _starting_directory():
 
 
 def run_cell(request, execution_count):
-    """Exec one cell; returns (response payload, FULL stdout text)."""
+    """Exec one cell; returns (response payload, stdout text up to _KEEP_LIMIT)."""
     global _LAST_TERMINAL_CWD
-    out, err = io.StringIO(), io.StringIO()
+    mirror = _Mirror()
+    out, err = _LiveText(mirror), _LiveText(mirror)
     status, trace = "ok", ""
     # An imported module keeps the code it was loaded with: name the ones edited on disk since
     # the last cell, so a fix that "still fails" is not mistaken for a wrong fix.
     stale_modules = _scan_edited_modules(True)
     started_in = ""
+    # A per-cell name registered in linecache lets inspect.getsource() and tracebacks read a
+    # cell's code back in later cells; one shared "<cell>" name had no source to show.
+    code, filename = request["code"], "<cell-%d>" % execution_count
+    linecache.cache[filename] = (len(code), None, io.StringIO(code, newline=None).readlines(), filename)
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             # The session's terminal cwd moves the cell, not the kernel. Only a CHANGED terminal
@@ -197,21 +274,24 @@ def run_cell(request, execution_count):
                 _move_to_terminal_cwd(terminal_cwd)
                 _LAST_TERMINAL_CWD = terminal_cwd
             started_in = _starting_directory()
-            exec(compile(request["code"], "<cell>", "exec"), GLOBALS)
+            exec(compile(code, filename, "exec"), GLOBALS)
     except SystemExit as exc:
         status, trace = "exit", "SystemExit: " + repr(exc.code)
-    except BaseException:
-        status, trace = "error", traceback.format_exc()
+    except BaseException as exc:
+        # Drop this runner frame: the model should see its own code, not the kernel's exec call.
+        status, trace = "error", "".join(traceback.format_exception(type(exc), exc, exc.__traceback__.tb_next))
+    mirror.drop()
     _scan_edited_modules(False)  # modules this cell imported are watched from now on
     stdout_text, stdout_clipped = _clip(out.getvalue())
     stderr_text, stderr_clipped = _clip(err.getvalue())
     if stderr_clipped:
-        stderr_text += "\\n\\n... [OUTPUT TRUNCATED - %d chars of stderr omitted] ...\\n" % (len(err.getvalue()) - _CAPTURE_LIMIT)
+        stderr_text += "\\n\\n... [OUTPUT TRUNCATED - %d chars of stderr omitted] ...\\n" % (len(err.getvalue()) + err.dropped - _CAPTURE_LIMIT)
     return {
         "stale_modules": stale_modules,
         "id": request.get("id", ""), "status": status,
         "stdout": stdout_text, "stderr": stderr_text,
         "stdout_clipped": stdout_clipped, "stderr_clipped": stderr_clipped,
+        "stdout_after": _after_clip(out.getvalue()), "stderr_after": _after_clip(err.getvalue()),
         "traceback": trace, "execution_count": execution_count, "cwd": started_in,
     }, out.getvalue()
 '''
@@ -230,6 +310,7 @@ _SENTINEL = os.environ["HERMES_KERNEL_SENTINEL"]
 _CAPTURE_LIMIT = {_RUNNER_CAPTURE_BYTES}
 _SPILL_DIR = os.environ.get("HERMES_KERNEL_SPILL_DIR", "")
 _SPILL_CAP = {_RUNNER_SPILL_CHARS}
+_LIVE_PATH = os.path.join(_SPILL_DIR, "{_LIVE_OUTPUT_NAME}")
 _PARENT_PROCESS_HANDLE = os.environ.pop("HERMES_KERNEL_PARENT_PROCESS_HANDLE", "")
 
 
@@ -285,7 +366,21 @@ def _start_parent_process_watchdog():
 
 _start_parent_process_watchdog()
 
+
+def _detach_request_channel():
+    """Move the host's request pipe off fd 0 and leave /dev/null there. Cells and the
+    subprocesses they spawn inherit fd 0: on the request pipe, input() or a stdin-reading
+    child blocked until the cell timeout, and a background reader swallowed the next cell."""
+    requests = os.fdopen(os.dup(0), "r", encoding="utf-8")
+    null_fd = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(null_fd, 0)
+    os.close(null_fd)
+    return requests
+
+
+_requests = _detach_request_channel()
 _real_stdout = sys.stdout
+_raw_stderr = os.dup(2)  # a cell may point fd 2 elsewhere
 
 {RUNNER_CELL_SOURCE}
 
@@ -314,6 +409,11 @@ def _spill(text, spill_name):
 
 
 def _reply(payload):
+    # Ends this cell's raw stderr: the host reads up to here before it settles the cell.
+    try:
+        os.write(_raw_stderr, _SENTINEL.encode("utf-8"))
+    except OSError:
+        pass
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     _real_stdout.buffer.write(("\\n" + _SENTINEL + " " + str(len(body)) + "\\n").encode("utf-8"))
     _real_stdout.buffer.write(body)
@@ -322,7 +422,7 @@ def _reply(payload):
 
 def main():
     execution_count = 0
-    for line in sys.stdin:
+    for line in _requests:
         line = line.strip()
         if not line:
             continue
@@ -336,6 +436,7 @@ def main():
             _spill(full_stdout, "cell_%06d_stdout.txt" % execution_count)
             if payload["stdout_clipped"] else ""
         )
+        payload["stdout_spill_after"] = full_stdout[_SPILL_CAP:_SPILL_CAP + 8192]  # for the host, never in the file
         _reply(payload)
         if payload["status"] == "exit":
             break
@@ -358,20 +459,12 @@ class CellAuthority:
 
     def __init__(self, task_id: str, session_id: str | None = None, turn_id: str | None = None,
                  conversation_id: str | None = None):
-        import contextvars
         self.task_id = task_id
         self.session_id = session_id
         self.turn_id = turn_id
         self.conversation_id = conversation_id
-        self.ctx = contextvars.copy_context()
         self.active = True
-        # ((getter, setter), captured value) per thread-local prompt callback (approval, sudo, vault unlock…)
-        self._callbacks: list = []
-        try:
-            self._callbacks = [(pair, pair[0]()) for pair in prompt_callback_accessors()]
-        except Exception:
-            # Fail-closed like propagate_context_to_thread: no callbacks → dangerous approvals deny.
-            self._callbacks = []
+        self._run = propagate_context_to_thread(self._invoke)
 
     def retire(self) -> None:
         self.active = False
@@ -382,55 +475,46 @@ class CellAuthority:
         if not self.active:
             return tool_error("No active execute_code cell: the cell this kernel call "
                               "belonged to has settled, so its tool authority is retired.")
-        return self.ctx.run(self._invoke, tool_name, tool_args)
+        return self._run(tool_name, tool_args)
 
     def _invoke(self, tool_name: str, tool_args: dict) -> str:
-        previous = None
-        if self._callbacks:
-            try:
-                previous = [(setter, getter()) for (getter, setter), _cb in self._callbacks]
-                for (_getter, setter), cb in self._callbacks:
-                    setter(cb)
-            except Exception:
-                previous = None
-        try:
-            identity: _IdentityKwargs = {}
-            if self.session_id is not None:
-                identity["session_id"] = self.session_id
-            if self.turn_id is not None:
-                identity["turn_id"] = self.turn_id
-            if self.conversation_id is not None:
-                identity["conversation_id"] = self.conversation_id
-            return dispatch_sandbox_call(tool_name, tool_args, self.task_id, **identity)
-        finally:
-            if previous is not None:
-                try:
-                    for setter, cb in previous:
-                        setter(cb)
-                except Exception:
-                    pass
+        identity: _IdentityKwargs = {}
+        if self.session_id is not None:
+            identity["session_id"] = self.session_id
+        if self.turn_id is not None:
+            identity["turn_id"] = self.turn_id
+        if self.conversation_id is not None:
+            identity["conversation_id"] = self.conversation_id
+        return dispatch_sandbox_call(tool_name, tool_args, self.task_id, **identity)
 
 
 class _BoundedBuffer:
     """Raw fd bytes: the first *cap*, then a notice counting the rest. Head only: these bytes are redacted
-    after ``drain``, and a kept tail could start inside a secret whose recognizable prefix was dropped."""
+    after ``drain``, and a kept tail could start inside a secret whose recognizable prefix was dropped. A
+    secret the end of the head goes through is left out."""
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.head, self.omitted = bytearray(), 0
+        self.head, self.omitted, self.after = bytearray(), 0, bytearray()
 
     def append(self, data: bytes, cap: int) -> None:
         with self.lock:
             kept = data[:max(0, cap - len(self.head))]
             self.head += kept
             self.omitted += len(data) - len(kept)
+            self.after += data[len(kept):][:CONTEXT_CHARS - len(self.after)]
 
     def drain(self) -> str:
         with self.lock:
-            head, omitted = self.head, self.omitted
-            self.head, self.omitted = bytearray(), 0
-        notice = truncation_notice(omitted, omitted + len(head), unit="bytes") if omitted else ""
-        return head.decode("utf-8", errors="replace") + notice
+            head, omitted, after = self.head, self.omitted, self.after
+            self.head, self.omitted, self.after = bytearray(), 0, bytearray()
+        text = head.decode("utf-8", errors="replace")
+        if not omitted:
+            return text
+        from agent.redact import redact_code_output  # health: allow PLC0415 -- as on main: not loaded with this module
+        shown = seal("", text, after.decode("utf-8", errors="replace"), redact_code_output)
+        total, omitted = omitted + len(head), omitted + len(text[len(shown):].encode("utf-8"))
+        return shown + truncation_notice(omitted, total, unit="bytes")
 
 
 def _kill_process_group(proc) -> None:
@@ -477,6 +561,7 @@ class SessionKernel:
         self.lost_why: str = ""
         self.response_q: queue.Queue[dict] = queue.Queue()
         self.raw, self.stderr = _BoundedBuffer(), _BoundedBuffer()
+        self.stderr_ended = threading.Event()  # this cell's raw stderr is all in ``stderr``
         self.execution_count, self.last_used = 0, time.monotonic()
         self.cell_authority: Optional[CellAuthority] = None
 
@@ -489,10 +574,14 @@ class SessionKernel:
         dead made every racer replace it, orphaning the winner's process outside the registry."""
         return self.proc is not None and self.proc.poll() is not None
 
-    def teardown(self) -> None:
+    def stop(self) -> None:
+        """End the cell and its tool calls; the kernel's directory stays until teardown."""
         self.stop_event.set()
         if self.alive():
             _kill_process_group(self.proc)
+
+    def teardown(self) -> None:
+        self.stop()
         if self.proc is not None and not _IS_WINDOWS:
             from hermes_cli.process_identity import release_process_group_once_empty
             release_process_group_once_empty(self.proc.pid, proc=self.proc)
@@ -770,8 +859,18 @@ def _stderr_reader(kernel: SessionKernel) -> None:
     from tools.code_execution_tool import MAX_STDERR_BYTES
     assert kernel.proc is not None and kernel.proc.stderr is not None
     read1 = getattr(kernel.proc.stderr, "read1", kernel.proc.stderr.read)
+    marker, buf = kernel.sentinel.encode("utf-8"), b""
     while chunk := read1(4096):
-        kernel.stderr.append(chunk, MAX_STDERR_BYTES)
+        *ended, buf = (buf + chunk).split(marker)
+        for cell in ended:
+            kernel.stderr.append(cell, MAX_STDERR_BYTES)
+            kernel.stderr_ended.set()
+        # Hold back only what may be the start of a marker split across reads.
+        held = next(n for n in range(min(len(buf), len(marker) - 1), -1, -1) if buf.endswith(marker[:n]))
+        kernel.stderr.append(buf[:len(buf) - held], MAX_STDERR_BYTES)
+        buf = buf[len(buf) - held:]
+    kernel.stderr.append(buf, MAX_STDERR_BYTES)
+    kernel.stderr_ended.set()
 
 
 def _bind_rpc_socket(kernel: SessionKernel) -> str:
@@ -1013,7 +1112,7 @@ def _with_stderr(stdout_text: str, stderr_text: str) -> str:
     return stdout_text + "\n--- stderr ---\n" + stderr_text
 
 
-def _sanitize_cell_spill(kernel: SessionKernel, cell_spill: str) -> str:
+def _sanitize_cell_spill(kernel: SessionKernel, cell_spill: str, after: str = "") -> str:
     """Re-publish a runner-side stdout spill through the host spill writer: read the raw
     file (confined to the kernel tmpdir, non-blocking, regular files only, size-capped),
     hand it to ``_spill_full_stdout`` for the same ANSI-strip + redaction the inline
@@ -1055,6 +1154,8 @@ def _sanitize_cell_spill(kernel: SessionKernel, cell_spill: str) -> str:
                 if fd >= 0:
                     os.close(fd)
             from tools.code_execution_tool import _spill_full_stdout
+            from agent.redact import redact_code_output  # health: allow PLC0415 -- as on main: not loaded with this module
+            raw = capped_spill(raw, after, "\n\n[... spill capped ...]", redact_code_output)
             return _spill_full_stdout(raw) or ""
         finally:
             # Drop the raw tmpdir copy either way; through dir_fd when we have one so
@@ -1074,6 +1175,29 @@ def _sanitize_cell_spill(kernel: SessionKernel, cell_spill: str) -> str:
         return ""
 
 
+def live_output_payload(text: str) -> dict[str, Any]:
+    """The reply a killed cell never sent, from the *text* it mirrored; says so when more was printed."""
+    shown, after = text[:_LIVE_OUTPUT_CHARS], text[_LIVE_OUTPUT_CHARS:]
+    if after:
+        shown = captured_stream({"stdout": shown, "stdout_after": after}, "stdout")
+        shown += f"\n\n... [OUTPUT TRUNCATED - only the first {_LIVE_OUTPUT_CHARS:,} chars were kept] ...\n"
+    return {"stdout": shown, "stdout_clipped": bool(after)}
+
+
+def _read_live_output(kernel: SessionKernel) -> str:
+    """What a cell that never replied had printed. Cell code can replace the file, so only a
+    bounded regular file is read (a FIFO would park this thread)."""
+    try:
+        fd = os.open(os.path.join(kernel.tmpdir or "", _LIVE_OUTPUT_NAME),
+                     os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        with os.fdopen(fd, "rb") as fh:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return ""
+            return fh.read(_CELL_SPILL_READ_CAP).decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
 def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[str, Any], *,
                  timeout: int, sandbox_tools: frozenset, reused: bool,
                  state_reset: bool, exec_start: float, lost_why: str = "") -> dict[str, Any]:
@@ -1086,12 +1210,14 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
     in_flight = in_flight_fields(kernel.tool_call_log)  # snapshot before teardown can finish a call
     if status in ("timeout", "interrupted"):
         # No safe way to interrupt one cell in place: kill the kernel, report the loss, respawn next call.
+        kernel.stop()  # first: nothing may run past the limit while its output is read
+        payload = {**payload, **live_output_payload(_read_live_output(kernel))}
         _REGISTRY.discard(key, kernel)
     duration = round(time.monotonic() - exec_start, 2)
     kernel.execution_count = int(payload.get("execution_count", kernel.execution_count + 1))
     stderr_raw = kernel.stderr.drain()
-    stdout_text, stdout_metadata = _truncate_stdout_text(clean(str(payload.get("stdout", "")) + kernel.raw.drain()))
-    cell_stderr = clean(str(payload.get("stderr", "")) + stderr_raw)
+    stdout_text, stdout_metadata = _truncate_stdout_text(clean(captured_stream(payload, "stdout") + kernel.raw.drain()))
+    cell_stderr = clean(captured_stream(payload, "stderr") + stderr_raw)
     cell_status = payload.get("status", "")
     result: dict[str, Any] = {
         "status": status, "output": stdout_text, "exit_code": 0,
@@ -1112,11 +1238,16 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
     # leaving a path the warning never mentions.
     cell_spill = str(payload.get("stdout_spill_path", "") or "")
     if cell_spill and payload.get("stdout_clipped"):
-        published = _sanitize_cell_spill(kernel, cell_spill)
+        published = _sanitize_cell_spill(kernel, cell_spill, str(payload.get("stdout_spill_after") or ""))
         if published:
             result["stdout_spill_path"] = published
+            saved = f"FULL output saved to {published} ;"
+            if payload.get("stdout_spill_after"):  # the runner's file stops at its cap, more followed
+                result["stdout_spill_capped"] = True
+                saved = (f"Only the start of the output was saved to {published}: the file is INCOMPLETE, "
+                         "so treat it as partial;")
             result["warning"] = (
-                f"Cell stdout exceeded the inline cap; head shown. FULL output saved to {published} ; "
+                f"Cell stdout exceeded the inline cap; head shown. {saved} "
                 f"{saved_output_advice(published)} "
                 "(Kernel state persists: printing a narrower slice next call is often cheaper.)"
             )
@@ -1133,6 +1264,11 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
                 "Cell stdout exceeded the inline cap; head shown. "
                 "Re-run with a narrower output slice for the omitted middle."
             )
+    elif payload.get("stdout_clipped"):  # a killed cell: the text came from its capped live file
+        result["warning"] = f"Only the first {_LIVE_OUTPUT_CHARS:,} chars the cell printed were kept."
+        if path := result.get("stdout_spill_path"):
+            result["stdout_spill_capped"] = True
+            result["warning"] += f" The file at {path} is INCOMPLETE too."
     stale_warning = stale_modules_warning(payload)
     if stale_warning:
         result["warning"] = " ".join(filter(None, [result.get("warning"), stale_warning]))
@@ -1181,14 +1317,17 @@ def _cwd_fallback_fields(missing_cwd: str, *ran_in: Any) -> dict[str, str]:
     return {"cwd_fallback": note} if note else {}
 
 
+@script_stop_scope()
 def execute_in_session_kernel(
     code: str, *, task_id: str, mode: str, child_python: str, child_cwd: str,
     sandbox_tools: frozenset, timeout: int, max_tool_calls: int, reset: bool, is_interrupted,
     session_id: str | None = None, turn_id: str | None = None, conversation_id: str | None = None,
     missing_cwd: str = "",
 ) -> str:
-    """Run one cell in the (owner, mode, python, tools) session kernel. The owner is the
-    session key (``_resolve_owner``), not the per-turn task id, so state survives across turns."""
+    """Run one cell in the (owner, profile, mode, python, tools) session kernel. The owner is the
+    session key (``_resolve_owner``), not the per-turn task id, so state survives across turns. The
+    profile is part of the key because two profiles can hold the same session id (after a restore),
+    and a kernel keeps the variables and the environment of the profile it was started for."""
     # One physical directory for spawn and every cell: a lexical abspath would collapse ``..``
     # after a symlink, which the OS does not.
     child_cwd = os.path.realpath(child_cwd) if child_cwd else ""
@@ -1197,7 +1336,7 @@ def execute_in_session_kernel(
     # executable is NOT realpath'd: venv pythons are symlinks to one shared base interpreter.
     if not os.path.isabs(child_python):
         child_python = os.path.join(child_cwd or os.getcwd(), child_python)
-    key = (_resolve_owner(task_id) or "", mode, child_python, tuple(sorted(sandbox_tools)))
+    key = (_resolve_owner(task_id) or "", hermes_home_key(), mode, child_python, tuple(sorted(sandbox_tools)))
     exec_start = time.monotonic()
     kernel, state_reset = _acquire_kernel(key, reset, pinned=is_delegated_child_context())
     try:
@@ -1240,6 +1379,7 @@ def _run_cell(kernel: SessionKernel, key: tuple, code: str, *, task_id: str, chi
             kernel.tool_call_log.limit_error = None
             kernel.cell_log_start = len(kernel.tool_call_log)
             kernel.raw.drain(), kernel.stderr.drain()  # raw output leaked between cells belongs to no cell
+            kernel.stderr_ended.clear()
             kernel.cell_authority = authority
             # Absolute, and never empty: a relative TERMINAL_CWD must not re-apply inside the kernel,
             # and with no usable rung the cell moves back to the staging dir the kernel launched in.
@@ -1247,6 +1387,8 @@ def _run_cell(kernel: SessionKernel, key: tuple, code: str, *, task_id: str, chi
             kernel.proc.stdin.write((json.dumps({"id": uuid.uuid4().hex, "code": code, "cwd": cell_cwd}) + "\n").encode("utf-8"))
             kernel.proc.stdin.flush()
             status, payload = _await_cell(kernel, timeout, is_interrupted)
+            if status not in ("timeout", "interrupted"):
+                kernel.stderr_ended.wait(_STDERR_END_WAIT_S)
             result = _cell_result(
                 kernel, key, status, payload,
                 timeout=timeout, sandbox_tools=sandbox_tools, reused=reused,

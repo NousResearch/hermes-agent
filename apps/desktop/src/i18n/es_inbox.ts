@@ -7,7 +7,7 @@ export const esInbox: InboxCopy = {
   loadFailed: 'No se pudo cargar la bandeja de entrada',
   emptyTitle: 'Aún no hay resultados',
   emptyDesc:
-    'Esta bandeja de entrada muestra los resultados que las tareas programadas de este perfil envían aquí. Consulta la configuración de entrega y las ejecuciones recientes de una tarea en Tareas programadas.',
+    'Esta bandeja de entrada muestra los resultados que las tareas programadas envían aquí. Consulta la configuración de entrega y las ejecuciones recientes de una tarea en Tareas programadas.',
   running: 'En curso',
   unread: 'Sin leer',
   noPreview: 'Terminó sin respuesta.',

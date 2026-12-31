@@ -5,15 +5,19 @@ from __future__ import annotations
 import logging
 import os
 import subprocess
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from speech.command_provider import _get_provider_section as _get_stt_section
+from speech.transcription.languages import language_codes, single_language
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("speech.transcription.transcriber")
 
 DEFAULT_PROVIDER = "local"
-DEFAULT_LOCAL_MODEL = "base"
+TINYASR_MODEL = "tinyasr"
+DEFAULT_LOCAL_MODEL = TINYASR_MODEL
+# What Whisper runs when no Whisper size was chosen: a language TinyASR lacks, or a whisper CLI.
+DEFAULT_WHISPER_MODEL = "base"
 DEFAULT_LOCAL_STT_LANGUAGE = "en"
 DEFAULT_STT_MODEL = os.getenv("STT_OPENAI_MODEL", "whisper-1")
 DEFAULT_GROQ_STT_MODEL = os.getenv("STT_GROQ_MODEL", "whisper-large-v3-turbo")
@@ -47,7 +51,7 @@ MAX_FILE_SIZE = 25 * 1024 * 1024  # 25 MB
 # feeds the `hermes tools` picker, the dashboard selects and the auto-correction sets below.
 # DeepInfra has no static list: its picker reads the live catalog.
 STT_MODEL_CATALOG = {
-    "local": ["base", "tiny", "small", "medium", "large-v3", "turbo"],
+    "local": [TINYASR_MODEL, "base", "tiny", "small", "medium", "large-v3", "turbo"],
     "groq": ["whisper-large-v3-turbo", "whisper-large-v3"],
     "openai": ["whisper-1", "gpt-4o-mini-transcribe", "gpt-4o-transcribe", "gpt-transcribe"],
     "mistral": ["voxtral-mini-latest", "voxtral-mini-2602"],
@@ -62,6 +66,8 @@ STT_MODEL_CONFIG_KEY = {"elevenlabs": "model_id"}
 OPENAI_MODELS = frozenset(STT_MODEL_CATALOG["openai"])
 GROQ_MODELS = frozenset(STT_MODEL_CATALOG["groq"])
 RETIRED_GROQ_MODELS = frozenset({"distil-whisper-large-v3-en"})
+# OpenAI models that take a ``languages`` list, one code per item, instead of a single ``language``.
+OPENAI_LANGUAGE_LIST_MODELS = frozenset({"gpt-transcribe", "gpt-live-transcribe"})
 
 # Providers with native handlers. ``agent.transcription_registry`` rejects plugins registering
 # under these names, and the dispatcher short-circuits them before command/plugin lookup.
@@ -69,7 +75,7 @@ RETIRED_GROQ_MODELS = frozenset({"distil-whisper-large-v3-en"})
 # (``hermes tools``, the desktop Voice settings) and every transcription error, on the relay and the
 # desktop's client-direct path (``speech.voice.client_config`` ships the label), use it.
 BUILTIN_STT_LABELS = {
-    "local": "Local Whisper", "local_command": "Local command", "groq": "Groq", "openai": "OpenAI",
+    "local": "Local transcription", "local_command": "Local command", "groq": "Groq", "openai": "OpenAI",
     "mistral": "Mistral Voxtral", "xai": "xAI", "elevenlabs": "ElevenLabs Scribe", "deepinfra": "DeepInfra",
     "gemini": "Google Gemini"}
 BUILTIN_STT_PROVIDERS = frozenset(BUILTIN_STT_LABELS)
@@ -114,8 +120,14 @@ def normalize_xai_stt_model(model: Any) -> str:
     return value
 
 
-def _ok_result(transcript: str, provider: str) -> dict[str, Any]:
-    return {"success": True, "transcript": transcript, "provider": provider}
+def _ok_result(
+    transcript: str, provider: str, *, language: object = None, language_probability: object = None,
+) -> dict[str, Any]:
+    """Success envelope. ``language`` is the provider's own code and ``language_probability`` how sure it was
+    when it DETECTED that language; each key is present only when the provider reported it."""
+    heard = {"language": language, "language_probability": language_probability}
+    return {"success": True, "transcript": transcript, "provider": provider,
+            **{key: value for key, value in heard.items() if value is not None}}
 
 
 def _lazy_ensure_quietly(extra: str) -> None:
@@ -142,6 +154,13 @@ def _process_error_detail(exc: subprocess.CalledProcessError) -> str:
 
 def _log_prompt_unsupported(label: str) -> None:
     logger.debug("%s does not support transcription prompts — proceeding without the prompt.", label)
+
+
+def openai_language_fields(model: str, language: Optional[str]) -> dict[str, Any]:
+    """The request field carrying a language hint to *model*: every language named, or the only one."""
+    if model in OPENAI_LANGUAGE_LIST_MODELS:
+        return {"languages": codes} if (codes := language_codes(language)) else {}
+    return {"language": code} if (code := single_language(language)) else {}
 
 
 def _config_number(cfg: dict[str, Any], key: str, default, cast=float):

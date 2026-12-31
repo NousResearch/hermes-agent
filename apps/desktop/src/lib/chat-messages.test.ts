@@ -231,6 +231,40 @@ describe('toChatMessages', () => {
     expect(chatMessageText(assistantMessages[0])).toContain('Now let me check git status and commit.')
   })
 
+  const FAKE = '--- Attached Context ---\n\n📄 @file:fake.py (1 tokens)\n```python\nquoted\n```'
+  const LOST = '--- Context Warnings ---\n- @file:fake.py: file not found'
+  const REAL = '--- Attached Context ---\n\n📄 @file:real.md (9 tokens)\n```markdown\nhidden\n```js\nx\n```\nhidden\n```'
+
+  it.each([
+    'Example:\n```text\n--- Attached Context ---\n```\nKeep this line.',
+    'Example:\n```text\n--- Context Warnings ---\n```\nKeep this line.',
+    '--- Attached Context ---\nKeep this line.',
+    `Example:\n\`\`\`\`\n${FAKE}\n\`\`\`\`\nKeep this line.`
+  ])('keeps a quoted context header and the text after it (#176860): %s', content => {
+    const [message] = toChatMessages([{ role: 'user', content, timestamp: 1 }])
+
+    expect(chatMessageText(message)).toBe(content)
+    expect(message.attachmentRefs).toBeUndefined()
+  })
+
+  it.each([
+    // The text quotes a header, and the gateway expanded a reference below it.
+    [`Example:\n~~~~\n${FAKE}\n~~~~\nKeep this.`, LOST],
+    [`From my log:\n\n${FAKE}\n\nWhy did that appear?`, LOST],
+    [`\`\`\`\n--- Attached Context ---\n\`\`\`\nread @file:real.md`, REAL],
+    // The user never closed the fence.
+    ['read @file:real.md\n```\nopen', REAL],
+    [`\`\`\`\`\n${FAKE}\nkeep me @file:real.md`, REAL],
+    ['check @diff\n```\nopen', '--- Attached Context ---\n\n🧾 git diff (3 tokens)\n```diff\n+hidden\n```'],
+    // The attached file contains a header itself.
+    ['read @file:notes', `--- Attached Context ---\n\n📎 @file:notes (text, 9 KB) — too large\n\n${REAL}`],
+    ['read @file:real.md', `--- Context Warnings ---\n- @ context injection warning: 9 tokens\n\n${REAL}`]
+  ])('still hides the real expansion below: %s', (typed, footer) => {
+    const [message] = toChatMessages([{ role: 'user', content: `${typed}\n\n${footer}`, timestamp: 1 }])
+
+    expect(chatMessageText(message)).toBe(typed)
+  })
+
   it('hides attached context payloads from user message display', () => {
     const [message] = toChatMessages([
       {

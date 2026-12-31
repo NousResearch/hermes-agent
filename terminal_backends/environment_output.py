@@ -17,12 +17,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Callable
 
+from agent.redaction.cut import CONTEXT_CHARS, LONG_RUN_CHARS, SPILL_CAP_NOTICE, Hide, hidden_near, join_cut, seal
 from agent.redaction.exact_stream import ExactValueStreamScrubber
 from agent.terminal_env_provider import ProcessHandle
 from hermes_constants import get_hermes_home
 from terminal_backends.environment_session_env import _cwd_fallback_path
 from terminal_backends.fd_wait import open_fd_waiter
-from tools.results import head_tail_split, truncation_notice
+from tools.results import head_tail_split, terminal_output_limit, truncation_notice
 from hermes_cli._subprocess_compat import windows_hide_flags
 from utils import unlink_files_older_than
 
@@ -40,6 +41,37 @@ class RawTextWatch:
     upper or capitalized case, so a line without one is skipped unsearched."""
     pattern: re.Pattern[str]
     cues: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class OutputCut:
+    """Where ``render`` left out the middle of an output, with the text next to both cuts: a secret can only be
+    hidden by a reader who knows the command, and by then its other part is gone."""
+    notice: str
+    omitted: int
+    total: int
+    head_chars: int
+    after_head: str
+    before_tail: str
+    after_spill: str = ""  # what followed the saved file's cap; never in the file
+
+    def sealed(self, output: str, hide: Hide, *, more_follows: bool = False) -> str:
+        """*output* without the part of a secret either cut went through, and the notice counting it. When
+        *more_follows* its end stays as printed: masking half a secret there would leave the other half readable."""
+        at = output.find(self.notice, max(0, self.head_chars - len(self.notice)))
+        if at < 0:
+            return output
+        head, tail = output[:at], output[at + len(self.notice):]
+        if not (hidden_near(head + self.after_head, len(head), hide)
+                or hidden_near(self.before_tail + tail, len(self.before_tail), hide)):
+            return output
+        shown_head = seal("", head, self.after_head, hide)
+        shown_tail = seal(self.before_tail, tail, "", hide)
+        dropped = len(head) - len(shown_head) + len(tail) - len(shown_tail)
+        notice = truncation_notice(self.omitted + dropped, self.total)
+        if more_follows:
+            return join_cut(shown_head, notice, "", True, hide) + shown_tail
+        return join_cut(shown_head, notice, shown_tail, True, hide)
 
 
 class _BoundedOutputCollector:
@@ -90,15 +122,23 @@ class _BoundedOutputCollector:
         self._tail: deque[str] = deque()
         self._head_chars = 0
         self._tail_chars = 0
+        # What the window left out right after the head and right before the tail, for ``cut``.
+        self._after_head = ""
+        self._before_tail: deque[str] = deque()
+        self._before_tail_chars = 0
+        self.cut: OutputCut | None = None
         self._total_chars = 0
         self._lock = threading.Lock()
         self._spill_path = spill_path
         self._spill_fh: IO[str] | None = None
         self._spill_chars = 0
         self._spill_capped = False
+        self._after_spill: str | None = None  # collected once the cap is reached, for ``cut``
 
     def _maybe_spill(self, text: str) -> None:
         """Tee ``text`` to the spill file (opened lazily on first overflow)."""
+        if self._after_spill is not None and (missing := CONTEXT_CHARS - len(self._after_spill)) > 0:
+            self._after_spill += text[:missing]
         if self._spill_path is None or self._spill_capped:
             return
         try:
@@ -114,9 +154,11 @@ class _BoundedOutputCollector:
                 self._spill_chars = len(backlog)
             budget = self._SPILL_CAP_CHARS - self._spill_chars
             if budget <= 0 or len(text) > budget:
-                self._spill_fh.write(text[:max(0, budget)])
-                self._spill_fh.write("\n... [spill capped at 5,000,000 chars] ...\n")
+                budget = max(0, budget)
+                self._spill_fh.write(text[:budget])
+                self._spill_fh.write(SPILL_CAP_NOTICE)
                 self._spill_capped = True
+                self._after_spill = text[budget:budget + CONTEXT_CHARS]
             else:
                 self._spill_fh.write(text)
             self._spill_chars += len(text)
@@ -132,9 +174,17 @@ class _BoundedOutputCollector:
             try:
                 self._spill_fh.close()
             except OSError:
-                pass
+                # A failed close can lose buffered tail bytes, so the file is
+                # no longer guaranteed to hold the complete stream (#109757).
+                self._spill_capped = True
             self._spill_fh = None
             return str(self._spill_path)
+
+    @property
+    def spill_capped(self) -> bool:
+        """Whether the spill file is only a prefix of the stream (cap hit or I/O failure)."""
+        with self._lock:
+            return self._spill_capped
 
     @property
     def buffered_chars(self) -> int:
@@ -290,7 +340,11 @@ class _BoundedOutputCollector:
         remaining = text_len - start
         if remaining <= 0 or self._tail_limit <= 0:
             return
+        if (missing := CONTEXT_CHARS - len(self._after_head)) > 0:
+            self._after_head += text[start:start + missing]
         if remaining >= self._tail_limit:
+            for piece in (*self._tail, text[start:-self._tail_limit]):
+                self._evict(piece)
             self._tail.clear()
             self._tail.append(text[-self._tail_limit :])
             self._tail_chars = self._tail_limit
@@ -302,11 +356,21 @@ class _BoundedOutputCollector:
         while (excess := self._tail_chars - self._tail_limit) > 0:
             first = self._tail[0]
             if len(first) <= excess:
-                self._tail.popleft()
+                self._evict(self._tail.popleft())
                 self._tail_chars -= len(first)
             else:
+                self._evict(first[:excess])
                 self._tail[0] = first[excess:]
                 self._tail_chars -= excess
+
+    def _evict(self, text: str) -> None:
+        """Remember the end of what the tail window dropped."""
+        limit = CONTEXT_CHARS + LONG_RUN_CHARS
+        if text := text[-limit:]:
+            self._before_tail.append(text)
+            self._before_tail_chars += len(text)
+        while self._before_tail and self._before_tail_chars - len(self._before_tail[0]) >= limit:
+            self._before_tail_chars -= len(self._before_tail.popleft())
 
     def render(self, *, suffix: str = "", final: bool = True) -> str:
         """Render within ``max_chars``, preserving a required status suffix. ``final=False`` (a
@@ -347,6 +411,9 @@ class _BoundedOutputCollector:
             rendered_tail = tail[-tail_chars:] if tail_chars else ""
             if final:
                 self._settle_seen(head_chars, self._total_chars - len(rendered_tail))
+            self.cut = OutputCut(notice, omitted, self._total_chars, head_chars, head[head_chars:] + self._after_head,
+                                 "".join(self._before_tail) + tail[:len(tail) - len(rendered_tail)],
+                                 self._after_spill or "")
             return head[:head_chars] + notice[:available] + rendered_tail + suffix
 
     def held_back(self) -> str:
@@ -358,7 +425,7 @@ class _BoundedOutputCollector:
 def _new_output_collector(proc, bounded_capture: bool, control_marker: str = "", *,
                           trailing_markers: tuple[str, ...] = (), watch: RawTextWatch | None = None) -> _BoundedOutputCollector:
     """Build the collector for one ``_wait_for_process`` call. ``bounded_capture`` (foreground
-    terminal path only) caps retention at ``tool_output.max_bytes`` and tees overflow to a
+    terminal path only) caps retention at ``terminal_output_limit()`` and tees overflow to a
     spill file under ``$HERMES_HOME/cache/terminal-output`` (created only on actual overflow;
     spills older than 7 days are pruned opportunistically). Otherwise the collector is
     effectively unbounded so internal consumers keep full-fidelity output. *trailing_markers* and
@@ -367,8 +434,7 @@ def _new_output_collector(proc, bounded_capture: bool, control_marker: str = "",
         return _BoundedOutputCollector(_UNBOUNDED_CAPTURE_CHARS, control_marker=control_marker)
     scrubber = ExactValueStreamScrubber()  # bound to this profile here, not on the drain thread
     try:
-        from tools.results import get_max_bytes
-        capture_limit = get_max_bytes()
+        capture_limit = terminal_output_limit()
     except Exception:
         capture_limit = 50_000
     spill_path = None
@@ -391,12 +457,16 @@ def _finalize_wait_result(collector: _BoundedOutputCollector, rendered: str, ret
     result = {"output": rendered, "returncode": returncode}
     if collector.seen:
         result["raw_signals"] = sorted(collector.seen)
+    if collector.cut:
+        result["cut"] = collector.cut
     if collector.control_lines:
         result["control_lines"] = dict(collector.control_lines)
     spill = collector.close_spill()
     if spill:
         result["output_total_chars"] = collector.total_chars
         result["full_output_path"] = spill
+        if collector.spill_capped:
+            result["full_output_capped"] = True
     return result
 
 

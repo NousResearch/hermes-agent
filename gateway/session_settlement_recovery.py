@@ -91,6 +91,7 @@ def completion_payload(row, settled, response, captured):
     captured_result = (captured or {}).get('result') or {}
     if captured_result.get('silenced') is True:
         complete['text'] = complete['content'] = ''
+        complete['silent'] = True
     # A gateway-owned refusal brings its own descriptor (``session_cron.execute``); every other failed
     # turn gets the one the TUI path builds from the same result, so the viewer shows the right card.
     surface = captured_result.get('error_surface')
@@ -101,6 +102,9 @@ def completion_payload(row, settled, response, captured):
             model=str(captured_result.get('model') or ''))
     if isinstance(surface, dict):
         complete['error_surface'] = surface
+    # A reply typed into a scheduled job's chat runs in a new one (``session_cron_fork``): a viewer opens it.
+    if captured_result.get('continued_session_id'):
+        complete['continued_session_id'] = captured_result['continued_session_id']
     if captured_result.get('local_viewer'):
         if (final := _local_viewer_streamed_final(response, captured_result)) is not None:
             complete['text'] = complete['content'] = final

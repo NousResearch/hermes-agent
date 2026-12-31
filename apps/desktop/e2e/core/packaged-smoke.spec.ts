@@ -277,9 +277,9 @@ const PLATFORM_DIR_RE = /(?:^|\/)(darwin|win32|linux|freebsd|openbsd|sunos|aix|a
  * Is `glob` legitimately empty on this platform? True only when the staged
  * native dependencies (dist/node_modules/<name> in the archive) have
  * installed files matching it and every one sits under a platform-arch
- * directory for a different OS (node-pty ships prebuilds/ for darwin and
- * win32; Linux compiles build/Release instead). A typo'd or stale glob
- * matches nothing in the sources either and is not excused.
+ * directory for a different OS (a package that ships prebuilds for darwin
+ * and win32 only, and compiles on Linux). A typo'd or stale glob matches
+ * nothing in the sources either and is not excused.
  */
 function otherPlatformsOnly(match: Matcher, archive: AsarArchive): null | string {
   const staged = new Set<string>()
@@ -472,7 +472,6 @@ async function launchPackaged(
 async function connectLight(page: Page, remote: RemoteBackend): Promise<void> {
   await test.step('Light offers three paths and connects without a local agent', async () => {
     await expect(page.getByText('Sign in with Nous Portal', { exact: true })).toBeVisible()
-    await page.getByRole('button', { name: 'Other ways to use Hermes', expanded: false }).click()
     await expect(page.getByText('Run Hermes on this computer', { exact: true })).toBeVisible()
     await page.getByText('Connect to a self-hosted agent', { exact: true }).click()
     await page.getByLabel('Hermes gateway URL', { exact: true }).fill(remote.url)

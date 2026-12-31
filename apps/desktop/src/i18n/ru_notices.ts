@@ -10,7 +10,7 @@ export const ruNotices = {
   },
   previewDraft: {
     discardTitle: 'Отменить несохранённые изменения?',
-    discardBody: label => `В ${label} есть несохранённые изменения. Если закрыть вкладку, они пропадут.`,
+    discardBody: label => `В ${label} есть несохранённые изменения. Если их отменить, восстановить их не получится.`,
     discardConfirm: 'Отменить изменения'
   },
   butterbar: {

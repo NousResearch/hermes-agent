@@ -73,6 +73,28 @@ function composerCollapsedSelectionContainer(editor: HTMLElement): Node | null {
   return editor.contains(range.startContainer) ? range.startContainer : null
 }
 
+/** Whether the editor holds nothing the person put there. An emptied editor keeps
+ *  one break so the caret has a line to sit on: a `<br>`, or the newline text node
+ *  Chromium leaves after select-all and delete. A typed break always comes with that
+ *  break as well, so two of them are a line the person made. */
+export function isEditorEmpty(editor: HTMLElement): boolean {
+  let scaffold = false
+
+  for (let node = editor.firstChild; node; node = node.nextSibling) {
+    if (isEmptyTextNode(node)) {
+      continue
+    }
+
+    if (scaffold || (node.nodeName !== 'BR' && node.nodeValue !== '\n')) {
+      return false
+    }
+
+    scaffold = true
+  }
+
+  return true
+}
+
 /** Keep the `data-empty` marker the placeholder paints on in step with the
  *  editor root's contents.
  *
@@ -87,7 +109,7 @@ function composerCollapsedSelectionContainer(editor: HTMLElement): Node | null {
  *  whenever an edit lands next to a `contenteditable=false` chip, and counting
  *  them left an editor the user had emptied looking occupied. */
 export function markEditorEmptiness(editor: HTMLElement) {
-  if (Array.from(editor.childNodes).every(isEmptyTextNode)) {
+  if (isEditorEmpty(editor)) {
     editor.dataset.empty = ''
   } else {
     delete editor.dataset.empty
@@ -142,7 +164,7 @@ export function refChipHtml(kind: string, rawValue: string, displayLabel?: strin
 
   const label = displayLabel || refChipLabel(kind, id)
 
-  return `<span contenteditable="false" title="${escapeHtml(id)}" data-ref-text="${escapeHtml(text)}" data-ref-id="${escapeHtml(id)}" data-ref-kind="${escapeHtml(kind)}" ${refAttrsHtml(kind)}>${directiveIconSvg(kind)}${escapeHtml(label)}</span>`
+  return `<span contenteditable="false" dir="auto" title="${escapeHtml(id)}" data-ref-text="${escapeHtml(text)}" data-ref-id="${escapeHtml(id)}" data-ref-kind="${escapeHtml(kind)}" ${refAttrsHtml(kind)}>${directiveIconSvg(kind)}${escapeHtml(label)}</span>`
 }
 
 export function refChipElement(kind: string, rawValue: string, displayLabel?: string) {
@@ -151,6 +173,7 @@ export function refChipElement(kind: string, rawValue: string, displayLabel?: st
   const chip = document.createElement('span')
 
   chip.contentEditable = 'false'
+  chip.dir = 'auto'
   chip.title = id
   chip.dataset.refText = text
   chip.dataset.refId = id
@@ -169,6 +192,7 @@ export function slashChipElement(command: string, kind: SlashChipKind, label?: s
   const chip = document.createElement('span')
 
   chip.contentEditable = 'false'
+  chip.dir = 'auto'
   chip.dataset.refText = command
   chip.dataset.slashKind = kind
   chip.className = 'ref'
@@ -657,12 +681,10 @@ export function composerPlainText(node: Node): string {
     return el.dataset.refText
   }
 
-  // An editor holding nothing but the placeholder <br> is EMPTY. That <br> is
-  // scaffolding normalizeComposerEditorDom adds so the contenteditable keeps
-  // its height — not a line the user typed. Reading it as "\n" is how a
-  // just-cleared composer stayed non-empty: the newline got stashed as the
-  // session's draft and painted back on return.
-  if (el.dataset.slot === RICH_INPUT_SLOT && el.childNodes.length === 1 && el.firstChild?.nodeName === 'BR') {
+  // Reading the break an emptied editor keeps as "\n" is how a just-cleared
+  // composer stayed non-empty: the newline got stashed as the session's draft
+  // and painted back on return.
+  if (el.dataset.slot === RICH_INPUT_SLOT && isEditorEmpty(el)) {
     return ''
   }
 
@@ -994,22 +1016,37 @@ function unwrapLoneBlockWrapper(editor: HTMLElement) {
   // Moving the text nodes out resets Chromium's selection to the editor's
   // start. Keep DOM endpoints (and direction), not serialized text offsets:
   // chips are atomic and the wrapper's trailing newline is being removed.
+  // The caret can also sit at the editor's own element position — that is
+  // what placeCaretEnd and paste's setStartAfter leave behind — and such a
+  // selection must be restored too, or it collapses to offset 0 and the
+  // next paste lands at the very start of the draft (#139578).
   const selection = editor.ownerDocument.getSelection()
   const anchorNode = selection?.anchorNode
   const focusNode = selection?.focusNode
   const anchorOffset = selection?.anchorOffset ?? 0
   const focusOffset = selection?.focusOffset ?? 0
-  const ownsSelection = anchorNode && focusNode && wrapper.contains(anchorNode) && wrapper.contains(focusNode)
+
+  const ownsSelection =
+    anchorNode &&
+    focusNode &&
+    (anchorNode === editor || wrapper.contains(anchorNode)) &&
+    (focusNode === editor || wrapper.contains(focusNode))
 
   editor.replaceChildren(...Array.from(wrapper.childNodes))
 
-  if (ownsSelection && editor.isConnected) {
-    selection?.setBaseAndExtent(
-      anchorNode === wrapper ? editor : anchorNode,
-      anchorOffset,
-      focusNode === wrapper ? editor : focusNode,
-      focusOffset
-    )
+  if (ownsSelection && anchorNode && focusNode && editor.isConnected) {
+    // An element-positioned endpoint past the wrapper (the editor held
+    // exactly one child, so any offset > 0 meant "after it") maps to the
+    // editor's new end; an offset of 0 keeps meaning "before the text".
+    const endpoint = (node: Node, offset: number): [Node, number] => {
+      if (node === wrapper) {
+        return [editor, offset]
+      }
+
+      return node === editor && offset > 0 ? [editor, editor.childNodes.length] : [node, offset]
+    }
+
+    selection?.setBaseAndExtent(...endpoint(anchorNode, anchorOffset), ...endpoint(focusNode, focusOffset))
   }
 }
 
@@ -1059,13 +1096,14 @@ export function normalizeComposerEditorDom(editor: HTMLElement) {
   // Unwrap a lone block wrapper back to inline content.
   unwrapLoneBlockWrapper(editor)
 
-  // A trailing <br> right after a chip / only whitespace is a phantom line.
+  // A trailing <br> after a chip or horizontal whitespace is a phantom line.
+  // Chromium can insert a newline text node before the caret's <br> on Shift+Enter.
   const last = editor.lastChild
 
   if (last?.nodeName === 'BR') {
     let prev: ChildNode | null = last.previousSibling
 
-    while (prev?.nodeType === Node.TEXT_NODE && !(prev.textContent || '').trim()) {
+    while (prev?.nodeType === Node.TEXT_NODE && !/\S|[\r\n]/.test(prev.textContent ?? '')) {
       prev = prev.previousSibling
     }
 

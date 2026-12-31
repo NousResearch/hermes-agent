@@ -9,7 +9,7 @@
  */
 
 import { useStore } from '@nanostores/react'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -36,6 +36,7 @@ import {
   layoutPresetResting,
   layoutPresetTier,
   LAYOUTS_AREA,
+  refreshUserPresets,
   saveCurrentLayoutAs
 } from '../presets'
 import { $activePresetId } from '../store'
@@ -164,6 +165,9 @@ export function LayoutPicker() {
   const mode = useStore($interfaceMode)
   const [name, setName] = useState('')
   const [saving, setSaving] = useState(false)
+
+  // Layouts saved or deleted in another window.
+  useEffect(() => void refreshUserPresets(), [])
 
   // Simple is always the Basic arrangement — its shelf is the two sidebar
   // sides (layout-presets.ts) and nothing to arrange or save. The decks and

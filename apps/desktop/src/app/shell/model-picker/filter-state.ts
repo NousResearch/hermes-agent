@@ -1,7 +1,7 @@
 import type { ModelOptionProvider } from '@hermes/shared'
 import { atom } from 'nanostores'
 
-import { readJson, writeJson } from '@/lib/storage'
+import { persistString, readJson, storedString, writeJson } from '@/lib/storage'
 
 import type { ModelPickerCopy } from './copy'
 import { formatModelPickerCopy } from './copy'
@@ -39,6 +39,21 @@ export function modelPickerKey(provider: string, model: string): string {
  *  without touching backend payloads or deliberate provider casing. */
 export function providerDisplayName(name: string): string {
   return name.trim() === 'custom' ? 'Custom' : name
+}
+
+const SORT_STORAGE_KEY = 'hermes.desktop.modelPicker.sort.v1'
+const SORTS: readonly ModelPickerSort[] = ['alphabetical', 'coding', 'everyday', 'recent']
+
+/** What the picker opens with: the sort the user last chose (#169504). The provider and favorites
+ *  filters start open every time, so a saved one can never hide the models of a new provider. */
+export function initialModelPickerFilterState(): ModelPickerFilterState {
+  const stored = storedString(SORT_STORAGE_KEY)
+
+  return { ...DEFAULT_MODEL_PICKER_FILTER_STATE, sort: SORTS.find(sort => sort === stored) ?? 'alphabetical' }
+}
+
+export function rememberModelPickerSort(sort: ModelPickerSort): void {
+  persistString(SORT_STORAGE_KEY, sort)
 }
 
 const RECENT_STORAGE_KEY = 'hermes.desktop.modelPicker.recents.v1'

@@ -16,9 +16,9 @@ from agent.completion_notices.rendering import format_process_notification
 
 @pytest.fixture()
 def compressor():
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
-    with patch("agent.context_compressor.get_model_context_length", return_value=200_000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=200_000):
         return ContextCompressor(model="test/model", quiet_mode=True)
 
 
@@ -74,7 +74,7 @@ def test_results_the_gateway_joined_into_one_row_stay_in_the_tail(compressor):
 def test_unread_results_past_the_tail_share_of_the_trigger_are_not_all_pinned(compressor):
     # A pile larger than the tail's share of the trigger keeps the newest results; pinning all of them
     # would leave a tail that alone overflows the threshold and compaction could never make progress.
-    from agent.compaction.attempt import TAIL_MAX_THRESHOLD_FRACTION
+    from agent.compaction.policy import TAIL_MAX_THRESHOLD_FRACTION
 
     msgs, first_result = _transcript(40, 23_000)
     head_end = compressor._align_boundary_forward(msgs, compressor._protect_head_size(msgs))

@@ -6,6 +6,7 @@
 
 import type { ErrorSurface } from '@hermes/shared/gateway-events'
 import { type GatewayFailureKind, gatewayFailureKind } from '@hermes/shared/gateway-failure'
+import { clipUnits } from '@hermes/shared/text-clip'
 
 import { messages, t } from '../i18n/runtime.js'
 import type { Translations } from '../i18n/types.js'
@@ -41,7 +42,7 @@ const detailLine = (raw: string | undefined): string | null => {
     return null
   }
 
-  return t('userMessages.details', text.length > DETAIL_LIMIT ? `${text.slice(0, DETAIL_LIMIT - 1)}…` : text)
+  return t('userMessages.details', text.length > DETAIL_LIMIT ? `${clipUnits(text, DETAIL_LIMIT - 1)}…` : text)
 }
 
 // ── Backend process lifecycle ─────────────────────────────────────────────

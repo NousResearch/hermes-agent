@@ -348,10 +348,12 @@ def _warn_sdk_required_soon(name: str, issues: list[str]) -> None:
     title = "Python SDK required soon"
     name, *lines = [_report_line(text).strip() for text in (name, *issues)]
     rest = (
-        f"is not on hermes_sdk yet ({len(issues)} issue(s)). This is warn-only during the 1-week grace period "
-        "while users wait for a Hermes release shipping hermes_sdk; enforcement flips to --require-sdk-for-added "
-        "next week. See apps/docs/content/en/developer-guide/plugins/sdk-guide.md. If you adopt hermes_sdk before "
-        "the next release, set requires_hermes in your manifest so older installs do not load it."
+        f"is not on hermes_sdk yet ({len(issues)} issue(s)). This is only a warning for now. Starting "
+        "January 31, 2027, catalog CI rejects new and updated Python plugins that do not use hermes_sdk. Please "
+        "migrate before then: see apps/docs/content/en/developer-guide/plugins/sdk-guide.md, and set "
+        "requires_hermes in your manifest so older installs do not load the plugin. If the SDK lacks a seam you "
+        "need, reach out early (https://discord.gg/NousResearch) and open an issue: "
+        "https://github.com/NousResearch/hermes-agent/issues/new?template=feature_request.yml"
     )
     print(f"::warning title={title}::{_escape_gha_data(f'New Python plugin {name} {rest}')}")
     for line in lines:
@@ -390,7 +392,8 @@ def _requires_sdk(plugin_dir: Path, repo: str, subdir: str, base: Callable[[], _
         if issues:
             print(
                 "::warning::Existing Python plugin is not on hermes_sdk yet "
-                f"({len(issues)} issue(s)); see apps/docs/content/en/developer-guide/plugins/sdk-guide.md"
+                f"({len(issues)} issue(s)); see apps/docs/content/en/developer-guide/plugins/sdk-guide.md. "
+                "Starting January 31, 2027, catalog CI rejects updates to Python plugins that do not use hermes_sdk."
             )
             for issue in issues:
                 print(_report_line(issue))
@@ -573,7 +576,7 @@ def main(argv: list[str] | None = None) -> int:
     sdk.add_argument(
         "--warn-sdk-for-added", action="store_true",
         help="warn loudly instead of rejecting new native Python packages not yet on hermes_sdk "
-             "(temporary grace period until a release ships hermes_sdk)",
+             "(until enforcement starts on January 31, 2027)",
     )
     args = parser.parse_args(argv)
     base_packages = cache(_base_packages) if args.require_sdk_for_added or args.warn_sdk_for_added else None

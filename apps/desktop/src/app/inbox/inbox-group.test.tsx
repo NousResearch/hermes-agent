@@ -199,3 +199,27 @@ it.each([
     vi.restoreAllMocks()
   }
 })
+
+it('keeps the visible results in place when the routine whose fold line was clicked delivers', async () => {
+  const page = layOutRows()
+
+  try {
+    const items = [
+      ...Array.from({ length: 6 }, (_, i) => result(`near-${i}`, 900 - i)),
+      ...hourly('clicked', 2).map(item => ({ ...item, delivered_at: item.delivered_at - 500 }))
+    ]
+    serve(items)
+    await renderInbox()
+    fold('clicked').focus()
+    page.scrollTo(430)
+
+    const near = () => screen.getByRole('button', { name: /^near-5/ }).getBoundingClientRect().top
+    const before = near()
+    serve([result('clicked', 2000), ...items])
+    await act(() => refreshInbox())
+    expect(near()).toBe(before)
+    expect(fold('clicked').matches(':focus')).toBe(true)
+  } finally {
+    vi.restoreAllMocks()
+  }
+})

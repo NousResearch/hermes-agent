@@ -12,7 +12,7 @@ const rowsOf = (scroller: HTMLElement) => [...scroller.querySelectorAll<HTMLElem
 const topIn = (scroller: HTMLElement, element: HTMLElement) =>
   element.getBoundingClientRect().top - scroller.getBoundingClientRect().top
 
-/** What the reader is on, best first: the focused element, then the results from the first visible one down. */
+/** What the reader is on, best first: the focused result, then those from the first visible one down. */
 function readAnchors(scroller: HTMLElement): Anchor[] {
   // At the top, stay at the top: new results belong on screen.
   if (scroller.scrollTop <= 0) {
@@ -29,7 +29,14 @@ function readAnchors(scroller: HTMLElement): Anchor[] {
   const focused = scroller.querySelector<HTMLElement>(':focus')
 
   if (focused && onScreen(focused)) {
-    reading.unshift(focused.closest<HTMLElement>('[data-inbox-key]') ?? focused)
+    const row = focused.closest<HTMLElement>('[data-inbox-key]')
+
+    // A fold line keeps the focus after a click, but nobody reads it: it only counts when no result does.
+    if (row) {
+      reading.unshift(row)
+    } else {
+      reading.push(focused)
+    }
   }
 
   return reading.map(element => ({ element, key: element.dataset.inboxKey, top: topIn(scroller, element) }))

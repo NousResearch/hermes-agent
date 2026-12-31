@@ -259,6 +259,31 @@ async def test_a_stop_while_the_brief_is_copied_runs_nothing(job_chat, monkeypat
 
 
 @pytest.mark.asyncio
+async def test_a_stop_while_the_new_chat_opens_runs_nothing(job_chat, monkeypatch):
+    """The open on the typing connection is the last wait before admission: a Stop accepted there
+    still keeps the reply from running."""
+    import gateway.session_cron_fork as cron_fork
+    from gateway.session_cron_fork import note_reply_client
+
+    owner, ref = job_chat.owner, SessionRef(job_chat.owner.profile_id, _JOB_CHAT)
+    connection, before, open_for = _desktop(owner), set(owner.sessions), cron_fork._open_for
+
+    async def stopped_while_opening(client, forked):
+        await owner.interrupt(connection.actor, ref, owner._handle(ref).execution_generation)
+        await open_for(client, forked)
+
+    monkeypatch.setattr(cron_fork, '_open_for', stopped_while_opening)
+    submission = Submission('typed:stop-open', ref, {'text': 'approve', **_DESKTOP_TURN}, 'queue')
+    note_reply_client(connection, ref, submission.request_id)
+    await owner.submit(connection.actor, submission)
+    complete, forked = await _settle(job_chat)
+
+    assert forked is None and complete['status'] == 'interrupted'
+    (new_chat,) = set(owner.sessions) - before
+    assert _admitted(job_chat, new_chat) == []
+
+
+@pytest.mark.asyncio
 async def test_a_job_whose_folder_is_gone_keeps_the_card(job_chat):
     """Never another folder: a reply such as "apply those changes" would edit whatever project the
     profile's default points at. The named folder is kept, so creating the chat refuses it."""

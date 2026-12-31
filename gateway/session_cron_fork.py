@@ -180,9 +180,9 @@ async def fork(authority, ref, row, data):
                                      client_local=client.client_local, desktop_local=client.desktop_local)
     await tracked_write(authority, partial(_commit_and_seed, authority, staged, ref.session_id))
     forked = restore_local_session(authority, staged['session_id'])
-    if _stopped(authority, ref, row):
-        return STOPPED
     await _open_for(client, forked)
+    if _stopped(authority, ref, row):  # last await before admission: a Stop during the copy or the open
+        return STOPPED
     await authority.submit(client.actor, Submission(uuid.uuid4().hex, forked, payload, 'queue'))
     return forked
 

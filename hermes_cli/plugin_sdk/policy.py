@@ -33,6 +33,7 @@ HOST_SETTINGS = (
         "backend", "search_backend", "extract_backend", "extract_char_limit", "keyless_fallback",
         "keyless_rescue", "cache_enabled", "cache_ttl_minutes")),
     "gateway.trust_env", "gateway.max_inbound_media_bytes",
+    "delegation.max_concurrent_children", "delegation.max_spawn_depth",
     "voice.silence_threshold", "voice.voice_chat_mode",
     *(f"auxiliary.vision.{key}" for key in ("provider", "model", "base_url", "timeout", "temperature")),
 )

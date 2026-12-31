@@ -188,7 +188,11 @@ In PowerShell (5.1 and 7), which has no `<` operator, let `cmd` do the redirect:
 cmd /c 'gam write --stdin --repo C:\path\to\repo --type semantic --id project-decision-example --source "Summarized from the current implementation session." < memory-note.md'
 ```
 
-After writing, report the memory key:
+After writing, report the memory key. The key is `<type>/<id>`. Take it from the `path` field in the write output (`memories/<type>/<id>/memory.json`), not from the flags you passed:
+
+- `gam` sanitizes the id. It turns `/` and spaces into `-`, drops non-ASCII characters, and collapses repeated dashes, so `--id "User Pref/中文 v1"` is stored as `User-Pref-v1`.
+- Without `--type`, the type is `semantic`.
+- Without `--id`, `gam` generates `<timestamp>-<content hash>`, which no future agent can guess. Always pass a stable `--id`.
 
 ```text
 Remembered: entity/user-preference-concise-answers

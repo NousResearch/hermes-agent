@@ -6,6 +6,7 @@ Extracted from ``hermes_cli.web_server``; helpers/state that tests monkeypatch o
 
 import asyncio
 import contextlib
+import dataclasses
 import json
 import logging
 import os
@@ -19,6 +20,7 @@ from datetime import datetime, timezone, UTC
 from pathlib import Path
 from collections.abc import Callable, Collection
 from functools import cache
+from types import MappingProxyType
 from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException
@@ -159,13 +161,107 @@ def _require_platform(platform_id: str) -> dict[str, Any]:
     return entry
 
 
+@contextlib.contextmanager
+def _scoped_profile_secrets(home: Path, env_on_disk: dict[str, str], source_keys: Collection[str]):
+    """Ensure a fail-closed secret scope for *home* so direct ``scoped=True`` callers outside
+    ``_config_profile_scope`` also never fall back to ``os.environ``."""
+    from agent.runtime_scope import bind_state, scope_for_profile
+    from agent.secret_scope import (
+        build_profile_secret_scope, current_secret_scope, current_secret_scope_home,
+        reset_multiplex_context, set_multiplex_context,
+    )
+    from hermes_constants import hermes_home_key
+
+    stamped = current_secret_scope_home()
+    has_own_scope = current_secret_scope() is not None and bool(stamped) and (
+        hermes_home_key(stamped) == hermes_home_key(home)
+    )
+    mux_token = set_multiplex_context(True)
+    state_ctx: Any = contextlib.nullcontext()
+    if not has_own_scope:
+        secrets = {
+            **{key: "1" for key in source_keys},
+            **build_profile_secret_scope(home, process_home=False),
+            **env_on_disk,
+        }
+        state_ctx = bind_state(scope_for_profile(home), secrets=secrets, hydrate_secrets=False, terminal=False)
+    try:
+        with state_ctx:
+            yield
+    finally:
+        reset_multiplex_context(mux_token)
+
+
+def _home_chat_or_none(raw: Any) -> Any:
+    from gateway.platform_adapter import HomeChat
+
+    if not isinstance(raw, dict) or not raw.get("chat_id"):
+        return None
+    thread_id = raw.get("thread_id")
+    return HomeChat(str(raw["chat_id"]), str(raw.get("name") or "Home"), str(thread_id) if thread_id else None)
+
+
+def _scoped_plugin_probe(
+    platform_id: str, plat_cfg: dict[str, Any], env_on_disk: dict[str, str], source_keys: Collection[str],
+) -> tuple[bool, dict[str, Any] | None]:
+    """Ask the bound profile's plugin ``PlatformEntry.is_connected`` without calling
+    ``load_gateway_config()``, borrowing ``os.environ``, or materializing a process-wide ``Platform``
+    pseudo-member for a profile-only plugin."""
+    from gateway.config import PlatformConfig
+    from gateway.config_env import _OWN_CONFIG, _plugin_probe_seed
+    from gateway.platform_registry import platform_registry
+    from hermes_cli.plugins import discover_plugins
+    from hermes_constants import hermes_home_key
+
+    home = Path(get_hermes_home())
+    with _scoped_profile_secrets(home, env_on_disk, source_keys):
+        discover_plugins()
+        reg = platform_registry.get(platform_id)
+        if reg is None or reg.source != "plugin" or reg.is_connected is None:
+            return False, None
+        block = dict(plat_cfg)
+        raw_hc = block.pop("home_channel", None)
+        saved = PlatformConfig.from_dict(block)
+        saved.home_channel = _home_chat_or_none(raw_hc)
+        key = (hermes_home_key(home), reg.name)
+        token = _OWN_CONFIG.set(MappingProxyType({**_OWN_CONFIG.get(), key: saved}))
+        try:
+            seed = dict(_plugin_probe_seed(reg) or {})
+            seed_hc = seed.pop("home_channel", None)
+            seeded_chat = _home_chat_or_none(seed_hc)
+            if reg.is_connected_reads_config:
+                saved.extra = {**(saved.extra or {}), **seed}
+                if seeded_chat is not None:
+                    saved.home_channel = seeded_chat
+                view = dataclasses.replace(saved, enabled=True)
+            else:
+                extra = dict(saved.extra or {})
+                for k, v in seed.items():
+                    extra.setdefault(k, v)
+                view = PlatformConfig(enabled=True, extra=extra)
+            try:
+                configured = bool(reg.is_connected(view))
+            except Exception:  # health: allow BLE001 -- broken plugin probe reads as unconfigured without blanking YAML state
+                _log.debug("Profile-scoped is_connected for %s failed", platform_id, exc_info=True)
+                configured = False
+        finally:
+            _OWN_CONFIG.reset(token)
+    if seeded_chat is None:
+        return configured, None
+    hc_dict: dict[str, Any] = {"platform": platform_id, "chat_id": seeded_chat.chat_id, "name": seeded_chat.name}
+    if seeded_chat.thread_id:
+        hc_dict["thread_id"] = seeded_chat.thread_id
+    return configured, hc_dict
+
+
 def _platform_enablement(
     platform_id: str, entry: dict[str, Any], env_on_disk: dict[str, str], scoped: bool,
     source_keys: Collection[str] = (), read_config: Optional[Callable[[], Any]] = None,
 ) -> tuple[bool, bool, dict | None]:
-    """(enabled, configured, home_channel). Profile-scoped: the profile's config.yaml, .env and
-    enabled secret sources only, never ``load_gateway_config()`` (see ``builtin_platform_status``).
-    *read_config*: the response's shared read of that config (``_platform_payloads``)."""
+    """(enabled, configured, home_channel). Profile-scoped: the profile's config.yaml, .env,
+    enabled secret sources and plugin-stored state only, never ``load_gateway_config()`` (see
+    ``builtin_platform_status``). *read_config*: the response's shared read of that config
+    (``_platform_payloads``)."""
     required = entry["required_env"]
     if scoped:
         # ``source_keys``: names the profile's enabled secret sources resolved (1Password, Bitwarden, a plugin).
@@ -179,6 +275,10 @@ def _platform_enablement(
             if status is not None:
                 enabled, configured = status  # token-free built-in: nothing to judge but the gateway's verdict
             else:
+                if not configured:
+                    configured, seeded_hc = _scoped_plugin_probe(platform_id, plat_cfg, env_on_disk, source_keys)
+                    if seeded_hc is not None:
+                        hc = seeded_hc
                 # Setup writes credentials without a platforms entry; explicit disable wins.
                 raw_enabled = plat_cfg.get("enabled")
                 enabled = False if raw_enabled is False else bool(raw_enabled) or configured

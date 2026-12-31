@@ -298,6 +298,30 @@ def _credential_failure_meta(exc):
     return None, None
 
 
+def _quota_reset(agent, provider, model, last_reset):
+    """The last failed credential need not be the first one back in rotation."""
+    import logging
+    import math
+    import time
+    from agent.credential_pool.providers import credential_pool_matches_provider
+    pool = getattr(agent, '_credential_pool', None)
+    endpoint = getattr(agent, 'base_url', None)
+    if pool is None or not model or not endpoint:
+        return last_reset
+    try:
+        if not credential_pool_matches_provider(pool, provider, base_url=endpoint):
+            return last_reset
+        now = time.time()
+        first = pool.next_available_at(model=model, endpoint_url=endpoint, recorded_only=True)
+        if first is None or not math.isfinite(first) or first <= now:
+            return last_reset
+    except (AttributeError, TypeError, ValueError, OverflowError, RuntimeError, OSError):
+        # Never log credential data from a pool adapter.
+        logging.getLogger(__name__).warning('Kanban: pool reset unavailable; keeping worker estimate')
+        return last_reset
+    return last_reset if last_reset is not None and now < last_reset < first else first
+
+
 def _run_worker_turns(agent, frame, history):
     context = json.loads(frame['policy'].get('kanban_json') or 'null')
     if context is None:
@@ -349,6 +373,10 @@ def _run_worker_turns(agent, frame, history):
             failure_reason, failure_resets_at = _credential_failure_meta(exc)
         raise
     finally:
+        if failure_reason in ('rate_limit', 'upstream_rate_limit', 'billing'):
+            from hermes_cli.kanban_db import KANBAN_RATE_LIMIT_EXIT_CODE
+            if code == KANBAN_RATE_LIMIT_EXIT_CODE:
+                failure_resets_at = _quota_reset(agent, provider, model, failure_resets_at)
         _record_worker_result(
             context, code, last_output, steer,
             failure_reason=failure_reason, failure_resets_at=failure_resets_at,

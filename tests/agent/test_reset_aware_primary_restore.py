@@ -142,6 +142,32 @@ class TestNextAvailableAt:
             ],
         )
         assert pool.next_available_at() == now + 3600
+        pool.entries()[1].model_cooldowns = {"a": now + 5400, "b": now + 9000}
+        assert pool.next_available_at(model="a") == now + 5400
+        assert pool.next_available_at(model="b") == now + 7200
+
+    def test_an_entrys_later_hold_outweighs_another_entrys_earlier_one(self):
+        """Every hold on one credential must elapse: +4800s account and +12600s model on one
+        entry beat another entry's +18000s model hold, but not by the shorter +4800s."""
+        now = time.time()
+        pool = CredentialPool("anthropic", [
+            replace(_entry("anthropic", "a", STATUS_EXHAUSTED, reset_at=now + 4800, error_code=429),
+                    model_cooldowns={"claude": now + 12600}),
+            replace(_entry("anthropic", "b", STATUS_EXHAUSTED, reset_at=now + 18000, error_code=429),
+                    model_cooldowns={"claude": now + 18000}),
+        ])
+        assert pool.next_available_at(model="claude") == now + 12600
+
+    def test_recorded_only_keeps_a_local_ttl_out_of_a_durable_receipt(self):
+        """A recorded receipt may use a provider reset, never a local retry estimate."""
+        now = time.time()
+        pool = CredentialPool("openrouter", [
+            _entry(id="a", status=STATUS_EXHAUSTED, status_at=now, error_code=429),
+        ])
+        assert pool.next_available_at() is not None
+        assert pool.next_available_at(recorded_only=True) is None
+        pool.entries()[0].last_error_reset_at = now + 3600
+        assert pool.next_available_at(recorded_only=True) == now + 3600
 
     def test_available_entry_returns_none(self):
         now = time.time()

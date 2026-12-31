@@ -36,6 +36,7 @@ from agent.credential_pool.entries import (
 from agent.credential_pool.providers import get_pool_strategy
 from agent.credential_pool_admin import CredentialPoolAdminMixin
 from agent.credential_pool_errors import (
+    COOLDOWN_KIND_WINDOW,
     _normalize_error_context,
     bench_fields,
     redact_error_text,
@@ -413,38 +414,50 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 available, _pending = self._available_entries(clear_expired=True, model=model)
         return bool(_serving(available, endpoint_url))
 
-    def next_available_at(self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None) -> Optional[float]:
+    def next_available_at(self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None,
+                          recorded_only: bool = False) -> Optional[float]:
         """Earliest epoch time (seconds) any entry (with ``endpoint_url``: any entry serving it, if one does) re-enters rotation.
 
         ``None`` when an entry is available now, or when no exhausted entry carries a usable recovery time (empty pool,
         or only ``STATUS_DEAD`` entries). Callers must treat ``None`` as "no wait information".
-        Runs under ``self._lock`` for the same reason as ``has_available``.
+        ``recorded_only`` is a read-only snapshot for a specific route: no resync, endpoint fallback
+        or local retry timer in a durable receipt. Other callers still use live selection and its TTLs.
         """
         with self._lock:
-            endpoint_url = _endpoint_scope(self._usable_rows(), endpoint_url)
-            available, _pending = self._available_entries(model=model, new_selection=True)
-            if _serving(available, endpoint_url):
-                return None
+            if not recorded_only:
+                endpoint_url = _endpoint_scope(self._usable_rows(), endpoint_url)
+                available, _pending = self._available_entries(model=model, new_selection=True)
+                if _serving(available, endpoint_url):
+                    return None
+            rows = self._usable_rows()
             # Mirror _available_entries: a sole credential's transient throttle cools down in seconds, and the fallback
             # restore gate must not wait an hour for a 60s cooldown.
-            sole_credential = self._is_sole_credential()
-            candidates = [
-                until
-                for until in (
-                    _exhausted_until(entry, sole_credential=sole_credential)
-                    for entry in _serving(self._usable_rows(), endpoint_url)
-                    if entry.last_status == STATUS_EXHAUSTED
-                )
-                if until is not None
-            ]
-            candidates.extend(
-                until
-                for entry in _serving(self._usable_rows(), endpoint_url)
-                if entry.last_status != STATUS_DEAD
-                for until in (model_cooldown_until(entry, model),)
-                if until is not None
-            )
-            return min(candidates) if candidates else None
+            sole = sole_credential(rows)
+            now = time.time()
+            candidates = []
+            for entry in _serving(rows, endpoint_url):
+                if entry.last_status == STATUS_DEAD or claude_code_row_off(self.provider, entry):
+                    continue
+                if entry.auth_type == AUTH_TYPE_API_KEY and not entry.runtime_api_key:
+                    continue
+                if entry.auth_type == AUTH_TYPE_OAUTH and not (entry.access_token or '').strip():
+                    continue
+                # Every hold on one credential must elapse before it serves: its own later account
+                # and model deadline, then the earliest such deadline across the route's entries.
+                account = _exhausted_until(entry, sole_credential=sole) or 0
+                scoped = model_cooldown_until(entry, model) or 0
+                until = max(account, scoped)
+                if until <= now:
+                    return None
+                # Rank before filtering: a local timer winning the race doesn't justify
+                # waiting until some other credential's later window.
+                local = (until != _parse_absolute_timestamp(entry.last_error_reset_at) if account >= scoped
+                         else (entry.model_cooldown_kinds or {}).get(model) not in (None, COOLDOWN_KIND_WINDOW))
+                candidates.append((until, local))
+            if not candidates:
+                return None
+            first, local = min(candidates)
+            return None if recorded_only and local else first
 
     def entries(self) -> list[PooledCredential]:
         with self._lock:

@@ -33,6 +33,21 @@ def test_the_configured_browser_is_attached_and_the_tasks_cleanup_lets_go_of_it(
     assert not registry
 
 
+def test_a_long_wait_for_the_user_keeps_the_configured_browser_attached(registry, monkeypatch):
+    """The idle cleanup must not close the connection while enter_code waits for the user's code."""
+    from browser import session, session_cdp
+    from browser.session_lifecycle import cleanup_browser, cleanup_inactive_sessions
+    from tools import browser_vault_tool
+
+    monkeypatch.setattr(session_cdp, "get_cdp_override_raw", lambda: "ws://127.0.0.1:9222/devtools/browser/abc")
+    supervisor = browser_vault_tool._ensure_supervisor("chat")
+    session._session_last_activity["chat"] -= session.BROWSER_SESSION_INACTIVITY_TIMEOUT + 60
+    cleanup_inactive_sessions()
+    assert registry.get("chat") is supervisor
+    cleanup_browser("chat")
+    assert not registry
+
+
 def test_no_browser_is_started_when_none_is_configured(registry, monkeypatch):
     from browser import session, session_cdp
     from tools import browser_vault_tool

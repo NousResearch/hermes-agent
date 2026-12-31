@@ -3,6 +3,7 @@ import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
+import { useDraftOwner } from '@/app/chat/sidebar/provisional-chats'
 import { sessionCreatedThisRun } from '@/app/session/hooks/use-session-actions/created-this-run'
 import { Slot as ContribSlot } from '@/contrib/react/slot'
 import { useI18n } from '@/i18n'
@@ -10,6 +11,7 @@ import { iconSize, Loader2 } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { isFreshDraftScope } from '@/store/composer'
 import { $interfaceMode } from '@/store/interface-mode'
+import { DEFAULT_AGENT_DISPLAY_NAME } from '@/store/profile'
 
 import { AttachmentList } from '../attachments'
 import { COMPOSER_AREAS } from '../contrib'
@@ -58,18 +60,28 @@ function composerView(state: {
   attachments: number
   composing: boolean
   dictating: boolean
-  hasTypedChar: boolean
+  hasDraftContent: boolean
 }) {
   return {
     // Dictation keeps the whole card: chips, the queued line and every control stay put.
     showAttachments: state.attachments > 0,
-    // Any typed character takes the hint down, a space included, as in the classic editor
-    // (`markEditorEmptiness`); only line breaks, which the editor's scaffolding can leave in an
-    // emptied draft, keep it. An IME keeps its preedit in the editor before committing it to
-    // composer state, so the text stays empty the whole time; the cycling headline must not
-    // paint over that text either (#164399).
-    showPlaceholder: !state.hasTypedChar && !state.dictating && !state.composing
+    // Any typed character takes the hint down, spaces and line breaks included. The break an emptied
+    // editor keeps for its caret never reaches the text. An IME keeps its preedit in the editor
+    // before committing it to composer state, so the text stays empty the whole time; the cycling
+    // headline must not paint over that text either (#164399).
+    showPlaceholder: !state.hasDraftContent && !state.dictating && !state.composing
   }
+}
+
+/** The name of the agent the next message goes to: the open chat's owner, or the agent a new chat is
+ *  pinned to. An open chat whose owner is not known yet keeps the general name. */
+function useRecipientName(scope: ComposerScope): string {
+  const storedId = useStore(useSessionView().$storedId)
+  const draft = useDraftOwner()
+  const owner = scope.profile ? scope : draft
+  const name = useAgentName(owner.profile, owner.connectionId)
+
+  return storedId && !scope.profile ? DEFAULT_AGENT_DISPLAY_NAME : name
 }
 
 /** The chat's actual owner: a Bot chat's scope names it even while the active profile differs. */
@@ -153,10 +165,9 @@ export function PortalComposer(props: PortalComposerProps) {
   const aui = useAui()
   // Subscribe only to the empty/non-empty boolean edge instead of full `composer.text` so typing
   // characters 2..N never re-renders the entire Portal composer card chrome.
-  // A stray newline is not a draft: the editor's own scaffolding (and a Shift+Enter the person
-  // then undid) must not keep the dictation card in its two-row shape.
+  // Whitespace alone does not keep the dictation card in its two-row shape.
   const empty = useAuiState(selector => selector.composer.text.trim().length === 0)
-  const hasTypedChar = useAuiState(selector => /[^\r\n]/.test(selector.composer.text))
+  const hasDraftContent = useAuiState(selector => selector.composer.text.length > 0)
   // Subscribe to the per-session boolean atom instead of assistant-ui's thread selector so
   // streaming deltas (~30/s) and keystrokes never run a Proxy snapshot check here.
   const messagesEmpty = useStore(useSessionView().$messagesEmpty)
@@ -166,7 +177,7 @@ export function PortalComposer(props: PortalComposerProps) {
   )
   const getDraftLength = useCallback(() => aui.composer().getState().text.length, [aui])
   const grown = usePortalComposerExpanded(editorRef, attachments.length)
-  const agent = useAgentName(effectiveProfile, effectiveConnectionId)
+  const agent = useRecipientName(scope)
   const [touched, setTouched] = useState(false)
   const dictating = dictation.status !== 'idle'
   const { announce, region } = props
@@ -200,7 +211,7 @@ export function PortalComposer(props: PortalComposerProps) {
   // Automatic wake-ups (a blocked Kanban card, a background result) are the queue panel's to
   // label; the card's line previews only what the user queued themselves (HADESK-1478).
   const queued = queuedPrompts.find(entry => !entry.automatic)
-  const view = composerView({ attachments: attachments.length, composing, dictating, hasTypedChar })
+  const view = composerView({ attachments: attachments.length, composing, dictating, hasDraftContent })
 
   if (conversation.active) {
     return (

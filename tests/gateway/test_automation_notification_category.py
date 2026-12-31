@@ -376,7 +376,7 @@ async def test_a_quiet_heartbeat_in_a_messaging_chat_sends_no_warning(tmp_path, 
     from gateway.response_filters import display_kind_for_event
     from gateway.session_envelope import restore_native
     from gateway.session_queue_batch import compile_claim
-    runner, authority, adapter, source, metadata = await _native_owner(tmp_path, monkeypatch, 'human-1')
+    runner, authority, _adapter, _source, metadata = await _native_owner(tmp_path, monkeypatch, 'human-1')
     try:
         rows = []
         for n in (1, 2):

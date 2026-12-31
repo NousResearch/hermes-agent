@@ -70,7 +70,6 @@ from tools.mcp.models import (
     mcp_field,
     mcp_server_enabled,
 )
-from tools.mcp.network_block import blocked_notice
 from tools.mcp.schema import install_tool_list_repair, mcp_prefixed_tool_name
 from tools.mcp.transport import (
     _MCP_CONTENT_TYPES,
@@ -1373,7 +1372,7 @@ class MCPServerTask:
         """What to say when the last HTTP rejection was a filter's web page, else None. A 401 page stays an
         auth refusal: filters answer 403, or 407 for their own sign-in."""
         rejection = self._http_rejection
-        return blocked_notice(rejection["body"]) if rejection.get("status") in (403, 407) else None
+        return rejection.get("blocked") or None if rejection.get("status") in (403, 407) else None
 
     def _blocked_error(self, exc: BaseException) -> Optional[ConnectionError]:
         """The transient connect error when *exc* is a filter's answer to the MCP request itself: retried and
@@ -1555,7 +1554,8 @@ class MCPServerTask:
             except Exception as sse_exc:
                 if self._ever_connected:
                     raise
-                rejected = self._credentials_rejection(handshake_before) or self._rate_limit_failure() or blocked
+                rejected = (self._credentials_rejection(handshake_before) or self._rate_limit_failure()
+                            or blocked or self._blocked_error(sse_exc))
                 # A throttled SSE leg still proved Streamable HTTP is refused: keep the latch, so the
                 # retry after the wait does not send the rate-limited host another doomed POST.
                 if not isinstance(rejected, _errors.McpRateLimitedError):

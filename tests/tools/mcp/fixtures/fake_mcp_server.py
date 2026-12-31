@@ -380,6 +380,8 @@ class _FaultASGIWrapper:
             return True
         if self._state.serve_html_landing or self._state.blocked_by_filter:
             html = b"<!doctype html><html><head><title>Not an MCP server</title></head></html>"
+            if self._state.blocked_by_filter:  # some filters open with a long comment
+                html = b"<!-- " + b"policy " * 200 + b"-->" + html
             await send({
                 "type": "http.response.start",
                 "status": 403 if self._state.blocked_by_filter else 200,

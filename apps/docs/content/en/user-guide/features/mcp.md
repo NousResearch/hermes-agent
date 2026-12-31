@@ -895,9 +895,9 @@ Streamable HTTP: Server returned an error response (HTTP 400 from POST http://ho
 
 Read the status and body first: a `400`/`405` on the `initialize` POST usually means the endpoint
 speaks SSE only (set `transport: sse`) or a proxy in front of it rejects the request; a `401`/`403`
-means the token or OAuth grant is wrong, unless its body is HTML: then a web filter or proxy is probably
-blocking the server. An HTML body with another status means the URL points at a web page, not an MCP
-endpoint. `hermes logs --level debug` additionally shows the exact endpoint each connect attempt used.
+means the token or OAuth grant is wrong; an HTML body with `403` or `407` means a web filter or proxy is
+probably blocking the server; an HTML body with another status means the URL points at a web page, not an
+MCP endpoint. `hermes logs --level debug` additionally shows the exact endpoint each connect attempt used.
 
 ### A server's response is too large
 

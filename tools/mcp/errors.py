@@ -28,6 +28,7 @@ from typing import Any, List, Optional
 from urllib.parse import urlparse
 from agent.retry_utils import parse_retry_after_seconds
 from tools.mcp.call_failures import _TOOL_CALL_REJECTIONS, _http_rejection_detail, _unwrap_exception_group
+from tools.mcp.network_block import blocked_notice
 from tools.mcp.missing_scope import insufficient_scope
 from tools.mcp.models import _sanitize_error
 from tools.mcp.unsent_calls import RPC_NOT_SENT, apply_connect_limit
@@ -262,13 +263,14 @@ def _make_http_rejection_recorder(sink: dict):
             if response.status_code < 400 and rejections is not None and rid is not None:
                 rejections.pop(rid, None)  # last leg wins, as with the status above
             return
-        body = ""
+        body = page = ""
         if response.headers.get("content-type", "").split(";")[0].strip().lower() != "text/event-stream":
             try:
                 raw = await response.aread()  # buffered: the SDK's own aread() afterwards sees the same bytes
                 body = " ".join(raw[:_HTTP_REJECTION_BODY_CHARS * 4].decode("utf-8", "replace").split())
+                page = blocked_notice(raw[:65536].decode("utf-8", "replace")) or ""  # the excerpt can end before the tag
             except Exception:
-                body = ""
+                body = page = ""
         from agent.redact import redact_sensitive_text
         retry_after = parse_retry_after_seconds(response.headers) if response.status_code == 429 else None
         if retry_after is not None:
@@ -282,6 +284,7 @@ def _make_http_rejection_recorder(sink: dict):
                       # unterminated remainder and leak its head.
                       body=_sanitize_error(redact_sensitive_text(
                           body, redact_url_credentials=True))[:_HTTP_REJECTION_BODY_CHARS],
+                      blocked=_sanitize_error(redact_sensitive_text(page, redact_url_credentials=True)),
                       retry_at=None if retry_after is None else time.monotonic() + retry_after)
         sink.update(detail)
         if rejections is not None and rid is not None:

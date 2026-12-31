@@ -5,6 +5,7 @@ import { localShowReasoning } from '@/store/reasoning-disclosure'
 import type { ConfigFieldSchema, HermesConfig, HermesConfigRecord, ToolsetInfo } from '@/types/hermes'
 
 import { BUILTIN_PERSONALITIES, ENUM_OPTIONS, PROVIDER_GROUPS, SECTIONS } from './constants'
+import { GPT_LIVE_VOICE_KEY, gptLiveVoices } from './helpers/gpt-live-voices'
 
 // Canonical implementations live in @/lib/text; re-exported here so the many
 // settings/capabilities call sites keep their import path.
@@ -532,6 +533,15 @@ function withSchemaProviders(opts: string[], schemaOptions: readonly unknown[] =
   return extra.length > 0 ? [...opts, ...extra] : opts
 }
 
+/** What a field offers before the backend's own entries are added. */
+function baseEnumOptions(key: string, config: HermesConfigRecord): string[] | undefined {
+  if (key === 'display.personality') {
+    return personalityOptions(config)
+  }
+
+  return key === GPT_LIVE_VOICE_KEY ? gptLiveVoices(getNested(config, 'voice.gpt_live.auth')) : ENUM_OPTIONS[key]
+}
+
 export function enumOptionsFor(
   key: string,
   value: unknown,
@@ -539,7 +549,7 @@ export function enumOptionsFor(
   dynamicOptions?: string[],
   schemaOptions?: readonly unknown[]
 ): string[] | undefined {
-  let opts = dynamicOptions ?? (key === 'display.personality' ? personalityOptions(config) : ENUM_OPTIONS[key])
+  let opts = dynamicOptions ?? baseEnumOptions(key, config)
 
   // A Hermes from before TinyASR runs only Whisper sizes: offer what this backend lists.
   if (key === 'stt.local.model' && schemaOptions?.length) {

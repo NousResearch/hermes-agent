@@ -4274,6 +4274,8 @@ export const deOverrides = {
     voiceAccessNextNous: 'Nächster Anruf: dein Nous-Guthaben (sekundengenau abgerechnet)',
     voiceAccessNextNone: 'Nächster Anruf: noch nicht verfügbar.',
     voiceAccessNextPinned: 'Nächster Anruf: mit dieser Auswahl nicht verfügbar. Melde dich an oder wähle oben eine andere Option.',
+    voiceAccessVoiceChatGptOnly: 'Diese Stimme funktioniert nur mit einer ChatGPT-Anmeldung. Anrufe nutzen die Standardstimme.',
+    voiceAccessVoiceIgnored: 'Diese Stimme gibt es mit deiner ChatGPT-Anmeldung nicht. Anrufe nutzen die Standardstimme von ChatGPT.',
     voiceEngineChangeFailed: 'Sprachchat-Engine konnte nicht geändert werden',
     voiceEngineChainedShort: 'Sprache-zu-Text',
     voiceEngineLiveShort: 'GPT-Live',

@@ -3724,6 +3724,8 @@ export const zhOverrides = {
     voiceAccessNextNous: '下次通话：你的 Nous 额度（按秒计费）',
     voiceAccessNextNone: '下次通话：暂不可用。',
     voiceAccessNextPinned: '下次通话：此选项下不可用。请登录，或在上方选择其他选项。',
+    voiceAccessVoiceChatGptOnly: '此语音仅在通过 ChatGPT 登录时可用，通话会改用默认语音。',
+    voiceAccessVoiceIgnored: '此语音无法通过 ChatGPT 登录使用，通话会改用 ChatGPT 的默认语音。',
     voiceEngineChangeFailed: '无法更改语音聊天引擎',
     voiceEngineChainedShort: '语音转文字',
     voiceEngineLiveShort: 'GPT-Live',

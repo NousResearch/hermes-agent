@@ -67,6 +67,8 @@ export const arChat = {
     voiceAccessNextNous: 'المكالمة التالية: رصيد Nous (يُحتسب بالثانية)',
     voiceAccessNextNone: 'المكالمة التالية: غير متاحة بعد.',
     voiceAccessNextPinned: 'المكالمة التالية: غير متاحة مع هذا الاختيار. سجّل الدخول أو اختر خيارًا آخر أعلاه.',
+    voiceAccessVoiceChatGptOnly: 'يعمل هذا الصوت فقط مع تسجيل الدخول عبر ChatGPT، لذا تستخدم المكالمات الصوت الافتراضي.',
+    voiceAccessVoiceIgnored: 'هذا الصوت غير متاح مع تسجيل الدخول عبر ChatGPT، لذا تستخدم المكالمات صوت ChatGPT الافتراضي.',
     voiceEngineGeminiLiveShort: 'Gemini Live',
     voiceEngine: 'محرك المحادثة الصوتية',
     voiceEngineChained: 'تحويل الكلام إلى نص + صوت Hermes',

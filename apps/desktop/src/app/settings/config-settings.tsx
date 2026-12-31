@@ -12,7 +12,7 @@ import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { isSubmitEnter } from '@/lib/ime'
 import { asText } from '@/lib/text'
-import type { LiveAuthMode } from '@/lib/voice-live'
+import type { LiveAuthMode, LiveCredentialKind } from '@/lib/voice-live'
 import { confirm } from '@/store/confirm'
 import { $activeConnectionId } from '@/store/connections'
 import {
@@ -69,6 +69,7 @@ import {
   setConfigField,
   voiceFieldVisible
 } from './helpers'
+import { GPT_LIVE_VOICE_KEY, gptLiveVoiceIgnoredOn, gptLiveVoices } from './helpers/gpt-live-voices'
 import { HostGatedConfigField } from './host-gated-config-field'
 import { LiveVoiceAccess } from './live-voice-access'
 import { MemoryConnect } from './memory/connect'
@@ -1019,7 +1020,29 @@ function ConfigSettingsInner({
 
   const { engineFields, pageFields } = splitLiveVoiceFields(visibleFields, redesign, activeSectionId)
 
-  const renderControl = ([key, field]: [string, ConfigFieldSchema], summary?: string) => (
+  // Choices known only at run time: the account's ElevenLabs voices, the voices of the next call's sign-in.
+  const liveOptions = (key: string, route?: LiveCredentialKind | null): string[] | undefined => {
+    if (key === 'tts.elevenlabs.voice_id') {
+      return elevenLabsVoiceOptions ?? undefined
+    }
+
+    return key === GPT_LIVE_VOICE_KEY && route ? gptLiveVoices(route) : undefined
+  }
+
+  const ignoredVoiceNote = (key: string, route?: LiveCredentialKind | null): ReactNode => {
+    const ignoredOn = gptLiveVoiceIgnoredOn(key, getNested(config, key), route)
+    const { voiceAccessVoiceChatGptOnly, voiceAccessVoiceIgnored } = t.composer
+
+    return ignoredOn ? (
+      <span>{ignoredOn === 'subscription' ? voiceAccessVoiceIgnored : voiceAccessVoiceChatGptOnly}</span>
+    ) : undefined
+  }
+
+  const renderControl = (
+    [key, field]: [string, ConfigFieldSchema],
+    summary?: string,
+    route?: LiveCredentialKind | null
+  ) => (
     <>
       {key === 'delegation.model' ? (
         <SubagentModelGate scope={writeScope ?? scopeProfile}>
@@ -1053,7 +1076,9 @@ function ConfigSettingsInner({
           descriptionExtra={
             key === 'memory.provider' && isExternalMemoryProvider(getNested(config, key)) ? (
               <MemoryConnect profile={scopeProfile} provider={String(getNested(config, key))} />
-            ) : undefined
+            ) : (
+              ignoredVoiceNote(key, route)
+            )
           }
           descriptionOverride={
             summary ??
@@ -1062,9 +1087,7 @@ function ConfigSettingsInner({
               : agentRowCopy(key).descriptionOverride)
           }
           enumOptions={
-            key === 'tts.elevenlabs.voice_id'
-              ? enumOptionsFor(key, getNested(config, key), config, elevenLabsVoiceOptions ?? undefined)
-              : enumOptionsFor(key, getNested(config, key), config, undefined, field.options)
+            enumOptionsFor(key, getNested(config, key), config, liveOptions(key, route), field.options)
           }
           labelOverride={compactAgent ? agentRows[key]?.[0] : undefined}
           onChange={value => updateConfig(setConfigField(config, key, value))}
@@ -1098,14 +1121,17 @@ function ConfigSettingsInner({
 
   const onAuthChange = (authKey: string, value: LiveAuthMode) => updateConfig(setConfigField(config, authKey, value))
 
-  const renderField = (entry: [string, ConfigFieldSchema]): ReactNode => (
+  /** `route`: what the engine's next call runs on, for a field whose choices depend on it. */
+  const renderEngineField = (entry: [string, ConfigFieldSchema], route?: LiveCredentialKind | null): ReactNode => (
     <div className="scroll-mt-6 rounded-lg" id={`setting-field-${entry[0]}`} key={entry[0]}>
-      {renderControl(entry)}
+      {renderControl(entry, undefined, route)}
       {entry[0] === 'voice.voice_chat_mode' && (
         <LiveVoiceAccess authFor={authFor} onAuthChange={onAuthChange} profile={scopeProfile} />
       )}
     </div>
   )
+
+  const renderField = (entry: [string, ConfigFieldSchema]): ReactNode => renderEngineField(entry)
 
   // The redesign files a page's rows on one card (856:3439); classic keeps the plain list. Live
   // voice engines are disclosures of their own beside the Call Type card, never cards inside it.
@@ -1118,6 +1144,7 @@ function ConfigSettingsInner({
         fields={list}
         onAuthChange={onAuthChange}
         profile={scopeProfile}
+        renderEngineField={renderEngineField}
         renderField={renderField}
         renderPicker={renderControl}
         saved={loadedConfig?.voice}

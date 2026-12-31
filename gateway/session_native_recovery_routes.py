@@ -53,22 +53,23 @@ def verified_restored_relay_source(runner: Any, entry: Any) -> Any:
     return None
 
 
-async def recover_after_late_connection(runner: Any) -> None:
-    """A late connection (Relay, or a bot's first login after the start) retries every served profile's
-    durable FIFO. A failure here is a recovery failure, not a connection failure: it is logged and retried in the background, never
-    raised into the reconnect watcher, which would dispose the adapter it has just published."""
+async def recover_after_late_connection(runner: Any, only: Any = None) -> None:
+    """A late connection retries every served profile's durable FIFO; a bot's first login after the start,
+    *only* the chats of that bot's adapter: another one may still refuse the answers. A failure here is a
+    recovery failure, not a connection failure: it is logged and retried in the background, never raised
+    into the reconnect watcher, which would dispose the adapter it has just published."""
     from gateway.session_authorities import serving_authorities
 
     for authority in serving_authorities(runner):
-        if not await _try_recover(runner, authority):
-            runner._retain_background_task(asyncio.create_task(_retry_recovery(runner, authority)))
+        if not await _try_recover(runner, authority, only):
+            runner._retain_background_task(asyncio.create_task(_retry_recovery(runner, authority, only)))
 
 
-async def _try_recover(runner: Any, authority: Any) -> bool:
+async def _try_recover(runner: Any, authority: Any, only: Any = None) -> bool:
     from gateway.run_runtime import recover_profile_native_sessions
 
     try:
-        await recover_profile_native_sessions(runner, authority)
+        await recover_profile_native_sessions(runner, authority, only=only)
         return True
     except Exception:
         logger.warning("Native recovery after a late connection failed (%s)",
@@ -76,10 +77,10 @@ async def _try_recover(runner: Any, authority: Any) -> bool:
         return False
 
 
-async def _retry_recovery(runner: Any, authority: Any) -> None:
+async def _retry_recovery(runner: Any, authority: Any, only: Any = None) -> None:
     for delay in _RECOVERY_RETRY_DELAYS:
         await asyncio.sleep(delay)
-        if not getattr(runner, '_running', True) or await _try_recover(runner, authority):
+        if not getattr(runner, '_running', True) or await _try_recover(runner, authority, only):
             return
     logger.error("Native recovery for %s gave up; queued input runs at the next restart or reconnect",
                  getattr(authority, 'profile_id', '?'))

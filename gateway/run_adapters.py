@@ -931,6 +931,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             recover_api_turns(adapter)
         self._sync_voice_mode_state_to_adapter(adapter)
         self._bind_voice_input_callback(adapter)
+        after_first_login(self, None, platform, adapter)
 
     async def _install_reconnected_adapter(self, platform, adapter) -> None:
         """Publish a freshly reconnected primary adapter and replay what it missed while down."""
@@ -952,7 +953,6 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         else:
             logger.info("✓ %s reconnected successfully", platform.value)
         self._schedule_restart_notice_replay()
-        after_first_login(self, None, platform, adapter)
         # Responses rejected while down are owned by this live process (startup recovery cannot claim them).
         with _log_suppressed(
             logging.DEBUG, "failed-obligation redelivery after %s reconnect failed",
@@ -1456,6 +1456,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         for claim in item.non_none_claims:
             claimed[claim] = profile_name
         logger.info("✓ %s connected (profile: %s)", platform.value, profile_name)
+        after_first_login(self, profile_name, platform, adapter)
         return 1
 
     async def _start_one_profile_adapters(

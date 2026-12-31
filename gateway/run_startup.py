@@ -359,7 +359,7 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
             sendable.append(row)
         return sendable
 
-    async def _claim_pending_obligations(self) -> list:
+    async def _claim_pending_obligations(self, only=None) -> list:
         """Claim recoverable delivery-ledger rows and clear their ``resume_pending`` flags (pure DB
         work, no sends). Must run INLINE BEFORE ``_schedule_resume_pending_sessions`` and the
         abandonable boot-send task: these sessions already produced their answer, so the resume path
@@ -371,6 +371,7 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
         re-paying for) a turn whose output we hold, regardless of how long the sends ahead of redelivery
         take (#91969). Flood-refused rows adopted inside their wait come back flagged ``adopted``: their
         flags are cleared here too, and ``_redeliver_claimed_obligations`` leaves them to the timer.
+        *only*: claim nothing but what that adapter serves (a claim spends an attempt).
         """
         try:
             from gateway.delivery_ledger import ledger_enabled, sweep_recoverable
@@ -378,7 +379,8 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
                 return []
             # Claim only rows whose exact transport owner is connected: platform-only filtering would spend
             # a disconnected bot's retry budget because another bot on that platform is online.
-            _adapters_map = getattr(self, "adapters", None) or {}
+            _mine = lambda adapters: {p: a for p, a in (adapters or {}).items() if only is None or a is only}
+            _adapters_map = _mine(getattr(self, "adapters", None))
             _profile_adapters = getattr(self, "_profile_adapters", None) or {}
             _pval = lambda p: getattr(p, "value", str(p))
             _deliverable_targets: set[tuple[str, str | None]] = {(_pval(p), "default") for p in _adapters_map}
@@ -390,7 +392,7 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
                 _deliverable_targets.update((_pval(p), None) for p in _adapters_map)
                 _deliverable_targets.update((p, None) for p in _relay_targets)
             for _profile, _adapters in _profile_adapters.items():
-                _deliverable_targets.update((_pval(p), _profile) for p in _adapters)
+                _deliverable_targets.update((_pval(p), _profile) for p in _mine(_adapters))
             claimed = await asyncio.to_thread(
                 sweep_recoverable, None,
                 deliverable_platforms={platform for platform, _ in _deliverable_targets},

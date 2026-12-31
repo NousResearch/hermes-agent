@@ -2007,6 +2007,7 @@
     "desktop.handoff.success",
     "desktop.handoff.systemNote",
     "desktop.handoff.timedOut",
+    "desktop.handoff.waitingForLogin",
     "desktop.hydrationSyncing",
     "desktop.imageAttach",
     "desktop.imageAttachFailed",

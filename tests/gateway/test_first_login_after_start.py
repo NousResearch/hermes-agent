@@ -6,6 +6,8 @@ healthy).
 """
 
 import asyncio
+import contextlib
+import sqlite3
 import time
 from types import SimpleNamespace
 
@@ -27,6 +29,11 @@ KINDS = ("OWED-REPLY", "CRON-RESULT", "make probe", "Session database", "Cron st
 class _Bot(BasePlatformAdapter):
     refuse_logins = 0
     sent: list = []
+    degraded = False
+
+    @property
+    def send_path_degraded(self):
+        return self.degraded
 
     def __init__(self, config):
         super().__init__(config, Platform(BOT))
@@ -43,6 +50,8 @@ class _Bot(BasePlatformAdapter):
         self._mark_disconnected()
 
     async def send(self, chat_id, content, reply_to=None, metadata=None):
+        if self.degraded:
+            return SendResult(success=False, error="send_path_degraded", retryable=True)
         _Bot.sent.append(content)
         return SendResult(success=True, message_id=str(len(_Bot.sent)))
 
@@ -51,13 +60,15 @@ class _Bot(BasePlatformAdapter):
 
 
 class _EarlyBot(_Bot):
+    degraded = False
+
     def __init__(self, config=None):
         BasePlatformAdapter.__init__(self, config or PlatformConfig(enabled=True, token="t"), Platform(EARLY))
         self.got, self.refuses = [], False
 
     async def send(self, chat_id, content, reply_to=None, metadata=None):
-        if self.refuses:
-            return SendResult(success=False, error="chat not found")
+        if self.refuses or self.degraded:
+            return SendResult(success=False, error="chat not found" if self.refuses else "send_path_degraded")
         self.got.append(content)
         return SendResult(success=True, message_id=str(len(self.got)))
 
@@ -95,10 +106,11 @@ def _cli_session(runner):
     return SessionId("cli-1")
 
 
-async def _retry_login(runner):
+async def _retry_login(runner, platform=None):
     """The reconnect watcher's pass, without its 30 s backoff."""
-    runner._failed_platforms[Platform(BOT)]["next_retry"] = 0.0
-    await runner._reconnect_failed_platform(Platform(BOT), time.monotonic())
+    platform = platform or Platform(BOT)
+    runner._failed_platforms[platform]["next_retry"] = 0.0
+    await runner._reconnect_failed_platform(platform, time.monotonic())
 
 
 async def _drain_cron(runner):
@@ -120,7 +132,7 @@ def runner(tmp_path, monkeypatch):
     monkeypatch.setitem(platform_registry._entries, BOT, PlatformEntry(
         name=BOT, label="Late", adapter_factory=_Bot, check_fn=lambda: True, source="plugin"))
     bot = Platform(BOT)
-    _Bot.sent, _Bot.refuse_logins = [], 0
+    _Bot.sent, _Bot.refuse_logins, _Bot.degraded, _EarlyBot.degraded = [], 0, False, False
     runner = GatewayRunner(GatewayConfig(platforms={bot: PlatformConfig(
         enabled=True, token="t", home_channel=HomeChannel(platform=bot, chat_id="home", name="Home"))},
         sessions_dir=tmp_path / "sessions"))
@@ -137,7 +149,7 @@ def runner(tmp_path, monkeypatch):
 async def test_what_waited_for_the_bot_is_delivered_once(runner, monkeypatch, refused):
     recovered = []
 
-    async def recover(_runner):
+    async def recover(_runner, **_kwargs):
         recovered.append(Platform(BOT) in _runner.adapters)
 
     monkeypatch.setattr(session_native_recovery_routes, "recover_after_late_connection", recover)
@@ -310,3 +322,225 @@ async def test_an_alert_made_by_the_drain_waits_for_the_late_bot(cron_home):
     with cron_home._transaction() as conn:
         rows = [tuple(row) for row in conn.execute("SELECT status FROM deliveries WHERE for_failure=1")]
     assert rows == [("pending",)]
+
+
+async def _start_live(runner):
+    """What a settings change runs for this platform in a gateway that is up."""
+    bot = Platform(BOT)
+    runner._failed_platforms.pop(bot, None)
+    await runner._hot_start_primary_platforms(
+        [(bot, runner.config.platforms[bot], runner._primary_build_print(bot, runner.config.platforms[bot]))])
+
+
+def _ledger(home):
+    with contextlib.closing(sqlite3.connect(home / "state.db")) as conn:
+        return dict(conn.execute("SELECT obligation_id, attempts FROM delivery_obligations WHERE state != 'delivered'"))
+
+
+@pytest.mark.asyncio
+async def test_one_bots_login_spends_nothing_of_a_bot_that_cannot_send_yet(runner, tmp_path):
+    """Both fail their first login; the other one is back too, but still refuses sends."""
+    from gateway import delivery_ledger
+    early = Platform(EARLY)
+    runner.config.platforms[early] = PlatformConfig(enabled=True, token="t2")
+    for name in ("fresh", "last"):
+        delivery_ledger.record_crash_left_reply(
+            obligation_id=name, session_key=f"agent:main:{EARLY}:dm:{name}", platform=EARLY, chat_id=name,
+            thread_id=None, content=f"REPLY-{name}", since=time.time() - 5, adapter_profile="default")
+    with contextlib.closing(sqlite3.connect(tmp_path / "state.db")) as conn, conn:
+        conn.execute("UPDATE delivery_obligations SET attempts=2 WHERE obligation_id='last'")
+    before = {name: spent for name, spent in _ledger(tmp_path).items() if name != "owed"}
+    _Bot.refuse_logins = 2
+    try:
+        assert await runner.start() is True
+        assert not runner.adapters
+        _EarlyBot.degraded = True
+        await _retry_login(runner, early)
+        await _retry_login(runner)
+        await async_wait_until(lambda: _delivered()["OWED-REPLY"] == 1)
+        await asyncio.sleep(1)  # health: allow HX013 -- the other bot's rows must stay as they are
+        assert _ledger(tmp_path) == before
+        _EarlyBot.degraded = False
+        other = runner.adapters[early]
+        await async_wait_until(lambda: not _ledger(tmp_path))
+        assert [sum(f"REPLY-{name}" in text for text in other.got) for name in ("fresh", "last")] == [1, 1]
+    finally:
+        await runner.stop()
+
+
+@pytest.mark.asyncio
+async def test_one_bots_login_runs_no_chat_of_a_bot_that_cannot_send_yet(tmp_path, monkeypatch):
+    """Two agents with a Telegram bot each and a queued message each. Stubbed: the model turn and the send."""
+    from gateway.run_first_login import after_first_login, note_first_login_owed
+    from tests.gateway.test_command_bypass_active_session import _StubAdapter
+    from tests.gateway.test_startup_native_owner_scope import _restarted
+
+    async with _restarted(tmp_path, monkeypatch) as (runner, _homes, adapters, _saved):
+        ran, refusing = [], [adapters["beta"]]
+
+        async def turn(event):
+            ran.append(event.text)
+            return "done"
+
+        async def nothing(*_args, **_kwargs):
+            return []
+
+        monkeypatch.setattr(runner, "_handle_message", turn)
+        monkeypatch.setattr(runner, "_claim_pending_obligations", nothing)
+        monkeypatch.setattr("gateway.run_first_login.send_start_warnings", nothing)
+        monkeypatch.setattr(_StubAdapter, "send_path_degraded", property(lambda self: self in refusing))
+        runner._start_warned = [None]
+        for profile in (None, "beta"):
+            note_first_login_owed(runner, profile, Platform.TELEGRAM)
+        after_first_login(runner, None, Platform.TELEGRAM, adapters["default"])
+        await async_wait_until(lambda: "default-follower" in ran)
+        await asyncio.sleep(1)  # health: allow HX013 -- the other agent's chat must not run
+        assert not [text for text in ran if text.startswith("beta")]
+        after_first_login(runner, "beta", Platform.TELEGRAM, adapters["beta"])
+        refusing.clear()
+        await async_wait_until(lambda: "beta-follower" in ran)
+        assert sorted(ran) == ["beta-allowed", "beta-follower", "default-allowed", "default-follower"]
+
+
+@pytest.mark.asyncio
+async def test_a_bot_first_logged_in_by_a_settings_change_gets_what_waited(runner):
+    _Bot.refuse_logins = 1
+    try:
+        assert await runner.start() is True
+        await _start_live(runner)
+        await _drain_cron(runner)
+        await async_wait_until(lambda: all(_delivered().values()))
+        await runner._handle_adapter_fatal_error_impl(_dropped(runner))
+        await _retry_login(runner)
+        await asyncio.sleep(2)  # health: allow HX013 -- a later drop repeats nothing
+        assert _delivered() == dict.fromkeys(KINDS, 1)
+    finally:
+        await runner.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_settings_change_does_not_make_a_bot_late(runner):
+    from gateway.run_first_login import awaits_first_login
+    try:
+        assert await runner.start() is True
+        await runner._handle_adapter_fatal_error_impl(_dropped(runner))
+        _Bot.refuse_logins = 1
+        await _start_live(runner)
+        assert Platform(BOT) not in runner.adapters
+        assert not awaits_first_login(runner, None, BOT)
+    finally:
+        await runner.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_second_agents_bot_first_logged_in_live_gets_what_waited(runner, tmp_path, monkeypatch):
+    from gateway import run_first_login
+    from gateway.run_adapters_recovery import _StagedProfileAdapter
+    served = []
+
+    async def deliver(_runner, profile, platform, adapter, *_rest):
+        served.append((profile, platform, adapter))
+
+    monkeypatch.setattr(run_first_login, "_deliver", deliver)
+    run_first_login.note_first_login_owed(runner, "b", Platform(EARLY))
+    adapter = _EarlyBot()
+    assert await runner._connect_prepared_profile_adapter(
+        _StagedProfileAdapter("b", tmp_path, Platform(EARLY), adapter), {}) == 1
+    await asyncio.sleep(0)
+    assert served == [("b", EARLY, adapter)]
+
+
+@pytest.mark.asyncio
+async def test_a_failing_reply_step_does_not_stop_the_chats_and_warnings(runner, monkeypatch, caplog):
+    recovered = []
+
+    async def recover(*_args, **_kwargs):
+        recovered.append(1)
+
+    async def broken(_claimed):
+        raise RuntimeError("session store lookup failed")
+
+    monkeypatch.setattr(session_native_recovery_routes, "recover_after_late_connection", recover)
+    _Bot.refuse_logins = 1
+    try:
+        assert await runner.start() is True
+        monkeypatch.setattr(runner, "_redeliver_claimed_obligations", broken)
+        await _retry_login(runner)
+        await async_wait_until(lambda: _delivered()["Session database"] and _delivered()["Cron store"])
+        assert recovered == [1]
+        assert "session store lookup failed" in caplog.text
+    finally:
+        await runner.stop()
+
+
+def test_a_handoffs_ten_seconds_start_at_the_watchers_first_look(monkeypatch):
+    from gateway import run_first_login as late
+    runner, row = _late_runner(), SimpleNamespace(session_id="s", platform=BOT)
+    late.handoff_requested(runner, "s")
+    now = time.monotonic()
+    monkeypatch.setattr(late.time, "monotonic", lambda: now + 40)  # the start was still running
+    assert late.holds_handoff(runner, None, row) and late.handoff_waits(runner, "s", False)
+    monkeypatch.setattr(late.time, "monotonic", lambda: now + 51)
+    assert not late.holds_handoff(runner, None, row)
+
+
+@pytest.mark.asyncio
+async def test_a_finished_process_reaches_the_agent_after_the_login(runner, monkeypatch):
+    """Stubbed: the hand-over to the agent, refused while the bot is away, and its pauses."""
+    from terminal_backends.process_registry import process_registry
+    process_registry.pending_watchers[0]["notify_on_complete"] = True
+    asked = []
+
+    async def hand_over(_text, _event):
+        asked.append(Platform(BOT) in runner.adapters)
+        return asked[-1]
+
+    monkeypatch.setattr(runner, "_enqueue_process_completion_notification", hand_over)
+    monkeypatch.setattr("gateway.run_notifications.jittered_backoff", lambda *_a, **_k: 0.01)
+    _Bot.refuse_logins = 1
+    try:
+        assert await runner.start() is True
+        await async_wait_until(lambda: asked)
+        await asyncio.sleep(1)  # health: allow HX013 -- eight refusals would be through by now
+        await _retry_login(runner)
+        await async_wait_until(lambda: asked[-1])
+        assert asked.count(True) == 1
+    finally:
+        await runner.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_bot_that_could_not_send_during_the_starts_warnings_gets_them_later(runner):
+    from gateway.run_first_login import after_first_login, note_first_login_owed, send_start_warnings
+    bot = Platform(BOT)
+    adapter = _Bot(runner.config.platforms[bot])
+    note_first_login_owed(runner, None, bot)
+    _Bot.degraded, runner.adapters[bot] = True, adapter
+    after_first_login(runner, None, bot, adapter)
+    await send_start_warnings(runner)
+    await asyncio.sleep(0.1)  # health: allow HX013 -- lets the refused notices of that pass end
+    _Bot.degraded = False
+    await async_wait_until(lambda: _delivered()["Session database"] and _delivered()["Cron store"])
+    assert (_delivered()["Session database"], _delivered()["Cron store"]) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_notice_waits_for_the_bot_that_received_the_chat(runner, tmp_path, monkeypatch):
+    """A ``bot_profile`` route: the chat runs as the launch agent, whose own bot is fine, but agent b's bot got it."""
+    from gateway.run_first_login import note_first_login_owed
+    from gateway.session import SessionSource
+    from gateway.session_identity import _IDENTITY_ATTR, RoutingIdentity
+    early = Platform(EARLY)
+    launch, second = _EarlyBot(), _EarlyBot()
+    runner.adapters[early], runner._profile_adapters = launch, {"b": {}}
+    runner._profile_bot_platforms = {"b": {early}}
+    note_first_login_owed(runner, "b", early)
+    source = SessionSource(platform=early, chat_id="c", chat_type="dm", profile="default")
+    setattr(source, _IDENTITY_ATTR, RoutingIdentity("b", "default", tmp_path, tmp_path))
+    monkeypatch.setattr(runner, "_build_process_event_source", lambda _watcher: source)
+    notice = asyncio.create_task(runner._send_watcher_message(EARLY, "c", None, "PROCESS-DONE", {}))
+    await asyncio.sleep(0.5)  # health: allow HX013 -- the notice must still wait
+    assert not notice.done()
+    runner._profile_adapters["b"][early] = second
+    await asyncio.wait_for(notice, 20)
+    assert (launch.got, second.got) == ([], ["PROCESS-DONE"])

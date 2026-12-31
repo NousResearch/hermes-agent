@@ -803,8 +803,8 @@ async def recover_gateway_native_sessions(runner):
     return results
 
 
-def _native_recovery_bindings(runner, authority):
-    """An authority's queued rows and the live routes that can carry them.
+def _native_recovery_bindings(runner, authority, only=None):
+    """An authority's queued rows and the live routes that can carry them (*only*: those of one adapter).
 
     A store read per profile: the admission scan, the route list, one lineage walk per route
     (``logical_owner``) and the newest native admission that names the route's verified receiving
@@ -825,6 +825,9 @@ def _native_recovery_bindings(runner, authority):
                     for entry in runner.session_store.list_sessions() if entry.origin is not None
                     for owner in [authority.logical_owner(entry.session_id)] if owner in pending
                     for origin in [recovered_native_source(runner, authority, entry, owner)]]
+    if only is not None:
+        mine = {owner for owner, _, adapter in bindings if adapter is only}
+        pending, bindings = pending & mine, [binding for binding in bindings if binding[0] in mine]
     return pending, bindings
 
 
@@ -841,10 +844,10 @@ def _prime_recovered_egress(bindings):
             prime(MessageEvent(text='', source=origin))
 
 
-async def recover_profile_native_sessions(runner, authority):
-    """Bind one authority's queued native rows to the adapters connected now."""
+async def recover_profile_native_sessions(runner, authority, only=None):
+    """Bind one authority's queued native rows to the adapters connected now, or to *only* one of them."""
     from gateway.session_authorities import owner_scope
-    pending, bindings = await asyncio.to_thread(_native_recovery_bindings, runner, authority)
+    pending, bindings = await asyncio.to_thread(_native_recovery_bindings, runner, authority, only)
     from gateway.session_detached import recover_detached_sessions
     # Recovery still performs per-session validation reads; egress priming, live-session
     # publication and task creation stay on the owner loop, under the same scope as the scan.

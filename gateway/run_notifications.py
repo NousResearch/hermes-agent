@@ -31,7 +31,7 @@ from gateway.session_private_reply import send_result_notice
 from gateway.run_profile_home import completion_event_scope_or_refuse
 from gateway.run_shutdown import _delivery_target_key, _log_suppressed, _notice_target_key, _send_error, _send_failed
 from gateway.run_notifications_update import GatewayUpdateNotificationsMixin
-from gateway.run_notifications_ownership import GatewayNotificationOwnershipMixin, _local_completion_card
+from gateway.run_notifications_ownership import GatewayNotificationOwnershipMixin, _local_completion_card, receiving_profile
 from gateway.run_notifications_restart import GatewayRestartNoticeMixin
 from gateway import run_first_login, run_notifications_ledger as _ledger
 from session_rules.automation import process_completion_identity
@@ -867,12 +867,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         # ``_delivery_adapter_for`` rules (a ``bot_profile`` route's runtime may own no adapter for this
         # platform, #139726). Otherwise one resolver with authz/kanban/cron: a secondary's own map, or the
         # primary's for a shared-bot satellite; a disconnected bot fails closed to ``{}``.
-        from gateway.session_identity import identity_of
-        identity = identity_of(source)
-        pinned = (identity is not None and identity.multiplexed and not identity.transport_inferred
-                  and self._restored_transport_trusted(source, identity))
-        adapters = self._adapters_for_profile(
-            identity.transport_profile if pinned else getattr(source, "profile", None))
+        pinned, bot_profile = receiving_profile(self, source)
+        adapters = self._adapters_for_profile(bot_profile)
         try:
             _transport = resolve_delivery_transport(Platform(platform_name), self.config, adapters)
         except Exception:
@@ -1757,7 +1753,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
     async def _send_watcher_message(self, platform_name: str, chat_id, thread_id, message_text: str, watcher: dict) -> None:
         from gateway.run import _non_conversational_metadata
         source = await asyncio.to_thread(self._build_process_event_source, watcher)
-        await run_first_login.first_login_or_timeout(self, getattr(source, "profile", None), platform_name)
+        await run_first_login.first_login_or_timeout(self, receiving_profile(self, source)[1], platform_name)
         adapter = self._resolve_injection_adapter(platform_name, source)
         if platform_name == "webhook" and adapter and adapter.replies_on_github(chat_id):
             return  # process receipts are runtime text: never a public PR comment
@@ -1951,7 +1947,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                         break
                     # A refusal may clear (adapter reconnecting, store draining), so retry with backoff
                     # for a few minutes, then fall through to the plain notice instead of dropping it.
-                    completion_attempts += 1
+                    completion_attempts += not await run_first_login.waited_for_login(self, watcher, platform_name)
                     if completion_attempts < _MAX_COMPLETION_INJECTION_ATTEMPTS:
                         retry_interval = jittered_backoff(
                             completion_attempts, base_delay=max(interval, 1) * 2,

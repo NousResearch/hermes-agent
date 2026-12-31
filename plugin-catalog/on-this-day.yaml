@@ -1,0 +1,27 @@
+name: on-this-day
+title: "On This Day"
+repo: https://github.com/danieljwonder/hermes-on-this-day
+sha: 2d14e6b611c939025d7c6ffc41938276850e7d0e
+version: "0.2.4"
+description: >-
+  See the conversations you had on this calendar day in earlier years. A Hermes Desktop page
+  groups them by year, with arrows and a date picker to move between days, and opens any one
+  as a plain-text exchange. Read-only: it never changes your history.
+  Disclosure: no network requests. Opens the profile's session database read-only to list
+  conversations; scheduled jobs, hidden sessions and tool messages are left out. Keeps a small
+  in-memory cache of excerpts that clears on restart. No credentials, shell commands,
+  background processes or telemetry.
+maintainer: danieljwonder
+tier: community
+category: desktop
+requires_hermes: ">=1.1.1"
+docs_url: https://github.com/danieljwonder/hermes-on-this-day#readme
+platforms: []
+screenshots:
+  - https://raw.githubusercontent.com/danieljwonder/hermes-on-this-day/2d14e6b611c939025d7c6ffc41938276850e7d0e/docs/screenshots/day.png
+  - https://raw.githubusercontent.com/danieljwonder/hermes-on-this-day/2d14e6b611c939025d7c6ffc41938276850e7d0e/docs/screenshots/exchange.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

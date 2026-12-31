@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 
 import { createBackendConnectionState } from './backend-connection-state'
+import { resolveProfileBackendRoute } from './connection-config'
 import { createPrimaryRemoteChecks } from './global-remote-in-use'
+import { createGlobalRemoteSessionRoute } from './global-remote-session-route'
 import { ensureRegistryLocalBackend } from './registry-local-backend'
 
 const connections = [
@@ -26,11 +28,12 @@ function dialling(primary: Primary) {
 
   const saved = { mode: 'local', primary: 'local', profileOverride: false }
 
-  const { globalRemote, thisDeviceApart } = createPrimaryRemoteChecks({
+  const checks = createPrimaryRemoteChecks({
     envUrl: () => undefined,
+    pendingRemote: () => state.getPendingRemote(),
     primaryHasRemoteOverride: () => saved.profileOverride,
     registry: () => ({ connections, primary: saved.primary }),
-    running: () => state.getConnection() ?? state.getPendingRemote(),
+    running: () => state.getConnection(),
     savedMode: () => saved.mode
   })
 
@@ -41,7 +44,7 @@ function dialling(primary: Primary) {
         backendPool: new Map(),
         delegate: async () => (await state.getPromise()) ?? { machine: 'laptop', mode: 'local' },
         dialForcedLocal: async () => ({ machine: 'laptop', mode: 'local' }),
-        globalRemote: thisDeviceApart,
+        globalRemote: checks.thisDeviceApart,
         localProfileExists: name => name === 'default',
         logSpawnFailure: () => undefined,
         newEntry: () => ({ connectionPromise: null }),
@@ -51,7 +54,7 @@ function dialling(primary: Primary) {
       { passive: false }
     )
 
-  return { attempt, dial, globalRemote, saved, state, thisDevice }
+  return { ...checks, attempt, dial, saved, state, thisDevice }
 }
 
 async function desktop(primary: Primary) {
@@ -136,5 +139,56 @@ describe('This device after the primary moved', () => {
     saved.profileOverride = false
     expect(await thisDevice()).toMatchObject({ machine: 'laptop' })
     expect(globalRemote()).toBe(false)
+  })
+})
+
+describe('a pending dial the user already moved away from', () => {
+  // The registry remote is still dialling; the saved primary and mode are both local again.
+  const superseded = () => dialling({ machine: 'studio', mode: 'remote', source: 'registry' })
+
+  it("keeps an agent's own local backend for a change the server cannot scope", () => {
+    const { globalRemote, primaryIsRemote } = superseded()
+
+    const route = resolveProfileBackendRoute('work', {
+      globalRemote: globalRemote(),
+      ownEntry: true,
+      primaryProfile: 'default',
+      primaryRemoteActive: primaryIsRemote(),
+      requestMethod: 'POST',
+      requestPath: '/api/unscoped-change'
+    })
+
+    expect(route.backend).toBe('pool')
+  })
+
+  it('reads sessions from the primary, not from a global remote nobody configured', async () => {
+    const { globalRemote, saved } = superseded()
+    // The primary agent's own remote is saved for the next restart.
+    saved.profileOverride = true
+
+    const sessions = createGlobalRemoteSessionRoute({
+      globalRemoteActive: globalRemote,
+      primaryHasRemoteOverride: () => saved.profileOverride,
+      request: async () => 'global remote',
+      requestPrimary: async () => 'primary',
+      resolveGlobalRemote: async () => null,
+      resolvePrimary: async () => 'primary',
+      waitReady: async () => undefined
+    })
+
+    expect(await sessions.request('/api/profiles/sessions', 'GET')).toBe('primary')
+  })
+
+  it('reloads the window as a local launch, while a dial of the primary still counts as remote', async () => {
+    const { dial, primaryDialIsRemote, primaryIsRemote, thisDevice } = superseded()
+
+    expect(primaryIsRemote()).toBe(false)
+    expect(primaryDialIsRemote()).toBe(true)
+    expect(await thisDevice()).toMatchObject({ machine: 'laptop' })
+
+    // Connected after all: the app runs on it until it reconnects.
+    dial.resolve({ machine: 'studio', mode: 'remote', source: 'registry' })
+    await dial.promise
+    expect(primaryIsRemote()).toBe(true)
   })
 })

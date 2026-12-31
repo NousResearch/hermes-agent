@@ -8837,7 +8837,8 @@ const primaryRemote = createPrimaryRemoteChecks({
   envUrl: () => process.env.HERMES_DESKTOP_REMOTE_URL,
   primaryHasRemoteOverride: () => Boolean(profileHasRemoteOverride(primaryProfileKey())),
   registry: readAvailableConnections,
-  running: () => backendConnectionState.getConnection() ?? backendConnectionState.getPendingRemote(),
+  pendingRemote: () => backendConnectionState.getPendingRemote(),
+  running: () => backendConnectionState.getConnection(),
   savedMode: () => readDesktopConnectionConfig().mode
 })
 
@@ -9315,7 +9316,7 @@ const backendDials = createBackendDials({
   localRoute: (profile, scope) => registryLocalRoute(registryLocalBackendDeps, profile, scope),
   primaryProfile: primaryProfileKey,
   ridesRemote: key => resolveProfileBackendRoute(key, profileRouteOptions(key)).backend === 'primary'
-    ? primaryBackendIsRemote()
+    ? primaryRemote.primaryDialIsRemote()
     : Boolean(profileHasRemoteOverride(key) || backendPool.get(key)?.remote)
 })
 
@@ -10449,7 +10450,7 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false, m
   // Classify this boot BEFORE the throwing resolve/mint runs: a remote failure
   // must NOT latch (it's transient — see shouldLatchBackendStartFailure), while
   // a local failure latches to break install-restart loops.
-  let attemptedRemote = managedPrimaryRestoreOwners.size > 0 || primaryBackendIsRemote()
+  let attemptedRemote = managedPrimaryRestoreOwners.size > 0 || primaryRemote.primaryDialIsRemote()
 
   const connectionPromise = (async () => {
     const connectRemote = remote =>
@@ -10523,7 +10524,7 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false, m
       resolveRemote: () => {
         // Classify immediately before each throwing resolve. This callback runs
         // both for an already-saved remote and after first-run remote Apply.
-        attemptedRemote = managedPrimaryRestoreOwners.size > 0 || primaryBackendIsRemote()
+        attemptedRemote = managedPrimaryRestoreOwners.size > 0 || primaryRemote.primaryDialIsRemote()
 
         return resolveRemoteBackend(primaryProfile, { onRemote: connectionAttempt.onRemote, primary: true })
       },
@@ -13482,8 +13483,8 @@ async function enumerateRegistryAgentSources(registry = readAvailableConnections
             // bootstrapping a second SSH tunnel / remote dashboard.
             const descriptor: any = await withRosterEnumerationDeadline(
               Promise.resolve(
-                backendDials.run(connection.id, null, () =>
-                  launchedProfiles.rosterBackend(connection.kind, () => ensureRegistryBackend(connection.id, null))
+                launchedProfiles.rosterBackend(connection.kind, profile =>
+                  backendDials.run(connection.id, profile, () => ensureRegistryBackend(connection.id, profile))
                 )
               ),
               rosterSourceEnumerationTimeoutMs(connection)

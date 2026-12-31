@@ -1,9 +1,14 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
 import { describe, expect, it, vi } from 'vitest'
 
 import { createBackendConnectionState } from './backend-connection-state'
 import { BackendDialClaims } from './backend-dial-claim'
 import { createBackendDials } from './backend-dials'
 import { createPrimaryRemoteChecks } from './global-remote-in-use'
+import { createLaunchedProfileHost } from './launched-profile-host'
 import { sendRegistryApiRequest } from './registry-api-redial'
 import { ensureRegistryLocalBackend, registryLocalRoute } from './registry-local-backend'
 
@@ -18,28 +23,29 @@ const connections = [
   { id: 'studio', kind: 'remote', label: 'Studio', url: 'http://studio:9119' }
 ] as any
 
-// main.ts's dial pieces around fake machines: 'default' is the primary agent, every other agent is pooled.
-function desktop() {
+// main.ts's dial pieces around fake machines: every agent but the primary one is pooled.
+function desktop(primaryAgent = 'default') {
   const saved = { primary: 'local', own: new Set<string>() }
   const pool = new Map<string, Entry>()
   const state = createBackendConnectionState<never, any>()
   const studioDial = Promise.withResolvers<Backend>()
   const laptopDial = vi.fn(async () => laptop)
-  const goesToStudio = (profile: string) => saved.own.has(profile) || (profile === 'default' && saved.primary === 'studio')
+  const goesToStudio = (profile: string) => saved.own.has(profile) || (profile === primaryAgent && saved.primary === 'studio')
 
   const primary = createPrimaryRemoteChecks({
     envUrl: () => undefined,
-    primaryHasRemoteOverride: () => saved.own.has('default'),
+    pendingRemote: () => state.getPendingRemote(),
+    primaryHasRemoteOverride: () => saved.own.has(primaryAgent),
     registry: () => ({ connections, primary: saved.primary }),
-    running: () => state.getConnection() ?? state.getPendingRemote(),
+    running: () => state.getConnection(),
     savedMode: () => 'local'
   })
 
   // The v1 route: the primary, or a pooled dial of the agent's own.
   const ensure = (name: unknown): Promise<any> => {
-    const profile = String(name ?? '') || 'default'
+    const profile = String(name ?? '') || primaryAgent
 
-    if (profile === 'default') {
+    if (profile === primaryAgent) {
       if (!state.getPromise()) {
         const attempt = state.startAttempt()
         const remote = goesToStudio(profile)
@@ -75,14 +81,15 @@ function desktop() {
   const dials = createBackendDials({
     claims: new BackendDialClaims(),
     localRoute: (profile, scope) => registryLocalRoute(localDeps, profile, scope),
-    primaryProfile: () => 'default',
-    ridesRemote: key => (key === 'default' ? primary.primaryIsRemote() : saved.own.has(key) || Boolean(pool.get(key)?.remote))
+    primaryProfile: () => primaryAgent,
+    ridesRemote: key => (key === primaryAgent ? primary.primaryDialIsRemote() : saved.own.has(key) || Boolean(pool.get(key)?.remote))
   })
 
   const wrote: string[] = []
 
   return {
     dials,
+    ensureThisDevice: (profile: null | string) => ensureRegistryLocalBackend(localDeps, profile, { passive: false }),
     laptopDial,
     // An agent's window reconnecting by name, as hermes:connection does.
     reconnect: (profile: string) => dials.run(null, profile, () => ensure(profile)),
@@ -127,6 +134,35 @@ describe('a save for This device while a dial to another machine is in flight', 
     expect(await connecting).toBe(studio)
     await app.save(profile)
     expect(app.wrote).toEqual(['laptop', 'laptop'])
+  })
+})
+
+describe('the This device agent list while a plugin runs the primary agent', () => {
+  it.each(['roster', 'window'])('never shares the plugin backend with a window opening that agent (%s first)', async first => {
+    const app = desktop('work')
+    app.saved.own.add('work')
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-primary-'))
+
+    const host = createLaunchedProfileHost<any>({
+      ensureProfileBackend: async () => laptop,
+      fetchJson: async () => null,
+      hermesHome: home,
+      isProfileName: () => true,
+      primaryProfile: () => 'work',
+      readConfig: () => ({ profiles: { work: { launcher: { plugin: 'openshell' }, mode: 'remote', url: 'http://127.0.0.1:47911' } } }),
+      startPrimary: async () => laptop
+    })
+
+    const roster = () => host.rosterBackend('local', profile => app.dials.run('local', profile, () => app.ensureThisDevice(profile)))
+    const window = () => app.reconnect('work')
+    const [one, other] = first === 'roster' ? [roster(), window()] : [window(), roster()]
+    const [listed, opened] = first === 'roster' ? [one, other] : [other, one]
+
+    // The list comes from this computer without waiting for the plugin.
+    expect(await soon(listed)).toBe(laptop)
+    app.studioDial.resolve(studio)
+    expect(await opened).toBe(studio)
+    fs.rmSync(home, { force: true, recursive: true })
   })
 })
 

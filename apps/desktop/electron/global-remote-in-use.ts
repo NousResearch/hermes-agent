@@ -1,12 +1,13 @@
 import { modeIsRemoteLike } from './connection-config'
 import type { ConnectionRegistry } from './connection-registry'
 
-/** The connected primary backend, or the remote it is still dialling; null while there is neither. */
+/** A primary backend's descriptor, or the remote it is dialling; null while there is none. */
 export type RunningPrimary = { mode?: string; source?: string } | null
 
 export interface GlobalRemoteSources {
   envUrl?: string
   registry: () => Pick<ConnectionRegistry, 'connections' | 'primary'>
+  /** The connected primary only: a dial still pending may be one the user already moved away from. */
   running: () => RunningPrimary
   savedMode: () => unknown
 }
@@ -58,22 +59,29 @@ function primaryLeftOnRemote(primary: RunningPrimary, primaryHasRemoteOverride: 
 
 interface PrimaryRemoteDeps extends Omit<GlobalRemoteSources, 'envUrl'> {
   envUrl: () => string | undefined
+  /** The remote the primary is still dialling. */
+  pendingRemote: () => RunningPrimary
   primaryHasRemoteOverride: () => boolean
 }
 
 /** The questions main.ts asks about a remote primary, each answered from the live state. */
-export function createPrimaryRemoteChecks({ envUrl, primaryHasRemoteOverride, ...sources }: PrimaryRemoteDeps) {
+export function createPrimaryRemoteChecks({ envUrl, pendingRemote, primaryHasRemoteOverride, ...sources }: PrimaryRemoteDeps) {
   const globalRemote = () => globalRemoteInUse({ ...sources, envUrl: envUrl() })
 
+  const leftOn = (primary: RunningPrimary) => primaryLeftOnRemote(primary, primaryHasRemoteOverride)
+
   // "This device" needs its own backend: the primary is, or is becoming, another machine.
-  const thisDeviceApart = () => globalRemote() || primaryLeftOnRemote(sources.running(), primaryHasRemoteOverride)
+  const thisDeviceApart = () => globalRemote() || leftOn(sources.running()) || leftOn(pendingRemote())
 
   return {
     globalRemote,
-    // The PRIMARY profile's backend resolves to a remote/cloud host, by resolveRemoteBackend's precedence (its own
-    // override, env, global), so a startHermes() failure is classified as remote (transient, must stay retryable)
-    // or local (latched, to break install loops) BEFORE the throwing resolve/mint runs.
-    primaryIsRemote: () => primaryHasRemoteOverride() || thisDeviceApart(),
+    // What a dial of the primary would join or start is a remote: also one still pending after the user moved away.
+    // A startHermes() failure is classified by it as remote (transient, must stay retryable) or local (latched, to
+    // break install loops) BEFORE the throwing resolve/mint runs.
+    primaryDialIsRemote: () => primaryHasRemoteOverride() || thisDeviceApart(),
+    // The PRIMARY profile's backend is a remote/cloud host, by resolveRemoteBackend's precedence (its own override,
+    // env, global). A pending dial does not count: routing, session reads and a window reload follow the saved choice.
+    primaryIsRemote: () => primaryHasRemoteOverride() || globalRemote() || leftOn(sources.running()),
     thisDeviceApart
   }
 }

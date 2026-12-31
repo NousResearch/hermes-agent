@@ -1,5 +1,5 @@
 """Shared helpers for gateway platform adapters: message dedup, markdown
-stripping, thread participation tracking, GFM table → bullets, mention-pattern
+stripping, thread participation tracking, GFM table → bullets or code block, mention-pattern
 compilation, and fence-aware markdown chunking."""
 
 import asyncio
@@ -633,7 +633,7 @@ def redact_phone(phone: str) -> str:
     return phone[:4] + "****" + phone[-4:]
 
 
-# ─── GFM table → bullets. Discord calls convert_table_to_bullets(); Telegram imports the
+# ─── GFM table → bullets or code block. Discord calls convert_table_to_code_block(); Telegram imports the
 # primitives but keeps its own MarkdownV2-aware renderer.
 # Delimiter row: optional outer pipes, dash cells (optional alignment colons). Requires at
 # least one internal '|' so a lone '---' rule is NOT matched.
@@ -686,8 +686,44 @@ def _render_table_block(table_block: list[str]) -> str:
     return "\n\n".join(rendered_groups)
 
 
+# Widest aligned table (display cells) sent as a code block: a wider one wraps mid-row on a narrow
+# client, which reads worse than bullets.
+CODE_BLOCK_TABLE_MAX_WIDTH = 80
+# Cell content a code block breaks: a fence closes it early; links, mentions, custom emoji and
+# timestamps show as raw text.
+_NOT_FOR_CODE_BLOCK_RE = re.compile(r"```|https?://|<(?:[@#]|a?:\w|t:\d)")
+
+
+def _render_table_code_block(table_block: list[str]) -> str:
+    """Render a GFM table as an aligned code block, or as bullet groups when it would not read well
+    there. Bullets drop cells past the header's, so a table with such a row stays in a code block:
+    aligned if it fits, else as written."""
+    from agent.markdown_tables import render_literal_table
+    header, *body = [split_markdown_table_row(row) for row in (table_block[0], *table_block[2:])]
+    source = "\n".join(table_block)
+    if len(header) < 2 or not body or "```" in source:
+        return _render_table_block(table_block)
+    if len(body[0]) == len(header) + 1:
+        header.insert(0, "")  # row-label column
+    lines = render_literal_table([header, *body], CODE_BLOCK_TABLE_MAX_WIDTH)
+    if (lines is None or _NOT_FOR_CODE_BLOCK_RE.search(source)) and all(len(row) <= len(header) for row in body):
+        return _render_table_block(table_block)
+    return "\n".join(["```", *(lines or table_block), "```"])
+
+
 def convert_table_to_bullets(text: str) -> str:
     """Rewrite GFM pipe tables into bold-heading + bullet groups; fenced code is left alone."""
+    return _convert_tables(text, _render_table_block)
+
+
+def convert_table_to_code_block(text: str) -> str:
+    """Rewrite each GFM pipe table into an aligned code block, or into bullet groups where that reads
+    better (see :func:`_render_table_code_block`); fenced code is left alone."""
+    return _convert_tables(text, _render_table_code_block)
+
+
+def _convert_tables(text: str, render: Callable[[list[str]], str]) -> str:
+    """*text* with each GFM table outside fenced code replaced by ``render(its lines)``."""
     if '|' not in text or '-' not in text:
         return text
     lines = text.split('\n')
@@ -702,7 +738,7 @@ def convert_table_to_bullets(text: str) -> str:
             j = i + 2
             while j < len(lines) and is_table_row(lines[j]):
                 j += 1
-            out.append(_render_table_block(lines[i:j]))
+            out.append(render(lines[i:j]))
             i = j
         else:
             out.append(line)

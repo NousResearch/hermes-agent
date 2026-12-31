@@ -93,3 +93,26 @@ class TestPartialMessageContinuationReferences:
             assert call["reference"] is not None, (
                 "continuation lost its reply reference — the ids-built "
                 "fallback for PartialMessage regressed")
+
+
+class TestTableOverflow:
+    """A table past the message limit reaches the user whole, through the first edit and its continuations."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("detail", ["ok", "long detail " * 10], ids=["code-block", "bullets"])
+    async def test_every_value_survives_continuation_delivery(self, detail):
+        adapter = _make_adapter()
+        partial = SimpleNamespace(id=42, edit=AsyncMock())
+        _channel, sends = _wire_channel(adapter, original_msg=partial)
+        rows = [(f"name-{i:03d}", f"value-{i:03d}") for i in range(120)]
+        table = "| Name | Value | Detail |\n|---|---|---|\n" + "\n".join(
+            f"| {name} | {value} | {detail} |" for name, value in rows)
+
+        result = await adapter.edit_message("555", "42", table, finalize=True)
+
+        assert result.success is True
+        delivered = [partial.edit.await_args.kwargs["content"], *(call["content"] for call in sends)]
+        assert len(delivered) > 1
+        assert all(len(chunk) <= MAX and chunk.count("```") % 2 == 0 for chunk in delivered)
+        assert all(cell in "\n".join(delivered) for row in rows for cell in row)
+        assert ("```" in delivered[0]) == (detail == "ok")

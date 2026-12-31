@@ -65,22 +65,13 @@ def fake_cli(monkeypatch):
 
 
 @pytest.fixture
-def codex_config(monkeypatch):
-    monkeypatch.setattr(
-        "hermes_cli.config.load_config",
-        lambda: {
-            "model": {
-                "provider": "openai-codex",
-                "default": "gpt-5.5",
-                "base_url": "https://chatgpt.com/backend-api/codex",
-            }
-        },
-    )
+def codex_config():
+    _set_startup_config(provider="openai-codex", default="gpt-5.5", base_url="https://chatgpt.com/backend-api/codex")
 
 
-def _set_startup_config(
-    monkeypatch, *, provider="custom", default="safe-model", base_url="", ack=None
-):
+def _set_startup_config(*, provider="custom", default="safe-model", base_url="", ack=None):
+    from hermes_cli.config import save_config
+
     model = {"provider": provider, "default": default}
     if base_url:
         model["base_url"] = base_url
@@ -89,7 +80,7 @@ def _set_startup_config(
         config["security"] = {
             "allow_data_training_tiers_noninteractive": ack,
         }
-    monkeypatch.setattr("hermes_cli.config.load_config", lambda: config)
+    save_config(config)
 
 
 def test_cmd_chat_rejects_noninteractive_gpt55_pro_startup_override(
@@ -124,7 +115,7 @@ def test_cmd_chat_allows_acknowledged_data_training_tier_noninteractively(
     main_mod, fake_cli, monkeypatch, capsys
 ):
     monkeypatch.setattr(sys, "stdin", _NonInteractiveStdin())
-    _set_startup_config(monkeypatch, ack=True)
+    _set_startup_config(ack=True)
 
     main_mod.cmd_chat(
         _chat_args(model="muse-spark-1.2-contributor", provider="custom")
@@ -140,7 +131,7 @@ def test_cmd_chat_rejects_unacknowledged_data_training_tier_with_opt_in_hint(
     main_mod, fake_cli, monkeypatch, capsys
 ):
     monkeypatch.setattr(sys, "stdin", _NonInteractiveStdin())
-    _set_startup_config(monkeypatch)
+    _set_startup_config()
 
     with pytest.raises(SystemExit) as excinfo:
         main_mod.cmd_chat(
@@ -159,7 +150,6 @@ def test_data_training_acknowledgement_does_not_bypass_cost_guard(
 ):
     monkeypatch.setattr(sys, "stdin", _NonInteractiveStdin())
     _set_startup_config(
-        monkeypatch,
         provider="openai-codex",
         default="gpt-5.5",
         base_url="https://chatgpt.com/backend-api/codex",
@@ -178,7 +168,7 @@ def test_data_training_acknowledgement_requires_literal_true(
     main_mod, fake_cli, monkeypatch
 ):
     monkeypatch.setattr(sys, "stdin", _NonInteractiveStdin())
-    _set_startup_config(monkeypatch, ack="true")
+    _set_startup_config(ack="true")
 
     with pytest.raises(SystemExit) as excinfo:
         main_mod.cmd_chat(
@@ -194,7 +184,7 @@ def test_data_training_acknowledgement_does_not_skip_interactive_confirmation(
 ):
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr("builtins.input", lambda _prompt: "n")
-    _set_startup_config(monkeypatch, ack=True)
+    _set_startup_config(ack=True)
 
     with pytest.raises(SystemExit) as excinfo:
         main_mod.cmd_chat(
@@ -253,10 +243,7 @@ def test_cmd_chat_rejects_noninteractive_provider_only_override_when_default_is_
     main_mod, fake_cli, monkeypatch, capsys
 ):
     monkeypatch.setattr(sys, "stdin", _NonInteractiveStdin())
-    monkeypatch.setattr(
-        "hermes_cli.config.load_config",
-        lambda: {"model": {"provider": "openai-codex", "default": "openai/gpt-5.5-pro"}},
-    )
+    _set_startup_config(provider="openai-codex", default="openai/gpt-5.5-pro")
 
     with pytest.raises(SystemExit) as excinfo:
         main_mod.cmd_chat(_chat_args(model=None, provider="nous"))
@@ -270,10 +257,7 @@ def test_cmd_chat_allows_noninteractive_safe_codex_startup_override(
     main_mod, fake_cli, monkeypatch
 ):
     monkeypatch.setattr(sys, "stdin", _NonInteractiveStdin())
-    monkeypatch.setattr(
-        "hermes_cli.config.load_config",
-        lambda: {"model": {"provider": "openai-codex", "default": "gpt-5.5"}},
-    )
+    _set_startup_config(provider="openai-codex", default="gpt-5.5")
 
     main_mod.cmd_chat(_chat_args(model="gpt-5.5", provider="openai-codex"))
 

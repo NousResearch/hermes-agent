@@ -1,6 +1,6 @@
 import { shellCopy } from '@/lib/shell-copy'
 import { requestGatewayForAgent, requestGatewayForProfile, type SpawnPriority } from '@/store/gateway'
-import { $profiles } from '@/store/profile'
+import { $profiles, refreshProfiles } from '@/store/profile'
 
 /** Plugin-facing profile routing for `host.requestProfile` and friends. */
 
@@ -111,4 +111,36 @@ export async function pluginRouteStillRegistered(route: PluginProfileRoute): Pro
   } catch {
     return false
   }
+}
+
+// `rawProfileNames` passed to Electron's `getProfileRoutes` is only the fallback
+// when local disk enumeration fails; explicit profile mutations and picker opens
+// still call `refreshProfiles()` directly with no cache age. Reuse a recent
+// answer here so passive route/relay polls do not re-fetch `/api/profiles`
+// (which currently has no ETag) every few seconds.
+const PROFILE_ROUTES_REFRESH_MAX_AGE_MS = 5 * 60_000
+
+/** Credential-free route discovery, optionally limited to one captured connection. */
+export async function pluginProfileRoutes(connectionId?: string) {
+  const desktop = window.hermesDesktop
+  const getProfileRoutes = desktop?.getProfileRoutes
+
+  if (!getProfileRoutes) {
+    throw new Error('Hermes Desktop connection routing unavailable')
+  }
+
+  let profiles = $profiles.get()
+
+  if (!connectionId) {
+    try {
+      profiles = await refreshProfiles({ maxAgeMs: PROFILE_ROUTES_REFRESH_MAX_AGE_MS })
+    } catch {
+      // Route inventory is a read: a transient backend failure falls back to
+      // the last cache. Electron always adds the primary Desktop profile.
+    }
+  }
+
+  const names = profiles.map(profile => profile.name)
+
+  return connectionId ? getProfileRoutes(names, connectionId) : getProfileRoutes(names)
 }

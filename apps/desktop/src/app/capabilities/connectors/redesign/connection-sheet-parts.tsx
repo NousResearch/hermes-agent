@@ -27,9 +27,14 @@ import { readableError } from '@/store/notifications'
 import { StatusLabel } from '../../../redesign/status-label'
 import { canReauthenticate, okProbe, type Probe } from '../../mcp/mcp-status'
 import type { McpServersController } from '../../mcp/use-mcp-servers'
-import { type AccountOperation, syncAccountOperation } from '../data/account-operations'
+import { type AccountOperation, retryable, syncAccountOperation } from '../data/account-operations'
 import { aliasProblem, type AliasProblem } from '../data/alias'
-import { accountName, type ConnectorPolicyView, connectorToolRows, memberRevision } from '../data/join'
+import {
+  accountName,
+  type ConnectorPolicyView,
+  connectorToolRows,
+  memberRevision
+} from '../data/join'
 import { useConnectorToolsSave, type WriteOutcome } from '../data/mutations'
 import type { ConnectorToolsView } from '../data/queries'
 import { localServerName, localWord } from '../derive'
@@ -45,21 +50,27 @@ import type {
 } from '../types'
 import type { SaveResult } from '../use-tools-editor'
 
+import type { DisconnectNotice } from './connection-sheet-removal'
 import { useConnectionsCopy } from './connections-copy'
 import { isKnownFacet, type ToolFacet } from './filter-logic'
 import { cardCtaKind, taxonomyAppForCard } from './taxonomy'
 
 const NO_DISABLED_TOOLS: readonly string[] = []
 
-const CARD = 'conn-card'
+export const CARD = 'conn-card'
 
-const CARD_TITLE = 'conn-sheet-section-title text-[length:var(--portal-type-section-size)] font-medium text-(--portal-text-primary)'
-const CARD_BODY = 'mt-1 text-[length:var(--portal-type-ui-size)] text-(--portal-text-tertiary)'
-const PRIMARY_BUTTON =
+export const CARD_TITLE = 'conn-sheet-section-title text-[length:var(--portal-type-section-size)] font-medium text-(--portal-text-primary)'
+export const CARD_BODY = 'mt-1 text-[length:var(--portal-type-ui-size)] text-(--portal-text-tertiary)'
+export const PRIMARY_BUTTON =
   'conn-primary w-full bg-(--portal-surface-brand) text-(--portal-text-on-brand) hover:bg-(--portal-surface-brand-hover)'
 
 export interface SheetBannerState {
   kind: 'error' | 'success'
+  /**
+   * Names one account: the text is drawn from the label that account's id shows when the banner renders,
+   * so a number another account took meanwhile never points at the wrong account.
+   */
+  account?: { base: string; captured: string; id: string; text: (label: string) => string }
   retry?: () => void
   text: string
 }
@@ -275,7 +286,8 @@ export interface HeaderMenuProps {
   onDisconnect: () => void
   onOpenPlugins?: () => void
   onReconnect: () => void
-  onRefreshTools: () => void
+  /** Absent for an app with no tools (a model provider). */
+  onRefreshTools?: () => void
   onRemoveLocal?: () => void
 }
 
@@ -307,9 +319,11 @@ export function HeaderMenu({
             {copy.card.reconnect}
           </DropdownMenuItem>
         ) : null}
-        <DropdownMenuItem className={dropdownMenuRow} onSelect={onRefreshTools}>
-          {copy.card.refreshTools}
-        </DropdownMenuItem>
+        {onRefreshTools ? (
+          <DropdownMenuItem className={dropdownMenuRow} onSelect={onRefreshTools}>
+            {copy.card.refreshTools}
+          </DropdownMenuItem>
+        ) : null}
         {onOpenPlugins ? (
           <DropdownMenuItem className={dropdownMenuRow} onSelect={onOpenPlugins}>
             {t.connectorsPage.dialog.openPlugins}
@@ -452,11 +466,11 @@ export function AliasEditor({
         </p>
       ) : null}
       <div className="conn-sheet-actions">
-        <Button disabled={busy} loading={busy} size="xs" type="submit">
-          {submitLabel}
-        </Button>
         <Button disabled={busy} onClick={onCancel} size="xs" type="button" variant="text">
           {t.common.cancel}
+        </Button>
+        <Button disabled={busy} loading={busy} size="xs" type="submit">
+          {submitLabel}
         </Button>
       </div>
     </form>
@@ -510,11 +524,14 @@ export function AvailabilitySection({
 function AccountRowView({
   account,
   locale,
+  name,
   onRemove,
   onRename
 }: {
   account: AccountRow
   locale: string
+  /** Its shown name, numbered when another account shares it. */
+  name: string
   onRemove: () => void
   onRename: () => void
 }) {
@@ -524,9 +541,7 @@ function AccountRowView({
   return (
     <li className="conn-account-row flex items-center gap-3 border-t border-(--portal-stroke-divider) py-2 first:border-t-0">
       <div className="min-w-0 flex-1">
-        <p className="truncate text-[length:var(--portal-type-body-size)] text-(--portal-text-primary)">
-          {accountName(account)}
-        </p>
+        <p className="truncate text-[length:var(--portal-type-body-size)] text-(--portal-text-primary)">{name}</p>
         <p className="text-[length:var(--portal-type-meta-size)] text-(--portal-text-tertiary)">
           {copy.sheet.connectedOn(formatDate(new Date(account.created_at), locale))}
         </p>
@@ -585,7 +600,13 @@ function RemoveAccountCard({
     >
       <h3 className={CARD_TITLE}>{copy.sheet.removeAccountTitle(alias)}</h3>
       <p className={CARD_BODY}>{copy.sheet.removeAccountBody(appName)}</p>
+      <p className={CARD_BODY} data-slot="disconnect-keeps">
+        {copy.disconnect.keeps(appName)}
+      </p>
       <div className="conn-sheet-actions mt-3">
+        <Button autoFocus disabled={busy} onClick={onCancel} size="xs" variant="outline">
+          {t.common.cancel}
+        </Button>
         <Button
           className="bg-(--portal-surface-danger-solid) text-(--portal-text-on-danger) hover:opacity-90"
           disabled={busy}
@@ -594,9 +615,6 @@ function RemoveAccountCard({
           size="xs"
         >
           {t.connectorsPage.accounts.remove}
-        </Button>
-        <Button autoFocus disabled={busy} onClick={onCancel} size="xs" variant="outline">
-          {t.common.cancel}
         </Button>
       </div>
     </section>
@@ -607,8 +625,12 @@ export interface HostedAccountsCardProps {
   accounts: readonly AccountRow[]
   appName: string
   busy: boolean
+  /** Each account's shown name by id; absent names fall back to the account's own. */
+  names?: ReadonlyMap<string, string>
   onAdd: (alias?: string) => Promise<WriteOutcome | void>
-  onRemove: (account: AccountRow) => void
+  onPickRemove?: () => void
+  /** The account picked, with the name it was shown under (numbered when another account shares it). */
+  onRemove: (account: AccountRow, shownName: string) => void
   onRename: (connectionId: string, alias: string) => Promise<WriteOutcome>
   onRenamed: (alias: string) => void
   renameAccountId: null | string
@@ -618,7 +640,9 @@ export function HostedAccountsCard({
   accounts,
   appName,
   busy,
+  names,
   onAdd,
+  onPickRemove,
   onRemove,
   onRename,
   onRenamed,
@@ -626,7 +650,8 @@ export function HostedAccountsCard({
 }: HostedAccountsCardProps) {
   const copy = useConnectionsCopy()
   const { locale, t } = useI18n()
-  const [removing, setRemoving] = useState<AccountRow | null>(null)
+  // The picked account keeps the name it was picked under, whatever the list does meanwhile.
+  const [removing, setRemoving] = useState<{ account: AccountRow; name: string } | null>(null)
   const [edit, setEdit] = useState<{ connectionId: string; draft: string; error: null | string } | null>(null)
   const [adding, setAdding] = useState(false)
   const [addError, setAddError] = useState<null | string>(null)
@@ -697,7 +722,7 @@ export function HostedAccountsCard({
   if (removing) {
     return (
       <RemoveAccountCard
-        alias={accountName(removing)}
+        alias={names?.get(removing.account.connection_id) ?? removing.name}
         appName={appName}
         busy={busy}
         onCancel={() => {
@@ -706,19 +731,20 @@ export function HostedAccountsCard({
         }}
         onConfirm={() => {
           setRemoving(null)
-          onRemove(removing)
+          onRemove(removing.account, removing.name)
         }}
       />
     )
   }
 
   const title = accounts.length === 1 ? copy.sheet.account : copy.sheet.accounts
+  const shownNames = accounts.map(account => names?.get(account.connection_id) ?? accountName(account))
 
   return (
     <section className={cn(CARD, 'conn-card-accounts')}>
       <h3 className={CARD_TITLE}>{title}</h3>
       <ul className="mt-1">
-        {accounts.map(account =>
+        {accounts.map((account, index) =>
           edit?.connectionId === account.connection_id ? (
             <li className="border-t border-(--portal-stroke-divider) first:border-t-0" key={account.connection_id}>
               <AliasEditor
@@ -741,9 +767,11 @@ export function HostedAccountsCard({
               account={account}
               key={account.connection_id}
               locale={locale}
+              name={shownNames[index]}
               onRemove={() => {
                 setEdit(null)
-                setRemoving(account)
+                onPickRemove?.()
+                setRemoving({ account, name: shownNames[index] })
               }}
               onRename={() => setEdit({ connectionId: account.connection_id, draft: account.alias ?? '', error: null })}
             />
@@ -861,17 +889,66 @@ export function WaitingCard({
       <div>
         <h3 className={CARD_TITLE}>{copy.sheet.finishSignIn}</h3>
         <p className={CARD_BODY}>{copy.sheet.finishSignInBody(appName)}</p>
-        <Button className="mt-1 h-auto px-0" onClick={reopen} size="inline" variant="textStrong">
-          {copy.sheet.reopenSignIn}
-        </Button>
+        {/* A tracked sign-in reopens only its own link; with none yet there is nothing to reopen. */}
+        {operation === null || link !== null ? (
+          <Button className="mt-1 h-auto px-0" onClick={reopen} size="inline" variant="textStrong">
+            {copy.sheet.reopenSignIn}
+          </Button>
+        ) : null}
       </div>
       <div className="conn-sheet-actions">
-        <Button className={cn(PRIMARY_BUTTON, 'w-auto')} disabled>
-          {copy.sheet.waitingFor(appName)}
-        </Button>
         {operation !== null || onStopWaiting !== undefined ? (
           <Button onClick={cancel} size="inline" variant="text">
             {copy.sheet.cancelConnection}
+          </Button>
+        ) : null}
+        <Button className={cn(PRIMARY_BUTTON, 'w-auto')} disabled>
+          {copy.sheet.waitingFor(appName)}
+        </Button>
+      </div>
+    </section>
+  )
+}
+
+/** The vendor's own reason a sign-in could not start or ran out, from the first failed or expired app that gave one. */
+export function signInFailure(operation: AccountOperation): null | string {
+  return (
+    operation.targets
+      .find(target => (target.state === 'failed' || target.state === 'expired') && target.detail.trim())
+      ?.detail.trim() ?? null
+  )
+}
+
+/** A sign-in that could not start (or whose link expired): no browser is waiting, so the card says why. */
+export function SignInFailedCard({
+  appName,
+  busy,
+  onCancel,
+  onRetry,
+  operation
+}: {
+  appName: string
+  busy: boolean
+  onCancel: () => void
+  onRetry?: () => void
+  operation: AccountOperation
+}) {
+  const copy = useConnectionsCopy()
+  const { t } = useI18n()
+
+  return (
+    <section className={cn(CARD, 'conn-card-failed grid gap-3')} role="alert">
+      <div>
+        <h3 className={CARD_TITLE}>{copy.errors.connectTitle(appName)}</h3>
+        <p className={CARD_BODY}>{signInFailure(operation) ?? t.connectorsPage.dialog.connectEnded}</p>
+      </div>
+      <div className="conn-sheet-actions">
+        <Button onClick={onCancel} size="inline" variant="text">
+          {copy.sheet.cancelConnection}
+        </Button>
+        {onRetry ? (
+          <Button className={cn(PRIMARY_BUTTON, 'w-auto')} disabled={busy} loading={busy} onClick={onRetry}>
+            {copy.errors.tryAgain}
           </Button>
         ) : null}
       </div>
@@ -933,14 +1010,23 @@ export interface AccountSectionProps {
   localInstalled: boolean
   onAdd: (alias?: string) => Promise<WriteOutcome | void>
   onAuthenticate: () => void
+  /** Each account's shown name by id, numbered when another account shares it. */
+  names: ReadonlyMap<string, string>
   onGiveUp: (opId: string) => void
   onOpenPlugins?: (plugin: string) => void
-  onRemove: (account: AccountRow) => void
+  /** An account's Remove was picked: a new single-account intent replaces any older one. */
+  onPickRemove?: () => void
+  /** The account picked, with the name it was shown under (numbered when another account shares it). */
+  onRemove: (account: AccountRow, shownName: string) => void
   onRename: (connectionId: string, alias: string) => Promise<WriteOutcome>
   onRenamed: (alias: string) => void
+  /** Sends a failed sign-in's own request again; absent hides Try again. */
+  onRetry?: (operation: AccountOperation) => void
   onStopWaiting?: (card: ConnectorCardModel) => void
   operation: AccountOperation | null
   renameAccountId: null | string
+  /** A sign-in request for this app is in flight, so Try again must not send a second one. */
+  retrying?: boolean
   waiting: boolean
 }
 
@@ -953,15 +1039,19 @@ export function AccountSection({
   local,
   localInstalled,
   onAdd,
+  names,
   onAuthenticate,
   onGiveUp,
   onOpenPlugins,
+  onPickRemove,
   onRemove,
   onRename,
   onRenamed,
+  onRetry,
   onStopWaiting,
   operation,
   renameAccountId,
+  retrying = false,
   waiting
 }: AccountSectionProps) {
   const copy = useConnectionsCopy()
@@ -977,23 +1067,66 @@ export function AccountSection({
       />
     ) : null
 
+  const failedCard = retryable(operation) ? (
+    <SignInFailedCard
+      appName={appName}
+      busy={busy || retrying}
+      onCancel={() => onGiveUp(operation.opId)}
+      onRetry={onRetry ? () => onRetry(operation) : undefined}
+      operation={operation}
+    />
+  ) : null
+
   if (hostedConnected) {
+    // A started sign-in lists its pending account at once, so a failed or expired first sign-in still marks the
+    // app connected. When that provisional row is all the app has, the failure replaces the account list; a failed
+    // reconnect repairs an account the user already has, so the failure sits above the list and its controls.
+    const hasActiveAccount =
+      accounts.length > 0
+        ? accounts.some(account => account.status === 'active')
+        : card.ways.hosted?.state === 'connected' || card.ways.hosted?.state === 'off'
+
+    const firstSignIn = !hasActiveAccount && accounts.length <= 1 && operation?.request.reconnect !== true
+
+    if (failedCard && firstSignIn) {
+      return (
+        <>
+          {localCard}
+          {failedCard}
+        </>
+      )
+    }
+
     return (
-      <HostedAccountsCard
-        accounts={accounts}
-        appName={appName}
-        busy={busy}
-        onAdd={onAdd}
-        onRemove={onRemove}
-        onRename={onRename}
-        onRenamed={onRenamed}
-        renameAccountId={renameAccountId}
-      />
+      <>
+        {failedCard}
+        <HostedAccountsCard
+          accounts={accounts}
+          appName={appName}
+          busy={busy}
+          names={names}
+          onAdd={onAdd}
+          onPickRemove={onPickRemove}
+          onRemove={onRemove}
+          onRename={onRename}
+          onRenamed={onRenamed}
+          renameAccountId={renameAccountId}
+        />
+      </>
     )
   }
 
   if (card.ways.hosted === null) {
     return localCard
+  }
+
+  if (failedCard) {
+    return (
+      <>
+        {localCard}
+        {failedCard}
+      </>
+    )
   }
 
   return (
@@ -1190,17 +1323,39 @@ export function ToolPermissionsCard({
 }
 
 export function DisconnectModal({
+  accountNames = [],
   appName,
+  blocked = false,
+  body,
   busy,
+  notice,
   onCancel,
-  onConfirm
+  onChooseOne,
+  onConfirm,
+  showKeeps = false
 }: {
+  /** The accounts this disconnect signs out, named so none of them leaves by surprise. */
+  accountNames?: readonly string[]
   appName: string
+  /** Nothing can be confirmed yet (the accounts are loading or unreadable): Disconnect stays disabled. */
+  blocked?: boolean
+  /** What disconnecting takes away, when it is not the app's tools. */
+  body?: string
   busy: boolean
+  /** A state line above the actions (loading, unreadable, or changed since opening). */
+  notice?: DisconnectNotice | null
   onCancel: () => void
+  /** Offered when several accounts are connected: go remove just one of them instead. */
+  onChooseOne?: () => void
   onConfirm: () => void
+  /** Say what disconnecting leaves behind (Hermes deletes nothing; the app keeps its own grant list). */
+  showKeeps?: boolean
 }) {
   const copy = useConnectionsCopy()
+  const { locale } = useI18n()
+  const names = new Intl.ListFormat(locale, { style: 'long', type: 'conjunction' }).format(
+    accountNames.map(name => `“${name}”`)
+  )
 
   return (
     <div className="conn-sheet-modal-layer absolute inset-0 z-10 flex justify-end">
@@ -1220,19 +1375,54 @@ export function DisconnectModal({
           {copy.disconnect.title(appName)}
         </h2>
         <p className="mt-2 text-[length:var(--portal-type-ui-size)] text-(--portal-text-tertiary)">
-          {copy.disconnect.body(appName)}
+          {body ?? copy.disconnect.body(appName)}
         </p>
+        {accountNames.length > 0 ? (
+          <p
+            className="mt-2 text-[length:var(--portal-type-ui-size)] text-(--portal-text-secondary)"
+            data-slot="disconnect-accounts"
+          >
+            {copy.disconnect.accounts(names)}
+          </p>
+        ) : null}
+        {showKeeps ? (
+          <p
+            className="mt-2 text-[length:var(--portal-type-ui-size)] text-(--portal-text-tertiary)"
+            data-slot="disconnect-keeps"
+          >
+            {copy.disconnect.keeps(appName)}
+          </p>
+        ) : null}
+        {notice ? (
+          <p
+            className="mt-3 text-[length:var(--portal-type-ui-size)] text-(--portal-text-secondary)"
+            data-slot="disconnect-notice"
+            role={notice.kind === 'error' ? 'alert' : 'status'}
+          >
+            {notice.text}
+            {notice.retry ? (
+              <button className="conn-retry ms-1" disabled={busy} onClick={notice.retry} type="button">
+                {copy.errors.tryAgain}
+              </button>
+            ) : null}
+          </p>
+        ) : null}
+        {onChooseOne && accountNames.length > 1 ? (
+          <Button className="conn-section-link mt-3 self-start" disabled={busy} onClick={onChooseOne} size="inline">
+            {copy.disconnect.chooseOne}
+          </Button>
+        ) : null}
         <div className="conn-sheet-actions mt-auto pt-6">
+          <Button autoFocus disabled={busy} onClick={onCancel} variant="outline">
+            {copy.disconnect.cancel}
+          </Button>
           <Button
             className="bg-(--portal-surface-danger-solid) text-(--portal-text-on-danger) hover:opacity-90"
-            disabled={busy}
+            disabled={busy || blocked}
             loading={busy}
             onClick={onConfirm}
           >
             {copy.disconnect.confirm}
-          </Button>
-          <Button autoFocus disabled={busy} onClick={onCancel} variant="outline">
-            {copy.disconnect.cancel}
           </Button>
         </div>
       </div>

@@ -14,13 +14,14 @@ generation as ``sign_in`` and likewise opens nothing once it is replaced.
 
 Every socket the browser credential admits, directly or through such a ticket, is tracked here under
 that generation until it ends; ``close_all``, which ``browser_credential.rotate`` runs when ``hermes
-webapp --sign-out`` replaces the credential, closes them all at once. Sockets admitted on any other
-credential (a native client's grant or sign-in, a dashboard login off the Webapp) are never tracked.
+webapp --sign-out`` replaces the credential, closes them all at once. Native sign-ins are tracked
+separately under their own login. Other grants and standalone dashboard logins are not tracked.
 """
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import re
 import threading
@@ -31,6 +32,7 @@ from fastapi import HTTPException
 from starlette.websockets import WebSocketDisconnect
 
 from hermes_cli import browser_credential
+from hermes_cli.webapp_sign_in import is_current as _admission_current
 from hermes_cli.web_server_boundary import (
     _PLUGIN_WS_PROTOCOL,
     _PLUGIN_WS_TICKET_PROTOCOL_PREFIX,
@@ -51,9 +53,67 @@ RELAY_SOCKET = "relay"
 PLUGIN_SOCKET = "plugin"
 #: Sockets that open only with a ticket minted for them, never with a standing credential.
 OWN_TICKET_SOCKETS = frozenset({HOST_TERMINAL_SOCKET, RELAY_SOCKET, PLUGIN_SOCKET})
+#: Maximum tickets one batched ``POST /api/webapp/socket-ticket`` request may mint.
+MAX_BATCH_TICKETS = 64
+#: Upper bound on the JSON body for a batched ``POST /api/webapp/socket-ticket`` request.
+#: A 64-entry ``{"sockets": ["transcribe-stream", ...]}`` payload is ~1.4 KiB; 8 KiB leaves
+#: ample headroom without buffering an unbounded request body on either the route or drain gate.
+MAX_BATCH_TICKET_BODY_BYTES = 8 * 1024
 #: What a signed-out tab's sockets are closed with: the same code a refused credential gets.
 SIGNED_OUT_CODE = 4401
 _PLUGIN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+
+
+class BatchTicketParseError(ValueError):
+    """Structured refusal from :func:`parse_socket_ticket_batch`."""
+
+    def __init__(self, status_code: int, detail: str) -> None:
+        super().__init__(detail)
+        self.status_code = status_code
+        self.detail = detail
+
+
+def parse_socket_ticket_batch(raw: bytes, default_socket: str = "") -> list[str] | None:
+    """Parse a batched ``POST /api/webapp/socket-ticket`` body into socket names, or None if empty.
+
+    Accepts ``{"sockets": [name, ...]}`` or ``{"socket": name, "count": n}`` (where ``socket``
+    defaults to *default_socket* when omitted or empty). Enforces :data:`MAX_BATCH_TICKET_BODY_BYTES`
+    (413) and :data:`MAX_BATCH_TICKETS` (429, checked on ``count`` before materialising a list),
+    raising :class:`BatchTicketParseError` for any malformed or oversized request.
+    """
+    if not raw:
+        return None
+    if len(raw) > MAX_BATCH_TICKET_BODY_BYTES:
+        raise BatchTicketParseError(413, f"Batch ticket body exceeds {MAX_BATCH_TICKET_BODY_BYTES} bytes")
+    try:
+        body = json.loads(raw)
+    except ValueError as exc:
+        raise BatchTicketParseError(400, "Batch ticket body is not JSON") from exc
+    if not isinstance(body, dict):
+        raise BatchTicketParseError(400, "Batch ticket body must be an object")
+    if not body:  # Pre-batch clients post ``{}``; it still means the single-ticket request.
+        return None
+    count, names = body.get("count"), body.get("sockets")
+    if count is not None:
+        if names is not None:
+            raise BatchTicketParseError(400, "Batch ticket takes {sockets: [...]} or {socket, count}, not both")
+        if type(count) is not int or count < 1:
+            raise BatchTicketParseError(400, "count must be a positive integer")
+        if count > MAX_BATCH_TICKETS:
+            raise BatchTicketParseError(429, f"at most {MAX_BATCH_TICKETS} tickets per request")
+        target = body.get("socket")
+        if target is None or target == "":
+            target = default_socket
+        if not isinstance(target, str) or not target:
+            raise BatchTicketParseError(400, "Unknown socket")
+        return [target] * count
+    if not isinstance(names, list) or not names:
+        raise BatchTicketParseError(400, "Batch ticket needs {sockets: [...]} or {socket, count}")
+    if len(names) > MAX_BATCH_TICKETS:
+        raise BatchTicketParseError(429, f"at most {MAX_BATCH_TICKETS} tickets per request")
+    if not all(isinstance(name, str) and name for name in names):
+        raise BatchTicketParseError(400, "Unknown socket")
+    return names
 
 _lock = threading.Lock()
 _live: dict[int, tuple[weakref.ref, asyncio.AbstractEventLoop, str]] = {}
@@ -71,7 +131,7 @@ def ticket_refusal(info: dict[str, Any], socket: Optional[str], *, auth_required
     if named != socket and (named is not None or socket in OWN_TICKET_SOCKETS):
         return f"ticket for {named or 'any socket'} presented to {socket or 'an unnamed socket'}"
     granted = admitted_with(info)
-    if granted is not None and not browser_credential.is_current(granted):
+    if granted is not None and not _admission_current(granted):
         return "ticket minted under a browser credential that has since been replaced"
     if auth_required and info.get("session_token") is not None:
         return "ticket minted with the session token, which opens nothing behind the sign-in gate"
@@ -100,7 +160,7 @@ def track(ws, admitted_with: str) -> None:
         for key in [key for key, (ref, *_rest) in _live.items() if ref() is None]:
             del _live[key]
         _live[id(ws)] = (weakref.ref(ws), loop, admitted_with)
-    if not browser_credential.is_current(admitted_with):
+    if not _admission_current(admitted_with):
         _close_on(ws, loop)
 
 
@@ -126,15 +186,16 @@ def _close_on(ws, loop: asyncio.AbstractEventLoop) -> bool:
     return True
 
 
-def close_all() -> int:
-    """Close every live socket the browser credential admitted, directly, through a ticket or through
+def close_all(login: str | None = None) -> int:
+    """Close the named native login or every socket the browser admitted directly, by ticket or through
     a login bound to it, each on its own event loop. Safe from any thread; returns how many were
     asked to close."""
     with _lock:
-        live = list(_live.values())
-        _live.clear()
+        keys = [key for key, (_, _, binding) in _live.items()
+                if (binding == login if login else not binding.startswith("native:"))]
+        live = [_live.pop(key) for key in keys]
     closing = sum(_close_on(ws, loop) for ref, loop, _digest in live if (ws := ref()) is not None)
-    _log.info("Closing %d browser sockets opened with the replaced browser credential", closing)
+    _log.info("Closing %d sockets at sign-out", closing)
     return closing
 
 
@@ -147,6 +208,20 @@ def validate_plugin_id(plugin: Optional[str]) -> Optional[str]:
 
 def authenticate_plugin_ws(ws) -> Optional[dict[str, Any]]:
     """The principal :func:`redeem_plugin_ws_ticket` stamped for this plugin socket, or None."""
+    return _plugin_ws_state(ws, "plugin_ws_ticket_principal")
+
+
+#: The ``scope["state"]`` key holding the principal ``PluginApiWebSocketGate`` admitted a plugin
+#: socket on (empty for the session token, which names no one).
+GATE_PRINCIPAL = "plugin_ws_gate_principal"
+
+
+def gate_admitted_plugin_ws(ws) -> Optional[dict[str, Any]]:
+    """The principal the plugin gate admitted this ``/api/plugins/`` socket on, or None."""
+    return _plugin_ws_state(ws, GATE_PRINCIPAL)
+
+
+def _plugin_ws_state(ws, key: str) -> Optional[dict[str, Any]]:
     from starlette._utils import get_route_path
 
     scope = getattr(ws, "scope", None)
@@ -154,7 +229,7 @@ def authenticate_plugin_ws(ws) -> Optional[dict[str, Any]]:
     if not path.startswith("/api/plugins/"):
         return None
     state = getattr(ws, "state", None)
-    return getattr(state, "plugin_ws_ticket_principal", None) if state is not None else None
+    return getattr(state, key, None) if state is not None else None
 
 
 def _plugin_ticket_profile_matches(ws, profile_home: Optional[str]) -> bool:
@@ -180,8 +255,14 @@ def _plugin_ticket_profile_matches(ws, profile_home: Optional[str]) -> bool:
     return True
 
 
+def absent_origin_is_native(ws) -> bool:
+    """True when a WS upgrade omits ``Origin`` in a shape no browser page produces
+    (``Sec-Fetch-Site`` absent or ``["none"]``, matching ``cookie_origin_is_allowed``)."""
+    return not ws.headers.getlist("origin") and ws.headers.getlist("sec-fetch-site") in ([], ["none"])
+
+
 def redeem_plugin_ws_ticket(ws, plugin_name: str, *, auth_required: bool) -> tuple[Optional[dict[str, Any]], int, str]:
-    """Validate and consume a browser plugin WS subprotocol ticket once.
+    """Validate and consume a plugin WS subprotocol ticket once.
 
     Returns ``(info, 0, "")`` on admission, or ``(None, close_code, close_reason)`` on refusal.
     """
@@ -196,7 +277,7 @@ def redeem_plugin_ws_ticket(ws, plugin_name: str, *, auth_required: bool) -> tup
     ticket, proto_reason = _plugin_ws_ticket_from_subprotocol(ws)
     if proto_reason != "ok":
         return _reject("plugin ticket subprotocol malformed")
-    if not ws.headers.get("origin"):
+    if not (ws.headers.get("origin") or "").strip() and not absent_origin_is_native(ws):
         return _reject("plugin ticket requires browser Origin", code=4403, close_reason="origin_missing")
     if "token" in ws.query_params or "ticket" in ws.query_params or "relay_ticket" in ws.query_params:
         return _reject("url credential forbidden with plugin ticket", close_reason="auth: url_credential_forbidden")

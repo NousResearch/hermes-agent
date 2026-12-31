@@ -1,8 +1,11 @@
 import '@/styles.css'
 import '@/app/redesign/tokens/index.css'
+import '@/app/redesign/overview-pane.css'
+import '@/app/redesign/portal-floating.css'
 import '@/app/redesign/portal-shell.css'
 
 import { useStore } from '@nanostores/react'
+import { atom } from 'nanostores'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter } from 'react-router'
 
@@ -10,10 +13,13 @@ import { $widthClass } from '@/app/redesign/breakpoints'
 import { isSidePanelZone } from '@/app/redesign/developer-tool-panel'
 import { usePortalZoneHeader } from '@/app/redesign/portal-conversation-header'
 import { installTitlebarBandProperty } from '@/app/shell/use-touch-titlebar'
+import { WindowControls } from '@/app/shell/window-controls'
 import { group, split } from '@/components/pane-shell/tree/model'
 import { LayoutTreeRoot } from '@/components/pane-shell/tree/renderer'
 import { provideZoneHeader } from '@/components/pane-shell/tree/renderer/zone-header-provider'
 import { $hiddenTreePanes, $layoutTree, $narrowViewport, setTreePaneHidden } from '@/components/pane-shell/tree/store'
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
+import { Sheet, SheetContent } from '@/components/ui/sheet'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { registry } from '@/contrib/registry'
 import type { HermesConnection } from '@/global'
@@ -34,7 +40,34 @@ export interface FixtureOptions {
   shell?: 'classic' | 'portal'
   showWcoGuide?: boolean
   theme?: 'dark' | 'light'
+  customWindowControls?: boolean
+  fullscreen?: boolean
+  maximized?: boolean
+  modal?: 'dialog' | 'sheet' | null
+  rootFontSize?: number
+  stackedChats?: boolean
+  layout?: 'default' | 'minimized-right-rail' | 'minimized-right-column' | 'minimized-right-stack'
+  /** Show Files above the minimized zone of 'minimized-right-column'. */
+  filesAbove?: boolean
 }
+
+const STACK_PANE_IDS = Array.from({ length: 8 }, (_, i) => `stack-${i}`)
+const SECOND_CHAT_PANE_ID = 'session-tile:second'
+const $fixtureModal = atom<'dialog' | 'sheet' | null>(null)
+const controlClicks: string[] = []
+const modalDismissals: string[] = []
+
+window.hermesDesktop = {
+  windowControls: {
+    custom: true,
+    isMaximized: () => false,
+    minimize: () => controlClicks.push('minimize'),
+    toggleMaximize: () => controlClicks.push('toggleMaximize'),
+    close: () => controlClicks.push('close')
+  }
+} as unknown as Window['hermesDesktop']
+
+Object.assign(window, { __controlClicks: controlClicks, __modalDismissals: modalDismissals })
 
 function applyThemeSeeds(theme: 'dark' | 'light') {
   const root = document.documentElement
@@ -76,7 +109,7 @@ function registerFixturePanes() {
   registry.register({
     area: 'panes',
     data: { placement: 'main' },
-    id: 'session-tile:second',
+    id: SECOND_CHAT_PANE_ID,
     render: () => <div className="p-6">Second chat</div>,
     title: 'Windows layout check'
   })
@@ -96,13 +129,78 @@ function registerFixturePanes() {
     render: () => <div className="p-4 text-(--ui-text-secondary)">Files panel</div>,
     title: 'Files'
   })
+
+  registry.register({
+    area: 'panes',
+    data: { collapsible: true, placement: 'right', width: '20rem' },
+    id: 'plugin-pane',
+    render: () => <div className="p-4 text-(--ui-text-secondary)">Plugin panel</div>,
+    title: 'Plugin pane'
+  })
+
+  STACK_PANE_IDS.forEach((id, i) =>
+    registry.register({
+      area: 'panes',
+      data: { collapsible: true, placement: 'right', width: '20rem' },
+      id,
+      render: () => <div className="p-4">Tool {i + 1}</div>,
+      title: `Project tool ${i + 1}`
+    })
+  )
 }
+
+const MINIMIZED_RIGHT_STACK_TREE = split(
+  'row',
+  [
+    group(['workspace'], { active: 'workspace', id: 'main-zone' }),
+    split(
+      'column',
+      [
+        group(STACK_PANE_IDS, { active: STACK_PANE_IDS[0], id: 'stack-zone', minimized: true, tabStrip: 'always' }),
+        group(['plugin-pane'], { active: 'plugin-pane', id: 'rail-zone', minimized: true, tabStrip: 'always' })
+      ],
+      [1, 1],
+      'right-col'
+    )
+  ],
+  [1, 0.35],
+  'root-row'
+)
 
 const FIXTURE_TREE = split(
   'row',
   [
-    group(['workspace', 'session-tile:second'], { active: 'workspace', id: 'main-zone' }),
+    group(['workspace', SECOND_CHAT_PANE_ID], { active: 'workspace', id: 'main-zone' }),
     group([OVERVIEW_PANE_ID, 'files'], { active: OVERVIEW_PANE_ID, id: 'side-zone' })
+  ],
+  [1, 0.35],
+  'root-row'
+)
+
+const MINIMIZED_RIGHT_RAIL_TREE = split(
+  'row',
+  [
+    group(['workspace'], { active: 'workspace', id: 'main-zone' }),
+    group([OVERVIEW_PANE_ID], { active: OVERVIEW_PANE_ID, id: 'side-zone', tabStrip: 'always' }),
+    group(['plugin-pane'], { active: 'plugin-pane', id: 'rail-zone', minimized: true, tabStrip: 'always' })
+  ],
+  [1, 0.35, 0.2],
+  'root-row'
+)
+
+const MINIMIZED_RIGHT_COLUMN_TREE = split(
+  'row',
+  [
+    group(['workspace'], { active: 'workspace', id: 'main-zone' }),
+    split(
+      'column',
+      [
+        group(['files'], { active: 'files', id: 'col-hidden' }),
+        group(['plugin-pane'], { active: 'plugin-pane', id: 'rail-zone', minimized: true, tabStrip: 'always' })
+      ],
+      [1, 1],
+      'right-col'
+    )
   ],
   [1, 0.35],
   'root-row'
@@ -154,6 +252,63 @@ function WcoOverlayGuide() {
   )
 }
 
+function FixtureWindowControls() {
+  const connection = useStore($connection)
+
+  if (!connection?.customWindowControls) {
+    return null
+  }
+
+  return (
+    <WindowControls
+      isFullscreen={Boolean(connection.isFullscreen)}
+      isMaximized={Boolean(connection.isMaximized)}
+    />
+  )
+}
+
+function FixtureModal() {
+  const modal = useStore($fixtureModal)
+
+  if (modal === 'sheet') {
+    return (
+      <Sheet
+        modal
+        onOpenChange={open => {
+          if (!open) {
+            modalDismissals.push('sheet')
+          }
+        }}
+        open
+      >
+        <SheetContent side="right">
+          <div>Modal sheet body</div>
+        </SheetContent>
+      </Sheet>
+    )
+  }
+
+  if (modal === 'dialog') {
+    return (
+      <Dialog
+        onOpenChange={open => {
+          if (!open) {
+            modalDismissals.push('dialog')
+          }
+        }}
+        open
+      >
+        <DialogContent aria-describedby={undefined}>
+          <DialogTitle>Modal dialog</DialogTitle>
+          <div>Modal dialog body</div>
+        </DialogContent>
+      </Dialog>
+    )
+  }
+
+  return null
+}
+
 function FixtureShell() {
   const widthClass = useStore($widthClass)
 
@@ -194,6 +349,8 @@ function FixtureShell() {
                 </div>
               </div>
               <WcoOverlayGuide />
+              <FixtureWindowControls />
+              <FixtureModal />
             </div>
           </MemoryRouter>
         </RootTooltipProvider>
@@ -204,33 +361,72 @@ function FixtureShell() {
 
 function setFixtureState(options: FixtureOptions) {
   const {
+    customWindowControls,
+    fullscreen = false,
+    filesAbove = false,
+    layout = 'default',
     macStart = 0,
+    maximized = false,
+    modal = null,
     mode = 'advanced',
-    nativeTop = 60,
+    nativeTop = 34,
     panelOpen = false,
+    rootFontSize,
     shell = 'portal',
     showWcoGuide = false,
+    stackedChats = false,
     theme = 'dark',
     wcoWidth = 0
   } = options
 
   showWcoGuideState = showWcoGuide
+  controlClicks.length = 0
+  modalDismissals.length = 0
+  $fixtureModal.set(modal)
+  document.documentElement.style.fontSize = rootFontSize ? `${rootFontSize}px` : ''
   applyThemeSeeds(theme)
   $shellChoice.set(shell === 'portal')
   setInterfaceMode(mode)
-  $layoutTree.set(FIXTURE_TREE)
+  $layoutTree.set(
+    layout === 'minimized-right-rail'
+      ? MINIMIZED_RIGHT_RAIL_TREE
+      : layout === 'minimized-right-column'
+        ? MINIMIZED_RIGHT_COLUMN_TREE
+        : layout === 'minimized-right-stack'
+          ? MINIMIZED_RIGHT_STACK_TREE
+          : FIXTURE_TREE
+  )
 
   $connection.set({
-    isFullscreen: false,
-    nativeChrome: { end: wcoWidth, start: macStart, top: wcoWidth > 0 || macStart > 0 ? nativeTop : 0 },
-    nativeOverlayWidth: wcoWidth,
+    customWindowControls: customWindowControls ?? wcoWidth > 0,
+    isFullscreen: fullscreen,
+    isMaximized: maximized,
+    nativeChrome: fullscreen
+      ? { end: 0, start: 0, top: 0 }
+      : { end: wcoWidth, start: macStart, top: wcoWidth > 0 || macStart > 0 ? nativeTop : 0 },
+    nativeOverlayWidth: fullscreen ? 0 : wcoWidth,
     windowButtonPosition: macStart > 0 ? { x: 11, y: 23 } : null
   } as HermesConnection)
 
-  // Toggle side-panel visibility cleanly through the layout store.
-  for (const paneId of [OVERVIEW_PANE_ID, 'files']) {
-    setTreePaneHidden(paneId, !panelOpen)
+  // Toggle side-panel visibility cleanly through the layout store. Simple mode shows the
+  // headerless Overview-only panel so the floating "+" path is exercised.
+  if (layout === 'minimized-right-rail') {
+    setTreePaneHidden(OVERVIEW_PANE_ID, false)
+    setTreePaneHidden('files', true)
+    setTreePaneHidden('plugin-pane', false)
+  } else if (layout === 'minimized-right-column' || layout === 'minimized-right-stack') {
+    setTreePaneHidden(OVERVIEW_PANE_ID, true)
+    setTreePaneHidden('files', !filesAbove)
+    setTreePaneHidden('plugin-pane', false)
+  } else {
+    for (const paneId of [OVERVIEW_PANE_ID, 'files']) {
+      setTreePaneHidden(paneId, !panelOpen || (mode === 'simple' && paneId === 'files'))
+    }
   }
+
+  // Simple mode's lone floating toggle is the one-chat column; stacked Simple chats get a 48px
+  // tab bar instead (#165125), measured separately through `stackedChats`.
+  setTreePaneHidden(SECOND_CHAT_PANE_ID, mode === 'simple' && !stackedChats)
 
   // Trigger a fresh tree snapshot if needed so TreeSplit recomputes visibleOrder immediately.
   if (isSidePanelZone([OVERVIEW_PANE_ID, 'files'])) {

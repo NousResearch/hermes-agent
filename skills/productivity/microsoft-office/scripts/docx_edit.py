@@ -34,7 +34,7 @@ import sys
 
 from docx import Document
 
-from docx_common import iter_all_paragraphs, replace_in_paragraph
+from docx_common import check_package, iter_all_paragraphs, replace_in_paragraph
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
@@ -214,6 +214,7 @@ def main() -> int:
     common(p)
 
     args = ap.parse_args()
+    check_package(args.path)
     doc = Document(args.path)
 
     if args.cmd == "replace":

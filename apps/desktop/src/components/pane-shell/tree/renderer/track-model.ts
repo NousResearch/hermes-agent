@@ -11,6 +11,7 @@ import type * as React from 'react'
 
 import type { MenuKit } from '@/components/ui/actions-menu'
 import type { Contribution } from '@/contrib/types'
+import { browserUiScale } from '@/lib/browser-zoom'
 
 import type { GroupNode, LayoutNode } from '../model'
 import { allPaneIds } from '../model'
@@ -126,6 +127,10 @@ interface PaneChrome extends PaneSizing {
    *  the tab and the sidebar row render status/color from the ONE primitive
    *  (self-subscribing — it updates without the strip re-registering). */
   tabLead?: () => React.ReactNode
+  /** The SPOKEN twin of `tabLead`: a self-subscribing status node the strip
+   *  exposes as the tab's `aria-describedby`. Empty while the tab has nothing
+   *  to announce (an idle chat), which leaves it with the title alone. */
+  tabDescription?: () => React.ReactNode
   /** Mint another tab of THIS pane's kind — the strip's "+" while this pane is
    *  active. A Browser tab makes another Browser tab; a pane that is one of a
    *  kind (a file peek) leaves it absent and the strip falls back to the chat
@@ -176,8 +181,9 @@ export function resolveCssPx(container: HTMLElement, css: number | string, horiz
 
   container.appendChild(probe)
   const rect = probe.getBoundingClientRect()
+  const scale = browserUiScale(probe, rect)
   probe.remove()
-  const px = horizontal ? rect.width : rect.height
+  const px = (horizontal ? rect.width : rect.height) / scale
 
   return Number.isFinite(px) && px > 0 ? px : null
 }
@@ -190,6 +196,29 @@ export interface TrackContext {
   /** A `placement: 'main'` pane that is docked beside the main column rather than being part of it
    *  (the redesign's Browser tiles): it does not hold the main floor in `subtreeGone`. */
   dockedSide?: (id: string) => boolean
+}
+
+/** A zone that folds away on a deep sash drag: every pane it shows declares `dragCollapseBelow`
+ *  (the chat sidebar). `below` is the size under which the drag folds it; `collapse` hides its panes
+ *  through their own toggles. Null when any pane opts out or the length resolves to nothing (the
+ *  classic shell defines no fold width). The zone menu's Minimize reads the same answer, so the two
+ *  gestures end in one state. */
+export function dragFoldOf(
+  paneIds: readonly string[],
+  paneFor: TrackContext['paneFor'],
+  container: HTMLElement,
+  horizontal: boolean
+): null | { below: number; collapse: () => void } {
+  const chromes = paneIds.map(id => paneChrome(paneFor(id)))
+
+  if (!horizontal || chromes.length === 0 || chromes.some(c => !c.dragCollapseBelow || !c.onDragCollapse)) {
+    return null
+  }
+
+  const below = Math.max(...chromes.map(c => resolveCssPx(container, c.dragCollapseBelow!, true) ?? 0))
+  const collapses = new Set(chromes.map(c => c.onDragCollapse!))
+
+  return below > 0 ? { below, collapse: () => collapses.forEach(collapse => collapse()) } : null
 }
 
 /** A group's panes that are actually on screen (not hidden / narrow-collapsed
@@ -310,9 +339,15 @@ export function fixedTrackSize(node: LayoutNode, axis: 'row' | 'column', ctx: Tr
   }
 
   const visible = node.children.filter(child => !subtreeGone(child, ctx))
-  const sizes = visible.map(child => fixedTrackSize(child, axis, ctx))
 
-  if (node.orientation === axis) {
+  // Across the axis a minimized child is a strip as LONG as the run is wide: only a run with nothing
+  // else in it is itself the strip. Beside an open child it says nothing about the width (it used to
+  // size a column whose open zone declares none down to 28px).
+  const across = node.orientation !== axis
+  const open = across ? visible.filter(child => !(child.type === 'group' && child.minimized)) : visible
+  const sizes = (open.length > 0 ? open : visible).map(child => fixedTrackSize(child, axis, ctx))
+
+  if (!across) {
     if (sizes.length === 0 || sizes.some(size => size === null)) {
       return null
     }

@@ -6,16 +6,18 @@ import { Codicon } from '@/components/ui/codicon'
 import { KbdCombo } from '@/components/ui/kbd'
 import { SearchField } from '@/components/ui/search-field'
 import { Tip } from '@/components/ui/tooltip'
+import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { Search } from '@/lib/icons'
-import { useStoreSelector } from '@/lib/use-session-slice'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $bindings, bindingsFor } from '@/store/keybinds'
 import { SESSION_SEARCH_FOCUS_EVENT } from '@/store/layout'
-import { $unreadFinishedSessionIds, markAllSessionsRead } from '@/store/session'
-import { ackAllSessionsRead } from '@/store/session-unread'
+import { $hasSidebarUnread, markSidebarRead } from '@/store/mark-all-read'
+import { $portalSidebarStyle, isCondensedSidebarStyle } from '@/store/portal-sidebar-style'
+import { $remoteLaunchActive } from '@/store/remote-launch'
+import { $gatewayState } from '@/store/session'
 
-import { PortalFilterMenu } from './portal-filter-menu'
+import { PortalFilterMenu, usePortalFilterCustomized } from './portal-filter-menu'
 
 interface PortalSidebarSearch {
   open: boolean
@@ -61,27 +63,55 @@ export function usePortalSidebarSearch(setQuery: (query: string) => void): Porta
   return { open, id, inputRef, toggleRef, reveal, close }
 }
 
+/** Slim and rows fold the filter into search: the header keeps only the search button, and the
+ *  filter rides inside the field it brings out. A narrowed or reordered list keeps the filter in the
+ *  header too, so the state that hides chats never hides itself. */
+function useFilterInHeader(searchOpen: boolean): boolean {
+  const condensed = isCondensedSidebarStyle(useStore($portalSidebarStyle))
+  const customized = usePortalFilterCustomized()
+
+  return !condensed || (customized && !searchOpen)
+}
+
 /** The chats column header (HADESK-265): "Chats" heading (brand lives in the Global Nav Sidebar),
  *  with filter & search controls at the end. */
-export function PortalSidebarHead({ search }: { search: PortalSidebarSearch }) {
+export function PortalSidebarHead({
+  onMarkedRead,
+  search
+}: {
+  /** The chats "Mark all as read" cleared on their backend. */
+  onMarkedRead?: (rows: SessionInfo[]) => void
+  search: PortalSidebarSearch
+}) {
   const { t } = useI18n()
-  const hasUnread = useStoreSelector($unreadFinishedSessionIds, ids => ids.length > 0)
+  const filterInHeader = useFilterInHeader(search.open)
+  const hasUnread = useStore($hasSidebarUnread)
+  const gatewayState = useStore($gatewayState)
+  const remoteLaunchActive = useStore($remoteLaunchActive)
+  const showConnecting = gatewayState !== 'open' && remoteLaunchActive
 
   return (
-    <div className="portal-sidebar-head">
+    <div className="portal-sidebar-head" data-window-drag="">
       <div className="portal-sidebar-brand">
         <span className="portal-sidebar-wordmark">{t.simplifiedAgents.chats}</span>
       </div>
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]" data-slot="portal-sidebar-head-actions">
+        {showConnecting ? (
+          <span
+            className="mr-1 inline-flex items-center gap-1.5 text-[length:var(--portal-type-meta-size)] text-muted-foreground"
+            data-slot="sidebar-snapshot-connecting"
+            role="status"
+          >
+            <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-ds-warning/80" />
+            <span>{t.shell.gatewayMenu.connecting}</span>
+          </span>
+        ) : null}
         {hasUnread ? (
           <Tip label={t.sidebar.markAllRead}>
             <Button
               aria-label={t.sidebar.markAllRead}
               className="portal-sidebar-search-toggle"
-              onClick={() => {
-                markAllSessionsRead()
-                ackAllSessionsRead()
-              }}
+              onClick={() => void markSidebarRead().then(onMarkedRead)}
               size="icon"
               variant="ghost"
             >
@@ -89,7 +119,7 @@ export function PortalSidebarHead({ search }: { search: PortalSidebarSearch }) {
             </Button>
           </Tip>
         ) : null}
-        <PortalFilterMenu />
+        {filterInHeader && <PortalFilterMenu />}
         <Tip label={t.sidebar.searchAria}>
           <Button
             aria-controls={search.open ? search.id : undefined}
@@ -125,6 +155,7 @@ export function PortalSidebarSearchField({ search, query, pending, onChange }: P
   const bindings = useStore($bindings)
   // The keycaps name the shortcut while the field rests; typing hands the end of the row to Clear.
   const shortcut = query ? undefined : bindingsFor('session.focusSearch', bindings)[0]
+  const filterInField = isCondensedSidebarStyle(useStore($portalSidebarStyle))
 
   return (
     <div className="portal-sidebar-search-row" id={search.id}>
@@ -159,7 +190,12 @@ export function PortalSidebarSearchField({ search, query, pending, onChange }: P
         }}
         placeholder={t.sidebar.searchPlaceholder}
         trailingAction={
-          shortcut && <KbdCombo aria-hidden className="portal-kbd" combo={shortcut} data-slot="session-search-shortcut" />
+          <>
+            {shortcut && (
+              <KbdCombo aria-hidden className="portal-kbd" combo={shortcut} data-slot="session-search-shortcut" />
+            )}
+            {filterInField && <PortalFilterMenu />}
+          </>
         }
         value={query}
       />

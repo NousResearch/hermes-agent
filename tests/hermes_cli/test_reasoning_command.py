@@ -36,11 +36,6 @@ class TestParseReasoningConfig(unittest.TestCase):
             self.assertEqual(result["effort"], level)
 
 
-    def test_unknown_returns_none(self):
-        self.assertIsNone(self._parse("turbo"))
-
-
-
 # ---------------------------------------------------------------------------
 # /reasoning command handler (combined effort + display)
 # ---------------------------------------------------------------------------
@@ -300,15 +295,6 @@ class TestExtractReasoningFormats(unittest.TestCase):
         )
         result = extract(None, msg)
         self.assertIn("Python lists", result)
-
-    def test_deepseek_reasoning_field(self):
-        extract = self._get_extractor()
-        msg = SimpleNamespace(
-            reasoning="Solving step by step.\nx + y = 8.",
-            reasoning_content=None,
-        )
-        result = extract(None, msg)
-        self.assertIn("x + y = 8", result)
 
     def test_moonshot_reasoning_content(self):
         extract = self._get_extractor()

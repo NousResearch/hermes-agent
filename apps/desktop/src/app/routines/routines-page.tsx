@@ -8,11 +8,14 @@ import { Codicon } from '@/components/ui/codicon'
 import { EmptyState } from '@/components/ui/empty-state'
 import type { CronJob, SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { isCronAuthError } from '@/store/cron'
+import { $sessionListProfileScope, sidebarProfileForScope } from '@/store/profile'
 
 import { useJobFocus } from '../cron/use-job-focus'
 import { Panel } from '../overlays/panel'
 import { PageHeader } from '../redesign/page-header'
 
+import { MissingRoutinesNotice } from './missing-routines'
 import { RoutineDetail } from './routine-detail'
 import { $heldRoutine } from './routine-held-delete'
 import { neighbourInList, routinesInPanelOrder } from './routine-model'
@@ -22,7 +25,9 @@ import { useRoutinesCopy } from './routines-copy'
 import { RoutineGroups } from './routines-panel'
 import {
   $routineSelection,
+  $routineSheet,
   closeRoutineSheet,
+  normalizeRoutineConnectionId,
   openRoutineSheet,
   refOf,
   routineKey,
@@ -31,6 +36,7 @@ import {
 } from './routines-store'
 import { type HeldDelete, useHeldDelete } from './use-held-delete'
 import { type RoutineActions, useRoutineActions } from './use-routine-actions'
+import { useRoutinesLoadRetry } from './use-routines-load-retry'
 
 interface RoutinesPageProps {
   onClose: () => void
@@ -57,9 +63,17 @@ function useListOnNextVisit() {
     clearTimeout(pendingListReset)
 
     return () => {
+      // A link can set the next visit's sheet or selection before that visit mounts.
+      const selection = $routineSelection.get()
+      const sheet = $routineSheet.get()
       pendingListReset = setTimeout(() => {
-        selectRoutine(null)
-        closeRoutineSheet()
+        if ($routineSelection.get() === selection) {
+          selectRoutine(null)
+        }
+
+        if ($routineSheet.get() === sheet) {
+          closeRoutineSheet()
+        }
       })
     }
   }, [])
@@ -118,6 +132,9 @@ interface RoutinesStageProps {
 function RoutinesStage({ actions, onCreate, onOpenSession, shown, source }: RoutinesStageProps) {
   const { t } = useI18n()
   const copy = useRoutinesCopy()
+  const listProfile = sidebarProfileForScope(useStore($sessionListProfileScope))
+  const scopeKey = `${normalizeRoutineConnectionId(source.connectionId) ?? ''}\u0000${listProfile}`
+  const { retry: retryLoad, retrying: retryingHere } = useRoutinesLoadRetry(scopeKey, source.refresh)
 
   const newRoutine = (
     <Button onClick={onCreate}>
@@ -125,6 +142,8 @@ function RoutinesStage({ actions, onCreate, onOpenSession, shown, source }: Rout
       {t.cron.newCron}
     </Button>
   )
+
+  const missing = <MissingRoutinesNotice onRetryOwn={retryLoad} source={source} />
 
   if (shown) {
     return (
@@ -138,10 +157,31 @@ function RoutinesStage({ actions, onCreate, onOpenSession, shown, source }: Rout
     )
   }
 
+  if (source.jobs.length === 0 && (Boolean(source.error) || retryingHere !== null)) {
+    const authFailed = source.error ? isCronAuthError(source.error) : retryingHere === 'auth'
+
+    return (
+      <div className="routines-detail">
+        <PageHeader title={t.cron.title} />
+        {missing}
+        <EmptyState
+          action={
+            <Button disabled={retryingHere !== null} onClick={() => void retryLoad(authFailed)}>
+              {authFailed ? t.prompts.reconnect : t.common.retry}
+            </Button>
+          }
+          description={authFailed ? t.boot.failure.remoteDescription : undefined}
+          title={authFailed ? t.boot.failure.remoteTitle : t.cron.failedLoad}
+        />
+      </div>
+    )
+  }
+
   if (!source.loading && source.jobs.length === 0) {
     return (
       <div className="routines-detail">
         <PageHeader title={t.cron.title} />
+        {missing}
         <EmptyState action={newRoutine} description={copy.emptyDescription} title={t.cron.emptyTitleNew} />
       </div>
     )
@@ -150,6 +190,7 @@ function RoutinesStage({ actions, onCreate, onOpenSession, shown, source }: Rout
   return (
     <div className="routines-detail">
       <PageHeader actions={newRoutine} description={copy.emptyDescription} title={t.cron.title} />
+      {missing}
       <RoutineGroups actions={actions} shown={null} source={source} />
     </div>
   )

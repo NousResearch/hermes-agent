@@ -92,9 +92,8 @@ def _run_ok(cmd: list[str], timeout: int, **kw) -> bool:
 
 _TERMUX_INSTALL_ALL_FALLBACK_NOTES = (
     "Termux uses the Hermes APT package: pkg install hermes-agent.",
-    "Matrix E2EE extra is excluded on Termux (python-olm currently fails to build).",
-    "Local faster-whisper extra is excluded on Termux (ctranslate2/av build path unavailable).",
-    "STT fallback: use Groq Whisper (set GROQ_API_KEY) or OpenAI Whisper (set VOICE_TOOLS_OPENAI_KEY).",
+    "Matrix E2EE extra is excluded on Termux (vodozemac ships no Android wheel; a source build needs Rust).",
+    "Whisper models are not available on Termux; the default local speech-to-text (TinyASR) is.",
 )
 
 
@@ -241,7 +240,8 @@ def _check_ssh_backend(issues: list[str]) -> None:
         cmd += ["-p", ssh_port]
     if ssh_key:
         cmd += ["-i", os.path.expanduser(ssh_key)]
-    cmd += [f"{ssh_user}@{ssh_host}" if ssh_user else ssh_host, "echo ok"]
+    # ``--``: a destination starting with a dash is a (bad) host name, never an ssh option.
+    cmd += ["--", f"{ssh_user}@{ssh_host}" if ssh_user else ssh_host, "echo ok"]
     _require(_run_ok(cmd, timeout=15, text=True, encoding='utf-8', errors='replace'),
              f"SSH connection to {ssh_host}", (f"SSH connection to {ssh_host}", ""), f"Check SSH configuration for {ssh_host}", issues)
 
@@ -278,10 +278,17 @@ def _check_vercel_backend(issues: list[str]) -> None:
     auth_status = describe_vercel_auth()
     if auth_status.ok:
         check_ok("Vercel auth", f"({auth_status.label})")
+    elif auth_status.gateway_refuses:
+        _fail_and_issue("Vercel auth refused by the multi-profile gateway", f"({auth_status.label})",
+                        "Set VERCEL_TOKEN, VERCEL_PROJECT_ID, and VERCEL_TEAM_ID in this profile's .env or secret source; "
+                        "the gateway ignores VERCEL_OIDC_TOKEN", issues)
     elif auth_status.label.startswith("partial"):
         _fail_and_issue("Vercel auth incomplete", f"({auth_status.label})", "Set VERCEL_TOKEN, VERCEL_PROJECT_ID, and VERCEL_TEAM_ID together", issues)
     else:
         _fail_and_issue("Vercel auth not configured", f"({auth_status.label})", "Configure Vercel Sandbox auth with VERCEL_TOKEN, VERCEL_PROJECT_ID, and VERCEL_TEAM_ID", issues)
+    if auth_status.gateway_unknown:
+        check_warn("Vercel auth under the multi-profile gateway unknown", f"({auth_status.gateway_unknown})")
+        issues.append("Fix the default profile's config.yaml so doctor can check the multi-profile gateway's Vercel auth")
     for line in auth_status.detail_lines:
         check_info(f"Vercel auth {line}")
     persistent = os.getenv("TERMINAL_CONTAINER_PERSISTENT", "true").lower() in {"1", "true", "yes", "on"}

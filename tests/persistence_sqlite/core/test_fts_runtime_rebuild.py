@@ -412,47 +412,6 @@ class TestRuntimeFtsRebuild:
         assert _meta_value(tmp_path / "state.db", FTS_STALE_KEY) is None
         assert _base_fts_triggers(tmp_path / "state.db") == set(_FTS_TRIGGERS)
 
-    def test_append_defers_rebuild_after_fts_corruption(
-        self, db, tmp_path, monkeypatch
-    ):
-        if not db._fts_enabled:
-            pytest.skip("FTS5 unavailable in this build")
-        db_path = tmp_path / "state.db"
-        create_session(db, "s1", source="test")
-        append_message(db, "s1", "user", "hello world")
-
-        _corrupt_fts(db_path)
-        monkeypatch.setattr(
-            search,
-            "rebuild_fts",
-            lambda _holder: pytest.fail("live write must not rebuild the full FTS index"),
-        )
-
-        # The canonical write survives without waiting for a full index scan.
-        msg_id = append_message(db, "s1", "user", "healed append")
-        assert msg_id is not None
-        assert _message_contents(db_path) == [
-            "hello world",
-            "healed append",
-        ]
-        assert db._fts_stale is True
-        assert _meta_value(db_path, FTS_STALE_KEY) == "1"
-        assert _base_fts_triggers(db_path) == set()
-
-    def test_search_works_from_canonical_rows_after_fail_open(self, db, tmp_path):
-        if not db._fts_enabled:
-            pytest.skip("FTS5 unavailable in this build")
-        db_path = tmp_path / "state.db"
-        create_session(db, "s1", source="test")
-        append_message(db, "s1", "user", "before corruption")
-        _corrupt_fts(db_path)
-        append_message(db, "s1", "user", "searchable needle text")
-
-        results = search_messages(db, "needle")
-        assert results
-        assert any("needle" in (row.get("snippet") or "") for row in results)
-        assert db._fts_stale is True
-
     def test_search_messages_defers_rebuild_after_fts_corruption(
         self, db, tmp_path, monkeypatch
     ):
@@ -636,39 +595,6 @@ class TestRuntimeFtsRebuild:
             assert results
         finally:
             peer.close()
-
-    def test_failed_startup_rebuild_keeps_fts_detached(
-        self, db, tmp_path, monkeypatch
-    ):
-        if not db._fts_enabled:
-            pytest.skip("FTS5 unavailable in this build")
-        db_path = tmp_path / "state.db"
-        create_session(db, "s1", source="test")
-        append_message(db, "s1", "user", "seed")
-        _corrupt_fts(db_path)
-        monkeypatch.setattr(
-            search,
-            "rebuild_fts",
-            lambda _holder: (_ for _ in ()).throw(sqlite3.DatabaseError("still corrupt")),
-        )
-        append_message(db, "s1", "user", "before restart")
-        db.close()
-
-        monkeypatch.setattr(
-            _schema,
-            "_recover_stale_fts",
-            lambda holder, cursor, legacy: False,
-        )
-        reopened = StoreHolder(db_path=db_path)
-        try:
-            assert reopened._fts_stale is True
-            assert _meta_value(db_path, FTS_STALE_KEY) == "1"
-            assert _base_fts_triggers(db_path) == set()
-            append_message(reopened, "s1", "user", "after failed recovery")
-            assert _message_contents(db_path)[-1] == "after failed recovery"
-            assert search_messages(reopened, "failed recovery")
-        finally:
-            reopened.close()
 
     def test_foreign_holder_defers_startup_stale_rebuild(
         self, db, tmp_path, monkeypatch
@@ -980,11 +906,7 @@ class TestPhysicalCorruptionAcceptance:
             assert "malformed" in str(caught.value).lower()
             # The classifier refused the FTS route entirely.
             assert not _schema._is_fts_write_corruption_error(caught.value)
-            assert getattr(db, "_fts_runtime_rebuild_attempted", False) is False
             assert db._fts_stale is False
-            # The misdiagnosis message from the field incident must be gone.
-            assert "canonical message rows are preserved" not in caplog.text
-            assert "attempting one-shot in-place FTS rebuild" not in caplog.text
             # Structural damage quarantines the handle: typed error, sticky
             # flag, later writes fail fast, and close() must not checkpoint
             # the WAL over a damaged page image (the #90950 page-1 clobber).

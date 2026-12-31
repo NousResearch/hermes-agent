@@ -20,6 +20,7 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { type Translations, useI18n } from '@/i18n'
+import { gatewayFailureText } from '@/store/notifications'
 import {
   runSessionControlAction,
   type SessionControlAction,
@@ -62,8 +63,8 @@ export const SessionControlLoopSection = memo(function SessionControlLoopSection
     loop.status === 'done'
       ? 'text-muted-foreground/70'
       : loop.status === 'paused' || loop.deferred_by_goal
-        ? 'text-amber-500'
-        : 'text-emerald-500'
+        ? 'text-ds-warning'
+        : 'text-ds-success'
 
   const handleAction = useCallback(
     async (action: SessionControlAction, args?: SessionControlActionArgs): Promise<boolean> => {
@@ -76,7 +77,7 @@ export const SessionControlLoopSection = memo(function SessionControlLoopSection
         return true
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
-        onFeedback(ctrl.actionFailed(msg), null)
+        onFeedback(gatewayFailureText(err) ?? ctrl.actionFailed(msg), null)
 
         return false
       }

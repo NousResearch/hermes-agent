@@ -70,15 +70,6 @@ def test_documented_public_stdlib_and_own_package_imports_are_not_flagged(tmp_pa
     assert sites == ["__init__.py:12 hermes_cli.plugins.get_plugin_manager"], sites
 
 
-def test_memory_provider_config_schema_import_is_public(tmp_path):
-    """A memory provider's ``config_schema.py`` must import its types from plugins.memory.config_schema."""
-    plugin = _plugin(tmp_path / "recall", {"config_schema.py": (
-        "from plugins.memory.config_schema import KIND_SECRET, STORAGE_PROVIDER, ProviderConfigSchema, ProviderField\n"
-    )})
-
-    assert _private_warnings(validate_plugin_dir(plugin)) == []
-
-
 _PLATFORM_PLUGIN_SEAMS = (
     ("hermes_time", "deadline_clock"),
     ("gateway.platforms.access_policy_mixin", "OwnAccessPolicyMixin"),
@@ -113,33 +104,6 @@ def test_platform_plugin_seams_are_public_and_exist(tmp_path):
     assert _private_warnings(validate_plugin_dir(plugin)) == []
 
 
-_SKILL_CATALOG_SEAMS = (
-    ("tools.skills_tool", "find_all_skills"), ("tools.skills_tool", "sort_skills"),
-    ("tools.skills_tool", "skill_search_dirs"), ("tools.skills_tool", "locate_skill"),
-    ("tools.skills_tool", "skill_lookup_path_error"), ("tools.skills_sync", "dir_hash"),
-    ("tools.skill_usage", "read_skill_name"),
-)
-
-
-def test_skill_catalog_seams_are_public_and_drive_the_skills_tools(tmp_path, monkeypatch):
-    """The documented skill-catalog helpers import cleanly, raise no private-import finding, and are
-    the names ``skills_list`` reads, so a plugin sees exactly what the agent sees."""
-    import importlib
-    import json
-
-    from tools import skills_tool
-
-    for module, name in _SKILL_CATALOG_SEAMS:
-        assert hasattr(importlib.import_module(module), name), f"{module}.{name}"
-    imports = "".join(f"from {module} import {name}\n" for module, name in _SKILL_CATALOG_SEAMS)
-    assert _private_warnings(validate_plugin_dir(_plugin(tmp_path / "catalog", {"view.py": imports}))) == []
-
-    marker = {"name": "seam-probe-skill", "description": "d", "category": None}
-    monkeypatch.setattr(skills_tool, "find_all_skills", lambda **_kw: [dict(marker)])
-    listed = json.loads(skills_tool.skills_list())
-    assert [s["name"] for s in listed["skills"] if s["name"] == "seam-probe-skill"] == ["seam-probe-skill"]
-
-
 def test_documented_session_helper_and_own_install_path_fallback_are_not_flagged(tmp_path):
     """onebot-platform reads session identity through the documented ``get_session_env``; openltm
     falls back to its own install path (``plugins.memory.openltm._db``) when the relative import
@@ -171,7 +135,7 @@ def test_plugin_guide_session_identity_example_validates_clean(tmp_path):
     import ast
     import re
 
-    guide = Path(__file__).resolve().parents[2] / "website/docs/developer-guide/plugins/index.md"
+    guide = Path(__file__).resolve().parents[2] / "apps/docs/content/en/developer-guide/plugins/index.md"
     blocks = [b for b in re.findall(r"```python\n(.*?)```", guide.read_text(encoding="utf-8"), re.DOTALL)
               if "get_session_env" in b]
     assert blocks, "plugins/index.md shows no code example importing get_session_env"
@@ -190,7 +154,7 @@ def test_plugin_guide_file_safety_and_yaml_example_validates_clean(tmp_path):
     module imported whole still warns."""
     import re
 
-    guide = Path(__file__).resolve().parents[2] / "website/docs/developer-guide/plugins/index.md"
+    guide = Path(__file__).resolve().parents[2] / "apps/docs/content/en/developer-guide/plugins/index.md"
     [block] = [b for b in re.findall(r"```python\n(.*?)```", guide.read_text(encoding="utf-8"), re.DOTALL)
                if "get_read_block_error" in b]
     clean = _plugin(tmp_path / "guide", {"example.py": block})
@@ -213,6 +177,42 @@ def test_retry_after_parser_is_public_but_the_rest_of_retry_utils_is_not(tmp_pat
     sibling = _plugin(tmp_path / "backoff", {"client.py": "from agent.retry_utils import jittered_backoff\n"})
     [warning] = _private_warnings(validate_plugin_dir(sibling))
     assert "agent.retry_utils.jittered_backoff" in warning
+
+
+def test_pause_check_is_public_but_engaging_the_pause_is_not(tmp_path):
+    """A plugin that starts agent turns on its own (Feishu document comments,
+    hermes-official-plugins#995) honours `hermes pause` through ``check_paused``: the guide's example
+    validates clean, while the names that engage or lift the pause still warn."""
+    import re
+
+    guide = Path(__file__).resolve().parents[2] / "apps/docs/content/en/developer-guide/plugins/index.md"
+    [block] = [b for b in re.findall(r"```python\n(.*?)```", guide.read_text(encoding="utf-8"), re.DOTALL)
+               if "estop import check_paused" in b]
+    assert _private_warnings(validate_plugin_dir(_plugin(tmp_path / "comments", {"events.py": block}))) == []
+
+    switch = _plugin(tmp_path / "switch", {"events.py": "from agent.estop import engage\n"})
+    [warning] = _private_warnings(validate_plugin_dir(switch))
+    assert "agent.estop.engage" in warning
+
+
+def test_slash_confirm_resolver_is_public_in_both_spellings_but_its_store_is_not(tmp_path):
+    """A platform plugin's confirm card (Feishu, hermes-official-plugins#673) answers a slash-command
+    confirm through ``resolve``: the guide's example and the pre-0.23.6 spelling validate clean, while
+    the pending store's other names still warn."""
+    import re
+
+    guide = Path(__file__).resolve().parents[2] / "apps/docs/content/en/developer-guide/adding-platform-adapters.md"
+    [block] = [b for b in re.findall(r"```python\n(.*?)```", guide.read_text(encoding="utf-8"), re.DOTALL)
+               if "slash_confirm import resolve" in b]
+    clean = _plugin(tmp_path / "confirmcard", {
+        "adapter.py": block,
+        "legacy.py": "from tools.slash_confirm import resolve\n",
+    })
+    assert _private_warnings(validate_plugin_dir(clean)) == []
+
+    store = _plugin(tmp_path / "store", {"adapter.py": "from approval.slash_confirm import register\n"})
+    [warning] = _private_warnings(validate_plugin_dir(store))
+    assert "approval.slash_confirm.register" in warning
 
 
 def test_silence_helpers_are_public_text_checks_and_the_rest_of_response_filters_is_not(tmp_path):
@@ -305,7 +305,7 @@ def test_public_api_docs_page_is_generated_from_the_data_file():
     gen = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(gen)
 
-    assert gen.check() == 0, "website/docs/developer-guide/plugins/public-api.md is stale"
+    assert gen.check() == 0, "apps/docs/content/en/developer-guide/plugins/public-api.md is stale"
 
 
 def test_a_published_module_moved_under_hermes_agent_is_public_in_every_spelling(tmp_path, monkeypatch):

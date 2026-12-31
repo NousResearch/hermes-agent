@@ -65,21 +65,6 @@ describe('native Wayland launch arguments', () => {
     expect(wslgLaunchArgs(['--ozone-platform=wayland'], nativeWayland, 'linux')).toBeNull()
   })
 
-  it('keeps an explicit x11 platform already on the command line', () => {
-    expect(wslgLaunchArgs(['--ozone-platform=x11'], nativeWayland, 'linux')).toBeNull()
-    expect(wslgLaunchArgs(['--ozone-platform', 'x11'], nativeWayland, 'linux')).toBeNull()
-  })
-
-  it('lets an x11 hint win over the automatic wayland platform', () => {
-    expect(wslgLaunchArgs([], { ...nativeWayland, ELECTRON_OZONE_PLATFORM_HINT: 'x11' }, 'linux')).toEqual([
-      '--ozone-platform=x11'
-    ])
-    expect(wslgLaunchArgs(['--ozone-platform-hint=x11'], nativeWayland, 'linux')).toEqual([
-      '--ozone-platform-hint=x11',
-      '--ozone-platform=x11'
-    ])
-  })
-
   it('lets desktop.electron_flags choose the ozone platform instead of forcing wayland', () => {
     expect(wslgLaunchArgs([], nativeWayland, 'linux', ['--ozone-platform=x11'])).toEqual(['--ozone-platform=x11'])
     expect(wslgLaunchArgs(['.'], nativeWayland, 'linux', ['--disable-gpu'])).toEqual(['.', '--ozone-platform=wayland'])

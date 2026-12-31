@@ -15,6 +15,10 @@ export class FakeWebSocket {
   // the JSON-RPC error a PRE-ping backend returns (a healthy, version-skewed
   // response that must NOT trigger a reconnect).
   static pingMode: 'pong' | 'silent' | 'method-not-found' = 'pong'
+  // Handshake latency (a remote's TCP + TLS + upgrade + gateway.ready), in fake-timer ms.
+  static openDelayMs = 0
+  // The next socket's gateway.ready payload (e.g. a `replay_epoch` naming the server process).
+  static readyPayload: Record<string, unknown> = {}
 
   readyState = 0
   private listeners: Record<string, Set<Listener>> = {}
@@ -22,6 +26,7 @@ export class FakeWebSocket {
   constructor(public url: string) {
     FakeWebSocket.instances.push(this)
     const willOpen = FakeWebSocket.mode === 'open'
+    const payload = FakeWebSocket.readyPayload
     // Resolve on the next microtask/macrotask so connect()'s promise wiring is
     // in place before open/error fires (matches real async socket handshake).
     setTimeout(() => {
@@ -30,13 +35,13 @@ export class FakeWebSocket {
         this.emit('open', {})
         // A real gateway's first frame after accept; empty = a legacy (non-authority) peer.
         this.emit('message', {
-          data: JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload: {} } })
+          data: JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload } })
         })
       } else {
         this.readyState = FakeWebSocket.CLOSED
         this.emit('error', {})
       }
-    }, 0)
+    }, FakeWebSocket.openDelayMs)
   }
 
   addEventListener(type: string, fn: Listener) {
@@ -53,9 +58,10 @@ export class FakeWebSocket {
   }
 
   // Force-drop an open socket, as a sleeping laptop / restarted remote would.
-  drop() {
+  // `code` = a close frame the server sent (e.g. 1011); none = the link died (1006).
+  drop(code?: number) {
     this.readyState = FakeWebSocket.CLOSED
-    this.emit('close', {})
+    this.emit('close', code === undefined ? {} : { code, reason: '' })
   }
 
   send(data: string) {

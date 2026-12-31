@@ -1,4 +1,12 @@
-import { useVirtualizer } from '@tanstack/react-virtual'
+import {
+  elementScroll,
+  measureElement,
+  observeElementOffset,
+  observeElementRect,
+  type Rect,
+  useVirtualizer,
+  type Virtualizer
+} from '@tanstack/react-virtual'
 import { createContext, type ReactNode, useContext, useLayoutEffect, useRef, useState } from 'react'
 
 /** Lists up to this many rows render every row; longer ones mount only what the sidebar shows. */
@@ -55,19 +63,19 @@ export function WindowedRows({
       return
     }
 
+    const sync = () => {
+      const offset = list.getBoundingClientRect().top - parent.getBoundingClientRect().top + parent.scrollTop
+      setScrollMargin(current => (Math.abs(current - offset) > 0.5 ? offset : current))
+      setGap(parseFloat(getComputedStyle(list).rowGap) || 0)
+    }
+    sync()
+
     if (parent !== scroller) {
       setScroller(parent)
 
       return
     }
 
-    const sync = () => {
-      const offset = list.getBoundingClientRect().top - parent.getBoundingClientRect().top + parent.scrollTop
-      setScrollMargin(current => (Math.abs(current - offset) > 0.5 ? offset : current))
-    }
-
-    setGap(parseFloat(getComputedStyle(list).rowGap) || 0)
-    sync()
     // Sections are the scroller's children: watch each one's size. A section added, removed or
     // reordered (an open project moving above this list) resizes nothing, so watch the DOM too,
     // except this list's own rows mounting as it scrolls.
@@ -75,6 +83,8 @@ export function WindowedRows({
 
     const watch = () => {
       sizes?.disconnect()
+      // A density change can resize the list without resizing its enclosing section.
+      sizes?.observe(list)
 
       for (const child of parent.children) {
         sizes?.observe(child)
@@ -109,8 +119,12 @@ export function WindowedRows({
     getScrollElement: () => scroller,
     // jsdom and the first paint have no scroller yet; the real rect takes over on first observe.
     initialRect: { height: 800, width: 300 },
+    measureElement: measureVisibleRow,
+    observeElementRect: observeVisibleRect,
+    observeElementOffset: observeScrollTop,
     overscan: OVERSCAN_ROWS,
-    scrollMargin
+    scrollMargin,
+    scrollToFn: scrollToIfMoved
   })
 
   // Asked to reveal one of this list's chats that is not mounted: scroll it into the window.
@@ -142,7 +156,17 @@ export function WindowedRows({
       data-clipped-start={first && first.index > 0 ? '' : undefined}
       data-slot="windowed-rows"
       ref={listRef}
-      style={{ display: 'flex', flexDirection: 'column', gap: 'inherit', paddingBottom, paddingTop }}
+      // The virtualizer owns scroll position for its rows. Left to the browser, scroll anchoring
+      // shifts scrollTop when the window swaps rows for padding, the virtualizer re-windows to
+      // that offset, and near the end of a list the two re-trigger each other every frame.
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 'inherit',
+        overflowAnchor: 'none',
+        paddingBottom,
+        paddingTop
+      }}
     >
       {items.map(item => (
         <div data-index={item.index} key={item.key} ref={virtualizer.measureElement}>
@@ -157,6 +181,71 @@ function insideWindowedRows(record: MutationRecord) {
   const target = record.target instanceof Element ? record.target : record.target.parentElement
 
   return Boolean(target?.closest('[data-slot="windowed-rows"]'))
+}
+
+// Keep the last row heights while the sidebar is display:none so the list returns at the same offset.
+function measureVisibleRow<T extends Element>(
+  element: Element,
+  entry: ResizeObserverEntry | undefined,
+  instance: Virtualizer<T, Element>
+) {
+  const height = measureElement(element, entry, instance)
+
+  if (height !== 0 || element.getClientRects().length > 0) {
+    return height
+  }
+
+  const index = instance.indexFromElement(element)
+
+  return instance.itemSizeCache.get(instance.options.getItemKey(index)) ?? instance.options.estimateSize(index)
+}
+
+// Dropping all rows when the sidebar hides leaves the content-sized viewport stuck at zero height.
+function observeVisibleRect<T extends Element>(instance: Virtualizer<T, Element>, cb: (rect: Rect) => void) {
+  return observeElementRect(instance, rect => {
+    if (rect.width === 0 || rect.height === 0) {
+      return
+    }
+
+    cb(rect)
+  })
+}
+
+// Seed the offset on attach so crossing WINDOW_ROWS_AT keeps the shared scroller's position.
+function observeScrollTop<T extends Element>(
+  instance: Virtualizer<T, Element>,
+  cb: (offset: number, isScrolling: boolean) => void
+) {
+  const scroller = instance.scrollElement
+
+  if (!scroller) {
+    return
+  }
+
+  cb(scroller.scrollTop, false)
+
+  return observeElementOffset(instance, (offset, isScrolling) => {
+    // The scroll-end timer reads 0 when the sidebar hides right after a scroll: keep the last offset.
+    const hidden = offset === 0 && scroller.getClientRects().length === 0
+
+    cb(hidden ? (instance.scrollOffset ?? 0) : offset, isScrolling)
+  })
+}
+
+// Skip no-op scrollTo writes so attaching a windowed list never interrupts active scrolling.
+function scrollToIfMoved<T extends Element>(
+  offset: number,
+  options: Parameters<typeof elementScroll<T>>[1],
+  instance: Virtualizer<T, Element>
+) {
+  const el = instance.scrollElement
+  const target = offset + (options.adjustments ?? 0)
+
+  if (el && Math.abs(el.scrollTop - target) < 0.5) {
+    return
+  }
+
+  elementScroll(offset, options, instance)
 }
 
 /** One key getter per distinct key order: the virtualizer rebuilds every row's measurement when

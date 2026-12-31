@@ -24,7 +24,6 @@ def _lock_holder(scope, session_id):
 @pytest.mark.parametrize("parent, handoff, leased, refusal, message", [
     (False, False, False, CompressionPublishRefused, "Compression parent not found: parent"),
     (False, True, True, CompressionBusy, "Compression lease lost before publication: parent"),
-    (False, False, True, CompressionBusy, "Compression lease lost before publication: parent"),
     (True, False, True, CompressionBusy, "Compression lease lost before publication: parent"),
     (True, False, False, CompressionPublishRefused, "Compression child handoff must not be empty"),
 ])

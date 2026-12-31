@@ -16,11 +16,13 @@ here may pull in a Hermes package that a project-local directory could shadow.
 from __future__ import annotations
 from typing import Any
 
+import contextlib
 import errno
 import importlib.abc
 import importlib.util
 import os
 import selectors
+import shutil
 import socket
 import sys
 import time
@@ -295,6 +297,74 @@ def enable_windows_vt(streams=None) -> bool:
         os.environ.setdefault("NO_COLOR", "1")
     return enabled
 
+_NO_CWD_EXE_SEARCH_VAR = "NoDefaultCurrentDirectoryInExePath"
+# Re-import safe: a wrapped ``which`` carries the original so the module never wraps itself.
+_stdlib_which = getattr(shutil.which, "_hermes_stdlib_which", shutil.which)
+
+
+def _which_skipping_cwd(cmd, mode=os.F_OK | os.X_OK, path=None):
+    """``shutil.which`` for Windows Python < 3.12, minus the implicit current-directory entry.
+
+    Python 3.11 always searches the cwd first; 3.12+ skips it when the switch is set. Only
+    that decision changes: an explicit ``.`` or empty ``PATH`` entry, a directory-qualified
+    name, bytes, and a mode without ``X_OK`` behave as in 3.11's own ``which`` (which lacks
+    3.12's other PATHEXT changes).
+    """
+    hit = _stdlib_which(cmd, mode, path)
+    if hit is None or not mode & os.X_OK or os.path.dirname(cmd):
+        return hit
+    as_bytes = isinstance(cmd, bytes)
+    curdir, sep = (os.fsencode(os.curdir), os.fsencode(os.pathsep)) if as_bytes else (os.curdir, os.pathsep)
+    path = os.environ.get("PATH", os.defpath) if path is None else path
+    # A bytes name always comes with bytes curdir, sep and entries; ty cannot follow that pairing.
+    entries = (os.fsencode(path) if as_bytes else os.fsdecode(path)).split(sep)  # ty: ignore[invalid-argument-type, no-matching-overload]
+    names = _which_names(cmd)
+    # 3.11 searches a prepended "." first, so the hit is that implicit entry's exactly when it is
+    # one of the names joined to "."; a literal "." on PATH is listed, and nothing is prepended.
+    if curdir in entries or hit not in [os.path.join(curdir, name) for name in names]:
+        return hit
+    # Walk PATH in order. A trailing "." stops 3.11's prepend and is searched after the entry, so
+    # a hit is the entry's exactly when it is one of the entry's own candidates.
+    for entry in entries:
+        hit = _stdlib_which(cmd, mode, entry + sep + curdir)  # ty: ignore[unsupported-operator]
+        if hit in [os.path.join(entry, name) for name in names]:
+            return hit
+    return None
+
+
+def _which_names(cmd):
+    """The names Python 3.11's Windows ``which`` tries in each directory, in order."""
+    default = shutil._WIN_DEFAULT_PATHEXT  # ty: ignore[missing-attribute]  # private; the 3.11 which reads it
+    exts = [ext for ext in (os.getenv("PATHEXT") or default).split(os.pathsep) if ext]
+    if isinstance(cmd, bytes):
+        exts = [os.fsencode(ext) for ext in exts]
+    if any(cmd.lower().endswith(ext.lower()) for ext in exts):
+        return [cmd]
+    return [cmd + ext for ext in exts]
+
+
+def disable_cwd_executable_search() -> bool:
+    """Windows: stop bare program names resolving through the current directory.
+
+    ``CreateProcess`` and ``cmd.exe`` look for a bare name (``git``, ``rg``, ``node``,
+    ``powershell``) in the parent's cwd BEFORE ``PATH`` unless this variable exists in
+    the process environment (its value is irrelevant — Microsoft's documented switch,
+    ``NeedCurrentDirectoryForExePath``). The agent's cwd is the repo it works in, which
+    anyone who can commit to that repo controls, so a planted ``git.exe`` at its root would
+    run as the user on the next ``git status``. It removes only the implicit cwd lookup
+    (explicit paths and ``PATH`` entries are unchanged) and is deliberately left in child
+    environments; cmd.exe, libuv/Node and Go read it too. ``shutil.which`` honors it from 3.12
+    (via ``NeedCurrentDirectoryForExePath``); 3.11 gets the wrapper above.
+    True only when applied.
+    """
+    if not _IS_WINDOWS:
+        return False
+    os.environ.setdefault(_NO_CWD_EXE_SEARCH_VAR, "1")
+    if sys.version_info < (3, 12) and shutil.which is _stdlib_which:
+        _which_skipping_cwd._hermes_stdlib_which = _stdlib_which  # type: ignore[attr-defined]
+        shutil.which = _which_skipping_cwd
+    return True
+
 
 def suppress_platform_ver_console() -> None:
     """Stub ``platform._syscmd_ver`` on Windows — decode-crash + console-flash guard.
@@ -321,6 +391,75 @@ def suppress_platform_ver_console() -> None:
             platform._syscmd_ver = _quiet_syscmd_ver
     except Exception:
         pass  # hardening only — never break an entry point
+
+
+_WINDOWS_VERSION_KEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+_WINDOWS_MACHINE_ENV_KEY = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
+_WMI_ARCHITECTURE = {"x86": "0", "AMD64": "9", "ARM64": "12"}
+
+
+def _os_answers(windows: Any, registry: dict) -> dict[str, str]:
+    """The WMI ``OS`` fields from ``sys.getwindowsversion()`` and the registry's version key.
+
+    The registry names the installed build. ``windows`` can be behind it: a program without a compatibility
+    manifest sees an old version, and kernel32.dll keeps its number through feature updates.
+    """
+    seen = [tuple(windows[:3]), tuple(windows.platform_version or ())]
+    with contextlib.suppress(KeyError, ValueError):  # before Windows 10 there is no major number
+        seen.append((int(registry["CurrentMajorVersionNumber"]), int(registry["CurrentMinorVersionNumber"]),
+                     int(registry["CurrentBuildNumber"])))
+    return {"Version": ".".join(map(str, max(seen))),
+            "ProductType": str(windows.product_type),
+            "BuildType": registry.get("CurrentType") or "Multiprocessor Free",
+            "ServicePackMajorVersion": str(windows.service_pack_major),
+            "ServicePackMinorVersion": str(windows.service_pack_minor)}
+
+
+def _registry_values(path: str, *names: str) -> dict:
+    winreg: Any = importlib.import_module("winreg")
+    found = {}
+    # The 64-bit view: the copy a 32-bit program sees can miss a feature update.
+    access = winreg.KEY_READ | winreg.KEY_WOW64_64KEY
+    with winreg.OpenKeyEx(winreg.HKEY_LOCAL_MACHINE, path, 0, access) as key:
+        for name in names:
+            with contextlib.suppress(FileNotFoundError):
+                found[name] = winreg.QueryValueEx(key, name)[0]
+    return found
+
+
+def _platform_answer(table: str, *keys: str) -> tuple:
+    """What ``platform`` asks WMI, from calls that stay inside this process and import nothing of Hermes."""
+    if table == "CPU" and keys == ("Architecture",):
+        # The computer's own processor, also for an x64 or 32-bit Python on ARM.
+        machine = _registry_values(_WINDOWS_MACHINE_ENV_KEY, "PROCESSOR_ARCHITECTURE")["PROCESSOR_ARCHITECTURE"]
+        return (_WMI_ARCHITECTURE[machine],)
+    if table != "OS":
+        raise OSError(f"{table} {keys} needs WMI")
+    windows: Any = getattr(sys, "getwindowsversion")()  # noqa: B009 -- typed for Windows only
+    answers = _os_answers(windows, _registry_values(_WINDOWS_VERSION_KEY, "CurrentMajorVersionNumber",
+                                                    "CurrentMinorVersionNumber", "CurrentBuildNumber", "CurrentType"))
+    return tuple(answers[key] for key in keys)
+
+
+def answer_platform_without_wmi() -> None:
+    """Keep ``platform.uname()`` and everything built on it off WMI on Windows (#177122).
+
+    Since Python 3.12 ``platform.system()``, ``machine()`` and ``win32_ver()`` ask the WMI service, which takes
+    seconds on a computer where it is damaged, in every process. Libraries ask too (truststore at import), so
+    this is done once here. A question not answered here raises ``OSError``: ``platform``'s own fallback.
+    """
+    if not _IS_WINDOWS:
+        return
+    import platform
+
+    if hasattr(platform, "_wmi_query"):
+        def _without_wmi(table, *keys):
+            try:
+                return _platform_answer(table, *keys)
+            except Exception as exc:
+                raise OSError("not supported") from exc
+
+        platform._wmi_query = _without_wmi
 
 
 def _glibc_frees_environ() -> bool:
@@ -434,6 +573,48 @@ def install_never_free_environ() -> None:
     os_mod.putenv, os_mod.unsetenv = _putenv, _unsetenv
 
 
+def _drop_zipapp_launcher_from_sys_path() -> None:
+    """Keep a Windows distlib ``.exe`` zipapp launcher off ``sys.path``.
+
+    distlib's ``t64.exe`` runs ``python.exe -I <path>\\hermes.exe``, so
+    CPython adds ``hermes.exe`` to ``sys.path`` as a zip archive. The first
+    ``importlib.metadata`` scan (e.g. ``load_post_move_modules`` during
+    ``hermes update``) then opens ``hermes.exe`` as a ``ZipFile`` inside
+    ``FastPath.__new__``'s unbounded LRU cache — holding a handle without
+    ``FILE_SHARE_DELETE`` until the process exits and blocking every in-place
+    launcher replacement (``WinError 32``), even ``.deleteme`` renames. The
+    zipapp contains only ``__main__.py`` (already executing); nothing imports
+    packages or distribution metadata from it.
+    """
+    loader = getattr(sys.modules.get("__main__"), "__loader__", None)
+    archive = getattr(loader, "archive", None)
+    if not isinstance(archive, str) or not archive.lower().endswith(".exe"):
+        return
+    target = os.path.normcase(os.path.abspath(archive))
+    removed: list[str] = []
+    kept: list[str] = []
+    for entry in sys.path:
+        if not entry:
+            kept.append(entry)
+            continue
+        same = os.path.normcase(os.path.abspath(entry)) == target
+        if not same:
+            try:
+                same = os.path.samefile(entry, archive)
+            except OSError:
+                same = False
+        if same:
+            removed.append(entry)
+        else:
+            kept.append(entry)
+    if not removed:
+        return
+    sys.path[:] = kept
+    for entry in removed:
+        sys.path_importer_cache.pop(entry, None)
+    sys.path_importer_cache.pop(archive, None)
+
+
 def harden_import_path(src_root: str | None = None) -> None:
     """Stop a package in the current directory from shadowing Hermes modules.
 
@@ -446,6 +627,7 @@ def harden_import_path(src_root: str | None = None) -> None:
     shipped entry point), never an inherited ``HERMES_PYTHON_SRC_ROOT``: a checkout's dev
     shell exports that, and an install started from it would import the checkout's code.
     """
+    _drop_zipapp_launcher_from_sys_path()
     root = src_root or os.path.dirname(os.path.abspath(__file__))
 
     sys.path[:] = [p for p in sys.path if p not in ("", ".")]
@@ -476,7 +658,10 @@ def export_scratch_tmp_env() -> None:
 # import side effect does the right thing.
 apply_windows_utf8_bootstrap()
 enable_windows_vt()
+
+disable_cwd_executable_search()
 suppress_platform_ver_console()
+answer_platform_without_wmi()
 install_never_free_environ()
 
 # Every entry point imports this module before its dependency graph.
@@ -536,8 +721,11 @@ def _settle_interrupted_update() -> None:
             if recovery.restore_interrupted_pull(_root):
                 recovery.relaunch_after_restore()
         finally:
-            for name in [n for n in sys.modules if n == "hermes_cli" or n.startswith("hermes_cli.")]:
-                del sys.modules[name]
+            # Same atomic-snapshot eviction as plugins_loader._evict_modules: a comprehension
+            # walks the live dict and can race a concurrent import (#132259).
+            for name in list(sys.modules):
+                if name == "hermes_cli" or name.startswith("hermes_cli."):
+                    sys.modules.pop(name, None)
         return
     if recovery.restore_interrupted_pull(_root):
         recovery.relaunch_after_restore()
@@ -581,18 +769,52 @@ class RelaunchExit(SystemExit):
     relaunched = True
 
 
-from pm.environments import activate_dependencies, install_state_permission_message
+from pm.environments import activate_dependencies, install_key, install_state_permission_message
 from hermes_cli._early_recovery import recover_if_needed
 
 from hermes_cli._parser import command_argv
+
+
+def _dependency_home_behind_sudo() -> Path | None:
+    """The home whose dependencies a root process started by another account's ``sudo`` runs on.
+
+    sudo drops ``HERMES_HOME`` and sets ``HOME=/root``, where nothing is installed for this checkout,
+    so ``sudo hermes gateway ...`` died before it reached its command (#170320). The interpreter still
+    tells: launchers run ``<home>/tools/<python>``. That home wins over an environment root built for
+    itself, which no update of this install refreshes. ``None`` for a home the caller named.
+    """
+    from hermes_constants import _get_platform_default_hermes_home, get_default_hermes_root, sudo_invoker_default_home
+
+    own = get_default_hermes_root()
+    if sudo_invoker_default_home() is None or own != _get_platform_default_hermes_home():
+        return None
+    facts = Path("installs", install_key(_root), "facts.json")
+    return next((store.parent for store in Path(sys.executable).parents
+                 if store.name == "tools" and store.parent != own and (store.parent / facts).is_file()), None)
+
+
+def _activate_borrowed_dependencies(home: Path) -> None:
+    """Load *home*'s committed dependencies and nothing else of it: this process keeps its own home, so
+    root writes no config, plugins or logs into the user's. Syncs and repairs stay the owner's too, and
+    so does the bytecode cache: the owner cannot delete a tree holding root's ``__pycache__``."""
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    token = set_hermes_home_override(home)  # health: allow HX016 -- runs before agent.* can be imported; reset below
+    sys.dont_write_bytecode = True
+    try:
+        activate_dependencies(_root, borrowed=True)
+    finally:
+        reset_hermes_home_override(token)
+
 
 # Repair needs only stdlib. Do not activate the damaged tree to reach it.
 _pm_repair = command_argv(sys.argv[1:])[:2] == ["pm", "repair"]
 if not _pm_repair:
     from hermes_cli.venv_sync import prepare_launch, relaunch_command
 
+    _borrowed_home = _dependency_home_behind_sudo()
     try:
-        _launch_python = prepare_launch(_root, sys.argv[1:])
+        _launch_python = prepare_launch(_root, sys.argv[1:]) if _borrowed_home is None else None
         if _launch_python is not None:
             _main_spec = getattr(sys.modules.get("__main__"), "__spec__", None)
             _command = relaunch_command(
@@ -617,8 +839,11 @@ if not _pm_repair:
               "running with the previous dependencies — run `hermes update` to finish it",
               file=sys.stderr)
     try:
-        recover_if_needed(_root)
-        activate_dependencies(_root)
+        if _borrowed_home is not None:
+            _activate_borrowed_dependencies(_borrowed_home)
+        else:
+            recover_if_needed(_root)
+            activate_dependencies(_root)
     except (RuntimeError, OSError) as exc:
         if isinstance(exc, PermissionError) and (message := install_state_permission_message(_root, exc)):
             print(f"hermes: {message}", file=sys.stderr)

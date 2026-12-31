@@ -134,7 +134,10 @@ def _stamped_project_tree(db, params, **kwargs):
     from tui_gateway.project_tree import stamp_profile
 
     def build():
-        tree, active_id = _build_project_tree(db, **kwargs)
+        from persistence_assembly import open_long_read
+
+        with open_long_read(db) as reader:
+            tree, active_id = _build_project_tree(reader, **kwargs)
         stamp_profile(tree["projects"], _response_profile_name(params.get("profile")))
         return tree, active_id
     key = (str(get_hermes_home()), str(params.get("profile") or ""), tuple(sorted(kwargs.items())))
@@ -150,8 +153,10 @@ def _(rid, params: dict) -> dict:
         if db is None:
             return _ok(rid, {"projects": [], "active_id": None, "scoped_session_ids": []})
         if params.get("per_project_limit") is not None:
+            from persistence_assembly import open_long_read
             from tui_gateway.project_tree_paging import handle_projects_tree_paged
-            return handle_projects_tree_paged(rid, params, db)
+            with open_long_read(db) as reader:
+                return handle_projects_tree_paged(rid, params, reader)
         tree, active_id = _stamped_project_tree(
             db, params, preview_limit=int(params.get("preview_limit") or 3), hydrate=False,
             session_limit=int(params.get("session_limit") or 2000), include_discovered=True)
@@ -169,8 +174,10 @@ def _(rid, params: dict) -> dict:
         if db is None:
             return _ok(rid, {"project": None})
         if params.get("limit") is not None or params.get("cursor") is not None:
+            from persistence_assembly import open_long_read
             from tui_gateway.project_tree_paging import handle_project_sessions_paged
-            return handle_project_sessions_paged(rid, params, db, project_id)
+            with open_long_read(db) as reader:
+                return handle_project_sessions_paged(rid, params, reader, project_id)
         # Drill-in only needs the entered project: skip the zero-session discovery tier.
         tree, _active = _stamped_project_tree(
             db, params, preview_limit=0, hydrate=True,
@@ -210,6 +217,14 @@ def _cfg_get_project(params):
     return {"cwd": cwd, "branch": git_probe.branch(cwd)}
 
 
+def _cfg_get_approval_mode(params):
+    from hermes_cli import managed_scope
+    payload: dict = {"value": _load_approval_mode()}  # ty: ignore[unresolved-reference]  # rebound from server.py
+    if managed_scope.is_key_managed("approvals.mode"):
+        payload["managed"] = True
+    return payload
+
+
 def _cfg_get_personality(params):
     # EFFECTIVE personality via the single owner — a stale/unknown name must not show as active.
     from hermes_cli.personality import active_personality_name
@@ -226,6 +241,9 @@ def _cfg_get_reasoning(params):
     if isinstance(reasoning_config, dict):
         enabled = reasoning_config.get("enabled") is not False
         effort = str(reasoning_config.get("effort") or "medium") if enabled else "none"
+        if effort == "persistent" and (agent := session.get("agent")) is not None:
+            from agent.reasoning_effort import effort_display_label
+            effort = effort_display_label(effort, agent.provider, agent.model, agent.api_mode, agent.base_url)
     else:
         raw_effort = (cfg.get("agent") or {}).get("reasoning_effort", "")
         if isinstance(raw_effort, dict):  # {enabled, effort} form: render the tier, never str(dict)
@@ -284,8 +302,8 @@ _CONFIG_GETTERS = {
     "fast": _cfg_get_fast,
     "daybreak": lambda params: {"value": (_load_cfg().get("agent") or {}).get("daybreak") is True},
     "busy": lambda params: {"value": _load_busy_input_mode()},
-    "approval_mode": lambda params: {"value": _load_approval_mode()},
-    "approvals.mode": lambda params: {"value": _load_approval_mode()},
+    "approval_mode": _cfg_get_approval_mode,
+    "approvals.mode": _cfg_get_approval_mode,
     "details_mode": lambda params: {"value": _display_word("details_mode", "collapsed", _DETAIL_MODES)},
     "thinking_mode": _cfg_get_thinking_mode,
     "density": lambda params: {"value": "on" if bool(_display_raw().get("tui_compact", False)) else "off"},

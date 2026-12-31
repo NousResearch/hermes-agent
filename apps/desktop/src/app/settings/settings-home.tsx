@@ -7,16 +7,24 @@ import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
 import { DOCS_URL } from '@/lib/docs'
 import { openExternalLink } from '@/lib/external-link'
+import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
 import {
   Activity,
   Archive,
   BarChart3,
   Bell,
   Book,
+  Brain,
+  CloudUpload,
+  Cpu,
   ExternalLink,
   Gateway,
+  Globe,
   Info,
   Keyboard,
+  Lock,
+  MessageCircle,
+  Mic,
   Palette,
   Settings2,
   Users,
@@ -26,15 +34,15 @@ import type { IconComponent } from '@/lib/icons'
 import { IS_MAC } from '@/lib/keybinds/combo'
 import { Codecs, persistentAtom } from '@/lib/persisted'
 import { openCommandPalettePage } from '@/store/command-palette'
-import { $activeConnectionId } from '@/store/connections'
-import { $activeGatewayProfile } from '@/store/profile'
 
-import { useAgentSettingsEditorCopy } from '../agent-settings/settings-copy'
-import { agentSettingsHref } from '../agent-settings/settings-routes'
+import { useAgentInUse } from '../agent-settings/agent-in-use'
+import { agentSettingsLabels } from '../agent-settings/labels'
+import { agentSettingsFullHref, agentSettingsHref } from '../agent-settings/settings-routes'
 import { PageHeader } from '../redesign/page-header'
 import { PageCard } from '../redesign/page-section'
 import { PROFILES_ROUTE, SETTINGS_ROUTE } from '../routes'
 
+import { PLUGINS_NAV_ICON, usePluginSettingsEntries } from './plugin-settings'
 import { SettingsContent } from './primitives'
 import { redesignSettingsLabels } from './redesign-navigation'
 import { redesignNavigationCopy } from './redesign-navigation-copy'
@@ -47,6 +55,15 @@ export const $settingsHomeBannerDismissed = persistentAtom(
   false,
   Codecs.bool
 )
+
+/** The pages of the agent in use that have a row here. A row and its page share one id and one title. */
+const AGENT_ROWS = [
+  { icon: MessageCircle, id: 'chat' },
+  { icon: Mic, id: 'voice' },
+  { icon: Lock, id: 'safety' },
+  { icon: Brain, id: 'memory' },
+  { icon: Globe, id: 'browser' }
+] as const
 
 type Edge = 'first' | 'last' | 'only'
 
@@ -128,23 +145,16 @@ export function SettingsHome() {
   const { t, locale } = useI18n()
   const copy = useSettingsHomeCopy()
   const labels = redesignSettingsLabels(t, redesignNavigationCopy(locale))
-  const editorCopy = useAgentSettingsEditorCopy()
+  const agentLabels = agentSettingsLabels(t, locale)
+  const agent = useAgentInUse()
   const dismissed = useStore($settingsHomeBannerDismissed)
-  const activeConnectionId = useStore($activeConnectionId)
-  const activeProfile = useStore($activeGatewayProfile)
+  const pluginEntries = usePluginSettingsEntries()
   const navigate = useNavigate()
+  // A Webapp Hermes Cloud serves is backup only: that tab IS a cloud agent (settings/index.tsx).
+  const cloudServed = servedByHermesCloud()
+  const backupLabel = cloudServed ? t.settings.nav.backupOnly : t.settings.nav.backup
 
   const openTab = (tab: string) => void navigate(`${SETTINGS_ROUTE}?tab=${tab}`)
-  const openProviders = () =>
-    void navigate(
-      agentSettingsHref(
-        {
-          connectionId: activeConnectionId,
-          profile: activeProfile || 'default'
-        },
-        'providers'
-      )
-    )
 
   const sections: HomeSection[] = [
     {
@@ -172,8 +182,28 @@ export function SettingsHome() {
           description: copy.rows.sessions,
           icon: Archive,
           onSelect: () => openTab('sessions')
+        },
+        {
+          id: 'backup',
+          label: backupLabel,
+          description: copy.rows.backup,
+          icon: cloudServed ? Archive : CloudUpload,
+          onSelect: () => openTab('backup')
         }
       ]
+    },
+    {
+      id: 'agent',
+      title: copy.sections.agent.title(agent.label),
+      description: copy.sections.agent.description,
+      rows: AGENT_ROWS.map(({ icon, id }) => ({
+        id,
+        label: agentLabels[id],
+        description: copy.rows[id],
+        icon,
+        // The full page, never the one-question sheet the bare link opens for Chat and Safety.
+        onSelect: () => void navigate(agentSettingsFullHref(agent.owner, id))
+      }))
     },
     {
       id: 'models',
@@ -181,11 +211,18 @@ export function SettingsHome() {
       description: copy.sections.models.description,
       rows: [
         {
+          id: 'models',
+          label: copy.modelsRowLabel,
+          description: copy.rows.models,
+          icon: Cpu,
+          onSelect: () => openTab('config:model')
+        },
+        {
           id: 'providers',
-          label: editorCopy.providers,
+          label: agentLabels.providers,
           description: copy.rows.providers,
           icon: Zap,
-          onSelect: openProviders
+          onSelect: () => void navigate(agentSettingsHref(agent.owner, 'providers'))
         }
       ]
     },
@@ -258,6 +295,17 @@ export function SettingsHome() {
           onSelect: () => void openExternalLink(DOCS_URL),
           external: true
         },
+        ...(pluginEntries.length > 0
+          ? [
+              {
+                id: 'plugins' as const,
+                label: t.settings.nav.plugins,
+                description: copy.rows.plugins,
+                icon: PLUGINS_NAV_ICON,
+                onSelect: () => openTab('plugins')
+              }
+            ]
+          : []),
         {
           id: 'advanced',
           label: labels['config:advanced'],

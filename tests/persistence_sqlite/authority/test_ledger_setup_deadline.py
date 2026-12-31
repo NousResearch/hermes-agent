@@ -1,6 +1,6 @@
 """A ledger's table setup waits for the store's locks no longer than the ledgers' lock wait.
 
-The setup takes the process-wide setup lock and the holder's writer lock against one deadline, as every write takes the writer lock under its patience (``writer_mutex_until``): a writer holding the holder's lock (another thread's long write) refuses the setup with the store's contention error instead of holding it, and every ledger verb behind it, without a bound.
+The setup takes the holder's writer lock against one deadline, as every write takes it under its patience (``writer_mutex_until``): a writer holding the holder's lock (another thread's long write) refuses the setup with the store's contention error instead of holding it, and every ledger verb behind it, without a bound.
 """
 
 from __future__ import annotations
@@ -50,6 +50,26 @@ def test_a_held_writer_lock_refuses_the_setup_within_the_ledger_wait(backend, sc
     assert not hung, "_ledger_setup waited on the holder's lock without a bound"
     assert isinstance(outcome.get("error"), StoreContention), outcome
     assert outcome["took"] < 5.0 and ran == []
+
+
+def test_one_stores_slow_setup_does_not_refuse_anothers(backend, scope_a, scope_b, monkeypatch):
+    slow, other = backend.open(scope_a), backend.open(scope_b)
+    monkeypatch.setattr(coordination_module, "LEDGER_PATIENCE_S", 0.3)
+    building, release, ran = threading.Event(), threading.Event(), []
+
+    def slow_step(_conn):
+        building.set()
+        release.wait(30)
+
+    worker = threading.Thread(target=slow.coordination._ledger_setup, args=(slow_step,), daemon=True)
+    worker.start()
+    try:
+        assert building.wait(10)
+        other.coordination._ledger_setup(ran.append)
+    finally:
+        release.set()
+        worker.join(10)
+    assert len(ran) == 1
 
 
 def test_the_setup_runs_once_the_lock_is_free(backend, scope_a):

@@ -21,15 +21,15 @@ import { reconnectAction } from '@/store/gateway-reconnect'
 import { notifyError } from '@/store/notifications'
 
 import { ClarifyConfirmBar } from './core/confirm-bar'
-import { emptyStage, QuestionBlock } from './core/question-block'
+import { type ClarifyStage, emptyStage, QuestionBlock } from './core/question-block'
 import { CLARIFY_ICON_CLASS, ClarifyShell } from './core/shell'
+import { useClarifyActivity } from './core/use-clarify-activity'
 import { useClarifyKeys } from './core/use-clarify-keys'
 import type { ClarifyArgs } from './parse'
 import { handleClarifySubmitShortcut } from './submit-shortcut'
 import { UndeliveredNotice } from './undelivered-notice'
-import { useClarifyOtherReturn, useComposerOther } from './use-composer-other'
 
-type Stage = Record<string, { choices: string[]; draft: string }>
+type Stage = Record<string, ClarifyStage>
 
 /** The answer a question's staged picks and typed text make, or null when nothing is staged. */
 function answerFromStage(question: ClarifyQuestion, stage: Stage[string] = emptyStage): null | string {
@@ -46,7 +46,7 @@ function answerFromStage(question: ClarifyQuestion, stage: Stage[string] = empty
     return bareChoice(stage.choices[0])
   }
 
-  return draft ? draft : null
+  return stage.other && draft ? draft : null
 }
 
 /** The composer's answer that leaves nothing open completes the request with what this card staged. */
@@ -177,7 +177,7 @@ export function ClarifyToolPending({
         const matchedChoices = options.filter(choice => replayedAnswers.includes(bareChoice(choice)))
         // Words that name no choice (typed in the composer) go to the free-text field as words, not JSON.
         const draft = replayedAnswers.filter(value => !options.some(choice => bareChoice(choice) === value)).join(', ')
-        next[question.qid] = { choices: matchedChoices, draft }
+        next[question.qid] = { choices: matchedChoices, draft, other: Boolean(draft) }
       }
 
       return next
@@ -225,8 +225,19 @@ export function ClarifyToolPending({
     }
   }, [copy, gateway, onAnswered, questions, request, stagedAnswer])
 
+  const touched = useClarifyActivity(gateway, request)
+
+  // Every edit a person makes to the card goes through here (a reconnect's replayed answers do not).
+  const editStage = useCallback(
+    (edit: (current: Stage) => Stage) => {
+      touched()
+      setStaged(edit)
+    },
+    [touched]
+  )
+
   const toggleChoice = useCallback((question: ClarifyQuestion, choice: string) => {
-    setStaged(current => {
+    editStage(current => {
       const stage = current[question.qid] ?? emptyStage
 
       const next = question.multiSelect
@@ -235,21 +246,24 @@ export function ClarifyToolPending({
           : [...stage.choices, choice]
         : [choice]
 
-      // Multi-select keeps the typed text alongside the toggled choices;
-      // single-select stays mutually exclusive.
-      return { ...current, [question.qid]: { choices: next, draft: question.multiSelect ? stage.draft : '' } }
+      // Multi-select keeps the typed text alongside the toggled choices; a
+      // single-select pick replaces Other as the answer but keeps its text.
+      return { ...current, [question.qid]: { ...stage, choices: next, other: Boolean(question.multiSelect) } }
     })
-  }, [])
+  }, [editStage])
 
   const draftFor = useCallback((question: ClarifyQuestion, value: string) => {
-    setStaged(current => {
+    editStage(current => {
       const stage = current[question.qid] ?? emptyStage
 
       // Multi-select keeps the staged choices while the free-text field is
       // edited; single-select stays mutually exclusive.
-      return { ...current, [question.qid]: { choices: question.multiSelect ? stage.choices : [], draft: value } }
+      return {
+        ...current,
+        [question.qid]: { choices: question.multiSelect ? stage.choices : [], draft: value, other: true }
+      }
     })
-  }, [])
+  }, [editStage])
 
   const cancelAll = useCallback(async () => {
     if (!request) {
@@ -272,18 +286,32 @@ export function ClarifyToolPending({
     [canConfirm, confirmAll, ready]
   )
 
+  // Moving the cursor un-picks a single-select; the typed Other text is kept, never wiped.
   const clearStage = useCallback((question: ClarifyQuestion) => {
-    setStaged(current => ({ ...current, [question.qid]: emptyStage }))
-  }, [])
+    editStage(current => ({
+      ...current,
+      [question.qid]: { ...(current[question.qid] ?? emptyStage), choices: [], other: false }
+    }))
+  }, [editStage])
+
+  // Choosing a single-select's Other field (focus, its letter, Enter on its row) makes the
+  // typed text the answer again and drops the earlier pick, as on a choice row.
+  const chooseOther = useCallback((question: ClarifyQuestion) => {
+    if (question.multiSelect) {
+      return
+    }
+
+    editStage(current => ({
+      ...current,
+      [question.qid]: { ...(current[question.qid] ?? emptyStage), choices: [], other: true }
+    }))
+  }, [editStage])
 
   const isStaged = useCallback((question: ClarifyQuestion) => stagedAnswer(question) !== null, [stagedAnswer])
 
   const formRef = useRef<HTMLFormElement | null>(null)
 
-  // Only a live request takes an Other answer; a preview has no qids to answer.
-  const liveRequest = ready ? request : null
-  const other = useComposerOther({ clearStage, formRef, request: liveRequest, staged })
-  useClarifyStage(liveRequest?.requestId, questions, staged)
+  useClarifyStage(ready ? request?.requestId : undefined, questions, staged)
 
   const keys = useClarifyKeys({
     enabled: ready && !submitting,
@@ -291,12 +319,9 @@ export function ClarifyToolPending({
     isStaged,
     onClear: clearStage,
     onConfirm: () => void confirmAll(),
-    onOther: other.handOff,
     onToggle: toggleChoice,
     questions
   })
-
-  useClarifyOtherReturn(formRef, liveRequest, questions, keys.focusRow)
 
   const disabled = submitting || !ready
 
@@ -339,10 +364,12 @@ export function ClarifyToolPending({
             key={question.qid}
             onActivate={() => keys.focusQuestion(index)}
             onDraft={value => draftFor(question, value)}
-            onOther={() => keys.focusOther(index)}
-            onOtherFocus={() => keys.onOtherFocus(index)}
+            onOtherFocus={() => {
+              keys.onOtherFocus(index)
+              chooseOther(question)
+            }}
+            onOtherSubmit={() => keys.submitOther(index)}
             onPick={choiceIndex => keys.pick(index, choiceIndex)}
-            otherTyping={other.typingQid === question.qid}
             question={question}
             staged={stageFor(question.qid)}
           />

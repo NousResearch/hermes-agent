@@ -7,7 +7,7 @@ import type { SessionInfo } from '@/types/hermes'
 
 import { $queuedPromptsBySession } from './composer-queue'
 import { requestGatewayForProfile } from './gateway'
-import { watchOwnerQueues } from './owner-queue-reconcile'
+import { reconcileOwnerQueues, watchOwnerQueues } from './owner-queue-reconcile'
 import { reconcilePendingSubmissions, trackPendingSubmission } from './pending-submissions'
 import { $connection, $gatewayState, $selectedStoredSessionId, $sessions, setSessions } from './session'
 import { $sessionDotStateById } from './session-dot-state'
@@ -61,6 +61,28 @@ it('a chat whose queue is paused behind a turn lost in a restart needs the user,
   // Discarded: the owner lists only the send, now running. The chat stops asking for the user.
   reconcilePendingSubmissions('beta', [{ admission_id: 'queued-send', status: 'started', user: 'queued after hold' }])
   expect($sessionDotStateById.get().beta).toBe('unread')
+})
+
+it('re-attaches a background send after a lost receipt or first event, but skips refused sends', async () => {
+  $connection.set(connectionAt('ws://127.0.0.1:9/api/ws?native_dial=1'))
+  setSessions([row('pending'), row('started'), row('refused')])
+  trackPendingSubmission('pending', { id: 'a', text: 'hello', unconfirmed: true })
+  trackPendingSubmission('started', { id: 'b', text: 'hello', status: 'started' })
+  trackPendingSubmission('refused', { id: 'c', text: 'hello' })
+  const request = vi.fn(async (_method: string, params?: Record<string, unknown>) => ({
+    session_id: params?.session_id,
+    info: { stored_session_id: params?.session_id, pending_submissions: [] }
+  }))
+
+  await reconcileOwnerQueues(request as unknown as Parameters<typeof reconcileOwnerQueues>[0])
+  expect(request.mock.calls.map(([method, params]) => [method, params?.session_id]).sort()).toEqual([
+    ['session.resume', 'pending'],
+    ['session.resume', 'started']
+  ])
+
+  request.mockClear()
+  await reconcileOwnerQueues(request as unknown as Parameters<typeof reconcileOwnerQueues>[0])
+  expect(request).not.toHaveBeenCalled()
 })
 
 it('each gateway open re-reads, once the list loads, the owner queue of every chat off screen, and never a legacy backend', async () => {

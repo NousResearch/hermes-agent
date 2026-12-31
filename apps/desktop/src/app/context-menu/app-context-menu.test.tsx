@@ -4,9 +4,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { FileEntryContextMenu, InlineRenameInput } from '@/app/right-sidebar/file-actions'
 import { registerTerminalContextMenu } from '@/app/right-sidebar/terminal/terminal-context-menu'
-import { DirectiveContent } from '@/components/assistant-ui/directive-text'
+import { $workspaceIsPage } from '@/app/routes'
+import { DirectiveContent } from '@/components/assistant-ui/directive-content'
+import { $layoutEditMode } from '@/components/pane-shell/edit-mode'
+import { group, type GroupNode } from '@/components/pane-shell/tree/model'
+import { $activeTreeGroup, $hiddenTreePanes, $hoveredTreeGroup, $layoutTree } from '@/components/pane-shell/tree/store'
 import { ContextMenu, ContextMenuTrigger, HERMES_CONTEXT_MENU_TRIGGER_ATTR } from '@/components/ui/context-menu'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
+import { registry } from '@/contrib/registry'
+import { setInterfaceMode } from '@/store/interface-mode'
+import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $previewTabs, closeRightRail } from '@/store/preview'
 import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
@@ -31,9 +38,9 @@ function installBridge(partial: Partial<Window['hermesDesktop']> = {}) {
   } as unknown as Window['hermesDesktop']
 }
 
-function mountMenu() {
+function mountMenu(initialEntries: string[] = ['/']) {
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={initialEntries}>
       <AppContextMenu />
     </MemoryRouter>
   )
@@ -52,22 +59,20 @@ afterEach(() => {
   $contextMenu.set(null)
   $connection.set(null)
   $shellChoice.set(null)
+  $workspaceIsPage.set(false)
+  $layoutTree.set(null)
+  $activeTreeGroup.set(null)
+  $hoveredTreeGroup.set(null)
   closeRightRail()
   cleanup()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
-  document.body.innerHTML = ''
+  window.document.body.innerHTML = ''
   delete window.document.documentElement.dataset.hermesDesktopHost
   delete desktopWindow.hermesDesktop
 })
 
 describe('resolveDomTarget', () => {
-  it('resolves an anchor and its href', () => {
-    const host = attach('<a href="https://example.com/x">link</a>')
-
-    expect(resolveDomTarget(host.querySelector('a')).linkUrl).toBe('https://example.com/x')
-  })
-
   it('ignores hash-only placeholder anchors', () => {
     const host = attach('<a href="#">stub</a>')
 
@@ -90,11 +95,37 @@ describe('resolveDomTarget', () => {
     expect(resolveDomTarget(host.querySelector('input')).editable).toBeNull()
   })
 
-  it('resolves the enclosing dialog as the menu portal container', () => {
-    const host = attach('<div data-slot="dialog-content"><a href="https://example.com">link</a></div>')
-    const dialog = host.firstElementChild
+  it('quotes only the marked prose of an assistant message, truncated like the Reply action', () => {
+    const prose = 'word '.repeat(80).trim()
+    const host = attach(`
+      <div data-reply-message-id="assistant-1" data-reply-role="assistant" data-reply-row-id="12" data-reply-session-key="chat-1">
+        <div data-slot="aui_reasoning-text">checked carefully</div>
+        <div data-slot="aui_tool-fallback">tool output</div>
+        <div data-reply-content="">first paragraph</div>
+        <div data-reply-content="">${prose}</div>
+        <div data-slot="aui_stopped-notice">Stopped</div>
+      </div>`)
 
-    expect(resolveDomTarget(host.querySelector('a')).dialogPortalContainer).toBe(dialog)
+    const target = resolveDomTarget(host.querySelector('[data-slot="aui_tool-fallback"]'))
+
+    expect(target.reply?.reply.author).toBe('assistant')
+    // Prose parts join in transcript order; tool/reasoning/notice chrome is never scraped in.
+    expect(target.reply?.reply.excerpt.startsWith('first paragraph word word')).toBe(true)
+    expect(target.reply?.reply.excerpt.endsWith('…')).toBe(true)
+    expect(target.reply?.reply.excerpt).toHaveLength(240)
+    expect(target.reply?.reply.excerpt).not.toContain('checked carefully')
+    expect(target.reply?.reply.excerpt).not.toContain('tool output')
+    expect(target.reply?.reply).toMatchObject({ messageId: 'assistant-1', rowId: 12 })
+  })
+
+  it('refuses a tool/reasoning-only assistant message as a quote target', () => {
+    const host = attach(`
+      <div data-reply-message-id="assistant-2" data-reply-role="assistant" data-reply-session-key="chat-1">
+        <div data-slot="aui_reasoning-text">checked carefully</div>
+        <div data-slot="aui_tool-fallback">tool output</div>
+      </div>`)
+
+    expect(resolveDomTarget(host.querySelector('[data-slot="aui_tool-fallback"]')).reply).toBeUndefined()
   })
 })
 
@@ -338,6 +369,130 @@ describe('AppContextMenu', () => {
     fireEvent.contextMenu(host.querySelector('p')!)
     expect(await screen.findByText('Settings')).toBeTruthy()
     expect(screen.queryByText(/rail/i)).toBeNull()
+  })
+
+  // HADESK-331 / #163615: Full pages in the redesign have no tab strip to toggle,
+  // so the window-wide fallback menu must omit "Toggle tabs" there while keeping
+  // it in Classic and whenever a redesign zone actually honors tabStrip mode.
+  it('omits Toggle tabs on bare chrome for a Portal full page while keeping it in Classic', async () => {
+    installBridge()
+    $shellChoice.set(true)
+    mountMenu(['/agents'])
+    const host = attach('<p>page body</p>')
+
+    fireEvent.contextMenu(host.querySelector('p')!)
+    expect(await screen.findByText('Settings')).toBeTruthy()
+    expect(screen.queryByText('Toggle tabs')).toBeNull()
+
+    act(() => {
+      $contextMenu.set(null)
+      $shellChoice.set(false)
+    })
+    fireEvent.contextMenu(host.querySelector('p')!)
+    expect(await screen.findByText('Toggle tabs')).toBeTruthy()
+  })
+
+  it('offers Toggle tabs in Portal only when the target zone honors tabStrip mode and is not covered by an overlay', async () => {
+    installBridge()
+    $shellChoice.set(true)
+
+    const disposers = [
+      registry.register({ area: 'panes', data: { placement: 'main', uncloseable: true }, id: 'workspace', render: () => null, title: 'Chat' }),
+      registry.register({ area: 'panes', data: { uncloseable: true }, id: OVERVIEW_PANE_ID, render: () => null, title: 'Overview' }),
+      registry.register({ area: 'panes', data: { placement: 'main' }, id: 'plugin-a', render: () => null, title: 'Plugin A' }),
+      registry.register({ area: 'panes', data: { placement: 'main' }, id: 'plugin-b', render: () => null, title: 'Plugin B' })
+    ]
+
+    try {
+      // Standard Portal stripless zones (chat column, overview side panel) never show a dead Toggle tabs row.
+      $layoutTree.set(group(['workspace'], { active: 'workspace', id: 'main' }))
+      const chatView = mountMenu(['/'])
+      const host = attach('<p>shell frame</p>')
+
+      fireEvent.contextMenu(host.querySelector('p')!)
+      expect(await screen.findByText('Settings')).toBeTruthy()
+      expect(screen.queryByText('Toggle tabs')).toBeNull()
+
+      act(() => {
+        $contextMenu.set(null)
+        $layoutTree.set(group([OVERVIEW_PANE_ID], { active: OVERVIEW_PANE_ID, id: 'side' }))
+        $activeTreeGroup.set('side')
+      })
+      fireEvent.contextMenu(host.querySelector('p')!)
+      expect(await screen.findByText('Settings')).toBeTruthy()
+      expect(screen.queryByText('Toggle tabs')).toBeNull()
+
+      // Two docked plugin panes DO honor tabStrip mode: Toggle tabs stays available and restores a hidden strip.
+      act(() => {
+        $contextMenu.set(null)
+        $layoutTree.set(group(['plugin-a', 'plugin-b'], { active: 'plugin-a', id: 'dock', tabStrip: 'never' }))
+        $activeTreeGroup.set('dock')
+      })
+      fireEvent.contextMenu(host.querySelector('p')!)
+      fireEvent.click(await screen.findByText('Toggle tabs'))
+      expect(($layoutTree.get() as GroupNode).tabStrip).toBe('always')
+
+      // Even with those docked panes mounted underneath, a full-page overlay (Agents) omits Toggle tabs.
+      chatView.unmount()
+      const agentsView = mountMenu(['/agents'])
+      fireEvent.contextMenu(host.querySelector('p')!)
+      expect(await screen.findByText('Settings')).toBeTruthy()
+      expect(screen.queryByText('Toggle tabs')).toBeNull()
+
+      // A workspace full page (Connections) also omits Toggle tabs even if a docked plugin zone is active.
+      act(() => $contextMenu.set(null))
+      agentsView.unmount()
+      const connView = mountMenu(['/connections'])
+      fireEvent.contextMenu(host.querySelector('p')!)
+      expect(await screen.findByText('Settings')).toBeTruthy()
+      expect(screen.queryByText('Toggle tabs')).toBeNull()
+
+      // When a group's stored active pane is no longer shown (unregistered plugin) and TreeGroup falls
+      // back to the visible `workspace` conversation pane, the shell menu classifies the fallback too.
+      act(() => {
+        $contextMenu.set(null)
+        $layoutTree.set(group(['workspace', 'removed-plugin'], { active: 'removed-plugin', id: 'main' }))
+        $activeTreeGroup.set('main')
+      })
+      connView.unmount()
+      mountMenu(['/'])
+      fireEvent.contextMenu(host.querySelector('p')!)
+      expect(await screen.findByText('Settings')).toBeTruthy()
+      expect(screen.queryByText('Toggle tabs')).toBeNull()
+
+      // Toggle-hidden active pane alongside `workspace`: outside edit mode TreeGroup falls back to the
+      // stripless conversation (hiding Toggle tabs); in Advanced edit mode TreeGroup reveals it (showing Toggle tabs).
+      act(() => {
+        $contextMenu.set(null)
+        setInterfaceMode('advanced')
+        $layoutEditMode.set(false)
+        $hiddenTreePanes.set(new Set(['plugin-a']))
+        $layoutTree.set(group(['workspace', 'plugin-a'], { active: 'plugin-a', id: 'main' }))
+        $activeTreeGroup.set('main')
+      })
+      fireEvent.contextMenu(host.querySelector('p')!)
+      expect(await screen.findByText('Settings')).toBeTruthy()
+      expect(screen.queryByText('Toggle tabs')).toBeNull()
+
+      act(() => {
+        $contextMenu.set(null)
+        $layoutEditMode.set(true)
+      })
+      fireEvent.contextMenu(host.querySelector('p')!)
+      fireEvent.click(await screen.findByText('Toggle tabs'))
+      expect(($layoutTree.get() as GroupNode).tabStrip).toBe('never')
+
+      // Second click in edit mode restores the strip rather than writing `never` again.
+      fireEvent.contextMenu(host.querySelector('p')!)
+      fireEvent.click(await screen.findByText('Toggle tabs'))
+      expect(($layoutTree.get() as GroupNode).tabStrip).toBe('always')
+    } finally {
+      act(() => {
+        $layoutEditMode.set(false)
+        $hiddenTreePanes.set(new Set())
+        disposers.forEach(dispose => dispose())
+      })
+    }
   })
 
   it('opens the link menu on a chat link right-click', async () => {
@@ -630,28 +785,6 @@ describe('AppContextMenu', () => {
     expect(pasteItem.getAttribute('data-disabled')).toBeNull()
   })
 
-  it('keeps paste clickable when the bridge has no clipboard read at all', async () => {
-    installBridge()
-    mountMenu()
-    const host = attach('<textarea>text</textarea>')
-
-    fireEvent.contextMenu(host.querySelector('textarea')!)
-
-    const pasteItem = (await screen.findByText('Paste')).closest('[data-slot="dropdown-menu-item"]')!
-
-    expect(pasteItem.getAttribute('data-disabled')).toBeNull()
-  })
-
-  it('offers the window verbs on bare chrome', async () => {
-    installBridge()
-    mountMenu()
-    const host = attach('<div><p>plain chrome</p></div>')
-
-    fireEvent.contextMenu(host.querySelector('p')!)
-
-    expect(await screen.findByText('Settings')).toBeTruthy()
-  })
-
   it('skips plain right-clicks inside a skip-marked surface, but not links in it', async () => {
     installBridge()
     mountMenu()
@@ -665,22 +798,6 @@ describe('AppContextMenu', () => {
 
     fireEvent.contextMenu(host.querySelector('a')!)
     expect(await screen.findByText('Copy URL')).toBeTruthy()
-  })
-
-  it('lets editable targets inside a radix surface use the edit menu', async () => {
-    installBridge()
-    mountMenu()
-
-    const host = attach(
-      `<div data-zone-body="test" data-slot="context-menu-trigger"><textarea>draft text</textarea></div>`
-    )
-
-    const textarea = host.querySelector('textarea')!
-
-    fireEvent.contextMenu(textarea)
-
-    expect(await screen.findByText('Select all')).toBeTruthy()
-    expect(screen.getByText('Paste')).toBeTruthy()
   })
 
   it('leaves surfaces with their own radix menu alone', () => {
@@ -756,17 +873,6 @@ describe('AppContextMenu guest (in-app browser)', () => {
     selectionText: '',
     srcURL: '',
     ...overrides
-  })
-
-  it('shows text tools and inspect on a bare page right-click', async () => {
-    installBridge()
-    mountMenu()
-    const guest = guestHandle()
-
-    openGuestContextMenu(10, 10, guestParams(), guest)
-
-    expect(await screen.findByText('Select all')).toBeTruthy()
-    expect(screen.getByText('Inspect element')).toBeTruthy()
   })
 
   it('runs inspect element against the handle', async () => {

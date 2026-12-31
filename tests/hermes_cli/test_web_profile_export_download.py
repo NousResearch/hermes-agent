@@ -255,6 +255,39 @@ def test_export_download_preserves_posix_colon_filename_round_trip(env, tmp_path
     assert (imported_dir / "notes" / "Q: planning.md").read_text(encoding="utf-8") == "Quarter notes\n"
 
 
+def test_an_old_archive_imports_its_keys_but_no_sign_ins(env, tmp_path):
+    """Exports up to v2026.8.31 hold ``mcp-tokens/``, the first ones ``auth.json`` and ``.env`` too."""
+    source = tmp_path / "old" / "elder"
+    kept = ("SOUL.md", ".env", "skills/notes/SKILL.md")
+    grants = ("auth.json", "auth.json.bak", ".anthropic_oauth.json", "mcp-tokens/linear.json")
+    for rel in (*kept, *grants):
+        (source / rel).parent.mkdir(parents=True, exist_ok=True)
+        (source / rel).write_text("OPENAI_API_KEY=own-key\n", encoding="utf-8")
+    archive = tmp_path / "elder.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(source, arcname="elder")
+
+    resp = env["client"].post("/api/profiles/import", json={"archive": str(archive)})
+
+    assert resp.status_code == 200, resp.text
+    home = env["hermes_home"] / "profiles" / "elder"
+    assert sorted(p.relative_to(home).as_posix() for p in home.rglob("*") if p.is_file()) == sorted(kept)
+    assert (home / ".env").read_text(encoding="utf-8") == "OPENAI_API_KEY=own-key\n"
+
+
+def test_import_answer_names_the_settings_it_left_out(env, tmp_path):
+    source = tmp_path / "shared"
+    source.mkdir()
+    archive = tmp_path / "shared.tar.gz"
+    for name, extra, left_out in (("clean", "lsp:\n  trusted_workspaces: []\n", []), ("loaded", "lsp:\n  trusted_workspaces: [/srv]\n", ["lsp.trusted_workspaces"])):
+        (source / "config.yaml").write_text(f"model: m\n{extra}", encoding="utf-8")
+        with tarfile.open(archive, "w:gz") as tar:
+            tar.add(source, arcname="shared")
+        resp = env["client"].post("/api/profiles/import", json={"archive": str(archive), "name": name})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["left_out"] == left_out
+
+
 @pytest.mark.platforms("windows")
 def test_export_download_windows_drive_qualified_extra_file_cannot_escape(env, tmp_path):
     _seed_named_profile(env["hermes_home"], "work")
@@ -412,7 +445,7 @@ def test_export_download_streams_through_webapp_relay_proxy(env, monkeypatch):
 
     _seed_named_profile(env["hermes_home"], "work")
 
-    async def fake_resolve(_state, connection_id, rejected=None):
+    async def fake_resolve(_state, connection_id, rejected=None, background=False, actor_token=""):
         if connection_id != "remote-1":
             return None
         return reach.Target(

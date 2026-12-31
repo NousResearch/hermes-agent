@@ -49,11 +49,12 @@ export const BROWSER_BRIDGE_STUBS = {
   // Rendering an untrusted link must not contact its destination. PrettyLink
   // uses the URL slug when no title is available; Electron keeps its resolver.
   fetchLinkTitle: async () => '',
-  claimAmbientCue: async () => true,
   cloud: {
     agentSignIn: async (dashboardUrl: string) => ({ baseUrl: dashboardUrl, connected: false }),
+    cancelLogin: async () => ({ cancelled: false }),
     discover: async () => ({ agents: [] }),
     login: async () => ({ ok: false, portalBaseUrl: '', signedIn: false }),
+    loginUrl: async () => ({ url: null }),
     logout: async () => ({ ok: true, portalBaseUrl: '', signedIn: false }),
     status: async () => ({ portalBaseUrl: '', signedIn: false })
   },
@@ -82,6 +83,7 @@ export const BROWSER_BRIDGE_STUBS = {
   onBootstrapEvent: noopUnsubscribe,
   onFoundInPage: noopUnsubscribe,
   probeConnectionConfig: async (remoteUrl: string) => ({
+    acceptsSessionToken: false,
     authMode: 'unknown' as const,
     baseUrl: remoteUrl,
     error: `${reconfiguration()} is unavailable in browser-hosted Desktop`,

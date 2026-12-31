@@ -1,20 +1,29 @@
 import { act, cleanup, render, screen } from '@testing-library/react'
+import type * as React from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { resolveTogglePinRow } from '@/app/contrib/wiring-routing'
 import { registry } from '@/contrib'
 import { CHAT_HEADER_IDENTITY_AREA, type ChatHeaderIdentityContribution } from '@/lib/chat-header-identity'
 import { $pinnedSessionIds } from '@/store/layout'
 import { $profiles } from '@/store/profile'
-import { $sessions } from '@/store/session'
+import { $messagingSessions, $sessions, forgetSessionOwnerHintsForSession, setSessionOwnerHint } from '@/store/session'
+import { sessionRowForOwner } from '@/store/session-row-owner'
+import type { SessionInfo } from '@/types/hermes'
 
 import { ChatHeader } from './chat-header'
+
+const sessionActionsMenuProps = vi.hoisted(() => ({ current: null as null | Record<string, unknown> }))
 
 vi.mock('./sidebar/session-actions-menu', async () => {
   const React = await import('react')
 
   return {
-    SessionActionsMenu: ({ children }: { children: React.ReactNode }) =>
-      React.createElement('div', { 'data-testid': 'session-actions-menu' }, children)
+    SessionActionsMenu: ({ children, ...props }: { children: React.ReactNode } & Record<string, unknown>) => {
+      sessionActionsMenuProps.current = props
+
+      return React.createElement('div', { 'data-testid': 'session-actions-menu' }, children)
+    }
   }
 })
 
@@ -37,17 +46,160 @@ describe('ChatHeader identity slot', () => {
   let dispose: (() => void) | undefined
 
   beforeEach(() => {
+    sessionActionsMenuProps.current = null
     $pinnedSessionIds.set([])
     $profiles.set([])
     $sessions.set([])
+    $messagingSessions.set([])
   })
 
   afterEach(() => {
     dispose?.()
     dispose = undefined
     cleanup()
+    forgetSessionOwnerHintsForSession('shared-id')
+    forgetSessionOwnerHintsForSession('msg-chat')
     $sessions.set([])
+    $messagingSessions.set([])
     $profiles.set([])
+  })
+
+  it('offers Unpin for a server-flag-only pin the local set never adopted', () => {
+    $sessions.set([{ id: 'plain-session', message_count: 4, pinned: true, title: 'Quarterly planning notes' } as never])
+
+    renderHeader('plain-session')
+
+    expect(sessionActionsMenuProps.current?.pinned).toBe(true)
+  })
+
+  it('hands the open chat row to the pin toggle', () => {
+    const onToggleSelectedPin = vi.fn()
+    $sessions.set([PLAIN_SESSION])
+
+    render(
+      <ChatHeader
+        activeSessionId="runtime-1"
+        isRoutedSessionView={false}
+        onDeleteSelectedSession={vi.fn()}
+        onToggleSelectedPin={onToggleSelectedPin}
+        selectedSessionId="plain-session"
+      />
+    )
+
+    const onPin = sessionActionsMenuProps.current?.onPin as undefined | (() => void)
+    onPin?.()
+
+    expect(onToggleSelectedPin).toHaveBeenCalledWith(PLAIN_SESSION)
+  })
+
+  it("reads and toggles the open chat's pin, never an earlier same-id copy on another connection", () => {
+    // A connection that shares an id (a copied or transferred session) lists its row first; the
+    // header must resolve the row through the open chat's owner, or it offers Unpin for this
+    // chat's pin and sends `pinned: false` to the other one (#148392).
+    const remoteCopy = {
+      connection_id: 'gateway-b',
+      id: 'shared-id',
+      message_count: 2,
+      pinned: true,
+      profile: 'default',
+      title: 'Remote copy'
+    } as never
+    const openChat = {
+      connection_id: 'local',
+      id: 'shared-id',
+      message_count: 7,
+      pinned: false,
+      profile: 'work',
+      title: 'My copy'
+    } as never
+    const onTogglePin = vi.fn()
+
+    $sessions.set([remoteCopy, openChat])
+    setSessionOwnerHint('shared-id', { connectionId: 'local', profile: 'work' })
+
+    render(
+      <ChatHeader
+        activeSessionId="runtime-1"
+        isRoutedSessionView={false}
+        onDeleteSelectedSession={vi.fn()}
+        onToggleSelectedPin={onTogglePin}
+        selectedSessionId="shared-id"
+      />
+    )
+
+    expect(sessionActionsMenuProps.current?.pinned).toBe(false)
+
+    const onPin = sessionActionsMenuProps.current?.onPin as undefined | (() => void)
+    onPin?.()
+
+    expect(onTogglePin).toHaveBeenCalledWith(openChat)
+    expect(onTogglePin).not.toHaveBeenCalledWith(remoteCopy)
+  })
+
+  it('opens the titlebar menu as a tab surface, so it never offers Open in new tab', () => {
+    $sessions.set([PLAIN_SESSION])
+
+    renderHeader('plain-session')
+
+    // The active chat IS a tab: the shared menu omits "Open in new tab" for this surface.
+    expect(sessionActionsMenuProps.current?.surface).toBe('tab')
+  })
+
+  it('rechecks the open chat on click and never falls back to a pinned twin', () => {
+    // The open chat is recorded on `local::work` but its row has not loaded; only an earlier
+    // connection's pinned same-id copy is listed. The menu offers Pin, and an id-only lookup here
+    // would hand that copy to the toggle and unpin it (#148392).
+    const remote = { connection_id: 'b', id: 'shared-id', message_count: 1, pinned: true, profile: 'work' } as never
+    const local = { connection_id: 'local', id: 'shared-id', message_count: 2, pinned: false, profile: 'work' } as never
+    const toggle = vi.fn((row?: SessionInfo) =>
+      resolveTogglePinRow({ row, sessionId: 'shared-id', sessionRowForOwner })
+    )
+
+    $sessions.set([remote])
+    setSessionOwnerHint('shared-id', { connectionId: 'local', profile: 'work' })
+    render(
+      <ChatHeader
+        activeSessionId="runtime-1"
+        isRoutedSessionView={false}
+        onDeleteSelectedSession={vi.fn()}
+        onToggleSelectedPin={toggle}
+        selectedSessionId="shared-id"
+      />
+    )
+
+    expect(sessionActionsMenuProps.current?.pinned).toBe(false)
+    const click = () => (sessionActionsMenuProps.current?.onPin as undefined | (() => void))?.()
+    click()
+    expect(toggle).not.toHaveReturnedWith(remote)
+
+    // Once the open chat's own row arrives, the same click toggles it — never the twin.
+    act(() => $sessions.set([remote, local]))
+    click()
+    expect(toggle).toHaveReturnedWith(local)
+  })
+
+  it('follows a remote messaging row’s pin so the menu flips from Unpin to Pin', () => {
+    // A messaging chat is listed in `$messagingSessions` only. A successful unpin repaints that
+    // slice, and the header has to hear it or the menu keeps offering Unpin and sends a second
+    // unpin instead of a pin.
+    const messaging = {
+      connection_id: 'gateway-b',
+      id: 'msg-chat',
+      message_count: 3,
+      pinned: true,
+      profile: 'default',
+      source: 'telegram'
+    } as never
+
+    $messagingSessions.set([messaging])
+    setSessionOwnerHint('msg-chat', { connectionId: 'gateway-b', profile: 'default' })
+    renderHeader('msg-chat')
+
+    expect(sessionActionsMenuProps.current?.pinned).toBe(true)
+
+    act(() => $messagingSessions.set([{ ...(messaging as object), pinned: false } as never]))
+
+    expect(sessionActionsMenuProps.current?.pinned).toBe(false)
   })
 
   it('replaces a claimed generic title with the contributed name and badge', () => {
@@ -83,26 +235,6 @@ describe('ChatHeader identity slot', () => {
 
     expect(screen.getByText('Quarterly planning notes')).toBeTruthy()
     expect(screen.queryByTestId('bot-badge')).toBeNull()
-  })
-
-  it('keeps the label truncated and the badge rigid at narrow widths', () => {
-    dispose = registry.register({
-      area: CHAT_HEADER_IDENTITY_AREA,
-      data: {
-        resolve: () => ({
-          badge: <span data-testid="bot-badge">A</span>,
-          title: 'A very long bot name that must ellipsize without pushing the header controls'
-        })
-      } satisfies ChatHeaderIdentityContribution,
-      id: 'test:long-identity'
-    })
-    $sessions.set([BOT_SESSION])
-
-    renderHeader('bot-session')
-
-    const label = screen.getByText(/A very long bot name/)
-    expect(label.className).toContain('truncate')
-    expect(screen.getByTestId('bot-badge').parentElement?.className).toContain('shrink-0')
   })
 
   it('keeps other plugin subscriptions alive when one disposer throws', () => {

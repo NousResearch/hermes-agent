@@ -467,6 +467,25 @@ def _drop_journal_if_clean(root: Path, entries: list[str], suffixes=(".hermes-up
     (root / ZIP_SWAP_JOURNAL).unlink(missing_ok=True)
 
 
+def _refuse_incompatible_zip_tree(extracted: str, staged: list, root: Path, entries: list[str], target_sha) -> None:
+    from hermes_cli.update_cmd import _m
+    from hermes_cli.update_state_compat import (
+        check_state_compat_for_tree, state_compat_refusal, warn_dangling_profiles)
+
+    report = check_state_compat_for_tree(Path(extracted))
+    label = str(target_sha)[:12] if target_sha else "ZIP archive"
+    refused = state_compat_refusal(report, target_label=label)
+    if refused is None:
+        warn_dangling_profiles()
+        return
+    stop_class, reason = refused
+    _discard_staged(staged)
+    _drop_journal_if_clean(root, entries)
+    print(reason)
+    _record_stop(stop_class)
+    _m().sys.exit(1)
+
+
 def _journaled_stage_and_swap(extracted: str, entries: list[str], root: Path, target_sha) -> list:
     """Stage + swap under the ZIP swap journal and its owner lock (``_early_recovery``), so a kill at
     any point is finished or rolled back by the next launch and no staging/backup sibling leaks."""
@@ -524,6 +543,7 @@ def _journaled_stage_and_swap(extracted: str, entries: list[str], root: Path, ta
         # under the interpreter the target admits (``startup_syntax_error``, review N15).
         if broken := _commit.tree_syntax_error(Path(extracted), _UPDATE_CRITICAL_FILES):
             raise SyntaxError(f"{broken[0]}: {broken[1]}")
+        _refuse_incompatible_zip_tree(extracted, staged, root, entries, target_sha)
         # Shared atomic pre-commit cancel gate: abort untouched if Cancel won while downloading/staging.
         if refused := _commit.claim_commit_gate_or_refuse():
             _discard_staged(staged)
@@ -629,7 +649,7 @@ def _update_via_zip(args, *, had_desktop_app_before_update: bool = False,
 
     A supplied commit keeps the archive on the target selected before Git failed.
     """
-    from hermes_cli.update_cmd import _m, _complete_source_update
+    from hermes_cli.update_cmd import _m, _complete_source_update, _mark_posix_swap_committed
     # The static archive would silently ignore --branch — the exact silent-divergence bug it exists to
     # prevent. Refuse rather than lie.
     branch = _m()._resolve_update_branch(args)
@@ -656,6 +676,7 @@ def _update_via_zip(args, *, had_desktop_app_before_update: bool = False,
             or any(part in (".", "..") for part in repository.split("/"))):
         raise ValueError("ZIP update requires a GitHub owner/repository")
     installed = _download_and_swap_zip(branch, f"https://github.com/{repository}/archive/{ref}.zip", target_sha)
+    _mark_posix_swap_committed(completion_request.get("windows_resume"), _m().PROJECT_ROOT)
     completion_request["expected_sha"] = installed or target_sha
     completion_request["apply_mode"] = "zip"
     _complete_source_update(completion_request)

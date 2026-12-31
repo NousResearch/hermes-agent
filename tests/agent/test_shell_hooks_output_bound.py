@@ -44,9 +44,15 @@ def test_a_noisy_hook_finishes_keeps_its_veto_and_is_not_buffered_whole(run, tmp
 
 
 def test_a_helper_holding_the_pipes_leaves_no_reader_behind(run, tmp_path):
-    before = threading.active_count()
-    helper = "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'], start_new_session=True)\n"
+    before = set(threading.enumerate())
+    # Its parent is gone, so the kill of a timed-out hook's tree does not reach it and the pipes stay held.
+    sleeper = "import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'], start_new_session=True)"
+    helper = f"subprocess.run([sys.executable, '-c', {sleeper!r}])\n"
     _, verdict = run(helper + "print(json.dumps({'action': 'block', 'reason': 'r' * 60000}))\n")
     assert verdict["message"] == "r" * 60000
     result, _ = run(helper + "import time\ntime.sleep(20)\n", timeout=1)
-    assert result["timed_out"] and threading.active_count() <= before
+    assert result["timed_out"]
+    started = set(threading.enumerate()) - before
+    for thread in started:  # a reader sees the stop a moment later; a leaked one waits out the helper's 20 s
+        thread.join(timeout=5)
+    assert not [thread.name for thread in started if thread.is_alive()]

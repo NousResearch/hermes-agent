@@ -8,6 +8,7 @@ projections put a verb that IS run back on that anchor:
   option operand is never mistaken for the program (``timeout -s KILL 5 reboot``).
 * ``carried_command_variants`` re-scans the LITERAL command string a carrier would run: GNU
   ``env -S`` / ``--split-string``, the ``-c`` / ``--command`` argument of ``su`` / ``runuser`` / ``script``, ``watch``,
+  the shell alias a ``git -c alias.x=!...`` calls, the command a ``tmux`` window, ``run-shell`` or ``tmux -c`` starts,
   plus wrapper-peeled spellings of ``sh -c`` payloads, and the argv a ``find -exec`` / ``-execdir`` /
   ``-ok`` / ``-okdir`` action runs. Computed strings (``sh -c "$(...)"``, ``echo cmd | sh``) are out
   of reach for a static scan.
@@ -19,9 +20,11 @@ import functools
 import itertools
 import os
 import re
+import shlex
 
 from approval.detection.ansi_c import expand_ansi_c_quotes
 from approval.detection.env_split import _env_split_payload
+from approval.detection.git_options import GIT_GLOBAL_OPTIONS_WITH_VALUE
 from approval.detection.parser_budget import _scan_shell
 from approval.detection.shell_tokens import _shell_segment_tokens
 
@@ -495,21 +498,102 @@ def _su_payloads(command: str, script: bool = False):
         yield payload
 
 
+def _git_alias_payloads(command: str):
+    """The shell alias one bounded git *command* defines with `-c` and calls (`git -c alias.x='!CMD' x ARGS`): git
+    runs CMD through the shell with ARGS appended. An alias without `!` is more git arguments, which may define or
+    call another alias. An alias that is never called runs nothing."""
+    argv, aliases = [(word, command[start:end]) for word, start, end in _command_words(command)[1:]], {}
+    while True:
+        index = 0
+        while index < len(argv) and (option := argv[index][0]).startswith("-"):
+            index += 2 if option in GIT_GLOBAL_OPTIONS_WITH_VALUE else 1
+            if option == "-c" and index <= len(argv):
+                key, _, value = argv[index - 1][0].partition("=")
+                aliases[key.lower().removesuffix(".command")] = value  # alias.NAME or alias.NAME.command
+        # Each definition is used once, so a loop ends; git refuses one.
+        body = aliases.pop("alias." + argv[index][0].lower(), "") if index < len(argv) else ""
+        args = argv[index + 1:]
+        if body.startswith("!"):
+            yield " ".join([body[1:], *(source for _, source in args)])
+        if not body or body.startswith("!"):
+            return
+        try:
+            argv = [(word, shlex.quote(word)) for word in shlex.split(body)] + args
+        except ValueError:
+            return  # an unclosed quote: git runs nothing
+
+
+# tmux commands that run a program, with their short options that own a value (tmux(1)).
+_TMUX_RUNNERS = {
+    "new-session": "ceFfnstxy", "new-window": "ceFnt", "split-window": "ceFlpt", "respawn-pane": "cet",
+    "respawn-window": "cet", "run-shell": "cdt",
+}
+_TMUX_ALIASES = {"new": "new-session", "neww": "new-window", "splitw": "split-window", "respawnp": "respawn-pane",
+                 "respawnw": "respawn-window", "run": "run-shell"}
+
+
+def _tmux_options(words: list[tuple[str, str]], index: int, valued: str) -> tuple[int, str]:
+    """The index after the options at *index*, and the value of the last `-c` among them."""
+    c_value = ""
+    while index < len(words) and re.match(r"-.", option := words[index][0]):
+        index += 1
+        if option == "--":
+            break
+        owner = next((at for at, char in enumerate(option) if char in valued), None)
+        if owner is None:
+            continue
+        value = option[owner + 1:]
+        if not value and index < len(words):  # the value is the next word, not the rest of this one
+            value, index = words[index][0], index + 1
+        if option[owner] == "c":
+            c_value = value
+    return index, c_value
+
+
+def _tmux_payloads(command: str):
+    """What the commands of one bounded tmux *command* run (`tmux new -d CMD \\; splitw CMD`): one word is a shell
+    string, several are an argv. tmux ends a command at any word ending in `;` (`-s a\\; splitw`), not in `\\;`.
+    Without a command, its own `-c CMD` is a shell string."""
+    argv = [(value, command[start:stop]) for value, start, stop in _command_words(command)]
+    index, shell_command = _tmux_options(argv, 1, "cfLST")
+    if index >= len(argv):
+        if shell_command:
+            yield shell_command
+        return
+    words = []
+    for value, source in argv[index:]:
+        if len(value) > 1 and value.endswith(";") and not value.endswith("\\;"):
+            words += [(value[:-1], shlex.quote(value[:-1])), (";", ";")]  # the source holds the `;`, maybe quoted
+        else:
+            words.append((value, source))
+    index = 0
+    while index < len(words):
+        end = next((at for at in range(index, len(words)) if words[at][0] == ";"), len(words))
+        name = words[index][0]
+        valued = _TMUX_RUNNERS.get(_TMUX_ALIASES.get(name, name))
+        first = end if valued is None else _tmux_options(words, index + 1, valued)[0]
+        if first < end:
+            yield words[first][0] if first + 1 == end else " ".join(source for _, source in words[first:end])
+        index = end + 1
+
+
 # Carrier name -> reader of one bounded command, yielding what that command runs.
 _CARRIER_READERS = {
     "env": _env_payloads,
     "find": _find_action_payloads,
     "gfind": _find_action_payloads,
+    "git": _git_alias_payloads,
     "runuser": _su_payloads,
     "script": functools.partial(_su_payloads, script=True),
     "su": _su_payloads,
+    "tmux": _tmux_payloads,
     "watch": _watch_payloads,
 }
 
 
 def _carried_payloads(command: str):
-    """Literal command strings that env -S, su -c, runuser -c, script -c, watch or a shell -c would run, and the
-    argv of each find action."""
+    """Literal command strings that env -S, su -c, runuser -c, script -c, watch, a called git shell alias, a tmux
+    command or a shell -c would run, and the argv of each find action."""
     from approval.detection.patterns import (
         _deobfuscate_shell_word_for_detection, _execution_flag_findings, _iter_shell_command_word_spans,
         _iter_top_level_shell_segments, _shell_command_segment,
@@ -560,7 +644,7 @@ def hardline_detection_variants(command: str, capped: list[str] | None = None):
     """The shared detection variants plus the hardline-only command-position projections:
     exec wrappers (nice, timeout, command, doas ...) peeled using the original quote state so the
     verb lands on the _CMDPOS anchor, and literal command strings carried by env -S / su -c /
-    runuser -c / sh -c / watch / find -exec scanned as commands of their own. Kept out of the dangerous
+    runuser -c / sh -c / watch / git alias / tmux / find -exec scanned as commands of their own. Kept out of the dangerous
     layer, whose unanchored rules (pipe-to-shell sinks) would read a peeled `|| sudo bash` as
     `| bash`."""
     from approval.detection.patterns import _command_detection_variants

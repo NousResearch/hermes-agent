@@ -365,6 +365,12 @@ function parseDisplayMetadata(metadata: SessionMessage['display_metadata']): nul
   return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null
 }
 
+/** A plugin's notice to the agent (`inject_message(display_kind="hidden")`): it holds nobody's words, so its
+ *  `hidden` is never lifted. */
+export function isPluginNotice(message: SessionMessage): boolean {
+  return message.display_kind === 'hidden' && parseDisplayMetadata(message.display_metadata)?.plugin_notice === true
+}
+
 // A micro-compaction merge (`display_metadata.model_only`) is the model's copy of prompts whose originals
 // the history shows: the owner's resume snapshot keeps it as an undo target, and it is never painted.
 function isPainted(message: SessionMessage): boolean {

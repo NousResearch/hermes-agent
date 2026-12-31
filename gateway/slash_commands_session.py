@@ -139,6 +139,10 @@ def _branch_message(msg: dict):
     parent's exact wire bytes (warm provider prompt cache) instead of a cold prefill."""
     from persistence.conversation.messages import NewMessage
     row: dict[str, Any] = {k: msg.get(k) for k in _BRANCH_COPIED_FIELDS}
+    if kind := msg.get("display_kind"):
+        # Untyped, a background result or a hidden notice would be the person's own message in the branch. Only a
+        # typed row's metadata comes along: ``model_only`` would hide a joined reply, and its originals are not copied.
+        row.update(display_kind=kind, display_metadata=msg.get("display_metadata"))
     row["tool_calls"] = tuple(row["tool_calls"] or ())
     row["data_use"] = tuple(row["data_use"] or ())
     return NewMessage(role=msg.get("role", "user"), tool_name=msg.get("tool_name") or msg.get("name"),

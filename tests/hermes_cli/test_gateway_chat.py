@@ -367,3 +367,32 @@ async def test_oneshot_z_writes_no_session_lines_to_stderr_like_main(monkeypatch
     assert await gateway_chat.run_gateway_chat(argparse.Namespace(query="q", quiet=True)) == 0
     err = capsys.readouterr().err
     assert "Session: stored-z" in err and "session_id: stored-z" in err
+
+
+@pytest.mark.asyncio
+async def test_a_resumed_transcript_prints_no_plugin_notice(monkeypatch, capsys):
+    """The rows a resume returns are the live ones: a plugin's hidden notice is among them, and is not the user's."""
+    from contextlib import asynccontextmanager
+    from hermes_cli import gateway_chat
+    from hermes_cli.gateway_chat_view import GatewayChatView
+    from session_rules.machinery_kind import PLUGIN_NOTICE_METADATA_KEY
+
+    class Peer:
+        async def rpc(self, method, **params):
+            return {} if method == "runtime.describe" else {"stored_session_id": "stored", "messages": [
+                {"role": "user", "content": "hello"},
+                {"role": "user", "content": "watcher stopped", "display_kind": "hidden",
+                 "display_metadata": {PLUGIN_NOTICE_METADATA_KEY: True}},
+                {"role": "assistant", "content": "the build stopped"}]}
+
+    @asynccontextmanager
+    async def connected(**_kw):
+        yield Peer()
+
+    async def rendered(self, query, *, oneshot):
+        return 0
+
+    monkeypatch.setattr(gateway_chat, "connect_gateway", connected)
+    monkeypatch.setattr(GatewayChatView, "run", rendered)
+    assert await gateway_chat.run_gateway_chat(argparse.Namespace(resume="stored")) == 0
+    assert capsys.readouterr().out.splitlines() == ["user: hello", "assistant: the build stopped"]

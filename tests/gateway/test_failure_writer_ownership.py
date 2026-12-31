@@ -594,6 +594,51 @@ def test_managed_worker_refusal_is_cleaned_owner_side_in_the_real_db(tmp_path):
     asyncio.run(check())
 
 
+def test_refused_plugin_notice_is_not_resurfaced_in_display_on_the_managed_worker_path(tmp_path):
+    """A plugin's hidden notice whose turn the provider refuses leaves the model context like any refused
+    turn, but is NOT re-surfaced as a visible ``content_refused`` row: nobody was shown that text."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from gateway.config import GatewayConfig, Platform
+    from gateway.run import GatewayRunner
+    from gateway.session import AsyncSessionStore, SessionSource, SessionStore
+    from gateway.session_managed_worker import _finalize_managed_refusal
+
+    async def check():
+        store = SessionStore(tmp_path / "sessions", GatewayConfig())
+        runner = object.__new__(GatewayRunner)
+        runner.session_store = store
+        runner._async_session_store = AsyncSessionStore(store)
+        runner._session_db = object()
+        runner._evict_cached_agent = lambda *a, **k: None
+        authority = SimpleNamespace(runner=runner)
+
+        source = SessionSource(platform=Platform.TELEGRAM, chat_id="managed-refused-notice", user_id="u")
+        entry = store.get_or_create_session(source)
+        sid = entry.session_id
+        db = store._persistence_for_session_id(sid)
+        _append(db, sid, "user", "hello")
+        _append(db, sid, "assistant", "hi there")
+        boundary = _append(db, sid, "user", "plugin machinery notice", display_kind="hidden",
+                           display_metadata={"plugin_notice": True})
+        _append(db, sid, "assistant", "", tool_calls=[{"id": "t1", "type": "function",
+                "function": {"name": "shell", "arguments": "{}"}}])
+        _append(db, sid, "tool", "ran", tool_call_id="t1")
+
+        accepted = {"failed": True, "failure_reason": "content_policy_blocked",
+                    "final_response": "⚠️ safety refusal", "error": "content_policy_blocked: x",
+                    "refused_turn_boundary_row_id": boundary}
+        await _finalize_managed_refusal(authority, sid, accepted)
+
+        for view in (ConversationRequest(), ConversationRequest(view=TranscriptView.DISPLAY)):
+            rows = [(m["role"], m["content"]) for m in conversation(db, sid, view) if m["role"] != "session_meta"]
+            assert rows == [("user", "hello"), ("assistant", "hi there")], rows
+        close_stores_under(db.scope.profile_dir)
+
+    asyncio.run(check())
+
+
 def test_managed_worker_cleanup_is_a_no_op_for_a_non_refusal(tmp_path):
     """Only a content_policy_blocked managed result triggers the owner-side drop; an ordinary
     (successful or transient-failure) managed turn leaves the transcript untouched."""

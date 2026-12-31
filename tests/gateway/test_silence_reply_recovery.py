@@ -96,6 +96,7 @@ async def test_queued_first_response_keeps_one_local_disposition(case, tmp_path,
     source = SessionSource(platform=Platform.LOCAL, chat_id='fixture', chat_type='dm', user_id='fixture')
     context = SimpleNamespace(mute_notification_reply=False, session_key=None, stream_consumer_holder=[None],
                               source=source, persist_user_display_kind=None if case == 'human' else 'internal_notification',
+                              persist_user_display_metadata=None,
                               reply_expected=True if case == 'human' else None, _status_thread_metadata={},
                               event_message_id=None, inbound_message_id=None, run_generation=None)
     raw = {'final_response': '[SILENT]', 'messages': [], 'api_calls': 1,

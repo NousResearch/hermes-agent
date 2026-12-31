@@ -264,12 +264,14 @@ async def run_gateway_chat(args, emitter=None):
         view.unattended = isinstance(oneshot_prompt, str)
         view.resume_footer = oneshot and not quiet
         if (getattr(args, "resume", None) or title or latest) and not quiet:
+            from session_rules.machinery_kind import is_plugin_notice_row
             from session_rules.turns import MODEL_ONLY_DISPLAY_METADATA_KEY
             for row in snapshot.get("messages", []):
-                # A micro-compaction merge (model_only) is not printed: its original prompts are.
+                # A micro-compaction merge (model_only) is not printed: its original prompts are. Nor is a plugin notice.
                 metadata = row.get("display_metadata")
                 merged = isinstance(metadata, dict) and metadata.get(MODEL_ONLY_DISPLAY_METADATA_KEY)
-                if row.get("role") in {"user", "assistant"} and isinstance(row.get("content"), str) and not merged:
+                if (row.get("role") in {"user", "assistant"} and isinstance(row.get("content"), str) and not merged
+                        and not is_plugin_notice_row(row)):
                     print(terminal_text(f"{row['role']}: {row['content']}"))
         return await view.run(query, oneshot=oneshot)
 

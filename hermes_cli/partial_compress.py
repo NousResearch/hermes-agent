@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional, Tuple
 
 from agent.message_metadata import data_use_requirement, stamp_data_use
+from session_rules.machinery_kind import is_plugin_notice_row
 
 #: Recent exchanges preserved verbatim when ``/compress here`` has no explicit count.
 DEFAULT_KEEP_LAST = 2
@@ -166,7 +167,9 @@ def rejoin_compressed_head_and_tail(
     a user turn). If the last head message and first tail message share a user/assistant role, the
     tail's first string content is folded onto the head's last message; non-string (multimodal)
     content gets a minimal bridging turn instead so nothing is lost. ``tool`` messages are left
-    alone — consecutive tool entries are the one legal repetition (parallel results).
+    alone — consecutive tool entries are the one legal repetition (parallel results). A plugin's hidden
+    notice is never folded either: that would show its text or hide its neighbour's, and the request copy
+    joins the two rows anyway.
     """
     if not tail:
         return list(compressed_head)
@@ -178,7 +181,8 @@ def rejoin_compressed_head_and_tail(
     last, first = head[-1], rest[0]
     last_role, first_role = last.get("role"), first.get("role")
 
-    if last_role == first_role and last_role in ("user", "assistant"):
+    notice = is_plugin_notice_row(last) or is_plugin_notice_row(first)
+    if last_role == first_role and last_role in ("user", "assistant") and not notice:
         last_content = last.get("content")
         first_content = first.get("content")
         if isinstance(last_content, str) and isinstance(first_content, str):

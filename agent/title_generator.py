@@ -25,6 +25,7 @@ from agent.auxiliary_client import call_llm
 from agent.compaction.context_compressor import LEGACY_SUMMARY_PREFIX
 from agent.delegation_context import is_dispatcher_owned_worker_context
 from hermes_constants import get_hermes_home
+from session_rules.machinery_kind import is_plugin_notice_row
 from session_rules.reference_labels import label_without_leading_references
 from session_rules.turns import flatten_message_text
 
@@ -1147,6 +1148,8 @@ def settle_title_from_answer(agent: Any, final_response: Any, *, stopped: bool) 
 def _is_real_user_turn(message: Any) -> bool:
     """A question a person actually asked (Hermes persists machinery under ``role="user"``)."""
     if not isinstance(message, dict) or message.get("role") != "user":
+        return False
+    if is_plugin_notice_row(message):
         return False
     content = message.get("content")
     metadata = message.get("display_metadata")

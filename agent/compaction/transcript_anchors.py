@@ -20,6 +20,7 @@ from agent.compaction.row_kinds import is_real_user_message as _row_is_real_user
 from agent.message_metadata import data_use_requirement, stamp_data_use
 from agent.model_metadata import estimate_messages_tokens_rough, estimate_request_tokens_rough, message_token_weights
 from agent.turn_surface_tools import request_tools
+from session_rules.machinery_kind import is_plugin_notice_row
 from session_rules.turns import (
     _strip_context_summary_handoff_message,
     coalesce_tool_call_id,
@@ -191,6 +192,9 @@ def _insert_real_user_anchor(messages: list, anchor: dict) -> CompressedUserTurn
         or ContextCompressor._is_context_summary_content(_message_text(messages[-1]))
     ):
         return _place(len(messages))
+    if is_plugin_notice_row(messages[-1]):
+        # Merged, the person's words would be hidden with the notice. The request copy joins the two rows.
+        return _place(len(messages) - 1)
     # Trailing user-role scaffolding (e.g. the todo snapshot): merge instead
     # of inserting a consecutive same-role message (#55677 strict templates).
     _merge_anchor_into_user_message(messages[-1], anchor)

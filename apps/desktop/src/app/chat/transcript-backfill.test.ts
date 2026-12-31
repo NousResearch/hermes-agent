@@ -1058,6 +1058,30 @@ describe('backfillOlderTranscriptPage', () => {
     expect(originPage[0].parts[0]).toMatchObject({ type: 'text', text: 'opening greeting' })
   })
 
+  it("never paints a plugin's notice that opened the chat", async () => {
+    truncatedTail()
+    vi.mocked(getOlderSessionMessages).mockResolvedValue({
+      messages: [{ ...row(10, 'the build stopped'), role: 'assistant' as const }],
+      pagination: { limit: 120, offset: 120, order: 'latest', returned: 1 },
+      session_id: 'stored-1'
+    } as never)
+    vi.mocked(getSessionMessages).mockResolvedValue({
+      messages: [
+        { ...row(1, 'watcher: look at the build'), display_kind: 'hidden', display_metadata: { plugin_notice: true } },
+        { ...row(10, 'the build stopped'), role: 'assistant' as const }
+      ],
+      pagination: { limit: 20, offset: 0, order: 'oldest', returned: 2 },
+      session_id: 'stored-1'
+    } as never)
+
+    const applyOlderPage = vi.fn()
+
+    await backfillOlderTranscriptPage({ storedSessionId: 'stored-1', isCurrent: () => true, applyOlderPage })
+
+    const pages = applyOlderPage.mock.calls.map(call => (call[0] as ChatMessage[]).map(chatMessageText))
+    expect(pages).toEqual([['the build stopped'], ['the build stopped']])
+  })
+
   it('does not fetch the oldest page while older pages remain', async () => {
     truncatedTail()
     vi.mocked(getOlderSessionMessages).mockResolvedValue({

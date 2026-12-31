@@ -40,6 +40,7 @@ from agent.compaction.cut_plan import (
     sanitize_tool_pairs as _cut_sanitize_tool_pairs,
 )
 from session_rules import turns as _turns
+from session_rules.machinery_kind import is_plugin_notice_row
 from session_rules.summary_markers import after_marker, before_marker, live_text_start
 from session_rules.turns import (
     COMPRESSED_SUMMARY_HAS_USER_TURN_KEY,
@@ -1160,6 +1161,8 @@ def reference_handoff_would_drive_next_model_call(messages: Optional[list[dict[s
         if (
             role == "tool" or (role == "assistant" and message.get("tool_calls"))
             or HandoffAndInflightMixin._is_real_user_turn(message)
+            # No person's ask, but what its own turn answers: restored as one, its text would be shown.
+            or is_plugin_notice_row(message)
             or (is_compaction_summary_message(message) and _handoff_carries_live_user_content(message))
         ):
             return False

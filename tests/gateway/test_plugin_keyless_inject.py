@@ -51,6 +51,8 @@ def register(ctx):
             inject("turn", str(user_message)[len("TURN_INJECT "):])
 
     ctx.register_command("inj", lambda arg: inject("command", arg), description="Probe inject")
+    ctx.register_command("inj-hidden", lambda arg: inject("hidden", arg, display_kind="hidden"),
+                        description="Probe hidden inject")
     ctx.register_command("inj-key", keyed, description="Probe keyed inject")
     ctx.register_command("inj-thread", own_thread, description="Probe inject from a thread")
     ctx.register_hook("pre_command", pre_command)

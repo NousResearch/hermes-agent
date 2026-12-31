@@ -1612,7 +1612,7 @@ def merge_pending_message_event(pending_messages: dict[str, MessageEvent], sessi
     turn sees the whole burst; with ``merge_text`` rapid TEXT follow-ups append instead of
     replace."""
     existing = pending_messages.get(session_key)
-    if existing:
+    if existing and existing.can_absorb(event):
         existing_type = getattr(existing, "message_type", None)
         existing_is_photo = existing_type == MessageType.PHOTO
         incoming_is_photo = event.message_type == MessageType.PHOTO
@@ -3548,8 +3548,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     def _pending_takes_text(self, pending: MessageEvent, event: MessageEvent) -> bool:
         """The slot can absorb debounced text: ``merge_pending_message_event`` joins it into a TEXT
-        or media slot and would REPLACE any other (a queued location)."""
-        return self._can_merge_text_debounce_events(pending, event) and (
+        or media slot and would REPLACE any other (a queued location, a hidden plugin notice)."""
+        return self._can_merge_text_debounce_events(pending, event) and pending.can_absorb(event) and (
             pending.message_type == MessageType.TEXT or bool(pending.media_urls))
 
     def _text_debounce_delay(self, session_key: str) -> float:

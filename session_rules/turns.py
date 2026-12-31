@@ -18,6 +18,7 @@ from uuid import uuid4
 from persistence.conversation.messages import (
     CONTENT_JSON_PREFIX, CONTENT_REFUSED_DISPLAY_KIND, CONTENT_REFUSED_METADATA_KEY, CONTENT_REFUSED_NOTICE,
 )
+from session_rules.machinery_kind import is_plugin_notice_row
 from session_rules.prompt_commands import typed_prompt_command
 from session_rules.recovery import (
     PROVISIONAL_FINISH_REASONS, is_projected_orphan, project_partial_batches, project_store_read_batches,
@@ -705,7 +706,7 @@ def _strip_context_summary_handoff_message(message: dict[str, Any]) -> Optional[
     def _unwrapped(new_content: Any) -> dict[str, Any]:
         unwrapped = {**message, "content": new_content}
         unwrapped.pop(COMPRESSED_SUMMARY_METADATA_KEY, None)
-        if unwrapped.get("display_kind") == "hidden":
+        if unwrapped.get("display_kind") == "hidden" and not is_plugin_notice_row(message):
             unwrapped.pop("display_kind", None)
         return unwrapped
 
@@ -827,9 +828,9 @@ def split_user_originated_turn(message: Any) -> tuple[Optional[dict[str, Any]], 
             handoff["timestamp"] = message["timestamp"]
         drop_stale_api_content(handoff)
         # Hidden is the legacy compaction wrapper and doesn't hide an unwrapped human payload; other
-        # kinds are synthetic.
-        display_kind = message.get("display_kind")
-        candidate = None if display_kind and display_kind != "hidden" else _strip_context_summary_handoff_message(message)
+        # kinds, and the hidden row of a plugin notice, are synthetic.
+        synthetic = message.get("display_kind") not in (None, "", "hidden") or is_plugin_notice_row(message)
+        candidate = None if synthetic else _strip_context_summary_handoff_message(message)
         if candidate is None:
             return handoff, None
     elif message.get("display_kind") and message.get("display_kind") != STEER_DISPLAY_KIND:
@@ -1043,11 +1044,10 @@ def project_compaction_message_for_display(message: dict[str, Any]) -> Optional[
     projected = shown_without_replay_frame(message, projected.copy())
     for key in _COMPACTION_INTERNAL_FIELDS:
         projected.pop(key, None)
-    # A safety-refused ask embedded in a composite carrier keeps its ``content_refused`` tag through
-    # the unwrap, or a reopened chat would redraw it as an ordinary user bubble with no refused notice:
-    # the model-facing handoff is gone, the user's live ask survives as a greyed refused block. Every
-    # other carrier drops its internal ``display_kind``.
-    if projected.get("display_kind") != CONTENT_REFUSED_DISPLAY_KIND:
+    # A safety-refused ask embedded in a composite carrier keeps its ``content_refused`` tag through the
+    # unwrap: a reopened chat shows it as a greyed refused block, not as an ordinary user bubble. A plugin
+    # notice stays hidden. Every other carrier drops its internal ``display_kind``.
+    if projected.get("display_kind") != CONTENT_REFUSED_DISPLAY_KIND and not is_plugin_notice_row(projected):
         projected.pop("display_kind", None)
     return projected
 

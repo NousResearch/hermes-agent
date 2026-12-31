@@ -94,7 +94,8 @@ async def test_queued_first_reply_withholds_the_terminal_from_a_bot(kind, bot, t
 
     monkeypatch.setattr(runner, "_deliver_queued_first_response", deliver)
     ctx = SimpleNamespace(mute_notification_reply=False, session_key=None, stream_consumer_holder=[None],
-                          source=_source(bot), persist_user_display_kind=None, reply_expected=True,
+                          source=_source(bot), persist_user_display_kind=None,
+                          persist_user_display_metadata=None, reply_expected=True,
                           _status_thread_metadata={}, event_message_id="1", inbound_message_id="1",
                           run_generation=None)
     result = _result(kind)
@@ -146,8 +147,8 @@ async def test_human_stream_finishes_with_the_presented_notice(route, tmp_path, 
     consumer.on_delta(" ")  # queued ahead of finish(): the consumer holds whitespace when the turn ends
     ctx = SimpleNamespace(source=_source(False), result_holder=[None], stream_consumer_holder=[consumer],
                           session_key="k", mute_notification_reply=False, persist_user_display_kind=None,
-                          reply_expected=True, _status_thread_metadata={}, event_message_id="1",
-                          inbound_message_id="1", run_generation=None)
+                          persist_user_display_metadata=None, reply_expected=True, _status_thread_metadata={},
+                          event_message_id="1", inbound_message_id="1", run_generation=None)
     result = _result("explainer")
     TurnRunner(SimpleNamespace(), ctx)._finish_stream_consumer(result, [], consumer)
     await task
@@ -198,7 +199,8 @@ async def test_auto_attached_media_and_peer_silence_on_every_route(kind, bot, tm
 
     monkeypatch.setattr(runner, "_deliver_queued_first_response", deliver)
     ctx = SimpleNamespace(mute_notification_reply=False, session_key=None, stream_consumer_holder=[_Consumer()],
-                          source=_source(bot), persist_user_display_kind=None, reply_expected=None,
+                          source=_source(bot), persist_user_display_kind=None,
+                          persist_user_display_metadata=None, reply_expected=None,
                           _status_thread_metadata={}, event_message_id="1", inbound_message_id="1",
                           run_generation=None)
     try:

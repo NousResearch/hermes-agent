@@ -62,7 +62,7 @@ async def _queued(runner, source, result=None, reply_expected=None):
     runner._deliver_queued_first_response = AsyncMock(return_value=True)
     ctx = SimpleNamespace(session_key="lane", source=source, stream_consumer_holder=[None],
                           mute_notification_reply=False, persist_user_display_kind=None,
-                          reply_expected=reply_expected, _status_thread_metadata=None,
+                          persist_user_display_metadata=None, reply_expected=reply_expected, _status_thread_metadata=None,
                           event_message_id=None, inbound_message_id="42", run_generation=1)
     await runner._run_agent_deliver_first_response(ctx, None, result, result, None)
     calls = runner._deliver_queued_first_response.await_args_list

@@ -1796,15 +1796,19 @@ def _active_transcript_counts(conn, session_id: str) -> tuple[int, int]:
     return len(rows), sum(_tool_calls_len(row[0], scalar=1) for row in rows)
 
 
-def _split_rewind_target(holder: StoreHolder, target_row: dict[str, Any], expected_target_content: Any, preserve_compaction_handoff: bool):
+def _split_rewind_target(holder: StoreHolder, target_row: dict[str, Any], expected_target_content: Any, preserve_compaction_handoff: bool,
+                         machine_opened: bool = False):
     """Validate an active rewind target; return its handoff scaffold (or None). ``ValueError``: inactive /
-    non-user-originated / missing composite carrier; ``RuntimeError``: live payload changed."""
+    non-user-originated / missing composite carrier; ``RuntimeError``: live payload changed. ``machine_opened``
+    also takes a carrier whose own text no person wrote, as a refused machine turn's opening row can be."""
     if not target_row.get("active"):
         raise ValueError("rewind target is not active")
     handoff, live_view = split_user_originated_turn({
         **target_row, "content": _decode_content(target_row.get("content")),
         "display_metadata": _decode_display_metadata(target_row.get("display_metadata"))})
     if live_view is None:
+        if machine_opened and handoff is not None:
+            return handoff
         raise ValueError("rewind target is not a user-originated turn")
     live_content = live_view.get("content")
     if isinstance(live_content, str):

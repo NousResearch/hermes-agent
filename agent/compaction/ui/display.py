@@ -495,6 +495,7 @@ def project_compaction_message_for_display(message: dict[str, Any]) -> Optional[
     embedded in the carrier.
     """
     from agent.compaction.context_compressor import ContextCompressor
+    from session_rules.machinery_kind import is_plugin_notice_row
     from session_rules.turns import (
         _COMPACTION_INTERNAL_FIELDS, is_compaction_summary_message, is_compression_continuation_marker,
         shown_without_replay_frame,
@@ -515,9 +516,10 @@ def project_compaction_message_for_display(message: dict[str, Any]) -> Optional[
     # A safety-refused ask embedded in a composite carrier keeps its ``content_refused`` tag through
     # the unwrap, or a reopened chat would redraw it as an ordinary user bubble with no refused notice
     # (#149708 review): the model-facing handoff is gone, the user's live ask survives as a greyed
-    # refused block. Every other carrier drops its internal ``display_kind`` as before.
+    # refused block. A plugin notice stays hidden. Every other carrier drops its internal ``display_kind``
+    # as before.
     from agent.turn_failure_copy import CONTENT_REFUSED_DISPLAY_KIND
-    if projected.get("display_kind") != CONTENT_REFUSED_DISPLAY_KIND:
+    if projected.get("display_kind") != CONTENT_REFUSED_DISPLAY_KIND and not is_plugin_notice_row(projected):
         projected.pop("display_kind", None)
     return projected
 

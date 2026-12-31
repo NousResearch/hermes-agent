@@ -673,6 +673,14 @@ def test_latest_dialogue_message_skips_non_dialogue_and_blank_rows(backend, scop
     assert repo.latest_dialogue_message(SESSION) == "the real preview"
 
 
+def test_latest_dialogue_message_skips_a_hidden_row(backend, scope_a):
+    repo = backend.open(scope_a).messages
+    repo.append(SESSION, msg("the build stopped", i=0, role="assistant"))
+    repo.append(SESSION, msg("watcher: look at the build", i=1, display_kind="hidden"))
+    # CONTRACT: a hidden row is written for the model alone, so no preview shows it.
+    assert repo.latest_dialogue_message(SESSION) == "the build stopped"
+
+
 def test_latest_dialogue_message_typed_none_arms(backend, scope_a):
     repo = backend.open(scope_a).messages
     # CONTRACT: an unknown session reads None, never an exception.

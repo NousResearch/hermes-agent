@@ -50,6 +50,7 @@ from gateway.turn_lease import DEFAULT_LEASE_WAIT, TurnLeaseTimeoutError
 from gateway.run_turn_runner import run_turn_stream_consumer, streams_reply_text
 from hermes_constants import get_hermes_home_override
 from pathlib import Path
+from session_rules.machinery_kind import effective_machinery_kind
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from utils import base_url_hostname
 
@@ -91,30 +92,6 @@ def _tool_call_logger() -> logging.Logger:
 def _unexpected_silence_reply() -> str:
     """Reply when the model returned only a silence marker for a message that needed an answer."""
     return t("gateway.errors.unexpected_silence")
-
-
-def hygiene_no_commit_reason(agent) -> str:
-    """Name WHY a hygiene compression left the session id unchanged with no in-place commit.
-    The terminal ``else`` used to blame "no session_db on the hygiene agent" for every route into it,
-    but that is one of several causes (#71097): an attempt that ABORTED before any commit boundary
-    (lock skip, transient cooldown, summary timeout, codex thread interrupted) leaves
-    ``_last_compression_attempt_in_place`` at ``None``; a DB-less agent is only the case when
-    ``_session_db`` really is missing. Read the per-attempt signals the compressor sets, in that order."""
-    if not bool(getattr(agent, "_last_compression_attempt_recorded", False)):
-        return "compression did not run"
-    lock_skip = getattr(agent, "_compression_skipped_due_to_lock", None)
-    if lock_skip is True or isinstance(lock_skip, str):
-        return "attempt skipped: compression lease held by another process"
-    blocked = getattr(agent, "_compression_blocked_transient", None)
-    if blocked:
-        return f"attempt blocked: {blocked}"
-    if getattr(agent, "_last_compression_attempt_in_place", None) is None:
-        detail = "summary timed out" if getattr(agent, "_last_compression_timed_out", False) else "aborted before commit"
-        warning = getattr(agent, "_last_compression_summary_warning", None)
-        return f"attempt {detail}" + (f": {warning}" if warning else "")
-    if getattr(agent, "_session_db", None) is None:
-        return "no session_db on the hygiene agent"
-    return "in-place commit did not complete"
 
 
 from gateway.run_turn_prepare import GatewayTurnPrepareMixin
@@ -168,6 +145,11 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             # turn preparation gates have passed when the agent runner is entered.
             event._heartbeat_execution_started = True
             _turn_channel_prompt, _turn_source = channel
+            _user_display_metadata = {
+                "gateway_input_owner": prepared.persistence_owner, **persisted_user_metadata_for_event(event),
+                **reply_expected_metadata(event.reply_expected), **diagnostic_metadata(event)}
+            # The row keeps its stored kind; silence is decided on the kind this turn classifies as.
+            _silence_kind = effective_machinery_kind(prepared.persist_user_display_kind, _user_display_metadata)
             agent_result = await self._run_agent(
                 message=message_text, context_prompt=prepared.context_prompt, history=history, source=_turn_source,
                 session_id=_run_start_session_id, session_key=session_key,
@@ -179,9 +161,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 persist_user_timestamp=prepared.persist_user_timestamp,
                 persist_user_display_kind=prepared.persist_user_display_kind,
                 reply_expected=event.reply_expected,
-                persist_user_display_metadata={
-                    "gateway_input_owner": prepared.persistence_owner, **persisted_user_metadata_for_event(event),
-                    **reply_expected_metadata(event.reply_expected), **diagnostic_metadata(event)},
+                persist_user_display_metadata=_user_display_metadata,
                 message_type=event.message_type,
                 scheduled_heartbeat=bool(getattr(event, "_heartbeat_session_id", None)),
             )
@@ -204,14 +184,14 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
             if not self._is_session_run_current(_quick_key, run_generation):
                 if source.platform == Platform.LOCAL:
-                    await settle_stale_local_reply(self, agent_result, prepared.persist_user_display_kind, event.reply_expected)
+                    await settle_stale_local_reply(self, agent_result, _silence_kind, event.reply_expected)
                 self._hmwa_discard_stale_result(source, _quick_key, run_generation)
                 return None
 
             response, _intentional_silence, agent_messages = await self._hmwa_shape_agent_response(
                 agent_result, source, history, session_entry, session_key,
                 _quick_key, run_generation, _run_start_session_id, _platform_name, _msg_start_time,
-                persist_user_display_kind=prepared.persist_user_display_kind,
+                persist_user_display_kind=_silence_kind,
                 reply_expected=event.reply_expected,
             )
             if _intentional_silence:
@@ -238,7 +218,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             )
             await self._record_room_silence_decision(
                 session_key, agent_result, _intentional_silence,
-                display_kind=prepared.persist_user_display_kind, reply_expected=event.reply_expected)
+                display_kind=_silence_kind, reply_expected=event.reply_expected)
             return await self._deliver_turn_response_then_limit_offer(
                 event, source, session_entry, session_key, run_generation,
                 agent_result, agent_messages, response, _footer_line, _intentional_silence,
@@ -1459,8 +1439,10 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             _sc, first_response, previewed=bool(_delivery_result.get("response_previewed")))
         # Same silence predicate as the normal path, else this branch leaks the literal marker.
         _silent = False
+        _silence_kind = effective_machinery_kind(
+            turn_ctx.persist_user_display_kind, turn_ctx.persist_user_display_metadata)
         if self._is_intentional_silence(_delivery_result, first_response):
-            _silent = self._silence_allowed_for_source(turn_ctx.source, turn_ctx.persist_user_display_kind, (  # bot: as shaping
+            _silent = self._silence_allowed_for_source(turn_ctx.source, _silence_kind, (  # bot: as shaping
                 turn_ctx.reply_expected if automatic_notices_allowed(turn_ctx.source) else False), _delivery_result)
             if _silent:
                 logger.info(
@@ -1479,7 +1461,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             _silent, first_response = await settle_queued_local_reply(self, turn_ctx, _delivery_result, first_response, result, _silent)
         await self._record_room_silence_decision(
             session_key, _delivery_result, _silent,
-            display_kind=turn_ctx.persist_user_display_kind, reply_expected=turn_ctx.reply_expected)
+            display_kind=_silence_kind, reply_expected=turn_ctx.reply_expected)
         # Failed turns deliver their text but never their attachments (completed-turn parity).
         _deliver_media = not _delivery_result.get("failed")
         if first_response:
@@ -1557,6 +1539,11 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         next_message_id = next_channel_prompt = next_message_type = next_inbound_id = next_persist_message = None
         next_display_kind = display_kind_for_event(pending_event)
         next_reply_expected = pending_event.reply_expected if pending_event is not None else None
+        next_display_metadata = {
+            **display_metadata_for_event(pending_event), **reply_expected_metadata(next_reply_expected),
+            **diagnostic_metadata(pending_event)}
+        # This follow-up's own row decides its silence, never the event that opened the chain.
+        next_silence_kind = effective_machinery_kind(next_display_kind, next_display_metadata)
         if pending_event is not None:
             next_source = getattr(pending_event, "source", None) or source
             # Resolve the follow-up's session key BEFORE preparing the inbound text: native image
@@ -1633,9 +1620,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                     event_message_id=next_message_id, inbound_message_id=next_inbound_id,
                     channel_prompt=next_channel_prompt, message_type=next_message_type,
                     persist_user_message=next_persist_message, persist_user_display_kind=next_display_kind,
-                    reply_expected=next_reply_expected, persist_user_display_metadata={
-                        **display_metadata_for_event(pending_event),
-                        **reply_expected_metadata(next_reply_expected), **diagnostic_metadata(pending_event)} or None,
+                    reply_expected=next_reply_expected, persist_user_display_metadata=next_display_metadata or None,
                 )
         except asyncio.CancelledError:
             await _run_followup_processing_hook(
@@ -1653,12 +1638,13 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         merged = _preserve_queued_followup_history_offset(result, followup_result)
         # The TERMINAL turn owns the ledger identity of the outer final send (bracketed against the chain's
         # first event): else an identical-text terminal reply marks a refused first reply delivered and it is
-        # never redelivered. Fill only while absent: the innermost recursion wins.
+        # never redelivered. Fill only while absent: the innermost recursion wins. Its display kind is the
+        # silence-classifying kind, as for the first turn.
         if isinstance(merged, dict) and "queued_terminal_inbound_id" not in merged:
             merged = {
                 **merged,
                 "queued_terminal_inbound_id": next_inbound_id,
-                "queued_terminal_display_kind": next_display_kind,
+                "queued_terminal_display_kind": next_silence_kind,
                 "queued_terminal_reply_expected": next_reply_expected,
                 "queued_terminal_source": next_source, "queued_terminal_reply_private": _private,
                 "queued_terminal_notification_category": (

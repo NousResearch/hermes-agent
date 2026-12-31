@@ -121,6 +121,33 @@ def test_unknown_session_key_falls_through_to_the_gateway_slot(tmp_path, monkeyp
     assert live.get("queued_prompt") is None
 
 
+def test_a_hidden_notice_is_refused_for_a_live_tui_session_and_never_queued_visibly(tmp_path, monkeypatch, caplog):
+    """This host's prompt queue and replay carry visible prompts only: a refusal beats painting a machine
+    notice, and it is terminal: the gateway slot never sees the key this host matched. A key it does not
+    hold still falls through to the gateway slot, with the option."""
+    _write_plugin_config(tmp_path, monkeypatch, {"allow_gateway_injection": True})
+    context, manager = _context()
+    gateway = MagicMock(return_value=True)
+    manager.set_gateway_message_injector(object(), gateway)
+    live = _session("ses_live", running=True)
+    monkeypatch.setattr(server, "_sessions", {"ui-live": live})
+    server.install_tui_message_injector(manager)
+    try:
+        with caplog.at_level("WARNING"):
+            assert context.inject_message("SECRET PROMPT", session_key="ses_live", display_kind="hidden") is False
+        gateway.assert_not_called()
+        assert context.inject_message("wake", session_key="agent:main:telegram:dm:42", display_kind="hidden") is True
+    finally:
+        server.clear_tui_message_injector(manager)
+
+    assert live.get("queued_prompt") is None
+    assert "SECRET" not in caplog.text and "notify-plugin" in caplog.text
+    assert "scheduling failed" not in caplog.text  # a deliberate refusal, not the host's failure path
+    gateway.assert_called_once()
+    assert gateway.call_args.kwargs["session_key"] == "agent:main:telegram:dm:42"
+    assert gateway.call_args.kwargs["display_kind"] == "hidden"
+
+
 def test_missing_session_is_not_rerouted_to_another_tui_session(tmp_path, monkeypatch):
     _write_plugin_config(tmp_path, monkeypatch, {"allow_gateway_injection": True})
     context, manager = _context()

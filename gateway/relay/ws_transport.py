@@ -1186,17 +1186,34 @@ class WebSocketRelayTransport:
             self._redial_release.clear()
 
     # ── inbound frame dispatch ───────────────────────────────────────────
+    async def _abort_pre_handshake(self, reason: str) -> None:
+        """End this dial when a frame is unusable before any descriptor.
+
+        Nothing is negotiated yet, so the connector's next drain would land on a
+        connection with no registered platform: admission would refuse those
+        frames AND ack them, losing them. A bounded close + raise makes the read
+        loop re-dial, and the next named handshake replays the unacked buffer.
+        """
+        if self._ws is not None:
+            await _await_bounded(self._ws.close())
+        raise ConnectionError(reason)
+
     async def _handle_frame(self, line: str) -> None:
         try:
             frame = json.loads(line)
         except (ValueError, RecursionError):
             # ValueError covers JSONDecodeError and a 4300+ digit int; RecursionError
-            # a pathologically nested frame. Neither may end the read loop.
+            # a pathologically nested frame. After the handshake this frame is only
+            # dropped; before it the dial must die (see _abort_pre_handshake).
+            if not self._handshake_succeeded:
+                await self._abort_pre_handshake("relay frame unreadable before handshake")
             logger.warning("relay: skipping malformed frame")
             return
         # A frame that is not an object, or whose type is not a string, names no
         # handler: dropping it keeps the read loop alive on a malformed peer.
         if not isinstance(frame, dict) or not isinstance(frame.get("type"), str):
+            if not self._handshake_succeeded:
+                await self._abort_pre_handshake("relay frame unreadable before handshake")
             logger.warning("relay: skipping malformed frame")
             return
         # hello/outbound/interrupt are gateway->connector; ignored if echoed.
@@ -1208,13 +1225,8 @@ class WebSocketRelayTransport:
         descriptor = CapabilityDescriptor.from_json(json.dumps(frame.get("descriptor", {})))
         platform = descriptor.platform
         if not platform:
-            # Not a handshake: nothing is registered, so admission would refuse the
-            # frames the connector drains next AND ack them away as permission_denied.
-            # End this reader before that drain; the next dial's named descriptor
-            # replays the unacked buffer.
-            if self._ws is not None:
-                await self._ws.close()
-            raise ConnectionError("relay descriptor names no platform")
+            # A descriptor naming no platform registers nothing: see _abort_pre_handshake.
+            await self._abort_pre_handshake("relay descriptor names no platform")
         newly_ready = self._bot_id_for(platform) is not None and platform not in self._descriptors_by_platform
         # One descriptor per hello'd identity, keyed by platform for per-chat caps.
         self._descriptors_by_platform[platform] = descriptor

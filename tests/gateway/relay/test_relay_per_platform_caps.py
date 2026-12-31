@@ -90,6 +90,15 @@ def _make_transport():
     )
 
 
+class _SpySocket:
+    """Records whether the transport closed the socket."""
+
+    closed = False
+
+    async def close(self) -> None:
+        self.closed = True
+
+
 @pytest.mark.asyncio
 async def test_transport_descriptor_map_resets_on_redial(monkeypatch):
     """A re-dial starts a fresh handshake generation: stale per-platform
@@ -225,12 +234,44 @@ async def test_a_named_descriptor_with_a_non_finite_length_still_degrades(length
     ],
 )
 @pytest.mark.asyncio
-async def test_handle_frame_ignores_frames_that_are_not_objects(line):
-    """Frames that name no handler are dropped, not raised: the reader survives."""
+async def test_an_unreadable_frame_before_the_handshake_ends_the_dial(line):
+    """With no negotiated platform, dropping the frame and reading on would let the
+    connector's next buffered frame be refused and ACKed away. End the dial."""
     t = _make_transport()
     t._descriptor_ready = asyncio.get_running_loop().create_future()
-    await t._handle_frame(line)
+    spy = _SpySocket()
+    t._ws = spy
+    with pytest.raises(ConnectionError, match="relay frame unreadable before handshake"):
+        await t._handle_frame(line)
+    assert spy.closed, "the dial must be ended before the connector drains its buffer"
     assert not t._descriptor_ready.done()
+    assert t._descriptor is None
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "[]",
+        "not json",
+        '{"type": "descriptor", "descriptor": ' + "9" * 5000 + "}",
+        "[" * 100_000 + "]" * 100_000,
+    ],
+)
+@pytest.mark.asyncio
+async def test_an_unreadable_frame_after_the_handshake_is_dropped_not_fatal(line):
+    """Once a descriptor has negotiated the connection, a malformed frame is only
+    skipped: the socket stays up (post-handshake closes are a revocation signal)."""
+    t = _make_transport()
+    t._descriptor_ready = asyncio.get_running_loop().create_future()
+    await t._handle_frame(json.dumps({"type": "descriptor", "descriptor": DISCORD.__dict__}))
+    spy = _SpySocket()
+    t._ws = spy
+
+    await t._handle_frame(line)
+
+    assert spy.closed is False
+    assert t._descriptor_ready.result() == DISCORD
+    assert t.descriptor_for_platform("discord") == DISCORD
 
 
 # ───────────────────── stream consumer integration ─────────────────────

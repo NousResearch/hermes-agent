@@ -127,16 +127,28 @@ async def test_a_platform_announced_in_another_letter_case_is_not_refused():
     assert handled == [('discord', '/new'), ('discord', '/interactions')]
 
 
+# Frames a connector can put on the wire before any descriptor arrives: no
+# platform is negotiated, so none of them may set up a handshake.
+BAD_FIRST_FRAMES = {
+    'unnamed-descriptor': json.dumps({'type': 'descriptor', 'descriptor': None}),
+    'empty-descriptor': json.dumps({'type': 'descriptor'}),
+    'bad-json': '{"type": "descriptor", "descriptor": {',
+    'digit-bomb': '{"type": "descriptor", "descriptor": ' + '9' * 5000 + '}',
+}
+
+
 @pytest.mark.parametrize('retry', [False, True])
+@pytest.mark.parametrize('first_frame', list(BAD_FIRST_FRAMES.values()), ids=list(BAD_FIRST_FRAMES))
 @pytest.mark.asyncio
-async def test_an_unnamed_descriptor_never_acks_a_buffered_inbound(retry, tmp_path, monkeypatch):
-    """A descriptor naming no platform registers nothing, so the connector's next
-    buffered inbound would be refused (permission_denied) and ACKed away — the
-    message lost. The dial must die BEFORE that drain instead, leaving the buffer
-    unacked for the reconnect's named handshake to replay once.
+async def test_a_pre_handshake_frame_never_acks_a_buffered_inbound(retry, first_frame, tmp_path, monkeypatch):
+    """A frame that cannot complete a handshake (no platform, unparseable) registers
+    nothing, so the connector's next buffered delivery would be refused
+    (permission_denied) and ACKed away — the message lost. The dial must die BEFORE
+    that drain instead, leaving the buffer unacked for the reconnect's named
+    handshake to replay once.
 
     ``retry`` toggles whether the connector already pushed that buffered frame on
-    the unnamed dial (a redelivery of an earlier attempt) or only after a named
+    the bad dial (a redelivery of an earlier attempt) or only after a named
     handshake: neither may produce a dial-1 ACK or a duplicate turn."""
     websockets = pytest.importorskip('websockets')
     from gateway.relay.adapter import RelayAdapter
@@ -157,10 +169,10 @@ async def test_an_unnamed_descriptor_never_acks_a_buffered_inbound(retry, tmp_pa
         received[dial] = []
         await ws.recv()  # hello
         if dial == 1:
-            lines = [json.dumps({'type': 'descriptor', 'descriptor': None})]
+            lines = [first_frame]
             if retry:
-                # Same chunk: the reader must stop at the unnamed descriptor and
-                # never reach this buffered frame.
+                # Same chunk: the reader must stop at the bad frame and never
+                # reach this buffered one.
                 lines.append(buffered_line)
             await ws.send('\n'.join(lines) + '\n')
         else:
@@ -202,8 +214,8 @@ async def test_an_unnamed_descriptor_never_acks_a_buffered_inbound(retry, tmp_pa
             assert await adapter.connect()
             await async_wait_until(lambda: turns == ['buffered hello'] and acks(2) == ['buf-1'],
                                    timeout=20, what='the buffered frame replayed once on the named dial')
-            assert dials == 2, 'the unnamed descriptor did not end the first dial'
-            assert acks(1) == [], 'the unnamed dial ACKed a buffered frame (lost message)'
+            assert dials == 2, 'the pre-handshake frame did not end the first dial'
+            assert acks(1) == [], 'the bad dial ACKed a buffered frame (lost message)'
             assert turns == ['buffered hello'], 'the buffered frame was delivered twice'
         finally:
             await adapter.disconnect()

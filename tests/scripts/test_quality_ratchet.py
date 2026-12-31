@@ -104,6 +104,16 @@ def test_old_debt_stays_old_when_its_block_is_wrapped_unwrapped_or_edited(repo):
         assert _report(repo, "--base", base) == (0, []), body
 
 
+def test_a_directive_on_its_own_line_stays_old_when_the_comments_around_it_change(repo):
+    base = _commit(repo, {"pkg/b.py": "# ruff: noqa\n\nx = 1\n"})
+    for after in ("# ruff: noqa\n# keep notes here\n\nx = 1\n", "# notes\n\n# ruff: noqa\nx = 1\n",
+                  "# notes\n# ruff: noqa\n\nx = 2\n"):
+        (repo / "pkg/b.py").write_text(after, encoding="utf-8")
+        assert _report(repo, "--base", base) == (0, []), after
+    (repo / "pkg/b.py").write_text("# ruff: noqa\n\nx = 1\n# flake8: noqa\n", encoding="utf-8")
+    assert [(f["rule"], f["line"]) for f in _report(repo, "--base", base)[1]] == [("PGH004", 4)]
+
+
 def test_a_moved_function_keeps_its_blanket_ignore_but_not_a_new_one(repo):
     held = "@(  # type: ignore\n    lambda f: f\n)\ndef held(g):\n    g()  # type: ignore\n    g()\n"
     other = "def other():\n" + "".join(f"    x{i} = {i}\n" for i in range(9))

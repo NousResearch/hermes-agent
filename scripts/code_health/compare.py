@@ -471,6 +471,10 @@ def _old_hits(hf: FileMeasure, bf: FileMeasure | None, kept: dict[int, int],
         was = _violating(bf, hit.rule)
         for line in lines:
             old = kept.get(line)
+            if not hf.code_line(line):  # a directive on a line of its own: ``kept`` sees only a blank line
+                if line in align(hit.rule):
+                    found.add((hit.rule, line))
+                continue
             if old is None:
                 continue
             stood = old in was and not _swapped(hit, line, old, hf, bf, kept)

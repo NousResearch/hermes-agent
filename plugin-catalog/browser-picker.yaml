@@ -1,7 +1,7 @@
 name: browser-picker
 title: Browser Picker
 repo: https://github.com/tedcarnahan/hermes-browser-picker
-sha: dbd012a9b304709b4e608c27c011275739e44398
+sha: 5d88a274c298df440a8d99682a60e7d107594a72
 description: >-
   Adds an "Open in <browser>" row to the link right-click menu in Hermes Desktop, one row per browser you register.
   The rows appear in the chat transcript and in the in-app browser, and a Settings page under Settings -> Plugins ->

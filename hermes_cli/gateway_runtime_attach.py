@@ -83,8 +83,6 @@ def failure_message(receipt: GatewayDiscovery) -> str:
     detail = receipt.detail
     if not detail:
         return head
-    if receipt.reason_code == "runtime_exited":
-        return f"{head}\n{detail}"
     lines = [line.strip() for line in str(detail).splitlines() if line.strip()]
     return "\n".join([head, *(f"gateway {receipt.state}: {line}" for line in lines)])
 

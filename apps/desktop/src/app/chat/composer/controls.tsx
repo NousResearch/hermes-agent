@@ -465,15 +465,17 @@ function ConversationPill({
   const listening = status === 'listening' && !muted
 
   const label =
-    status === 'speaking'
-      ? c.speaking
-      : status === 'transcribing'
-        ? c.transcribing
-        : status === 'thinking'
-          ? c.thinking
-          : muted
-            ? c.muted
-            : c.listening
+    status === 'blocked'
+      ? c.tapToHearReply
+      : status === 'speaking'
+        ? c.speaking
+        : status === 'transcribing'
+          ? c.transcribing
+          : status === 'thinking'
+            ? c.thinking
+            : muted
+              ? c.muted
+              : c.listening
 
   return (
     <div

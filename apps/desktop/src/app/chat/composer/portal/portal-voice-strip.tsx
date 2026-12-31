@@ -151,12 +151,13 @@ export function PortalVoiceGlow({
 
 type VoiceStripCopy = Pick<
   ReturnType<typeof useI18n>['t']['composer'],
-  'hermesListening' | 'hermesTalking' | 'thinking' | 'transcribing'
+  'hermesListening' | 'hermesTalking' | 'tapToHearReply' | 'thinking' | 'transcribing'
 >
 
 /** The spoken state after the mic: the reply plays, your words are transcribed, or the agent
  *  works on its answer (the same states the classic conversation pill names). */
 const VOICE_STRIP_LABEL: Record<ConversationStatus, (agent: string, c: VoiceStripCopy) => string> = {
+  blocked: (_agent, c) => c.tapToHearReply,
   idle: (agent, c) => c.hermesListening(agent),
   listening: (agent, c) => c.hermesListening(agent),
   speaking: (agent, c) => c.hermesTalking(agent),

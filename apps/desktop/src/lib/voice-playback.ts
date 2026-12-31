@@ -106,6 +106,8 @@ export interface VoicePlaybackOptions extends OwnerScope {
   onFirstAudio?: () => void
   /** The browser refused sound: this playback now waits for the user's tap. Return false to drop it. */
   onBlocked?: () => boolean
+  /** An earlier part of this reply was heard: cutting this part, even one still waiting, interrupts it. */
+  heardBefore?: boolean
   /** Audio already synthesized for this text (lib/voice-ack-cache.ts); null → synthesize as usual. */
   prerendered?: () => Promise<AudioBuffer | null>
 }
@@ -116,10 +118,24 @@ function firstAudible(options: VoicePlaybackOptions | undefined) {
   options?.onFirstAudio?.()
 }
 
+// The playback the browser has not allowed yet, when nothing of its reply was heard.
+let unheardSequence: null | number = null
+
 /** Hold this playback until the browser lets it be heard. False: stopped, or the page changed. */
 async function audible(options: VoicePlaybackOptions): Promise<boolean> {
   const ownSequence = sequence
+  unheardSequence = options.heardBefore ? null : ownSequence
 
+  try {
+    return await permitted(options, ownSequence)
+  } finally {
+    if (unheardSequence === ownSequence) {
+      unheardSequence = null
+    }
+  }
+}
+
+async function permitted(options: VoicePlaybackOptions, ownSequence: number): Promise<boolean> {
   if (await soundAllowed()) {
     return ownSequence === sequence
   }
@@ -965,6 +981,11 @@ const INTERRUPT_TTL_MS = 120_000
 let interruptedAt: null | number = null
 
 export function markVoicePlaybackInterrupted() {
+  // A reply still waiting for the browser's permission was never heard, so nothing was cut off.
+  if (unheardSequence === sequence) {
+    return
+  }
+
   interruptedAt = Date.now()
 }
 

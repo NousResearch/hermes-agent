@@ -1,3 +1,5 @@
+import { useStore } from '@nanostores/react'
+import { computed } from 'nanostores'
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 
 import type { OwnerScope } from '@/api/client'
@@ -48,7 +50,32 @@ import {
 } from './voice-conversation-speech'
 import { type QuietCount, quietOver, quietTakeMs, useQuietCount } from './wake-call-quiet'
 
-export type ConversationStatus = 'idle' | 'listening' | 'transcribing' | 'thinking' | 'speaking'
+/** `blocked`: the reply waits for the tap that lets the browser play it, so nobody is talking yet. */
+export type ConversationStatus = 'blocked' | 'idle' | 'listening' | 'transcribing' | 'thinking' | 'speaking'
+
+/** The call's own phase; `blocked` is only how it shows. */
+type CallPhase = Exclude<ConversationStatus, 'blocked'>
+
+const $replyBlocked = computed($voicePlayback, playback => playback.status === 'blocked')
+
+function useShownStatus(phase: CallPhase): ConversationStatus {
+  const replyBlocked = useStore($replyBlocked)
+
+  return replyBlocked && phase === 'speaking' ? 'blocked' : phase
+}
+
+/** Playback options for a reply spoken in parts: each part knows whether an earlier one was heard. */
+function spokenParts(onFirstAudio: () => void) {
+  let heardBefore = false
+
+  return () => ({
+    heardBefore,
+    onFirstAudio: () => {
+      heardBefore = true
+      onFirstAudio()
+    }
+  })
+}
 
 interface VoiceConversationOptions {
   /** The tool Hermes is running right now (the spoken acknowledgement's kind). */
@@ -313,7 +340,7 @@ export function useVoiceConversation({
   const { connectionId: ownerConnectionId, profile: ownerProfile } = useComposerScope()
   const ownerRef = useRef({ connectionId: ownerConnectionId, profile: ownerProfile })
   ownerRef.current = { connectionId: ownerConnectionId, profile: ownerProfile }
-  const [status, setStatus] = useState<ConversationStatus>('idle')
+  const [status, setStatus] = useState<CallPhase>('idle')
   const [muted, setMuted] = useState(false)
   const turnTimeoutRef = useRef<number | null>(null)
   const pendingStartRef = useRef(false)
@@ -345,7 +372,7 @@ export function useVoiceConversation({
   const enabledRef = useRef(enabled)
   const mutedRef = useRef(muted)
   const busyRef = useRef(busy)
-  const statusRef = useRef<ConversationStatus>('idle')
+  const statusRef = useRef<CallPhase>('idle')
   const wasEnabledRef = useRef(enabled)
   const onStopWordRef = useRef(onStopWord)
   const onInterruptRef = useRef(onInterrupt)
@@ -1436,6 +1463,7 @@ export function useVoiceConversation({
       let source = ''
       let responseFinished = false
       let playing = false
+      const nextPart = spokenParts(() => timing.mark('first_audio_play'))
       let settled = false
       let pollTimer: number | null = null
       let ownedSequence = $voicePlayback.get().sequence
@@ -1494,7 +1522,7 @@ export function useVoiceConversation({
         // straight to /api/audio/speak (same server TTS) instead of re-probing.
         const playback = playSpeechText(sentence, {
           ...ownerRef.current,
-          onFirstAudio: () => timing.mark('first_audio_play'),
+          ...nextPart(),
           source: 'voice-conversation',
           syncOnly: true
         })
@@ -1959,5 +1987,5 @@ export function useVoiceConversation({
     wasEnabledRef.current = enabled
   }, [callOwner, enabled, end, start])
 
-  return { end, levelStore, liveTranscript: listener.liveTranscript, muted, start, status, stopTurn, toggleMute }
+  return { end, levelStore, liveTranscript: listener.liveTranscript, muted, start, status: useShownStatus(status), stopTurn, toggleMute }
 }

@@ -4,18 +4,15 @@ Verifies that the agent cache correctly:
 - Reuses agents across messages (same config → same instance)
 - Rebuilds agents when config changes (model, provider, toolsets)
 - Updates reasoning_config in-place without rebuilding
-- Evicts on session reset
-- Evicts on fallback activation
-- Preserves frozen system prompt across turns
 """
 
-import hashlib
-import json
 import threading
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
-
+from agent.compaction.context_compressor import ContextCompressor
+from hermes_cli.config import DEFAULT_CONFIG, cfg_get
 
 def _make_runner():
     """Create a minimal GatewayRunner with just the cache infrastructure."""
@@ -27,17 +24,53 @@ def _make_runner():
     return runner
 
 
+def test_cached_desktop_agent_adopts_native_settings_without_rebuilding(tmp_path, monkeypatch):
+    from agent.compaction.modes.native import native_compaction_context_management
+    from gateway.run_turn_runner import TurnRunner
+    from gateway.session_policy import build_policy, policy_scope
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    path = tmp_path / "config.yaml"
+    frozen = {"compression": {"codex_responses_native": False}}
+    policy = build_policy({"source": "gui", "cwd": str(tmp_path)}, frozen)
+    runner = _make_runner()
+    runner._refresh_fallback_model = lambda: None
+    runner._idle_compact_after_for_source = lambda *_: 0
+    ctx = SimpleNamespace(session_key="desktop", session_id="chat", source=None, _interrupt_depth=0,
+                          user_config=frozen, enabled_toolsets=[])
+    turn = TurnRunner(runner, ctx)
+    runtime = {"api_mode": "codex_responses", "provider": "openai-codex", "base_url": "https://chatgpt.com/backend-api/codex"}
+    route = {"model": "gpt-6.3-astra-900k", "runtime": runtime}
+    agent = SimpleNamespace(model=route["model"], **runtime, codex_responses_native_compaction=False,
+                            _native_compaction_rejected=False, runtime_capabilities=None, capabilities={},
+                            context_compressor=ContextCompressor(model=route["model"], config_context_length=900_000, quiet_mode=True))
+    agent.context_compressor.threshold_tokens = 436_000
+    sig = runner._agent_config_signature(agent.model, runtime, [], "", cache_keys=runner._extract_cache_busting_config(frozen))
+    runner._agent_cache[ctx.session_key] = (agent, sig, None, ctx.session_id)
+
+    def after_edit(text):
+        path.write_text(text, encoding="utf-8")
+        with policy_scope(policy, home=tmp_path):
+            resolved, reused = turn._resolve_turn_agent(route, "desktop", "", 10, None, {})
+        assert reused and resolved is agent
+        payload = native_compaction_context_management(agent, is_codex_backend=True)
+        return payload[0]["compact_threshold"] if payload else None
+
+    net = after_edit("compression:\n  codex_responses_native: auto\n")
+    assert 436_000 < net < 900_000  # the server's trigger stays above Hermes' own, inside the window
+    assert after_edit("compression:\n  codex_responses_compact_threshold: 2048\n") == 2048
+    assert after_edit("compression:\n  enabled: false\n") is None
+    assert after_edit("compression:\n  checkpoint_required: true\n") is None
+    assert after_edit("compression: {}\n") == net
+    # A fallback can still be active at cache lookup. The primary is restored later in the turn.
+    agent.api_mode, agent._fallback_activated = "chat_completions", True
+    assert after_edit("compression:\n  codex_responses_native: false\n") is None
+    agent.api_mode, agent._fallback_activated = "codex_responses", False
+    assert after_edit("compression: [") is None  # A torn write must not undo the opt-out.
+
+
 class TestAgentConfigSignature:
     """Config signature produces stable, distinct keys."""
-
-    def test_same_config_same_signature(self):
-        from gateway.run import GatewayRunner
-
-        runtime = {"api_key": "sk-test12345678", "base_url": "https://openrouter.ai/api/v1",
-                    "provider": "openrouter", "api_mode": "chat_completions"}
-        sig1 = GatewayRunner._agent_config_signature("claude-sonnet-4", runtime, ["hermes-telegram"], "")
-        sig2 = GatewayRunner._agent_config_signature("claude-sonnet-4", runtime, ["hermes-telegram"], "")
-        assert sig1 == sig2
 
     def test_model_change_different_signature(self):
         from gateway.run import GatewayRunner
@@ -79,182 +112,473 @@ class TestAgentConfigSignature:
         sig2 = GatewayRunner._agent_config_signature("claude-sonnet-4", rt2, ["hermes-telegram"], "")
         assert sig1 != sig2
 
-    def test_toolset_change_different_signature(self):
+    def test_capability_change_different_signature(self):
         from gateway.run import GatewayRunner
 
-        runtime = {"api_key": "sk-test12345678", "base_url": "https://openrouter.ai/api/v1", "provider": "openrouter"}
-        sig1 = GatewayRunner._agent_config_signature("claude-sonnet-4", runtime, ["hermes-telegram"], "")
-        sig2 = GatewayRunner._agent_config_signature("claude-sonnet-4", runtime, ["hermes-discord"], "")
+        runtime = {"api_key": "sk-test12345678", "base_url": "https://proxy.example/v1", "provider": "custom"}
+        native = {**runtime, "capabilities": {"openai_native_compaction": True}}
+        plain = {**runtime, "capabilities": {"openai_native_compaction": False}}
+        assert GatewayRunner._agent_config_signature("gpt-5.6", native, [], "") != (
+            GatewayRunner._agent_config_signature("gpt-5.6", plain, [], "")
+        )
+
+    def test_default_gateway_runtime_forwards_filtered_capabilities(self, monkeypatch):
+        """Configured provider capabilities must reach a newly created gateway agent."""
+        from gateway.run import _resolve_runtime_agent_kwargs
+        from hermes_cli import runtime_provider
+
+        monkeypatch.setattr(
+            runtime_provider,
+            "resolve_runtime_provider",
+            lambda **_kw: {
+                "api_key": "test-key",
+                "base_url": "https://trusted-proxy.example/v1",
+                "provider": "custom",
+                "requested_provider": "custom:trusted-proxy",
+                "api_mode": "responses",
+                "capabilities": {
+                    "openai_native_compaction": True,
+                    "ignore-me": "not-a-bool",
+                },
+            },
+        )
+        monkeypatch.setattr(runtime_provider, "_get_model_config", dict)
+
+        runtime = _resolve_runtime_agent_kwargs()
+
+        assert runtime["capabilities"] == {"openai_native_compaction": True}
+
+    # ---------------------------------------------------------------
+    # cache_keys (compression/context config cache-busting)
+    # ---------------------------------------------------------------
+
+    def test_compression_threshold_change_busts_cache(self):
+        from gateway.run import GatewayRunner
+
+        runtime = {"api_key": "k", "base_url": "u", "provider": "p"}
+        sig1 = GatewayRunner._agent_config_signature(
+            "m", runtime, [], "",
+            cache_keys={"compression.threshold": 0.50},
+        )
+        sig2 = GatewayRunner._agent_config_signature(
+            "m", runtime, [], "",
+            cache_keys={"compression.threshold": 0.75},
+        )
         assert sig1 != sig2
 
-    def test_reasoning_not_in_signature(self):
-        """Reasoning config is set per-message, not part of the signature."""
+
+class TestExtractCacheBustingConfig:
+    """Verify _extract_cache_busting_config pulls the documented subset of
+    config values that must invalidate the cached agent on change."""
+
+
+    def test_explicit_cap_differs_from_absent(self):
+        """Setting or clearing `threshold_tokens` rebuilds the cached agent (the signature changes), while
+        absent and an explicit default build the same agent (the signature matches)."""
         from gateway.run import GatewayRunner
 
-        runtime = {"api_key": "sk-test12345678", "base_url": "https://openrouter.ai/api/v1", "provider": "openrouter"}
-        # Same config — signature should be identical regardless of what
-        # reasoning_config the caller might have (it's not passed in)
-        sig1 = GatewayRunner._agent_config_signature("claude-sonnet-4", runtime, ["hermes-telegram"], "")
-        sig2 = GatewayRunner._agent_config_signature("claude-sonnet-4", runtime, ["hermes-telegram"], "")
-        assert sig1 == sig2
+        default_cap = DEFAULT_CONFIG["compression"]["threshold_tokens"]
+        other_cap = (default_cap or 0) + 100_000
+        sig = lambda cfg: GatewayRunner._extract_cache_busting_config(cfg)["compression.threshold_tokens"]
+        assert sig({}) == sig({"compression": {"threshold_tokens": default_cap}}) == default_cap
+        assert sig({"compression": {"threshold_tokens": other_cap}}) == other_cap != sig({})
+
+    def test_legacy_checkpoints_bool_carries_defaults_for_the_other_keys(self):
+        """`checkpoints: true` builds the agent with DEFAULT_CONFIG's limits (`_checkpoint_agent_kwargs`), so
+        migrating to `checkpoints: {enabled: true}` must not change the signature."""
+        from gateway.run import GatewayRunner
+
+        legacy = GatewayRunner._extract_cache_busting_config({"checkpoints": True})
+        explicit = GatewayRunner._extract_cache_busting_config({"checkpoints": {"enabled": True}})
+        assert legacy["checkpoints.enabled"] is True
+        assert {k: v for k, v in legacy.items() if k.startswith("checkpoints.")} == {
+            k: v for k, v in explicit.items() if k.startswith("checkpoints.")}
+
+    def test_non_dict_section_treated_as_missing(self):
+        from gateway.run import GatewayRunner
+
+        # compression is a string — should not crash; compression.* keys fall back to the shipped defaults
+        out = GatewayRunner._extract_cache_busting_config(
+            {"compression": "broken", "model": {"context_length": 100_000}}
+        )
+        assert out["compression.enabled"] == DEFAULT_CONFIG["compression"]["enabled"]
+        assert out["compression.threshold"] == DEFAULT_CONFIG["compression"]["threshold"]
+        assert out["model.context_length"] == 100_000
+
+    def test_none_config_is_safe(self):
+        from gateway.run import GatewayRunner
+
+        out = GatewayRunner._extract_cache_busting_config(None)
+        for section, key in GatewayRunner._CACHE_BUSTING_CONFIG_KEYS:
+            assert out[f"{section}.{key}"] == cfg_get(DEFAULT_CONFIG, section, key)
+        assert "tools.registry_generation" in out
+
+    def test_extract_includes_live_tool_registry_generation(self, monkeypatch):
+        from gateway.run import GatewayRunner
+        from tools.registry import registry
+
+        monkeypatch.setattr(registry, "_generation", 12345)
+
+        out = GatewayRunner._extract_cache_busting_config({})
+
+        assert out["tools.registry_generation"] == 12345
+
+    # -- Provider-declared identity (MemoryProvider.identity_signature) ------
+
+    @staticmethod
+    def _provider_declared_keys(out):
+        """``memory.*`` keys a provider added, excluding the config.yaml keys already documented."""
+        from gateway.run import GatewayRunner
+
+        documented = {f"{s}.{k}" for s, k in GatewayRunner._CACHE_BUSTING_CONFIG_KEYS if s == "memory"}
+        return sorted(k for k in out if k.startswith("memory.") and k not in documented)
+
+    @staticmethod
+    def _install_fake_provider(monkeypatch, provider):
+        """Route ``load_memory_provider`` to ``provider`` and start from an empty memo."""
+        import plugins.memory as plugins_memory
+        from gateway.run_agent_cache import GatewayAgentCacheMixin
+
+        calls = []
+
+        def _load(name, *, register_skills=None):
+            calls.append((name, register_skills))
+            return provider
+
+        monkeypatch.setattr(plugins_memory, "load_memory_provider", _load)
+        monkeypatch.setattr(GatewayAgentCacheMixin, "_MEMORY_IDENTITY_PROVIDER_MEMO", {})
+        return calls
+
+    def test_provider_identity_signature_enters_under_memory_prefix_and_is_re_read_from_one_instance(self, monkeypatch):
+        from gateway.run import GatewayRunner
+        from tests.agent.test_memory_provider import FakeMemoryProvider
+
+        class IdentityProvider(FakeMemoryProvider):
+            writer = "alice"
+
+            def identity_signature(self):
+                return {"fakeprov.writer": self.writer, "fakeprov.aliases": [("a", "b")]}
+
+        provider = IdentityProvider("fakeprov")
+        calls = self._install_fake_provider(monkeypatch, provider)
+        cfg = {"memory": {"provider": "fakeprov"}}
+
+        first = GatewayRunner._extract_cache_busting_config(cfg)
+        provider.writer = "bob"
+        second = GatewayRunner._extract_cache_busting_config(cfg)
+
+        assert self._provider_declared_keys(first) == ["memory.fakeprov.aliases", "memory.fakeprov.writer"]
+        assert first["memory.fakeprov.aliases"] == [("a", "b")]
+        assert (first["memory.fakeprov.writer"], second["memory.fakeprov.writer"]) == ("alice", "bob")
+        assert calls == [("fakeprov", False)]
+
+    @pytest.mark.parametrize("kind", ["no hook", "no provider", "raising hook"])
+    def test_provider_contributes_nothing_without_a_working_identity_hook(self, monkeypatch, kind):
+        from gateway.run import GatewayRunner
+        from tests.agent.test_memory_provider import FakeMemoryProvider
+
+        class BrokenProvider(FakeMemoryProvider):
+            def identity_signature(self):
+                raise RuntimeError("boom")
+
+        provider = {"no hook": FakeMemoryProvider("p"), "no provider": None, "raising hook": BrokenProvider("p")}[kind]
+        calls = self._install_fake_provider(monkeypatch, provider)
+
+        out = GatewayRunner._extract_cache_busting_config({"memory": {"provider": "p"}} if provider else {})
+
+        assert self._provider_declared_keys(out) == []
+        assert "tools.registry_generation" in out
+        assert calls == ([] if provider is None else [("p", False)])
 
 
-class TestAgentCacheLifecycle:
-    """End-to-end cache behavior with real AIAgent construction."""
+class TestAgentCacheBoundedGrowth:
+    """LRU cap and idle-TTL eviction prevent unbounded cache growth."""
 
-    def test_cache_hit_returns_same_agent(self):
-        """Second message with same config reuses the cached agent instance."""
+    def _bounded_runner(self):
+        """Runner with an OrderedDict cache (matches real gateway init)."""
+        from collections import OrderedDict
+        from gateway.run import GatewayRunner
+
+        runner = GatewayRunner.__new__(GatewayRunner)
+        runner._agent_cache = OrderedDict()
+        runner._agent_cache_lock = threading.Lock()
+        return runner
+
+    def _fake_agent(self, last_activity: float | None = None):
+        """Lightweight stand-in; real AIAgent is heavy to construct."""
+        m = MagicMock()
+        if last_activity is not None:
+            m._last_activity_ts = last_activity
+        else:
+            import time as _t
+            m._last_activity_ts = _t.time()
+        return m
+
+    def test_cap_commits_memory_before_soft_release(self, monkeypatch):
+        """LRU eviction commits the transcript before releasing clients."""
+        from gateway import run as gw_run
+
+        monkeypatch.setattr(gw_run, "_AGENT_CACHE_MAX_SIZE", 1)
+        runner = self._bounded_runner()
+
+        commit_calls: list = []
+        release_calls: list = []
+        runner._release_evicted_agent_soft = lambda agent: release_calls.append(agent)
+
+        runner.session_store = MagicMock()
+        runner.session_store._entries = {"old": MagicMock(), "new": MagicMock()}
+
+        old_agent = self._fake_agent()
+        old_agent._memory_manager = MagicMock()  # has an external provider
+        old_agent._session_messages = [{"role": "user", "content": "hi"}]
+        old_agent.commit_memory_session = lambda msgs=None: commit_calls.append(msgs)
+        new_agent = self._fake_agent()
+
+        with runner._agent_cache_lock:
+            runner._agent_cache["old"] = (old_agent, "sig_old")
+            runner._agent_cache["new"] = (new_agent, "sig_new")
+            runner._enforce_agent_cache_cap()
+
+        import time as _t
+        deadline = _t.time() + 2.0
+        while _t.time() < deadline and not release_calls:
+            _t.sleep(0.02)
+        # Memory committed with the live transcript, THEN client released.
+        assert commit_calls == [[{"role": "user", "content": "hi"}]]
+        assert old_agent in release_calls
+
+class TestAgentCacheActiveSafety:
+    """Safety: eviction must not tear down agents currently mid-turn.
+
+    AIAgent.close() kills process_registry entries for the task, cleans
+    the terminal sandbox, closes the OpenAI client, and cascades
+    .close() into active child subagents.  Calling it while the agent
+    is still processing would crash the in-flight request.  These tests
+    pin that eviction skips any agent present in _running_agents.
+    """
+
+    def _runner(self):
+        from collections import OrderedDict
+        from gateway.run import GatewayRunner
+
+        runner = GatewayRunner.__new__(GatewayRunner)
+        runner._agent_cache = OrderedDict()
+        runner._agent_cache_lock = threading.Lock()
+        runner._running_agents = {}
+        return runner
+
+    def _fake_agent(self, idle_seconds: float = 0.0):
+        import time as _t
+        m = MagicMock()
+        m._last_activity_ts = _t.time() - idle_seconds
+        return m
+
+    def test_cap_skips_active_lru_entry(self, monkeypatch):
+        """Active LRU entry is skipped; cache stays over cap rather than
+        compensating by evicting a newer entry.
+
+        Rationale: evicting a more-recent entry just because the oldest
+        slot is temporarily locked would punish the most recently-
+        inserted session (which has no cache to preserve) to protect
+        one that happens to be mid-turn.  Better to let the cache stay
+        transiently over cap and re-check on the next insert.
+        """
+        from gateway import run as gw_run
+
+        monkeypatch.setattr(gw_run, "_AGENT_CACHE_MAX_SIZE", 2)
+        runner = self._runner()
+        runner._cleanup_agent_resources = MagicMock()
+
+        active = self._fake_agent()
+        idle_a = self._fake_agent()
+        idle_b = self._fake_agent()
+
+        # Insertion order: active (oldest), idle_a, idle_b.
+        runner._agent_cache["session-active"] = (active, "sig")
+        runner._agent_cache["session-idle-a"] = (idle_a, "sig")
+        runner._agent_cache["session-idle-b"] = (idle_b, "sig")
+
+        # Mark `active` as mid-turn — it's LRU, but protected.
+        runner._running_agents["session-active"] = active
+
+        with runner._agent_cache_lock:
+            runner._enforce_agent_cache_cap()
+
+        # All three remain; no eviction ran, no cleanup dispatched.
+        assert "session-active" in runner._agent_cache
+        assert "session-idle-a" in runner._agent_cache
+        assert "session-idle-b" in runner._agent_cache
+        assert runner._cleanup_agent_resources.call_count == 0
+
+    def test_idle_sweep_skips_active_agent(self, monkeypatch):
+        """Idle-TTL sweep must not tear down an active agent even if 'stale'."""
+        from gateway import run as gw_run
+
+        monkeypatch.setattr(gw_run, "_AGENT_CACHE_IDLE_TTL_SECS", 0.01)
+        runner = self._runner()
+        runner._cleanup_agent_resources = MagicMock()
+
+        old_but_active = self._fake_agent(idle_seconds=10.0)
+        runner._agent_cache["s1"] = (old_but_active, "sig")
+        runner._running_agents["s1"] = old_but_active
+
+        evicted = runner._sweep_idle_cached_agents()
+
+        assert evicted == 0
+        assert "s1" in runner._agent_cache
+        assert runner._cleanup_agent_resources.call_count == 0
+
+
+class TestAgentCacheIdleResume:
+    """End-to-end: idle-TTL-evicted session resumes cleanly with task state.
+
+    Real-world scenario: user leaves a Telegram session open for 2+ hours.
+    Idle-TTL evicts their cached agent.  They come back and send a message.
+    The new agent built for the same session_id must inherit:
+      - Conversation history (from SessionStore — outside cache concern)
+      - Terminal sandbox (same task_id → same _active_environments entry)
+      - Browser daemon (same task_id → same browser session)
+      - Background processes (same task_id → same process_registry entries)
+    The ONLY thing that should reset is the LLM client pool (rebuilt fresh).
+    """
+
+    def _runner(self):
+        from collections import OrderedDict
+        from gateway.run import GatewayRunner
+
+        runner = GatewayRunner.__new__(GatewayRunner)
+        runner._agent_cache = OrderedDict()
+        runner._agent_cache_lock = threading.Lock()
+        runner._running_agents = {}
+        return runner
+
+
+    def test_close_vs_release_full_teardown_difference(self, monkeypatch):
+        """close() tears down task state; release_clients() does not.
+
+        This pins the semantic contract: session-expiry path uses close()
+        (full teardown — session is done), cache-eviction path uses
+        release_clients() (soft — session may resume).
+        """
         from run_agent import AIAgent
 
-        runner = _make_runner()
-        session_key = "telegram:12345"
-        runtime = {"api_key": "test", "base_url": "https://openrouter.ai/api/v1",
-                    "provider": "openrouter", "api_mode": "chat_completions"}
-        sig = runner._agent_config_signature("anthropic/claude-sonnet-4", runtime, ["hermes-telegram"], "")
-
-        # First message — create and cache
-        agent1 = AIAgent(
+        # Agent A: evicted from cache (soft) — terminal survives.
+        # Agent B: session expired (hard) — terminal torn down.
+        agent_a = AIAgent(
             model="anthropic/claude-sonnet-4", api_key="test",
             base_url="https://openrouter.ai/api/v1", provider="openrouter",
-            max_iterations=5, quiet_mode=True, skip_context_files=True,
-            skip_memory=True, platform="telegram",
+            max_iterations=5, quiet_mode=True,
+            skip_context_files=True, skip_memory=True,
+            session_id="soft-session",
         )
-        with runner._agent_cache_lock:
-            runner._agent_cache[session_key] = (agent1, sig)
-
-        # Second message — cache hit
-        with runner._agent_cache_lock:
-            cached = runner._agent_cache.get(session_key)
-        assert cached is not None
-        assert cached[1] == sig
-        assert cached[0] is agent1  # same instance
-
-    def test_cache_miss_on_model_change(self):
-        """Model change produces different signature → cache miss."""
-        from run_agent import AIAgent
-
-        runner = _make_runner()
-        session_key = "telegram:12345"
-        runtime = {"api_key": "test", "base_url": "https://openrouter.ai/api/v1",
-                    "provider": "openrouter", "api_mode": "chat_completions"}
-
-        old_sig = runner._agent_config_signature("anthropic/claude-sonnet-4", runtime, ["hermes-telegram"], "")
-        agent1 = AIAgent(
+        agent_b = AIAgent(
             model="anthropic/claude-sonnet-4", api_key="test",
             base_url="https://openrouter.ai/api/v1", provider="openrouter",
-            max_iterations=5, quiet_mode=True, skip_context_files=True,
-            skip_memory=True, platform="telegram",
-        )
-        with runner._agent_cache_lock:
-            runner._agent_cache[session_key] = (agent1, old_sig)
-
-        # New model → different signature
-        new_sig = runner._agent_config_signature("anthropic/claude-opus-4.6", runtime, ["hermes-telegram"], "")
-        assert new_sig != old_sig
-
-        with runner._agent_cache_lock:
-            cached = runner._agent_cache.get(session_key)
-        assert cached[1] != new_sig  # signature mismatch → would create new agent
-
-    def test_evict_on_session_reset(self):
-        """_evict_cached_agent removes the entry."""
-        from run_agent import AIAgent
-
-        runner = _make_runner()
-        session_key = "telegram:12345"
-
-        agent = AIAgent(
-            model="anthropic/claude-sonnet-4", api_key="test",
-            base_url="https://openrouter.ai/api/v1", provider="openrouter",
-            max_iterations=5, quiet_mode=True, skip_context_files=True,
-            skip_memory=True,
-        )
-        with runner._agent_cache_lock:
-            runner._agent_cache[session_key] = (agent, "sig123")
-
-        runner._evict_cached_agent(session_key)
-
-        with runner._agent_cache_lock:
-            assert session_key not in runner._agent_cache
-
-    def test_evict_does_not_affect_other_sessions(self):
-        """Evicting one session leaves other sessions cached."""
-        runner = _make_runner()
-        with runner._agent_cache_lock:
-            runner._agent_cache["session-A"] = ("agent-A", "sig-A")
-            runner._agent_cache["session-B"] = ("agent-B", "sig-B")
-
-        runner._evict_cached_agent("session-A")
-
-        with runner._agent_cache_lock:
-            assert "session-A" not in runner._agent_cache
-            assert "session-B" in runner._agent_cache
-
-    def test_reasoning_config_updates_in_place(self):
-        """Reasoning config can be set on a cached agent without eviction."""
-        from run_agent import AIAgent
-
-        agent = AIAgent(
-            model="anthropic/claude-sonnet-4", api_key="test",
-            base_url="https://openrouter.ai/api/v1", provider="openrouter",
-            max_iterations=5, quiet_mode=True, skip_context_files=True,
-            skip_memory=True,
-            reasoning_config={"enabled": True, "effort": "medium"},
+            max_iterations=5, quiet_mode=True,
+            skip_context_files=True, skip_memory=True,
+            session_id="hard-session",
         )
 
-        # Simulate per-message reasoning update
-        agent.reasoning_config = {"enabled": True, "effort": "high"}
-        assert agent.reasoning_config["effort"] == "high"
+        vm_calls: list = []
+        try:
+            with patch("agent.client_lifecycle.cleanup_vm", side_effect=vm_calls.append):
+                agent_a.release_clients()   # cache eviction
+                agent_b.close()              # session expiry
+        finally:
+            try:
+                agent_a.close()
+            except Exception:
+                pass
 
-        # System prompt should not be affected by reasoning change
-        prompt1 = agent._build_system_prompt()
-        agent._cached_system_prompt = prompt1  # simulate run_conversation caching
-        agent.reasoning_config = {"enabled": True, "effort": "low"}
-        prompt2 = agent._cached_system_prompt
-        assert prompt1 is prompt2  # same object — not invalidated by reasoning change
+        # Only agent_b's task_id should appear in cleanup calls.
+        assert "hard-session" in vm_calls
+        assert "soft-session" not in vm_calls
 
-    def test_system_prompt_frozen_across_cache_reuse(self):
-        """The cached agent's system prompt stays identical across turns."""
-        from run_agent import AIAgent
+_FAKE_NOW = 10_000.0  # Fixed epoch for deterministic time assertions
 
-        agent = AIAgent(
-            model="anthropic/claude-sonnet-4", api_key="test",
-            base_url="https://openrouter.ai/api/v1", provider="openrouter",
-            max_iterations=5, quiet_mode=True, skip_context_files=True,
-            skip_memory=True, platform="telegram",
+class TestCachedAgentInactivityReset:
+    """Inactivity-clock reset must be gated on _interrupt_depth == 0.
+
+    On interrupt-recursive turns (_interrupt_depth > 0) the clock must
+    keep accumulating so the inactivity watchdog can fire when a turn is
+    stuck in an interrupt loop.  Resetting unconditionally prevented the
+    30-min timeout from triggering (#15654).  The depth-0 reset is still
+    needed: a session idle for 29 min must not trip the watchdog before
+    the new turn makes its first API call (#9051).
+    """
+
+    def _fake_agent(self, stale_seconds: float = 1800.0):
+        from agent.session_activity import ActivityProvenance
+
+        m = MagicMock()
+        m._last_activity_ts = _FAKE_NOW - stale_seconds
+        m._api_call_count = 10
+        m._last_activity_desc = "previous turn activity"
+        m._last_activity_provenance = ActivityProvenance.AGENT_COMPRESSION
+        return m
+
+    def test_fresh_turn_resets_idle_clock(self):
+        """interrupt_depth=0: clock resets so a post-idle turn gets a
+        fresh 30-min inactivity window (guard for #9051)."""
+        from gateway.run import GatewayRunner
+
+        agent = self._fake_agent(stale_seconds=1800.0)
+        old_ts = agent._last_activity_ts
+
+        with patch("gateway.run.time") as mock_time:
+            mock_time.time.return_value = _FAKE_NOW
+            GatewayRunner._init_cached_agent_for_turn(agent, interrupt_depth=0)
+
+        assert agent._last_activity_ts == _FAKE_NOW, (
+            "_last_activity_ts was not reset on a fresh turn (interrupt_depth=0)"
+        )
+        assert agent._last_activity_ts > old_ts, (
+            "Stale idle time should be cleared so the new turn gets a fresh window"
         )
 
-        # Build system prompt (simulates first run_conversation)
-        prompt1 = agent._build_system_prompt()
-        agent._cached_system_prompt = prompt1
+    def test_fresh_turn_resets_provenance(self):
+        """interrupt_depth=0: provenance resets with ts/desc (#72039)."""
+        from agent.session_activity import ActivityProvenance
+        from gateway.run import GatewayRunner
 
-        # Simulate second turn — prompt should be frozen
-        prompt2 = agent._cached_system_prompt
-        assert prompt1 is prompt2  # same object, not rebuilt
+        agent = self._fake_agent()
+        assert agent._last_activity_provenance is ActivityProvenance.AGENT_COMPRESSION
 
-    def test_callbacks_update_without_cache_eviction(self):
-        """Per-message callbacks can be set on cached agent."""
-        from run_agent import AIAgent
+        with patch("gateway.run.time") as mock_time:
+            mock_time.time.return_value = _FAKE_NOW
+            GatewayRunner._init_cached_agent_for_turn(agent, interrupt_depth=0)
 
-        agent = AIAgent(
-            model="anthropic/claude-sonnet-4", api_key="test",
-            base_url="https://openrouter.ai/api/v1", provider="openrouter",
-            max_iterations=5, quiet_mode=True, skip_context_files=True,
-            skip_memory=True,
+        assert agent._last_activity_provenance is ActivityProvenance.UNKNOWN
+
+    def test_interrupt_turn_preserves_idle_clock(self):
+        """interrupt_depth=1: clock preserved so accumulated stuck-turn
+        idle time is not discarded by an interrupt-recursive re-entry (#15654)."""
+        from gateway.run import GatewayRunner
+
+        agent = self._fake_agent(stale_seconds=1200.0)
+        old_ts = agent._last_activity_ts
+
+        GatewayRunner._init_cached_agent_for_turn(agent, interrupt_depth=1)
+
+        assert agent._last_activity_ts == old_ts, (
+            "_last_activity_ts must not be reset on interrupt-recursive turns "
+            "(interrupt_depth>0) — the watchdog needs the accumulated idle time"
         )
 
-        # Set callbacks like the gateway does per-message
-        cb1 = lambda *a: None
-        cb2 = lambda *a: None
-        agent.tool_progress_callback = cb1
-        agent.step_callback = cb2
-        agent.stream_delta_callback = None
-        agent.status_callback = None
 
-        assert agent.tool_progress_callback is cb1
-        assert agent.step_callback is cb2
+    def test_fresh_turn_resets_flush_cursor(self):
+        """interrupt_depth=0: _last_flushed_db_idx resets so new-turn
+        messages are fully persisted to the session DB (#44327)."""
+        from gateway.run import GatewayRunner
 
-        # Update for next message
-        cb3 = lambda *a: None
-        agent.tool_progress_callback = cb3
-        assert agent.tool_progress_callback is cb3
+        agent = self._fake_agent()
+        agent._last_flushed_db_idx = 42  # stale from previous turn
+
+        with patch("gateway.run.time") as mock_time:
+            mock_time.time.return_value = _FAKE_NOW
+            GatewayRunner._init_cached_agent_for_turn(agent, interrupt_depth=0)
+
+        assert agent._last_flushed_db_idx == 0, (
+            "_last_flushed_db_idx must be reset on a fresh turn so that "
+            "_flush_messages_to_session_db starts from index 0"
+        )

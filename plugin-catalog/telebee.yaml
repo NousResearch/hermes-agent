@@ -1,0 +1,20 @@
+name: telebee
+title: Telebee
+repo: https://github.com/telebee-ai/telebee
+sha: "b43bd7ffcd9529ae7fd1db4f41bbd7453bd0560e"
+subdir: hermes
+description: "Real phone calls to US and Canadian numbers from Hermes Agent through Telebee's hosted MCP server, without a Twilio, Bland, or Vapi account. Hermes places a call with place_call and stays on it with track_call, answering the phone agent's questions while the other side waits; Telebee dials, navigates phone menus, waits on hold, leaves voicemail when instructed, and can ring you in for decisions. Free trial of 30 calls or 30 minutes, then $8.99/mo. This plugin adds no tools and holds no credentials: you add Telebee's MCP server (https://api.telebee.ai/mcp, auth: oauth, trust: untrusted) and sign in with hermes mcp login telebee. It registers a pre_tool_call hook and the telebee skill. Disclosure — Hermes sends destination numbers, call instructions, replies during calls and settings changes to Telebee, a third-party calling service, over HTTPS at api.telebee.ai, and calls are billed to your Telebee account. You add Telebee's MCP server yourself with OAuth and trust: untrusted. With default settings the plugin asks through Hermes's approval gate before place_call, hangup_call and every other tool that changes something; setting require_approval to false, YOLO mode or approvals.mode: off removes those prompts. Replies during an approved call run without a plugin prompt. allowed_numbers covers the destination and the hand-off contacts named in the request, but a hand-off without named contacts can still ring the loop-in contacts or verified phone saved in your Telebee account. Emergency, N11, premium-rate and other-country numbers are refused locally. If you used the ClawCall plugin, copy your allowed_numbers and other settings to telebee, because they do not carry over."
+maintainer: telebee-ai
+tier: community
+category: voice
+requires_hermes: ">=0.23.0"
+version: "2.1.0"
+docs_url: https://telebee.ai/guides/hermes-mcp
+image: https://raw.githubusercontent.com/telebee-ai/telebee/b43bd7ffcd9529ae7fd1db4f41bbd7453bd0560e/hermes/assets/banner.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks:
+  - pre_tool_call
+  provides_middleware: []
+  requires_env: []

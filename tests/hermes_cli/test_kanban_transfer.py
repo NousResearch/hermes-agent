@@ -731,3 +731,26 @@ def test_preservation_round_trip_restores_tasks_and_attachments(kanban_root, tmp
         atts = kb.list_attachments(conn, ids["scratch"])
         assert len(atts) == 1
         assert Path(atts[0].stored_path).read_bytes() == b"hello attachment"
+
+
+def test_failed_import_leaves_no_board_behind(kanban_root, tmp_path):
+    _seed_board()
+    archive = Path(kt.export_board("alpha", str(tmp_path / "alpha"))["archive"])
+
+    staged = tmp_path / "restage"
+    safe_extract_targz(archive, staged)
+    (staged / "alpha" / "kanban.db").write_bytes(b"truncated download, not sqlite")
+    broken = tmp_path / "broken.tar.gz"
+    with tarfile.open(broken, "w:gz") as tf:
+        tf.add(staged / "alpha", arcname="alpha")
+
+    kanban_root("target")
+    # ValueError is what ``hermes kanban boards import`` and the REST
+    # endpoint report as a clean "bad archive" error.
+    with pytest.raises(ValueError, match="not a usable kanban database"):
+        kt.import_board(str(broken))
+
+    assert not kb.board_exists("alpha")
+    assert [b["slug"] for b in kb.list_boards()] == ["default"]
+    # A retry with a good archive gets the archive's own slug, not ``alpha-2``.
+    assert kt.import_board(str(archive))["board"] == "alpha"

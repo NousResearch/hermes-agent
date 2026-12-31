@@ -167,6 +167,41 @@ platforms:
 
 When enabled, attachment and inline parts are skipped before payload decoding. The email body text is still processed normally.
 
+### Folder Lifecycle (Working / Done / Failed / Rejected)
+
+By default, processed mail is left in the INBOX marked `\Seen`. You can instead have Hermes move mail through dedicated IMAP folders so the inbox reflects only un-handled mail and in-flight work is visible. Setting `done_folder` turns this on; the other three folders then default to the names below. Configure it in your `config.yaml`:
+
+```yaml
+platforms:
+  email:
+    working_folder: "Hermes_Working"   # mail is parked here while being processed
+    done_folder: "Hermes_Done"         # enables the lifecycle; mail is moved here once handled
+    failed_folder: "Hermes_Failed"     # turn failed, or the mail could not be processed
+    rejected_folder: "Hermes_Rejected" # sender refused by the adapter's checks
+```
+
+The flow is **INBOX → Working → Done / Failed**, with rejected senders going **INBOX → Rejected**:
+
+1. When the agent picks up a message it is moved to `working_folder`, so anything left there after a crash is visibly "interrupted mid-processing."
+2. When the agent turn for the message has finished successfully the mail is moved to `done_folder`. If the turn ran but failed (the sender gets an error reply) it goes to `failed_folder`. A turn cut short by an interrupt or gateway shutdown leaves the mail in `working_folder`. Follow-ups merged into a queued turn move together with that turn. A command that is answered immediately (such as `/stop` while a turn is running) goes to `done_folder`.
+3. Mail whose dispatch raised an error goes to `failed_folder` immediately.
+4. Mail from senders the adapter refuses (allow-list, self, automated or bulk senders, unauthenticated `From:`) goes to `rejected_folder` immediately.
+5. Mail whose turn never reports completion has an unknown outcome and stays in `working_folder`. This includes mail refused or dropped because the sender's session was busy (a notice such as "send this again" is still delivered), a follow-up mail that redirects or steers a turn already running for the same sender (with the default `busy_input_mode: interrupt`, the mail that started the turn is filed as done and the follow-up stays in `working_folder`), and answers to a question the agent asked. Hermes does not retry it.
+
+All folders are created automatically if they don't exist. The settings can be tuned independently:
+
+| Setting                  | Effect                                                                                                              |
+|--------------------------|---------------------------------------------------------------------------------------------------------------------|
+| `done_folder` set        | INBOX → Working → Done / Failed; rejected senders → Rejected                                                        |
+| `working_folder: ""`     | skip the Working stage — INBOX → Done / Failed directly                                                             |
+| `failed_folder: ""`      | failed mail goes to `done_folder` instead                                                                           |
+| `rejected_folder: ""`    | rejected mail goes to `done_folder` instead                                                                         |
+| `done_folder` unset      | **no moves (default)** — mail stays in INBOX with `\Seen`; the Working stage is skipped too                         |
+
+Mail without a `Message-ID` header is never moved into Working (it cannot be re-located there for the final move), so it stays in the INBOX. When several mails in a folder share a `Message-ID`, Hermes moves only the one it can identify by the UID the server reported (`COPYUID`); without that it leaves all of them in place and logs a warning.
+
+**Server requirements.** Moves use IMAP `UID MOVE` (RFC 6851), falling back to `UID COPY` + `UID EXPUNGE` (RFC 4315 UIDPLUS) on servers that lack it. A server offering neither is left untouched: the only remaining option would be a folder-wide `EXPUNGE`, which would permanently delete every message any client has flagged `\Deleted`, so Hermes logs a warning and leaves the mail where it is instead. If the account may not create folders, the `CREATE` failure is warned about once at connect time — create every configured folder by hand in that case.
+
 ---
 
 ## Access Control
@@ -238,3 +273,5 @@ Hermes acts on a message only when the `Authentication-Results` header stamped b
 | `EMAIL_SMTP_SECURITY` | No | `tls` on port 465, else `starttls` | SMTP connection security: `tls`, `starttls` or `plain` |
 | `EMAIL_IMAP_TLS_VERIFY` | No | `true` | Verify the IMAP server certificate; disable only for loopback bridges |
 | `EMAIL_SMTP_TLS_VERIFY` | No | `true` | Verify the SMTP server certificate; disable only for loopback bridges |
+
+Behavioral settings are configured in `config.yaml` under `platforms.email` (not via environment variables): [`skip_attachments`](#skipping-attachments) and the [folder lifecycle](#folder-lifecycle-working--done--failed--rejected) (`working_folder`, `done_folder`, `failed_folder`, `rejected_folder`).

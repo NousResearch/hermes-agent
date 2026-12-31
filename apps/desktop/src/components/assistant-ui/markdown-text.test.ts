@@ -571,6 +571,11 @@ describe('preprocessMarkdown', () => {
     expect(preprocessMarkdown('__$50\\%$__')).toBe('__$50\\%$__')
     // A later `$…$` must not turn the first closing dollar into a currency.
     expect(preprocessMarkdown('__$5$__ = __$7$__')).toBe('__$5$__ = __$7$__')
+    // The formula only has to sit inside the emphasis span, not hug it.
+    expect(preprocessMarkdown('__Value is $x$__')).toBe('__Value is $x$__')
+    expect(preprocessMarkdown('__Answer: $5$__')).toBe('__Answer: $5$__')
+    expect(preprocessMarkdown('__$a$ and $b$__')).toBe('__$a$ and $b$__')
+    expect(preprocessMarkdown('___$x$___')).toBe('___$x$___')
   })
 
   it('escapes prefixed and in-prose blank amounts', () => {
@@ -585,6 +590,14 @@ describe('preprocessMarkdown', () => {
     // An unmatched opener must not pair with a currency dollar that follows.
     expect(preprocessMarkdown('$HOME and R$ 1.000')).toBe('\\$HOME and R\\$ 1.000')
     expect(preprocessMarkdown('$HOME and US$________')).toBe('\\$HOME and US\\$________')
+    expect(preprocessMarkdown('$HOME and $PATH and R$ 1.000')).toBe('\\$HOME and \\$PATH and R\\$ 1.000')
+    expect(preprocessMarkdown('$HOME and $PATH and US$________')).toBe(
+      '\\$HOME and \\$PATH and US\\$________'
+    )
+  })
+
+  it('leaves shell variables alone when no currency shares the line', () => {
+    expect(preprocessMarkdown('$HOME and $PATH')).toBe('$HOME and $PATH')
   })
 
   it('keeps numeric math with commas and semicolons', () => {
@@ -645,6 +658,12 @@ describe('preprocessMarkdown', () => {
     ['__$5!$__', ['5!']],
     ["__$f'$__", ["f'"]],
     ['__$50\\%$__', ['50\\%']],
+    ['__Value is $x$__', ['x']],
+    ['__Answer: $5$__', ['5']],
+    ['__$a$ and $b$__', ['a', 'b']],
+    ['___$x$___', ['x']],
+    ['$HOME and $PATH and R$ 1.000', []],
+    ['$HOME and $PATH and US$________', []],
     ['**$x$**', ['x']],
     ['**Materials: US$________** and **Balance: US$________**', []],
     ['Deposit $5, balance US$________, fee $10', []],

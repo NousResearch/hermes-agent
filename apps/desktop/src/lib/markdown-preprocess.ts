@@ -1087,19 +1087,89 @@ function opensCompleteInlineMath(text: string, openingIndex: number): boolean {
   return /^[\p{L}\p{N}\\{([|+\-=_^]/u.test(body)
 }
 
+const EMPHASIS_BOUNDARY_RE = /[\s\p{P}]/u
+
 /**
- * True when `$…$` is the whole of an underline-bold span — `__$5$__` — with
- * exactly two underscores on each side. A longer run after the closer is a
- * fill-in blank (`US$________`), not emphasis, so it never qualifies.
+ * Direction of an `_` run between `start` and `end`: `-1` opens emphasis,
+ * `1` closes it, `0` is neither (intraword or space-adjacent).
+ */
+function emphasisRunRole(text: string, start: number, end: number): number {
+  const before = text[start - 1] || ''
+  const after = text[end] || ''
+  const opens =
+    after !== '' && !/\s/u.test(after) && (!/[\p{P}]/u.test(after) || before === '' || EMPHASIS_BOUNDARY_RE.test(before))
+  const closes =
+    before !== '' && !/\s/u.test(before) && (!/[\p{P}]/u.test(before) || after === '' || EMPHASIS_BOUNDARY_RE.test(after))
+
+  if (opens === closes) {
+    return 0
+  }
+
+  return opens ? -1 : 1
+}
+
+/**
+ * True when an unmatched `_` emphasis run of at least `runLength` underscores
+ * opens before `limit` on the same line.
+ */
+function hasOpenEmphasisRun(text: string, limit: number, runLength: number): boolean {
+  const openers: number[] = []
+
+  for (let cursor = 0; cursor < limit; cursor += 1) {
+    if (text[cursor] === '\n') {
+      openers.length = 0
+
+      continue
+    }
+
+    if (text[cursor] !== '_' || isEscapedAt(text, cursor)) {
+      continue
+    }
+
+    const start = cursor
+
+    while (text[cursor] === '_') {
+      cursor += 1
+    }
+
+    const length = cursor - start
+
+    if (length <= 3) {
+      const role = emphasisRunRole(text, start, cursor)
+
+      if (role === -1) {
+        openers.push(length)
+      } else if (role === 1) {
+        openers.pop()
+      }
+    }
+
+    cursor -= 1
+  }
+
+  return openers.some(length => length >= runLength)
+}
+
+/**
+ * True when `$…$` sits inside an underline emphasis span — `__Value is $x$__`,
+ * `___$x$___` — so its closing `$` is that span's closer, not a blank amount.
+ * A run of four or more underscores after the closer is always a fill-in
+ * blank (`US$________`), never emphasis, so it never qualifies.
  */
 function isBoldFormulaClose(text: string, openingIndex: number, closingIndex: number): boolean {
-  return (
-    text[openingIndex - 1] === '_' &&
-    text[openingIndex - 2] === '_' &&
-    text[closingIndex + 1] === '_' &&
-    text[closingIndex + 2] === '_' &&
-    text[closingIndex + 3] !== '_'
-  )
+  let runEnd = closingIndex + 1
+
+  while (text[runEnd] === '_') {
+    runEnd += 1
+  }
+
+  const runLength = runEnd - closingIndex - 1
+
+  if (runLength < 2 || runLength > 3) {
+    return false
+  }
+
+  return hasOpenEmphasisRun(text, openingIndex, runLength)
 }
 
 /**
@@ -1156,17 +1226,28 @@ function preservesNumericInlineMath(text: string, openingIndex: number, closingI
  */
 function escapeCurrencyDollarsPreservingMath(text: string): string {
   let out = ''
-  let copiedThrough = 0
+  let copiedFrom = 0
   // No closer at `cursor` means none after it either, so this forward scan
   // runs at most once per line.
   let noClosingFrom = Number.POSITIVE_INFINITY
+  // Bare dollars with no closer on the line. They only escape when a currency
+  // dollar after them is escaped: that backslash turns them into a closing
+  // delimiter that would typeset the prose between.
+  let pendingBareDollars: number[] = []
 
   const inCode = insideInlineCode(text)
 
+  const escapeDollarAt = (index: number) => {
+    out += `${text.slice(copiedFrom, index)}\\$`
+    copiedFrom = index + 1
+  }
+
   for (let cursor = 0; cursor < text.length; cursor += 1) {
     if (text[cursor] === '\n') {
-      // The closes-scan never crosses a line, so its miss cache is per line.
+      // Both caches are per line: the scan stops at `\n` and a bare dollar
+      // cannot pair across lines.
       noClosingFrom = Number.POSITIVE_INFINITY
+      pendingBareDollars = []
 
       continue
     }
@@ -1198,24 +1279,26 @@ function escapeCurrencyDollarsPreservingMath(text: string): string {
         continue
       }
 
-      // The line's only other `$` is a currency opener this pass will escape
-      // (`$HOME and R$ 1.000`, `$HOME and US$________`). A bare opener here
-      // would pair with that escaped dollar and typeset the prose between, so
-      // it escapes too.
-      if (closingIndex === -1 || !isCurrencyOpenerAt(text, closingIndex)) {
-        continue
-      }
-    } else if (closingIndex !== -1 && preservesNumericInlineMath(text, cursor, closingIndex)) {
+      pendingBareDollars.push(cursor)
+
+      continue
+    }
+
+    if (closingIndex !== -1 && preservesNumericInlineMath(text, cursor, closingIndex)) {
       cursor = closingIndex
 
       continue
     }
 
-    out += `${text.slice(copiedThrough, cursor)}\\$`
-    copiedThrough = cursor + 1
+    for (const bare of pendingBareDollars) {
+      escapeDollarAt(bare)
+    }
+
+    pendingBareDollars = []
+    escapeDollarAt(cursor)
   }
 
-  return out + text.slice(copiedThrough)
+  return out + text.slice(copiedFrom)
 }
 
 // East Asian script and punctuation ranges: CJK Symbols/Punctuation, Hiragana,

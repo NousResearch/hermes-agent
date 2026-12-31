@@ -7,6 +7,7 @@ Strict applies that rule to commands. It is off by default; ``terminal.env_passt
 
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -326,6 +327,35 @@ def test_a_sign_in_variable_listed_for_the_client_is_kept(home, monkeypatch):
     listed = {"terminal": {"client_env_passthrough": [name]}}
     with client_env_scope(collect_client_env({name: "/client.pem"}, listed), rules=client_env_rules(listed)):
         assert local._make_run_env({})[name] == "/client.pem"
+
+
+GIT = {"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "user.name", "GIT_CONFIG_VALUE_0": "x",
+       "GIT_CONFIG_KEY_1": "user.email", "GIT_CONFIG_VALUE_1": "x@y.example"}
+CERTS = {"GIT_SSL_CERT": "/c.pem", "GIT_SSL_KEY": "/k.pem", "GIT_PROXY_SSL_CERT": "/pc.pem", "GIT_PROXY_SSL_KEY": "/pk.pem"}
+
+
+@pytest.mark.parametrize("setting, kept", [
+    ("env_filter: default", {**GIT, **CERTS}),
+    ("env_filter: strict", {}),
+    ("env_filter: strict, env_passthrough: [GIT_CONFIG_KEY_0]", {}),
+    ("env_filter: strict, env_passthrough: [GIT_CONFIG_KEY_0, GIT_CONFIG_KEY_1, GIT_SSL_KEY]",
+     {**GIT, "GIT_SSL_CERT": "/c.pem", "GIT_SSL_KEY": "/k.pem"}),
+], ids=["default", "strict", "half-listed", "listed"])
+def test_git_variables_that_work_together_are_withheld_together(home, monkeypatch, setting, kept):
+    for name, value in {**GIT, **CERTS}.items():
+        monkeypatch.setenv(name, value)
+    _config(home, setting)
+    child = local._make_run_env({})
+    assert {name: child[name] for name in (*GIT, *CERTS) if name in child} == kept
+    git = subprocess.run(["git", "config", "--get", "user.name"], env=child, stdin=subprocess.DEVNULL,
+                         capture_output=True, text=True, timeout=30, check=False, cwd=home)
+    assert (git.returncode, git.stdout.strip()) == ((0, "x") if "GIT_CONFIG_COUNT" in kept else (1, "")), git.stderr
+
+
+def test_a_certificate_without_a_separate_key_is_kept(home, monkeypatch):
+    monkeypatch.setenv("GIT_SSL_CERT", "/c.pem")
+    _config(home, "env_filter: strict")
+    assert local._make_run_env({})["GIT_SSL_CERT"] == "/c.pem"
 
 
 def test_an_explicit_value_for_one_command_is_kept(home):

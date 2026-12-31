@@ -150,6 +150,10 @@ def _credential_like(env: Mapping[str, str]) -> set[str]:
             and not _is_terminal_first_party_env(name)}
 
 
+_GIT_CONFIG_RE = re.compile(r"GIT_CONFIG_(?:COUNT|(?:KEY|VALUE)_\d+)")
+_GIT_CERT_KEYS = {"GIT_SSL_CERT": "GIT_SSL_KEY", "GIT_PROXY_SSL_CERT": "GIT_PROXY_SSL_KEY"}
+
+
 def _withheld_sign_in() -> frozenset[str]:
     """The Entra ID sign-in, whether an environment holds it or not: a login profile may export it.
     ``<NAME>_<PROFILE>`` is the same credential as ``<NAME>``."""
@@ -167,7 +171,12 @@ def withheld_from_commands(env: Mapping[str, str], *, sign_in: bool = True) -> f
     names = _credential_like(env) if _strict_filter() else set()
     if sign_in:
         names |= _withheld_sign_in()
-    return frozenset(name.upper() for name in names if not is_env_passthrough(name))
+    withheld = {name.upper() for name in names if not is_env_passthrough(name)}
+    # Half of a set breaks git: every command fails on an incomplete GIT_CONFIG_* list, HTTPS on a certificate
+    # without its key.
+    if any(_GIT_CONFIG_RE.fullmatch(name) for name in withheld):
+        withheld |= {name.upper() for name in env if _GIT_CONFIG_RE.fullmatch(name.upper())}
+    return frozenset(withheld | {cert for cert, key in _GIT_CERT_KEYS.items() if key in withheld})
 
 
 def drop_withheld_from_commands(env: dict[str, str], *, sign_in: bool = True) -> dict[str, str]:

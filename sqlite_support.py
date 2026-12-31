@@ -875,18 +875,35 @@ def initialize_if_outdated(conn: sqlite3.Connection, *, version: int,
                            migrate: Callable[[sqlite3.Connection], None]) -> bool:
     """Run ``migrate`` only when the on-disk schema is behind ``version``; True when it ran.
 
-    A per-connection DDL sequence takes the schema write lock several times and, under normal
-    multi-job concurrency, spends the connection's whole busy budget on work that adds nothing:
-    cron/executions.db acquired it nine times per execution and lost 7.1% of the day's runs to
-    ``database is locked`` (#155907). ``user_version`` is a cheap read that needs no write lock,
-    and it also re-runs the migration for a database restored from an older backup — which a
-    "first connection only" flag in this process would not.
+    ``user_version`` is a cheap read that needs no write lock, and it also re-runs the migration
+    for a database restored from an older backup — which a "first connection only" flag in this
+    process would not. The stale path is serialized: after the fast read says the file is behind,
+    the connection takes the write lock (``BEGIN IMMEDIATE``) and reads the version again, so two
+    first openers cannot both run the DDL.
+
+    What #155907 measured is the cost of the repeated schema statements, not the failure rate:
+    replaying the per-connection DDL sequence before an UPDATE took 3.24 s against 2.66 s for the
+    UPDATE alone (15 workers, one copy of the file), and all 15 completed in both runs. Slow
+    storage commits were identified there as another cause of ``database is locked`` on this
+    file. So the guarantee this gate is responsible for is that it removes the repeated schema
+    statements (nine schema-lock acquisitions per connection on cron/executions.db); it makes no
+    claim about the reported 7.1% of failed runs.
     """
     if get_user_version(conn) >= version:
         return False
-    migrate(conn)
-    set_user_version(conn, version)
-    return True
+    if conn.in_transaction:
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if get_user_version(conn) >= version:
+            conn.commit()
+            return False
+        migrate(conn)
+        set_user_version(conn, version)
+        return True
+    except BaseException:
+        conn.rollback()
+        raise
 
 
 def _column_names(conn: sqlite3.Connection, table: str) -> list[str]:

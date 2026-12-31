@@ -146,8 +146,13 @@ def _widen_status_check(conn: sqlite3.Connection) -> None:
 
     if "'missed'" in (current_sql() or "'missed'"):
         return
-    conn.commit()
-    conn.execute("BEGIN IMMEDIATE")
+    # A caller that already holds the write lock (initialize_if_outdated runs the migration inside
+    # BEGIN IMMEDIATE) keeps its transaction: committing here would release the lock mid-migration
+    # and leave the rest of the DDL outside any transaction.
+    own_txn = not conn.in_transaction
+    if own_txn:
+        conn.commit()
+        conn.execute("BEGIN IMMEDIATE")
     try:
         old_sql = current_sql() or "'missed'"
         if "'missed'" not in old_sql:
@@ -157,9 +162,11 @@ def _widen_status_check(conn: sqlite3.Connection) -> None:
             conn.execute(
                 f"INSERT INTO executions ({columns}) SELECT {columns} FROM executions_pre_widen")
             conn.execute("DROP TABLE executions_pre_widen")
-        conn.commit()
+        if own_txn:
+            conn.commit()
     except BaseException:
-        conn.rollback()
+        if own_txn:
+            conn.rollback()
         raise
 
 

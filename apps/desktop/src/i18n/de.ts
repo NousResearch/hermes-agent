@@ -5945,7 +5945,8 @@ export const deOverrides = {
         session_search: { done: 'Frühere Chats durchsucht', pending: 'Durchsucht frühere Chats' },
         skill_manage: { done: 'Skill aktualisiert', pending: 'Aktualisiert einen Skill' },
         skill_view: { done: 'Skill geladen', pending: 'Lädt einen Skill' },
-        skills_list: { done: 'Skills geprüft', pending: 'Prüft Skills' }
+        skills_list: { done: 'Skills geprüft', pending: 'Prüft Skills' },
+        text_to_speech: { done: 'Sprache erzeugt', pending: 'Erzeugt Sprache' }
       },
       actions: {
         read: 'Lesen',

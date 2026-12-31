@@ -651,6 +651,8 @@
     "assistant.tool.nativeTitles.skill_view.pending",
     "assistant.tool.nativeTitles.skills_list.done",
     "assistant.tool.nativeTitles.skills_list.pending",
+    "assistant.tool.nativeTitles.text_to_speech.done",
+    "assistant.tool.nativeTitles.text_to_speech.pending",
     "assistant.tool.noOutput",
     "assistant.tool.notRecordedCalls",
     "assistant.tool.outputAlt",

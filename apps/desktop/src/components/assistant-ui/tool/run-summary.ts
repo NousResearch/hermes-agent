@@ -95,7 +95,7 @@ const TOOL_CATEGORY: Record<string, RunCategory> = {
   list_files: 'explore',
   read_file: 'explore',
   search_files: 'explore',
-  session_search_recall: 'search',
+  session_search: 'search',
   terminal: 'run',
   vision_analyze: 'analyze',
   web_extract: 'read',

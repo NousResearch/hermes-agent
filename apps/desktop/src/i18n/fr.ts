@@ -5952,7 +5952,8 @@ export const frOverrides = {
         session_search: { done: 'Anciennes discussions parcourues', pending: 'Recherche dans les discussions' },
         skill_manage: { done: 'Compétence mise à jour', pending: 'Mise à jour d’une compétence' },
         skill_view: { done: 'Compétence chargée', pending: 'Chargement d’une compétence' },
-        skills_list: { done: 'Compétences vérifiées', pending: 'Vérification des compétences' }
+        skills_list: { done: 'Compétences vérifiées', pending: 'Vérification des compétences' },
+        text_to_speech: { done: 'Audio vocal généré', pending: 'Génération de l’audio vocal' }
       },
       actions: {
         read: 'Lu',

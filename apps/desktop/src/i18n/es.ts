@@ -5928,7 +5928,8 @@ export const esOverrides = {
         session_search: { done: 'Buscó en chats anteriores', pending: 'Buscando en chats anteriores' },
         skill_manage: { done: 'Actualizó una skill', pending: 'Actualizando una skill' },
         skill_view: { done: 'Cargó una skill', pending: 'Cargando una skill' },
-        skills_list: { done: 'Revisó skills', pending: 'Revisando skills' }
+        skills_list: { done: 'Revisó skills', pending: 'Revisando skills' },
+        text_to_speech: { done: 'Audio de voz generado', pending: 'Generando audio de voz' }
       },
       actions: {
         read: 'Leyó',

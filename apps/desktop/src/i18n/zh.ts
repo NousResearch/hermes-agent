@@ -5219,7 +5219,8 @@ export const zhOverrides = {
         session_search: { done: '已搜索历史对话', pending: '正在搜索历史对话' },
         skill_manage: { done: '已更新技能', pending: '正在更新技能' },
         skill_view: { done: '已加载技能', pending: '正在加载技能' },
-        skills_list: { done: '已查看技能', pending: '正在查看技能' }
+        skills_list: { done: '已查看技能', pending: '正在查看技能' },
+        text_to_speech: { done: '已生成语音', pending: '正在生成语音' }
       },
       actions: {
         read: '已读取',

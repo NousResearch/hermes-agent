@@ -4267,7 +4267,8 @@ export const jaOverrides = {
         session_search: { done: '過去のチャットを検索', pending: '過去のチャットを検索中' },
         skill_manage: { done: 'スキルを更新', pending: 'スキルを更新中' },
         skill_view: { done: 'スキルを読み込み', pending: 'スキルを読み込み中' },
-        skills_list: { done: 'スキル一覧を確認', pending: 'スキル一覧を確認中' }
+        skills_list: { done: 'スキル一覧を確認', pending: 'スキル一覧を確認中' },
+        text_to_speech: { done: '音声を生成', pending: '音声を生成中' }
       },
       actions: {
         read: '読み取り完了',

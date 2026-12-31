@@ -255,6 +255,14 @@ const TOOL_ALIASES: Readonly<Record<string, string>> = { cronjob_manage: 'cronjo
 
 const canonicalTool = (name: string) => TOOL_ALIASES[name] ?? name
 
+/** The tool that titles a row. A call through the `tool_call` bridge is stored with the gateway's label,
+ *  which only exists in the present tense, so a tool this app has titles for wears those, as it did live. */
+function titledTool(part: ToolPart): string {
+  const called = canonicalTool(rowToolName(part))
+
+  return isToolTitleKey(called) || hermesNativeToolLabels(called) ? called : canonicalTool(part.toolName)
+}
+
 const INLINE_CODE_SPLIT_RE = /(`[^`\n]+`)/g
 const CITATION_MARKER_RE = /(?<=[\p{L}\p{N})\].,!?:;"'”’])\[(?:\d+(?:\s*,\s*\d+)*)\](?!\()/gu
 const BACKTICK_NOISE_RE = /`{3,}/g
@@ -292,7 +300,8 @@ function toolMeta(name: string): ToolMeta {
   if (hermesLabels) {
     return {
       done: hermesLabels.done,
-      failed: titleForTool(name),
+      // A search that failed was still a search; a write that failed must not read as done.
+      failed: name === 'session_search' ? hermesLabels.done : titleForTool(name),
       icon: 'tools',
       pending: hermesLabels.pending,
       pendingAction: translateNow('assistant.tool.actions.running'),
@@ -414,7 +423,7 @@ const DEFAULT_COUNT_NOUN_BY_TOOL: Record<string, string> = {
   browser_snapshot: 'item',
   list_files: 'file',
   search_files: 'result',
-  session_search_recall: 'result',
+  session_search: 'result',
   todo: 'todo',
   todo_list: 'todo',
   web_search: 'result'
@@ -576,7 +585,7 @@ function toolResultCount(
     return null
   }
 
-  const fallbackNounByTool = fallbackCountNoun(part.toolName)
+  const fallbackNounByTool = fallbackCountNoun(titledTool(part))
 
   if (part.toolName === 'web_search') {
     const hits = collectResultItems(part.result)
@@ -1692,14 +1701,15 @@ export function buildToolView(call: ToolPart, inlineDiff: string): ToolView {
   const part = withRefusalFields(call)
   const argsRecord = parseMaybeObject(part.args)
   const resultRecord = toolResultRecord(part)
-  const meta = toolMeta(canonicalTool(part.toolName))
+  const titled = titledTool(part)
+  const meta = toolMeta(titled)
   const status = toolStatus(part, resultRecord)
   // Skip residual error-heuristic text once status is success (stale isError
   // envelope over a landed memory write would otherwise foul the subtitle).
   const error = status === 'success' ? '' : toolErrorText(part, resultRecord)
-  const baseTitle = resolveBaseToolTitle(part, meta, status)
+  const baseTitle = resolveBaseToolTitle({ ...part, toolName: titled }, meta, status)
   const titleParts = dynamicTitle(
-    part,
+    { ...part, toolName: titled },
     argsRecord,
     resultRecord,
     titlePartsFromAction(baseTitle, part.result === undefined ? meta.pendingAction : undefined)

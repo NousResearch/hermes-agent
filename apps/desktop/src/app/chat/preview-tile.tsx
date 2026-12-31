@@ -42,12 +42,7 @@ import { ToolIcon } from '@/components/ui/tool-icon'
 import { translateNow, useI18n } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
 import { useStoreSelector } from '@/lib/use-session-slice'
-import {
-  $browserPageIcons,
-  $browserPages,
-  type BrowserPage,
-  forgetBrowserPage
-} from '@/store/browser-pages'
+import { $browserPageIcons, $browserPages, type BrowserPage, forgetBrowserPage } from '@/store/browser-pages'
 import { $rightRailActiveTabId, type RightRailTabId, selectRightRailTab } from '@/store/layout'
 import { openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import {
@@ -438,17 +433,20 @@ export function watchPreviewTiles(): void {
 
       // One open for opener tracking: fronting the Overview on the way must not
       // make it the preview's opener (closing the preview returns to its opener).
-      holdTabOpeners(() => {
-        openOverviewPane()
-        revealTreePane(OVERVIEW_PANE_ID)
-        prepareDeveloperToolPanel(paneId)
+      holdTabOpeners(
+        () => {
+          openOverviewPane()
+          revealTreePane(OVERVIEW_PANE_ID)
+          prepareDeveloperToolPanel(paneId)
 
-        if (chatPane && chatPane !== paneId) {
-          revealTreePane(chatPane)
-        }
+          if (chatPane && chatPane !== paneId) {
+            revealTreePane(chatPane)
+          }
 
-        revealTreePane(paneId)
-      }, () => $layoutTree.get())
+          revealTreePane(paneId)
+        },
+        () => $layoutTree.get()
+      )
 
       return
     }

@@ -55,7 +55,9 @@ const OTHER_WORDS: ReadonlyArray<ReadonlySet<string>> = [
   ),
   wordSet('nie jest się w z na do i co jak kiedy gdzie kto mi mój moje czy dla to tym jutro wczoraj dzisiaj proszę'),
   wordSet('bir ve için bana ne kim nasıl nerede kadar bu şu mı mi mu dün bugün yarın var yok lütfen'),
-  wordSet('el la els les l un una de del d i a al en per amb que què quina quin on és hi ha si us plau reserva dos aquest aquesta demà avui envia apaga obre'),
+  wordSet(
+    'el la els les l un una de del d i a al en per amb que què quina quin on és hi ha si us plau reserva dos aquest aquesta demà avui envia apaga obre'
+  ),
   wordSet('un o la lui cu din de pe și în este ce cine unde când mesaj mâine pentru nu mi te rog')
 ]
 

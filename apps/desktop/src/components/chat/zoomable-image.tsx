@@ -152,8 +152,7 @@ export function ZoomableImage({
   // of an image with the same source does not draw a second viewer (#175935).
   const [owner] = useState(() => `lightbox-${++lightboxOwnerSequence}`)
   const lightbox = useStore($transcriptLightbox)
-  const lightboxOpen =
-    lightbox !== null && !lightbox.hosted && lightbox.src === fullSrc && lightbox.owner === owner
+  const lightboxOpen = lightbox !== null && !lightbox.hosted && lightbox.src === fullSrc && lightbox.owner === owner
   const host = useContext(LightboxHostContext)
   const canOpen = Boolean(src)
   const anchorRef = useRef<HTMLSpanElement>(null)
@@ -226,9 +225,7 @@ export function ZoomableImage({
           filePath={filePath}
           gallery={gallery}
           onClick={download}
-          onOpenChange={open =>
-            open ? openImage() : closeTranscriptLightbox(fullSrc, owner)
-          }
+          onOpenChange={open => (open ? openImage() : closeTranscriptLightbox(fullSrc, owner))}
           open={lightboxOpen}
           // Closing returns to this image's own thumbnail, also when the
           // viewer was opened on another one and stepped here. A step away

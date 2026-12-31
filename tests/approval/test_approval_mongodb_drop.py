@@ -1,0 +1,51 @@
+"""MongoDB drops ask like SQL DROP does, and a prompt for an inline script names the drop. Regression for #66032."""
+
+import time
+
+import pytest
+
+from approval.detection.mongodb import MONGODB_DROP_DESCRIPTION
+from approval.gate import check_all_command_guards, detect_dangerous_command
+
+
+@pytest.mark.parametrize("command", [
+    "mongosh shop --eval 'db.dropDatabase()'",
+    "mongosh shop --eval 'db.users.drop()'",
+    "mongosh shop --eval 'db.users.drop({ writeConcern: { w: 1 } })'",
+    "mongosh shop --eval 'db.users.deleteMany( { } )'",
+    "mongosh shop --eval 'db.users.deleteMany({}, {w: 1})'",
+    "mongo shop --eval 'db.users.remove({})'",
+    "echo 'db.dropDatabase()' | mongosh shop",
+    "mongosh shop <<'EOF'\ndb.users.drop()\nEOF",
+    "python3 -c \"from pymongo import MongoClient; c = MongoClient()['a']['b']; "
+    "print(c.estimated_document_count()); c.drop()\"",
+    "python3 -c \"import pymongo; pymongo.MongoClient().drop_database('shop')\"",
+    "python3 -c \"import pymongo; pymongo.MongoClient().shop.drop_collection('users')\"",
+    "python3 <<'EOF'\nfrom pymongo import MongoClient\nMongoClient().shop.users.delete_many({})\nEOF",
+])
+def test_the_prompt_names_the_mongodb_drop(command):
+    assert detect_dangerous_command(command) == (True, MONGODB_DROP_DESCRIPTION, MONGODB_DROP_DESCRIPTION)
+
+
+@pytest.mark.parametrize("command", [
+    "mongosh shop --eval 'db.users.countDocuments()'",
+    "mongosh shop --eval 'db.users.deleteMany({status: \"old\"})'",
+    "mongosh shop --eval 'db.users.dropIndex(\"a_1\")'",
+    "mongodump --db shop",
+    "cat frame.drop() notes.txt",
+    "grep -rn 'df.drop()' src",
+])
+def test_reads_targeted_deletes_and_other_drop_methods_stay_quiet(command):
+    assert detect_dangerous_command(command) == (False, None, None)
+
+
+def test_a_single_query_run_refuses_the_drop(monkeypatch):
+    monkeypatch.setenv("HERMES_SINGLE_QUERY_SESSION", "1")
+    verdict = check_all_command_guards("mongosh shop --eval 'db.dropDatabase()'", "local")
+    assert verdict["approved"] is False and MONGODB_DROP_DESCRIPTION in verdict["message"]
+
+
+def test_repeated_words_are_scanned_in_linear_time():
+    start = time.process_time()
+    detect_dangerous_command("echo " + "mongo .drop({ ; " * 3000)
+    assert time.process_time() - start < 20

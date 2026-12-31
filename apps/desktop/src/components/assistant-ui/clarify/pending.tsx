@@ -363,6 +363,7 @@ export function ClarifyToolPending({
             disabled={disabled}
             key={question.qid}
             onActivate={() => keys.focusQuestion(index)}
+            onChoiceFocus={choiceIndex => keys.focusRow(index, choiceIndex)}
             onDraft={value => draftFor(question, value)}
             onOtherFocus={() => {
               keys.onOtherFocus(index)

@@ -7,6 +7,15 @@ interface ArrowMove {
 
 const INTERACTIVE = 'a[href], button, input, select, textarea, [role="button"]'
 
+/** The choice button of this card that has keyboard focus, if any. */
+export function focusedChoice(form: HTMLFormElement | null): HTMLElement | null {
+  const focused = form?.ownerDocument.activeElement
+
+  return focused instanceof HTMLElement && form?.contains(focused) && focused.matches('button[data-choice]')
+    ? focused
+    : null
+}
+
 function focusOwnsKeys(focused: HTMLElement | null): boolean {
   return Boolean(
     focused && (focused.isContentEditable || (focused.matches(INTERACTIVE) && !focused.matches('button[data-choice]')))

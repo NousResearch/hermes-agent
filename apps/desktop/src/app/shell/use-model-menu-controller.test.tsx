@@ -6,6 +6,7 @@ import { expect, it, vi } from 'vitest'
 import { clearReconciledPickRoute, modelPickKey, noteReconciledPickRoute } from '@/app/session/hooks/model-pick-ledger'
 import type { HermesGateway } from '@/hermes'
 import { $daybreakByProfile, daybreakKey } from '@/store/daybreak'
+import { getModelPreset, setModelPreset } from '@/store/model-presets'
 import { $notifications } from '@/store/notifications'
 import { $activeSessionId, $currentModel, $currentProvider } from '@/store/session'
 
@@ -89,6 +90,39 @@ it.each([false, true])('applies family options to a large-context pick (reconcil
     clearReconciledPickRoute(key)
     client.clear()
   }
+})
+
+// #173965: the `-fast` id carries the speed, so the chat's own tier goes back to normal without forgetting Fast.
+it('picking a remembered `-fast` sibling keeps the choice for the next pick', async () => {
+  const row = { model: 'deepseek-v4.1-flash', provider: 'opencode-go' }
+  $activeSessionId.set('fast-sibling')
+  $currentModel.set(`${row.model}-fast`)
+  $currentProvider.set(row.provider)
+  setModelPreset(row.provider, row.model, { fast: true })
+
+  const requestGateway = vi.fn(async () => ({ providers: [] }))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const { result } = renderHook(
+    () => useModelMenuController({ onSelectModel: vi.fn(), requestGateway: requestGateway as never }),
+    { wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider> }
+  )
+
+  act(() =>
+    result.current.controller.applyPreset({ effort: 'high', fast: false, serviceTier: 'normal' }, row, undefined, {
+      inheritEffort: false,
+      inheritSpeed: false,
+      speedInModelId: true
+    })
+  )
+
+  await waitFor(() =>
+    expect(requestGateway).toHaveBeenCalledWith('config.set', {
+      key: 'fast',
+      session_id: 'fast-sibling',
+      value: 'normal'
+    })
+  )
+  expect(getModelPreset(row.provider, row.model)).toMatchObject({ effort: 'high', fast: true })
 })
 
 it('a queued Daybreak flip goes to the connection that was clicked, not the one focused later', async () => {

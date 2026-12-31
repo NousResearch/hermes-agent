@@ -208,8 +208,10 @@ export interface ModelMenuController {
     preset: { effort?: string; fast?: boolean; serviceTier?: string },
     row: { model: string; provider: string },
     pickToken?: number,
-    /** The effort or speed is a default, not one remembered for this model. */
-    options?: { inheritEffort: boolean; inheritSpeed: boolean }
+    /** `inherit…`: the effort or speed is a default, not one remembered for this model.
+     *  `speedInModelId`: a `…-fast` id carries the speed, so the tier here says nothing about the
+     *  remembered Fast choice and must not replace it. */
+    options?: { inheritEffort: boolean; inheritSpeed: boolean; speedInModelId?: boolean }
   ) => void
   /** Allocate an ownership token for a model pick so its trailing applyPreset
    *  can verify no newer pick started on the same surface while it was in flight. */
@@ -1294,8 +1296,12 @@ function ModelFamilyRow({
           isActive={isCurrent}
           model={family.id}
           onSelectModel={nextModel => controller.select(nextModel, provider.slug)}
-          onSetOptions={patch =>
-            controller.setOptions(patch, { isActive: isCurrent, model: family.id, provider: provider.slug })
+          onSetOptions={(patch, rememberOnly) =>
+            controller.setOptions(patch, {
+              isActive: isCurrent && !rememberOnly,
+              model: family.id,
+              provider: provider.slug
+            })
           }
           persistentSupported={persistentReasoningOffered(provider.capabilities, activeId || family.id)}
           profileEffort={defaultEffort}

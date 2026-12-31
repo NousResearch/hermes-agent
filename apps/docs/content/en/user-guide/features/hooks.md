@@ -849,7 +849,7 @@ def my_callback(session_id: str, user_message: str, assistant_response: str,
 | `skill_nudge_interval` | `int` | `skills.creation_nudge_interval` (0 = off) |
 | `memory_nudge_interval` | `int` | `memory.nudge_interval` (0 = off) |
 
-Hermes forks its review when `background_review_enabled and (skill_review_due or memory_review_due)`. The mapping is shared by every callback and cannot be modified.
+Hermes starts its review when `background_review_enabled and (skill_review_due or memory_review_due)`. In a short chat a small model call may then still find [nothing to keep](./skills.md#when-the-background-review-runs) and skip it. The mapping is shared by every callback and cannot be modified.
 
 ```python
 def on_post_llm_call(review_signals=None, side_question_token=None, **kwargs):
@@ -1246,7 +1246,7 @@ def my_callback(session_id: str, kind: str, reason: str, **kwargs):
 
 ### `pre_background_review`
 
-Fires once per **automatic** background review (the memory/skill nudges after a turn), after the review fork is built and before it sends any request. It never fires for `/refine`, which the user asked for. Use it to keep skill edits away from models you do not trust to write skills.
+Fires once per **automatic** background review (the memory/skill nudges after a turn), after the review fork is built and before it sends any request. It does not fire when the [question about your messages](./skills.md#when-the-background-review-runs) in a short chat has already skipped the review; that question is asked before the fork is built. It never fires for `/refine`, which the user asked for. Use it to keep skill edits away from models you do not trust to write skills.
 
 **Callback signature:**
 

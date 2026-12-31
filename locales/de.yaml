@@ -125,6 +125,7 @@ gateway:
     always_plural: "✅ Befehle genehmigt (Muster dauerhaft genehmigt) ({count} Befehle). Der Agent wird fortgesetzt..."
   background:
     usage: "Verwendung: /bg <prompt>\nBeispiel: /bg Fasse die Top-HN-Storys von heute zusammen\n\nFührt den Prompt in einer separaten Sitzung aus. Sie können weiter chatten — das Ergebnis erscheint hier, wenn es fertig ist."
+    voice_prompt: "🎙️ Sprachnachricht"
     started: "🔄 Hintergrund-Aufgabe gestartet: \"{preview}\"\nAufgaben-ID: {task_id}\nSie können weiter chatten — die Ergebnisse erscheinen hier, wenn sie fertig sind."
     task_finished: "✅ Hintergrund-Aufgabe abgeschlossen"
     task_failed: "❌ Hintergrund-Aufgabe fehlgeschlagen"

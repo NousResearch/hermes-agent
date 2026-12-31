@@ -125,6 +125,7 @@ gateway:
     always_plural: "✅ Comandi approvati (modello approvato in modo permanente) ({count} comandi). L'agente sta riprendendo..."
   background:
     usage: "Uso: /bg <prompt>\nEsempio: /bg Riassumi le principali notizie di HN di oggi\n\nEsegue il prompt in una sessione separata. Puoi continuare a chattare — il risultato apparirà qui al termine."
+    voice_prompt: "🎙️ messaggio vocale"
     started: "🔄 Attività in background avviata: \"{preview}\"\nID attività: {task_id}\nPuoi continuare a chattare — i risultati appariranno al termine."
     task_finished: "✅ Attività in background terminata"
     task_failed: "❌ Attività in background non riuscita"

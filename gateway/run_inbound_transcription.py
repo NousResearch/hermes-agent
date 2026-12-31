@@ -210,11 +210,12 @@ class GatewayInboundTranscriptionMixin:
 
     async def _enrich_inbound_voice(
         self, event, source, message_text: str, audio_paths: list[str]
-    ) -> str:
+    ) -> tuple[str, list[str]]:
+        """Transcribe the message's voice clips and echo them once → ``(enriched_text, transcripts)``."""
         handed = await asyncio.to_thread(take_handed_off_clips, event, audio_paths)  # paid when it arrived busy
         shown = {path for path, (_transcript, was_shown) in handed.items() if was_shown}
         clips: dict = {path: (transcript, transcript_note(transcript, path)) for path, (transcript, _s) in handed.items()}
-        message_text, _ = await self._enrich_message_with_transcription(message_text, audio_paths, clips)
+        message_text, transcripts = await self._enrich_message_with_transcription(message_text, audio_paths, clips)
         # ``clips`` holds each clip once, in order (enrichment dedupes repeated paths and bytes).
         _successful_transcripts = [transcript for path, (transcript, _note) in clips.items()
                                    if transcript is not None and path not in shown]
@@ -226,7 +227,7 @@ class GatewayInboundTranscriptionMixin:
             if _echo_adapter:
                 _echo_meta = self._thread_metadata_for_source(source, self._reply_anchor_for_event(event))
                 await self._echo_stt_transcripts(_echo_adapter, source, _successful_transcripts, metadata=_echo_meta)
-        return message_text
+        return message_text, transcripts
 
     def _busy_interrupt_text(self, event) -> Optional[str]:
         """What ``agent.interrupt()`` carries for a busy follow-up: its caption, else the media

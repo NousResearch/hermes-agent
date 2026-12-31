@@ -130,6 +130,7 @@ gateway:
     always_plural: "✅ Commandes approuvées (modèle approuvé de manière permanente) ({count} commandes). L'agent reprend..."
   background:
     usage: "Usage : /bg <prompt>\nExemple : /bg Résume les meilleures histoires HN d'aujourd'hui\n\nExécute le prompt dans une session séparée. Vous pouvez continuer à discuter — le résultat apparaîtra ici une fois terminé."
+    voice_prompt: "🎙️ message vocal"
     started: "🔄 Tâche d'arrière-plan démarrée : « {preview} »\nID de tâche : {task_id}\nVous pouvez continuer à discuter — les résultats apparaîtront ici une fois terminés."
     task_finished: "✅ Tâche d'arrière-plan terminée"
     task_failed: "❌ Échec de la tâche d'arrière-plan"

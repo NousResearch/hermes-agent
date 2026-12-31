@@ -48,6 +48,8 @@ interface LayoutTreeRootProps {
 
 export function LayoutTreeRoot({ children, titlebar = false, view = $layoutTree }: LayoutTreeRootProps) {
   const tree = useStore(view)
+  const root = useRef<HTMLDivElement>(null)
+  const notify = useRightPaneGrowth(root)
 
   useLayoutEditHotkey(true)
   useTabKeyHints()
@@ -57,8 +59,6 @@ export function LayoutTreeRoot({ children, titlebar = false, view = $layoutTree 
   // Publish --workspace-left/right so chrome (titlebar title) aligns to the
   // main pane's geometry in plain CSS.
   useEffect(publishWorkspaceGeometry, [])
-  const root = useRef<HTMLDivElement>(null)
-  const notify = useRightPaneGrowth(root)
 
   return (
     <div className="portal-layout-tree relative flex min-h-0 min-w-0 flex-1" data-slot="layout-tree" ref={root}>

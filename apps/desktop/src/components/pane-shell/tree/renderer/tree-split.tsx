@@ -905,23 +905,7 @@ export function TreeSplit({
 
   const notify = useContext(RightPaneChanged)
   const visibleRow = notify && horizontal && parentSplitVisible
-  const chatIndex = visibleRow ? node.children.findIndex(child => allPaneIds(child).includes('workspace')) : -1
-  const columns = visibleRow && chatIndex < 0 ? tracks.map(windowColumn) : []
-  const rightPanes =
-    chatIndex < 0
-      ? []
-      : tracks.map(({ child, collapsed, minimized, track }, i) => {
-          if (i <= chatIndex || collapsed || (!minimized && !track)) {
-            return null
-          }
-
-          const placements = allPaneIds(child).map(id => paneChrome(paneFor(id)).placement)
-          if (placements.includes('left') || !placements.includes('right')) {
-            return null
-          }
-
-          return `${child.id}:${rightTrackLayout(child, trackCtx)}`
-        })
+  const { chatIndex, columns, rightPanes } = windowColumns(visibleRow ? tracks : [], trackCtx)
   const rightPaneLayout = rightPanes.join('|')
 
   useLayoutEffect(() => {
@@ -1074,7 +1058,31 @@ function useLeadingShare(
   return share
 }
 
-function windowColumn({ child, collapsed, minimized, track }: TrackBox & { child: LayoutNode }) {
+type WindowTrack = Pick<TrackBox, 'collapsed' | 'minimized' | 'track'> & { child: LayoutNode }
+
+function windowColumns(tracks: WindowTrack[], ctx: TrackContext) {
+  const chatIndex = tracks.findIndex(({ child }) => allPaneIds(child).includes('workspace'))
+  if (chatIndex < 0) {
+    return { chatIndex, columns: tracks.map(windowColumn), rightPanes: [] }
+  }
+
+  const rightPanes = tracks.map(({ child, collapsed, minimized, track }, i) => {
+    if (i <= chatIndex || collapsed || (!minimized && !track)) {
+      return null
+    }
+
+    const placements = allPaneIds(child).map(id => paneChrome(ctx.paneFor(id)).placement)
+    if (placements.includes('left') || !placements.includes('right')) {
+      return null
+    }
+
+    return `${child.id}:${rightTrackLayout(child, ctx)}`
+  })
+
+  return { chatIndex, columns: [], rightPanes }
+}
+
+function windowColumn({ child, collapsed, minimized, track }: WindowTrack) {
   if (collapsed || child.type !== 'group' || (!minimized && !track)) {
     return undefined
   }

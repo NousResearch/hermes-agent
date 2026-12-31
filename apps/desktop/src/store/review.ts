@@ -47,7 +47,7 @@ export type { ReviewScopeSource, ReviewTurnFile, ReviewTurnOpenOptions } from '.
 // back read-only to the turn's captured inline tool diffs.
 //
 // Diff scope is selectable: 'uncommitted' (the review-before-commit default),
-// 'branch' (committed work vs the trunk merge-base), and 'lastTurn' (everything
+// 'branch' (committed work vs the merge-base with its PR's base branch, else the trunk), and 'lastTurn' (everything
 // since the current turn began, driven by $reviewTurnBase or turn fallback).
 // Mutations and the commit/PR ship bar are uncommitted-only.
 
@@ -310,6 +310,8 @@ let reviewRefreshSeq = 0
 let reviewOpenSeq = 0
 let reviewRefreshTimer: ReturnType<typeof setTimeout> | null = null
 let reviewSelectionSeq = 0
+// The commit the listed changes were compared with (null for uncommitted).
+let listedBase: null | string = null
 let shipInfoSeq = 0
 let shipInfoLastCheckedAt = 0
 let suppressScopeMove = false
@@ -362,6 +364,10 @@ function reviewCtx(): { cwd: string; review: ReviewBridge } | null {
 
 function reviewReadParams(scopeOverride?: HermesReviewScope): { scope: HermesReviewScope; baseRef: null | string } {
   const scope = scopeOverride ?? $reviewScope.get()
+
+  if (scope === 'branch') {
+    return { scope, baseRef: $reviewShipInfo.get().pr?.compare ?? null }
+  }
 
   if (scope !== 'lastTurn') {
     return { scope, baseRef: null }
@@ -514,6 +520,7 @@ function handleMissingReviewCtx(): void {
 
 // The list and its counts always come from the same read, whichever path opened the pane.
 function setListedChanges(result: HermesReviewList): void {
+  listedBase = result.base
   $reviewTotal.set(result.total ?? result.files.length)
   $reviewNewFolders.set(result.newFolders ?? result.files.filter(file => file.path.endsWith('/')).length)
   $reviewFiles.set(result.files)
@@ -544,9 +551,18 @@ function applyRefreshedFiles(
   // A captured diff dropped here (even one the user picked mid-read) must be
   // replaced by the live diff, not left as "No diff".
   const dropped = leaveFallbackMode()
+  const rebased = result.base !== listedBase
 
   setListedChanges(result)
-  reconcileSelection(files, ownsSelection || dropped ? reviewSelectionSeq : selectionSeq)
+
+  // The list is now compared with another commit (branch switched, base fetched, pull request read): so is the open diff.
+  const open = rebased ? files.find(file => file.path === $reviewSelectedPath.get()) : undefined
+
+  if (open) {
+    void selectReviewFile(open)
+  } else {
+    reconcileSelection(files, ownsSelection || dropped ? reviewSelectionSeq : selectionSeq)
+  }
 }
 
 export async function refreshReview(): Promise<boolean> {
@@ -749,18 +765,27 @@ export async function refreshShipInfo(): Promise<void> {
     return
   }
 
-  try {
-    const info = await ctx.review.shipInfo(ctx.cwd)
+  const info = await ctx.review.shipInfo(ctx.cwd).catch(() => ({ ghReady: false, pr: null }))
 
-    if (seq === shipInfoSeq && repoCwd() === ctx.cwd) {
-      $reviewShipInfo.set(info)
-      shipInfoLastCheckedAt = Date.now()
-    }
-  } catch {
-    if (seq === shipInfoSeq) {
-      $reviewShipInfo.set({ ghReady: false, pr: null })
-      shipInfoLastCheckedAt = Date.now()
-    }
+  if (seq === shipInfoSeq && repoCwd() === ctx.cwd) {
+    const compared = $reviewShipInfo.get().pr?.compare
+
+    $reviewShipInfo.set(info)
+    shipInfoLastCheckedAt = Date.now()
+    relistIfRebased(compared)
+  }
+}
+
+/** The pull request's base arrives after the list is on screen: read the Branch list again when it changed. */
+function relistIfRebased(compared: string | undefined): void {
+  if (
+    $reviewShipInfo.get().pr?.compare !== compared &&
+    $reviewScope.get() === 'branch' &&
+    shouldAutoRefreshOpenPane() &&
+    // A card open still reading does this itself when it is done.
+    pendingTurnOpenSeq !== reviewOpenSeq
+  ) {
+    void refreshReview()
   }
 }
 
@@ -987,7 +1012,7 @@ async function listScopeFiles(
   candidate: ScopeCandidate
 ): Promise<HermesReviewList | null> {
   try {
-    return await review.list(cwd, candidate.scope, candidate.baseRef)
+    return await review.list(cwd, candidate.scope, candidate.baseRef ?? reviewReadParams(candidate.scope).baseRef)
   } catch {
     return null
   }
@@ -1180,6 +1205,7 @@ let pendingTurnOpenSeq: null | number = null
 let pendingTurnOpenOwner: 'primary' | 'tile' = 'primary'
 
 async function trackTurnRead(openSeq: number, owner: 'primary' | 'tile', read: () => Promise<unknown>): Promise<void> {
+  const compared = $reviewShipInfo.get().pr?.compare
   pendingTurnOpenSeq = openSeq
   pendingTurnOpenOwner = owner
 
@@ -1188,6 +1214,7 @@ async function trackTurnRead(openSeq: number, owner: 'primary' | 'tile', read: (
   } finally {
     if (pendingTurnOpenSeq === openSeq) {
       pendingTurnOpenSeq = null
+      relistIfRebased(compared)
     }
   }
 }

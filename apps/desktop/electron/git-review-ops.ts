@@ -290,10 +290,20 @@ async function fillUntrackedCounts(cwd, files) {
   }
 }
 
-// Resolve the base ref for "all branch changes": merge-base with the remote
-// default branch (origin/HEAD), falling back to common trunk names.
-async function branchBase(git) {
+const currentBranch = async (git): Promise<string> =>
+  (await git.revparse(['--abbrev-ref', 'HEAD']).catch(() => '')).trim()
+
+// Resolve the base ref for "all branch changes": merge-base with the base branch
+// of the branch's own pull request (`compare`, from reviewShipInfo), else with the
+// remote default branch (origin/HEAD), falling back to common trunk names.
+async function branchBase(git, compare: null | string = null) {
   const candidates: string[] = []
+  const [prBase, prHead] = (compare ?? '').split('...')
+
+  // The checkout may have moved to another branch since the pull request was read.
+  if (prBase && prHead && prHead === (await currentBranch(git))) {
+    candidates.push(`origin/${prBase}`)
+  }
 
   try {
     const head = (await git.revparse(['--abbrev-ref', 'origin/HEAD'])).trim()
@@ -395,7 +405,7 @@ async function reviewList(repoPath, scope, baseRef, gitBin) {
 
   try {
     if (scope === 'branch' || scope === 'lastTurn') {
-      const base = scope === 'branch' ? await branchBase(git) : baseRef
+      const base = scope === 'branch' ? await branchBase(git, baseRef) : baseRef
 
       if (!base) {
         return { files: [], base: null }
@@ -502,7 +512,7 @@ async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin) {
   const safe = args => git.diff([...NO_DRIVER_DIFF_FLAGS, ...args]).catch(() => '')
 
   if (scope === 'branch') {
-    const base = await branchBase(git)
+    const base = await branchBase(git, baseRef)
 
     return base ? safe([`${base}...HEAD`, '--', literalPathspec(filePath)]) : ''
   }
@@ -966,7 +976,9 @@ async function reviewShipInfo(repoPath, ghBin, gitBin?: string | null) {
     return { ghReady: false, pr: null }
   }
 
-  const view = await runGh(['pr', 'view', '--json', 'url,state,number'], cwd, ghBin)
+  // Before gh answers: the checkout may move meanwhile.
+  const branch = await currentBranch(gitFor(cwd, gitBin))
+  const view = await runGh(['pr', 'view', '--json', 'url,state,number,baseRefName'], cwd, ghBin)
 
   if (!view.ok) {
     // gh exits non-zero when no PR exists for the branch — that's not an error.
@@ -976,7 +988,13 @@ async function reviewShipInfo(repoPath, ghBin, gitBin?: string | null) {
   try {
     const pr = JSON.parse(view.stdout)
 
-    return { ghReady: true, pr: pr && pr.url ? { url: pr.url, state: pr.state, number: pr.number } : null }
+    if (!pr?.url) {
+      return { ghReady: true, pr: null }
+    }
+
+    const compare = pr.baseRefName ? `${pr.baseRefName}...${branch}` : undefined
+
+    return { ghReady: true, pr: { url: pr.url, state: pr.state, number: pr.number, compare } }
   } catch {
     return { ghReady: true, pr: null }
   }

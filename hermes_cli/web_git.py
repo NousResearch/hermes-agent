@@ -192,10 +192,17 @@ def _revision_arg(ref: str) -> str:
     return ref
 
 
-def _branch_base(cwd: str) -> str | None:
-    """Merge-base with the remote default branch for "all branch changes"."""
-    head = _origin_head_abbrev(cwd)
-    candidates = ([head] if head else []) + ["origin/main", "origin/master", "main", "master"]
+def _current_branch(cwd: str) -> str:
+    return _git_line(cwd, ["rev-parse", "--abbrev-ref", "HEAD"])
+
+
+def _branch_base(cwd: str, compare: str | None = None) -> str | None:
+    """Merge-base for "all branch changes": with the base branch of the branch's own pull request
+    (``compare``, from ``review_ship_info``), else with the remote default branch."""
+    pr_base, _, pr_head = (compare or "").partition("...")
+    # The checkout may have moved to another branch since the pull request was read.
+    pr_ref = f"origin/{pr_base}" if pr_base and pr_head and pr_head == _current_branch(cwd) else ""
+    candidates = [ref for ref in (pr_ref, _origin_head_abbrev(cwd)) if ref] + ["origin/main", "origin/master", "main", "master"]
     return next((b for b in (_git_line(cwd, ["merge-base", "HEAD", ref]) for ref in candidates) if b), None)
 
 
@@ -307,7 +314,7 @@ def review_list(cwd: str, scope: str, base_ref: str | None) -> dict:
     if not _is_dir(cwd):
         return {"files": [], "base": None}
     if scope in ("branch", "lastTurn"):
-        base = _branch_base(cwd) if scope == "branch" else base_ref
+        base = _branch_base(cwd, base_ref) if scope == "branch" else base_ref
         if not base:
             return {"files": [], "base": None}
         rng = f"{base}...HEAD" if scope == "branch" else _revision_arg(base)
@@ -362,7 +369,7 @@ def review_diff(cwd: str, file_path: str, scope: str, base_ref: str | None, stag
     if not _is_dir(cwd):
         return ""
     if scope == "branch":
-        base = _branch_base(cwd)
+        base = _branch_base(cwd, base_ref)
         return _single_file_diff(cwd, ["--end-of-options", f"{base}...HEAD"], file_path) if base else ""
     if scope == "lastTurn":
         return _single_file_diff(cwd, ["--end-of-options", _revision_arg(base_ref)], file_path) if base_ref else ""
@@ -680,9 +687,13 @@ def review_ship_info(cwd: str) -> dict:
     # login gh uses for THIS repository works.
     if not any(_gh(cwd, args)[0] for args in (["auth", "status"], ["repo", "view", "--json", "url"])):
         return {"ghReady": False, "pr": None}
-    pr = _gh_json(cwd, ["pr", "view", "--json", "url,state,number"])
+    branch = _current_branch(cwd)  # before gh answers: the checkout may move meanwhile
+    pr = _gh_json(cwd, ["pr", "view", "--json", "url,state,number,baseRefName"])
     if pr and pr.get("url"):
-        return {"ghReady": True, "pr": {"url": pr["url"], "state": pr.get("state"), "number": pr.get("number")}}
+        info = {"url": pr["url"], "state": pr.get("state"), "number": pr.get("number")}
+        if pr.get("baseRefName"):
+            info["compare"] = f"{pr['baseRefName']}...{branch}"
+        return {"ghReady": True, "pr": info}
     return {"ghReady": True, "pr": None}
 
 

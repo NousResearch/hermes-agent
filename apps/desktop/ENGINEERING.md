@@ -177,7 +177,9 @@ A unified plugin package has two halves, and each one has a single scope:
 - **"The current agent" is the agent the plugin is being used for.** That is the
   owner of the focused chat, or a draft's agent, else the window's own agent. A chat
   listed without a machine belongs to the one the window talks to; a chat that several
-  machines or agents claim is never guessed and counts as the window's agent. It is
+  machines or agents claim is never guessed and counts as the window's agent. While
+  nothing names the chat in front (a list drops its row before the next one has it, or
+  compression gave it a new id), its last known owner stands. It is
   never the socket's home: one multiplexed backend serves every agent, so the socket
   stays where it was when you open another agent's chat. `store/focused-agent.ts` is
   the one derivation, fallbacks included (`$pluginAgent`). `host.state.profile` and

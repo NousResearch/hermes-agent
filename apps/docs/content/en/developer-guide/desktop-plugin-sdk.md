@@ -1612,7 +1612,8 @@ chat, or a draft's agent, else the window's own agent. It follows focus live, an
 `focusedSessionOwner?.connectionId`, else `connectionId`; key anything you cache from
 `ctx.rest` by both. `focusedSessionOwner` is null when no single machine is known for
 the chat. If several machines or agents claim it, `profile` and `ctx.rest` both mean
-the window's own agent. `profile` is not the socket's home. One backend serves every
+the window's own agent. A list refresh or a compression of the chat in front does not
+change the value. `profile` is not the socket's home. One backend serves every
 agent, so opening another agent's chat leaves the socket where it was. A plugin that fences work to the socket reads
 `gatewayProfile` with `connectionId` and `gateway`. Your plugin's desktop half is
 app-level, so the app runs one copy of it whichever agent is on screen. When an

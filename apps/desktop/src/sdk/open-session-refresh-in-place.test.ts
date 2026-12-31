@@ -117,6 +117,7 @@ vi.mock('@/store/profile', async () => {
     $newChatConnectionId: atom(null),
     $newChatProfile: atom(null),
     $newChatRoute: atom(null),
+    $profilesByConnection: atom(new Map()),
     $gatewaySwapTarget: atom(null),
     $hydrationSyncProfile: atom(null),
     $profiles: profiles,

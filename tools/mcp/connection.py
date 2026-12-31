@@ -152,7 +152,7 @@ class MCPServerTask:
         self._in_connect_attempt: bool = False
         self._connect_failure_seq: int = 0
         self._woken_by_call: bool = False
-        self._outage_wait_until: Optional[float] = None
+        self._down: bool = False  # not reachable since its last session, unlike one between two sessions
         self._config: dict = {}
         self._error: Optional[BaseException] = None
         self._editor_frozen_manifest: Optional[str] = None
@@ -904,6 +904,7 @@ class MCPServerTask:
 
     async def _on_transport_error(self, exc: Exception, budget: _RetryBudget) -> bool:
         self._connect_failure_seq += 1
+        self._down = not (self._is_http() and self._ready.is_set())  # a remote session that ends is no outage yet
         if not any(isinstance(node, _errors.McpRateLimitedError) for node in _errors._iter_exception_nodes(exc)):
             self._rate_limit = None  # this attempt failed for another reason: no Retry-After to honour
         root = _unwrap_exception_group(exc)
@@ -1213,7 +1214,7 @@ class MCPServerTask:
         self._in_connect_attempt = False
         self._http_rejection.clear()  # discovery succeeded too: the connect phase is over
         self._reconnect_event.clear()
-        self._outage_wait_until = None
+        self._down = False
         self._ready.set()
         self._ever_connected = True
         _models._reset_server_error(self.name)

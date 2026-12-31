@@ -3850,6 +3850,8 @@
     "redesign.chatItems.tabs.web",
     "redesign.chatItems.tabsLabel",
     "redesign.chatItems.version",
+    "redesign.closedErrors.happened",
+    "redesign.closedErrors.title",
     "redesign.cloudMachines.accountMenu",
     "redesign.cloudMachines.accountProvider",
     "redesign.cloudMachines.desc",

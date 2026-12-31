@@ -418,6 +418,7 @@ export function useComposerQueue({
             if (outcome === 'unconfirmed') {
               notify({
                 kind: 'warning',
+                durationMs: 0,
                 title: t.promptNotices.sessionCommands.queueEditUnconfirmedTitle,
                 message: t.promptNotices.sessionCommands.queueEditUnconfirmed
               })
@@ -650,6 +651,7 @@ export function useComposerQueue({
             notify({
               kind: 'warning',
               title: t.composer.terminalSelectionMissingTitle,
+              durationMs: 0,
               message: t.composer.queuedTerminalSelectionExpiredBody
             })
             drainFailuresRef.current.set(entry.id, MAX_AUTO_DRAIN_ATTEMPTS)
@@ -965,6 +967,7 @@ export function useComposerQueue({
         notify({
           id: 'composer-queue-stuck',
           kind: 'error',
+          durationMs: 0,
           title: t.composer.queueStuckTitle,
           message: t.composer.queueStuckBody
         })

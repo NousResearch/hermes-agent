@@ -1635,7 +1635,8 @@ session's `view.$busy`) — never from `gateway`, and never from a process-globa
 busy flag.
 
 ```ts
-host.notify({ kind, message, title?, detail?, action? })  // toast; returns id
+host.notify({ kind, message, title?, detail?, action?, durationMs? })  // toast; returns id. An error or warning without a
+                                          // button closes after a while and is kept in Notifications; durationMs: 0 keeps it up
 host.notifyError(error, fallbackMessage)                   // toast an error
 ctx.os.notify({ title, body?, silent?, icon?, activate?, onActivate?, actions? })
                                            // native OS notification (attributed to your plugin)

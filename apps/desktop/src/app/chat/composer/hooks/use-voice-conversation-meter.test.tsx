@@ -128,7 +128,9 @@ describe('useVoiceConversation with a failed level meter', () => {
     })
 
     await waitFor(() => expect(onFatalError).toHaveBeenCalledOnce())
-    expect(notifyError).toHaveBeenCalledWith(expect.objectContaining({ message: 'recording failed' }), 'mic failed')
+    expect(notifyError).toHaveBeenCalledWith(expect.objectContaining({ message: 'recording failed' }), 'mic failed', {
+      durationMs: 0
+    })
     expect(mocks.handle.start).toHaveBeenCalledTimes(2)
   })
 })

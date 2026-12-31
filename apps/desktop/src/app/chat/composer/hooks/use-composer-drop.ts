@@ -160,7 +160,7 @@ export function useComposerDrop({
       : profile && profile !== uploadProfile && t.profiles.switchToProfile(profile)
 
     if (switchTarget) {
-      notify({ kind: 'warning', title: t.desktop.clipboardPasteFailed, message: switchTarget })
+      notify({ kind: 'warning', durationMs: 0, title: t.desktop.clipboardPasteFailed, message: switchTarget })
     }
 
     return Boolean(switchTarget)
@@ -252,6 +252,7 @@ export function useComposerDrop({
     if (!files.length) {
       notify({
         kind: 'warning',
+        durationMs: 0,
         title: t.desktop.clipboardPasteFailed,
         message: `${t.composer.attach}: + → ${portal ? t.composer.filesAndPhotos : t.composer.files}`
       })

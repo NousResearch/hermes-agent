@@ -219,7 +219,7 @@ function notifyAgentFollowUps(
   }
 
   for (const warning of result.warnings ?? []) {
-    notify({ kind: 'warning', message: warning })
+    notify({ kind: 'warning', durationMs: 0, message: warning })
   }
 }
 
@@ -455,7 +455,7 @@ export async function runPluginInstall(plan: InstallPlan, unguarded: InstallDeps
   }
 
   if (agentResult?.ok && skipsDesktopHalf(plan.request, plan.probe)) {
-    notify({ kind: 'warning', message: deps.copy.desktopUnavailable })
+    notify({ kind: 'warning', durationMs: 0, message: deps.copy.desktopUnavailable })
   }
 
   if (report.errors.length > 0) {
@@ -465,7 +465,7 @@ export async function runPluginInstall(plan: InstallPlan, unguarded: InstallDeps
   // Open chats of the profile already have the plugin's MCP tools and skills; say which servers did not connect.
   if (agentResult?.ok && plan.enable) {
     for (const server of agentResult.live.mcpServers.filter(s => !s.connected)) {
-      notify({ kind: 'warning', message: deps.copy.serverNotConnected(server.name, server.error || '') })
+      notify({ kind: 'warning', durationMs: 0, message: deps.copy.serverNotConnected(server.name, server.error || '') })
     }
   }
 

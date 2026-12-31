@@ -270,7 +270,7 @@ async def test_a_stop_while_the_new_chat_opens_runs_nothing(job_chat, monkeypatc
 
     async def stopped_while_opening(client, forked):
         await owner.interrupt(connection.actor, ref, owner._handle(ref).execution_generation)
-        await open_for(client, forked)
+        return await open_for(client, forked)
 
     monkeypatch.setattr(cron_fork, '_open_for', stopped_while_opening)
     submission = Submission('typed:stop-open', ref, {'text': 'approve', **_DESKTOP_TURN}, 'queue')
@@ -281,6 +281,62 @@ async def test_a_stop_while_the_new_chat_opens_runs_nothing(job_chat, monkeypatc
     assert forked is None and complete['status'] == 'interrupted'
     (new_chat,) = set(owner.sessions) - before
     assert _admitted(job_chat, new_chat) == []
+    # Its window will never show it: unwatched, so the owner may close it as abandoned.
+    assert new_chat not in connection.subscriptions and not owner.sessions[new_chat].subscribers
+
+
+@pytest.mark.asyncio
+async def test_a_stop_while_the_reply_is_admitted_is_carried_to_the_new_chat(job_chat, monkeypatch):
+    """A Stop that lands while the reply is being admitted in the new chat: withdrawn there, and the
+    job chat's turn ends stopped, not complete with a pointer at a chat where it runs anyway."""
+    from gateway.session_cron_fork import note_reply_client
+
+    owner, ref = job_chat.owner, SessionRef(job_chat.owner.profile_id, _JOB_CHAT)
+    connection, before, submit = _desktop(owner), set(owner.sessions), owner.submit
+    submission = Submission('typed:stop-admit', ref, {'text': 'approve', **_DESKTOP_TURN}, 'queue')
+    note_reply_client(connection, ref, submission.request_id)
+    await owner.submit(connection.actor, submission)
+
+    async def stopped_while_admitting(actor, request, **kwargs):
+        receipt = await submit(actor, request, **kwargs)
+        if request.ref.session_id != _JOB_CHAT:
+            await owner.interrupt(connection.actor, ref, owner._handle(ref).execution_generation)
+        return receipt
+
+    monkeypatch.setattr(owner, 'submit', stopped_while_admitting)
+    complete, forked = await _settle(job_chat)
+
+    assert forked is None and complete['status'] == 'interrupted'
+    (new_chat,) = set(owner.sessions) - before
+    (reply,) = owner.persistence.admissions.list(session_id=new_chat, pending_only=False)
+    assert (reply.status, reply.outcome) == ('terminal', 'cancelled')
+    assert new_chat not in connection.subscriptions and not owner.sessions[new_chat].subscribers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('closes', ['before the claim', 'during the open'])
+async def test_a_window_closed_before_the_reply_runs_leaves_no_viewer(job_chat, monkeypatch, closes):
+    """The window that typed closed: the reply still continues in the new chat, which no dead
+    connection holds open (a dropped socket's teardown never saw this attachment)."""
+    owner, ref = job_chat.owner, SessionRef(job_chat.owner.profile_id, _JOB_CHAT)
+    connection = _desktop(owner)
+    await connection.submit(ref, {'text': 'approve', 'input_id': f'typed-{closes}'})
+    if closes == 'before the claim':
+        await connection.close()
+    else:
+        resume = connection.resume
+
+        async def closed_while_opening(*args):
+            opened = await resume(*args)
+            await connection.close()
+            return opened
+
+        monkeypatch.setattr(connection, 'resume', closed_while_opening)
+    complete, forked = await _settle(job_chat)
+
+    assert complete['status'] == 'complete' and forked is not None
+    assert [payload['text'] for _principal, payload in _admitted(job_chat, forked)] == ['approve']
+    assert not owner.sessions[forked].subscribers
 
 
 @pytest.mark.asyncio

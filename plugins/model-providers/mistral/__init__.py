@@ -8,6 +8,7 @@ from providers.base import ProviderProfile
 _CURATED_MODELS = (
     "mistral-large-latest", "zai-glm-5-3", "deepseek-v4-1-flash-1017",
     "mistral-medium-latest", "mistral-small-latest",
+    "mistral-5-flash", "mistral-5-nano",
 )
 
 mistral = ProviderProfile(

@@ -12,10 +12,12 @@
 // the backend bundles ITS OWN logs (the runtime that owns the failure); the
 // local desktop.log is attached as a client-side extra so support sees both
 // halves in one bundle.
-import { atom } from 'nanostores'
+import { atom, computed } from 'nanostores'
 
+import { $apiRequestScope } from '@/api/client'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $gateway } from '@/store/gateway'
+import { $gatewayState } from '@/store/session'
 
 export interface SendDiagnosticsResult {
   expiresAt?: string
@@ -24,6 +26,8 @@ export interface SendDiagnosticsResult {
 }
 
 export interface SendDiagnosticsState {
+  /** The machine in front when the report was opened; unset when it has no saved connection. */
+  connectionId?: string
   /** Short text describing the failure that prompted the report (attached
    *  to the bundle as error-context.txt, redacted server-side). */
   errorContext?: string
@@ -45,6 +49,14 @@ export interface SendDiagnosticsOptions {
 
 export const $sendDiagnostics = atom<SendDiagnosticsState | null>(null)
 
+/** The backend collects and uploads its own logs, so a report can only be sent while the machine it
+ *  is about is connected. Another machine in front would upload that machine's logs instead. */
+export const $diagnosticsCanUpload = computed(
+  [$sendDiagnostics, $gatewayState, $apiRequestScope],
+  (report, gatewayState, scope) =>
+    gatewayState === 'open' && (!report?.connectionId || report.connectionId === scope.connectionId)
+)
+
 // Generation token: bumped on every open AND every dismiss. An in-flight
 // upload captures the generation it started under and only writes its
 // completion back when the token still matches — so dismissing mid-upload is
@@ -56,7 +68,12 @@ let generation = 0
 /** Open the consent modal. No network I/O happens until the user confirms. */
 export function requestSendDiagnostics(errorContext?: string, options: SendDiagnosticsOptions = {}): void {
   generation += 1
-  $sendDiagnostics.set({ errorContext, phase: 'consent', ...options })
+  $sendDiagnostics.set({
+    connectionId: $apiRequestScope.get().connectionId ?? undefined,
+    errorContext,
+    phase: 'consent',
+    ...options
+  })
 }
 
 export function dismissSendDiagnostics(): void {

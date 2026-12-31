@@ -1096,6 +1096,7 @@
   "sendDiagnostics.links.discord": ["ru"],
   "sendDiagnostics.links.github": ["ru"],
   "sendDiagnostics.links.portal": ["ru"],
+  "sendDiagnostics.needsConnection": ["ru"],
   "sendDiagnostics.privacyNotice": ["ru"],
   "sendDiagnostics.title": ["ru"],
   "sendDiagnostics.upload": ["ru"],

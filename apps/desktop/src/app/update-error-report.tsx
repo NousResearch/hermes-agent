@@ -6,12 +6,13 @@
 import { useStore } from '@nanostores/react'
 import { type SyntheticEvent, useEffect, useRef } from 'react'
 
-import { DiagnosticsLinkRow } from '@/components/send-diagnostics-dialog'
+import { DiagnosticsLinkRow, DiagnosticsNeedsConnection } from '@/components/send-diagnostics-dialog'
 import { Button } from '@/components/ui/button'
 import { CopyButton } from '@/components/ui/copy-button'
 import { useI18n } from '@/i18n'
 import { Loader2Icon } from '@/lib/icons'
 import {
+  $diagnosticsCanUpload,
   $sendDiagnostics,
   confirmSendDiagnostics,
   dismissSendDiagnostics,
@@ -24,6 +25,7 @@ export function UpdateErrorReport({ log, message }: { log: readonly string[]; me
   const { t } = useI18n()
   const copy = t.sendDiagnostics
   const state = useStore($sendDiagnostics)
+  const canUpload = useStore($diagnosticsCanUpload)
   const report = state?.inline ? state : null
   const logText = log.join('\n')
   const logRef = useRef<HTMLPreElement>(null)
@@ -91,11 +93,16 @@ export function UpdateErrorReport({ log, message }: { log: readonly string[]; me
       ) : report.phase === 'consent' || report.phase === 'uploading' ? (
         <div className="grid gap-2 rounded-md border border-border/70 px-3 py-2" ref={reportRef}>
           <p className="text-[0.6875rem] leading-4 text-muted-foreground">{copy.privacyNotice}</p>
+          {report.phase === 'consent' && !canUpload && <DiagnosticsNeedsConnection />}
           <div className="flex justify-end gap-2">
             <Button onClick={dismissSendDiagnostics} size="sm" variant="ghost">
               {copy.cancel}
             </Button>
-            <Button disabled={report.phase === 'uploading'} onClick={() => void confirmSendDiagnostics()} size="sm">
+            <Button
+              disabled={report.phase === 'uploading' || !canUpload}
+              onClick={() => void confirmSendDiagnostics()}
+              size="sm"
+            >
               {report.phase === 'uploading' ? (
                 <span className="flex items-center gap-1.5">
                   <Loader2Icon className="size-3.5 animate-spin" />

@@ -630,6 +630,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     doneDescription: string
     failedTitle: string
     failedHint: string
+    needsConnection: string
     handoffLead: string
     links: {
       discord: string

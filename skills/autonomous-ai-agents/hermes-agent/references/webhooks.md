@@ -79,6 +79,21 @@ Two mechanisms narrow broad event streams (e.g. Todoist/GitHub fire on every upd
 - **Declarative `filters`** (config.yaml routes only): list of conditions on payload fields, event type, or headers — operators `equals`, `not_equals`, `contains`, `exists`, `missing`, `in`, `in_file`, `regex`, with `all`/`any`/`not` grouping. Non-matching events are ignored with HTTP 200.
 - **Route scripts** (`--script` on subscribe, or `script:` on a config route): a script under `~/.hermes/scripts/` receives the payload as JSON on stdin. JSON stdout replaces the payload before prompt templating; empty stdout, `[SILENT]`, or a nonzero exit ignores the webhook. `.sh`/`.bash` run with bash, everything else with Python. Scripts cannot live outside `~/.hermes/scripts/` (path traversal is blocked).
 
+For a config.yaml route that must retry on script failure, opt in **per route**:
+
+```yaml
+platforms:
+  webhook:
+    extra:
+      routes:
+        my-route:
+          script: my-filter.py
+          script_failure_is_error: true
+          prompt: "Event: {body}"
+```
+
+With `script_failure_is_error: true`, a missing/invalid script path, launch error, timeout, nonzero exit, empty stdout, or JSON stdout of a non-object type returns a generic HTTP **503** before delivery admission or ID reservation. The sender can retry the **same delivery ID** after fixing the script. Only an exit-zero script printing exactly `[SILENT]` or a JSON object with `"[SILENT]": true` or `"__hermes_ignore__": true` returns HTTP **200 ignored**. JSON objects still replace the payload, and ordinary non-JSON text still becomes `script_output`. Without this opt-in, the legacy ignore-on-failure behavior is unchanged. This setting does not alter declarative filters or event-type ignores.
+
 ```bash
 hermes webhook subscribe todoist-hermes \
   --prompt "Task changed: {payload.content}" \

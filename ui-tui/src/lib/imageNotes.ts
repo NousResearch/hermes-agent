@@ -11,7 +11,7 @@
 import { mediaBasename, type MediaKind } from './mediaAttachments.js'
 
 const IMAGE_NOTE_RE = /^\[The user (?:sent|attached) an image[\s\S]*?image_url: ([^\n]+?)(?: ~)?\](?:\n\n|$)/
-const NATIVE_HINTS_RE = /\n\n((?:\[(?:Image|Audio|Video) attached(?: at)?: [^\n]+\]\n?)+)$/
+const NATIVE_HINTS_RE = /(?:^|\n\n)((?:\[(?:Image|Audio|Video) attached(?: at)?: [^\n]+\]\n?)+)$/
 const NATIVE_HINT_RE = /\[Image attached(?: at)?: ([^\n]+)\]/g
 const DEFAULT_CAPTIONS = new Set(['What do you see in this image?', "What's in this attachment?"])
 

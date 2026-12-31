@@ -61,9 +61,9 @@ def restore_api_images(content, media):
     parts = [dict(part) for part in content]
     text = next((part for part in parts if part.get('type') == 'text'), None)
     if text is None:
-        text = {'type': 'text', 'text': 'What do you see in this image?'}
+        text = {'type': 'text', 'text': ''}
         parts.insert(0, text)
-    text['text'] = text['text'] + '\n\n' + '\n'.join(hints)
+    text['text'] = '\n\n'.join(t for t in (text['text'], '\n'.join(hints)) if t)
     return parts
 
 

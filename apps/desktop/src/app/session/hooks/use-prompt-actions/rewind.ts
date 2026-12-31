@@ -281,8 +281,8 @@ export async function resolveDurableRowId(
  * image refs are staged separately so a persisted host path never reaches an
  * admission that only accepts its own image cache.
  */
-function retryWireText(text: string, refs: readonly string[] | undefined, hasImage: boolean): string {
-  return [refs?.join('\n'), text].filter(Boolean).join('\n\n') || (hasImage ? 'What do you see in this image?' : '')
+function retryWireText(text: string, refs: readonly string[] | undefined): string {
+  return [refs?.join('\n'), text].filter(Boolean).join('\n\n')
 }
 
 /** Filesystem paths behind `@image:` refs. Inline previews (`blob:` / `data:`)
@@ -469,7 +469,6 @@ export async function runRewindSubmit(
   const allRefs = resendableRefs(attachmentRefs)
   const fileRefs = allRefs.filter(ref => !ref.startsWith('@image:'))
   const imagePaths = retryImagePaths(allRefs)
-  const hasImages = allRefs.some(ref => ref.startsWith('@image:'))
   let legacyWire = !serverOwnsComposerQueue(recovery?.storedSessionId ?? sessionId)
   let canonicalImagesStaged = false
   let legacyImagesStagedFor: string | null = null
@@ -580,8 +579,8 @@ export async function runRewindSubmit(
       const params = {
         session_id: targetId,
         ...(submissionId && !submissionIdUnsupported ? { submission_id: submissionId } : {}),
-        text: retryWireText(text, textRefs, hasImages),
-        ...agentOnlyTextParam(retryWireText(text, textRefs, hasImages), { agentNote }),
+        text: retryWireText(text, textRefs),
+        ...agentOnlyTextParam(retryWireText(text, textRefs), { agentNote }),
         ...(imageAttachments.length && !legacyWire ? { attachments: imageAttachments } : {}),
         ...truncateSubmitParams(
           resolvedOrdinal,
@@ -893,7 +892,7 @@ export function planReload(messages: ChatMessage[], parentId: null | string): nu
     // Gateway history persists attachment refs inline before the prompt, while
     // the hydrated bubble carries them in `attachmentRefs`. Rebuild that wire
     // text so an attachment-only turn still has a durable content key.
-    sourceText: retryWireText(text, attachmentRefs, false),
+    sourceText: retryWireText(text, attachmentRefs),
     ...(submissionId ? { submissionId } : {}),
     text,
     ...(attachmentRefs.length ? { attachmentRefs } : {}),

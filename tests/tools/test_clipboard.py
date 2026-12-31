@@ -483,6 +483,10 @@ class TestPreprocessImagesWithVision:
         assert isinstance(result, str)
         assert str(img) in result  # path still included for retry
 
+    def test_missing_image_alone_is_not_turned_into_a_question(self, cli, tmp_path):
+        result = cli._preprocess_images_with_vision("", [tmp_path / "gone.png"])
+        assert "could not be found" in result and "?" not in result
+
 
 # ═════════════════════════════════════════════════════════════════════════
 # Level 3: _try_attach_clipboard_image — state management

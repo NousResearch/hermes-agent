@@ -59,3 +59,13 @@ def test_unavailable_or_mismatched_image_keeps_inline_payload(tmp_path):
     assert url in server._history_to_messages([row])[0]["text"]
     image.unlink()
     assert url in server._history_to_messages([row])[0]["text"]
+
+
+def test_images_sent_alone_show_only_the_images(tmp_path):
+    """#82847: a captionless native turn stores only its hints; it displays as the images with no text."""
+    image = tmp_path / "shot.png"
+    image.write_bytes(b"image bytes")
+    url = "data:image/png;base64," + base64.b64encode(image.read_bytes()).decode()
+    row = {"role": "user", "content": [{"type": "text", "text": f"[Image attached at: {image}]"},
+                                       {"type": "image_url", "image_url": {"url": url}}]}
+    assert server._history_to_messages([row]) == [{"role": "user", "text": f"@image:{image}"}]

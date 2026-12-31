@@ -143,7 +143,8 @@ def test_replay_keeps_part_order_and_appended_turn_context(tmp_path):
 @pytest.mark.parametrize("parts", [
     [{"type": "image_url", "image_url": {"url": "IMG"}}, {"type": "text", "text": "what is this?"}],
     [{"type": "text", "text": "what is this?"}, {"type": "image_url", "image_url": {"url": "IMG", "detail": "low"}}],
-], ids=["image-first", "detail-low"])
+    [{"type": "image_url", "image_url": {"url": "IMG"}}],
+], ids=["image-first", "detail-low", "image-alone"])
 def test_api_server_image_replays_with_its_position_and_detail(tmp_path, parts):
     """API callers send the image first or pick ``detail``; the API ingress (commit + restore) row
     rebuilt from the DB replays the same parts."""
@@ -155,6 +156,8 @@ def test_api_server_image_replays_with_its_position_and_detail(tmp_path, parts):
     url = "data:image/png;base64," + base64.b64encode(_PNG).decode()
     parts = [{**p, "image_url": {**p["image_url"], "url": url}} if p["type"] == "image_url" else p for p in parts]
     live = {"role": "user", "content": restore_api_images(parts, commit_api_images(parts))}
+    if len(parts) == 1:  # #82847: an image alone gains its path hint and nothing the caller did not write
+        assert live["content"][0]["text"].startswith("[Image attached at: ") and "\n" not in live["content"][0]["text"]
 
     assert _rebuilt_request(tmp_path, [live])[0]["content"] == live["content"]
 

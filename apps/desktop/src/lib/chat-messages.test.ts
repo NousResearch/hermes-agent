@@ -387,6 +387,9 @@ describe('toChatMessages', () => {
     expect(prose.attachmentRefs).toBeUndefined()
     const [assistant] = toChatMessages([{ ...stored, role: 'assistant' }])
     expect(chatMessageText(assistant)).toBe(content)
+    const [bare] = toChatMessages([{ ...stored, content: `[Image attached at: ${paths[0]}]\n[screenshot]` }])
+    expect(chatMessageText(bare)).toBe('')
+    expect(bare.attachmentRefs).toEqual([`@image:\`${paths[0]}\``])
   })
 
   it('keeps a user turn that carried only an attached image (no caption)', () => {

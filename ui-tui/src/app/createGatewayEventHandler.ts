@@ -1108,7 +1108,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
         return sys(t('canonical.submit.startupQuerySwitched'))
       }
 
-      submitLiteralRef.current(STARTUP_QUERY || 'What do you see in this image?', attachments)
+      submitLiteralRef.current(STARTUP_QUERY, attachments)
     }, 0)
   }
 

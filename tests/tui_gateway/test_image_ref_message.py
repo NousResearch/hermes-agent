@@ -57,6 +57,13 @@ def test_missing_paths_skipped(tmp_path, img):
     assert str(img) in out
 
 
+def test_images_alone_never_become_a_question(tmp_path, img):
+    """#82847: a captionless image, readable or gone, is reported as attached and asks nothing."""
+    assert "?" not in _build_image_ref_message("", [str(img)])
+    missing = _build_image_ref_message("", [str(tmp_path / "nope.png")])
+    assert "could not be found" in missing and "?" not in missing
+
+
 def test_desktop_route_turn_images_sends_native_parts_for_opus(tmp_path):
     """HADESK-6: Desktop/TUI attached images on Opus must attach natively rather than falling
     back to _build_image_ref_message / vision_analyze, even with a cold models.dev cache."""

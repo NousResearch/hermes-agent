@@ -34,6 +34,7 @@ import {
   machinePlanCopy,
   type MachinePlanCopy,
   type MachineVersionCopy,
+  uncheckedMachineLine,
   useMachineVersionCopy
 } from './machine-version-copy'
 import { Pill } from './primitives'
@@ -76,7 +77,9 @@ export function machineUpdatePlanLine(version: MachineVersion | undefined, copy:
   }
 
   if (!version.checked) {
-    return version.current ? `${copy.version(version.current)} · ${copy.updateAllUnknown}` : copy.updateAllUnknown
+    const line = uncheckedMachineLine(version, copy)
+
+    return version.current ? `${copy.version(version.current)} · ${line}` : line
   }
 
   if (!version.behind) {
@@ -102,8 +105,8 @@ export function notifyNothingToUpdate(plan: UpdateAllPlan, copy: MachinePlanCopy
     notify({ title, message: copy.updateAllNothing })
   }
 
-  for (const connection of unchecked) {
-    notify({ title: connection.label, message: copy.updateAllUnknown })
+  for (const { connection, version } of unchecked) {
+    notify({ title: connection.label, message: uncheckedMachineLine(version, copy) })
   }
 
   for (const machine of blocked) {
@@ -123,7 +126,7 @@ export function notifyMachineUpdateResults(
       notify({ title: row.label, message: s.updateSkippedCloud })
     } else if (row.skipped && row.reason === 'active-work') {
       notify({ title: row.label, message: s.updateSkippedRunningWork })
-      confirmRunningWork(row.activeWork ?? [])
+      confirmRunningWork(row.activeWork ?? [], row.canStopActiveWork)
     } else if (row.skipped && row.reason === 'target-changed') {
       notify({ kind: 'warning', title: row.label, message: s.updateSkippedTargetChanged })
     } else if (

@@ -34,6 +34,7 @@ from agent.deadline import poll_until
 from hermes_constants import get_hermes_home
 from cron.constants import CLAIM_TTL_INACTIVITY_HEADROOM, FIRE_CLAIM_SKEW_SECONDS, FIRE_CLAIM_TTL_SECONDS
 from cron.env_settings import cron_env_setting
+from cron.output_retention import prune_job_output
 from cron.jobs_invariants import _validate_job_mode_invariants, validate_pause_options, validate_schedule_knobs
 from cron.jobs_tristate import normalize_catch_up as _normalize_catch_up, normalize_wrap_response
 from cron.jobs_model_pin import _main_model_pin
@@ -1358,7 +1359,7 @@ def get_ticker_success_age() -> Optional[float]:
 def record_ticker_error(message: str) -> None:
     """Persist the latest tick failure so `cron status` (another process) can show WHY, not just
     staleness."""
-    _write_marker("ticker_last_error", f"{time.time()}\n{message.strip()}\n", ".terr_")
+    _write_marker("ticker_last_error", f"{time.time()}\n{jobs_error_text.sanitize_persisted_error(message.strip())}\n", ".terr_")
 
 
 def clear_ticker_error() -> None:
@@ -2350,7 +2351,7 @@ def remove_job(job_id: str) -> bool:
             from cron.notepad import clear_notepad
             clear_notepad(canonical_id)
         except Exception:
-            logger.debug("Failed to clear notepad for removed job %s", canonical_id, exc_info=True)
+            logger.warning("Job %s was removed, but clearing its notes in cron/notepad.db failed", canonical_id, exc_info=True)
         # Prune the fire-fence lock entry so the registry doesn't grow monotonically.
         _fence_key = f"{_current_cron_store().cron_dir.resolve()}::{canonical_id}"
         with _fire_fence_locks_guard:
@@ -2894,12 +2895,11 @@ def get_due_jobs() -> list[dict[str, Any]]:
     """Return all jobs due now. A recurring job more than one period stale (gateway down, or a run
     overran the interval) has its backlog collapsed — next_run_at fast-forwards so nothing
     burst-fires — but still fires ONCE now (via mark_job_run, consuming one ``repeat.times`` run),
-    avoiding the perpetual-defer loop for runs longer than interval + grace.
-
-    This prevents the perpetual-defer loop (#33315) where a job whose runtime exceeds ``interval + grace``
-    would be skipped forever.
+    avoiding the perpetual-defer loop (#33315) for runs longer than interval + grace.
     """
-    with _jobs_lock():
+    from cron.occurrences import shared_ledger_connection
+
+    with _jobs_lock(), shared_ledger_connection():  # one executions.db open per scan (#133883)
         return _get_due_jobs_locked()
 
 
@@ -3355,28 +3355,6 @@ def _cron_output_keep() -> int:
     return _cron_config_number("output_retention", _CRON_OUTPUT_DEFAULT_KEEP, int)
 
 
-def _prune_job_output(job_output_dir: Path, keep: int) -> int:
-    """Remove the oldest ``*.md`` run-output files beyond *keep*; returns count deleted. Filenames
-    are timestamps, so a reverse lexical sort is newest-first. Non-positive *keep* disables pruning;
-    failures are swallowed so they can never break output saving."""
-    if keep <= 0:
-        return 0
-    try:
-        files = sorted(
-            (f for f in job_output_dir.glob("*.md") if f.is_file()),
-            key=lambda f: f.name, reverse=True)
-    except OSError:
-        return 0
-    deleted = 0
-    for stale in files[keep:]:
-        try:
-            stale.unlink()
-            deleted += 1
-        except OSError as exc:
-            logger.debug("Failed to prune cron output %s: %s", stale.name, exc)
-    return deleted
-
-
 def save_job_output(job_id: str, output: str):
     """Save job output to file."""
     ensure_dirs()
@@ -3387,7 +3365,7 @@ def save_job_output(job_id: str, output: str):
     atomic_write_text(output_file, output, tmp_prefix=".output_", mode=0o600)
     _secure_file(output_file)
     # Bound per-job output growth so long-running deploys don't fill the disk (#52383).
-    _prune_job_output(job_output_dir, _cron_output_keep())
+    prune_job_output(job_output_dir, _cron_output_keep())
     return output_file
 
 

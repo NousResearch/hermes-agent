@@ -95,13 +95,16 @@ _RESETS_IN_RE = re.compile(
     rf"(?:(\d+(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds){_UNIT_END})?"
     rf"(?:(\d+(?:\.\d+)?)\s*(?:ms|msec|milliseconds){_UNIT_END})?", re.IGNORECASE,
 )
-# "resets at 3:00 PM", "try again at 15:00 UTC", "resets at 2026-12-04T03:00:00Z": a stated instant.
+# "resets at 3:00 PM", "try again at 15:00 UTC", "rests until 2026-12-04T03:00:00Z": a stated instant.
 _RESETS_AT_RE = re.compile(
-    r"(?:resets?|try\s+again|retry|available(?:\s+again)?)\s+(?:at|on)\s+"
+    r"(?:resets?|rests?|try\s+again|retry|available(?:\s+again)?)\s+(?:at|on|until)\s+"
     r"(?:(\d{4}-\d{2}-\d{2}[t ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:z|[+-]\d{2}:?\d{2})?)"
     r"|(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?(?:\s*\(?(utc|gmt|z)\)?)?)(?![\d:])",
     re.IGNORECASE,
 )
+# Z.AI's plan limits state their reset in China time without saying so: "Usage limit reached for 5 hour. Your
+# limit will reset at 2026-09-04 19:01:25" (codes 1308/1310, docs.z.ai/api-reference/api-code, #103038).
+_ZAI_PLAN_LIMIT_RE = re.compile(r"limit (?:reached for [^.]{1,40}|exhausted)\.\s*your limit will $", re.IGNORECASE)
 _RETRY_AFTER_SECONDS_RE = re.compile(r"retry\s+(?:after\s+)?(\d+(?:\.\d+)?)\s*(?:sec|secs|seconds|s\b)", re.IGNORECASE)
 # The plan usage-limit body field as it appears once stringified: ``'resets_in_seconds': 30995``.
 # Match a whole field, never the magnitude of a negative or the prefix of a malformed value.
@@ -123,6 +126,11 @@ def _resets_in_seconds(m: re.Match[str]) -> Optional[float]:
     return days * 86400 + hours * 3600 + minutes * 60 + seconds + millis / 1000.0
 
 
+def _unstated_zone(m: re.Match[str]) -> Optional[timezone]:
+    """China time for a zoneless reset in Z.AI's own sentence, None for anyone else's."""
+    return timezone(timedelta(hours=8)) if _ZAI_PLAN_LIMIT_RE.search(m.string[:m.start()]) else None
+
+
 def _resets_at_seconds(m: re.Match[str]) -> Optional[float]:
     """Seconds until the instant a "resets at ..." names. A bare clock time is its next occurrence
     (UTC when the text says so, else this host's local time); one with no am/pm or minutes is a bare
@@ -134,7 +142,9 @@ def _resets_at_seconds(m: re.Match[str]) -> Optional[float]:
             when = datetime.fromisoformat(iso.upper().replace(" ", "T"))
         except ValueError:
             return None
-        when = when if when.tzinfo else when.astimezone()
+        if when.tzinfo is None:
+            zone = _unstated_zone(m)
+            when = when.replace(tzinfo=zone) if zone else when.astimezone()
         return max(0.0, (when - now).total_seconds())
     if minute is None and meridiem is None:
         return None
@@ -311,7 +321,7 @@ def _absolute_reset_instant(match: "re.Match[str]", now: float) -> Optional[floa
             tzinfo = (UTC if designator.upper() == "Z"
                       else datetime.strptime(designator.replace(":", ""), "%z").tzinfo)
         else:
-            tzinfo = _resolve_message_zone(match.group("zone"))
+            tzinfo = (None if match.group("zone") else _unstated_zone(match)) or _resolve_message_zone(match.group("zone"))
         if tzinfo is None:
             return None
         epoch = instant.replace(tzinfo=tzinfo).timestamp()
@@ -495,6 +505,16 @@ def unwrap_error_list(body: Any) -> Any:
     return body
 
 
+# Requests or tokens per window ("x-ratelimit-limit-req-minute", "-tokens-month"), not audio seconds or pages.
+_MODEL_LIMIT_HEADER_RE = re.compile(r"x-ratelimit-limit-(?:req|requests|tokens)(?:-(?:second|minute|hour|day|month))?")
+
+
+def zero_model_allowance(headers: Any) -> bool:
+    """Whether a 429's headers grant zero requests or tokens: no wait refills an allowance the plan never had."""
+    return any(_MODEL_LIMIT_HEADER_RE.fullmatch(str(name).lower()) and str(value).strip() == "0"
+               for name, value in (headers.items() if headers else ()))
+
+
 def reset_envelope(error: Any, body: Any) -> Any:
     """Recover sibling reset fields when the SDK exposed just the inner error of a 429."""
     body = unwrap_error_list(body)
@@ -534,10 +554,24 @@ def edge_error_page(error: Any) -> bool:
     return header is None or header == parse_retry_after_seconds(body.get("retry_after"))
 
 
+def in_flight_credit_hold(error: Any) -> Optional[dict[str, Any]]:
+    """``error.metadata`` of the one OpenRouter 402 that clears by waiting, else None. OpenRouter sets credit
+    aside for running and just-finished requests; when they fill the budget the next one is refused with this
+    marker and a ``Retry-After``, though the account has credit. ``error`` is the exception or its body."""
+    body = error if isinstance(error, dict) else getattr(error, "body", None)
+    err = body.get("error", body) if isinstance(body, dict) else None
+    metadata = err.get("metadata") if isinstance(err, dict) else None
+    held = isinstance(metadata, dict) and (
+        metadata.get("reason") == "in_flight_budget_exhausted"
+        or metadata.get("limit_source") == "openrouter_in_flight_budget")
+    return metadata if held else None
+
+
 def provider_retry_after_seconds(error: Any) -> Optional[float]:
     """Provider-declared cooldown: the ``Retry-After`` header, else a ``retry_after`` body field
-    (top level or nested under ``error``). None when absent, unparseable or zero: a zero or expired
-    cooldown carries no usable wait, and treating it as one would hot-loop the provider."""
+    (top level or nested under ``error``), else the header OpenRouter repeats in a credit hold's metadata.
+    None when absent, unparseable or zero: a zero or expired cooldown carries no usable wait, and treating
+    it as one would hot-loop the provider."""
     error = retry_error_source(error)
     value = parse_retry_after_seconds(getattr(getattr(error, "response", None), "headers", None))
     if not value:
@@ -548,4 +582,5 @@ def provider_retry_after_seconds(error: Any) -> Optional[float]:
             if not value and isinstance(nested, dict):
                 # A top-level retry_after can coexist with a nested error object.
                 value = parse_retry_after_seconds(body.get("retry_after"))
+            value = value or parse_retry_after_seconds((in_flight_credit_hold(body) or {}).get("headers"))
     return value if value is not None and value > 0 else None

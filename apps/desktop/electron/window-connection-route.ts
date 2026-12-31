@@ -66,6 +66,56 @@ export function appliedPrimaryWindowRoute(
     : { connectionId: null, profile: key, registryScoped: false }
 }
 
+/** The route of a window that connects to an agent renamed on `connectionId`, under its new name; null when the
+ *  window is on another agent. `unscoped` is the machine a route without an id reaches (null: a remote with none). */
+export function renamedWindowRoute(
+  route: null | WindowConnectionRoute,
+  connectionId: null | string,
+  { newName, oldName }: { newName: string; oldName: string },
+  unscoped: null | string
+): null | WindowConnectionRoute {
+  return route?.profile === oldName && (route.connectionId ?? unscoped) === connectionId
+    ? { ...route, profile: newName }
+    : null
+}
+
+interface RenamedWindow {
+  id: number
+  send: (channel: string, detail: unknown) => void
+}
+
+/** Every window that connects to the agent renamed on `connectionId` does so under its new name from here on. The other
+ *  windows are told, to reconnect in place; `source`, the renaming one, does that itself once its tabs have moved. A
+ *  remote primary that is not in the list (null) has no name to tell them, so the primary window connects again. */
+export function moveRenamedWindows<W extends RenamedWindow>(
+  connectionId: null | string,
+  rename: { newName: string; oldName: string },
+  deps: {
+    reconnectPrimary: () => void
+    record: (window: W, route: WindowConnectionRoute) => void
+    routes: { get: (id: number) => null | WindowConnectionRoute }
+    source?: { id: number }
+    unscoped: null | string
+    windows: W[]
+  }
+): void {
+  for (const window of deps.windows) {
+    const route = renamedWindowRoute(deps.routes.get(window.id), connectionId, rename, deps.unscoped)
+
+    if (route) {
+      deps.record(window, route)
+    }
+
+    if (connectionId && window.id !== deps.source?.id) {
+      window.send('hermes:connection:applied', { renamed: { connectionId, from: rename.oldName, to: rename.newName } })
+    }
+  }
+
+  if (!connectionId) {
+    deps.reconnectPrimary()
+  }
+}
+
 export interface RegistrySshPoolEntry {
   registryConnectionId?: null | string
   ssh?: unknown

@@ -50,8 +50,9 @@ def ensure_testenv(
 ) -> Path:
     """Select the shared test environment for these locked inputs, building it only if none exists."""
     from pm import ensure_project_environment
+    from pm.extras import current_name
 
-    chosen = sorted(set(DEFAULT_TEST_EXTRAS if extras is None else extras))
+    chosen = sorted({current_name(extra) for extra in (DEFAULT_TEST_EXTRAS if extras is None else extras)})
     return ensure_project_environment(NAME, project_root, extras=chosen, groups=GROUPS,
                                       root=testenv_root(project_root), env=env, explicit=True,
                                       pool=testenv_pool())

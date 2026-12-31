@@ -12,19 +12,20 @@ import logging
 import re
 from typing import Any, Dict, Optional
 
+from agent.dsml_markup import strip_dsml_markup
 from agent.interrupt_control import note_model_response
 from agent.provider_projection import splice_provider_projection
 from agent.reasoning_carriers import typed_block_reasoning
 from agent.reasoning_promotion import is_signed_thinking_block
+from agent.stream_ending import REASONING_DEADLINE_EXCEEDED
 from agent.think_scrubber import THINK_TAG_NAMES
 from agent.trajectory import has_incomplete_scratchpad
 from agent.turn_truncation import (
     CODEX_FALLBACK_ACTIVATED, continue_codex_incomplete, normalize_response_for_agent, partial_result,
+    transform_held_text,
 )
 
 logger = logging.getLogger("agent.conversation_loop")
-
-from agent.codex_responses_adapter import REASONING_DEADLINE_EXCEEDED
 
 PERSISTENT_DEADLINE_EXPIRED_NOTICE = (
     "⏱️ GPT-6.3 Astra's Persistent reasoning deadline (24h) expired before the model finished this turn. "
@@ -45,6 +46,8 @@ def end_turn_on_expired_deadline(
     agent._codex_reasoning_only_streak = 0
     interim_msg = agent._build_assistant_message(assistant_message, finish_reason)
     partial_text = (interim_msg.get("content") or "").strip() if isinstance(interim_msg.get("content"), str) else ""
+    if (sent := transform_held_text(agent, partial_text)) != partial_text:
+        partial_text = interim_msg["content"] = sent
     if partial_text or interim_msg.get("reasoning") or interim_msg.get("codex_reasoning_items"):
         append_message(messages, interim_msg)
     logger.warning("%sPersistent reasoning deadline exceeded; ending turn without continuation.", agent.log_prefix)
@@ -53,8 +56,9 @@ def end_turn_on_expired_deadline(
     agent._cleanup_task_resources(effective_task_id)
     agent._persist_session(messages, conversation_history)
     final = f"{partial_text}\n\n{PERSISTENT_DEADLINE_EXPIRED_NOTICE}" if partial_text else PERSISTENT_DEADLINE_EXPIRED_NOTICE
-    return partial_result(messages, api_call_count, final, error=REASONING_DEADLINE_EXCEEDED,
-                          answer_kept=bool(partial_text))
+    result = partial_result(messages, api_call_count, final, error=REASONING_DEADLINE_EXCEEDED,
+                            answer_kept=bool(partial_text))
+    return {**result, "answer_text": partial_text} if partial_text else result
 
 # One alternation over the shared tag list so this path tracks every tag the scrubber hides
 # (the old 3-of-9 list leaked <thinking>/<思考>/... previews), case-insensitive like the scrubber.
@@ -191,7 +195,7 @@ def _relay_thinking(agent: Any, content: str, assistant_message: Any = None) -> 
     """Relay the model's output to the progress callback: a subagent sends its first line to the
     parent display; a top-level agent with a structured callback gets ``reasoning.available``
     carrying extracted reasoning only — never the visible reply (#132477)."""
-    _think_text = _REASONING_TAG_RE.sub('', (content or "").strip()).strip()
+    _think_text = _REASONING_TAG_RE.sub('', strip_dsml_markup(content or "").strip()).strip()
     first_line = _think_text.split('\n')[0][:80] if _think_text else ""
 
     if getattr(agent, '_delegate_depth', 0) > 0:

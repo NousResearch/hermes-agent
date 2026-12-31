@@ -329,7 +329,8 @@ def main() -> int:
     files = generate()
     errors = []
     sidebar = OUTPUT.parent / "meta.json"
-    pages = json.loads(sidebar.read_text(encoding="utf-8"))["pages"]
+    meta = json.loads(sidebar.read_text(encoding="utf-8"))
+    pages = [meta.get("pagesIndex"), *meta["pages"]]  # the folder link can be the guide itself
     for entry in ("sdk-guide", "sdk"):
         if pages.count(entry) != 1:
             errors.append(f"List {entry} exactly once in {sidebar}")

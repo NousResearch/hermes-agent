@@ -59,7 +59,7 @@ it("dictation follows the recording owner's speech-to-text switch, not the app's
   )
 
   await expect(handle.transcribeVoiceAudio(clip, chatAgent)).resolves.toBe('hello there')
-  expect(transcribeAudio).toHaveBeenCalledWith(expect.any(String), 'audio/webm', chatAgent)
+  expect(transcribeAudio).toHaveBeenCalledWith(expect.any(String), 'audio/webm', chatAgent, false)
 
   vi.mocked(transcribeAudio).mockClear()
   await expect(handle.transcribeVoiceAudio(clip, mutedAgent)).rejects.toThrow('Speech-to-text is disabled')

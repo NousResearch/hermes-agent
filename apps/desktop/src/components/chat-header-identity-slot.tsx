@@ -19,10 +19,14 @@ function contributionData(value: unknown): ChatHeaderIdentityContribution | unde
 
 /** First registration that claims the session; every contribution declines for
  *  chats it does not own. A plugin bug is contained here — that contribution is
- *  skipped (and logged) instead of taking the header down with it. */
+ *  skipped (and logged) instead of taking the header down with it.
+ *  `_storeVersion` is what the answer depends on besides its props: a contribution reads its
+ *  plugin's stores, and without it the React Compiler keeps the first answer, so a chat restored
+ *  before the roster loaded never got its agent's face. */
 function firstIdentity(
   contributions: readonly { data?: unknown; id: string }[],
-  props: ChatHeaderIdentityProps
+  props: ChatHeaderIdentityProps,
+  _storeVersion: number
 ): ChatHeaderIdentity | null {
   for (const contribution of contributions) {
     const resolve = contributionData(contribution.data)?.resolve
@@ -85,7 +89,7 @@ export function useChatHeaderIdentity({ sessionId, title }: ChatHeaderIdentityPr
 
   // Subscribe before the plugin-store effect below: React's external-store
   // subscription must exist before the post-subscribe resync can reach it.
-  useSyncExternalStore(bridge.subscribe, bridge.get, bridge.get)
+  const storeVersion = useSyncExternalStore(bridge.subscribe, bridge.get, bridge.get)
 
   useEffect(() => {
     let active = true
@@ -132,7 +136,7 @@ export function useChatHeaderIdentity({ sessionId, title }: ChatHeaderIdentityPr
     }
   }, [bridge, contributions])
 
-  return firstIdentity(contributions, { sessionId, title })
+  return firstIdentity(contributions, { sessionId, title }, storeVersion)
 }
 
 type TriggerProps = Omit<React.ComponentProps<typeof TitleMenuTrigger>, 'children' | 'leading' | 'title'>

@@ -36,11 +36,36 @@ def recorded_served_profiles(default_root: Optional[Path] = None) -> Optional[li
     derivation only on None: an empty list is an authoritative "serves nobody else"."""
     from hermes_constants import get_default_hermes_root
     from gateway.status import read_runtime_status
-    if live_default_gateway_pid() is None:
+    pid = live_default_gateway_pid()
+    if pid is None:
         return None
-    runtime = read_runtime_status((default_root or get_default_hermes_root()) / "gateway_state.json")
-    served = (runtime or {}).get("served_profiles")
+    runtime = read_runtime_status((default_root or get_default_hermes_root()) / "gateway_state.json") or {}
+    if runtime.get("pid", pid) != pid:  # a previous gateway's record: the live one has not written yet
+        return None
+    served = runtime.get("served_profiles")
     return [str(p) for p in served] if isinstance(served, list) else None
+
+
+def booting_multiplexer_excludes(profile: str) -> bool:
+    """True once the live default gateway publishes a ``served_profiles`` without ``profile``, or is gone. A booting
+    gateway's pid lands about a second before that record; until then the CLI's config fallback guesses "served" and a
+    ``gateway.standalone`` profile would be refused, so its start guard waits here, no longer than the host attach
+    path waits for a silent owner. No live gateway at the start: False, the caller's verdict stands."""
+    if live_default_gateway_pid() is None:
+        return False
+    from agent.deadline import poll_until
+    from gateway.host_attach import _CHANNEL_POLL_S, ATTACH_CHANNEL_WAIT_S
+    from hermes_cli.profiles import normalize_profile_name
+
+    def _published():
+        recorded = recorded_served_profiles()
+        if recorded is None and live_default_gateway_pid() is None:
+            return ([],)
+        # An empty list is an authoritative "serves nobody else": poll on presence, not truthiness.
+        return (recorded,) if recorded is not None else None
+
+    found = poll_until(_published, ATTACH_CHANNEL_WAIT_S, _CHANNEL_POLL_S)
+    return bool(found) and normalize_profile_name(profile) not in {normalize_profile_name(p) for p in found[0]}
 
 
 def multiplexer_served_secondaries() -> list[str]:

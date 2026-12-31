@@ -34,13 +34,13 @@ import {
   recordSecondaryDisconnect,
   resetDialBudget,
   reviveDueStallPark,
-  SECONDARY_STALLED_DIAL_BUDGET
+  SECONDARY_STALLED_DIAL_BUDGET, shownSocketState
 } from '@/store/gateway-dial-failures'
 import { $primaryGatewayRoute, notePrimaryGatewaySwap } from '@/store/gateway-primary-route'
 import type { RegistryConfig } from '@/store/gateway-registry-config'
 import { gatewayState } from '@/store/gateway-registry-state'
 import { publishRequestConnection } from '@/store/gateway-request-scope'
-import { probeSecondaryLiveness, secondaryWorkCount } from '@/store/gateway-secondary-liveness'
+import { probeSecondaryLiveness, secondaryLiveness, secondaryWorkCount } from '@/store/gateway-secondary-liveness'
 import {
   forgetPrimaryRiders,
   isPrimaryRegistryRoute,
@@ -177,8 +177,7 @@ export function emitLocalGatewayEvent(event: GatewayEvent): void {
 }
 
 /** A server→client request tagged with the registry source it arrived from (like `GatewayEvent.profile`). */
-export interface ScopedServerRequest extends ServerRequest {
-  connectionId?: string
+export interface ScopedServerRequest extends ServerRequest, Pick<HermesConnection, 'connectionId' | 'deviceTarget'> {
   profile: string
 }
 
@@ -189,7 +188,7 @@ export interface ScopedServerRequest extends ServerRequest {
  * returning `false` lets the channel answer -32601 immediately instead of
  * stalling the turn (it also fires the client's `onUnhandledRequest` sink).
  */
-function dispatchServerRequest(request: ServerRequest, profile: string, connectionId: null | string): boolean {
+function dispatchServerRequest(request: ServerRequest, profile: string, connectionId: null | string, dialed: GatewayDialTarget | null): boolean {
   if (!g.config?.onServerRequest) {
     return false
   }
@@ -197,6 +196,7 @@ function dispatchServerRequest(request: ServerRequest, profile: string, connecti
   g.config.onServerRequest({
     ...request,
     ...(connectionId ? { connectionId } : {}),
+    ...(dialed?.deviceTarget ? { deviceTarget: dialed.deviceTarget } : {}),
     profile: canonicalOwnerProfile(request) ?? profile
   })
 
@@ -205,7 +205,7 @@ function dispatchServerRequest(request: ServerRequest, profile: string, connecti
 
 /** Hand a primary-socket server request to the registry, tagged with that socket's own connection. */
 export const dispatchPrimaryServerRequest = (request: ServerRequest, profile: string): boolean =>
-  dispatchServerRequest(request, profile, primaryConnectionId())
+  dispatchServerRequest(request, profile, primaryConnectionId(), g.primaryDialTarget)
 
 /** Registry source currently served by the window primary socket, when known. */
 function primaryConnectionId(): null | string {
@@ -661,9 +661,9 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
 }
 
 /** A new sign-in took: dial again every agent of that machine that was parked for the old one. */
-function redialSignedIn(connectionId: null | string): void {
+export function redialSignedIn(connectionId: null | string): void {
   for (const entry of g.secondaries.values()) {
-    if (entry.connectionId === connectionId && g.reauthFailures.has(entry.scope)) {
+    if (entry.connectionId === connectionId && (g.reauthFailures.has(entry.scope) || entry.gateway.signedOut)) {
       rearmSecondary(entry)
       void reconnectSecondary(entry, true)
     }
@@ -814,7 +814,7 @@ function createSecondary(profile: string, connectionId: null | string = null): S
   // Stall probe reads the forced-wake probe's work signal (#95327); `entry` is set before it runs.
   const gateway = new HermesGateway({
     closeLogTarget: () => entry.connection,
-    dialTarget: () => secondaryDialTarget(entry), focusedRuntimeId: getFocusedRuntimeId,
+    ...secondaryLiveness(() => entry), dialTarget: () => secondaryDialTarget(entry), focusedRuntimeId: getFocusedRuntimeId,
     role: 'secondary',
     workingSessionCount: () => secondaryWorkCount(entry)
   })
@@ -864,11 +864,11 @@ function createSecondary(profile: string, connectionId: null | string = null): S
     g.config?.onEvent(scopedEvent)
     releaseTerminalTurnLease(entry.scope, event)
   })
-  entry.offRequest = gateway.onRequest?.(request => dispatchServerRequest(request, profile, connectionId)) ?? (() => {})
+  entry.offRequest = gateway.onRequest?.(request => dispatchServerRequest(request, profile, connectionId, entry.connection)) ?? (() => {})
   entry.offState = gateway.onState(state => {
-    reportGatewayState(scope, state)
+    reportGatewayState(scope, shownSocketState(gateway, state))
     setConnectionAnswering(connectionId, state === 'open')
-    reportConnectionSocket(gateway, connectionId, state)
+    reportConnectionSocket(gateway, connectionId, shownSocketState(gateway, state))
 
     if (state === 'open') {
       forgetStallParks(entry)

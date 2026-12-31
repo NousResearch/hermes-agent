@@ -50,6 +50,10 @@ def abort_turn_on_interrupt(
         "final_response": interrupt_text, "messages": messages, "api_calls": api_call_count,
         "completed": False, "interrupted": True,
     }
+    # A system producer's stop is attributed to it; settle_turn_end below clears the issuer.
+    from agent.interrupt_control import interrupted_by_system_reason
+    if system_reason := interrupted_by_system_reason(agent):
+        result["turn_exit_reason"] = system_reason
     # Only the user's own Stop drops a pending steer (hard-cancel semantics). Any other interrupt
     # (an incoming message, a watchdog) ends the turn the way the finalizer does: a ticketless
     # steer is handed back as the next user turn and a ticketed transfer stays buffered for its

@@ -374,6 +374,14 @@ class TestBackendCdpResolution:
         assert env["BU_CDP_WS"] == "ws://127.0.0.1:47000/devtools/browser/t1"
         assert _fake_managed_chromium == ["t1"]
 
+    def test_working_provider_reports_no_fallback(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: "")
+        monkeypatch.setattr(bs_cloud, "get_cloud_provider", lambda: object())
+        monkeypatch.setattr(bs, "get_session_info", lambda key: {"cdp_url": "wss://browser.example/cdp/" + key})
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [_fake_cli(tmp_path, "cat > /dev/null\necho ok\n")])
+        result = json.loads(bu_cli.browser_exec("print(1)", task_id="t-cloud"))
+        assert result["success"] is True and "cloud_fallback" not in result
+
     def test_provider_without_cdp_returns_error(self, monkeypatch):
 
         monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: "")

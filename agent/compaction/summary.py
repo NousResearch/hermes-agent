@@ -38,7 +38,8 @@ from agent.compaction.protocols import live_main_credential
 from agent.compaction.attempt import (
     _bullets, _collect_path_mentions, _collect_paths_from_jsonish, _compact_fallback_turn,
     _extract_tool_call_name_and_args, _last_index_with_role, _memory_provider_section, _redact_compaction_text,
-    _tc_get, demote_stale_tail_tools, elide_keeping_skill_safety_rule,
+    _tc_get, demote_stale_tail_tools, elide_keeping_skill_safety_rule, _caller_attempt_is_current,
+    _raise_if_stale_attempt,
 )
 from agent.compaction.assembly import (
     AFTER_SUMMARY_LABEL,
@@ -73,6 +74,9 @@ from agent.compaction.stubs import (
     tool_calls_by_result_index,
     unfinished_outcome,
 )
+from agent.message_sanitization import PROVIDER_ERROR_FINISH_REASONS
+from agent.compaction.transcript_anchors import _PRUNED_SKILL_RELOAD_NOTICE_HEADER
+# Rechecked beside ``self._is_real_user_turn``: an older cached ``assembly``/``cut_plan`` predicate omits it.
 from agent.compaction._scaffolding import is_user_role_scaffolding
 from agent.compaction.protocols import MessageRoleReader, MessageWatermarkReader, class_provides
 from agent.compaction.summary_input import TYPED_TURNS_POINTER, typed_summary_messages
@@ -589,8 +593,6 @@ def _looks_like_compaction_summary(msg: dict[str, Any], content: str) -> bool:
 
 def _salvage_reduce_todo_snapshot(out: list[dict[str, Any]]) -> None:
     """Last-resort shrink: drop the synthetic todo snapshot, keeping only a pruned-skill reload notice if present."""
-    from agent.compaction.conversation_compression import _PRUNED_SKILL_RELOAD_NOTICE_HEADER
-
     for i in range(len(out) - 1, -1, -1):
         msg = out[i]
         if not isinstance(msg, dict) or not (msg.get("_todo_snapshot_synthetic") and msg.get("role") == "user"):
@@ -755,8 +757,6 @@ class SummaryDispatchMixin:
         if take_deterministic_summary_pin():
             # A detached stale attempt must not stamp error state or mutate the shared telemetry dict
             # the fallback owns; unwind as a cancellation before any write lands.
-            from agent.compaction.conversation_compression import _raise_if_stale_attempt
-
             _raise_if_stale_attempt(self)
             # Surfaces through the fallback summary's reason line and the host's one-shot user warning.
             self._last_summary_error = (
@@ -782,8 +782,6 @@ class SummaryDispatchMixin:
             # The caller's own generation rides a ContextVar because shared compressor attributes can
             # only name the current owner, never the caller's attempt. Working-attempt comparison (not
             # the entry generation) so a no-op claim does not suppress the owning attempt's rollback.
-            from agent.compaction.conversation_compression import _caller_attempt_is_current
-
             if _caller_attempt_is_current(self):
                 self._previous_summary = scan.previous_summary_before
                 self._summary_has_user_turn = scan.has_user_turn_before
@@ -1127,7 +1125,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         ))
 
     def _record_summary_input_coverage(self, coverage: dict[str, int]) -> None:
-        """Expose lean sampling coverage without including transcript content in telemetry."""
+        """Expose input sampling coverage without including transcript content in telemetry."""
         telemetry = self._active_compression_telemetry
         if not isinstance(telemetry, dict):
             return
@@ -1242,7 +1240,11 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         # every subsequent iterative update prompt, compounding the loss across compactions. Treat it as a
         # failure so it routes through the same main-model fallback + abort machinery as other degraded
         # responses instead of becoming a checkpoint.
-        if _response_finish_reason(response) == "length":
+        # A reply the provider aborted is partial for the same reason and takes the same route as an invalid one.
+        reason = _response_finish_reason(response)
+        if reason in PROVIDER_ERROR_FINISH_REASONS:
+            raise RuntimeError(f"Context compression LLM returned invalid response (finish_reason={reason}) {where}")
+        if reason == "length":
             raise RuntimeError(
                 f"Context compression summary was truncated ({_TRUNCATED_SUMMARY_MARKER}): generation hit the output "
                 f"token cap and the summary is incomplete {where}"
@@ -1298,26 +1300,24 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         _pruned_skill_names = list(dict.fromkeys(
             _collect_ghosted_skill_names(turns_to_summarize) + _extract_pruned_skill_names(self._previous_summary or "")
         ))[:_MAX_PRUNED_SKILL_MARKERS]
-        # Lean mode even-samples oversized input (one bounded request, never a second).
-        if self.tail_mode == "lean":
-            records = self._serialize_records_for_summary(turns_to_summarize)
-            slices: list = []
-            searchable = self._session_search_available()
-            content_to_summarize, coverage = self._sample_summary_records(
-                records, slices, max_chars=self._turns_input_cap(), recovery_hint=searchable)
-            self._record_summary_input_coverage(coverage)
-            # Typed turns (#146750): user, assistant tool_calls and tool output each keep their real role.
-            # Typed rows (async-delegation results, notices; not /steer) and flagged nudges are not user input.
-            typed_turns = typed_summary_messages(
-                turns_to_summarize, records, slices,
-                lambda m: self._is_real_user_turn(m) and not is_user_role_scaffolding(m),
-                self._render_tool_args_for_summary, recovery_hint=searchable,
-            )
-            content_to_summarize = TYPED_TURNS_POINTER
-        else:
-            typed_turns = []
-            content_to_summarize = self._bound_summary_input(
-                self._serialize_for_summary(turns_to_summarize), self._turns_input_cap())
+        # Oversized input is bounded, never split into a second request: lean mode even-samples it, legacy mode
+        # keeps its head and tail.
+        lean = self.tail_mode == "lean"
+        records = self._serialize_records_for_summary(turns_to_summarize)
+        slices: list = []
+        searchable = self._session_search_available()
+        _, coverage = self._sample_summary_records(
+            records, slices, max_chars=self._turns_input_cap(), recovery_hint=searchable,
+            max_slices=None if lean else 2)
+        self._record_summary_input_coverage(coverage)
+        # Typed turns (#146750): user, assistant tool_calls and tool output each keep their real role.
+        # Typed rows (async-delegation results, notices; not /steer) and flagged nudges are not user input.
+        typed_turns = typed_summary_messages(
+            turns_to_summarize, records, slices,
+            lambda m: self._is_real_user_turn(m) and not is_user_role_scaffolding(m),
+            self._render_tool_args_for_summary, recovery_hint=searchable,
+        )
+        content_to_summarize = TYPED_TURNS_POINTER
         content_to_summarize += "\n\n" + BEFORE_SUMMARY_RULE if any(map(is_before_summary, turns_to_summarize)) else ""
         has_user_turn = self._summary_has_user_turn
         if has_user_turn is None:
@@ -1351,8 +1351,6 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             # candidate itself is discarded downstream by the working-attempt check; bail here so the
             # attribute writes never land. Entry-generation claims (lock sit-outs) do not count; the
             # working marker is the ownership boundary for summary state.
-            from agent.compaction.conversation_compression import _raise_if_stale_attempt
-
             _raise_if_stale_attempt(self)
             self._record_summary_success(summary)
             return self._with_summary_prefix(summary)
@@ -1544,8 +1542,6 @@ Write only the summary body. Do not include any preamble or prefix."""
         """Classify a summary-call failure; retry once on the main model (returning its result) or arm a cooldown (None)."""
         # A detached stale attempt must not arm a failure cooldown or stamp error state the fallback
         # attempt owns; unwind as a cancellation so none of the shared-state writes below can land.
-        from agent.compaction.conversation_compression import _raise_if_stale_attempt
-
         _raise_if_stale_attempt(self)
         # Clear any prior server-error abort before recording this fresh attempt (cooldown bypasses this).
         self._last_summary_server_failure = False

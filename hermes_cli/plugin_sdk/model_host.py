@@ -200,8 +200,7 @@ def process_env(keep: Sequence[str], manifest: "PluginManifest | None") -> dict[
     Each name in *keep* carries the serving profile's own value. A name Hermes never passes to a child is
     refused; each additional name needs a declaration in *manifest*.
     """
-    from agent.secret_scope import current_secret_scope, get_secret
-    from hermes_cli.profile_env import is_global_env
+    from agent.secret_scope import get_secret
     from hermes_cli.plugins_manifest import require_declared_env
     from terminal_backends.local import _scrub_credentials, served_profile_child_env
 
@@ -217,7 +216,7 @@ def process_env(keep: Sequence[str], manifest: "PluginManifest | None") -> dict[
     runtime = ("PATH", "HOME", "HERMES_HOME", "LANG", "LC_ALL", "TMPDIR", "TMP", "TEMP", "TERM",
                "USERPROFILE", "SYSTEMROOT", "SystemRoot", "APPDATA", "LOCALAPPDATA", "PATHEXT", "COMSPEC")
     env = {key: base[key] for key in runtime if key in base}
-    own = {key: value for key, value in (current_secret_scope() or {}).items() if not is_global_env(key)}
+    own = _own_values(base)
     # A profile's own HTTPS_PROXY also replaces an inherited https_proxy, which many clients read first.
     inherited = base.keys() - {spelling for key in own for spelling in (key.upper(), key.lower())}
     for name in NETWORK_ENV:
@@ -230,6 +229,24 @@ def process_env(keep: Sequence[str], manifest: "PluginManifest | None") -> dict[
         if value is not None:
             env[name] = value
     return env
+
+
+def _own_values(base: Mapping[str, str]) -> dict[str, str]:
+    """What the serving profile sets itself. The launch profile's secret scope also holds the environment Hermes was
+    started with, so there only a name its files set, or a value bound over that environment, is its own."""
+    import os
+
+    from agent.secret_scope import current_secret_scope
+    from hermes_cli.profile_env import is_global_env
+    from hermes_cli.secret_snapshot import current_profile_secret_snapshot
+
+    bound = current_secret_scope() or {}
+    if owner_login.serves_other_profile():
+        own = dict(bound)
+    else:
+        own = {key: bound.get(key, base.get(key, value)) for key, value in current_profile_secret_snapshot().values.items()}
+        own |= {key: value for key, value in bound.items() if value != os.environ.get(key)}
+    return {key: value for key, value in own.items() if not is_global_env(key)}
 
 
 def env_present(names: Sequence[str], manifest: "PluginManifest") -> frozenset[str]:

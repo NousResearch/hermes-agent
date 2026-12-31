@@ -11,8 +11,10 @@ import hermes_yaml as yaml
 import providers
 from agent.runtime_scope import bind_state, scope_for_profile
 from hermes_cli import plugins
+from hermes_cli.plugin_sdk.model_host import process_env
 from tests._fixtures.provider_registry_isolation import isolated_provider_registry
 from tests.hermes_cli.plugin_host_support import _home_with_plugins
+from tui_gateway.launch_profile_policy import launch_secret_scope, owner_secret_scope
 
 _FACTS = """
 import os
@@ -299,6 +301,38 @@ def test_model_package_children_keep_network_settings_but_no_other_profiles_valu
                     manager.unload()
                     if host := manager._running_plugin_host():
                         host.shutdown()
+
+
+@pytest.mark.parametrize("own", ["HTTPS_PROXY", "https_proxy"])
+@pytest.mark.parametrize("where", ["launch", "launch, nothing bound", "launch, bound in memory", "served"])
+@pytest.mark.skipif(os.name == "nt", reason="Windows folds the case of variable names")
+def test_a_profiles_own_proxy_spelling_replaces_the_inherited_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, own: str, where: str,
+) -> None:
+    home = tmp_path / ".hermes"
+    profile = home / "profiles" / "work" if where == "served" else home
+    profile.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    shell = "https_proxy" if own == "HTTPS_PROXY" else "HTTPS_PROXY"
+    mine, theirs = "http://mine.invalid:1", "http://shell.invalid:2"
+    monkeypatch.setenv(shell, theirs)
+    monkeypatch.setenv("NO_PROXY", "localhost")
+    monkeypatch.delenv(own, raising=False)
+    if where == "launch, bound in memory":
+        secrets = {**launch_secret_scope(home), own: mine}
+    else:
+        (profile / ".env").write_text(f"{own}={mine}\n")
+        if where != "served":
+            monkeypatch.setenv(own, mine)  # as the launch process loads its .env
+        secrets = owner_secret_scope(profile)
+        assert (shell in secrets) == (where != "served")
+
+    if where == "launch, nothing bound":
+        env = process_env((), None)
+    else:
+        with bind_state(scope_for_profile(profile), secrets=secrets, terminal=False):
+            env = process_env((), None)
+    assert {name: env.get(name) for name in (own, shell, "NO_PROXY")} == {own: mine, shell: None, "NO_PROXY": "localhost"}
 
 
 def test_acp_settings_still_replace_an_inherited_proxy(monkeypatch: pytest.MonkeyPatch) -> None:

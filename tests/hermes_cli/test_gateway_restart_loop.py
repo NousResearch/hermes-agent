@@ -44,6 +44,8 @@ class TestGatewayLifecyclePattern:
         "sudo pkill -9 python3",
         "pgrep python | xargs kill -9",
         "kill $(pidof python3)",
+        # #163927: a real killer after timeout's `--kill-after` option still blocks.
+        "timeout --kill-after=3s 10s pgrep python | xargs kill",
         # Windows spellings of the hermes-gateway forms (salvaged from #94379).
         "hermes.exe gateway restart",
         "hermes.cmd gateway stop",
@@ -72,6 +74,10 @@ class TestGatewayLifecyclePattern:
         "pkill -f 'hermes-polis/run.sh'",
         "pkill -f my_hermes_bot.py",
         "pgrep python",
+        # #163927: timeout's `--kill-after` option is not a kill verb feeding the enumerator.
+        "timeout --kill-after=3s 10s pgrep -a python",
+        # `skill` is not a kill verb feeding the enumerator either.
+        "pgrep -a python && hermes skill list",
         "hermes.exe gateway start",
         "my-hermes.exe gateway restart",
         "python -m pytest tests/ -k kill",
@@ -224,6 +230,11 @@ class TestGatewayLifecyclePattern:
         # #92372 Branch D: `p?kill` without a leading \b matched the "kill"
         # tail of "skill".
         "hermes skill view gateway-notes && echo hermes gateway docs",
+        # #163927 Branch D: `-` is a non-word character, so a bare \b matched
+        # the "kill" inside `timeout --kill-after=3s` (the grace period of
+        # timeout's own child).
+        "timeout --kill-after=3s 10s true example/hermes/tests/gateway/sample.txt",
+        "timeout --kill-after=3s 10s true example/gateway/tests/hermes/sample.txt",
         # #77173/#77536: a file path with embedded spaces containing the
         # lifecycle words must not match — `hermes` is a path component
         # there, not a command.
@@ -246,6 +257,19 @@ class TestGatewayLifecyclePattern:
         "echo `hermes gateway restart`",
     ])
     def test_boundary_fix_still_blocks_real_commands(self, text):
+        assert _contains_gateway_lifecycle_command(text), f"Should match: {text!r}"
+
+    @pytest.mark.parametrize("text", [
+        'timeout --kill-after=3s 10s pkill -f "hermes gateway"',
+        "timeout -k 5s 30s kill $(cat /opt/hermes/gateway.pid)",
+        "/usr/bin/pkill -f hermes gateway",
+        # A killer after a dot is still a killer (os.kill reads the gateway pidfile):
+        # only the option fragment is exempt.
+        'python -c "import os; os.kill(int(open(\'/opt/hermes/gateway.pid\').read()), 9)"',
+    ])
+    def test_option_kill_fragment_fix_still_blocks_real_killers(self, text):
+        # #163927: the command-word anchor must not weaken a real killer that
+        # follows the option, a path or a wrapper.
         assert _contains_gateway_lifecycle_command(text), f"Should match: {text!r}"
 
     def test_quoted_multiline_payload_tokenizes_as_one_logical_line(self):

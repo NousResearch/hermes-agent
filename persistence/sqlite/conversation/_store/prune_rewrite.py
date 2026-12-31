@@ -44,7 +44,29 @@ def rewritten_held_row_ids(holder: StoreHolder, session_id: str, held: list[dict
         lambda conn: held_row_mismatches(holder, conn, session_id, held))
 
 
-def held_row_mismatches(holder: StoreHolder, conn, session_id: str, held: list[dict[str, Any]]) -> list[int]:
+def _held_uid_rows(conn, session_id: str, role: Any, uid: str, count: int, committing: bool) -> list[Any]:
+    """The newest *count* active rows of one ``(role, message_uid)`` group.
+
+    *committing* is the commit's own transaction: with no active row left, the group still holding
+    a rewound row means every copy the caller holds was undone, and a prune would republish them —
+    the unaddressed shape carries no row id for the activity staleness check to catch. The
+    read-only comparison (``committing=False``) reports only active ids and never refuses (#180228).
+    """
+    rows = conn.execute(
+        "SELECT * FROM messages WHERE session_id = ? AND active = 1 AND role = ? AND message_uid = ? "
+        "ORDER BY id DESC LIMIT ?",
+        (session_id, role, uid, count)).fetchall()
+    if committing and not rows and conn.execute(
+            "SELECT 1 FROM messages WHERE session_id = ? AND role = ? AND message_uid = ? AND active = 0 "
+            "AND compacted = 0 LIMIT 1",
+            (session_id, role, uid)).fetchone():
+        from persistence.sqlite._state.errors import HeldRowRewrittenError
+        raise HeldRowRewrittenError(f"a held message of session {session_id} was rewound before the commit")
+    return rows
+
+
+def held_row_mismatches(holder: StoreHolder, conn, session_id: str, held: list[dict[str, Any]], *,
+                        committing: bool = False) -> list[int]:
     """``rewritten_held_row_ids`` against *conn*: the same CAS compare, on a connection the
     caller already holds (inside a ``BEGIN IMMEDIATE``, the full writer's commit window — a
     precheck outside that lock misses a write that lands between check and commit, and the
@@ -55,7 +77,8 @@ def held_row_mismatches(holder: StoreHolder, conn, session_id: str, held: list[d
     Rows without an exact ``_row_id`` but with both the persist marker and a CAS snapshot are
     resolved by their logical ``message_uid`` (``idx_messages_session_uid``): the unaddressed
     live-replay loaders stamp exactly that pair, and a rewritten-in-place row is as lost a race
-    there as a row-addressed one (#124102).
+    there as a row-addressed one (#124102). A *committing* call also refuses a group left with no
+    active row but a rewound one, which the activity staleness check cannot name (#180228).
     """
     from session_rules.turns import message_uid_or_none
     from persistence.sqlite.conversation._store.transcript_repair import transcript_row_snapshot
@@ -99,10 +122,7 @@ def held_row_mismatches(holder: StoreHolder, conn, session_id: str, held: list[d
         # the rows in ascending order, so a copy is compared with the row it was loaded from: one
         # fetchone() paired every copy with the newest row, whose differing payload made one copy
         # always look rewritten (#180228, #124102).
-        rows = conn.execute(
-            "SELECT * FROM messages WHERE session_id = ? AND active = 1 AND role = ? AND message_uid = ? "
-            "ORDER BY id DESC LIMIT ?",
-            (session_id, role, uid, len(messages))).fetchall()
+        rows = _held_uid_rows(conn, session_id, role, uid, len(messages), committing)
         paired = list(zip(messages, reversed(rows)))
         for message, row in paired:
             by_uid_row[id(message)] = row

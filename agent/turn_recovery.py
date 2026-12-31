@@ -1659,7 +1659,7 @@ def describe_invalid_response(agent: Any, response: Any, api_duration: float) ->
         provider_name = f"model={response.model}"
 
     if provider_name == "Unknown" and response:
-        resp_attrs = {k: str(v)[:100] for k, v in vars(response).items() if not k.startswith('_')}
+        resp_attrs = {k: without_sent_key(agent, str(v), None, 100) for k, v in vars(response).items() if not k.startswith('_')}
         if agent.verbose_logging:
             logging.debug(f"Response attributes for invalid response: {resp_attrs}")
 

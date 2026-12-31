@@ -84,6 +84,7 @@ from agent.error_classifier import ClassifiedError, FailoverReason, classify_api
 from agent.message_metadata import data_use_requirement, typed_ask_text
 from agent.model_metadata import CHARS_PER_TOKEN, estimate_messages_tokens_rough
 from agent.redact import redact_sensitive_text
+from agent.redaction.sent_key import hide_sent_keys
 from persistence.workers.vocabulary import PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY
 from session_rules import turns as _turns, voice_transcripts as _voice_transcripts
 from session_rules.checkpoints import newest_checkpoint_carrier, without_checkpoints
@@ -405,7 +406,7 @@ def _is_summary_access_or_quota_error(exc: Exception, verdict: Optional[Classifi
 
 def _short_error_text(e: Exception, limit: int = 220) -> str:
     """Error text (or class name) capped for durable cooldown rows and telemetry."""
-    text = str(e).strip() or e.__class__.__name__
+    text = hide_sent_keys(redact_sensitive_text, e)(str(e).strip()) or e.__class__.__name__
     return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
 
 

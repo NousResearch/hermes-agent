@@ -20,31 +20,43 @@ _MIN_CHARS = 8
 _MIN_PREVIEWED_CHARS = 18  # the shortest key ``agent.redact`` shows the ends of
 
 
-def _header_values(error: Optional[BaseException]) -> list[Any]:
-    """The credential headers of every request *error* or an exception it was raised from carries."""
+def request_of(response: Any) -> Any:
+    """The request *response* answers; None when it was built without one, where httpx's property raises."""
+    with suppress(Exception):
+        return response.request
+    return None
+
+
+def _credentials(request: Any) -> list[Any]:
+    """The values of *request*'s credential headers."""
+    with suppress(Exception):  # no request, or a stand-in without headers
+        return [request.headers.get(name) for name in _AUTH_HEADERS]
+    return []
+
+
+def _sent_values(error: Any) -> list[Any]:
+    """The credentials of every request *error* (or a response) or an exception it was raised from carries."""
     values: list[Any] = []
     seen: set[int] = set()
     link: Any = error
     while link is not None and id(link) not in seen:
         seen.add(id(link))
-        # httpx's ``request`` property raises when the error or response was built without one.
-        with suppress(Exception):
-            values += [link.request.headers.get(name) for name in _AUTH_HEADERS]
-        with suppress(Exception):
-            values += [link.response.request.headers.get(name) for name in _AUTH_HEADERS]
-        link = link.__cause__ or link.__context__
+        values += _credentials(request_of(link))
+        with suppress(Exception):  # ``response`` can be a property that raises, too
+            values += _credentials(link.response.request)
+        link = getattr(link, "__cause__", None) or getattr(link, "__context__", None)
     return values
 
 
 def sent_keys(error: Optional[BaseException], api_key: Any = None) -> list[str]:
     """The credentials *error*'s request was sent with, and *api_key* when it is a string; longest first."""
-    values = _header_values(error)
+    values = _sent_values(error)
     keys = {_SCHEME_RE.sub("", value.strip(), count=1) for value in (*values, api_key) if isinstance(value, str)}
     return sorted((key for key in keys if len(key) >= _MIN_CHARS and not _WORDS_RE.fullmatch(key)),
                   key=len, reverse=True)
 
 
-def _spelled(key: str) -> "re.Pattern[str]":
+def spelled(key: str) -> "re.Pattern[str]":
     """*key* with any of its characters percent-encoded or JSON-escaped (``\\uXXXX``, ``\\/``)."""
     return re.compile("".join(
         rf"(?:\\{{0,2}}{re.escape(char)}|(?i:%{ord(char):02x}|\\{{1,2}}u{ord(char):04x}))" if ord(char) < 128 else re.escape(char)
@@ -60,7 +72,7 @@ def hide_sent_keys(hide: Callable[[str], str], error: Optional[BaseException], a
         shown = hide(key)
         # Only the short form of the whole key: a rule that knows part of it (``name=value``) leaves the rest readable.
         previewed = len(key) >= _MIN_PREVIEWED_CHARS and shown == f"{key[:6]}...{key[-4:]}"
-        masks.append((_spelled(key), shown if previewed else "***"))
+        masks.append((spelled(key), shown if previewed else "***"))
     if not masks:
         return hide
 

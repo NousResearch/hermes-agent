@@ -324,7 +324,7 @@ def note_first_output(agent: Any, kind: str) -> None:
     logger.info("Turn timing: %s", trace.line())
 
 
-def flatten_exception_chain(error: BaseException) -> str:
+def flatten_exception_chain(error: BaseException, api_key: Any = None) -> str:
     """Compact ``Outer(msg) <- Inner(msg) <- ...`` rendering, walking ``__cause__`` then ``__context__``
     (deduped, max 4 deep): the OpenAI SDK wraps httpx errors so only the wrapper class is visible at
     the catch site; the inner RemoteProtocolError/ConnectError/ReadError says WHY the stream died."""
@@ -337,7 +337,7 @@ def flatten_exception_chain(error: BaseException) -> str:
             break
         link = nxt
 
-    hide = hide_sent_keys(redact_sensitive_text, error)
+    hide = hide_sent_keys(redact_sensitive_text, error, api_key)
 
     def render(e: BaseException) -> str:
         msg = str(e).strip().replace("\n", " ")
@@ -396,7 +396,7 @@ def log_stream_retry(
         if _summary and len(_summary) > 240:
             _summary = _summary[:240] + "…"
         try:
-            _chain = flatten_exception_chain(error)
+            _chain = flatten_exception_chain(error, getattr(agent, "api_key", None))
         except Exception:
             _chain = type(error).__name__
 

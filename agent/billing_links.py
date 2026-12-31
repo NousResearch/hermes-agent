@@ -8,9 +8,10 @@ so every surface renders one structured signal instead of re-parsing error text.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from typing import Optional
+from typing import Any, Optional
 
-from utils import base_url_host_matches
+from agent.anthropic_endpoints import _is_kimi_coding_endpoint, _requires_bearer_auth
+from utils import base_url_host_matches, base_url_hostname
 
 
 @dataclass
@@ -61,6 +62,38 @@ _PROVIDERS: tuple[_Provider, ...] = (
 
 _BY_SLUG: dict[str, _Provider] = {slug: p for p in _PROVIDERS for slug in p.slugs}
 
+# A request sent on Anthropic's native OAuth wire is billed on the Claude subscription, so its
+# recovery page is the subscription's usage settings, not the Console billing page API keys use.
+_CLAUDE_SUBSCRIPTION_URL = "https://claude.ai/settings/usage"
+
+# Anthropic answers a Console API key sent as an OAuth token with its Console credit error even
+# when the key has credit: the Claude Code lane does not draw on it (#133856), so a top-up can't help.
+ANTHROPIC_OAUTH_MISREAD_HINT = (
+    "This key was sent as an OAuth token. If it is a Console API key, Hermes misread it and adding "
+    "credit will not fix this: https://github.com/NousResearch/hermes-agent/issues/133856"
+)
+
+
+def is_claude_route(provider: str, base_url: Any) -> bool:
+    """The routes whose sign-in bills a Claude subscription: the ``anthropic`` provider, or a custom slug
+    pointed at api.anthropic.com. Gates ``oauth``, which also arrives True for other providers."""
+    return (provider or "").strip().lower() == "anthropic" or base_url_hostname(str(base_url or "")) == "api.anthropic.com"
+
+
+def bills_claude_subscription(agent: Any, base_url: Any) -> bool:
+    """The failed request went out as a Claude sign-in. ``_auth_style`` sends Kimi and Bearer-auth hosts
+    (MiniMax & co.) their own way before it looks at the token, so those never bill a subscription."""
+    return (
+        getattr(agent, "_is_anthropic_oauth", False) is True
+        and not _is_kimi_coding_endpoint(base_url) and not _requires_bearer_auth(base_url)
+    )
+
+
+def is_console_credit_wall(classified: Any) -> bool:
+    """The error carries Anthropic's Console (API-credit) wording. On a sign-in that may be a Console key
+    misread as OAuth, though a genuine OAuth login has been seen getting it too."""
+    return "credit balance is too low" in str(getattr(classified, "message", "") or "").lower()
+
 
 def is_nous_inference_route(provider: str, base_url: str) -> bool:
     """True when the failing route is the Nous-managed inference gateway."""
@@ -87,13 +120,18 @@ def _resolve_provider_link(slug: str, base_url: str) -> tuple[str, Optional[str]
     return slug.replace("_", " ").replace("-", " ").strip().title() or "your provider", None
 
 
-def build_billing_block(*, provider: str, base_url: str, model: str, message: str = "") -> BillingBlock:
-    """Billing descriptor for a billing-classified failure; ``message`` (agent-loop guidance) passes through unchanged."""
+def build_billing_block(
+    *, provider: str, base_url: str, model: str, message: str = "", oauth: bool = False,
+) -> BillingBlock:
+    """Billing descriptor for a billing-classified failure; ``message`` (agent-loop guidance) passes through unchanged.
+    ``oauth``: the request went out on Anthropic's native OAuth wire (billed on the Claude subscription), under any slug."""
     slug = (provider or "").strip().lower()
     model = (model or "").strip()
     if is_nous_inference_route(slug, base_url):
         return BillingBlock(slug or "nous", "Nous Portal", model, _nous_billing_url(), True, message or "")
     label, url = _resolve_provider_link(slug, base_url)
+    if oauth:
+        url = _CLAUDE_SUBSCRIPTION_URL
     return BillingBlock(slug, label, model, url, False, message or "")
 
 

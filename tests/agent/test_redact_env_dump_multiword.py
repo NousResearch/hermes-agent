@@ -64,6 +64,8 @@ def test_raw_env_value_that_opens_with_a_quoted_plain_word_is_masked_whole(comma
 @pytest.mark.parametrize("command", [
     "printenv; cat .env", "printenv && cat .env", "env; cat ~/.bashrc",
     "cat .env\nenv", "cat .env\r\nenv", "cat .env; cd app\n  printenv | sort",
+    # An apostrophe in a comment or a here-document opens no quote that would hide the later line.
+    "cat .env # app's file\nprintenv", "cat .env\ncat > note.md <<EOF\ndon't\nEOF\nprintenv",
 ])
 def test_env_dump_next_to_a_file_read_is_judged_as_raw_env(command):
     text = f'DB_PASSWORD=first # {SECRET}\nMY_SECRET="yes"; {SECRET}\nPATH=/usr/bin'
@@ -217,6 +219,12 @@ def test_bearer_token_in_a_chat_reply_is_still_found_by_the_bearer_sweep(quote, 
 ], ids=["json", "json-in-json", "f-string", "ansi-c", "backtick"])
 def test_bearer_token_behind_other_quotes_is_still_found_by_the_bearer_sweep(line):
     assert redact_for_egress(line) == line.replace(SECRET, "[redacted]")
+
+
+@pytest.mark.parametrize("command", ["printenv -0", "cat /proc/self/environ"])
+def test_masked_value_ends_at_its_nul_record(command):
+    text = f"DB_PASSWORD=first {SECRET}\0MCP_AUTHORIZATION=Bearer {SECRET}\0NOTE=two words\0"
+    assert redact_terminal_output(text, command, force=True) == "DB_PASSWORD=***\0MCP_AUTHORIZATION=***\0NOTE=two words\0"
 
 
 def test_blanks_before_a_masked_value_are_kept():

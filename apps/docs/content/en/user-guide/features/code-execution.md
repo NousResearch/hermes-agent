@@ -216,6 +216,8 @@ code_execution:
 
 **Remote backends** (Docker, SSH, Modal) run a remote session kernel with the same contract. If the kernel cannot be spawned on the backend, Hermes falls back to running each call as a standalone script and says so in the result.
 
+**Large command output.** Inside a script, `terminal()` returns the command's output whole up to 5,000,000 characters, so `json.loads(terminal("gh api ...")["output"])` parses. If you changed [`tool_output.max_bytes`](../configuration.mdx) from its default of 50,000, your limit applies inside scripts too. What a script prints is still limited as below.
+
 **Large output.** Stdout over 50 KB, including what subprocesses print, is shown head-and-tail inline, and the full text is saved under `~/.hermes/cache/exec/` with the path included in the result, so the agent can page through it with `read_file` instead of re-running the script.
 
 ## How Tool Calls Work Inside Scripts
@@ -246,9 +248,9 @@ The response always includes `status` (success/error/timeout/interrupted), `outp
 The child process runs with a **minimal environment**. API keys, tokens, and credentials are stripped by default. The script accesses tools exclusively via the RPC channel — it cannot read secrets from environment variables unless explicitly allowed.
 :::
 
-Environment variables containing `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `CREDENTIAL`, `PASSWD`, or `AUTH` in their names are excluded, and so are the names an installed plugin declares secret (a `type: secret` setting; for plugins other than platform plugins also a `requires_env` entry marked `secret` or `password`). Only safe system variables (`PATH`, `HOME`, `LANG`, `SHELL`, `PYTHONPATH`, `VIRTUAL_ENV`, etc.) are passed through. When one Hermes process serves several profiles, a script run for another profile starts without the values of the profile Hermes was started with (its `.env`), as terminal commands do; process-wide names such as `PATH`, `LANG`, `PYTHONPATH` and `VIRTUAL_ENV` keep the value Hermes was started with, also when that profile's `.env` sets its own.
+Environment variables containing `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `CREDENTIAL`, `PASSWD`, or `AUTH` in their names are excluded, and so are names ending in `_PASS`, database URLs with a password in them (such as `postgres://user:password@host`; PostgreSQL, CockroachDB, MySQL, MariaDB, SQL Server, Oracle, ClickHouse, MongoDB, Redis and AMQP URLs are checked), and the names an installed plugin declares secret (a `type: secret` setting; for plugins other than platform plugins also a `requires_env` entry marked `secret` or `password`). Only safe system variables (`PATH`, `HOME`, `LANG`, `SHELL`, `PYTHONPATH`, `VIRTUAL_ENV`, etc.) are passed through. When one Hermes process serves several profiles, a script run for another profile starts without the values of the profile Hermes was started with (its `.env`), as terminal commands do; process-wide names such as `PATH`, `LANG`, `PYTHONPATH` and `VIRTUAL_ENV` keep the value Hermes was started with, also when that profile's `.env` sets its own.
 
-Approvals: gateway sessions approve a script as a whole before it runs. In a local CLI, TUI, Desktop or ACP session, a turn you typed gets no whole-script prompt: Python-level file and process operations in the script run unprompted and only its `terminal()` calls ask. Injected and automation turns keep the whole-script prompt. See [`execute_code` scripts](../security.md#execute-code-scripts).
+Approvals: gateway sessions approve a script as a whole before it runs. In a local CLI, TUI, Desktop or ACP session, a turn you typed gets no whole-script prompt: Python-level file and process operations in the script run unprompted and only its `terminal()` calls ask. Injected and automation turns keep the whole-script prompt. Set `approvals.ask_in_local_turns.execute_code: true` to get the whole-script prompt in the turns you type too. See [`execute_code` scripts](../security.md#execute-code-scripts).
 
 ### Skill Environment Variable Passthrough
 

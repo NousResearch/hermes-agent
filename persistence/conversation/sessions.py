@@ -93,6 +93,7 @@ __all__ = [
     "TitleConflict",
     "TitleSource",
     "bound_activity_description",
+    "continues_by_compression",
     "is_automatic_end_reason",
     "is_corrupt_model_config",
     "is_explicit_close_reason",
@@ -167,7 +168,8 @@ SESSION_ROW_COLUMNS: tuple[str, ...] = (
     "pricing_version", "title", "title_source", "last_activity_at", "last_activity_description",
     "last_activity_provenance", "turn_started_at", "api_call_count", "handoff_state", "handoff_platform", "handoff_error",
     "compression_failure_cooldown_until", "compression_failure_error", "compression_fallback_streak",
-    "compression_ineffective_count", "compression_recovery_deadline", "compression_overload_streak", "profile_name",
+    "compression_ineffective_count", "compression_recovery_deadline", "compression_overload_streak", "compression_count",
+    "profile_name",
     "transport_profile", "rewind_count", "archived", "auto_archived", "pinned", "hidden", "last_read_at",
     "tool_names", "transcript_revision", "prompt_cache_clock", "project_id",
 )
@@ -458,6 +460,7 @@ class SessionRecord:
     compression_ineffective_count: int
     compression_recovery_deadline: Optional[float]
     compression_overload_streak: int
+    compression_count: int
     profile_name: Optional[str]
     transport_profile: Optional[str]
     rewind_count: int
@@ -518,6 +521,16 @@ class SessionRecord:
         if isinstance(self.model_config, Mapping) and self.model_config.get("_voice_chat") is True:
             markers["_voice_chat"] = True
         return markers
+
+
+def continues_by_compression(child: SessionRecord, parent: SessionRecord) -> bool:
+    """Whether ``child`` is the next segment of ``parent``'s conversation, as ``LineageRepository.lineage`` walks it: the parent ended by compression and the child is no tool session and no branch, subagent or /new child of it (a marker copied from an earlier segment names another parent). Start and end times say nothing: rotation writes the child before it ends the parent."""
+    config, origin = child.model_config or {}, parent.model_config or {}
+    if (child.created_source == "subagent" and not {"_reset_from", "_chat_adopted"} & config.keys()
+            and ("_chat_adopted" in origin or not ("subagent" in (parent.created_source, parent.source) or origin.get("_delegate_from")))):
+        return False  # a chat's subagent from before the marker existed; a subagent's own segments do continue each other
+    return (parent.end_reason == END_REASON_COMPRESSION and child.source != "tool"
+            and all(config.get(marker) != parent.session_id for marker in ("_branched_from", "_delegate_from", "_reset_from")))
 
 
 @dataclass(frozen=True, slots=True)
@@ -726,7 +739,7 @@ class BotChatHead:
 
 @dataclass(frozen=True, slots=True)
 class RosterSession:
-    """A roster conversation: the row, its compression tip (the receipt target for a bound Bot Chat, ``resolved_id``), the display title, the root's title, the tip's latest dialogue line (80 characters then ``...``), the tip's stamps and message count, and for the Bot Chat every other id it was stored under, oldest first."""
+    """A roster conversation: the row, its compression tip (the receipt target for a bound Bot Chat, ``resolved_id``), the display title, the root's title, the tip's latest dialogue line (80 characters then ``...``), the tip's stamps and message count, for the Bot Chat every other id it was stored under, oldest first, and the tip's read state: its ``last_read_at`` watermark and ``unread`` by the listing's rule, which every client of the profile shares."""
 
     id: SessionId
     resolved_id: SessionId
@@ -737,6 +750,8 @@ class RosterSession:
     last_active: float
     message_count: int
     earlier_ids: tuple[SessionId, ...] = ()
+    unread: bool = False
+    last_read_at: Optional[float] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -953,7 +968,7 @@ class SessionRepository(Protocol):
     # ── writes ──
 
     def create(self, spec: NewSession) -> SessionId:
-        """Upsert the row and return its id. An existing row keeps every column an earlier writer set (a placeholder ``unknown`` source takes the spec's; ``user_id`` is never filled later) and fills the unset ones; a config holding only a ``_reset_from`` marker takes the spec's config with the marker kept. A child fills unset cwd and git columns from its parent, and its owner within the same ``agent:<ns>:`` key namespace; a compression continuation (parent ended by compression, not a delegate or branch fork of it) also fills its routing and peer columns. A retired absent id raises ``RetiredSessionError('not_found')``."""
+        """Upsert the row and return its id. An existing row keeps every column an earlier writer set (a placeholder ``unknown`` source takes the spec's; ``user_id`` is never filled later) and fills the unset ones; a config holding only a ``_reset_from`` marker takes the spec's config with the marker kept. A child fills unset cwd and git columns from its parent, and its owner within the same ``agent:<ns>:`` key namespace; a compression continuation (parent ended by compression, not a delegate or branch fork of it) also fills its routing and peer columns. A new branch child (``_branched_from`` naming its parent) also starts with the parent's ``ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY`` value under its own config keys: it replays the parent's copied transcript, so the signed thinking the parent retired stays retired. A retired absent id raises ``RetiredSessionError('not_found')``."""
         ...
 
     def create_exclusive(
@@ -1409,6 +1424,10 @@ class SessionRepository(Protocol):
 
     def picker_session_facts(self, root_ids: Sequence[SessionId], segment_ids: Sequence[SessionId], reply_ids: Sequence[SessionId]) -> PickerFacts:
         """The picker's facts in one read: the ``roots`` of ``root_ids``, the picker columns of ``segment_ids`` and the last reply of each of ``reply_ids``."""
+        ...
+
+    def latest_outcomes(self, session_ids: Sequence[SessionId]) -> Mapping[SessionId, str]:
+        """How each session's newest settled turn reads, shaped as a preview, in one read: its finished reply (never a row that calls tools, which ``PickerFacts.last_replies`` does show), or, when a failed or safety-refused turn is newer, the notice the transcript shows for it (never its error detail). Until the session's own segment has either, its nearest compression ancestor's stands. Ids with neither are absent."""
         ...
 
     def subagent_session_ids(self, subagent_id: str, marker_key: str) -> tuple[SessionId, ...]:

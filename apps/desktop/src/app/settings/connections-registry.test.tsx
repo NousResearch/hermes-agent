@@ -686,6 +686,52 @@ describe.each([
     expect(updateAll).not.toHaveBeenCalled()
   })
 
+  it('says how to update a machine that runs in a container, alone or beside one it updates', async () => {
+    $shellChoice.set(redesign)
+    $notifications.set([])
+    const studio = { ...registry.connections[1], id: 'studio', label: 'Studio', url: 'http://studio.lan:9119' }
+    const instruction = 'Runs in a container, such as Docker: pull a newer image and recreate it'
+    let studioBehind = 0
+    list.mockResolvedValue({ ...registry, connections: [...registry.connections, studio] })
+    checkHermesUpdate.mockImplementation(async (force, owner) => ({
+      ...(await fleetCheck(force, owner)),
+      ...(owner?.connectionId === 'homelab' && {
+        behind: null as never,
+        can_apply: false,
+        install_method: 'managed-runtime',
+        message: 'Hermes updates are managed outside this dashboard in containerized environments.' as never,
+        update_available: false
+      }),
+      ...(owner?.connectionId === 'studio' && { behind: studioBehind, current_version: '1.0.2' })
+    }))
+    const updateAll = vi.fn().mockResolvedValue({ ok: true, results: [] })
+    Object.assign(window.hermesDesktop.connections!, { updateAll })
+    render(
+      <>
+        <ConnectionsRegistrySection />
+        <ConfirmHost />
+      </>
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: en.settings.connections.updateAll }))
+    await waitFor(() => expect($notifications.get()).not.toHaveLength(0))
+    expect($notifications.get().map(({ message, title }) => ({ message, title }))).toEqual([
+      { message: instruction, title: 'Homelab' }
+    ])
+    expect(updateAll).not.toHaveBeenCalled()
+
+    studioBehind = 2
+    fireEvent.click(screen.getByRole('button', { name: en.settings.connections.updateAll }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText(`v1.0.2 · ${instruction}`)).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: confirmName }))
+    await waitFor(() =>
+      expect(updateAll).toHaveBeenCalledExactlyOnceWith({
+        onlyTargets: [{ id: 'studio', target: connectionTargetKey(studio) }]
+      })
+    )
+  })
+
   it('opens the update dialog when running work stopped the update of this device', async () => {
     $shellChoice.set(redesign)
     const updateAll = vi.fn().mockResolvedValue({

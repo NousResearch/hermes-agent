@@ -61,7 +61,7 @@ _IMPORT_SESSION_INSERT_SQL = """INSERT INTO sessions (
                            billing_provider, billing_base_url, billing_mode,
                            estimated_cost_usd, actual_cost_usd, cost_status, cost_source,
                            pricing_version, title, api_call_count, archived, auto_archived, pinned, hidden,
-                           project_id
+                           project_id, compression_count
                        )
                        VALUES (
                            :id, :source, :user_id, :model, :model_config,
@@ -73,7 +73,7 @@ _IMPORT_SESSION_INSERT_SQL = """INSERT INTO sessions (
                            :estimated_cost_usd, :actual_cost_usd, :cost_status,
                            :cost_source, :pricing_version, :title,
                            :api_call_count, :archived, :auto_archived, :pinned, :hidden,
-                           :project_id
+                           :project_id, :compression_count
                        )"""
 # Columns copied verbatim from the payload; typed columns are converted below.
 _IMPORT_PASSTHROUGH_COLS = (
@@ -82,6 +82,7 @@ _IMPORT_PASSTHROUGH_COLS = (
 )
 _IMPORT_INT_COLS = (
     "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens", "api_call_count",
+    "compression_count",  # #146153: a restored session continues its compaction count
 )
 _IMPORT_FLOAT_COLS = ("ended_at", "estimated_cost_usd", "actual_cost_usd")
 # Flags a restore must keep: pinned/hidden/auto_archived drive the prune, listings and resume-unarchive.
@@ -93,7 +94,8 @@ _EXPORT_COLUMNS = tuple(field.name for field in dataclasses.fields(SessionExport
 def _export_row(session: dict[str, Any], recency: Optional[float] = None) -> SessionExportRow:
     """The contract record of one session row dict: the ``search_sessions`` shape, or the ``get_session`` one with its
     ``recency`` beside it. A session that is not active exports no ``turn_started_at``: its process was killed mid-turn."""
-    session = {"turn_started_at": None, **session}  # READER_OPTIONAL_COLUMNS: an unmigrated store's row lacks it
+    # READER_OPTIONAL_COLUMNS: an unmigrated store's row lacks them.
+    session = {"turn_started_at": None, "compression_count": 0, **session}
     if session["turn_started_at"] is not None and not session_is_active(
             session["ended_at"], session.get("last_active", recency), time.time()):
         session["turn_started_at"] = None

@@ -16,6 +16,7 @@ import logging
 from pathlib import Path
 from typing import Any, Optional
 
+from agent.child_identity import ChildIdentity
 from utils.unchanged_empty import UnchangedEmpty
 
 logger = logging.getLogger(__name__)
@@ -74,10 +75,12 @@ def _stand_in_parent(runner: Any, db: Any, record: dict[str, Any], source: Any, 
                      provider_data_collection=pr.get("data_collection"),
                      quiet_mode=True, verbose_logging=False, session_id=route["session_id"], platform="gateway",
                      gateway_session_key=route["session_key"] or None, skip_memory=True, skip_context_files=True,
-                     session_db=db, enabled_toolsets=record.get("toolsets") or None)
+                     skip_memory_prompt=bool(policy and policy.ignore_rules),  # the resumed child inherits it
+                     session_db=db, enabled_toolsets=record.get("toolsets") or None,
+                     # The resumed child's hooks name who asked for it; a record from before that was saved has only
+                     # the route's user.
+                     child_identity=ChildIdentity(sender_id=record.get("sender_id", route["user_id"]) or ""))
     parent._end_session_on_close = False
-    # The resumed child's hooks name who asked for it; a record from before that was saved has only the route's user.
-    parent._inherited_sender_id = record.get("sender_id", route["user_id"]) or ""
     parent._oneshot_session = False  # a background continue, never the joined one-shot variant
     return parent
 
@@ -194,8 +197,11 @@ class GatewayAutoResumeMixin:
     async def _delegation_auto_resume_watcher(self, interval: float = TICK_SECONDS) -> None:
         await asyncio.sleep(5)  # platforms connect and boot recovery runs first
         while self._running:
+            self._auto_resume_pass_running = True  # an idle exit waits for a claimed child to be dispatched
             try:
                 await asyncio.to_thread(tick_profiles, self)
             except Exception as exc:  # health: allow BLE001 -- the watcher keeps its cadence
                 logger.debug("delegation auto-resume watcher error: %s", exc)
+            finally:
+                self._auto_resume_pass_running = False
             await asyncio.sleep(interval)

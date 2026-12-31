@@ -524,6 +524,30 @@ export function groupTranscriptSpeaker(
   return from.source ? { connectionLabel: from.source, name: from.name, remoteSource: true } : { name: from.name }
 }
 
+/** The machine and profile of the agent that wrote a transcript line, or null unless it is certain: the
+ *  line carries its gateway's own id, and exactly one owner in the roster has that id and name. A
+ *  `source` label is only the writing Desktop's name for a connection, so it proves nothing here. */
+export function groupMessageOwner(
+  entry: TranscriptEntry,
+  members: RosterRow[],
+  roster: RosterRow[] = []
+): null | { connectionId: string; profile: string } {
+  const from = entry?.from
+
+  if (from?.kind !== 'member' || !from.gateway) {
+    return null
+  }
+
+  const routes = [...members, ...roster]
+    .filter(bot => bot.name === from.name && bot.installId === from.gateway)
+    .flatMap(bot => resolveBotConnectionRoute(bot).route ?? bot.route ?? [])
+
+  const owners = new Map(routes.map(route => [`${route.connectionId}::${route.targetProfile}`, route]))
+  const [route] = owners.values()
+
+  return owners.size === 1 ? { connectionId: route.connectionId, profile: route.targetProfile } : null
+}
+
 /** Group Chat transcript speaker meta (#96432). Owner-aware: a source-qualified
  *  line looks up its speaker's row via botRosterMeta, never `allMeta[name]`
  *  and never `null` just because `entry.from.source` is set. */

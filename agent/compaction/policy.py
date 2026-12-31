@@ -1,9 +1,11 @@
-"""``compression.*`` and the context window parsed once into a frozen ``CompactionPolicy``."""
+"""``compression.*`` and the context window parsed once into a frozen ``CompactionPolicy``; re-exports the
+pure cut planner (``agent.compaction._cut_planner``) that turns a transcript snapshot plus that policy into a
+``CutPlanFact``."""
 
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 # Re-exported API; in-tree callers import agent.compaction._in_place directly (its docstring says why).
@@ -11,13 +13,29 @@ from agent.compaction._in_place import (
     IN_PLACE_DEPRECATION_WARNING,
     in_place_compaction,
 )
+# Re-exported API; in-tree callers import agent.compaction._tail_limits directly (its docstring says why).
+from agent.compaction._tail_limits import (
+    MAX_TAIL_MESSAGE_FLOOR,
+    MIN_SUMMARY_TOKENS as _MIN_SUMMARY_TOKENS,
+    TAIL_MAX_THRESHOLD_FRACTION,
+    lean_trigger_limit,
+    min_tail_rows,
+    tail_soft_ceiling,
+)
+# Re-exported API; in-tree callers import agent.compaction._cut_planner directly (its docstring says why).
+from agent.compaction._cut_planner import (
+    ROW_OVERHEAD_TOKENS,
+    CutPlanFact,
+    plan_compaction_cut,
+    plan_head_end,
+)
 
 FALLBACK_CONTEXT_LENGTH = 256_000  # when neither config nor the provider row knows the window
 _MIN_CONTEXT = 64_000  # trigger never sits below this unless the window is smaller
 _SMALL_WINDOW, _SMALL_WINDOW_RATIO = 512_000, 0.75
 _MIN_TRIGGER_RATIO = 0.85
-_TAIL_FLOOR, _TAIL_CAP, _TAIL_SHARE = 10_000, 25_000, 0.20
-_MIN_SUMMARY_TOKENS, _SUMMARY_CEILING = 2_000, 10_000
+_TAIL_FLOOR, _TAIL_CAP = 10_000, 25_000
+_SUMMARY_CEILING = 10_000
 DEFAULT_IMAGE_COST = 1_500  # tokens per picture until provider usage teaches a better price
 
 
@@ -87,6 +105,14 @@ def compute_tail_budget(context_length: int, threshold: int) -> int:
     return max(floor_lim, win_lim)
 
 
+def _require_int(owner: object, name: str, value: object, lo: int) -> None:
+    # Not imported from ``_cut_planner``: a policy cached before the update validates without that module.
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{type(owner).__name__}.{name} must be int, got {type(value).__name__}")
+    if value < lo:
+        raise ValueError(f"{type(owner).__name__}.{name} must be >= {lo}, got {value}")
+
+
 @dataclass(frozen=True, slots=True)
 class CompactionPolicy:
     """``compression.*``, ``model.context_length`` and ``agent.max_tokens``, parsed once per session."""
@@ -101,6 +127,13 @@ class CompactionPolicy:
     abort_on_failure: bool  # a failed summary leaves the rows unchanged instead of a fallback
     input_window: int  # the window minus the output reservation
     image_cost: int = DEFAULT_IMAGE_COST  # tokens one picture costs on this route
+
+    def __post_init__(self) -> None:
+        for name in ("enabled", "abort_on_failure"):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"CompactionPolicy.{name} must be bool, got {type(getattr(self, name)).__name__}")
+        for name, lo in _POLICY_INT_FLOORS.items():
+            _require_int(self, name, getattr(self, name), lo)
 
     @classmethod
     def from_config(
@@ -149,7 +182,7 @@ class CompactionPolicy:
     @property
     def soft_ceiling(self) -> int:
         """Optional tail rows may overrun the budget by half, never past a fifth of the window."""
-        return max(min(int(self.tail_budget * 1.5), int(self.context_length * _TAIL_SHARE)), self.tail_budget)
+        return tail_soft_ceiling(self.tail_budget, self.context_length)
 
     @property
     def max_summary_tokens(self) -> int:
@@ -158,6 +191,13 @@ class CompactionPolicy:
     def summary_budget(self, input_tokens: int) -> int:
         """Target token budget for a summary given the rough token count of the summarized slice."""
         return max(_MIN_SUMMARY_TOKENS, min(int(max(0, input_tokens) * 0.20), self.max_summary_tokens))
+
+
+# A plugin engine may report a zero window, trigger, budget or row count; none may be negative.
+_POLICY_INT_FLOORS: dict[str, int] = {
+    "context_length": 0, "threshold": 0, "tail_budget": 0, "protect_first_n": 0, "protect_last_n": 0,
+    "max_attempts": 1, "input_window": 0, "image_cost": 1,
+}
 
 
 # Where providers state their window in an overflow error, most specific first (vLLM's

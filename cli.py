@@ -35,7 +35,7 @@ from agent.turn_lineage import launched_by_hermes_turn
 from hermes_cli.cli_agent_setup_mixin import CLIAgentSetupMixin
 from hermes_cli.cli_commands_mixin import CLICommandsMixin
 from hermes_cli.cli_billing_mixin import CLIBillingMixin
-from hermes_cli.cli_loops_mixin import CLILoopsMixin, preserve_slash_origin, queued_text
+from hermes_cli.cli_loops_mixin import CLILoopsMixin, preserve_slash_origin, queue_slash_turn, queued_text
 from hermes_cli.cli_info_mixin import CLIInfoMixin
 from hermes_cli.cli_terminal_mixin import CLITerminalMixin
 from hermes_cli.cli_modal_mixin import CLIModalMixin
@@ -307,23 +307,7 @@ def _reverse_alias_for_display(model_name: str) -> str:
     return _REVERSE_ALIAS_CACHE.get(model_name, model_name)
 
 
-def format_token_count_compact(*args, **kwargs):
-    value = int(args[0] if args else kwargs.get("value", 0))
-    abs_value = abs(value)
-    if abs_value < 1_000:
-        return str(value)
-
-    sign = "-" if value < 0 else ""
-    units = ((1_000_000_000, "B"), (1_000_000, "M"), (1_000, "K"))
-    for threshold, suffix in units:
-        if abs_value >= threshold:
-            scaled = abs_value / threshold
-            text = f"{scaled:.{2 if scaled < 10 else 1 if scaled < 100 else 0}f}"
-            if "." in text:
-                text = text.rstrip("0").rstrip(".")
-            return f"{sign}{text}{suffix}"
-
-    return f"{value:,}"
+format_token_count_compact = _lazy_shim("agent.usage_pricing", "format_token_count_compact")
 
 
 realign_markdown_tables = _lazy_shim("agent.markdown_tables", "realign_markdown_tables")
@@ -1336,7 +1320,7 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
 
     def _queue_skill_message(self, msg) -> None:
         if hasattr(self, '_pending_input'):
-            self._pending_input.put(queued_text(msg))  # a /loop tick's skill stays the loop's, not the person's
+            queue_slash_turn(self, queued_text(msg))  # a /loop tick's skill stays the loop's, not the person's
 
     def _run_skill_bundle_command(self, base_cmd: str, bundle_info: dict, user_instruction: str) -> None:
         """``/<bundle>`` loads several skills at once (bundles win over same-named skills)."""
@@ -1728,7 +1712,8 @@ def _start_worktree_setup(list_tools, list_toolsets, worktree, w):
             return info
         global _active_worktree
         _active_worktree = info
-        os.environ["TERMINAL_CWD"] = info["path"]
+        from hermes_cli.terminal_env import claim_session_cwd
+        claim_session_cwd(info["path"])
         atexit.register(_cleanup_worktree, info)
         # GC stale worktrees AFTER _setup_worktree so they never race on git's worktree
         # metadata (the new tree is immune: <24h age gate + live pid lock); then repack

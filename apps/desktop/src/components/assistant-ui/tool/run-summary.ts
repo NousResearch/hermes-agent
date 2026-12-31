@@ -1,6 +1,7 @@
 import { translateNow } from '@/i18n'
 import { summarizeShellCommand } from '@/lib/summarize-command'
 import { firstStringField } from '@/lib/text'
+import { externalServiceIdentity, resolveEffectiveToolNames } from '@/lib/tool-service-logo'
 
 import {
   compactPreview,
@@ -134,17 +135,27 @@ function isPending(tool: ToolCallLike): boolean {
   return tool.result === undefined && tool.completedAt === undefined
 }
 
-/**
- * How a tool reads while it is happening — "Editing", "Exploring". Shared with
- * the status line that covers the gap before a tool starts, so the same run is
- * described in the same words from the moment the model drafts it.
- */
-export function toolPresentVerb(toolName: string): string {
-  if (toolName === 'skill_view') {
-    return translateNow('assistant.tool.skillActivity.loading')
-  }
+const DRAFTING_KEY: Record<RunCategory, string> = {
+  analyze: 'other',
+  blocked: 'command',
+  browse: 'page',
+  delegate: 'delegate',
+  edit: 'edit',
+  explore: 'lookup',
+  interact: 'browser',
+  other: 'other',
+  read: 'page',
+  run: 'command',
+  search: 'search'
+}
 
-  return CATEGORY_COPY[toolCategory(toolName)].present
+/**
+ * How a call reads while the model is still writing it — "Writing command…".
+ * Nothing runs yet, so this never borrows the live verb ("Running"): that one
+ * belongs to the tool's own row, which appears when the tool starts.
+ */
+export function toolDraftingLabel(toolName: string): string {
+  return translateNow(`assistant.tool.drafting.${DRAFTING_KEY[toolCategory(toolName)]}`)
 }
 
 /** The thing a tool acted on, as the header should name it. */
@@ -227,12 +238,33 @@ export function summarizeToolRun(tools: readonly ToolCallLike[], live: boolean):
 
   const byCategory = new Map<RunCategory, ToolCallLike[]>()
   const skillClauses: string[] = []
+  const integrationServices = new Map<string, string>()
+  const liveServices = new Set<string>()
 
   for (const tool of tools) {
     const skill = skillActivityTitle(tool, live)
 
     if (skill) {
       skillClauses.push(skill)
+
+      continue
+    }
+
+    const effectiveNames = resolveEffectiveToolNames(tool.toolName, tool.args)
+    const identities = effectiveNames
+      .map(name => externalServiceIdentity(name))
+      .filter((item): item is NonNullable<typeof item> => item !== null)
+
+    if (identities.length > 0) {
+      for (const identity of identities) {
+        if (!integrationServices.has(identity.key)) {
+          integrationServices.set(identity.key, identity.title)
+        }
+
+        if (live && tool === narrating) {
+          liveServices.add(identity.key)
+        }
+      }
 
       continue
     }
@@ -247,6 +279,9 @@ export function summarizeToolRun(tools: readonly ToolCallLike[], live: boolean):
     }
   }
 
+  const integrationClauses = [...integrationServices.entries()].map(([key, title]) =>
+    translateNow(liveServices.has(key) ? 'assistant.tool.usingIntegration' : 'assistant.tool.usedIntegration', title)
+  )
   const clauses = CATEGORY_ORDER.flatMap(category => {
     const group = byCategory.get(category)
 
@@ -259,5 +294,7 @@ export function summarizeToolRun(tools: readonly ToolCallLike[], live: boolean):
     clauses.push(translateNow('assistant.tool.failedCalls', failed))
   }
 
-  return [...skillClauses, ...clauses].map((text, index) => (index === 0 ? text : lowerFirst(text))).join(', ')
+  return [...integrationClauses, ...skillClauses, ...clauses]
+    .map((text, index) => (index === 0 ? text : lowerFirst(text)))
+    .join(', ')
 }

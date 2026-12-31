@@ -18,10 +18,11 @@ from persistence.sqlite.conversation._store.messages_sql import _min_timestamp, 
 from persistence.sqlite.conversation._store.uid_carry import _carry_parent_timestamps
 from persistence.sqlite.conversation._store.sql_common import (
     _COMPRESSION_LOCK_ROW_SQL as _LOCK_ROW_SQL, _ENDED_ROW_SQL, _PUBLISHED_CONTINUATION_SQL,
-    _SUBAGENT_CHILD_CLAUSE, _placeholders, _sql_session_last_active,
+    _SUBAGENT_CHILD_CLAUSE, _placeholders, _sql_session_last_active, absent_optional_columns,
 )
 from persistence.sqlite.conversation._store.turn_clock import _running_claim_started_at, restore_turn_clock
 from persistence.sqlite._holder import ReadHolder, StoreHolder
+from persistence.workers.vocabulary import ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY
 
 
 logger = logging.getLogger("hermes_state")
@@ -94,6 +95,22 @@ _CONVERSATION_MODEL_CONFIG_KEYS = ("onboarding_run", "prompt_refresh_epoch", "_c
                                    # The checkouts the conversation's lanes worked in (agent/session_worktrees.py):
                                    # without it a rotation empties the composer's branch list.
                                    "_worktrees")
+
+# What a branch (``_branched_from``) starts with from its parent: the parent's retired and rejected signed-thinking
+# fingerprints (agent/anthropic_thinking_replay.py). The branch copies the parent's transcript, so the blocks a
+# committed compaction or a signature 400 retired would otherwise go out again on its first request and draw the
+# same 400 (#139791). A copy: what the branch learns later never reaches the parent. Reset and delegate children copy
+# no transcript and start with none.
+_BRANCH_MODEL_CONFIG_KEYS = (ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY,)
+
+
+def branch_model_config(parent_model_config: Any, model_config: dict[str, Any]) -> dict[str, Any]:
+    """*model_config* for a branch child of a parent whose stored ``model_config`` is *parent_model_config*: the
+    parent's ``_BRANCH_MODEL_CONFIG_KEYS`` under the child's own keys. Every branch writer inserts through here, in
+    the transaction that creates the child row."""
+    from persistence.sqlite.conversation._store.sessions import _parse_model_config
+    parent = _parse_model_config(parent_model_config)
+    return {**{key: parent[key] for key in _BRANCH_MODEL_CONFIG_KEYS if key in parent}, **model_config}
 
 
 def _walk_compression_chain(session_id: str, step) -> list[str]:
@@ -325,6 +342,8 @@ def _publish_child_session_row(holder: StoreHolder, conn, parent, *, parent_sess
     carried = {key: value for key, value in _parse_model_config(parent["model_config"]).items()
                if continuation and key in _CONVERSATION_MODEL_CONFIG_KEYS}
     model_config = {**carried, **(model_config or {})}
+    if "_branched_from" in model_config:
+        model_config = branch_model_config(parent["model_config"], model_config)
     system_prompt_hash = holder._store_system_prompt(conn, system_prompt)
     # Copy a real creating surface. Automatic compression passes the parent's live
     # label (``local`` after the peer refresh); reset, branch and the compress
@@ -653,6 +672,21 @@ def set_compression_overload_streak(holder: StoreHolder, session_id: str, streak
     """Persist the sustained-overload abort streak for one session."""
     if session_id:
         _write_session_column(holder, "compression_overload_streak", session_id, max(0, int(streak)))
+
+
+def get_compression_count(holder: StoreHolder, session_id: str) -> int:
+    """Persisted count of committed compactions (#146153), so a compressor bound to a resumed session continues
+    its count instead of restarting at 0. A read-only store its gateway has not reconciled yet lacks the column
+    (``READER_OPTIONAL_COLUMNS``) and reads 0."""
+    if session_id and "compression_count" in absent_optional_columns(holder, "sessions"):
+        return 0
+    return _read_session_number(holder, "compression_count", session_id, int, 0)
+
+
+def set_compression_count(holder: StoreHolder, session_id: str, count: int) -> None:
+    """Persist the committed-compaction count for one session, clamped at 0."""
+    if session_id:
+        _write_session_column(holder, "compression_count", session_id, max(0, int(count)))
 
 
 def increment_compression_overload_streak(holder: StoreHolder, session_id: str) -> Optional[int]:

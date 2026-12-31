@@ -2,7 +2,12 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import { $workspaceOwnerKey } from '@/components/pane-shell/workspace-scope'
-import { adoptNewSessionDraft, announceNewSessionDraftKey, freshDraftScope, rotateFreshDraftKey } from '@/store/composer'
+import {
+  adoptNewSessionDraft,
+  announceNewSessionDraftKey,
+  freshDraftScope,
+  rotateFreshDraftKey
+} from '@/store/composer'
 import { recordDraftedSession } from '@/store/drafted-sessions'
 import { $sessions } from '@/store/session'
 

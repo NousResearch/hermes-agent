@@ -73,14 +73,12 @@ def _run_kanban_goal_loop_q(cli: HermesCLI, first_response: str, run_turn=None, 
     from hermes_cli import kanban_db_connect as _kbc
     from hermes_cli.goals import DEFAULT_MAX_TURNS as _DEF_TURNS, judge_on_agent_route, run_kanban_goal_loop as _run_loop
 
-    # Goal text = title + body (the acceptance criteria the judge evaluates against).
+    # Goal text = title + body (+ the active stage prompt) — the acceptance criteria the judge
+    # evaluates against.
     with _kbc.connect_closing() as conn:
         task = _kb.get_task(conn, task_id)
-    if task is None:
-        return
-
-    goal_text = "\n\n".join(p for p in (task.title or "", task.body) if p).strip()
-    if not goal_text:
+        goal_text = _kb.worker_goal_text(conn, task).strip() if task is not None else ""
+    if task is None or not goal_text:
         return
 
     def _quiet_turn(prompt: str) -> dict:

@@ -242,6 +242,25 @@ def _ctx_comments(lines: list[str], comments: list[Comment], task_id: str, now: 
         lines.append("")
 
 
+def _ctx_stages(lines: list[str], conn: sqlite3.Connection, task: Task, capped: bool) -> None:
+    """The stage pipeline when the task has one: which stage this run is for and what came before."""
+    stages = _kb.list_stages(conn, task.id)
+    if not stages:
+        return
+    current = next((s for s in stages if s.status != "done"), None)
+    n = current.ordinal + 1 if current else len(stages)
+    lines.append(f"stage pipeline ({len(stages)} stages) — this run is stage {n}: "
+                 f"{current.name if current else '(all done)'}. Completing this stage's prompt "
+                 "advances the card to the next stage; the task finishes after the last one.")
+    for s in stages:
+        lines.append(f"  {s.ordinal + 1}. {s.name} [{s.status}]")
+        if s.status != "done":
+            lines.append(_ctx_cap(s.prompt, task.id, capped, _CTX_MAX_FIELD_BYTES))
+        elif s.result:
+            lines.append(_ctx_cap(f"result: {s.result}", task.id, capped, _CTX_MAX_COMMENT_BYTES))
+    lines.append("")
+
+
 def render_worker_context(conn: sqlite3.Connection, task: Task, *, compact: bool = False) -> str:
     """The whole context, or over the tool-result limit (or *compact*) the same sections with their fields capped."""
     from tools.results import DEFAULT_RESULT_SIZE_CHARS
@@ -251,6 +270,7 @@ def render_worker_context(conn: sqlite3.Connection, task: Task, *, compact: bool
     def render(capped: bool) -> str:
         lines: list[str] = []
         _ctx_header(lines, task, capped)
+        _ctx_stages(lines, conn, task, capped)
         _ctx_attachments(lines, _kb.list_attachments(conn, task.id))
         _ctx_prior_attempts(lines, conn, task.id, now, capped)
         _ctx_parent_results(lines, conn, task.id, now, capped)

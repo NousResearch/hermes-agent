@@ -1065,6 +1065,21 @@ entry carries `id`, `title`, `status`, `assignee`, `priority`, `created_at`, `pa
 one-line `body_preview`. `--out PATH` writes the same JSON atomically to a file (admin-only over
 the gateway). The snapshot is read-only and safe to run while workers are active.
 
+### Stages (`--stage`)
+
+A task can carry an ordered pipeline of stages instead of one prompt:
+`hermes kanban create "ship it" --stage 'plan::write the plan' --stage 'exec::do the plan'`.
+Each dispatch runs one worker for the first stage that is not done, in the task's existing
+workspace, with the stage prompt added to the worker's goal text (`[Stage 1/2: plan] …`).
+Completing a stage records its result, writes a `stage_completed` event, and returns the card to
+`ready` for the next stage; completing the last stage finishes the task as usual. Tasks without
+stages are unchanged. Stages are visible in `hermes kanban show` (and `--json` under `stages`).
+
+Rollout gate: both new behaviours are board-scoped by config. `kanban.stage_boards: [guzzle]`
+refuses `--stage` on every other board; `kanban.schedule_hints_boards: [guzzle]` limits the
+specifier's schedule block to those boards. Omit a key and the feature is allowed on every board
+(the default). `hermes kanban snapshot` is read-only and needs no gate.
+
 `--max-retries` is a per-task circuit-breaker override for the dispatcher. `--max-retries 1` blocks the task on the first non-successful attempt, while `--max-retries 3` allows two retries and blocks on the third failure. Omit it to use `kanban.failure_limit` from `config.yaml`, then the built-in default.
 
 ### Concurrency, scheduling, and child promotion config

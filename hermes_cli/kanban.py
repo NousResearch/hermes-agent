@@ -32,6 +32,7 @@ from hermes_cli.kanban_output import (
 from hermes_cli.kanban_boards import _dispatch_boards
 from hermes_cli.kanban_ops import (
     _cmd_daemon, _kanban_config, _cmd_dispatch, _cmd_gc, _cmd_repair, _cmd_tail, _cmd_watch,
+    board_feature_allowed,
 )
 from hermes_cli.kanban_parser import build_parser
 from hermes_cli.kanban_triage.hold import HELD_REASON, is_loop_parked
@@ -86,6 +87,16 @@ def _parse_workspace_flag(value: Optional[str]) -> tuple[Optional[str], Optional
         return (kind, os.path.expanduser(path))
     raise argparse.ArgumentTypeError(f"unknown --workspace value {value!r}: use scratch, worktree, "
                                      "worktree:<path>, or dir:<path>")
+
+
+def _parse_stage_flag(raw: str) -> str:
+    """Validate one ``--stage NAME::PROMPT`` value; returns it normalised."""
+    if "::" not in raw:
+        raise argparse.ArgumentTypeError(f"expected 'name::prompt', got {raw!r}")
+    name, prompt = (part.strip() for part in raw.split("::", 1))
+    if not name or not prompt:
+        raise argparse.ArgumentTypeError("both a stage name and a prompt are required")
+    return f"{name}::{prompt}"
 
 
 def _parse_branch_flag(value: Optional[str]) -> Optional[str]:
@@ -403,6 +414,13 @@ def _cmd_create(args: argparse.Namespace) -> int:
     if max_retries is not None and max_retries < 1:
         return _err(f"kanban: --max-retries must be >= 1 (got {max_retries}); "
                     "use 1 to trip on the first failure.", 2)
+    try:
+        stages = [_parse_stage_flag(raw) for raw in (getattr(args, "stage", None) or ())]
+    except argparse.ArgumentTypeError as exc:
+        return _err(f"kanban: --stage: {exc}", 2)
+    if stages and not board_feature_allowed("stage_boards"):
+        return _err("kanban: --stage is not enabled for this board "
+                    "(kanban.stage_boards in config.yaml)", 2)
     with kbc.connect_closing() as conn:
         task_id = kb.create_task(
             conn, title=args.title, body=body, assignee=args.assignee,
@@ -417,6 +435,7 @@ def _cmd_create(args: argparse.Namespace) -> int:
             goal_mode=bool(getattr(args, "goal_mode", False)),
             goal_max_turns=getattr(args, "goal_max_turns", None),
             completion_contract=getattr(args, "completion_contract", None),
+            stages=stages or None,
             initial_status=getattr(args, "initial_status", "running"),
             creator_task_id=(os.environ.get("HERMES_KANBAN_TASK")
                              if is_dispatcher_owned_worker_context() else None),
@@ -529,6 +548,7 @@ def _cmd_show(args: argparse.Namespace) -> int:
         parents = kb.parent_ids(conn, args.task_id)
         children = kb.child_ids(conn, args.task_id)
         runs = kb.list_runs(conn, args.task_id, **rsk)
+        stages = kb.list_stages(conn, args.task_id)
         # Workers hand off via task_runs.summary; tasks.result stays NULL unless set.
         latest_summary = kb.latest_summary(conn, args.task_id)
         if not want_json:
@@ -537,6 +557,8 @@ def _cmd_show(args: argparse.Namespace) -> int:
     if want_json:
         _print_json({
             "task": _task_to_dict(task), "latest_summary": latest_summary, "parents": parents, "children": children,
+            "stages": [_obj_dict(s, ("ordinal", "name", "status", "result", "started_at", "ended_at"))
+                       for s in stages],
             "comments": [_obj_dict(c, ("author", "body", "created_at")) for c in comments],
             "events": [_obj_dict(e, ("kind", "payload", "created_at", "run_id")) for e in events],
             "runs": [_obj_dict(r, _SHOW_RUN_FIELDS) for r in runs],
@@ -586,6 +608,13 @@ def _cmd_show(args: argparse.Namespace) -> int:
         field("children", ", ".join(children))
     if task.body:
         _print_section("Body:", [task.body])
+    if stages:
+        print()
+        print(f"Stages ({len(stages)}):")
+        for s in stages:
+            print(f"  {s.ordinal + 1}. {s.name:20s} {s.status}")
+            if s.result:
+                print(f"       → {s.result.splitlines()[0][:160]}")
     if task.result:
         _print_section("Result:", [task.result])
     elif latest_summary:

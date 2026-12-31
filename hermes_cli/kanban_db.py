@@ -680,6 +680,55 @@ _TASK_EMPTY_IS_NULL_COLUMNS = (
 )
 
 
+STAGE_PENDING, STAGE_ACTIVE, STAGE_DONE = "pending", "active", "done"
+
+
+@dataclass
+class Stage:
+    """One step of a task's stage pipeline (``task_stages`` row)."""
+
+    task_id: str
+    ordinal: int
+    name: str
+    prompt: str
+    status: str
+    result: Optional[str] = None
+    started_at: Optional[int] = None
+    ended_at: Optional[int] = None
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> Stage:
+        return cls(task_id=row["task_id"], ordinal=int(row["ordinal"]), name=row["name"],
+                   prompt=row["prompt"], status=row["status"], result=row["result"],
+                   started_at=_to_epoch(row["started_at"]), ended_at=_to_epoch(row["ended_at"]))
+
+
+def list_stages(conn: sqlite3.Connection, task_id: str) -> list[Stage]:
+    rows = conn.execute(
+        "SELECT * FROM task_stages WHERE task_id = ? ORDER BY ordinal", (task_id,)
+    ).fetchall()
+    return [Stage.from_row(r) for r in rows]
+
+
+def current_stage(conn: sqlite3.Connection, task_id: str) -> Optional[Stage]:
+    """The first stage not yet ``done`` — the one the next worker run belongs to."""
+    row = conn.execute(
+        "SELECT * FROM task_stages WHERE task_id = ? AND status != ? ORDER BY ordinal LIMIT 1",
+        (task_id, STAGE_DONE),
+    ).fetchone()
+    return Stage.from_row(row) if row else None
+
+
+def worker_goal_text(conn: sqlite3.Connection, task: Task) -> str:
+    """``title + body``, plus the active stage's prompt when the task has a pipeline."""
+    parts = [p for p in (task.title, task.body) if p]
+    stage = current_stage(conn, task.id)
+    if stage is not None:
+        total = len(list_stages(conn, task.id))
+        parts.append(f"[Stage {stage.ordinal + 1}/{total}: {stage.name}]\n{stage.prompt}")
+    return "\n\n".join(parts)
+
+
 @dataclass
 class Run:
     """One attempt at a task (``task_runs`` row): opened on claim, closed on
@@ -957,6 +1006,22 @@ CREATE TABLE IF NOT EXISTS task_attachments (
     created_at   INTEGER NOT NULL
 );
 
+-- Ordered pipeline of stages inside one task. Each run of the task does the first
+-- stage whose status is not 'done'; completing it flips the task back to 'ready'
+-- for the next stage in the same workspace. Tasks without rows here behave as before.
+CREATE TABLE IF NOT EXISTS task_stages (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id    TEXT NOT NULL,
+    ordinal    INTEGER NOT NULL,
+    name       TEXT NOT NULL,
+    prompt     TEXT NOT NULL,
+    status     TEXT NOT NULL DEFAULT 'pending',
+    result     TEXT,
+    started_at INTEGER,
+    ended_at   INTEGER,
+    UNIQUE (task_id, ordinal)
+);
+
 -- Subscription from a gateway source (platform + chat + thread) to a
 -- task. The gateway's kanban-notifier watcher tails task_events and
 -- pushes ``completed`` / ``blocked`` / ``spawn_auto_blocked`` events to
@@ -1075,6 +1140,23 @@ def _resolve_project_link(
     return project_obj.id, project_obj, project_repo, workspace_kind
 
 
+def _normalize_stages(stages: Optional[Iterable[Any]]) -> list[tuple[str, str]]:
+    """``["name::prompt", …]`` or ``[(name, prompt), …]`` -> validated pairs, order kept."""
+    out: list[tuple[str, str]] = []
+    for i, item in enumerate(stages or (), start=1):
+        if isinstance(item, str):
+            if "::" not in item:
+                raise ValueError(f"stage {i}: expected 'name::prompt', got {item!r}")
+            name, prompt = item.split("::", 1)
+        else:
+            name, prompt = item
+        name, prompt = str(name).strip(), str(prompt).strip()
+        if not name or not prompt:
+            raise ValueError(f"stage {i}: both a name and a prompt are required")
+        out.append((name, prompt))
+    return out
+
+
 def _normalize_task_skills(skills: Optional[Iterable[str]]) -> Optional[list[str]]:
     """Strip/dedupe a skills list. Commas are refused (a comma-joined string must
     not land in one argv slot); toolset names are rejected all at once because
@@ -1129,6 +1211,7 @@ def create_task(
     project_source_task_id: Optional[str] = None,
     creator_task_id: Optional[str] = None,
     completion_contract: Optional[str] = None,
+    stages: Optional[Iterable[Any]] = None,
 ) -> str:
     """Create a task (optionally under ``parents``); returns its id.
 
@@ -1181,6 +1264,7 @@ def create_task(
         owner=project_owner if project_id and project_id == board_project_id else None)
     parents = tuple(p for p in parents if p)
     skills_list = _normalize_task_skills(skills)
+    stage_rows = _normalize_stages(stages)
 
     # Idempotency check BEFORE the write txn (no lock held); a concurrent-create
     # race may insert twice, the next lookup stabilises on the newest.
@@ -1242,6 +1326,13 @@ def create_task(
                 )
                 for pid in parents:
                     _link(conn, pid, task_id)
+                for ordinal, (stage_name, stage_prompt) in enumerate(stage_rows):
+                    conn.execute(
+                        "INSERT INTO task_stages (task_id, ordinal, name, prompt, status)"
+                        " VALUES (?, ?, ?, ?, ?)",
+                        (task_id, ordinal, stage_name, stage_prompt,
+                         STAGE_ACTIVE if ordinal == 0 else STAGE_PENDING),
+                    )
                 _append_event(
                     conn,
                     task_id,
@@ -1257,6 +1348,7 @@ def create_task(
                         "branch_name": branch_name,
                         "project_id": project_id,
                         "skills": list(skills_list) if skills_list else None,
+                        "stages": [n for n, _ in stage_rows] or None,
                         "goal_mode": bool(goal_mode) or None,
                         "model_override": model_override,
                         "provider_override": provider_override,
@@ -2593,6 +2685,61 @@ def _claim_is_live(trow) -> bool:
     )
 
 
+def _advance_stage_on_complete(conn: sqlite3.Connection, task_id: str, *,
+                               result: Optional[str], summary: Optional[str]) -> bool:
+    """Mark the active stage done; when a later stage follows, park the card back to
+    ``ready`` for it and return True so the caller skips normal completion.
+
+    False on the last stage or a task with no stages — normal completion proceeds.
+    The workspace is deliberately NOT cleaned up: the next stage runs in it.
+    """
+    stages = list_stages(conn, task_id)
+    if not stages:
+        return False
+    stage = next((s for s in stages if s.status != STAGE_DONE), None)
+    if stage is None:
+        return False
+    evidence = (summary or result or "").strip() or "(no summary)"
+    now = int(time.time())
+    following = [s for s in stages if s.ordinal > stage.ordinal]
+    if not following:
+        # Last stage: record it and let the normal completion path finish the task.
+        with write_txn(conn):
+            conn.execute(
+                "UPDATE task_stages SET status = ?, result = ?, ended_at = ?"
+                " WHERE task_id = ? AND ordinal = ?",
+                (STAGE_DONE, evidence, now, task_id, stage.ordinal),
+            )
+        return False
+    with write_txn(conn):
+        conn.execute(
+            "UPDATE task_stages SET status = ?, result = ?, ended_at = ?"
+            " WHERE task_id = ? AND ordinal = ?",
+            (STAGE_DONE, evidence, now, task_id, stage.ordinal),
+        )
+        conn.execute(
+            "UPDATE task_stages SET status = ?, started_at = ?"
+            " WHERE task_id = ? AND ordinal = ?",
+            (STAGE_ACTIVE, now, task_id, following[0].ordinal),
+        )
+        conn.execute(
+            "UPDATE tasks SET status = 'ready', result = NULL, claim_lock = NULL,"
+            " claim_expires = NULL, worker_pid = NULL, block_kind = NULL"
+            " WHERE id = ? AND status IN ('running', 'ready')",
+            (task_id,),
+        )
+        run_id = _end_run(conn, task_id, outcome="completed", status="done", summary=evidence,
+                          metadata={"stage": stage.name, "stage_ordinal": stage.ordinal,
+                                    "advanced_to": following[0].name})
+        _append_event(
+            conn, task_id, "stage_completed",
+            {"stage": stage.name, "ordinal": stage.ordinal, "next": following[0].name,
+             "summary": _first_line(evidence, 400)},
+            run_id=run_id,
+        )
+    return True
+
+
 def complete_task(
     conn: sqlite3.Connection, task_id: str, *, result: Optional[str] = None,
     summary: Optional[str] = None, metadata: Optional[dict] = None,
@@ -2623,6 +2770,8 @@ def complete_task(
     from hermes_cli.kanban_pr_acceptance_store import prepare_acceptance, record_acceptance
     verified_cards = _gate_created_cards(conn, task_id, created_cards, summary or result)
     _gate_empty_completion(conn, task_id, result=result, summary=summary)
+    if _advance_stage_on_complete(conn, task_id, result=result, summary=summary):
+        return True
     metadata = _merge_completion_prose_artifacts(
         conn, task_id, metadata, summary=summary, result=result, caller_cwd=caller_cwd,
     )

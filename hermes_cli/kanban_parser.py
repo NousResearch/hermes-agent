@@ -215,6 +215,9 @@ _SPECS = [
              help="Initial card status. Use 'blocked' for cards "
                   "that require immediate human ops (R3 gate) "
                   "to skip the brief running-to-blocked transition."),
+        _arg("--stage", action="append", dest="stage", metavar="NAME::PROMPT",
+             help="Ordered pipeline stage (repeatable): one worker per stage in the same "
+                  "workspace; completing a stage re-queues the card for the next"),
         _json_flag(help="Emit JSON output"),
     ], help="Create a new task"),
     _cmd("swarm", [

@@ -177,6 +177,8 @@ export const FEEDBACK: readonly GalleryEntry[] = [
     examples: [
       { label: 'working', render: () => <PortalStatusGlyph state="working" /> },
       { label: 'orbit', render: () => <PortalStatusGlyph state="delegating" /> },
+      { label: 'looping', render: () => <PortalStatusGlyph state="looping" /> },
+      { label: 'looping-unread', render: () => <PortalStatusGlyph state="looping-unread" /> },
       { label: 'done', render: () => <PortalStatusGlyph state="done" /> },
       { label: 'failed', render: () => <PortalStatusGlyph state="failed" /> }
     ]

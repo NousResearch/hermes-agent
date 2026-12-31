@@ -78,7 +78,7 @@ import {
   type PortalBranchCluster,
   visibleBranchesForCluster
 } from './portal/portal-branch-groups'
-import { PortalRowMark } from './portal/portal-live-mark'
+import { PortalRowMark, useWaitingLoop, waitingLoopLabel } from './portal/portal-live-mark'
 import type { PortalWorktreeTag, PortalWorktreeTags } from './portal/portal-project-worktree-tags'
 import { buildRowStatusSegments, rowRunningStatusText, useTitleRevealMask } from './portal/portal-row-indicator'
 import {
@@ -391,7 +391,15 @@ function beginRowGesture(input: {
 
 /** Live status marks the row. Every row keeps the mark's slot, empty when settled (HADESK-443),
  *  so the titles of a list share one inset. */
-function SessionRowMark({ row, state }: { row: SessionInfo; state: SessionDotState }) {
+function SessionRowMark({
+  row,
+  state,
+  waitingLoop
+}: {
+  row: SessionInfo
+  state: SessionDotState
+  waitingLoop: boolean
+}) {
   // A settled row leads with the session's resolved color — the user's override
   // or the inherited project color, the same resolution classic's
   // `SessionStatusDot` makes — so picking a color is visible here too (HADESK-73).
@@ -405,7 +413,7 @@ function SessionRowMark({ row, state }: { row: SessionInfo; state: SessionDotSta
     () => sessionColorFor(row)
   )
 
-  return <PortalRowMark color={color} slot="session-status" state={state} />
+  return <PortalRowMark color={color} slot="session-status" state={state} waitingLoop={waitingLoop} />
 }
 
 /** The row's spoken name: title, its parent when it is a branch, worktree branch when tagged,
@@ -827,8 +835,14 @@ function StoredSessionRow({
   const liveTurn = hasLiveTurn(dotState)
   const popoverEligible = isSubagentPopoverEligible(dotState, activeSubagents)
   const popoverId = subagentPopoverIdFor(row.id)
-  const stateLabel =
-    rowRunningStatusText(dotState, activeSubagents, mode, t.sidebar.row) ?? sessionDotLabel(dotState, t.sidebar.row)
+  const waitingLoop = useWaitingLoop(row.id, dotState)
+
+  const stateLabel = waitingLoopLabel(
+    waitingLoop,
+    rowRunningStatusText(dotState, activeSubagents, mode, t.sidebar.row) ?? sessionDotLabel(dotState, t.sidebar.row),
+    t
+  )
+
   const branchTag = props.branchTags?.get(row.id)
   const [branchTipOpen, setBranchTipOpen] = useState(false)
   const archived = archivedRowMark(row, props.markArchived, t)
@@ -969,7 +983,7 @@ function StoredSessionRow({
       }
       ref={attachRow}
     >
-      <SessionRowMark row={row} state={dotState} />
+      <SessionRowMark row={row} state={dotState} waitingLoop={waitingLoop} />
       {/* Wrappers with no box: a row no plugin decorates (or one it declines) keeps its geometry. */}
       <span className="contents" data-slot="session-row-leading">
         <SessionRowSlot area={SESSION_ROW_AREAS.leading} sessionId={sessionPinId(row)} />
@@ -1110,7 +1124,7 @@ function ProvisionalSessionRow({
           data-provisional="true"
           onClick={() => onResumeSession(row.id, row)}
         >
-          <SessionRowMark row={row} state="idle" />
+          <SessionRowMark row={row} state="idle" waitingLoop={false} />
           <span className="contents" data-slot="session-row-leading">
             <SessionRowSlot area={SESSION_ROW_AREAS.leading} sessionId={sessionPinId(row)} />
           </span>

@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     # Installed by bind_module against the owning server namespace.
     _session_home_scope: Callable[..., AbstractContextManager]
     _profile_home: Callable[[str | None], Path | None]
+    _hermes_home: Path
     _ok: Callable[..., dict]
     _err: Callable[..., dict]
     _current_session_steer_authority: Callable[[str], tuple[object | None, dict | None]]
@@ -160,7 +161,8 @@ def _stored_owner(db, owner_ids, namespaces):
 
 @method("subagent.roster")
 def _(rid, params):
-    """App-wide sidebar feed: which conversations still have children or background processes running.
+    """App-wide sidebar feed: which conversations still have children or background processes running, or a
+    /loop waiting for its next run.
     ``subagent.list`` needs the conversation's live, transport-attached session record, so it cannot answer
     for a row that is not open or for any row right after a renderer reload; this read needs neither. One
     process hosts several profiles, so only conversations stored in the requested profile's state.db (and
@@ -175,36 +177,51 @@ def _(rid, params):
 
 
 def _roster(rid, params):
-    from persistence_assembly import profile_scope, store_home_key
-
-    children, processes = _live_work_snapshot()
-    if not children and not processes:
-        return _ok(rid, {"sessions": []})
     scope = params if isinstance(params, dict) else {}
     if not str(scope.get("profile") or "").strip():
         # A legacy-fallback socket ticketed to a non-launch profile answers for that profile only.
         from tui_gateway.ws_legacy_fallback import connection_profile_home
         if home := connection_profile_home():
             scope = {"profile": Path(home).name}
-    counts = {}
+    from gateway.run_idle_gates import watched_loop_ids
+
     profile_home = _profile_home(scope.get("profile"))
+    rows = _live_work_rows(scope, profile_home)
+    loops = watched_loop_ids(profile_home or _hermes_home)
+    for sid in loops or ():
+        rows.setdefault(sid, _roster_row())["loop"] = True
+    return _ok(rid, {"sessions": [{"session_id": sid, **row} for sid, row in rows.items()], "loops": loops is not None})
+
+
+def _roster_row():
+    return {"subagents": 0, "background": 0, "tasks": []}
+
+
+def _live_work_rows(scope, profile_home):
+    """``{session id: roster row}`` of the requested profile's conversations with children or processes running."""
+    from persistence_assembly import profile_scope, store_home_key
+
+    children, processes = _live_work_snapshot()
+    if not children and not processes:
+        return {}
+    counts = {}
     if profile_home is not None and not processes:
         # Desktop asks once per profile. A child names its owner's home, so a profile that owns none is answered
         # without opening its store; a background process names no home, so only the store can place it.
         home_key = profile_scope(home=profile_home).hermes_home_key  # ``store_home_key`` of the store opened below
         if not any(owner_home == home_key for _sid, owner_home, *_rest in children):
-            return _ok(rid, {"sessions": []})
+            return {}
     namespaces = _route_namespaces(profile_home)
     with _profile_db(scope) as db:
         if db is None:
-            return _ok(rid, {"sessions": []})
+            return {}
         target_key = store_home_key(db)
         if target_key is not None:
             for owner_sid, owner_home, sub_id, goal_preview, status, started_at in children:
                 if not owner_home or owner_home != target_key:
                     continue
                 if sid := _stored_owner(db, (owner_sid, ""), namespaces):
-                    row = counts.setdefault(sid, {"subagents": 0, "background": 0, "tasks": []})
+                    row = counts.setdefault(sid, _roster_row())
                     row["subagents"] += 1
                     row["tasks"].append({
                         "subagent_id": sub_id,
@@ -214,11 +231,11 @@ def _roster(rid, params):
                     })
         for owner_ids in processes:
             if sid := _stored_owner(db, owner_ids, namespaces):
-                row = counts.setdefault(sid, {"subagents": 0, "background": 0, "tasks": []})
+                row = counts.setdefault(sid, _roster_row())
                 row["background"] += 1
     for row in counts.values():
         row["tasks"].sort(key=lambda t: (t["started_at"] is None, t["started_at"], t["subagent_id"]))
-    return _ok(rid, {"sessions": [{"session_id": sid, **c} for sid, c in counts.items()]})
+    return counts
 
 
 def _finished_delegations(session_id, owner):

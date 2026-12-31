@@ -5,9 +5,11 @@ import { type ChatControlRefusal, chatControlRefusal, gatewayRefusalDetail } fro
 
 import { $gateway } from './gateway'
 import { refreshSessionGoal } from './goals'
+import { $loopNews, forgetActiveLoopNews, noteLoopNews } from './loop-news'
 import { isSessionGone, isSessionGoneForBackgroundPolling, markSessionGone } from './runtime-gone'
 import { ambientRequestFor } from './session-gone-latch'
 import { requestForOwnedSession } from './session-states'
+import { $storedIdByRuntime } from './stored-id-by-runtime'
 
 export type SessionControlGoalStatus = 'active' | 'done' | 'paused'
 export type SessionControlLoopMode = 'interval' | 'self_paced'
@@ -550,8 +552,17 @@ function publishEntry(sessionId: string, next: SessionControlEntry): SessionCont
   return next
 }
 
+const loopNewsId = (sessionId: string): string => $storedIdByRuntime.get()[sessionId] ?? sessionId
+
 function applyParsedSnapshot(sessionId: string, snapshot: SessionControlSnapshot): SessionControlEntry {
   advanceVersion(sessionId)
+
+  // A read says what is saved, not that it will run: a loop whose CLI quit stays saved as active. So a read
+  // can end a loop's mark but never start one; a live event or the gateway's roster does that.
+  if (snapshot.loop?.status !== 'active') {
+    noteLoopNews(loopNewsId(sessionId), false)
+  }
+
   const current = $sessionControlBySession.get()[sessionId] ?? emptyEntry()
   const nextSnapshot = current.snapshot?.revision === snapshot.revision ? current.snapshot : snapshot
 
@@ -591,6 +602,7 @@ export function applySessionControlUpdate(sessionId: string, rawSnapshot: unknow
   const actionIsPending = current.pendingAction !== null
 
   advanceEventVersion(sessionId)
+  noteLoopNews(loopNewsId(sessionId), snapshot.loop?.status === 'active')
 
   if (!actionIsPending) {
     advanceVersion(sessionId)
@@ -615,6 +627,7 @@ export function clearSessionControl(sessionId: string): void {
   }
 
   advanceVersion(sessionId)
+  forgetActiveLoopNews(loopNewsId(sessionId))
   const entries = $sessionControlBySession.get()
 
   if (!(sessionId in entries)) {
@@ -637,6 +650,7 @@ export function clearAllSessionControl(): void {
   }
 
   $sessionControlBySession.set({})
+  $loopNews.set({})
   versions.clear()
   eventVersions.clear()
 }

@@ -1,6 +1,7 @@
 import { atom } from 'nanostores'
 
 import { $heldBackgroundByStoredId } from './durable-status-holds'
+import { $loopNews } from './loop-news'
 import { lineageAliases } from './session'
 import type { RuntimeBindings } from './stored-id-by-runtime'
 import { $subagentsBySession, type SubagentStatus } from './subagents'
@@ -16,7 +17,7 @@ import { $subagentsBySession, type SubagentStatus } from './subagents'
 // never wipes another's rows. Each bucket carries the time its read was SENT,
 // so an event-fed entry is authoritative only when it is newer than that read.
 
-export type LiveWorkKind = 'background' | 'subagents'
+export type LiveWorkKind = 'background' | 'loop' | 'subagents'
 
 export interface RosterSubagentTask {
   goal: string
@@ -27,6 +28,8 @@ export interface RosterSubagentTask {
 
 export interface LiveWorkCounts {
   background: number
+  /** 1 while the conversation has an active /loop. A schedule, not running work: `bucketHasWork` ignores it. */
+  loop?: number
   subagents: number
   tasks?: readonly RosterSubagentTask[]
 }
@@ -36,6 +39,8 @@ export interface LiveWorkBucket {
   /** Stored ids of the sidebar rows this source answers for: a row it covers
    *  and does not list has no live work as of `at`. */
   covers: ReadonlySet<string>
+  /** This read says nothing about loops: an older gateway, or one that could not read them. */
+  loopsUnknown?: boolean
   sessions: Record<string, LiveWorkCounts>
 }
 
@@ -76,6 +81,10 @@ $subagentsBySession.listen((bySession, previous) => {
 
     recordLiveWorkEvent(Math.max(...items.map(item => item.updatedAt || 0)))
   }
+})
+
+$loopNews.listen(news => {
+  recordLiveWorkEvent(Math.max(...Object.values(news).map(({ at }) => at)))
 })
 
 $heldBackgroundByStoredId.listen((holds, previous) => {
@@ -140,6 +149,7 @@ function sameRosterSessions(a: Record<string, LiveWorkCounts>, b: Record<string,
     return (
       prev !== undefined &&
       prev.background === next.background &&
+      prev.loop === next.loop &&
       prev.subagents === next.subagents &&
       sameRosterTasks(prev.tasks, next.tasks)
     )
@@ -207,7 +217,8 @@ export function setLiveWorkRosterSource(
   source: string,
   entries: readonly unknown[] | null,
   at = Date.now(),
-  covers: readonly string[] = []
+  covers: readonly string[] = [],
+  loopsUnknown = false
 ) {
   const current = $liveWorkRoster.get()
 
@@ -240,6 +251,7 @@ export function setLiveWorkRosterSource(
 
     bucket[sid] = {
       background: Number(row.background) || 0,
+      ...(row.loop === true ? { loop: 1 } : {}),
       subagents: Number(row.subagents) || 0,
       ...(tasks !== undefined ? { tasks } : {})
     }
@@ -250,6 +262,7 @@ export function setLiveWorkRosterSource(
 
   if (
     prev !== undefined &&
+    Boolean(prev.loopsUnknown) === loopsUnknown &&
     !bucketHasWork(bucket) &&
     sameStringSet(prev.covers, nextCovers) &&
     sameRosterSessions(prev.sessions, bucket) &&
@@ -258,7 +271,7 @@ export function setLiveWorkRosterSource(
     return
   }
 
-  $liveWorkRoster.set({ ...current, [source]: { at, covers: nextCovers, sessions: bucket } })
+  $liveWorkRoster.set({ ...current, [source]: { at, covers: nextCovers, loopsUnknown, sessions: bucket } })
 }
 
 export interface RosterLiveEntry {
@@ -338,7 +351,9 @@ export function rosterLiveEntries(
     const byConversation = new Map<string, RosterLiveEntry>()
 
     for (const [storedId, counts] of Object.entries(bucket)) {
-      if (counts[kind] <= 0) {
+      const count = counts[kind] ?? 0
+
+      if (count <= 0) {
         continue
       }
 
@@ -359,7 +374,7 @@ export function rosterLiveEntries(
 
         addConversationEntry(byConversation, {
           aliases,
-          count: counts[kind],
+          count,
           tasks: kind === 'subagents' ? (counts.tasks ?? []) : []
         })
 
@@ -368,7 +383,7 @@ export function rosterLiveEntries(
 
       addConversationEntry(byConversation, {
         aliases,
-        count: counts[kind],
+        count,
         tasks: kind === 'subagents' && totalSources <= 1 ? (counts.tasks ?? []) : []
       })
     }
@@ -460,7 +475,11 @@ export function rosterSaysIdle(
   const hasRoutes = Object.keys(routes).length > 0
   const claimants = hasRoutes ? claimingSourcesFor(aliases, roster, routes, true) : []
 
-  return Object.entries(roster).some(([source, { at, covers, sessions }]) => {
+  return Object.entries(roster).some(([source, { at, covers, loopsUnknown, sessions }]) => {
+    if (kind === 'loop' && loopsUnknown) {
+      return false
+    }
+
     if (at <= eventAt || !aliases.some(alias => covers.has(alias))) {
       return false
     }

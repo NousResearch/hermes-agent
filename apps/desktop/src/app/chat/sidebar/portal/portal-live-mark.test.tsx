@@ -8,6 +8,7 @@ import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { setInterfaceMode } from '@/store/interface-mode'
+import { $liveWorkRoster, setLiveWorkRosterSource } from '@/store/live-work-roster'
 import { $portalAgentProjects, $portalProjectExpanded } from '@/store/portal-projects'
 import { clearAllPrompts, setApprovalRequest } from '@/store/prompts'
 import { $connection, $gatewayState, $sessions, $unreadFinishedSessionIds } from '@/store/session'
@@ -462,6 +463,26 @@ describe('chat tab live mark', () => {
 
     return container.querySelector<HTMLElement>('.portal-row-mark')
   }
+
+  it('shows a waiting loop on a quiet tab, keeps its unread dot, and yields to a running turn', () => {
+    $sessions.set([chat('tab-loop', 'Looping chat')])
+    setLiveWorkRosterSource('studio', [{ loop: true, session_id: 'tab-loop' }], 1, ['tab-loop'])
+
+    const { container } = render(<PortalChatTabMark storedSessionId="tab-loop" />)
+    const glyph = () => container.querySelector<HTMLElement>('[data-glyph]')
+
+    expect(glyph()?.dataset.glyph).toBe('loop')
+    expect(glyph()?.querySelector('circle')).toBeNull()
+
+    act(() => $unreadFinishedSessionIds.set(['tab-loop']))
+    expect(glyph()?.dataset.glyph).toBe('loop')
+    expect(glyph()?.querySelector('circle')).not.toBeNull()
+
+    act(() => publishSessionState('rt-tab-loop', { ...createClientSessionState('tab-loop'), busy: true }))
+    expect(glyph()?.dataset.glyph).toBe('spinner')
+
+    act(() => $liveWorkRoster.set({}))
+  })
 
   it('keeps an idle tab unmarked so the strip stays quiet', () => {
     $sessions.set([chat('tab-idle', 'Idle chat')])

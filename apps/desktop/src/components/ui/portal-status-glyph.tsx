@@ -7,7 +7,7 @@ import { subscribeCompositorStepAnimation } from '@/lib/shared-activity-clock'
 import { cn } from '@/lib/utils'
 import type { SessionDotState } from '@/store/session-dot-state'
 
-export type PortalGlyphState = SessionDotState | 'done' | 'failed'
+export type PortalGlyphState = SessionDotState | 'done' | 'failed' | 'looping' | 'looping-unread'
 
 // Match origin/main's exact motion tokens: --portal-motion-spin (1.2 s) with
 // steps(29) (24.17 steps/s) and --portal-motion-orbit (2.2 s) with steps(53)
@@ -16,6 +16,9 @@ const SPIN_DURATION_MS = 1_200
 const SPIN_STEPS = 29
 const ORBIT_DURATION_MS = 2_200
 const ORBIT_STEPS = 53
+// A waiting /loop can sit for hours: a slow turn at 12 steps a second, half the running glyphs' cost.
+const LOOP_DURATION_MS = 4_000
+const LOOP_STEPS = 48
 const ROTATE_KEYFRAMES: Keyframe[] = [{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }]
 
 /** Portal redesign live status glyph (arc spinner, orbit ring, done, error, or dot).
@@ -34,8 +37,9 @@ export function PortalStatusGlyph({ state, className }: { state: PortalGlyphStat
   const paneVisible = inVisiblePane && inVisibleSplit
   const isSpin = state === 'working' || state === 'stalled'
   const isOrbit = state === 'delegating' || state === 'background'
-  const durationMs = isSpin ? SPIN_DURATION_MS : isOrbit ? ORBIT_DURATION_MS : 0
-  const steps = isSpin ? SPIN_STEPS : isOrbit ? ORBIT_STEPS : 0
+  const isLoop = state === 'looping' || state === 'looping-unread'
+  const durationMs = isSpin ? SPIN_DURATION_MS : isOrbit ? ORBIT_DURATION_MS : isLoop ? LOOP_DURATION_MS : 0
+  const steps = isSpin ? SPIN_STEPS : isOrbit ? ORBIT_STEPS : isLoop ? LOOP_STEPS : 0
 
   useEffect(() => {
     const el = layerRef.current
@@ -87,6 +91,29 @@ export function PortalStatusGlyph({ state, className }: { state: PortalGlyphStat
             strokeLinecap="round"
             strokeWidth="1.6"
           />
+        </svg>
+      </span>
+    )
+  }
+
+  if (isLoop) {
+    return (
+      <span
+        aria-hidden="true"
+        className={cn('portal-indicator-glyph portal-indicator-layer portal-indicator-loop', className)}
+        data-glyph="loop"
+        ref={layerRef}
+      >
+        <svg aria-hidden="true" className="portal-indicator-svg" viewBox="0 0 10 10">
+          <path
+            d="M1.43 4.04A3.7 3.7 0 0 1 6.85 1.8M8.57 5.96A3.7 3.7 0 0 1 3.15 8.2"
+            fill="none"
+            stroke="currentColor"
+            strokeLinecap="round"
+            strokeWidth="1.2"
+          />
+          <path d="M8.57 3.84L7.43 0.23 5.93 3.17zM1.43 6.16L2.57 9.77 4.07 6.83z" fill="currentColor" />
+          {state === 'looping-unread' ? <circle className="portal-indicator-loop-unread" cx="5" cy="5" r="1.3" /> : null}
         </svg>
       </span>
     )

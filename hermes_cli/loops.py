@@ -340,10 +340,13 @@ def list_active_loops() -> list[tuple[str, LoopState]]:
     Used by the gateway's idle wakeup watcher, which scans for due loops on a coarse tick.
     """
     db = _get_session_db()
-    if db is None:
-        return []
+    return [] if db is None else _db_op("list_meta_prefix", lambda: store_active_loops(db), [])
+
+
+def store_active_loops(db: Any) -> list[tuple[str, LoopState]]:
+    """:func:`list_active_loops` for an explicit store; read errors propagate."""
     out: list[tuple[str, LoopState]] = []
-    for entry in _db_op("list_meta_prefix", lambda: db.state_meta.list_prefix(_META_PREFIX), ()):
+    for entry in db.state_meta.list_prefix(_META_PREFIX):
         session_id = entry.key[len(_META_PREFIX):]
         state = _parse_state(entry.value) if session_id and entry.value else None
         if state is not None and state.status == "active":

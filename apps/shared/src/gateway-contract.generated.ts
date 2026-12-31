@@ -2858,12 +2858,14 @@ export interface DelegationOutcome {
 }
 export interface SubagentRosterResult {
   sessions?: SubagentRosterEntry[]
+  loops?: boolean
 }
 export interface SubagentRosterEntry {
   session_id: string
   subagents?: number
   background?: number
   tasks?: SubagentRosterTask[]
+  loop?: boolean | null
 }
 /** One live top-level child on ``subagent.roster`` (sidebar hover/focus popover). */
 export interface SubagentRosterTask {
@@ -7846,7 +7848,7 @@ export interface RpcMethods {
   'subagent.interrupt': { params: SubagentIdParams; result: SubagentInterruptResult }
   /** Live children owned by this session (other sessions' children never leak). */
   'subagent.list': { params: SessionParams; result: SubagentListResult }
-  /** Per-conversation counts of live delegated children and running background processes, limited to conversations stored in the named profile (launch profile when omitted). Needs no attached session. */
+  /** Per-conversation counts of live delegated children and running background processes, plus the conversations with an active /loop, limited to conversations stored in the named profile (launch profile when omitted). Needs no attached session. */
   'subagent.roster': { params: ProfileParams; result: SubagentRosterResult }
   /** Queue steering text into a live delegated child owned by this session. */
   'subagent.steer': { params: SubagentSteerParams; result: SubagentSteerResult }

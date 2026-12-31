@@ -70,6 +70,10 @@ def test_pin_is_derived_from_provider_base_url_or_model(overrides, expected):
     assert _spawn_kwargs(_parent(list(PARENT_CHAIN)), {}, **overrides)["fallback_model"] == expected
 
 
+def test_empty_parent_chain_has_no_child_fallback():
+    assert _spawn_kwargs(_parent([]), {})["fallback_model"] is None
+
+
 def test_declared_chain_flows_through_real_profile_config_loader(
     tmp_path, monkeypatch
 ):

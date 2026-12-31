@@ -12,7 +12,6 @@ Run with:  python -m pytest tests/test_delegate.py -v
 import json
 import threading
 import time
-import types
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -604,33 +603,6 @@ class TestDelegateObservability(unittest.TestCase):
             self.assertEqual(entry["exit_reason"], "error")
             self.assertFalse(entry["truncated"])
 
-    def test_successful_child_still_completed(self):
-        """Control for the failed-flag check: a child that succeeds
-        (``completed=True``, no ``failed`` flag) must keep reporting
-        status=completed — the fix must not change success behavior."""
-        parent = _make_mock_parent(depth=0)
-
-        with patch("run_agent.AIAgent") as MockAgent:
-            mock_child = MagicMock()
-            mock_child.model = "claude-sonnet-4-6"
-            mock_child.session_prompt_tokens = 0
-            mock_child.session_completion_tokens = 0
-            mock_child.run_conversation.return_value = {
-                "final_response": "All done.",
-                "completed": True,
-                "interrupted": False,
-                "api_calls": 2,
-                "messages": [],
-            }
-            MockAgent.return_value = mock_child
-
-            result = json.loads(
-                delegate_task(goal="Test success control", parent_agent=parent)
-            )
-            entry = result["results"][0]
-            self.assertEqual(entry["status"], "completed")
-            self.assertEqual(entry["exit_reason"], "completed")
-            self.assertNotIn("failure_reason", entry)
 
 
 class TestDelegateFailedChildStatus(unittest.TestCase):
@@ -702,6 +674,7 @@ class TestDelegateFailedChildStatus(unittest.TestCase):
         self.assertEqual(entry["status"], "completed")
         self.assertEqual(entry["exit_reason"], "completed")
         self.assertFalse(entry["truncated"])
+        self.assertNotIn("failure_reason", entry)
 
     def test_genuine_truncation_stays_completed_max_iterations(self):
         """REGRESSION GUARD: a child that genuinely exhausts its iteration
@@ -1561,16 +1534,6 @@ class TestConcurrencyDefaults(unittest.TestCase):
     """Tests for the concurrency default and no hard ceiling."""
 
     def test_load_config_prefers_active_persistent_config_over_cli_defaults(self):
-        stale_cli = types.ModuleType("cli")
-        stale_cli.CLI_CONFIG = {
-            "delegation": {
-                "max_iterations": 45,
-                "model": "",
-                "provider": "",
-                "base_url": "",
-                "api_key": "",
-            }
-        }
         active_config = {
             "delegation": {
                 "max_iterations": 50,
@@ -1579,12 +1542,9 @@ class TestConcurrencyDefaults(unittest.TestCase):
             }
         }
 
-        with patch.dict("sys.modules", {"cli": stale_cli}):
-            with patch(
-                "hermes_cli.config.load_config_readonly", return_value=active_config
-            ):
-                self.assertEqual(_load_config()["max_concurrent_children"], 50)
-                self.assertEqual(_get_max_concurrent_children(), 50)
+        with patch("hermes_cli.config.load_config_readonly", return_value=active_config):
+            self.assertEqual(_load_config()["max_concurrent_children"], 50)
+            self.assertEqual(_get_max_concurrent_children(), 50)
 
 
     @patch("agent.subagents.config._load_config",
@@ -1929,83 +1889,6 @@ class TestSubagentApprovalCallback(unittest.TestCase):
 
 class TestFallbackModelInheritance(unittest.TestCase):
     """Subagents must inherit the parent's fallback provider chain."""
-
-    def test_child_inherits_fallback_chain(self):
-        """_build_child_agent passes parent._fallback_chain as fallback_model."""
-        parent = _make_mock_parent(depth=0)
-        fallback_entry = {"provider": "openrouter", "model": "gpt-4o-mini", "api_key": "sk-or-x"}
-        parent._fallback_chain = [fallback_entry]
-
-        with (
-            patch("run_agent.AIAgent") as MockAgent,
-            patch("agent.subagents.config._load_config", return_value={}),
-        ):
-            MockAgent.return_value = MagicMock()
-            _build_child_agent(
-                task_index=0,
-                goal="test fallback inheritance",
-                context=None,
-                toolsets=None,
-                model=None,
-                max_iterations=10,
-                parent_agent=parent,
-                task_count=1,
-            )
-
-        _, kwargs = MockAgent.call_args
-        self.assertEqual(kwargs["fallback_model"], [fallback_entry])
-
-    def test_child_gets_no_fallback_when_parent_chain_empty(self):
-        """When parent._fallback_chain is empty, fallback_model is None."""
-        parent = _make_mock_parent(depth=0)
-        parent._fallback_chain = []
-
-        with (
-            patch("run_agent.AIAgent") as MockAgent,
-            patch("agent.subagents.config._load_config", return_value={}),
-        ):
-            MockAgent.return_value = MagicMock()
-            _build_child_agent(
-                task_index=0,
-                goal="test no fallback",
-                context=None,
-                toolsets=None,
-                model=None,
-                max_iterations=10,
-                parent_agent=parent,
-                task_count=1,
-            )
-
-        _, kwargs = MockAgent.call_args
-        self.assertIsNone(kwargs["fallback_model"])
-
-    def test_pinned_provider_disables_parent_fallback_chain(self):
-        """An explicit delegation.provider pin must NOT inherit the parent
-        fallback chain — a mid-run failure on the pin would otherwise silently
-        reroute the quiet-mode child onto parent fallback models (#80450)."""
-        parent = _make_mock_parent(depth=0)
-        parent._fallback_chain = [
-            {"provider": "openrouter", "model": "gpt-4o-mini", "api_key": "sk-or-x"}
-        ]
-
-        with patch("run_agent.AIAgent") as MockAgent:
-            MockAgent.return_value = MagicMock()
-            _build_child_agent(
-                task_index=0,
-                goal="test pinned provider",
-                context=None,
-                toolsets=None,
-                model="minimax/m2",
-                max_iterations=10,
-                parent_agent=parent,
-                task_count=1,
-                override_provider="minimax",
-                override_base_url="https://api.minimax.example/v1",
-                override_api_key="sk-mm-x",
-            )
-
-        _, kwargs = MockAgent.call_args
-        self.assertIsNone(kwargs["fallback_model"])
 
     def test_pinned_acp_command_missing_raises(self):
         """A pinned delegation command absent from PATH must refuse the spawn

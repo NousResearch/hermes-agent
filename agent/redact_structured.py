@@ -19,7 +19,7 @@ _SCHEMA_NAME_LISTS = frozenset({"dependentRequired", "dependencies"})  # JSON Sc
 _MIN_ECHO_LENGTH = 8  # a shorter value (``error``, ``"``) is also ordinary text, replacing it would garble the message
 _BASE64_RUN_RE = re.compile(r"[A-Za-z0-9+/]{1024,}={0,2}")
 
-__all__ = ["mask_credential_fields", "mask_error_fields", "omit_base64", "redact_structured"]
+__all__ = ["mask_credential_fields", "mask_error_fields", "omit_base64", "redact_structured", "sent_headers"]
 
 
 def _redact(text: str) -> str:
@@ -116,6 +116,15 @@ def mask_error_fields(info: dict[str, Any], *, request: Any) -> dict[str, Any]:
     return result
 
 
+def sent_headers(error: Exception) -> dict[str, str]:
+    """The headers of the request that failed. The key is not always on the client: a bearer hook or the entry's
+    ``extra_headers`` can add it."""
+    try:
+        return dict(error.request.headers)  # ty: ignore[unresolved-attribute]
+    except (AttributeError, RuntimeError, TypeError, ValueError):  # no HTTP error, or httpx has no request for it
+        return {}
+
+
 def _json_container(text: Any) -> Any:
     if not isinstance(text, str) or not text.lstrip().startswith(("{", "[")):
         return None
@@ -140,7 +149,8 @@ def _mask_echoes(value: Any, echo: re.Pattern[str] | None) -> Any:
     if echo is None:
         return value
     if isinstance(value, dict):
-        return {k: _mask_echoes(v, echo) for k, v in value.items()}
+        names = distinct_keys(value, [echo.sub(_MASK, k) if isinstance(k, str) else k for k in value])
+        return {name: _mask_echoes(v, echo) for name, v in zip(names, value.values(), strict=True)}
     if isinstance(value, (list, tuple)):
         return [_mask_echoes(v, echo) for v in value]
     return echo.sub(_MASK, value) if isinstance(value, str) else value

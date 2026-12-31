@@ -1069,7 +1069,7 @@ def dump_api_request_debug(
     agent, api_kwargs: dict[str, Any], *, reason: str, error: Optional[Exception] = None
 ) -> Optional[Path]:
     """Dump the request body from api_kwargs (minus transport keys) for debugging provider 4xx failures."""
-    from agent.redact_structured import mask_credential_fields, mask_error_fields, omit_base64, redact_structured
+    from agent.redact_structured import mask_credential_fields, mask_error_fields, omit_base64, redact_structured, sent_headers
     try:
         body = {k: v for k, v in api_kwargs.items() if v is not None and k != "timeout"}  # omit_base64 below copies
         api_key = None
@@ -1096,7 +1096,7 @@ def dump_api_request_debug(
             },
         }
         if error is not None:
-            dump_payload["error"] = mask_error_fields(_api_error_debug_info(error), request=body)
+            dump_payload["error"] = mask_error_fields(_api_error_debug_info(error), request=[body, {"api_key": api_key}, sent_headers(error)])
         # Sanitize the session ID (may come from an untrusted X-Hermes-Session-Id header) so a
         # "../"-shaped ID cannot write outside logs_dir.
         safe_sid = safe_session_filename_component(agent.session_id)

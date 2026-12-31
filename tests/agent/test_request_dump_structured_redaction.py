@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 
 def test_request_dump_corrupting_secret_is_parseable_and_preserves_safe_fields(
     monkeypatch, tmp_path
@@ -143,28 +145,31 @@ def test_request_dump_masks_credential_fields_without_a_known_key_format(monkeyp
     assert json.dumps(request) == before
 
 
-def _dump(monkeypatch, tmp_path, request, error):
+def _dump(monkeypatch, tmp_path, request, error, api_key="test-key", anthropic_client=None):
     import run_agent
 
     monkeypatch.setattr("tools.schemas.get_tool_definitions", lambda **kwargs: [])
     monkeypatch.setattr("tools.schemas.check_toolset_requirements", dict)
     monkeypatch.setattr("agent.redact._REDACT_ENABLED", False)
     monkeypatch.setenv("HERMES_DUMP_REQUEST_STDOUT", "1")
-    agent = run_agent.AIAgent(model="gpt-4o", base_url="http://127.0.0.1:9208/v1", api_key="test-key", quiet_mode=True,
+    agent = run_agent.AIAgent(model="gpt-4o", base_url="http://127.0.0.1:9208/v1", api_key=api_key, quiet_mode=True,
                               max_iterations=1, skip_context_files=True, skip_memory=True)
     agent.logs_dir = tmp_path
+    if anthropic_client is not None:
+        agent.api_mode, agent._anthropic_client = "anthropic_messages", anthropic_client
     path = agent._dump_api_request_debug({"model": "gpt-4o", "messages": [], **request},
                                          reason="non_retryable_client_error", error=error)
     return path.read_text(encoding="utf-8")
 
 
-def _refusal(text):
+def _refusal(text, headers=None):
     """The error the OpenAI SDK raises for a 400 reply with this body."""
     import httpx
     import openai
 
     client = openai.OpenAI(api_key="test-key", base_url="http://127.0.0.1:9208/v1")
-    response = httpx.Response(400, text=text, request=httpx.Request("POST", "http://127.0.0.1:9208/v1/chat/completions"))
+    response = httpx.Response(400, text=text, request=httpx.Request(
+        "POST", "http://127.0.0.1:9208/v1/chat/completions", headers=headers))
     return client._make_status_error_from_response(response)
 
 
@@ -202,6 +207,39 @@ def test_request_dump_masks_request_credentials_in_an_unparseable_reply(monkeypa
     assert [v for v in _ECHOED_PARTS if v in raw or v in printed] == []
     error = json.loads(raw)["error"]
     assert all(error[k].startswith('{"detail": "bad request"') for k in ("message", "body", "response_text"))
+
+
+_KEY = "zzOpaqueKey9Q3xx7788"
+
+
+@pytest.mark.parametrize("held_by", ["openai", "anthropic_api_key", "anthropic_auth_token", "sent_header"])
+def test_request_dump_masks_the_client_key_the_reply_repeats(monkeypatch, tmp_path, capsys, held_by):
+    import anthropic
+
+    key, client, headers = "test-key", None, None
+    if held_by == "openai":
+        key = _KEY
+    elif held_by == "sent_header":  # an ``extra_headers`` entry or a bearer hook: the client does not hold it as its key
+        headers = {"Authorization": f"Bearer {_KEY}"}
+    else:
+        client = anthropic.Anthropic(base_url="http://127.0.0.1:9208", **{held_by.removeprefix("anthropic_"): _KEY})
+    reply = {"error": {"message": f"Invalid API key: {_KEY}", "details": {_KEY: "rejected", f"{_KEY}\n": "x", "***": "kept"}}}
+
+    raw = _dump(monkeypatch, tmp_path, {}, _refusal(json.dumps(reply), headers), key, client)
+
+    assert _KEY not in raw and _KEY not in capsys.readouterr().out
+    error = json.loads(raw)["error"]
+    assert error["body"]["message"] == "Invalid API key: ***"
+    assert sorted(error["body"]["details"].values()) == ["kept", "rejected", "x"]
+    assert json.loads(error["response_text"])["error"] == error["body"]
+    assert "Invalid API key: ***" in error["message"]
+
+
+def test_request_dump_masks_the_client_key_in_an_error_without_a_request(monkeypatch, tmp_path):
+    import httpx
+
+    for error in (RuntimeError(f"bad key {_KEY}"), httpx.ReadError(f"bad key {_KEY}")):
+        assert json.loads(_dump(monkeypatch, tmp_path, {}, error, _KEY))["error"]["message"] == "bad key ***"
 
 
 def test_request_dump_keeps_an_error_reply_without_credentials_as_sent(monkeypatch, tmp_path):

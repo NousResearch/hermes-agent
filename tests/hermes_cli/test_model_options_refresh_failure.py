@@ -18,7 +18,7 @@ DEAD = "http://127.0.0.1:9/v1"
 @pytest.fixture
 def server():
     class Handler(http.server.BaseHTTPRequestHandler):
-        def do_GET(self):  # noqa: N802
+        def do_GET(self):
             found = self.path.endswith("/models")
             body = json.dumps({"data": [{"id": "live-model"}]} if found else {}).encode()
             self.send_response(200 if found else 404)

@@ -1056,7 +1056,8 @@ def humanize_oauth_registration_error(
     msg = str(exc)
     lowered = msg.lower()
     from tools.mcp.auth.coordinator import _DISCOVERY_CONTEXT_LEAD
-    if msg.startswith(_DISCOVERY_CONTEXT_LEAD):
+    from tools.mcp.network_block import names_block  # health: allow PLC0415 -- only a failed sign-in needs it
+    if msg.startswith(_DISCOVERY_CONTEXT_LEAD) or names_block(msg):
         return None
     # A 404 on registration (Google's hosted Gmail/Drive MCP servers answer the SDK's guessed /register with
     # one) is the same permanent "no RFC 7591 DCR" class as a 403 refusal (#78190).

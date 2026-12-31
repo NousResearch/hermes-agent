@@ -187,6 +187,8 @@ def _plain_registration_error(message: str) -> str:
     lead = message.split("<", 1)[0].strip()  # "Registration failed: <status>"
     status = re.search(r"\b[1-5]\d\d\b", lead)
     phrase = http.client.responses.get(int(status[0]), "") if status else ""
+    if status and status[0] in ("403", "407"):
+        return f"{lead} {phrase}".strip() + f". {blocked_notice(message)}."
     titled = f' titled "{title[:120]}"' if title else ""
     return (f"{lead} {phrase}".strip() + f". The server sent a web page{titled} instead of registering Hermes. "
             "Check the server URL. If the server needs an API key, set it under `headers`. If it needs a "
@@ -1221,6 +1223,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         tag-stripped, redacted excerpt rides along with the status."""
         from mcp.client.auth.oauth2 import OAuthTokenError
         if not (200 <= response.status_code < 300):
+            if response.status_code in (403, 407) and (blocked := blocked_notice(response.text)):
+                raise OAuthTokenError(f"Token exchange failed ({response.status_code}). {_sanitize_error(blocked)}.")
             excerpt = hidden_head(" ".join(re.sub(r"<[^>]+>", " ", response.text).split()), 200, _sanitize_error)
             raise OAuthTokenError(f"Token exchange failed ({response.status_code}): {excerpt}".rstrip(": "))
         from httpx import HTTPError
@@ -1284,6 +1288,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                 return True
             if response.status_code == 429 or 500 <= response.status_code <= 599:
                 raise self._hermes_refresh_outage(response)
+            if response.status_code not in (401, 404):  # some servers send their own page with these
+                await self._hermes_raise_if_blocked(response)
             self.context.clear_tokens()
             return False
         from httpx import HTTPError

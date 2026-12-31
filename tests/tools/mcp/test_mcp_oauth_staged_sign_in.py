@@ -335,6 +335,12 @@ def test_registration_refused_with_a_web_page_prints_a_sentence(servers, monkeyp
         assert "400 Bad Request" in printed and '"Example Portal"' in printed and "`oauth.client_id`" in printed
         assert "<" not in printed and "Oops" not in printed and "WouldBlock" not in printed
 
+        oauth.config.dcr_status = 403  # a network filter's page, not the provider refusing the client
+        assert mcp_command(args) == 1
+        printed = capsys.readouterr().out
+        assert "network filter" in printed and '"Example Portal"' in printed and "pre-approved" not in printed
+
+        oauth.config.dcr_status = 400
         oauth.config.dcr_error_page = ""
         assert mcp_command(args) == 1
         assert "registration_disabled" in capsys.readouterr().out

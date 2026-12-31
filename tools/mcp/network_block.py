@@ -19,3 +19,7 @@ def blocked_notice(text: str) -> Optional[str]:
     titled = f' titled "{" ".join(title[1].split())[:120]}"' if title else ""
     return f"{_BLOCKED}: a web page{titled} answered instead of the server"
 
+
+def names_block(text: str) -> bool:
+    """Whether *text* already carries a :func:`blocked_notice`."""
+    return _BLOCKED in text

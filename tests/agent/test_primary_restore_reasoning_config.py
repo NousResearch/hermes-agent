@@ -5,9 +5,13 @@ re-resolved effort (e.g. a ``none`` override for the fallback model) does not st
 import secrets
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from run_agent import AIAgent
 
 _TEST_KEY = "test-" + secrets.token_hex(16)
+_MEDIUM = {"enabled": True, "effort": "medium"}
+_HIGH = {"enabled": True, "effort": "high"}
 
 
 def _make_agent(reasoning_config):
@@ -15,7 +19,7 @@ def _make_agent(reasoning_config):
         patch("model_tools.get_tool_definitions", return_value=[]),
         patch("model_tools.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
-        patch("agent.context_compressor.get_model_context_length", return_value=200_000),
+        patch("agent.compaction.context_compressor.get_model_context_length", return_value=200_000),
         patch("agent.anthropic_adapter.build_anthropic_client", return_value=MagicMock()),
     ):
         agent = AIAgent(
@@ -39,20 +43,7 @@ def _fallback_client():
     return fb_client
 
 
-def test_startup_snapshot_records_the_primary_reasoning_config():
-    agent = _make_agent({"enabled": True, "effort": "medium"})
-
-    assert agent._primary_runtime["reasoning_config"] == {"enabled": True, "effort": "medium"}
-
-
-def test_startup_snapshot_records_none_when_the_primary_has_no_reasoning_config():
-    agent = _make_agent(None)
-
-    assert agent._primary_runtime["reasoning_config"] is None
-
-
-def test_restore_puts_the_primary_effort_back_after_a_fallback_override():
-    agent = _make_agent({"enabled": True, "effort": "medium"})
+def _fail_over(agent):
     with (
         patch("agent.auxiliary_client.resolve_provider_client", return_value=(_fallback_client(), None)),
         patch(
@@ -63,27 +54,26 @@ def test_restore_puts_the_primary_effort_back_after_a_fallback_override():
         assert agent._try_activate_fallback() is True
     assert agent.reasoning_config == {"enabled": False}
 
+
+def _restore(agent):
     with patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()):
-        restored = agent._restore_primary_runtime()
-
-    assert restored is True
-    assert agent.reasoning_config == {"enabled": True, "effort": "medium"}
+        assert agent._restore_primary_runtime() is True
 
 
-def test_restore_clears_the_fallback_override_when_the_primary_had_no_reasoning_config():
-    agent = _make_agent(None)
-    with (
-        patch("agent.auxiliary_client.resolve_provider_client", return_value=(_fallback_client(), None)),
-        patch(
-            "hermes_cli.config.load_config",
-            return_value={"agent": {"reasoning_overrides": {"glm-5.2": "none"}}},
-        ),
-    ):
-        assert agent._try_activate_fallback() is True
-    assert agent.reasoning_config == {"enabled": False}
+@pytest.mark.parametrize("started, live", [
+    (_MEDIUM, _MEDIUM), (None, None), (_MEDIUM, _HIGH),  # the last: /reasoning high, then the fallback
+])
+def test_restore_puts_the_primary_effort_back_after_a_fallback_override(started, live):
+    agent = _make_agent(started)
+    agent.reasoning_config = live
+    _fail_over(agent)
+    _restore(agent)
+    assert agent.reasoning_config == live
 
-    with patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()):
-        restored = agent._restore_primary_runtime()
 
-    assert restored is True
-    assert agent.reasoning_config is None
+def test_an_effort_picked_while_the_fallback_served_is_kept():
+    agent = _make_agent(_MEDIUM)
+    _fail_over(agent)
+    agent.reasoning_config = _HIGH
+    _restore(agent)
+    assert agent.reasoning_config == _HIGH

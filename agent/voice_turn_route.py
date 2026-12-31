@@ -41,6 +41,7 @@ TASK = "voice_chat"
 _EXTRA_FIELDS = (
     "_fallback_activated", "_fallback_index", "_provider_fallback_active", "_provider_fallback_route",
     "_rate_limit_backoff_count", "_credential_pool", "_credential_pool_entry_id", "_config_context_length",
+    "_fallback_reasoning",
     *ROUTE_VERDICT_FIELDS,
 )
 
@@ -415,7 +416,8 @@ def session_route_view(agent: Any) -> Any:
     view = session_runtime_view(agent)
     primary = getattr(agent, "_primary_runtime", None)
     if getattr(agent, "_provider_fallback_active", False) is True and isinstance(primary, dict) and primary.get("model"):
-        view = _SessionRuntimeView(view, {"snapshot": primary, "reasoning_config": getattr(view, "reasoning_config", None)})
+        from agent.route_binding import reasoning_after_restore
+        view = _SessionRuntimeView(view, {"snapshot": primary, "reasoning_config": reasoning_after_restore(view, primary)})
     return view
 
 

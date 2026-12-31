@@ -7,6 +7,7 @@ is the inverse that ``restore_primary_runtime`` runs once its gates pass.
 
 from __future__ import annotations
 
+import copy
 import logging
 from typing import Any, Dict, NamedTuple, Optional, Tuple
 
@@ -94,6 +95,8 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     old_model, old_provider, old_base_url = agent.model, agent.provider, agent.base_url
     old_client = getattr(agent, "client", None)
     pre_swap = None if getattr(agent, "_fallback_activated", False) else _capture_pre_swap_route(agent)
+    if pre_swap is not None and isinstance(primary := getattr(agent, "_primary_runtime", None), dict):
+        primary["reasoning_config"] = pre_swap["snapshot"]["reasoning_config"]  # a /reasoning change made since startup
     # Remember an explicitly configured key so the pre-request Anthropic refresh does not replace it.
     from hermes_cli.fallback_config import resolve_entry_api_key
     agent._explicit_route_api_key = resolve_entry_api_key(entry) or None
@@ -137,6 +140,7 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     agent._ensure_lmstudio_runtime_loaded()  # LM Studio: preload before probing context length
     _update_fallback_context_compressor(agent)
     _reresolve_fallback_reasoning_config(agent)
+    agent._fallback_reasoning = (copy.deepcopy(getattr(agent, "reasoning_config", None)),)
     _rescope_fallback_extra_body(agent, old_model, old_provider, old_base_url)
     if commit_pool_choice and choice is not None:
         choice.commit()
@@ -177,6 +181,15 @@ def _undo_failed_install(agent: Any, pre_swap: dict[str, Any]) -> None:
         return
     for name, value in pre_swap["fields"].items():
         setattr(agent, name, value)
+
+
+def reasoning_after_restore(agent: Any, rt: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """The effort ``agent`` runs with once the primary ``rt`` is back: the one it was left on, unless the user
+    picked another while the fallback was serving (the live effort is no longer the one the swap set)."""
+    live, bound = getattr(agent, "reasoning_config", None), getattr(agent, "_fallback_reasoning", None)
+    if "reasoning_config" not in rt or (isinstance(bound, tuple) and live != bound[0]):
+        return live
+    return copy.deepcopy(rt["reasoning_config"])
 
 
 def reinstall_runtime_snapshot(agent: Any, rt: dict[str, Any]) -> None:
@@ -240,7 +253,9 @@ def reinstall_primary_runtime(
 ) -> None:
     """Put ``agent`` back on its ``_primary_runtime`` snapshot ``rt`` and clear the fallback state."""
     from agent.agent_runtime_helpers import _rebind_primary_credential_pool
+    reasoning = reasoning_after_restore(agent, rt)  # read before the snapshot replaces the live effort
     reinstall_runtime_snapshot(agent, rt)
+    agent.reasoning_config, agent._fallback_reasoning = reasoning, None
     _rebind_primary_credential_pool(
         agent, primary_provider, primary_model, matches_primary, load_primary_pool, prefetched_pool, prefetched
     )

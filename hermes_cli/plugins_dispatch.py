@@ -329,10 +329,11 @@ class PluginDispatchMixin:
     _hook_running_callbacks: dict[tuple, threading.Event]
     _hook_abandoned: dict[tuple, set]
     _hook_slow_delivery: set[threading.Event]
+    _event_lock: threading.RLock
     _event_idle: threading.Condition
     _event_generation: int
     _unload_generation: int
-    _subscriptions: dict
+    _subscriptions: dict[str, list[_EventSubscription]]
     # ``(generation, kept tables)``, always replaced as one value. The tables (by attribute name) are None except
     # while a forced sweep rebuilds the live ones (:meth:`_callbacks_kept_during_sweep`).
     _sweep_view: tuple[int, Optional[dict[str, dict[str, tuple[Callable, ...]]]]] = (0, None)
@@ -659,6 +660,19 @@ class PluginDispatchMixin:
             raise TypeError("Event subscriber callback must be callable")
         with self._event_lock:
             self._subscriptions.setdefault(event, []).append(_EventSubscription(owner, callback))
+
+    def _remove_event_subscription(self, owner: str, event: str, callback: Callable) -> None:
+        """Remove the latest matching ``(owner, callback)`` subscription for *event*."""
+        with self._event_lock:
+            entries = self._subscriptions.get(event)
+            if not entries:
+                return
+            for idx in range(len(entries) - 1, -1, -1):
+                if entries[idx].owner == owner and entries[idx].callback is callback:
+                    del entries[idx]
+                    break
+            if not entries:
+                self._subscriptions.pop(event, None)
 
     def _remove_plugin_subscriptions(self, owner: str) -> int:
         """Remove every subscription owned by *owner*; return the count. Queued envelopes re-check

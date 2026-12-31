@@ -88,8 +88,9 @@ PACKAGE_RUNNERS = {
         _names("with spec"), subcommand="run"),
 }
 
-# `tool@1.2.3`, `@scope/tool@latest`, `pkg==1.0`, `pkg[extra]>=2`, `pkg @ https://...`: the name comes first.
-_PINNED_RE = re.compile(r"(@[^/@\s]+/[^@\s]+|[A-Za-z0-9][\w.-]*)(?:\[[^\]]*\])?(?:\s*[@=~!<>].*)?", re.DOTALL)
+# `tool@1.2.3`, `@scope/tool@latest`, `pkg==1.0`, `pkg[extra]>=2`, `pkg @ https://...`, `pkg; marker`: the name
+# comes first, except in npm's `alias@npm:tool@1`.
+_PINNED_RE = re.compile(r"(?:\S+?@npm:)?(@[^/@\s]+/[^@\s]+|[A-Za-z0-9][\w.-]*)(?:\[[^\]]*\])?(?:\s*[@=~!<>;].*)?", re.DOTALL)
 
 
 def _unpinned(spec: str) -> str:
@@ -112,7 +113,8 @@ def _read_option(runner: _Runner, token: str) -> tuple[str, str | None]:
     if kind or equals or token.startswith("--"):
         return kind, value if equals else None
     for at, letter in enumerate(name):  # a cluster of short options: the first that takes a value ends it
-        kind = _kind(runner, letter)
+        # npx reads only a lone `-p` as --package; npm's own `-p`, in a cluster, is a switch.
+        kind = "switches" if letter == "p" and runner is PACKAGE_RUNNERS["npx"] else _kind(runner, letter)
         if kind != "switches":
             return kind, name[at + 1:] or None if kind else None
     return "switches", None
@@ -121,7 +123,7 @@ def _read_option(runner: _Runner, token: str) -> tuple[str, str | None]:
 def package_runner_readings(name: str, args: list[str]) -> tuple[list[str], list[str]]:
     """(the command lines a deny rule may name this run by, the shell strings it runs) of the command *name*
     with *args*; both empty when it runs no package. The command lines carry no pins: one with every runner
-    option, one with those naming a package, one with none."""
+    option, one with those naming a package, one for each of those alone, one with none."""
     name = name.lower()
     runner = PACKAGE_RUNNERS.get(name)
     if runner is None:
@@ -129,6 +131,7 @@ def package_runner_readings(name: str, args: list[str]) -> tuple[list[str], list
     awaited, head = runner.subcommand, f"{name} {runner.subcommand}".strip()
     written: list[str] = []
     packaged: list[str] = []
+    specs: list[tuple[str, str]] = []  # each option naming packages, with each package it names
     lines: list[str] = []
     scripts: list[str] = []
     index = 0
@@ -158,6 +161,8 @@ def package_runner_readings(name: str, args: list[str]) -> tuple[list[str], list
         written += words
         if kind in ("packages", "scripts"):
             packaged += words
+        if kind == "packages" and value:
+            specs += [(option.removesuffix("="), _unpinned(part)) for part in value.split(",")]
         if kind == "scripts" and value:
             scripts.append(value)
     if awaited:
@@ -166,5 +171,6 @@ def package_runner_readings(name: str, args: list[str]) -> tuple[list[str], list
     if package and any(map(str.isspace, package[0])):
         scripts.append(" ".join([*package, *rest]))  # `pnpm dlx -c 'tool@1 run'`
     run = [*map(_unpinned, package), *rest]
-    lines += [" ".join([head, *options, *run]) for options in (written, packaged, *([[]] if run else []))]
+    charge(len(specs) * sum(map(len, run)))
+    lines += [" ".join([head, *options, *run]) for options in (written, packaged, *specs, *([[]] if run else []))]
     return list(dict.fromkeys(lines)), [text for script in scripts for text in (script, f"{head} {script}")]

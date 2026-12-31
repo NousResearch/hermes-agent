@@ -13,9 +13,10 @@ from approval.detection.fetch_exec import heredoc_scan_sources
 from approval.detection.package_runners import PACKAGE_RUNNERS, package_runner_readings
 from approval.detection.parser_budget import _scan_shell
 from approval.detection.patterns import (
-    _MAX_EVAL_NESTING, _SHELL_NAMES_RE, _deobfuscate_shell_word_for_detection, _iter_shell_command_word_spans,
+    _LINE_CONTINUATION_RE, _MAX_EVAL_NESTING, _SHELL_NAMES_RE, _deobfuscate_shell_word_for_detection, _iter_shell_command_word_spans,
     _nested_payloads, _normalize_command_for_detection, _shell_command_segment, _shell_segment_tokens,
 )
+from approval.detection.shell_commands import _words
 
 # Characters of projected payloads (env -S, -c, eval) the deny walk reads, per character of the command:
 # each payload is rescanned whole, so a chain of carriers (`env -S '${A}' ` repeated) is quadratic without it. One
@@ -81,9 +82,12 @@ def _deny_projection_variants(command: str, capped: list[str]):
                 yield _normalize_command_for_detection(candidate)
             program = os.path.basename(executable)
             if program.lower() in PACKAGE_RUNNERS:
-                lines, scripts = package_runner_readings(program, (_shell_segment_tokens(segment, 0) or [])[1:])
-                yield from lines
-                pending.extend((script, eval_depth) for script in scripts)
+                # Read with its redirections, which a rule's `*` may stand for, and without them.
+                joined = _LINE_CONTINUATION_RE.sub(r"\1", segment)
+                for words in (_shell_segment_tokens(joined, 0) or [], _words(joined, 0)):
+                    lines, scripts = package_runner_readings(program, words[1:])
+                    yield from lines
+                    pending.extend((script, eval_depth) for script in scripts)
             if program == "env":
                 tokens = _shell_segment_tokens(segment, 0)
                 if tokens:

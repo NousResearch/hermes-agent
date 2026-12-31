@@ -26,7 +26,8 @@ def match(monkeypatch):
     ("pnpx sketchy-tool *", ["pnpx sketchy-tool@1 run"]),
     ("pnpm dlx sketchy-tool *", ["pnpm dlx sketchy-tool@1 run"]),
     ("yarn dlx sketchy-tool *", ["yarn dlx sketchy-tool@1 run"]),
-    ("uvx evil-pkg *", ["uvx evil-pkg==1.0 run", "uvx evil-pkg@latest run", "uvx 'evil-pkg[extra] >= 2' run"]),
+    ("uvx evil-pkg *", ["uvx evil-pkg==1.0 run", "uvx evil-pkg@latest run", "uvx 'evil-pkg[extra] >= 2' run",
+                      "uvx \"evil-pkg; python_version > '3'\" run"]),
     ("pipx run evil-pkg *", ["pipx run evil-pkg==1.0 run"]),
 ])
 def test_version_pin(match, rule, commands):
@@ -66,6 +67,15 @@ def test_option_with_a_value(match, rule, runner, options, package):
     assert missed == []
 
 
+@pytest.mark.parametrize("command", [
+    "npx -y \\\n  sketchy-tool@1 run", "npx -y sketchy-\\\ntool@1 run", "npx -y 2>/dev/null sketchy-tool@1 run",
+    "npx >out.log sketchy-tool@1 run", "npx sketchy-tool@1 >out.log", "npx -yp sketchy-tool@1 run",
+    "npx alias@npm:sketchy-tool@1 run",
+])
+def test_line_breaks_redirections_and_npm_spellings(match, command):
+    assert match("npx sketchy-tool *", command)
+
+
 def test_option_in_no_table_is_read_with_and_without_a_value(match):
     assert match("uvx evil-pkg *", "uvx --added-later 3 evil-pkg==1.0 run")
     assert match("uvx evil-pkg *", "uvx --added-later evil-pkg==1.0 run")
@@ -75,6 +85,7 @@ def test_option_in_no_table_is_read_with_and_without_a_value(match):
     ("npx -p sketchy-tool *", ["npx -p sketchy-tool@1 -c 'sketchy-tool run'", "npx -y -p sketchy-tool@1 other run"]),
     ("npx --package=sketchy-tool *", ["npx --package=sketchy-tool@1 other run"]),
     ("uvx --from evil-pkg *", ["uvx --python 3.12 --from evil-pkg==1.0 evil run"]),
+    ("uvx --with evil-pkg *", ["uvx --with rich==13,evil-pkg tool run", "uvx --with=rich,evil-pkg==1 tool run"]),
     ("pipx run --spec evil-pkg *", ["pipx run --spec evil-pkg==1.0 evil run"]),
 ])
 def test_option_naming_the_package(match, rule, commands):
@@ -94,7 +105,7 @@ def test_runner_name_in_any_case(match):
 @pytest.mark.parametrize(("rule", "commands"), [
     ("npx sketchy-tool *", [
         "npx tsc", "npm install lodash", "npm install sketchy-tool@1", "uvx ruff check", "npx other-tool@1 run",
-        "npx sketchy-tool-extra@1 run", "npx --cache sketchy-tool tsc run", "npx tsc sketchy-tool run",
+        "npx sketchy-tool-extra@1 run", "npx --cache sketchy-tool tsc run", "npx tsc > sketchy-tool run", "npx tsc sketchy-tool run",
         "echo 'npx sketchy-tool@1 run'"]),
     ("pnpm dlx sketchy-tool *", ["pnpm install sketchy-tool@1", "pnpm exec sketchy-tool run"]),
     ("npx sketchy-tool --to ab", ["npx sketchy-tool@1 --to ab@c"]),  # the package's own arguments stay whole

@@ -162,6 +162,12 @@ hermes skills uninstall <skill-name>
 | [**gif-search**](../user-guide/skills/optional/media/media-gif-search.md) | Search/download GIFs from Tenor via curl + jq. |
 | [**songsee**](../user-guide/skills/optional/media/media-songsee.md) | Audio spectrograms/features (mel, chroma, MFCC) via CLI. |
 
+## migration
+
+| Skill | Description |
+|-------|-------------|
+| [**hermes-machine-migration**](../user-guide/skills/optional/migration/migration-hermes-machine-migration.md) | Use when migrating Hermes + sessions across machines/OS. |
+
 ## mlops
 
 | Skill | Description |

@@ -1148,6 +1148,7 @@ export interface LoopSnapshot {
   deferred_by_goal: boolean
   paused_reason?: string | null
   last_stop_reason?: string | null
+  schedule?: string | null
 }
 export interface HeartbeatSnapshot {
   prompt: string

@@ -48,6 +48,8 @@ _MONTH_FILLER = {"of", "the", "every", "each", "month", "monthly"}
 def parse_clock_time(text: str) -> Optional[tuple]:
     """Parse ``9am``/``9:30am``/``14:00``/``7`` (bare 24h hour)/``noon``/``midnight`` into a
     24-hour ``(hour, minute)`` tuple, or None when unrecognized."""
+    if re.search(r"\d\s+\d", text):  # "1 5" (from "1, 5") is two hours, never 15
+        return None
     t = text.strip().lower().replace(" ", "")
     if not t:
         return None
@@ -102,9 +104,13 @@ def _weekday_list_dow(tokens: list[str]) -> tuple[Optional[str], int]:
 
 
 def _clock_fields(tokens: list[str]) -> Optional[tuple[str, str]]:
-    """``9am and 5pm`` -> (``0``, ``9,17``); times must share a minute to fit one cron line."""
+    """``9am and 5pm`` -> (``0``, ``9,17``); times must share a minute to fit one cron line. A bare hour
+    beside an am/pm one (``2 and 3pm``) is refused: it may mean either half of the day."""
     times = []
-    for chunk in " ".join(tokens).split(" and "):
+    chunks = " ".join(tokens).split(" and ")
+    if any(c.endswith(("am", "pm")) for c in chunks) and any(re.fullmatch(r"0?[1-9](:\d\d)?|1[0-2](:\d\d)?", c) for c in chunks):
+        return None
+    for chunk in chunks:
         parsed = parse_clock_time(chunk)
         if parsed is None:
             return None

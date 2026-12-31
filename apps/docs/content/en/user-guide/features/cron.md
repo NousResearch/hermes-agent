@@ -1494,7 +1494,7 @@ every last friday of the month at 5pm → The last Friday of each month at 5:00 
 first and third tuesday at 10:00      → The 1st and 3rd Tuesday of each month at 10:00 AM
 ```
 
-Ordinals are `first`…`fifth` (or `1st`…`5th`) and `last`. Several times in one phrase must share the minute (`9am and 5pm` works, `9am and 5:30pm` does not fit one cron line: use two jobs).
+Ordinals are `first`…`fifth` (or `1st`…`5th`) and `last`. Several times in one phrase must share the minute (`9am and 5pm` works, `9am and 5:30pm` does not fit one cron line: use two jobs). Give each time its own `am` or `pm`: `2 and 3pm` is refused, because the 2 could mean either.
 
 Times accept `9am`, `9:30pm`, `14:00`, bare 24-hour hours (`at 7`), `noon`, and `midnight`. These forms compile to cron expressions internally (they require the `croniter` package, installed by default).
 

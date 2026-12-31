@@ -26,3 +26,13 @@ def test_extended_cron_syntax_reaches_croniter(expr):
 def test_monthly_weekday_phrases_compile_to_cron(phrase, expr):
     """'every second monday', 'last friday of the month', two times a day: one cron line."""
     assert parse_schedule(phrase) == {"kind": "cron", "expr": expr, "display": phrase}
+
+
+@pytest.mark.parametrize("phrase", [
+    "every monday at 2 and 3pm", "second monday at 1:00 and 2:00pm", "every monday at 9am and 5",
+    "every monday at 1, 5 and 9pm", "last friday of the month at 1, 2pm",
+])
+def test_an_unclear_time_list_is_refused_not_guessed(phrase):
+    """A bare hour beside an am/pm one may mean either half of the day; two hours never join into one."""
+    with pytest.raises(ValueError):
+        parse_schedule(phrase)

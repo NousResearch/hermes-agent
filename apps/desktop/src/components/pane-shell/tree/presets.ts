@@ -9,7 +9,7 @@
  */
 
 import { registry } from '@/contrib/registry'
-import { readJson, writeJson, writeKey } from '@/lib/storage'
+import { readJson, writeKey } from '@/lib/storage'
 import { asPanelRestore } from '@/store/desktop-metrics-areas'
 import { asLayoutIntent, type Tiered } from '@/store/interface-mode'
 import { $paneStates, setPaneHeightOverride, setPaneWidthOverride } from '@/store/panes'
@@ -141,50 +141,122 @@ function presetSizes(sizes: unknown, tree: LayoutNode): PresetPaneSizes | undefi
 
 const userDisposers = new Map<string, () => void>()
 
-function loadUserPresets(): Record<string, StoredPreset> {
-  const parsed = readJson<Record<string, StoredPreset>>(USER_KEY) ?? {}
-  const out: Record<string, StoredPreset> = {}
+/** The saved layouts this window lists: the stored ones as last read, plus what storage refused. */
+const userPresets: Record<string, StoredPreset> = {}
+
+/** Changes made here that storage refused, by id (no `saved`: a delete), and the entry they were made on. */
+const refused = new Map<string, { saved?: StoredPreset; was?: string }>()
+
+function storedRecord(): null | Record<string, unknown> {
+  const stored = readJson<Record<string, unknown>>(USER_KEY)
+
+  return stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : null
+}
+
+/** A stored entry as a layout, without live tiles; null when it was nothing but tiles (#94260),
+ *  undefined when this build cannot read it. */
+function readPreset(entry: unknown): null | StoredPreset | undefined {
+  const preset = entry as null | StoredPreset
+
+  if (!preset || typeof preset.name !== 'string' || !isLayoutNode(preset.tree)) {
+    return undefined
+  }
+
+  const tree = stripPresetLivePanes(preset.tree)
+
+  return (
+    tree && {
+      name: preset.name,
+      resting: stripPresetResting(preset.resting, tree),
+      sizes: presetSizes(preset.sizes, tree),
+      tree
+    }
+  )
+}
+
+/** Rewrite presets of older builds, which cloned the live tree and so baked in `session-tile:` /
+ *  `preview-tile:` / `route-tile:` pane ids (#94260). Entries this build cannot read stay as they are. */
+function healStoredPresets() {
+  const stored = storedRecord()
   let healed = false
 
-  for (const [id, preset] of Object.entries(parsed)) {
-    if (!preset || typeof preset.name !== 'string' || !isLayoutNode(preset.tree)) {
-      continue
-    }
+  for (const [id, entry] of Object.entries(stored ?? {})) {
+    const preset = readPreset(entry)
+    const { resting, tree } = (entry ?? {}) as Partial<StoredPreset>
 
-    // Heal presets written by older builds, which cloned the live tree and so
-    // baked in `session-tile:` / `preview-tile:` / `route-tile:` pane ids
-    // (#94260). A preset that was ONLY such a snapshot has no geometry left
-    // and is dropped.
-    const tree = stripPresetLivePanes(preset.tree)
-
-    if (!tree) {
+    if (preset === null) {
+      delete stored![id]
       healed = true
-
-      continue
-    }
-
-    const resting = stripPresetResting(preset.resting, tree)
-
-    if (tree !== preset.tree || resting.length !== (preset.resting?.length ?? 0)) {
+    } else if (preset && (preset.tree !== tree || preset.resting?.length !== (resting?.length ?? 0))) {
+      stored![id] = preset
       healed = true
     }
-
-    out[id] = { name: preset.name, resting, sizes: presetSizes(preset.sizes, tree), tree }
-    rememberSpec(id, out[id])
   }
 
   if (healed) {
-    persistUserPresets(out)
+    writeKey(USER_KEY, JSON.stringify(stored))
+  }
+}
+
+function freeId(base: string, taken: Record<string, unknown>): string {
+  let id = base
+
+  for (let suffix = 2; id in taken; suffix++) {
+    id = `${base}-${suffix}`
   }
 
-  return out
+  return id
 }
 
-function persistUserPresets(presets: Record<string, StoredPreset>) {
-  writeJson(USER_KEY, presets)
+/** Every window shares the saved layouts, so they are read back before each change: writing the copy read at
+ *  load would replace or drop what another window saved since. Unreadable storage leaves what this window has. */
+export function refreshUserPresets(): Record<string, unknown> {
+  const stored = storedRecord()
+  const record: Record<string, unknown> = stored ?? { ...userPresets }
+
+  for (const [id, { saved, was }] of stored ? refused : []) {
+    const now = JSON.stringify(record[id])
+
+    // Changed elsewhere since: that one stays, and a layout refused here goes beside it.
+    if (saved && now !== JSON.stringify(saved)) {
+      record[now === was ? id : freeId(id, record)] = saved
+    } else if (!saved && now === was) {
+      delete record[id]
+    }
+  }
+
+  for (const id of Object.keys(userPresets)) {
+    if (!readPreset(record[id])) {
+      forgetUserPreset(id)
+    }
+  }
+
+  for (const [id, entry] of Object.entries(record)) {
+    const preset = readPreset(entry)
+
+    if (preset && JSON.stringify(preset) !== JSON.stringify(userPresets[id])) {
+      keepUserPreset(id, preset)
+    }
+  }
+
+  return record
 }
 
-function registerUserPreset(id: string, preset: StoredPreset) {
+/** Store one change to `record`, as `refreshUserPresets` just read it. */
+function storeChange(record: Record<string, unknown>, id: string, saved?: StoredPreset) {
+  const was = JSON.stringify(storedRecord()?.[id])
+  const { [id]: _replaced, ...rest } = record
+
+  if (writeKey(USER_KEY, JSON.stringify(saved ? { ...record, [id]: saved } : rest))) {
+    refused.clear()
+  } else {
+    refused.set(id, { saved, was })
+  }
+}
+
+function keepUserPreset(id: string, preset: StoredPreset) {
+  userPresets[id] = preset
+  rememberSpec(id, preset)
   userDisposers.get(id)?.()
   userDisposers.set(
     id,
@@ -192,11 +264,23 @@ function registerUserPreset(id: string, preset: StoredPreset) {
   )
 }
 
-// Register persisted user presets at module load.
-const userPresets = loadUserPresets()
+function forgetUserPreset(id: string) {
+  delete userPresets[id]
+  specs.delete(id)
+  userDisposers.get(id)?.()
+  userDisposers.delete(id)
+}
 
-for (const [id, preset] of Object.entries(userPresets)) {
-  registerUserPreset(id, preset)
+// Register persisted user presets at module load, and follow the other windows from then on.
+healStoredPresets()
+refreshUserPresets()
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', event => {
+    if (event.key === USER_KEY) {
+      refreshUserPresets()
+    }
+  })
 }
 
 /** Save any tree as a named user preset (and make it active). A deck saved
@@ -234,25 +318,18 @@ export function saveLayoutPresetTree(
   }`
 
   // Slugs are lossy. Reuse the saved name's ID even if a lower suffix was freed.
-  let id = Object.keys(userPresets).find(key => userPresets[key].name === trimmed)
+  const record = refreshUserPresets()
+  const id = Object.keys(userPresets).find(key => userPresets[key].name === trimmed) ?? freeId(base, record)
 
-  if (!id) {
-    id = base
-
-    for (let suffix = 2; id in userPresets; suffix++) {
-      id = `${base}-${suffix}`
-    }
-  }
-
-  userPresets[id] = {
+  const preset = {
     name: trimmed,
-    tree: geometry,
     resting: stripPresetResting(resting, geometry),
-    sizes: presetSizes(sizes, geometry)
+    sizes: presetSizes(sizes, geometry),
+    tree: geometry
   }
-  persistUserPresets(userPresets)
-  rememberSpec(id, userPresets[id])
-  registerUserPreset(id, userPresets[id])
+
+  storeChange(record, id, preset)
+  keepUserPreset(id, preset)
   markActivePreset(id)
 
   return id
@@ -271,7 +348,8 @@ export function saveCurrentLayoutAs(name: string) {
     const hidden = $hiddenTreePanes.get()
     const dismissed = $dismissedPanes.get()
     const closedByToggle = (id: string) => hidden.has(id) && !(paneIntent(id)?.() ?? false)
-    const rests = (id: string) => closedByToggle(id) || dismissed.has(id) || Boolean(findGroupOfPane(tree, id)?.minimized)
+    const rests = (id: string) =>
+      closedByToggle(id) || dismissed.has(id) || Boolean(findGroupOfPane(tree, id)?.minimized)
     const sizes: PresetPaneSizes = {}
 
     for (const [id, state] of Object.entries($paneStates.get())) {
@@ -289,15 +367,14 @@ export function saveCurrentLayoutAs(name: string) {
 }
 
 export function deleteUserPreset(id: string) {
-  if (!(id in userPresets)) {
-    return
-  }
+  const name = userPresets[id]?.name
+  const record = refreshUserPresets()
 
-  delete userPresets[id]
-  specs.delete(id)
-  persistUserPresets(userPresets)
-  userDisposers.get(id)?.()
-  userDisposers.delete(id)
+  // Another window may have deleted it, and given its id to another layout.
+  if (name !== undefined && userPresets[id]?.name === name) {
+    storeChange(record, id)
+    forgetUserPreset(id)
+  }
 }
 
 export const isUserPreset = (id: string) => id in userPresets

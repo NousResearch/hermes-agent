@@ -34,6 +34,7 @@ from agent.deadline import poll_until
 from hermes_constants import get_hermes_home
 from cron.constants import CLAIM_TTL_INACTIVITY_HEADROOM, FIRE_CLAIM_SKEW_SECONDS, FIRE_CLAIM_TTL_SECONDS
 from cron.env_settings import cron_env_setting
+from cron.output_retention import prune_job_output as _prune_job_output
 from cron.jobs_invariants import _validate_job_mode_invariants, validate_pause_options, validate_schedule_knobs
 from cron.jobs_tristate import normalize_catch_up as _normalize_catch_up, normalize_wrap_response
 from cron.jobs_model_pin import _main_model_pin
@@ -3352,55 +3353,6 @@ _CRON_OUTPUT_DEFAULT_KEEP = 50
 def _cron_output_keep() -> int:
     """Per-job output-file retention cap (``cron.output_retention``)."""
     return _cron_config_number("output_retention", _CRON_OUTPUT_DEFAULT_KEEP, int)
-
-
-# A run SIGKILLed (OOM, hard kill) between mkstemp and the publish rename leaves
-# atomic_write_text's staging file behind. It is crash garbage, not a run output, so the sweep
-# rides along with the retention prune. An hour is far beyond any live write, so a concurrent
-# writer's temp file is never touched (#179581).
-_OUTPUT_TMP_MAX_AGE_SECONDS = 3600
-
-
-def _prune_job_output(job_output_dir: Path, keep: int) -> int:
-    """Remove the oldest ``*.md`` run-output files beyond *keep*; returns count deleted. Filenames
-    are timestamps, so a reverse lexical sort is newest-first. Non-positive *keep* disables pruning;
-    failures are swallowed so they can never break output saving. Stale ``.output_*.tmp`` crash
-    residue is swept first, even when retention is disabled."""
-    _prune_stale_output_temps(job_output_dir)
-    if keep <= 0:
-        return 0
-    try:
-        files = sorted(
-            (f for f in job_output_dir.glob("*.md") if f.is_file()),
-            key=lambda f: f.name, reverse=True)
-    except OSError:
-        return 0
-    deleted = 0
-    for stale in files[keep:]:
-        try:
-            stale.unlink()
-            deleted += 1
-        except OSError as exc:
-            logger.debug("Failed to prune cron output %s: %s", stale.name, exc)
-    return deleted
-
-
-def _prune_stale_output_temps(job_output_dir: Path) -> None:
-    """Unlink interrupted-write staging files (temp prefix ``.output_``, suffix ``.tmp``) older
-    than ``_OUTPUT_TMP_MAX_AGE_SECONDS``. Symlinks and non-files are skipped; unlink races and
-    platform locks are swallowed like every other retention failure."""
-    cutoff = time.time() - _OUTPUT_TMP_MAX_AGE_SECONDS
-    try:
-        entries = list(job_output_dir.glob(".output_*.tmp"))
-    except OSError:
-        return
-    for stale in entries:
-        with contextlib.suppress(OSError):
-            if stale.is_symlink() or not stale.is_file():
-                continue
-            if stale.stat().st_mtime < cutoff:
-                stale.unlink()
-                logger.debug("Pruned stale cron output temp %s", stale.name)
 
 
 def save_job_output(job_id: str, output: str):

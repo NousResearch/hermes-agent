@@ -239,7 +239,9 @@ export interface TranscribeTakeOptions {
   heard?: string
   listener: ConversationListener
   live: () => boolean
-  onTranscribeAudio?: (audio: Blob, owner?: ResolvedOwner) => Promise<string>
+  onTranscribeAudio?: (audio: Blob, owner?: ResolvedOwner, handsFree?: boolean) => Promise<string>
+  /** The user ended this take by hand: they meant to send it, so its words are not second-guessed. */
+  sent?: boolean
   take: ListenTake | null
   timing: { mark: (name: 'stt_final') => void }
 }
@@ -255,6 +257,7 @@ export async function transcribeListenTake({
   listener,
   live,
   onTranscribeAudio,
+  sent = false,
   take,
   timing
 }: TranscribeTakeOptions): Promise<null | string> {
@@ -271,7 +274,7 @@ export async function transcribeListenTake({
       return null
     }
 
-    transcript = await onTranscribeAudio(audio, conversation.owner)
+    transcript = await onTranscribeAudio(audio, conversation.owner, !sent)
   }
 
   timing.mark('stt_final')

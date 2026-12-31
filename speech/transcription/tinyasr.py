@@ -269,12 +269,12 @@ def _decode(file_path: str, out: Path, *, download: bool = True) -> float:
     return out.stat().st_size / (2 * _RATE)
 
 
-def _run(engine: Path, pcm: Path, seconds: float, *args: str) -> dict[str, Any]:
+def _run(engine: Path, pcm: Path, seconds: float, *args: str, timeout: Optional[float] = None) -> dict[str, Any]:
     from terminal_backends.local import hermes_subprocess_env
     with pcm.open("rb") as audio:
         done = subprocess.run(
             [str(engine), *args, "--threads", str(min(4, os.cpu_count() or 1))], stdin=audio, capture_output=True,
-            text=True, encoding="utf-8", errors="replace", timeout=120 + 5 * seconds, check=False,
+            text=True, encoding="utf-8", errors="replace", timeout=timeout or 120 + 5 * seconds, check=False,
             env=hermes_subprocess_env(inherit_credentials=False), creationflags=windows_hide_flags())
     if done.returncode != 0:
         detail = done.stderr.strip()[-300:] or f"it stopped with code {done.returncode}"

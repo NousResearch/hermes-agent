@@ -37,7 +37,7 @@ from speech.transcription.local import (
     _load_local_whisper_model, _looks_like_cuda_lib_error, _normalize_local_model, mark_cuda_unusable,
     _normalize_local_stt_language, _transcribe_local_command, _try_lazy_install_stt,
     _whisper_model, build_local_transcribe_kwargs, lazy_install_failure)
-from speech.transcription import tinyasr, whisper_cpp
+from speech.transcription import speech_check, tinyasr, whisper_cpp
 # The ``_transcribe_<provider>`` handlers are looked up in this module's globals by _dispatch_stt_provider.
 from speech.transcription.cloud import (
     _has_xai_stt_credentials, _resolve_openai_audio_client_config, _transcribe_deepinfra,
@@ -501,7 +501,7 @@ def _read_block_error(file_path: str) -> Optional[dict[str, Any]]:
 
 def _transcribe_prepared_audio(
     file_path: str, model: Optional[str] = None, source: Optional[str] = None, *,
-    route: Optional[tuple[str, dict[str, Any]]] = None) -> dict[str, Any]:
+    route: Optional[tuple[str, dict[str, Any]]] = None, hands_free: bool = False) -> dict[str, Any]:
     """Transcribe a validated audio file with the configured STT provider. ``model`` overrides the
     config default; ``source`` is a caller-surface label (``"gateway"``, ``"voice_mode"``) forwarded
     to the ``pre_transcription`` hook only. ``route`` is a ``(provider, stt config)`` pair the caller
@@ -515,6 +515,9 @@ def _transcribe_prepared_audio(
     if not is_stt_enabled(stt_config):
         return _error_result("STT is disabled in config.yaml (stt.enabled: false).")
     provider = provider or _action_provider(stt_config)
+    if hands_free and _nobody_spoke(file_path, provider, stt_config):
+        logger.info("No speech in %s; not transcribed", Path(file_path).name)
+        return _error_result("No speech in the recording", provider=provider, no_speech=True)
     remote = not _is_local_stt_provider(provider)
     with ExitStack() as cleanup:
         # Never overwrite a neighboring WAV or leave converted voice notes behind.
@@ -538,6 +541,13 @@ def _transcribe_prepared_audio(
                 return transcribe_oversized(
                     file_path, limit, lambda part: _route_stt_provider(part, provider, stt_config, *hints))
         return _dispatch_stt_provider(file_path, provider, stt_config, model, source)
+
+
+def _nobody_spoke(file_path: str, provider: str, stt_config: dict[str, Any]) -> bool:
+    """A definite "no speech" from the voice detector. TinyASR runs the same detector itself."""
+    if provider == "none" or (provider == "local" and _uses_tinyasr(stt_config)):
+        return False
+    return speech_check.speech_in(file_path) is False
 
 
 def _limit_model_name(provider: str, stt_config: dict[str, Any], model: Optional[str]) -> Optional[str]:
@@ -648,10 +658,12 @@ def _no_provider_error(provider: str, stt_config: dict[str, Any]) -> dict[str, A
 
 def transcribe_audio(
     file_path: str, model: Optional[str] = None, source: Optional[str] = None, *,
-    route: Optional[tuple[str, dict[str, Any]]] = None) -> dict[str, Any]:
+    route: Optional[tuple[str, dict[str, Any]]] = None, hands_free: bool = False) -> dict[str, Any]:
     """Validate, preprocess supported inputs, and dispatch transcription. ``source`` is a caller-surface
     label (``"gateway"``, ``"voice_mode"``) forwarded to the ``pre_transcription`` hook only; ``route``
-    pins a checked ``(provider, stt config)`` pair (see :func:`_transcribe_prepared_audio`)."""
+    pins a checked ``(provider, stt config)`` pair (see :func:`_transcribe_prepared_audio`). ``hands_free``:
+    the clip came from an open microphone, so one with no speech in it answers ``no_speech`` untranscribed.
+    Leave it off for audio somebody chose to send."""
     from tools.context import host_feature_refusal
     if refusal := host_feature_refusal("transcription", "Transcription"):
         return {"success": False, "transcript": "", "error": refusal}
@@ -670,7 +682,7 @@ def transcribe_audio(
         return prep_error or _error_result("Audio preprocessing did not produce a file for transcription.")
     try:
         return (_validate_audio_file(prepared_path, enforce_size_limit=False)
-                or _transcribe_prepared_audio(prepared_path, model, source, route=route))
+                or _transcribe_prepared_audio(prepared_path, model, source, route=route, hands_free=hands_free))
     finally:
         if cleanup_dir:
             shutil.rmtree(cleanup_dir, ignore_errors=True)

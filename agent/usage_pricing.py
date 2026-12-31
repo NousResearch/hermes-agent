@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import json
 import logging
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timezone, UTC
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any, Dict, Literal, Optional
 
 from agent.model_metadata import fetch_endpoint_model_metadata, fetch_model_metadata, strip_codex_context_variant_suffix
@@ -726,6 +728,29 @@ def has_chat_usage_counts(usage: Any) -> bool:
     counts = [n for paths in _CHAT_USAGE_SHAPE[:2] for (key,) in paths
               if (n := usage.get(key) if isinstance(usage, dict) else getattr(usage, key, None)) is not None]
     return bool(counts) and all(type(n) is int and n >= 0 for n in counts)
+
+
+def first_counted_usage(*places: Any) -> Any:
+    """The first of the *places* a provider may report usage in that holds real counts, else the first one
+    unchanged: an empty report in the usual spot never hides counts in another. The SDK leaves an unusual
+    spot as a plain dict, so it is handed back with attributes like the usual one."""
+    if has_chat_usage_counts(places[0]):
+        return places[0]
+    counted = next((usage for usage in places[1:] if has_chat_usage_counts(usage)), None)
+    if counted is None:
+        return places[0]
+    return json.loads(json.dumps(counted), object_hook=lambda d: SimpleNamespace(**d)) if isinstance(counted, dict) else counted
+
+
+def hoist_choice_usage(response: Any) -> Any:
+    """*response* (a chat completion or stream chunk) with usage reported only inside ``choices[0]``
+    (Moonshot/Kimi and gateways copying them) moved to ``.usage``, where every reader looks."""
+    choices, top = getattr(response, "choices", None), getattr(response, "usage", None)
+    inner = getattr(choices[0], "usage", None) if isinstance(choices, list) and choices else None
+    if has_chat_usage_counts(inner) and not has_chat_usage_counts(top):
+        from openai.types.completion_usage import CompletionUsage
+        response.usage = CompletionUsage.construct(**inner) if isinstance(inner, dict) else inner
+    return response
 
 
 # Where each wire reports the tier a cache write was granted at: (tier, path).

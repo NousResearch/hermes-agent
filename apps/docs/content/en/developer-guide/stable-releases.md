@@ -769,7 +769,8 @@ at the next stable claim. Scheduled runs pass `--no-require-green` so a red suit
 reports without blocking canary publication once the candidate builds and smokes
 pass, and `stable-release.yml`'s `track-canary-red` job keeps one
 `install-e2e-red` issue open while the latest canary run is red (`install-e2e-red.yml`
-remains available for manual dry-run preview/replay).
+remains available for manual dry-run preview/replay). The `notify-canary-discord`
+job posts one ✅ or ❌ line per finished canary to the project's Discord.
 
 ## Canary and one-off desktop identities
 

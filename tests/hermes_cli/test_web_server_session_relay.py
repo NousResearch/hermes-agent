@@ -20,6 +20,15 @@ from websockets.sync.server import serve
 from hermes_cli import web_server_session_relay as relay_mod
 
 
+class _ClientSocketFacts:
+    """What the relay reads off a client's socket besides its frames."""
+
+    query_params: dict = {}
+    headers: dict = {}
+    base_url = "http://localhost:9120/"
+    app = SimpleNamespace(state=SimpleNamespace(listener_public_url=""))
+
+
 class _FakeGateway:
     """A ticketed-socket stand-in: sends a ready frame, then echoes; ``close:<code>`` closes with that
     code, ``drop`` aborts the TCP stream (no close frame). Records frames and the client's close code."""
@@ -883,10 +892,8 @@ class TestOlderClientsPrompts:
             assert gateway.done.wait(10)
 
 
-class _SilentClient:
+class _SilentClient(_ClientSocketFacts):
     """An accepted client socket that sends nothing and stays connected: it waits for the relay's verdict."""
-
-    query_params: dict = {}
 
     def __init__(self) -> None:
         self.closed: list[tuple[int, str]] = []
@@ -1006,9 +1013,7 @@ class TestDialDisconnectAndPipeLocking:
             leaked_sockets.append(sock)
             return sock
 
-        class _Ws:
-            query_params: dict = {}
-
+        class _Ws(_ClientSocketFacts):
             def __init__(self) -> None:
                 self.accepted = False
                 self.closed: list[tuple[int, str]] = []
@@ -1068,9 +1073,7 @@ class TestDialDisconnectAndPipeLocking:
             await release_dial.wait()
             return _FakeGw()
 
-        class _Ws:
-            query_params: dict = {}
-
+        class _Ws(_ClientSocketFacts):
             async def accept(self, subprotocol=None) -> None:
                 pass
 
@@ -1139,9 +1142,7 @@ class TestDialDisconnectAndPipeLocking:
             await allow_dial.wait()
             return gw
 
-        class _Ws:
-            query_params: dict = {}
-
+        class _Ws(_ClientSocketFacts):
             def __init__(self) -> None:
                 self.inbox: asyncio.Queue[dict] = asyncio.Queue()
                 self.reads = 0
@@ -1210,9 +1211,7 @@ class TestDialDisconnectAndPipeLocking:
             await release_dial.wait()
             return _FakeGateway()
 
-        class _Ws:
-            query_params: dict = {}
-
+        class _Ws(_ClientSocketFacts):
             def __init__(self) -> None:
                 self.closed: list[tuple[int, str]] = []
                 self.delivered = 0
@@ -1297,9 +1296,7 @@ class TestDialDisconnectAndPipeLocking:
                     raise StopAsyncIteration
                 return item
 
-        class _Ws:
-            query_params: dict = {}
-
+        class _Ws(_ClientSocketFacts):
             def __init__(self) -> None:
                 self.inbox: asyncio.Queue[dict] = asyncio.Queue()
                 self.got_clarify_prompt = asyncio.Event()
@@ -1385,9 +1382,7 @@ class TestDialDisconnectAndPipeLocking:
                     return '{"jsonrpc":"2.0","method":"event","params":{"type":"tick","payload":{}}}'
                 await asyncio.Event().wait()
 
-        class _Ws:
-            query_params: dict = {}
-
+        class _Ws(_ClientSocketFacts):
             def __init__(self) -> None:
                 self.closed: list[tuple[int, str]] = []
 
@@ -1472,9 +1467,7 @@ class TestDialDisconnectAndPipeLocking:
             await release_dial.wait()
             return gw
 
-        class _Ws:
-            query_params: dict = {}
-
+        class _Ws(_ClientSocketFacts):
             def __init__(self) -> None:
                 self.inbox: asyncio.Queue = asyncio.Queue()
                 self.reads = 0
@@ -1557,9 +1550,7 @@ class TestDialDisconnectAndPipeLocking:
             async def __anext__(self):
                 return await self.inbox.get()
 
-        class _Ws:
-            query_params: dict = {}
-
+        class _Ws(_ClientSocketFacts):
             def __init__(self) -> None:
                 self.inbox: asyncio.Queue = asyncio.Queue()
                 self.closed: list[tuple[int, str]] = []

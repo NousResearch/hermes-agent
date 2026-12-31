@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils'
 import { recordAction } from '@/store/desktop-metrics'
 
 import { ACTIVE_ICON_BTN, GHOST_ICON_BTN } from '../control-classes'
+import { useTouchTapClick } from '../touch-text-entry'
 import type { VoiceStatus } from '../types'
 
 import { PortalMicWaveform } from './portal-mic-waveform'
@@ -27,6 +28,7 @@ interface PortalMicButtonProps {
 export function PortalMicButton({ disabled, levelStore, onDictate, status }: PortalMicButtonProps) {
   const { t } = useI18n()
   const c = t.composer
+  const tap = useTouchTapClick()
   const on = status === 'recording'
   // Off and finishing (the last words are landing in the draft): the switch reads off and waits.
   const settling = status === 'transcribing'
@@ -40,6 +42,7 @@ export function PortalMicButton({ disabled, levelStore, onDictate, status }: Por
       placement="control"
     >
       <Button
+        {...tap}
         aria-label={label}
         aria-pressed={on}
         className={cn(GHOST_ICON_BTN, 'portal-composer-mic', on && ACTIVE_ICON_BTN)}

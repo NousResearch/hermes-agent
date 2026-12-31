@@ -2,6 +2,7 @@ import { atom, computed, type ReadableAtom, type WritableAtom } from 'nanostores
 
 import { togglePaneReveal } from '@/components/pane-shell'
 import { allPaneIds, type GroupNode } from '@/components/pane-shell/tree/model'
+import { showsInSheet } from '@/components/pane-shell/tree/shows-in-sheet'
 import {
   $collapsedTreeSides,
   $hiddenTreePanes,
@@ -29,6 +30,7 @@ import { modeBound, modeLayout } from '@/store/interface-mode'
 import { $portalAgentChatExpansion } from './agent-sidebar-preferences'
 import { trackArea } from './desktop-metrics'
 import { $paneStates, ensurePaneRegistered, setPaneOpen, setPaneWidthOverride } from './panes'
+import { arrangePinnedChats, inPinnedOrderIds, placePinnedChat, rememberPinnedOrder } from './pinned-order'
 import { $pinnedSessionIds, withoutPinIntent } from './pinned-sessions'
 import { $showAllProfiles, setShowAllProfiles } from './profile'
 import type { PullRequestBucket } from './pull-requests'
@@ -685,7 +687,8 @@ export function setFileBrowserOpen(open: boolean) {
   $fileBrowserOpen.set(open)
   setTreeSideCollapsed(fileBrowserSide(), !open)
 
-  if (open) {
+  // The tree knows the pane as 'files'; FILE_BROWSER_PANE_ID keys its size.
+  if (open && !showsInSheet('files')) {
     restoreMinimizedTreeSide(fileBrowserSide())
     restoreHiddenTreeSideTabs(fileBrowserSide())
   }
@@ -1021,6 +1024,14 @@ export function setSidebarResizing(resizing: boolean) {
 
 /** The user pins a chat: the pin is their intent, kept until the gateway acknowledges it. */
 export function pinSession(sessionId: string, index?: number) {
+  const others = $pinnedSessionIds.get().filter(id => id !== sessionId)
+
+  rememberPinnedOrder(others)
+  placePinnedChat(sessionId, index === undefined ? undefined : inPinnedOrderIds(others)[index])
+  insertPin(sessionId, index)
+}
+
+function insertPin(sessionId: string, index?: number) {
   const prev = $pinnedSessionIds.get()
 
   setOrderIds($pinnedSessionIds, insertUniqueId(prev, sessionId, index ?? prev.filter(id => id !== sessionId).length))
@@ -1035,7 +1046,7 @@ export function unpinSession(sessionId: string) {
 
 /** Pin `sessionId` here to match what the gateway already holds: no intent to send. */
 export function adoptPinnedSession(sessionId: string, index?: number) {
-  withoutPinIntent(() => pinSession(sessionId, index))
+  withoutPinIntent(() => insertPin(sessionId, index))
 }
 
 /** Unpin `sessionId` here to match the gateway, or because the chat is gone: no intent to send. */
@@ -1043,32 +1054,11 @@ export function dropPinnedSession(sessionId: string) {
   withoutPinIntent(() => unpinSession(sessionId))
 }
 
-// Apply a new pinned order from a drag. The dragged list only holds the pins
-// that currently RESOLVE to a loaded row, so this is a permutation of a subset:
-// re-slot the ids it names into the positions they already occupied, leaving
-// any pin it doesn't mention (row not loaded yet) exactly where it was.
-// Requiring both lists to be the same length instead let one unresolved pin
-// silently discard the whole reorder.
+/** Apply a new pinned order from a drag. `ids` holds the pins on screen, whatever machine they are on;
+ *  this gateway's other pins get their slots first, so an unloaded one keeps its place. */
 export function setPinnedSessionOrder(ids: string[]) {
-  const prev = $pinnedSessionIds.get()
-  const pinned = new Set(prev)
-  const moving = ids.filter(id => pinned.has(id))
-
-  if (!moving.length) {
-    return
-  }
-
-  const movingSet = new Set(moving)
-  const next = [...prev]
-  let cursor = 0
-
-  prev.forEach((id, index) => {
-    if (movingSet.has(id)) {
-      next[index] = moving[cursor++]
-    }
-  })
-
-  setOrderIds($pinnedSessionIds, next)
+  rememberPinnedOrder($pinnedSessionIds.get())
+  arrangePinnedChats(ids)
 }
 
 export function bumpSessionsLimit(step: number = SIDEBAR_SESSIONS_PAGE_SIZE) {

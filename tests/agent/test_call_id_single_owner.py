@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from agent.chat_completion_helpers import _assistant_tool_call_dict, build_assistant_message
+from agent.codex_responses_adapter import _replay_tool_call_items, _response_tool_call
 from agent.message_sanitization import deterministic_call_id
 from agent.turn_tool_validation import _fill_missing_call_ids, repair_turn_tool_ids
 from run_agent import AIAgent
@@ -102,3 +103,17 @@ def test_repaired_then_serialized_agree(arguments):
 
 def test_forwarder_removed():
     assert not hasattr(AIAgent, "_deterministic_call_id")
+
+@pytest.mark.parametrize("arguments", NO_ARG_SPELLINGS, ids=repr)
+def test_codex_response_item_without_call_id(arguments):
+    item = SimpleNamespace(name="read_file", arguments=arguments, call_id=None, id=None)
+    assert _response_tool_call(item, "function_call", 0).id == CANONICAL_READ_FILE_0
+
+
+@pytest.mark.parametrize("arguments", NO_ARG_SPELLINGS, ids=repr)
+def test_codex_replay_without_call_id(arguments):
+    msg = {"role": "assistant", "tool_calls": [
+        {"type": "function", "function": {"name": "read_file", "arguments": arguments}},
+    ]}
+    (item,) = _replay_tool_call_items(msg, start_index=0)
+    assert item.wire["call_id"] == CANONICAL_READ_FILE_0

@@ -529,9 +529,10 @@ class Activation:
         # Register dispose first so reverse-order unload runs plugin cleanup and task shutdown first,
         # then fences any retained Services/SessionService handles (including after failed setup).
         registered.append(request_dispose)
-        # In the plugin host, objects Hermes still holds (a connected chat platform) use the services until released.
+        # Objects Hermes still holds (in the plugin host: a connected chat platform) and the callbacks a forced
+        # reload still delivers use the services until released.
         if not self._abandoned():
-            getattr(self.ctx, "on_released", self.ctx.on_unload)(request_dispose)
+            (getattr(self.ctx, "on_released", None) or self.ctx._on_released)(request_dispose)
         setup = declaration.initializer
         try:
             if setup is not None:

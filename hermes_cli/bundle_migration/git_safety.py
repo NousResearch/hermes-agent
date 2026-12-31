@@ -364,7 +364,9 @@ def _generated_launcher(path: Path, root: Path, python: Path) -> bool:
             )
     if path.suffix == ".cmd":
         lines = [line for line in path.read_text(encoding="utf-8-sig").splitlines() if line]
-        return any(lines == _launchers._cmd_launcher_body(python, script).splitlines() for script in scripts)
+        # None: the form with the absolute path, which older versions also wrote for a non-ASCII one.
+        return any(lines == _launchers._cmd_launcher_body(python, script, folder).splitlines()
+                   for script in scripts for folder in (path.parent, None))
     if path.suffix:
         return False
     body = path.read_bytes()

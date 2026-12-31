@@ -246,8 +246,8 @@ def test_a_run_transcribes_with_the_provider_its_gate_check_admitted(monkeypatch
 
 
 def _flickering_nous_preview(monkeypatch, *, ready_after_opt_out: list[bool]):
-    """Autodetect (unset ``stt.provider``) with local Whisper installed and a Nous lookup that
-    answers ``ready_after_opt_out`` in turn once ``stt.streaming`` is switched off."""
+    """Autodetect (unset ``stt.provider``) on a machine whose local engine comes and goes: Nous serves
+    it while there is none, ``ready_after_opt_out`` in turn once ``stt.streaming`` is switched off."""
     cfg = {"enabled": True, "streaming": True}
     answers: list[bool] = []
     gate_read = threading.Event()
@@ -264,8 +264,9 @@ def _flickering_nous_preview(monkeypatch, *, ready_after_opt_out: list[bool]):
 
     monkeypatch.setattr(tt, "_load_stt_config", load)
     monkeypatch.setattr(tt, "_HAS_OPENAI", True)
-    monkeypatch.setattr(tt, "_nous_stt_ready", nous_ready)
-    monkeypatch.setattr(tt, "_detect_local_backend", lambda: "local")
+    monkeypatch.setattr(tt, "_nous_stt_ready", lambda: True)
+    monkeypatch.setattr(tt, "_local_stt_installable", lambda _cfg: False)
+    monkeypatch.setattr(tt, "_detect_local_backend", lambda _cfg=None: None if nous_ready() else "local")
     monkeypatch.setattr(tp, "streaming_available", lambda c, purpose="dictation": False)
     monkeypatch.setattr(tp, "_streaming_stt_mode", lambda voice: "auto")
 
@@ -295,7 +296,7 @@ def test_a_run_never_reaches_a_paid_provider_on_another_providers_opt_in_rules(m
 @pytest.mark.parametrize("answers", [[False, True], [True, False]])
 def test_open_judges_opt_in_by_the_provider_it_pins(monkeypatch, answers):
     opt_out, _gate_read = _flickering_nous_preview(monkeypatch, ready_after_opt_out=answers)
-    opt_out()  # not opted in: only local Whisper may preview
+    opt_out()  # not opted in: only the local model may preview
     session = tp.open_preview_session(None)
     provider = session.provider if session is not None else None
     if session is not None:

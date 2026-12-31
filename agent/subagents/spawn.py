@@ -24,7 +24,9 @@ logger = logging.getLogger(__name__)
 # The delegate_tool_* siblings hold the pieces split out of this module; the names this module's code uses, and the
 # ones callers reach as ``agent.subagents.spawn.<name>``, are imported here. Config readers are patched in their owner,
 # ``agent.subagents.config``. Mutable flag globals live only in their owning module.
+from agent.child_identity import ChildIdentity
 from agent.prompt_cache_lifecycle.miss import bind_child_root
+from agent.prompt_cache_scope import conversation_id, sibling_cache_scope
 from agent.subagents import config as delegate_tool_config
 from agent.subagents.auto_resume import refuse_waiting_duplicates
 from agent.subagents.dispatch_receipts import admit
@@ -58,6 +60,7 @@ from tools.delegate_tool_tasks import (
     _MAX_TASK_IMAGES, _coerce_task_images, _coerce_task_schemas, _normalize_task_images, _normalize_task_list,
     continue_route_refusal,
 )
+from agent.inline_tool_executors import share_preview_bridge
 from agent.subagents.resumable import refused_start
 from agent.subagents.tuning import pin_child_service_tier
 from agent.subagents.toolsets import (
@@ -259,6 +262,7 @@ def _build_child_agent(
     expect_endpoint: Optional[tuple] = None,  # endpoint_identity it first ran on; a different one refuses
     base_prompts: Optional[dict[tuple, str]] = None,  # one fan-out's base prompts by exact input (_base_system_prompt)
     sender_id: Optional[str] = None,  # who asked, when the parent agent may be someone else's (/review)
+    delegated_from: Optional[str] = None,  # the session a continued child was first delegated from
 ):
     """Build (don't run) a child AIAgent on the main thread. override_* (from delegation config) replace parent
     inheritance so children can run on a different provider:model pair. ``profile_home`` builds (and later runs,
@@ -318,6 +322,31 @@ def _build_child_agent(
         depth=max(0, child_depth - 1),  # 0 = first-level child for the UI
         model=model or getattr(parent_agent, "model", None), toolsets=child_toolsets, session_ref=child_session_ref,
     )
+    from agent.turn_context import hook_sender_id  # health: allow PLC0415 -- the turn loop reaches this module through its tools
+    parent_sid = getattr(parent_agent, "session_id", None)
+    # Hooks name the messaging user who asked for this child, pinned here. The parent agent knows that only when
+    # its own turn spawns; a caller reusing a parent outside a turn (/review) passes ``sender_id``. Attribution
+    # only: ``_user_id`` stays unset, so routing, session rows and memory scope are unchanged.
+    sender = hook_sender_id(parent_agent) if sender_id is None else sender_id
+    try:
+        # Ownership chain for action=list/steer/stop; weakref so a finished parent can be collected while a
+        # detached child record lingers in the registry.
+        parent_ref = weakref.ref(parent_agent)
+    except TypeError:
+        parent_ref = None  # non-weakref-able test doubles
+    identity = ChildIdentity(
+        depth=child_depth, role=effective_role,  # post-degrade role
+        subagent_id=subagent_id, parent_subagent_id=parent_subagent_id,
+        conversation_id=conversation_id(parent_agent),  # plugins see one conversation per delegation tree
+        # Another profile's plugins never see this profile's user, nor do that child's own children.
+        sender_id="" if leaves_profile(profile_home) else sender,
+        cache_scope=sibling_cache_scope(parent_agent), parent_ref=parent_ref,
+        # The parent session this child's spend belongs to: a reused parent agent that resets (/new) before a late
+        # settlement must not take the old child's cost (``settle_child_cost``).
+        parent_epoch=session_reset_epoch(parent_agent),
+        # A continued child keeps the parent it was first delegated from (``continuation``).
+        delegated_from=delegated_from or parent_sid,
+    )
     with delegated_profile_scope(profile_home):
         rt = _resolve_child_runtime(
             parent_agent, delegation_cfg, parent_api_key, model=model, override_provider=override_provider,
@@ -342,7 +371,6 @@ def _build_child_agent(
             request_overrides = dict(override_request_overrides)
         else:
             request_overrides = {} if override_provider else dict(getattr(parent_agent, "request_overrides", {}) or {})
-        parent_sid = getattr(parent_agent, "session_id", None)
         child_session_db = _open_child_session_db(parent_agent)
         # Children run provider-less. Under compression.checkpoint_required the child arms the same gate
         # (read inside the delegated profile scope, as the child reads it) and would die at its first
@@ -359,6 +387,7 @@ def _build_child_agent(
                     ephemeral_system_prompt=child_prompt, log_prefix=f"[subagent-{task_index}]", platform="subagent",
                     side_agent=True,
                     skip_context_files=True, skip_memory=not child_checkpoint_required,
+                    skip_memory_prompt=getattr(parent_agent, "skip_memory_prompt", False),
                     memory_agent_context="subagent", clarify_callback=None,
                     thinking_callback=(
                         (lambda text: _safe_progress(child_progress_cb, "_thinking", text) if text else None)
@@ -371,6 +400,7 @@ def _build_child_agent(
                     iteration_budget=None,  # fresh budget per subagent
                     # A profile route carries that profile's identity (its SOUL.md under the bound home).
                     **({"load_soul_identity": True} if profile_home is not None else {}),
+                    child_identity=identity,
                 )
             except BaseException:
                 # No child close() will ever run: release the dedicated handle here.
@@ -398,40 +428,15 @@ def _build_child_agent(
     # reference), and no parent teardown can close it out from under a background child (#81267).
     child_session_ref["session_id"] = getattr(child, "session_id", "") or ""
     child._progress_identity_ref = child_session_ref
-    child._delegate_depth, child._delegate_role = child_depth, effective_role  # post-degrade role
-    # Plugins see one conversation per delegation tree.
-    from agent.prompt_cache_scope import conversation_id, sibling_cache_scope
-    child._inherited_conversation_id = conversation_id(parent_agent)
-    # Hooks name the messaging user who asked for this child, pinned here. The parent agent knows that only when
-    # its own turn spawns; a caller reusing a parent outside a turn (/review) passes ``sender_id``. Attribution
-    # only: ``_user_id`` stays unset, so routing, session rows and memory scope are unchanged.
-    from agent.turn_context import hook_sender_id  # health: allow PLC0415 -- the turn loop reaches this module through its tools
-    sender = hook_sender_id(parent_agent) if sender_id is None else sender_id
-    # Another profile's plugins never see this profile's user, nor do that child's own children.
-    child._inherited_sender_id = "" if leaves_profile(profile_home) else sender
     child._delegate_context = context  # rides the first user turn, not the system prompt
-    child._inherited_cache_scope = sibling_cache_scope(parent_agent)
-    child._subagent_id, child._parent_subagent_id = subagent_id, parent_subagent_id
     _apply_child_compression_cap(child, delegation_cfg)
-    # Ownership chain for action=list/steer/stop; weakref so a finished parent
-    # can be collected while a detached child record lingers in the registry.
-    try:
-        child._delegate_parent_ref = weakref.ref(parent_agent)
-    except TypeError:
-        child._delegate_parent_ref = None  # non-weakref-able test doubles
-    # The parent session this child's spend belongs to: a reused parent agent that resets (/new) before a late
-    # settlement must not take the old child's cost (``settle_child_cost``).
-    child._delegate_parent_epoch = session_reset_epoch(parent_agent)  # ty: ignore[missing-attribute] -- delegation marker read via getattr (results.settle_child_cost)
     # A late background reply folds its cache miss into the chat it was spawned for, not a later session.
     bind_child_root(child, parent_agent)
-    # Sidebar marker: subagent sessions stay out of session pickers even when a
-    # parent delete orphans them (mirrors /branch's ``_branched_from``). The
-    # subagent_id lets a viewer find the stored transcript once the live registry
-    # has forgotten the child (``sessions``).
-    if parent_sid and getattr(child, "_session_init_model_config", None) is not None:
-        from agent.subagents.sessions import SUBAGENT_ID_KEY
-        child._session_init_model_config["_delegate_from"] = parent_sid
-        child._session_init_model_config[SUBAGENT_ID_KEY] = subagent_id
+    # A Desktop worker inherits the chat's preview tools, so it gets the chat's bridge to the in-app Browser too. The
+    # bridge is bound to the session, not the turn: a background worker still reaches the pane after the turn ends.
+    # Not in another profile: saved logins the chat filled are hidden from page reads per profile.
+    if not leaves_profile(profile_home):
+        share_preview_bridge(parent_agent, child)
     child._delegate_profile_home = profile_home  # _ChildRun.await_child runs the conversation in this scope
     child._delegate_resume = {  # for action='continue'
         "goal": goal, "context": context, "toolsets": list(child_toolsets), "sender_id": sender,

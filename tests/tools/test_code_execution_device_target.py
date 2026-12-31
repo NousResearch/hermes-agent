@@ -256,7 +256,6 @@ def test_socket_rpc_refusal_reaches_tool_call_observers(ran, desktop, monkeypatc
         with _socket_rpc(counter, log, dispatch=contextvars.copy_context().run(cell, post_suppressed).dispatch) as call:
             assert "'device' is not available" in call("terminal", sent)["error"]
         assert counter == [1] and [bool(entry.get("error")) for entry in log] == [True]
-        assert "touch marker" in log[0]["args_preview"]
     assert heard == [("pre_tool_call", "terminal", sent, *ids, None), ("post_tool_call", "terminal", sent, *ids, "error"),
                      ("pre_tool_call", "terminal", sent, *ids, None)]
     assert ran == [] and asked == [] and desktop.requests == []

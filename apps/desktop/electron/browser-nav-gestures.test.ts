@@ -1,5 +1,5 @@
 import type { BrowserWindow, WebContents } from 'electron'
-import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
 
 import { installBrowserNavGestures, notePreviewNavClaim } from './browser-nav-gestures'
 
@@ -15,6 +15,8 @@ interface FakeWindow {
     id: number
     isDestroyed: () => boolean
     navigationHistory: FakeWindow['navigation']
+    on: (event: string, handler: (...args: unknown[]) => void) => unknown
+    reloadIgnoringCache: Mock<() => void>
     send: Mock<(...args: unknown[]) => void>
   }
   window: BrowserWindow
@@ -34,6 +36,8 @@ function fakeWindow(): FakeWindow {
     id: ++nextWebContentsId,
     isDestroyed: () => false,
     navigationHistory: navigation,
+    on: (event: string, handler: (...args: unknown[]) => void) => handlers.set(event, handler),
+    reloadIgnoringCache: vi.fn(),
     send: vi.fn()
   }
   const window = {
@@ -100,5 +104,57 @@ describe('installBrowserNavGestures — macOS swipe', () => {
     notePreviewNavClaim(stranger.webContents as unknown as WebContents, requestId, false)
 
     expect(target.navigation.goBack).not.toHaveBeenCalled()
+  })
+})
+
+describe('Cmd+Shift+R with the focus in the app window', () => {
+  const platform = process.platform
+  const setPlatform = (value: string) => Object.defineProperty(process, 'platform', { value })
+
+  beforeEach(() => void vi.useFakeTimers())
+  afterEach(() => {
+    setPlatform(platform)
+    vi.useRealTimers()
+  })
+
+  function press(on: string) {
+    setPlatform(on)
+    const target = fakeWindow()
+    const preventDefault = vi.fn()
+    installBrowserNavGestures(target.window, host)
+    target.handlers.get('before-input-event')?.(
+      { preventDefault },
+      { alt: false, code: 'KeyR', control: false, key: 'r', meta: true, shift: true, type: 'keyDown' }
+    )
+
+    const answer = (claimed: boolean) =>
+      notePreviewNavClaim(target.webContents as unknown as WebContents, target.webContents.send.mock.calls[0]?.[2] as number, claimed)
+
+    return { answer, preventDefault, ...target.webContents }
+  }
+
+  it('is the page\u2019s on macOS when a Browser tab has the focus: the menu item stays quiet, the app is not reloaded', () => {
+    const { answer, preventDefault, reloadIgnoringCache, send } = press('darwin')
+
+    expect(preventDefault).toHaveBeenCalledOnce()
+    expect(send).toHaveBeenCalledExactlyOnceWith('hermes:preview-nav', 'hard-reload', expect.any(Number))
+    answer(true)
+    vi.runAllTimers()
+    expect(reloadIgnoringCache).not.toHaveBeenCalled()
+  })
+
+  it('reloads the app when no page has it, once, and also when the window hangs', () => {
+    const elsewhere = press('darwin')
+    elsewhere.answer(false)
+    vi.runAllTimers()
+    expect(elsewhere.reloadIgnoringCache).toHaveBeenCalledOnce()
+
+    const hanging = press('darwin')
+    vi.runAllTimers()
+    expect(hanging.reloadIgnoringCache).toHaveBeenCalledOnce()
+  })
+
+  it('is left alone on other systems', () => {
+    expect(press('linux').preventDefault).not.toHaveBeenCalled()
   })
 })

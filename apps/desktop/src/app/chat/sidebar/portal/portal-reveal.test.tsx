@@ -57,3 +57,47 @@ it('leaves the list where it is when the selected row is already visible', () =>
 
   expect(list.scrollTop).toBe(0)
 })
+
+/** An agent's card: its own row at the list's top, its open chat `chatTop` px below that edge. */
+function mountAgentWithChat(chatTop: number, scrolledTo: number) {
+  function Card({ open }: { open: boolean }) {
+    return (
+      <div data-testid="list" style={{ overflowY: 'auto' }}>
+        <div data-slot="agent-group">
+          <Row selected={open} />
+          <div data-session-key="chat">
+            <button aria-current={open ? 'page' : undefined} data-testid="chat" type="button" />
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  const view = render(<Card open={false} />)
+  const list = view.getByTestId('list')
+  place(list, view.getByTestId('row'), 0)
+  place(list, view.getByTestId('chat'), chatTop)
+  list.scrollTop = scrolledTo
+
+  return { list, openChat: () => view.rerender(<Card open />) }
+}
+
+// HADESK-1256: the agent's row is far above a chat clicked in the middle of its long list.
+it.each([
+  ['in full', 2100],
+  ['in part, at the edge', 2280]
+])('leaves the list where it is when the opened chat is on screen %s', (_part, chatTop) => {
+  const { list, openChat } = mountAgentWithChat(chatTop, 2000)
+
+  openChat()
+
+  expect(list.scrollTop).toBe(2000)
+})
+
+it('goes to the opened chat, not the agent row, when it was opened from elsewhere', () => {
+  const { list, openChat } = mountAgentWithChat(4000, 2000)
+
+  openChat()
+
+  expect(list.scrollTop).toBe(3870)
+})

@@ -33,6 +33,7 @@ from gateway.session_runtime_workers import uncounted_runtime_work_units, wedged
 from gateway.run_shutdown_home_notice import (
     HOME_NOTICE_MUTED,
     GatewayHomeShutdownNoticeMixin,
+    arm_shutdown_notice_budget,
     settle_home_online_notice_debt,
 )
 from gateway.run_shutdown_session_end import GatewaySessionEndMixin
@@ -857,13 +858,9 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
     async def _notify_interrupted_cron_jobs(self, job_ids) -> int:
         """Tell the owner of each just-interrupted cron job that its run died; returns notices sent.
 
-        The cron worker can't (its thread reaches ``_deliver_result`` after teardown closed the
-        transport), so this runs post-interrupt while adapters are still connected. Best-effort.
-
-        Its thread reaches ``_deliver_result`` asynchronously, and by then ``_bounded_adapter_teardown`` has
-        closed the transport — so the notice never leaves the process, and ``_consume_interrupted_flag``
-        discards the resulting ``delivery_error`` along with it. The run's only trace is a line in jobs.json
-        nobody reads (#82232).
+        Best-effort. The cron worker can't: its thread reaches ``_deliver_result`` after
+        ``_bounded_adapter_teardown`` closed the transport, so its notice never leaves the process and
+        ``_consume_interrupted_flag`` discards the ``delivery_error`` with it (#82232).
         Must therefore be called from the post-interrupt phase, while adapters are still connected — the
         same window ``_notify_active_sessions_of_shutdown`` relies on for chat sessions, which is blind to
         cron work because cron runs on the scheduler's own thread pool rather than ``self._running_agents``
@@ -909,7 +906,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
                 with _log_suppressed(logging.DEBUG, "Cron interrupt notice to %s:%s raised: %s", platform.value, chat_id):
                     metadata = self._thread_metadata_for_target(platform, chat_id, thread_id, adapter=adapter)
                     async def send_notice():
-                        if await self._send_notice_logged(
+                        if await self._send_notice_bounded(
                             adapter, chat_id, msg, platform.value, "Cron interrupt notice to %s:%s failed: %s",
                             "Cron interrupt notice to %s:%s raised: %s", metadata=metadata,
                         ):
@@ -1608,6 +1605,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             await stop_watchdog()
         await self._cancel_secondary_profile_reconnect_tasks()
         # Notify all chats with active agents BEFORE draining — adapters are still connected here.
+        arm_shutdown_notice_budget(self, ctx.elapsed())
         await self._notify_active_sessions_of_shutdown()
         # Settle now, not only at exit: a process killed mid-drain (supervisor deadline) has already
         # sent its goodbye, so it must spend its loop slot and owe the "online" before the drain starts.
@@ -1710,6 +1708,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         with _log_suppressed(logging.DEBUG, "Cron interrupt notification failed: %s"):
             # The cron worker whose run we just killed will try to deliver its own "interrupted" notice, but
             # it gets there after the adapter teardown below and the message is lost (#82232).
+            arm_shutdown_notice_budget(self, ctx.elapsed())
             await self._notify_interrupted_cron_jobs(_interrupted_cron_jobs)
         logger.info("Shutdown phase: cron interrupt notices done at +%.2fs", ctx.elapsed())
 

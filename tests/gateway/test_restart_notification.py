@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -11,6 +12,8 @@ import gateway.run as gateway_run
 from gateway.config import HomeChannel, Platform, PlatformConfig
 from gateway.platforms.base import SendResult
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway.run import GatewayRunner
+from gateway.run_shutdown import _effective_watchdog_leash
 from gateway.session import build_session_key
 from tests.gateway.restart_test_helpers import (
     make_restart_runner,
@@ -392,6 +395,59 @@ async def test_shutdown_notice_that_cannot_send_stays_inside_the_exit_budget():
     await asyncio.wait_for(runner._notify_active_sessions_of_shutdown(), timeout=2)
 
     adapter.send.assert_awaited_once()
+
+
+async def _hang(*_args, **_kwargs):
+    await asyncio.Event().wait()
+
+
+@pytest.mark.asyncio
+async def test_time_spent_before_the_first_notice_comes_out_of_its_budget():
+    """Teardown awaits ahead of the notice already ran down the leash; the notice may not restart it."""
+    runner, adapter = make_restart_runner()
+    runner.config.platforms[Platform.TELEGRAM].home_channel = HomeChannel(
+        platform=Platform.TELEGRAM, chat_id="home-42", name="Ops Home",
+    )
+    runner._stop_requested_by_signal = True
+    runner._launchd_exit_timeout_s = 5.0
+    leash = _effective_watchdog_leash(runner)
+    adapter.send = AsyncMock(side_effect=_hang)
+    ctx = GatewayRunner._StopContext(deferred_count=lambda: 0)
+
+    async def slow_worker_stop(timeout):
+        ctx.started_at -= leash - 0.4  # all but 0.4s of the leash is gone
+        return True
+
+    runner._stop_hosted_room_worker = slow_worker_stop
+    started = time.monotonic()
+    await asyncio.wait_for(runner._stop_begin_teardown(ctx), timeout=4.0)
+
+    adapter.send.assert_awaited_once()
+    assert time.monotonic() - started < leash / 2
+
+
+@pytest.mark.asyncio
+async def test_hanging_notice_targets_share_one_budget(caplog):
+    runner, adapter = make_restart_runner()
+    for index in range(4):
+        source = make_restart_source(chat_id=f"private-chat-{index}")
+        key = build_session_key(source)
+        runner._running_agents[key] = object()
+        runner.session_store._entries[key] = MagicMock(origin=source)
+    runner._stop_requested_by_signal = True
+    runner._launchd_exit_timeout_s = 2.2
+    adapter.send = AsyncMock(side_effect=_hang)
+    budget = _effective_watchdog_leash(runner) / 2
+
+    started = time.monotonic()
+    with caplog.at_level("INFO", logger="gateway.run"):
+        await asyncio.wait_for(runner._notify_active_sessions_of_shutdown(), timeout=4 * budget)
+
+    assert time.monotonic() - started < 2 * budget
+    adapter.send.assert_awaited_once()
+    undelivered = [r.getMessage() for r in caplog.records if "not delivered" in r.getMessage()]
+    assert len(undelivered) == 4
+    assert not any("private-chat" in line for line in undelivered)
 
 
 @pytest.mark.asyncio

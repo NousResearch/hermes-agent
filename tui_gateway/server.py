@@ -114,8 +114,8 @@ def in_memory_draft_session_keys(profile_home=None) -> set:
     created lazily on the first prompt, and the spurious 404 fail-latches the transcript bind
     (see tui_gateway/methods_session.py ``session.create`` — the same reason seeded branch
     children persist their row up front). Records carry ``_db_row_pending`` from creation and
-    drop it at the single persist chokepoint (``_ensure_session_db_row``) or the seeded-row
-    paths.
+    drop it at the persist paths (``_ensure_session_db_row`` and the seeded-row paths); the
+    store always wins for reads, so the flag is advisory.
 
     ``profile_home`` scopes the answer the way live-session lookups are scoped (#100029):
     timestamp-based durable keys are unique only per profile, so an unscoped key set would let

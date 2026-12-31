@@ -1159,27 +1159,26 @@ async def get_session_messages(
         raise HTTPException(status_code=400, detail="order must be one of: oldest, latest")
     view = TranscriptView.DISPLAY if include_compacted else TranscriptView.ACTIVE
     parsed_cursor = _parse_before_cursor(before_cursor, order=order, offset=offset, view=view)
-
-    if _is_in_memory_draft(session_id, _draft_scope_home(profile)):
-        return {"session_id": session_id, "profile": _serving_profile(profile),
-                "messages": [],
-                "pagination": {"limit": min(limit, 500) if limit is not None else 500,
-                               "offset": 0, "order": order or "latest", "returned": 0}}
+    # Always page (an omitted limit used to load whole transcripts). Explicit
+    # pagination anchors at the start; the default view is the latest page.
+    # Computed once and shared by the persisted and the live-draft read paths.
+    default_page = limit is None and parsed_cursor is None
+    latest_page = order == "latest" or parsed_cursor is not None or (order is None and default_page)
+    # Without tool outputs a row is small; a very long chat then needs a few pages, not dozens.
+    _limit = 500 if limit is None else min(limit, 5000 if omit_tool_outputs else 500)
 
     def _read(store):
         sid = _resolve_session_id(store, session_id)
         if not sid:
+            if _is_in_memory_draft(session_id, _draft_scope_home(profile)):
+                if parsed_cursor is not None:
+                    raise HTTPException(status_code=400, detail="before_cursor does not match this transcript")
+                return session_id, _limit, latest_page, [], False, None, None
             return None
         # Keep the logical owner in responses while reading its current transcript.
         sid, read_sid = _history_session_id(store, sid, _serving_profile(profile))
         # This read scans an unindexed segment; once it is backfilled the next pages the index.
         heal = read_sid if include_compacted and not store.messages.display_index_complete(read_sid) else None
-        # Always page (an omitted limit used to load whole transcripts). Explicit
-        # pagination anchors at the start; the default view is the latest page.
-        default_page = limit is None and parsed_cursor is None
-        latest_page = order == "latest" or parsed_cursor is not None or (order is None and default_page)
-        # Without tool outputs a row is small; a very long chat then needs a few pages, not dozens.
-        _limit = 500 if limit is None else min(limit, 5000 if omit_tool_outputs else 500)
         # Include compression-ancestor messages so the REST transcript
         # matches the gateway's session.resume (which uses
         # include_ancestors=True). Without this, the desktop's REST
@@ -1258,14 +1257,14 @@ async def get_session_timeline(
     Entry ``row_id`` addresses the current representative for /messages/around.
     """
     owner = _serving_profile(profile)
-    if _is_in_memory_draft(session_id, _draft_scope_home(profile)):
-        return {"session_id": session_id, "profile": owner,
-                "entries": [],
-                "pagination": {"limit": limit, "after_row_id": after_row_id,
-                               "returned": 0, "total": 0, "has_more": False,
-                               "next_cursor": None}}
 
     def _read(store):
+        if store.sessions.get(session_id) is None and _is_in_memory_draft(session_id, _draft_scope_home(profile)):
+            return {"session_id": session_id, "profile": owner,
+                    "entries": [],
+                    "pagination": {"limit": limit, "after_row_id": after_row_id,
+                                   "returned": 0, "total": 0, "has_more": False,
+                                   "next_cursor": None}}
         sid, read_sid = _timeline_session_id(store, session_id, owner)
         timeline = store.messages.read_session_timeline(read_sid, limit=limit, after_row_id=after_row_id)
         return {"session_id": sid, "profile": owner,

@@ -136,6 +136,26 @@ describe('tooltip placement', () => {
     expect(latestContent(screen.getByRole('button', { name: 'Title' })).sideOffset).toBe(260 - 135 + 5)
   })
 
+  it('opens past the left end of a right-to-left row, where its actions are', () => {
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      return this.hasAttribute('data-row') ? new DOMRect(20, 40, 260, 30) : new DOMRect(145, 40, 135, 30)
+    })
+
+    render(
+      <div data-row="" style={{ direction: 'rtl' }}>
+        <Tip label="Full title" rowSelector="[data-row]">
+          <button>Title</button>
+        </Tip>
+        <button>Actions</button>
+      </div>
+    )
+
+    expect(latestContent(screen.getByRole('button', { name: 'Title' }))).toMatchObject({
+      side: 'left',
+      sideOffset: 145 - 20 + 5
+    })
+  })
+
   it('forwards object refs and clears them on unmount', () => {
     const ref = createRef<HTMLButtonElement>()
 

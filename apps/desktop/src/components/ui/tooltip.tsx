@@ -217,13 +217,17 @@ function PaneClippedContent({
   const preferred = TOOLTIP_PLACEMENTS[placement]
   const anchor = React.useContext(TooltipAnchor)
   const [pane, setPane] = React.useState<Element | null>(null)
-  const [rowOffset, setRowOffset] = React.useState(0)
+  // How far the row reaches past the text, and the side it does: right-to-left rows end on the left.
+  const [row, setRow] = React.useState({ offset: 0, rtl: false })
 
   React.useLayoutEffect(() => {
     const trigger = anchor?.current
-    const row = rowSelector && trigger?.closest(rowSelector)
-    if (trigger && row) {
-      setRowOffset(Math.max(0, row.getBoundingClientRect().right - trigger.getBoundingClientRect().right))
+    const enclosing = rowSelector ? trigger?.closest(rowSelector) : null
+
+    if (trigger && enclosing) {
+      const rtl = getComputedStyle(enclosing).direction === 'rtl'
+      const [text, whole] = [trigger.getBoundingClientRect(), enclosing.getBoundingClientRect()]
+      setRow({ offset: Math.max(0, rtl ? text.left - whole.left : whole.right - text.right), rtl })
     }
   }, [anchor, rowSelector])
 
@@ -270,8 +274,8 @@ function PaneClippedContent({
       // ticks unmount when scrolled away, so the middleware has nothing to hide
       // there; leave it to triggers that stay put inside scrolling lists.
       hideWhenDetached={hideWhenDetached ?? (placement !== 'left-rail' && placement !== 'right-rail')}
-      side={side ?? preferred.side}
-      sideOffset={sideOffset + rowOffset}
+      side={side ?? (row.rtl ? 'left' : preferred.side)}
+      sideOffset={sideOffset + row.offset}
       {...props}
       onAuxClick={composeTipHandler(props.onAuxClick)}
       onClick={composeTipHandler(props.onClick)}

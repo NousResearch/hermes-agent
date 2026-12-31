@@ -57,6 +57,9 @@ heading, in this order:
 Rules:
   - Keep the tightened title close in meaning to the original idea — do
     NOT invent a different project.
+  - Declared skill schedules, when present, are context only. If the idea
+    matches one, name the skill in the Approach; never invent a schedule
+    and never claim one is enforced.
   - If the original idea is already detailed, preserve its substance and
     just reformat into the sections above.
   - Never add invented requirements the user didn't hint at.
@@ -69,7 +72,7 @@ _USER_TEMPLATE = """Task id: {task_id}
 Current title: {title}
 Current body:
 {body}
-"""
+{schedule_hints}"""
 
 
 @dataclass
@@ -142,6 +145,31 @@ def _load_triage_task(task_id: str, *, allow_loop_parked: bool) -> tuple[Optiona
     return (None, HELD_REASON) if held else (task, "")
 
 
+_SCHEDULE_HINTS_MAX = 20
+
+
+def _schedule_hints_block() -> str:
+    """Read-only block: skills that declare a prose ``schedule:`` trigger.
+
+    Context only — the specifier may name a matching skill, it never dispatches one.
+    Feeds untrusted trigger text into a prompt, so it is capped and explicitly labelled.
+    Gated per board by ``kanban.schedule_hints_boards`` (absent = every board).
+    """
+    from hermes_cli.kanban_ops import board_feature_allowed
+    if not board_feature_allowed("schedule_hints_boards"):
+        return ""
+    try:
+        from tools.skills_tool import skill_schedule_triggers
+        rows = skill_schedule_triggers()
+    except Exception:
+        return ""
+    if not rows:
+        return ""
+    lines = ["", "Declared skill schedules (context only — never dispatch or invent a trigger):"]
+    lines += [f"- {r['name']}: {_truncate(r['schedule'], 200)}" for r in rows[:_SCHEDULE_HINTS_MAX]]
+    return "\n".join(lines) + "\n"
+
+
 def _task_prompt_fields(task: kb.Task) -> dict[str, str]:
     """Bounded ``task_id``/``title``/``body`` for the user prompt templates. An oversized body keeps both
     ends (acceptance criteria sit last); this model has no tools, so no file is named."""
@@ -149,6 +177,7 @@ def _task_prompt_fields(task: kb.Task) -> dict[str, str]:
         "task_id": task.id,
         "title": _truncate(task.title or "", 400),
         "body": elide_middle(task.body or "(no body)", *head_tail_split(DEFAULT_RESULT_SIZE_CHARS)),
+        "schedule_hints": _schedule_hints_block(),
     }
 
 

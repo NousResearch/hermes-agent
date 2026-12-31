@@ -611,6 +611,29 @@ def find_all_skills(*, skip_disabled: bool = False) -> list[dict[str, Any]]:
             for s in _skill_catalog(skip_disabled=skip_disabled) if s["load_name"]]
 
 
+def skill_schedule_triggers() -> list[dict[str, str]]:
+    """Skills whose SKILL.md frontmatter declares a prose ``schedule:`` trigger.
+
+    Context only: nothing dispatches on these strings. Read from the already-parsed
+    frontmatter so a skill without the key costs nothing.
+    """
+    rows: list[dict[str, str]] = []
+    for s in _skill_catalog():
+        path = s.get("path")
+        name = s.get("load_name")
+        if not path or not name:
+            continue
+        try:
+            frontmatter, _ = _memo_parse("row", Path(path), _read_skill_text(Path(path))[:4000],
+                                         _catalog_row_fields)
+        except Exception:
+            continue
+        trigger = frontmatter.get("schedule") if isinstance(frontmatter, dict) else None
+        if isinstance(trigger, str) and trigger.strip():
+            rows.append({"name": name, "schedule": " ".join(trigger.split())})
+    return sorted(rows, key=lambda r: r["name"])
+
+
 def sort_skills(skills: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Keep every skill listing path ordered the same way."""
     return sorted(skills, key=lambda s: (s.get("category") or "", s["name"]))

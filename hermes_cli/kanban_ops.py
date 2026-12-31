@@ -30,6 +30,27 @@ def _kanban_config() -> dict:
         return {}
 
 
+def board_feature_allowed(key: str, board=None) -> bool:
+    """True when ``board`` may use the board-gated kanban feature ``kanban.<key>``.
+
+    ``kanban.<key>`` is a list of board slugs (or a comma string) allowed to use the
+    feature; an absent key allows every board — the feature's default. Used to flip a
+    new behaviour on for one board (e.g. ``kanban.stage_boards: [guzzle]``) before
+    the rest.
+    """
+    raw = _kanban_config().get(key)
+    if raw is None:
+        return True
+    if isinstance(raw, str):
+        names = [n.strip() for n in raw.split(",") if n.strip()]
+    elif isinstance(raw, (list, tuple)):
+        names = [str(n).strip() for n in raw if str(n).strip()]
+    else:
+        return True
+    slug = (board or kb.get_current_board() or "default").strip().lower()
+    return slug in {n.lower() for n in names}
+
+
 def _poll_loop(interval: float, tick) -> int:
     """Run ``tick()`` every ``interval`` seconds (floor 0.1) until Ctrl-C."""
     try:

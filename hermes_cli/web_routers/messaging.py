@@ -226,6 +226,27 @@ _PLUGIN_NEEDS_PACKAGE = ("This plugin needs the Python package {module}, which i
 _PLUGIN_NOT_LOADED = "This plugin could not be loaded. See the gateway log for the cause."
 
 
+def _unloaded_platform_status(
+    entry: dict[str, Any], runtime: dict[str, Any], reported: dict[str, Any], *, credentials: bool, by_relay: bool,
+) -> dict[str, Any]:
+    """What the card says of a plugin nothing registered for in this process: off when the user switched it off, else
+    what the running gateway, a process of its own, *reported* for it, else the load failure."""
+    from gateway.config_loader import platform_blocks
+    from hermes_constants import get_hermes_home
+    pid, missing = entry["id"], entry["missing_module"]
+    saved = platform_blocks(Path(get_hermes_home()), also=frozenset({pid})).get(pid) or {}
+    # Bundled platforms load for everyone, so a failure there concerns only who set the platform up.
+    default = not entry["bundled"] or credentials
+    if by_relay or not gateway_config_module._gateway_bool(saved.get("enabled"), default):
+        return {"enabled": False, "state": "disabled", "error_code": None, "error_message": None}
+    # Entries survive a gateway restart: only one the running process wrote is its report.
+    writer = tuple(reported.get(f"writer_{key}", runtime.get(key)) for key in ("pid", "start_time"))
+    if reported.get("state") not in (None, "disabled") and writer == (runtime.get("pid"), runtime.get("start_time")):
+        return {"enabled": True, "configured": True, "state": reported["state"]}
+    return {"enabled": True, "state": "fatal", "error_code": "plugin_load_failed", "missing_module": missing or None,
+            "error_message": _PLUGIN_NEEDS_PACKAGE.format(module=missing) if missing else _PLUGIN_NOT_LOADED}
+
+
 def _messaging_platform_payload(
     entry: dict[str, Any], env_on_disk: dict[str, str], runtime: dict | None,
     *, scoped: bool, gateway_running: bool, read_config: Callable[[], Any], source_keys: Collection[str] = (),
@@ -282,15 +303,6 @@ def _messaging_platform_payload(
 
     error_code = runtime_platform.get("error_code")
     error_message = runtime_platform.get("error_message")
-    missing_module = entry.get("missing_module")  # only on the row of a plugin that did not load; "" = another cause
-    if missing_module is not None:
-        # Nothing registered, so neither the config reader nor the gateway knows this platform.
-        own = (load_config().get("platforms") or {}).get(platform_id)
-        enabled = not (isinstance(own, dict) and own.get("enabled") is False)
-        state, error_code, error_message = "disabled", None, None
-        if enabled:
-            state, error_code = "fatal", "plugin_load_failed"
-            error_message = (_PLUGIN_NEEDS_PACKAGE.format(module=missing_module) if missing_module else _PLUGIN_NOT_LOADED)
     if state == "startup_failed":
         error_code = error_code or "startup_failed"
         error_message = error_message or rt.get("exit_reason")
@@ -299,7 +311,7 @@ def _messaging_platform_payload(
         "id": platform_id, "name": entry["name"], "description": entry["description"],
         "docs_url": entry["docs_url"], "enabled": enabled, "configured": configured,
         "gateway_running": gateway_running, "state": state, "error_code": error_code,
-        "error_message": error_message, "missing_module": (missing_module or None) if enabled else None,
+        "error_message": error_message, "missing_module": None,
         "updated_at": runtime_platform.get("updated_at"),
         "home_channel": home_channel, "env_vars": env_vars,
         "disabled_by_relay": not enabled and platform_id in relay_disabled,
@@ -310,6 +322,11 @@ def _messaging_platform_payload(
         # Multiplex secondary served on the default's shared listener: the vendor callback URL.
         "ingress_url": runtime_platform.get("ingress_url") if gateway_running else None,
     }
+    if "missing_module" in entry:  # only on the row of a plugin that did not load
+        payload.update(_unloaded_platform_status(
+            entry, rt, runtime_platform, credentials=any(var["is_set"] for var in env_vars),
+            by_relay=platform_id in relay_disabled))
+        payload["disabled_by_relay"] = platform_id in relay_disabled
     if platform_id == "whatsapp":
         whatsapp_mode = env_value("WHATSAPP_MODE").strip()
         payload["whatsapp_setup"] = {
@@ -1404,6 +1421,8 @@ async def test_messaging_platform(platform_id: str, profile: Optional[str] = Non
 
     if not payload["enabled"]:
         return result(False, f"{entry['name']} is disabled. Enable it, then restart the gateway.")
+    if payload["error_code"] == "plugin_load_failed":
+        return result(False, payload["error_message"])
     if not payload["configured"]:
         missing = [field["key"] for field in payload["env_vars"] if field["required"] and not field["is_set"]]
         return result(False, f"Missing required setup: {', '.join(missing)}" if missing else "Platform setup is incomplete.")

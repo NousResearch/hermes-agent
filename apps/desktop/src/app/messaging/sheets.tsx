@@ -25,6 +25,7 @@ import { useI18n } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
 import { handleExternalAnchorAuxClick, handleExternalAnchorClick } from '@/lib/external-open'
 import { ExternalLink, Trash2 } from '@/lib/icons'
+import { platformLoadFailed } from '@/lib/platform-status'
 import { useRootAttribute } from '@/lib/root-attribute'
 
 import { PageCard } from '../redesign/page-section'
@@ -188,7 +189,7 @@ export function PlatformHint({ platform }: { platform: MessagingPlatformInfo }) 
     )
   }
 
-  if (!platform.enabled || platform.state === 'connected') {
+  if (!platform.enabled || platform.state === 'connected' || platformLoadFailed(platform)) {
     return null
   }
 

@@ -19,7 +19,7 @@ import { OverflowTip } from '@/components/ui/tooltip'
 import type { CronJob, MessagingPlatformsResponse } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { isDesktopToolsetVisible } from '@/lib/desktop-toolsets'
-import { platformStatusTone } from '@/lib/platform-status'
+import { platformInUse, platformStatusTone } from '@/lib/platform-status'
 import { withTimeout } from '@/lib/with-timeout'
 import { useBots } from '@/plugins/hermes-bots/i18n'
 import { startBotScreen } from '@/plugins/hermes-bots/screen-open'
@@ -690,7 +690,7 @@ function attentionRows({
   }
 
   for (const platform of messaging?.platforms ?? []) {
-    if (!platform.configured || !platform.enabled) {
+    if (!platformInUse(platform) || !platform.enabled) {
       continue
     }
 

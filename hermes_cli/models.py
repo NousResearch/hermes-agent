@@ -29,8 +29,7 @@ from agent.bedrock_service_tiers import BEDROCK_ULTRAFAST_ROUTES, bedrock_fast_m
 from hermes_cli.catalog_reach import catalog_request
 from hermes_cli.models_cache_lock import (
     _cache_entry, _cache_entry_valid, _live_result_entry, defer_openrouter_recheck, defer_recheck, discovery_route, kept_rows,
-    new_recheck,
-    recheck_deferred, rows_to_recheck, write_under_cache_lock)
+    _store_cache_entry, recheck_deferred, refresh_saved_catalogs, write_under_cache_lock)
 from hermes_cli.models_process_fingerprint import drop_outdated_catalog_memo, plugin_settings_identity, process_catalog_identity
 from hermes_cli.route_identity import normalize_route_base_url
 from hermes_cli.urllib_security import open_credentialed_url
@@ -1953,22 +1952,6 @@ def _save_provider_models_cache(data: dict) -> None:
         pass
 
 
-def _store_cache_entry(cache_key: str, entry: Optional[dict]) -> None:
-    """Write one row into the disk cache (``None`` removes it), re-reading it under the thread +
-    cross-process locks: a slow fetch worker or another process must never write back the snapshot it
-    loaded before fetching."""
-
-    def write_row() -> None:
-        cache = _load_provider_models_cache()
-        if entry is None:
-            cache.pop(cache_key, None)
-        else:
-            cache[cache_key] = entry
-        _save_provider_models_cache(cache)
-
-    write_under_cache_lock(_provider_models_cache_path(), write_row)
-
-
 def _normalized_cache_slug(provider: Optional[str]) -> str:
     """``ollama`` stays a raw slug (its alias would canonicalize to ``custom``); everything else normalizes."""
     requested = str(provider or "").strip().lower()
@@ -2058,28 +2041,7 @@ def clear_provider_models_cache(provider: Optional[str] = None) -> None:
         from providers import list_providers
         for profile in list_providers():
             profile.invalidate_catalog_cache()
-        path = _provider_models_cache_path()
-
-        # Under the cache lock like every other writer: a locked writer that loaded the cache
-        # before this clear would otherwise save its snapshot after it, bringing the row back.
-        def clear_file() -> None:
-            cache = _load_provider_models_cache()
-            if provider is None:
-                if path.exists():
-                    _save_provider_models_cache(rows_to_recheck(cache))
-                return
-            normalized = _normalized_cache_slug(provider)
-            if normalized in cache:
-                del cache[normalized]
-                _save_provider_models_cache(cache)
-
-        write_under_cache_lock(path, clear_file)
-        openrouter_path = _openrouter_catalog_disk_path()
-        if provider is not None:
-            if _normalized_cache_slug(provider) == "openrouter":
-                openrouter_path.unlink(missing_ok=True)
-        elif saved := _read_json_cache(openrouter_path):  # no manifest: read live, this list if offline
-            _write_json_cache(openrouter_path, {**saved, "manifest_at": None, **new_recheck()})
+        refresh_saved_catalogs(provider)
     except Exception:
         pass
 

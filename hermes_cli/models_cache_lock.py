@@ -111,6 +111,52 @@ def saved_catalog_lists(provider: str, model: str, api_key: str, base_url: Optio
     return login and entry.get("fp") == _m._credential_fingerprint(provider)
 
 
+def _store_cache_entry(cache_key: str, entry: Optional[dict]) -> None:
+    """Write one row into the disk cache (``None`` removes it), re-reading it under the thread +
+    cross-process locks: a slow fetch worker or another process must never write back the snapshot it
+    loaded before fetching."""
+
+    from hermes_cli import models
+
+    def write_row() -> None:
+        cache = models._load_provider_models_cache()
+        if entry is None:
+            cache.pop(cache_key, None)
+        else:
+            cache[cache_key] = entry
+        models._save_provider_models_cache(cache)
+
+    write_under_cache_lock(models._provider_models_cache_path(), write_row)
+
+
+def refresh_saved_catalogs(provider: Optional[str]) -> None:
+    """Mark last known lists for a fresh lookup or invalidate a single provider."""
+    from hermes_cli import models
+
+    path = models._provider_models_cache_path()
+
+    # Under the cache lock like every other writer: a locked writer that loaded the cache
+    # before this clear would otherwise save its snapshot after it, bringing the row back.
+    def clear_file() -> None:
+        cache = models._load_provider_models_cache()
+        if provider is None:
+            if path.exists():
+                models._save_provider_models_cache(rows_to_recheck(cache))
+            return
+        normalized = models._normalized_cache_slug(provider)
+        if normalized in cache:
+            del cache[normalized]
+            models._save_provider_models_cache(cache)
+
+    write_under_cache_lock(path, clear_file)
+    openrouter_path = models._openrouter_catalog_disk_path()
+    if provider is not None:
+        if models._normalized_cache_slug(provider) == "openrouter":
+            openrouter_path.unlink(missing_ok=True)
+    elif saved := models._read_json_cache(openrouter_path):  # no manifest: read live, this list if offline
+        models._write_json_cache(openrouter_path, {**saved, "manifest_at": None, **new_recheck()})
+
+
 def new_recheck() -> dict:
     """The flag an explicit refresh puts on a saved list. Unique, so a check that started before the
     refresh can't pass its failure off as the answer to it."""

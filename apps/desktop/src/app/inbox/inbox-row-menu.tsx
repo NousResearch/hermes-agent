@@ -1,4 +1,4 @@
-import { type ReactElement, useRef } from 'react'
+import { type ReactElement, type ReactNode, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import { ActionsContextMenu, ActionsMenu, type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
@@ -41,18 +41,26 @@ interface InboxRowActionsProps {
   onOpen: (item: InboxRow, intent: OpenSessionIntent) => void
 }
 
+/** Holds the result a menu was opened for: a routine's card can move on to a newer one under an open menu. */
+function MenuResult({ children, item }: { children: (item: InboxRow) => ReactNode; item: InboxRow }) {
+  const [opened] = useState(item)
+
+  return children(item.key === opened.key ? item : opened)
+}
+
 /** A result's actions: right-click anywhere on the row, or its ellipsis button (the redesign only). */
-export function InboxRowActions({ children, item, onArchive, onOpen }: InboxRowActionsProps) {
+export function InboxRowActions({ children, item: shown, onArchive, onOpen }: InboxRowActionsProps) {
   const { t } = useI18n()
   const navigate = useNavigate()
   const portal = usePortalShell()
   const routineCopy = useRoutineAskCopy()
   const row = useRef<HTMLDivElement>(null)
-  const label = t.inbox.rowActions(item.job_name)
+  const label = t.inbox.rowActions(shown.job_name)
 
-  const archive = async () => {
+  const archive = async (item: InboxRow) => {
     const place = row.current?.closest('li')
-    const neighbour = place?.nextElementSibling ?? place?.previousElementSibling
+    // The only older result of a routine has no neighbour in its fold: go up to the routine's card.
+    const neighbour = place?.nextElementSibling ?? place?.previousElementSibling ?? place?.parentElement?.closest('li')
 
     await onArchive(item)
 
@@ -63,7 +71,7 @@ export function InboxRowActions({ children, item, onArchive, onOpen }: InboxRowA
   }
 
   // Built when a menu opens, so it reads the routines of that moment.
-  const items = (kit: MenuKit) => {
+  const actions = (kit: MenuKit, item: InboxRow) => {
     const routine = portal ? routineOf(item) : null
 
     return (
@@ -94,11 +102,13 @@ export function InboxRowActions({ children, item, onArchive, onOpen }: InboxRowA
           renderActionItem(kit, {
             icon: 'archive',
             label: t.sidebar.row.archive,
-            onSelect: () => void archive()
+            onSelect: () => void archive(item)
           })}
       </>
     )
   }
+
+  const items = (kit: MenuKit) => <MenuResult item={shown}>{item => actions(kit, item)}</MenuResult>
 
   return (
     <ActionsContextMenu ariaLabel={label} items={items}>

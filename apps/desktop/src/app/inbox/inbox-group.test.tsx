@@ -238,3 +238,16 @@ it('keeps the visible results in place when the routine whose fold line was clic
     page.restore()
   }
 })
+
+it("keeps a menu on the result it was opened for when a newer one takes the routine's card", async () => {
+  const old = result('menu', 5, { unread: true })
+  serve([old])
+  await renderInbox()
+  fireEvent.contextMenu(screen.getByRole('button', { name: /menu at 5/ }))
+  serve([result('menu', 6, { unread: true }), old])
+  await act(() => refreshInbox())
+
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Mark as read' }))
+  const reads = vi.mocked(Gateway.requestGatewayForAgent).mock.calls.filter(call => call[2] === 'inbox.read')
+  expect(reads.map(call => call[3])).toEqual([{ read: true, session_id: 'menu-5' }])
+})

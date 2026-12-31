@@ -793,14 +793,18 @@ def _server_in_target(backend: str) -> dict[str, Any] | None:
     entry = package.store_entry(binaries.pinned_tag(backend).removeprefix("b"), pm.current_target())
     folder = (pm.paths.writable_store_root() / entry).resolve()
     own = bootstrap.get_supervisor()
-    if own is not None and own.binary.resolve().is_relative_to(folder):
-        return {"backend": backend, "port": own.port, "models_max": own.models_max}
     state = recovery.read_state()
     proc = recovery.recorded_process(state)
-    if proc is None or not Path(state["executable"]).resolve().is_relative_to(folder):
+    recorded = proc is not None and Path(state["executable"]).resolve().is_relative_to(folder)
+    ours = own is not None and own.proc is not None and proc is not None and proc.pid == own.proc.pid
+    if recorded and not ours and not recovery._owner_is_dead(state):
+        # Owned by this process but no longer supervised: an earlier stop of it failed.
+        raise RuntimeError(t("local_models.stop_failed" if state["owner_pid"] == os.getpid()
+                             else "local_models.engine_in_use"))
+    if own is not None and own.binary.resolve().is_relative_to(folder):
+        return {"backend": backend, "port": own.port, "models_max": own.models_max}
+    if not recorded:
         return None
-    if not recovery._owner_is_dead(state):
-        raise RuntimeError(t("local_models.engine_in_use"))
     argv = proc.cmdline()
     return {"backend": backend, "port": urllib.parse.urlsplit(state["base_url"]).port,
             "models_max": int(argv[argv.index("--models-max") + 1])}
@@ -829,7 +833,9 @@ def _stop_and_confirm() -> None:
     if own is None:
         root = recovery.recorded_process(recovery.read_state())
     else:
-        root = _quiet(lambda: psutil.Process(own.proc.pid), None) if own.proc is not None else None
+        # The number of a crashed server is free for reuse: never wait for a stranger.
+        alive = own.proc is not None and own.proc.poll() is None
+        root = _quiet(lambda: psutil.Process(own.proc.pid), None) if alive else None
     tree = [] if root is None else [root, *_quiet(lambda: root.children(recursive=True), [])]
     if own is None:
         bootstrap._stop_state_server()

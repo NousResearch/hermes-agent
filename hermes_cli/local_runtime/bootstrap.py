@@ -195,11 +195,10 @@ def refresh_local_runtime() -> bool:
     """Restart the managed server so it rescans the models directory. The router's model list is
     SPAWN-ONLY: a GGUF added after start is invisible to GET /models and 400s on completion, so
     anything that changes the staged set while the server runs must bounce it."""
-    global _SUPERVISOR
     try:
         from hermes_cli.config import load_config
 
-        if _SUPERVISOR is None:
+        if get_supervisor() is None:
             from hermes_cli.local_runtime.endpoint import _state_endpoint
 
             state = _state_endpoint()
@@ -446,8 +445,8 @@ def ensure_local_runtime(config: dict, force: bool = False, *, models_max: int |
     section = (config or {}).get("local_runtime") or {}
     if not force and not section.get("enabled"):
         return None
-    if _SUPERVISOR is not None:
-        return _SUPERVISOR
+    if (own := get_supervisor()) is not None:
+        return own
 
     try:
         adopt_legacy_models()
@@ -474,8 +473,8 @@ def ensure_local_runtime(config: dict, force: bool = False, *, models_max: int |
     with _cross_process_boot_lock() as held:
         if held is False or stop_generation() != turned_off:
             return None
-        if _SUPERVISOR is not None:  # started while this call waited
-            return _SUPERVISOR
+        if (own := get_supervisor()) is not None:  # started while this call waited
+            return own
         state = _state_endpoint()
         if state is not None:
             if not _presets_stale():
@@ -544,12 +543,22 @@ def retire_supervisor(sup) -> None:
 
 def get_supervisor():
     """The process-local supervisor, or None (a server may still run under another process —
-    check the state file)."""
+    check the state file). One whose server crashed counts while its watchdog may restart it, not
+    once another Hermes serves in its place: it is retired here, and callers see that server."""
+    from hermes_cli.local_runtime.endpoint import _state_endpoint
+
+    sup = _SUPERVISOR
+    if sup is not None and sup.proc is not None and sup.proc.poll() is not None:
+        with sup._lifecycle_lock:  # the watchdog may just have restarted it
+            # Our own record does not resolve once its process is dead, so this is another server.
+            if sup.proc.poll() is not None and _state_endpoint() is not None:
+                retire_supervisor(sup)
     return _SUPERVISOR
 
 
 def serving_engine():
     """The engine the process-local server runs or is booting, or None when there is none."""
+    get_supervisor()  # forgets a crashed one that another Hermes replaced
     return _SERVING_ENGINE
 
 

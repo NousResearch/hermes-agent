@@ -594,6 +594,85 @@ def test_a_crashed_server_another_hermes_replaced_does_not_block_later_starts(re
     assert started.proc.poll() is None
 
 
+def crash(server):
+    server.proc.kill()
+    server.proc.wait()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("when", ["before the update", "during the download"])
+def test_an_update_during_crash_backoff_sees_the_server_another_hermes_started(real_servers, client, when):
+    """Our supervisor still waits to restart its dead server while another Hermes serves from the folder."""
+    from agent.i18n import t
+    from hermes_cli.local_runtime import recovery
+
+    server = serve(real_servers)
+    with contextlib.ExitStack() as stack:
+        def replaced_by_another_hermes():
+            crash(server)
+            other = stack.enter_context(other_hermes("start", real_servers.store.parent))
+            assert other.stdout.readline().strip() == "1"
+
+        if when == "before the update":
+            replaced_by_another_hermes()
+        else:
+            real_servers.on_download = replaced_by_another_hermes
+        result = update_engine(client)
+
+        assert result["status"] == "error", result
+        assert result["error"] == t("local_models.engine_in_use")
+        assert "replace" not in real_servers.events
+        assert ("download" in real_servers.events) == (when == "during the download")
+        state = recovery.read_state()
+        assert state["base_url"] == "http://127.0.0.1:18777/v1"
+        assert recovery.recorded_process(state).status() != psutil.STATUS_ZOMBIE
+
+
+@pytest.mark.platforms("posix")
+def test_nobody_takes_a_crashed_server_for_ours_once_another_hermes_serves(real_servers, client, monkeypatch):
+    from hermes_cli.local_runtime import bootstrap, supervisor
+    from hermes_cli.web_routers import local_models as lm
+
+    monkeypatch.setattr(bootstrap, "_presets_stale", lambda: False)
+    unloaded = []
+    monkeypatch.setattr(lm, "_router_request", lambda endpoint, path, **kwargs: unloaded.append(endpoint["base_url"]))
+    readers = {
+        "start on demand": lambda: bootstrap.ensure_local_runtime(lm.config_mod.load_config()) is None,
+        "serving engine": lambda: bootstrap.serving_engine() is None,
+        "turn off": lambda: client.post("/api/local-models/server", json={"action": "stop"}).status_code == 409,
+        "eject": lambda: client.post("/api/local-models/eject", json={"model_id": "mine"}).status_code == 200,
+    }
+    server = serve(real_servers)
+    crash(server)
+    assert bootstrap.get_supervisor() is server  # its watchdog may still restart it
+    with other_hermes("start", real_servers.store.parent) as other:
+        assert other.stdout.readline().strip() == "1"
+        wrong = []
+        for name, sees_the_other in readers.items():
+            monkeypatch.setattr(bootstrap, "_SUPERVISOR", server)
+            monkeypatch.setattr(bootstrap, "_SERVING_ENGINE", object())
+            if not sees_the_other():
+                wrong.append(name)
+        assert wrong == []
+        assert unloaded == ["http://127.0.0.1:18777/v1"]
+        assert not supervisor.state_path().with_suffix(".stop").exists()
+
+
+@pytest.mark.platforms("posix")
+def test_an_update_does_not_wait_for_a_stranger_with_the_number_of_a_crashed_server(real_servers, client, monkeypatch):
+    from hermes_cli.web_routers import local_models as lm
+
+    server = serve(real_servers)
+    monkeypatch.setattr(lm, "_STOP_WAIT_S", 0.3)
+    crash(server)
+    server.proc.pid = os.getpid()
+
+    result = update_engine(client)
+
+    assert result["status"] == "done", result
+    assert real_servers.events == [("start", 18555, 2), "download", "stop", "replace", ("start", 18555, 2)]
+
+
 def test_boot_uses_previous_pm_engine_without_installing(runtime_env, monkeypatch):
     from hermes_cli.local_runtime import bootstrap, endpoint, supervisor
 

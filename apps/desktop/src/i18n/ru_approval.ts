@@ -55,6 +55,21 @@ export const ruApproval: ApprovalCopy = {
     undoUnknown: 'Hermes не может определить, можно ли отменить действие.',
     unread: 'Hermes не прочитал'
   },
+  spoken: {
+    asksCommand: who => `${who} просит выполнить команду`,
+    asksAccess: who => `${who} просит доступ к папке`,
+    asksNetwork: who => `${who} просит доступ к сайту`,
+    position: (index, total) => `${index} из ${total}`,
+    needed: card => `Требуется подтверждение: ${card}`,
+    runLasts: run => `«${run}» разрешает только в этот раз.`,
+    allowLasts: (allow, until) => `«${allow}»: ${until}.`,
+    approvedOnce: target => `Разрешено один раз: ${target}`,
+    allowed: target => `Разрешено: ${target}`,
+    allowedSession: target => `Разрешено для этой сессии: ${target}`,
+    alwaysAllowed: target => `Разрешено всегда: ${target}`,
+    rejected: target => `Отклонено: ${target}`,
+    denied: target => `Запрещено: ${target}`
+  },
   device: {
     badge: 'Ваш компьютер',
     badgeHint: 'Выполнено на вашем компьютере, а не на машине агента.',

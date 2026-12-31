@@ -168,7 +168,7 @@ def _abandoned(holder):
 
 
 def _spawn(authority, ref, task_id, event_type, body, extra=None, holder=None):
-    """Run ``body()`` on a daemon thread; publish its text (or ``error: <exc>``) on the session.
+    """Run ``body()`` on a daemon thread; publish its text or fields (or ``error: <exc>``).
 
     The thread is owner work until it unwinds: the authority's ``_side_agents`` ledger is counted by
     the restart wait, the shutdown drain, the SessionDB close gate and idle exit
@@ -189,17 +189,17 @@ def _spawn(authority, ref, task_id, event_type, body, extra=None, holder=None):
         # leave a dead thread counted as owner work.
         try:
             try:
-                text = body()
+                answer = body()
             except Exception as exc:
                 logger.warning('Side agent %s failed', task_id, exc_info=True)
                 # A refusal names the check that fired (``workspace_unavailable (cwd: <path>)``).
                 field, detail = getattr(exc, 'field', None), getattr(exc, 'detail', None)
                 named = f' ({field}: {detail})' if field and detail else ''
-                text = f'error: {getattr(exc, "reason", None) or exc}{named}'
+                answer = f'error: {getattr(exc, "reason", None) or exc}{named}'
             live = authority.sessions.get(ref.session_id)
             if live is not None and not _abandoned(holder):
-                live.event_stream.publish(ref.session_id, {'task_id': task_id, **extra, 'text': str(text or '')},
-                                          event_type=event_type)
+                fields = answer if isinstance(answer, dict) else {'text': str(answer or '')}
+                live.event_stream.publish(ref.session_id, {'task_id': task_id, **extra, **fields}, event_type=event_type)
         finally:
             ledger.pop(thread, None)
             if loop is not None:
@@ -227,7 +227,7 @@ async def background(connection, ref, params):
     holder = [None]
 
     def body():
-        from tui_gateway.methods_prompt import _final_response_text
+        from tui_gateway.methods_prompt import _background_answer
         from tui_gateway.side_attachments import side_run_message
         with _side_scope(authority, policy, task_id):
             agent = holder[0] = _side_agent(authority, policy, live, task_id)
@@ -237,7 +237,7 @@ async def background(connection, ref, params):
                 # AIAgent.close() is the owner boundary (memory, tool subprocesses, clients).
                 with contextlib.suppress(Exception):
                     agent.close()
-        return _final_response_text(result)
+        return _background_answer(result)
 
     return _spawn(authority, ref, task_id, 'background.complete', body, holder=holder)
 

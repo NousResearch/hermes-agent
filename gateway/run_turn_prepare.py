@@ -17,6 +17,7 @@ from agent.stream_diag import turn_trace_await
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
 from gateway.config import Platform
+from gateway.reaction_notes import pending_reaction_note
 from gateway.run_topics import telegram_dm_io
 from gateway.turn_setup_io import run_store_setup
 from gateway.media_repair import repair_explicit_computer_use_media_paths
@@ -257,15 +258,18 @@ def _channel_override(runner, source):
     ) if cfg else None
 
 
-def _resolve_channel_runtime(runner, source, model, runtime_kwargs, keep_model=False) -> tuple[str, dict]:
-    from gateway.run import _resolve_runtime_agent_kwargs_for_provider
+def _resolve_channel_runtime(runner, source, model, runtime_kwargs, keep_model=False, resolve=None) -> tuple[str, dict]:
+    """The channel override laid over the default route. ``resolve`` looks up the override's provider: a turn
+    resolves its credentials, a bare /model reads its route from config (``configured_route``)."""
+    if resolve is None:
+        from gateway.run import _resolve_runtime_agent_kwargs_for_provider as resolve
 
     ch = _channel_override(runner, source)
     if ch:
         if ch.model and not (keep_model and not ch.provider):  # a fallback entry's model outranks a provider-less one
             model = ch.model
         if ch.provider:
-            runtime_kwargs = _resolve_runtime_agent_kwargs_for_provider(ch.provider, target_model=model or None)
+            runtime_kwargs = resolve(ch.provider, target_model=model or None)
             ch_runtime_model = runtime_kwargs.pop("model", None)
             # Adopt the provider's bundled model only when the override named none.
             if ch_runtime_model and not ch.model:
@@ -1007,6 +1011,10 @@ class GatewayTurnPrepareMixin:
         message_text, persist_user_message, persist_user_timestamp = (
             self._hmwa_apply_message_timestamp(event, message_text)
         )
+
+        if persist_user_display_kind is None and not event.internal:
+            if _reaction_note := await pending_reaction_note(self, session_key, session_entry.session_id):
+                turn_sidecar_notes.append(_reaction_note)
 
         # Stage the notes (one-shot; consumed in run_sync) AFTER the early-out so an aborted turn
         # cannot leak them into the next turn.

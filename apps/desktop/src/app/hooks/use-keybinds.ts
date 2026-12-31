@@ -1,8 +1,11 @@
+import '../chat/composer/held-key'
+
 import { useEffect, useRef } from 'react'
 import { flushSync } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router'
 
 import { closeActiveTab } from '@/app/chat/close-tab'
+import { heldFromOldChats } from '@/app/contrib/hooks/hold-old-chats'
 import { hudTargetSessionId } from '@/app/hud/handoff'
 import { toggleDeveloperToolPanel } from '@/app/redesign/developer-tool-panel'
 import { setTerminalTakeover } from '@/app/right-sidebar/store'
@@ -170,6 +173,10 @@ function keybindYieldsToActiveLayer(event: KeyboardEvent, combo: string): boolea
 }
 
 function handlePreComboKey(event: KeyboardEvent): boolean {
+  if (heldFromOldChats(event)) {
+    return true
+  }
+
   if (switcherActive()) {
     if (event.key === 'Escape') {
       event.preventDefault()

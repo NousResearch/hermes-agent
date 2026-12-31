@@ -78,6 +78,7 @@ export {
   type LivenessForceCloseDecision,
   type LivenessForceCloseInput,
   type LivenessForceCloseReason,
+  type LivenessTarget,
   probeGatewayLiveness
 } from './gateway-liveness-policy'
 export { HERMES_CLOUD_MANAGED, isHermesCloudUrl } from './hermes-cloud'
@@ -97,6 +98,7 @@ export {
   isUndeliveredCorrectionRefusal,
   JSON_RPC_INTERNAL_ERROR,
   JSON_RPC_METHOD_NOT_FOUND,
+  JSON_RPC_REQUEST_ABANDONED,
   jsonRpcErrorFromFrame,
   type JsonRpcErrorPayload,
   jsonRpcErrorReason,

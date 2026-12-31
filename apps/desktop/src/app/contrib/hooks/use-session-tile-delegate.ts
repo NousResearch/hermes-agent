@@ -31,6 +31,7 @@ import {
 } from '@/store/read-only-transcript'
 import { $releasedTranscripts, clearTranscriptReleased } from '@/store/released-transcripts'
 import { knownSessionOwner, ownerLookupSessionRows } from '@/store/session'
+import { noteSnapshotShown } from '@/store/session-catch-up'
 import { assertSessionOwnerResolved } from '@/store/session-owner-resolution'
 import {
   profileScopeForSessionOwner,
@@ -798,7 +799,7 @@ export function useSessionTileDelegate({
                   cols: 96,
                   omit_messages: true,
                   ...(owner ? { profile: typeof owner === 'string' ? owner : owner.profile } : {})
-                }),
+                }).then(noteSnapshotShown),
               { fresh: options?.fresh, requiresMessages: authoritativeSnapshot, scope: owner }
             )
             settleWatermark = resumeFlight.settleWatermark

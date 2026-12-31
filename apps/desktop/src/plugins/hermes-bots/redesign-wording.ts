@@ -1089,8 +1089,11 @@ const ar: BotsWording = {
     waitingForGateway: 'في انتظار الاتصال بالجهاز… (قد تستغرق الأجهزة البعيدة بضع ثوانٍ؛ تُعاد المحاولة تلقائيًا)'
   },
   screen: {
+    attachTimedOut: 'لم تتصل الشاشة في الوقت المتوقع. حاول مرة أخرى أو أعد تحميل هذه النافذة.',
     autoOpenMenu: 'فتح الشاشة عندما يستخدمها الوكيل',
-    autoOpenOnToast: name => `تُفتح شاشة ${name} عندما يبدأ الوكيل باستخدام سطح مكتبه`
+    autoOpenOnToast: name => `تُفتح شاشة ${name} عندما يبدأ الوكيل باستخدام سطح مكتبه`,
+    reconnect: 'إعادة الاتصال',
+    viewerLoadFailed: 'تعذر تحميل عارض الشاشة. أعد تحميل هذه النافذة ثم حاول مرة أخرى.'
   },
   sections: {
     deleted: (name, count) => (count === 0 ? `تم حذف «${name}»` : `تم حذف «${name}» — عدد الوكلاء دون قسم: ${count}`),
@@ -1257,8 +1260,11 @@ const ru: BotsWording = {
       'Ожидание подключения к компьютеру… (удалённые компьютеры могут отвечать несколько секунд; повторная попытка автоматически)'
   },
   screen: {
+    attachTimedOut: 'Экран не подключился вовремя. Повторите попытку или перезагрузите это окно.',
     autoOpenMenu: 'Открывать экран, когда агент его использует',
-    autoOpenOnToast: name => `Экран ${name} открывается, когда агент начинает использовать рабочий стол`
+    autoOpenOnToast: name => `Экран ${name} открывается, когда агент начинает использовать рабочий стол`,
+    reconnect: 'Подключиться снова',
+    viewerLoadFailed: 'Не удалось загрузить просмотр экрана. Перезагрузите это окно и повторите попытку.'
   },
   sections: {
     deleted: (name, count) =>
@@ -1428,8 +1434,11 @@ const fr: BotsWording = {
       'En attente de la connexion à la machine… (les machines distantes peuvent prendre quelques secondes ; nouvelle tentative automatique)'
   },
   screen: {
+    attachTimedOut: 'L’écran ne s’est pas connecté à temps. Réessayez ou rechargez cette fenêtre.',
     autoOpenMenu: 'Ouvrir l’écran lorsque l’agent l’utilise',
-    autoOpenOnToast: name => `L’écran de ${name} s’ouvre lorsque l’agent commence à utiliser son bureau`
+    autoOpenOnToast: name => `L’écran de ${name} s’ouvre lorsque l’agent commence à utiliser son bureau`,
+    reconnect: 'Se reconnecter',
+    viewerLoadFailed: 'Impossible de charger l’affichage de l’écran. Rechargez cette fenêtre, puis réessayez.'
   },
   sections: {
     deleted: (name, count) =>
@@ -1601,8 +1610,11 @@ const de: BotsWording = {
       'Warte auf die Verbindung zum Rechner… (entfernte Rechner können einige Sekunden benötigen; automatischer neuer Versuch)'
   },
   screen: {
+    attachTimedOut: 'Der Bildschirm wurde nicht rechtzeitig verbunden. Versuche es erneut oder lade dieses Fenster neu.',
     autoOpenMenu: 'Bildschirm öffnen, wenn der Agent ihn verwendet',
-    autoOpenOnToast: name => `Der Bildschirm von ${name} öffnet sich, sobald der Agent seinen Desktop verwendet`
+    autoOpenOnToast: name => `Der Bildschirm von ${name} öffnet sich, sobald der Agent seinen Desktop verwendet`,
+    reconnect: 'Neu verbinden',
+    viewerLoadFailed: 'Die Bildschirmanzeige konnte nicht geladen werden. Lade dieses Fenster neu und versuche es erneut.'
   },
   sections: {
     deleted: (name, count) =>
@@ -1769,8 +1781,11 @@ const es: BotsWording = {
       'Esperando la conexión con la máquina… (las máquinas remotas pueden tardar unos segundos; se reintenta automáticamente)'
   },
   screen: {
+    attachTimedOut: 'La pantalla no se conectó a tiempo. Inténtalo de nuevo o recarga esta ventana.',
     autoOpenMenu: 'Abrir la pantalla cuando el agente la use',
-    autoOpenOnToast: name => `La pantalla de ${name} se abre cuando el agente empieza a usar su escritorio`
+    autoOpenOnToast: name => `La pantalla de ${name} se abre cuando el agente empieza a usar su escritorio`,
+    reconnect: 'Reconectar',
+    viewerLoadFailed: 'No se pudo cargar el visor de pantalla. Recarga esta ventana e inténtalo de nuevo.'
   },
   sections: {
     deleted: (name, count) =>

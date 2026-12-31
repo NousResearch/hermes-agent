@@ -188,3 +188,83 @@ test('failed image prompt: a long text never pushes its buttons out of the chat 
     await page.close()
   }
 })
+
+test('project tab: the label is cut only once the folder path has given up its room', async () => {
+  test.setTimeout(180_000)
+
+  const page = await browser.newPage({ viewport: { width: 1280, height: 840 }, reducedMotion: 'reduce' })
+
+  const read = () =>
+    page.locator('.portal-project-tab-trigger').evaluate(tab => {
+      const name = tab.querySelector<HTMLElement>('.portal-project-tab-name')!
+      const path = tab.querySelector<HTMLElement>('.portal-project-tab-path')
+      const text = document.createRange()
+      const edges = tab.getBoundingClientRect()
+      const card = document.querySelector('[data-portal-composer] [data-slot="composer-surface"]')!.getBoundingClientRect()
+
+      text.selectNodeContents(name)
+
+      return {
+        // scrollWidth rounds away a sub-pixel cut; an ellipsis splits the text into two boxes.
+        cut: text.getClientRects().length > 1,
+        iconWidth: tab.querySelector<HTMLElement>('.codicon')!.getBoundingClientRect().width,
+        overhang: Math.max(edges.right - card.right, card.left - edges.left),
+        pathWidth: path?.getBoundingClientRect().width ?? 0
+      }
+    })
+
+  const openIn = (cwd: string) =>
+    page.evaluate(async folder => {
+      const { setNewChatWorkspaceTarget } = await import(/* @vite-ignore */ `${'/src/store'}/session.ts`)
+
+      setNewChatWorkspaceTarget(folder || null)
+    }, cwd)
+
+  try {
+    await page.goto(url)
+
+    const name = page.locator('.portal-project-tab-name')
+
+    await expect(name).toHaveText('Choose a project', { timeout: 120_000 })
+    await page.evaluate(async () => {
+      // A new chat's composer is narrower than a running conversation's.
+      document.querySelector<HTMLElement>('[data-chat-surface]')!.dataset.chatLanding = 'true'
+      await document.fonts.ready
+    })
+
+    for (const width of [1280, 640, 390]) {
+      await page.setViewportSize({ width, height: 840 })
+
+      for (const scale of [0.9, 1, 1.1, 1.25, 1.5, 1.75]) {
+        await page.evaluate(value => {
+          document.documentElement.style.setProperty('zoom', String(value))
+          document.documentElement.style.setProperty('--browser-ui-scale', String(value))
+        }, scale)
+
+        const label = `width ${width}, UI scale ${scale}`
+
+        await openIn('')
+        await expect(name).toHaveText('Choose a project')
+        const empty = await read()
+
+        expect(empty.cut, `${label}: Choose a project`).toBe(false)
+        expect(empty.overhang, `${label}: the empty tab stays on the composer`).toBeLessThanOrEqual(0)
+
+        await openIn('/work/a-really-long-folder-name-for-the-storefront-rewrite-project')
+        await expect(name).toHaveText(/^a-really-long/)
+        const long = await read()
+
+        if (width === 1280 && scale === 1) {
+          expect(long.cut, `${label}: a long name fits`).toBe(false)
+          expect(long.pathWidth, `${label}: its path shows too`).toBeGreaterThan(1)
+        }
+
+        expect(long.cut && long.pathWidth > 1, `${label}: the path gives way before the name`).toBe(false)
+        expect(long.iconWidth, `${label}: the folder icon keeps its size`).toBeCloseTo(empty.iconWidth, 0)
+        expect(long.overhang, `${label}: the tab stays on the composer`).toBeLessThanOrEqual(0)
+      }
+    }
+  } finally {
+    await page.close()
+  }
+})

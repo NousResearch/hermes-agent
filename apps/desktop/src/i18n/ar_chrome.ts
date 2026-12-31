@@ -112,6 +112,7 @@ export const arChrome = {
       'view.closeTab': 'إغلاق علامة التبويب',
       'view.reopenTab': 'إعادة فتح علامة التبويب المغلقة',
       'view.selectionToComposer': 'إرسال التحديد إلى المحرّر',
+      'view.editPreview': 'تحرير الملف في المعاينة',
       'view.terminalCopy': 'نسخ تحديد الطرفية',
       'view.terminalPaste': 'لصق في الطرفية',
       'view.flipPanes': 'تبديل جانبي الشريط الجانبي',
@@ -523,7 +524,14 @@ export const arChrome = {
       perProfile: 'حسب الملف الشخصي',
       perProfileDescription: 'يُضبط وضع الموافقة لكل ملف شخصي على حدة. افتح بوتًا أو ملفًا شخصيًا لتغيير وضعه.',
       unread: 'غير معروف',
-      unreadDescription: 'هذا الوكيل غير متصل الآن، لذا لا يمكن قراءة وضع الموافقة الخاص به بعد.'
+      unreadDescription: 'هذا الوكيل غير متصل الآن، لذا لا يمكن قراءة وضع الموافقة الخاص به بعد.',
+      managedDescription: 'حدّده المسؤول أو مدير الحزم الذي ثبّت Hermes، لذا لا يمكن تغييره هنا.',
+      notSaved: 'تعذّر حفظ الوضع الجديد في إعدادات هذا الوكيل.',
+      yoloDescription:
+        'وضع YOLO مفعّل لهذه المحادثة، لذا تعمل دون طلبات موافقة. اكتب /yolo في المحادثة لإيقافه. الوضع أدناه يخص محادثات هذا الوكيل الأخرى.',
+      unchangedTitle: 'لم يتغير وضع الموافقة',
+      unchangedMessage: mode => `يبقى وضع الموافقة على ${mode}؛ لم يدخل التغيير المطلوب حيّز التنفيذ.`,
+      updateFailed: mode => `يبقى وضع الموافقة على ${mode}`
     },
     statusbar: {
       unknown: 'غير معروف',

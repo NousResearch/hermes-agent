@@ -20,7 +20,7 @@ from approval import preapproved
 from agent.compaction.modes.prepared import hand_over
 from agent.redact_phone_policy import redact_for_chat_egress
 from agent.session_activity import compaction_persists_session_activity
-from agent.turn_context import extract_api_content_sidecar
+from session_rules.api_content import extract_api_content_sidecar
 from gateway.config import Platform
 from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType

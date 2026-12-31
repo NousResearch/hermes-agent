@@ -79,6 +79,7 @@ function hostAction(
     get defaults() {
       return inChromiumAppWindow() ? native : tab
     },
+    everyDefault: [...native, ...tab],
     // Alt+letter has no Cmd/Ctrl, so it needs the editable-target opt-in to
     // fire from the composer the way the native ⌘/Ctrl chord does. Fixed, not
     // keyed on the window kind: a user's Alt rebind outlives a move into an
@@ -107,6 +108,8 @@ export interface KeybindActionMeta {
   category: KeybindCategory
   /** Default combos. Empty = shipped unbound (user can assign one). */
   defaults: readonly string[]
+  /** Its defaults in every kind of browser window, when `defaults` follows the window. */
+  everyDefault?: readonly string[]
   /** Display label for CONTRIBUTED actions (built-ins use i18n). */
   label?: string
   /**
@@ -119,8 +122,10 @@ export interface KeybindActionMeta {
    *  editable target (the composer) has focus, beyond the global combo-safety
    *  policy in `actionAllowedInInput`. Bare/shift-only rebinds never qualify,
    *  so a text key stays typing-safe (#71627). `never`: no combo fires while an
-   *  editable target has focus, not even a primary-modifier chord. */
-  editableTargetPolicy?: 'modified' | 'never'
+   *  editable target has focus, not even a primary-modifier chord. `composer`: like
+   *  `modified`, but only in a chat's message box; a terminal, a search field or the
+   *  editor of an earlier message keeps its own Alt chords (Alt+D erases a word). */
+  editableTargetPolicy?: 'composer' | 'modified' | 'never'
 }
 
 // Positional switch slots for *named* profiles: ⌘1…⌘9 for profiles 1-9, then
@@ -149,6 +154,7 @@ function browserTabUnboundAction(
     get defaults() {
       return yieldsToBrowserTab && !inChromiumAppWindow() ? [] : native
     },
+    everyDefault: native,
     ...(options.passthrough ? { passthrough: true as const } : {})
   }
 }
@@ -180,6 +186,13 @@ export const SESSION_SLOT_COUNT = 9
 const SESSION_SLOT_ACTIONS: KeybindActionMeta[] = Array.from({ length: SESSION_SLOT_COUNT }, (_, i) =>
   browserTabUnboundAction(`session.slot.${i + 1}`, 'session', [`ctrl+${i + 1}`], { macBrowserTabKeepsNative: true })
 )
+
+// An Alt chord the user gives one of these runs from the message box too. Not on macOS: Option+letter
+// types a character there (⌥⇧A is Å), so with the cursor in text it stays text; ⌘ and ⌃ chords
+// always run.
+const altChordWhileTyping: Pick<KeybindActionMeta, 'editableTargetPolicy'> = isMacPlatform()
+  ? {}
+  : { editableTargetPolicy: 'composer' }
 
 export const KEYBIND_ACTIONS: readonly KeybindActionMeta[] = [
   // ── Composer ─────────────────────────────────────────────────────────────
@@ -236,14 +249,15 @@ export const KEYBIND_ACTIONS: readonly KeybindActionMeta[] = [
   hostAction('session.prev', 'session', ['ctrl+shift+tab', 'ctrl+pageup'], { mac: 'mod+ctrl+[', other: 'alt+[' }),
   ...SESSION_SLOT_ACTIONS,
   { id: 'session.focusSearch', category: 'session', defaults: ['mod+shift+f'] },
-  { id: 'session.togglePin', category: 'session', defaults: [] },
+  { id: 'session.togglePin', category: 'session', defaults: [], ...altChordWhileTyping },
   { id: 'conversation.scrollPageUp', category: 'session', defaults: ['pageup'] },
   { id: 'conversation.scrollPageDown', category: 'session', defaults: ['pagedown'] },
   // Archive the active session. Ships unbound (like `session.togglePin`) so an
   // irreversible-feeling, mouse-only action doesn't silently claim a chord for
   // every user — surfaced in the panel for opt-in binding (the issue suggests
-  // ⌘⇧⌫ / Ctrl+Shift+⌫).
-  { id: 'session.archive', category: 'session', defaults: [] },
+  // ⌘⇧⌫ / Ctrl+Shift+⌫). Like the pin, an assigned Alt chord must also fire
+  // from the composer, which usually has focus.
+  { id: 'session.archive', category: 'session', defaults: [], ...altChordWhileTyping },
   // ⌘Z / Ctrl+Z — undo the last archive, matching Mail and Finder. Never fires
   // from an editable target, so the input keeps its own text undo. Ships bound
   // (unlike `session.archive`) because undo is the safety net, not the action.
@@ -338,6 +352,9 @@ export const KEYBIND_ACTIONS: readonly KeybindActionMeta[] = [
   // and a user who prefers a dedicated chord can bind one.
   { id: 'view.findNext', category: 'view', defaults: [] },
   { id: 'view.findPrevious', category: 'view', defaults: [] },
+  // ⌘E — "e" for edit: opens the editor on the file preview on screen. `passthrough` and `never`:
+  // Ctrl+E is end-of-line in a terminal, and the key belongs to any text field that has focus.
+  { id: 'view.editPreview', category: 'view', defaults: ['mod+e'], editableTargetPolicy: 'never', passthrough: true },
   { id: 'appearance.toggleMode', category: 'view', defaults: ['shift+x'] },
   { id: 'keybinds.openPanel', category: 'view', defaults: ['mod+/'] }
 ]
@@ -489,8 +506,10 @@ function comboHasNonShiftModifier(combo: string): boolean {
  *  `editableTargetPolicy` gate that `actionAllowedInInput` consults. Only a
  *  combo with a real modifier qualifies — a bare or shift-only rebind stays
  *  with the input so it can never hijack typing. */
-export function keybindActionAllowedInEditableTarget(id: string, combo: string): boolean {
-  return keybindAction(id)?.editableTargetPolicy === 'modified' && comboHasNonShiftModifier(combo)
+export function keybindActionAllowedInEditableTarget(id: string, combo: string, inMessageBox = false): boolean {
+  const policy = keybindAction(id)?.editableTargetPolicy
+
+  return (policy === 'modified' || (policy === 'composer' && inMessageBox)) && comboHasNonShiftModifier(combo)
 }
 
 /** True when the action never fires while an editable target has focus. */

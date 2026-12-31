@@ -16,6 +16,7 @@ import pytest
 
 from agent.memory_context import build_memory_context_block, compose_user_api_content, stamp_recall_origin
 from agent.memory_manager import MemoryManager
+from agent.quoted_memory_block import relabel_imitated_memory_block
 from tests.agent.test_memory_recall_effective_request import CHECKPOINT, _Codex, _user_blocks
 
 A, B = "- channel 36", "- firmware 2.1"
@@ -70,12 +71,12 @@ def test_a_retry_after_the_merge_sends_the_same_bytes():
 def test_the_users_text_and_the_plugin_context_keep_their_bytes():
     ask = "Is this old note right?\n" + build_memory_context_block(A) + "\nshort ask"  # a matching quote keeps dedup
     turn, first = _midturn_checkpoint(ask, plugin=PLUGIN)
-    assert _user_blocks(first)[-1] == [A, B]  # the user's quoted A, then the injected B
+    assert _user_blocks(first)[-1] == [B]  # the injected B; the user's A goes out marked as quoted
     turn.responses_input()
     stamp = _row(turn)["api_content"]
     assert stamp == compose_user_api_content(ask, RECALL, PLUGIN)
-    # the ask and the plugin context verbatim and contiguous, Hermes' block last (the newest fence)
-    assert stamp == ask + "\n\n" + PLUGIN + "\n\n" + build_memory_context_block(RECALL)
+    # the ask as first sent and the plugin context verbatim, contiguous, Hermes' block last (the newest fence)
+    assert stamp == relabel_imitated_memory_block(ask) + "\n\n" + PLUGIN + "\n\n" + build_memory_context_block(RECALL)
 
 
 def test_a_stamp_with_only_plugin_context_keeps_the_block_at_the_budget():

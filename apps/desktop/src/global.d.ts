@@ -588,6 +588,12 @@ declare global {
       ) => Promise<void>
       /** "Open anyway": trust the certificate this guest's page just failed on, until the app quits. */
       acceptPreviewCertificate?: (webContentsId: number) => Promise<boolean>
+      /** Run the page reader in one embedded frame of this window's preview guest. */
+      readPreviewGuestFrame?: (
+        webContentsId: number,
+        steps: { at: number; of: number }[],
+        code: string
+      ) => Promise<null | { parts: unknown; site: string }>
       openExternal: (url: string) => Promise<void>
       onExternalOpenFailed?: (callback: (payload: ExternalOpenFailedPayload) => void) => () => void
       /** The free tier's browser challenge (electron/challenge-window.ts): load

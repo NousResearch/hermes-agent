@@ -10,6 +10,7 @@ import subprocess
 import sys
 from typing import List, Tuple
 from hermes_cli.stderr_timestamp import stamp_line, timestamp
+from tools.mcp.credential_values import publish_server_credentials
 from tools.mcp.models import _env_ref_name, _prepend_path
 import json
 import logging
@@ -49,6 +50,7 @@ from tools.mcp.runtime import (
     _leader_start_time,
 )
 from hermes_cli.process_identity import own_process_groups, register_child, release_process_groups
+from tools.mcp.config_values import config_text, configured_headers
 from tools.mcp.models import _resolve_tool_timeout, get_runtime_store
 
 logger = logging.getLogger("tools.mcp.client")
@@ -202,7 +204,7 @@ def _live_endpoint(server_name: str) -> Optional[tuple[str, dict]]:
 
 def _http_endpoint(server_name: str, config: dict) -> tuple[str, dict]:
     """URL + configured headers, overlaid by a ``server_json`` live endpoint's URL and bearer."""
-    url, headers = config["url"], dict(config.get("headers") or {})
+    url, headers = config["url"], configured_headers(config)
     live = _live_endpoint(server_name)
     if live is not None:
         url, live_headers = live
@@ -226,12 +228,16 @@ def _connect_inputs(server_name: str, config: dict) -> tuple[list, set]:
     ``[command, env, cwd]``; HTTP ``[url, headers]`` after the live endpoint and the identity
     header. The owner hashes this very list and an adopter recomputes it, so both digests are
     built from one code path. Also returns the configured header names (HTTP only), captured
-    before the identity header is merged in, for the strict-redirect boundary."""
+    before the identity header is merged in, for the strict-redirect boundary. The credentials in
+    it are masked by exact value from here on."""
     if "url" in config:
         url, headers = _http_endpoint(server_name, config)
+        publish_server_credentials(server_name, headers, url)
         configured_header_names = {key.lower() for key in headers}
         return [url, _apply_identity_header(server_name, config, headers)], configured_header_names
-    return list(_stdio_launch(config)), set()
+    command, env, cwd = _stdio_launch(config)
+    publish_server_credentials(server_name, {name: env.get(name) for name in config.get("env") or {}})
+    return [command, env, cwd], set()
 
 
 def _track_spawned_children(server_name: str, new_pids: set[int]) -> None:
@@ -865,6 +871,14 @@ class _StderrTee:
         self._reader.join(timeout)
         return self._tail.decode("utf-8", errors="replace")
 
+    def tail(self) -> str:
+        """What to quote of the output so far (raw): a line cut by the size limit is left out, since a secret
+        cut in half is no longer recognised."""
+        text = bytes(self._tail).decode("utf-8", errors="replace")
+        if len(self._tail) < self._TAIL_BYTES:
+            return text
+        return text.partition("\n")[2] or "(one very long line, see logs/mcp-stderr.log)"
+
 
 def _write_stderr_log_header(server_name: str) -> None:
     """Session marker so operators can find each server's output in the shared log; it leads with the
@@ -990,7 +1004,7 @@ def _build_safe_env(user_env: Optional[dict]) -> dict:
         # (PATH, HOME, TERM, ...) at spawn anyway, so popping here would not unset it.
         for key, value in user_env.items():
             if not getattr(value, "unset_ref", False):
-                env[key] = value
+                env[key] = "" if value is None else config_text(value)
     from agent.delegation_context import delegated_child_subprocess_env
     return delegated_child_subprocess_env(env)
 

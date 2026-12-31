@@ -29,6 +29,7 @@ from agent.compaction.modes.native import is_native_compaction_rejection, native
 from agent.retry_utils import is_zai_coding_overload_error, zai_coding_overload_retry_ceiling
 from agent.error_classifier import CONTEXT_PRESSURE_REASONS, FailoverReason, _extract_status_code, classify_api_error
 from agent.error_surface import auth_kind
+from agent.post_fallback_transition import FallbackResume, PostFallbackTransition, activate_fallback_transition
 from agent.message_sanitization import (
     _looks_like_corrupt_image_rejection, _looks_like_image_content_rejection, _messages_carry_images,
     _sanitize_messages_non_ascii, _sanitize_messages_surrogates, _sanitize_structure_non_ascii,
@@ -883,6 +884,20 @@ def _with_delivered_partial(final_response: str, error_summary: str, delivered: 
     if not _delivered or _delivered == (error_summary or "").strip():
         return final_response, False
     return f"{_delivered}\n\n{final_response}", True
+
+
+def record_answer_text(agent: Any, result: dict[str, Any], written: str) -> dict[str, Any]:
+    """Keep what the model wrote before the provider failed as ``answer_text``, apart from the failure
+    copy in ``final_response``: a public PR comment posts the one and never the other. ``written`` is the
+    text already kept; an attempt that died unseen adds its own. A refused turn is erased, so it keeps none."""
+    from agent.conversation_loop import _join_truncated_parts
+    agent._retire_unshown_answer()
+    dropped = agent._dropped_answer_text()
+    written = _join_truncated_parts([(part, True) for part in (written, dropped) if part and isinstance(part, str)]).strip()
+    if (written and written != str(result.get("error") or "").strip()
+            and result.get("failure_reason") != FailoverReason.content_policy_blocked.value):
+        result["answer_text"] = written
+    return result
 
 
 def limit_reset_epoch(agent: Any, api_error: Exception) -> Optional[float]:
@@ -1748,7 +1763,7 @@ def activate_codex_app_server_fallback(agent: Any, result: dict[str, Any]) -> bo
         _eager_fallback_status(classified, classified.reason == FailoverReason.upstream_rate_limit, False))
     from agent.fallback_notice import record_fallback_trigger
     record_fallback_trigger(agent, classified.reason, str(error))
-    if not agent._try_activate_fallback(reason=classified.reason):
+    if activate_fallback_transition(agent, FallbackResume.RERUN_TURN, reason=classified.reason) is None:
         return False
     # The status above is dropped once the fallback answers: log the trigger (#152101).
     logger.warning("%sCodex app-server turn failed (%s: %s) — switched to fallback",
@@ -1811,7 +1826,6 @@ def route_classified_error(
     chain once; genuine Nous 429 → cross-session breaker + re-enter the loop exactly once."""
     from agent.compaction.transcript_anchors import conversation_history_after_compression
     from agent.compaction.turn.admission import decision_session
-    from agent.conversation_loop import _arm_fallback_restart
     from agent.model_metadata import estimate_request_tokens_rough
 
     _provider_overflow_recovery_pending = False
@@ -1831,11 +1845,9 @@ def route_classified_error(
             is_zai_coding_overload=_is_zai_coding_overload,
         )
 
-    def _fallback_break() -> ClassifiedErrorVerdict:
+    def _fallback_break(switched: PostFallbackTransition) -> ClassifiedErrorVerdict:
         nonlocal retry_count, compression_attempts
-        _arm_fallback_restart(agent, _retry)
-        retry_count = 0
-        compression_attempts = 0
+        retry_count, compression_attempts = switched.restart_counters
         return _verdict("break")
 
     # ``compression.enabled: false`` forbids every automatic trigger, incl. these
@@ -1948,8 +1960,10 @@ def route_classified_error(
             if reset_at is None and _err_ctx.get("usage_window"):
                 # Bench the refused model until the plan resets, not just the default cooldown.
                 reset_at = _usage_window_reset_context(agent).get("reset_at")
-            if agent._try_activate_fallback(reason=classified.reason, reset_at=reset_at):
-                return _fallback_break()
+            if (_switched := activate_fallback_transition(
+                    agent, FallbackResume.RESTART_ATTEMPT, retry=_retry,
+                    reason=classified.reason, reset_at=reset_at)) is not None:
+                return _fallback_break(_switched)
 
     # A 401/403 surviving credential refresh means a broken credential or endpoint:
     # escalate to the fallback chain once; False -> terminal handling. A verdict that opts out
@@ -1965,8 +1979,9 @@ def route_classified_error(
             "🔐 Authentication failed and could not be refreshed — "
             "switching to fallback provider..."
         )
-        if agent._try_activate_fallback(reason=classified.reason):
-            return _fallback_break()
+        if (_switched := activate_fallback_transition(
+                agent, FallbackResume.RESTART_ATTEMPT, retry=_retry, reason=classified.reason)) is not None:
+            return _fallback_break(_switched)
 
     # Nous Portal: a genuine account-level 429 is recorded to a shared file so ALL
     # sessions back off; is_genuine_nous_rate_limit excludes upstream 429s.

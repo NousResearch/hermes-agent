@@ -4,6 +4,9 @@ import type { BundledLocale } from '@/i18n/types'
 
 interface AgentDirectoryCopy {
   addSection: string
+  /** The card's button; `chatWith` is what a screen reader hears, starting with the same word. */
+  chat: string
+  chatWith: (agent: string) => string
   createAgent: string
   importAgent: string
   sectionDialog: {
@@ -17,18 +20,21 @@ interface AgentDirectoryCopy {
 const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
   en: {
     addSection: 'Add section',
+    chat: 'Chat',
+    chatWith: agent => `Chat with ${agent}`,
     importAgent: 'Import agent from file…',
     createAgent: 'Create agent',
     sectionDialog: {
       title: 'Add section',
       name: 'Section name',
       create: 'Create section',
-      helper:
-        "Organize agents under a heading, like Clients. After you create it, use an agent's menu to move it here."
+      helper: "Organize agents under a heading, like Clients. After you create it, use an agent's menu to move it here."
     }
   },
   fr: {
     addSection: 'Ajouter une section',
+    chat: 'Discuter',
+    chatWith: agent => `Discuter avec ${agent}`,
     importAgent: 'Importer un agent depuis un fichier…',
     createAgent: 'Créer un agent',
     sectionDialog: {
@@ -41,6 +47,8 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
   },
   de: {
     addSection: 'Abschnitt hinzufügen',
+    chat: 'Chatten',
+    chatWith: agent => `Chatten mit ${agent}`,
     importAgent: 'Agent aus Datei importieren…',
     createAgent: 'Agent erstellen',
     sectionDialog: {
@@ -53,6 +61,8 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
   },
   es: {
     addSection: 'Añadir sección',
+    chat: 'Chatear',
+    chatWith: agent => `Chatear con ${agent}`,
     importAgent: 'Importar agente desde archivo…',
     createAgent: 'Crear agente',
     sectionDialog: {
@@ -65,6 +75,8 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
   },
   ja: {
     addSection: 'セクションを追加',
+    chat: 'チャット',
+    chatWith: agent => `チャット: ${agent}`,
     importAgent: 'ファイルからエージェントを読み込む…',
     createAgent: 'エージェントを作成',
     sectionDialog: {
@@ -77,6 +89,8 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
   },
   zh: {
     addSection: '添加分区',
+    chat: '聊天',
+    chatWith: agent => `聊天：${agent}`,
     importAgent: '从文件导入智能体…',
     createAgent: '创建智能体',
     sectionDialog: {
@@ -88,6 +102,8 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
   },
   'zh-hant': {
     addSection: '新增分區',
+    chat: '聊天',
+    chatWith: agent => `聊天：${agent}`,
     importAgent: '從檔案匯入智慧體…',
     createAgent: '建立智慧體',
     sectionDialog: {
@@ -99,6 +115,8 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
   },
   ru: {
     addSection: 'Добавить раздел',
+    chat: 'Чат',
+    chatWith: agent => `Чат с агентом ${agent}`,
     importAgent: 'Импортировать агента из файла…',
     createAgent: 'Создать агента',
     sectionDialog: {
@@ -111,6 +129,8 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
   },
   ar: {
     addSection: 'إضافة قسم',
+    chat: 'دردشة',
+    chatWith: agent => `دردشة مع ${agent}`,
     importAgent: 'استيراد وكيل من ملف…',
     createAgent: 'إنشاء وكيل',
     sectionDialog: {

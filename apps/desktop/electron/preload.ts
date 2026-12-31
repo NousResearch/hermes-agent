@@ -576,6 +576,8 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   answerPreviewSignIn: (webContentsId, id, credentials) =>
     ipcRenderer.invoke('hermes:preview-sign-in:answer', webContentsId, id, credentials),
   acceptPreviewCertificate: webContentsId => ipcRenderer.invoke('hermes:preview-certificate:accept', webContentsId),
+  readPreviewGuestFrame: (webContentsId, steps, code) =>
+    ipcRenderer.invoke('hermes:preview-guest-frame:read', webContentsId, steps, code),
   syncPreviewSignins: request => ipcRenderer.invoke('hermes:preview-signins:sync', request),
   migratePreviewSigninsForProfile: (request: { oldProfile: string; newProfile: string }) =>
     ipcRenderer.invoke('hermes:preview-signins:profile-renamed', request),

@@ -544,6 +544,15 @@ describe('preprocessMarkdown', () => {
     expect(preprocessMarkdown('$$____$$')).toBe('$$____$$')
   })
 
+  it('keeps the closing dollar of underline-bold math', () => {
+    // The `__` after the closing `$` ends the bold span; the `$` closes the
+    // formula, so it is not a blank amount.
+    expect(preprocessMarkdown('__$x$__')).toBe('__$x$__')
+    expect(preprocessMarkdown('__$5$__')).toBe('__$5$__')
+    // A later `$…$` must not turn the first closing dollar into a currency.
+    expect(preprocessMarkdown('__$5$__ = __$7$__')).toBe('__$5$__ = __$7$__')
+  })
+
   // Prices and shell variables stay text and real math stays math, read from
   // the parsed tree (preprocess + the chat's math parser).
   it.each<[string, string[]]>([
@@ -567,6 +576,10 @@ describe('preprocessMarkdown', () => {
     ['$x_1$', ['x_1']],
     ['$5 + x$', ['5 + x']],
     ['$_a$', ['_a']],
+    ['__$x$__', ['x']],
+    ['__$5$__', ['5']],
+    ['__$5$__ = __$7$__', ['5', '7']],
+    ['**$x$**', ['x']],
     ['$HOME and $PATH', []],
     ['between 5$ and 10$ each', []],
     ['Price is $5 per seat, or $ 4 per seat billed yearly', []],

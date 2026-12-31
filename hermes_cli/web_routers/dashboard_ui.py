@@ -12,7 +12,7 @@ from typing import Callable, Optional
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 
-from hermes_cli.config_backend import CONFIG_MUTATION_LOCK, config_mutation_lock
+from hermes_cli.config_backend import config_mutation_lock
 from hermes_cli.web_deps import late
 from hermes_cli.config import cfg_get
 from hermes_cli.web_routers._common import config_scoped_to_thread, config_write_allowed_or_409
@@ -354,7 +354,7 @@ async def put_plugin_providers(request: Request, body: _PluginProvidersPutBody,
         # whatever home the scope names. Unlike plugin INSTALLATION (host venv, pinned to the
         # serving profile), these two keys are per-profile settings — `memory.provider` is the
         # same key PUT /api/memory/provider scopes — so they follow ``?profile=``.
-        with _config_profile_scope(profile), CONFIG_MUTATION_LOCK:
+        with _config_profile_scope(profile), config_mutation_lock():
             config_write_allowed_or_409("save plugin provider settings")
             if body.memory_provider is not None:
                 memory_provider = _normalize_memory_provider_name(body.memory_provider)

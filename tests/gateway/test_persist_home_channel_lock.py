@@ -9,8 +9,9 @@ platform's ``platforms.<name>.home_channel``::
     T1 set telegram.home_channel T2 set discord.home_channel
     T1 save (telegram)          T2 save (discord)   <- T1's write erased
 
-The span now holds ``config_backend.CONFIG_MUTATION_LOCK`` — the same lock every dashboard config
-writer takes — so the two writers serialize instead of clobbering.
+The span now holds ``config_backend.config_mutation_lock()`` — the same lock every dashboard config
+writer takes, and (through the config file's advisory lock) writers in other processes too — so the
+two writers serialize instead of clobbering.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import threading
 from pathlib import Path
 
 import hermes_yaml as yaml
+from tests.waiting import wait_until
 
 
 def _race_second_sethome_into_first_writers_save(monkeypatch, first, second, timeout: float = 1.5):
@@ -50,12 +52,22 @@ def _race_second_sethome_into_first_writers_save(monkeypatch, first, second, tim
     monkeypatch.setattr(cfg_mod, "save_config", gated_save)
     monkeypatch.setattr(cfg_mod, "load_config", spied_load)
 
-    threads = [threading.Thread(target=first), threading.Thread(target=second)]
+    failures: list[BaseException] = []
+
+    def _run(writer):
+        try:
+            writer()
+        except BaseException as exc:  # surfaced below, never swallowed by a thread
+            failures.append(exc)
+
+    threads = [threading.Thread(target=_run, args=(first,)), threading.Thread(target=_run, args=(second,))]
     threads[0].start()
     assert first_at_save.wait(30), "first writer never reached save_config"
     threads[1].start()
-    for t in threads:
-        t.join(timeout=60)
+    for thread in threads:
+        thread.join(timeout=30)
+    assert not [t for t in threads if t.is_alive()], "a set-home writer is still blocked"
+    assert not failures, failures
 
 
 def _on_disk() -> dict:
@@ -88,8 +100,10 @@ def test_concurrent_sethome_for_two_platforms_keeps_both_home_channels(monkeypat
 
 
 _CHILD_DASHBOARD_SAVE = """
-import os, sys, time
+import os, sys
 from pathlib import Path
+
+from tests.waiting import wait_until
 
 ready, go = Path(os.environ["RACE_CHILD_READY"]), Path(os.environ["RACE_CHILD_GO"])
 import hermes_cli.config as cfg_mod
@@ -97,14 +111,17 @@ real_save = cfg_mod.save_config
 
 def gated_save(config, *args, **kwargs):
     ready.write_text("1", encoding="utf-8")
-    deadline = time.monotonic() + 2
-    while not go.exists() and time.monotonic() < deadline:
-        time.sleep(0.01)
+    try:
+        wait_until(go.exists, timeout=2, what="the parent sethome to finish")
+    except AssertionError:
+        # The parent waits on this process's file lock: save first and let it load the result.
+        pass
     return real_save(config, *args, **kwargs)
 
 cfg_mod.save_config = gated_save
 from starlette.testclient import TestClient
 from hermes_cli import web_server
+
 client = TestClient(web_server.app)
 client.headers[web_server._SESSION_HEADER_NAME] = web_server._SESSION_TOKEN
 resp = client.put("/api/config", json={"config": {"display": {"personality": "canary"}}})
@@ -113,17 +130,12 @@ sys.exit(0 if resp.status_code == 200 else 1)
 
 
 def _wait_for_child_ready(child, ready, timeout: float = 60.0) -> None:
-    import time
-
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if ready.exists():
-            return
-        if child.poll() is not None:
-            out, err = child.communicate()
-            raise AssertionError(f"dashboard child exited before its save: {child.returncode}\n{out}\n{err}")
-        time.sleep(0.01)
-    raise AssertionError("dashboard child never reached its save")
+    wait_until(lambda: ready.exists() or child.poll() is not None, timeout=timeout,
+               what="the dashboard child to reach its save")
+    if ready.exists():
+        return
+    out, err = child.communicate()
+    raise AssertionError(f"dashboard child exited before its save: {child.returncode}\n{out}\n{err}")
 
 
 def test_sethome_survives_another_process_dashboard_save(tmp_path):

@@ -488,8 +488,9 @@ def _krea_image_default(config: dict[str, object], account_info) -> Optional[str
     return MANAGED_IMAGE_DEFAULT_KREA_MODEL
 
 
-def apply_nous_managed_defaults(config: dict[str, object], *, enabled_toolsets: Optional[Iterable[str]] = None, force_fresh: bool = False) -> set[str]:
-    features = get_nous_subscription_features(config, force_fresh=force_fresh)
+def apply_nous_managed_defaults(config: dict[str, object], *, enabled_toolsets: Optional[Iterable[str]] = None,
+                               force_fresh: bool = False, features: Optional[NousSubscriptionFeatures] = None) -> set[str]:
+    features = features or get_nous_subscription_features(config, force_fresh=force_fresh)
     account_info = features.account_info
     if not (account_info and account_info.logged_in and account_info.tool_gateway_entitled and features.provider_is_nous):
         return set()

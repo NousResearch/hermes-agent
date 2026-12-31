@@ -410,9 +410,11 @@ class FileBackend:
 
 
 _FILE_BACKEND = FileBackend()
-# Held across a config.yaml load -> mutate -> save span by writers on worker threads. ``config._CONFIG_LOCK``
-# covers each call only, and every on-loop reader takes it, so holding THAT across a span would stall
-# the event loop. Re-entrant because nested writers take it again.
+# Held across a config.yaml load -> mutate -> save span by writers on worker threads (through
+# ``config_mutation_lock`` below). Anything that may load a plugin or call the network (plugin aux
+# tasks, switch_model probes, Portal entitlement) resolves its inputs BEFORE taking it: a plugin's
+# config read runs on another thread and would wait on ``config._CONFIG_LOCK``. Re-entrant because
+# nested writers take it again.
 CONFIG_MUTATION_LOCK = threading.RLock()
 
 

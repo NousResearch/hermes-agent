@@ -20,8 +20,7 @@ from hermes_cli.web_routers.save_gate import SAVE_GATE
 from agent.secret_scope import refresh_installed_secret_scope
 from hermes_constants import get_hermes_home
 from hermes_cli.config_backend import (
-    CONFIG_MUTATION_LOCK, ConfigBackendUnavailable, ConfigLockedError, config_mutation_lock,
-    refusing_locked_omissions,
+    ConfigBackendUnavailable, ConfigLockedError, config_mutation_lock, refusing_locked_omissions,
 )
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_config import (
@@ -830,7 +829,12 @@ def _apply_context_pin(cfg: dict[str, Any], endpoint_id: str, model: str, base_u
         model_cfg.pop("context_length", None)
 
 
-def _write_custom_endpoint(cfg: dict[str, Any], body: CustomEndpointUpdate) -> tuple[str, dict[str, Any]]:
+def _write_custom_endpoint(cfg: dict[str, Any], body: CustomEndpointUpdate,
+                           *, default_result: Any = None) -> tuple[str, dict[str, Any], Any]:
+    """Apply *body* to *cfg* in memory (plus the endpoint's ``.env`` key) and return
+    ``(endpoint_id, entry, default_selection)``. ``default_result``: a
+    ``_validated_main_model_selection`` computed before the lock, so the locked pass never
+    calls the endpoint again."""
     name = (body.name or "").strip()
     base_url = (body.base_url or "").strip().rstrip("/")
     model = (body.model or "").strip()
@@ -964,16 +968,18 @@ def _write_custom_endpoint(cfg: dict[str, Any], body: CustomEndpointUpdate) -> t
     providers[endpoint_id] = entry
     cfg["providers"] = providers
 
+    default_selection = None
     if body.make_default:
         from hermes_cli.model_assignment import apply_main_model_assignment, drop_model_key
-        result = _validated_main_model_selection(cfg, endpoint_id, model, base_url, saving_endpoint=True)
-        cfg["model"] = apply_main_model_assignment(cfg.get("model", {}), result)
+        default_selection = default_result or _validated_main_model_selection(
+            cfg, endpoint_id, model, base_url, saving_endpoint=True)
+        cfg["model"] = apply_main_model_assignment(cfg.get("model", {}), default_selection)
         if entry.get("key_env") and isinstance(cfg["model"], dict):
             cfg["model"]["key_env"] = entry["key_env"]
             drop_model_key(cfg["model"], "api_key")
     _apply_context_pin(cfg, endpoint_id, model, base_url, body)
 
-    return endpoint_id, entry
+    return endpoint_id, entry, default_selection
 
 
 # Sections a custom-endpoint default assignment writes together: the route and its provider entry.
@@ -997,23 +1003,28 @@ def list_custom_endpoints(profile: Optional[str] = None):
 def upsert_custom_endpoint(body: CustomEndpointUpdate, profile: Optional[str] = None):
     """Create or update a v12+ ``providers`` custom endpoint entry."""
     with http_failure("POST /api/providers/custom-endpoints failed", 500, detail="Failed to save custom endpoint"):
-        # Sync-def endpoints run on worker threads: the load→mutate→save span holds
-        # config_mutation_lock so a concurrent config save (this or another process)
-        # cannot drop this write (or vice versa).
-        with _config_profile_scope(profile), config_mutation_lock():
+        # Sync-def endpoints run on worker threads. The load→mutate→save span holds
+        # config_mutation_lock so a concurrent config save (this or another process) cannot
+        # drop this write. Making the endpoint default validates its model through
+        # switch_model (which may call the endpoint), so that pass runs BEFORE the lock on a
+        # snapshot; the locked pass re-applies the row and reuses that validated selection.
+        with _config_profile_scope(profile):
             config_write_allowed_or_409("save custom endpoint")
-            cfg = load_config()
-            providers = cfg.get("providers")
-            created = _resolve_custom_endpoint_entry(
-                providers if isinstance(providers, dict) else {}, body.id or body.name)[1] is None
-            endpoint_id, _entry = _write_custom_endpoint(cfg, body)
-            # make_default: the model route and the provider definition it names are one change,
-            # so a lock on either refuses both (never a model.provider naming an omitted entry).
-            with refusing_locked_omissions(*_ROUTE_SECTIONS) if body.make_default else contextlib.nullcontext():
-                save_config(cfg)
-            response = _custom_endpoint_response(cfg)
-            from hermes_constants import get_hermes_home
-            home = get_hermes_home()
+            preview = load_config()
+            _preview_id, _preview_entry, default_selection = _write_custom_endpoint(preview, body)
+            with config_mutation_lock():
+                cfg = load_config()
+                providers = cfg.get("providers")
+                created = _resolve_custom_endpoint_entry(
+                    providers if isinstance(providers, dict) else {}, body.id or body.name)[1] is None
+                endpoint_id, _entry, _ = _write_custom_endpoint(cfg, body, default_result=default_selection)
+                # make_default: the model route and the provider definition it names are one change,
+                # so a lock on either refuses both (never a model.provider naming an omitted entry).
+                with refusing_locked_omissions(*_ROUTE_SECTIONS) if body.make_default else contextlib.nullcontext():
+                    save_config(cfg)
+                response = _custom_endpoint_response(cfg)
+                from hermes_constants import get_hermes_home
+                home = get_hermes_home()
         if created:  # editing an endpoint that exists sets nothing new up
             _record_custom_endpoint_setup(home)
         response["ok"] = True
@@ -1036,7 +1047,7 @@ def activate_custom_endpoint(endpoint_id: str, profile: Optional[str] = None):
         f"POST /api/providers/custom-endpoints/{endpoint_id}/activate failed", 500,
         detail="Failed to activate custom endpoint",
     ):
-        with _config_profile_scope(profile), CONFIG_MUTATION_LOCK:  # RMW span
+        with _config_profile_scope(profile), config_mutation_lock():  # RMW span
             config_write_allowed_or_409("activate custom endpoint")
             cfg = load_config()
             stored_key, entry = _resolve_custom_endpoint_entry(cfg.get("providers"), endpoint_id)

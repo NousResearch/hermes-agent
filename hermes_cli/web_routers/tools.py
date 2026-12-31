@@ -581,8 +581,8 @@ async def select_toolset_provider(
     entitlement (``needs_nous_auth`` + ``feature``): the GUI has no inline
     login, so an unentitled selection would write config and never activate.
     """
-    from hermes_cli.tools_config import apply_provider_selection, web_provider_capabilities, _write_web_tier
-    from hermes_cli.tools_config_providers import config_changes
+    from hermes_cli.tools_config import web_provider_capabilities, _write_web_tier
+    from hermes_cli.tools_config_providers import _write_provider_selection, config_changes
     from hermes_cli.nous_subscription import (
         MANAGED_FEATURE_COVERAGE_CATEGORY, get_nous_subscription_features)
 
@@ -601,6 +601,15 @@ async def select_toolset_provider(
         with _profile_scope(body.profile or profile):
             config_write_allowed_or_409(f"save the {name} provider selection")
             _require_known_toolset(name)
+            # Provider rows read the Portal (`_visible_providers(force_fresh=True)`): resolve
+            # once here, never while the cross-process config span lock is held.
+            from hermes_cli.tools_config import TOOL_CATEGORIES
+
+            if name not in TOOL_CATEGORIES:
+                raise _bad_request(f"Toolset has no configurable category: {name}")
+            provider_row = _provider_row(load_config())
+            if provider_row is None:
+                raise _bad_request(f"Unknown provider {body.provider!r} for toolset {name!r}")
             with config_mutation_lock():
                 config = load_config()
                 before = copy.deepcopy(config)
@@ -609,7 +618,7 @@ async def select_toolset_provider(
                     # Per-capability path writes web.<capability>_backend only —
                     # web.backend is untouched so the other capability keeps
                     # resolving through the shared fallback chain.
-                    prov = _provider_row(config)
+                    prov = provider_row
                     if prov is None:
                         raise _bad_request(
                             f"Unknown provider {body.provider!r} for toolset {name!r}")
@@ -630,10 +639,8 @@ async def select_toolset_provider(
                     # highlighted row) keeps auto-detecting from the key instead of the pick.
                     _write_web_tier(web_cfg, backend, prov.get("web_tier"))
                 else:
-                    try:
-                        selected = apply_provider_selection(name, body.provider, config)
-                    except KeyError as exc:
-                        raise _bad_request(str(exc).strip('"'))
+                    selected = provider_row
+                    _write_provider_selection(selected, config)
                     # Local Browser explicitly picks auto even when load_config supplied that default.
                     if selected.get("browser_engine"):
                         preserve_keys = {("browser", "engine")}

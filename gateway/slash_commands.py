@@ -994,9 +994,10 @@ class GatewaySlashCommandsMixin(
             user_id=str(source.user_id) if getattr(source, "user_id", None) else None,
             scope_id=str(source.scope_id) if getattr(source, "scope_id", None) else None)
         # config.yaml is canonical because it can persist the authenticated logical-target
-        # provenance required by Relay after a restart.
+        # provenance required by Relay after a restart. Off the event loop: the span lock can
+        # wait for another process's save, and a paused gateway stops every other chat.
         try:
-            persist_home_channel(home, enabled_if_new=not via_relay)
+            await asyncio.to_thread(persist_home_channel, home, enabled_if_new=not via_relay)
         except Exception as e:
             return t("gateway.set_home.save_failed", error=e)
         # Preserve legacy home env vars for existing cron/setup consumers.

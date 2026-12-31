@@ -9,14 +9,14 @@ import concurrent.futures
 import contextlib
 import contextvars
 import logging
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException
 
 from hermes_cli.web_deps import LateState, late
 from hermes_cli.web_server_config import (
-    _AUX_TASK_SLOTS, _UNSET, _apply_model_assignment_sync, _dashboard_code_skew_guard,
-    _plugin_aux_tasks, _prepare_main_assignment,
+    _AUX_TASK_SLOTS, _UNSET, _apply_model_assignment_sync, _aux_task_slots, _dashboard_code_skew_guard,
+    _plugin_aux_tasks, _prepare_main_assignment, _stale_aux_pins,
 )
 from agent.process_transport import is_local_server
 from starlette.concurrency import run_in_threadpool
@@ -427,6 +427,18 @@ def set_moa_models(body: MoaConfigPayload, profile: Optional[str] = None):
             return {"ok": True, **normalized}
 
 
+def _nous_features_for_switch(prepared: Any) -> Any:
+    """Portal entitlement for a main switch to Nous: ``force_fresh`` is network I/O, so resolve it
+    before the config span lock. The snapshot differs only in the provider the assignment sets."""
+    if prepared is None or str(getattr(prepared[1], "target_provider", "") or "").strip().lower() != "nous":
+        return None
+    from hermes_cli.nous_subscription import get_nous_subscription_features
+
+    snapshot = load_config()
+    model_cfg = snapshot.get("model") if isinstance(snapshot.get("model"), dict) else {}
+    return get_nous_subscription_features({**snapshot, "model": {**model_cfg, "provider": "nous"}}, force_fresh=True)
+
+
 @router.post("/api/model/set")
 async def set_model_assignment(body: ModelAssignment, profile: Optional[str] = None):
     """Assign a model to the main slot or an auxiliary task slot. Writes
@@ -467,21 +479,30 @@ async def set_model_assignment(body: ModelAssignment, profile: Optional[str] = N
 
         def _apply_assignment():
             # Same RMW span as PUT /api/config: applyMainModel fires this while the
-            # settings-page autosave is in flight — hold the mutation lock. switch_model's
-            # catalog fetches / endpoint probes are network I/O, so they run BEFORE the lock;
-            # only load→apply→save holds it.
+            # settings-page autosave is in flight. Everything that talks to the network or
+            # loads plugins (switch_model probes, Portal entitlement, plugin aux tasks) runs
+            # BEFORE the lock, so the span only ever covers the local load → mutate → save.
             with _profile_scope(body.profile or profile):
                 # A managed install would silently skip save_config() below — including the
                 # auxiliary `__reset__` path — and still answer ok. Refuse inside the target
                 # profile's scope before preparing or writing anything.
                 config_write_allowed_or_409("save model assignment")
+                # Plugin discovery loads plugins, which read config: never under the span lock.
+                aux_slots = _aux_task_slots()
                 prepared = (_prepare_main_assignment(load_config(), provider, model, base_url, api_key)
                             if scope == "main" else None)
+                nous_features = _nous_features_for_switch(prepared)
                 # A submitted key or endpoint takes several writes: .env, the assignment, the endpoint's row.
                 several = SAVE_GATE.save() if api_key or base_url else contextlib.nullcontext()
                 with several, config_mutation_lock():
-                    return _apply_model_assignment_sync(
+                    result = _apply_model_assignment_sync(
                         scope, provider, model, task, base_url, api_key,
-                        reasoning_effort=reasoning_effort, prepared=prepared)
+                        reasoning_effort=reasoning_effort, prepared=prepared,
+                        aux_slots=aux_slots, nous_features=nous_features, defer_stale_aux=True)
+                if result.get("scope") == "main":
+                    # Plugin-aware, and therefore resolved after the lock is released.
+                    result["stale_aux"] = _stale_aux_pins(
+                        load_config(), str(result["provider"]).strip().lower(), slots=aux_slots)
+                return result
 
         return await asyncio.to_thread(_apply_assignment)

@@ -495,8 +495,9 @@ def _swapped(hit: Hit, new: int, old: int, hf: FileMeasure, bf: FileMeasure, kep
     now = next((head for head, base in kept.items() if base == header), None)
     if now is None or now in _enclosing(hf, new):
         return False
-    # Unindented out of that block it leaves nothing behind; fixed there, its clean twin still stands.
-    return any(now in _enclosing(hf, twin) for twin in _twins(hf, hit, new))
+    # A fix leaves the clean line in that block; moving code out of the block takes the line along.
+    left = sum(now in _enclosing(hf, twin) for twin in _twins(hf, hit, new))
+    return left >= sum(header in _enclosing(bf, twin) for twin in _twins(bf, hit, old))
 
 
 def _split_hits(hf: FileMeasure, old_hits: set[tuple[str, int]], unchanged_scopes: set[str]) -> Split:

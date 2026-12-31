@@ -108,10 +108,12 @@ def test_a_handler_unindented_out_of_a_block_that_stays_is_still_old(repo):
     debt = "    try:\n        g()\n    except Exception:\n        return None\n"
     clean = debt.replace("return None", "raise")
     inside = "".join("    " + line for line in debt.splitlines(keepends=True))
-    head = "def f(a, g):\n    if a:\n        setup()\n"
-    base = _commit(repo, {"pkg/b.py": "from x import setup\n\n\n" + head + inside + clean})
-    (repo / "pkg/b.py").write_text("from x import setup\n\n\n" + head + debt + clean, encoding="utf-8")
-    assert _report(repo, "--base", base) == (0, [])
+    stays = "".join("    " + line for line in clean.splitlines(keepends=True))
+    for first in ("        setup()\n", stays):  # the block may keep a clean twin of its own
+        head = "from x import setup\n\n\ndef f(a, g):\n    if a:\n" + first
+        base = _commit(repo, {"pkg/b.py": head + inside + clean})
+        (repo / "pkg/b.py").write_text(head + debt + clean, encoding="utf-8")
+        assert _report(repo, "--base", base) == (0, []), first
 
 
 def test_a_directive_on_its_own_line_stays_old_when_the_comments_around_it_change(repo):

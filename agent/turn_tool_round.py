@@ -14,7 +14,7 @@ from typing import Any, Dict, Optional, Tuple
 
 from agent import turn_tool_tally
 from agent.message_metadata import append_message
-from agent.stream_delivery import withhold_held_row
+from agent.stream_delivery import merge_clarify_paragraphs, withhold_held_row
 from session_rules.turns import coalesce_tool_call_id
 from agent.compaction.turn.preflight_flow import compress_after_tool_results
 from agent.turn_tool_validation import repair_turn_tool_ids, validate_tool_calls
@@ -178,7 +178,7 @@ def run_tool_round(
     # A UI must never observe an assistant/tool-call row that is only an in-memory
     # projection: emit interim commentary after the DB append.
     if not duplicate_previous_interim:
-        agent._emit_interim_assistant_message(assistant_msg)
+        agent._emit_interim_assistant_message(_interim_emit_message(assistant_msg, _invalid_batch_calls))
     from agent.title_generator import note_title_progress
     note_title_progress(agent, messages, assistant_msg)
 
@@ -274,6 +274,20 @@ def run_tool_round(
     return _verdict("continue")
 
 
+def _interim_emit_message(assistant_msg: dict[str, Any], invalid_batch_calls: Any) -> dict[str, Any]:
+    """Return ``assistant_msg`` with excluded invalid batch calls removed for interim emission."""
+    if not invalid_batch_calls:
+        return assistant_msg
+    invalid_ids = {coalesce_tool_call_id(tc) for tc in invalid_batch_calls}
+    return {
+        **assistant_msg,
+        "tool_calls": [
+            tc for tc in assistant_msg.get("tool_calls") or ()
+            if not (isinstance(tc, dict) and tc.get("id") in invalid_ids)
+        ],
+    }
+
+
 def stage_tool_call_message(
     agent: Any, *, assistant_message: Any, finish_reason: Any, messages: Any,
     excluded_tool_calls: Any = (),
@@ -319,19 +333,11 @@ def stage_tool_call_message(
         raw_contexts = extract_clarify_contexts(valid_tcs)
         if raw_contexts:
             existing_clean = flatten_message_text(assistant_msg.get("content")).strip()
-            combined = existing_clean
-            for raw_ctx in raw_contexts:
-                cleaned_ctx = _assistant_content_for_storage(agent, SimpleNamespace(content=raw_ctx))
-                if not cleaned_ctx:
-                    continue
-                if not combined:
-                    combined = cleaned_ctx
-                elif cleaned_ctx in combined:
-                    continue
-                elif cleaned_ctx.startswith(combined):
-                    combined = cleaned_ctx
-                else:
-                    combined = f"{combined}\n\n{cleaned_ctx}"
+            cleaned_contexts = [
+                c for raw_ctx in raw_contexts
+                if (c := _assistant_content_for_storage(agent, SimpleNamespace(content=raw_ctx)))
+            ]
+            combined = merge_clarify_paragraphs(existing_clean, cleaned_contexts)
             if combined != existing_clean:
                 assistant_msg["content"] = combined
                 withhold_held_row(agent, assistant_msg)

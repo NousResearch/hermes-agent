@@ -27,7 +27,8 @@ class _StubAgent(StreamDeliveryMixin):
         self._empty_content_retries = 0
         self._hold_stream = False
         self._hold_silence_reply = False
-        self._streamed_visible_text = ""
+        self.stream_delta_callback = None
+        self._stream_callback = None
 
     def _build_assistant_message(self, assistant_message, finish_reason):
         msg = {
@@ -294,11 +295,107 @@ def test_repeated_clarify_context_delivered_before_second_question():
 
 
 def test_context_starting_with_preamble_does_not_duplicate_preamble():
-    """Context that begins with the preamble replaces instead of duplicating it."""
+    """Shared whole leading paragraph deduplicates; character-prefix overlap keeps both intact."""
     agent = _StubAgent()
-    msg = _clarify_msg(content="Checking config.", context="Checking config. Found 2 mismatches.")
+    shared_para = _clarify_msg(content="Checking config.", context="Checking config.\n\nFound 2 mismatches.")
+    staged, _ = stage_tool_call_message(agent, assistant_message=shared_para, finish_reason="tool_calls", messages=[])
+    assert staged["content"] == "Checking config.\n\nFound 2 mismatches."
+
+    # Partial-word / character-prefix overlap must NOT replace the preamble or drop substrings.
+    prefix_overlap = _clarify_msg(content="The fix", context="The fixture failed.")
+    staged2, _ = stage_tool_call_message(agent, assistant_message=prefix_overlap, finish_reason="tool_calls", messages=[])
+    assert staged2["content"] == "The fix\n\nThe fixture failed."
+
+    substring_overlap = _clarify_msg(content="Old limit: 120 ms", context="20 ms")
+    staged3, _ = stage_tool_call_message(agent, assistant_message=substring_overlap, finish_reason="tool_calls", messages=[])
+    assert staged3["content"] == "Old limit: 120 ms\n\n20 ms"
+
+
+def test_prefix_price_and_word_boundaries_stay_intact_across_cards():
+    """Earlier '$5' or 'Checking' or 'The fix' must never slice '$50', 'Checking the logs...', or 'The fixture failed.'."""
+    for use_codex in (False, True):
+        delivered: list[str] = []
+        agent = _StubAgent(interim_cb=lambda text, *, already_streamed=False: delivered.append(text))
+
+        # Round 1: $5
+        agent._current_streamed_assistant_text = ""
+        m1 = _clarify_msg(content="", context="Estimated cost: $5")
+        s1, _ = stage_tool_call_message(agent, assistant_message=m1, finish_reason="tool_calls", messages=[])
+        if use_codex:
+            s1["codex_message_items"] = [
+                {"type": "message", "phase": "commentary", "content": [{"type": "output_text", "text": "Checking"}]}
+            ]
+        agent._emit_interim_assistant_message(s1)
+
+        # Round 2: $50 per month.
+        agent._current_streamed_assistant_text = ""
+        m2 = _clarify_msg(content="", context="Estimated cost: $50 per month.")
+        s2, _ = stage_tool_call_message(agent, assistant_message=m2, finish_reason="tool_calls", messages=[])
+        if use_codex:
+            s2["codex_message_items"] = [
+                {"type": "message", "phase": "commentary", "content": [{"type": "output_text", "text": "Checking"}]}
+            ]
+        agent._emit_interim_assistant_message(s2)
+
+        assert s2["content"] == "Estimated cost: $50 per month."
+        assert delivered[-1] == "Estimated cost: $50 per month."
+
+
+def test_streamed_prefix_word_never_slices_context():
+    """Streaming 'The fix' followed by context 'The fixture failed.' streams the full new paragraph."""
+    deltas: list[str] = []
+    interims: list[tuple[str, bool]] = []
+    agent = _StubAgent(interim_cb=lambda text, *, already_streamed=False: interims.append((text, already_streamed)))
+    agent.stream_delta_callback = lambda text: deltas.append(text)
+    agent._record_streamed_assistant_text("The fix")
+
+    msg = _clarify_msg(content="The fix", context="The fixture failed.")
     staged, _ = stage_tool_call_message(agent, assistant_message=msg, finish_reason="tool_calls", messages=[])
-    assert staged["content"] == "Checking config. Found 2 mismatches."
+    agent._emit_interim_assistant_message(staged)
+
+    assert deltas == ["\n\nThe fixture failed."]
+    assert interims == [("The fix\n\nThe fixture failed.", True)]
+
+
+def test_live_codex_commentary_identical_to_clarify_context_emits_once_per_response():
+    """Live Codex commentary matching clarify.context is not repeated in the same response,
+    while a second clarify card in a later response still shows the same context."""
+    delivered: list[str] = []
+    agent = _StubAgent(interim_cb=lambda text, *, already_streamed=False: delivered.append(text))
+
+    # Response 1: live Codex commentary already delivered the exact context text.
+    agent._current_streamed_assistant_text = ""
+    agent._record_delivered_interim_text("Two services affected.")
+    m1 = _clarify_msg(content="", context="Two services affected.")
+    s1, _ = stage_tool_call_message(agent, assistant_message=m1, finish_reason="tool_calls", messages=[])
+    s1["codex_message_items"] = [
+        {"type": "message", "phase": "commentary", "content": [{"type": "output_text", "text": "Two services affected."}]}
+    ]
+    agent._emit_interim_assistant_message(s1)
+    assert delivered == []
+
+    # Response 2: new response resets per-response tracking, so a second card shows the context.
+    agent._current_streamed_assistant_text = ""
+    m2 = _clarify_msg(content="", context="Two services affected.")
+    s2, _ = stage_tool_call_message(agent, assistant_message=m2, finish_reason="tool_calls", messages=[])
+    s2["codex_message_items"] = [
+        {"type": "message", "phase": "commentary", "content": [{"type": "output_text", "text": "Step 2."}]}
+    ]
+    agent._emit_interim_assistant_message(s2)
+    assert delivered == ["Step 2.\n\nTwo services affected."]
+
+
+def test_repeated_multiline_preamble_strips_cleanly_at_paragraph_boundary():
+    """A repeated multi-line preamble with different whitespace strips cleanly before new clarify context."""
+    delivered: list[str] = []
+    agent = _StubAgent(interim_cb=lambda text, *, already_streamed=False: delivered.append(text))
+    agent._record_delivered_interim_text("Line 1\nLine 2")
+    agent._current_streamed_assistant_text = ""
+
+    msg = _clarify_msg(content="Line 1   Line 2", context="Choose the new plan.")
+    staged, _ = stage_tool_call_message(agent, assistant_message=msg, finish_reason="tool_calls", messages=[])
+    agent._emit_interim_assistant_message(staged)
+    assert delivered == ["Choose the new plan."]
 
 
 def test_extract_clarify_contexts_matches_dispatch_coercion_and_validation(monkeypatch):

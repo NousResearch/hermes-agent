@@ -143,6 +143,65 @@ def _codex_commentary_texts(agent, assistant_msg: dict[str, Any]) -> list[str]:
     return texts
 
 
+def _split_paragraphs(text: str) -> list[str]:
+    """Split text into non-empty paragraphs on blank-line boundaries (``\\n\\n``)."""
+    return [p.strip() for p in re.split(r"\n\s*\n", text or "") if p.strip()]
+
+
+def _norm_paragraph(text: str) -> str:
+    return re.sub(r"\s+", " ", text or "").strip()
+
+
+def merge_clarify_paragraphs(existing: str, additions: list[str]) -> str:
+    """Append paragraphs from ``additions`` onto ``existing`` without duplicating whole paragraphs.
+
+    Never drops a paragraph because it is a substring of another (``"20 ms"`` vs ``"Old limit: 120 ms"``)
+    and never replaces ``existing`` because an addition shares a character prefix (``"The fix"`` vs ``"The fixture failed."``).
+    """
+    out: list[str] = _split_paragraphs(existing)
+    seen: set[str] = {_norm_paragraph(p) for p in out}
+    for block in additions:
+        for para in _split_paragraphs(block):
+            key = _norm_paragraph(para)
+            if key and key not in seen:
+                seen.add(key)
+                out.append(para)
+    return "\n\n".join(out)
+
+
+def strip_shown_paragraph_prefix(text: str, shown_blocks: Any) -> str:
+    """Remove leading whole paragraphs from ``text`` matching any block in ``shown_blocks``.
+
+    Strips only at complete paragraph boundaries (``\\n\\n``), longest match first, with normalized
+    whitespace on both sides — never mid-word or on an arbitrary character prefix.
+    """
+    paras = _split_paragraphs(text)
+    if not paras:
+        return ""
+    shown_seqs: list[tuple[str, ...]] = []
+    for blk in shown_blocks or ():
+        seq = tuple(_norm_paragraph(p) for p in _split_paragraphs(str(blk)) if _norm_paragraph(p))
+        if seq:
+            shown_seqs.append(seq)
+    if not shown_seqs:
+        return "\n\n".join(paras)
+    shown_seqs.sort(key=len, reverse=True)
+    norm_paras = [_norm_paragraph(p) for p in paras]
+    idx = 0
+    while idx < len(paras):
+        matched = 0
+        for seq in shown_seqs:
+            n = len(seq)
+            if n <= len(paras) - idx and tuple(norm_paras[idx:idx + n]) == seq:
+                matched = n
+                break
+        if matched:
+            idx += matched
+        else:
+            break
+    return "\n\n".join(paras[idx:])
+
+
 class StreamDeliveryMixin:
     """Stream ownership, delta/reasoning hook fan-out and interim-text dedup (see module docstring)."""
 
@@ -227,6 +286,8 @@ class StreamDeliveryMixin:
     @_current_streamed_assistant_text.setter
     def _current_streamed_assistant_text(self, value: str) -> None:
         self._streamed_assistant_text_parts = [value] if value else []
+        if not value:
+            self._response_delivered_interim_texts = set()
 
     def _record_streamed_assistant_text(self, text: str) -> None:
         """Accumulate visible assistant text emitted through stream callbacks (superseded writers excluded)."""
@@ -293,6 +354,9 @@ class StreamDeliveryMixin:
             if not isinstance(getattr(self, "_delivered_interim_texts", None), set):
                 self._delivered_interim_texts = set()
             self._delivered_interim_texts.add(normalized)
+            if not isinstance(getattr(self, "_response_delivered_interim_texts", None), set):
+                self._response_delivered_interim_texts = set()
+            self._response_delivered_interim_texts.add(normalized)
 
     def _deliver_interim(self, visible: str, *, already_streamed: bool, record: list[str],
                          asks_clarify: bool = False) -> None:
@@ -348,25 +412,26 @@ class StreamDeliveryMixin:
         asks_clarify = any(is_clarify_tool_call(tc) for tc in assistant_msg.get("tool_calls") or ())
         explicit_clarify_contexts = extract_clarify_contexts(assistant_msg.get("tool_calls")) if asks_clarify else []
         has_codex_commentary = bool(_codex_commentary_texts(self, assistant_msg))
-        if asks_clarify and has_codex_commentary and explicit_clarify_contexts:
+        response_delivered = getattr(self, "_response_delivered_interim_texts", set()) or set()
+        cleaned_explicit_contexts: list[str] = []
+        if explicit_clarify_contexts:
             from types import SimpleNamespace
             from agent.chat_completion_helpers import _assistant_content_for_storage
 
-            delivered_norm = getattr(self, "_delivered_interim_texts", set()) or set()
             for raw_ctx in explicit_clarify_contexts:
                 cleaned_ctx = fence_recalled_context(
                     _assistant_content_for_storage(self, SimpleNamespace(content=raw_ctx))
                 ).strip()
-                if not cleaned_ctx:
-                    continue
-                # Strip an already-delivered live commentary prefix if context extends it.
-                for prev_key in delivered_norm:
-                    if prev_key and cleaned_ctx.startswith(prev_key) and len(cleaned_ctx) > len(prev_key):
-                        cleaned_ctx = cleaned_ctx[len(prev_key):].lstrip()
-                        break
-                key = self._normalize_interim_visible_text(cleaned_ctx)
+                if cleaned_ctx:
+                    cleaned_explicit_contexts.append(cleaned_ctx)
+        if asks_clarify and has_codex_commentary and cleaned_explicit_contexts:
+            for cleaned_ctx in cleaned_explicit_contexts:
+                # Only skip/strip paragraphs already delivered live in THIS response; a later
+                # clarify card in the same turn can legitimately reuse the same context.
+                remaining = strip_shown_paragraph_prefix(cleaned_ctx, response_delivered)
+                key = self._normalize_interim_visible_text(remaining)
                 if key and key not in pending:
-                    pending[key] = cleaned_ctx
+                    pending[key] = remaining
             undelivered_parts = list(pending.values())
         # With interim off, the text beside a clarify call is decision context, not Codex progress.
         # Prefer the draft in content over an unrelated phase=commentary item.
@@ -381,31 +446,32 @@ class StreamDeliveryMixin:
         )
         if not visible or visible == "(empty)":
             return
-        if not explicit_clarify_contexts and self._interim_text_was_delivered(visible):
+        if not cleaned_explicit_contexts and self._interim_text_was_delivered(visible):
             return
-        # If an earlier round already delivered the leading preamble, deliver only the new clarify suffix.
-        if explicit_clarify_contexts and not commentary_parts:
-            delivered_norm = getattr(self, "_delivered_interim_texts", set()) or set()
-            for prev_key in sorted(delivered_norm, key=len, reverse=True):
-                if prev_key and visible.startswith(prev_key) and len(visible) > len(prev_key):
-                    remainder = visible[len(prev_key):].lstrip()
-                    if remainder:
-                        visible = remainder
-                    break
+        # When an earlier round already delivered a leading preamble paragraph (distinct from the
+        # clarify context itself), strip only those whole leading paragraphs at a \n\n boundary.
+        if cleaned_explicit_contexts and (clarify_fallback or not commentary_parts):
+            explicit_norm_paras = {_norm_paragraph(p) for ctx in cleaned_explicit_contexts for p in _split_paragraphs(ctx)}
+            prior_only = [
+                blk for blk in (getattr(self, "_delivered_interim_texts", set()) or set())
+                if _norm_paragraph(blk) not in explicit_norm_paras
+            ]
+            trimmed = strip_shown_paragraph_prefix(visible, prior_only)
+            if trimmed:
+                visible = trimmed
         already_streamed = self._interim_content_fully_streamed(visible)
         if asks_clarify and not already_streamed:
             # When clarify context was appended to an already-streamed preamble, stream only the
-            # unstreamed suffix through the real stream sinks so append-only surfaces never repeat it.
+            # unstreamed suffix paragraphs through the real stream sinks so append-only surfaces never repeat it.
             raw_streamed = getattr(self, "_current_streamed_assistant_text", "") or ""
             streamed = self._strip_think_blocks(raw_streamed).strip()  # ty: ignore[unresolved-attribute]
-            if streamed and visible.startswith(streamed) and len(visible) > len(streamed):
-                suffix = visible[len(streamed):].lstrip()
-                if suffix:
-                    sep = "" if raw_streamed.endswith("\n\n") else ("\n" if raw_streamed.endswith("\n") else "\n\n")
-                    delta_text = f"{sep}{suffix}"
-                    if self._deliver_to_stream_callbacks(delta_text):
-                        self._record_streamed_assistant_text(delta_text)
-                        already_streamed = self._interim_content_fully_streamed(visible)
+            suffix = strip_shown_paragraph_prefix(visible, [streamed]) if streamed else ""
+            if suffix and suffix != visible:
+                sep = "" if raw_streamed.endswith("\n\n") else ("\n" if raw_streamed.endswith("\n") else "\n\n")
+                delta_text = f"{sep}{suffix}"
+                if self._deliver_to_stream_callbacks(delta_text):
+                    self._record_streamed_assistant_text(delta_text)
+                    already_streamed = self._interim_content_fully_streamed(visible)
         self._enqueue_stream_hook("on_interim_message", text=visible, already_streamed=already_streamed)
         self._deliver_interim(visible, already_streamed=already_streamed,
                               record=[visible] if clarify_content else undelivered_parts or [visible],

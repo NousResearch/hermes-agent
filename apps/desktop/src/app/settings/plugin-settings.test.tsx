@@ -219,6 +219,12 @@ describe('Settings ▸ Plugins', () => {
       fireEvent.click(railItem('plugins:desktop:weather:main')!)
       expect(screen.getByText('Weather home')).toBeTruthy()
       expect(screen.queryByRole('tablist')).toBeNull()
+
+      const scroller = () => screen.getByText(/Weather home|Units content/).closest('.overflow-y-auto')!
+      scroller().scrollTop = 500
+      fireEvent.click(screen.getByRole('button', { name: 'Units' }))
+      expect(screen.getByText('Units content')).toBeTruthy()
+      expect(scroller().scrollTop).toBe(0)
     } finally {
       $shellChoice.set(previousChoice)
     }

@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from agent.model_guidance.follow_through import (
+    CUSTOMIZED_FOLLOW_THROUGH_GUIDANCE,
     FOLLOW_THROUGH_GUIDANCE,
     UNATTENDED_FOLLOW_THROUGH_GUIDANCE,
     USER_LAYER_PRIORITY_GUIDANCE,
@@ -1001,12 +1002,15 @@ class TestUserLayerPriority:
 
         prompt = self._prompt()
         stable = prompt["stable"]
-        assert stable.index(identity) < stable.index(FOLLOW_THROUGH_GUIDANCE)
+        follow_through = CUSTOMIZED_FOLLOW_THROUGH_GUIDANCE if eligible else FOLLOW_THROUGH_GUIDANCE
+        assert stable.index(identity) < stable.index(follow_through)
+        assert (FOLLOW_THROUGH_GUIDANCE in stable) is not eligible
+        assert (CUSTOMIZED_FOLLOW_THROUGH_GUIDANCE in stable) is eligible
         assert TASK_COMPLETION_GUIDANCE in stable
         assert identity not in prompt["context"]
         assert (USER_LAYER_PRIORITY_GUIDANCE in stable) is eligible
         if eligible:
-            assert stable.index(FOLLOW_THROUGH_GUIDANCE) < stable.index(USER_LAYER_PRIORITY_GUIDANCE)
+            assert stable.index(follow_through) < stable.index(USER_LAYER_PRIORITY_GUIDANCE)
 
     @pytest.mark.parametrize(("platform", "load_identity"), [("cron", True), ("subagent", False)])
     def test_unattended_preserves_follow_through(self, profile_home, platform, load_identity):
@@ -1017,6 +1021,7 @@ class TestUserLayerPriority:
         assert (self._SOUL in stable) is load_identity
         assert UNATTENDED_FOLLOW_THROUGH_GUIDANCE in stable
         assert FOLLOW_THROUGH_GUIDANCE not in stable
+        assert CUSTOMIZED_FOLLOW_THROUGH_GUIDANCE not in stable
         assert USER_LAYER_PRIORITY_GUIDANCE not in stable
 
 

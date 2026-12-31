@@ -68,7 +68,9 @@ still loads the profile persona.
 
 For attended sessions with a customized, locally owned `SOUL.md`, `USER_LAYER_PRIORITY_GUIDANCE`
 follows runtime guidance in the stable tier. It gives the identity precedence on speaking style,
-when to ask a question, and confirmation before acting. Known default templates and
+when to ask a question, and confirmation before acting. When follow-through guidance is enabled,
+its customized variant also makes the instruction to fix a complaint conditional on `SOUL.md`'s
+confirmation rules. Known default templates and
 distribution-owned identities can still load but do not get precedence. Sessions classified as
 unattended by `no_person_asked()` do not get it either, even when they load a customized identity.
 This keeps unattended follow-through guidance, and does not change safety or required approvals.

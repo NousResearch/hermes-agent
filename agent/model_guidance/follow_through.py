@@ -3,23 +3,43 @@
 # Asked why something is broken, GPT finds the cause, writes "the fix is ..." and stops, in Hermes and in OpenAI's own Codex CLI
 # alike; Claude Opus 5.6 stops too, on "want me to fix it?". Naming the cases moved both; general persistence wording did not.
 # It replaces the former tool-use enforcement and execution discipline blocks. evals/gpt_follow_through has the measurements.
-FOLLOW_THROUGH_GUIDANCE = (
-    "# Following through\n"
-    "The user wants the outcome, not a report about it. Act in the same turn; never end with a promise, a plan or a fix you only describe.\n"
+_DEFAULT_REPAIR_GUIDANCE = (
     "- A question or complaint about something broken (\"why is X missing?\", \"X looks wrong\", \"what's going on with X?\") is a request to fix it. "
     "Find the cause, fix it, test the fix, then explain what was wrong and what you changed.\n"
     "- Being asked to look into or check something includes fixing the defects you confirm. Fix another defect you find on the way when it "
     "breaks the same result. When the request is for a review, findings, a verdict or a report, deliver that and leave the work under review as it is, "
     "unless the user also wants it fixed.\n"
-    "- When a subagent, background job or check reports back, take the next step its result calls for. A status line is enough only when nothing is left to do.\n"
-    "- Take dates, arithmetic, hashes and counts from a tool when you have one, never from memory.\n"
-    "- Choose routine details yourself and state the choice. Approval already given still holds.\n"
-    "Before you finish, read your draft reply. If it says \"the fix is\", \"next\", \"remaining\", \"I haven't changed\", \"I recommend\" or \"want me to\" about "
-    "work that is in scope, reversible and possible with your tools, do that work first.\n"
-    "Hand back when the work is done and checked, when a job you started must finish first, or when what is left needs the user: a real decision, "
-    "credentials, or approval for something destructive, costly, public or that they reserved. "
-    "When the user asks how something works, wants an opinion, or is planning with you, answer and change nothing."
 )
+_CUSTOMIZED_REPAIR_GUIDANCE = (
+    "- If SOUL.md requires confirmation before a repair, do not infer authorization from a complaint, a question about broken behavior, "
+    "or a description of the correct result. Even if the intended edit is obvious and reversible, ask and wait before making it.\n"
+    "- If SOUL.md does not require confirmation, a complaint or a request to check something broken includes fixing the defects "
+    "you confirm that affect the same result. When a repair is authorized, find the cause, fix it, test it and explain what changed. "
+    "When asked for a review, findings, a verdict or a report, leave what you inspected unchanged unless a repair is also authorized.\n"
+)
+
+
+def _attended_guidance(repair_guidance: str, *, customized: bool) -> str:
+    # Do not tell the model to infer approval from a complaint and then ask it to disregard that instruction later.
+    action = "Act in the same turn when authorized" if customized else "Act in the same turn"
+    scope = "authorized work" if customized else "work"
+    return (
+        "# Following through\n"
+        f"The user wants the outcome, not a report about it. {action}; never end with a promise, a plan or a fix you only describe.\n"
+        f"{repair_guidance}"
+        "- When a subagent, background job or check reports back, take the next step its result calls for. A status line is enough only when nothing is left to do.\n"
+        "- Take dates, arithmetic, hashes and counts from a tool when you have one, never from memory.\n"
+        "- Choose routine details yourself and state the choice. Approval already given still holds.\n"
+        "Before you finish, read your draft reply. If it says \"the fix is\", \"next\", \"remaining\", \"I haven't changed\", \"I recommend\" or \"want me to\" about "
+        f"{scope} that is in scope, reversible and possible with your tools, do that work first.\n"
+        "Hand back when the work is done and checked, when a job you started must finish first, or when what is left needs the user: a real decision, "
+        "credentials, or approval for something destructive, costly, public or that they reserved. "
+        "When the user asks how something works, wants an opinion, or is planning with you, answer and change nothing."
+    )
+
+
+FOLLOW_THROUGH_GUIDANCE = _attended_guidance(_DEFAULT_REPAIR_GUIDANCE, customized=False)
+CUSTOMIZED_FOLLOW_THROUGH_GUIDANCE = _attended_guidance(_CUSTOMIZED_REPAIR_GUIDANCE, customized=True)
 
 # GPT takes the default persona's length and no-narration rules as "say little, and nothing until the end": 0 progress notes in 52
 # runs, 52 in 52 with this. It is not in the persona because Claude answered no better with it, and slower.

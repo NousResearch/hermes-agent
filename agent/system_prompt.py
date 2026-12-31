@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from agent.delegation_context import owned_kanban_task
 from agent.prompt_cache_scope import conversation_id
 from agent.model_guidance.follow_through import (
+    CUSTOMIZED_FOLLOW_THROUGH_GUIDANCE,
     FOLLOW_THROUGH_GUIDANCE, FOLLOW_THROUGH_MODELS, GPT_BATCH_GUIDANCE, GPT_REPLY_GUIDANCE, UNATTENDED_FOLLOW_THROUGH_GUIDANCE,
     USER_LAYER_PRIORITY_GUIDANCE,
 )
@@ -682,7 +683,7 @@ def _gets_gpt_reply_guidance(agent: Any) -> bool:
             and getattr(agent, "platform", None) not in _NO_PROGRESS_NOTES_PLATFORMS and not agent_is_oneshot(agent))
 
 
-def _guidance_parts(agent: Any) -> list[str]:
+def _guidance_parts(agent: Any, *, soul_priority: bool = False) -> list[str]:
     """Universal + tool-aware + model-gated guidance blocks, each gated by its config.yaml key."""
     parts: list[str] = []
     if agent.valid_tool_names:
@@ -703,7 +704,8 @@ def _guidance_parts(agent: Any) -> list[str]:
         parts.append(STEER_CHANNEL_NOTE)
     follow_through = _follow_through_block(agent)
     if follow_through:
-        parts.append(follow_through)
+        parts.append(CUSTOMIZED_FOLLOW_THROUGH_GUIDANCE
+                     if soul_priority and follow_through is FOLLOW_THROUGH_GUIDANCE else follow_through)
         if follow_through is FOLLOW_THROUGH_GUIDANCE and _gets_gpt_reply_guidance(agent):
             parts.append(GPT_REPLY_GUIDANCE + ("\n" + GPT_BATCH_GUIDANCE if "execute_code" in agent.valid_tool_names else ""))
         if any(g in (agent.model or "").lower() for g in ("gemini", "gemma")):
@@ -890,9 +892,10 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
     # index is built; this slot holds its position.
     _help_guidance_slot = len(stable_parts)
     stable_parts.append(HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS)
-    stable_parts.extend(_guidance_parts(agent))
     # Only a person in the session can answer confirmation questions.
-    if soul and soul.customized and not no_person_asked(agent):
+    soul_priority = soul is not None and soul.customized and not no_person_asked(agent)
+    stable_parts.extend(_guidance_parts(agent, soul_priority=soul_priority))
+    if soul_priority:
         stable_parts.append(USER_LAYER_PRIORITY_GUIDANCE)
     skills_prompt = _skills_prompt(agent)
     # Skill-pointer variant requires BOTH skill_view AND the hermes-agent skill

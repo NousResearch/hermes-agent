@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from agent.compaction.context_compressor import ContextCompressor, _summarize_tool_result
 from agent.compaction.stubs import tool_output_text
 
@@ -143,7 +145,8 @@ def test_an_unread_image_result_in_an_oversize_round_still_gives_way():
     image = {"role": "tool", "tool_call_id": "shot", "content": [
         {"type": "text", "text": "screenshot"},
         {"type": "image_url", "image_url": {"url": "data:image/png;base64," + "A" * 400_000}}]}
-    msgs = _wide_round(image, _result(0, body="HEAD\n" + "y" * 200_000 + "\nTAIL") | {"tool_call_id": "big"})
+    # No one result is over the tail's ceiling by itself: shortening that one alone would make room for the image.
+    msgs = _wide_round(image, *(_result(k, body=f"{k}" + "y" * 20_000) | {"tool_call_id": f"big{k}"} for k in range(8)))
     pruned, _ = _compressor()._prune_old_tool_results(msgs, protect_tail_count=10, protect_tail_tokens=5_000)
     shot = next(m for m in pruned if m.get("tool_call_id") == "shot")
     assert "base64" not in json.dumps(shot), "the unread image payload survived the pressure pass"
@@ -184,6 +187,36 @@ def test_an_answered_newest_result_takes_the_plain_stub_in_the_last_resort():
     pruned, _ = _compressor()._prune_old_tool_results(msgs, protect_tail_count=10, protect_tail_tokens=5_000)
     body = next(m for m in pruned if m.get("tool_call_id") == "c99")["content"]
     assert "excerpt" not in body.lower() and len(body) < 500, body[:120]
+
+
+@pytest.mark.parametrize("answered", [False, True], ids=["unread", "answered"])
+def test_an_oversized_newest_result_gives_way_before_the_small_ones_it_crowds_out(answered):
+    """A result over the tail's ceiling is shortened whatever else goes, so stubbing the recent results
+    before it first only made the model read those files again."""
+    comp = _compressor()
+    msgs = _transcript()[:-2]
+    recent = [row for i in range(20, 24) for row in (_call(i, command=f"cat f{i}.py"), _result(i, body=f"F{i} " + "z" * 8_000))]
+    msgs += recent + [_call(99), _result(99, body="HEAD\n" + "y" * 200_000 + "\nTAIL")]
+    if answered:
+        msgs += [{"role": "assistant", "content": "done"}, {"role": "user", "content": "next"}]
+    pruned, _ = comp._prune_old_tool_results(msgs, protect_tail_count=20, protect_tail_tokens=10_000)
+    bodies = {m["tool_call_id"]: m["content"] for m in pruned if m.get("role") == "tool"}
+    assert len(bodies["c99"]) < 5_000
+    assert {r["tool_call_id"]: r["content"] for r in recent if r["role"] == "tool"}.items() <= bodies.items()
+    assert len(bodies["c0"]) < 500, "older results still give way"
+
+
+def test_room_made_by_an_oversized_result_is_not_spent_on_a_long_paste():
+    """The kept tail grows back only over rows that fit: a paste no pass can shorten would push it over the
+    ceiling again and cost the recent results main kept whole."""
+    msgs = _transcript()[:-2] + [{"role": "user", "content": "log line " * 6_000}]
+    msgs += [_call(20), _result(20, 80_000)]
+    recent = [row for i in range(21, 24) for row in (_call(i, command=f"cat f{i}.py"), _result(i, body=f"F{i} " + "z" * 10_000))]
+    msgs += recent + [{"role": "assistant", "content": "done"}, {"role": "user", "content": "next"}]
+    pruned, _ = _compressor()._prune_old_tool_results(msgs, protect_tail_count=20, protect_tail_tokens=10_000)
+    bodies = {m["tool_call_id"]: m["content"] for m in pruned if m.get("role") == "tool"}
+    assert len(bodies["c20"]) < 500
+    assert {r["tool_call_id"]: r["content"] for r in recent if r["role"] == "tool"}.items() <= bodies.items()
 
 
 # --- 3. the line count comes from the tool's output, not the JSON envelope -------------------------------

@@ -77,6 +77,8 @@ export const dePreviewWeb: TranslationOverride<Translations['preview']['web']> =
   resetZoom: (percent: number) => `Zoom zurücksetzen (${percent} %)`,
   goBack: 'Zurück',
   goForward: 'Vor',
+  expand: 'Arbeitsbereich ausfüllen',
+  restoreSize: 'Größe wiederherstellen',
   reload: 'Seite neu laden',
   address: 'Adresse',
   addressPlaceholder: 'Suchen oder Adresse eingeben',

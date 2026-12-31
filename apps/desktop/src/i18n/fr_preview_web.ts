@@ -75,6 +75,8 @@ export const frPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   resetZoom: (percent: number) => `Réinitialiser le zoom (${percent} %)`,
   goBack: 'Retour',
   goForward: 'Suivant',
+  expand: 'Remplir l’espace de travail',
+  restoreSize: 'Rétablir la taille',
   reload: 'Recharger la page',
   address: 'Adresse',
   addressPlaceholder: 'Rechercher ou saisir une adresse',

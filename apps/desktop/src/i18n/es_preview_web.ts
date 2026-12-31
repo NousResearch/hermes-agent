@@ -75,6 +75,8 @@ export const esPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   resetZoom: (percent: number) => `Restablecer zoom (${percent} %)`,
   goBack: 'Atrás',
   goForward: 'Adelante',
+  expand: 'Llenar el área de trabajo',
+  restoreSize: 'Restaurar tamaño',
   reload: 'Recargar página',
   address: 'Dirección',
   addressPlaceholder: 'Busca o introduce una dirección',

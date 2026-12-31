@@ -71,6 +71,8 @@ export const zhPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   resetZoom: (percent: number) => `重置缩放 (${percent}%)`,
   goBack: '后退',
   goForward: '前进',
+  expand: '填满工作区',
+  restoreSize: '还原大小',
   reload: '重新加载页面',
   address: '地址',
   addressPlaceholder: '搜索或输入地址',

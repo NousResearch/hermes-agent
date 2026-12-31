@@ -189,6 +189,8 @@ export const zhHantArtifacts = {
       resetZoom: (percent: number) => `重設縮放 (${percent}%)`,
       goBack: '上一頁',
       goForward: '下一頁',
+      expand: '填滿工作區',
+      restoreSize: '還原大小',
       reload: '重新載入頁面',
       address: '網址',
       addressPlaceholder: '搜尋或輸入網址',

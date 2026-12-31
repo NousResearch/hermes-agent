@@ -96,7 +96,7 @@ import {
   unstoredLiveRows,
   withoutStoredOptimisticPrompts
 } from './optimistic-user-dedup'
-import { findOwnerlessChat } from './ownerless-chat'
+import { askEachAgent, findOwnerlessChat, saysChatIsGone, type StoredSessionProbe } from './ownerless-chat'
 import {
   acknowledgedTranscriptBoundary,
   conflictingTranscriptIdentity,
@@ -1786,8 +1786,6 @@ export function cachedSessionRow(storedSessionId: string): SessionInfo | undefin
   )
 }
 
-export type StoredSessionProbe = { status: 'found'; session: SessionInfo } | { status: 'gone' | 'inconclusive' }
-
 export async function resolveStoredSession(
   storedSessionId: string,
   ownerRoute?: SessionProfileRoute
@@ -1806,13 +1804,6 @@ export async function probeStoredSession(
   storedSessionId: string,
   ownerRoute?: SessionProfileRoute
 ): Promise<StoredSessionProbe> {
-  let allGone = true
-
-  const recordFailure = (error: unknown) => {
-    const message = error instanceof Error ? error.message : String(error ?? '')
-    allGone &&= /\b404\b/.test(message) && /session not found/i.test(message)
-  }
-
   // Snapshot BEFORE any await: a resolve that started before an archive/delete
   // must reject its own stale response (see upsertResolvedSession).
   const tombstoneGenerationsAtRequestStart = captureSessionTombstoneGenerations()
@@ -1847,9 +1838,7 @@ export async function probeStoredSession(
     } catch (error) {
       // An explicit owner is fail-closed. Probing the ambient or another
       // profile would turn a stale route into a cross-connection open.
-      recordFailure(error)
-
-      return { status: allGone ? 'gone' : 'inconclusive' }
+      return { status: saysChatIsGone(error) ? 'gone' : 'inconclusive' }
     }
   }
 
@@ -1863,67 +1852,16 @@ export async function probeStoredSession(
     return { status: 'found', session: cached }
   }
 
-  if (isBrowserHostedDesktop()) {
-    const elsewhere = ownerOnAnotherMachine(storedSessionId)
-
-    return elsewhere
-      ? probeStoredSession(storedSessionId, elsewhere)
-      : findOwnerlessChat(storedSessionId, session =>
-          upsertResolvedSession(session, storedSessionId, tombstoneGenerationsAtRequestStart)
-        )
-  }
-
-  // Direct by-id on the active profile — one row lookup, no list scan. Electron
-  // routes an unscoped GET to the primary backend, which may not own the
-  // active profile. A 404 there used to skip that profile in the probes below,
-  // so the session was never found.
-  const activeKey = normalizeProfileKey($activeGatewayProfile.get())
-
-  try {
-    const session = await getSession(storedSessionId, activeKey)
-
-    // Older backends can omit `profile`; this request targeted the active
-    // profile, so back-fill that rather than caching an unowned row. A present
-    // stamp is preserved for backend compatibility.
-    session.profile ||= activeKey
-
+  const publish = (session: SessionInfo) =>
     upsertResolvedSession(session, storedSessionId, tombstoneGenerationsAtRequestStart)
 
-    return { status: 'found', session }
-  } catch (error) {
-    // Not on the active profile — fall through to the cross-profile probe.
-    recordFailure(error)
+  if (!isBrowserHostedDesktop()) {
+    return askEachAgent(storedSessionId, publish)
   }
 
-  // Multi-profile only: probe each remaining profile by id (still one cheap
-  // lookup each) rather than pulling every profile's recent sessions. The
-  // first hit carries its owning `profile`, which routes the resume to the
-  // right backend. The active profile was already tried above.
-  const otherProfiles = $profiles
-    .get()
-    .map(profile => normalizeProfileKey(profile.name))
-    .filter(key => key !== activeKey)
+  const elsewhere = ownerOnAnotherMachine(storedSessionId)
 
-  for (const profile of otherProfiles) {
-    try {
-      const session = await getSession(storedSessionId, profile)
-
-      // Same ownership contract: the DESKTOP profile we explicitly probed is
-      // authoritative, whatever the scoped backend stamped (older backends
-      // omit the field; a per-profile remote override strips the alias before
-      // forwarding, so that backend answers as its own "default").
-      session.profile = profile
-
-      upsertResolvedSession(session, storedSessionId, tombstoneGenerationsAtRequestStart)
-
-      return { status: 'found', session }
-    } catch (error) {
-      // Not on this profile; try the next.
-      recordFailure(error)
-    }
-  }
-
-  return { status: allGone && $profiles.get().length > 0 ? 'gone' : 'inconclusive' }
+  return elsewhere ? probeStoredSession(storedSessionId, elsewhere) : findOwnerlessChat(storedSessionId, publish)
 }
 
 /**

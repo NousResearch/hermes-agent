@@ -197,3 +197,90 @@ class TestCostOptimizerSchema:
         assert "input_tokens" in props
         assert "output_tokens" in props
         assert "task_id" in props
+
+
+class TestCostTierPricingAndDiscovery:
+    def test_gemini_pro_whole_request_tier_boundary(self):
+        """Gemini Pro charges *_above rates on the whole request above 200k prompt tokens."""
+        from tools.cost_optimizer import cost_optimizer
+
+        at_threshold = json.loads(cost_optimizer(
+            model="gemini-2.5-pro", input_tokens=200_000, output_tokens=1_000,
+        ))
+        above_threshold = json.loads(cost_optimizer(
+            model="gemini-2.5-pro", input_tokens=200_001, output_tokens=1_000,
+        ))
+        assert at_threshold["success"] is True and above_threshold["success"] is True
+        assert at_threshold["analysis"]["costs"]["input_cost"] == 0.25
+        assert at_threshold["analysis"]["costs"]["output_cost"] == 0.01
+        # Above the threshold the whole request uses $2.50/MTok input and $15/MTok output.
+        assert above_threshold["analysis"]["costs"]["input_cost"] == 0.500003
+        assert above_threshold["analysis"]["costs"]["output_cost"] == 0.015
+        assert above_threshold["analysis"]["costs"]["total_cost"] == 0.515003
+
+    def test_comparison_uses_tier_aware_estimator(self):
+        from tools.cost_optimizer import cost_optimizer
+
+        data = json.loads(cost_optimizer(provider="google", input_tokens=300_000, output_tokens=1_000))
+        assert data["success"] is True
+        by_model = {row["model"]: row for row in data["comparison"]}
+        expected = (300_000 * 2.50 + 1_000 * 15.00) / 1_000_000
+        assert by_model["gemini-2.5-pro"]["total_cost"] == round(expected, 6)
+
+    def test_alternatives_use_tier_aware_estimator(self, monkeypatch):
+        """Alternatives for a costly route must bill a >200k-token Gemini Pro alternative at tier rates."""
+        import tools.cost_optimizer as co
+
+        monkeypatch.setattr(co, "known_models", lambda: [
+            {"model": "gemini-3.1-pro", "provider": "google", "input": 2.0, "output": 12.0},
+            {"model": "gemini-2.5-pro", "provider": "google", "input": 1.25, "output": 10.0},
+        ])
+        data = json.loads(co.cost_optimizer(
+            model="gemini-3.1-pro", provider="google", input_tokens=300_000, output_tokens=0,
+        ))
+        assert data["success"] is True
+        alt = {row["model"]: row for row in data["alternatives"]}
+        assert "gemini-2.5-pro" in alt
+        # 300k * $2.50/MTok whole-request tier above 200k, not base $1.25/MTok ($0.375).
+        assert alt["gemini-2.5-pro"]["total_cost"] == 0.75
+
+    def test_explicit_provider_preserves_vendor_qualified_model_id(self, monkeypatch):
+        from decimal import Decimal
+        import agent.usage_pricing as up
+
+        calls = []
+
+        def fake_get_pricing_entry(model, provider=None, *args, **kwargs):
+            calls.append((model, provider))
+            if provider == "openrouter" and model == "anthropic/claude-sonnet-4.6":
+                return up.PricingEntry(
+                    input_cost_per_million=Decimal(3),
+                    output_cost_per_million=Decimal(15),
+                    source="provider_models_api",
+                    pricing_version="openrouter-models-api",
+                )
+            return None
+
+        monkeypatch.setattr(up, "get_pricing_entry", fake_get_pricing_entry)
+        from tools.cost_optimizer import cost_optimizer
+        data = json.loads(cost_optimizer(
+            model="anthropic/claude-sonnet-4.6", provider="openrouter",
+            input_tokens=1_000, output_tokens=500,
+        ))
+        assert data["success"] is True
+        assert data["analysis"]["provider"] == "openrouter"
+        assert ("anthropic/claude-sonnet-4.6", "openrouter") in calls
+        assert data["analysis"]["costs"]["total_cost"] == 0.0105
+
+    def test_discovered_via_normal_registry_and_opt_in_toolset(self):
+        from tools.registry import discover_builtin_tools, registry
+        from tools.toolsets import resolve_toolset, _get_platform_tools
+
+        discover_builtin_tools()
+        entry = registry.get_entry("cost_optimizer")
+        assert entry is not None and entry.toolset == "cost"
+        result = json.loads(registry.dispatch("cost_optimizer", {"model": "gpt-4o"}))
+        assert result["success"] is True
+        assert set(resolve_toolset("cost")) == {"cost_optimizer", "model_recommend"}
+        assert "cost" not in _get_platform_tools({}, "cli")
+        assert "cost" in _get_platform_tools({"platform_toolsets": {"cli": ["cost"]}}, "cli")

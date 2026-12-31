@@ -112,6 +112,30 @@ def _infer_provider(model: str) -> Optional[str]:
     return providers[0] if providers else None
 
 
+def _resolve_route(model: str, provider: Optional[str] = None) -> tuple[str, Optional[str]]:
+    """Resolve the (model, provider) pair used for pricing lookup.
+
+    An explicit *provider* is treated as the routed provider: keep the caller's model ID intact
+    (e.g. provider="openrouter" + "anthropic/claude-sonnet-4.6" must look up the full metadata
+    key). Without an explicit provider, infer it from a vendor prefix, the billing route, or the
+    official catalog.
+    """
+    raw = model.strip()
+    if provider and provider.strip():
+        return raw, provider.strip().lower()
+    prefix_provider, query_model = _split_provider_prefix(raw)
+    if prefix_provider:
+        return query_model, prefix_provider
+    try:
+        from agent.usage_pricing import resolve_billing_route
+    except ImportError as exc:
+        raise _PricingUnavailable(str(exc)) from exc
+    route = resolve_billing_route(query_model)
+    if route.provider and route.provider not in {"unknown", ""}:
+        return route.model, route.provider
+    return query_model, _infer_provider(query_model)
+
+
 def _get_pricing(model: str, provider: Optional[str] = None) -> Optional[dict[str, Any]]:
     """Look up pricing via the existing usage_pricing module.
 
@@ -121,23 +145,18 @@ def _get_pricing(model: str, provider: Optional[str] = None) -> Optional[dict[st
     billing route, or the official catalog (so claude-opus-4-6 resolves to anthropic).
     """
     try:
-        from agent.usage_pricing import get_pricing_entry, resolve_billing_route
+        from agent.usage_pricing import get_pricing_entry
     except ImportError as exc:
         raise _PricingUnavailable(str(exc)) from exc
 
-    prefix_provider, query_model = _split_provider_prefix(model.strip())
-    if provider:
-        query_provider: Optional[str] = provider.strip().lower()
-    elif prefix_provider:
-        query_provider = prefix_provider
-    else:
-        route = resolve_billing_route(query_model)
-        if route.provider and route.provider not in {"unknown", ""}:
-            query_model, query_provider = route.model, route.provider
-        else:
-            query_provider = _infer_provider(query_model)
-
+    query_model, query_provider = _resolve_route(model, provider=provider)
     entry = get_pricing_entry(query_model, provider=query_provider)
+    if entry is None and provider and provider.strip() and "/" in model.strip():
+        # Direct provider given with a matching vendor prefix (anthropic/anthropic-...):
+        # preserve the full ID first, then fall back to the bare ID for direct snapshots.
+        prefix_provider, bare_model = _split_provider_prefix(model.strip())
+        if prefix_provider == provider.strip().lower() and bare_model:
+            entry = get_pricing_entry(bare_model, provider=query_provider)
     if entry is None:
         return None
     return _pricing_entry_to_rates(entry, provider=query_provider)
@@ -179,6 +198,39 @@ def _cost_for(rates: dict[str, Any], input_tokens: int, output_tokens: int) -> t
     return input_cost, output_cost, input_cost + output_cost
 
 
+def _estimated_costs(
+    model: str,
+    provider: Optional[str],
+    input_tokens: int,
+    output_tokens: int,
+    fallback_rates: Optional[dict[str, Any]] = None,
+) -> Optional[tuple[float, float, float]]:
+    """Canonical usage_pricing estimate (whole-request context tiers included).
+
+    Falls back to the base-rate helper ONLY when agent.usage_pricing cannot be imported, matching
+    the catalog fallback policy. Returns None when the route has no usable price.
+    """
+    try:
+        from agent.usage_pricing import CanonicalUsage, estimate_usage_cost
+    except ImportError as exc:
+        if fallback_rates is None:
+            raise _PricingUnavailable(str(exc)) from exc
+        return _cost_for(fallback_rates, input_tokens, output_tokens)
+    usage = CanonicalUsage(input_tokens=input_tokens, output_tokens=output_tokens)
+    try:
+        result = estimate_usage_cost(model, usage, provider=provider)
+    except ImportError as exc:
+        if fallback_rates is None:
+            raise _PricingUnavailable(str(exc)) from exc
+        return _cost_for(fallback_rates, input_tokens, output_tokens)
+    if result.amount_usd is None:
+        return None
+    breakdown = dict(result.breakdown)
+    input_cost = float(breakdown.get("input", 0))
+    output_cost = float(breakdown.get("output", 0))
+    return input_cost, output_cost, float(result.amount_usd)
+
+
 def cost_optimizer(
     model: Optional[str] = None,
     input_tokens: int = 1000,
@@ -216,7 +268,19 @@ def cost_optimizer(
                     "(optionally as 'provider/model'), or pass provider explicitly."
                 ),
             })
-        input_cost, output_cost, total_cost = _cost_for(rates, input_tokens, output_tokens)
+        try:
+            query_model, query_provider = _resolve_route(model, provider=provider)
+        except _PricingUnavailable:
+            query_model, query_provider = _split_provider_prefix(model.strip())[1], rates.get("provider")
+        costs = _estimated_costs(
+            query_model, query_provider, input_tokens, output_tokens, fallback_rates=rates
+        )
+        if costs is None:
+            return json.dumps({
+                "success": False,
+                "error": f"Could not price model: {model}{' for provider ' + provider if provider else ''}.",
+            })
+        input_cost, output_cost, total_cost = costs
 
         result["analysis"] = {
             "model": model,
@@ -236,21 +300,25 @@ def cost_optimizer(
 
         alt_models = []
         seen_alt: set = set()
-        query_model = _split_provider_prefix(model.strip())[1]
         for row in catalog:
             alt_name, alt_provider = row["model"], row.get("provider")
             anchor = (alt_name, alt_provider)
             if anchor in seen_alt:
                 continue
             seen_alt.add(anchor)
-            if alt_name == query_model and (not provider or alt_provider == provider.strip().lower()):
+            if alt_name == query_model and (not provider or alt_provider == query_provider):
                 continue
-            if provider and alt_provider != provider.strip().lower():
+            if provider and alt_provider != query_provider:
                 continue
             alt_rates = _pricing_entry_to_rates_from_row(row)
             if alt_rates is None:
                 continue
-            alt_total = _cost_for(alt_rates, input_tokens, output_tokens)[2]
+            alt_costs = _estimated_costs(
+                alt_name, alt_provider, input_tokens, output_tokens, fallback_rates=alt_rates
+            )
+            if alt_costs is None:
+                continue
+            alt_total = alt_costs[2]
             savings = total_cost - alt_total
             if savings > 0.001:
                 alt_models.append({
@@ -291,7 +359,12 @@ def cost_optimizer(
             if anchor in seen:
                 continue
             seen.add(anchor)
-            input_cost, output_cost, total = _cost_for(m_rates, input_tokens, output_tokens)
+            costs = _estimated_costs(
+                m_name, m_provider, input_tokens, output_tokens, fallback_rates=m_rates
+            )
+            if costs is None:
+                continue
+            input_cost, output_cost, total = costs
             comparisons.append({
                 "model": m_name,
                 "provider": m_provider,

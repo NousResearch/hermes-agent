@@ -106,8 +106,63 @@ class TestModelRecommenderSchema:
         assert "prompt" in props
         assert "preferred_provider" in props
         assert "task_id" in props
+        assert "current_model" in props
 
     def test_openrouter_not_in_enum(self):
         from tools.model_recommender import MODEL_RECOMMEND_SCHEMA
         enum = MODEL_RECOMMEND_SCHEMA["parameters"]["properties"]["preferred_provider"]["enum"]
         assert "openrouter" not in enum
+
+
+class TestModelRecommenderRankingAndDowngrade:
+    def test_auto_downgrade_compares_explicit_current_model(self):
+        from tools.model_recommender import model_recommend
+        data = json.loads(model_recommend("hi", current_model="claude-opus-4-6"))
+        assert data["success"] is True
+        downgrade = data["auto_downgrade"]
+        assert downgrade["from"] == "claude-opus-4-6"
+        assert downgrade["to"] == data["recommendations"][0]["model"]
+        assert downgrade["to"] != downgrade["from"]
+        assert downgrade["savings_per_mtok"] > 0
+
+    def test_no_auto_downgrade_without_explicit_current_model(self):
+        from tools.model_recommender import model_recommend
+        data = json.loads(model_recommend("hi"))
+        assert "auto_downgrade" not in data
+
+    def test_prefer_speed_changes_ranking_for_complex_task(self):
+        from tools.model_recommender import model_recommend
+        prompt = "Debug the crash in distributed scheduler with deep error analysis"
+        normal = json.loads(model_recommend(prompt, prefer_speed=False))
+        fast = json.loads(model_recommend(prompt, prefer_speed=True))
+        normal_models = [r["model"] for r in normal["recommendations"]]
+        fast_models = [r["model"] for r in fast["recommendations"]]
+        assert normal_models != fast_models
+        # A complex debug task prefers quality by default, speed preference jumps to cheaper fast models.
+        assert normal_models[0] != fast_models[0]
+
+    def test_task_type_changes_ranking_weights_and_results(self):
+        from tools.model_recommender import _ranking_weights, model_recommend
+        assert _ranking_weights("debug", 0.6, False) != _ranking_weights("search", 0.6, False)
+        debug = json.loads(model_recommend(
+            "Debug the crash in the distributed scheduler with deep error analysis in the pipeline"
+        ))
+        search = json.loads(model_recommend(
+            "Search find lookup query where in the distributed scheduler with deep analysis in the pipeline"
+        ))
+        assert debug["task_type"] == "debug"
+        assert search["task_type"] == "search"
+        assert [r["model"] for r in debug["recommendations"]] != [
+            r["model"] for r in search["recommendations"]
+        ]
+
+    def test_model_recommend_discovered_via_normal_registry(self):
+        from tools.registry import discover_builtin_tools, registry
+        discover_builtin_tools()
+        entry = registry.get_entry("model_recommend")
+        assert entry is not None and entry.toolset == "cost"
+        result = json.loads(registry.dispatch(
+            "model_recommend", {"prompt": "hi", "current_model": "claude-opus-4-6"},
+        ))
+        assert result["success"] is True
+        assert result["auto_downgrade"]["from"] == "claude-opus-4-6"

@@ -37,7 +37,7 @@ def _classify_task(prompt: str) -> tuple[str, float]:
     }
 
     if not any(scores.values()):
-        return "explain", 0.5
+        return "explain", 0.2
 
     best = max(scores, key=scores.get)
     complexity = min(1.0, (len(prompt_lower.split()) / 200) + (scores[best] / 10))
@@ -54,6 +54,50 @@ def _speed_proxy(avg_cost: float) -> float:
     return 1.0 / (1.0 + avg_cost / 2.0) if avg_cost >= 0 else 0.5
 
 
+# Task-type emphasis: (cost, quality, speed) weights before complexity/speed preferences.
+_TASK_WEIGHTS: dict[str, tuple[float, float, float]] = {
+    "debug": (0.25, 0.55, 0.20),
+    "code-gen": (0.30, 0.45, 0.25),
+    "code-review": (0.30, 0.50, 0.20),
+    "test-write": (0.35, 0.40, 0.25),
+    "config": (0.45, 0.30, 0.25),
+    "search": (0.35, 0.25, 0.40),
+    "documentation": (0.45, 0.30, 0.25),
+    "explain": (0.40, 0.30, 0.30),
+}
+
+
+def _ranking_weights(task_type: str, complexity: float, prefer_speed: bool) -> tuple[float, float, float]:
+    """Normalized (cost, quality, speed) weights for the task type, complexity and speed preference."""
+    cost_w, quality_w, speed_w = _TASK_WEIGHTS.get(task_type, (0.4, 0.3, 0.3))
+    cost_w *= max(0.0, 1.2 - complexity)
+    quality_w *= 0.5 + complexity
+    if prefer_speed:
+        shift = 0.5 * (cost_w + quality_w)
+        cost_w *= 0.5
+        quality_w *= 0.5
+        speed_w += shift
+    total = cost_w + quality_w + speed_w
+    if total <= 0:
+        return 1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0
+    return cost_w / total, quality_w / total, speed_w / total
+
+
+def _find_current_model(catalog: list[dict[str, Any]], current_model: str) -> Optional[dict[str, Any]]:
+    """Find the explicit current model row, accepting ``provider/model`` and bare IDs."""
+    wanted = current_model.strip().lower()
+    if not wanted:
+        return None
+    prefix = wanted.split("/", 1)[0] if "/" in wanted else None
+    bare = wanted.split("/", 1)[1] if "/" in wanted else wanted
+    candidates = [row for row in catalog if row.get("model", "").lower() in {wanted, bare}]
+    if prefix:
+        for row in candidates:
+            if row.get("provider", "").lower() == prefix:
+                return row
+    return candidates[0] if candidates else None
+
+
 def _schema_providers() -> list[str]:
     """Providers advertised in the schema enum, derived from the pricing catalog."""
     try:
@@ -67,6 +111,7 @@ def model_recommend(
     preferred_provider: Optional[str] = None,
     max_cost_per_mtok: Optional[float] = None,
     prefer_speed: bool = False,
+    current_model: Optional[str] = None,
     task_id: Optional[str] = None,
 ) -> str:
     task_type, complexity = _classify_task(prompt)
@@ -91,6 +136,7 @@ def model_recommend(
 
     scored: list[dict[str, Any]] = []
     seen: set = set()
+    cost_w, quality_w, speed_w = _ranking_weights(task_type, complexity, prefer_speed)
     for row in candidates:
         model, provider = row["model"], row["provider"]
         if (model, provider) in seen:
@@ -99,18 +145,8 @@ def model_recommend(
         avg_cost = (row["input"] + row["output"]) / 2
         speed_score = _speed_proxy(avg_cost)
         quality_score = _quality_proxy(avg_cost)
-
-        if complexity < 0.4:
-            cw = 0.7 if not prefer_speed else 0.3
-            sw = 0.3 if not prefer_speed else 0.7
-            score = (1.0 / (avg_cost + 0.1)) * cw + speed_score * sw
-        elif complexity < 0.7:
-            cw = 0.4 if not prefer_speed else 0.2
-            sw = 0.3 if not prefer_speed else 0.5
-            qw = 0.3
-            score = (1.0 / (avg_cost + 0.1)) * cw + speed_score * sw + quality_score * qw
-        else:
-            score = quality_score * 0.7 + speed_score * 0.3
+        cost_score = 1.0 / (1.0 + avg_cost)
+        score = cost_score * cost_w + quality_score * quality_w + speed_score * speed_w
 
         if max_cost_per_mtok is not None and avg_cost > max_cost_per_mtok:
             continue
@@ -140,17 +176,20 @@ def model_recommend(
     elif provider_filter and len(catalog) and not any(row["provider"] == provider_filter for row in catalog):
         result["note"] = f"No {provider_filter} models for this task type."
 
-    if complexity < 0.4 and scored:
-        cheap = [m for m in scored if m["avg_cost_per_mtok"] < 1.0]
-        if cheap:
-            diff = scored[0]["avg_cost_per_mtok"] - cheap[0]["avg_cost_per_mtok"]
-            if diff > 5.0:
-                result["auto_downgrade"] = {
-                    "from": scored[0]["model"],
-                    "to": cheap[0]["model"],
-                    "savings_per_mtok": round(diff, 2),
-                    "reason": f"Task complexity is low ({complexity}). Cheaper model sufficient.",
-                }
+    current_row = _find_current_model(catalog, current_model) if current_model else None
+    if current_model:
+        result["current_model"] = current_row["model"] if current_row is not None else current_model
+    if complexity < 0.4 and scored and current_row is not None:
+        current_avg = (current_row["input"] + current_row["output"]) / 2
+        target = scored[0]
+        diff = current_avg - target["avg_cost_per_mtok"]
+        if diff > 0:
+            result["auto_downgrade"] = {
+                "from": current_row["model"],
+                "to": target["model"],
+                "savings_per_mtok": round(diff, 2),
+                "reason": f"Task complexity is low ({complexity}). Cheaper model sufficient.",
+            }
 
     if complexity < 0.4:
         result["tip"] = "Lower-cost catalog models are usually sufficient for simple tasks."
@@ -168,14 +207,15 @@ MODEL_RECOMMEND_SCHEMA = {
         "Recommend the most cost-effective model for a given task.\n\n"
         "Analyzes task type (code-gen, debug, explain, refactor, test, config, search, docs)\n"
         "and complexity to suggest the optimal model balancing cost, speed, and quality.\n"
-        "Supports auto-downgrade suggestions when expensive models are unnecessary.\n\n"
+        "Supports auto-downgrade suggestions for simple tasks when current_model is provided.\n\n"
         "Candidates and pricing come from the agent's usage_pricing catalog; quality and speed\n"
         "are price-derived heuristics, so treat them as estimates and check provider docs.\n\n"
         "Parameters:\n"
         "- prompt: Task prompt to analyze\n"
         "- preferred_provider: Restrict to a provider from the pricing catalog\n"
         "- max_cost_per_mtok: Maximum acceptable cost per million tokens\n"
-        "- prefer_speed: Prefer faster (cheaper) models over stronger ones"
+        "- prefer_speed: Prefer faster models over stronger ones (shifts ranking weights across all task types)\n"
+        "- current_model: Model currently in use; enables a concrete auto-downgrade comparison for simple tasks"
     ),
     "parameters": {
         "type": "object",
@@ -187,6 +227,10 @@ MODEL_RECOMMEND_SCHEMA = {
             },
             "max_cost_per_mtok": {"type": "number", "description": "Max cost per million tokens"},
             "prefer_speed": {"type": "boolean", "description": "Prefer faster models", "default": False},
+            "current_model": {
+                "type": "string",
+                "description": "Currently used model; compare against the recommendation for simple tasks",
+            },
             "task_id": {"type": "string", "description": "Optional task ID"},
         },
         "required": ["prompt"],
@@ -205,6 +249,7 @@ registry.register(
         preferred_provider=args.get("preferred_provider"),
         max_cost_per_mtok=args.get("max_cost_per_mtok"),
         prefer_speed=args.get("prefer_speed", False),
+        current_model=args.get("current_model"),
         task_id=kw.get("task_id"),
     ),
     check_fn=check_model_recommend_requirements,

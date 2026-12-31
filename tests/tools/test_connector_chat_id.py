@@ -100,6 +100,7 @@ def test_a_call_outside_a_chat_says_so_and_never_borrows_one():
 
 
 def test_a_tool_that_does_not_ask_for_the_chat_gets_none_of_this(home):
+    files.model_parameters("connectors__gmail__SEND_EMAIL", ROW["input_schema"], requires_context=None)
     gateway = Gateway()
     with scoped_session_key(SESSION_KEY):
         _call(gateway, name="connectors__gmail__SEND_EMAIL")

@@ -25,7 +25,7 @@ from scripts.bundles.bytecode import bake_bytecode
 from scripts.bundles.hpkg_packages import HPKG_MACOS_PACKAGES, HPKG_PILOT_PACKAGES, pack_pilot_site_packages
 from scripts.bundles.payload import relativize_links
 
-# Local AI engines (llamacpp-*) and Chromium install into the writable store on
+# Local AI engines (llamacpp-*), Whisper for Windows ARM64 and Chromium install into the writable store on
 # demand instead of packing every GPU backend into every desktop installer.
 _FIRST_USE_TOOLS = frozenset({
     "chromium",
@@ -34,6 +34,7 @@ _FIRST_USE_TOOLS = frozenset({
     "llamacpp-hip",
     "llamacpp-metal",
     "llamacpp-vulkan",
+    "whispercpp-cpu",
 })
 # Smart App Control blocks the unsigned Chrome for Testing download once its hash lacks cloud reputation; the bundle's signing pass signs this copy.
 _SIGNED_ON_WINDOWS = frozenset({"chromium"})

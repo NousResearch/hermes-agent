@@ -285,3 +285,65 @@ it('reads quoted fields, line breaks inside them, and says when rows are left ou
     ]
   })
 })
+
+it('steps past a file whose name and text both match once, not twice', async () => {
+  // sales.csv is listed because its name matches and found again by its text: one file, one step.
+  vi.mocked(window.hermesDesktop.api).mockImplementation(async (request: { path: string }) => {
+    const path = new URLSearchParams(request.path.split('?')[1]).get('path') ?? ''
+
+    return request.path.startsWith('/api/fs/read-text')
+      ? { path, ...FILES[path], ...(path === '/out/sales.csv' ? { text: 'sales are up, 4%' } : {}) }
+      : SRC
+  })
+
+  mount()
+  fireEvent.change(screen.getByLabelText('Search files'), { target: { value: 'sales' } })
+  fireEvent.click(await screen.findByRole('button', { name: /Search inside \d+ text files/ }))
+  fireEvent.click(await screen.findByRole('button', { name: /sales are up/ }))
+
+  expect(await screen.findByText('CSV · 1 of 1')).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Next file' })).toHaveProperty('disabled', true)
+})
+
+it('steps through the same path on two machines as two files', async () => {
+  // A chat copied to another machine shares its id and path: each copy is its own file.
+  const session = (connectionId: string, at: number) => ({
+    id: 'art',
+    title: `Copied to ${connectionId}`,
+    profile: 'design',
+    connection_id: connectionId,
+    last_active: at,
+    message_count: 1
+  })
+  listAllProfileSessions.mockResolvedValue({ sessions: [session('local', 10), session('studio', 20)] })
+  getSessionMessages.mockImplementation(async (id: string, scope: { connectionId?: string }) => ({
+    session_id: id,
+    messages: [
+      { role: 'assistant', timestamp: scope.connectionId === 'studio' ? 1000 : 2000, content: 'MEDIA:/out/notes.md' }
+    ]
+  }))
+  vi.stubGlobal('hermesDesktop', {
+    api: vi.fn(async (request: { connectionId?: string; path: string }) => {
+      const path = new URLSearchParams(request.path.split('?')[1]).get('path') ?? ''
+
+      return request.path.startsWith('/api/fs/read-text')
+        ? { path, text: request.connectionId === 'studio' ? 'from the studio' : 'from this computer' }
+        : SRC
+    }),
+    openExternal: vi.fn(),
+    readFileText: vi.fn(async (path: string) => ({ path, text: 'from this computer' }))
+  })
+
+  mount()
+  const [top] = await screen.findAllByRole('button', { name: 'notes.md' })
+  fireEvent.click(top!)
+  const opened = async () => (await screen.findByText(/from (?:this computer|the studio)/)).textContent
+  const mine = await opened()
+
+  // The other machine's copy is its own step, not the same file again.
+  fireEvent.click(screen.getByRole('button', { name: 'Next file' }))
+  expect(await opened()).not.toBe(mine)
+
+  fireEvent.click(screen.getByRole('button', { name: 'Previous file' }))
+  expect(await opened()).toBe(mine)
+})

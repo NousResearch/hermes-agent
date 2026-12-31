@@ -8,7 +8,6 @@ import { getSession } from '@/hermes'
 import { browserDraftOwnerFromHash } from '@/lib/browser-session-url'
 import { useStoresSelector } from '@/lib/use-session-slice'
 import { cloudMachineAsleep } from '@/store/cloud-machine-sleep'
-import { announceNewSessionDraftKey } from '@/store/composer'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
 import {
@@ -19,6 +18,7 @@ import {
   setLastFocusedChat
 } from '@/store/last-focused-chat'
 import { $launchRestore, settleLaunchRestore } from '@/store/launch-restore'
+import { launchKeepsNewChat } from '@/store/left-on-new-chat'
 import { normalizeProfileKey } from '@/store/profile'
 import { $remoteLaunchActive, $remoteLaunchPicture } from '@/store/remote-launch'
 import { savedResumeLastSession } from '@/store/resume-last-session'
@@ -31,7 +31,6 @@ import {
   getRememberedSessionId,
   getSessionOwnerHint,
   requestSessionResume,
-  resolveComposerSessionKey,
   sessionBelongsToProfile,
   sessionMatchesStoredId,
   sessionOwnerRouteFromRow,
@@ -55,6 +54,7 @@ import { appViewForPath, isOverlayView, NEW_CHAT_ROUTE, routeSessionId, sessionR
 import { showReopenedChat } from '../../session/hooks/use-saved-chat-preview'
 
 import { resolveRememberedSessionId } from './remembered-session'
+import { useKeptNewChat } from './use-kept-new-chat'
 
 /**
  * Cold-start restore and persistence of where the window was: the startup agent's
@@ -137,7 +137,6 @@ function tryRestoreFocusedChat({ navigate, sessions }: ColdStartRestoreContext, 
   // dials this row's backend, never the active profile's.
   setSessionOwnerHint(chat.id, ownerRoute)
   requestSessionResume(chat.id, ownerRoute)
-  announceNewSessionDraftKey(resolveComposerSessionKey(chat.id, sessions))
   // A chat its agent had to confirm first opens late: the tab in front at quit still stays in front.
   markSelectionRestore(chat.id)
   navigate(sessionRoute(chat.id), { replace: true })
@@ -159,13 +158,10 @@ function tryRestoreRememberedRoute(
     !isOverlayView(appViewForPath(route)) &&
     (!routeSession || (restorableRouteSession && sessionBelongsToProfile(sessions, routeSession, activeProfile)))
   ) {
-    // The user may have started typing on the fresh chat while the backend was
-    // still coming up; the composer moves that draft onto the restored session (#114122).
     if (routeSession) {
       repairOwnerHintsForRestore(sessions, routeSession)
     }
 
-    announceNewSessionDraftKey(routeSession && resolveComposerSessionKey(routeSession, sessions))
     navigate(route, { replace: true })
 
     return true
@@ -199,7 +195,6 @@ function restoreRememberedSession(
     sessionBelongsToProfile(sessions, last, activeProfile)
   ) {
     repairOwnerHintsForRestore(sessions, last)
-    announceNewSessionDraftKey(resolveComposerSessionKey(last, sessions))
     navigate(sessionRoute(last), { replace: true })
 
     return
@@ -232,7 +227,6 @@ function restoreRememberedSession(
       }
 
       repairOwnerHintsForRestore(sessions, remembered)
-      announceNewSessionDraftKey(resolveComposerSessionKey(remembered, sessions))
       setRememberedSessionId(remembered, activeProfile)
       navigate(sessionRoute(remembered), { replace: true })
     })
@@ -368,13 +362,17 @@ function focusedChatForWindow(): FocusedChat | null {
   return otherOwner ? null : chat
 }
 
-/** Once the user starts working in the window they were shown, never replace it. */
+/**
+ * Once the user starts working in the window they were shown, never replace it; nor a new chat they
+ * left with an unsent message. A reopened chat never takes that message over (#179080).
+ */
 function restoreDeclined({ creatingSessionRef, locationPathname, userInput }: ColdStartRestoreContext): boolean {
   return (
     userInput.acted ||
     Boolean(creatingSessionRef?.current) ||
     locationPathname !== NEW_CHAT_ROUTE ||
-    Boolean(browserDraftOwnerFromHash())
+    Boolean(browserDraftOwnerFromHash()) ||
+    launchKeepsNewChat()
   )
 }
 
@@ -469,9 +467,8 @@ function savedListNamesLastChat(profile: string, sessions: readonly SessionInfo[
 export function reopenLastChatBeforeRender(): void {
   if ($remoteLaunchActive.get()) {
     const last = $remoteLaunchPicture.get()?.lastSessionId
-    if (last && liveRoutePath() === NEW_CHAT_ROUTE) {
+    if (last && liveRoutePath() === NEW_CHAT_ROUTE && !launchKeepsNewChat()) {
       window.history.replaceState(null, '', `#${sessionRoute(last)}`)
-      announceNewSessionDraftKey(null)
       settleLaunchRestore()
       showReopenedChat(last)
     }
@@ -496,8 +493,6 @@ export function reopenLastChatBeforeRender(): void {
     sessions,
     userInput: { acted: false }
   })
-  // No draft was typed yet for the chat to take over.
-  announceNewSessionDraftKey(null)
 
   const chat = routeSessionId(liveRoutePath())
 
@@ -737,6 +732,8 @@ export function useRememberedNavigation({
     hiddenBotOwner(botId, destination?.focused ?? null, sessions),
     focusedOwnerWaitOver
   )
+
+  useKeptNewChat({ locationPathname, profileReady, userActed })
 
   useEffect(() => {
     if (!profileReady) {

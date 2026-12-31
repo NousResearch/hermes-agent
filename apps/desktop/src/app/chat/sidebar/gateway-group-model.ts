@@ -13,7 +13,8 @@ import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { $sidebarShowArchived } from '@/store/layout'
 import { $profileColors, $profiles, defaultAgentDisplayName, normalizeProfileKey } from '@/store/profile'
-import { $sessionProfilesFailed, $sessionsLoadError, isSessionProfileUnread } from '@/store/session'
+import { $sessionProfilesFailed, $sessionsLoadError } from '@/store/session'
+import { isSessionProfileUnread } from '@/store/session-failed-profiles'
 
 import type { SidebarSessionGroup } from './projects/workspace-groups'
 

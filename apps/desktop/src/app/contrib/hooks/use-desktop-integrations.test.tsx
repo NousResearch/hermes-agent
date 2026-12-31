@@ -9,7 +9,7 @@ import { $layoutTree } from '@/components/pane-shell/tree/store'
 import { setApiRequestConnection, setApiRequestProfile } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { activeConnectionScopeSuffix } from '@/lib/connection-scoped'
-import { adoptNewSessionDraft, stashSessionDraft, takeSessionDraft } from '@/store/composer'
+import { adoptNewSessionDraft, clearSessionDraft, stashSessionDraft, takeSessionDraft } from '@/store/composer'
 import { $confirmRequest, runConfirm, settleConfirm } from '@/store/confirm'
 import { $fleetRoster } from '@/store/fleet-roster'
 import {
@@ -400,17 +400,17 @@ describe('useDesktopIntegrations', () => {
       }
     })
 
-    it('announces the restored session so the pre-session draft follows the cold-start navigation', () => {
+    it("never hands a new chat's unsent message to the chat it reopens (#179080)", () => {
       window.localStorage.setItem('hermes.desktop.lastRoute.profile.default', '/remembered-session')
-      // Typed on the fresh chat while the backend was still coming up.
-      stashSessionDraft(null, 'typed while booting', [])
+      // Left in the new chat before the user moved on to the remembered one.
+      stashSessionDraft(null, 'for the new chat', [])
 
       render({ profileReady: true, sessions: [session({ id: 'remembered-session', profile: 'default' })] })
 
       expect(navigate).toHaveBeenCalledWith('/remembered-session', { replace: true })
-      // The composer's scope swap may only carry the draft when the restore announced this key.
-      expect(adoptNewSessionDraft('remembered-session')).toBe(true)
-      expect(takeSessionDraft('remembered-session').text).toBe('typed while booting')
+      expect(adoptNewSessionDraft('remembered-session')).toBe(false)
+      expect(takeSessionDraft(null).text).toBe('for the new chat')
+      clearSessionDraft(null)
     })
 
     it('waits for sessions before validating a remembered session route', () => {

@@ -12,6 +12,40 @@ export const enPreviewWeb: Translations['preview']['web'] = {
   siteSignInPassword: 'Password',
   siteSignInRetry: 'The site did not accept that user name and password. Try again.',
   siteSignInSubmit: 'Sign in',
+  siteSignInPopup: 'The window this page opened is asking.',
+  leaveTitle: 'Leave this page?',
+  leaveAsk: {
+    back: 'Going back can lose what you entered on this page.',
+    close: 'Closing this tab can lose what you entered on this page.',
+    forward: 'Going forward can lose what you entered on this page.',
+    open: address => `Opening ${address} can lose what you entered on this page.`,
+    reload: 'Reloading can lose what you entered on this page.'
+  },
+  leaveConfirm: 'Leave',
+  leaveGone: 'The page you were going to is no longer in this tab’s history, so you are still on this one.',
+  leaveStay: 'Stay',
+  permissionAsk: {
+    camera: 'This site wants to use your camera.',
+    microphone: 'This site wants to use your microphone.',
+    both: 'This site wants to use your camera and microphone.'
+  },
+  permissionAllow: 'Allow',
+  permissionBlock: 'Block',
+  permissionLasts: 'Allow lasts for this site until you quit the app.',
+  permissionSystemRefused:
+    "This computer does not let Hermes use the camera or microphone. Allow it in the system's privacy settings, then reload the page.",
+  captureAway: {
+    camera: (site: string) => `${site} can use your camera`,
+    microphone: (site: string) => `${site} can use your microphone`,
+    both: (site: string) => `${site} can use your camera and microphone`
+  },
+  captureShow: 'Show page',
+  captureEnd: 'Stop',
+  captureStop: {
+    camera: 'This page can use your camera. Click to stop it and reload the page.',
+    microphone: 'This page can use your microphone. Click to stop it and reload the page.',
+    both: 'This page can use your camera and microphone. Click to stop it and reload the page.'
+  },
   certificateTitle: "This site's certificate is not trusted",
   certificateBody: "Nothing on this computer vouches for this site's identity, so the page was not opened.",
   certificateLocalBody:

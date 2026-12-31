@@ -15,17 +15,19 @@ import { useJobFocus } from '../cron/use-job-focus'
 import { Panel } from '../overlays/panel'
 import { PageHeader } from '../redesign/page-header'
 
+import { MissingRoutinesNotice } from './missing-routines'
 import { RoutineDetail } from './routine-detail'
 import { $heldRoutine } from './routine-held-delete'
 import { neighbourInList, routinesInPanelOrder } from './routine-model'
 import { RoutineSheet } from './routine-sheet'
-import { normalizeRoutineConnectionId, type RoutineSource, useRailRoutineSource } from './routine-source'
+import { type RoutineSource, useRailRoutineSource } from './routine-source'
 import { useRoutinesCopy } from './routines-copy'
 import { RoutineGroups } from './routines-panel'
 import {
   $routineSelection,
   $routineSheet,
   closeRoutineSheet,
+  normalizeRoutineConnectionId,
   openRoutineSheet,
   refOf,
   routineKey,
@@ -141,6 +143,8 @@ function RoutinesStage({ actions, onCreate, onOpenSession, shown, source }: Rout
     </Button>
   )
 
+  const missing = <MissingRoutinesNotice onRetryOwn={retryLoad} source={source} />
+
   if (shown) {
     return (
       <RoutineDetail
@@ -159,6 +163,7 @@ function RoutinesStage({ actions, onCreate, onOpenSession, shown, source }: Rout
     return (
       <div className="routines-detail">
         <PageHeader title={t.cron.title} />
+        {missing}
         <EmptyState
           action={
             <Button disabled={retryingHere !== null} onClick={() => void retryLoad(authFailed)}>
@@ -176,6 +181,7 @@ function RoutinesStage({ actions, onCreate, onOpenSession, shown, source }: Rout
     return (
       <div className="routines-detail">
         <PageHeader title={t.cron.title} />
+        {missing}
         <EmptyState action={newRoutine} description={copy.emptyDescription} title={t.cron.emptyTitleNew} />
       </div>
     )
@@ -184,6 +190,7 @@ function RoutinesStage({ actions, onCreate, onOpenSession, shown, source }: Rout
   return (
     <div className="routines-detail">
       <PageHeader actions={newRoutine} description={copy.emptyDescription} title={t.cron.title} />
+      {missing}
       <RoutineGroups actions={actions} shown={null} source={source} />
     </div>
   )

@@ -11,6 +11,7 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { OverflowTip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { offerCloudSignInRefusal } from '@/lib/browser-transport'
+import { qualifiedAgentLabel } from '@/lib/machine-label'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $agentPlugins, $agentPluginsOwnerKey, $agentPluginsProfile } from '@/store/agent-plugins'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
@@ -273,6 +274,7 @@ function AgentSettingsContent({
   }
 
   const { gateway, machine } = useAgentMachine(owner)
+  const severalMachines = (useStore($connectionsRegistry)?.connections.length ?? 0) > 1
 
   // The Agents destination reopens the agent this window last showed.
   useEffect(() => rememberViewedAgent(owner), [owner])
@@ -283,7 +285,8 @@ function AgentSettingsContent({
   const agentName = settingsScopeLabel(profile ?? { name: owner.profile })
   const subpage = pluginTitle ? { label: pluginTitle } : subpageLabel(route, copy, sectionLabels, editorCopy)
   const breadcrumbItems = agentBreadcrumbItems({
-    agentName,
+    // Every machine's default agent can be called "Hermes": say whose settings these are.
+    agentName: severalMachines ? qualifiedAgentLabel(agentName, machine) : agentName,
     agentsLabel: t.simplifiedAgents.agents,
     go,
     owner,

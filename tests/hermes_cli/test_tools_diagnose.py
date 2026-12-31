@@ -67,7 +67,7 @@ def memory_provider(monkeypatch):
 
 @pytest.mark.parametrize("search", ["on", "off"])
 def test_report_matches_real_agent_with_search_and_injected_providers(inspection_home, monkeypatch, memory_provider, search):
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     from hermes_cli import prompt_size
     from hermes_cli.tools_diagnose import compute_tool_diagnostics
     from tools.registry import registry

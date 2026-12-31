@@ -80,6 +80,13 @@ function isIsolatedElement(type: unknown, props: Record<string, unknown>): boole
   return typeof props.href === 'string' && props.href.startsWith('#session/')
 }
 
+/** A line break, or a picture or media file, which stands on a line of its own. */
+function startsLine(type: unknown, props: Record<string, unknown>): boolean {
+  const tag = typeof type === 'string' ? type : (props.node as { tagName?: unknown } | undefined)?.tagName
+
+  return tag === 'br' || tag === 'img' || (typeof props.href === 'string' && props.href.startsWith('#media:'))
+}
+
 /**
  * Direction of a prose block's *own* text: the first strong character of its
  * React subtree, skipping code and reference chips (isolated runs).
@@ -96,7 +103,7 @@ export function firstStrongDirection(node: ReactNode): FirstStrongDirection | un
 }
 
 /** Hand each string of a React subtree's prose to `visit`, in order, until it answers. Code and
- *  reference chips are skipped (isolated runs). */
+ *  reference chips are skipped (isolated runs); what starts a new line on screen reads as one. */
 export function visitProse<T>(node: ReactNode, visit: (text: string) => T | undefined): T | undefined {
   if (node === null || node === undefined || typeof node === 'boolean') {
     return undefined
@@ -132,5 +139,13 @@ export function visitProse<T>(node: ReactNode, visit: (text: string) => T | unde
     return undefined
   }
 
-  return visitProse(props.children as ReactNode, visit)
+  if (!startsLine(node.type, props)) {
+    return visitProse(props.children as ReactNode, visit)
+  }
+
+  visit('\n')
+  const answer = visitProse(props.children as ReactNode, visit)
+  visit('\n')
+
+  return answer
 }

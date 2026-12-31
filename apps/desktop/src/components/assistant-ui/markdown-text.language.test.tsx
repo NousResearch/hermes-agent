@@ -1,7 +1,9 @@
 import { cleanup, render } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { registry } from '@/contrib/registry'
 import { I18nProvider } from '@/i18n'
+import { TRANSCRIPT_DIRECTIVE_AREA } from '@/lib/transcript-directives'
 
 import { MarkdownTextContent } from './markdown-text'
 import { UserMessageText } from './thread/user-message-text'
@@ -67,4 +69,41 @@ it('reads the language of a sent message from its words, not its code', () => {
   )
 
   expect(language(container, '请直接回答')).toBe('en')
+})
+
+it.each([
+  ['a paragraph', '请直接回答<br>こちらを読んでください'],
+  ['a heading', '## 请直接回答<br>こちらを読んでください'],
+  ['a list item', '- 请直接回答<br>こちらを読んでください'],
+  ['a table cell', '| a |\n|---|\n| 请直接回答<br>こちらを読んでください |']
+])('takes each line of %s on its own', (_name, text) => {
+  const { container } = render(reply(text))
+
+  expect(container.querySelector('br')).not.toBeNull()
+  expect(language(container, '请直接回答')).toBe('en')
+})
+
+it('keeps the lines of a sent message apart when the break is inside inline code', () => {
+  const { container } = render(
+    <I18nProvider>
+      <UserMessageText text={'请直接回答 `one\ntwo` こちらを読んでください'} />
+    </I18nProvider>
+  )
+
+  expect(language(container, '请直接回答')).toBe('en')
+})
+
+it('gives each paragraph around a card its own language', () => {
+  const dispose = registry.register({
+    area: TRANSCRIPT_DIRECTIVE_AREA,
+    data: { name: 'card', render: () => <div>card</div> },
+    id: 'test.card'
+  })
+
+  const { container } = render(reply('请直接回答 ::card こちらを読んでください'))
+
+  expect(container.textContent).toContain('card')
+  expect(language(container, '请直接回答')).toBe('en')
+  expect(language(container, 'こちらを')).toBe('ja')
+  dispose()
 })

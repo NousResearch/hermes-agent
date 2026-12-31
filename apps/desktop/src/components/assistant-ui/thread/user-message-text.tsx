@@ -195,13 +195,17 @@ export function renderUserMessageText({
   return { body, media }
 }
 
-/** The words the user typed: no inline code, no reference chips. */
+/** The words the user typed, line by line: no inline code, no reference chips. */
 const typedProse = (text: string): string[] =>
-  splitInlineCode(text).flatMap(node =>
-    node.kind === 'inline-code'
-      ? []
-      : splitDirectiveContent(node.text).segments.flatMap(segment => (segment.kind === 'text' ? [segment.text] : []))
-  )
+  splitInlineCode(text).flatMap(node => {
+    if (node.kind === 'inline-code') {
+      return node.code.includes('\n') ? ['\n'] : []
+    }
+
+    const { media, segments } = splitDirectiveContent(node.text)
+
+    return [...segments.flatMap(segment => (segment.kind === 'text' ? [segment.text] : [])), media ? '\n' : '']
+  })
 
 const InlineSegmentView: FC<{ children: ReactNode; lang?: string }> = ({ children, lang }) => {
   const textDirection = useEditorTextDirection()

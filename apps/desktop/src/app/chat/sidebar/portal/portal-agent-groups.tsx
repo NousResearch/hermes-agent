@@ -195,6 +195,8 @@ interface AgentCardProps {
   pending: boolean
   /** The focused chat is this agent's. */
   selected: boolean
+  /** This agent's card was the last one selected: the list scrolls to it when that changes. */
+  reveal: boolean
   /** The agent has its own Screen row above its chats. */
   screen: boolean
   /** New chat can stack a tab, and be dragged out to a chat zone. */
@@ -270,6 +272,7 @@ interface AgentCardHeadingProps extends Pick<
   moveUpDisabled: boolean
   pending: boolean
   projectCount: number
+  reveal: boolean
   selected: boolean
   /** New chat can also be dragged out to a chat zone. */
   splittable: boolean
@@ -316,6 +319,7 @@ const AgentCardHeading = memo(function AgentCardHeading({
   open,
   pending,
   projectCount,
+  reveal,
   selected,
   splittable,
   verbs
@@ -324,7 +328,7 @@ const AgentCardHeading = memo(function AgentCardHeading({
   const c = useHiddenAgentCopy()
   const caretRef = useCaretFlip(open)
   const outlineRef = useAgentOutline(selected, deviceOpen)
-  const headingRef = useRevealWhenSelected<HTMLDivElement>(selected)
+  const headingRef = useRevealWhenSelected<HTMLDivElement>(reveal)
   const connectionHydrating = useStoreSelector($hydratingSecondaryConnections, connections =>
     Boolean(agent.connectionId && connections.has(agent.connectionId))
   )
@@ -447,6 +451,7 @@ const AgentCard = memo(function AgentCard({
   dragOver,
   run,
   pending,
+  reveal,
   selected,
   screen,
   splittable,
@@ -537,6 +542,7 @@ const AgentCard = memo(function AgentCard({
         open={open}
         pending={pending}
         projectCount={projectCount}
+        reveal={reveal}
         selected={selected}
         splittable={splittable}
         verbs={verbs}
@@ -788,6 +794,13 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
     }
   )
 
+  // Back from a group chat or a page the same card is lit again: the list stays where the user scrolled it.
+  const [lastViewedRow, setLastViewedRow] = useState(viewedRow)
+
+  if (viewedRow && viewedRow !== lastViewedRow) {
+    setLastViewedRow(viewedRow)
+  }
+
   const isHidden = (agent: SimplifiedAgent) => hidden.has(agentKey(agent))
 
   const hiddenAgents = agents.filter(isHidden)
@@ -928,6 +941,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
         open={Boolean(query) || (props.expanded[key] ?? true)}
         pending={props.pending !== null}
         projectCount={projectCount}
+        reveal={(viewedRow || lastViewedRow) === agentRowKey(agent)}
         run={run}
         screen={botMode && machineOrderKey(agent.connectionId) === machineOrderKey(owner)}
         selected={viewedRow === agentRowKey(agent)}

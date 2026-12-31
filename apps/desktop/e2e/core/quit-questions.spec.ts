@@ -213,6 +213,37 @@ test('closing one of two windows asks about its own edit and leaves the other op
   })
 })
 
+test('closing the last chat window mid-reply leaves a popped-out Browser open', async () => {
+  test.skip(process.platform === 'darwin', 'on macOS the app outlives its windows')
+  await journey('close-popout', async one => {
+    const marker = `U1-${Math.random().toString(36).slice(2, 8).padEnd(6, 'q')}`
+    const hold = gate()
+    one.provider.script(marker, [{ holdAfterFirstChunk: hold, text: ['The first half', ' and the second half.'] }])
+    const { app, page } = await one.open()
+    await send(page, `${marker} take your time`, 'Enter', recordWebSockets(page))
+    await one.provider.streamStarted(marker)
+
+    const opened = app.waitForEvent('window')
+    await page.evaluate(
+      () =>
+        void (
+          window as unknown as { hermesDesktop: { openBrowserWindow: (tab: string) => void } }
+        ).hermesDesktop.openBrowserWindow('popped-out')
+    )
+    const popout = await opened
+    await popout.waitForLoadState('domcontentloaded')
+
+    const closed = page.waitForEvent('close')
+    await closeWindow(app, page)
+    await closed
+    // Long enough for a quit to follow the window.
+    await popout.waitForTimeout(3_000)
+    expect(popout.isClosed()).toBe(false)
+    expect(one.nativeQuestions()).toEqual([])
+    hold.open()
+  })
+})
+
 test('a window too busy to show the question leaves it to the native box', async () => {
   await journey('quit-busy', async one => {
     const { app, hasExited, page } = await one.open()

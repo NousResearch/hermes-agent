@@ -250,6 +250,7 @@ export function quitPromptFor(
  * "window stays in Dock" gesture, not a quit, and prompting on it would
  * block a normal workflow. Chat windows other than the final one are also
  * excluded because closing them does not stop the application or its work.
+ * Running turns count only where the app takes its backend down (`backendOwned`).
  * Unsaved Files-pane edits count as work here: closing the last window quits.
  * Every other window close asks from its own will-prevent-unload instead.
  */
@@ -257,11 +258,12 @@ export function shouldGuardWindowClose(
   work: ActiveWork,
   quittingForHandoff: boolean,
   isMac: boolean,
-  hasOtherChatWindows: boolean
+  hasOtherChatWindows: boolean,
+  backendOwned = true
 ): boolean {
-  if (isMac || quittingForHandoff || hasOtherChatWindows || (work.count < 1 && !work.unsavedFiles?.length && !work.unsavedPages?.length)) {
+  if (isMac || quittingForHandoff || hasOtherChatWindows) {
     return false
   }
 
-  return true
+  return (backendOwned && work.count > 0) || Boolean(work.unsavedFiles?.length || work.unsavedPages?.length)
 }

@@ -120,6 +120,14 @@ test('shouldGuardWindowClose guards active work on the last chat window', () => 
   assert.equal(shouldGuardWindowClose({ count: 3, titles: ['a', 'b', 'c'] }, false, false, false), true)
 })
 
+test('shouldGuardWindowClose leaves the app to its other windows when only an attached gateway is working', () => {
+  // Asking would find nothing to ask, and then quit a popped-out Browser along with the chat window.
+  const running = { count: 1, titles: ['Fix login'] }
+
+  assert.equal(shouldGuardWindowClose(running, false, false, false, false), false)
+  assert.equal(shouldGuardWindowClose({ ...running, unsavedFiles: ['notes.md'] }, false, false, false, false), true)
+})
+
 test('shouldGuardWindowClose does not guard when no work is active', () => {
   assert.equal(shouldGuardWindowClose({ count: 0, titles: [] }, false, false, false), false)
 })

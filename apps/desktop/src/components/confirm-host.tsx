@@ -35,8 +35,6 @@ export function ConfirmHost() {
       onClose={() => settleConfirm(shown.phase === 'done', shown)}
       onConfirm={() => runConfirm(shown)}
       open={request !== null}
-      overEverything={shown.overEverything}
-      safeDefault={shown.safeDefault}
       secondaryAction={shown.secondaryAction}
       title={shown.title}
     >

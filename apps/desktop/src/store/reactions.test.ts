@@ -116,6 +116,15 @@ describe('toggleMessageReaction session binding', () => {
     expect(reactionTestState.gateway.request).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps the id of a reply joined from several rows when its reaction lands on a later one', async () => {
+    reactionTestState.selectedStoredSessionId.set('stored-session')
+    reactionTestState.messages.set([{ id: 'message-1', parts: [], role: 'assistant', rowId: 2 }])
+
+    await toggleMessageReaction({ id: 'message-1', parts: [], role: 'assistant', rowId: 7 }, '❤️')
+
+    expect(reactionTestState.messages.get()[0]).toMatchObject({ reactionRowId: 7, rowId: 2 })
+  })
+
   it('still rejects a genuinely new draft with no session identity', async () => {
     await toggleMessageReaction({ id: 'message-1', role: 'assistant', parts: [] }, '❤️')
 

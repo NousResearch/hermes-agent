@@ -36,9 +36,16 @@ function writeReactions(messageId: string, reactions: MessageReaction[], rowId?:
   // ChatMessage identity, so a mutation in place renders stale.
   // Keyed by the renderer id, not rowId: a live message has no rowId yet.
   setMessages(messages =>
-    messages.map(message =>
-      message.id === messageId ? { ...message, reactions, ...(rowId === undefined ? {} : { rowId }) } : message
-    )
+    messages.map(message => {
+      if (message.id !== messageId) {
+        return message
+      }
+
+      // A reply joined from several rows keeps its first row's id; only its reactions live on another.
+      const row = message.rowId === undefined ? { rowId } : { reactionRowId: rowId }
+
+      return { ...message, reactions, ...(rowId === undefined || rowId === message.rowId ? {} : row) }
+    })
   )
 }
 

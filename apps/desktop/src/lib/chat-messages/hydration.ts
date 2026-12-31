@@ -564,6 +564,22 @@ function pluginCardField(message: SessionMessage): Pick<ChatMessage, 'pluginCard
   return pluginCard ? { pluginCard } : {}
 }
 
+const reactedByUser = (reactions: MessageReaction[] = []) => reactions.some(reaction => reaction.author === 'user')
+
+/** A folded row's reactions are the bubble's, one per author, and the next one goes to the right row. */
+function foldReactions(bubble: ChatMessage, message: SessionMessage, parts: ChatMessagePart[]): void {
+  const added = messageReactions(message.display_metadata)
+  const authors = new Set(added.map(reaction => reaction.author))
+
+  if (parts.some(part => part.type === 'text') && (reactedByUser(added) || !reactedByUser(bubble.reactions))) {
+    bubble.reactionRowId = storedRowId(message) ?? bubble.reactionRowId
+  }
+
+  if (added.length) {
+    bubble.reactions = [...(bubble.reactions ?? []).filter(reaction => !authors.has(reaction.author)), ...added]
+  }
+}
+
 /** An assistant row read into the tool bubble before it. A reply stopped after a
  *  tool round folds in here, and its row still says the reply was stopped. */
 function foldIntoToolBubble(
@@ -575,6 +591,7 @@ function foldIntoToolBubble(
   bubble.parts = [...bubble.parts, ...parts]
   bubble.durableComplete = durableComplete
   Object.assign(bubble, runtimeFooterField(message))
+  foldReactions(bubble, message, parts)
 
   if (messageInterrupted(message.display_metadata)) {
     bubble.interrupted = true

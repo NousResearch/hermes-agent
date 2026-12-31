@@ -33,6 +33,7 @@ from hermes_cli.local_runtime.estimator import (
     ctx_bytes,
     physics_check,
 )
+import itertools
 
 GIB = 1 << 30
 MIB = 1 << 20
@@ -172,9 +173,9 @@ def test_ladder_shape():
     rungs = ladder(262144)
     assert rungs[0] == FLOOR
     assert rungs[-1] == 262144
-    assert all(a < b for a, b in zip(rungs, rungs[1:]))
+    assert all(a < b for a, b in itertools.pairwise(rungs))
     # geometric-ish: each step grows, none more than 2x
-    assert all(b / a <= 2.0 for a, b in zip(rungs, rungs[1:]))
+    assert all(b / a <= 2.0 for a, b in itertools.pairwise(rungs))
 
 
 def test_initial_window_never_below_floor_and_never_above_native():
@@ -193,7 +194,7 @@ def test_initial_window_monotone_in_vram():
         d = initial_window(p, card(vram))
         assert isinstance(d, WindowDecision)
         windows.append(d.window)
-    assert all(a <= b for a, b in zip(windows, windows[1:]))
+    assert all(a <= b for a, b in itertools.pairwise(windows))
 
 
 def test_flat_curve_reaches_native_where_dense_does_not():
@@ -361,7 +362,7 @@ def test_launch_args_contract():
     assert "--spec-draft-backend-sampling" in b
 
     # Stacking MTP with the large microbatch is a FIT question, decided
-    # by the caller (presets' posture ladder) and passed as mtp_prefill.
+    # by the caller (presets' posture ladder) and passed as prefill.
     # Default (no headroom proven): decode posture, small ubatch — the
     # stacked logits buffers once packed a 32 GiB card 3.9 GiB past a
     # fit that ignored them.
@@ -371,16 +372,17 @@ def test_launch_args_contract():
     # (measured best on both axes where it fits: 93.3 vs 89.5 tok/s
     # decode on Qwen3.8 Q4). ub_logits_bytes must price the same choice.
     s = launch_args(p, resident, mtp_capable=True, mtp_draft_depth=2,
-                    mtp_prefill=True)
+                    prefill=True)
     assert "-ub" in s and s[s.index("-ub") + 1] == "2048"
     assert "--spec-type" in s
     v = 248320
     assert ub_logits_bytes(v, mtp_capable=True) == 512 * v * 4 * 2
-    assert ub_logits_bytes(v, mtp_capable=True, mtp_prefill=True) == int(2048 * v * 4 * 1.5)
+    assert ub_logits_bytes(v, mtp_capable=True, prefill=True) == int(2048 * v * 4 * 1.5)
 
-    c = launch_args(p, resident, mtp_capable=False)
+    c = launch_args(p, resident, mtp_capable=False, prefill=True)
     assert "-ub" in c and c[c.index("-ub") + 1] == "2048"  # prefill hint
     assert "--spec-type" not in c
+    assert "-ub" not in launch_args(p, resident, mtp_capable=False)  # the engine's own microbatch
 
     d = launch_args(p, spilled, flash_attention=False, mtp_capable=False)
     assert "q8_0" not in d                        # f16 on non-FA fallback
@@ -410,11 +412,11 @@ def test_launch_args_uma_never_pins_tensors():
 
 def test_ub_logits_bytes_prices_the_flag_choice():
     """The logits-buffer price must match the microbatch launch_args
-    chooses: 2048 x vocab x 4 for non-MTP, 512 x vocab x 4 x 2 for MTP
+    chooses: 2048 x vocab x 4 for non-MTP prefill, 512 x vocab x 4 x 2 for MTP
     (draft context doubles it). 248320-vocab receipts: ~1.9 GiB at
     ub2048, ~0.95 GiB under MTP."""
     v = 248320
-    assert ub_logits_bytes(v, mtp_capable=False) == 2048 * v * 4
+    assert ub_logits_bytes(v, mtp_capable=False, prefill=True) == 2048 * v * 4
     assert ub_logits_bytes(v, mtp_capable=True) == 512 * v * 4 * 2
     assert ub_logits_bytes(0, mtp_capable=True) == 0   # unknown vocab: no charge
 

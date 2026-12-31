@@ -3,6 +3,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState
 } from 'react'
@@ -19,21 +20,42 @@ const MIN_SCALE = 0.25
 const MAX_SCALE = 8
 const WHEEL_STEP = 1.1
 const BUTTON_STEP = 1.25
+// Breathing room around fitted content. Vertical clears the floating toolbar
+// at the stage's bottom edge; symmetric so the grid centering stays exact.
+const FIT_INSET_X = 32
+const FIT_INSET_Y = 64
+// A fitted diagram can shrink far below the interactive zoom-out floor, so
+// surfaces that fit content (see `setContentEl`) pass this via `minScale`.
+export const FIT_MIN_SCALE = 0.05
 // Pointer travel (px) below which a single-pointer gesture counts as a click
 // rather than a pan. Lets consumers (e.g. an image lightbox) close on a clean
 // click while still panning after a real drag.
 const DRAG_THRESHOLD = 4
+// Horizontal two-finger travel (px) that counts as one swipe, and the quiet
+// time that ends a swipe gesture so a single flick steps exactly once.
+const SWIPE_DISTANCE = 80
+const SWIPE_IDLE_MS = 250
+
+// One trackpad gesture, shared by every viewer: a swipe that steps to the next
+// image lands on a NEW viewer (its own hook instance) while the same gesture
+// keeps sending wheel events. Per-instance state would forget it already
+// stepped and skip another image every 80px.
+const swipeGesture: { dx: number; fired: boolean; timer: null | number } = { dx: 0, fired: false, timer: null }
 
 interface UseZoomPanOptions {
   enabled?: boolean
   maxScale?: number
   minScale?: number
+  /** A horizontal two-finger swipe: `1` = toward the next item, `-1` = previous. */
+  onSwipe?: (direction: -1 | 1) => void
 }
 
 /**
  * Headless pan/zoom transform shared by every zoomable surface (image lightbox,
  * diagram/artifact viewer, …). Wheel zooms toward the cursor, drag pans,
- * two-finger pinch zooms + pans, and the +/- buttons zoom toward centre.
+ * two-finger pinch zooms + pans, and the +/- buttons zoom toward centre. When
+ * a content element is registered via `setContentEl`, the initial view fits
+ * the content into the stage (never upscaling).
  *
  * The wheel listener is attached natively (non-passive) so `preventDefault`
  * actually stops the page/dialog from scrolling underneath, which a React
@@ -43,7 +65,7 @@ interface UseZoomPanOptions {
  * click, so callers can gate click-to-dismiss on it.
  */
 export function useZoomPan<T extends HTMLElement = HTMLElement>(options: UseZoomPanOptions = {}) {
-  const { enabled = true, minScale = MIN_SCALE, maxScale = MAX_SCALE } = options
+  const { enabled = true, minScale = MIN_SCALE, maxScale = MAX_SCALE, onSwipe } = options
   const clamp = useCallback((scale: number) => Math.min(maxScale, Math.max(minScale, scale)), [minScale, maxScale])
 
   const ref = useRef<T>(null)
@@ -51,7 +73,8 @@ export function useZoomPan<T extends HTMLElement = HTMLElement>(options: UseZoom
   // `enabled` flips (the lightbox img renders inside a dialog portal, a commit
   // later than the open flag). An effect keyed on [enabled] alone would capture
   // a null ref and never attach the native wheel listener. Re-rendering on
-  // mount re-runs that effect with the node in hand.
+  // mount re-runs that effect with the node in hand. It doubles as the fit
+  // stage when a content element is registered.
   const [node, setNode] = useState<T | null>(null)
 
   const refCallback = useCallback((instance: T | null) => {
@@ -69,6 +92,11 @@ export function useZoomPan<T extends HTMLElement = HTMLElement>(options: UseZoom
   const pointers = useRef(new Map<number, { x: number; y: number }>())
   const pinch = useRef<{ dist: number; midX: number; midY: number } | null>(null)
 
+  // The content wrapper the fit path measures (see fit). Null on surfaces
+  // that zoom their only child directly (image lightbox), which opt out of
+  // fitting.
+  const [contentEl, setContentEl] = useState<HTMLDivElement | null>(null)
+
   // Zoom toward (cx, cy), measured from the surface centre, keeping that point fixed.
   const zoomAt = useCallback(
     (factor: number, cx = 0, cy = 0) => {
@@ -82,27 +110,112 @@ export function useZoomPan<T extends HTMLElement = HTMLElement>(options: UseZoom
     [clamp]
   )
 
+  // Shrink the content so it fits the stage, inset from its edges, and never
+  // upscale it. The stage grid centers the content, so the fit transform needs
+  // no translation. Content with no measurable size yet (async render, e.g.
+  // mermaid) stays as-is — a zero scale would blank the overlay instead of
+  // waiting for geometry.
+  const fit = useCallback(() => {
+    if (!node || !contentEl) {
+      return
+    }
+
+    const availableW = node.clientWidth - FIT_INSET_X * 2
+    const availableH = node.clientHeight - FIT_INSET_Y * 2
+    const contentW = contentEl.scrollWidth
+    const contentH = contentEl.scrollHeight
+
+    if (availableW <= 0 || availableH <= 0 || contentW <= 0 || contentH <= 0) {
+      return
+    }
+
+    const scale = Math.min(availableW / contentW, availableH / contentH, 1)
+
+    setTransform({ scale: clamp(scale), x: 0, y: 0 })
+  }, [clamp, contentEl, node])
+
+  // Manual zoom/pan opts out of refitting until reset; while the view is still
+  // the fitted one, stage or content resizes (dialog resize, async SVG
+  // appearing, window resize) re-fit instead of stranding a zoomed view.
+  const fittedRef = useRef(true)
+
+  const fitIfFitted = useCallback(() => {
+    if (fittedRef.current) {
+      fit()
+    }
+  }, [fit])
+
+  // The overlay lives in a portal that mounts its DOM in a later commit than
+  // the hook consumer, so node state (not object refs) drives the
+  // subscription: attaching the nodes re-runs this effect and the fit rides
+  // the observer's spec-guaranteed first delivery once geometry exists.
+  useLayoutEffect(() => {
+    if (!node || !contentEl || typeof ResizeObserver === 'undefined') {
+      return
+    }
+
+    const observer = new ResizeObserver(fitIfFitted)
+
+    observer.observe(node)
+    observer.observe(contentEl)
+
+    return () => observer.disconnect()
+  }, [contentEl, fitIfFitted, node])
+
   const reset = useCallback(() => {
     setTransform({ scale: 1, x: 0, y: 0 })
     setMoved(false)
     setPanning(false)
-  }, [])
+    fittedRef.current = true
+    // Refit when a content element is registered; surfaces without one (the
+    // image lightbox) keep the identity view.
+    fit()
+  }, [fit])
 
+  // The toolbar buttons zoom about the stage centre, which is zoomAt's origin
+  // (0, 0). Passing the half-size here zoomed about the bottom-right corner,
+  // so every press slid the content down and to the right.
   const zoomIn = useCallback(() => {
-    const node = ref.current
-    const rect = node?.getBoundingClientRect()
-    zoomAt(BUTTON_STEP, rect ? rect.width / 2 : 0, rect ? rect.height / 2 : 0)
+    fittedRef.current = false
+    zoomAt(BUTTON_STEP)
   }, [zoomAt])
 
   const zoomOut = useCallback(() => {
-    const node = ref.current
-    const rect = node?.getBoundingClientRect()
-    zoomAt(1 / BUTTON_STEP, rect ? rect.width / 2 : 0, rect ? rect.height / 2 : 0)
+    fittedRef.current = false
+    zoomAt(1 / BUTTON_STEP)
   }, [zoomAt])
+
+  // A horizontal two-finger swipe (trackpad) is navigation, not zoom: it
+  // steps once per gesture when the caller listens, and otherwise does nothing.
+  const onHorizontalWheel = useCallback((deltaX: number) => {
+    const state = swipeGesture
+
+    if (state.timer !== null) {
+      window.clearTimeout(state.timer)
+    }
+
+    state.timer = window.setTimeout(() => {
+      Object.assign(swipeGesture, { dx: 0, fired: false, timer: null })
+    }, SWIPE_IDLE_MS)
+
+    if (state.fired || !onSwipe) {
+      return
+    }
+
+    state.dx += deltaX
+
+    if (Math.abs(state.dx) >= SWIPE_DISTANCE) {
+      state.fired = true
+      onSwipe(state.dx > 0 ? 1 : -1)
+    }
+  }, [onSwipe])
 
   // Native, non-passive wheel so we can preventDefault page scroll. Attached to
   // the surface node (ref) only while the viewer is enabled, so it never
-  // hijacks wheel events when the lightbox/dialog is closed.
+  // hijacks wheel events when the lightbox/dialog is closed. The handler's
+  // `fittedRef.current = false` is not an atom-mirror — a one-way gesture flag
+  // marking the view as manually zoomed.
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref
   useEffect(() => {
     if (!node || !enabled) {
       return
@@ -111,13 +224,21 @@ export function useZoomPan<T extends HTMLElement = HTMLElement>(options: UseZoom
     const onWheel = (event: WheelEvent) => {
       event.preventDefault()
 
-      // macOS smart zoom (two-finger double-tap) → reset, not zoom-in.
+      // macOS smart zoom (two-finger double-tap) → fitted view, not zoom-in.
       if (isSmartZoomWheel(event)) {
-        setTransform({ scale: 1, x: 0, y: 0 })
-        setMoved(false)
+        reset()
 
         return
       }
+
+      // A pinch arrives as a ctrl+wheel and always zooms; a sideways scroll is a swipe.
+      if (!event.ctrlKey && Math.abs(event.deltaX) > Math.abs(event.deltaY)) {
+        onHorizontalWheel(event.deltaX)
+
+        return
+      }
+
+      fittedRef.current = false
 
       const rect = node.getBoundingClientRect()
       const cx = event.clientX - rect.left - rect.width / 2
@@ -129,7 +250,7 @@ export function useZoomPan<T extends HTMLElement = HTMLElement>(options: UseZoom
     node.addEventListener('wheel', onWheel, { passive: false })
 
     return () => node.removeEventListener('wheel', onWheel)
-  }, [enabled, node, zoomAt])
+  }, [enabled, node, onHorizontalWheel, reset, zoomAt])
 
   const endPan = useCallback(() => {
     drag.current = null
@@ -140,6 +261,7 @@ export function useZoomPan<T extends HTMLElement = HTMLElement>(options: UseZoom
     event.currentTarget.setPointerCapture?.(event.pointerId)
     pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY })
     setMoved(false)
+    fittedRef.current = false
 
     if (pointers.current.size === 1) {
       drag.current = { x: event.clientX, y: event.clientY, startX: event.clientX, startY: event.clientY }
@@ -259,6 +381,7 @@ export function useZoomPan<T extends HTMLElement = HTMLElement>(options: UseZoom
     ref: refCallback,
     reset,
     scale: transform.scale,
+    setContentEl,
     stageProps: {
       onPointerCancel,
       onPointerDown,

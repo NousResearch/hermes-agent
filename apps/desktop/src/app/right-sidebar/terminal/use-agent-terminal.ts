@@ -4,17 +4,23 @@ import { WebglAddon } from '@xterm/addon-webgl'
 import { Terminal } from '@xterm/xterm'
 import { useEffect, useRef } from 'react'
 
-import { writeClipboardText } from '@/components/ui/copy-button'
+import { writeClipboardText } from '@/lib/clipboard'
 import { triggerHaptic } from '@/lib/haptics'
+import { $backgroundStatusBySession } from '@/store/composer-status'
 import { useTheme } from '@/themes/context'
 
-import { registerAgentTerminalWriter } from './agent-terminal-stream'
+import {
+  registerAgentTerminalWriter,
+  seedAgentTerminalCommand,
+  syncAgentTerminalSnapshot
+} from './agent-terminal-stream'
 import { makeTerminalReader, registerTerminalReader } from './buffer'
 import { mirrorSelection, terminalClipboardIntent } from './clipboard'
+import { terminalFocusHeld } from './focus-hold'
 import { terminalLinkHandler, terminalWebLinksAddon } from './links'
 import { isMacPlatform, resolveSurfaceColor, terminalTheme } from './selection'
 import { registerTerminalContextMenu } from './terminal-context-menu'
-import { prepareTerminalFontFamily } from './terminal-font'
+import { prepareTerminalFontFamily, scaledTerminalFontSize } from './terminal-font'
 import { redrawAllTerminals, registerWebglRefresh } from './terminals'
 import { useTerminalFontController } from './use-terminal-font'
 
@@ -40,7 +46,7 @@ export function useAgentTerminal({ active, id, procId }: { active: boolean; id: 
     return { ...base, background: surface, cursorAccent: surface }
   }
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     const host = hostRef.current
 
@@ -71,12 +77,12 @@ export function useAgentTerminal({ active, id, procId }: { active: boolean; id: 
       cursorBlink: false,
       disableStdin: true,
       fontFamily: latestFontFamilyRef.current,
-      fontSize: 11,
+      fontSize: scaledTerminalFontSize(),
       fontWeight: 'normal',
       fontWeightBold: 'bold',
       letterSpacing: 0,
       lineHeight: 1.12,
-      linkHandler: terminalLinkHandler,
+      linkHandler: terminalLinkHandler(),
       minimumContrastRatio: 4.5,
       scrollback: 1000,
       theme: surfaceTheme()
@@ -142,6 +148,7 @@ export function useAgentTerminal({ active, id, procId }: { active: boolean; id: 
         return
       }
 
+      term.options.fontSize = scaledTerminalFontSize()
       term.open(host)
       termRef.current = term
       mountedRef.current = true
@@ -174,6 +181,17 @@ export function useAgentTerminal({ active, id, procId }: { active: boolean; id: 
 
       // Stream live output straight into the terminal (replays backlog on attach).
       unregister = registerAgentTerminalWriter(procId, chunk => term.write(chunk))
+      // Closing can evict the backlog while the registry stays unchanged. Pin
+      // the writer before recovering its snapshot so retention cannot evict it.
+      for (const list of Object.values($backgroundStatusBySession.get())) {
+        const item = list.find(item => item.id === procId)
+
+        if (item) {
+          seedAgentTerminalCommand(procId, item.title)
+          syncAgentTerminalSnapshot(procId, item.output ?? '')
+          break
+        }
+      }
       unregisterReader = registerTerminalReader(id, makeTerminalReader(term))
     }
 
@@ -272,7 +290,9 @@ export function useAgentTerminal({ active, id, procId }: { active: boolean; id: 
       // Take focus on activation (parity with the user terminal) so the active
       // agent tab holds focus and ⌘W's isFocusWithin('[data-terminal]') routes
       // the close to this tab rather than to a preview.
-      term?.focus()
+      if (!terminalFocusHeld()) {
+        term?.focus()
+      }
     })
 
     return () => cancelAnimationFrame(frame)

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // Fail-closed owner resolution for the window's ONE session-scoped RPC
@@ -48,7 +49,8 @@ const { makeSessionInfo } = await import('@/test/session-info')
 
 function dispatcher(
   ambientRequest = vi.fn(async () => ({ ambient: true })),
-  selectedStoredSessionId: null | string = null
+  selectedStoredSessionId: null | string = null,
+  states = new Map<string, unknown>()
 ) {
   return {
     ambientRequest,
@@ -56,7 +58,7 @@ function dispatcher(
       ambientRequest: ambientRequest as never,
       runtimeIdByStoredSessionIdRef: { current: new Map([['stored-omar', 'rt-omar']]) },
       selectedStoredSessionIdRef: { current: selectedStoredSessionId },
-      sessionStateByRuntimeIdRef: { current: new Map() }
+      sessionStateByRuntimeIdRef: { current: states as never }
     })
   }
 }
@@ -132,6 +134,26 @@ describe('createSessionRpcDispatcher: fail closed', () => {
 })
 
 describe('createSessionRpcDispatcher: exact owner rungs', () => {
+  it.each([
+    ['rt-omar', 'another machine', { connectionId: 'studio', profile: 'omar' }],
+    ['stored-omar', 'another machine', { connectionId: 'studio', profile: 'omar' }],
+    ['rt-omar', 'another agent of this machine', { connectionId: 'local', profile: 'work' }]
+  ])("sends a loaded chat's request (%s) to %s it was loaded from, not to another copy of it", async (session_id, _, loadedFrom) => {
+    setSessions([makeSessionInfo({ connection_id: 'local', id: 'stored-omar', profile: 'omar' })])
+    setSessionOwnerHint('stored-omar', { connectionId: 'local', profile: 'omar' })
+    const states = new Map([['rt-omar', { owner: loadedFrom, storedSessionId: 'stored-omar' }]])
+    gatewayMocks.requestGatewayForAgent.mockRejectedValueOnce(new Error('4001: session not found'))
+    const { request } = dispatcher(undefined, 'stored-omar', states)
+
+    await expect(request('process.list', { session_id })).rejects.toThrow('session not found')
+    expect(gatewayMocks.requestGatewayForAgent.mock.calls[0].slice(0, 2)).toEqual([
+      loadedFrom.connectionId,
+      loadedFrom.profile
+    ])
+    // The reload after a lost session asks the same copy again.
+    expect(sessionMocks.requestSessionResume).toHaveBeenCalledWith('stored-omar', loadedFrom)
+  })
+
   it('routes by the connection-tagged row when the hint is gone (runtime id translated to the stored id)', async () => {
     setSessions([makeSessionInfo({ connection_id: 'local', id: 'stored-omar', profile: 'omar' })])
     const { ambientRequest, request } = dispatcher()
@@ -275,6 +297,26 @@ describe('createSessionRpcDispatcher: routes by the session OWNING connection wh
 })
 
 describe('createSessionRpcDispatcher: stale runtime recovery', () => {
+  it('surfaces canonical refusals without requesting another resume of the healthy selected session', async () => {
+    setSessions([makeSessionInfo({ connection_id: 'local', id: 'stored-omar', profile: 'omar' })])
+    const { request } = dispatcher(undefined, 'stored-omar')
+
+    for (const reason of ['invalid_params', 'permission_denied', 'stale_generation', 'profile_mismatch']) {
+      const error = Object.assign(new Error(reason), { code: 4001, data: { reason } })
+      gatewayMocks.requestGatewayForAgent.mockRejectedValueOnce(error)
+      await expect(request('config.get', { session_id: 'rt-omar' })).rejects.toBe(error)
+      expect(sessionMocks.requestSessionResume).not.toHaveBeenCalled()
+    }
+
+    const missing = Object.assign(new Error('not_found'), { code: 4001, data: { reason: 'not_found' } })
+    gatewayMocks.requestGatewayForAgent.mockRejectedValueOnce(missing)
+    await expect(request('process.list', { session_id: 'rt-omar' })).rejects.toBe(missing)
+    expect(sessionMocks.requestSessionResume).toHaveBeenCalledExactlyOnceWith('stored-omar', {
+      connectionId: 'local',
+      profile: 'omar'
+    })
+  })
+
   it('requests a durable rebind for the visible session after a structured 4001', async () => {
     setSessions([makeSessionInfo({ connection_id: 'local', id: 'stored-omar', profile: 'omar' })])
     gatewayMocks.requestGatewayForAgent.mockRejectedValueOnce(

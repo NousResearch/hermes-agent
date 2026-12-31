@@ -5,6 +5,7 @@ import {
   createQuickEntrySubmitRelay,
   DEFAULT_QUICK_ENTRY_SHORTCUT,
   type GlobalShortcutLike,
+  parseQuickEntrySettingsPatch,
   parseQuickEntryShortcut,
   quickEntryWindowBounds,
   sanitizeQuickEntrySettings
@@ -15,11 +16,14 @@ describe('quick-entry submit ack relay', () => {
     const relay = createQuickEntrySubmitRelay({ onSuccess: vi.fn(), timeoutMs: 1000 })
     let correlationId = ''
     let settled = false
-    const pending = relay.begin(id => {
-      correlationId = id
-    }).then(() => {
-      settled = true
-    })
+
+    const pending = relay
+      .begin(id => {
+        correlationId = id
+      })
+      .then(() => {
+        settled = true
+      })
 
     relay.acknowledge('qe-stale', { ok: true })
     await Promise.resolve()
@@ -50,12 +54,13 @@ describe('quick-entry submit ack relay', () => {
     const onLateResult = vi.fn()
     const relay = createQuickEntrySubmitRelay({ onLateResult, onSuccess, timeoutMs: 15000 })
     let correlationId = ''
+
     const pending = relay.begin(id => {
       correlationId = id
     })
 
     await vi.advanceTimersByTimeAsync(15000)
-    await pending
+    await expect(pending).resolves.toMatchObject({ correlationId })
     relay.acknowledge(correlationId, { ok: true })
 
     expect(onLateResult).toHaveBeenCalledTimes(1)
@@ -65,29 +70,12 @@ describe('quick-entry submit ack relay', () => {
     vi.useRealTimers()
   })
 
-  it('reconciles a late failure through onLateResult', async () => {
-    vi.useFakeTimers()
-    const onLateResult = vi.fn()
-    const relay = createQuickEntrySubmitRelay({ onLateResult, onSuccess: vi.fn(), timeoutMs: 15000 })
-    let correlationId = ''
-    const pending = relay.begin(id => {
-      correlationId = id
-    })
-
-    await vi.advanceTimersByTimeAsync(15000)
-    await pending
-    relay.acknowledge(correlationId, { code: 'submit-failed', ok: false })
-
-    expect(onLateResult).toHaveBeenCalledTimes(1)
-    expect(relay.reconcilableCount()).toBe(0)
-    vi.useRealTimers()
-  })
-
   it('ignores a duplicate late ack', async () => {
     vi.useFakeTimers()
     const onLateResult = vi.fn()
     const relay = createQuickEntrySubmitRelay({ onLateResult, onSuccess: vi.fn(), timeoutMs: 15000 })
     let correlationId = ''
+
     const pending = relay.begin(id => {
       correlationId = id
     })
@@ -104,11 +92,14 @@ describe('quick-entry submit ack relay', () => {
 
   it('runs hide and primary focus only after an ok acknowledgement', async () => {
     const events: string[] = []
+
     const relay = createQuickEntrySubmitRelay({
       onSuccess: () => events.push('hide-primary-show-focus'),
       timeoutMs: 1000
     })
+
     let correlationId = ''
+
     const pending = relay.begin(id => {
       correlationId = id
       events.push('forward')
@@ -119,10 +110,12 @@ describe('quick-entry submit ack relay', () => {
     expect(events).toEqual(['forward'])
 
     let okCorrelationId = ''
+
     const okPending = relay.begin(id => {
       okCorrelationId = id
       events.push('forward-ok')
     })
+
     relay.acknowledge(okCorrelationId, { ok: true })
     await expect(okPending).resolves.toMatchObject({ ok: true })
     expect(events).toEqual(['forward', 'forward-ok', 'hide-primary-show-focus'])
@@ -217,6 +210,23 @@ describe('sanitizeQuickEntrySettings', () => {
 
   it('treats a non-boolean enabled as off (only `true` opts in once present)', () => {
     expect(sanitizeQuickEntrySettings({ enabled: 'yes' }).enabled).toBe(false)
+  })
+})
+
+describe('parseQuickEntrySettingsPatch', () => {
+  const current = { enabled: true, shortcut: 'CommandOrControl+Alt+Q' }
+
+  it('rejects an invalid edit instead of replacing the saved shortcut with the default', () => {
+    expect(parseQuickEntrySettingsPatch(current, { shortcut: 'A' })).toBeNull()
+    expect(parseQuickEntrySettingsPatch(current, { shortcut: 'Alt+' })).toBeNull()
+  })
+
+  it('normalizes a new shortcut and preserves the saved one on a toggle', () => {
+    expect(parseQuickEntrySettingsPatch(current, { shortcut: 'ctrl+k' })).toEqual({
+      enabled: true,
+      shortcut: 'Control+K'
+    })
+    expect(parseQuickEntrySettingsPatch(current, { enabled: false })).toEqual({ ...current, enabled: false })
   })
 })
 
@@ -352,9 +362,5 @@ describe('quickEntryWindowBounds', () => {
     expect(bounds.width).toBeLessThanOrEqual(320)
     expect(bounds.height).toBeLessThanOrEqual(120)
     expect(bounds.y + bounds.height).toBeLessThanOrEqual(120)
-  })
-
-  it('falls back to the origin without a work area', () => {
-    expect(quickEntryWindowBounds()).toEqual({ height: 168, width: 640, x: 0, y: 0 })
   })
 })

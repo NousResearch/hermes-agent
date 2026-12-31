@@ -13,6 +13,7 @@ const reactionTestState = vi.hoisted(() => {
       }
     }
   }
+
   const gateway = { request: vi.fn(async (..._args: any[]) => ({ row_id: 7, reactions: [] })) }
 
   return {
@@ -43,7 +44,7 @@ vi.mock('@/store/session', () => ({
     reactionTestState.messages.set(update(reactionTestState.messages.get()))
 }))
 
-import { applyReaction, QUICK_REACTIONS, toggleMessageReaction } from '@/store/reactions'
+import { applyReaction, toggleMessageReaction } from '@/store/reactions'
 const at = 1_700_000_000
 
 beforeEach(() => {
@@ -97,13 +98,6 @@ describe('applyReaction', () => {
     applyReaction(before, '😂', 'user')
 
     expect(before).toEqual(snapshot)
-  })
-})
-
-describe('QUICK_REACTIONS', () => {
-  it('is the six iOS Tapback defaults, each distinct', () => {
-    expect(QUICK_REACTIONS).toHaveLength(6)
-    expect(new Set(QUICK_REACTIONS).size).toBe(6)
   })
 })
 

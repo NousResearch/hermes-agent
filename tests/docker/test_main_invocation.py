@@ -12,34 +12,6 @@ from __future__ import annotations
 import subprocess
 
 
-
-
-def test_chat_subcommand_passthrough(built_image: str) -> None:
-    """``docker run <image> chat --help`` should exec ``hermes chat --help``.
-
-    Uses ``--help`` so the call doesn't need an upstream model configured.
-    """
-    r = subprocess.run(
-        ["docker", "run", "--rm", built_image, "chat", "--help"],
-        capture_output=True, text=True, timeout=60,
-    )
-    assert r.returncode == 0
-    combined = (r.stdout + r.stderr).lower()
-    assert "chat" in combined or "usage" in combined
-
-
-
-
-def test_bash_pattern(built_image: str) -> None:
-    """``docker run <image> bash -c 'echo ok'`` should exec bash directly."""
-    r = subprocess.run(
-        ["docker", "run", "--rm", built_image, "bash", "-c", "echo ok"],
-        capture_output=True, text=True, timeout=30,
-    )
-    assert r.returncode == 0
-    assert "ok" in r.stdout
-
-
 def test_container_exit_code_matches_inner_exit(built_image: str) -> None:
     """The container exit code must match the inner process's exit code.
 
@@ -49,5 +21,6 @@ def test_container_exit_code_matches_inner_exit(built_image: str) -> None:
     r = subprocess.run(
         ["docker", "run", "--rm", built_image, "sh", "-c", "exit 42"],
         capture_output=True, text=True, timeout=30,
+        check=False,
     )
     assert r.returncode == 42

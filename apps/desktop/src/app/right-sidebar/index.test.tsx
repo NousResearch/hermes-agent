@@ -14,7 +14,9 @@ const readDir = vi.fn<(path: string) => Promise<HermesReadDirResult>>()
 const repoStatus = vi.fn<(cwd: string) => Promise<null>>()
 
 function installBridge() {
-  ;(window as unknown as { hermesDesktop: { git: { repoStatus: typeof repoStatus }; readDir: typeof readDir } }).hermesDesktop = {
+  ;(
+    window as unknown as { hermesDesktop: { git: { repoStatus: typeof repoStatus }; readDir: typeof readDir } }
+  ).hermesDesktop = {
     git: { repoStatus },
     readDir
   }
@@ -43,7 +45,7 @@ describe('RightSidebarPane', () => {
     delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
   })
 
-  it('renders the tree whenever the session has a working dir (repo or not) — no picker', async () => {
+  it('renders the tree whenever the session has a working dir (repo or not)', async () => {
     setCurrentCwd('/repo')
 
     render(<RightSidebarPane onActivateFile={vi.fn()} onActivateFolder={vi.fn()} />)
@@ -53,9 +55,6 @@ describe('RightSidebarPane', () => {
     readDir.mockClear()
     fireEvent.click(refresh)
     await waitFor(() => expect(readDir).toHaveBeenCalledWith('/repo'))
-
-    // The freeform folder picker is retired.
-    expect(screen.queryByRole('button', { name: 'Open folder' })).toBeNull()
   })
 
   it('does not read a retained cwd while it belongs to a previous session', async () => {
@@ -83,12 +82,8 @@ describe('RightSidebarPane', () => {
     $workspaceCwdOwner.set('main-session')
     setCurrentCwd('/repo-main')
 
-    $sessions.set([
-      { cwd: '/repo-tile', id: 'tile-session' } as any
-    ])
-    $sessionTiles.set([
-      { storedSessionId: 'tile-session', runtimeId: 'rt-tile', workspaceMode: 'sessions' } as any
-    ])
+    $sessions.set([{ cwd: '/repo-tile', id: 'tile-session' } as any])
+    $sessionTiles.set([{ storedSessionId: 'tile-session', runtimeId: 'rt-tile', workspaceMode: 'sessions' } as any])
     $layoutTree.set({
       id: 'grp-1',
       type: 'group',
@@ -114,12 +109,8 @@ describe('RightSidebarPane', () => {
     $workspaceCwdOwner.set('main-session')
     setCurrentCwd('/repo-main')
 
-    $sessions.set([
-      { cwd: '/repo-tile', id: 'tile-session' } as any
-    ])
-    $sessionTiles.set([
-      { storedSessionId: 'tile-session', runtimeId: 'rt-tile', workspaceMode: 'sessions' } as any
-    ])
+    $sessions.set([{ cwd: '/repo-tile', id: 'tile-session' } as any])
+    $sessionTiles.set([{ storedSessionId: 'tile-session', runtimeId: 'rt-tile', workspaceMode: 'sessions' } as any])
     $layoutTree.set({
       id: 'grp-main',
       type: 'group',

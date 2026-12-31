@@ -408,6 +408,9 @@ export const en: Translations = {
 
   notifications: {
     region: 'Notifications',
+    providerAuth: {
+      signInExpired: provider => `${provider} sign-in expired. Sign in again.`
+    },
     hide: 'Hide',
     show: 'Show',
     more: count => `${count} more ${count === 1 ? 'notification' : 'notifications'}`,

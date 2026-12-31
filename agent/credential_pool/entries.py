@@ -179,6 +179,10 @@ class PooledCredential:
     # kind ("entitlement" | "window"), recorded so it is never guessed from the time left (#156399).
     model_cooldowns: Optional[dict[str, float]] = None
     model_cooldown_kinds: Optional[dict[str, str]] = None
+    # Whether each model cooldown's deadline came from the provider (a reset timestamp or Retry-After).
+    # Only those are recorded resets; a local backoff timer, and a legacy row that carries no source,
+    # must not be promoted to a provider window (#179999).
+    model_cooldown_provider_dated: Optional[dict[str, bool]] = None
     extra: dict[str, Any] = field(default_factory=dict)
     # Runtime binding for the borrowed login. Never copy account IDs into auth.json.
     claude_owner: Optional[tuple[str, str]] = field(default=None, repr=False)

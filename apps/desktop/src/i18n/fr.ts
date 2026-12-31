@@ -451,6 +451,9 @@ export const frOverrides = {
   boot: frBoot.boot,
   notifications: {
     region: 'Notifications',
+    providerAuth: {
+      signInExpired: provider => `La connexion à ${provider} a expiré. Reconnectez-vous.`
+    },
     hide: 'Masquer',
     show: 'Afficher',
     more: count => `${count} autre ${count === 1 ? 'notification' : 'notifications'}`,

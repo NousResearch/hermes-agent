@@ -261,6 +261,9 @@ export const zhOverrides = {
 
   notifications: {
     region: '通知',
+    providerAuth: {
+      signInExpired: provider => `${provider} 登录已过期。请重新登录。`
+    },
     hide: '隐藏',
     show: '显示',
     more: count => `另外 ${count} 条通知`,

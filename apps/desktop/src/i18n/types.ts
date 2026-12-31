@@ -456,6 +456,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
 
   notifications: {
     region: string
+    providerAuth: {
+      signInExpired: (provider: string) => string
+    }
     hide: string
     show: string
     more: (count: number) => string

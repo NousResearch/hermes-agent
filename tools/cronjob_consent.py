@@ -23,6 +23,7 @@ import contextlib
 import copy
 import hashlib
 import logging
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Optional
@@ -378,13 +379,28 @@ def _runs_code(job: dict[str, Any]) -> bool:
 
 # ---- provenance ---------------------------------------------------------------------------------
 
+# A turn that is one voice note and nothing else, as ``gateway.run_inbound_media.audio_marker`` writes it.
+_VOICE_NOTE = re.compile(r'"(?P<said>(?:(?!\n\[User sent audio: ).)+)"\n\[User sent audio: [^\n]*\]', re.DOTALL)
+
+
+def _spoken_words(request: str) -> str:
+    """*request*, or what was said when it is exactly one transcribed voice note. The gateway puts a transcript
+    in quotation marks, and the review reads quoted text as someone else's words, so a spoken request never
+    counted as one. With anything beside the note it stays as written: a typed reply to a voice note carries
+    that note's transcript in the same form, and the speech may be another person's."""
+    note = _VOICE_NOTE.fullmatch(request)
+    return note["said"] if note else request
+
+
 def turn_user_request() -> Optional[str]:
-    """What the person typed this turn (``agent._turn_user_request``), or None on a synthesized turn
+    """What the person typed or said this turn (``agent._turn_user_request``), or None on a synthesized turn
     (a cron run, a background result, a relayed message) or outside an agent turn. Tool results,
     emails and pages never reach it: it is the turn's own user message, set before any tool runs."""
     request = getattr(get_active_subagent_parent(), "_turn_user_request", None)
     if isinstance(request, list):  # multimodal content: the text parts are what the person said
         request = " ".join(p.get("text", "") for p in request if isinstance(p, dict) and p.get("type") == "text")
+    elif isinstance(request, str):
+        request = _spoken_words(request.strip())
     return request.strip() if isinstance(request, str) and request.strip() else None
 
 

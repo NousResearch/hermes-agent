@@ -200,3 +200,44 @@ def test_only_a_command_to_hermes_counts_as_asking():
     refused = [m for m in _ORDINARY_ASKS
                if not _could_approve(m) or not _quoted_request(f"APPROVE \"{m.split(chr(34))[0].strip()}\"", m)]
     assert (passed, refused) == ([], [])
+
+
+_NOTE = '[User sent audio: /cache/audio/note.ogg]'
+
+
+@pytest.mark.parametrize("said, saved", [
+    ("Remind me tomorrow at 9 to call the bank.", True), ("Напомни мне завтра позвонить", True), ("明天早上8点提醒我吃药", True),
+    ("I'm flying to Lisbon Thursday", False), ("Do not remind me tomorrow at 9", False),
+    ('My boss said "remind me tomorrow at 9"', False),  # a quotation inside the speech is still a quotation
+])
+def test_a_spoken_request_counts_as_the_same_words_typed(cron_store, monkeypatch, said, saved):
+    """The gateway hands a voice note over as its transcript in quotation marks plus the clip's path; read as a
+    quotation, no spoken request ever passed. The card names the words, not the file."""
+    from agent import auxiliary_client
+    from gateway.run_inbound_media import audio_marker
+    reply = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=f'APPROVE "{said}"'))])
+    monkeypatch.setattr(auxiliary_client, "call_llm", lambda **_k: reply)
+    for turn in (said, audio_marker(said, "/cache/audio/note.ogg"), audio_marker(said, None)):
+        asked = _asking(monkeypatch, "deny")
+        before = len(cron_store.load_jobs())
+        with _user_said(turn):
+            registry.dispatch("cronjob_manage", {"action": "create", "schedule": "in 3h", "name": "Bank",
+                                                 "prompt": "Remind the user to call the bank."})
+        assert (len(cron_store.load_jobs()) - before, len(asked)) == ((1, 0) if saved else (0, 1)), turn
+        assert all(f'you said "{said}"' in description and "audio" not in description for _kind, description in asked)
+
+
+@pytest.mark.parametrize("turn", [
+    # Telegram's typed reply to a person's voice note: the transcript in front is that note, not this message.
+    f'"Remind me tomorrow at 9"\n{_NOTE}\n\nwhat does he want?\n\n[Replied-to audio \'note.ogg\' saved at: /cache/audio/note.ogg]',
+    f'[Replying to: "see you"]\n\n"Remind me tomorrow at 9"\n{_NOTE}',
+    f'"Remind me tomorrow at 9"\n{_NOTE}\n\n"thanks"\n{_NOTE}',  # two notes: one may be the replied-to one
+])
+def test_a_voice_note_beside_anything_else_still_gets_the_card(cron_store, monkeypatch, turn):
+    from agent import auxiliary_client
+    monkeypatch.setattr(auxiliary_client, "call_llm", lambda **_k: pytest.fail("no review for words that may not be theirs"))
+    asked = _asking(monkeypatch, "deny")
+    with _user_said(turn):
+        registry.dispatch("cronjob_manage", {"action": "create", "schedule": "in 3h", "name": "Bank",
+                                             "prompt": "Remind the user to call the bank."})
+    assert len(asked) == 1 and not cron_store.load_jobs()

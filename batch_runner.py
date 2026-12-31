@@ -272,10 +272,23 @@ def _process_single_prompt(
             # task_id ensures each task gets its own isolated VM
             result = agent.run_conversation(prompt, task_id=task_id)
 
+            # A failed result is not a completed sample even when the converter can
+            # still emit system/human rows for it; leave it retryable on resume.
+            messages = result.get("messages") or []
+            if result.get("failed") or not any(
+                isinstance(message, dict) and message.get("role") == "assistant"
+                for message in messages
+            ):
+                return _failure_result(
+                    prompt_index,
+                    batch_num,
+                    str(result.get("error") or "No assistant response produced"),
+                )
+
             # Stats before conversion — keep the original evaluation order.
-            tool_stats = _extract_tool_stats(result["messages"])
-            reasoning_stats = _extract_reasoning_stats(result["messages"])
-            trajectory = agent._convert_to_trajectory_format(result["messages"], prompt, result["completed"])
+            tool_stats = _extract_tool_stats(messages)
+            reasoning_stats = _extract_reasoning_stats(messages)
+            trajectory = agent._convert_to_trajectory_format(messages, prompt, result["completed"])
         finally:
             # One agent per prompt, N prompts per batch process: an unclosed
             # agent per prompt leaks terminals/VMs/httpx clients for the
@@ -314,12 +327,21 @@ def _append_jsonl(path: Path, row: dict[str, Any]) -> None:
         os.fsync(f.fileno())
 
 
+def _reasoning_disabled(config: dict[str, Any]) -> bool:
+    """Whether the run explicitly disabled reasoning for its agent calls."""
+    reasoning_config = config.get("reasoning_config")
+    return isinstance(reasoning_config, dict) and (
+        reasoning_config.get("enabled") is False or reasoning_config.get("effort") == "none"
+    )
+
+
 def _process_batch_worker(args: tuple) -> dict[str, Any]:
     """Pool worker: process one batch of ``(index, prompt_data)`` sequentially.
 
     ``args`` is ``(batch_num, batch_data, output_dir, completed_prompts, config)``.
     """
     batch_num, batch_data, output_dir, completed_prompts_set, config = args
+    reasoning_disabled = _reasoning_disabled(config)
     output_dir = Path(output_dir)
     print(f"\n🔄 Batch {batch_num}: Starting ({len(batch_data)} prompts)")
     batch_output_file = output_dir / f"batch_{batch_num}.jsonl"
@@ -339,7 +361,7 @@ def _process_batch_worker(args: tuple) -> dict[str, Any]:
 
         if result["success"] and result["trajectory"]:
             reasoning = result.get("reasoning_stats", {})
-            if not reasoning.get("has_any_reasoning", True):
+            if not reasoning_disabled and not reasoning.get("has_any_reasoning", True):
                 print(f"   🚫 Prompt {prompt_index} discarded (no reasoning in any turn)")
                 discarded_no_reasoning += 1
                 completed_in_batch.append(prompt_index)
@@ -812,6 +834,9 @@ class BatchRunner:
         _banner("🚀 Starting Batch Processing")
 
         if resume and not self._apply_resume():
+            # All prompts are already durable: rebuild the derived export without
+            # starting workers or making another model call.
+            self._combine_batch_files()
             return
 
         # Load existing checkpoint (so resume doesn't clobber prior progress)

@@ -171,7 +171,7 @@ The batch runner has robust checkpointing for fault tolerance:
 
 The batch runner applies automatic quality filtering:
 
-- **No-reasoning filter:** Samples where zero assistant turns contain reasoning (no `<REASONING_SCRATCHPAD>` or native thinking tokens) are discarded
+- **No-reasoning filter:** Samples where zero assistant turns contain reasoning (no `<REASONING_SCRATCHPAD>` or native thinking tokens) are discarded, unless reasoning was explicitly disabled with `--reasoning_disabled` or `--reasoning_effort none` (then zero-reasoning samples are kept). The exemption applies to new runs only: samples discarded by earlier runs did not retain their responses, so rerun those prompts intentionally if you need fresh samples.
 - **Corrupted entry filter:** Entries with hallucinated tool names (not in the valid tool list) are filtered out during the final merge
 - **Reasoning statistics:** Tracks percentage of turns with/without reasoning across the entire run
 

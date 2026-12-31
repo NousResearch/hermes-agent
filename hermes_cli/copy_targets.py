@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from agent.compaction.ui.display import project_compaction_message_for_display
 from hermes_cli.code_fences import parse_code_fences
 from session_rules.tool_outcomes import is_refused_tool_result
 
@@ -28,7 +29,6 @@ def _text(content: Any) -> str:
 def latest_code_blocks(history: list[dict]) -> list[dict]:
     """Closed fences of the newest assistant message that has at least one (unclosed = still
     streaming or malformed, never copied). A compaction summary is not the assistant's own text."""
-    from agent.compaction_display import project_compaction_message_for_display
     for msg in reversed(history):
         if msg.get("role") != "assistant":
             continue

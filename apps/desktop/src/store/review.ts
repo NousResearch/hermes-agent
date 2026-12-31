@@ -185,8 +185,20 @@ export const $reviewMaxChurn = computed($reviewFiles, files =>
 export const $reviewSelectedPath = persistentAtom<null | string>(SELECTED_KEY, null, Codecs.nullableText)
 export const $reviewDiff = atom<null | string>(null)
 export const $reviewDiffLoading = atom(false)
-/** Why the selected file's diff could not be read, when the chat's own changes do not hold it either. */
-export const $reviewDiffError = atom<unknown>(null)
+
+/** Why there is no diff: the gateway refused the file (it lies outside the folder it may show, or is not to be
+ *  shown at all), or the read failed. Never the gateway's own text: it can name paths. */
+export type ReviewDiffProblem = 'failed' | 'outside' | 'refused'
+export const $reviewDiffProblem = atom<null | ReviewDiffProblem>(null)
+
+// Both transports reject with "<status>: <body>"; Electron's IPC puts its own prefix before it.
+function reviewDiffProblem(error: unknown): ReviewDiffProblem {
+  const refusal = /^(?:Error invoking remote method '[^']+': Error: )?403:(.*)/s.exec(
+    error instanceof Error ? error.message : String(error)
+  )
+
+  return !refusal ? 'failed' : /\boutside\b/i.test(refusal[1]) ? 'outside' : 'refused'
+}
 
 // Ship state: gh availability + this branch's PR, and a busy flag for the
 // commit/push/PR action bar (disables buttons + shows progress).
@@ -676,7 +688,7 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
   const seq = (reviewSelectionSeq += 1)
   $reviewSelectedPath.set(file.path)
   $reviewDiffFromTurn.set(false)
-  $reviewDiffError.set(null)
+  $reviewDiffProblem.set(null)
 
   const intentCwd = repoCwd()
   const ctx = reviewCtx()
@@ -692,7 +704,7 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
     return
   }
 
-  const showTurnDiff = (): boolean => {
+  const showTurnDiff = (): void => {
     const match = matchTurnFile(
       turnFilesForRepo($reviewTurnFiles.get(), $reviewTurnRoots.get(), ctx.cwd),
       file.path,
@@ -701,8 +713,6 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
 
     $reviewDiff.set(match?.diff ?? '')
     $reviewDiffFromTurn.set(Boolean(match?.diff))
-
-    return Boolean(match?.diff)
   }
 
   $reviewDiffLoading.set(true)
@@ -722,9 +732,17 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
       showTurnDiff()
     }
   } catch (error) {
-    // The gateway refuses files outside its files folder, and a read can fail: "no diff" would be untrue.
-    if (ownsSelection() && !showTurnDiff()) {
-      $reviewDiffError.set(error)
+    if (ownsSelection()) {
+      const problem = reviewDiffProblem(error)
+      $reviewDiffProblem.set(problem)
+
+      // A refused file stays hidden, the change this chat recorded in it included.
+      if (problem === 'failed') {
+        showTurnDiff()
+      } else {
+        $reviewDiff.set('')
+        $reviewDiffFromTurn.set(false)
+      }
     }
   } finally {
     if (ownsSelection()) {

@@ -4128,6 +4128,11 @@ export const en: Translations = {
       noChanges: 'No changes',
       notRepo: 'Not a git repository',
       noDiff: 'No diff to show',
+      noDiffBecause: {
+        failed: 'The changes could not be loaded.',
+        outside: 'This file is outside the folder that may be shown here.',
+        refused: 'This file is protected and cannot be shown here.'
+      },
       scopeUncommitted: 'Uncommitted',
       scopeBranch: 'Branch',
       scopeLastTurn: 'Last turn',

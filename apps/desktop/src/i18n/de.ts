@@ -4638,6 +4638,11 @@ export const deOverrides = {
       noChanges: 'Keine Änderungen',
       notRepo: 'Kein git-Repository',
       noDiff: 'Kein Diff zum Anzeigen',
+      noDiffBecause: {
+        failed: 'Die Änderungen konnten nicht geladen werden.',
+        outside: 'Diese Datei liegt außerhalb des Ordners, der hier angezeigt werden darf.',
+        refused: 'Diese Datei ist geschützt und kann hier nicht angezeigt werden.'
+      },
       scopeUncommitted: 'Nicht committet',
       scopeBranch: 'Branch',
       scopeLastTurn: 'Letzte Runde',

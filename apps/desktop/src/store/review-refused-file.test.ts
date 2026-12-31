@@ -1,0 +1,92 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+
+import type { HermesReviewFile } from '@/global'
+
+import {
+  $reviewDiff,
+  $reviewDiffFromTurn,
+  $reviewDiffProblem,
+  $reviewScope,
+  $reviewSelectedPath,
+  openReviewForPath,
+  selectReviewFile
+} from './review'
+import { $connection, $currentCwd } from './session'
+
+vi.mock('./coding-status', () => ({ refreshRepoStatus: vi.fn(), repoStatusForCwd: () => ({ get: () => null }) }))
+
+const file = (path: string) => ({ added: 1, path, removed: 0, staged: false, status: 'modified' }) as HermesReviewFile
+
+const turnFile = (path: string) => ({
+  added: 1,
+  diffs: ['@@ -1 +1 @@\n-old\n+new'],
+  diskPath: path,
+  name: path.split('/').pop() ?? path,
+  path,
+  removed: 1
+})
+
+function stubReview(diff: () => Promise<string>, files: HermesReviewFile[]) {
+  const review = {
+    diff,
+    list: async () => ({ base: null, files }),
+    revParse: async () => null,
+    shipInfo: async () => ({ ghReady: false, pr: null })
+  }
+
+  ;(window as { hermesDesktop?: unknown }).hermesDesktop = { git: { review } }
+}
+
+beforeEach(() => {
+  $connection.set(null)
+  $reviewScope.set('uncommitted')
+  $reviewSelectedPath.set(null)
+  $reviewDiff.set(null)
+})
+
+afterEach(() => {
+  delete (window as { hermesDesktop?: unknown }).hermesDesktop
+})
+
+it.each([
+  ['403: {"detail":"Path is outside the managed read boundary"}', 'outside'],
+  ["Error invoking remote method 'hermes:api': Error: 403: {\"detail\":\"Path outside managed files root\"}", 'outside'],
+  ['403: {"detail":"Access to sensitive files is not allowed"}', 'refused']
+])('shows only the reason for a file the gateway refuses: %s', async (message, problem) => {
+  stubReview(vi.fn(async () => Promise.reject(new Error(message))), [file('a.ts')])
+  $currentCwd.set('/repo')
+
+  await openReviewForPath('/repo/a.ts', null, 'main', { baseCwd: '/repo', turnFiles: [turnFile('/repo/a.ts')] })
+  expect($reviewDiffProblem.get()).toBe(problem)
+  expect($reviewDiff.get()).toBe('')
+  expect($reviewDiffFromTurn.get()).toBe(false)
+})
+
+it.each(['500: {"detail":"boom"}', 'Request timed out', 'fetch failed'])(
+  'falls back to what the chat changed when the read fails: %s',
+  async message => {
+    stubReview(vi.fn(async () => Promise.reject(new Error(message))), [file('a.ts'), file('older.ts')])
+    $currentCwd.set('/repo')
+
+    await openReviewForPath('/repo/a.ts', null, 'main', { baseCwd: '/repo', turnFiles: [turnFile('/repo/a.ts')] })
+    expect($reviewDiff.get()).toContain('+new')
+    expect($reviewDiffFromTurn.get()).toBe(true)
+
+    await selectReviewFile(file('older.ts'))
+    expect($reviewDiffProblem.get()).toBe('failed')
+    expect($reviewDiff.get()).toBe('')
+  }
+)
+
+it('still shows the recorded change, or no diff, for a read that succeeds empty', async () => {
+  stubReview(vi.fn(async () => ''), [file('a.ts'), file('older.ts')])
+  $currentCwd.set('/repo')
+
+  await openReviewForPath('/repo/a.ts', null, 'main', { baseCwd: '/repo', turnFiles: [turnFile('/repo/a.ts')] })
+  expect($reviewDiff.get()).toContain('+new')
+  expect($reviewDiffFromTurn.get()).toBe(true)
+
+  await selectReviewFile(file('older.ts'))
+  expect([$reviewDiff.get(), $reviewDiffFromTurn.get()]).toEqual(['', false])
+})

@@ -3448,6 +3448,11 @@ export const ruOverrides = {
       noChanges: 'Изменений нет',
       notRepo: 'Не git-репозиторий',
       noDiff: 'Нет diff для показа',
+      noDiffBecause: {
+        failed: 'Не удалось загрузить изменения.',
+        outside: 'Этот файл находится за пределами папки, которую можно показывать здесь.',
+        refused: 'Этот файл защищён, его нельзя показать здесь.'
+      },
       scopeUncommitted: 'Незакоммиченные',
       scopeBranch: 'Ветка',
       scopeLastTurn: 'Последний ход',

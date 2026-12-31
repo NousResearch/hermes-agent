@@ -14,13 +14,13 @@ import { sessionTitle } from '@/lib/chat-runtime'
 import { displayPath } from '@/lib/display-path'
 import { cn } from '@/lib/utils'
 import { $panesFlipped } from '@/store/layout'
-import { notifyError, readableError } from '@/store/notifications'
+import { notifyError } from '@/store/notifications'
 import { $projectTree } from '@/store/project-tree'
 import {
   $reviewDiff,
-  $reviewDiffError,
   $reviewDiffFromTurn,
   $reviewDiffLoading,
+  $reviewDiffProblem,
   $reviewFallbackMode,
   $reviewFiles,
   $reviewIsRepo,
@@ -197,7 +197,7 @@ function ReviewSelectedDiff({
 }) {
   const { t } = useI18n()
   const c = t.statusStack.coding
-  const error = useStore($reviewDiffError)
+  const problem = useStore($reviewDiffProblem)
 
   return (
     <div className={cn('flex flex-col border-t border-(--ui-stroke-secondary)', diffSize)} data-slot="review-diff">
@@ -251,10 +251,10 @@ function ReviewSelectedDiff({
           ) : null
         ) : diff ? (
           <FileDiffPanel className="mx-0 mb-0 h-full max-h-none" diff={diff} path={selectedFile.path} virtualized />
-        ) : error ? (
+        ) : problem ? (
           <div className="px-3 py-6 text-center text-[0.7rem] text-(--ui-text-secondary)" role="alert">
             <p className="font-medium">{t.rightSidebar.previewUnavailable}</p>
-            <p className="mt-1 wrap-anywhere">{readableError(error, t.errors.genericFailure).message}</p>
+            <p className="mt-1 wrap-anywhere">{c.noDiffBecause[problem]}</p>
           </div>
         ) : (
           <div className="py-6 text-center text-[0.66rem] text-muted-foreground/60">{c.noDiff}</div>

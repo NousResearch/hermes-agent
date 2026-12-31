@@ -61,6 +61,13 @@ class LinkEnd:
     token: str = field(repr=False)
 
 
+class _Connect(websockets.connect):
+    """``websockets`` follows a redirect and sends the login along, to whatever address the answer names."""
+
+    def process_redirect(self, exc: Exception) -> Exception:
+        return exc
+
+
 class EventsLink:
     """One agent's connection. ``read_token`` returns that agent's Portal token, or None while there is none.
     ``own_profile`` names the profile that gets what names none. ``on_saved`` gets the number of new items of each
@@ -84,7 +91,7 @@ class EventsLink:
             return self._backoff.next_delay()
         connection, close_code, retry_after = object(), None, 0.0
         try:
-            async with websockets.connect(
+            async with _Connect(
                     require_tls_or_loopback(self._url), additional_headers={"Authorization": f"Bearer {token}"},
                     max_size=_MAX_FRAME_BYTES, ping_interval=30, ping_timeout=60,
                     proxy=None if dials_loopback(self._url) else True) as socket:
@@ -175,7 +182,7 @@ async def app_events_watcher(runner: GatewayRunner, *, take: TakeAppItems | None
     def on_saved(new: int) -> None:
         if new:
             runner._scale_to_zero_note_real_inbound()
-            arrived.set()
+        arrived.set()  # also without a new item: this can be the end of a backlog that held the others back
 
     async with asyncio.TaskGroup() as tasks:
         tasks.create_task(_Links(runner, on_saved).run(), name="events-links")
@@ -373,6 +380,12 @@ def _saved_token() -> str | None:
     return peek_nous_access_token() if FLAG in token_flags() else None
 
 
+def _agent_id() -> str | None:
+    """The agent the profile is signed in as, also with a login that has expired."""
+    from tools.managed_tool_gateway import peek_nous_access_token
+    return agent_id_of(peek_nous_access_token())
+
+
 def _live_token(agent_id: str, refused: frozenset[str]) -> str | None:
     from tools.managed_tool_gateway import peek_nous_access_token, read_nous_access_token
     if peek_nous_access_token() in refused:
@@ -423,8 +436,12 @@ class _HandOver:
 
     async def _offer(self, inbox: EventInbox, profile: str, home: Path | None) -> None:
         try:
-            while items := await asyncio.to_thread(inbox.waiting, profile):
+            while True:
                 async with _profile_scope(home):
+                    agent_id = await asyncio.to_thread(_agent_id)
+                    items = await asyncio.to_thread(inbox.waiting, profile, agent_id) if agent_id else ()
+                    if not items:
+                        return
                     apps = {item.app for item in items if isinstance(item, AppEvent)}
                     off = await asyncio.to_thread(_apps_off, apps)
                     held = {item.id for item in items if isinstance(item, AppEvent) and item.app in off}

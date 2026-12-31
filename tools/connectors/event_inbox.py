@@ -22,7 +22,7 @@ from typing import Any
 from gateway.app_events import AppEvent, AppItem, AppMissed, AppNotice, AppTrigger, NotChecked
 from hermes_constants import get_default_hermes_root
 from persistence.housekeeping.profile_identity import profile_namespace
-from sqlite_support import open_db
+from sqlite_support import open_db, secure_db_files
 from tools.connectors.gateway.wire import SUPPORTED_DATA_USE
 
 logger = logging.getLogger(__name__)
@@ -67,7 +67,7 @@ class EventInbox:
     def __init__(self, path: Path):
         self._lock = threading.Lock()
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.touch(mode=0o600)  # before SQLite, which gives its side files the mode of this one
+        secure_db_files(path, create_main=True)  # before SQLite, which gives its side files the mode of this one
         self._db = open_db(path, db_label=path.name, synchronous_full=True, check_same_thread=False,
                            wal_lock_retries=5, initialize=_create)
 
@@ -117,28 +117,29 @@ class EventInbox:
                     item_id = f"{incarnation}:{seq if type(seq) is int else f'{through}.{index}'}"
                 for profile in _profiles_of(db, kind, raw) or [own_profile]:
                     _insert(db, item_id, profile, agent_id, kind, raw, now)
-            gaps = [gap for gap in map(_gap, expired) if gap is not None]
-            if gaps:
-                count = sum(last - first + 1 for first, last in gaps)
-                _insert(db, f"{incarnation}:expired:{gaps[0][0]}", own_profile, agent_id, _MISSED, {"count": count}, now)
+            for first, last in filter(None, map(_gap, expired)):
+                _insert(db, f"{incarnation}:expired:{first}", own_profile, agent_id, _MISSED,
+                        {"count": last - first + 1}, now)
             new = db.total_changes - before
             db.execute("UPDATE event_cursor SET saved_through = max(saved_through, ?)"
                        " WHERE agent_id = ? AND incarnation = ?", (through, agent_id, incarnation))
         return new
 
-    def waiting(self, profile: str) -> tuple[AppItem, ...]:
+    def waiting(self, profile: str, agent_id: str) -> tuple[AppItem, ...]:
         """What the next call for *profile* gets, oldest first: everything that is due up to ``MAX_CALL_BYTES``, or one
-        item that keeps failing. Nothing of an agent whose backlog is still coming in."""
+        item that keeps failing. *agent_id* is the agent the profile is signed in as: it gets nothing that came for
+        another one, and nothing while its backlog is still coming in."""
         now = time.time()
         items: list[AppItem] = []
         size = 0
         with self._lock, contextlib.closing(self._db.execute(
-                "SELECT id, kind, body, tries FROM event_inbox WHERE profile = ? AND taken_at IS NULL"
+                "SELECT id, kind, body, tries FROM event_inbox WHERE profile = ? AND agent_id = ? AND taken_at IS NULL"
                 " AND kind IN ('event', 'notice', ?) AND NOT retry_at BETWEEN ? AND ?"
                 " AND agent_id NOT IN (SELECT agent_id FROM event_cursor WHERE saved_through < last_seq"
                 " AND ready_at BETWEEN ? AND ?) ORDER BY tries >= ?, rowid",
                 # A time further ahead than any wait means that the clock was set back.
-                (profile, _MISSED, now, now + _MAX_RETRY_SECONDS, now - _BACKLOG_SECONDS, now, ALONE_AFTER))) as rows:
+                (profile, agent_id, _MISSED, now, now + _MAX_RETRY_SECONDS, now - _BACKLOG_SECONDS, now,
+                 ALONE_AFTER))) as rows:
             for row in rows:
                 alone = row["tries"] >= ALONE_AFTER
                 size += len(row["body"])

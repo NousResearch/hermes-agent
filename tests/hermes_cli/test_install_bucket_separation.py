@@ -43,7 +43,7 @@ class TestProfileCopyExclusions:
         if operation != "distribution":
             kept["memories/MEMORY.md"] = "profile memory\n"
         excluded = (".hermes-runtime", "node", "hermes-agent", "profiles",
-                    "event_inbox.db", "event_inbox.db-wal", "event_inbox.db-shm")
+                    "event_inbox.db", "event_inbox.db-wal", "event_inbox.db-shm", "event_inbox.db-journal")
         for rel, content in kept.items():
             path = home / rel
             path.parent.mkdir(parents=True, exist_ok=True)

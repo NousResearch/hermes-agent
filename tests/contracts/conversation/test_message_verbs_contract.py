@@ -6,6 +6,7 @@ Every case seeds through public protocol operations and observes through public 
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
@@ -302,8 +303,12 @@ def test_held_uid_copies_match_in_order_within_each_role(backend, scope_a):
     assert repo.rewritten_held_row_ids(S, held) == ()
     # One held copy must still compare against the latest user row, even if the old one matches.
     assert repo.rewritten_held_row_ids(S, held[:1]) == (stamps[2].id,)
+    # A fresh flush can name the summary exactly while the older replay has only a UID.
+    mixed = [*held[:2], replace(held[2], row_id=stamps[2].id)]
+    assert repo.rewritten_held_row_ids(S, mixed) == ()
     assert repo.set_user_message_content(S, stamps[0].id, "edited")
     assert repo.rewritten_held_row_ids(S, held) == (stamps[0].id,)
+    assert repo.rewritten_held_row_ids(S, mixed) == (stamps[0].id,)
 
 
 def test_plan_user_turn_rewind_reads_and_checks_without_writing(backend, scope_a):

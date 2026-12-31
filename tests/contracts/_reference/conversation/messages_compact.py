@@ -172,9 +172,11 @@ def held_mismatches(transcript: Optional[_Transcript], held: Sequence[HeldMessag
     if transcript is None:
         return []
     by_id = {row.id: row for row in transcript.rows}
+    claimed = {int(m.row_id) for m in held if m.persisted and m.row_id is not None
+               and m.role in ("user", "assistant", "tool")}
     by_uid: dict[tuple[str, str], list[_StoredRow]] = {}
     for active in transcript.active():
-        if active.message.message_uid:
+        if active.id not in claimed and active.message.message_uid:
             by_uid.setdefault((active.message.role, active.message.message_uid), []).append(active)
     mismatches: list[int] = []
     for message in reversed(held):

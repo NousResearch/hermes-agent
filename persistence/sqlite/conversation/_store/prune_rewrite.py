@@ -97,9 +97,12 @@ def held_row_mismatches(holder: StoreHolder, conn, session_id: str, held: list[d
         # row chosen because its digest happened to match (#124102, #180228).
         rows = conn.execute(
             "SELECT * FROM messages WHERE session_id = ? AND active = 1 AND role = ? AND message_uid = ? "
-            "ORDER BY id DESC LIMIT ?",
-            (session_id, role, uid, len(positions)))
-        replay.update(zip(reversed(positions), rows))
+            "ORDER BY id DESC",
+            (session_id, role, uid))
+        # A freshly flushed copy already owns its exact row. Consume only as many
+        # unclaimed rows from the cursor as there are replay positions.
+        unclaimed = (row for row in rows if row["id"] not in by_id)
+        replay.update(zip(reversed(positions), unclaimed))
     mismatches: list[int] = []
     for index, (message, row_id) in enumerate(exact):
         row = stored.get(row_id) if row_id is not None else replay.get(index)

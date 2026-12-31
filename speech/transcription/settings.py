@@ -117,8 +117,14 @@ def normalize_xai_stt_model(model: Any) -> str:
     return value
 
 
-def _ok_result(transcript: str, provider: str) -> dict[str, Any]:
-    return {"success": True, "transcript": transcript, "provider": provider}
+def _ok_result(
+    transcript: str, provider: str, *, language: object = None, language_probability: object = None,
+) -> dict[str, Any]:
+    """Success envelope. ``language`` is the provider's own code and ``language_probability`` how sure it was
+    when it DETECTED that language; each key is present only when the provider reported it."""
+    heard = {"language": language, "language_probability": language_probability}
+    return {"success": True, "transcript": transcript, "provider": provider,
+            **{key: value for key, value in heard.items() if value is not None}}
 
 
 def _lazy_ensure_quietly(extra: str) -> None:

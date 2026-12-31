@@ -17,6 +17,7 @@
 import { useStore } from '@nanostores/react'
 import { type ComponentProps, useState } from 'react'
 
+import { $expandedPane, toggleExpandedPane } from '@/components/pane-shell/tree/expanded-pane'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import {
@@ -35,6 +36,7 @@ import { hostHas } from '@/lib/host-capabilities'
 import { ANNOTATE_BLUE } from '@/lib/preview-annotate'
 import { cn } from '@/lib/utils'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
+import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { usePortalShell } from '@/store/shell-variant'
 import { canOpenBrowserWindow, isBrowserWindow } from '@/store/windows'
 
@@ -61,6 +63,7 @@ interface PreviewBrowserBarProps {
   onForward: () => void
   onNavigate: (url: string) => void
   onOpenExternal?: () => void
+  onPageKey?: (key: KeyboardEvent) => boolean
   onPopIn?: () => void
   onPopOut?: () => void
   onReload: () => void
@@ -113,6 +116,7 @@ export function PreviewBrowserBar({
   onForward,
   onNavigate,
   onOpenExternal,
+  onPageKey,
   onPopIn,
   onPopOut,
   onReload,
@@ -165,6 +169,7 @@ export function PreviewBrowserBar({
         loading={loading}
         nativeControls={nativeControls}
         onNavigate={onNavigate}
+        onPageKey={onPageKey}
         onStop={stop}
         owner={pagesOwner}
         signInUrl={signInUrl}
@@ -318,6 +323,7 @@ function PortalBrowserTrailingControls({
           </PortalBarButton>
         </Tip>
       ) : null}
+      {tabId ? <ExpandButton copy={copy} tabId={tabId} /> : null}
       <BrowserMoreMenu
         consoleOpen={consoleOpen}
         devToolsOpen={devToolsOpen}
@@ -334,6 +340,23 @@ function PortalBrowserTrailingControls({
       )}
     </>
   )
+}
+
+const isBrowserPane = (paneId: string) => paneId.startsWith(`${PREVIEW_TILE_PREFIX}:url:`)
+
+/** Grows the Browser over the whole layout and back. Pure layout, so the Webapp has it too; a file
+ *  shown as a page has rows of its own above this bar and keeps its size. */
+function ExpandButton({ copy, tabId }: { copy: ReturnType<typeof useI18n>['t']['preview']['web']; tabId: string }) {
+  const paneId = `${PREVIEW_TILE_PREFIX}:${tabId}`
+  const expanded = useStore($expandedPane) === paneId
+
+  return isBrowserPane(paneId) ? (
+    <PortalBarGlyph
+      icon={<Codicon name={expanded ? 'screen-normal' : 'screen-full'} size="0.8125rem" />}
+      label={expanded ? copy.restoreSize : copy.expand}
+      onSelect={() => toggleExpandedPane(paneId, isBrowserPane)}
+    />
+  ) : null
 }
 
 function ClassicBrowserTrailingControls({

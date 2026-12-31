@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- #180500 follow-up: a fallback entry's client and destination must share one api_mode; a bare custom entry naming the configured Claude model at model.base_url otherwise built an OpenAI-wire client while its destination planned Anthropic cache_control sections (sent to /v1/chat/completions). The growth is only that mode resolution at the existing fallback chokepoint.
 """Shared auxiliary client router for side tasks (compression, search, vision, ...).
 
 Text auto chain: main provider+model → OpenRouter → Nous Portal → custom endpoint →
@@ -56,6 +57,7 @@ from agent.codex_headers import (
 from agent.backend_identity import FailureScope, _failed_backend_skip, _fallback_lane, client_credential, credential_fingerprint, entry_credential
 from agent.codex_runtime import _codex_event_has_content
 from agent.sdk_transform_bypass import bypass_chat_sdk_request_transform
+from agent.usage_pricing import has_chat_usage_counts, hoist_choice_usage
 from hermes_cli.timeouts import FloorTimeout
 
 # `openai.OpenAI` is imported lazily (~240 ms cold); `OpenAI` below is a proxy
@@ -4127,20 +4129,41 @@ def _fallback_entry_api_key(entry: dict[str, Any]) -> Optional[str]:
     return resolve_entry_api_key(entry)
 
 
+def _fallback_entry_api_mode(
+    entry: dict[str, Any], provider: str, base_url: str, model: Optional[str]
+) -> Optional[str]:
+    """The one ``api_mode`` a fallback candidate's client AND its destination run on.
+
+    An entry's own ``api_mode`` (or legacy ``transport``) wins. A bare ``custom`` entry without one
+    names a model the runtime router resolves itself — e.g. the configured Claude model at
+    ``model.base_url`` on an Anthropic-Messages gateway. The destination already takes that verdict
+    from ``resolve_runtime_provider`` (``_complete_fallback_destination``), so the client must be
+    built for it too: an OpenAI-wire client with an ``anthropic_messages`` destination ships the
+    planned ``cache_control`` sections to ``/v1/chat/completions``, which the endpoint rejects.
+    """
+    api_mode = str(entry.get("api_mode") or entry.get("transport") or "").strip() or None
+    if api_mode or str(provider or "").strip().lower() != "custom":
+        return api_mode
+    return _complete_fallback_destination(provider, base_url, None, model).api_mode
+
+
 def _resolve_fallback_entry(entry: dict[str, Any]) -> tuple[Optional[Any], Optional[str]]:
     """Resolve one fallback entry through the central provider router."""
     provider = str(entry.get("provider") or "").strip()
     model = str(entry.get("model") or "").strip() or None
     if not provider or not model:
         return None, None
+    base_url = str(entry.get("base_url") or "").strip()
+    api_mode = _fallback_entry_api_mode(entry, provider, base_url, model)
     client, resolved_model = resolve_provider_client(
-        provider, model=model, explicit_base_url=str(entry.get("base_url") or "").strip() or None,
-        explicit_api_key=_fallback_entry_api_key(entry),
-        api_mode=str(entry.get("api_mode") or entry.get("transport") or "").strip() or None,
+        provider, model=model, explicit_base_url=base_url or None,
+        explicit_api_key=_fallback_entry_api_key(entry), api_mode=api_mode,
     )
     if client is not None:
         with contextlib.suppress(Exception):
-            client._hermes_fallback_destination = _fallback_destination_from_entry(entry, client, resolved_model)
+            destination = _fallback_destination_from_entry(entry, client, resolved_model)
+            # One mode for the wire and the cache/target planning (see _fallback_entry_api_mode).
+            client._hermes_fallback_destination = destination._replace(api_mode=api_mode) if api_mode else destination
             client._hermes_fallback_pins = entry_pins(entry)
     return client, resolved_model
 
@@ -6450,9 +6473,7 @@ def _validate_llm_response(
 
     Also the single aux-usage accounting chokepoint: every successful non-streaming response
     passes here exactly once; *provider*/*base_url* are optional hints. Async callers
-    await this off-loop because accounting may commit through synchronous worker RPC.
-
-    See #7264.
+    await this off-loop because accounting may commit through synchronous worker RPC. See #7264.
     Recording is best-effort and never affects validation. *provider*/*base_url* are optional accounting
     hints — fallback-path calls omit them and the row keeps the model (read from the response itself) with
     an empty route. See #23270. *client* produced *response*; only its credential's cost lookup reads it.
@@ -6461,7 +6482,7 @@ def _validate_llm_response(
         raise RuntimeError(
             f"Auxiliary {task or 'call'}: LLM returned None response"
         )
-    response = _unwrap_data_envelope(response, task)
+    response = hoist_choice_usage(_unwrap_data_envelope(response, task))
     from agent.aux_accounting import ServingCredential, record_aux_usage
     record_aux_usage(response, task, provider=provider, base_url=base_url, serving=ServingCredential.of(client))
     # Adapter SimpleNamespace responses are fine — they have .choices[0].message.
@@ -6911,8 +6932,8 @@ class _ChatStreamAccumulator:
         self._check_deadlines()
         self.resp_id = getattr(chunk, "id", None) or self.resp_id
         self.resp_model = getattr(chunk, "model", None) or self.resp_model
-        chunk_usage = getattr(chunk, "usage", None)
-        if chunk_usage:
+        chunk_usage = getattr(hoist_choice_usage(chunk), "usage", None)
+        if chunk_usage and (self.usage is None or has_chat_usage_counts(chunk_usage)):  # {} never replaces counts
             self.usage = chunk_usage
         if progress is not None:
             # llama-server is still reading the prompt: new tokens read keep the compression fence

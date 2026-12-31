@@ -1099,8 +1099,8 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
     agent._memory_enabled = False
     agent._user_profile_enabled = False
     agent._memory_nudge_interval = 10
-    agent._turns_since_memory = 0
-    agent._iters_since_skill = 0
+    agent._skip_memory = bool(skip_memory)
+    agent._turns_since_memory = agent._iters_since_skill = 0
     from agent.safe_worker_policy import safe_worker_enabled
     from tools.context import host_feature_enabled
     if safe_worker_enabled() or not host_feature_enabled("builtin_memory"):  # hosted: not the agent's memory

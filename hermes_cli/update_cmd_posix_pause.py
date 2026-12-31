@@ -654,16 +654,20 @@ def _stop_gateways(token: dict, entries: list[dict]) -> None:
     print(f"  ⏳ Waiting up to {budget:.0f}s for in-flight turns on {_names(waiting)} to finish before the update...")
     ticks = [drain_progress_reporter(Path(e["home"]) if e.get("home") else None, budget_s=budget) for e in waiting]
     deadline = time.monotonic() + budget
-    while waiting and time.monotonic() < deadline:
-        if is_cancel_requested():
-            _cancel_waiting_gateways(token, waiting, owned_pauses, adopted_restarts, pre_stopping)
-            raise UpdateCancelled("Update cancelled before modifying files")
-        for entry in [e for e in waiting if not _alive(e["pid"], e.get("ct"))]:
-            waiting.remove(entry)
-            _disarm(entry)
-        for tick in ticks if waiting else ():
-            tick()
-        time.sleep(0.2)
+    pause_record.mark_waiting(token, [e for e in waiting if e["pid"] in drained], deadline)
+    try:
+        while waiting and time.monotonic() < deadline:
+            if is_cancel_requested():
+                _cancel_waiting_gateways(token, waiting, owned_pauses, adopted_restarts, pre_stopping)
+                raise UpdateCancelled("Update cancelled before modifying files")
+            for entry in [e for e in waiting if not _alive(e["pid"], e.get("ct"))]:
+                waiting.remove(entry)
+                _disarm(entry)
+            for tick in ticks if waiting else ():
+                tick()
+            time.sleep(0.2)
+    finally:
+        pause_record.mark_waiting(token, [], 0)  # before a rollback restarts siblings or files move
     killed = [e for e in waiting if e["pid"] not in drained]  # SIGTERMed (no drain verb): already stopping
     for entry in killed:
         with suppress(ProcessLookupError, PermissionError):

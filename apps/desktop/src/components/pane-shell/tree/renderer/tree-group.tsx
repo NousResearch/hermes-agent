@@ -108,7 +108,7 @@ import { useStripTabHandlers } from './strip-tab-handlers'
 import { resolveDisplayedGroupPanes } from './strip-visibility'
 import { useActiveTabVisible } from './tab-strip-scroll'
 import { dragFoldOf, paneChrome, type TrackContext } from './track-model'
-import { useZoneFrameAttrs, zoneFrameStyle } from './zone-frame'
+import { useZoneFrameAttrs, useZoneFrameStyle } from './zone-frame'
 import { useZoneHeaderLayout } from './zone-header-layout'
 import { useZoneHeader } from './zone-header-provider'
 
@@ -1111,7 +1111,7 @@ export function TreeGroup({
       onContextMenuCapture={e => noteMenuHit(e.target)}
       onPointerDownCapture={e => e.pointerType !== 'mouse' && noteMenuHit(e.target)}
       ref={ref}
-      style={zoneFrameStyle({ portal, titlebarHeight, topEdge, verticalCollapse, wcOverlap })}
+      style={useZoneFrameStyle({ activeId, minimized: node.minimized, portal, titlebarHeight, topEdge, verticalCollapse, wcOverlap })}
     >
       <WindowControlsDragSpacer overlap={wcOverlap} />
 

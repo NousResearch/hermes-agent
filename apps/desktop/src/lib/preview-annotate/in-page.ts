@@ -44,6 +44,8 @@ export type AnnotatePageEvent =
   /** `anchor`: what the area is on, for when the page draws that anew. */
   | { anchor?: AnnotateAnchor; page: AnnotatePageRect; rect: AnnotatePageRect; type: 'pick-area' }
   | { page: AnnotatePageRect; rect: AnnotatePageRect; type: 'reposition' }
+  /** The user pressed the mark of a saved comment. */
+  | { number: number; rect: AnnotatePageRect; type: 'open-pin' }
   /** `failed`: the page answered with something that is no event at all. */
   | { failed?: boolean; type: 'end' }
   /** The page would not say where the picked element is. */
@@ -573,6 +575,7 @@ function annotateInPageCore(
   const underPoint = (x: number, y: number): Element | null => {
     const previous = host ? host.style.getPropertyValue('pointer-events') : ''
     host?.style.setProperty('pointer-events', 'none')
+    pinsLayer?.style.setProperty('visibility', 'hidden')
     let found: Element | null = null
     let root: Document | null | ShadowRoot = doc
 
@@ -605,6 +608,7 @@ function annotateInPageCore(
     }
 
     host?.style.setProperty('pointer-events', previous || 'auto')
+    pinsLayer?.style.setProperty('visibility', 'visible')
 
     return found
   }
@@ -677,7 +681,14 @@ function annotateInPageCore(
   /** The new copy of a mark's element, once the page has put one up. */
   const successor = (pin: LivePin): Element | null => {
     const el = pinned(pin.trail)
-    const taken = livePins.some(other => other !== pin && other.el === el && !other.off)
+    // Two comments can be on one element: they name it the same way.
+    const taken = livePins.some(
+      other =>
+        other !== pin &&
+        other.el === el &&
+        !other.off &&
+        (other.trail.selector !== pin.trail.selector || other.trail.inside !== pin.trail.inside)
+    )
 
     return el && !(taken && !pin.off) && isNew(el, pin) && says(el, pin.trail.text) ? el : null
   }
@@ -726,7 +737,18 @@ function annotateInPageCore(
     }
   }
 
+  /** A page can zoom itself in its style (`html { zoom: .8 }`). Where things are is told without that,
+   *  so the overlay takes it back. */
+  const unzoom = () => {
+    const { currentCSSZoom = 1 } = doc.documentElement as Element & { currentCSSZoom?: number }
+
+    if (host && Number(host.style.getPropertyValue('zoom') || 1) * currentCSSZoom !== 1) {
+      style(host, { zoom: String(1 / currentCSSZoom) })
+    }
+  }
+
   const relocate = () => {
+    unzoom()
     settleAll()
 
     if (liveDraft && draftBox && draftBox.style.getPropertyValue('display') !== 'none') {
@@ -774,8 +796,9 @@ function annotateInPageCore(
     })
   }
 
-  const makeMarker = (number: number): HTMLElement => {
-    const mark = doc.createElement('div')
+  /** `press`: a saved comment's mark opens it, by mouse and by keyboard. */
+  const makeMarker = (number: number, press?: () => void): HTMLElement => {
+    const mark = doc.createElement(press ? 'button' : 'div')
     mark.setAttribute('data-annotate-marker', String(number))
     mark.textContent = String(number)
     style(mark, {
@@ -801,6 +824,11 @@ function annotateInPageCore(
       'z-index': '2'
     })
 
+    if (press) {
+      style(mark, { cursor: 'pointer', padding: '0', 'pointer-events': 'auto' })
+      mark.addEventListener('click', press)
+    }
+
     return mark
   }
 
@@ -816,7 +844,6 @@ function annotateInPageCore(
     }
 
     host = doc.createElement('hermes-annotate')
-    host.setAttribute('aria-hidden', 'true')
     host.setAttribute('data-annotate-host', 'true')
     style(host, {
       background: 'transparent',
@@ -866,6 +893,7 @@ function annotateInPageCore(
     shadow.appendChild(marquee)
     shadow.appendChild(pinsLayer)
     doc.documentElement.appendChild(host)
+    unzoom()
   }
 
   /** From where a drag began to here, or to the edge of the page past which
@@ -903,7 +931,8 @@ function annotateInPageCore(
   }
 
   const onDown = (event: MouseEvent) => {
-    if (event.button !== 0) {
+    // A saved comment's mark takes its own clicks.
+    if (event.button !== 0 || (event.composedPath()[0] as Element).localName === 'button') {
       return
     }
 
@@ -1076,13 +1105,16 @@ function annotateInPageCore(
 
     const previous = [...livePins, ...parked]
     parked = others ? previous.filter(item => !pins.some(pin => same(item, pin))) : []
+    // The marks are drawn anew: the one the keyboard was on keeps it.
+    const focused = shadow?.activeElement?.getAttribute('data-annotate-marker')
     pinsLayer.replaceChildren()
     livePins = []
 
     for (const pin of pins) {
       const old = previous.find(item => same(item, pin))
-      // Only the comment just saved, the last one, is what the draft was on.
-      const known: null | Track = (!keepDraft && pin === pins[pins.length - 1] && liveDraft) || old || null
+      // Only the comment just saved, the last one, is what the draft was on, unless that was a saved one.
+      const isNewest = !keepDraft && pin === pins[pins.length - 1] && liveDraft && !('number' in liveDraft)
+      const known: null | Track = (isNewest && liveDraft) || old || null
       const wrap = doc.createElement('div')
 
       const live: LivePin = {
@@ -1099,7 +1131,13 @@ function annotateInPageCore(
 
       wrap.setAttribute('data-annotate-pin', String(pin.number))
       paintOutline(wrap, true)
-      wrap.appendChild(makeMarker(pin.number))
+      wrap.appendChild(
+        makeMarker(pin.number, () => {
+          liveDraft = live
+          lastDraftKey = ''
+          emit({ number: pin.number, rect: viewOf(live), type: 'open-pin' })
+        })
+      )
       pinsLayer.appendChild(wrap)
       livePins.push(live)
 
@@ -1110,6 +1148,10 @@ function annotateInPageCore(
 
     settleAll()
     shelve()
+
+    if (focused) {
+      pinsLayer.querySelector<HTMLElement>(`button[data-annotate-marker="${focused}"]`)?.focus({ preventScroll: true })
+    }
 
     if (!keepDraft) {
       liveDraft = null
@@ -1187,6 +1229,8 @@ function annotateInPageCore(
       return false
     }
 
+    showAgentMarks(false)
+
     if (pinsLayer) {
       style(pinsLayer, { display: 'none' })
     }
@@ -1205,6 +1249,15 @@ function annotateInPageCore(
     await afterPaint()
 
     return stillCovered()
+  }
+
+  /** The agent's pointer and labels (watch-in-page.ts) are no part of the page, nor of the user's comment. */
+  const showAgentMarks = (shown: boolean) => {
+    const marks = doc.querySelectorAll<HTMLElement>('hermes-watch')
+
+    for (let i = 0; i < marks.length; i++) {
+      style(marks[i], { display: shown ? 'block' : 'none' })
+    }
   }
 
   const keyOf = (boxes: AnnotatePageRect[]): string =>
@@ -1264,6 +1317,7 @@ function annotateInPageCore(
     }
 
     covered = null
+    showAgentMarks(true)
 
     if (coverLayer) {
       if (draftBox && shadow) {
@@ -1283,6 +1337,7 @@ function annotateInPageCore(
 
   const teardown = () => {
     unbind()
+    showAgentMarks(true)
     emit({ type: 'end' })
     host?.remove()
     host = null

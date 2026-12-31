@@ -303,6 +303,17 @@ class _DurableCompactionCounter(Protocol):
     def record_committed_compaction_count(self) -> None: ...
 
 
+def _compact_codex_thread(session):
+    """Compaction shares the turn callbacks but must not publish job output or usage."""
+    from agent.turn_usage import job_capture
+
+    token = job_capture.set(None)
+    try:
+        return session.compact_thread()
+    finally:
+        job_capture.reset(token)
+
+
 def _record_codex_app_server_compaction(agent, turn, *, approx_tokens: int | None = None, force: bool = False) -> bool:
     """Record a Codex-native compaction boundary: the app-server owns the compacted thread,
     so local transcript rows are NOT rewritten — only session event/usage counters."""

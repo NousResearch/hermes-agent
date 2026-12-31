@@ -1077,16 +1077,12 @@ def _codex_compaction_failed(result: TurnResult) -> bool:
 
 def _compact_owned_codex_thread(agent: Any, session: Any, heartbeat: Any) -> Optional[TurnResult]:
     """Compact *session* while still owned by *agent*, or return None on detach/swap."""
-    from agent.codex_runtime import _close_codex_session
-    from agent.turn_usage import job_capture
-    token = job_capture.set(None)
+    from agent.codex_runtime import _close_codex_session, _compact_codex_thread
     try:
-        result = session.compact_thread() if agent._codex_session is session else None
+        result = _compact_codex_thread(session) if agent._codex_session is session else None
     except BaseException:
         heartbeat.stop("context compression failed")
         raise
-    finally:
-        job_capture.reset(token)
     if result is None or agent._codex_session is not session:
         heartbeat.stop("context compression cancelled")
         return None

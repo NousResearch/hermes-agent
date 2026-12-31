@@ -419,3 +419,35 @@ def test_fork_child_starts_without_the_parents_walk():
     assert scan.current is None and scan.queued == [] and scan.next_retry == 0.0
     assert scan.lock.acquire(blocking=False)
     scan.lock.release()
+
+
+class _MixedLibproc:
+    """One pid whose fd listing mixes a vnode with a socket, a pipe and a kqueue."""
+
+    # (fd, proc_fdtype): PROX_FDTYPE_VNODE=1, SOCKET=2, PIPE=6, KQUEUE=5.
+    LISTING = [(3, 2), (4, 6), (7, 1), (9, 5)]
+
+    def __init__(self, target, identity):
+        self._vnode = _HealthyLibproc(target, identity)
+        self.looked_up = []
+
+    def proc_pidinfo(self, pid, flavor, arg, buf, size):
+        payload = b"".join(struct.pack("<iI", fd, fdtype) for fd, fdtype in self.LISTING)
+        ctypes.memmove(buf, payload, len(payload))
+        return len(payload)
+
+    def proc_pidfdinfo(self, pid, fd, flavor, record, size):
+        self.looked_up.append(fd)
+        return self._vnode.proc_pidfdinfo(pid, fd, flavor, record, size)
+
+
+def test_walk_looks_up_only_vnode_descriptors(monkeypatch):
+    """Sockets, pipes and kqueues cannot be a sidecar: the walk must not pay a proc_pidfdinfo for them."""
+    lib = _MixedLibproc("/tmp/profile/state.db-wal", (0xDEAD, 0xBEEF))
+    monkeypatch.setattr(darwinfds, "_darwin_libproc", lambda: lib)
+    monkeypatch.setattr(darwinfds, "_darwin_all_pids", lambda _lib: [4242])
+
+    targets = list(darwinfds.iter_darwin_fd_targets())
+
+    assert lib.looked_up == [7]
+    assert targets == [(4242, 7, "/tmp/profile/state.db-wal", (0xDEAD, 0xBEEF))]

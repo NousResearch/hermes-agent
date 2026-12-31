@@ -85,7 +85,9 @@ describe('Undo on a job Hermes saved without a card', () => {
     )
     expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
     // A proposal has no job id, answered or not: a job of the same name can be another one.
-    getCronJobsAs.mockResolvedValueOnce([{ created_at: new Date().toISOString(), id: '999999999999', name: 'Stand-up' }] as never)
+    getCronJobsAs.mockResolvedValueOnce([
+      { created_at: new Date().toISOString(), id: '999999999999', name: 'Stand-up' }
+    ] as never)
     const proposed = { name: 'Stand-up', proposed: true, success: true }
     render(<CronUndoOnReply parts={[{ result: proposed, toolName: 'cronjob_manage', type: 'tool-call' }]} />)
     await act(async () => void (await new Promise(resolve => setTimeout(resolve, 50))))

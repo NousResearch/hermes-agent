@@ -158,12 +158,19 @@ it.skipIf(IS_WINDOWS).each([
   try {
     expect(await apply()).toMatchObject(
       supported
-        ? { result: { ok: false, error: 'active-work', activeWork: [chat], canStopActiveWork: true }, forced: undefined }
+        ? {
+            result: { ok: false, error: 'active-work', activeWork: [chat], canStopActiveWork: true },
+            forced: undefined
+          }
         : started(false)
     )
     if (supported) {
       canStop = false // another supervisor runs that gateway: named, with only the wait on offer
-      expect((await apply()).result).toMatchObject({ error: 'active-work', activeWork: [chat], canStopActiveWork: false })
+      expect((await apply()).result).toMatchObject({
+        error: 'active-work',
+        activeWork: [chat],
+        canStopActiveWork: false
+      })
     }
 
     expect(await apply({ confirmActiveWork: true })).toMatchObject(started(false))

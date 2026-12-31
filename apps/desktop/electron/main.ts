@@ -498,7 +498,7 @@ import { registerPreviewGuestIpc } from './preview-guest-ipc'
 import { commandFocusedGuest } from './preview-guest-offscreen'
 import { focusedAppWindow, installPreviewGuestPopups } from './preview-guest-popups'
 import { applyPreviewGuestAttachPrefs } from './preview-guest-throttle'
-import { guardBrowserWindowClose } from './preview-guest-unsaved'
+import { allPreviewGuests, guardBrowserWindowClose } from './preview-guest-unsaved'
 import { installPreviewPageZoom, reassertPageZooms } from './preview-page-zoom'
 import { PreviewReachPool } from './preview-reach'
 import { registerPreviewSignins, runSigninExport } from './preview-signins'
@@ -11072,7 +11072,7 @@ function spawnBrowserWindow(tabId) {
   })
 
   minimizeToTray.registerWindow(win)
-  guardBrowserWindowClose(win, quitHold.isSettled)
+  guardBrowserWindowClose(win, () => quitInProgress || quitHold.isSettled())
   win.on('closed', () => {
     notifyBrowserPopoutClosed(tabId)
     // Deferred: browserWindows' own self-delete 'closed' listener is attached
@@ -16276,11 +16276,6 @@ app.whenReady().then(async () => {
   onSessionEnd({
     app,
     powerMonitor,
-    // A signal is never held, Ctrl-C included.
-    quit: () => {
-      quitHold.confirm()
-      app.quit()
-    },
     settle: reason => {
       settleExit()
       rememberLog(`[quit] the desktop session is ending (${reason})`)
@@ -16550,20 +16545,24 @@ function quitStopsBackendWork(): boolean {
 // Ask before a quit kills a turn in flight, or takes a page with unsaved text (quit-hold.ts).
 const quitHold = createQuitHold({
   hiddenWindow: () => unsavedEditsWindow() ?? [...chatWindows][0],
-  mustGo: () => SKIP_QUIT_CONFIRM || isQuittingForHandoff || quitInProgress,
+  mustGo: () => SKIP_QUIT_CONFIRM || isQuittingForHandoff,
   ownsBackend: quitStopsBackendWork,
+  pages: () => (quitInProgress ? [] : allPreviewGuests()),
   prompts: dialog,
   quit: () => app.quit(),
-  showMainWindow,
-  unhide: () => {
-    // A tray quit with live work still needs the ordinary visible confirmation.
+  // A tray quit with live work still needs the ordinary visible confirmation.
+  restoreFromTray: () => {
     if (minimizeToTray.status().available) {
       minimizeToTray.restore()
     }
-
-    app.show?.()
   },
+  showMainWindow,
+  unhide: () => app.show?.(),
   windows: () => [focusedAppWindow(), ...BrowserWindow.getAllWindows()].filter(window => window !== null),
+  // A hidden aux window must never parent the quit prompt: the dialog would
+  // be invisible and the held quit unanswerable (#116376 §E).
+  workWindow: () =>
+    focusedAppWindow() ?? BrowserWindow.getAllWindows().find(window => window.isVisible()) ?? unsavedEditsWindow(),
   // The per-webContents map can read empty at quit time even though a turn
   // is live (a stream can reload its webContents mid-turn, dropping the entry
   // before the guard runs), so merge in the cache across every window.

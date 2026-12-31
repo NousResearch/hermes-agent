@@ -23,7 +23,7 @@ export function watchHeldKeys(app: Pick<App, 'on'>): void {
   )
 }
 
-/** Says that the question is on screen, or that nothing can show it. */
+/** Says that the question is on screen, or that nothing can show it. Until then no second request counts. */
 export type NoteShown = (isShown: boolean) => void
 
 export function createAskOnce({
@@ -51,6 +51,10 @@ export function createAskOnce({
     isSettled: () => state === 'settled' || mustGo(),
     settle: () => {
       state = 'settled'
+    },
+    /** The next request is a first one again. */
+    release: () => {
+      state = 'idle'
     },
 
     /** True when `event` was stopped, to ask first or because the question has only just come up. */

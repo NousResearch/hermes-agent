@@ -3,49 +3,44 @@
 import type { BrowserWindow, WebContents } from 'electron'
 
 import { createAskOnce, type NoteShown } from './ask-once'
-import { allPreviewGuests, unsavedAmong } from './preview-guest-unsaved'
+import { unsavedAmong } from './preview-guest-unsaved'
 import { type ActiveWork, quitPromptFor } from './quit-guard'
 import { confirmQuit, isOnScreen, revealWindow } from './unsaved-edits-guard'
 
 interface QuitHoldOptions {
-  /** The chat window to bring up when no window is on screen. */
+  /** The chat window to bring up for a page when no window is on screen. */
   hiddenWindow: () => BrowserWindow | undefined
-  /** The quit goes ahead whatever anyone holds: an update, the teardown itself. */
+  /** The quit goes ahead whatever anyone holds: an update. */
   mustGo: () => boolean
   /** Whether quitting takes running turns down with it. */
   ownsBackend: () => boolean
-  pages?: () => WebContents[]
+  /** Every Browser page this quit would take. */
+  pages: () => WebContents[]
   prompts: Parameters<typeof confirmQuit>[2]
   quit: () => void
+  restoreFromTray: () => void
   /** Opens the main window, or brings it back. */
   showMainWindow: () => void
-  /** Ends what hides the app as a whole: the tray, or Cmd-H. */
+  /** Ends a Cmd-H. */
   unhide: () => void
   /** Every window, the one in use first. */
   windows: () => BrowserWindow[]
   /** What every window reports it is running. */
   work: () => ActiveWork
+  /** The window to ask in about running turns and unsaved files; with none, the quit goes. */
+  workWindow: () => BrowserWindow | undefined
 }
 
-export function createQuitHold({
-  hiddenWindow,
-  mustGo,
-  ownsBackend,
-  pages = allPreviewGuests,
-  prompts,
-  quit,
-  showMainWindow,
-  unhide,
-  windows,
-  work
-}: QuitHoldOptions) {
-  const promptFor = (unsavedPages: string[]) => quitPromptFor({ ...work(), unsavedPages }, false, ownsBackend())
+export function createQuitHold(options: QuitHoldOptions) {
+  const { mustGo, ownsBackend, pages, prompts, quit, windows, work } = options
+  let wasAsked = false
 
-  /** The window to ask in. Undefined: none can show the question, which then stands alone. */
-  const parent = (): BrowserWindow | undefined => {
-    unhide()
+  /** The window to ask about a page in. Undefined: none can show the question, which then stands alone. */
+  const pageWindow = (): BrowserWindow | undefined => {
+    options.restoreFromTray()
+    options.unhide()
     const shown = windows().find(isOnScreen)
-    const revealed = shown ?? hiddenWindow()
+    const revealed = shown ?? options.hiddenWindow()
 
     if (revealed && !shown) {
       revealWindow(revealed)
@@ -54,27 +49,56 @@ export function createQuitHold({
     return revealed && isOnScreen(revealed) ? revealed : undefined
   }
 
-  const askUser = async (guests: WebContents[], noteShown: NoteShown): Promise<boolean> => {
-    const titles = (await unsavedAmong(guests)).map(page => page.getTitle() || page.getURL())
-    const prompt = promptFor(titles)
-    const losesText = titles.length > 0 || Boolean(work().unsavedFiles)
-    const leaves = !prompt || (await confirmQuit(prompt, parent(), prompts, losesText, noteShown))
+  /** Without a page to ask about. It says nothing of a second request, so that one is ignored while this is open. */
+  const askAboutWork = (): null | Promise<boolean> => {
+    const ending = work()
+    const prompt = quitPromptFor(ending, false, ownsBackend())
+
+    if (!prompt) {
+      return null
+    }
+
+    options.restoreFromTray()
+    const window = options.workWindow()
+    wasAsked = Boolean(window && !window.isDestroyed())
+
+    return wasAsked ? confirmQuit(prompt, window, prompts, Boolean(ending.unsavedFiles)) : null
+  }
+
+  const askPages = async (guests: WebContents[], noteShown: NoteShown): Promise<boolean> => {
+    const unsavedPages = (await unsavedAmong(guests)).map(page => page.getTitle() || page.getURL())
+    const prompt = unsavedPages.length > 0 && quitPromptFor({ ...work(), unsavedPages }, false, ownsBackend())
+
+    if (!prompt) {
+      return (await askAboutWork()) ?? true
+    }
+
+    wasAsked = true
+    const leaves = await confirmQuit(prompt, pageWindow(), prompts, true, noteShown)
 
     // The app must not go on running where nobody sees it.
     if (!leaves && !windows().some(isOnScreen)) {
-      showMainWindow()
+      options.showMainWindow()
     }
 
     return leaves
   }
 
-  const { hold, isSettled, settle } = createAskOnce({
+  const { hold, isSettled, release, settle } = createAskOnce({
     ask: noteShown => {
+      wasAsked = false
       const guests = pages()
 
-      return guests.length > 0 || promptFor([]) ? askUser(guests, noteShown) : null
+      return guests.length > 0 ? askPages(guests, noteShown) : askAboutWork()
     },
-    go: quit,
+    go: () => {
+      quit()
+
+      // Only a yes of the user's covers what starts while the quit is still waiting for something.
+      if (!wasAsked) {
+        release()
+      }
+    },
     mustGo
   })
 

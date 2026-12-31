@@ -71,10 +71,6 @@ export async function confirmQuit(
 export const isOnScreen = (win: BrowserWindow): boolean => !win.isDestroyed() && !win.isMinimized() && win.isVisible()
 
 export function revealWindow(win: BrowserWindow): void {
-  if (isOnScreen(win)) {
-    return
-  }
-
   if (win.isMinimized()) {
     win.restore()
   }

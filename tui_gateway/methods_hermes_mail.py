@@ -2,16 +2,24 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any
+
 from .method_ctx import HandlerRegistry, bind_module
+
+if TYPE_CHECKING:
+    def _ok(rid: Any, result: dict) -> dict: ...
+    def _err(rid: Any, code: int, message: str, data: Any = None) -> dict: ...
 
 _registry = HandlerRegistry()
 method = _registry.method
+_profile_scoped = _registry.profile_scoped
 
 
 def _run_control(rid, action):
     from tools.hermes_mail_native import (
         HermesMailApiError,
         HermesMailAuthError,
+        HermesMailTimeoutError,
         HermesMailUnavailableError,
         hermes_mail_control,
     )
@@ -34,6 +42,15 @@ def _run_control(rid, action):
             {
                 "available": available,
                 "error_code": exc.code,
+                "error_message": str(exc),
+            },
+        )
+    except HermesMailTimeoutError as exc:
+        return _ok(
+            rid,
+            {
+                "available": True,
+                "error_code": "timeout",
                 "error_message": str(exc),
             },
         )
@@ -60,11 +77,13 @@ def _run_control(rid, action):
 
 
 @method("hermes_mail.status")
+@_profile_scoped
 def _handle_hermes_mail_status(rid, params):
     return _run_control(rid, {"kind": "status"})
 
 
 @method("hermes_mail.control")
+@_profile_scoped
 def _handle_hermes_mail_control(rid, params):
     action = params.get("action") if isinstance(params, dict) else None
     if not isinstance(action, dict) or not isinstance(action.get("kind"), str) or not action["kind"].strip():

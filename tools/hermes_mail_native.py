@@ -43,6 +43,10 @@ class HermesMailUnavailableError(HermesMailError):
     """Network or transport failure talking to the Portal control route."""
 
 
+class HermesMailTimeoutError(HermesMailUnavailableError):
+    """Read timed out after sending a request; the action may have been processed."""
+
+
 @dataclass(frozen=True)
 class HermesMailControlResponse:
     """Normalized answer from ``POST /api/v1/hermes-mail/control``."""
@@ -83,6 +87,10 @@ def hermes_mail_control(
     }
     try:
         response = request_fn(url, headers=headers, json=dict(action), timeout=timeout)
+    except requests.ReadTimeout as exc:
+        raise HermesMailTimeoutError(
+            "Hermes Mail timed out; the action may already have been processed. Refresh status before retrying."
+        ) from exc
     except requests.RequestException as exc:
         raise HermesMailUnavailableError(f"Could not reach Hermes Mail: {exc.__class__.__name__}") from exc
 

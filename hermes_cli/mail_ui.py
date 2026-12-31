@@ -8,9 +8,11 @@ and copy calendar subscribe links without ever opening the Portal.
 
 from __future__ import annotations
 
+import sys
 from typing import Any, Callable
 
 from rich.console import Console
+from rich.markup import escape as escape_markup
 from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 from rich.table import Table
@@ -18,10 +20,23 @@ from rich.table import Table
 from tools.hermes_mail_native import (
     HermesMailControlResponse,
     HermesMailError,
+    HermesMailTimeoutError,
     hermes_mail_control,
 )
 
 ControlFn = Callable[[dict[str, Any]], HermesMailControlResponse]
+TtyCheck = Callable[[], bool]
+
+
+def _default_is_tty() -> bool:
+    try:
+        return bool(sys.stdin.isatty())
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def _esc(value: Any) -> str:
+    return escape_markup(str(value if value is not None else ""))
 
 
 def _pick_inbox(view: dict[str, Any]) -> dict[str, Any] | None:
@@ -35,7 +50,7 @@ def _pick_inbox(view: dict[str, Any]) -> dict[str, Any] | None:
 def _render_overview(console: Console, view: dict[str, Any]) -> None:
     inbox = _pick_inbox(view)
     if inbox is None:
-        domain = view.get("defaultDomain") or "your Hermes Mail domain"
+        domain = _esc(view.get("defaultDomain") or "your Hermes Mail domain")
         console.print(
             Panel(
                 f"[bold]No Hermes Mail address claimed yet.[/bold]\n\n"
@@ -47,9 +62,9 @@ def _render_overview(console: Console, view: dict[str, Any]) -> None:
         )
         return
 
-    address = str(inbox.get("address") or inbox.get("inboxId") or "")
+    address = _esc(inbox.get("address") or inbox.get("inboxId") or "")
     outbound_mode = str(inbox.get("outboundMode") or "draft_first")
-    wake_policy = str(inbox.get("wakePolicy") or "trusted_only")
+    wake_policy = _esc(inbox.get("wakePolicy") or "trusted_only")
     drafts = inbox.get("drafts") if isinstance(inbox.get("drafts"), list) else []
     held = inbox.get("held") if isinstance(inbox.get("held"), list) else []
     trusted = inbox.get("trustedSenders") if isinstance(inbox.get("trustedSenders"), list) else []
@@ -65,13 +80,24 @@ def _render_overview(console: Console, view: dict[str, Any]) -> None:
     table.add_row("Inbound wake", wake_policy)
     table.add_row("Pending approvals", f"[bold]{len(drafts)}[/bold]" if drafts else "0")
     table.add_row("Held mail", f"[bold red]{len(held)}[/bold red]" if held else "0")
-    table.add_row("Trusted senders", ", ".join(str(x) for x in trusted) if trusted else "(none)")
+    table.add_row(
+        "Trusted senders",
+        ", ".join(_esc(x) for x in trusted) if trusted else "(none)",
+    )
 
     console.print(Panel(table, title="Hermes Mail", border_style="cyan"))
 
 
+def _refresh_after_timeout(console: Console, view: dict[str, Any], control: ControlFn) -> dict[str, Any]:
+    try:
+        refreshed = control({"kind": "status"})
+        return refreshed.view or view
+    except HermesMailError:
+        return view
+
+
 def _claim_flow(console: Console, view: dict[str, Any], control: ControlFn) -> dict[str, Any]:
-    domain = str(view.get("defaultDomain") or "")
+    domain = _esc(view.get("defaultDomain") or "")
     suffix = f"@{domain}" if domain else ""
     console.print(
         Panel(
@@ -86,7 +112,8 @@ def _claim_flow(console: Console, view: dict[str, Any], control: ControlFn) -> d
         handle = Prompt.ask("Handle (leave blank to cancel)", default="").strip().lower()
         if not handle:
             return view
-        preview = f"{handle}{suffix}"
+        raw_domain = str(view.get("defaultDomain") or "")
+        preview = _esc(f"{handle}@{raw_domain}" if raw_domain else handle)
         if not Confirm.ask(f"Claim permanent address [bold cyan]{preview}[/bold cyan]?", default=True):
             continue
         try:
@@ -94,8 +121,11 @@ def _claim_flow(console: Console, view: dict[str, Any], control: ControlFn) -> d
             if res.view is not None:
                 console.print(f"[green]Claimed {preview}.[/green]")
                 return res.view
+        except HermesMailTimeoutError as exc:
+            console.print(f"[yellow]{_esc(exc)}[/yellow]")
+            return _refresh_after_timeout(console, view, control)
         except HermesMailError as exc:
-            console.print(f"[red]{exc}[/red]")
+            console.print(f"[red]{_esc(exc)}[/red]")
 
 
 def _handle_approvals(console: Console, inbox: dict[str, Any], view: dict[str, Any], control: ControlFn) -> dict[str, Any]:
@@ -114,9 +144,9 @@ def _handle_approvals(console: Console, inbox: dict[str, Any], view: dict[str, A
         to_list = item.get("to") if isinstance(item.get("to"), list) else []
         table.add_row(
             str(idx),
-            ", ".join(str(x) for x in to_list),
-            str(item.get("subject") or "(no subject)"),
-            str(item.get("preview") or "")[:60],
+            ", ".join(_esc(x) for x in to_list),
+            _esc(item.get("subject") or "(no subject)"),
+            _esc(str(item.get("preview") or "")[:60]),
         )
     console.print(table)
     choice = Prompt.ask("Draft # to review (blank to go back)", default="").strip()
@@ -131,12 +161,16 @@ def _handle_approvals(console: Console, inbox: dict[str, Any], view: dict[str, A
     action = Prompt.ask("Action", choices=["approve", "discard", "cancel"], default="approve")
     if action == "cancel":
         return view
+    past_tense = "approved" if action == "approve" else "discarded"
     try:
         res = control({"kind": action, "inboxId": inbox_id, "draftId": draft_id})
-        console.print(f"[green]Draft {action}d.[/green]")
+        console.print(f"[green]Draft {past_tense}.[/green]")
         return res.view or view
+    except HermesMailTimeoutError as exc:
+        console.print(f"[yellow]{_esc(exc)}[/yellow]")
+        return _refresh_after_timeout(console, view, control)
     except HermesMailError as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{_esc(exc)}[/red]")
         return view
 
 
@@ -155,9 +189,9 @@ def _handle_held(console: Console, inbox: dict[str, Any], view: dict[str, Any], 
             continue
         table.add_row(
             str(idx),
-            str(item.get("from") or ""),
-            str(item.get("subject") or "(no subject)"),
-            str(item.get("preview") or "")[:60],
+            _esc(item.get("from") or ""),
+            _esc(item.get("subject") or "(no subject)"),
+            _esc(str(item.get("preview") or "")[:60]),
         )
     console.print(table)
     choice = Prompt.ask("Message # to handle (blank to go back)", default="").strip()
@@ -175,12 +209,16 @@ def _handle_held(console: Console, inbox: dict[str, Any], view: dict[str, Any], 
     payload: dict[str, Any] = {"kind": action, "inboxId": inbox_id, "eventId": event_id}
     if action == "release":
         payload["reason"] = Prompt.ask("Reason for release", default="Verified safe by owner").strip() or "Verified safe"
+    past_tense = "released" if action == "release" else "blocked"
     try:
         res = control(payload)
-        console.print(f"[green]Message {action}d.[/green]")
+        console.print(f"[green]Message {past_tense}.[/green]")
         return res.view or view
+    except HermesMailTimeoutError as exc:
+        console.print(f"[yellow]{_esc(exc)}[/yellow]")
+        return _refresh_after_timeout(console, view, control)
     except HermesMailError as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{_esc(exc)}[/red]")
         return view
 
 
@@ -192,37 +230,41 @@ def _handle_trust(console: Console, inbox: dict[str, Any], view: dict[str, Any],
     try:
         res = control({"kind": "request_trust_code", "inboxId": inbox_id, "email": email})
         view = res.view or view
-        console.print(f"[cyan]Verification code sent to {email}.[/cyan]")
+        console.print(f"[cyan]Verification code sent to {_esc(email)}.[/cyan]")
         code = Prompt.ask("Enter 6-digit verification code (blank to cancel)", default="").strip()
         if not code:
             return view
         res2 = control({"kind": "verify_trust_code", "inboxId": inbox_id, "email": email, "code": code})
-        console.print(f"[green]{email} is now trusted.[/green]")
+        console.print(f"[green]{_esc(email)} is now trusted.[/green]")
         return res2.view or view
+    except HermesMailTimeoutError as exc:
+        console.print(f"[yellow]{_esc(exc)}[/yellow]")
+        return _refresh_after_timeout(console, view, control)
     except HermesMailError as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{_esc(exc)}[/red]")
         return view
 
 
-def _handle_calendar(console: Console, inbox: dict[str, Any], control: ControlFn, *, rotate: bool = False) -> None:
+def _handle_calendar(console: Console, inbox: dict[str, Any], control: ControlFn, *, rotate: bool = False) -> bool:
     inbox_id = str(inbox.get("inboxId") or "")
     kind = "rotate_subscribe_link" if rotate else "subscribe_link"
     try:
         res = control({"kind": kind, "inboxId": inbox_id})
     except HermesMailError as exc:
-        console.print(f"[red]{exc}[/red]")
-        return
+        console.print(f"[red]{_esc(exc)}[/red]")
+        return False
     links = res.links or {}
     console.print(
         Panel(
-            f"[bold]Google Calendar:[/bold] {links.get('googleCalendarUrl') or '-'}\n"
-            f"[bold]Apple / Webcal:[/bold]  {links.get('webcalUrl') or '-'}\n"
-            f"[bold]ICS Feed URL:[/bold]    {links.get('icsUrl') or '-'}\n\n"
+            f"[bold]Google Calendar:[/bold] {_esc(links.get('googleCalendarUrl') or '-')}\n"
+            f"[bold]Apple / Webcal:[/bold]  {_esc(links.get('webcalUrl') or '-')}\n"
+            f"[bold]ICS Feed URL:[/bold]    {_esc(links.get('icsUrl') or '-')}\n\n"
             f"[dim]Keep these subscription URLs private.[/dim]",
             title="Hermes Mail Calendar Subscribe Links",
             border_style="green",
         )
     )
+    return True
 
 
 def _handle_compose(console: Console, inbox: dict[str, Any], view: dict[str, Any], control: ControlFn) -> dict[str, Any]:
@@ -248,9 +290,89 @@ def _handle_compose(console: Console, inbox: dict[str, Any], view: dict[str, Any
         res = control(payload)
         console.print("[green]Scheduled draft created.[/green]" if send_at else "[green]Message sent.[/green]")
         return res.view or view
+    except HermesMailTimeoutError as exc:
+        console.print(f"[yellow]{_esc(exc)}[/yellow]")
+        return _refresh_after_timeout(console, view, control)
     except HermesMailError as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{_esc(exc)}[/red]")
         return view
+
+
+def _handle_mode_toggle(console: Console, inbox: dict[str, Any], view: dict[str, Any], control: ControlFn) -> dict[str, Any]:
+    current = str(inbox.get("outboundMode") or "draft_first")
+    wake = str(inbox.get("wakePolicy") or "trusted_only")
+    nxt = "direct_send" if current == "draft_first" else "draft_first"
+    try:
+        res = control(
+            {
+                "kind": "settings",
+                "inboxId": str(inbox.get("inboxId") or ""),
+                "outboundMode": nxt,
+                "wakePolicy": wake,
+            }
+        )
+        console.print(f"[green]Outbound mode set to {_esc(nxt)}.[/green]")
+        return res.view or view
+    except HermesMailTimeoutError as exc:
+        console.print(f"[yellow]{_esc(exc)}[/yellow]")
+        return _refresh_after_timeout(console, view, control)
+    except HermesMailError as exc:
+        console.print(f"[red]{_esc(exc)}[/red]")
+        return view
+
+
+def _handle_refresh(console: Console, _inbox: dict[str, Any], view: dict[str, Any], control: ControlFn) -> dict[str, Any]:
+    try:
+        return control({"kind": "status"}).view or view
+    except HermesMailError as exc:
+        console.print(f"[red]{_esc(exc)}[/red]")
+        return view
+
+
+def _handle_calendar_view(console: Console, inbox: dict[str, Any], view: dict[str, Any], control: ControlFn) -> dict[str, Any]:
+    _handle_calendar(console, inbox, control, rotate=False)
+    return view
+
+
+def _handle_calendar_rotate(console: Console, inbox: dict[str, Any], view: dict[str, Any], control: ControlFn) -> dict[str, Any]:
+    _handle_calendar(console, inbox, control, rotate=True)
+    return view
+
+
+_MENU_DISPATCH: dict[str, Callable[[Console, dict[str, Any], dict[str, Any], ControlFn], dict[str, Any]]] = {
+    "a": _handle_approvals,
+    "h": _handle_held,
+    "c": _handle_compose,
+    "m": _handle_mode_toggle,
+    "t": _handle_trust,
+    "l": _handle_calendar_view,
+    "R": _handle_calendar_rotate,
+    "r": _handle_refresh,
+}
+
+
+def _run_interactive_menu(con: Console, view: dict[str, Any], control: ControlFn) -> int:
+    while True:
+        _render_overview(con, view)
+        inbox = _pick_inbox(view)
+        if inbox is None:
+            if not Confirm.ask("Claim your permanent Hermes Mail address now?", default=True):
+                return 0
+            view = _claim_flow(con, view, control)
+            if _pick_inbox(view) is None:
+                return 0
+            continue
+
+        choice = Prompt.ask(
+            r"Action (\[a]pprovals \[h]eld \[c]ompose \[m]ode \[t]rust \[l]inks \[R]otate-cal \[r]efresh \[q]uit)",
+            choices=["a", "h", "c", "m", "t", "l", "R", "r", "q"],
+            default="q",
+        )
+        if choice == "q":
+            return 0
+        handler = _MENU_DISPATCH.get(choice)
+        if handler is not None:
+            view = handler(con, inbox, view, control)
 
 
 def run_mail_cli(
@@ -260,9 +382,27 @@ def run_mail_cli(
     rotate: bool = False,
     console: Console | None = None,
     control: ControlFn = hermes_mail_control,
+    is_tty: TtyCheck = _default_is_tty,
 ) -> int:
     """Entry point for both `hermes mail` and `/mail` in CLI."""
     con = console or Console()
+
+    # Human-verified mutations (interactive menu, claiming a permanent handle,
+    # rotating calendar tokens) require a real interactive terminal so an agent
+    # with shell access cannot pipe stdin to approve its own drafts or weaken
+    # outbound safety mode.
+    needs_tty = subcommand not in ("status", "calendar") or (subcommand == "calendar" and rotate)
+    if needs_tty and not is_tty():
+        con.print(
+            Panel(
+                "[red]Hermes Mail interactive controls require a real terminal (TTY). "
+                "Run `hermes mail` directly in your terminal or open Mail in Hermes Desktop.[/red]",
+                title="Hermes Mail",
+                border_style="red",
+            )
+        )
+        return 1
+
     try:
         if subcommand == "claim":
             handle = (username or "").strip().lower()
@@ -278,7 +418,7 @@ def run_mail_cli(
         res = control({"kind": "status"})
         view = res.view or {}
     except HermesMailError as exc:
-        con.print(Panel(f"[red]{exc}[/red]", title="Hermes Mail", border_style="red"))
+        con.print(Panel(f"[red]{_esc(exc)}[/red]", title="Hermes Mail", border_style="red"))
         return 1
 
     if subcommand == "status":
@@ -290,59 +430,6 @@ def run_mail_cli(
         if inbox is None:
             con.print("[yellow]Claim a Hermes Mail address first (`hermes mail claim`).[/yellow]")
             return 1
-        _handle_calendar(con, inbox, control, rotate=rotate)
-        return 0
+        return 0 if _handle_calendar(con, inbox, control, rotate=rotate) else 1
 
-    # Interactive zero-Portal menu
-    while True:
-        _render_overview(con, view)
-        inbox = _pick_inbox(view)
-        if inbox is None:
-            if not Confirm.ask("Claim your permanent Hermes Mail address now?", default=True):
-                return 0
-            view = _claim_flow(con, view, control)
-            if _pick_inbox(view) is None:
-                return 0
-            continue
-
-        choice = Prompt.ask(
-            "Action ([a]pprovals [h]eld [c]ompose [m]ode [t]rust [l]inks [R]otate-cal [r]efresh [q]uit)",
-            choices=["a", "h", "c", "m", "t", "l", "R", "r", "q"],
-            default="q",
-        )
-        if choice == "q":
-            return 0
-        if choice == "r":
-            try:
-                view = control({"kind": "status"}).view or view
-            except HermesMailError as exc:
-                con.print(f"[red]{exc}[/red]")
-        elif choice == "a":
-            view = _handle_approvals(con, inbox, view, control)
-        elif choice == "h":
-            view = _handle_held(con, inbox, view, control)
-        elif choice == "c":
-            view = _handle_compose(con, inbox, view, control)
-        elif choice == "m":
-            current = str(inbox.get("outboundMode") or "draft_first")
-            wake = str(inbox.get("wakePolicy") or "trusted_only")
-            nxt = "direct_send" if current == "draft_first" else "draft_first"
-            try:
-                res = control(
-                    {
-                        "kind": "settings",
-                        "inboxId": str(inbox.get("inboxId") or ""),
-                        "outboundMode": nxt,
-                        "wakePolicy": wake,
-                    }
-                )
-                view = res.view or view
-                con.print(f"[green]Outbound mode set to {nxt}.[/green]")
-            except HermesMailError as exc:
-                con.print(f"[red]{exc}[/red]")
-        elif choice == "t":
-            view = _handle_trust(con, inbox, view, control)
-        elif choice == "l":
-            _handle_calendar(con, inbox, control, rotate=False)
-        elif choice == "R":
-            _handle_calendar(con, inbox, control, rotate=True)
+    return _run_interactive_menu(con, view, control)

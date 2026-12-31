@@ -98,6 +98,22 @@ def test_maps_network_failure_to_unavailable() -> None:
         )
 
 
+def test_hermes_mail_control_read_timeout_raises_timeout_error() -> None:
+    import requests
+    from tools.hermes_mail_native import HermesMailTimeoutError
+
+    def slow_post(*_args, **_kwargs):
+        raise requests.ReadTimeout("timed out")
+
+    with pytest.raises(HermesMailTimeoutError, match="may already have been processed"):
+        hermes_mail_control(
+            {"kind": "compose", "mode": "send", "inboxId": "a@mail.test", "to": ["b@test.com"]},
+            origin_resolver=lambda: "https://portal.test",
+            token_resolver=lambda: "tok",
+            request_fn=slow_post,
+        )
+
+
 def test_tui_gateway_registers_hermes_mail_contracts() -> None:
     import types
 
@@ -108,14 +124,22 @@ def test_tui_gateway_registers_hermes_mail_contracts() -> None:
     assert "hermes_mail.control" in METHODS
 
     registered: dict[str, object] = {}
+    scoped: list[object] = []
+
+    def fake_profile_scoped(fn):
+        scoped.append(fn)
+        return fn
+
     fake_server = types.SimpleNamespace(
         _LONG_HANDLERS=frozenset(),
         _ok=lambda rid, r: (rid, r),
         _err=lambda *a: a,
+        _profile_scoped=fake_profile_scoped,
         register_method=lambda name, fn: registered.__setitem__(name, fn),
     )
     methods_hermes_mail.register(fake_server)
     assert "hermes_mail.status" in registered
     assert "hermes_mail.control" in registered
+    assert len(scoped) == 2
     assert "hermes_mail.status" in fake_server._LONG_HANDLERS
     assert "hermes_mail.control" in fake_server._LONG_HANDLERS

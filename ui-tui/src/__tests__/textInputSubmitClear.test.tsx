@@ -87,23 +87,25 @@ describe('TextInput submit clearing', () => {
       stdout: streams.stdout as unknown as NodeJS.WriteStream
     })
 
-    await settle()
-
     const prefix = '한글을 사용하면 마지막 문자가 남아있는 버그가 있어 리포트해'
     const finalSyllable = '줘'
     const full = prefix + finalSyllable
 
-    streams.stdin.send(prefix)
-    await seen(() => current === prefix)
+    try {
+      await settle()
 
-    streams.stdin.send(finalSyllable, '\r')
-    await seen(() => submits.length === 1 && current === '')
+      streams.stdin.send(prefix)
+      await seen(() => current === prefix)
 
-    streams.stdin.send('x')
-    await seen(() => current.endsWith('x'))
+      streams.stdin.send(finalSyllable, '\r')
+      await seen(() => submits.length === 1 && current === '')
 
-    instance.unmount()
-    instance.cleanup()
+      streams.stdin.send('x')
+      await seen(() => current.endsWith('x'))
+    } finally {
+      instance.unmount()
+      instance.cleanup()
+    }
 
     expect(submits).toEqual([full])
     expect(changes.at(-1)).toBe('x')
@@ -143,18 +145,20 @@ describe('TextInput submit clearing', () => {
       stdout: streams.stdout as unknown as NodeJS.WriteStream
     })
 
-    await settle()
+    try {
+      await settle()
 
-    // Text and the Enter key share one read and one React batch, so the parent value ends
-    // where it started ('') and the draft only clears if TextInput re-syncs on submit.
-    streams.stdin.send('hello\x1b[13u')
-    await seen(() => submits.length === 1)
+      // Text and the Enter key share one read and one React batch, so the parent value ends
+      // where it started ('') and the draft only clears if TextInput re-syncs on submit.
+      streams.stdin.send('hello\x1b[13u')
+      await seen(() => submits.length === 1)
 
-    streams.stdin.send('x')
-    await seen(() => current.endsWith('x'))
-
-    instance.unmount()
-    instance.cleanup()
+      streams.stdin.send('x')
+      await seen(() => current.endsWith('x'))
+    } finally {
+      instance.unmount()
+      instance.cleanup()
+    }
 
     expect(submits).toEqual(['hello'])
     expect(changes.at(-1)).toBe('x')
@@ -220,15 +224,17 @@ describe('TextInput submit clearing', () => {
         stdout: streams.stdout as unknown as NodeJS.WriteStream
       })
 
-      await settle()
-      const lastKey = read.at(-1)!
-      streams.stdin.send(read)
-      await seen(() => current.endsWith(lastKey))
-      streams.stdin.send('y')
-      await seen(() => current.endsWith('y'))
-
-      instance.unmount()
-      instance.cleanup()
+      try {
+        await settle()
+        const lastKey = read.at(-1)!
+        streams.stdin.send(read)
+        await seen(() => current.endsWith(lastKey))
+        streams.stdin.send('y')
+        await seen(() => current.endsWith('y'))
+      } finally {
+        instance.unmount()
+        instance.cleanup()
+      }
 
       return { changes, current, echoed: echoed.join(''), submits }
     }

@@ -5,11 +5,13 @@ question's choices are that tail. A short terminal must still contain every
 choice; a tall one must keep the full question text.
 """
 
+import itertools
 import shutil
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from cli import HermesCLI
+from hermes_cli.cli_tui_mixin import clarify_panel_overflows
 
 
 def _make_cli(questions, answers, choices, active):
@@ -93,3 +95,21 @@ class TestClarifyBatchPanelHeight:
             with patch("shutil.get_terminal_size", return_value=size), patch("cli._cprint") as out:
                 cli._clarify_panel([question], ticket=None)
             assert (plan in "".join(str(c.args[0]) for c in out.call_args_list)) is printed
+
+    def test_a_question_the_panel_cuts_is_always_flagged(self):
+        """Whatever the size, the overflow check never says "fits" when the panel drops the opening words."""
+        cut = 0
+        choice_sets = ([], ["keep the signed graph in this store"] * 4, ["keep it", "drop the signed graph and build it again tomorrow"])
+        for columns, words, count, multi, choices in itertools.product(
+            (50, 60, 80), range(5, 130), (1, 3), (False, True), choice_sets):
+            asked = [{"qid": f"q{i}", "question": f"START{i} " + "word " * words, "choices": choices} for i in range(count)]
+            for active in sorted({0, count - 1}):
+                cli = _make_cli([q["question"] for q in asked], {f"q{i}": [*choices, "yes"][-2:][0] for i in range(active)}, choices, active)
+                cli._clarify_state["multi_select"], cli._clarify_state["selected_indices"] = multi, set()
+                if f"START{active}" in _rendered(cli, columns, 24):
+                    continue
+                cut += 1
+                size = shutil.os.terminal_size((columns, 24))
+                with patch("hermes_cli.cli_tui_mixin.shutil.get_terminal_size", return_value=size):
+                    assert clarify_panel_overflows(asked), (columns, words, count, multi, choices, active)
+        assert cut

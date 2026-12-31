@@ -82,12 +82,24 @@ def _term_rows() -> int:
 
 
 def clarify_panel_overflows(questions) -> bool:
-    """True when the clarify panel may have to cut these questions to fit the terminal."""
+    """True when the clarify panel may have to cut these questions to fit the terminal.
+
+    Errs toward True: a narrower wrap than the panel's, checkboxes on every choice, and room under each
+    question for its locked answer. An extra copy in scrollback is harmless, a lost first line is not."""
     from cli import _wrap_panel_text
-    width = max(8, min(60, shutil.get_terminal_size((100, 24)).columns - 8))
-    asked = sum(len(_wrap_panel_text(f"▸ {q['question']}", width)) for q in questions)
-    listed = max(sum(len(_wrap_panel_text(f"    1. {c}", width)) for c in q.get("choices") or []) + 1 for q in questions)
-    return asked + listed > _term_rows() - _PANEL_RESERVED_BELOW - 3
+    width = max(8, min(60, shutil.get_terminal_size((100, 24)).columns - 8) - 6)
+
+    def rows(text) -> int:
+        return len(_wrap_panel_text(text, width, subsequent_indent="      "))
+
+    total = expanded = 0
+    for q in questions:
+        choices = [rows(f"  ❯ [ ] 1. {c}") for c in q.get("choices") or []]
+        other = max(rows(f"  ❯ [ ] 1. {t('cli.tui.clarify_other_type_answer')}"),
+                    rows(f"  ❯ [ ] 1. {t('cli.tui.clarify_other_type_below')}"), rows(f"  {t('cli.tui.clarify_guidance')}"))
+        total += rows(f"▸ {q['question']}") + (max(choices, default=1) if len(questions) > 1 else 0)
+        expanded = max(expanded, sum(choices) + other)
+    return total + expanded > _term_rows() - _PANEL_RESERVED_BELOW - 3
 
 
 def _approval_panel_rows() -> int:

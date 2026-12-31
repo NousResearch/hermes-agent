@@ -249,7 +249,7 @@ COMMAND_REGISTRY: list[CommandDef] = [
                cli_only=True, desktop="terminal"),
     CommandDef("mail", "Claim and manage Hermes Mail inbox, approvals, held mail, and calendar", "Tools & Skills",
                args_hint="[status|claim|calendar]", subcommands=("status", "claim", "calendar"),
-               cli_only=True),
+               cli_only=True, desktop="settings"),
     CommandDef("toolsets", "List available toolsets", "Tools & Skills",
                cli_only=True, desktop="terminal"),
     CommandDef("skills", "Search, install, inspect, or manage skills",

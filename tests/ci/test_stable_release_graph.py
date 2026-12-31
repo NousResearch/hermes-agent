@@ -286,7 +286,10 @@ def test_a_canary_runs_every_stable_job_with_every_lane_and_differs_only_in_publ
     stable_all = lane_set.jobs_to_run(lane_set.NAMES, "stable")
     policy_diff = {job for job, policies in lane_set.POLICY_JOBS.items()
                    if ("canary" in policies) != ("stable" in policies)}
-    assert {job for job in canary if canary[job] != stable_all[job]} == policy_diff | upgrade | termux_jobs
+    # Hermes Light has only canary feeds, so stable refuses its lane.
+    assert {job for job in canary if canary[job] != stable_all[job]} == (
+        policy_diff | upgrade | termux_jobs | {"candidates-light"})
+    assert canary["candidates-light"]
     # Diagnostic Linux runs on canaries even though a default stable claim leaves it out, while
     # Termux remains opt-in via --with termux.
     assert {job for job, runs in canary.items() if not runs} == (
@@ -927,7 +930,7 @@ def test_cdn_purge_follows_every_r2_writer_and_never_reddens_the_release():
     published, and cannot fail the run the sequencer reads the conclusion of."""
     jobs = workflow("stable-release.yml")["jobs"]
     purge = jobs["purge-cdn"]
-    assert {"publish-bundles", "publish-canary", "publish-linux-updater", "stage-linux-evidence",
+    assert {"publish-bundles", "publish-canary", "publish-linux-updater", "publish-light", "stage-linux-evidence",
             "publication", "complete"} <= set(direct_needs(jobs, "purge-cdn"))
     assert {"publish-docker", "candidate-manifest"} <= ancestors(jobs, "purge-cdn")
     assert str(purge.get("continue-on-error")).lower() == "true"
@@ -938,7 +941,7 @@ def test_cdn_purge_follows_every_r2_writer_and_never_reddens_the_release():
               publication="failure"):
         return {"admit": {"result": admit, "outputs": {"policy": policy}},
                 "publish-bundles": {"result": bundles}, "publish-canary": {"result": canary},
-                "publish-linux-updater": {"result": "skipped"},
+                "publish-linux-updater": {"result": "skipped"}, "publish-light": {"result": "skipped"},
                 "stage-linux-evidence": {"result": "skipped"}, "complete": {"result": complete},
                 "publication": {"result": publication}}
 

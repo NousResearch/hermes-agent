@@ -4,7 +4,7 @@ import type { RedesignOverlay } from './types'
 export const frRedesign: RedesignOverlay = {
   inbox: {
     emptyDesc:
-      "Cette boîte de réception affiche les résultats que les routines de cet agent envoient ici. Consultez les paramètres de livraison et les exécutions récentes d'une routine dans Routines.",
+      "Cette boîte de réception affiche les résultats que les routines envoient ici. Consultez les paramètres de livraison et les exécutions récentes d'une routine dans Routines.",
     newResultsTitle: (count: number) => `${count} nouveaux résultats de routines`
   },
   sharedMetrics: {
@@ -416,11 +416,11 @@ export const frRedesign: RedesignOverlay = {
       },
       browserRealProfile: {
         prompt: {
-          body: 'Autorisez l’agent à naviguer avec un instantané de votre profil de navigateur par défaut afin que les sites s’ouvrent avec vos sessions déjà connectées, pour l’agent et dans le navigateur intégré.'
+          body: 'Autorisez l’agent à naviguer avec un instantané de votre profil de navigateur afin que les sites s’ouvrent avec vos sessions déjà connectées, pour l’agent et dans le navigateur intégré.'
         },
         description:
-          'Copie les identifiants de connexion et les cookies de votre navigateur par défaut dans un instantané géré que l’agent utilise pour naviguer, et connecte aussi le navigateur intégré avec eux. Votre profil actif n’est jamais ouvert directement. S’applique aux nouvelles discussions.',
-        enabledMessage: 'Les nouvelles discussions utiliseront un instantané de votre profil de navigateur par défaut.',
+          'Copie les identifiants de connexion et les cookies de votre navigateur dans un instantané géré que l’agent utilise pour naviguer, et connecte aussi le navigateur intégré avec eux. Votre profil actif n’est jamais ouvert directement. S’applique aux nouvelles discussions.',
+        enabledMessage: 'Les nouvelles discussions utiliseront un instantané de votre profil de navigateur.',
         disabledMessage:
           'L’instantané du profil sera supprimé et le navigateur intégré en sera déconnecté ; les nouvelles discussions utiliseront un navigateur vierge.'
       },
@@ -718,6 +718,8 @@ export const frRedesign: RedesignOverlay = {
       showAllCount: count => `Afficher les ${count} discussions`
     },
     row: {
+      pinFailed: 'Impossible d’épingler la discussion',
+      unpinFailed: 'Impossible de désépingler la discussion',
       ownedByProfile: profile => `Agent : ${profile}`,
       copyIdFailed: 'Impossible de copier l’ID de discussion',
       sessionActions: 'Actions de discussion',
@@ -928,7 +930,10 @@ export const frRedesign: RedesignOverlay = {
         'Le délai d’approbation a expiré — la commande n’a pas été exécutée. Demandez à l’agent de réessayer ou augmentez la limite dans Paramètres → Sécurité → Délai d’approbation.',
       alwaysDescription: pattern =>
         `Cela ajoute le motif « ${pattern} » à votre liste d’autorisation permanente (~/.hermes/config.yaml). L’agent ne redemandera plus pour ce type de commande — que ce soit dans cette discussion ou dans une discussion future.`,
-      allowSession: 'Autoriser pour cette discussion'
+      allowSession: 'Autoriser pour cette discussion',
+      spoken: {
+        allowedSession: target => `Autorisé pour cette discussion : ${target}`
+      }
     },
     clarify: {
       gatewayDisconnected: "Hermes n'est pas connecté"

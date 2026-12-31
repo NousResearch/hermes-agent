@@ -456,6 +456,7 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
     // Tool calls first: a hand-off's follow-up turn then queues behind this response's release.
     this.toolCalls.responseDone(responseId, String(event.response?.status ?? ''), event.response?.output)
     this.turns.responseDone(responseId)
+    this.playback.endReply()
   }
 
   /** Silence the voice the moment the mic hears the user over it; the server confirms (or not). */

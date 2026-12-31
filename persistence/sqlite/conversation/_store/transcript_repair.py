@@ -107,8 +107,8 @@ def _active_uid_dedupe(
 ) -> dict[str, list[sqlite3.Row]]:
     """ACTIVE durable rows by uid among *messages*' restored, no-snapshot, no-``_row_id`` rows — the re-insert guard.
 
-    The flush marks ``RESTORED_FROM_STORE`` for known durable uids and retries of tool or input rows
-    it reserved in this session. A copied uid alone is never proof, so a fresh identical message
+    The flush marks ``RESTORED_FROM_STORE`` for known durable uids and retries of rows it reserved in
+    this session. A copied uid alone is never proof, so a fresh identical message
     always inserts. A dict rebuilt
     from durable rows (crash/failed-turn history restore, session resume, a repaired sequence, any
     wire-crossing handoff) carries its durable ``message_uid`` — identity is restored on
@@ -146,7 +146,7 @@ _RESTORE_MAY_OMIT = (
 def _retry_checkpoint_limits(
     messages: list[dict[str, Any]], durable: dict[str, list[sqlite3.Row]],
 ) -> dict[int, int]:
-    """Per unacknowledged tool-write retry (by ``id()``), the newest stored row id whose checkpoint a LATER retry
+    """Per unacknowledged reserved-write retry (by ``id()``), the newest stored row id whose checkpoint a LATER retry
     in *messages* still carries unchanged: proof that the lost commit pruned older checkpoints. Ordinary restores
     get no entry, so a checkpoint edit or two checkpoints kept by separate appends are compared exactly."""
     limits: dict[int, int] = {}

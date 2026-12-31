@@ -15,7 +15,7 @@ adapter puts into that message on someone else's behalf must not carry a live re
 import re
 from typing import Any, Callable, Optional
 
-from agent.context_references import inert_references
+from agent.context_references import inert_references, parse_context_references
 
 try:
     from .adapter_forwarded import files_with_forwarded
@@ -38,6 +38,20 @@ def inert_special_labels(text: str) -> str:
     handle is picked by whoever created the group, not by the sender. Command text keeps its raw
     ``<@U…>`` tokens, but its arguments can become a turn (``/queue``, ``/steer``), so it gets this too."""
     return inert_references(text, within=special_label_spans(text))
+
+
+def strip_own_mention(text: str, bot_uid: str) -> str:
+    """``text`` without our ``<@bot_uid>`` tokens. Text the sender did not write (a forward, a link preview)
+    is already literal here, but cutting a token out of ``@<@U…>diff`` would join a new ``@`` reference:
+    one that starts only after the cut goes inert, with any other inside its value; one that was whole
+    before it stays as it was."""
+    token = f"<@{bot_uid}>"
+    stripped = text.replace(token, "")
+    if stripped == text:
+        return text
+    whole = {ref.start - text.count(token, 0, ref.start) * len(token) for ref in parse_context_references(text)}
+    joined = [(ref.start, ref.end) for ref in parse_context_references(stripped) if ref.start not in whole]
+    return inert_references(stripped, within=joined) if joined else stripped
 
 
 def splice_mentions(text: str, matches: list[re.Match], names: dict[str, str]) -> str:

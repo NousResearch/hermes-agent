@@ -29,7 +29,11 @@ def test_real_tui_emitter_keeps_control_frames_and_restores_callbacks(monkeypatc
 
 
 # A Kanban wake is a producer's result: typed and declared a notice, so no client paints it as the user's words.
-RESULT_NOTICE = {"display_kind": "internal_notification", "display_metadata": {"presentation": "notice"}}
+RESULT_NOTICE = {
+    "display_kind": "internal_notification",
+    "display_metadata": {"presentation": "notice"},
+    "report_ownership_refusal": False,
+}
 
 
 @pytest.mark.parametrize("suppress", [False, True])
@@ -40,7 +44,7 @@ def test_tui_kanban_splits_diagnostics_from_results_before_wake(tmp_path, monkey
     owner = tmp_path / "owner"
     owner.mkdir()
     (owner / "config.yaml").write_text(f"display: {{suppress_warning_notifications: {str(suppress).lower()}}}")
-    monkeypatch.setattr(server, "_collect_kanban_notifications", lambda session: [])
+    monkeypatch.setattr(server, "_collect_kanban_notifications", lambda session, delivery=None: [])
     emitted, submitted = [], []
     monkeypatch.setattr(server, "_emit", lambda *args: emitted.append(args))
     monkeypatch.setattr(server, "_notif_submit", lambda *args, **kwargs: submitted.append((args, kwargs)))

@@ -49,17 +49,16 @@ import { usePluginProbe } from './use-plugin-probe'
 
 const CAPTION = 'text-[length:var(--conversation-caption-font-size)]'
 
-/** Close the dialog and land on the inventory (Capabilities → Plugins), unless the caller keeps the user in place
- *  or the user sent the install to the background and went on with something else. A request another pick
- *  replaced since is not this install's to close. */
-function finishInstall(request: PluginInstallRequest, navigate: (to: string) => void, background: boolean): void {
+/** Close the dialog and land on the inventory (Capabilities → Plugins), unless the caller keeps the user in place.
+ *  An install in the background is not the open request: it closes nothing and leaves the user where they are. */
+function finishInstall(request: PluginInstallRequest, navigate: (to: string) => void): void {
   if ($pluginInstallRequest.get()?.repo !== request.repo) {
     return
   }
 
   closePluginInstallRequest()
 
-  if (!request.stayAfterInstall && !background) {
+  if (!request.stayAfterInstall) {
     navigate('/capabilities?tab=plugins')
   }
 }
@@ -173,51 +172,59 @@ function RepositoryEntry({ request }: { request: PluginInstallRequest }) {
   )
 }
 
-/** The one install that runs at a time, and whether its dialog is hidden in the background. A pick made
- *  while it runs (another plugin, or the same one again) shows that install instead of replacing it: the
- *  running install renders from `running`, never from the pick, so its view (its inspection and its later
- *  result) stays mounted until it ends, and no older install closes a newer pick. */
-function useRunningInstall(request: null | PluginInstallRequest) {
-  const [running, setRunningState] = useState<null | PluginInstallRequest>(null)
-  // What a new pick reads: starting the install itself must not undo "Run in background".
-  const runningRef = useRef<null | PluginInstallRequest>(null)
-  const [background, setBackgroundState] = useState(false)
-  const backgroundRef = useRef(false)
+const without = (requests: PluginInstallRequest[], repo: string) => requests.filter(held => held.repo !== repo)
 
-  const setBackground = useCallback((next: boolean) => {
-    backgroundRef.current = next
-    setBackgroundState(next)
+/** Every install the dialog holds, one view each. The open request is the one on screen; an install that is
+ *  running stays mounted without it, in the background, so another plugin can be picked and installed
+ *  meanwhile. Picking a running one again shows it. One that ended in the background and needs the user (a
+ *  failure, a source that moved) takes the screen as soon as no other dialog is on it. */
+function useInstalls(request: null | PluginInstallRequest) {
+  const [running, setRunning] = useState<PluginInstallRequest[]>([])
+  const [waiting, setWaiting] = useState<PluginInstallRequest[]>([])
+
+  const begin = useCallback((started: PluginInstallRequest) => {
+    setRunning(held => [...without(held, started.repo), started])
   }, [])
 
-  const setRunning = useCallback(
-    (next: null | PluginInstallRequest) => {
-      runningRef.current = next
-      setRunningState(next)
+  const end = useCallback((ended: PluginInstallRequest, needsUser: boolean) => {
+    setRunning(held => without(held, ended.repo))
 
-      if (!next) {
-        setBackground(false)
-      }
-    },
-    [setBackground]
-  )
+    if (needsUser && $pluginInstallRequest.get()?.repo !== ended.repo) {
+      setWaiting(held => [...without(held, ended.repo), ended])
+    }
+  }, [])
 
-  // The pick that arrived while it runs shows the running install; the request is put back to it so its
-  // finish closes the dialog it owns.
+  const drop = useCallback((closed: PluginInstallRequest) => {
+    setWaiting(held => without(held, closed.repo))
+
+    if ($pluginInstallRequest.get()?.repo === closed.repo) {
+      closePluginInstallRequest()
+    }
+  }, [])
+
+  /** The catalog's current pin for a request read again, on screen or still waiting for it. */
+  const repin = useCallback((catalogName: string, sha: string | undefined) => {
+    const open = $pluginInstallRequest.get()
+
+    if (open?.catalogName === catalogName) {
+      openPluginInstallRequest({ ...open, sha })
+    }
+
+    setWaiting(held => held.map(entry => (entry.catalogName === catalogName ? { ...entry, sha } : entry)))
+  }, [])
+
   useEffect(() => {
-    const held = runningRef.current
-
-    if (!held) {
-      return
+    if (!request && waiting[0]) {
+      openPluginInstallRequest(waiting[0])
+    } else if (request && waiting.some(held => held.repo === request.repo)) {
+      setWaiting(held => without(held, request.repo))
     }
+  }, [request, waiting])
 
-    setBackground(false)
+  const held = [...running, ...waiting.filter(entry => !running.some(run => run.repo === entry.repo))]
+  const views = request?.repo && !held.some(entry => entry.repo === request.repo) ? [...held, request] : held
 
-    if (request?.repo !== held.repo) {
-      openPluginInstallRequest(held)
-    }
-  }, [request, setBackground])
-
-  return { background, backgroundRef, running, setBackground, setRunning }
+  return { begin, drop, end, repin, running, views }
 }
 
 /**
@@ -233,55 +240,51 @@ export function PluginInstallModal() {
   const m = t.settings.plugins.installModal
   const navigate = useNavigate()
   const onSettings = useLocation().pathname.startsWith(SETTINGS_ROUTE)
-  const run = useRunningInstall(request)
-  const hidden = Boolean(run.running) && run.background
-  const active = run.running ?? request
+  const installs = useInstalls(request)
 
-  // A hidden install never sends the user off Settings; a pick made there does, to show its dialog.
+  // An install in the background never sends the user off Settings; a pick made there does, to show its dialog.
   useEffect(() => {
-    if (request && onSettings && !hidden) {
+    if (request && onSettings) {
       navigate(NEW_CHAT_ROUTE)
     }
-  }, [request, onSettings, hidden, navigate])
-
-  // The install view owns its dialog: it stays mounted (and its install keeps running) while the dialog is
-  // hidden in the background.
-  if (active?.repo) {
-    return (
-      <InstallView
-        background={run.background}
-        backgroundRef={run.backgroundRef}
-        installing={run.running?.repo === active.repo}
-        key={active.repo}
-        onBackgroundChange={run.setBackground}
-        onRunningChange={run.setRunning}
-        request={active}
-        shown={!onSettings}
-      />
-    )
-  }
+  }, [request, onSettings, navigate])
 
   return (
-    <Dialog
-      onOpenChange={next => {
-        if (!next) {
-          closePluginInstallRequest()
-        }
-      }}
-      open={request !== null && !onSettings}
-    >
-      <DialogContent className="max-w-lg">
-        {request && (
-          <>
-            <DialogHeader>
-              <DialogTitle>{m.title}</DialogTitle>
-              <DialogDescription>{m.description}</DialogDescription>
-            </DialogHeader>
-            <RepositoryEntry request={request} />
-          </>
-        )}
-      </DialogContent>
-    </Dialog>
+    <>
+      {/* Each view owns its dialog: it stays mounted (and its install keeps running) while that is hidden. */}
+      {installs.views.map(view => (
+        <InstallView
+          installing={installs.running.some(entry => entry.repo === view.repo)}
+          key={view.repo}
+          onBegin={installs.begin}
+          onDrop={installs.drop}
+          onEnd={installs.end}
+          onRepin={installs.repin}
+          request={view}
+          shown={!onSettings && request?.repo === view.repo}
+        />
+      ))}
+      <Dialog
+        onOpenChange={next => {
+          if (!next) {
+            closePluginInstallRequest()
+          }
+        }}
+        open={request !== null && !request.repo && !onSettings}
+      >
+        <DialogContent className="max-w-lg">
+          {request && !request.repo && (
+            <>
+              <DialogHeader>
+                <DialogTitle>{m.title}</DialogTitle>
+                <DialogDescription>{m.description}</DialogDescription>
+              </DialogHeader>
+              <RepositoryEntry request={request} />
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+    </>
   )
 }
 
@@ -432,20 +435,22 @@ function SourceMovedNotice({ copy, failure, probe, request, shown }: SourceMoved
 
 /** A review is read on one host and profile: switching either closes it before its powers can be approved
  *  elsewhere. A running install is already bound to the machine it started on (runPluginInstall's onMachine)
- *  and keeps its view, hidden or shown, until it ends: closing its request here would make useRunningInstall
- *  put the request back and bring a background install to the front on the new machine. */
+ *  and keeps its view, hidden or shown, until it ends. */
 function useReviewOwner(
   connection: ReturnType<typeof $connection.get>,
   activeProfile: ReturnType<typeof $activeGatewayProfile.get>,
-  installing: boolean
+  installing: boolean,
+  close: () => void
 ) {
   const [owner] = useState(() => ({ connection, activeProfile }))
   const installingRef = useRef(installing)
   installingRef.current = installing
+  const closeRef = useRef(close)
+  closeRef.current = close
 
   useEffect(() => {
     if (!installingRef.current && (connection !== owner.connection || activeProfile !== owner.activeProfile)) {
-      closePluginInstallRequest()
+      closeRef.current()
     }
   }, [connection, activeProfile, owner])
 }
@@ -453,7 +458,11 @@ function useReviewOwner(
 /** Read the source again after a refusal. A catalog pick whose pin the backend did not read (native Desktop
  *  inspects it in Electron) also takes the catalog's current pin, or every Install would resend the one the
  *  catalog left; `repin` is that lookup, which Install waits on, and a new pin is read again. */
-function useReviewAgain(request: PluginInstallRequest, start: () => void) {
+function useReviewAgain(
+  request: PluginInstallRequest,
+  start: () => void,
+  onRepin: (catalogName: string, sha: string | undefined) => void
+) {
   const [repin, setRepin] = useState<Promise<void>>(() => Promise.resolve())
   // Set once the source is read again: Install then waits until the new inspection AND pin are on screen.
   const [rereview, setRereview] = useState<'idle' | 'pending' | 'shown'>('idle')
@@ -467,10 +476,8 @@ function useReviewAgain(request: PluginInstallRequest, start: () => void) {
       setRepin(
         lookupPluginCatalogEntry(name)
           .then(found => {
-            const open = $pluginInstallRequest.get()
-
-            if (found.ok && open?.catalogName === name) {
-              openPluginInstallRequest({ ...open, sha: found.entry.sha })
+            if (found.ok) {
+              onRepin(name, found.entry.sha)
             }
           })
           .finally(() => setRereview('shown'))
@@ -539,19 +546,18 @@ function installEnabled(gate: InstallGate): boolean {
 interface InstallViewProps {
   request: PluginInstallRequest
   installing: boolean
-  /** The running install's request (null once it ended): `useRunningInstall`. */
-  onRunningChange: (running: null | PluginInstallRequest) => void
-  /** The dialog is hidden while its install keeps running; the toasts report it, and an outcome that needs
-   *  the user (a failure, a source that moved) brings it back. */
-  background: boolean
-  backgroundRef: { readonly current: boolean }
-  onBackgroundChange: (background: boolean) => void
-  /** False on Settings, where the dialog does not open. */
+  onBegin: (started: PluginInstallRequest) => void
+  /** The install ended; `needsUser` unless it finished: its dialog comes back for the outcome. */
+  onEnd: (ended: PluginInstallRequest, needsUser: boolean) => void
+  /** Close this review for good. */
+  onDrop: (closed: PluginInstallRequest) => void
+  onRepin: (catalogName: string, sha: string | undefined) => void
+  /** False in the background, and on Settings, where no dialog opens. */
   shown: boolean
 }
 
 function InstallView(props: InstallViewProps) {
-  const { request, installing, onRunningChange, background, backgroundRef, onBackgroundChange, shown } = props
+  const { request, installing, onBegin, onDrop, onEnd, onRepin, shown } = props
   const { t } = useI18n()
   const m = t.settings.plugins.installModal
   const { requestGateway } = useGatewayRequest()
@@ -564,7 +570,7 @@ function InstallView(props: InstallViewProps) {
   const verified = Boolean(request.catalogName)
   const enable = request.enable ?? true
 
-  useReviewOwner(connection, activeProfile, installing)
+  useReviewOwner(connection, activeProfile, installing, () => onDrop(request))
 
   const [targetProfile, setTargetProfile] = useState(() =>
     normalizeProfileKey(request.profile || activeProfile || profileScope)
@@ -605,7 +611,7 @@ function InstallView(props: InstallViewProps) {
     }
   }, [pinInvalid, probeRef, request.repo, start])
 
-  const { repin, rereview, reviewAgain } = useReviewAgain(request, startProbe)
+  const { repin, rereview, reviewAgain } = useReviewAgain(request, startProbe, onRepin)
 
   useEffect(() => {
     startProbe()
@@ -633,7 +639,8 @@ function InstallView(props: InstallViewProps) {
     const chosen = $pluginInstallRequest.get() ?? request
     // The machine the user clicked on: a hidden install must not land on one they switched to meanwhile.
     const machine = machineOf($connection.get())
-    onRunningChange(chosen)
+    let finished = false
+    onBegin(chosen)
 
     try {
       // A catalog pick may click Install while the inspection is still running: wait for it under the loader.
@@ -641,7 +648,6 @@ function InstallView(props: InstallViewProps) {
 
       if (
         !detected?.ok ||
-        !$pluginInstallRequest.get() ||
         connection !== $connection.get() ||
         activeProfile !== $activeGatewayProfile.get()
       ) {
@@ -677,10 +683,8 @@ function InstallView(props: InstallViewProps) {
 
       const settle: Record<InstallOutcome['status'], () => void> = {
         done: () => {
-          const hidden = backgroundRef.current
-
-          onRunningChange(null)
-          finishInstall(request, navigate, hidden)
+          finished = true
+          finishInstall(request, navigate)
         },
         uncertain: () => setInstallUncertain(true),
         // Never resend the commit the source left: drop that inspection and read the source again, so
@@ -712,8 +716,7 @@ function InstallView(props: InstallViewProps) {
 
       settle[outcome.status]()
     } finally {
-      // Anything but a finished install (which closed the dialog) needs the user: ending it shows it again.
-      onRunningChange(null)
+      onEnd(chosen, !finished)
     }
   }
 
@@ -740,13 +743,11 @@ function InstallView(props: InstallViewProps) {
     <Dialog
       onOpenChange={next => {
         // Closing a running install sends it to the background (Cancel stays off: it cannot be stopped).
-        if (!next && installing) {
-          onBackgroundChange(true)
-        } else if (!next) {
+        if (!next) {
           closePluginInstallRequest()
         }
       }}
-      open={shown && !background}
+      open={shown}
     >
       <DialogContent className="max-w-lg" onOpenAutoFocus={preventCloseButtonAutoFocus}>
         <InstallHeader line={line} probe={probe} request={request} />
@@ -795,7 +796,7 @@ function InstallView(props: InstallViewProps) {
           confirmUnreviewed={confirmUnreviewed}
           failed={Boolean(failure)}
           installing={installing}
-          onBackground={() => onBackgroundChange(true)}
+          onBackground={closePluginInstallRequest}
           onInstall={() => void install()}
           onInstallAnyway={() => void install(true)}
           onRetry={retry}

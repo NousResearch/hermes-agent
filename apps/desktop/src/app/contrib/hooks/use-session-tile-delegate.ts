@@ -22,6 +22,7 @@ import { type GuardedModelSwitchResult, surfaceModelSwitchConfirm } from '@/lib/
 import { noteSentMessage } from '@/store/ia-first-result'
 import { noteDesktopChatSession } from '@/store/native-notifications'
 import { notify } from '@/store/notifications'
+import { ownTileOwner } from '@/store/open-tab-chat'
 import {
   isReadOnlyRuntimeId,
   isStoredTranscriptReadOnly,
@@ -30,6 +31,7 @@ import {
 } from '@/store/read-only-transcript'
 import { $releasedTranscripts, clearTranscriptReleased } from '@/store/released-transcripts'
 import { knownSessionOwner, ownerLookupSessionRows } from '@/store/session'
+import { noteSnapshotShown } from '@/store/session-catch-up'
 import { assertSessionOwnerResolved } from '@/store/session-owner-resolution'
 import {
   profileScopeForSessionOwner,
@@ -48,7 +50,7 @@ import {
 } from '@/store/session-states'
 import { showProvisionalTileMessages } from '@/store/tile-provisional-transcript'
 import { loadTranscriptTail, saveTranscriptTail } from '@/store/transcript-tail-cache'
-import type { SessionMessagesResponse, SessionResumeResult, SessionRuntimeInfo } from '@/types/hermes'
+import type { SessionInfo, SessionMessagesResponse, SessionResumeResult, SessionRuntimeInfo } from '@/types/hermes'
 
 import { refreshCronRunWriteGate } from '../../cron/open-cron-run'
 import { modelPickKey } from '../../session/hooks/model-pick-ledger'
@@ -63,10 +65,12 @@ import { singleFlightSessionResume } from '../../session/hooks/use-prompt-action
 import { markSessionRecentlyInterrupted, withSessionNotFoundResume } from '../../session/hooks/use-prompt-actions/utils'
 import type { useSessionActions } from '../../session/hooks/use-session-actions'
 import {
+  attachedTurnStartedAt,
   graftTranscriptPage,
   rereadPageAfterResumeBarrier
 } from '../../session/hooks/use-session-actions/resume-barrier-reread'
 import { captureSettleWatermark, settledRunning, turnSettledSinceAnyView } from '../../session/hooks/use-session-actions/settled-turns'
+import { withoutStoredLiveSteps } from '../../session/hooks/use-session-actions/stored-live-steps'
 import {
   busyChangedDuringResume,
   chatMessageArraysEquivalent,
@@ -259,7 +263,7 @@ function mergeTileTranscript(
   const storedText = counterpart ? chatMessageText(counterpart) : ''
 
   if (!counterpart || !(storedText.startsWith(localText) || localText.startsWith(storedText))) {
-    return [...merged, stream]
+    return withoutStoredLiveSteps([...merged, stream], previous)
   }
 
   // Keep the stream id for subsequent deltas, but use REST's fuller answer.
@@ -268,15 +272,18 @@ function mergeTileTranscript(
       ? { ...reconcileResumeMessages([counterpart], [stream])[0], id: stream.id }
       : stream
 
-  return merged.map((message, index) => (index === persisted.indexOf(counterpart) ? reply : message))
+  return withoutStoredLiveSteps(
+    merged.map((message, index) => (index === persisted.indexOf(counterpart) ? reply : message)),
+    previous
+  )
 }
 
 interface SessionTileDelegateParams {
-  archiveSession: (storedSessionId: string) => Promise<unknown>
+  archiveSession: (storedSessionId: string, row?: SessionInfo) => Promise<unknown>
   branchLoadedSession: ReturnType<typeof useSessionActions>['branchLoadedSession']
-  branchStoredSession: (storedSessionId: string) => Promise<unknown>
+  branchStoredSession: (storedSessionId: string, profile?: null | string, row?: SessionInfo) => Promise<unknown>
   executeSlashCommand: ReturnType<typeof usePromptActions>['executeSlashCommand']
-  removeSession: (storedSessionId: string) => Promise<unknown>
+  removeSession: (storedSessionId: string, row?: SessionInfo) => Promise<unknown>
   requestGateway: GatewayRequester
   runtimeIdByStoredSessionIdRef: SessionStateCache['runtimeIdByStoredSessionIdRef']
   sessionStateByRuntimeIdRef: SessionStateCache['sessionStateByRuntimeIdRef']
@@ -518,12 +525,12 @@ export function useSessionTileDelegate({
       }
     }
 
-    // Same ladder as the window's session-RPC dispatcher: tile route → the
+    // Same ladder as the window's session-RPC dispatcher: the tab's own owner → the
     // row's owner (exact when connection-tagged, else the hint / profile) →
     // the async cross-profile probe (exact when the resolved row is tagged).
     const ownerForStoredSession = async (storedSessionId: string): Promise<SessionOwnerScope> => {
       const owner =
-        sessionTileOwnerRoute(storedSessionId) ??
+        ownTileOwner(storedSessionId) ??
         knownSessionOwner(ownerLookupSessionRows(), storedSessionId) ??
         (await resolveSessionOwner(storedSessionId))
 
@@ -542,11 +549,11 @@ export function useSessionTileDelegate({
     }
 
     setSessionTileDelegate(trackDesktopChats({
-      archiveSession: async storedSessionId => {
-        await archiveSession(storedSessionId)
+      archiveSession: async (storedSessionId, row) => {
+        await archiveSession(storedSessionId, row)
       },
-      branchSession: async storedSessionId => {
-        await branchStoredSession(storedSessionId)
+      branchSession: async (storedSessionId, row) => {
+        await branchStoredSession(storedSessionId, undefined, row)
       },
       branchSessionAtMessage: async (storedSessionId, runtimeId, messageId, historyRowId) => {
         const state = sessionStateByRuntimeIdRef.current.get(runtimeId)
@@ -569,8 +576,8 @@ export function useSessionTileDelegate({
           storedSessionId
         })
       },
-      deleteSession: async storedSessionId => {
-        await removeSession(storedSessionId)
+      deleteSession: async (storedSessionId, row) => {
+        await removeSession(storedSessionId, row)
       },
       executeSlash: async (rawCommand, sessionId, options) => {
         return await executeSlashCommand(rawCommand, { ...options, sessionId })
@@ -650,9 +657,15 @@ export function useSessionTileDelegate({
 
         return true
       },
-      updateHeldSession: (runtimeId, updater) => {
-        if (!sessionStateByRuntimeIdRef.current.has(runtimeId)) {
+      updateHeldSession: (runtimeId, updater, storedId) => {
+        const held = sessionStateByRuntimeIdRef.current.get(runtimeId)
+
+        if (!held) {
           return false
+        }
+
+        if (storedId && held.storedSessionId && held.storedSessionId !== storedId) {
+          return 'mismatch'
         }
 
         updateSessionState(runtimeId, updater)
@@ -786,7 +799,7 @@ export function useSessionTileDelegate({
                   cols: 96,
                   omit_messages: true,
                   ...(owner ? { profile: typeof owner === 'string' ? owner : owner.profile } : {})
-                }),
+                }).then(noteSnapshotShown),
               { fresh: options?.fresh, requiresMessages: authoritativeSnapshot, scope: owner }
             )
             settleWatermark = resumeFlight.settleWatermark
@@ -903,11 +916,6 @@ export function useSessionTileDelegate({
               running,
               stateStreamId: state.streamId
             })
-            const resumedTurnStartedAt =
-              typeof resumed.turn_started_at === 'number' && resumed.turn_started_at > 0
-                ? resumed.turn_started_at * 1000
-                : null
-
             return {
               // The deferred build reports the session's own effort later (#79807).
               ...markReasoningEffortPending(state),
@@ -916,7 +924,7 @@ export function useSessionTileDelegate({
               awaitingResponse: running && !resumed.inflight?.assistant,
               busy: running,
               turnLive: running,
-              turnStartedAt: running ? (resumedTurnStartedAt ?? state.turnStartedAt ?? Date.now()) : null,
+              turnStartedAt: running ? attachedTurnStartedAt(resumed, state) : null,
               ...(running ? {} : { streamId: null }),
               messages: running ? rearmRunningToolTail(messages) : messages
             }

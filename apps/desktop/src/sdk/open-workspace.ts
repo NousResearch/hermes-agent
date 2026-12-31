@@ -1,12 +1,15 @@
 import { createElement } from 'react'
 
+import { findGroupOfPane } from '@/components/pane-shell/tree/model'
 import {
+  $layoutTree,
+  noteActiveTreeGroup,
   registerPaneCloser,
   removeTreePane,
   revealTreePane,
   setTreeSideCollapsed
 } from '@/components/pane-shell/tree/store'
-import { registry } from '@/contrib/registry'
+import { contributionById, registry } from '@/contrib/registry'
 import type { PluginWorkspaceOptions } from '@/contrib/types'
 import { openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $portalShell } from '@/store/shell-variant'
@@ -15,6 +18,15 @@ import {
   registerToolPanelPane,
   unregisterToolPanelPane
 } from '@/store/tool-panel-panes'
+
+/** Rename an open workspace's tab where it is: nothing is fronted, focused or drawn anew. */
+export function setWorkspaceTitle(paneId: string, title: string): void {
+  const pane = paneId.startsWith('plugin-workspace:') && contributionById(registry.getArea('panes'), paneId)
+
+  if (pane && pane.title !== title) {
+    registry.register({ ...pane, title })
+  }
+}
 
 /** Open (or re-front) a plugin-rendered workspace tile, or dock it into the redesign's right-hand
  *  tool panel when `surface === 'tool-panel'` (HADESK-194). */
@@ -74,6 +86,11 @@ export function openPluginWorkspace(id: string, options: PluginWorkspaceOptions)
   }
 
   revealTreePane(paneId)
+
+  if (options.conversation) {
+    const tree = $layoutTree.get()
+    noteActiveTreeGroup((tree && findGroupOfPane(tree, paneId)?.id) ?? null)
+  }
 
   return close
 }

@@ -1,4 +1,5 @@
 import type { TranslationOverrides } from './define-locale'
+import { zhHantPromptCache } from './zh-hant_prompt_cache'
 
 export const zhHantChrome = {
   fileMenu: {
@@ -60,7 +61,6 @@ export const zhHantChrome = {
       updated: '已更新',
       created: '已建立',
       tokens: '詞元數',
-      cost: '費用',
       manual: '手動',
       preview: '預覽',
       pr: 'PR',
@@ -224,6 +224,8 @@ export const zhHantChrome = {
     row: {
       pin: '釘選',
       unpin: '取消釘選',
+      pinFailed: '無法釘選工作階段',
+      unpinFailed: '無法取消釘選工作階段',
       markUnread: '標記為未讀',
       markRead: '標記為已讀',
       unreadFailed: '無法更新未讀狀態',
@@ -417,7 +419,14 @@ export const zhHantChrome = {
       off: '關閉',
       offDescription: '不顯示核准提示，直接執行',
       unread: '未知',
-      unreadDescription: '此代理目前未連線，暫時無法讀取其核准模式。'
+      unreadDescription: '此代理目前未連線，暫時無法讀取其核准模式。',
+      managedDescription: '由管理員或安裝 Hermes 的套件管理員設定，無法在此處變更。',
+      notSaved: '無法將新模式儲存到此代理的設定中。',
+      yoloDescription:
+        '此對話已開啟 YOLO，執行時不會要求核准。在對話中輸入 /yolo 即可關閉。下方的模式適用於此代理的其他對話。',
+      unchangedTitle: '核准模式未變更',
+      unchangedMessage: mode => `核准模式仍為${mode}，所請求的變更未生效。`,
+      updateFailed: mode => `核准模式仍為${mode}`
     },
     statusbar: {
       unknown: '未知',
@@ -441,12 +450,7 @@ export const zhHantChrome = {
       closeCommandCenter: '關閉命令中心',
       openCommandCenter: '開啟命令中心',
       showTerminal: '顯示終端機',
-      promptCacheLive: '快取有效',
-      promptCacheCold: '快取失效',
-      promptCacheLiveTitle: until =>
-        `提示快取有效至 ${until} — 下一則訊息會重用它，更便宜也更快開始`,
-      promptCacheColdTitle: '提示快取已失效 — 下一則訊息會以全價重新處理完整提示',
-      togglePromptCache: '提示快取',
+      promptCache: zhHantPromptCache,
       hideTerminal: '隱藏終端機',
       gateway: '閘道',
       backend: '後端',
@@ -584,7 +588,10 @@ export const zhHantChrome = {
     terminalGatewayNoShellBody: '此閘道不提供 Shell 存取，此終端機無法重新開啟。請關閉此分頁。',
     terminalGatewayTooOldBody: '此閘道上的 Hermes 版本太舊，不支援遠端終端機。請在那裡更新 Hermes，然後開啟新的終端機。',
     terminalGatewayUnresolvedBody: 'Desktop 無法載入已儲存的閘道，此終端機暫時無法開啟。載入完成後會自動開啟。',
+    terminalPasteRefused: '瀏覽器封鎖了貼上。請按 Shift+Insert，或在瀏覽器設定中允許貼上後再試一次。',
     terminalDisconnectedBody: '終端機已中斷連線。按 Enter 啟動新的 shell；捲動記錄會保留。',
+    terminalExitedBody: (code: null | number, signal: null | string) =>
+      `Shell 已結束（${code ? `結束代碼 ${code}` : `訊號 ${signal}`}）。按 Enter 啟動新的 shell；捲動記錄會保留。`,
     addToChat: '新增至聊天'
   },
 
@@ -656,6 +663,8 @@ export const zhHantChrome = {
     },
     page: {
       copyPageUrl: '複製頁面 URL',
+      print: '列印為 PDF…',
+      saveAs: '另存頁面…',
       inspectElement: '檢查元素'
     }
   }

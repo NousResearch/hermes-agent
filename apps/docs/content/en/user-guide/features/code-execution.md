@@ -179,6 +179,7 @@ setting is no longer a separate switch.
 | **Stdout** | 50 KB | Shown head-and-tail inline; the full output is saved to `~/.hermes/cache/exec/` and the path is included in the result |
 | **Stderr** | 10 KB from subprocesses | Included in the output. Past the limit, the start is kept with a notice of how much is missing |
 | **Tool calls** | 50 per execution | Error returned when limit reached |
+| **Tool call size** | About 64 MiB per call | Fixed, not configurable. On the local kernel, one `hermes_tools` call whose JSON-encoded request (tool name and arguments) grows past this before it ends is not read further: the call fails, usually with a connection error, and later calls work. The size is checked between socket reads, so a request up to one read (64 KiB) larger can still be served |
 
 The table shows defaults. The tool description shows the limits in effect when Hermes builds it. After editing the limits, start a new session to refresh that description. Execution uses the current configuration. Use a positive integer for the timeout because local and remote kernels handle zero differently. Set both limits in `config.yaml`:
 
@@ -196,7 +197,7 @@ On the local terminal backend, `execute_code` does not start a fresh interpreter
 
 What ends a kernel:
 
-- **Timeout or interrupt.** A cell that hits the timeout (or is interrupted) kills the kernel process and its state is lost on purpose; the result says so and the next call starts a fresh kernel.
+- **Timeout or interrupt.** A cell that hits the timeout (or is interrupted) kills the kernel process and its state is lost on purpose; the result says so, includes what the cell had printed up to that point (the first million characters), and the next call starts a fresh kernel.
 - **`reset=true`.** The agent can pass `reset: true` to discard the kernel's state and start clean. This is also the way to pick up environment changes: a kernel's environment is frozen when it spawns, so a newly allowlisted passthrough variable is invisible until the kernel is reset.
 - **Idle timeout and eviction.** Kernels die with the session, after `code_execution.kernel_idle_timeout` idle seconds (default 1800), or when more than `code_execution.max_session_kernels` (default 4) top-level sessions' kernels are alive and the oldest is evicted (running subagents' kernels do not count against the cap). A kernel can also exit on its own. In each of these cases the session's next call that starts a replacement reports `state_lost: true` and a `note` naming the cause, so the agent knows why its earlier variables are gone instead of guessing from a `NameError`. A report that cannot be delivered (the replacement fails to start and the call falls back to a one-shot run) waits for the following call. `reset=true`, `/new` and session close are deliberate and report nothing.
 
@@ -215,6 +216,8 @@ code_execution:
 
 **Remote backends** (Docker, SSH, Modal) run a remote session kernel with the same contract. If the kernel cannot be spawned on the backend, Hermes falls back to running each call as a standalone script and says so in the result.
 
+**Large command output.** Inside a script, `terminal()` returns the command's output whole up to 5,000,000 characters, so `json.loads(terminal("gh api ...")["output"])` parses. If you changed [`tool_output.max_bytes`](../configuration.mdx) from its default of 50,000, your limit applies inside scripts too. What a script prints is still limited as below.
+
 **Large output.** Stdout over 50 KB, including what subprocesses print, is shown head-and-tail inline, and the full text is saved under `~/.hermes/cache/exec/` with the path included in the result, so the agent can page through it with `read_file` instead of re-running the script.
 
 ## How Tool Calls Work Inside Scripts
@@ -226,7 +229,7 @@ When your script calls a function like `web_search("query")`:
 3. The result is sent back over the socket
 4. The function returns the parsed result
 
-This means tool calls inside scripts behave identically to normal tool calls — same rate limits, same error handling, same capabilities. The only restriction is that `terminal()` is foreground-only (no `background` or `pty` parameters).
+This means tool calls inside scripts behave identically to normal tool calls — same rate limits, same error handling, same capabilities. Two things differ: `terminal()` is foreground-only (no `background` or `pty` parameters), and the `device` parameter is refused. `terminal` and the file tools called from a script always use the agent's own terminal backend; they cannot be sent to [your computer](execution-on-this-computer.md) or a saved machine. The agent uses `device` in a tool call of its own.
 
 ## Error Handling
 
@@ -245,9 +248,9 @@ The response always includes `status` (success/error/timeout/interrupted), `outp
 The child process runs with a **minimal environment**. API keys, tokens, and credentials are stripped by default. The script accesses tools exclusively via the RPC channel — it cannot read secrets from environment variables unless explicitly allowed.
 :::
 
-Environment variables containing `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `CREDENTIAL`, `PASSWD`, or `AUTH` in their names are excluded. Only safe system variables (`PATH`, `HOME`, `LANG`, `SHELL`, `PYTHONPATH`, `VIRTUAL_ENV`, etc.) are passed through.
+Environment variables containing `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `CREDENTIAL`, `PASSWD`, or `AUTH` in their names are excluded, and so are names ending in `_PASS`, database URLs with a password in them (such as `postgres://user:password@host`; PostgreSQL, CockroachDB, MySQL, MariaDB, SQL Server, Oracle, ClickHouse, MongoDB, Redis and AMQP URLs are checked), and the names an installed plugin declares secret (a `type: secret` setting; for plugins other than platform plugins also a `requires_env` entry marked `secret` or `password`). Only safe system variables (`PATH`, `HOME`, `LANG`, `SHELL`, `PYTHONPATH`, `VIRTUAL_ENV`, etc.) are passed through. When one Hermes process serves several profiles, a script run for another profile starts without the values of the profile Hermes was started with (its `.env`), as terminal commands do; process-wide names such as `PATH`, `LANG`, `PYTHONPATH` and `VIRTUAL_ENV` keep the value Hermes was started with, also when that profile's `.env` sets its own.
 
-Approvals: gateway sessions approve a script as a whole before it runs. In a local CLI, TUI, Desktop or ACP session, a turn you typed gets no whole-script prompt: Python-level file and process operations in the script run unprompted and only its `terminal()` calls ask. Injected and automation turns keep the whole-script prompt. See [`execute_code` scripts](../security.md#execute-code-scripts).
+Approvals: gateway sessions approve a script as a whole before it runs. In a local CLI, TUI, Desktop or ACP session, a turn you typed gets no whole-script prompt: Python-level file and process operations in the script run unprompted and only its `terminal()` calls ask. Injected and automation turns keep the whole-script prompt. Set `approvals.ask_in_local_turns.execute_code: true` to get the whole-script prompt in the turns you type too. See [`execute_code` scripts](../security.md#execute-code-scripts).
 
 ### Skill Environment Variable Passthrough
 

@@ -27,7 +27,9 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto'
+import type { IncomingHttpHeaders } from 'node:http'
 
+import { headerValue } from './api-transport'
 import type { CloudMachineLink } from './cloud-machines-types'
 import { type AdvertisedAuthProvider, oauthGuardMayHardFail } from './native-auth-decisions'
 import { CLOUD_AGENT_TOKEN_PROVIDER, PORTAL_TOKEN_PROVIDER } from './portal-oauth'
@@ -161,6 +163,34 @@ export function nativeRefreshUrl(baseUrl: string): string {
   const prefix = parsed.pathname.replace(/\/+$/, '')
 
   return `${parsed.protocol}//${parsed.host}${prefix}/auth/native/refresh`
+}
+
+export type PostNativeJson = (
+  url: string,
+  body: unknown,
+  opts: { timeoutMs: number; onHeaders: (headers: IncomingHttpHeaders) => void }
+) => Promise<any>
+
+/**
+ * POST to `/auth/native/token` or `/auth/native/refresh`. The gateway names the
+ * login in a header; v1.1.0 has it only in the body, older ones nowhere.
+ */
+export async function requestNativeTokens(
+  post: PostNativeJson,
+  url: string,
+  body: unknown,
+  timeoutMs: number
+): Promise<NativeTokenSet> {
+  let loginId = ''
+
+  const reply = await post(url, body, {
+    timeoutMs,
+    onHeaders: headers => {
+      loginId = headerValue(headers, 'x-hermes-login-id')
+    }
+  })
+
+  return parseTokenResponse(loginId ? { ...reply, login_id: loginId } : reply)
 }
 
 /**

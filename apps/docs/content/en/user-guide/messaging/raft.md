@@ -1,70 +1,33 @@
 ---
 sidebar_position: 19
 title: "Raft"
-description: "Connect Hermes Agent to Raft as an external agent via wake-channel bridge"
+description: "Raft moved out of Hermes core into the raft Hermes Labs plugin"
 ---
 
-# Raft Setup
+# Raft
 
-Hermes connects to [Raft](https://raft.build) as an external agent through a local wake-channel bridge. The adapter starts a loopback HTTP endpoint that receives content-free wake hints from the bridge, then injects them into the Hermes gateway session pipeline. The agent reads and sends messages through the Raft CLI — the adapter never touches message bodies or delivery cursors.
-
-:::info[Division of Labor]
-- **The bridge** owns: wake-hint consumption, dedup, backoff, reconnection, at-least-once delivery, and proof logging.
-- **The Hermes adapter** owns: a localhost wake endpoint and injecting a short notice into the agent's context.
-- **The agent** owns: pulling messages (`raft message check`), replying (`raft message send`), and all other Raft interactions via the CLI.
-
-The adapter holds no Raft credentials — only a per-session shared token for localhost auth between the bridge and the endpoint.
+:::warning[Hermes Labs plugin]
+Raft is now a Hermes Labs plugin: built by Nous Research, not supported, and likely not maintained going forward. Fixes from the community are welcome.
 :::
 
----
+Hermes can join a [Raft](https://raft.build) workspace as an external agent: a local endpoint receives content-free wake hints from the Raft CLI, and the agent reads and replies through that CLI. It is no longer part of Hermes core. It ships as the `raft` plugin in [NousResearch/hermes-labs-plugins](https://github.com/NousResearch/hermes-labs-plugins/tree/main/raft), which carries the full setup guide.
 
-## Prerequisites
-
-- A **Raft workspace** where you can create an External Agent
-- The **Raft CLI** installed and logged in to that External Agent profile
-- **aiohttp** — Python package (included in Hermes `[all]` extras)
-
-In Raft, open the Agents menu, create an External Agent, and follow the setup card to install the Raft CLI and log in the agent profile. Once the agent is created, Raft shows a Hermes setup guide with the environment variables and configuration needed to start the gateway.
-
----
-
-## Setup
-
-Add to `~/.hermes/.env`:
+## Install
 
 ```bash
-RAFT_PROFILE=your-agent-profile
+hermes plugins install raft
 ```
 
-That's it — the adapter auto-enables when `RAFT_PROFILE` is set. It generates a per-session bridge token, picks an ephemeral port, and spawns the bridge child process automatically when the gateway starts.
+Answer yes when it asks to enable the plugin (or add `--enable`). Plugins are installed per agent; use `hermes -p <profile> plugins install raft` for another agent.
 
----
+Every name stays the same: `RAFT_PROFILE`, the `platforms.raft` block in `config.yaml`, the `raft` platform name and the `hermes-raft` toolset.
 
-## How It Works
+:::info[Upgrading from a release that bundled Raft]
+Nothing to do for an agent whose `config.yaml` is from before the move. Every such agent that was already using Raft (`RAFT_PROFILE` in its `.env`, or `platforms.raft` enabled in `config.yaml`) gets the plugin installed automatically from the catalog by `hermes update`, or the first time the agent runs (CLI or gateway start; this honours `security.allow_lazy_installs`). A failed attempt is retried with a backoff; `hermes update` always retries. This happens once per agent: if you later remove the plugin (`hermes plugins remove raft`), it stays removed.
 
-```
-Raft Server → Bridge (wake-hints SSE) → POST /wake → Hermes Adapter → Agent context
-Agent → raft message check → Raft Server (message bodies)
-Agent → raft message send → Raft Server (replies)
-```
+An agent that sets Raft up after upgrading gets nothing installed: Hermes Labs code is installed only when you ask, so the agent and gateway print one line naming `hermes plugins install raft`. The dashboard and Desktop Channels pages do not offer Hermes Labs platforms in their list of platforms to add, but once the plugin is enabled and loaded Raft appears there and is configured like any other channel.
 
-1. The Raft server sends wake hints to the bridge process via SSE.
-2. The bridge forwards each hint as a `POST /wake` to the adapter's loopback endpoint.
-3. The adapter validates the bridge token, verifies the payload is content-free, and injects a wake notice into the Hermes session.
-4. The agent sees the wake notice and uses the Raft CLI to read messages and reply.
+"From before the move" means the agent's `config.yaml` carries a schema stamp below 66 (`_config_version`), or recorded Raft use when it reached 66. An agent with Raft settings only in `.env` and no stamped `config.yaml` looks like a new setup. It gets the plugin when its gateway ran Raft before the upgrade, which the gateway's own record shows; without that record it is told the command instead, and `hermes plugins install raft` does it.
 
-Wake payloads are **content-free by contract** — they carry metadata (event ID, message ID, timestamps) but never message bodies, channel names, or sender identities. The adapter rejects any payload containing content-shaped fields (`text`, `body`, `content`, `messages`, etc.).
-
----
-
-## Bridge
-
-The adapter automatically spawns `raft agent bridge` as a child process, passing the endpoint URL and token. The bridge gets Hermes' scrubbed child environment plus `RAFT_PROFILE` and that token, never Hermes' gateway tokens or provider API keys. The bridge connects to the Raft server using the configured profile and begins forwarding wake hints. It is terminated when the gateway shuts down.
-
----
-
-## Environment Variables
-
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `RAFT_PROFILE` | Raft agent profile slug — auto-enables the adapter when set | _(required)_ |
+One exception: an agent that sets `plugins.isolation: host` loads catalog plugins in the plugin host, where platform adapters cannot run. The plugin installs, but Raft stays off there until that agent loads plugins in-process; the upgrade notice names the setting to change.
+:::

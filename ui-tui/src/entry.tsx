@@ -6,6 +6,7 @@ import './lib/forceTruecolor.js'
 import { writeSync } from 'node:fs'
 
 import type { FrameEvent } from '@hermes/ink'
+import { finishSaving } from '@hermes/shared/prompt-history'
 
 import { setRpcErrorLogSink } from './app/userMessages.js'
 import { DASHBOARD_TUI_MODE, NATIVE_MODE, TERMUX_TUI_MODE } from './config/env.js'
@@ -88,8 +89,10 @@ let consecutiveDeadStreamErrors = 0
 
 setupGracefulExit({
   cleanups: [
-    () => {
+    async () => {
       resetTerminalModes()
+      // Closing the terminal or the dashboard chat ends here, not in die(). Before kill(): it fails the saves.
+      await finishSaving(250)
 
       return gw.kill('graceful-exit-cleanup')
     }

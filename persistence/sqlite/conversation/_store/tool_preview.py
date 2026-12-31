@@ -17,6 +17,7 @@ from persistence.conversation.messages import (
     TOOL_PREVIEW_ENVELOPE_FAMILIES,
     WHOLE_CARD_TOOL_NAMES,
 )
+from persistence.sqlite._state.packed_rows import fetch_rows
 
 def _sql_in_list(names: Sequence[str], *, named_prefix: Optional[str] = None) -> tuple[str, dict[str, Any] | list[Any]]:
     if named_prefix is not None:
@@ -28,6 +29,17 @@ def _sql_in_list(names: Sequence[str], *, named_prefix: Optional[str] = None) ->
             placeholders.append(f":{key}")
         return ", ".join(placeholders), params
     return ", ".join("?" for _ in names), list(names)
+
+
+# ``TranscriptRead.omit_tool_outputs``: a result no card consumes. A row with no tool_name may be a card, as in the preview.
+_KEPT_TOOL_NAMES = frozenset({"", *WHOLE_CARD_TOOL_NAMES})
+NOT_PLAIN_TOOL_OUTPUT_SQL = (" AND (role != 'tool' OR COALESCE(tool_name, '') IN ("
+                             + ", ".join(repr(name) for name in sorted(_KEPT_TOOL_NAMES)) + "))")
+
+
+def is_plain_tool_output(row) -> bool:
+    """Python twin of :data:`NOT_PLAIN_TOOL_OUTPUT_SQL`, for reads that dedupe before they page."""
+    return row["role"] == "tool" and (row["tool_name"] or "") not in _KEPT_TOOL_NAMES
 
 
 def _table_columns(conn) -> tuple[str, ...]:
@@ -219,8 +231,8 @@ def fetch_rows_by_ids_with_preview(
         placeholders = ", ".join("?" for _ in chunk)
         selected.update({
             row["id"]: row
-            for row in conn.execute(
-                f"SELECT {cols_sql} FROM messages WHERE id IN ({placeholders})",
+            for row in fetch_rows(
+                conn, f"SELECT {cols_sql} FROM messages WHERE id IN ({placeholders})",
                 [*preview_params, *chunk],
             )
         })
@@ -256,7 +268,7 @@ def read_plain_rows_with_preview(
     if limit is not None or offset:
         sql += " LIMIT ? OFFSET ?"
         params.extend([-1 if limit is None else limit, offset])
-    return conn.execute(sql, params).fetchall()
+    return fetch_rows(conn, sql, params)
 
 
 def get_display_message(
@@ -272,7 +284,7 @@ def get_display_message(
 
     if not session_id or type(message_id) is not int or message_id <= 0:
         return None
-    session_ids = _resume_lineage_ids(holder, session_id) if include_ancestors else [session_id]
+    session_ids = _resume_lineage_ids(holder, session_id, display=True) if include_ancestors else [session_id]
     if not session_ids:
         return None
     placeholders = ", ".join("?" for _ in session_ids)

@@ -91,6 +91,13 @@ class GatewayDashboardMount:
         change it there), the listener's pre-mount snapshot before."""
         return self.web.app.state if self.web is not None else self._state
 
+    @property
+    def public_url(self) -> str:
+        """The configured public address of this listener ("" for none), before or after the dashboard mounts."""
+        from hermes_cli.dashboard_auth.prefix import resolve_public_url
+        own = _listener_public_url(getattr(self._state, "webapp", None))
+        return resolve_public_url(types.SimpleNamespace(listener_public_url=own))
+
     def _bind_state(self, web) -> None:
         webapp = getattr(self._state, "webapp", None)
         # The browser credential before any app state: one the home cannot store fails the mount
@@ -416,6 +423,12 @@ def warm_gateway_dashboard(runner) -> None:
         except Exception:
             if not mount._closed:
                 logger.warning("Gateway dashboard API warm-up failed; it loads on first request", exc_info=True)
+            return
+        sdk_warmup = getattr(runner, "_sdk_warmup_task", None)
+        if sdk_warmup is not None:
+            await asyncio.wait({sdk_warmup})  # its modules belong to the boot heap too
+        from hermes_cli.mem_trim import freeze_late_boot_heap
+        freeze_late_boot_heap(reason="dashboard mounted")
 
     runner._gateway_dashboard_warmup = asyncio.get_running_loop().create_task(
         _warm(), name="gateway-dashboard-warmup")
@@ -457,9 +470,15 @@ async def await_session_socket_preload(task: "asyncio.Task | None", *, timeout: 
 async def session_socket_handler():
     """``tui_gateway.ws.handle_ws``, fetched on a worker thread: an attach that arrives while the
     module is still loading (a preload that outlived its READY bound) would otherwise block the
-    event loop, and every connection on it, on the import lock the preload thread holds."""
+    event loop, and every connection on it, on the import lock the preload thread holds. The first
+    attach also brings in what its first request needs."""
     import importlib
-    return (await asyncio.to_thread(importlib.import_module, _SESSION_SOCKET_MODULE)).handle_ws
+
+    def load():
+        from gateway.session_controls import preload_handler_modules
+        preload_handler_modules()
+        return importlib.import_module(_SESSION_SOCKET_MODULE)
+    return (await asyncio.to_thread(load)).handle_ws
 
 
 async def stop_gateway_api(handle: GatewayAPIHandle) -> None:
@@ -701,6 +720,9 @@ class GatewayRuntimeAPI:
             return
         # The ticket names the served profile; this connection binds to that home's authority.
         scope['hermes.session_authority'] = authority
+        # A native socket's own host is this loopback hop, never where a browser is: only what the
+        # dashboard relaying it put in the ticket says that ("" for every other native client).
+        scope['hermes.browser_base'] = grant.get('browser_base', '')
         from gateway.runtime_bootstrap import DASHBOARD_LOGIN
         from gateway.session_contract import CANONICAL_GATEWAY_PROTOCOL
         from gateway.session_authorities import owner_scope

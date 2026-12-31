@@ -824,6 +824,8 @@ def test_create_happy_path(worker_env):
 
 
 def test_only_orchestrator_can_edit_and_clear_task_budgets(monkeypatch, worker_env):
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
     from tools.calls import handle_function_call
     from tools.schemas import get_tool_definitions
 
@@ -847,6 +849,29 @@ def test_only_orchestrator_can_edit_and_clear_task_budgets(monkeypatch, worker_e
     assert shown["task"]["max_retries"] is None
     assert shown["task"]["max_iterations"] == 6
     assert shown["runs"][-1]["max_iterations"] is None
+    assert shown["execution_budget"]["max_iterations_per_turn"] is None
+    assert shown["execution_budget"]["max_api_calls_per_run"] is None
+    first_run_id = shown["runs"][-1]["id"]
+
+    with kbc.connect_closing() as conn:
+        assert kb.reclaim_task(conn, worker_env)
+        idle = json.loads(handle_function_call("kanban_show", {"task_id": worker_env}))
+        assert idle["task"]["current_run_id"] is None
+        assert idle["execution_budget"]["max_iterations_per_turn"] == 6
+        claimed = kb.claim_task(conn, worker_env)
+        assert claimed is not None and claimed.current_run_id != first_run_id
+
+    cleared = json.loads(handle_function_call("kanban_set_limits", {
+        "task_id": worker_env, "max_iterations": None,
+    }))
+    assert cleared["ok"] and cleared["max_iterations"] is None
+    older = json.loads(handle_function_call("kanban_show", {
+        "task_id": worker_env, "before_run_id": claimed.current_run_id,
+    }))
+    assert older["task"]["max_iterations"] is None
+    assert [run["id"] for run in older["runs"]] == [first_run_id]
+    assert older["execution_budget"]["max_iterations_per_turn"] == 6
+    assert older["execution_budget"]["max_api_calls_per_run"] == 6
 
 
 @pytest.mark.parametrize("explicit", [{"workspace_kind": "scratch"}, {"project": ""}])

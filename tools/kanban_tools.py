@@ -734,7 +734,7 @@ def _handle_show(args: dict, **kw) -> str:
             "unsatisfied_parents": [
                 {"id": pid, "status": status} for pid, status in kb.unsatisfied_parents(conn, tid)],
             "children": kb.child_ids(conn, tid),
-            "execution_budget": _execution_budget(task),
+            "execution_budget": _execution_budget(kb, conn, task),
         }
         shown.update(_show_history(kb, conn, tid, args, detail))
         if detail == "full":
@@ -766,19 +766,21 @@ def _show_history(kb, conn, tid: str, args: dict, detail: str) -> dict[str, Any]
     return shown
 
 
-def _execution_budget(task) -> dict[str, Optional[int]]:
+def _execution_budget(kb, conn, task) -> dict[str, Optional[int]]:
+    current_run = kb.get_run(conn, task.current_run_id) if task.current_run_id is not None else None
+    max_iterations = current_run.max_iterations if current_run is not None else task.max_iterations
     goal_turns = None
     if task.goal_mode:
         goal_turns = task.goal_max_turns
         if goal_turns is None or goal_turns < 1:
             goal_turns = DEFAULT_MAX_TURNS
     return {
-        "max_iterations_per_turn": task.max_iterations,
+        "max_iterations_per_turn": max_iterations,
         "goal_turns": goal_turns,
         "max_api_calls_per_run": (
-            task.max_iterations * goal_turns
-            if task.max_iterations is not None and goal_turns is not None
-            else task.max_iterations
+            max_iterations * goal_turns
+            if max_iterations is not None and goal_turns is not None
+            else max_iterations
         ),
     }
 

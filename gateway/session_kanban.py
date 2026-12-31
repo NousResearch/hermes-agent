@@ -29,10 +29,10 @@ def build_kanban_policy(connection, params, config):
         with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as conn:
             conn.row_factory = sqlite3.Row
             task = kb.get_task(conn, params['task_id'])
-            run = conn.execute('SELECT * FROM task_runs WHERE id=?', (params['run_id'],)).fetchone()
-            if (task is None or run is None or task.status != 'running' or run['status'] != 'running'
-                    or task.current_run_id != params['run_id'] or run['task_id'] != task.id
-                    or task.claim_lock != params['claim_lock'] or run['claim_lock'] != task.claim_lock):
+            run = kb.get_run(conn, params['run_id'])
+            if (task is None or run is None or task.status != 'running' or run.status != 'running'
+                    or task.current_run_id != params['run_id'] or run.task_id != task.id
+                    or task.claim_lock != params['claim_lock'] or run.claim_lock != task.claim_lock):
                 raise AuthorityRefusal('stale_kanban_claim')
             if Path(resolve_profile_env(task.assignee)).resolve() != Path(authority.profile_id).resolve():
                 raise AuthorityRefusal('profile_mismatch')
@@ -49,7 +49,7 @@ def build_kanban_policy(connection, params, config):
         raise AuthorityRefusal('invalid_kanban_claim') from exc
     cwd = task.workspace_path
     private = {}
-    policy = kanban_launch_policy(task, cwd, config, private)
+    policy = kanban_launch_policy(task, cwd, config, private, max_iterations=run.max_iterations)
     context = dict(params, workspace=cwd, branch=task.branch_name, tenant=task.tenant,
         profile=task.assignee, workspaces_root=str(kb.workspaces_root(board=board).resolve()),
         skills=skills, goal_mode=task.goal_mode, goal_max_turns=task.goal_max_turns,
@@ -62,7 +62,7 @@ def build_kanban_policy(connection, params, config):
                    request_json=json.dumps(request, sort_keys=True), kanban_json=json.dumps(context)), private
 
 
-def kanban_launch_policy(task, cwd, config, private=None):
+def kanban_launch_policy(task, cwd, config, private=None, *, max_iterations=None):
     """The launch policy a claimed card runs, its model resolved by ``task_model`` (shared with the
     dispatcher's pre-spawn refusal). Refuses ``invalid_params`` (field ``model``) only when nothing
     can name one, before a receipt or a worker exists."""
@@ -72,6 +72,9 @@ def kanban_launch_policy(task, cwd, config, private=None):
     for name, value in (('model', task.model_override), ('provider', task.provider_override), ('reasoning', task.reasoning_effort)):
         if value:
             params[name] = value
+    if max_iterations is not None:
+        # A launch override pins the run's cap across resume and applies it to every worker turn.
+        params['max_turns'] = max_iterations
     policy = build_policy(params, config, private_secrets={} if private is None else private)
     if policy.model is None:
         model, unresolved = task_model(task, config)

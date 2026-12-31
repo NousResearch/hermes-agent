@@ -12,8 +12,11 @@ Omitted options stay unchanged. Pass `none` to clear an override. The
 `max_iterations` and `max_retries`. Use JSON `null` to clear a limit.
 
 Each claim records its iteration limit on the run. The gateway uses this
-snapshot even if you edit the card while the worker is starting. The
-dispatcher checks the card's retry limit when it records a failure.
+snapshot even if you edit the card while the worker is starting.
+During a run, `kanban_show` uses the snapshot for `execution_budget`
+and shows the next claim’s setting in `task.max_iterations`.
+
+The dispatcher checks the card's retry limit when it records a failure.
 A limit of one blocks on the first counted failure.
 
 In goal mode each goal turn has its own iteration budget. With a task cap,

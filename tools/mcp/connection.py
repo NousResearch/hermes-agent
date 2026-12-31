@@ -332,11 +332,6 @@ class MCPServerTask:
             if self.session is not session or getattr(self, "_generation", 0) != gen:
                 logger.debug("MCP server '%s': dropping stale tool refresh after session change", self.name)
                 return
-            with _store.lock:
-                adopted = any(live is self for live in _store.servers.values())
-            if not adopted:  # adoption registers this list; a connect that is refused must leave no tools behind
-                self._tools = new_mcp_tools
-                return
             self._deregister_owned(
                 old_tool_names - {mcp_prefixed_tool_name(self.name, tool.name) for tool in new_mcp_tools}
             )

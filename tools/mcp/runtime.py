@@ -561,24 +561,13 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
     passing a concrete ``scope`` restricts shutdown to that profile scope.
     """
     wildcard = scope is None and names is None
-
-    def clear_status(keys):
-        _store.connecting.difference_update(keys)
-        for key in keys:
-            _store.clear_connect_error(key)
-            _store.scope_keys.pop(key, None)
-            _store.tool_scopes.pop(key, None)
-            _store.adopted_identities.pop(key, None)
-        _clear_connect_cooldowns(keys)
-
-    with _store.publish_lock, _store.lock:
+    with _store.lock:
         selected = [key for key in _store.servers if wildcard or _store.scope_keys.get(key) == scope]
         if names is not None:
             selected = [key for key in selected if _key_name(key) in names]
         servers_snapshot = [_store.servers[key] for key in selected]
         if names is not None:
-            # A server that failed or is still connecting has status under its own key but no live entry.
-            selected_status = set(selected) | {_server_key(name, scope, current=False) for name in names}
+            selected_status = set(selected)
         elif wildcard:
             selected_status = (
                 set(_store.servers)
@@ -589,20 +578,19 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
             )
         else:
             selected_status = {key for key, owner in _store.scope_keys.items() if owner == scope}
-        # Retire pending connects now: one that finishes while the servers below close must not be adopted.
-        for key in selected_status:
-            _store.retire_connect(key)
         if not wildcard:
             for key in selected:
                 for adopter in _store.tool_scopes.get(key, ()):
                     if adopter is not None and adopter != scope:
                         _store.orphaned_adopters.setdefault(adopter, set()).add(_key_name(key))
-        # Nothing to close under these keys: by the time the servers below are closed they may be in use again.
-        clear_status(selected_status.difference(selected))
 
-    def still_published():
-        """The selected keys that hold the server picked above, not one registered since (under ``lock``)."""
-        return [key for key, server in zip(selected, servers_snapshot) if _store.servers.get(key) is server]
+    def clear_selected_status():
+        _store.connecting.difference_update(selected_status)
+        for key in selected_status:
+            _store.clear_connect_error(key)
+            _store.scope_keys.pop(key, None)
+            _store.tool_scopes.pop(key, None)
+            _store.adopted_identities.pop(key, None)
 
     if servers_snapshot:
         async def _shutdown():
@@ -611,12 +599,11 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
                 if isinstance(result, Exception):
                     logger.debug("Error closing MCP server '%s': %s", server.name, result)
             with _store.lock:
-                closed = still_published()
-                for key in closed:
-                    del _store.servers[key]
-                clear_status(closed)
-                if wildcard:
-                    _clear_connect_cooldowns()
+                for key in selected:
+                    _store.servers.pop(key, None)
+                    _store.scope_keys.pop(key, None)
+                clear_selected_status()
+                _clear_connect_cooldowns(None if wildcard else selected_status)
 
         with _store.lock:
             loop = _store.loop
@@ -631,7 +618,9 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
                     logger.debug("Error during MCP shutdown: %s", exc)
 
     with _store.lock:
-        _clear_connect_cooldowns(None if wildcard else still_published())
+        if not servers_snapshot:
+            clear_selected_status()
+        _clear_connect_cooldowns(None if wildcard else selected_status)
     _stop_mcp_loop(only_if_idle=not wildcard)
     if names is None:
         from tools.mcp.transport import _close_mcp_stderr_logs
@@ -814,7 +803,7 @@ def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
         connecting = {_key_name(key) for key in owned if key in _store.connecting}
         lazy_in_scope = {key: cfg for key, cfg in _store.lazy_configs.items() if _key_scope(key) == scope}
     lazy = {
-        key: saved_cfg
+        key
         for key, saved_cfg in lazy_in_scope.items()
         if (name := _key_name(key)) not in wanted
         or (isinstance(saved_cfg, dict) and ServerSpec.from_config(name, saved_cfg) != specs[name])
@@ -848,11 +837,8 @@ def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
     if teardown:
         logger.info("MCP server(s) %s removed, disabled, or config changed; disconnecting", ", ".join(teardown))
         shutdown_mcp_servers(scope=scope, names=set(teardown))
-    forgotten_lazy = sorted(
-        _key_name(key)
-        for key, saved_cfg in lazy.items()
-        if _discovery._forget_lazy_server(key, saved_cfg)
-    )
+    for key in lazy:
+        _discovery._forget_lazy_server(key)
     _registration.reconcile_adopter_utilities(servers, scope)
     added = _discovery._awaiting_connect(wanted, scope, servers)
     if added:
@@ -860,7 +846,7 @@ def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
     elif teardown:
         _reregister_orphaned_adopters()
     return {
-        "removed": teardown + forgotten_lazy,
+        "removed": teardown + sorted(_key_name(k) for k in lazy),
         "added": added,
         "pending": sorted(connecting - wanted),
     }

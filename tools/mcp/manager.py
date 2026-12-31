@@ -258,9 +258,7 @@ def _note_connect_failure(name: str, exc: BaseException, config: Optional[Mappin
     failure_class = tagged_failure_class(exc)
     with _store.lock:
         key = _server_key(name)
-        if _models._attempt_retired(key):
-            return message
-        _store.end_connect(key)
+        _store.connecting.discard(key)
         _store.clear_connect_error(key)
         _store.connect_errors[key] = message
         if failure_class:
@@ -288,55 +286,19 @@ def _note_connect_success(name: str) -> None:
     """Clear connecting/error/cooldown state after a successful connect (under ``_lock``)."""
     with _store.lock:
         key = _server_key(name)
-        if _models._attempt_retired(key):
-            return
-        _store.end_connect(key)
+        _store.connecting.discard(key)
         _store.clear_connect_error(key)
         _clear_connect_failure(name)
 
 
-def _adopt_server(name: str, server: _conn.MCPServerTask) -> bool:
-    """Publish *server* into ``_servers`` under the connecting scope's key (under ``_lock``). False when a
-    shutdown retired this connect attempt: the caller still owns *server* and must close it."""
+def _adopt_server(name: str, server: _conn.MCPServerTask) -> None:
+    """Publish *server* into ``_servers`` under the connecting scope's key (under ``_lock``)."""
     with _store.lock:
         key = _server_key(name)
-        if _models._attempt_retired(key):
-            return False
         _store.servers[key] = server
         _store.scope_keys[key] = _models._mcp_registry_scope()
-        return True
 
 
-def _drop_lazy_registration(key, tool_names: list[str]) -> None:
-    """Drop *key*'s schema-cache registration and *tool_names* from the registry (under ``publish_lock``). The
-    tools go first: removal is by name, and no other registration can take the name while the config is there."""
-    for tool_name in tool_names:
-        _registration._deregister_mcp_tool_all_scopes(key, tool_name)
-    with _store.lock:
-        _store.lazy_configs.pop(key, None)
-        _store.lazy_fingerprints.pop(key, None)
-        _store.lazy_tool_names.pop(key, None)
-
-
-async def _connect_lazy_server(server_name: str, key, config: dict) -> None:
-    """Connect the lazy server registered with *config*, then drop that registration and the cached tools the
-    server does not serve. No await after the connect: a tools refresh or reconnect runs on this loop too, and
-    must not change the live tools before the last removal."""
-    await _discover_and_register_server(server_name, config)
-    with _store.publish_lock:
-        with _store.lock:
-            if _store.lazy_configs.get(key) is not config:  # dropped meanwhile, and maybe registered again
-                return
-            live_names = set(getattr(_store.servers.get(key), "_registered_tool_names", []) or [])
-            phantom_names = [n for n in _store.lazy_tool_names.get(key, ()) if n not in live_names]
-            stale_fingerprint = _store.lazy_fingerprints.get(key)
-        _drop_lazy_registration(key, phantom_names)
-    if phantom_names:
-        logger.info("MCP server '%s': deregistered %d phantom cached tool(s) not served live (stale schema-cache "
-                    "fingerprint %s): %s", server_name, len(phantom_names), stale_fingerprint, ", ".join(phantom_names))
-
-
-@_models.connect_attempt()
 def _ensure_lazy_server_connected(server_name: str) -> bool:
     """Connect a lazily-registered server on demand (sync; blocks). Honours the cooldown and the
     ``_server_connecting`` dedup set; routes through ``_discover_and_register_server`` so
@@ -366,13 +328,13 @@ def _ensure_lazy_server_connected(server_name: str) -> bool:
         if (not config or _connect_cooldown_active(server_name, config)
                 or key in _store.connecting):
             return False
-        _store.begin_connect(key)
+        _store.connecting.add(key)
         _store.clear_connect_error(key)
     logger.info("MCP server '%s': lazy start on first use", server_name)
     _loop._ensure_mcp_loop()
     connect_timeout = config.get("connect_timeout", _models._DEFAULT_CONNECT_TIMEOUT)
     try:
-        _loop._run_on_mcp_loop(lambda: _connect_lazy_server(server_name, key, config),
+        _loop._run_on_mcp_loop(lambda: _discover_and_register_server(server_name, config),
                                timeout=float(connect_timeout) + 30.0)
     except BaseException as exc:
         logger.warning("Lazy MCP connect failed for '%s': %s%s",
@@ -380,7 +342,17 @@ def _ensure_lazy_server_connected(server_name: str) -> bool:
         return False
     _note_connect_success(server_name)
     with _store.lock:
+        _store.lazy_configs.pop(key, None)
+        stale_fingerprint = _store.lazy_fingerprints.pop(key, None)
+        cached_names = _store.lazy_tool_names.pop(key, None) or []
         server = _store.servers.get(key)
+        live_names = set(getattr(server, "_registered_tool_names", []) or [])
+    phantom_names = [n for n in cached_names if n not in live_names]
+    if phantom_names:
+        for tool_name in phantom_names:
+            _registration._deregister_mcp_tool_all_scopes(key, tool_name)
+        logger.info("MCP server '%s': deregistered %d phantom cached tool(s) not served live (stale schema-cache "
+                    "fingerprint %s): %s", server_name, len(phantom_names), stale_fingerprint, ", ".join(phantom_names))
     return server is not None and server.session is not None
 
 
@@ -423,8 +395,8 @@ async def _discover_and_register_server(name: str, config: dict) -> list[str]:
         task = server._task if server is not None else None
         task_cancelling = task.cancelling() if task is not None and hasattr(task, "cancelling") else 0
         if (server is not None and server._error is not None and task is not None
-                and not task.done() and not task_cancelling and _adopt_server(name, server)):
-            pass  # parked: it keeps retrying as the published server
+                and not task.done() and not task_cancelling):
+            _adopt_server(name, server)
         elif server is not None:
             try:
                 await server.shutdown()
@@ -437,13 +409,11 @@ async def _discover_and_register_server(name: str, config: dict) -> list[str]:
         raise
     finally:
         _models._connect_server_claim.reset(claim_token)
-    if not _adopt_server(name, server):
-        await server.shutdown()
-        raise ConnectionError(f"MCP server '{name}' was shut down while it was connecting")
     with _store.lock:
         key = _server_key(name)
         _store.connecting.discard(key)
         _store.clear_connect_error(key)
+    _adopt_server(name, server)
     registered_names = _registration._register_server_tools(name, server, config)
     server._registered_tool_names = list(registered_names)
     logger.info("MCP server '%s' (%s): registered %d tool(s): %s", name,
@@ -467,7 +437,7 @@ def _select_new_servers(servers: dict[str, dict]) -> dict[str, dict]:
                         if keys[k] in _store.servers and mcp_server_enabled(v)
                         and getattr(_store.servers[keys[k]], "session", None) is None]
         for srv_name in new_servers:
-            _store.begin_connect(keys[srv_name])
+            _store.connecting.add(keys[srv_name])
             _store.scope_keys[keys[srv_name]] = current_scope
             _store.clear_connect_error(keys[srv_name])
         for srv_name, srv_cfg in servers.items():
@@ -507,20 +477,16 @@ def _register_lazy_from_cache(new_servers: dict[str, dict]) -> tuple[dict[str, d
         entry = get_cached_entry(name, config_fingerprint(cfg))
         if not entry:
             continue
-        with _store.publish_lock:
+        with _store.lock:
+            _store.connecting.discard(_server_key(name))
+        try:
+            names = _registration._register_from_cache_sync(name, cfg, entry)
+        except Exception as exc:
+            logger.warning("Failed lazy MCP registration for '%s': %s", name, exc)
             with _store.lock:
-                retired = _models._attempt_retired(_server_key(name))
-            if not retired:
-                try:
-                    names = _registration._register_from_cache_sync(name, cfg, entry)
-                except Exception as exc:
-                    logger.warning("Failed lazy MCP registration for '%s': %s", name, exc)
-                    continue
-                with _store.lock:
-                    _store.end_connect(_server_key(name))
-        eager_servers.pop(name, None)
-        if retired:
+                _store.connecting.add(_server_key(name))
             continue
+        eager_servers.pop(name, None)
         lazy_registered += len(names)
         lazy_server_count += 1
     return eager_servers, lazy_registered, lazy_server_count
@@ -583,16 +549,15 @@ def _run_discovery_pass(new_servers: dict[str, dict]) -> None:
     except (TimeoutError, InterruptedError) as _e:
         how = "timed out" if isinstance(_e, TimeoutError) else "interrupted"
         with _store.lock:
-            stale = [n for n in new_servers if (key := _server_key(n)) in _store.connecting
-                     and not _models._attempt_retired(key)]
+            stale = [n for n in new_servers if _server_key(n) in _store.connecting]
             if stale and mcp_startup.discovery_stopped():  # not a failure: no error, no retry cooldown
                 for _sn in stale:
-                    _store.end_connect(_server_key(_sn))
+                    _store.connecting.discard(_server_key(_sn))
             elif stale:
                 logger.warning("MCP discovery %s while %d server(s) were still connecting; clearing stale "
                                "connecting set: %s", how, len(stale), ", ".join(stale))
                 for _sn in stale:
-                    _store.end_connect(_server_key(_sn))
+                    _store.connecting.discard(_server_key(_sn))
                     _store.connect_errors.setdefault(
                         _server_key(_sn), f"Connection attempt {how} during discovery")
                     _record_connect_failure(_sn)
@@ -645,7 +610,7 @@ def register_mcp_servers(servers: dict[str, dict]) -> list[str]:
     servers = _config._filter_suspicious_mcp_servers(servers)
     # Inside an editor turn only the session's own servers register under its scope; config,
     # plugin and connector servers are the profile's (``profile_registration_scope``).
-    with _models.profile_registration_scope(), _models.connect_attempt():
+    with _models.profile_registration_scope():
         try:
             return _register_mcp_servers(servers)
         finally:
@@ -892,17 +857,15 @@ def restart_mcp_servers_with_new_inputs(names: set[str]) -> list[str]:
         return changed
 
 
-def _forget_lazy_server(key, config: dict) -> bool:
-    """Drop the schema-cache (lazy) registration *config* when it is still the active one for *key*
-    so its cached tools cannot stay callable and spawn the server on first use. Returns True when
-    that registration was removed."""
-    with _store.publish_lock:
-        with _store.lock:
-            if _store.lazy_configs.get(key) is not config:  # dropped meanwhile, and maybe registered again
-                return False
-            cached_names = list(_store.lazy_tool_names.get(key, ()))
-        _drop_lazy_registration(key, cached_names)
-        return True
+def _forget_lazy_server(key) -> None:
+    """Drop a schema-cache (lazy) registration whose config entry is gone: its cached tools would
+    otherwise stay callable and spawn the server on first use."""
+    with _store.lock:
+        _store.lazy_configs.pop(key, None)
+        _store.lazy_fingerprints.pop(key, None)
+        cached_names = _store.lazy_tool_names.pop(key, None) or []
+    for tool_name in cached_names:
+        _registration._deregister_mcp_tool_all_scopes(key, tool_name)
 
 
 def is_mcp_tool_parallel_safe(tool_name: str) -> bool:

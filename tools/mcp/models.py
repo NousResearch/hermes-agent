@@ -36,9 +36,6 @@ class MCPRuntimeStore:
     tool_scopes: dict[ServerKey, set[Optional[str]]] = field(default_factory=dict)
     adopted_identities: dict[ServerKey, dict[Optional[str], Optional[str]]] = field(default_factory=dict)
     connecting: set[ServerKey] = field(default_factory=set)
-    # The attempt (``_connect_attempt``) behind each connecting key; the key alone cannot tell a retired
-    # attempt that is still running from the one that replaced it.
-    connect_attempts: dict[ServerKey, set[ServerKey]] = field(default_factory=dict)
     connect_errors: dict[ServerKey, str] = field(default_factory=dict)
     # The class the raise site tagged (``failure_class``) on the error above; untagged errors have no entry.
     connect_error_classes: dict[ServerKey, str] = field(default_factory=dict)
@@ -66,10 +63,6 @@ class MCPRuntimeStore:
     parallel_safe: set[ServerKey] = field(default_factory=set)
     tool_server_names: dict[str, str] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
-    # Held by a schema-cache registration from its retirement check to its last write, while such a registration
-    # and its tools are dropped, and by a shutdown while it retires attempts: those writes take ``lock`` one by
-    # one. Taken before ``lock``.
-    publish_lock: threading.Lock = field(default_factory=threading.Lock)
     loop: Optional[asyncio.AbstractEventLoop] = None
     thread: Optional[threading.Thread] = None
     loop_borrowers: int = 0  # one-off connections (tests, single reads) running on the loop unregistered
@@ -78,24 +71,6 @@ class MCPRuntimeStore:
         """Drop *key*'s recorded connect error and its class together (under ``lock``)."""
         self.connect_errors.pop(key, None)
         self.connect_error_classes.pop(key, None)
-
-    def begin_connect(self, key: ServerKey) -> None:
-        """Mark *key* connecting, owned by the current attempt (under ``lock``)."""
-        self.connecting.add(key)
-        attempt = _connect_attempt.get()
-        if attempt is not None:
-            self.connect_attempts[key] = attempt
-
-    def retire_connect(self, key: ServerKey) -> None:
-        """Take *key* from the attempt connecting it: what that attempt still reports is ignored (under ``lock``)."""
-        attempt = self.connect_attempts.pop(key, None)
-        if attempt is not None:
-            attempt.add(key)
-
-    def end_connect(self, key: ServerKey) -> None:
-        """Release *key* for the next attempt (under ``lock``)."""
-        self.connecting.discard(key)
-        self.retire_connect(key)
 
 
 _RUNTIME_STORE = MCPRuntimeStore()
@@ -139,31 +114,6 @@ _MCP_DISCOVERY_LOCK_MAX_RETRIES = int(_MCP_DISCOVERY_PASS_MAX_SEC / _MCP_DISCOVE
 _connect_server_claim: contextvars.ContextVar[Optional[Callable[[Any], None]]] = contextvars.ContextVar(
     "mcp_connect_server_claim", default=None
 )
-
-# The running registration pass or lazy connect, as the set of keys it lost (``retire_connect``); its tasks
-# on the MCP loop inherit it.
-_connect_attempt: contextvars.ContextVar[Optional[set[ServerKey]]] = contextvars.ContextVar(
-    "mcp_connect_attempt", default=None
-)
-
-
-@contextlib.contextmanager
-def connect_attempt():
-    """Give the connects started in this block an identity of their own; a key it still owns at the end is released."""
-    attempt: set[ServerKey] = set()
-    token = _connect_attempt.set(attempt)
-    try:
-        yield
-    finally:
-        _connect_attempt.reset(token)
-        with _store.lock:
-            for key in [k for k, owner in _store.connect_attempts.items() if owner is attempt]:
-                _store.end_connect(key)
-
-
-def _attempt_retired(key: ServerKey) -> bool:
-    """True when the current connect attempt lost *key* and may not publish under it (under ``lock``)."""
-    return key in (_connect_attempt.get() or ())
 
 
 def _bump_server_error(server_name: str, *, application: bool = False, tool_name: Optional[str] = None) -> None:
@@ -534,7 +484,7 @@ _KEYED_LEDGERS = (
     "servers", "scope_keys", "tool_scopes", "adopted_identities",
     "connect_errors", "connect_error_classes", "breaker_application_tool",
     "lazy_configs", "lazy_fingerprints", "lazy_tool_names",
-    "connect_retry_after", "connect_failures", "connect_retry_identity", "connect_attempts", "error_counts",
+    "connect_retry_after", "connect_failures", "connect_retry_identity", "error_counts",
     "breaker_opened_at", "errors_all_application", "trust_levels",
     "tool_read_only_hints", "cost_policies",
 )

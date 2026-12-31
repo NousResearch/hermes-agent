@@ -68,7 +68,7 @@ def test_a_failed_receiver_bind_leaves_the_older_attempt_in_place(monkeypatch):
     monkeypatch.setattr(
         mcp_oauth,
         "choose_callback_receiver",
-        lambda flow, cfg, uri: (_ for _ in ()).throw(ValueError("bad redirect URI")),
+        lambda flow, cfg, uri, public_base=None: (_ for _ in ()).throw(ValueError("bad redirect URI")),
     )
     with pytest.raises(ValueError):
         mcp_oauth.start("srv", cfg=_cfg(), url_timeout=5)
@@ -85,7 +85,7 @@ def test_a_failed_session_registration_restores_the_older_attempt(monkeypatch):
     httpd = _FakeHttpd()
     captured = []
 
-    def receiver(flow, cfg, uri):
+    def receiver(flow, cfg, uri, public_base=None):
         captured.append(flow)
         return httpd
 
@@ -113,7 +113,7 @@ def test_a_failed_worker_start_drops_ownership_when_there_was_no_older(monkeypat
     httpd = _FakeHttpd()
     captured = []
 
-    def receiver(flow, cfg, uri):
+    def receiver(flow, cfg, uri, public_base=None):
         captured.append(flow)
         return httpd
 
@@ -147,7 +147,7 @@ def test_a_failed_worker_start_does_not_wedge_the_server_slot(monkeypatch):
     httpd = _FakeHttpd()
 
     monkeypatch.setattr(
-        mcp_oauth, "choose_callback_receiver", lambda flow, cfg, uri: httpd
+        mcp_oauth, "choose_callback_receiver", lambda flow, cfg, uri, public_base=None: httpd
     )
 
     real_thread = threading.Thread
@@ -174,7 +174,7 @@ def test_a_successful_replacement_still_owns_the_active_slot(monkeypatch):
     release = threading.Event()
 
     monkeypatch.setattr(
-        mcp_oauth, "choose_callback_receiver", lambda flow, cfg, uri: httpd
+        mcp_oauth, "choose_callback_receiver", lambda flow, cfg, uri, public_base=None: httpd
     )
 
     def worker(hermes_home, server_name, cfg, reconnect_live, *, flow, on_done=None, **_kw):
@@ -244,7 +244,7 @@ def test_e2e_a_failed_authorize_retry_keeps_the_first_attempt_alive(monkeypatch)
 
     monkeypatch.setattr(mcp_oauth, "run_worker", worker)
     monkeypatch.setattr(
-        mcp_oauth, "choose_callback_receiver", lambda flow, cfg, uri: first_httpd
+        mcp_oauth, "choose_callback_receiver", lambda flow, cfg, uri, public_base=None: first_httpd
     )
 
     def authorize():
@@ -267,7 +267,7 @@ def test_e2e_a_failed_authorize_retry_keeps_the_first_attempt_alive(monkeypatch)
     monkeypatch.setattr(
         mcp_oauth,
         "choose_callback_receiver",
-        lambda flow, cfg, uri: (_ for _ in ()).throw(RuntimeError("port bind failed")),
+        lambda flow, cfg, uri, public_base=None: (_ for _ in ()).throw(RuntimeError("port bind failed")),
     )
     failed_out = authorize()
     assert failed_out["targets"][0]["state"] == "failed"
@@ -277,7 +277,7 @@ def test_e2e_a_failed_authorize_retry_keeps_the_first_attempt_alive(monkeypatch)
 
     # The failed attempt did not wedge the slot: a healthy retry still replaces and owns it.
     monkeypatch.setattr(
-        mcp_oauth, "choose_callback_receiver", lambda flow, cfg, uri: _FakeHttpd()
+        mcp_oauth, "choose_callback_receiver", lambda flow, cfg, uri, public_base=None: _FakeHttpd()
     )
     third_out = authorize()
     assert third_out["targets"][0]["state"] == "initiated"

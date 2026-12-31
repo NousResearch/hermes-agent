@@ -88,9 +88,9 @@ def test_fallback_to_bedrock_binds_runtime_not_generic_client(aws_env, api_mode)
     ("us.amazon.nova-pro-v1:0", RUNTIME_EU, "bedrock_converse"),
     ("openai.gpt-oss-120b-1:0", RUNTIME_EU, "bedrock_converse"),
 ])
-def test_fallback_to_bedrock_picks_the_wire_the_primary_resolver_would(model, base_url, expected):
-    """A ``provider: bedrock`` fallback entry must land on the same wire as a primary Bedrock config
-    for that model; before the fix every Bedrock fallback was forced onto Converse, so a Mantle-only
-    id's Mantle client was discarded and boto3 sent the bare id to Converse (ValidationException)."""
+def test_fallback_to_bedrock_picks_the_wire_by_mantle_eligibility(model, base_url, expected):
+    """A ``provider: bedrock`` fallback entry runs on Responses exactly when the model is
+    Mantle-eligible, else on Converse; before the fix every Bedrock fallback was forced onto Converse,
+    so a Mantle-only id's client was discarded and boto3 sent the bare id there (ValidationException)."""
     from agent.chat_completion_helpers import _fallback_api_mode_resolved
     assert _fallback_api_mode_resolved(_agent(), "bedrock", model, base_url) == expected

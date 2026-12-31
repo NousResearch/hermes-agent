@@ -249,8 +249,8 @@ class TestOpenCodeFamilyPerModelWire:
 
 
 class TestBedrockFallbackWire:
-    """A ``provider: bedrock`` fallback activates on the wire the primary resolver would pick for
-    that model: Mantle-served OpenAI ids keep the Mantle client resolve_provider_client built and
+    """A ``provider: bedrock`` fallback picks its wire by the shared Mantle eligibility predicate:
+    Mantle-served OpenAI ids keep the Mantle client resolve_provider_client built and
     run on Responses; everything else binds boto3 on Converse. Before the fix every Bedrock
     fallback was forced onto Converse, so a Mantle-only id's client was discarded and the bare id
     reached Converse (ValidationException: on-demand throughput isn't supported)."""

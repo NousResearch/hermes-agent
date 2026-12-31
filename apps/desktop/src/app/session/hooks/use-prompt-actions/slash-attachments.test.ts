@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { JsonRpcGatewayError } from '@hermes/shared'
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -134,7 +135,6 @@ afterEach(() => {
 it.each([
   ['/moa compare these', { type: 'send', message: 'compare these' }],
   ['/goal ship it', { type: 'send', message: 'ship it', notice: '⊙ Goal set: ship it' }],
-  ['/loop 5m check the build', { type: 'send', message: 'check the build' }],
   ['/work fix the leak', { type: 'skill', message: 'SKILL BODY', name: 'work', display: '/work fix the leak' }],
   ['/my-plugin go', { type: 'plugin', message: 'plugin kickoff' }]
 ])('%s rides its attachments into the kickoff submit', async (command, dispatch) => {
@@ -515,6 +515,31 @@ describe('a user quick command the gateway may resolve to /review or /refine', (
     expect(execs).toHaveLength(2)
     expect(execs[1][1]).not.toHaveProperty('attachments')
     expect(unconsumed).toHaveBeenCalledWith([IMAGE], { prefill: false })
+  })
+
+  it('hands /loop its files, and starts it without them on an older gateway', async () => {
+    const used = vi.fn()
+    const h = harness(method => (method === 'slash.exec' ? { output: '↻ Loop set', attachments_used: true } : undefined))
+    await h.run('/loop 5m compare with this', { attachments: [IMAGE], onAttachmentsUnconsumed: used })
+
+    const [[, params], ...rest] = h.calls.filter(([method]) => method === 'slash.exec')
+    expect(params).toMatchObject({ attachments: [{ path: '/tmp/shot.png' }], command: 'loop 5m compare with this' })
+    expect(rest).toEqual([])
+    expect(used).not.toHaveBeenCalled()
+
+    const kept = vi.fn()
+
+    const old = harness((method, sent) => {
+      if (method !== 'slash.exec') {
+        return undefined
+      }
+
+      return 'attachments' in sent ? new JsonRpcGatewayError('invalid_params', { data: { detail: '/loop does not take attachments' } }) : { output: '↻ Loop set' }
+    })
+
+    await old.run('/loop 5m compare with this', { attachments: [IMAGE], onAttachmentsUnconsumed: kept })
+    expect(old.calls.filter(([method]) => method === 'slash.exec')).toHaveLength(2)
+    expect(kept).toHaveBeenCalledWith([IMAGE], { prefill: false })
   })
 
   it('never probes a registry command', async () => {

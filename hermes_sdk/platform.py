@@ -225,7 +225,8 @@ class WebhookSpec:
     default_path: str
     default_host: str = "127.0.0.1"
     max_body_bytes: int = 1024 * 1024
-    """Hermes answers 413 to a larger body. At most 16 MiB."""
+    """Hermes answers 413 to a larger body. At most 16 MiB. For a profile served through the default profile's
+    API server, that server first refuses a request that declares more than 10,000,000 bytes."""
 
     def __post_init__(self) -> None:
         if not self.host_key.strip() or not self.path_key.strip() or not self.default_host.strip():

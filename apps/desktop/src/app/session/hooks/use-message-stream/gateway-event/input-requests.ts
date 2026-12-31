@@ -99,7 +99,7 @@ function handlePromptSettledEvent(ctx: GatewayEventContext): boolean {
     .find(request => request.serverRequestId === promptId)
 
   if (approval) {
-    clearApprovalRequest(sessionId, approval.requestId)
+    withdrawApproval(ctx, approval, promptId)
   }
 
   return true
@@ -131,6 +131,31 @@ function approvalTimeoutNotice(approval: ApprovalRequest) {
         },
     line: notGranted ?? timedOutLine(approval.kind)
   }
+}
+
+/** Take down the card of an approval that ended without this window's answer. The card vanishing is
+ *  the only thing the user would otherwise see after a timeout: say what happened in the chat, and
+ *  point at the setting that controls the wait. */
+function withdrawApproval(ctx: GatewayEventContext, approval: ApprovalRequest, id: string): void {
+  const { deps, occurredAt, payload, sessionId } = ctx
+
+  clearApprovalRequest(sessionId, approval.requestId)
+
+  if ((payload as { reason?: unknown } | undefined)?.reason !== 'timeout' || !sessionId) {
+    return
+  }
+
+  const { action, line } = approvalTimeoutNotice(approval)
+
+  deps.flushQueuedDeltas(sessionId)
+  deps.updateSessionState(sessionId, state => ({
+    ...state,
+    messages: [
+      ...state.messages,
+      { id: `approval-timeout-${id}`, role: 'system', parts: [textPart(line, occurredAt)], timestamp: occurredAt }
+    ]
+  }))
+  notify({ kind: 'warning', message: line, action })
 }
 
 /** The blocking-input family arrives as server→client REQUESTS (see
@@ -247,28 +272,7 @@ export function handleInputRequestEvent(ctx: GatewayEventContext): boolean {
     .find(request => request.serverRequestId === id)
 
   if (approval) {
-    clearApprovalRequest(sessionId, approval.requestId)
-
-    // The Run/Reject bar vanishing is the only thing the user would otherwise
-    // see; the tool row then shows a model-facing "BLOCKED" result. Say what
-    // happened in human terms and point at the setting that controls the wait.
-    if (payload?.reason === 'timeout' && sessionId) {
-      const { action, line } = approvalTimeoutNotice(approval)
-
-      deps.flushQueuedDeltas(sessionId)
-      deps.updateSessionState(sessionId, state => ({
-        ...state,
-        messages: [
-          ...state.messages,
-          { id: `approval-timeout-${id}`, role: 'system', parts: [textPart(line, occurredAt)], timestamp: occurredAt }
-        ]
-      }))
-      notify({
-        kind: 'warning',
-        message: line,
-        action
-      })
-    }
+    withdrawApproval(ctx, approval, id)
   } else {
     cancelParkedCredentialRequest(ctx, key, id)
   }

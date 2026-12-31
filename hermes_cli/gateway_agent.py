@@ -1449,12 +1449,12 @@ class GatewayAgent:
 
     def _prompt_settled(self, prompt_id):
         """The owner closed this prompt (withdrawn, or answered elsewhere): its frame waits behind the panel
-        this thread is blocked on."""
+        this thread is blocked on. A time-out is left to the panel's own deadline, which says so."""
         events = self.connection.events
         with events.mutex:
             frames = [f.get("params") or {} for f in events.queue if isinstance(f, dict)]
         return any(p.get("type") == "approval.settled" and (p.get("payload") or {}).get("prompt_id") == prompt_id
-                   for p in frames)
+                   and p["payload"].get("reason") != "timeout" for p in frames)
 
     def _on_approval(self, payload, stream_callback, starts):
         if str(payload.get("approval_kind") or "").startswith("schedule"):

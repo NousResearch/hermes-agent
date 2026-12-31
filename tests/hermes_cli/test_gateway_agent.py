@@ -185,6 +185,15 @@ def test_a_card_closed_without_this_terminal_leaves_the_screen_and_the_turn_goes
     assert cli._approval_state is None and "approval.respond" not in dict(client.calls)
 
 
+def test_a_timed_out_card_is_left_to_the_panels_own_deadline(make_agent):
+    """The gateway closes an expired card as the panel's own countdown ends: the panel must not read that as
+    answered elsewhere, or it closes without its "timed out" line."""
+    agent, _ = make_agent([])
+    for reason, withdrawn in (("timeout", False), ("resolved", True), (None, True)):
+        agent.connection.events.put(frame("approval.settled", {"prompt_id": f"p-{reason}", "reason": reason}))
+        assert agent._prompt_settled(f"p-{reason}") is withdrawn
+
+
 def test_connection_card_events_reach_the_cli_card(make_agent):
     """The gateway runs manage_connections; its card events must reach the CLI's card callbacks."""
     opened, updates = [], []

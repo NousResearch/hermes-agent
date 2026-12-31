@@ -205,20 +205,26 @@ async def test_failed_respawn_is_retried_on_the_next_probe(monkeypatch, failure)
 
 
 @pytest.mark.asyncio
-async def test_supervisor_crash_recovery_is_not_competed_with(monkeypatch) -> None:
-    """``_supervise_sidecar`` owns the exited-process case via ``SIDECAR_CRASHED``; a latched
-    watchdog retry must stand down once that fatal reconnect is armed."""
+@pytest.mark.parametrize(("verdict", "pending"), [
+    ("inconclusive", True),
+    ("hung", True),  # a latched retry must not fall through into the hung branch
+    ("hung", False),  # ...and a hung verdict alone must not respawn over the fatal reconnect
+], ids=["pending-inconclusive", "pending-hung", "hung-without-pending"])
+async def test_supervisor_crash_recovery_is_not_competed_with(monkeypatch, verdict, pending) -> None:
+    """``_supervise_sidecar`` owns the exited-process case via ``SIDECAR_CRASHED``; neither a
+    latched watchdog retry nor a hung verdict may respawn once that fatal reconnect is armed."""
     import plugins.platforms.photon.adapter as module
 
     adapter = _make_adapter(monkeypatch)
     adapter._running = True
     adapter._inbound_running = True
     adapter._watchdog_running = True
-    adapter._respawn_pending = True
+    adapter._respawn_pending = pending
+    adapter._probe_failures = adapter._probe_max_failures  # a hung verdict would otherwise trip a respawn
     adapter._set_fatal_error("SIDECAR_CRASHED", "Photon sidecar exited unexpectedly (code 1)", retryable=True)
     respawn = AsyncMock()
     monkeypatch.setattr(adapter, "_respawn_sidecar", respawn)
-    monkeypatch.setattr(adapter, "_probe_once", AsyncMock(return_value="inconclusive"))
+    monkeypatch.setattr(adapter, "_probe_once", AsyncMock(return_value=verdict))
 
     ticks = 0
 
@@ -239,6 +245,7 @@ async def test_supervisor_crash_recovery_is_not_competed_with(monkeypatch) -> No
         await asyncio.gather(task, return_exceptions=True)
 
     assert respawn.await_count == 0
+    assert adapter._probe_failures == adapter._probe_max_failures
 
 
 @pytest.mark.asyncio

@@ -1474,17 +1474,22 @@ class PhotonAdapter(BasePlatformAdapter):
                 verdict = await self._probe_once()
                 if verdict == "alive":
                     self._note_upstream_activity()
-                elif self._respawn_pending and self._running and self._inbound_running and not self.has_fatal_error:
-                    logger.warning("[photon] presence probe %s after a failed respawn; retrying", verdict)
-                    await self._respawn_sidecar("previous respawn failed")
-                elif verdict == "hung":
+                elif self._respawn_pending:
+                    # Never fall through to the hung branch below: while a failed respawn is
+                    # latched, that path would double-trigger a respawn.
+                    if self._running and self._inbound_running and not self.has_fatal_error:
+                        logger.warning("[photon] presence probe %s after a failed respawn; retrying", verdict)
+                        await self._respawn_sidecar("previous respawn failed")
+                    else:
+                        logger.debug("[photon] presence probe %s; standing down for the fatal reconnect", verdict)
+                elif verdict == "hung" and not self.has_fatal_error:
                     self._probe_failures += 1
                     logger.warning("[photon] presence probe hung (%d/%d)",
                                    self._probe_failures, self._probe_max_failures)
                     if self._probe_failures >= self._probe_max_failures:
                         await self._respawn_sidecar(f"{self._probe_failures} consecutive hung probes")
                 else:
-                    logger.debug("[photon] presence probe inconclusive; taking no action")
+                    logger.debug("[photon] presence probe %s; taking no action", verdict)
             except asyncio.CancelledError:
                 raise
             except Exception:

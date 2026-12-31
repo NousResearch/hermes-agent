@@ -4,7 +4,8 @@ import { useLocation, useNavigate } from 'react-router'
 
 import { hudTargetSessionId } from '@/app/hud/handoff'
 import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
-import { $workspaceIsPage, appViewForPath, isOverlayView, SETTINGS_ROUTE } from '@/app/routes'
+import { $workspaceIsPage, appViewForPath, isOverlayView } from '@/app/routes'
+import { settingsEntryRoute } from '@/app/settings/last-page'
 import { CompactNavButton, CompactNavRow } from '@/app/shell/compact-nav'
 import { useSidebarEdges } from '@/app/shell/titlebar-controls'
 import { TitlebarIcon } from '@/app/shell/titlebar-icon'
@@ -14,6 +15,7 @@ import type { GroupNode } from '@/components/pane-shell/tree/model'
 import { tabStripVisibleForZone } from '@/components/pane-shell/tree/renderer/strip-visibility'
 import { paneChrome } from '@/components/pane-shell/tree/renderer/track-model'
 import type { ZoneHeaderChrome, ZoneHeaderHook } from '@/components/pane-shell/tree/renderer/zone-header-provider'
+import { showTreePane } from '@/components/pane-shell/tree/show-pane'
 import {
   $layoutTree,
   $narrowViewport,
@@ -35,15 +37,18 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { PaneStripGlyph } from '@/components/ui/pane-tab'
-import { Tip } from '@/components/ui/tooltip'
+import { Tip, TipHintLabel } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { formatCombo } from '@/lib/keybinds/combo'
 import {
   publishSimpleChatChipHost,
   SIMPLE_CHAT_CHIP_HOST_SLOT,
   simpleChatChipHostId
 } from '@/lib/simple-chat-chip-host'
+import { enterPane } from '@/store/fronted-chat'
 import { canUseHud, toggleHud } from '@/store/hud'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
+import { $bindings } from '@/store/keybinds'
 import { $sidebarOpen, CHAT_SIDEBAR_PANE_ID, toggleSidebarOpen } from '@/store/layout'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { rememberSessionTileStack } from '@/store/session-states/chat-splits'
@@ -210,6 +215,7 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
   const { pathname } = useLocation()
   const page = useStore($workspaceIsPage)
   const conversationZones = useStore($portalConversationZones)
+  const narrow = useStore($narrowViewport)
   useStore($tabStripDefault)
   const strip = tabStripVisibleForZone({ ...options, mode: node.tabStrip })
   const tree = $layoutTree.get()
@@ -236,7 +242,17 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
         id,
         label,
         onClose: closeable ? () => closeTabPane(id) : undefined,
-        onSelect: () => activateTreePane(node.id, id)
+        // The sheet lists tabs of other zones too, and has to move to the one picked.
+        onSelect: () => {
+          if (narrow && zoneKind === 'side-panel') {
+            showTreePane(id)
+
+            return
+          }
+
+          activateTreePane(node.id, id)
+          enterPane(node.id, id)
+        }
       }
     })
 
@@ -460,6 +476,7 @@ export function PortalConversationHeader({ paneId }: { paneId: string }) {
   return (
     <div className="portal-chat-bar-tools" data-slot="portal-chat-bar-tools">
       <PortalChatsToggle />
+      <PortalTerminalToggle />
       <PortalSidePanelToggle />
       <PortalViewMenu />
     </div>
@@ -593,12 +610,45 @@ export function PortalSidePanelToggle() {
   )
 }
 
+/** The chat bar's Terminal control: the visible door to the tool panel, next to
+ *  the side-panel toggle. Without it the pane was reachable only from the View
+ *  menu (compact) or a ⌃`/palette chord — remote users who needed a shell on a
+ *  machine had no on-screen hint it existed. Reads the tree, so a stacked or
+ *  minimized terminal reports its real visibility. */
+export function PortalTerminalToggle() {
+  const { t } = useI18n()
+  const bindings = useStore($bindings)
+  const open = useStore($paneVisible('terminal'))
+  const label = open ? t.rightSidebar.terminalHide : t.sidebar.terminal
+  const hint = bindings['view.showTerminal']?.[0]
+
+  return (
+    <Tip label={<TipHintLabel hint={hint && formatCombo(hint)} text={label} />} placement="toolbar">
+      <Button
+        aria-expanded={open}
+        aria-label={label}
+        aria-pressed={open}
+        className="portal-chrome-button"
+        data-slot="portal-terminal-toggle"
+        onClick={() => toggleTerminalPane()}
+        onPointerDown={event => event.stopPropagation()}
+        size="icon-titlebar"
+        type="button"
+        variant="ghost"
+      >
+        <TitlebarIcon name="terminal" />
+      </Button>
+    </Tip>
+  )
+}
+
 /** Engineer mode compact ⌄ "View" menu next to the side-panel toggle (Figma J3). It carries the
  *  Terminal toggle the classic bottom bar had: the redesign's status bar leaves the terminal to the
  *  side panel's `+` menu, and a phone gets neither the bar nor that menu (HADESK-665). */
 function PortalViewMenu() {
   const { t } = useI18n()
   const navigate = useNavigate()
+  const location = useLocation()
   const { right } = useSidebarEdges()
   const compact = useStore($widthClass) === 'compact'
   const terminalOpen = useStore($paneVisible('terminal'))
@@ -645,7 +695,7 @@ function PortalViewMenu() {
           </DropdownMenuItem>
         )}
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => navigate(SETTINGS_ROUTE)}>
+        <DropdownMenuItem onSelect={() => navigate(settingsEntryRoute(location))}>
           <Codicon name="settings-gear" />
           <span>{t.titlebar.openSettings}</span>
         </DropdownMenuItem>

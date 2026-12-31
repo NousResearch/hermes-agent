@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
-import { type ChatMessage, chatMessageText, textPart } from '@/lib/chat-messages'
+import { type ChatMessage, chatMessageText, textPart, toChatMessages } from '@/lib/chat-messages'
+import { mergeOlderTranscriptPage } from '@/app/chat/transcript-backfill'
+import type { SessionMessage } from '@/types/hermes'
+
+import { reconcileAuthoritativeChatMessages } from './resume-reconcile'
 
 import { appendLiveSessionProjection, preserveLocalPendingTurnMessages } from './utils'
 
@@ -87,12 +91,23 @@ describe('page-omitted live-turn prefix restoration', () => {
 
   it('does not restore a stale prompt on equal prose alone', () => {
     const prompt = user('user-paged', 'Inspect', 100)
-    const previous: ChatMessage[] = [prompt, {
-      id: 'assistant-stream-old', role: 'assistant', parts: [textPart('Same answer.')], pending: false
-    }]
-    const page: ChatMessage[] = [{
-      id: 'row-new', role: 'assistant', rowId: 120, parts: [textPart('Same answer.')]
-    }]
+    const previous: ChatMessage[] = [
+      prompt,
+      {
+        id: 'assistant-stream-old',
+        role: 'assistant',
+        parts: [textPart('Same answer.')],
+        pending: false
+      }
+    ]
+    const page: ChatMessage[] = [
+      {
+        id: 'row-new',
+        role: 'assistant',
+        rowId: 120,
+        parts: [textPart('Same answer.')]
+      }
+    ]
 
     expect(ids(preserveLocalPendingTurnMessages(page, previous))).not.toContain(prompt.id)
   })
@@ -104,4 +119,96 @@ describe('page-omitted live-turn prefix restoration', () => {
 
     expect(preserveLocalPendingTurnMessages(page, [prompt, live])).toEqual(page)
   })
+})
+
+it.each([
+  { reminder: false, steer: false },
+  { reminder: true, steer: false },
+  { reminder: true, steer: true }
+])('restores a bound prompt through source-row reconciliation ($reminder, $steer)', ({ reminder, steer }) => {
+  const prompt = user('user-paged', 'Inspect', 1, { timestamp: 1 })
+  const call = (id: string, result?: string) => ({
+    type: 'tool-call' as const,
+    toolName: 'terminal',
+    toolCallId: id,
+    args: {},
+    argsText: '{}',
+    ...(result === undefined ? {} : { result })
+  })
+  const round = (id: number, callId: string, content: string): SessionMessage[] => [
+    {
+      id,
+      role: 'assistant',
+      content,
+      timestamp: id,
+      tool_calls: [{ id: callId, type: 'function', function: { name: 'terminal', arguments: '{}' } }]
+    },
+    { id: id + 1, role: 'tool', content: 'ok', tool_call_id: callId, timestamp: id + 1 }
+  ]
+  const correction = user('user-steer', 'Change course', 10, { timestamp: 10 })
+  const older: SessionMessage[] = [
+    { id: 1, role: 'user', content: 'Inspect', timestamp: 1 },
+    ...round(2, 'old', 'First step.'),
+    ...(steer
+      ? [{ id: 10, role: 'user' as const, display_kind: 'steer' as const, content: 'Change course', timestamp: 10 }]
+      : [])
+  ]
+  const rows: SessionMessage[] = [
+    ...(reminder
+      ? [
+          {
+            id: 39,
+            role: 'user' as const,
+            timestamp: 39,
+            content: 'Task-list reminder',
+            display_metadata: '{"model_only":true}'
+          }
+        ]
+      : []),
+    ...round(40, 'stored', 'Second step.')
+  ]
+  const cached: ChatMessage[] = [
+    prompt,
+    ...(steer ? [{ ...toChatMessages(round(2, 'old', 'First step.'))[0], interim: true }, correction] : []),
+    {
+      id: 'assistant-stream-s',
+      role: 'assistant',
+      pending: true,
+      parts: [
+        ...(steer ? [] : [textPart('First step.'), call('old', 'ok')]),
+        textPart('Second step.'),
+        call('stored', 'ok'),
+        call('running')
+      ]
+    }
+  ]
+  const projection = {
+    session_id: 's',
+    turn_started_at: 1,
+    inflight: {
+      user: 'Inspect',
+      assistant: 'First step.\n\nSecond step.',
+      streaming: true,
+      ...(steer ? { corrections: ['Change course'], correction_offsets: ['First step.'.length] } : {})
+    }
+  }
+  const refresh = (previous: ChatMessage[]) =>
+    reconcileAuthoritativeChatMessages(toChatMessages(rows), previous, projection, rows)
+  const tools = (messages: ChatMessage[]) =>
+    messages.flatMap(message => message.parts.flatMap(part => (part.type === 'tool-call' ? [part.toolCallId] : [])))
+  const check = (messages: ChatMessage[]) => {
+    expect(messages[0]).toMatchObject({ role: 'user', rowId: 1 })
+    expect(messages.filter(message => message.role === 'user').map(chatMessageText)).toEqual(
+      steer ? ['Inspect', 'Change course'] : ['Inspect']
+    )
+    expect(tools(messages).filter(id => id === 'stored')).toHaveLength(1)
+    expect(tools(messages).filter(id => id === 'running')).toHaveLength(1)
+    expect(tools(messages).at(-1)).toBe('running')
+  }
+  const refreshed = refresh(cached)
+  check(refreshed)
+  check(refresh(refreshed))
+  const backfilled = mergeOlderTranscriptPage(refreshed, toChatMessages(older))
+  check(backfilled)
+  expect(tools(backfilled).filter(id => id === 'old')).toHaveLength(1)
 })

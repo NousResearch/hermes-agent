@@ -31,6 +31,11 @@ def _agent_build_wait_cap() -> float:
     return 600.0
 
 
+def _agent_init_timeout_message(waited: float) -> str:
+    """The retryable error a prompt gets when the deferred build outlived its wait."""
+    return f"agent initialization timed out after {int(waited)}s — your message was not sent; retry once the session is ready"
+
+
 def _wait_agent_for_prompt(session: dict, rid: str, sid: str) -> dict | None:
     """Patient ``_wait_agent`` for deferred prompt.submit: the client already got ``streaming`` and the
     first message IS the turn, while a cold build routinely outlives the flat 30s ceiling (timing out
@@ -56,8 +61,7 @@ def _wait_agent_for_prompt(session: dict, rid: str, sid: str) -> dict | None:
             return None
         waited = time.monotonic() - start
         if waited >= cap:
-            return _err(rid, 5032, f"agent initialization timed out after {int(waited)}s — "
-                        "your message was not sent; retry once the session is ready")
+            return _err(rid, 5032, _agent_init_timeout_message(waited))
         build_thread = session.get("_agent_build_thread")
         if build_thread is not None and not build_thread.is_alive() and not ready.is_set():
             # _build's finally guarantees ready.set(); dead thread + unset ready = died hard.
@@ -458,8 +462,49 @@ def _with_checkpoints(session, fn):
 # ── Methods: session ─────────────────────────────────────────────────
 
 
-def _lazy_resume_info(cwd: str, *, model: str = "", provider: str = "", profile: str | None = None) -> dict:
-    """session.info for a not-yet-built session (session.create's shape); tools/skills land with the deferred build."""
+def _stored_compression_usage(count: object) -> dict:
+    """``session.info``'s ``usage`` for a session with no agent bound yet: the committed-compaction count its stored
+    row carries (``sessions.compression_count``, #146153), the count the agent restores when it binds. Empty when the
+    row's count is unknown, so a client keeps treating the readout as unavailable."""
+    known = isinstance(count, int) and not isinstance(count, bool) and count >= 0
+    return {"usage": {"compressions": count}} if known else {}
+
+
+def _stored_token_count(value: object) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def _stored_resume_usage(row: dict | None) -> dict:
+    """``session.info``'s ``usage`` from a stored row, for a session with no agent bound: the compaction count plus
+    the row's token totals. A client treats any ``usage`` as the session's whole snapshot, so a count sent alone
+    would replace the totals it painted from the same row with zeros. Empty without a known count."""
+    snapshot = _stored_compression_usage((row or {}).get("compression_count"))
+    if snapshot:
+        incoming, outgoing = (_stored_token_count((row or {}).get(key)) for key in ("input_tokens", "output_tokens"))
+        snapshot["usage"].update(input=incoming, output=outgoing, total=incoming + outgoing)
+    return snapshot
+
+
+def _refresh_unbound_usage(session: dict, row: dict | None) -> None:
+    """A reattach to a record with no agent: keep the usage of the row this resume just read, which is current (a
+    watched child may have flushed its first row, or compacted again, since the record was built)."""
+    if session.get("agent") is None and row:
+        session["stored_usage"] = _stored_resume_usage(row)
+
+
+def _unbound_session_usage(session: dict) -> dict:
+    """``usage`` for a live record with no agent: the compute host's current snapshot when it mirrored one (newer
+    than any stored row), else the stored row's (``stored_usage``, refreshed on every reattach)."""
+    from tui_gateway.server import _session_usage_snapshot
+
+    live = _session_usage_snapshot(session)
+    return {"usage": live} if live else dict(session.get("stored_usage") or {})
+
+
+def _lazy_resume_info(cwd: str, *, model: str = "", provider: str = "", profile: str | None = None,
+                      row: dict | None = None) -> dict:
+    """session.info for a not-yet-built session (session.create's shape); tools/skills land with the deferred build.
+    ``row`` is the resumed session's stored row: its ``compression_count`` is reported (``_stored_compression_usage``)."""
     if not model:
         model, default_provider = _session_default_route({"profile_home": _profile_home(profile)})
         provider = provider or default_provider
@@ -468,6 +513,7 @@ def _lazy_resume_info(cwd: str, *, model: str = "", provider: str = "", profile:
         **_lazy_info_route({"profile_home": _profile_home(profile)}, {"model": model, "provider": provider} if model else {}),
         "tools": {}, "skills": {}, "lazy": True,
         "desktop_contract": DESKTOP_BACKEND_CONTRACT, "profile_name": _response_profile_name(profile),
+        **_stored_resume_usage(row),
     }
 
 
@@ -476,8 +522,9 @@ def _deferred_session_record(
     close_on_disconnect: bool = False, display_history_prefix: list | None = None,
     profile_home: Path | None = None, lazy: bool = False, model_override=None,
     resume_runtime_overrides: dict | None = None, todo_state: dict | None = None,
-    explicit_cwd: bool = False) -> dict:
-    """A live-session record whose AIAgent is built later (lazy watch / cold resume) — _init_session's shape minus the agent."""
+    explicit_cwd: bool = False, stored_row: dict | None = None) -> dict:
+    """A live-session record whose AIAgent is built later (lazy watch / cold resume) — _init_session's shape minus the agent.
+    ``stored_row``'s usage (``_stored_resume_usage``) is reported until the agent binds."""
     now = time.time()
     return {
         "agent": None, "agent_error": None, "agent_error_surface": None, "agent_ready": threading.Event(), "attached_images": [],
@@ -490,7 +537,8 @@ def _deferred_session_record(
         "profile_home": str(profile_home) if profile_home is not None else None,
         "resume_runtime_overrides": resume_runtime_overrides, "resume_session_id": session_key,
         "running": False, "session_key": session_key, "show_reasoning": _load_show_reasoning(),
-        "slash_worker": None, "source": source, "tool_progress_mode": _load_tool_progress_mode(),
+        "slash_worker": None, "source": source, "stored_usage": _stored_resume_usage(stored_row),
+        "tool_progress_mode": _load_tool_progress_mode(),
         "tool_started_at": {}, "todo_state": todo_state,
         "transport": current_transport() or _stdio_transport,
         "auth_user_id": _transport_auth_user_id(current_transport()),
@@ -747,6 +795,7 @@ def _fallback_session_info(session: dict) -> dict:
     return {
         "cwd": cwd, "branch": git_probe.branch(cwd), "project": _project_info_for_cwd(cwd), "lazy": True,
         **_lazy_info_route(session, {}), "skills": {}, "tools": {}, "desktop_contract": DESKTOP_BACKEND_CONTRACT,
+        **_unbound_session_usage(session),
     }
 
 
@@ -857,8 +906,11 @@ def _live_visible_history(session: dict, db, in_memory_fallback: list[dict]) -> 
 
 def _live_session_payload(
     sid: str, session: dict, *, cols: int | None = None, touch: bool = False,
-    transport: Transport | None = None, omit_messages: bool = False, inline_images: bool = True) -> dict:
+    transport: Transport | None = None, omit_messages: bool = False, inline_images: bool = True,
+    stored_row: dict | None = None) -> dict:
+    """``stored_row``: the row a reattaching resume just read (``_refresh_unbound_usage``)."""
     with session["history_lock"]:
+        _refresh_unbound_usage(session, stored_row)
         if cols is not None:
             session["cols"] = cols
         if transport is not None:

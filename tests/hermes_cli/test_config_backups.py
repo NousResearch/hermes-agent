@@ -44,6 +44,29 @@ def test_same_size_edit_within_one_mtime_tick_is_still_backed_up(tmp_path: Path,
     assert second is not None and second.read_text() == "model: b\n"
 
 
+def test_different_sizes_never_read_either_file(tmp_path: Path, monkeypatch):
+    # A newest copy of another size is already known to differ; reading a planted large one whole
+    # would scale memory with the file (#180420).
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text("model: a\n")
+    root = tmp_path / "backups" / "config"
+    root.mkdir(parents=True)
+    (root / "config.yaml.good.20260101-000000").write_text("model: a much longer line\n")
+    stamps = iter(f"2026010100000{i}" for i in range(10))
+    monkeypatch.setattr("hermes_cli.config_backups.time.strftime", lambda _fmt: next(stamps))
+    # The backend bootstrap reads the home's .env once per process; warm it so the guard below
+    # covers only what the dedupe itself would read.
+    from hermes_cli.config_backend import supports_file_tooling
+    supports_file_tooling()
+
+    def no_reads(self):
+        raise AssertionError(f"read_bytes() on {self}")
+
+    monkeypatch.setattr(Path, "read_bytes", no_reads)
+    dest = backup_config(cfg, "good")
+    assert dest is not None and dest.read_text() == "model: a\n"
+
+
 def test_legacy_siblings_move_but_user_named_copies_stay(tmp_path: Path):
     cfg = tmp_path / "config.yaml"
     cfg.write_text("model: a\n")
@@ -114,6 +137,63 @@ def test_backups_written_before_the_fix_lose_world_access(tmp_path: Path, monkey
 
     assert world.stat().st_mode & 0o777 == 0o640
     assert shared.stat().st_mode & 0o777 == 0o640
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize(("source_mode", "expected"), [(0o644, 0o640), (0o660, 0o660), (0o600, 0o600)])
+def test_container_backups_lose_world_access_and_keep_group_access(tmp_path: Path, monkeypatch, source_mode, expected):
+    # The live file may be shared with another service user in a container, so only its copies are
+    # narrowed, and only by the world bits (#157943).
+    monkeypatch.setattr("hermes_constants._detect_container", lambda: True)
+    cfg = tmp_path / "config.yaml"
+    legacy = tmp_path / "config.yaml.bak.20260101-000000"
+    older = tmp_path / "backups" / "config" / "config.yaml.pre-setup.20260101-000000"
+    older.parent.mkdir(parents=True)
+    for path in (cfg, legacy, older):
+        path.write_text("api_key: secret\n")
+        path.chmod(source_mode)
+
+    dest = backup_config(cfg, "good")
+
+    assert dest is not None
+    for copy in (dest, older, older.with_name(legacy.name)):
+        assert copy.stat().st_mode & 0o777 == expected, copy
+    assert cfg.stat().st_mode & 0o777 == source_mode
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("backed_up", ["config.yaml", ".env"])
+def test_a_container_backup_narrows_older_copies_of_every_config_file(tmp_path: Path, monkeypatch, backed_up):
+    # Routine backups are of config.yaml only, and a .env backup sweeps old config.yaml copies in.
+    monkeypatch.setattr("hermes_constants._detect_container", lambda: True)
+    root = tmp_path / "backups" / "config"
+    root.mkdir(parents=True)
+    live = tmp_path / backed_up
+    legacy = tmp_path / "config.yaml.bak.20260101-000000"
+    older = [root / f"{name}.pre-docker-migrate.20260101-000000" for name in ("config.yaml", ".env")]
+    for path in (live, legacy, *older):
+        path.write_text("API_KEY: secret\n")
+        path.chmod(0o644)
+
+    assert backup_config(live, "good") is not None
+
+    assert {p.name: oct(p.stat().st_mode & 0o777) for p in (*older, root / legacy.name)} == {
+        p.name: "0o640" for p in (*older, legacy)}
+    assert live.stat().st_mode & 0o777 == 0o644
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize(("name", "value"), [("HERMES_MANAGED", "nixos"), ("HERMES_SKIP_CHMOD", "1")])
+def test_backups_keep_their_mode_where_hermes_must_not_chmod(tmp_path: Path, monkeypatch, name, value):
+    monkeypatch.setattr("hermes_constants._detect_container", lambda: True)
+    monkeypatch.setenv(name, value)
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text("api_key: secret\n")
+    cfg.chmod(0o644)
+
+    dest = backup_config(cfg, "good")
+
+    assert dest is not None and dest.stat().st_mode & 0o777 == 0o644
 
 
 @pytest.mark.platforms("posix")

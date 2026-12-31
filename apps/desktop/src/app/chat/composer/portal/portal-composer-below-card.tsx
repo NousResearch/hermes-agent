@@ -52,7 +52,7 @@ export function PortalComposerBelowCard({
   const { t } = useI18n()
   const advanced = useStore($interfaceMode) === 'advanced'
   const hudMode = useStore($hudMode)
-  const { mode: approvalMode, owner } = useComposerApprovalMode(profile)
+  const { mode: approvalMode, owner, yolo } = useComposerApprovalMode(profile)
   const ownerOpen = useApprovalOwnerOpen(owner)
 
   if (!portal || guidedChat) {
@@ -61,10 +61,13 @@ export function PortalComposerBelowCard({
 
   // Simple mode has no status bar: warn while approvals are off, and while the agent's gateway is
   // down, since its mode cannot be read then (an Off agent must not lose its warning to a drop).
+  // A chat in YOLO asks for nothing either, whatever its agent's mode.
   const approvalsUnknown = approvalMode === null && !ownerOpen
-  const approvalsOff = !advanced && !hudMode && (approvalMode === 'off' || approvalsUnknown)
+  const approvalsOff = !advanced && !hudMode && (approvalMode === 'off' || approvalsUnknown || yolo)
   const approvalCopy = t.shell.approvalMode
-  const approvalsOffLabel = `${t.shell.statusbar.toggleApprovalMode} ${(approvalsUnknown ? approvalCopy.unread : approvalCopy.off).toLowerCase()}`
+  const approvalsOffLabel = yolo
+    ? t.desktop.yoloSystem(true)
+    : `${t.shell.statusbar.toggleApprovalMode} ${(approvalsUnknown ? approvalCopy.unread : approvalCopy.off).toLowerCase()}`
   return (
     <>
       {conversationActive && (

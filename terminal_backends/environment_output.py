@@ -23,7 +23,7 @@ from agent.terminal_env_provider import ProcessHandle
 from hermes_constants import get_hermes_home
 from terminal_backends.environment_session_env import _cwd_fallback_path
 from terminal_backends.fd_wait import open_fd_waiter
-from tools.results import head_tail_split, truncation_notice
+from tools.results import head_tail_split, terminal_output_limit, truncation_notice
 from hermes_cli._subprocess_compat import windows_hide_flags
 from utils import unlink_files_older_than
 
@@ -174,9 +174,17 @@ class _BoundedOutputCollector:
             try:
                 self._spill_fh.close()
             except OSError:
-                pass
+                # A failed close can lose buffered tail bytes, so the file is
+                # no longer guaranteed to hold the complete stream (#109757).
+                self._spill_capped = True
             self._spill_fh = None
             return str(self._spill_path)
+
+    @property
+    def spill_capped(self) -> bool:
+        """Whether the spill file is only a prefix of the stream (cap hit or I/O failure)."""
+        with self._lock:
+            return self._spill_capped
 
     @property
     def buffered_chars(self) -> int:
@@ -417,7 +425,7 @@ class _BoundedOutputCollector:
 def _new_output_collector(proc, bounded_capture: bool, control_marker: str = "", *,
                           trailing_markers: tuple[str, ...] = (), watch: RawTextWatch | None = None) -> _BoundedOutputCollector:
     """Build the collector for one ``_wait_for_process`` call. ``bounded_capture`` (foreground
-    terminal path only) caps retention at ``tool_output.max_bytes`` and tees overflow to a
+    terminal path only) caps retention at ``terminal_output_limit()`` and tees overflow to a
     spill file under ``$HERMES_HOME/cache/terminal-output`` (created only on actual overflow;
     spills older than 7 days are pruned opportunistically). Otherwise the collector is
     effectively unbounded so internal consumers keep full-fidelity output. *trailing_markers* and
@@ -426,8 +434,7 @@ def _new_output_collector(proc, bounded_capture: bool, control_marker: str = "",
         return _BoundedOutputCollector(_UNBOUNDED_CAPTURE_CHARS, control_marker=control_marker)
     scrubber = ExactValueStreamScrubber()  # bound to this profile here, not on the drain thread
     try:
-        from tools.results import get_max_bytes
-        capture_limit = get_max_bytes()
+        capture_limit = terminal_output_limit()
     except Exception:
         capture_limit = 50_000
     spill_path = None
@@ -458,6 +465,8 @@ def _finalize_wait_result(collector: _BoundedOutputCollector, rendered: str, ret
     if spill:
         result["output_total_chars"] = collector.total_chars
         result["full_output_path"] = spill
+        if collector.spill_capped:
+            result["full_output_capped"] = True
     return result
 
 

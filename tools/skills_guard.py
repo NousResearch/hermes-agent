@@ -22,6 +22,7 @@ from itertools import accumulate
 from pathlib import Path
 from typing import List, Tuple
 
+from agent.redaction.url_display import mask_url_credentials
 from tools.skills_guard_credentials import SKILL_ONLY_PATTERNS, code_views, raise_provider_key_reads
 from approval.threat_patterns import FORGET_RULES_RAW_RE, mask_negated_forget
 
@@ -1104,12 +1105,13 @@ def _unscanned_text_hidden_code(file_path: Path, rel_path: str) -> list[Finding]
         return []
 
 
-def scan_file(file_path: Path, rel_path: str = "", *, skill: bool = False) -> list[Finding]:
+def scan_file(file_path: Path, rel_path: str = "", *, skill: bool = False, any_suffix: bool = False) -> list[Finding]:
     """Threat-pattern + invisible-unicode scan of one file; *rel_path* is the display path (default: file
     name). Regex findings dedupe per pattern per line; invisible chars yield one per line. *skill* adds the
-    skill-only credential rules (``tools.skills_guard_credentials``)."""
+    skill-only credential rules (``tools.skills_guard_credentials``). *any_suffix* applies the full rules to a
+    file outside SCANNABLE_EXTENSIONS too."""
     rel_path = rel_path or file_path.name
-    if file_path.suffix.lower() not in SCANNABLE_EXTENSIONS and file_path.name != "SKILL.md":
+    if not any_suffix and file_path.suffix.lower() not in SCANNABLE_EXTENSIONS and file_path.name != "SKILL.md":
         return _unscanned_text_hidden_code(file_path, rel_path)
     try:
         raw = file_path.read_bytes()
@@ -1131,6 +1133,17 @@ def scan_file(file_path: Path, rel_path: str = "", *, skill: bool = False) -> li
         elif _SEVERITY_ORDER.get(f.severity, 4) < _SEVERITY_ORDER.get(merged[at[key]].severity, 4):
             merged[at[key]] = f
     return findings + merged
+
+
+def may_be_executable(file_path: Path) -> bool:
+    """Whether an installed skill file may keep its upstream executable bit. The install scan reads only part of
+    a file outside SCANNABLE_EXTENSIONS (``scripts/run``), so such a file must be a script the full rules find
+    nothing serious in; otherwise it installs non-executable and the scan's verdict is unchanged."""
+    if file_path.suffix.lower() in SCANNABLE_EXTENSIONS:
+        return True
+    data = file_path.read_bytes()
+    return data.startswith(b"#!") and b"\0" not in data and not any(
+        f.severity in ("critical", "high") for f in scan_file(file_path, any_suffix=True, skill=True))
 
 
 # Findings that only inform on a COMMUNITY skill install, where the matched text cannot act:
@@ -1254,7 +1267,7 @@ def _one_line(text: object) -> str:
 
 def format_scan_report(result: ScanResult) -> str:
     """Compact multi-line report for CLI/chat display; findings sorted critical → low."""
-    lines = [f"Scan: {_one_line(result.skill_name)} ({_one_line(result.source)}/{result.trust_level})  "
+    lines = [f"Scan: {_one_line(result.skill_name)} ({_one_line(mask_url_credentials(result.source))}/{result.trust_level})  "
              f"Verdict: {result.verdict.upper()}"]
     if result.findings:
         for f in sorted(result.findings, key=lambda f: _SEVERITY_ORDER.get(f.severity, 4)):

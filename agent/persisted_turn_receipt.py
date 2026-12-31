@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Collection
 
-from agent.context_compressor import _DB_PERSISTED_MARKER
+from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
 from session_rules.turns import message_uid_or_none
 
 

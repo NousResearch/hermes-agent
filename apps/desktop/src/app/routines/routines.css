@@ -88,7 +88,7 @@
 
 .routines-row {
   display: flex;
-  width: 100%;
+  flex: 1;
   min-width: 0;
   min-height: 0;
   align-items: center;
@@ -101,8 +101,25 @@
   cursor: pointer;
 }
 
-.routines-row + .routines-row {
+.routines-row-item {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.routines-row-item + .routines-row-item {
   border-top: 1px solid var(--portal-stroke-divider);
+}
+
+/* The row's hover band is its click target up to the card's edges; beside a Dismiss (2rem, after the
+   0.5rem gap) it runs on under that button, which stays on top. */
+.routines-row-item > .routines-row:not(:last-child) {
+  --row-bleed-end: 2.5rem;
+}
+
+.routines-row + button {
+  position: relative;
 }
 
 .routines-row:focus-visible {
@@ -177,7 +194,7 @@
 /* The agent a routine belongs to (1081:29517): quiet uppercase mono, no box border. */
 .routines-agent-tag {
   display: inline-block;
-  max-width: 10rem;
+  max-width: 16rem;
   flex-shrink: 0;
   overflow: hidden;
   color: var(--portal-text-quaternary);
@@ -216,6 +233,38 @@
 .routines-deleted-icon {
   flex-shrink: 0;
   color: var(--portal-status-online);
+}
+
+/* Whose routines the list is missing: a quiet line each, over the sections. */
+.routines-missing {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0 0 1rem;
+  padding: 0;
+  list-style: none;
+}
+
+.routines-missing > li {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.25rem 0.25rem 0.25rem 0.75rem;
+  border-radius: var(--portal-radius-card);
+  background: color-mix(in srgb, var(--portal-status-attention) 12%, transparent);
+  color: var(--ui-text-primary);
+  font-size: var(--portal-type-ui-size);
+  line-height: 1.4;
+}
+
+.routines-missing p {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.routines-missing-icon {
+  flex-shrink: 0;
+  color: var(--portal-status-attention);
 }
 
 /* ── Detail ── */

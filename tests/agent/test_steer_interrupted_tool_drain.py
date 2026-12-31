@@ -265,7 +265,7 @@ def test_non_interrupt_exit_and_redirect_drain_restore_undispatched_corrections(
 def test_compaction_detaches_staged_steer_and_copied_rows_still_take_back(tmp_path):
     """Post-tool compaction must not persist an undispatched staged steer, and even a dict copy of
     a staged row still matches by stage ID when taken back before dispatch."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     from agent.interrupt_control import (
         detach_undispatched_steer_rows,
         reattach_undispatched_steer_rows,

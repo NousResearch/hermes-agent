@@ -15,13 +15,17 @@ import logging
 from typing import Any, Literal, Optional
 
 from agent.compaction._scaffolding import _SYNTHETIC_USER_FLAGS, _message_text
-from agent.compaction.row_kinds import is_real_user_message as _row_is_real_user_message
-from agent.model_metadata import estimate_messages_tokens_rough
+from agent.compaction.host_defaults import attempt_in_place, attempt_recorded, compacted_in_place
+from agent.compaction.row_kinds import is_real_user_message as _row_is_real_user_message, request_behind_summary
+from agent.message_metadata import data_use_requirement, stamp_data_use
+from agent.model_metadata import estimate_messages_tokens_rough, estimate_request_tokens_rough, message_token_weights
+from agent.turn_surface_tools import request_tools
 from session_rules.turns import (
     _strip_context_summary_handoff_message,
     coalesce_tool_call_id,
     is_compaction_summary_message,
     message_uid_or_none,
+    split_user_originated_turn,
     tool_call_id_variants,
     tool_result_id_variants,
 )
@@ -40,14 +44,14 @@ def conversation_history_after_compression(
     Session rotation returns ``None`` so the child gets the full compacted list. In-place compaction returns a
     shallow copy of the already-persisted rows (else the identity flush re-appends them). Aborted/no-op
     attempts keep the baseline: marking all persisted drops unflushed turns; clearing re-appends rows."""
-    if bool(getattr(agent, "_last_compression_attempt_recorded", False)):
-        attempt_in_place = getattr(agent, "_last_compression_attempt_in_place", None)
-        if attempt_in_place is True:
+    if attempt_recorded(agent):
+        boundary = attempt_in_place(agent)
+        if boundary is True:
             return list(messages)
-        if attempt_in_place is False:
+        if boundary is False:
             return None
         return previous_history
-    if bool(getattr(agent, "_last_compaction_in_place", False)):
+    if compacted_in_place(agent):
         return list(messages)
     return None
 
@@ -111,7 +115,7 @@ def _pruned_skill_reload_notice(compressed: list) -> str:
     """Reload notice for skills whose bodies were pruned, or ``""``.
     Scans ``[SKILL_PRUNED: ...]`` markers in the post-compression transcript; first-seen order, deduplicated,
     capped at ``_MAX_PRUNED_SKILL_MARKERS``."""
-    from agent.context_compressor import _MAX_PRUNED_SKILL_MARKERS, _extract_pruned_skill_names
+    from agent.compaction.context_compressor import _MAX_PRUNED_SKILL_MARKERS, _extract_pruned_skill_names
     names: list = []
     for message in compressed:
         if not isinstance(message, dict):
@@ -163,7 +167,7 @@ CompressedUserTurnOutcome = Literal[
 
 def _insert_real_user_anchor(messages: list, anchor: dict) -> CompressedUserTurnOutcome:
     """Insert the latest human turn without breaking role alternation."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER, ContextCompressor
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER, ContextCompressor
 
     def _role(msg: Any) -> Optional[str]:
         return msg.get("role") if isinstance(msg, dict) else None
@@ -204,10 +208,19 @@ def _ensure_compressed_has_user_turn(original_messages: list, compressed: list) 
     # caller keeps, so without the stamp the next _persist_session → _flush_messages_to_session_db_unlocked
     # walk treats the whole compacted transcript as unpersisted and re-INSERTs it — the live set doubles on
     # every compaction (~58K → ~512K tokens in production).
-    from agent.context_compressor import ContextCompressor, _fresh_compaction_message_copy
+    from agent.compaction.context_compressor import ContextCompressor, _fresh_compaction_message_copy
     if any(ContextCompressor._has_merged_inflight_replay(message) for message in compressed):
         # The in-flight request was restated onto the summary carrier (#100818); an anchor would duplicate it.
         return "already_present"
+    # A request behind the new summary (#176268) is the live intent only while nothing newer was said: a newer
+    # user turn or tool-row steer the engine dropped is still restored below.
+    behind = [(_message_text(row).strip(), message_uid_or_none(row))
+              for row in map(request_behind_summary, compressed) if row]
+
+    def carried(text: str, uid: Optional[str] = None) -> bool:
+        # The same turn: equal message_uid when both rows carry one, since the same words said again later are a
+        # new turn; else equal text (a tool-row steer, or a row a third-party engine wrote afresh, has no uid).
+        return any(uid == row_uid if uid and row_uid else text.strip() == row_text for row_text, row_uid in behind)
     # One reversed scan over BOTH kinds: scanning steer then user would let an older
     # consumed steer outrank a newer real user request and replay it.
     # One reversed positional scan: the anchor is whichever intent-bearing row is LAST in the original
@@ -215,12 +228,20 @@ def _ensure_compressed_has_user_turn(original_messages: list, compressed: list) 
     # #100053.
     for message in reversed(original_messages):
         if _is_real_user_message(message):
+            if carried(_message_text(message), message_uid_or_none(message)):
+                return "already_present"
             return _insert_real_user_anchor(compressed, _fresh_compaction_message_copy(message))
+        if behind and request_behind_summary(message):
+            return "already_present"  # the newest intent is an older summary's request; the new one carries it on
         if not isinstance(message, dict) or message.get("role") != "tool":
             continue
         steer_text = _extract_steer_text_from_message(message)
         if steer_text:
+            if carried(steer_text):
+                return "already_present"
             return _insert_real_user_anchor(compressed, {"role": "user", "content": steer_text})
+    if behind:
+        return "already_present"
     return _continuation_marker_outcome(original_messages, compressed)
 
 
@@ -245,7 +266,7 @@ def _stamp_scoped_twins(targets: list, source: dict, *, exact_counts_stamped: bo
     Exact-timestamp twins are preferred: when the source carries a timestamp and any exact twin was stamped
     (or, with ``exact_counts_stamped``, merely exists), the broad scoped pass is skipped so a content-equal
     old duplicate is left alone."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     source_timestamp = source.get("timestamp")
     exact_hit = False
     if source_timestamp is not None:
@@ -457,7 +478,7 @@ def _insert_missing_reply_slice(
     reused_ids: frozenset, rough_in: int, session_id: Optional[str], min_pos: int = 0,
 ) -> list[dict]:
     """Reinsert the earliest valid, shrink-safe suffix of ``original_messages[start:end]``."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER, _fresh_compaction_message_copy
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER, _fresh_compaction_message_copy
 
     index = _reply_insertion_index(original_messages[end:], compressed, reused_ids=reused_ids, min_pos=min_pos)
     if index is None:
@@ -491,6 +512,15 @@ def _insert_missing_reply_slice(
             continue
         for anchor in anchors:
             anchor[_DB_PERSISTED_MARKER] = True
+        if (
+            index < len(compressed) and (request := request_behind_summary(compressed[index]))
+            and (summary := split_user_originated_turn(compressed[index])[0])
+        ):
+            # Summary and request share the row that opens the transcript. A reply in front of it would lead with an
+            # assistant row, which strict providers reject (#144167): put the reply between the two instead.
+            stamp_data_use(summary, sorted(data_use_requirement([compressed[index]])))
+            compressed[index:index + 1] = [summary, request]
+            index += 1
         compressed[index:index] = anchors
         if cand_start > start and skip_reason:
             _log_skip_reason(skip_reason, session_id)
@@ -499,15 +529,53 @@ def _insert_missing_reply_slice(
     return []
 
 
+def _reply_replay_floor(
+    messages: list, compressed: list, missing_runs: list[tuple[int, int]], span_end: int, rough_in: int,
+    *, agent: Any, system_message: str,
+) -> int:
+    """Limit replay of folded tool rounds to half the available savings (#173645).
+
+    Charge only missing rows, newest first, across all gaps in the previous reply. Its final
+    answer still gets the ordinary shrink guard even if it alone exceeds this budget. The slice
+    validator picks the next complete assistant/tool group at or beyond the floor.
+    """
+    # Preflight can run before the follow-up calls any tools. Look at what would be
+    # restored, since the compressor may have deliberately split a large tool turn.
+    if not any(
+        isinstance(messages[i], dict) and messages[i].get("tool_calls")
+        for start, end in missing_runs for i in range(start, end)
+    ):
+        return 0
+    # An over-threshold input can save half its excess and still trigger another compaction.
+    # Spend at most half the space left before the trigger, including the current prompt and schemas.
+    ceiling = rough_in
+    compressor = agent.context_compressor if agent is not None else None
+    threshold = compressor.threshold_tokens if compressor is not None else None
+    if isinstance(threshold, int) and threshold > 0:
+        overhead = estimate_request_tokens_rough(
+            [], system_prompt=agent._cached_system_prompt or system_message,
+            tools=request_tools(agent, agent.tools) or None,
+        )
+        ceiling = min(ceiling, threshold - overhead)
+    remaining = (ceiling - estimate_messages_tokens_rough(compressed)) // 2
+    for start, end in reversed(missing_runs):
+        weights = list(message_token_weights(messages[start:end]))
+        for index in range(end - 1, start - 1, -1):
+            remaining -= weights[index - start]
+            if remaining < 0:
+                return min(index + 1, span_end)
+    return 0
+
+
 def _ensure_compressed_keeps_last_assistant_reply(
-    original_messages: list, compressed: list, *, session_id: Optional[str] = None,
+    original_messages: list, compressed: list, *, session_id: Optional[str] = None, agent: Any = None, system_message: str = "",
 ) -> Optional[list[dict]]:
-    """Keep all visible rows of the latest delivered assistant reply live across compaction (#118900, #166356).
+    """Keep the latest delivered reply live across compaction (#118900, #166356).
 
     Covers both single-row replies and multi-row replies (``[assistant text A + tool_call][tool]...[assistant text B]``)
     so an engine folding away earlier visible rows of the just-delivered turn cannot silently drop them from the
     active set. Runs FIRST at the commit boundary, enforces strict role alternation, atomic tool groups, and the
-    commit-site shrink guard (falling back to a later visible suffix when the full turn would prevent shrinking).
+    commit-site shrink guard (falling back to a later visible suffix when the full turn would exceed the replay budget).
 
     Returns the list of exact dicts placed into ``compressed`` (the caller names them as carried rows at commit),
     or ``None`` when nothing was reinserted.
@@ -558,11 +626,25 @@ def _ensure_compressed_keeps_last_assistant_reply(
     if not missing_runs:
         return None
 
+    # When only the handoff survived, reserve the follow-up before pricing old tool rounds.
+    # Otherwise the user anchor can land between a replayed result and its closing answer.
+    # An idle /compress ends on the reply itself: its request must be anchored first too, or it
+    # lands after the answer.
+    if (compressed and isinstance(compressed[-1], dict) and compressed[-1].get("role") == "user"
+            and is_compaction_summary_message(compressed[-1])
+            and (_is_real_user_message(original_messages[-1]) or span_end == len(original_messages) - 1)):
+        _ensure_compressed_has_user_turn(original_messages, compressed)
+
     rough_in = estimate_messages_tokens_rough(original_messages)
+    floor = _reply_replay_floor(
+        original_messages, compressed, missing_runs, span_end, rough_in, agent=agent, system_message=system_message,
+    )
     reinserted: list[dict] = []
     for run_start, run_end in reversed(missing_runs):
+        if run_end <= floor:
+            break
         added = _insert_missing_reply_slice(
-            original_messages, compressed, run_start, run_end,
+            original_messages, compressed, max(run_start, floor), run_end,
             reused_ids=reused_ids, rough_in=rough_in, session_id=session_id, min_pos=region_start,
         )
         if added:
@@ -594,7 +676,7 @@ def _continuation_marker_outcome(
     its own. A marker there opens that message for the model ("no human user turn was available",
     then what the human typed) and sits in the transcript as a message nobody sent, so none is added.
     """
-    from agent.context_compressor import COMPRESSION_CONTINUATION_USER_CONTENT
+    from agent.compaction.context_compressor import COMPRESSION_CONTINUATION_USER_CONTENT
     from agent.message_metadata import append_message
     from session_rules.turns import is_compaction_summary_message
 

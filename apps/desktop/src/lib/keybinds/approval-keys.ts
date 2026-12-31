@@ -19,6 +19,20 @@ export function releaseApprovalKey(): void {
   heldStack = null
 }
 
+function activeApprovalStack(): HTMLElement | undefined {
+  const target = getActiveComposer('approval')
+
+  return queryAllVisible<HTMLElement>('[data-approval-stack]').find(stack => {
+    const surface = stack.closest<HTMLElement>('[data-composer-target]')
+
+    return (
+      Boolean(stack.querySelector('[data-stack-active="true"]')) &&
+      !stack.closest('[inert]') &&
+      (!surface || surface.dataset.composerTarget === target)
+    )
+  })
+}
+
 /** Ref for a chat's stack host. Times the stack coming on screen (its first card, or its tab brought to
  *  the front), never each card, so a held Enter still drains the cards behind the first (#107073). */
 export function useApprovalStackClock(sessionId: null | string, waiting: boolean) {
@@ -34,18 +48,11 @@ export function useApprovalStackClock(sessionId: null | string, waiting: boolean
   return ref
 }
 
-function activeApprovalStack(): HTMLElement | undefined {
-  const target = getActiveComposer('approval')
+/** An Enter that lands as the first card appears was meant for something else. Escape and clicks act at once. */
+function pressOwner(event: KeyboardEvent, stack: HTMLElement): HTMLElement | 'spent' {
+  const shownFor = performance.now() - (stackShownAt.get(stack) ?? -Infinity)
 
-  return queryAllVisible<HTMLElement>('[data-approval-stack]').find(stack => {
-    const surface = stack.closest<HTMLElement>('[data-composer-target]')
-
-    return (
-      Boolean(stack.querySelector('[data-stack-active="true"]')) &&
-      !stack.closest('[inert]') &&
-      (!surface || surface.dataset.composerTarget === target)
-    )
-  })
+  return event.key === 'Enter' && shownFor < APPROVAL_KEY_GRACE_MS ? 'spent' : stack
 }
 
 /** One dispatch per keydown, never one listener per card or per session. */
@@ -56,6 +63,10 @@ function approvalKeyTarget(
   stack: HTMLElement | null | undefined,
   runTarget: HTMLElement | null | undefined
 ): HTMLButtonElement | undefined {
+  if (heldStack === 'spent') {
+    return undefined
+  }
+
   if (event.key === 'Enter' && !event.repeat && runTarget) {
     return runTarget as HTMLButtonElement
   }
@@ -116,15 +127,7 @@ export function handleApprovalKey(event: KeyboardEvent): boolean {
 
     event.preventDefault()
     event.stopPropagation()
-
-    // An Enter that lands as the first card appears was meant for something else. Escape and clicks act at once.
-    if (event.key === 'Enter' && performance.now() - (stackShownAt.get(stack) ?? -Infinity) < APPROVAL_KEY_GRACE_MS) {
-      heldStack = 'spent'
-
-      return true
-    }
-
-    heldStack = stack
+    heldStack = pressOwner(event, stack)
   }
 
   const button = approvalKeyTarget(event, stack, runTarget)

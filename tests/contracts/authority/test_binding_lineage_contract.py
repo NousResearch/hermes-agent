@@ -105,6 +105,28 @@ def test_marks_ids_and_lineages(backend, scope_a):
     assert [(item.owner, item.lineage) for item in lineages] == [(sid, (sid, "seg-2"))]
 
 
+def test_acp_session_targets_follow_the_receipts_target(backend, scope_a):
+    # CONTRACT: ``acp_session_targets`` names each ACP receipt's CURRENT target: a ``/new`` reset moves the
+    # pair to the child segment, and a receipt of another source never appears. ``end_idle`` with
+    # ``require_current_target`` stamps only the row the receipt still names, so a sweep that read the pair
+    # before a ``/new`` leaves the target it no longer names open (#180415).
+    store_a = backend.open(scope_a)
+    epoch, _sid, _binding = _local(store_a)
+    assert store_a.bindings.acp_session_targets() == []
+    acp = local_session_id("default", PRINCIPAL, "req-acp")
+    store_a.bindings.reserve(epoch=epoch, binding=make_binding(acp, route="route-acp", request_id="req-acp",
+                                                              policy={"source": "acp"}, created_source="acp"), owner=None)
+    assert store_a.bindings.acp_session_targets() == [(SessionId(acp), SessionId(acp))]
+    _reset(store_a, epoch, acp, "seg-acp-2", store_a.bindings.receipt(SessionId(acp)))
+    assert store_a.bindings.acp_session_targets() == [(SessionId(acp), SessionId("seg-acp-2"))]
+    assert store_a.bindings.end_idle(epoch=epoch, session_id=SessionId(acp), target_id=_sid,
+                                     reason="acp_disconnect", require_current_target=True) == 0
+    assert store_a.sessions.get(_sid).end_reason is None
+    assert store_a.bindings.end_idle(epoch=epoch, session_id=SessionId(acp), target_id=SessionId("seg-acp-2"),
+                                     reason="acp_disconnect", require_current_target=True) == 1
+    assert store_a.sessions.get(SessionId("seg-acp-2")).end_reason == "acp_disconnect"
+
+
 def test_validate_lineage_refuses_receipts_the_rows_do_not_support(backend, scope_a):
     # CONTRACT: ``validate_lineage``: the id must be the local identity, the lineage must run from the root to the target through real hops, and the tip must have no compression step.
     store_a = backend.open(scope_a)

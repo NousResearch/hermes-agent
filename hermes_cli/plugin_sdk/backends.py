@@ -268,6 +268,17 @@ def _release(user_config: dict[str, Any], family: str, key: str, *, mask: bool =
     return True
 
 
+def _user_config_to_run_with() -> dict[str, Any]:
+    """The bound profile's own settings with `${VAR}`s as written, chosen as `load_user_config_effective` does."""
+    from agent.safe_worker_policy import worker_config_snapshot
+    from hermes_cli.config_backend import user_config_ignored
+    from hermes_cli.config_effective import load_user_config_raw_last_good
+
+    if user_config_ignored() and worker_config_snapshot() is None:
+        return {}
+    return load_user_config_raw_last_good()
+
+
 class HostBackends:
     """`ctx.backends` for one plugin, bound to its profile. Settings edits are limited to the
     backends this plugin registered."""
@@ -402,13 +413,12 @@ class HostBackends:
 
     def config(self, name: str, *, family: str = "delegation", effective: bool = False) -> dict[str, "Json"]:
         from hermes_cli.config import read_user_config_raw
-        from hermes_cli.config_effective import load_user_config_raw_last_good
         from hermes_cli.managed_scope import apply_managed_overlay
 
         spec, key = self._own(name, family)
         with self._scope():
             # `${VAR}`s stay as written: a tool may edit this block, so expanding one would hand it any secret it names.
-            tree = (apply_managed_overlay(load_user_config_raw_last_good(), expand=False) if effective
+            tree = (apply_managed_overlay(_user_config_to_run_with(), expand=False) if effective
                     else read_user_config_raw())
             value = _at(tree, spec.path(key))
         return deepcopy(value) if isinstance(value, dict) else {}

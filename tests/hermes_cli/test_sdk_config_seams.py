@@ -853,6 +853,21 @@ def test_effective_settings_come_from_the_owning_profile_and_survive_a_torn_file
     assert call(read) == [{"model": "t1"}]
 
 
+def test_effective_settings_leave_out_an_ignored_user_config(
+    kit, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, call = kit
+    raw, effective = (("backends.config", ["voice-kit"], {"family": "tts", **more}) for more in ({}, {"effective": True}))
+    monkeypatch.setenv("KIT_KEY", "S3CRET")
+    monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")
+    assert call(raw, effective) == [{"model": "t1"}, {}]
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    (managed / "config.yaml").write_text("tts: {voice-kit: {style: '${KIT_KEY}'}}\n")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    assert call(raw, effective) == [{"model": "t1"}, {"style": "${KIT_KEY}"}]
+
+
 def _select_both_ways(family: str, name: str = "voice-kit") -> list[tuple]:
     return [("backends.select", [family, name], {}),
             ("backends.update_config", [name, {"speed": 2}], {"family": family, "select": True})]

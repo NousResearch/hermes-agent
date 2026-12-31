@@ -1,0 +1,38 @@
+name: aixy
+repo: https://github.com/aixy-tech/aixy-hermes-plugin
+sha: "39478c321b3cb5c4306430a89e1988bca99260b3"
+title: Aixy
+description: >-
+  Run Hermes on Aixy: guided setup picks a model from your project's catalog, and optional MCP
+  tools connect through browser OAuth, off by default.
+  Disclosure — exposes CLI commands and one pre_llm_call hook, with no runtime tools. The hook does
+  nothing until the user turns on Aixy team memory with a confirmed command, off by default. It
+  then adds a short reminder to the user message, once per session and again after compaction, to
+  search team memory and propose facts through the user's Aixy MCP connection. The same choice adds
+  that MCP tool to auxiliary.background_review.extra_tools, so Hermes' automatic memory review can
+  send facts from a conversation to the user's Aixy organization without asking first. Explicit
+  inference setup sends the project key in an authenticated GET /models to the configured Aixy
+  gateway (https://api.aixy-gateway.com/v1 by default), rejects redirects, and asks before
+  updating the selected Hermes profile's provider and main model settings. The key is stored
+  through Hermes' credential writer as AIXY_API_KEY; provider settings contain a variable
+  reference. Model requests send Hermes' opaque conversation scope in X-Aixy-Session-ID for
+  grouping in Aixy Activity. No inference requests are sent during setup. Optional MCP setup starts the
+  installed Hermes CLI as a child process for browser OAuth, credential storage and tool
+  selection against the independent MCP endpoint (https://api.aixy-gateway.com/mcp by default).
+  The child uses the selected profile, disables inherited unattended and YOLO flags, and
+  receives no key in command arguments. Setup requires an interactive terminal. No additional
+  dependencies, telemetry, persistent background processes or self-updater.
+maintainer: aixy-tech
+tier: community
+category: models
+requires_hermes: ">=0.22.5"
+version: "0.1.4"
+image: https://raw.githubusercontent.com/aixy-tech/aixy-hermes-plugin/39478c321b3cb5c4306430a89e1988bca99260b3/assets/cover.jpg
+docs_url: https://github.com/aixy-tech/aixy-hermes-plugin#readme
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - pre_llm_call
+  provides_middleware: []
+  requires_env: []

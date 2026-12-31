@@ -1,255 +1,157 @@
-"""macOS process identity helpers for Hermes.
+"""Give background macOS Python processes a real executable name, not just argv[0].
 
-Hermes is a Python application, but launching long-lived services directly via
-``python -m ...`` makes Activity Monitor and other macOS surfaces show every
-process as ``python3.11`` with the generic Python icon.  On macOS the most
-reliable lightweight fix is to launch the interpreter through a Hermes-named
-executable inside a tiny ``.app`` bundle:
-
-* the executable is a symlink to the active Python interpreter, so the runtime
-  environment stays identical;
-* the executable basename becomes the process name;
-* the enclosing bundle gives macOS a stable display name and icon.
-
-This module intentionally has no third-party dependencies and is a no-op on
-non-macOS platforms.
+Darwin follows symlinks for the process image. Run an unchanged copy of the
+selected Mach-O, using CPython's own macOS launcher protocol to keep the real
+sys.executable, venv and import paths. No interpreter is installed or modified.
 """
 
 from __future__ import annotations
 
+import errno
+import hashlib
+import logging
 import os
 import plistlib
 import re
-import shutil
+import struct
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
+from typing import Literal
+
+from hermes_constants import get_hermes_home, mkdir_under_hermes_home, profile_name_for_home
+from hermes_platform.host.facts import os_family
+
+logger = logging.getLogger(__name__)
+# A non-relocatable build should not cost every scheduled job a failed
+# interpreter startup. Bound both the memory and the retry delay.
+_last_failed_probe: tuple[Path, str, float] | None = None
 
 
-PROJECT_ROOT = Path(__file__).parent.parent.resolve()
-DEFAULT_ICON_SOURCE = PROJECT_ROOT / "website" / "static" / "img" / "logo.png"
+def _icon() -> bytes:
+    # The CLI (including packaged installs) ships a 256px PNG. ICNS type ic08
+    # holds exactly that PNG, without needing iconutil or a writable checkout.
+    png = Path(__file__).with_name("assets").joinpath("nous-girl-black.png").read_bytes()
+    return struct.pack(">4sI4sI", b"icns", len(png) + 16, b"ic08", len(png) + 8) + png
 
 
-def is_macos() -> bool:
-    return sys.platform == "darwin"
-
-
-def _safe_component(value: str) -> str:
-    value = re.sub(r"[^A-Za-z0-9._ ()-]+", "-", value).strip(" .-")
-    return value or "Hermes"
-
-
-def _bundle_identifier(display_name: str) -> str:
-    suffix = re.sub(r"[^A-Za-z0-9]+", ".", display_name.lower()).strip(".")
-    return f"ai.hermes.{suffix or 'agent'}"
-
-
-def default_display_name(role: str = "agent", profile: str | None = None) -> str:
-    """Return the human-facing macOS process/app name for a Hermes role."""
-    normalized = (role or "agent").strip().lower().replace("_", "-")
-    role_names = {
-        "agent": "Hermes",
-        "cli": "Hermes",
-        "chat": "Hermes",
-        "gateway": "Hermes Gateway",
-        "cron": "Hermes Cron",
-        "mcp": "Hermes MCP",
-        "acp": "Hermes ACP",
-    }
-    name = role_names.get(normalized, f"Hermes {normalized.title()}")
-    if profile and profile not in {"default", "root"}:
-        return f"{name} ({profile})"
-    return name
-
-
-def _write_info_plist(app_dir: Path, display_name: str, executable_name: str, icon_stem: str) -> None:
-    plist = {
-        "CFBundleDevelopmentRegion": "en",
-        "CFBundleDisplayName": display_name,
-        "CFBundleExecutable": executable_name,
-        "CFBundleIconFile": icon_stem,
-        "CFBundleIdentifier": _bundle_identifier(display_name),
-        "CFBundleInfoDictionaryVersion": "6.0",
-        "CFBundleName": display_name,
-        "CFBundlePackageType": "APPL",
-        "CFBundleShortVersionString": "1.0",
-        "CFBundleVersion": "1",
-        # Hermes gateway/profile agents are background processes; this prevents
-        # a Dock icon while preserving app metadata for Activity Monitor.
-        "LSBackgroundOnly": True,
-    }
-    (app_dir / "Contents").mkdir(parents=True, exist_ok=True)
-    with (app_dir / "Contents" / "Info.plist").open("wb") as handle:
-        plistlib.dump(plist, handle, sort_keys=False)
-
-
-def _run_quiet(cmd: list[str], timeout: float = 15) -> None:
-    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    try:
-        returncode = proc.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait()
-        raise
-    if returncode != 0:
-        raise subprocess.CalledProcessError(returncode, cmd)
-
-
-def _generate_icns(icon_source: Path, resources_dir: Path, icon_stem: str) -> bool:
-    """Generate ``Resources/<icon_stem>.icns`` from a PNG using macOS tools.
-
-    Returns True when a real ``.icns`` exists, False when the caller should use
-    the PNG fallback.  Failures are deliberately non-fatal: naming the process
-    is more important than icon conversion, and iconutil/sips can be absent on
-    stripped-down CI images.
-    """
-    if not icon_source.exists():
-        return False
-    icns = resources_dir / f"{icon_stem}.icns"
-    if icns.exists():
-        return True
-    if not shutil.which("sips") or not shutil.which("iconutil"):
-        return False
-
-    iconset = resources_dir / f"{icon_stem}.iconset"
-    try:
-        if iconset.exists():
-            shutil.rmtree(iconset)
-        iconset.mkdir(parents=True, exist_ok=True)
-        sizes = [16, 32, 64, 128, 256, 512]
-        for size in sizes:
-            _run_quiet(
-                ["sips", "-z", str(size), str(size), str(icon_source), "--out", str(iconset / f"icon_{size}x{size}.png")],
-                timeout=15,
-            )
-            _run_quiet(
-                ["sips", "-z", str(size * 2), str(size * 2), str(icon_source), "--out", str(iconset / f"icon_{size}x{size}@2x.png")],
-                timeout=15,
-            )
-        _run_quiet(
-            ["iconutil", "-c", "icns", str(iconset), "-o", str(icns)],
-            timeout=15,
+def _publish(app: Path, image: bytes, lib: Path, icon: bytes, python: str) -> None:
+    name = app.stem
+    with tempfile.TemporaryDirectory(dir=app.parent) as tmp:
+        staged = Path(tmp) / app.name
+        contents = staged / "Contents"
+        executable = contents / "MacOS" / name
+        executable.parent.mkdir(parents=True)
+        executable.write_bytes(image)
+        executable.chmod(0o700)
+        # uv's @executable_path/../lib is relative to the real image, NOT
+        # the selected venv. Never mirror pyvenv.cfg or venv site-packages.
+        (contents / "lib").symlink_to(lib, target_is_directory=True)
+        resources = contents / "Resources"
+        resources.mkdir()
+        (resources / "Hermes.icns").write_bytes(icon)
+        (contents / "Info.plist").write_bytes(plistlib.dumps({
+            "CFBundleName": name,
+            "CFBundleDisplayName": name,
+            "CFBundleExecutable": name,
+            "CFBundleIdentifier": "ai.hermes." + re.sub(r"[^a-z0-9]+", ".", name.lower()).strip("."),
+            "CFBundlePackageType": "APPL",
+            "CFBundleIconFile": "Hermes.icns",
+            "LSBackgroundOnly": True,
+        }))
+        # A non-relocatable build, noexec volume or dyld refusal must not
+        # strand the gateway. Never run site hooks or a job as a probe.
+        subprocess.run(
+            [python, "-I", "-S", "-c", "import os, sys; sys.exit(sys.executable != sys.argv[1])", python],
+            executable=str(executable), env={"__PYVENV_LAUNCHER__": python},
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            timeout=5, check=True,
         )
-        return icns.exists()
-    except Exception:
+        try:
+            staged.rename(app)
+        except OSError as exc:
+            # Another process published the same immutable directory first.
+            if exc.errno not in (errno.EEXIST, errno.ENOTEMPTY):
+                raise
+
+
+def named_python(role: Literal["gateway", "cron"], home: Path, python: str) -> Path | None:
+    """Optional image; always pair it with __PYVENV_LAUNCHER__ set to python."""
+    global _last_failed_probe
+    if os_family() != "darwin":
+        return None
+    try:
+        profile = profile_name_for_home(home)
+        name = "Hermes Gateway" if role == "gateway" else "Hermes Cron"
+        if profile and profile != "default":
+            name += " (" + re.sub(r"[^A-Za-z0-9._-]", "-", profile) + ")"
+        python = os.path.abspath(python)
+        source = Path(python).resolve(strict=True)
+        # Framework bin/python is itself a stub that execs Python.app.
+        base = source.parent.parent
+        framework = base / "Resources/Python.app/Contents/MacOS/Python"
+        image = (framework if framework.is_file() else source).read_bytes()
+        lib = base / "lib"
+        icon = _icon()
+        # Never retarget a path already handed to a concurrent spawn. The
+        # venv is selected afresh at exec, not part of this shared image.
+        key = hashlib.sha256(image + os.fsencode(lib) + icon).hexdigest()[:24]
+        root = mkdir_under_hermes_home(home / "macos-apps" / key)
+        app = root / f"{name}.app"
+        if not app.exists():
+            failed = _last_failed_probe
+            if failed and failed[:2] == (app, python) and time.monotonic() < failed[2]:
+                return None
+            try:
+                _publish(app, image, lib, icon, python)
+            except subprocess.SubprocessError:
+                _last_failed_probe = (app, python, time.monotonic() + 60)
+                raise
+        contents = app / "Contents"
+        exe = contents / "MacOS" / name
+        if (exe.is_symlink() or not os.access(exe, os.X_OK) or exe.read_bytes() != image
+                or (contents / "lib").readlink() != lib or (contents / "pyvenv.cfg").exists()):
+            return None
+        return exe
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        logger.debug("Using original %s interpreter; macOS identity unavailable: %s", role, exc)
+        return None
+
+
+def enter_gateway() -> bool:
+    """Name only the actual service/one-off gateway, after its launcher selected Python.
+
+    Leave the JXA responsible process, timestamp wrapper, install launcher and
+    their persisted argv untouched. Replace the image in-place, preserving PID,
+    process group and bootstrap flags. Never replay a caller's arbitrary -c code.
+    """
+    if not (os.environ.get("HERMES_SUPERVISED_CHILD") or os.environ.get("HERMES_GATEWAY_DETACHED")):
         return False
-    finally:
-        shutil.rmtree(iconset, ignore_errors=True)
+    from gateway.status_inline_source import inline_bootstrap_argv
 
+    argv = sys.orig_argv
+    entry = inline_bootstrap_argv(argv) or argv
+    index = 1
+    while index < len(entry) and entry[index] in {"-u", "-I", "-E", "-B", "-s", "-X", "-W"}:
+        index += 2 if entry[index] in {"-X", "-W"} else 1
+    if entry[index:index + 2] != ["-m", "hermes_cli.main"]:
+        return False
+    try:
+        import psutil
+    except ImportError:
+        return False
 
-def _link_virtualenv_payload(contents_dir: Path, python_executable: Path) -> None:
-    """Make a symlinked venv interpreter keep seeing its venv packages.
-
-    Python determines virtualenv membership from ``pyvenv.cfg`` near the
-    executable path.  Once the executable is symlinked into ``Foo.app`` it no
-    longer sees the original venv, so imports fall back to the base interpreter.
-    Mirroring ``pyvenv.cfg`` and ``lib`` into ``Contents`` preserves the venv
-    while keeping the Hermes-named executable basename.
-    """
-    venv_dir = python_executable.parent.parent
-    pyvenv_cfg = venv_dir / "pyvenv.cfg"
-    lib_dir = venv_dir / "lib"
-    if not pyvenv_cfg.exists() or not lib_dir.exists():
-        return
-
-    shutil.copy2(pyvenv_cfg, contents_dir / "pyvenv.cfg")
-    lib_link = contents_dir / "lib"
-    if lib_link.exists() or lib_link.is_symlink():
-        try:
-            current_target = Path(os.readlink(lib_link)) if lib_link.is_symlink() else lib_link
-            if current_target != lib_dir:
-                if lib_link.is_dir() and not lib_link.is_symlink():
-                    shutil.rmtree(lib_link)
-                else:
-                    lib_link.unlink()
-        except OSError:
-            lib_link.unlink(missing_ok=True)
-    if not lib_link.exists():
-        lib_link.symlink_to(lib_dir)
-
-
-def ensure_app_bundle(
-    *,
-    base_dir: Path,
-    display_name: str,
-    python_path: str | Path | None = None,
-    icon_source: Path | None = None,
-) -> Path:
-    """Create/update a named Hermes ``.app`` bundle and return its executable.
-
-    ``base_dir`` should live in the relevant Hermes home so profile-specific
-    services do not fight over bundle metadata.
-    """
-    python_executable = Path(python_path or sys.executable).absolute()
-    app_dir = base_dir / f"{_safe_component(display_name)}.app"
-    contents = app_dir / "Contents"
-    macos_dir = contents / "MacOS"
-    resources_dir = contents / "Resources"
-    executable_name = _safe_component(display_name)
-    executable_path = macos_dir / executable_name
-    icon_stem = "Hermes"
-
-    macos_dir.mkdir(parents=True, exist_ok=True)
-    resources_dir.mkdir(parents=True, exist_ok=True)
-
-    if executable_path.exists() or executable_path.is_symlink():
-        try:
-            current_target = Path(os.readlink(executable_path)) if executable_path.is_symlink() else executable_path
-            if current_target != python_executable:
-                executable_path.unlink()
-        except OSError:
-            executable_path.unlink(missing_ok=True)
-    if not executable_path.exists():
-        executable_path.symlink_to(python_executable)
-    _link_virtualenv_payload(contents, python_executable)
-
-    source = icon_source or DEFAULT_ICON_SOURCE
-    icon_file_stem = icon_stem
-    if not _generate_icns(source, resources_dir, icon_stem):
-        # Best-effort fallback.  Some macOS surfaces accept PNG here; even when
-        # they don't, the bundle remains valid and the process name is fixed.
-        if source.exists():
-            shutil.copy2(source, resources_dir / f"{icon_stem}.png")
-            icon_file_stem = f"{icon_stem}.png"
-
-    _write_info_plist(app_dir, display_name, executable_name, icon_file_stem)
-    return executable_path
-
-
-def executable_for_role(
-    *,
-    role: str,
-    hermes_home: Path,
-    python_path: str | Path | None = None,
-    profile: str | None = None,
-) -> str:
-    """Return a macOS named executable for ``role``; otherwise return Python.
-
-    This is safe to call from service generators on any platform.
-    """
-    if not is_macos():
-        return str(python_path or sys.executable)
-    display_name = default_display_name(role, profile)
-    app_base = Path(hermes_home).resolve() / "macos-apps"
-    return str(ensure_app_bundle(base_dir=app_base, display_name=display_name, python_path=python_path))
-
-
-def maybe_reexec_current_process(role: str = "agent", profile: str | None = None) -> None:
-    """Re-exec the current macOS Python process through a Hermes-named bundle.
-
-    This is intentionally opt-in because re-execing interactive shells can be
-    surprising.  Callers set ``HERMES_MACOS_IDENTITY_REEXEC=1`` when they want
-    foreground CLI processes to get the same Activity Monitor identity as
-    launchd-managed services.
-    """
-    if not is_macos() or os.environ.get("HERMES_MACOS_IDENTITY_REEXEC") != "1":
-        return
-    if os.environ.get("HERMES_MACOS_IDENTITY_ACTIVE") == "1":
-        return
-    from hermes_constants import get_hermes_home
-
-    executable = executable_for_role(role=role, hermes_home=get_hermes_home(), python_path=sys.executable, profile=profile)
-    if Path(executable).resolve() == Path(sys.executable).resolve() and Path(sys.executable).name.startswith("Hermes"):
-        return
-    os.environ["HERMES_MACOS_IDENTITY_ACTIVE"] = "1"
-    os.execv(executable, [executable, *sys.argv])
+    try:
+        # sys.executable deliberately remains Python. Check the kernel image
+        # instead, including when a home or its profile changed during exec.
+        if Path(psutil.Process().exe()).name.startswith("Hermes Gateway"):
+            return True
+        python = sys.executable
+        exe = named_python("gateway", get_hermes_home(), python)
+        if exe is not None:
+            os.execve(exe, [python, *argv[1:]], {**os.environ, "__PYVENV_LAUNCHER__": python})
+    except (OSError, psutil.Error) as exc:
+        logger.debug("Keeping the original gateway interpreter: %s", exc)
+    return False

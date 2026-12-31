@@ -4,9 +4,17 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { $apiRequestScope } from '@/api/client'
 import { $desktopBoot } from '@/store/boot'
 import { closeSecondaryGateways, primaryGatewayProfile } from '@/store/gateway'
-import { $activeGatewayProfile } from '@/store/profile'
+import { $activeGatewayProfile, ensureGatewayAgent } from '@/store/profile'
 import { $agentRenamed, type AgentRename } from '@/store/profile-owner-rename'
-import { $connection, $gatewayState, $sessions, setSessions } from '@/store/session'
+import {
+  $connection,
+  $gatewayState,
+  $selectedStoredSessionId,
+  $sessionResumeRequest,
+  $sessions,
+  setSessions
+} from '@/store/session'
+import { $sessionStates } from '@/store/session-states'
 
 import { FakeWebSocket } from '../../../test/fake-gateway-socket'
 
@@ -113,6 +121,8 @@ beforeEach(() => {
   closeSecondaryGateways()
   $activeGatewayProfile.set('default')
   $connection.set(null)
+  $selectedStoredSessionId.set(null)
+  $sessionStates.set({})
   $agentRenamed.set(null)
   beforeConnectionSwitch.mockClear()
   vi.useFakeTimers()
@@ -149,8 +159,14 @@ async function flushAsync() {
   })
 }
 
-async function boot(on: 'box' | 'local') {
+async function boot(on: 'box' | 'local', serves = 'alpha') {
   const desktop = fakeDesktop()
+
+  if (serves !== 'alpha') {
+    // One gateway serves every agent of this device over the socket the window started with.
+    desktop.getConnection.mockImplementation(async (profile = serves) => ({ ...localAlpha, profile, sharedPrimary: profile !== serves }))
+    desktop.profile.get.mockResolvedValue({ profile: serves })
+  }
 
   if (on === 'box') {
     desktop.getConnection.mockResolvedValue(boxAlpha as never)
@@ -159,7 +175,7 @@ async function boot(on: 'box' | 'local') {
   ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
   render(<Harness />)
   await flushAsync()
-  expect(primaryGatewayProfile()).toBe('alpha')
+  expect(primaryGatewayProfile()).toBe(serves)
   setSessions([{ id: 'open-chat' } as never])
   desktop.getConnection.mockClear()
 
@@ -203,4 +219,39 @@ it.each([
   expect(dials()).toBe(before)
   expect($activeGatewayProfile.get()).toBe('alpha')
   expect(primaryGatewayProfile()).toBe('alpha')
+})
+
+// The window started on the default agent and shows alpha over that socket, or over a socket of Box's own.
+it.each([
+  ['local', 'local', 'renamed'],
+  ['local', 'box', 'alpha'],
+  ['box', 'box', 'renamed'],
+  ['box', 'local', 'alpha']
+] as const)('showing an agent of %s, renamed in another window on %s: shows %s', async (shown, on, name) => {
+  await boot('local', 'default')
+  const opened = ensureGatewayAgent(shown, 'alpha')
+  await flushAsync()
+  await opened
+  expect($apiRequestScope.get()).toEqual({ connectionId: shown, profile: 'alpha' })
+  $selectedStoredSessionId.set('open-chat')
+  $sessionStates.set({
+    run: { messages: [], owner: { connectionId: shown, profile: 'alpha' }, storedSessionId: 'open-chat' } as never
+  })
+  const asked = $sessionResumeRequest.get()
+
+  act(() => connectionApplied?.({ renamed: { connectionId: on, from: 'alpha', to: 'renamed' } }))
+  await flushAsync()
+  await flushAsync()
+
+  expect($activeGatewayProfile.get()).toBe(name)
+  expect($apiRequestScope.get()).toEqual({ connectionId: shown, profile: name })
+  // The socket the window started with keeps its agent.
+  expect(primaryGatewayProfile()).toBe('default')
+  expect($gatewayState.get()).toBe('open')
+  // The open chat's runtime ended with the old name: it loads again under the new one.
+  expect($sessionResumeRequest.get()).toEqual(
+    name === 'renamed'
+      ? expect.objectContaining({ ownerRoute: { connectionId: on, profile: 'renamed' }, sessionId: 'open-chat' })
+      : asked
+  )
 })

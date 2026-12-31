@@ -1281,14 +1281,9 @@ if (!isSecondaryWindow() && !isBrowserWindow()) {
     $sessionTiles.set([...(tilesByProfile[nextScope] ?? []), ...(tilesByProfile[BOTS_TILE_BUCKET] ?? [])])
   }
 
-  onTileChange(change => {
-    // Only this window's copy: the sender already changed the set the next launch opens with.
-    if (changeOwnTiles(change)) {
-      writeOwnWindowJson(TILES_KEY, savedTiles(tilesByProfile))
-    }
-
-    changeBotChatOwners(change, false)
-  })
+  onTileChange(change =>
+    change.kind === 'rename' ? followAgentRename(change) : followTileChange(change, changeOwnTiles(change))
+  )
 
   // A shell flip re-homes the strip: all of it into the window's set, or each tab to its own bucket.
   $sessionListSpansProfiles.listen(() => {
@@ -2483,23 +2478,44 @@ export function dropTilesForProfile(
   dropProfileKeyedFamilies(name, route)
 }
 
-/** Every tab the renamed agent owns, in all buckets, the live set and the recently closed ones. */
-function renameTiles(rename: AgentRename): void {
-  const change: TileChange = { kind: 'rename', ...rename }
+/** This window's half of a rename: its tabs, and the open chat, which loads again under the new name. */
+function renameOwnTiles(rename: AgentRename): boolean {
   const live = $sessionTiles.get()
-  const moved = changeTiles(change, live, liveBucket).filter(tile => !live.includes(tile))
+  const moved = changeTiles({ kind: 'rename', ...rename }, live, liveBucket).filter(tile => !live.includes(tile))
   const released = releaseRenamedChats(rename, moved, $sessionStates.get(), delegate)
-
-  changeOwnTiles(change)
+  const changed = changeOwnTiles({ kind: 'rename', ...rename })
 
   if (released.size > 0) {
     $sessionTiles.set($sessionTiles.get().map(tile => (released.has(tile.storedSessionId) ? toStoredTile(tile) : tile)))
   }
 
+  return changed
+}
+
+/** Every tab the renamed agent owns, in all buckets, the live set and the recently closed ones. */
+function renameTiles(rename: AgentRename): void {
+  const change: TileChange = { kind: 'rename', ...rename }
+  renameOwnTiles(rename)
   persistTiles()
   changeBotChatOwners(change, true)
   shareTileChange(change)
   renameLastFocusedChat(rename)
+}
+
+/** Only this window's copy: the window that made the change already changed the set the next launch opens with. */
+function followTileChange(change: TileChange, changed: boolean): void {
+  if (changed) {
+    writeOwnWindowJson(TILES_KEY, savedTiles(tilesByProfile))
+  }
+
+  changeBotChatOwners(change, false)
+}
+
+/** Another window renamed an agent, and saved what the windows share. */
+export function followAgentRename(rename: AgentRename): void {
+  followTileChange({ kind: 'rename', ...rename }, renameOwnTiles(rename))
+  migrateSessionOwnerHintsForProfile(rename.from, rename.to, rename.connectionId)
+  $agentRenamed.set(rename)
 }
 
 /** The tabs, cached transcripts and owner hints of an agent renamed on another machine. */

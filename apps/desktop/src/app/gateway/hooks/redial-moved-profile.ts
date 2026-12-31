@@ -3,13 +3,14 @@ import { LOCAL_CONNECTION_ID, reconnectBackoffDelayMs } from '@hermes/shared'
 import type { HermesConnection } from '@/global'
 import type { HermesGateway } from '@/hermes'
 import {
+  activeGatewayConnectionId,
   ensureGatewayForProfile,
   isActivePrimary,
   primaryGatewayProfile,
   redialProfileGateway,
   setPrimaryGateway
 } from '@/store/gateway'
-import { $activeGatewayProfile, foregroundShows, normalizeProfileKey } from '@/store/profile'
+import { $activeGatewayProfile, ensureGatewayAgent, foregroundShows, normalizeProfileKey } from '@/store/profile'
 import type { AgentRename } from '@/store/profile-owner-rename'
 
 /**
@@ -78,9 +79,10 @@ export async function redialMovedProfile(
 }
 
 /**
- * The agent this window's primary socket serves got a new name: the socket's own record, and the window when it shows
- * that agent, take it. Nothing else moves, so the open chat, drafts, terminals and an overlay's way back stay. False for
- * any other agent; the same name on another machine is one.
+ * An agent got a new name. The window takes it when it shows that agent, over its own primary socket or another one; the
+ * primary socket's record takes it when that socket serves the agent. Nothing else moves, so the open chat, drafts,
+ * terminals and an overlay's way back stay. True when the primary socket has to connect again under the new name. The
+ * same name on another machine is another agent.
  */
 export function takeRenamedAgent(
   { connectionId = LOCAL_CONNECTION_ID, from, to }: AgentRename,
@@ -90,25 +92,31 @@ export function takeRenamedAgent(
 ): boolean {
   // A remote gateway without an id is none that a rename can name.
   const machine = connection?.connectionId?.trim() || (connection?.mode === 'remote' ? null : LOCAL_CONNECTION_ID)
+  const onPrimary = isActivePrimary()
+  const shownOn = onPrimary ? machine : activeGatewayConnectionId() || LOCAL_CONNECTION_ID
+  const shown = shownOn === connectionId && normalizeProfileKey($activeGatewayProfile.get()) === from
 
-  if (!connection || machine !== connectionId) {
-    return false
+  if (connection && machine === connectionId) {
+    gateway.forgetProfile(from)
+
+    if (normalizeProfileKey(primaryGatewayProfile()) === from) {
+      record({ ...connection, profile: to })
+      setPrimaryGateway(gateway, to)
+
+      if (shown && onPrimary) {
+        $activeGatewayProfile.set(to)
+        void ensureGatewayForProfile(to)
+      }
+
+      return true
+    }
   }
-
-  gateway.forgetProfile(from)
-
-  if (normalizeProfileKey(primaryGatewayProfile()) !== from) {
-    return false
-  }
-
-  const shown = isActivePrimary() && normalizeProfileKey($activeGatewayProfile.get()) === from
-  record({ ...connection, profile: to })
-  setPrimaryGateway(gateway, to)
 
   if (shown) {
-    $activeGatewayProfile.set(to)
-    void ensureGatewayForProfile(to)
+    void ensureGatewayAgent(connectionId, to).catch(error => {
+      console.warn(`[gateway] switch to "${to}", the new name of "${from}", failed`, error)
+    })
   }
 
-  return true
+  return false
 }

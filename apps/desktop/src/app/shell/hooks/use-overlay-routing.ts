@@ -71,7 +71,8 @@ export function useOverlayRouting() {
     lastRouteRef.current = { path: `${location.pathname}${location.search}${location.hash}`, view: currentView }
   }, [currentView, location.hash, location.pathname, location.search])
 
-  // An agent renamed from its page: closing the page returns to its chat under the new name.
+  // A renamed agent's chat keeps its address under the new name: the one on screen, and the one closing a page
+  // returns to.
   useEffect(
     () =>
       $agentRenamed.listen(rename => {
@@ -80,9 +81,16 @@ export function useOverlayRouting() {
             ...entry,
             path: renameChatPath(entry.path, rename)
           }))
+
+          const here = lastRouteRef.current?.path
+          const renamed = here && renameChatPath(here, rename)
+
+          if (renamed && renamed !== here) {
+            void navigate(renamed, { replace: true })
+          }
         }
       }),
-    []
+    [navigate]
   )
 
   const commandCenterInitialSection = useMemo<CommandCenterSection | undefined>(

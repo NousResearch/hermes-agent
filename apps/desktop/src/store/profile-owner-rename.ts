@@ -6,6 +6,7 @@ import { sessionRouteOwner } from '@/lib/route-owner'
 import { persistString, storedString } from '@/lib/storage'
 
 import { normalizeProfileKey } from './profile'
+import { $selectedStoredSessionId, requestSessionResume } from './session'
 import type { SessionOwnerScope, SessionProfileRoute } from './session-request-router'
 import type { SessionTileDelegate } from './session-states'
 import type { StoredTile } from './session-tile-identity'
@@ -48,7 +49,7 @@ export function renameAgentOwnerKey(
 
 /** The gateway ended the renamed agent's running chats with the old name. What is loaded here takes the new one, so
  *  its next request does not ask for an agent that is gone, and is let go: a tab without its runtime loads its chat
- *  again. Returns the chats let go: those of the re-owned `tiles` and of every loaded state the agent owned. */
+ *  again, and so does the open chat. Returns the chats let go: those of the re-owned `tiles` and of every loaded state the agent owned. */
 export function releaseRenamedChats(
   rename: AgentRename,
   tiles: readonly StoredTile[],
@@ -72,6 +73,12 @@ export function releaseRenamedChats(
   }
 
   cache?.dropRuntimeBindings?.(released)
+  const open = $selectedStoredSessionId.get()
+
+  // A tab loads by itself; the main chat has to be asked for.
+  if (open && released.has(open)) {
+    requestSessionResume(open, { connectionId: rename.connectionId ?? LOCAL_CONNECTION_ID, profile: rename.to })
+  }
 
   return released
 }

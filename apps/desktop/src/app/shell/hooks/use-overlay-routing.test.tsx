@@ -68,3 +68,11 @@ it('closing the page an agent was renamed on returns to its chat under the new n
   close()
   expect(path).toBe('/session-a?profile=norma')
 })
+
+it("the chat on screen keeps its address under the agent's new name", () => {
+  mount('/session-a?connection=studio&profile=nora')
+  act(() => $agentRenamed.set({ from: 'nora', to: 'norma' }))
+  expect(path).toBe('/session-a?connection=studio&profile=nora')
+  act(() => $agentRenamed.set({ connectionId: 'studio', from: 'nora', to: 'nadia' }))
+  expect(path).toBe('/session-a?connection=studio&profile=nadia')
+})

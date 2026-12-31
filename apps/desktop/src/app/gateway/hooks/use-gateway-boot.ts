@@ -122,6 +122,7 @@ import {
   $sessionOwnerHoldRevision,
   $sessionTiles,
   $workingSessionIds,
+  followAgentRename,
   foregroundSessionScopes,
   forgetProfileOnlyRuntimeOwners,
   liveSessionScopes,
@@ -890,7 +891,7 @@ export function useGatewayBoot({
       }
 
       if (detail?.renamed) {
-        return followRenamedAgent(detail.renamed)
+        return followAgentRename(detail.renamed)
       }
 
       // Only one profile's backend moved. Any other apply raises its switch

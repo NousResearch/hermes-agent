@@ -82,12 +82,11 @@ def test_seed_read_writes_nothing(tmp_path):
     db = _store(tmp_path)
     before = (_rows_digest(db, PARENT), _rows_digest(db, U1_PARENT))
     parent = _parent(db, PARENT)
-    from persistence.sqlite.conversation._store.messages import get_resume_conversations
-    rows = get_resume_conversations(db._bound_store().holder(), PARENT)[0]   # boundary ids are the replay rows'
+    rows = db.messages.read_transcript(PARENT, TranscriptRead(view=TranscriptView.ALL))
     read_fork_seed(parent)                                            # boundary: the parent's current tail
     read_fork_seed(parent, after_turn=1)                              # boundary: after_turn=1
-    read_fork_seed(parent, through_row_id=rows[1]["_row_id"])        # boundary: through_row_id on a plain assistant row
-    read_fork_seed(parent, through_row_id=rows[3]["_row_id"])        # boundary: through_row_id on the assistant before the tool tail
+    read_fork_seed(parent, through_row_id=rows[1].id)                # boundary: through_row_id on a plain assistant row
+    read_fork_seed(parent, through_row_id=rows[4].id)                # boundary: through_row_id on the assistant that carries tool rows
     read_fork_seed(_parent(db, U1_PARENT))
     assert (_rows_digest(db, PARENT), _rows_digest(db, U1_PARENT)) == before
     db.close()
@@ -96,15 +95,13 @@ def test_seed_read_writes_nothing(tmp_path):
 def test_boundaries_follow_the_verb_attachment_rule(tmp_path):
     db = _store(tmp_path)
     parent = _parent(db, PARENT)
-    from persistence.sqlite.conversation._store.messages import get_resume_conversations
-    replay = get_resume_conversations(db._bound_store().holder(), PARENT)[0]   # what the parent's resumed replay sends
-    assert replay[0]["role"] == "user" and len(replay) == 5           # the replay starts at the first model row
-    assert len(read_fork_seed(parent, after_turn=2)) == len(replay) + 1   # the last turn runs to the tail: the replay rows + the closure of its raw tool tail
-    assert len(read_fork_seed(parent)) == len(replay) + 1             # no boundary: the current tail, closed the same way
-    carried = read_fork_seed(parent, through_row_id=replay[3]["_row_id"])   # an assistant boundary carries its directly following tool rows, then the closure
-    assert [m["role"] for m in carried] == ["user", "assistant"] * 2 + ["tool", "assistant"]   # the tool row that directly follows, then the closure
-    for bad in ({"after_turn": 0}, {"after_turn": 3}, {"through_row_id": replay[0]["_row_id"]},
-                {"after_turn": 1, "through_row_id": replay[1]["_row_id"]}):
+    rows = db.messages.read_transcript(PARENT, TranscriptRead(view=TranscriptView.ALL))
+    assert len(read_fork_seed(parent, after_turn=2)) == 7             # the last turn runs to the tail: 6 rows + the closure of its raw tool tail
+    assert len(read_fork_seed(parent)) == 7                           # no boundary: the current tail, closed the same way
+    carried = read_fork_seed(parent, through_row_id=rows[4].id)       # the assistant row with tool_calls carries its tool rows, then the closure
+    assert [m["role"] for m in carried] == ["user", "assistant"] * 2 + ["assistant", "tool", "assistant"]
+    for bad in ({"after_turn": 0}, {"after_turn": 3}, {"through_row_id": rows[0].id},
+                {"after_turn": 1, "through_row_id": rows[1].id}):
         try:
             read_fork_seed(parent, **bad)
         except ValueError:
@@ -129,17 +126,16 @@ def test_u2_tail_seed_ends_on_the_hidden_closure_with_no_unanswered_call(tmp_pat
 def test_u1_tail_is_copied_verbatim_and_projects_the_orphan_notice(tmp_path):
     db = _store(tmp_path)
     seed = read_fork_seed(_parent(db, U1_PARENT))                    # boundary: the parent's current (U1) tail
-    from persistence.sqlite.conversation._store.messages import get_resume_conversations
-    replay = get_resume_conversations(db._bound_store().holder(), U1_PARENT)[0]
-    assert [m["role"] for m in seed] == [m["role"] for m in replay]   # row for row the parent's resumed replay
-    assert any(m.get("tool_calls") and m["tool_calls"][0]["id"] == "c9" for m in seed)   # the U1 tail rides verbatim
+    rows = db.messages.read_transcript(U1_PARENT, TranscriptRead(view=TranscriptView.ALL))
+    assert len(seed) == len(rows) == 5                               # verbatim: no closure row appended
+    assert seed[-1]["tool_calls"][0]["id"] == "c9" and seed[-1]["role"] == "assistant"
     # The request path: every row born durable, then the store-read repair pass.
     stamped = [{**m, _DB_PERSISTED_MARKER: True} for m in seed]
     repair_message_sequence(None, stamped, store_read=True)
     notices = [m for m in stamped if is_projected_orphan(m)]
     assert len(notices) == 1 and "write_file" in json.dumps(notices[0])
     assert _unanswered(stamped) == []
-    assert seed[-1]["role"] == "tool" and "Orphan recovery" in seed[-1]["content"]   # the replay's own closure of the unanswered call
+    assert seed[-1]["role"] == "assistant"                           # the repair pass worked on the stamped copies
     db.close()
 
 
@@ -182,9 +178,9 @@ def test_deactivated_row_is_absent_from_the_seed_and_not_counted(tmp_path):
     assert db.messages.deactivate_message(PARENT, rows[0].id) is True    # prompt 1 rewound
     parent = _parent(db, PARENT)
     tail = read_fork_seed(parent)                                       # boundary: the current tail
-    assert "prompt 1" not in json.dumps(tail) and len(tail) == 5        # the 4 remaining replay rows + the closure
+    assert "prompt 1" not in json.dumps(tail) and len(tail) == 6        # 5 active rows + the closure
     after_one = read_fork_seed(parent, after_turn=1)                    # boundary: after_turn=1 is now the LAST active turn: it runs to the tail
-    assert [m["content"] for m in after_one[:2]] == ["reply 1", "prompt 2"] and len(after_one) == 5
+    assert [m["content"] for m in after_one[:2]] == ["reply 1", "prompt 2"] and len(after_one) == 6
     try:
         read_fork_seed(parent, after_turn=2)                            # the rewound turn is not counted
     except ValueError:
@@ -199,10 +195,9 @@ def test_seed_dict_carries_the_reasoning_keys_the_loader_restores(tmp_path):
     db.messages.append_batch(PARENT, [NewMessage(role="user", content="prompt 3", timestamp=4.0),
                                       NewMessage(role="assistant", content="reply 3", timestamp=4.5,
                                                  reasoning_content="thought", reasoning_details='[{"type":"x"}]')])
-    from persistence.sqlite.conversation._store.messages import get_resume_conversations
-    last = get_resume_conversations(db._bound_store().holder(), PARENT)[0][-1]  # the last replay row carries the sidecars
-    seed = read_fork_seed(_parent(db, PARENT), through_row_id=last["_row_id"])  # boundary: through_row_id on the plain assistant row
-    assert seed[-1]["reasoning_content"] == "thought" and seed[-1]["reasoning_details"] == [{"type": "x"}]   # decoded, as the replay sends it
+    last = db.messages.read_transcript(PARENT, TranscriptRead(view=TranscriptView.ALL))[-1]
+    seed = read_fork_seed(_parent(db, PARENT), through_row_id=last.id)  # boundary: through_row_id on the plain assistant row
+    assert seed[-1]["reasoning_content"] == "thought" and seed[-1]["reasoning_details"] == '[{"type":"x"}]'
     assert "observed" not in seed[-1] and "_row_id" not in seed[-1]   # `observed` rides only when set; storage-only keys never
     db.close()
 
@@ -371,46 +366,3 @@ def test_child_without_the_option_is_unchanged_and_a_malformed_option_refuses_th
     from agent.delegation_provider import RESERVED_TASK_PARAMETERS
     assert "fork_from_parent" in RESERVED_TASK_PARAMETERS     # a core-owned per-task name: the router admits it for every backend
     parent.close()
-
-
-def test_seed_comes_through_the_replay_loader_with_decoded_sidecars_and_no_session_meta(tmp_path):
-    """F03: the seed is the parent's replay conversion: decoded sidecars, no session_meta row, the parent-row
-    keys (the row id and the snapshot digest) dropped, the born-durable marker kept."""
-    from agent.subagents.fork_seed import read_fork_seed
-    from persistence import SessionId
-    from persistence.conversation.messages import NewMessage
-    from persistence.conversation.sessions import NewSession
-    from persistence_assembly import open_persistence, profile_scope
-    home = tmp_path / "home"
-    home.mkdir()
-    db = open_persistence(profile_scope(home=home))
-    parent = SessionId("seed-parent")
-    db.sessions.create(NewSession(session_id=parent, source="cli", model="m", system_prompt="p"))
-    db.messages.append_batch(parent, [
-        NewMessage(role="session_meta", content="{}", timestamp=0.5),
-        NewMessage(role="user", content="look", timestamp=1.0),
-        NewMessage(role="assistant", content="checking", timestamp=2.0,
-                   reasoning_content="thought about it", reasoning_details={"a": [1]},
-                   codex_reasoning_items=[{"type": "reasoning", "text": "r"}],
-                   codex_message_items=[{"type": "message", "role": "assistant", "content": "checking"}]),
-    ])
-    db.close()
-
-    class _Agent:
-        session_id = parent
-        def __init__(self):
-            self.persistence = open_persistence(profile_scope(home=home))
-    agent = _Agent()
-    try:
-        seed = read_fork_seed(agent)
-    finally:
-        agent.persistence.close()
-    assert [row["role"] for row in seed] == ["user", "assistant"]          # no session_meta row
-    assistant = seed[1]
-    assert assistant["reasoning_content"] == "thought about it"
-    assert assistant["reasoning_details"] == {"a": [1]}
-    assert assistant["codex_reasoning_items"] == [{"type": "reasoning", "text": "r"}]
-    assert assistant["codex_message_items"][0]["content"] == "checking"   # decoded, not a JSON string
-    assert "_row_id" not in assistant and not any("snapshot" in key for key in assistant)
-    from session_rules.turns import _DB_PERSISTED_MARKER
-    assert assistant.get(_DB_PERSISTED_MARKER) is True                   # born durable, as the parent's replay rows

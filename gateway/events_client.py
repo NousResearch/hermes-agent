@@ -12,7 +12,6 @@ import asyncio
 import contextlib
 import json
 import logging
-import sqlite3
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -25,6 +24,7 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 from gateway import app_events
 from gateway.app_events import AppEvent, AppItems
 from gateway.relay.redial_backoff import RedialBackoff
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.urllib_security import dials_loopback, require_tls_or_loopback
 from tools.connectors.event_inbox import EventInbox, event_inbox, inbox_path
 from tools.connectors.events_plane import EventsRefused, agent_id_of, connect_url, has_triggers, refusal_of
@@ -49,6 +49,8 @@ _MAX_FRAME_BYTES = 8 * 1024 * 1024
 _TAKE_SECONDS = 60.0
 _NOT_NOW_SECONDS = 300.0
 _LOCK_SCOPE = "events-plane"
+# A config that cannot be read is a SystemExit, and one that leaves a task ends the gateway's loop.
+_ANY_ERROR = (Exception, ConfigBackendUnavailable)
 
 
 @dataclass(frozen=True)
@@ -61,12 +63,13 @@ class LinkEnd:
 
 class EventsLink:
     """One agent's connection. ``read_token`` returns that agent's Portal token, or None while there is none.
-    ``on_saved`` gets the number of new items of each delivery."""
+    ``own_profile`` names the profile that gets what names none. ``on_saved`` gets the number of new items of each
+    delivery."""
 
     def __init__(self, agent_id: str, url: str, inbox: EventInbox, read_token: Callable[[], Awaitable[str | None]],
-                 on_saved: Callable[[int], None], backoff: RedialBackoff | None = None):
+                 own_profile: Callable[[], str], on_saved: Callable[[int], None], backoff: RedialBackoff | None = None):
         self._agent_id, self._url, self._inbox = agent_id, url, inbox
-        self._read_token, self._on_saved = read_token, on_saved
+        self._read_token, self._own_profile, self._on_saved = read_token, own_profile, on_saved
         self._backoff = backoff or RedialBackoff()
 
     async def run(self) -> LinkEnd:
@@ -101,9 +104,9 @@ class EventsLink:
                 return LinkEnd("revoked", token)
         except (OSError, TimeoutError, websockets.WebSocketException) as exc:
             logger.info("events connection failed: %s", type(exc).__name__)
-        except (sqlite3.Error, KeyError, TypeError, ValueError, RecursionError):
-            # Not confirmed, so the service sends the same items again.
-            logger.exception("app events could not be read or saved")
+        except _ANY_ERROR:
+            # What was not confirmed comes again.
+            logger.exception("app events could not be received; trying again")
         self._backoff.connection_down(connection, close_code)
         if close_code == _REPLACED_CLOSE_CODE:
             return _REPLACED_WAIT_SECONDS
@@ -127,7 +130,7 @@ class EventsLink:
                 continue
             through = _seq(frame["to"])
             new = await asyncio.to_thread(self._inbox.save, self._agent_id, incarnation, through,
-                                          _entries(frame, "items"), _entries(frame, "expired"))
+                                          _entries(frame, "items"), _entries(frame, "expired"), self._own_profile())
             await socket.send(json.dumps({"type": "event.ack", "to": through}))
             self._on_saved(new)
 
@@ -179,12 +182,15 @@ async def app_events_watcher(runner: GatewayRunner, *, take: TakeAppItems | None
         tasks.create_task(_HandOver(runner, take, arrived).run(), name="events-hand-over")
 
 
+_Login = tuple[Path | None, str]  # a profile's home and the token on its disk
+
+
 @dataclass
 class _Agent:
     """One agent that a served profile is signed in as, and what the service last said about it."""
 
-    homes: tuple[Path | None, ...]
-    saved: frozenset[str] = field(repr=False)  # the tokens on disk
+    homes: dict[str, Path | None] = field(default_factory=dict)  # by profile
+    saved: frozenset[str] = field(default=frozenset(), repr=False)  # the tokens on disk
     asked: frozenset[str] = field(default=frozenset(), repr=False)  # the tokens on disk when it was last asked
     refused: set[str] = field(default_factory=set, repr=False)  # the tokens it was revoked with
     times: int = 0  # event_ask.times when it was last asked
@@ -206,6 +212,7 @@ class _Links:
     def __init__(self, runner: GatewayRunner, on_saved: Callable[[int], None]):
         self._runner, self._on_saved = runner, on_saved
         self._agents: dict[str, _Agent] = {}
+        self._logins: dict[str, _Login] = {}  # by profile
         self._times = 0
         self._logins_at = 0.0
 
@@ -215,7 +222,7 @@ class _Links:
                 wait = _TICK_SECONDS
                 try:
                     await self.keep()
-                except Exception:
+                except _ANY_ERROR:
                     logger.exception("app event connections could not be checked; trying again later")
                     wait = _AFTER_ERROR_SECONDS
                 await asyncio.sleep(wait)
@@ -241,30 +248,34 @@ class _Links:
         self._runner._app_triggers_wanted = any(agent.has_triggers is not False for agent in self._agents.values())
 
     async def _read_logins(self) -> None:
-        """What is on disk, without network."""
-        homes: dict[str, list[Path | None]] = {}
-        tokens: dict[str, set[str]] = {}
+        """What is on disk, without network. A login that cannot be read now counts as unchanged."""
+        logins: dict[str, _Login] = {}
         for name, home in (await _served_homes(self._runner)).items():
             try:
                 async with _profile_scope(home):
                     token = await asyncio.to_thread(_saved_token)
-            except Exception:
+            except _ANY_ERROR:
                 logger.exception("the login of profile %s could not be read for app events", name)
-                continue
-            if token is not None and (agent_id := agent_id_of(token)) is not None:
-                homes.setdefault(agent_id, []).append(home)
-                tokens.setdefault(agent_id, set()).add(token)
-        for agent_id in self._agents.keys() - homes.keys():
+                token = self._logins[name][1] if name in self._logins else None
+            if token is not None:
+                logins[name] = home, token
+        self._logins = logins
+        agents: dict[str, dict[str, _Login]] = {}
+        for name, login in logins.items():
+            if (agent_id := agent_id_of(login[1])) is not None:
+                agents.setdefault(agent_id, {})[name] = login
+        for agent_id in self._agents.keys() - agents.keys():
             await self._close(agent_id)
             del self._agents[agent_id]
-        for agent_id, served in homes.items():
-            agent = self._agents.setdefault(agent_id, _Agent((), frozenset()))
-            agent.homes, agent.saved = tuple(served), frozenset(tokens[agent_id])
+        for agent_id, served in agents.items():
+            agent = self._agents.setdefault(agent_id, _Agent())
+            agent.homes = {name: home for name, (home, _token) in served.items()}
+            agent.saved = frozenset(token for _home, token in served.values())
 
     async def _login(self, agent_id: str) -> tuple[Path | None, str] | None:
         """The first usable login of the agent, refreshed when it is about to expire."""
         agent = self._agents[agent_id]
-        for home in agent.homes:
+        for home in agent.homes.values():
             async with _profile_scope(home):
                 token = await asyncio.to_thread(_live_token, agent_id, frozenset(agent.refused))
             if token is not None:
@@ -273,7 +284,11 @@ class _Links:
         return None
 
     async def token_of(self, agent_id: str) -> str | None:
-        login = await self._login(agent_id)
+        try:
+            login = await self._login(agent_id)
+        except _ANY_ERROR:
+            logger.exception("the login for app events could not be read; trying again")
+            return None
         return login[1] if login else None
 
     async def _ask(self, agent_id: str, times: int) -> None:
@@ -329,8 +344,11 @@ class _Links:
         # Another gateway of this machine may serve the same agent, and two connections replace each other for ever.
         held, _owner = await asyncio.to_thread(acquire_scoped_lock, _LOCK_SCOPE, agent_id)
         if held:
-            link = EventsLink(agent_id, connect_url(), inbox, lambda: self.token_of(agent_id), self._on_saved)
-            self._agents[agent_id].link = asyncio.create_task(link.run(), name="events-link")
+            agent = self._agents[agent_id]
+            # The gateway's own profile comes first. Read at each delivery, because that profile can sign out.
+            link = EventsLink(agent_id, connect_url(), inbox, lambda: self.token_of(agent_id),
+                              lambda: next(iter(agent.homes)), self._on_saved)
+            agent.link = asyncio.create_task(link.run(), name="events-link")
 
     async def _close(self, agent_id: str) -> None:
         from gateway.status_scoped_locks import release_scoped_lock
@@ -381,7 +399,7 @@ class _HandOver:
                 try:
                     if (path := inbox_path()).exists():
                         await self._start(await asyncio.to_thread(event_inbox, path))
-                except Exception:
+                except _ANY_ERROR:
                     logger.exception("app events could not be handed over; trying again later")
                     wait = _AFTER_ERROR_SECONDS
                 with contextlib.suppress(TimeoutError):
@@ -420,7 +438,7 @@ class _HandOver:
                     take = self._take or app_events.take_app_items
                     try:
                         taken = await asyncio.wait_for(take(self._runner, AppItems(profile, home, items)), _TAKE_SECONDS)
-                    except Exception:
+                    except _ANY_ERROR:
                         logger.exception("%d app items were not taken; trying again later", len(ids))
                         await asyncio.to_thread(inbox.failed, profile, ids)
                         continue
@@ -428,7 +446,7 @@ class _HandOver:
                     self._not_before[profile] = time.monotonic() + _NOT_NOW_SECONDS
                     return
                 await asyncio.to_thread(inbox.taken, profile, ids)
-        except Exception:
+        except _ANY_ERROR:
             logger.exception("app events could not be handed over; trying again later")
             self._not_before[profile] = time.monotonic() + _NOT_NOW_SECONDS
         finally:

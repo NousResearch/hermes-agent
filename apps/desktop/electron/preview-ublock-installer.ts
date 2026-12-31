@@ -299,10 +299,7 @@ interface ZipEntry {
   uncompressedSize: number
 }
 
-export function inspectZip(archive: Uint8Array): ZipEntry[] {
-  if (archive.length > PREVIEW_UBLOCK_MAX_ARCHIVE_BYTES) {
-    throw safeError('the archive is too large', 'integrity')
-  }
+function findZipDirectory(archive: Uint8Array): { entryCount: number; offset: number; size: number } {
   const minimumEnd = Math.max(0, archive.length - 22 - 65_535)
   let endOffset = -1
 
@@ -332,68 +329,92 @@ export function inspectZip(archive: Uint8Array): ZipEntry[] {
     throw safeError('the archive directory is truncated', 'integrity')
   }
 
+  return { entryCount, offset: directoryOffset, size: directorySize }
+}
+
+/** Rejects an entry this extractor must not write, then returns where its data starts. */
+function checkZipEntryData(archive: Uint8Array, offset: number, localOffset: number, compressedSize: number): void {
+  const flags = readU16(archive, offset + 8)
+  const compression = readU16(archive, offset + 10)
+  const unixMode = (readU32(archive, offset + 38) >>> 16) & 0xffff
+
+  if ((unixMode & 0xf000) === 0xa000) {
+    throw safeError('the archive contains a symlink', 'integrity')
+  }
+
+  if (flags & 1) {
+    throw safeError('the archive contains an encrypted entry', 'integrity')
+  }
+
+  if (compression !== 0 && compression !== 8) {
+    throw safeError('the archive uses unsupported compression', 'integrity')
+  }
+
+  if (readU32(archive, localOffset) !== 0x04034b50) {
+    throw safeError('the archive has an invalid local entry', 'integrity')
+  }
+  const localNameLength = readU16(archive, localOffset + 26)
+  const localExtraLength = readU16(archive, localOffset + 28)
+  const dataOffset = localOffset + 30 + localNameLength + localExtraLength
+
+  if (dataOffset > archive.length || compressedSize > archive.length - dataOffset) {
+    throw safeError('the archive entry is truncated', 'integrity')
+  }
+}
+
+function readZipEntry(archive: Uint8Array, offset: number, directoryEnd: number): ZipEntry & { nextOffset: number } {
+  if (readU32(archive, offset) !== 0x02014b50) {
+    throw safeError('the archive has an invalid directory entry', 'integrity')
+  }
+  const compressedSize = readU32(archive, offset + 20)
+  const uncompressedSize = readU32(archive, offset + 24)
+  const nameLength = readU16(archive, offset + 28)
+  const extraLength = readU16(archive, offset + 30)
+  const commentLength = readU16(archive, offset + 32)
+  const externalAttributes = readU32(archive, offset + 38)
+  const localOffset = readU32(archive, offset + 42)
+  const nameStart = offset + 46
+  const nextOffset = nameStart + nameLength + extraLength + commentLength
+
+  if (nextOffset > directoryEnd || nextOffset > archive.length) {
+    throw safeError('the archive is truncated', 'integrity')
+  }
+
+  if (compressedSize === 0xffffffff || uncompressedSize === 0xffffffff || localOffset === 0xffffffff) {
+    throw safeError('the archive uses unsupported ZIP64 features', 'integrity')
+  }
+
+  const rawName = decodeZipName(archive.slice(nameStart, nameStart + nameLength))
+  const name = checkedZipPath(rawName)
+  checkZipEntryData(archive, offset, localOffset, compressedSize)
+  const unixMode = (externalAttributes >>> 16) & 0xffff
+  const isDirectory = rawName.endsWith('/') || (externalAttributes & 0x10) !== 0 || (unixMode & 0xf000) === 0x4000
+
+  return { isDirectory, name, nextOffset, uncompressedSize }
+}
+
+export function inspectZip(archive: Uint8Array): ZipEntry[] {
+  if (archive.length > PREVIEW_UBLOCK_MAX_ARCHIVE_BYTES) {
+    throw safeError('the archive is too large', 'integrity')
+  }
+  const directory = findZipDirectory(archive)
   const entries: ZipEntry[] = []
   const names = new Set<string>()
-  let offset = directoryOffset
+  let offset = directory.offset
   let expandedBytes = 0
   let fileCount = 0
 
-  for (let index = 0; index < entryCount; index += 1) {
-    if (readU32(archive, offset) !== 0x02014b50) {
-      throw safeError('the archive has an invalid directory entry', 'integrity')
-    }
-    const flags = readU16(archive, offset + 8)
-    const compression = readU16(archive, offset + 10)
-    const compressedSize = readU32(archive, offset + 20)
-    const uncompressedSize = readU32(archive, offset + 24)
-    const nameLength = readU16(archive, offset + 28)
-    const extraLength = readU16(archive, offset + 30)
-    const commentLength = readU16(archive, offset + 32)
-    const externalAttributes = readU32(archive, offset + 38)
-    const localOffset = readU32(archive, offset + 42)
-    const nameStart = offset + 46
-    const nextOffset = nameStart + nameLength + extraLength + commentLength
-
-    if (nextOffset > directoryOffset + directorySize || nextOffset > archive.length) {
-      throw safeError('the archive is truncated', 'integrity')
-    }
-
-    if (compressedSize === 0xffffffff || uncompressedSize === 0xffffffff || localOffset === 0xffffffff) {
-      throw safeError('the archive uses unsupported ZIP64 features', 'integrity')
-    }
-
-    const rawName = decodeZipName(archive.slice(nameStart, nameStart + nameLength))
-    const name = checkedZipPath(rawName)
+  for (let index = 0; index < directory.entryCount; index += 1) {
+    const { isDirectory, name, nextOffset, uncompressedSize } = readZipEntry(
+      archive,
+      offset,
+      directory.offset + directory.size
+    )
 
     if (names.has(name)) {
       throw safeError('the archive contains duplicate paths', 'integrity')
     }
     names.add(name)
-    const unixMode = (externalAttributes >>> 16) & 0xffff
-
-    if ((unixMode & 0xf000) === 0xa000) {
-      throw safeError('the archive contains a symlink', 'integrity')
-    }
-
-    if (flags & 1) {
-      throw safeError('the archive contains an encrypted entry', 'integrity')
-    }
-
-    if (compression !== 0 && compression !== 8) {
-      throw safeError('the archive uses unsupported compression', 'integrity')
-    }
-
-    if (readU32(archive, localOffset) !== 0x04034b50) {
-      throw safeError('the archive has an invalid local entry', 'integrity')
-    }
-    const localNameLength = readU16(archive, localOffset + 26)
-    const localExtraLength = readU16(archive, localOffset + 28)
-    const dataOffset = localOffset + 30 + localNameLength + localExtraLength
-
-    if (dataOffset > archive.length || compressedSize > archive.length - dataOffset) {
-      throw safeError('the archive entry is truncated', 'integrity')
-    }
-    const isDirectory = rawName.endsWith('/') || (externalAttributes & 0x10) !== 0 || (unixMode & 0xf000) === 0x4000
 
     if (!isDirectory) {
       fileCount += 1
@@ -491,6 +512,73 @@ function safeManifestPath(value: unknown, fallback: string): string {
   return checkedZipPath(value.replace(/^\/+/, ''))
 }
 
+function checkRequiredFiles(root: string, required: Set<string>): void {
+  for (const relativePath of required) {
+    const absolutePath = path.join(root, relativePath)
+    ensureInside(root, absolutePath)
+    let stat: fs.Stats
+
+    try {
+      stat = fs.lstatSync(absolutePath)
+    } catch (error) {
+      const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : ''
+
+      if (code && code !== 'ENOENT') {
+        throw safeError(
+          `could not inspect the extension cache: ${error instanceof Error ? error.message : String(error)}`,
+          'storage'
+        )
+      }
+
+      throw safeError(`required extension file is missing: ${relativePath}`, 'compatibility')
+    }
+
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      throw safeError(`required extension file is not regular: ${relativePath}`, 'integrity')
+    }
+  }
+}
+
+function checkCompatibilityFiles(root: string, serviceWorker: string): void {
+  if (serviceWorker !== WRAPPER_FILENAME) {
+    throw safeError('the manifest does not use the Hermes compatibility wrapper', 'compatibility')
+  }
+
+  let wrapper: Buffer
+  let expectedWrapper: Buffer
+
+  try {
+    wrapper = fs.readFileSync(path.join(root, WRAPPER_FILENAME))
+    expectedWrapper = createCompatibilityWorker(fs.readFileSync(path.join(root, ORIGINAL_SERVICE_WORKER_FILENAME)))
+  } catch (error) {
+    throw safeError(
+      `could not read the compatibility worker: ${error instanceof Error ? error.message : String(error)}`,
+      'storage'
+    )
+  }
+
+  if (!wrapper.equals(expectedWrapper)) {
+    throw safeError('the Hermes compatibility wrapper is invalid', 'compatibility')
+  }
+
+  let extensionCompatSource: Buffer
+  let generatedExtensionCompat: Buffer
+
+  try {
+    extensionCompatSource = fs.readFileSync(path.join(root, PRESERVED_EXT_COMPAT_FILENAME))
+    generatedExtensionCompat = fs.readFileSync(path.join(root, EXT_COMPAT_FILENAME))
+  } catch (error) {
+    throw safeError(
+      `could not read the extension-page compatibility module: ${error instanceof Error ? error.message : String(error)}`,
+      'storage'
+    )
+  }
+
+  if (!generatedExtensionCompat.equals(createCompatibilityExtensionModule(extensionCompatSource))) {
+    throw safeError('the extension-page compatibility module is invalid', 'compatibility')
+  }
+}
+
 export function validateExtensionDirectory(root: string, tag: string, requireWrapper = true): string | null {
   if (!RELEASE_TAG_RE.test(tag)) {
     throw safeError('the release tag is invalid', 'compatibility')
@@ -528,69 +616,10 @@ export function validateExtensionDirectory(root: string, tag: string, requireWra
     required.add(PRESERVED_EXT_COMPAT_FILENAME)
   }
 
-  for (const relativePath of required) {
-    const absolutePath = path.join(root, relativePath)
-    ensureInside(root, absolutePath)
-    let stat: fs.Stats
-
-    try {
-      stat = fs.lstatSync(absolutePath)
-    } catch (error) {
-      const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : ''
-
-      if (code && code !== 'ENOENT') {
-        throw safeError(
-          `could not inspect the extension cache: ${error instanceof Error ? error.message : String(error)}`,
-          'storage'
-        )
-      }
-
-      throw safeError(`required extension file is missing: ${relativePath}`, 'compatibility')
-    }
-
-    if (!stat.isFile() || stat.isSymbolicLink()) {
-      throw safeError(`required extension file is not regular: ${relativePath}`, 'integrity')
-    }
-  }
-
-  if (requireWrapper && serviceWorker !== WRAPPER_FILENAME) {
-    throw safeError('the manifest does not use the Hermes compatibility wrapper', 'compatibility')
-  }
+  checkRequiredFiles(root, required)
 
   if (requireWrapper) {
-    let wrapper: Buffer
-    let expectedWrapper: Buffer
-
-    try {
-      wrapper = fs.readFileSync(path.join(root, WRAPPER_FILENAME))
-      expectedWrapper = createCompatibilityWorker(fs.readFileSync(path.join(root, ORIGINAL_SERVICE_WORKER_FILENAME)))
-    } catch (error) {
-      throw safeError(
-        `could not read the compatibility worker: ${error instanceof Error ? error.message : String(error)}`,
-        'storage'
-      )
-    }
-
-    if (!wrapper.equals(expectedWrapper)) {
-      throw safeError('the Hermes compatibility wrapper is invalid', 'compatibility')
-    }
-
-    let extensionCompatSource: Buffer
-    let generatedExtensionCompat: Buffer
-
-    try {
-      extensionCompatSource = fs.readFileSync(path.join(root, PRESERVED_EXT_COMPAT_FILENAME))
-      generatedExtensionCompat = fs.readFileSync(path.join(root, EXT_COMPAT_FILENAME))
-    } catch (error) {
-      throw safeError(
-        `could not read the extension-page compatibility module: ${error instanceof Error ? error.message : String(error)}`,
-        'storage'
-      )
-    }
-
-    if (!generatedExtensionCompat.equals(createCompatibilityExtensionModule(extensionCompatSource))) {
-      throw safeError('the extension-page compatibility module is invalid', 'compatibility')
-    }
+    checkCompatibilityFiles(root, serviceWorker)
   }
 
   return popup

@@ -5,7 +5,11 @@ import { Button } from '@/components/ui/button'
 import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import { Progress } from '@/components/ui/progress'
 import { useI18n } from '@/i18n'
-import { $previewUblock, loadPreviewUblock, setPreviewUblockEnabled } from '@/store/preview-ublock'
+import {
+  $previewUblock,
+  loadPreviewUblock,
+  setPreviewUblockEnabled
+} from '@/store/preview-ublock'
 
 import { ToggleRow } from './primitives'
 import { SETTING_IDS, settingElementId } from './settings-manifest'
@@ -57,6 +61,69 @@ function phaseLabel(
   return labels[phase] ?? phase
 }
 
+interface OperationStatusProps {
+  busy: boolean
+  onRetry: () => void
+  operation: ReturnType<typeof $previewUblock.get>['operation']
+  phase: string
+  transportFailure: boolean
+  version: null | string | undefined
+}
+
+function OperationStatus({
+  busy,
+  onRetry,
+  operation,
+  phase,
+  transportFailure,
+  version
+}: OperationStatusProps) {
+  const { t } = useI18n()
+  const copy = t.settings.config
+  const determinate = operation.totalBytes !== null && operation.totalBytes > 0
+
+  return (
+    <div
+      aria-live="polite"
+      className="mt-2 space-y-2 rounded-md border border-(--ui-border-subtle) bg-(--ui-bg-secondary) px-3 py-2 text-[length:var(--conversation-caption-font-size)]"
+      data-testid="preview-ublock-operation"
+    >
+      <div className="flex items-center gap-2 text-(--ui-text-secondary)">
+        {busy && <GlyphSpinner ariaLabel={phaseLabel(phase, copy.previewUblock)} className="size-3" />}
+        <span>
+          {phase === 'ready'
+            ? copy.previewUblock.enabled(version ?? 'uBlock Origin Lite')
+            : phaseLabel(phase, copy.previewUblock)}
+        </span>
+      </div>
+      {busy && phase === 'downloading' && (
+        <div className="space-y-1">
+          <Progress
+            aria-label={copy.previewUblock.downloadProgress}
+            indeterminate={!determinate}
+            value={determinate ? operation.receivedBytes / (operation.totalBytes ?? 1) : undefined}
+          />
+          <div className="text-(--ui-text-tertiary)">
+            {determinate && operation.totalBytes !== null
+              ? `${formatBytes(operation.receivedBytes)} / ${formatBytes(operation.totalBytes)}`
+              : copy.previewUblock.transferred(formatBytes(operation.receivedBytes))}
+          </div>
+        </div>
+      )}
+      {((operation.phase === 'failed' && operation.failure) || transportFailure) && (
+        <div className="flex items-center justify-between gap-3 text-destructive" role="alert">
+          <span>
+            {transportFailure ? copy.previewUblockFailure : operation.failure?.message || copy.previewUblockFailure}
+          </span>
+          <Button disabled={busy} onClick={onRetry} size="sm" type="button" variant="outline">
+            {copy.previewUblock.retry}
+          </Button>
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function PreviewUblockSetting() {
   const { t } = useI18n()
   const copy = t.settings.config
@@ -69,49 +136,6 @@ export function PreviewUblockSetting() {
   // restore the retry affordance instead of leaving the toggle stranded.
   const busy = !transportFailure && (pending || BUSY_PHASES.has(operation.phase))
   const visiblePhase = pending && operation.phase === 'idle' ? 'checking-cache' : operation.phase
-  const determinate = operation.totalBytes !== null && operation.totalBytes > 0
-
-  const status =
-    busy || operation.phase === 'failed' || operation.phase === 'ready' || transportFailure ? (
-      <div
-        aria-live="polite"
-        className="mt-2 space-y-2 rounded-md border border-(--ui-border-subtle) bg-(--ui-bg-secondary) px-3 py-2 text-[length:var(--conversation-caption-font-size)]"
-        data-testid="preview-ublock-operation"
-      >
-        <div className="flex items-center gap-2 text-(--ui-text-secondary)">
-          {busy && <GlyphSpinner ariaLabel={phaseLabel(visiblePhase, copy.previewUblock)} className="size-3" />}
-          <span>
-            {visiblePhase === 'ready'
-              ? copy.previewUblock.enabled(previewUblock.version ?? 'uBlock Origin Lite')
-              : phaseLabel(visiblePhase, copy.previewUblock)}
-          </span>
-        </div>
-        {busy && visiblePhase === 'downloading' && (
-          <div className="space-y-1">
-            <Progress
-              aria-label={copy.previewUblock.downloadProgress}
-              indeterminate={!determinate}
-              value={determinate ? operation.receivedBytes / (operation.totalBytes ?? 1) : undefined}
-            />
-            <div className="text-(--ui-text-tertiary)">
-              {determinate && operation.totalBytes !== null
-                ? `${formatBytes(operation.receivedBytes)} / ${formatBytes(operation.totalBytes)}`
-                : copy.previewUblock.transferred(formatBytes(operation.receivedBytes))}
-            </div>
-          </div>
-        )}
-        {((operation.phase === 'failed' && operation.failure) || transportFailure) && (
-          <div className="flex items-center justify-between gap-3 text-destructive" role="alert">
-            <span>
-              {transportFailure ? copy.previewUblockFailure : operation.failure?.message || copy.previewUblockFailure}
-            </span>
-            <Button disabled={busy} onClick={() => void handleChange(true)} size="sm" type="button" variant="outline">
-              {copy.previewUblock.retry}
-            </Button>
-          </div>
-        )}
-      </div>
-    ) : undefined
 
   useEffect(() => {
     void loadPreviewUblock()
@@ -136,7 +160,18 @@ export function PreviewUblockSetting() {
 
   return (
     <ToggleRow
-      below={status}
+      below={
+        busy || transportFailure || operation.phase === 'failed' || operation.phase === 'ready' ? (
+          <OperationStatus
+            busy={busy}
+            onRetry={() => void handleChange(true)}
+            operation={operation}
+            phase={visiblePhase}
+            transportFailure={transportFailure}
+            version={previewUblock.version}
+          />
+        ) : undefined
+      }
       checked={previewUblock.enabled}
       description={copy.previewUblockDescription}
       disabled={busy}

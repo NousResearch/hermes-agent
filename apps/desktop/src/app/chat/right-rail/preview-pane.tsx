@@ -49,7 +49,6 @@ import {
   setPreviewRenderMode
 } from '@/store/preview'
 import { currentSessionId, previewTabComposerTarget } from '@/store/preview-ownership'
-import { $previewUblock, $previewUblockBlockedRequestCounts, loadPreviewUblock } from '@/store/preview-ublock'
 import { $selectedStoredSessionId, knownSessionProfile, ownerLookupSessionRows } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
 import { canOpenBrowserWindow, isBrowserWindow } from '@/store/windows'
@@ -99,6 +98,7 @@ import { useKeptTabLocation } from './preview-tab-location'
 import { readPreviewView } from './preview-view'
 import { visitRecorder, watchVisitedPages } from './preview-visits'
 import { RealProfileConsentDialog } from './real-profile-consent-dialog'
+import { usePreviewUblock } from './use-preview-ublock'
 
 type PreviewWebview = HTMLElement &
   PreviewNavigationSurface & {
@@ -550,8 +550,6 @@ export function PreviewPane({
   const webviewRef = useRef<PreviewWebview | null>(null)
   usePreviewGuestTabs(webviewRef, tabId)
   const previewServerRestart = useStore($previewServerRestart)
-  const previewUblock = useStore($previewUblock)
-  const previewUblockBlockedRequestCounts = useStore($previewUblockBlockedRequestCounts)
   const consoleOpen = useStore(consoleState.$open)
   const selectedStoredSessionId = useStore($selectedStoredSessionId)
   const [currentUrl, setCurrentUrl] = useState(target.url)
@@ -584,7 +582,6 @@ export function PreviewPane({
   const annotateLoopRef = useRef<AbortController | null>(null)
   const annotateConversationRef = useRef(selectedStoredSessionId)
   annotateRef.current = annotate
-  const [guestWebContentsId, setGuestWebContentsId] = useState<number | null>(null)
 
   const renderMode = target.renderMode
 
@@ -596,11 +593,13 @@ export function PreviewPane({
   const isRemoteHtmlTarget =
     target.kind === 'file' && target.previewKind === 'html' && Boolean(target.dataUrl || target.transient)
 
-  useEffect(() => {
-    if (isWebPreview) {
-      void loadPreviewUblock()
-    }
-  }, [isWebPreview])
+  const { setGuestWebContentsId, toolbarProps: ublockToolbarProps } = usePreviewUblock({
+    failedToLoad: copy.failedToLoad,
+    isWebPreview,
+    setLoadError,
+    setLoading,
+    webviewRef
+  })
 
   // Transient remote files have no inline data URL. The warning offers
   // Preview explicitly; selecting it must never navigate a native webview.
@@ -983,38 +982,6 @@ export function PreviewPane({
 
     showRealPage()
   }, [showRealPage])
-
-  const openUblockDashboard = useCallback(() => {
-    const dashboardUrl = previewUblock.dashboardUrl
-
-    if (!dashboardUrl || !webviewRef.current?.loadURL) {
-      return
-    }
-
-    setLoadError(null)
-    setLoading(true)
-    void webviewRef.current.loadURL(dashboardUrl).catch((error: unknown) => {
-      setLoading(false)
-      setLoadError({
-        description: error instanceof Error ? error.message : copy.failedToLoad,
-        url: dashboardUrl
-      })
-    })
-  }, [copy.failedToLoad, previewUblock.dashboardUrl])
-
-  const openUblockPopup = useCallback(async () => {
-    const openPopup = window.hermesDesktop?.previewUblock?.openPopup
-
-    if (!openPopup || guestWebContentsId === null) {
-      throw new Error('Preview uBlock popup is unavailable')
-    }
-
-    const result = await openPopup(guestWebContentsId)
-
-    if (!result?.ok) {
-      throw new Error('Preview uBlock popup could not be opened')
-    }
-  }, [guestWebContentsId])
 
   const onPaneKeyDown = useCallback((event: React.KeyboardEvent<HTMLElement>) => backOnEscape(event, goBack), [goBack])
 
@@ -1519,7 +1486,7 @@ export function PreviewPane({
       webview.remove()
       setAnnotate(session => (session.mode ? { ...endAnnotateMode(session), stack: emptyAnnotateStack() } : session))
     }
-  }, [appendConsoleEntry, consoleState, isRemoteHtml, isWebPreview, noteGuestReady, noteOffscreen, tabId, target.kind, watchLeave])
+  }, [appendConsoleEntry, consoleState, isRemoteHtml, isWebPreview, noteGuestReady, noteOffscreen, setGuestWebContentsId, tabId, target.kind, watchLeave])
 
   // Steers the LIVE guest when the session opens a new URL (#120265): loadURL
   // keeps the webview instance (JS state, cookies, form data, scroll, refs,
@@ -1611,9 +1578,7 @@ export function PreviewPane({
           <PreviewBrowserToolbar
             {...pagePrompts.bar}
             annotateMode={annotate.mode}
-            blockedRequestCount={
-              guestWebContentsId === null ? 0 : (previewUblockBlockedRequestCounts[guestWebContentsId] ?? 0)
-            }
+            {...ublockToolbarProps}
             canGoBack={history.back}
             canGoForward={history.forward}
             commentCount={annotate.stack.pins.length}
@@ -1627,16 +1592,6 @@ export function PreviewPane({
             onForward={asUser(tabId, goForward)}
             onNavigate={navigateTo}
             onOpenExternal={externalOpenerFor(currentUrl)}
-            onOpenUblockDashboard={
-              previewUblock.available && previewUblock.rulesetsReady && previewUblock.dashboardUrl
-                ? openUblockDashboard
-                : undefined
-            }
-            onOpenUblockPopup={
-              previewUblock.available && previewUblock.rulesetsReady && previewUblock.popupUrl
-                ? openUblockPopup
-                : undefined
-            }
             onPopIn={isBrowserWindow() ? () => window.close() : undefined}
             onPopOut={
               target.kind !== 'url' || isBrowserWindow() || !tabId || !canOpenBrowserWindow()

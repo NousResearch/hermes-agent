@@ -44,6 +44,55 @@ export interface PreviewUblockSmokeDependencies {
   previewSession: unknown
 }
 
+interface SmokeServer {
+  close(): Promise<void>
+  probeRequests(): number
+  url(path: string): string
+}
+
+const BLOCKED_PAGE =
+  '<!doctype html><img src="http://000491b06a.com/blocked.png"><img src="http://127.0.0.1:9/unreachable.png">'
+
+const PAGES: Record<string, string> = {
+  '/blocked': BLOCKED_PAGE,
+  '/runtime-probe-document': '<!doctype html><img src="/runtime-probe.png">'
+}
+
+const pause = (milliseconds: number): Promise<void> => new Promise(resolve => setTimeout(resolve, milliseconds))
+
+async function startSmokeServer(): Promise<SmokeServer> {
+  let probeRequests = 0
+
+  const server = http.createServer((request, response) => {
+    response.setHeader('content-type', 'text/html; charset=utf-8')
+
+    if (request.url === '/runtime-probe.png') {
+      probeRequests += 1
+      response.end('this request should have been blocked')
+
+      return
+    }
+
+    response.end(PAGES[request.url ?? ''] ?? '<!doctype html><p>clear</p>')
+  })
+
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => resolve())
+  })
+  const address = server.address()
+
+  if (!address || typeof address === 'string') {
+    throw new Error('uBlock Origin Lite owner-window server did not bind')
+  }
+
+  return {
+    close: () => new Promise<void>(resolve => server.close(() => resolve())),
+    probeRequests: () => probeRequests,
+    url: pathname => `http://127.0.0.1:${address.port}${pathname}`
+  }
+}
+
 function writeRequestBlockerFixture(runtimeProbeUrl: string): string {
   const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-preview-ublock-request-blocker-'))
 
@@ -68,150 +117,214 @@ function writeRequestBlockerFixture(runtimeProbeUrl: string): string {
   return fixture
 }
 
+/**
+ * The webviews' first navigation is the blocked page itself: nothing is registered by hand, so this
+ * passes only if main.ts filters and counts from the first request, in a named profile too.
+ */
+async function checkFirstNavigation(
+  runtime: PreviewUblockRuntime,
+  ownerWindow: PreviewUblockOwnerWindow,
+  getGuest: PreviewUblockSmokeDependencies['getGuest'],
+  blockedDocument: string
+): Promise<PreviewUblockVerificationGuest> {
+  const hostDocument = `data:text/html,${encodeURIComponent(
+    ['persist:hermes-preview', 'persist:hermes-preview-smoke']
+      .map(
+        (partition, index) =>
+          `<webview id="preview-guest-${index}" partition="${partition}" src="${blockedDocument}" style="width:1px;height:1px"></webview>`
+      )
+      .join('')
+  )}`
+
+  await ownerWindow.loadURL(hostDocument)
+
+  const filteredGuest = async (index: number): Promise<PreviewUblockVerificationGuest> => {
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const guestId = await ownerWindow.webContents.executeJavaScript(
+        `(() => { try { return document.querySelector('#preview-guest-${index}').getWebContentsId() } catch { return null } })()`
+      )
+
+      const found = typeof guestId === 'number' ? getGuest(guestId) : null
+
+      // Also wait for the load to end: navigating over it would abort it.
+      if (found && !found.isDestroyed() && !found.isLoading() && runtime.getBlockedRequestCount(found.id) > 0) {
+        return found
+      }
+
+      await pause(50)
+    }
+
+    throw new Error(`Preview guest ${index}'s first navigation was not filtered and counted`)
+  }
+
+  // Index 0 is the default profile's session, index 1 a named profile's.
+  const guest = await filteredGuest(0)
+  const profileGuest = await filteredGuest(1)
+
+  if (profileGuest.session === guest.session) {
+    throw new Error('the named profile shares the default Preview session')
+  }
+
+  return guest
+}
+
+/** Lists changed on the dashboard must reach the request blocker, which reads them from there. */
+async function checkListChanges(
+  runtime: PreviewUblockRuntime,
+  guest: PreviewUblockVerificationGuest,
+  dashboardUrl: string,
+  blockedDocument: string
+): Promise<void> {
+  const applyLists = async (lists: unknown): Promise<unknown> => {
+    await guest.loadURL(dashboardUrl)
+    const before = await guest.executeJavaScript(`chrome.runtime.sendMessage({ what: 'getEnabledRulesets' })`)
+    await guest.executeJavaScript(
+      `chrome.runtime.sendMessage({ what: 'applyRulesets', enabledRulesets: ${JSON.stringify(lists)} })`
+    )
+    await pause(1500)
+
+    return before
+  }
+
+  const cancelledByBlockedPage = async (): Promise<number> => {
+    const before = runtime.getRequestBlockerBlockedRequestCount()
+    await guest.loadURL(blockedDocument)
+    await pause(250)
+
+    return runtime.getRequestBlockerBlockedRequestCount() - before
+  }
+
+  const selectedLists = await applyLists([])
+
+  if ((await cancelledByBlockedPage()) !== 0) {
+    throw new Error('a turned-off filter list is still applied by the request blocker')
+  }
+
+  await applyLists(selectedLists)
+
+  if ((await cancelledByBlockedPage()) === 0) {
+    throw new Error('a turned-on filter list is not applied by the request blocker')
+  }
+}
+
+async function checkRequestCancellation(
+  runtime: PreviewUblockRuntime,
+  guest: PreviewUblockVerificationGuest,
+  server: SmokeServer,
+  fixture: string
+): Promise<void> {
+  if (!runtime.loadRules(fixture)) {
+    throw new Error('the Preview request blocker could not load its local verification rule')
+  }
+
+  await guest.loadURL(server.url('/runtime-probe-document'))
+  await pause(250)
+
+  if (
+    server.probeRequests() !== 0 ||
+    runtime.getRequestBlockerBlockedRequestCount() === 0 ||
+    runtime.getBlockedRequestCount(guest.id) === 0
+  ) {
+    throw new Error('the Preview request blocker did not cancel and count a webview request')
+  }
+}
+
+async function checkPermissionShim(popup: PreviewUblockOwnerPopupWindow): Promise<void> {
+  // Probe the object uBOL itself reads: newer Chromium has a `browser` namespace of its own.
+  const probe = (await popup.webContents.executeJavaScript(
+    `(async () => {
+      const api = self.browser || self.chrome
+      const request = api.permissions?.request
+      if (typeof request !== 'function') {
+        return { available: false, coveredOrigin: false, unsupportedPermissionRejected: false }
+      }
+      const coveredOrigin = await request({ origins: ['<all_urls>'] })
+      let unsupportedPermissionRejected = false
+      try {
+        await request({ origins: ['<all_urls>'], permissions: ['tabs'] })
+      } catch {
+        unsupportedPermissionRejected = true
+      }
+      return { available: true, coveredOrigin, unsupportedPermissionRejected }
+    })()`
+  )) as { available?: unknown; coveredOrigin?: unknown; unsupportedPermissionRejected?: unknown } | null
+
+  if (!probe?.available || probe.coveredOrigin !== true || !probe.unsupportedPermissionRejected) {
+    throw new Error(`uBlock Origin Lite popup permission compatibility is incomplete: ${JSON.stringify(probe)}`)
+  }
+}
+
+async function checkExtensionPages(popup: PreviewUblockOwnerPopupWindow, state: PreviewUblockState): Promise<void> {
+  if ((await popup.webContents.executeJavaScript('chrome.runtime.id')) !== state.extensionId) {
+    throw new Error('uBlock Origin Lite popup could not access the extension runtime')
+  }
+
+  await checkPermissionShim(popup)
+
+  const completeLevel = await popup.webContents.executeJavaScript(
+    `(async () => chrome.runtime.sendMessage({ what: 'setDefaultFilteringMode', level: 3 }))()`
+  )
+
+  if (completeLevel !== 3) {
+    throw new Error('uBlock Origin Lite could not persist complete default filtering mode')
+  }
+
+  await popup.loadURL(state.popupUrl!)
+
+  const persistedLevel = await popup.webContents.executeJavaScript(
+    `(async () => chrome.runtime.sendMessage({ what: 'getDefaultFilteringMode' }))()`
+  )
+
+  if (persistedLevel !== 3) {
+    throw new Error('uBlock Origin Lite default filtering mode did not persist after popup reload')
+  }
+
+  await popup.loadURL(state.dashboardUrl!)
+
+  const matchResult = await popup.webContents.executeJavaScript(
+    `(async () => chrome.declarativeNetRequest.testMatchOutcome({
+      url: 'http://000491b06a.com/blocked.png',
+      initiator: 'http://localhost/',
+      method: 'get',
+      type: 'image'
+    }))()`
+  )
+
+  const matchedRules = (matchResult as { matchedRules?: unknown[] })?.matchedRules
+
+  if (!Array.isArray(matchedRules) || matchedRules.length === 0) {
+    throw new Error('the known blocked URL did not match a uBlock ruleset')
+  }
+}
+
 export async function runPreviewUblockSmoke(
   runtime: PreviewUblockRuntime,
   { createOwnerWindow, findPopupWindow, getGuest, previewSession }: PreviewUblockSmokeDependencies
 ): Promise<void> {
-  let ublockState: PreviewUblockState | null = null
   let ownerWindow: PreviewUblockOwnerWindow | null = null
-  let ownerServer: http.Server | null = null
-  let requestBlockerFixture: string | null = null
-  let runtimeProbeRequests = 0
-  let previewGuestId: number | null = null
+  let server: SmokeServer | null = null
+  let fixture: string | null = null
   let popupWindow: PreviewUblockOwnerPopupWindow | null = null
   let cleanupError: Error | null = null
 
   try {
-    ublockState = await runtime.setEnabled(true)
+    const state = await runtime.setEnabled(true)
 
-    if (!ublockState.available || !ublockState.rulesetsReady || !ublockState.dashboardUrl || !ublockState.popupUrl) {
-      const reason = ublockState.operation.failure?.message ?? 'no reason reported'
+    if (!state.available || !state.rulesetsReady || !state.dashboardUrl || !state.popupUrl) {
+      const reason = state.operation.failure?.message ?? 'no reason reported'
       throw new Error(`uBlock Origin Lite did not become available: ${reason}`)
     }
 
     ownerWindow = createOwnerWindow()
-    ownerServer = http.createServer((request, response) => {
-      response.setHeader('content-type', 'text/html; charset=utf-8')
+    server = await startSmokeServer()
 
-      if (request.url === '/runtime-probe.png') {
-        runtimeProbeRequests += 1
-        response.end('this request should have been blocked')
+    const blockedDocument = server.url('/blocked')
+    const guest = await checkFirstNavigation(runtime, ownerWindow, getGuest, blockedDocument)
 
-        return
-      }
-
-      response.end(
-        request.url === '/blocked'
-          ? '<!doctype html><img src="http://000491b06a.com/blocked.png"><img src="http://127.0.0.1:9/unreachable.png">'
-          : request.url === '/runtime-probe-document'
-            ? '<!doctype html><img src="/runtime-probe.png">'
-            : '<!doctype html><p>clear</p>'
-      )
-    })
-    await new Promise<void>((resolve, reject) => {
-      ownerServer!.once('error', reject)
-      ownerServer!.listen(0, '127.0.0.1', () => resolve())
-    })
-    const ownerServerAddress = ownerServer.address()
-
-    if (!ownerServerAddress || typeof ownerServerAddress === 'string') {
-      throw new Error('uBlock Origin Lite owner-window server did not bind')
-    }
-
-    const blockedDocument = `http://127.0.0.1:${ownerServerAddress.port}/blocked`
-    const clearDocument = `http://127.0.0.1:${ownerServerAddress.port}/clear`
-    const runtimeProbeDocument = `http://127.0.0.1:${ownerServerAddress.port}/runtime-probe-document`
-    const runtimeProbeUrl = `http://127.0.0.1:${ownerServerAddress.port}/runtime-probe.png`
-    // The webview's first navigation is the blocked page itself: nothing is registered by hand, so
-    // this passes only if main.ts filters and counts from the first request.
-    const hostDocument = `data:text/html,${encodeURIComponent(
-      ['persist:hermes-preview', 'persist:hermes-preview-smoke']
-        .map(
-          (partition, index) =>
-            `<webview id="preview-guest-${index}" partition="${partition}" src="${blockedDocument}" style="width:1px;height:1px"></webview>`
-        )
-        .join('')
-    )}`
-    await ownerWindow.loadURL(hostDocument)
-
-    // Index 0 is the default profile's session, index 1 a named profile's.
-    const filteredGuest = async (index: number): Promise<PreviewUblockVerificationGuest> => {
-      for (let attempt = 0; attempt < 100; attempt += 1) {
-        const guestId = await ownerWindow!.webContents.executeJavaScript(
-          `(() => { try { return document.querySelector('#preview-guest-${index}').getWebContentsId() } catch { return null } })()`
-        )
-        const found = typeof guestId === 'number' ? getGuest(guestId) : null
-
-        // Also wait for the load to end: navigating over it would abort it.
-        if (found && !found.isDestroyed() && !found.isLoading() && runtime.getBlockedRequestCount(found.id) > 0) {
-          return found
-        }
-
-        await new Promise(resolve => setTimeout(resolve, 50))
-      }
-
-      throw new Error(`Preview guest ${index}'s first navigation was not filtered and counted`)
-    }
-
-    const guest = await filteredGuest(0)
-    const profileGuest = await filteredGuest(1)
-
-    if (profileGuest.session === guest.session) {
-      throw new Error('the named profile shares the default Preview session')
-    }
-
-    previewGuestId = guest.id
-
-    // Lists changed on the dashboard must reach the request blocker, which reads them from there.
-    const applyLists = async (lists: unknown): Promise<unknown> => {
-      await guest.loadURL(ublockState!.dashboardUrl!)
-      const before = await guest.executeJavaScript(`chrome.runtime.sendMessage({ what: 'getEnabledRulesets' })`)
-      await guest.executeJavaScript(
-        `chrome.runtime.sendMessage({ what: 'applyRulesets', enabledRulesets: ${JSON.stringify(lists)} })`
-      )
-      await new Promise(resolve => setTimeout(resolve, 1500))
-
-      return before
-    }
-
-    const cancelledByBlockedPage = async (): Promise<number> => {
-      const before = runtime.getRequestBlockerBlockedRequestCount()
-      await guest.loadURL(blockedDocument)
-      await new Promise(resolve => setTimeout(resolve, 250))
-
-      return runtime.getRequestBlockerBlockedRequestCount() - before
-    }
-
-    const selectedLists = await applyLists([])
-
-    if ((await cancelledByBlockedPage()) !== 0) {
-      throw new Error('a turned-off filter list is still applied by the request blocker')
-    }
-
-    await applyLists(selectedLists)
-
-    if ((await cancelledByBlockedPage()) === 0) {
-      throw new Error('a turned-on filter list is not applied by the request blocker')
-    }
-
-    await guest.loadURL(clearDocument)
-
-    requestBlockerFixture = writeRequestBlockerFixture(runtimeProbeUrl)
-
-    if (!runtime.loadRules(requestBlockerFixture)) {
-      throw new Error('the Preview request blocker could not load its local verification rule')
-    }
-
-    await guest.loadURL(runtimeProbeDocument)
-    await new Promise(resolve => setTimeout(resolve, 250))
-
-    if (
-      runtimeProbeRequests !== 0 ||
-      runtime.getRequestBlockerBlockedRequestCount() === 0 ||
-      runtime.getBlockedRequestCount(guest.id) === 0
-    ) {
-      throw new Error('the Preview request blocker did not cancel and count a webview request')
-    }
+    await checkListChanges(runtime, guest, state.dashboardUrl, blockedDocument)
+    await guest.loadURL(server.url('/clear'))
+    fixture = writeRequestBlockerFixture(server.url('/runtime-probe.png'))
+    await checkRequestCancellation(runtime, guest, server, fixture)
 
     // The popup closes itself on blur, so nothing may touch the webviews from here on.
     await runtime.openPopup(ownerWindow)
@@ -221,79 +334,14 @@ export async function runPreviewUblockSmoke(
       throw new Error('uBlock Origin Lite popup window was not created in the Preview session')
     }
 
-    const popupExtensionId = await popupWindow.webContents.executeJavaScript('chrome.runtime.id')
-
-    if (popupExtensionId !== ublockState.extensionId) {
-      throw new Error('uBlock Origin Lite popup could not access the extension runtime')
-    }
-
-    // Probe the object uBOL itself reads: newer Chromium has a `browser` namespace of its own.
-    const permissionProbe = await popupWindow.webContents.executeJavaScript(
-      `(async () => {
-        const api = self.browser || self.chrome
-        const request = api.permissions?.request
-        if (typeof request !== 'function') {
-          return { available: false, coveredOrigin: false, unsupportedPermissionRejected: false }
-        }
-        const coveredOrigin = await request({ origins: ['<all_urls>'] })
-        let unsupportedPermissionRejected = false
-        try {
-          await request({ origins: ['<all_urls>'], permissions: ['tabs'] })
-        } catch {
-          unsupportedPermissionRejected = true
-        }
-        return { available: true, coveredOrigin, unsupportedPermissionRejected }
-      })()`
-    )
-
-    if (
-      !(permissionProbe as { available?: unknown })?.available ||
-      (permissionProbe as { coveredOrigin?: unknown }).coveredOrigin !== true ||
-      !(permissionProbe as { unsupportedPermissionRejected?: unknown })?.unsupportedPermissionRejected
-    ) {
-      throw new Error(
-        `uBlock Origin Lite popup permission compatibility is incomplete: ${JSON.stringify(permissionProbe)}`
-      )
-    }
-
-    const completeLevel = await popupWindow.webContents.executeJavaScript(
-      `(async () => chrome.runtime.sendMessage({ what: 'setDefaultFilteringMode', level: 3 }))()`
-    )
-
-    if (completeLevel !== 3) {
-      throw new Error('uBlock Origin Lite could not persist complete default filtering mode')
-    }
-
-    await popupWindow.loadURL(ublockState.popupUrl)
-    const persistedLevel = await popupWindow.webContents.executeJavaScript(
-      `(async () => chrome.runtime.sendMessage({ what: 'getDefaultFilteringMode' }))()`
-    )
-
-    if (persistedLevel !== 3) {
-      throw new Error('uBlock Origin Lite default filtering mode did not persist after popup reload')
-    }
-
-    await popupWindow.loadURL(ublockState.dashboardUrl)
-    const matchResult = await popupWindow.webContents.executeJavaScript(
-      `(async () => chrome.declarativeNetRequest.testMatchOutcome({
-        url: 'http://000491b06a.com/blocked.png',
-        initiator: 'http://localhost/',
-        method: 'get',
-        type: 'image'
-      }))()`
-    )
-    const matchedRules = (matchResult as { matchedRules?: unknown[] })?.matchedRules
-
-    if (!Array.isArray(matchedRules) || matchedRules.length === 0) {
-      throw new Error('the known blocked URL did not match a uBlock ruleset')
-    }
+    await checkExtensionPages(popupWindow, state)
   } finally {
-    if (ownerServer) {
-      await new Promise<void>(resolve => ownerServer!.close(() => resolve()))
+    await server?.close()
+
+    if (fixture) {
+      fs.rmSync(fixture, { force: true, recursive: true })
     }
-    if (requestBlockerFixture) {
-      fs.rmSync(requestBlockerFixture, { force: true, recursive: true })
-    }
+
     if (ownerWindow && !ownerWindow.isDestroyed()) {
       ownerWindow.destroy()
     }
@@ -302,6 +350,7 @@ export async function runPreviewUblockSmoke(
       popupWindow && !popupWindow.isDestroyed()
         ? new Promise<void>(resolve => popupWindow!.once('closed', () => resolve()))
         : Promise.resolve()
+
     await runtime.setEnabled(false).catch(() => undefined)
     await runtime.dispose()
     await popupClosed

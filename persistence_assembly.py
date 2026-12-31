@@ -661,7 +661,7 @@ def live_stores() -> Iterator[list[Persistence]]:
 def close_stores_under(directory: str | Path) -> int:
     """Force-close every store this process holds under ``directory`` (profile delete); returns how many closed. A
     backend that held one acquires it again on its next touch. Under a scope resolver ``directory`` must be the
-    current activity's own home, and only its store closes."""
+    current activity's own home, and only its store closes; a store file that became a link is refused, nothing closed."""
     _resolution.require_local_activity("close the stores under a folder")
     from persistence.sqlite import _registry
 
@@ -669,7 +669,8 @@ def close_stores_under(directory: str | Path) -> int:
     if current is not None:
         if canonical_home_key(Path(directory)) != current.store_key:
             raise StoreScopeRefused("this folder is not the current activity's home")
-        return _registry.close_all_under(_state_db(current))
+        _resolution.require(current)
+        return _registry.close_path(_state_db(current))  # by its key: a link planted since the check is not followed
     return _registry.close_all_under(directory)
 
 

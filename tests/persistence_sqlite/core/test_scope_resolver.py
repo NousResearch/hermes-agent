@@ -674,6 +674,55 @@ def test_an_activity_closes_only_its_own_store_by_folder(two_homes):
     two.close()
 
 
+def test_closing_an_own_store_that_became_a_link_closes_nothing(two_homes):
+    alpha, beta = two_homes
+    with activity(alpha):
+        one = assembly.open_persistence(alpha, eager=True)
+    with activity(beta):
+        two = assembly.open_persistence(beta, eager=True)
+        assert two.state_meta.get("owner") == "beta"
+    (held,) = (holder for holder in _registry.live_shared_session_dbs() if holder.db_path == beta.profile_dir / "state.db")
+    own = alpha.profile_dir / "state.db"
+    own.rename(own.with_name("kept.db"))
+    own.symlink_to(beta.profile_dir / "state.db")
+    with activity(alpha), suppress(StoreScopeRefused):
+        assembly.close_stores_under(alpha.profile_dir)
+    assert held._conn is not None, "closing under alpha closed beta's store"
+    assert _registry.stats()["live_generations"] == 2
+    with activity(alpha), pytest.raises(StoreScopeRefused, match="link"):
+        assembly.close_stores_under(alpha.profile_dir)
+    with activity(beta):
+        assert two.state_meta.get("owner") == "beta"
+    own.unlink()
+    own.with_name("kept.db").rename(own)
+    with activity(alpha):  # the same call closes alpha's store, and only it, once the link is gone
+        assert assembly.close_stores_under(alpha.profile_dir) == 1
+    assert held._conn is not None and _registry.live_shared_session_dbs() == [held]
+    one.close()
+    two.close()
+
+
+@pytest.mark.parametrize("alpha_open", [False, True], ids=["nothing held", "own store held"])
+def test_a_link_planted_after_the_check_leads_the_close_nowhere(two_homes, monkeypatch, alpha_open):
+    alpha, beta = two_homes
+    if alpha_open:
+        with activity(alpha):
+            assembly.open_persistence(alpha, eager=True)
+    with activity(beta):
+        assembly.open_persistence(beta, eager=True)
+    (held,) = (holder for holder in _registry.live_shared_session_dbs() if holder.db_path == beta.profile_dir / "state.db")
+    checked = assembly._ScopeResolution.require
+
+    def then_planted(self, scope):
+        checked(self, scope)
+        _point_at(alpha.profile_dir / "state.db", beta.profile_dir / "state.db")
+
+    monkeypatch.setattr(assembly._ScopeResolution, "require", then_planted)
+    with activity(alpha):
+        assert assembly.close_stores_under(alpha.profile_dir) == int(alpha_open)
+    assert held._conn is not None and _registry.live_shared_session_dbs() == [held]
+
+
 def test_the_root_homes_activity_leaves_the_profiles_inside_it_open(two_homes):
     alpha, _beta = two_homes
     root = ProfileScope(profile_dir=alpha.profile_dir.parent.parent, name="default")
@@ -757,6 +806,14 @@ def test_only_the_acquired_lock_can_be_released(two_homes):
 
 
 # -- local parity --------------------------------------------------------------------------------
+
+
+def test_without_a_resolver_closing_under_a_folder_closes_every_store_inside_it(resolution):
+    homes = [profile_home("alpha"), profile_home("beta")]
+    stores = [assembly.open_persistence(assembly.profile_scope(home=home), eager=True) for home in homes]
+    assert assembly.close_stores_under(homes[0].parent) == 2
+    for store in stores:
+        store.close()
 
 
 def test_without_a_resolver_file_doors_follow_links_and_admin_verbs_take_paths(resolution, tmp_path):

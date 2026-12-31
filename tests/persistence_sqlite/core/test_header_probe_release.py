@@ -89,6 +89,22 @@ def test_probe_left_by_an_earlier_close_is_released(tmp_path):
 
 
 @pytest.mark.platforms("posix")
+def test_closing_one_path_releases_its_probe_and_follows_no_link(tmp_path):
+    _home_a, own = _home(tmp_path, "own")
+    _home_b, other = _home(tmp_path, "other")
+    fd, other_fd = _probe(own), _probe(other)
+    other_entry = dbfile._HEADER_PROBE_FDS[str(other)]
+    own.unlink()
+    own.symlink_to(other)
+
+    assert registry.close_path(own) == 0
+    assert not _is_open(fd)
+    _assert_probe_kept(other, other_entry)
+    assert registry.close_path(other) == 0
+    assert not _is_open(other_fd)
+
+
+@pytest.mark.platforms("posix")
 def test_probe_kept_while_another_descriptor_holds_the_inode(tmp_path):
     """A connection the registry cannot see (a bare sqlite3 one) keeps the probe open."""
     home, db_path = _home(tmp_path, "busy")

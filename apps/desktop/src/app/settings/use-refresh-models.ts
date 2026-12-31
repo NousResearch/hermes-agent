@@ -31,6 +31,8 @@ export function useRefreshModels(
 
     try {
       const options = await getGlobalModelOptions({ refresh: true }, scope)
+      // An older read of the same list must not answer after this one.
+      await queryClient.cancelQueries({ predicate: query => query.queryHash === own })
 
       if (epoch?.current !== asked) {
         return

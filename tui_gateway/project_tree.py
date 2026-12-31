@@ -355,6 +355,25 @@ def _seed_folder_repos(
     return seeded
 
 
+def _flat_repos(
+        sessions: list[dict], project_label: str, hydrate: bool, *,
+        include_lane_counts: bool = False) -> list[dict]:
+    """One plain lane holding all of a project's sessions (git lanes suppressed).
+
+    Built from the sessions themselves, not from ``_build_repos`` output, so counts stay
+    right when ``hydrate`` is False and lanes have already been emptied."""
+    rows = sorted(sessions, key=session_order_key, reverse=True)
+    lane_id = f"flat::{project_label}"
+    lane = {
+        "id": lane_id, "label": project_label, "path": None, "isMain": False,
+        "isKanban": False, "isGit": False, "sessions": rows if hydrate else []}
+    if include_lane_counts:
+        lane["sessionCount"] = len(rows)
+    return [{
+        "id": lane_id, "label": project_label, "path": None,
+        "groups": [lane], "sessionCount": len(rows)}]
+
+
 class _FolderIndex:
     """Normalized folder path -> (owning project, depth); matched by walking cwd ancestors."""
 
@@ -415,7 +434,7 @@ def _project_node(
 
 def _auto_buckets(
     unowned: list[dict], resolve: Optional[Resolve], junk: Callable, junk_cwd: Callable,
-    exists: Callable) -> tuple[dict[str, dict], list[dict]]:
+    exists: Callable, *, suppress_git: bool = False) -> tuple[dict[str, dict], list[dict]]:
     """Group leftover sessions by auto-project root (common git root, else the session cwd
     for non-git workspaces); the rest go to the Home bucket."""
     by_auto_root: dict[str, dict] = {}
@@ -424,7 +443,10 @@ def _auto_buckets(
     root_key = cache(_path_key)
     for session in unowned:
         root = _session_repo_root(session, resolve)
-        if root:
+        if root and suppress_git:
+            # Git lanes off: a session inside a backup-only repo goes to Home, not a repo project.
+            root = ""
+        elif root:
             # Stricter repo policy for real git roots; a root gone from disk is stale and
             # must not resurrect as a project (never reinterpret it as a cwd-only project).
             if junk(root) or not exists(root):
@@ -435,6 +457,8 @@ def _auto_buckets(
             placement = place(session)
             if placement and exists(placement["repo_key"]):
                 root = placement["repo_key"]
+                if suppress_git and _path_key(root) != _path_key(cwd):
+                    root = ""  # git-derived placement (sibling worktree / root above cwd)
         key = root_key(root) if root else ""
         if key:
             by_auto_root.setdefault(key, {"root": root, "sessions": []})["sessions"].append(session)
@@ -466,7 +490,8 @@ def build_tree(
     is_junk_root: Optional[Callable[[str], bool]] = None,
     is_junk_cwd: Optional[Callable[[str], bool]] = None, exists: Optional[Exists] = None,
     only_project_id: Optional[str] = None, include_lane_counts: bool = False,
-    collect_sessions: Optional[dict[str, list[dict]]] = None) -> dict:
+    collect_sessions: Optional[dict[str, list[dict]]] = None,
+    suppress_git_auto: bool = False) -> dict:
     """Build the authoritative project tree -> ``{"projects", "scoped_session_ids"}``.
 
     ``is_junk_root`` flags git roots that must never become an AUTO project; ``is_junk_cwd``
@@ -523,9 +548,16 @@ def build_tree(
         _scope(psessions)
         if only_project_id is not None and project["id"] != only_project_id:
             continue
-        repos = _build_repos(
-            psessions, resolve, hydrate, include_unplaced=True, include_lane_counts=include_lane_counts)
-        repos = _seed_folder_repos(repos, project.get("folders") or [], resolve)
+        if suppress_git_auto:
+            # Git lanes off: one plain lane, no branch icons / repo headers / git-switch "+".
+            repos = _flat_repos(
+                psessions, project.get("name") or project["id"], hydrate,
+                include_lane_counts=include_lane_counts)
+        else:
+            repos = _build_repos(
+                psessions, resolve, hydrate, include_unplaced=True,
+                include_lane_counts=include_lane_counts)
+            repos = _seed_folder_repos(repos, project.get("folders") or [], resolve)
         _record_ordered(project["id"], psessions)
         result.append(_project_node(
             project["id"], project.get("name") or project["id"], project.get("primary_path"), repos,
@@ -537,7 +569,8 @@ def build_tree(
         return {"projects": result, "scoped_session_ids": scoped_ids}
 
     # Tier 2: auto projects from leftover sessions.
-    by_auto_root, homeless = _auto_buckets(unowned, resolve, _junk, _junk_cwd, _exists)
+    by_auto_root, homeless = _auto_buckets(
+        unowned, resolve, _junk, _junk_cwd, _exists, suppress_git=suppress_git_auto)
     if detached:
         homeless.extend(detached)
     seen: set[str] = set()
@@ -559,7 +592,7 @@ def build_tree(
             auto_sessions, isAuto=True))
 
     # Tier 3: discovered repos with no loaded sessions, folded to their common root.
-    for repo in discovered_repos or []:
+    for repo in ([] if suppress_git_auto else discovered_repos or []):
         raw_root = _field(repo, "root")
         if not raw_root:
             continue

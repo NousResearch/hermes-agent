@@ -46,6 +46,7 @@ import { useI18n } from '@/i18n'
 import { useKeybindHint } from '@/lib/keybinds/use-keybind-hint'
 import { isBrowserOwnedTouch } from '@/lib/touch-interaction'
 import { cn } from '@/lib/utils'
+import { enterPane } from '@/store/fronted-chat'
 import { closeAllOpenSessionTiles, setZoneParkedTiles } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -107,7 +108,7 @@ import { useStripTabHandlers } from './strip-tab-handlers'
 import { resolveDisplayedGroupPanes } from './strip-visibility'
 import { useActiveTabVisible } from './tab-strip-scroll'
 import { dragFoldOf, paneChrome, type TrackContext } from './track-model'
-import { useZoneFrameAttrs, zoneFrameStyle } from './zone-frame'
+import { useZoneFrameAttrs, useZoneFrameStyle } from './zone-frame'
 import { useZoneHeaderLayout } from './zone-header-layout'
 import { useZoneHeader } from './zone-header-provider'
 
@@ -419,6 +420,7 @@ function CompactZoneTabs({ activeId, belowControls, closeable, newTab, node, por
           }
 
           activateTreePane(node.id, paneId)
+          enterPane(node.id, paneId)
         }}
         portal={concise}
         tabActions={tabActions}
@@ -833,21 +835,25 @@ function useParkedSessionTiles(
   }, [groupId, parkedSessionKey])
 }
 
+interface TreeGroupProps {
+  node: GroupNode
+  parentAxis?: 'column' | 'row'
+  railSide?: 'left' | 'right'
+  topEdge?: boolean
+  bottomEdge?: boolean
+  leftEdge?: boolean
+  rightEdge?: boolean
+}
+
 export function TreeGroup({
   node,
   parentAxis,
   railSide = 'left',
   topEdge = false,
+  bottomEdge = false,
   leftEdge = false,
   rightEdge = false
-}: {
-  node: GroupNode
-  parentAxis?: 'column' | 'row'
-  railSide?: 'left' | 'right'
-  topEdge?: boolean
-  leftEdge?: boolean
-  rightEdge?: boolean
-}) {
+}: TreeGroupProps) {
   const { t } = useI18n()
   const portal = usePortalShell()
   const parentVisible = usePaneVisible()
@@ -869,7 +875,7 @@ export function TreeGroup({
   const editMode = useStore($layoutEditMode)
   const revealsHidden = useStore($layoutEditRevealsHidden)
   const wcOverlap = useWindowControlsOverlap(ref, !topEdge)
-  const edges = { left: leftEdge, right: rightEdge, top: topEdge }
+  const edges = { bottom: bottomEdge, left: leftEdge, right: rightEdge, top: topEdge }
   const hiddenPanes = useStore($hiddenTreePanes)
   const narrow = useStore($narrowViewport)
   const workspaceMode = useStore($workspaceMode)
@@ -1019,7 +1025,6 @@ export function TreeGroup({
   const minimizable = !shown.some(id => paneChrome(paneFor(id)).uncloseable)
 
   const activateTab = (paneId: string) => {
-    noteActiveTreeGroup(node.id)
     clearTabSelection()
 
     if (node.minimized) {
@@ -1027,6 +1032,7 @@ export function TreeGroup({
     }
 
     activateTreePane(node.id, paneId)
+    enterPane(node.id, paneId)
   }
 
   // A pane whose store owns Close keeps the gesture even when the pane itself
@@ -1096,7 +1102,7 @@ export function TreeGroup({
     <div
       className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-(--ui-editor-surface-background)"
       data-tree-group={node.id}
-      {...useZoneFrameAttrs({ active, activeId, edges, headerVisible, isEmpty, portal })}
+      {...useZoneFrameAttrs({ active, activeId, edges, headerVisible, isEmpty, minimized: Boolean(node.minimized), portal })}
       // The zone menu opens from the strip, the rail, the edit veil and the
       // body. Only the strip can name a chip, so resolve the target HERE for
       // every one of them — otherwise a right-click off the strip reused the
@@ -1105,7 +1111,7 @@ export function TreeGroup({
       onContextMenuCapture={e => noteMenuHit(e.target)}
       onPointerDownCapture={e => e.pointerType !== 'mouse' && noteMenuHit(e.target)}
       ref={ref}
-      style={zoneFrameStyle({ portal, titlebarHeight, topEdge, verticalCollapse, wcOverlap })}
+      style={useZoneFrameStyle({ activeId, minimized: node.minimized, portal, titlebarHeight, topEdge, verticalCollapse, wcOverlap })}
     >
       <WindowControlsDragSpacer overlap={wcOverlap} />
 

@@ -330,8 +330,13 @@ def test_native_payload_follows_the_plan(agent: SimpleNamespace) -> None:
     if not (direct_api or official_codex):
         assert payload is None
         return
-    assert payload == [{"type": "compaction", "compact_threshold": resolve_compact_threshold(
-        agent.codex_responses_compact_threshold, plan.threshold_tokens)}]
+    [entry] = payload
+    if official_codex and not agent.codex_responses_compact_threshold and 0 < plan.threshold_tokens < plan.context_window:
+        # Hermes requests the checkpoint at its own trigger; the server's trigger is only the net above it.
+        assert plan.threshold_tokens <= entry["compact_threshold"] < plan.context_window
+        return
+    assert entry == {"type": "compaction", "compact_threshold": resolve_compact_threshold(
+        agent.codex_responses_compact_threshold, plan.threshold_tokens)}
 
 
 @settings(max_examples=100, deadline=None)

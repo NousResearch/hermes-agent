@@ -6,25 +6,34 @@ reader reads a declared attribute that ty checks and a misspelt name fails loudl
 taking a default. An instance assignment shadows the class default, so writers are unchanged.
 
 Only immutable values (``bool``, ``int``, ``float``, ``str``, ``None``, tuples) may be declared here: a
-class attribute is shared by every instance until one assigns its own.
+class attribute is shared by every instance until one assigns its own. Two exceptions hold no state of their
+own: the read-only derived view ``compaction_config``, computed from the instance on every read, and the attempt
+latches (``_last_compaction_in_place`` ...), properties whose storage is the agent's ``CompactionTurnState``.
 
 Not every host is an ``AIAgent``: the gateway-backed ``GatewayAgent`` and the agent-shaped owners the gateway
 and TUI build for one compaction carry only part of these slots. For the few slots those hosts reach, a narrow
 role below (``PendingEngineNoticeSlot`` ...) and its reader answer the slot's default when a host lacks it,
 instead of a probe at every call site.
 
-Importing this module loads only the standard library.
+Importing this module loads only the standard library (and the stdlib-only ``agent.compaction.config`` and
+``agent.compaction.host_views``).
 """
 
 from __future__ import annotations
 
 from typing import Any, Protocol, runtime_checkable
 
+from agent.compaction.config import CompactionConfig
+from agent.compaction.host_views import assemble_compaction_config
+from agent.compaction.turn_state import CompactionTurnState
+from agent.compaction.turn_state_access import turn_state_of
+
 __all__ = [
-    "CompactionHostDefaults", "CompressionReportSlot", "CompressionTimeoutMirror", "CompressorHost",
-    "EngineSessionDbSlot", "PendingEngineNoticeSlot", "ToolSchemaHost", "compression_report",
-    "compression_timeout_mirror", "context_engine_of", "engine_session_db", "pending_engine_notice",
-    "tool_schemas",
+    "AttemptInPlaceSlot", "AttemptRecordedSlot", "CompactionHostDefaults", "CompactionInPlaceSlot",
+    "CompressionReportSlot", "CompressionTimeoutMirror", "CompressorHost", "EngineSessionDbSlot",
+    "PendingEngineNoticeSlot", "ToolSchemaHost", "attempt_in_place", "attempt_recorded", "compacted_in_place",
+    "compression_report", "compression_timeout_mirror", "context_engine_of", "engine_session_db",
+    "pending_engine_notice", "tool_schemas",
 ]
 
 
@@ -72,6 +81,43 @@ class CompressorHost(Protocol):
     context_compressor: Any
 
 
+@runtime_checkable
+class AttemptRecordedSlot(Protocol):
+    """A host whose compaction facade has recorded (or the turn start cleared) an attempt this turn."""
+
+    _last_compression_attempt_recorded: bool
+
+
+@runtime_checkable
+class AttemptInPlaceSlot(Protocol):
+    """A host carrying the last attempt's boundary: True in place, False rotated, None aborted."""
+
+    _last_compression_attempt_in_place: bool | None
+
+
+@runtime_checkable
+class CompactionInPlaceSlot(Protocol):
+    """A host carrying the whole-turn "compacted in place" flag."""
+
+    _last_compaction_in_place: bool
+
+
+def attempt_recorded(host: object) -> bool:
+    """Whether a compaction attempt ran on ``host`` since its turn began; False for a host that never recorded one."""
+    return isinstance(host, AttemptRecordedSlot) and bool(host._last_compression_attempt_recorded)
+
+
+def attempt_in_place(host: object) -> bool | None:
+    """The last attempt's boundary (True in place, False rotated); None when aborted or never recorded."""
+    value = host._last_compression_attempt_in_place if isinstance(host, AttemptInPlaceSlot) else None
+    return value if isinstance(value, bool) else None
+
+
+def compacted_in_place(host: object) -> bool:
+    """Whether ``host``'s turn compacted in place; False for a host that never compacted."""
+    return isinstance(host, CompactionInPlaceSlot) and bool(host._last_compaction_in_place)
+
+
 def context_engine_of(host: object) -> Any:
     """The host's context engine; None for a host that delegates compaction without one."""
     return host.context_compressor if isinstance(host, CompressorHost) else None
@@ -105,6 +151,46 @@ def tool_schemas(host: object) -> Any:
 
 class CompactionHostDefaults:
     """Class-level defaults for the compaction latches, notices and flags an agent may not have set yet."""
+
+    # --- typed config view ------------------------------------------------------------------------------
+    @property
+    def compaction_config(self) -> CompactionConfig:
+        """The agent's compaction flags as one validated ``CompactionConfig``.
+
+        Derived from the flag attributes on every read rather than stored beside them: ``agent_init``, the
+        native-mode reload, the TUI live reload, the gateway's per-source idle setting and ``/model``'s pin reset
+        each rewrite one attribute, and a stored copy would go stale on the first of them."""
+        return assemble_compaction_config(self)
+
+    # --- per-agent turn state ------------------------------------------------------------------------------
+    # The agent's ``CompactionTurnState`` (``turn_state.turn_state_of`` creates it on first use).
+    compaction_state: CompactionTurnState | None = None
+
+    # The attempt latches the facade, the turn loop and the gateway read and write by attribute. Their storage is
+    # the turn state, so every reader sees one value and ``CompactionTurnState.reset`` clears them with the rest.
+    @property
+    def _last_compression_attempt_recorded(self) -> bool:
+        return turn_state_of(self).last_compression_attempt_recorded
+
+    @_last_compression_attempt_recorded.setter
+    def _last_compression_attempt_recorded(self, value: bool) -> None:
+        turn_state_of(self).last_compression_attempt_recorded = bool(value)
+
+    @property
+    def _last_compression_attempt_in_place(self) -> bool | None:
+        return turn_state_of(self).last_compression_attempt_in_place
+
+    @_last_compression_attempt_in_place.setter
+    def _last_compression_attempt_in_place(self, value: bool | None) -> None:
+        turn_state_of(self).last_compression_attempt_in_place = None if value is None else bool(value)
+
+    @property
+    def _last_compaction_in_place(self) -> bool:
+        return turn_state_of(self).last_compaction_in_place
+
+    @_last_compaction_in_place.setter
+    def _last_compaction_in_place(self, value: bool) -> None:
+        turn_state_of(self).last_compaction_in_place = bool(value)
 
     # --- turn latches -------------------------------------------------------------------------------------
     _compression_skipped_due_to_lock: bool = False

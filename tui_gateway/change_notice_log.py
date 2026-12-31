@@ -9,8 +9,9 @@ profile- and chat-scoped; the only DB writes it relies on are the revision trigg
   read its compact projection fingerprints through a read-only store handle
   (``SessionMaintenance.session_change_window``), diff against the last-broadcast snapshot for that
   profile, and assign a monotonic per-profile ``seq``.
-- A store over 10,000 rows diffs its most recently active rows, and names writes to older rows from the
-  trigger-written change journal (the rows each revision bump touched since the last broadcast).
+- The trigger-written change journal names the rows each revision bump touched since the last broadcast, so
+  a diff reads those rows alone, whatever the store's size, and carries every other baseline row forward.
+- Without that answer (see below) a store is read whole, or its 10,000 most recently active rows when larger.
 - Unreadable/foreign DBs, file swaps/restores, bulk changes (> 64 rows), a journal that does not cover the
   revision span (pruned, or a revision trigger missing on either side), crossing the 10,000-row window, and compression-lineage rotations fall back to ``full_refresh=True``.
 """
@@ -93,6 +94,7 @@ def _read_session_window(
     tracked_ids: Collection[str],
     since_revision: int | None = None,
     *,
+    touched_only: bool = False,
     busy_timeout_s: float = 0.05,
     max_rows: int = MAX_TRACKED_ROWS,
 ) -> SessionChangeWindow | None:
@@ -105,7 +107,8 @@ def _read_session_window(
         with open_persistence_reader(db_path, patience_s=busy_timeout_s, record_init_error=False) as store:
             return store.maintenance.session_change_window(
                 max_rows=max_rows, named_ids=tracked_ids, since_revision=since_revision,
-                max_outside=MAX_DELTA_SESSION_IDS, busy_timeout_s=busy_timeout_s,
+                max_outside=MAX_DELTA_SESSION_IDS, touched_only=touched_only,
+                busy_timeout_s=busy_timeout_s,
             )
     # ConfigBackendUnavailable is a SystemExit: the reader loads the profile's config, and a backend that
     # cannot serve it must read as unknown here, not end the shared watcher thread.
@@ -208,15 +211,30 @@ def diff_profile_sessions(
 ) -> dict[str, Any] | None:
     """Compute one ``ProfileSessionsChangePayload`` dict for a moved profile and update ``after``'s baseline.
 
-    Profiles over ``MAX_TRACKED_ROWS`` diff their most recently active rows plus every row the change
-    journal names since the baseline's revision; when the journal cannot cover that span, the store
-    crosses the window size, or too many rows left the window, this falls back to a full refresh.
+    A store that keeps its change journal reads only the rows named since the baseline's revision. When the
+    journal cannot cover that span, or names more than ``MAX_DELTA_SESSION_IDS`` rows, the store (its most
+    recently active rows when over ``MAX_TRACKED_ROWS``) is read again. A large store then falls back to a
+    full refresh unless the journal covers the span; any store does when it crosses the window size.
     """
     before_fps = before.fingerprints if before is not None else None
+    since = before.revision if before is not None else None
+    # The journal's rows alone answer only while both sides carry a trigger-kept revision: a trigger replaced
+    # between its DROP and its CREATE lets a write commit unjournaled, and a window read that sees the trigger
+    # back would then answer with no journal rows at all. A pair that is a full refresh anyway reads a new baseline.
+    touched_only = (
+        not _requires_full_refresh(before, after)
+        and before is not None
+        and after is not None
+        and _revision_cookie(before.sig) is not None
+        and _revision_cookie(after.sig) is not None
+    )
     window = (
-        _read_session_window(after.db_path, before_fps or (), before.revision if before is not None else None)
+        _read_session_window(after.db_path, before_fps or (), since, touched_only=touched_only)
         if after is not None else None
     )
+    if window is not None and window.partial and after is not None and before is not None and window.overflow != before.truncated:
+        # Crossing the window size is a full refresh, which needs a new baseline rather than the journal's rows.
+        window = _read_session_window(after.db_path, before_fps or (), since)
     if after is not None:
         after.fingerprints = None if window is None else window.rows
         after.revision = None if window is None else window.revision
@@ -239,9 +257,19 @@ def diff_profile_sessions(
         return {**full_refresh, "seq": log.next_sessions_seq(profile)}
 
     assert before_fps is not None
+    if window.partial:
+        # Every row the journal did not name still stands as the baseline recorded it.
+        touched = window.touched or frozenset()
+        carried = {**{sid: fp for sid, fp in before_fps.items() if sid not in touched}, **window.rows}
+        if len(carried) > 2 * MAX_TRACKED_ROWS:  # a large store's new chats pile up: keep the last written
+            carried = dict(list(carried.items())[-MAX_TRACKED_ROWS:])
+        after.fingerprints = carried
     current = {**window.outside, **window.rows}
     changed_ids = sorted(sid for sid, fp in current.items() if before_fps.get(sid) != fp)
-    deleted_ids = sorted({sid for sid in (*before_fps, *(window.touched or ())) if sid not in current})
+    # A partial window vouches only for the rows the journal touched; a full one for every baseline row too.
+    candidates = (window.touched or ()) if window.partial else (*before_fps, *(window.touched or ()))
+    # A complete baseline never held a chat created and deleted since: no client heard of it.
+    deleted_ids = sorted({sid for sid in candidates if sid not in current and (before.truncated or sid in before_fps)})
 
     if not changed_ids and not deleted_ids:
         # Revision moved and reverted within the floor window; nothing visible differs.

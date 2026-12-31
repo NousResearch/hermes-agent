@@ -46,6 +46,12 @@ def is_official_codex_base_url(base_url: str) -> bool:
         return False
 
 
+def replays_arguments_as_written(agent: Any) -> bool:
+    """Whether tool-call arguments go back to this route byte for byte. The Codex server caches its own
+    output, and over the WebSocket it already holds it: one reordered key makes the step resend the whole chat."""
+    return agent.api_mode == "codex_responses" and is_official_codex_base_url(agent.base_url or "")
+
+
 def codex_cloudflare_headers(access_token: str, *, base_url: str = CODEX_AUX_BASE_URL,
                              stream_exclusions: bool = True) -> dict[str, str]:
     """Identity and account headers for chatgpt.com/backend-api/codex.

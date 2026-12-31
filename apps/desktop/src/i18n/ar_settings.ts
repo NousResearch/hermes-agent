@@ -664,6 +664,8 @@ export const arSettings = {
       'checkpoints.enabled': 'ينشئ لقطات رجوع قبل تعديلات الملفات.',
       'memory.memoryEnabled': 'يحفظ ذكريات دائمة يمكن أن تساعد الجلسات القادمة.',
       'memory.userProfileEnabled': 'يحافظ على ملف مختصر لتفضيلات المستخدم.',
+      'memory.memoryCharLimit': 'ما يدوّنه Hermes عن عمله وبيئتك. يُحسب بالأحرف.',
+      'memory.userCharLimit': 'ما يعرفه Hermes عنك. يُحسب بالأحرف.',
       'context.engine': 'استراتيجية إدارة المحادثات الطويلة قرب حد السياق.',
       'compression.enabled': 'يلخص السياق الأقدم عندما تكبر المحادثات.',
       'compression.codexGpt55Autoraise': 'يرفع عتبة الضغط إلى 85٪ لنماذج ChatGPT Codex OAuth المدعومة.',
@@ -981,6 +983,18 @@ export const arSettings = {
       noResults: query => `لا توجد إعدادات مطابقة لـ "${query}"`,
       searchAll: 'البحث في جميع الإعدادات',
       agentPrefix: 'الوكيل'
+    },
+    localModels: {
+      hardwareTitleOn: machine => `عتاد ${machine}`,
+      installDetailOn: machine =>
+        `ينزّل محرك الاستدلال llama.cpp (بضع مئات من الميغابايت) على ${machine}. تعمل النماذج التي تنزّلها بالكامل على ${machine} ودون حساب.`,
+      quickstartDetailOn: (model, size, machine) =>
+        `نقرة واحدة تُعِدّ كل شيء على ${machine}: المحرك المحلي و${model} (تنزيل ${size}) والنموذج الافتراضي للمحادثات الجديدة.`,
+      quickstartDetailReadyOn: (model, machine) =>
+        `نقرة واحدة تجعل ${model} النموذج الافتراضي للمحادثات الجديدة. يعمل كل شيء على ${machine}.`
+    },
+    customEndpoints: {
+      emptyDescription: 'لكل وكيل نقاط نهايته المخصصة. أضف أدناه نقطة نهاية متوافقة مع OpenAI.'
     },
     profileScope: {
       appliesTo: 'ينطبق على',

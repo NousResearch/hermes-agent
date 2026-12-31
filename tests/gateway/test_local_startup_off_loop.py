@@ -106,3 +106,38 @@ async def test_exhausted_reader_fallback_keeps_idle_reads_nonnested(tmp_path, mo
     finally:
         for handle in authority.orphan_closes.values():
             handle.cancel()
+
+
+class _CountedFences(dict):
+    """The route fences, counting every entry a walk over them hands out."""
+
+    walked = 0
+
+    def items(self):
+        for entry in super().items():
+            self.walked += 1
+            yield entry
+
+
+@pytest.mark.asyncio
+async def test_restoring_a_backlog_walks_the_route_fences_a_fixed_number_of_times(tmp_path, monkeypatch):
+    """Recovery publishes every restored session in one loop step holding the routing lock. Walking
+    all route fences per published route made that step quadratic, so tens of thousands of sessions
+    held the loop towards the liveness watchdog (exit 75) on every boot."""
+    from gateway.session_local_startup import recover_local_sessions_async
+    count = 40
+    first, _ = await _owner(tmp_path, monkeypatch)
+    ids = _empty_cron_receipts(first, monkeypatch, count=count)
+    authority, _ = await _owner(tmp_path, monkeypatch)
+    assert set(authority.sessions) == set(ids)
+    authority.sessions.clear()
+    fences = authority.runner.session_store._state.key_persistence_fences = _CountedFences()
+    try:
+        await asyncio.wait_for(recover_local_sessions_async(authority, schedule=True), 30)
+        assert fences.walked <= 4 * count
+        # Still one whole publication: every session is live, its route fenced, its orphan close armed.
+        assert set(authority.sessions) == set(authority.orphan_closes) == set(ids)
+        assert set(fences) == {live.route for live in authority.sessions.values()}
+    finally:
+        for handle in authority.orphan_closes.values():
+            handle.cancel()

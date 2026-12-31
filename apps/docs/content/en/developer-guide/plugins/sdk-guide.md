@@ -6,6 +6,13 @@ description: Build a tool and a reply hook, prepare plugin.yaml, and migrate a r
 
 # Write a Python plugin
 
+:::caution[Move catalog plugins to the SDK before January 31, 2027]
+Starting January 31, 2027, plugin catalog CI rejects Python plugins that do not use `hermes_sdk`. This covers new submissions and updates to plugins already in the catalog. Until then, CI only warns.
+
+- **Migrate now.** Start with [Migrate a native plugin](#migrate-a-native-plugin) and finish before that date.
+- **Missing something?** If the SDK lacks a seam your plugin needs, [open an issue](https://github.com/NousResearch/hermes-agent/issues/new?template=feature_request.yml) and reach out on [Discord](https://discord.gg/NousResearch) early. [Outside the current SDK](#outside-the-current-sdk) lists what to include.
+:::
+
 The Python SDK ships with Hermes Agent. Use the checkout or installation that will run your plugin. `hermes plugins manifest --help` tells you whether that version includes the author command. The [SDK reference](./sdk/index.md) describes the API in this version of Hermes Agent. The [Desktop SDK](../desktop-plugin-sdk.md) is a separate JavaScript API.
 
 Use `hermes_sdk.API_VERSION` (`"0.1.0-beta"`) to check the Python plugin API. It is independent of the Hermes release and your plugin's version.
@@ -74,7 +81,7 @@ The first command updates `provides_tools`, `provides_hooks` and `provides_middl
 
 `--require-sdk` accepts Hermes imports only from `hermes_sdk` and its [public SDK modules](./sdk/index.md). Use relative imports for your own files. The rule covers helpers, type-only imports and fallback branches. The [legacy import list](./public-api.md) still applies to ordinary `register(ctx)` validation. A standalone `dashboard/plugin_api.py` runs separately. If the SDK package imports that entry point, it must follow the same SDK rule. Shared Python helpers always count.
 
-Install the directory using the [plugin installation guide](./index.md). Ask Hermes to call `attach_note` with `text` set to `draft`. Test with `plugins.isolation` set to `in_process` and `host` in separate disposable profiles. A passing validator does not prove your provider can connect or your hook can deliver a message.
+Install the directory using the [plugin installation guide](../../user-guide/features/plugins.md#managing-plugins). Ask Hermes to call `attach_note` with `text` set to `draft`. Test with `plugins.isolation` set to `in_process` and `host` in separate disposable profiles. A passing validator does not prove your provider can connect or your hook can deliver a message.
 
 ## Add optional capabilities
 
@@ -138,6 +145,7 @@ describes the parent process even when your code runs in a plugin host.
 | Call an MCP server | `services.mcp.call(server, tool, args)` | The operator must grant the server in the plugin's `mcp_allowlist`. |
 | Schedule work | `services.cron.create(schedule, prompt)` | Only this plugin's jobs can be listed, edited, paused, resumed or removed. A scheduler failure can leave a saved job. Check the list before retrying. |
 | Choose a backend | `services.models` and `services.backends` | Use `update_config` for a backend you registered. Do not edit the profile file. |
+| Offer the user the subagent choices the model has | `services.backends.task_choices()` | The selected backend's per-task fields and values, never its settings. Empty when it offers none or is not loaded. |
 | Fetch data | `services.http.request` | The host checks destinations and applies declared authentication. |
 | Store plugin state | `services.state` ([`StateService`](./sdk/services.md#state-service)) | JSON key-value store separate from `data_dir` files. |
 
@@ -272,7 +280,9 @@ plugin. Its `evaluate` method returns a `PageValue`.
 - **Environment files:** plugins can read their declared secrets and show where the user can configure them. They cannot write arbitrary `.env` entries through the SDK.
 - **Vault and routing:** Browser vault fills, raw provider authorization headers, credential stores and internal tier routing belong to the host. A browser provider does not grant access to vault operations. Use `services.oauth` for a declared OAuth client.
 
-Keep integrations that require these operations on their existing native contract. The SDK import check does not accept internal Hermes modules as substitutes.
+If your plugin depends on one of these, or on anything else the SDK lacks, ask for a seam now. [Open an issue](https://github.com/NousResearch/hermes-agent/issues/new?template=feature_request.yml) that names the plugin, what it needs and the legacy API it uses today, and reach out on [Discord](https://discord.gg/NousResearch) early, well before the January 31, 2027 catalog deadline.
+
+The SDK import check does not accept internal Hermes modules as substitutes.
 
 ### Ship a model provider with another plugin
 
@@ -358,4 +368,6 @@ Move related callbacks together. A separate `register(ctx)` still takes preceden
 
 With SDK subscribers, output edits feed the next transform (pass `hold_stream=True` to `@plugin.on(model.output, hold_stream=True)` when a `model.output` hook needs to rewrite the reply shown to the user). An all-native list keeps its existing reduction rules. Use `turn.end` for per-turn cleanup, including interrupted turns, and `session.close` to release a whole conversation. Test both orders when two plugins edit a reply, then check the next turn for repeated output.
 
-Keep your plugin ID and storage layout. Regenerate the manifest locally and compare real results before and after the change. New applicable Python [catalog submissions](./catalog-submission.md) that do not use the public SDK get a loud CI warning during a one-week grace period, until a Hermes release ships `hermes_sdk`; after that they must use it. Existing installations still load. No removal is scheduled. The [deprecation policy](./index.md#deprecation-policy) requires migration guidance and coverage through at least two subsequent minor releases. Allow at least one full calendar month after notice as well.
+Keep your plugin ID and storage layout. Regenerate the manifest locally and compare real results before and after the change. Set `requires_hermes` to a Hermes version that includes `hermes_sdk`, so older installs do not load the plugin.
+
+Starting January 31, 2027, catalog CI rejects [catalog submissions and updates](./catalog-submission.md) for Python plugins that do not use the SDK. Until then, it only warns. This is a catalog check: installed legacy plugins still load, and removing the legacy API from Hermes follows the [deprecation policy](./index.md#deprecation-policy).

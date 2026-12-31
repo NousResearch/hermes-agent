@@ -7,8 +7,8 @@ helpers (``agent.compaction.context_accounting``) under the compaction anchor su
 import heapq
 import importlib
 import re
-from collections.abc import Callable, Iterator
-from typing import Any
+from collections.abc import Callable, Iterator, Sequence
+from typing import Any, NamedTuple
 
 _FILE = re.compile(r"\b[\w./-]+/[\w.-]+\.(?:py|ts|tsx|js|rs|md|yaml|yml|json|toml|sh)\b")
 _PATH_RUN = re.compile(r"[\w./-]+")
@@ -86,50 +86,148 @@ _SCANNERS: dict[re.Pattern[str], Callable[[str], Iterator[re.Match[str]]]] = {
 # (SHAs, ids, error strings) cannot be paraphrased away; also a session_search map.
 _LEAN_ANCHOR_HEADING = "## Anchor Index (mechanically extracted, exact)"
 _LEAN_ANCHOR_BUDGET_CHARS = 7_000
+_ERRORS_LABEL = "errors"
 _ANCHOR_PATTERNS: list[tuple[str, re.Pattern[str], int]] = [
     ("PRs/issues", re.compile(r"#\d{3,6}\b"), 120),
     ("commits", re.compile(r"\b[0-9a-f]{9,40}\b"), 40),
     ("branches", _BRANCH, 40),
     ("files", _FILE, 80),
-    ("errors", _ERROR, 40),
+    (_ERRORS_LABEL, _ERROR, 40),
     ("handles", re.compile(r"@[A-Za-z0-9-]{3,30}\b"), 40),
     ("urls", re.compile(r"https?://[^\s)\"']{10,110}"), 30),
 ]
 _ANCHOR_NOISE = frozenset({"@teknium", "@teknium1"})  # session owner, in every transcript
 
+# Render format, read back by anchor_index_entries. A category's values share one ``label: v1, v2(x3)`` line:
+# none of them holds a space. An error value is free text (``ValueError: expected 3, got 4``), so each error has
+# its own ``error: <value>`` line. ``(xN)`` is the count, written when N > 1 or when the value itself ends like
+# a count (``retry failed (x2)`` seen once renders ``retry failed (x2)(x1)``), so stripping one suffix is exact.
+_ANCHOR_JOINER = ", "
+_ERROR_LINE_LABEL = "error"
+_ANCHOR_LINE = re.compile(r"^(?P<label>[A-Za-z/ ]{1,40}): (?P<body>.+)$")
+_ANCHOR_COUNT = re.compile(r"\(x(?P<n>\d+)\)$")
 
-def build_anchor_index(text: str, *, searchable: bool = True) -> str:
-    """Rank exact identifiers by frequency, breaking ties by recency. ``searchable`` (the session can call
-    ``session_search``) lets the trailer name the tool; otherwise the trailer only says to use them verbatim."""
-    if not text:
-        return ""
-    sections: list[str] = []
-    used = 0
-    for label, pattern, cap in _ANCHOR_PATTERNS:
-        counts: dict[str, int] = {}
-        last_seen: dict[str, int] = {}
-        matches = _SCANNERS.get(pattern, pattern.finditer)(text)
-        for n, m in enumerate(matches):
-            val = m.group(0).strip().rstrip(".,;:")
-            if val.lower() in _ANCHOR_NOISE:
-                continue
-            counts[val] = counts.get(val, 0) + 1
-            last_seen[val] = n
-        if not counts:
+
+class AnchorEntry(NamedTuple):
+    """One listed identifier: its category label, exact value and occurrence count."""
+
+    label: str
+    value: str
+    count: int = 1
+
+
+def _render_entry(value: str, count: int) -> str:
+    return f"{value}(x{count})" if count > 1 or _ANCHOR_COUNT.search(value) else value
+
+
+def _ranked(label: str, pattern: re.Pattern[str], text: str, carried: list[AnchorEntry]) -> list[tuple[str, int]]:
+    """*label*'s values by total count (carried + this text). At equal counts a value this text holds wins,
+    the more recent first; carried-only values keep their earlier order."""
+    counts: dict[str, int] = {}
+    last_seen: dict[str, int] = {}
+    for n, m in enumerate(_SCANNERS.get(pattern, pattern.finditer)(text) if text else ()):
+        val = m.group(0).strip().rstrip(".,;:")
+        if val.lower() in _ANCHOR_NOISE:
             continue
-        ranked = sorted(counts, key=lambda v: (-counts[v], -last_seen[v]))[:cap]
-        line = f"{label}: " + ", ".join(f"{v}(x{counts[v]})" if counts[v] > 1 else v for v in ranked)
-        if used + len(line) > _LEAN_ANCHOR_BUDGET_CHARS:
-            break
-        sections.append(line)
-        used += len(line)
-    if not sections:
+        counts[val] = counts.get(val, 0) + 1
+        last_seen[val] = n
+    carried_rank: dict[str, int] = {}
+    for rank, entry in enumerate(carried):
+        if entry.value.lower() not in _ANCHOR_NOISE and entry.value not in carried_rank:
+            carried_rank[entry.value] = rank
+            counts[entry.value] = counts.get(entry.value, 0) + entry.count
+
+    def key(v: str) -> tuple[int, int, int]:
+        return (-counts[v], 0, -last_seen[v]) if v in last_seen else (-counts[v], 1, carried_rank[v])
+
+    return [(v, counts[v]) for v in sorted(counts, key=key)]
+
+
+def build_anchor_index(text: str, *, searchable: bool = True, carried: Sequence[AnchorEntry] = ()) -> str:
+    """Rank exact identifiers by frequency, breaking ties by recency. ``carried`` (an earlier index's entries, from
+    :func:`anchor_index_entries`) seeds each category's counts without re-scanning those values as text. The
+    budget is spent per entry: first each category's top entry, then the rest in category order, so a large
+    category never removes itself or the categories after it. ``searchable`` (the session can call
+    ``session_search``) lets the trailer name the tool."""
+    by_label: dict[str, list[AnchorEntry]] = {}
+    for entry in carried:
+        by_label.setdefault(entry.label, []).append(entry)
+    ranked = {label: [_render_entry(v, n) for v, n in _ranked(label, pattern, text, by_label.get(label, []))[:cap]]
+              for label, pattern, cap in _ANCHOR_PATTERNS}
+    admitted: dict[str, list[int]] = {label: [] for label in ranked}
+    used = 0
+
+    def admit(label: str, i: int) -> None:
+        nonlocal used
+        if label == _ERRORS_LABEL:
+            cost = len(_ERROR_LINE_LABEL) + 2 + len(ranked[label][i])
+        else:
+            cost = (len(_ANCHOR_JOINER) if admitted[label] else len(label) + 2) + len(ranked[label][i])
+        if used + cost <= _LEAN_ANCHOR_BUDGET_CHARS:
+            admitted[label].append(i)
+            used += cost
+
+    for label, entries in ranked.items():
+        if entries:
+            admit(label, 0)
+    for label, entries in ranked.items():
+        for i in range(1, len(entries)):
+            admit(label, i)
+    lines: list[str] = []
+    for label, kept in admitted.items():
+        values = [ranked[label][i] for i in sorted(kept)]
+        if label == _ERRORS_LABEL:
+            lines += [f"{_ERROR_LINE_LABEL}: {value}" for value in values]
+        elif values:
+            lines.append(f"{label}: " + _ANCHOR_JOINER.join(values))
+    if not lines:
         return ""
-    return "\n\n" + _LEAN_ANCHOR_HEADING + "\n" + "\n".join(sections) + _anchor_trailer(searchable)
+    return "\n\n" + _LEAN_ANCHOR_HEADING + "\n" + "\n".join(lines) + _anchor_trailer(searchable)
 
 
 _ANCHOR_TRAILER_LEAD = "\n(Exact identifiers from the compacted region — use these verbatim"
 _ANCHOR_TRAILER_SEARCH = ", and as session_search query anchors to recover their full context.)"
+_LABELS = frozenset(label for label, _, _ in _ANCHOR_PATTERNS)
+
+
+def _legacy_error_starts(body: str) -> list[int]:
+    """Entry starts in an index written before errors had a line each (``errors: A, B``): a joiner begins a new
+    entry only where the text after it starts another error match, so ``, got 4`` stays in its error."""
+    starts, at = [0], body.find(_ANCHOR_JOINER)
+    while at >= 0:
+        nxt = at + len(_ANCHOR_JOINER)
+        if _ERROR.match(body, nxt):
+            starts.append(nxt)
+        at = body.find(_ANCHOR_JOINER, nxt)
+    return starts
+
+
+def _parsed_entry(label: str, rendered: str) -> AnchorEntry | None:
+    rendered = rendered.strip()
+    match = _ANCHOR_COUNT.search(rendered)
+    value = rendered[:match.start()] if match else rendered
+    return AnchorEntry(label, value, int(match["n"]) if match else 1) if value else None
+
+
+def anchor_index_entries(section: str) -> list[AnchorEntry]:
+    """The entries a rendered Anchor Index (:func:`build_anchor_index` output) lists, in rank order, each value
+    exact and its count read back. Lines split on ``\\n`` only, as rendered; heading and trailer are skipped."""
+    entries: list[AnchorEntry] = []
+    for line in section.split("\n"):
+        if (match := _ANCHOR_LINE.match(line.rstrip("\r"))) is None:
+            continue
+        label, body = match["label"], match["body"]
+        if label == _ERROR_LINE_LABEL:
+            pieces = [body]
+            label = _ERRORS_LABEL
+        elif label not in _LABELS:
+            continue
+        else:
+            starts = _legacy_error_starts(body) if label == _ERRORS_LABEL else None
+            pieces = ([body[a:b - len(_ANCHOR_JOINER)] for a, b in zip(starts, [*starts[1:], len(body) + len(_ANCHOR_JOINER)])]
+                      if starts is not None else body.split(_ANCHOR_JOINER))
+        entries += [entry for piece in pieces if (entry := _parsed_entry(label, piece)) is not None]
+    return entries
 
 
 def _anchor_trailer(searchable: bool) -> str:

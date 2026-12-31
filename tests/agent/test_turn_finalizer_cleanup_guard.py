@@ -80,13 +80,16 @@ class _StubAgent(StatusOutputMixin):
             raise RuntimeError("sqlite database is locked")
 
     # --- harmless no-ops ------------------------------------------------
+    def _fire_turn_finishing(self):
+        pass
+
     def _emit_status(self, *a, **k):
         pass
 
     def _safe_print(self, *a, **k):
         pass
 
-    def _handle_max_iterations(self, messages, n):
+    def _handle_max_iterations(self, messages, n, **_turn):
         return "PARTIAL SUMMARY FROM MODEL"
 
 

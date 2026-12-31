@@ -207,6 +207,42 @@ async def test_failed_turn_with_text_never_drives_goal_or_until_judge(loop_env, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("flags,evidence", [
+    ({"completed": False, "partial": True, "error": "Response remained truncated"}, False),
+    ({"completed": False, "partial": True, "error": None, "interrupted": False}, False),
+    ({"completed": False, "partial": False, "failed": False, "turn_exit_reason": "max_iterations_reached(3/3)"}, True),
+    ({"completed": True, "partial": False, "failed": False}, True),
+    (None, True),
+], ids=["cut-off", "server-ended", "iteration-summary", "reply", "outside-an-owner"])
+async def test_only_a_real_reply_drives_goal_and_until_judge(loop_env, monkeypatch, flags, evidence):
+    """A cut-off turn carries no ``failed`` key until it settles, after these hooks: its text was judged
+    as an answer. The iteration limit's summary, and a turn nobody captured, are still judged."""
+    from gateway.session_results import execution_result
+    from hermes_cli.goals import manager as goals
+    runner = _make_runner()
+    await GatewayRunner._handle_loop_command(runner, _make_event("/loop 5m poll CI --until CI is green"))
+    mgr = loops.LoopManager(session_id="sid-gateway-loop")
+    mgr.state.next_due_at = time.time() - 1
+    assert mgr.fire_tick() is not None
+
+    judged = []
+    monkeypatch.setattr(goals, "judge_goal", lambda *a, **k: judged.append(a) or ("continue", "red", False, None, False))
+    monkeypatch.setattr("hermes_cli.goals.judge_goal", goals.judge_goal)
+    runner._post_turn_goal_continuation = AsyncMock()
+    token = execution_result.set({} if flags is None else {"result": {"final_response": "CI is", **flags}})
+    try:
+        await GatewayRunner._run_post_turn_hooks(
+            runner, agent_result="CI is", source=_make_event("wakeup").source, is_internal=True,
+        )
+    finally:
+        execution_result.reset(token)
+
+    assert runner._post_turn_goal_continuation.await_count == len(judged) == int(evidence)
+    reloaded = loops.load_loop("sid-gateway-loop")
+    assert reloaded.awaiting_response is False and reloaded.status == "active"
+
+
+@pytest.mark.asyncio
 async def test_interrupted_turn_never_drives_goal_judge(loop_env, monkeypatch):
     """Stop must actually stop a /goal: an interrupted turn's partial text is not an answer, so the
     goal judge must not run on it. Before this gate the judge re-admitted the continuation the user

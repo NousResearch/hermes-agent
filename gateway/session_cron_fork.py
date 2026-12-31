@@ -192,11 +192,20 @@ async def fork(authority, ref, row, data):
     return forked
 
 
+def _live(connection):
+    """Whether *connection* is still open: its close (``AuthorityConnection._release``) drops its
+    transport from the owner's event routes."""
+    return connection.authority.events.get(connection.actor.transport_id) is connection.transport
+
+
 async def _open_for(client, forked):
     """Open the new chat on the connection that typed the reply before anything runs there, as that
     client's own ``session.create`` does: a question the first turn asks then reaches its window
-    instead of finding no viewer. Returns the subscription it opened, or None. A failed open costs
-    only the open; the reply runs either way."""
+    instead of finding no viewer. Returns the subscription it opened, or None.
+
+    A connection that closes before or during the open has torn down without this attachment, so it
+    is handed back here; else the chat would count as watched by a window that is gone. A failed open
+    costs only the open; the reply runs either way."""
     connection = client.connection()
     if connection is None:
         return None
@@ -205,11 +214,16 @@ async def _open_for(client, forked):
     except Exception:  # health: allow BLE001 -- the reply still runs; only its first question may find no viewer
         logger.warning('Could not open the continued chat %s for its client', forked.session_id, exc_info=True)
         return None
-    return connection.subscriptions.get(forked.session_id)
+    opened = connection.subscriptions.get(forked.session_id)
+    if not _live(connection):
+        await _hand_back(client, forked, opened)
+        return None
+    return opened
 
 
 async def _hand_back(client, forked, subscription):
-    """Drop the viewer ``_open_for`` attached to a chat its window will not show (a stopped reply), as a dropped socket's teardown does: the owner then sees the chat unwatched
+    """Drop the viewer ``_open_for`` attached to a chat its window will not show (a stopped reply, a
+    closed connection), as a dropped socket's teardown does: the owner then sees the chat unwatched
     and arms its orphan close."""
     connection = client.connection()
     if connection is None or subscription is None:

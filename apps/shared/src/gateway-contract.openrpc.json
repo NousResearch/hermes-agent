@@ -45199,6 +45199,11 @@
             "title": "Provider",
             "type": "string"
           },
+          "model_switch_pending": {
+            "default": false,
+            "title": "Model Switch Pending",
+            "type": "boolean"
+          },
           "reasoning_effort": {
             "default": "",
             "title": "Reasoning Effort",
@@ -46259,6 +46264,11 @@
             "default": "",
             "title": "Provider",
             "type": "string"
+          },
+          "model_switch_pending": {
+            "default": false,
+            "title": "Model Switch Pending",
+            "type": "boolean"
           },
           "reasoning_effort": {
             "default": "",

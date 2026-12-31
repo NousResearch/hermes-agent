@@ -123,6 +123,8 @@ class SessionLiveInfo(OpenModel):
 
     model: str = ""
     provider: str = ""
+    # The displayed model may be queued while reasoning still belongs to the live model.
+    model_switch_pending: bool = False
     reasoning_effort: str = ""
     # The level the route's entry clamp actually sends for ``reasoning_effort`` ("" when unset/none;
     # equal when verbatim). Lets clients label a clamped Hermes step ("ultra sends max on this route").

@@ -545,6 +545,7 @@ export interface ConfigSetResult {
 export interface SessionLiveInfo {
   model?: string
   provider?: string
+  model_switch_pending?: boolean
   reasoning_effort?: string
   reasoning_effort_wire?: string
   service_tier?: string
@@ -3999,6 +4000,7 @@ export interface SessionCwdSetParams {
 export interface SessionCwdSetResult {
   model?: string
   provider?: string
+  model_switch_pending?: boolean
   reasoning_effort?: string
   reasoning_effort_wire?: string
   service_tier?: string

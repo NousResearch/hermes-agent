@@ -38,8 +38,13 @@ export interface ConversationListener {
   /** Resolve whether this conversation's owner has a live-STT wire. */
   probeStreaming: (owner: ResolvedOwner) => void
   ensureMic: (copy: MicRecorderErrorCopy, isCurrent: () => boolean) => Promise<SharedMic>
+  /** `ensureMic` for a turn that runs without one (unmuted mid-turn). False when it did not open, or
+   *  is being opened already. */
+  reopenMic: (copy: MicRecorderErrorCopy, isCurrent: () => boolean) => Promise<boolean>
   currentMic: () => null | SharedMic
   releaseMic: () => void
+  /** Off: the open mic hears silence from now on, while what it already heard is delivered. */
+  setMicEnabled: (enabled: boolean) => void
   beginTake: (owner: ResolvedOwner) => ListenTake
 }
 
@@ -67,6 +72,11 @@ export function createConversationListener(voiceAudible: () => boolean): Convers
     mic = null
   }
 
+  const setMicEnabled = (enabled: boolean) =>
+    mic?.stream.getTracks().forEach(track => {
+      track.enabled = enabled
+    })
+
   const ensureMic: ConversationListener['ensureMic'] = async (copy, isCurrent) => {
     if (mic && !mic.failed) {
       return mic
@@ -77,17 +87,31 @@ export function createConversationListener(voiceAudible: () => boolean): Convers
     releaseMic()
     const pending = openSharedMic(copy, isCurrent, voiceAudible)
     opening = pending
-    const opened = await pending
 
-    if (opening !== pending) {
-      opened.release()
-      throw new DOMException('Capture cancelled', 'AbortError')
+    try {
+      const opened = await pending
+
+      if (opening !== pending) {
+        opened.release()
+        throw new DOMException('Capture cancelled', 'AbortError')
+      }
+
+      mic = opened
+
+      return opened
+    } finally {
+      opening = opening === pending ? null : opening
+    }
+  }
+
+  const reopenMic: ConversationListener['reopenMic'] = async (copy, isCurrent) => {
+    if (opening) {
+      return false
     }
 
-    opening = null
-    mic = opened
+    const opened = await ensureMic(copy, isCurrent).catch(() => null)
 
-    return opened
+    return opened !== null && isCurrent()
   }
 
   const probeStreaming = (owner: ResolvedOwner) => {
@@ -202,13 +226,17 @@ export function createConversationListener(voiceAudible: () => boolean): Convers
     ensureMic,
     liveTranscript,
     probeStreaming,
-    releaseMic
+    releaseMic,
+    reopenMic,
+    setMicEnabled
   }
 }
 
 export interface TranscribeTakeOptions {
   audio: Blob
   conversation: { owner: ResolvedOwner; warmup: Promise<void> }
+  /** The clip's words, already transcribed. */
+  heard?: string
   listener: ConversationListener
   live: () => boolean
   onTranscribeAudio?: (audio: Blob, owner?: ResolvedOwner) => Promise<string>
@@ -223,13 +251,14 @@ export interface TranscribeTakeOptions {
 export async function transcribeListenTake({
   audio,
   conversation,
+  heard,
   listener,
   live,
   onTranscribeAudio,
   take,
   timing
 }: TranscribeTakeOptions): Promise<null | string> {
-  let transcript = take ? await take.finish() : null
+  let transcript = heard ?? (take ? await take.finish() : null)
 
   if (transcript === null) {
     // Readiness first: let the listening-start warm-up settle before

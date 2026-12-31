@@ -205,6 +205,7 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-header-dra
     --corner-stroke-in: calc(var(--corner-r) - 0.75px);
     --corner-stroke-out: calc(var(--corner-r) - 0.25px);
     --corner-outer: calc(var(--corner-r) + 0.25px);
+    --corner-outside: var(--portal-surface-canvas);
 
     content: '';
     position: absolute;
@@ -221,14 +222,14 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-header-dra
           circle at 100% 100%,
           transparent var(--corner-inner),
           var(--portal-stroke-hairline) var(--corner-stroke-in) var(--corner-stroke-out),
-          var(--portal-surface-canvas) var(--corner-outer)
+          var(--corner-outside) var(--corner-outer)
         )
         0 0 / var(--corner-r) var(--corner-r) no-repeat,
       radial-gradient(
           circle at 0 100%,
           transparent var(--corner-inner),
           var(--portal-stroke-hairline) var(--corner-stroke-in) var(--corner-stroke-out),
-          var(--portal-surface-canvas) var(--corner-outer)
+          var(--corner-outside) var(--corner-outer)
         )
         100% 0 / var(--corner-r) var(--corner-r) no-repeat;
   }
@@ -240,16 +241,40 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-header-dra
           circle at 100% 0,
           transparent var(--corner-inner),
           var(--portal-stroke-hairline) var(--corner-stroke-in) var(--corner-stroke-out),
-          var(--portal-surface-canvas) var(--corner-outer)
+          var(--corner-outside) var(--corner-outer)
         )
         0 100% / var(--corner-r) var(--corner-r) no-repeat,
       radial-gradient(
           circle at 0 0,
           transparent var(--corner-inner),
           var(--portal-stroke-hairline) var(--corner-stroke-in) var(--corner-stroke-out),
-          var(--portal-surface-canvas) var(--corner-outer)
+          var(--corner-outside) var(--corner-outer)
         )
         100% 100% / var(--corner-r) var(--corner-r) no-repeat;
+  }
+
+  /* Whole-window Glass has no opaque canvas around the frame: a filled corner is a solid patch over
+     the material. Keep the rounded stroke and leave what is outside it clear. */
+  :root[data-shell='portal'][data-hermes-glass]:not([data-hermes-glass-scope='sidebar'])
+    [data-slot='layout-tree']::before,
+  :root[data-shell='portal'][data-hermes-glass]:not([data-hermes-glass-scope='sidebar'])
+    [data-slot='layout-tree']::after {
+    --corner-outside: transparent;
+  }
+
+  /* A minimized zone's strip is solid and reaches the frame's bottom corner: it rounds itself. */
+  :root[data-shell='portal'][data-hermes-glass]:not([data-hermes-glass-scope='sidebar'])
+    [data-tree-group][data-window-bottom][data-window-start]
+    > [data-slot='context-menu-trigger'] {
+    --frame-inner-radius: calc(var(--portal-radius-frame) - var(--frame-stroke-width));
+    border-end-start-radius: var(--frame-inner-radius);
+  }
+
+  :root[data-shell='portal'][data-hermes-glass]:not([data-hermes-glass-scope='sidebar'])
+    [data-tree-group][data-window-bottom][data-window-end]
+    > [data-slot='context-menu-trigger'] {
+    --frame-inner-radius: calc(var(--portal-radius-frame) - var(--frame-stroke-width));
+    border-end-end-radius: var(--frame-inner-radius);
   }
 
   /* The docked sidebar sits over artwork or native Glass, not a flat canvas. Round only the outer
@@ -1527,6 +1552,12 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   :root[data-shell='portal'] [data-tree-group][data-window-top][data-window-end] > .portal-simple-panel-toggle-wrap {
     padding-inline-end: max(0.75rem, calc(var(--window-controls-right, 0px) + 0.5rem));
   }
+
+  :root[data-shell='portal']
+    [data-tree-group][data-window-controls-reach='part']:not([data-window-end])
+    > .portal-simple-panel-toggle-wrap {
+    padding-right: max(0.75rem, var(--zone-controls-reach));
+  }
 }
 
 :root[data-shell='portal'] .portal-simple-panel-toggle {
@@ -1940,9 +1971,9 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 }
 
 @media (min-width: 640px) {
-  /* The card's 6px inset + the 48px chat bar = 54px (3.375rem) under the - □ × cluster. */
+  /* The card's 6px inset, its 1px frame and the 48px chat bar: 55px, the bottom of the - □ × cluster. */
   :root[data-shell='portal'][data-window-controls-end] [data-narrow-overlay-side='right'] {
-    padding-block-start: calc(var(--portal-workspace-inset-top) + var(--portal-chat-bar-height));
+    padding-block-start: calc(var(--portal-workspace-inset-top) + 1px + var(--portal-chat-bar-height));
   }
 }
 
@@ -2046,6 +2077,23 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 @media (min-width: 640px) {
   :root[data-shell='portal'] [data-tree-group][data-window-top][data-window-end] > [data-panel-header] {
     padding-inline-end: max(0.5rem, var(--window-controls-right, 0px));
+  }
+
+  /* A zone the buttons reach past a narrower one at the edge (a minimized rail) clears the part it
+     has under them, and a zone with no room for a header beside them starts below them
+     (pane-shell/window-controls-reserve.ts measures both). */
+  :root[data-shell='portal']
+    [data-tree-group][data-window-controls-reach='part']:not([data-window-end])
+    > [data-panel-header] {
+    padding-right: var(--zone-controls-reach);
+  }
+
+  :root[data-shell='portal'] [data-tree-group][data-window-controls-reach='whole'] {
+    padding-block-start: var(--zone-controls-reach);
+  }
+
+  :root[data-shell='portal'] [data-tree-group][data-window-top][data-window-controls-reach='whole'] > [data-panel-header] {
+    padding-inline-end: 0.5rem;
   }
 }
 /* ── Safe areas (browser host, viewport-fit=cover: app/redesign/browser-chrome.ts) ──────────────

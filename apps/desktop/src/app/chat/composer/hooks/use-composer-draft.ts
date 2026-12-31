@@ -970,12 +970,21 @@ export function useComposerDraft({
 
   useEffect(
     () =>
-      onComposerDraftSyncRequest(({ mode, target: requested }) => {
-        if (requested === target) {
-          syncDraftRef.current(mode)
+      onComposerDraftSyncRequest(({ mode, scope, target: requested }) => {
+        if (requested !== target || (scope !== undefined && draftKey(scope) !== draftKey(draftScopeRef.current))) {
+          return true
         }
+
+        // The visible text belongs to a queue row, not the preserved draft Library would replace.
+        if (scope !== undefined && queueEditRef.current) {
+          return false
+        }
+
+        syncDraftRef.current(mode)
+
+        return true
       }),
-    [target]
+    [queueEditRef, target]
   )
 
   // Text handed back to this chat's draft (an unsent clarify answer whose card went away). Matched on

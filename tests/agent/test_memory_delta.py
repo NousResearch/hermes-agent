@@ -87,6 +87,20 @@ def test_an_open_chat_hears_each_outside_change_once_and_never_its_own(chat):
     assert chat.send("seven") == "seven"
 
 
+def test_a_chat_that_keeps_saved_memory_out_of_its_prompt_gets_no_note_of_it(chat):
+    """--ignore-rules: with no memory block in the prompt, every saved entry would count as a new one."""
+    chat.save(PORT)
+    agent = _agent(chat.srv, chat.home, "chat")
+    agent.skip_memory_prompt = True
+    try:
+        assert chat.send("one", agent) == "one"
+        chat.save(PORT, TABS)
+        assert chat.send("two", agent) == "two"
+        assert not any(entry in json.dumps(chat.request) for entry in (PORT, TABS, FILLER[0]))
+    finally:
+        agent.close()
+
+
 @pytest.mark.parametrize("operations", [
     [{"action": "patch", "old_text": "8080", "content": "9090 "}, {"action": "add", "content": "Uses fish shell"}],
     [{"action": "patch", "old_text": "8080", "content": "8080 "}, {"action": "add", "content": "Uses fish shell"}],

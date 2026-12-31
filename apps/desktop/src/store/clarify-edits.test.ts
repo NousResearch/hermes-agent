@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { handleInputRequestEvent } from '@/app/session/hooks/use-message-stream/gateway-event/input-requests'

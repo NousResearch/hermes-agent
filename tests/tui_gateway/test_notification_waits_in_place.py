@@ -148,6 +148,52 @@ def test_a_waiting_notification_costs_nothing_and_reaches_its_owner_once_in_orde
     assert process_registry.completion_queue.empty() and notification_park.parked() == []
 
 
+def test_a_result_reaches_the_session_of_the_profile_that_started_the_process(pollers, tmp_path):
+    """An API client names its session, so ``main`` can be open in two profiles. Neither takes the other's results or
+    watch notices, also while the other is closed; its resumed session still gets them."""
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from terminal_backends.process_registry import ProcessRegistry, ProcessSession
+
+    start, _stop, passes, _work, turns, _started = pollers
+    records = {}
+    for profile in ("alice", "bob"):
+        (tmp_path / profile).mkdir()
+        with open_persistence(profile_scope(home=tmp_path / profile)) as db:
+            db.sessions.create(NewSession(session_id="main", source="api_server", model="m"))
+        token = set_hermes_home_override(str(tmp_path / profile))
+        try:
+            records[profile] = ProcessRegistry._new_session("true", "main", "main", "main", str(tmp_path)).owner_home
+        finally:
+            reset_hermes_home_override(token)
+
+    def finishes(profile, word):
+        job = ProcessSession(id=f"proc_{word}", command="make", task_id="main", owner_task_id="main",
+                             session_key="main", owner_home=records[profile], watch_patterns=[word])
+        process_registry._check_watch_patterns(job, f"seen {word}\n")
+        job.exited, job.exit_code, job.output_buffer = True, 0, f"RESULT {word}"
+        process_registry._queue_completion(job)
+
+    def got(sid, word):
+        text = "".join(text for to, text in turns if to == sid)
+        return f"seen {word}" in text and f"RESULT {word}" in text
+
+    start("bob-tab", "main", "bob")
+    finishes("alice", "one")
+    wait_until(lambda: len(notification_park.parked()) == 2, what="the closed session's events to be kept")
+    assert turns == []
+    start("alice-tab", "main", "alice")
+    wait_until(lambda: got("alice-tab", "one"), what="alice's kept events")
+    finishes("alice", "two")
+    finishes("bob", "three")
+    wait_until(lambda: got("alice-tab", "two") and got("bob-tab", "three"), what="both results")
+    passes(2)
+    assert not [(sid, text) for sid, text in turns if ("three" in text) is (sid == "alice-tab")]
+    # Left in the queue for the open session, not parked by the other one.
+    evt = {"type": "completion", "session_key": "main", "owner_home": records["alice"]}
+    assert server._notification_event_belongs_elsewhere("bob-tab", server._sessions["bob-tab"], evt)
+    assert not server._notification_event_belongs_elsewhere("alice-tab", server._sessions["alice-tab"], evt)
+
+
 def test_judging_a_burst_reads_each_store_once_and_a_failed_read_is_judged_again(monkeypatch, tmp_path):
     """One pass over many queued results shares its lineage lookups; a verdict that rests on a store that could not be
     read is not remembered, so the owner takes its result on the next pass after the store is back."""

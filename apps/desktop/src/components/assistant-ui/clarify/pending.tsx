@@ -24,6 +24,7 @@ import { notifyError } from '@/store/notifications'
 import { ClarifyConfirmBar } from './core/confirm-bar'
 import { QuestionBlock } from './core/question-block'
 import { CLARIFY_ICON_CLASS, ClarifyShell } from './core/shell'
+import { useClarifyActivity } from './core/use-clarify-activity'
 import { useClarifyKeys } from './core/use-clarify-keys'
 import type { ClarifyArgs } from './parse'
 import { handleClarifySubmitShortcut } from './submit-shortcut'
@@ -139,13 +140,17 @@ export function ClarifyToolPending({
     }
   }, [copy, gateway, onAnswered, questions, request, stagedAnswer])
 
+  const touched = useClarifyActivity(gateway, request)
+
+  // Every edit a person makes to the card goes through here (a reconnect's replayed answers do not).
   const edit = useCallback(
     (question: ClarifyQuestion, change: (stage: ClarifyStage) => ClarifyStage) => {
       if (request) {
+        touched()
         editClarifyStage(request, question.qid, change)
       }
     },
-    [request]
+    [request, touched]
   )
 
   const toggleChoice = useCallback(

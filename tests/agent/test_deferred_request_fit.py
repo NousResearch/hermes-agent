@@ -9,6 +9,13 @@ from agent.turn_api_request import deferred_request_fits
 from run_agent import AIAgent
 from tests.agent.test_413_compression import _mock_response, _new_test_agent
 
+
+@pytest.fixture(autouse=True)
+def _no_wait_left(monkeypatch):
+    """What a turn returns once it may not wait for the holder any more."""
+    monkeypatch.setattr("agent.compaction.turn.deferral._MAX_WAITS", 0)
+
+
 _USER = [{"role": "user", "content": "small question"}]
 
 
@@ -156,3 +163,68 @@ def test_the_check_before_sending_adds_persistent_updates_the_pressure_leaves_ou
     agent.context_compressor.context_length -= 1
     assert not deferred_request_fits(agent, payload, pressure)
     assert deferred_request_fits(agent, {"input": payload["input"][1:2]}, pressure), "a side request carries none"
+
+
+def test_stop_ends_the_wait_for_the_holder(monkeypatch):
+    """The turn waits for a running compaction; Stop must not have to wait with it."""
+    monkeypatch.setattr("agent.compaction.turn.deferral._MAX_WAITS", 3)
+    agent = _new_test_agent()
+    agent.max_tokens = 100_000
+    polls = []
+
+    def running():
+        polls.append(1)
+        if len(polls) == 4:
+            agent.interrupt()
+        assert len(polls) < 40, "still waiting after Stop"
+        return True
+
+    run = _run_marked(agent, DeferredSession("test-deferred", "holder-1", running))
+    run.create.assert_not_called()
+    assert run.result["interrupted"] and not run.result.get("compression_deferred")
+
+
+@pytest.mark.parametrize("deferred_at,grace", [
+    ("overflow", False), ("preflight", False), ("before-send", False), ("overflow", True), ("before-send", True)])
+def test_a_wait_on_the_last_allowed_call_still_gets_the_answer(monkeypatch, deferred_at, grace):
+    """The turn waits without an answer, so the call it was allowed is still there when the holder is done."""
+    monkeypatch.setattr("agent.compaction.turn.deferral._MAX_WAITS", 3)
+    monkeypatch.setattr("agent.turn_interrupt_exit.COMPRESSION_RETRY_PAUSE_S", 0)
+    agent = _new_test_agent()
+    agent.max_iterations, agent._budget_grace_call = (0, True) if grace else (1, False)
+    agent.max_tokens = 100_000 if deferred_at == "before-send" else 200
+    agent.context_compressor.context_length, agent.context_compressor.threshold_tokens = 100_000, 85_000
+    polls_left = []  # filled once the turn met the running compaction
+
+    def running():
+        if not polls_left and deferred_at != "before-send":
+            return True
+        polls_left.append(1)
+        return len(polls_left) < 4
+
+    def compress(messages, _system, **_):
+        passes.append(1)
+        if deferred_at == "preflight" and len(passes) == 1:  # fewer rows, and still over the window
+            return [messages[0], {"role": "assistant", "content": "word " * 90_000}, messages[-1]], "You are helpful."
+        if len(passes) == (2 if deferred_at == "preflight" else 1):
+            agent._compression_skipped_due_to_lock = "holder-1"
+            polls_left.append(1)
+            return messages, "You are helpful."
+        return [messages[-1]], "You are helpful."
+
+    passes, history = [], [{"role": role, "content": "earlier"} for role in ("user", "assistant") * 2]
+    overflow = Exception("prompt is too long: 120000 tokens > 100000 maximum")
+    overflow.status_code = 400
+    answer = _mock_response(content="the answer", finish_reason="stop")
+    agent.client.chat.completions.create.side_effect = [answer] if deferred_at == "before-send" else [overflow, answer]
+    agent.session_id = "test-deferred"
+    token = deferred_session.set(DeferredSession("test-deferred", "holder-1", running))
+    try:
+        with (patch.object(agent, "_compress_context", side_effect=compress), patch.object(agent, "_persist_session"),
+              patch.object(agent, "_save_trajectory"), patch.object(agent, "_cleanup_task_resources")):
+            result = agent.run_conversation("hello", conversation_history=history)
+    finally:
+        deferred_session.reset(token)
+    assert result["final_response"] == "the answer" and result["completed"], result
+    assert result["api_calls"] == 1 and agent._budget_grace_call is False
+    assert agent.iteration_budget.used == (0 if grace else 1)

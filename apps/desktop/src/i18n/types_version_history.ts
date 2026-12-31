@@ -32,4 +32,7 @@ export interface VersionHistoryTranslations {
   conflict: string
   restoreFailed: (reason: string) => string
   unsaved: string
+  saveCopy: string
+  copySaved: (when: string) => string
+  copyFailed: (reason: string) => string
 }

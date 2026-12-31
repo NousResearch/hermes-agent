@@ -7,7 +7,8 @@ export const ROSTER_POLL_BACKSTOP_MS = 120_000
 /** Window-focus catch-up cooldown (matches other idle-backstop timers) and TanStack freshness window. */
 export const ROSTER_FOCUS_MIN_GAP_MS = 5_000
 export const ROSTER_STALE_MS = 15_000
-/** Cap exponential backoff when `profiles.list` fails against an overloaded gateway. */
+/** Limit the pane's wait after a failed poll without speeding up the slower headless publisher. */
+const ROSTER_VISIBLE_BACKOFF_MAX_MS = 60_000
 export const ROSTER_ERROR_BACKOFF_MAX_MS = 300_000
 /** Coalesce bursty `sessions.changed` notifications (e.g. many running subagents). The gap is also the
  *  longest a bot's status can lag: "running" uses up one refresh and "finished" waits for the next. */
@@ -32,6 +33,8 @@ export function rosterRefetchInterval(basePollMs: false | number) {
     return false as const
   }
 
+  const cap = basePollMs <= ROSTER_VISIBLE_BACKOFF_MAX_MS ? ROSTER_VISIBLE_BACKOFF_MAX_MS : ROSTER_ERROR_BACKOFF_MAX_MS
+
   return (query: { state: { errorUpdateCount: number; status: string } }) => {
     const { errorUpdateCount, status } = query.state
 
@@ -44,7 +47,7 @@ export function rosterRefetchInterval(basePollMs: false | number) {
     if (status === 'error') {
       const failures = errorUpdateCount - (errorsAtLastSuccess.get(query) ?? 0)
 
-      return Math.min(ROSTER_ERROR_BACKOFF_MAX_MS, basePollMs * 2 ** Math.max(0, failures - 1))
+      return Math.min(cap, basePollMs * 2 ** Math.max(0, failures - 1))
     }
 
     return basePollMs

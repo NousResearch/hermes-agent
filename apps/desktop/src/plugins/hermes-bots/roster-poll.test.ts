@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import type * as HermesSdk from '@hermes/plugin-sdk'
 import { queryClient } from '@hermes/plugin-sdk'
+import { QueryClient, QueryObserver } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { eventHandlers, hostMock } = vi.hoisted(() => {
@@ -150,7 +151,7 @@ describe('roster polling cadence and event/focus freshness', () => {
     expect(hostMock.request).toHaveBeenCalledTimes(2)
   })
 
-  it('backs off exponentially on consecutive errors up to ROSTER_ERROR_BACKOFF_MAX_MS, resets after success, and honors pollMs: false', () => {
+  it('backs off to separate visible and publisher caps, resets after success, and honors pollMs: false', () => {
     const passive = rosterQueryOptions('local', { pollMs: false })
     expect(passive.refetchInterval).toBe(false)
 
@@ -165,7 +166,7 @@ describe('roster polling cadence and event/focus freshness', () => {
     query.state = { errorUpdateCount: 2, status: 'error' }
     expect(interval(query)).toBe(ROSTER_POLL_VISIBLE_MS * 2)
     query.state = { errorUpdateCount: 5, status: 'error' }
-    expect(interval(query)).toBe(ROSTER_ERROR_BACKOFF_MAX_MS)
+    expect(interval(query)).toBe(60_000)
 
     // A successful refresh resets consecutive-failure backoff even though errorUpdateCount stays 5.
     query.state = { errorUpdateCount: 5, status: 'success' }
@@ -180,6 +181,56 @@ describe('roster polling cadence and event/focus freshness', () => {
     expect(backstop(bgQuery)).toBe(ROSTER_POLL_BACKSTOP_MS)
     bgQuery.state = { errorUpdateCount: 6, status: 'error' }
     expect(backstop(bgQuery)).toBe(ROSTER_POLL_BACKSTOP_MS)
+  })
+
+  it.each([
+    { pollMs: ROSTER_POLL_VISIBLE_MS, gaps: [30_000, 60_000, 60_000] },
+    { pollMs: 5_000, gaps: [5_000, 10_000, 20_000, 40_000, 60_000, 60_000] }
+  ])('asks a timed-out gateway once per backed-off $pollMs ms poll and resets on recovery', async ({ pollMs, gaps }) => {
+    const client = new QueryClient({ defaultOptions: queryClient.getDefaultOptions() })
+    const options = rosterQueryOptions('local', { pollMs })
+    const observer = new QueryObserver(client, options)
+    const starts: number[] = []
+    let offline = true
+    hostMock.request.mockImplementation(async () => {
+      starts.push(Date.now())
+
+      if (offline) {
+        throw new Error('gateway timed out')
+      }
+
+      return { profiles: [{ name: 'default' }] }
+    })
+    const unsubscribe = observer.subscribe(() => undefined)
+    const expectNextPoll = async (delay: number) => {
+      const before = starts.length
+      await vi.advanceTimersByTimeAsync(delay)
+      expect(starts).toHaveLength(before + 1)
+      expect(starts.at(-1)).toBe(Date.now())
+    }
+
+    try {
+      for (const gap of gaps) {
+        await expectNextPoll(gap)
+      }
+
+      offline = false
+      await expectNextPoll(60_000)
+      await expectNextPoll(pollMs)
+
+      offline = true
+      await expectNextPoll(pollMs)
+      await expectNextPoll(gaps[0])
+      await expectNextPoll(gaps[1])
+
+      const beforeHide = starts.length
+      vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(starts).toHaveLength(beforeHide)
+    } finally {
+      unsubscribe()
+      client.clear()
+    }
   })
 
   it('refreshes on focus past 5 s (inside staleTime) and immediately on power resume', async () => {

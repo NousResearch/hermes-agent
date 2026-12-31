@@ -517,7 +517,7 @@ describe('Lite device consent', () => {
     const row = { id: 'spark', kind: 'remote' as const, label: 'Spark', url: 'https://spark.test' }
     const agent = { connectionId: 'spark', profile: 'coder', target: deviceTarget(row) }
     let job = Promise.withResolvers<boolean>()
-    const git = { gaveUp: false, shell: bash }
+    const git = { gaveUp: false, settling: false, shell: bash }
     let left: null | typeof git = git
     const packed = vi.spyOn(LightTools.prototype, 'packedGit').mockImplementation(() => left)
     const unpack = vi.spyOn(LightTools.prototype, 'unpackBundled').mockImplementation(() => job.promise)
@@ -560,6 +560,45 @@ describe('Lite device consent', () => {
       job.resolve(true)
       await expect(unsaved).resolves.toMatchObject({ ok: true, result: { scope: 'session' } })
       expect(unpack).toHaveBeenCalledTimes(tries + 1)
+    } finally {
+      api.dispose()
+      packed.mockRestore()
+      unpack.mockRestore()
+    }
+  })
+
+  it('holds an allowed agent while an older Git is being replaced, whose shell may already be gone', async () => {
+    electron.userData = path.join(dir, 'replacing')
+    electron.light = true
+    fs.mkdirSync(electron.userData)
+    const row = { id: 'spark', kind: 'remote' as const, label: 'Spark', url: 'https://spark.test' }
+    const agent = { connectionId: 'spark', profile: 'coder', target: deviceTarget(row) }
+    const job = Promise.withResolvers<boolean>()
+    let git: ReturnType<LightTools['packedGit']> = { gaveUp: false, settling: true, shell: 'new' }
+    const packed = vi.spyOn(LightTools.prototype, 'packedGit').mockImplementation(() => git)
+    const unpack = vi.spyOn(LightTools.prototype, 'unpackBundled').mockImplementation(() => job.promise)
+    const api = registerUserDeviceIpc({
+      findOnPath: () => null,
+      hermesHome: electron.userData,
+      host,
+      readConnections: () => [row],
+      rememberLog: () => undefined
+    })
+    const call = (channel: string, ...args: unknown[]) =>
+      electron.handlers.get(`hermes:user-device:${channel}`)!({}, ...args)
+
+    try {
+      const { descriptor } = call('state') as UserDeviceState
+      const params = { device_id: descriptor.device_id, profile: 'coder', session_id: 's1', summary: 'ls', tool: 'terminal' }
+
+      expect(descriptor.shell_available).toBe(true) // the older one, as last looked up
+      call('set-mode', agent, 'on', deviceTarget(row))
+      const held = Promise.resolve(call('authorize', params, agent))
+
+      await expect(Promise.race([held, Promise.resolve('waiting')])).resolves.toBe('waiting')
+      git = null
+      job.resolve(true)
+      await expect(held).resolves.toMatchObject({ ok: true, result: { scope: 'session' } })
     } finally {
       api.dispose()
       packed.mockRestore()

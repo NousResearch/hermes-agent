@@ -19,6 +19,7 @@ from agent.error_classifier import FailoverReason
 from agent.interrupt_control import note_model_response
 from agent.message_metadata import append_message
 from agent.message_sanitization import close_interrupted_tool_sequence
+from agent.post_fallback_transition import FallbackResume, PostFallbackTransition, activate_fallback_transition
 from agent.repetition_guard import is_repetition_dominated
 from agent.turn_api_call import stop_thinking_spinner
 from agent.turn_failure_copy import content_policy_copy, provider_label_for, site_copy, stamp_failure
@@ -102,15 +103,20 @@ def collapse_continuation_trail(
     partial = agent._strip_think_blocks(
         _join_truncated_parts(join_parts)
     ).strip()
-    if partial and getattr(agent, "_hold_stream", False) is True:
-        # A held turn showed none of these fragments: the stitched text reaches the user and the
-        # stored row only through the turn's transform snapshot (fail closed: the withheld notice).
-        from agent.turn_finalizer import apply_llm_output_transform
-        partial, _, _ = apply_llm_output_transform(agent, partial, turn_id=getattr(agent, "_current_turn_id", "") or "")
+    partial = transform_held_text(agent, partial)
     if partial:
         append_message(messages, {"role": "assistant", "content": partial, "finish_reason": finish_reason})
     agent._session_messages = messages
     return partial
+
+
+def transform_held_text(agent: Any, text: str) -> str:
+    """Text kept from a turn that ends early. A held turn showed none of it, so it reaches the user and the
+    stored row only through the turn's transform snapshot (fail closed: the withheld notice)."""
+    if not text or getattr(agent, "_hold_stream", False) is not True:
+        return text
+    from agent.turn_finalizer import apply_llm_output_transform
+    return apply_llm_output_transform(agent, text, turn_id=getattr(agent, "_current_turn_id", "") or "")[0]
 
 
 _THINKING_EXHAUSTED = (
@@ -201,6 +207,11 @@ def partial_result(
     }
 
 
+def is_partial_stream_stub(response: Any) -> bool:
+    """The stream delivered text and then stopped early: continue the answer, never take it as finished."""
+    return getattr(response, "id", "") == PARTIAL_STREAM_STUB_ID
+
+
 @dataclass
 class TruncationVerdict:
     """Outcome of ``recover_from_truncation``.
@@ -259,7 +270,7 @@ class _Trunc(TruncationVerdict):
 
     @property
     def is_stub(self) -> bool:
-        return getattr(self.response, "id", "") == PARTIAL_STREAM_STUB_ID
+        return is_partial_stream_stub(self.response)
 
 
 def _abort_reason(agent: Any, content: Any, has_tool_calls: bool) -> Optional[tuple]:
@@ -292,7 +303,9 @@ def _content_filter_fallback(st: _Trunc, _retry: TurnRetryState) -> Optional[Tru
         force=True, diagnostic=True,
     )
     agent._emit_diagnostic_status("Content filter terminated stream; switching to fallback...")
-    if agent._try_activate_fallback(reason=FailoverReason.content_policy_blocked):
+    if (_switched := activate_fallback_transition(
+            agent, FallbackResume.RESTART_ATTEMPT, retry=_retry,
+            reason=FailoverReason.content_policy_blocked)) is not None:
         logger.warning("%sContent filter terminated the stream — switched to fallback", agent.log_prefix)
         # Roll partial content back to the last clean turn so the fallback gets a
         # coherent continuation point; unmark survivors (their text left the partial).
@@ -305,10 +318,7 @@ def _content_filter_fallback(st: _Trunc, _retry: TurnRetryState) -> Optional[Tru
         agent._session_messages = st.messages
         st.length_continue_retries = 0
         st.truncated_response_parts = []
-        st.retry_count = 0
-        st.compression_attempts = 0
-        _retry.primary_recovery_attempted = False
-        _retry.restart_with_rebuilt_messages = True
+        st.retry_count, st.compression_attempts = _switched.restart_counters
         return st.done("break")
     agent._vprint(
         f"{agent.log_prefix}⚠️  No fallback provider configured — retrying with same provider "
@@ -383,11 +393,14 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
     )
     if filled is not None:
         notice = _WINDOW_FILLED.format(prompt=filled[0], ctx=filled[1])
-        return st.end_turn(
+        verdict = st.end_turn(
             f"{partial_response}\n\n{notice}" if partial_response else notice,
             f"Prompt used {filled[0]} of {filled[1]} context tokens; no room to answer",
             answer_kept=bool(partial_response),
         )
+        if partial_response and verdict.result:
+            verdict.result["answer_text"] = partial_response  # without the notice: a public comment posts only this
+        return verdict
     return st.end_turn(
         partial_response or _CEILING_NO_TEXT,
         "Response remained truncated after 4 continuation attempts",
@@ -682,14 +695,10 @@ def continue_codex_incomplete(
             agent._emit_interim_assistant_message(interim_msg)
 
     if reasoning_only and streak >= 3:
-        if agent._try_activate_fallback(reason=FailoverReason.incomplete_response):
+        if activate_fallback_transition(
+                agent, FallbackResume.CODEX_STALL_HANDOFF, api_call_count=api_call_count,
+                reason=FailoverReason.incomplete_response) is not None:
             logger.warning("%sCodex reasoning-only stall after %d attempts — switched to fallback", agent.log_prefix, streak)
-            # The trigger may have consumed the turn budget; without a grace call the loop
-            # exits before the fallback is ever asked.
-            if api_call_count >= agent.max_iterations or agent.iteration_budget.remaining <= 0:
-                agent._budget_grace_call = True
-            agent._codex_incomplete_retries = 0
-            agent._codex_reasoning_only_streak = 0
             if not agent.quiet_mode:
                 agent._vprint(
                     f"{agent.log_prefix}↻ Codex reasoning-only stall after {streak} attempts — "
@@ -761,11 +770,12 @@ def continue_codex_incomplete(
 @dataclass
 class RefusalVerdict:
     """Outcome of ``handle_content_policy_refusal``: ``"break"`` (fallback activated —
-    restart armed on ``_retry``; caller resets retry/compression counters) or
-    ``"return"`` (the typed content-policy result in ``result``)."""
+    ``transition`` holds the counters the caller resumes with) or ``"return"`` (the typed
+    content-policy result in ``result``)."""
 
     action: str
     result: Optional[dict[str, Any]]
+    transition: Optional[PostFallbackTransition] = None
 
 
 def handle_content_policy_refusal(
@@ -777,7 +787,7 @@ def handle_content_policy_refusal(
     """HTTP-200 refusal (``finish_reason`` ``content_filter`` / ``guardrail_intervened``).
     Deterministic for the unchanged prompt — never retried: one configured-fallback try,
     else surface the refusal (explanation may live only in the reasoning channel)."""
-    from agent.conversation_loop import _arm_fallback_restart, _content_policy_blocked_result
+    from agent.conversation_loop import _content_policy_blocked_result
 
     # The refused request is a failed request on this route, counted before any fallback moves on.
     failed_on_route = count_failed_route_attempt(agent, route_attempts)
@@ -820,9 +830,10 @@ def handle_content_policy_refusal(
     # Name the cause: without a reason the switch notice reads "unavailable (provider failure)",
     # while the same refusal raised as an HTTP 400 (DeepSeek's "Content Exists Risk") says
     # "content policy blocked the request" (#124874). Not a rate-limit reason, so no cooldown is armed.
-    if agent._try_activate_fallback(reason=FailoverReason.content_policy_blocked):
-        _arm_fallback_restart(agent, _retry)
-        return RefusalVerdict("break", None)
+    if (_switched := activate_fallback_transition(
+            agent, FallbackResume.RESTART_ATTEMPT, retry=_retry,
+            reason=FailoverReason.content_policy_blocked)) is not None:
+        return RefusalVerdict("break", None, _switched)
 
     agent._flush_status_buffer()
     agent._emit_diagnostic_status("⚠️ The model declined to respond to this request (safety refusal).")

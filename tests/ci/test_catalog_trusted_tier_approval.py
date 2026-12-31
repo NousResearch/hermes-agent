@@ -484,3 +484,57 @@ def test_a_failed_first_lookup_still_blocks_the_head_before_dying(monkeypatch):
     with pytest.raises(urllib.error.HTTPError):
         gate.main(["--sha", "h", "--base", "main", "--relay-title", "Relay PR 7"], fetch=fetch)
     assert [p["state"] for p in posted] == ["pending"]
+
+
+def test_a_used_up_rate_limit_is_waited_out_only_when_it_ends_inside_the_job(monkeypatch, capsys):
+    clock = [1000.0]
+    monkeypatch.setattr(gate.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(gate.time, "time", lambda: clock[0])
+    monkeypatch.setattr(gate.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+
+    class Created(io.BytesIO):
+        status = 201
+
+    def refused_until(reset: int):
+        def urlopen(request, timeout):
+            if clock[0] >= reset:
+                return Created(b"{}")
+            headers = Message()
+            headers["X-RateLimit-Remaining"], headers["X-RateLimit-Reset"] = "0", str(reset)
+            body = io.BytesIO(b'{"message": "API rate limit exceeded for installation."}')
+            raise urllib.error.HTTPError(request.full_url, 403, "Forbidden", headers, body)
+        return urlopen
+
+    monkeypatch.setattr(gate.urllib.request, "urlopen", refused_until(1120))
+    assert gate.github_fetch("test")("POST", "/repos/o/r/statuses/sha", {}) == (201, {})
+
+    started = clock[0]
+    monkeypatch.setattr(gate.urllib.request, "urlopen", refused_until(int(started) + 1800))
+    with pytest.raises(urllib.error.HTTPError, match="403"):
+        gate.github_fetch("test")("POST", "/repos/o/r/statuses/sha", {})
+    assert clock[0] == started  # no idle runner for a wait the job cannot outlast
+    assert "API rate limit exceeded for installation" in capsys.readouterr().out
+
+
+def test_only_open_heads_without_a_verdict_since_their_failed_run_are_judged_again():
+    failed_at, before, after = "2026-12-31T01:00:00Z", "2026-12-31T00:50:00Z", "2026-12-31T01:10:00Z"
+    sha = {number: str(number) * 40 for number in range(1, 8)}
+
+    def pr(number, status, state="OPEN", base="main", head=None):
+        context = {"context": {"state": status[0], "createdAt": status[1]}} if status else None
+        return {"state": state, "baseRefName": base, "headRefOid": head or sha[number],
+                "commits": {"nodes": [{"commit": {"status": context}}]}}
+
+    prs = [pr(1, None), pr(2, ("PENDING", after)),
+           pr(3, ("SUCCESS", before)),  # the review that woke the failed run was never judged
+           pr(4, ("SUCCESS", after)), pr(5, None, state="MERGED"), pr(6, None, base="side"), pr(7, None, head="f" * 40)]
+
+    def fetch(method, path, body):
+        if path == "/graphql":
+            return 200, {"data": {"repository": {f"p{i}": found for i, found in enumerate(prs)}}}
+        assert "status=failure" in path
+        return 200, {"workflow_runs": [{"display_title": f"{sha[n]} Relay PR {n}", "created_at": failed_at} for n in sha]
+                     + [{"display_title": "Missed heads", "created_at": failed_at}]}
+
+    assert gate.missed_heads(fetch, "o/r", "main", before) == [
+        {"sha": sha[n], "title": f"Relay PR {n}"} for n in (1, 2, 3)]

@@ -1114,7 +1114,7 @@ class CLISessionMixin:
                 from hermes_cli._subprocess_compat import windows_hide_flags
 
                 if os.name == "nt":
-                    argv = ["cmd", "/c", "cls"]  # `cls` is a cmd builtin, not an exe
+                    argv = ["cmd", "/c", "cls"]  # windows-footgun: ok — a cmd builtin; the OS searches System32 before PATH
                 else:
                     clear_bin = shutil.which("clear")
                     argv = [clear_bin] if clear_bin else []

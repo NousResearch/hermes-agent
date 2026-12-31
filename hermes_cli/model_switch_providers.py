@@ -1694,6 +1694,67 @@ def user_alias_table(cfg: Any, reserved: Any = ()) -> dict[str, tuple[str, Any]]
     return table
 
 
+def _default_alias(config: Any) -> Optional[tuple]:
+    """``(config path, alias, own route)`` of the alias *config*'s own default model names, else None. *own route*:
+    it brings an endpoint or another provider, so nothing bound to the configured one goes with it."""
+    from hermes_cli.model_switch import _load_direct_aliases
+    model = config.get("model") if isinstance(config, dict) else None
+    block: dict[str, Any] = model if isinstance(model, dict) else {"default": model}
+    name = str(block.get("default") or block.get("model") or "").strip().lower()
+    if (found := user_alias_table(config).get(name)) is None:
+        return None
+    section = tuple(found[0].split("."))
+    entries: dict[str, Any] = config["model_aliases"] if section == ("model_aliases",) else block["aliases"]
+    alias = _load_direct_aliases(config)[name]
+    return ((*section, next(key for key, entry in entries.items() if entry is found[1])), alias,
+            bool(alias.base_url) or alias.provider.lower() != str(block.get("provider") or "").strip().lower())
+
+
+def default_alias_request(config: Any) -> Optional[dict[str, Any]]:
+    """``resolve_runtime_provider`` kwargs of the alias *config*'s default model names: its own model, endpoint and
+    key, as CLI startup sends them. None when the default is no alias: it resolves as it always did."""
+    if (found := _default_alias(config)) is None:
+        return None
+    _path, alias, own_route = found
+    from hermes_cli.model_switch import direct_alias_runtime_request
+    provider, key = direct_alias_runtime_request(alias)
+    return {"requested": provider if own_route else None, "target_model": alias.model,
+            "explicit_base_url": alias.base_url or None, "explicit_api_key": key}
+
+
+def is_default_alias_model(config: Any, model: Any) -> bool:
+    """Whether *model*, stored with no route of its own, is what *config*'s default alias runs: usage accounting
+    writes the alias's model on a chat that never picked one."""
+    return bool(model) and (default_alias_request(config) or {}).get("target_model") == model
+
+
+def expand_default_alias(config: dict) -> dict:
+    """*config* with a default model that names an alias replaced by that alias's route, in the ``model:`` shape a
+    ``/model <alias>`` pick commits (its key as a ``key_env`` / ``api_key_from`` pointer); else *config* itself."""
+    if (found := _default_alias(config)) is None:
+        return config
+    from hermes_cli.route_identity import ENDPOINT_CREDENTIAL_KEYS, ENDPOINT_KEY_POINTER_KEYS
+    path, alias, own_route = found
+    model = config["model"] if isinstance(config["model"], dict) else {}
+    block = {k: v for k, v in model.items() if k != "model"}
+    entry = config["model_aliases"][path[-1]] if len(path) == 2 else model["aliases"][path[-1]]
+    literal = isinstance(entry, dict) and "api_key" in entry
+    if own_route or literal or alias.key_env:
+        for key in (*ENDPOINT_CREDENTIAL_KEYS, *ENDPOINT_KEY_POINTER_KEYS):
+            block.pop(key, None)
+        if alias.key_env:
+            block["key_env"] = alias.key_env
+        if literal:
+            block["api_key_from"] = [*path, "api_key"]
+    if own_route:
+        block.pop("base_url", None)
+        block.pop("api_mode", None)
+        block["provider"] = "custom" if alias.base_url else alias.provider  # as direct_alias_runtime_request
+        if alias.base_url:
+            block["base_url"] = alias.base_url
+    return {**config, "model": {**block, "default": alias.model}}
+
+
 def named_alias_needs_custom_route(target: str, base_url: str, credential: dict[str, str]) -> bool:
     """Keep a matching named route: bare ``custom`` may itself name an unrelated entry."""
     from hermes_cli.config import read_user_config_raw

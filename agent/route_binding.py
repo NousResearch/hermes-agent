@@ -53,8 +53,8 @@ def resolve_route_entry_client(entry: dict[str, Any], provider: str, model: str,
         api_mode=api_mode, pool_choice=choice)
     if client is not None and provider != "moa":
         try:
-            from hermes_cli.model_normalize import normalize_model_for_provider
-            model = normalize_model_for_provider(model, provider)
+            from hermes_cli.model_normalize import normalize_model_for_provider, strip_ollama_prefix
+            model = normalize_model_for_provider(strip_ollama_prefix(model, str(client.base_url)), provider)
         except Exception as norm_err:  # health: allow BLE001 -- a bad catalog entry keeps the raw id
             logger.warning("Could not normalize fallback model %r for provider %r: %s", model, provider, norm_err)
     return RouteEntryClient(client, model, api_mode_explicit, api_mode, choice if client is not None else None)

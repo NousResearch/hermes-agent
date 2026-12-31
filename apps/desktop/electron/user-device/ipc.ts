@@ -383,7 +383,8 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
     const mode = authority.modeFor(agent)
 
     const granting = mode === 'on' || (mode === 'unset' && consented)
-    const packed = granting && !currentFacts().shellExecutable ? tools?.packedGit() : null
+    const git = granting ? tools?.packedGit() : null
+    const packed = git && (git.settling || !currentFacts().shellExecutable) ? git : null
 
     // The app still has to unpack Git: here the agent waits, where a command's own timeout would run out. A try
     // that ended without it is not repeated for an agent, only when the user allows one or asks for it in Safety.

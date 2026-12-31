@@ -1,6 +1,5 @@
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
-import { bracketMatching, indentOnInput, LanguageDescription } from '@codemirror/language'
-import { languages } from '@codemirror/language-data'
+import { bracketMatching, indentOnInput } from '@codemirror/language'
 import { Compartment, EditorState } from '@codemirror/state'
 import { Decoration, drawSelection, EditorView, keymap, lineNumbers } from '@codemirror/view'
 import { type RefObject, useEffect, useLayoutEffect, useRef } from 'react'
@@ -10,6 +9,8 @@ import { cn } from '@/lib/utils'
 import { useTheme } from '@/themes/context'
 
 import { applyText } from './code-editor-apply-text'
+import { fileIndentation } from './code-editor-indentation'
+import { loadEditorLanguage } from './code-editor-language'
 import { keepLineEndings } from './code-editor-line-endings'
 import { type ParkedEditor, parkEditor } from './code-editor-parking'
 import { type LinePlace, openEditorAt } from './code-editor-place'
@@ -101,17 +102,6 @@ function blockHighlight(range: { from: number; to: number }) {
 
     return Decoration.set(marks)
   })
-}
-
-function baseName(filePath: string): string {
-  const cleaned = filePath.replace(/[\\/]+$/, '')
-
-  return (
-    cleaned
-      .slice(cleaned.lastIndexOf('/') + 1)
-      .split('\\')
-      .pop() ?? cleaned
-  )
 }
 
 // Mirror SourceView's geometry/typography 1:1 so toggling preview⇄edit never
@@ -289,6 +279,7 @@ export function CodeEditor({
         resumed?.fields ?? [],
         drawSelection(),
         indentOnInput(),
+        fileIndentation(filePath, initialValue),
         bracketMatching(),
         keymap.of([
           // Ahead of the default keymap, whose own Mod-Enter inserts a blank line and would win.
@@ -392,15 +383,8 @@ export function CodeEditor({
   // Load + apply syntax highlighting for the file's language (lazy per language).
   useEffect(() => {
     let cancelled = false
-    const description = LanguageDescription.matchFilename(languages, baseName(filePath))
 
-    if (!description) {
-      viewRef.current?.dispatch({ effects: languageConf.current.reconfigure([]) })
-
-      return
-    }
-
-    void description.load().then(support => {
+    void loadEditorLanguage(filePath).then(support => {
       if (!cancelled && viewRef.current) {
         viewRef.current.dispatch({ effects: languageConf.current.reconfigure(support) })
       }

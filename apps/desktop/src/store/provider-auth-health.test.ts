@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { setApiRequestConnection } from '@/api/client'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $notifications, clearNotifications } from '@/store/notifications'
+import { $desktopOnboarding, closeManualOnboarding } from '@/store/onboarding'
 import { setConnection } from '@/store/session'
 
 import { handleProviderAuthChanged, resetProviderAuthHealthForTests } from './provider-auth-health'
@@ -54,6 +56,20 @@ it('says whose login expired when several agents or machines could own it', () =
     'Anthropic sign-in expired · Hermes (This device)',
     'Anthropic sign-in expired · research (Studio box)'
   ].sort())
+})
+
+it('signs in on the machine its title names, also after the window moved to another one', async () => {
+  machines(local, studio)
+  expire(null, 'research')
+  setConnection({ connectionId: 'studio', mode: 'remote' } as never)
+  setApiRequestConnection('studio')
+  $notifications.get()[0]?.action?.onClick()
+
+  await vi.waitFor(() =>
+    expect($desktopOnboarding.get().targetScope).toEqual({ connectionId: 'local', profile: 'research' })
+  )
+  closeManualOnboarding()
+  setApiRequestConnection(null)
 })
 
 it('adds nothing when there is only one login it could be', () => {

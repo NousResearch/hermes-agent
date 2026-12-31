@@ -4,6 +4,8 @@ import { EventEmitter } from 'node:events'
 import type { Session, WebContents } from 'electron'
 import { beforeEach, describe, test, vi } from 'vitest'
 
+import type { PreviewSignInAnswer, PreviewSignInEvent } from './preview-guest-sign-in'
+
 const windows: FakeWindow[] = []
 
 interface Frame {
@@ -53,10 +55,21 @@ class FakeWindow extends EventEmitter {
   static getFocusedWindow = () => FakeWindow.focused
   destroyed = false
   focus = vi.fn()
+  hide = vi.fn(() => {
+    this.visible = false
+  })
+  isDestroyed = () => this.destroyed
+  isFocused = () => FakeWindow.focused === this
+  visible = false
+  isVisible = () => this.visible
   getParentWindow = () => this.options.parent
   setMenu = vi.fn()
-  show = vi.fn()
-  showInactive = vi.fn()
+  show = vi.fn(() => {
+    this.visible = true
+  })
+  showInactive = vi.fn(() => {
+    this.visible = true
+  })
   title = ''
   webContents: FakeContents
   constructor(readonly options: Record<string, unknown>) {
@@ -79,8 +92,11 @@ vi.mock('electron', () => ({
   screen: { getDisplayMatching: () => ({ workArea }), getPrimaryDisplay: () => ({ workArea }) }
 }))
 
+const { acceptPreviewCertificate, watchPreviewGuestCertificates } = await import('./preview-guest-certificates')
 const { focusedAppWindow, installPreviewGuestPopups, PREVIEW_GUEST_POPUP_CHANNEL, PREVIEW_GUEST_TAB_CHANNEL } =
   await import('./preview-guest-popups')
+const { notePreviewGuestHidden } = await import('./preview-guest-offscreen')
+const { answerPreviewSignIn, PREVIEW_SIGN_IN_CHANNEL } = await import('./preview-guest-sign-in')
 const { GESTURE_LIFE_MS, GUEST_PRESS_CHANNEL, GUEST_SPEND_CHANNEL } = await import('./preview-guest-gesture')
 const { applyPreviewGuestAttachPrefs, PREVIEW_GUEST_PARTITION } = await import('./preview-guest-throttle')
 
@@ -88,7 +104,13 @@ const LINK = { disposition: 'foreground-tab', features: '', url: 'https://shop.e
 const POPUP = { disposition: 'new-window', features: 'width=500,height=600', url: 'https://accounts.example/auth' }
 
 function rig({ preview = true } = {}) {
-  const session = { setPermissionCheckHandler() {}, setPermissionRequestHandler() {}, setDevicePermissionHandler() {} }
+  const session = {
+    getUserAgent: () => '',
+    setDevicePermissionHandler() {},
+    setPermissionCheckHandler() {},
+    setPermissionRequestHandler() {},
+    webRequest: { onSendHeaders() {} }
+  }
 
   if (preview) {
     applyPreviewGuestAttachPrefs({}, PREVIEW_GUEST_PARTITION, '/p.js', () => session as unknown as Session)
@@ -382,6 +404,222 @@ describe('installPreviewGuestPopups', () => {
 
     popup.destroy()
     assert.equal(embedder.ipc.listenerCount(PREVIEW_GUEST_POPUP_CHANNEL), 0)
+  })
+
+  test('a popup opens the local site whose certificate the user accepted in the tab, and no other', () => {
+    const { embedder, guest } = rig()
+    const local = 'https://localhost:8443/'
+
+    const opens = (contents: FakeContents, url: string) => {
+      const answer = vi.fn()
+      const error = 'net::ERR_CERT_COMMON_NAME_INVALID'
+      contents.emit('certificate-error', { preventDefault() {} }, url, error, { fingerprint: 'one' }, answer, true)
+
+      return answer.mock.lastCall?.[0]
+    }
+
+    Object.assign(guest, { hostWebContents: embedder })
+    watchPreviewGuestCertificates(guest as unknown as WebContents)
+    assert.equal(opens(guest, local), false)
+    assert.equal(acceptPreviewCertificate(embedder as unknown as WebContents, guest as unknown as WebContents), true)
+
+    click(guest)
+    const child = new FakeContents(guest.session)
+    guest.handler(POPUP).createWindow!({ webContents: child })
+
+    assert.equal(opens(child, local), true)
+    assert.equal(opens(child, 'https://localhost:9443/'), undefined)
+    assert.equal(opens(child, 'https://shop.example:9443/'), false)
+  })
+
+  describe('a page no window may show moves to a tab beside its opener, once', () => {
+    function popupAt(url: string) {
+      const { embedder, guest } = rig()
+      click(guest)
+      const child = new FakeContents(guest.session)
+      guest.handler(POPUP).createWindow!({ webContents: child })
+      child.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false, url })
+
+      return { child, popup: windows[0], tabs: () => embedder.sent.slice(1), wanted: [[PREVIEW_GUEST_TAB_CHANNEL, { guestId: guest.id, url }]] }
+    }
+
+    test('for a refused certificate of the page, not of a frame or for another failure', () => {
+      const url = 'https://localhost:8443/auth'
+      const { child, popup, tabs, wanted } = popupAt(url)
+      child.emit('did-fail-load', {}, -202, 'ERR_CERT_AUTHORITY_INVALID', 'https://ads.example/', false)
+      child.emit('did-fail-load', {}, -102, 'ERR_CONNECTION_REFUSED', url, true)
+      assert.deepEqual(tabs(), [])
+
+      child.emit('did-fail-load', {}, -202, 'ERR_CERT_AUTHORITY_INVALID', url, true)
+      assert.deepEqual(tabs(), wanted)
+      vi.runAllTimers()
+      assert.equal(popup.destroyed, true)
+    })
+  })
+
+  function askingPopup() {
+    const { embedder, guest } = rig()
+    const headers: { sent?: (details: unknown) => void } = {}
+    const webRequest = { onSendHeaders: (_filter: unknown, listener: (details: unknown) => void) => (headers.sent = listener) }
+    Object.assign(guest, { getType: () => 'webview', hostWebContents: embedder })
+    Object.assign(guest.session!, { webRequest })
+    click(guest)
+    const child = new FakeContents(guest.session)
+    Object.assign(child, { isLoadingMainFrame: () => true, mainFrame: { ...child.mainFrame, url: 'about:blank' } })
+    guest.handler(POPUP).createWindow!({ webContents: child })
+    const [popup] = windows
+
+    const asked = () =>
+      (embedder.sent.findLast(([channel]: any) => channel === PREVIEW_SIGN_IN_CHANNEL) as any)?.[1] as PreviewSignInEvent
+
+    const answer = (credentials: PreviewSignInAnswer) =>
+      answerPreviewSignIn(
+        embedder as unknown as WebContents,
+        guest as unknown as WebContents,
+        asked().request!.id,
+        credentials
+      )
+
+    const sent = (details: object) => headers.sent!({ webContents: child, ...details })
+
+    const open = (to: string) => {
+      child.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false, url: to })
+      sent({ resourceType: 'mainFrame', url: to })
+    }
+
+    const challenge = (to: string, isProxy = false) => {
+      const callback = vi.fn()
+      child.emit('login', { preventDefault() {} }, { isRequestForNavigation: true, url: to }, { isProxy, realm: 'r' }, callback)
+
+      return callback
+    }
+
+    const refuseCertificate = (to: string) => {
+      const callback = vi.fn()
+      const error = 'net::ERR_CERT_COMMON_NAME_INVALID'
+      child.emit('certificate-error', { preventDefault() {} }, to, error, { fingerprint: to }, callback, true)
+
+      return callback
+    }
+
+    const hideOpener = () =>
+      notePreviewGuestHidden(embedder as unknown as WebContents, guest as unknown as WebContents, true)
+
+    const moved = () => embedder.sent.filter(([channel]: any) => channel === PREVIEW_GUEST_TAB_CHANNEL).map((call: any) => call[1].url)
+
+    return { answer, asked, challenge, child, embedder, guest, hideOpener, moved, open, popup, refuseCertificate, sent }
+  }
+
+  describe('what a popup cannot ask is asked in the tab that opened it', () => {
+    const url = 'https://accounts.example/auth?x=1'
+
+    test('an HTTP password goes to the request that waits for it, in the popup', () => {
+      const { answer, asked, child, embedder, guest, popup, sent } = askingPopup()
+      const callback = vi.fn()
+      const preventDefault = vi.fn()
+      sent({ resourceType: 'mainFrame', url })
+      child.emit('login', { preventDefault }, { isRequestForNavigation: true, url }, { isProxy: false, realm: 'r' }, callback)
+
+      assert.equal(preventDefault.mock.calls.length, 1)
+      assert.deepEqual([asked().webContentsId, asked().request?.origin, asked().request?.popup], [guest.id, 'https://accounts.example', true])
+      // It is not the page the tab's address bar names.
+      assert.equal(asked().request?.address, undefined)
+      assert.equal(popup.isVisible(), false)
+
+      answer({ password: 'p', username: 'u' })
+      assert.deepEqual(callback.mock.calls, [['u', 'p']])
+      assert.equal(asked().request, null)
+      assert.equal(popup.isVisible(), true)
+      assert.equal(popup.destroyed, false)
+      assert.equal(embedder.sent.some(([channel]: any) => channel === PREVIEW_GUEST_TAB_CHANNEL), false)
+    })
+
+    test.each([
+      [true, { password: '', username: '' }],
+      [false, null]
+    ])('a local certificate waits for the user: %s', (trusted, credentials) => {
+      const { answer, asked, child, popup } = askingPopup()
+      const callback = vi.fn()
+      const local = 'https://localhost:8443/auth'
+      const error = 'net::ERR_CERT_COMMON_NAME_INVALID'
+      child.emit('certificate-error', { preventDefault() {} }, local, error, { fingerprint: 'one' }, callback, true)
+
+      assert.deepEqual([asked().request?.certificate, asked().request?.origin], [true, 'https://localhost:8443'])
+      assert.equal(callback.mock.calls.length, 0)
+      answer(credentials)
+      assert.deepEqual(callback.mock.calls, [[trusted]])
+      vi.runAllTimers()
+      assert.equal(popup.destroyed, !trusted)
+    })
+  })
+
+  describe('while the tab that opened a popup is hidden', () => {
+    const url = 'https://accounts.example/auth?x=1#start'
+
+    test('its password question moves to a tab, but not one of a frame or a proxy', () => {
+      const { challenge, hideOpener, moved, open, popup } = askingPopup()
+      hideOpener()
+      open(url)
+      challenge('https://ads.example/frame')
+      challenge('https://accounts.example/auth?x=1', true)
+      assert.deepEqual(moved(), [])
+
+      challenge('https://accounts.example/auth?x=1')
+      assert.deepEqual(moved(), [url])
+      vi.runAllTimers()
+      assert.equal(popup.destroyed, true)
+    })
+
+    test.each(['password', 'certificate'])('a %s question that comes just before main hears of it moves too', kind => {
+      const { answer, challenge, moved, open, popup, refuseCertificate } = askingPopup()
+      const local = 'https://localhost:9444/auth'
+      open(local)
+      const callback = kind === 'password' ? challenge(local) : refuseCertificate(local)
+
+      // The pane is not on screen and says so by itself.
+      answer('unseen')
+      assert.deepEqual(callback.mock.calls, [kind === 'password' ? [] : [false]])
+      assert.deepEqual(moved(), [local])
+      vi.runAllTimers()
+      assert.equal(popup.destroyed, true)
+    })
+  })
+
+  describe('a certificate question that ends without the user refusing it leaves the popup open', () => {
+    const local = 'https://localhost:9445/auth'
+
+    test.each<[string, (tab: ReturnType<typeof askingPopup>) => void]>([
+      ['the page goes on by itself', ({ open }) => open('https://next.example/')],
+      ['loading is stopped', ({ child }) => {
+        Object.assign(child, { isLoadingMainFrame: () => false })
+        child.emit('did-stop-loading')
+      }],
+      ['the page crashes', ({ child }) => child.emit('render-process-gone')]
+    ])('when %s', (_name, happens) => {
+      const tab = askingPopup()
+      tab.open(local)
+      const callback = tab.refuseCertificate(local)
+      happens(tab)
+
+      assert.deepEqual(callback.mock.calls, [[false]])
+      vi.runAllTimers()
+      assert.equal(tab.popup.destroyed, false)
+      assert.equal(tab.popup.isVisible(), true)
+    })
+
+    test('and Cancel on a password before it brings it up instead of answering it', () => {
+      const { answer, asked, challenge, open, popup, refuseCertificate } = askingPopup()
+      open('https://accounts.example/auth')
+      challenge('https://accounts.example/auth')
+      const callback = refuseCertificate(local)
+
+      answer(null)
+      assert.equal(callback.mock.calls.length, 0)
+      assert.equal(asked().request?.certificate, true)
+      answer(null)
+      vi.runAllTimers()
+      assert.equal(popup.destroyed, true)
+    })
   })
 
   test('a guest outside the preview family opens nothing, click or not', () => {

@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import signal
+import subprocess
 import sys
+import textwrap
 import threading
 import types
 from pathlib import Path
@@ -597,3 +599,35 @@ def test_a_files_first_test_gives_botocore_the_installed_ssl_context(monkeypatch
             self.protocol = protocol
     monkeypatch.setattr(ssl, "SSLContext", Injected)
     assert isinstance(httpsession.SSLContext(ssl.PROTOCOL_TLS_CLIENT), Injected)
+
+
+def test_teardown_lets_httpx_translate_errors_after_a_sys_modules_window_built_its_first_client():
+    """A child process, because httpcore is already loaded in this one."""
+    child = textwrap.dedent("""
+        import socket
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        import httpx
+        from tests._fixtures.pooled_state_reset import reset_test_state_after_teardown
+
+        with socket.socket() as closed:
+            closed.bind(("127.0.0.1", 0))
+            url = f"http://127.0.0.1:{closed.getsockname()[1]}/"
+
+        def refused():
+            try:
+                httpx.get(url, trust_env=False)
+            except httpx.ConnectError:
+                return True
+
+        with patch.dict("sys.modules", {"openai": object()}):
+            assert refused()
+        item = SimpleNamespace(path=Path("test_window.py"))
+        reset_test_state_after_teardown(item, item)
+        assert refused()
+    """)
+    result = subprocess.run([sys.executable, "-c", child], cwd=Path(__file__).parents[2], stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, encoding="utf-8", timeout=120, check=False)
+    assert result.returncode == 0, result.stderr

@@ -27,7 +27,7 @@ desktop app** (`hermes desktop`) SDK — the `@hermes/plugin-sdk` module and
 its own, unrelated plugin system on `window.__HERMES_PLUGIN_SDK__` with a
 `manifest.json` — documented at
 [Extending the Dashboard](../user-guide/features/extending-the-dashboard.md). Python
-CLI/gateway plugins are documented at [Build a Hermes Plugin](./plugins/index.md).
+CLI/gateway plugins are documented in the [Python SDK guide](./plugins/sdk-guide.md).
 The three do not share code, APIs, or delivery. Only the backend `plugin_api.py`
 namespace (`/api/plugins/<id>`) is shared between the desktop and dashboard SDKs.
 :::
@@ -1438,7 +1438,7 @@ function SoundCard({ file, args, result, sessionId, fallback }) {
 What the host guarantees:
 
 - **Ownership is provenance, never file type.** A claim counts only for tools
-  your package's own code registered: native tools from `ctx.register_tool` in
+  your package's own code registered: native tools from [`@plugin.tool`](./plugins/sdk/plugin.md#plugin-tool) (or the legacy `ctx.register_tool`) in
   the same package's `plugin.yaml` plugin, or the tools of the MCP servers your
   portable package declares (a trailing `*` matches by prefix, e.g.
   `mcp__meshy__*`). The backend reports the exact tool names per package
@@ -1635,7 +1635,8 @@ session's `view.$busy`) — never from `gateway`, and never from a process-globa
 busy flag.
 
 ```ts
-host.notify({ kind, message, title?, detail?, action? })  // toast; returns id
+host.notify({ kind, message, title?, detail?, action?, durationMs? })  // toast; returns id. An error or warning without a
+                                          // button closes after a while and is kept in Notifications; durationMs: 0 keeps it up
 host.notifyError(error, fallbackMessage)                   // toast an error
 ctx.os.notify({ title, body?, silent?, icon?, activate?, onActivate?, actions? })
                                            // native OS notification (attributed to your plugin)
@@ -1667,6 +1668,8 @@ host.publishWorkspaceAgent(paneId, { connectionId, profile })
                                            //   `plugin-workspace:<id>` is in front; returns the
                                            //   function that withdraws it. Publish only while the
                                            //   view is on screen (see host.paneVisibility)
+host.paneNeedsUser(paneId)                 // a card in this pane now waits for the user: a page
+                                           //   expanded over it gives the layout back
 host.paneVisibility(paneId)                // ReadableAtom<boolean> — is a contributed pane
                                            //   actually on screen (its zone's active tab)?
 host.onEvent(type, fn)                     // gateway event stream ('*' = all); returns disposer.
@@ -2499,13 +2502,15 @@ is never overwritten.
 
 #### Developing a unified package
 
-The app loads the **copy** in `desktop-plugins/<id>/`, not your package. An
-installed package (catalog, Git URL, `file://` path) is refreshed only when any
-file of its desktop half differs from the copy, or its `plugin.yaml` version
-changed, and something asks — **Rescan** in
-**Capabilities → Plugins**, an install/update through the app, or a restart —
-so editing `~/.hermes/plugins/<id>/desktop/plugin.js` in place does nothing
-on screen until then. Develop from a checkout linked into `plugins/` instead:
+The app loads the **copy** in `desktop-plugins/<id>/`, not your package. The copy
+of an installed package (catalog, Git URL, `file://` path) is replaced when a
+file of its desktop half differs from it, or its `plugin.yaml` version changed.
+The app looks when the package's `plugin.js` or manifest is replaced (an open
+window follows within about ten seconds, and waits for unsent text), when it
+connects, and on **Rescan** in **Capabilities → Plugins**. Files your plugin
+saves in that folder stay only until the copy is replaced, so keep data that
+must survive an update elsewhere. To see each save at once, develop from a
+checkout linked into `plugins/` instead:
 
 ```bash
 ln -s ~/src/my-plugin ~/.hermes/plugins/my-plugin
@@ -2609,8 +2614,8 @@ never auto-import Python. This is a security boundary, not an oversight
 
 A plugin TOOL sometimes needs its desktop half to act and report back (drive an
 embedded editor, read a pane the plugin draws). The Python half calls
-`ctx.request_client(session_id, name, payload, timeout=60)` (see "Asking your
-desktop half" in [Build a Hermes Plugin](./plugins/index.md)); the backend
+`ctx.request_client(session_id, name, payload, timeout=60)` (see [Asking your desktop half](./plugins/index.md#asking-your-desktop-half)), a legacy call the Python SDK
+[does not cover yet](./plugins/sdk-guide.md#outside-the-current-sdk); the backend
 asks the windows viewing that chat **one at a time** with a `plugin.request`
 for **your** plugin, and each routes it to the handler you registered:
 
@@ -2655,7 +2660,9 @@ register(ctx) {
 
 Your backend runs inside the gateway process, so it can push an update to your
 own desktop half over the app's global event stream — the same stream
-`host.onEvent` subscribes to:
+`host.onEvent` subscribes to. A Python SDK plugin calls
+[`services.events.emit("feed.updated", {"count": 3})`](./plugins/sdk/services.md#event-service-emit); start with
+the [Python SDK guide](./plugins/sdk-guide.md). Legacy plugins call:
 
 ```python
 from hermes_cli.plugin_events import broadcast_plugin_event

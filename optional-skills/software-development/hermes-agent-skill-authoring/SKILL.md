@@ -1,7 +1,7 @@
 ---
 name: hermes-agent-skill-authoring
 description: "Author in-repo SKILL.md files: frontmatter and structure."
-version: 2.0.0
+version: 2.1.0
 author: Hermes Agent
 license: MIT
 platforms: [linux, macos, windows]
@@ -145,6 +145,7 @@ A skill exists to make the agent's process more predictable — the agent reliab
 4. **Co-locate rules with the concept they govern.**
 5. **Use strong leading words** ("tight loop," "root cause," "regression test") over long repeated explanations.
 6. **Prune duplication and no-ops.** "Be careful" and "use best practices" don't change model behavior — replace with a checkable criterion or delete.
+7. **Write mandatory rules as gates, not mechanism descriptions.** A rule that explains how to do X without stating when X must happen reads as optional advice and gets skipped. A hard rule carries three parts: a trigger tied to a workflow moment ("before reporting done", "before publishing", "when planning the delegation"), unambiguous modality ("every…", "never…" — not "route X through Y", which names plumbing without obligation), and a definition of done the gate blocks on ("done = A and B"). Cross-skill references carry their timing ("load the review-tier skill when planning the delegation, not after"), not a bare "see <skill>".
 
 ## Tests and Docs (required for repo skills)
 
@@ -195,6 +196,7 @@ A skill exists to make the agent's process more predictable — the agent reliab
 8. **Skipping the docs generator or pushing its unrelated drift.** Both directions are wrong: no regen = orphan skill with no docs page; blind regen = a ballooned diff full of other skills' drift.
 9. **Expecting the current session to see the new skill.** The loader is initialized at session start.
 10. **Letting skills accumulate sediment.** When adding a rule, remove the old wording it replaces.
+11. **Mechanism-without-trigger rules.** A rule like "route reviews through kanban, not `delegate_task`" names plumbing but leaves whether, when, and for whom it is mandatory unstated — a reader can comply with the letter and skip the review. If a hard rule could be read as conditional, rewrite it with trigger + modality + definition of done (see Writing Quality Principle 7), and test it by asking: would this sentence look wrong to someone who just decided to skip it?
 
 ## Verification Checklist
 

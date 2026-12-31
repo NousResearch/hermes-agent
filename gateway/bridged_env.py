@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Optional
 
@@ -133,7 +133,7 @@ def committed_process_env() -> dict[str, str]:
 
 @dataclass(frozen=True)
 class _CommittedView:
-    env: Mapping[str, str]
+    env: Mapping[str, str] = field(repr=False)  # holds every credential in the process env
     grant: BridgeGrant
 
 
@@ -263,9 +263,9 @@ def read_bridge_state() -> tuple[dict[str, str], BridgeGrant]:
     view = _current_view()
     if view is not None:
         return dict(view.env), view.grant
-    before = acquire_unless_loading()
-    if before is not None:
-        return before[0].copy(), BridgeGrant(before[1])
+    if acquire_unless_loading() is not None:
+        # Not the copy from before the load: it would miss a .env or operator change made since.
+        return committed_process_env_and_grant()
     try:
         return copy_process_env(), BridgeGrant(bridged_allow_all_users())
     finally:

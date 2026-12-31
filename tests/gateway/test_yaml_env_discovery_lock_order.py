@@ -453,6 +453,41 @@ def test_a_reader_under_discovery_never_sees_half_of_a_load(edited, threads, mon
     assert os.environ["TELEGRAM_ALLOWED_USERS"] == "222"
 
 
+def test_a_reader_under_discovery_sees_an_operator_change_made_during_the_load(home, threads, monkeypatch):
+    """Only the load's own writes are held back: a list narrowed outside config.yaml applies at once."""
+    from gateway.bridged_env import read_bridge_state
+    from gateway.platforms._shared import yaml_env_setter, yaml_env_transaction
+    from hermes_cli.plugins_loader import DiscoveryLock
+    monkeypatch.setenv("GATEWAY_ALLOWED_USERS", "111,999")
+    ready, release = threading.Event(), threading.Event()
+
+    def writer():
+        with yaml_env_transaction():
+            yaml_env_setter()("TELEGRAM_ALLOWED_USERS", ["222"])
+            ready.set()
+            assert release.wait(_JOIN_SECONDS)
+
+    threads.start("writer", writer)
+    try:
+        assert ready.wait(_JOIN_SECONDS)
+        monkeypatch.setenv("GATEWAY_ALLOWED_USERS", "111")
+        with DiscoveryLock():
+            env, _grant = read_bridge_state()
+        assert env.get("GATEWAY_ALLOWED_USERS") == "111"
+        assert "TELEGRAM_ALLOWED_USERS" not in env
+    finally:
+        release.set()
+    threads.join()
+
+
+def test_the_committed_view_does_not_print_the_environment(home, monkeypatch):
+    from gateway import bridged_env
+    monkeypatch.setenv("VAULT_ONLY_KEY", "not-for-logs")
+    with bridged_env.committed_env_read_view() as env:
+        assert env["VAULT_ONLY_KEY"] == "not-for-logs"
+        assert "not-for-logs" not in repr(bridged_env._current_view())
+
+
 def test_any_other_reader_waits_out_a_slow_load(edited, threads, monkeypatch):
     """A user removed from config.yaml is gone from the next scope."""
     assert _follow_during_a_load(threads, monkeypatch, hold=1.0) == ("222", "false")
@@ -657,7 +692,7 @@ def test_failed_first_capture_publishes_nothing(first_capture, monkeypatch):
 def test_retiring_discovery_reader_keeps_the_committed_view(home, threads, monkeypatch):
     """A manager leaves the cache before finalize can acquire its discovery lock."""
     from gateway.bridged_env import read_bridge_state, under_plugin_discovery
-    from gateway.platforms._shared import yaml_env_transaction
+    from gateway.platforms._shared import yaml_env_setter, yaml_env_transaction
     from hermes_cli import plugins
 
     manager = _manager()
@@ -681,7 +716,7 @@ def test_retiring_discovery_reader_keeps_the_committed_view(home, threads, monke
     monkeypatch.setattr(manager, "finalize", signal_retirement)
     monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "111")
     with yaml_env_transaction():
-        monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "222")
+        yaml_env_setter()("TELEGRAM_ALLOWED_USERS", "222")
         threads.start("reader", reader)
         assert held.wait(_JOIN_SECONDS)
         assert not lock.acquire(blocking=False)

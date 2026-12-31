@@ -3723,6 +3723,7 @@ export const en: Translations = {
     voiceAccessNextNous: 'Next call: your Nous credits (billed per second)',
     voiceAccessNextNone: 'Next call: not available yet.',
     voiceAccessNextPinned: 'Next call: not available with this choice. Sign in, or pick another option above.',
+    voiceAccessVoiceChatGptOnly: 'This voice only works with a ChatGPT sign-in, so calls use the default voice.',
     voiceAccessVoiceIgnored: "This voice is not available with your ChatGPT sign-in, so calls use ChatGPT's default voice.",
     voiceEngineChangeFailed: 'Could not change the voice chat engine',
     voiceEngineChainedShort: 'speech-to-text',

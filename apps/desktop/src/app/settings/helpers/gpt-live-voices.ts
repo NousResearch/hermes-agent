@@ -22,9 +22,18 @@ export function gptLiveVoices(route: unknown): string[] {
   return auth === 'api_key' || auth === 'nous' ? apiVoices : [...CHATGPT_LIVE_VOICES, ...apiVoices]
 }
 
-/** A ChatGPT sign-in call cannot use the saved voice and takes ChatGPT's own default. */
-export function gptLiveVoiceIgnored(key: string, voice: unknown, route?: LiveCredentialKind | null): boolean {
+/** Which credential the next call runs on when it cannot use the saved voice and takes that route's default, else
+ *  null. API and Nous calls take any other name as a custom voice. */
+export function gptLiveVoiceIgnoredOn(
+  key: string,
+  voice: unknown,
+  route?: LiveCredentialKind | null
+): LiveCredentialKind | null {
   const name = asText(voice).trim().toLowerCase()
 
-  return key === GPT_LIVE_VOICE_KEY && route === 'subscription' && name !== '' && !CHATGPT_LIVE_VOICES.includes(name)
+  if (key !== GPT_LIVE_VOICE_KEY || !route || !name) {
+    return null
+  }
+
+  return CHATGPT_LIVE_VOICES.includes(name) === (route === 'subscription') ? null : route
 }

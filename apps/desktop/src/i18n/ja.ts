@@ -2858,6 +2858,7 @@ export const jaOverrides = {
     voiceAccessNextNous: '次の通話: Nous クレジット（秒単位で課金）',
     voiceAccessNextNone: '次の通話: まだ利用できません。',
     voiceAccessNextPinned: '次の通話: この設定では利用できません。サインインするか、上で別の項目を選んでください。',
+    voiceAccessVoiceChatGptOnly: 'この音声は ChatGPT でサインインした場合のみ利用できるため、通話では既定の音声が使われます。',
     voiceAccessVoiceIgnored: 'この音声は ChatGPT のサインインでは利用できないため、通話では ChatGPT の既定の音声が使われます。',
     voiceEngineGeminiLiveShort: 'Gemini Live',
     voiceEngine: '音声チャットエンジン',

@@ -69,7 +69,7 @@ import {
   setConfigField,
   voiceFieldVisible
 } from './helpers'
-import { GPT_LIVE_VOICE_KEY, gptLiveVoiceIgnored, gptLiveVoices } from './helpers/gpt-live-voices'
+import { GPT_LIVE_VOICE_KEY, gptLiveVoiceIgnoredOn, gptLiveVoices } from './helpers/gpt-live-voices'
 import { HostGatedConfigField } from './host-gated-config-field'
 import { LiveVoiceAccess } from './live-voice-access'
 import { MemoryConnect } from './memory/connect'
@@ -1020,6 +1020,15 @@ function ConfigSettingsInner({
     return key === GPT_LIVE_VOICE_KEY && route ? gptLiveVoices(route) : undefined
   }
 
+  const ignoredVoiceNote = (key: string, route?: LiveCredentialKind | null): ReactNode => {
+    const ignoredOn = gptLiveVoiceIgnoredOn(key, getNested(config, key), route)
+    const { voiceAccessVoiceChatGptOnly, voiceAccessVoiceIgnored } = t.composer
+
+    return ignoredOn ? (
+      <span>{ignoredOn === 'subscription' ? voiceAccessVoiceIgnored : voiceAccessVoiceChatGptOnly}</span>
+    ) : undefined
+  }
+
   const renderControl = (
     [key, field]: [string, ConfigFieldSchema],
     summary?: string,
@@ -1058,9 +1067,9 @@ function ConfigSettingsInner({
           descriptionExtra={
             key === 'memory.provider' && isExternalMemoryProvider(getNested(config, key)) ? (
               <MemoryConnect profile={scopeProfile} provider={String(getNested(config, key))} />
-            ) : gptLiveVoiceIgnored(key, getNested(config, key), route) ? (
-              <span>{t.composer.voiceAccessVoiceIgnored}</span>
-            ) : undefined
+            ) : (
+              ignoredVoiceNote(key, route)
+            )
           }
           descriptionOverride={
             summary ??

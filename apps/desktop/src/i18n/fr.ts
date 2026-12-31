@@ -4275,6 +4275,7 @@ export const frOverrides = {
     voiceAccessNextNous: 'Prochain appel : vos crédits Nous (facturés à la seconde)',
     voiceAccessNextNone: 'Prochain appel : pas encore disponible.',
     voiceAccessNextPinned: 'Prochain appel : indisponible avec ce choix. Connectez-vous ou choisissez une autre option ci-dessus.',
+    voiceAccessVoiceChatGptOnly: 'Cette voix ne fonctionne qu’avec une connexion ChatGPT : les appels utilisent la voix par défaut.',
     voiceAccessVoiceIgnored: 'Cette voix n’est pas disponible avec votre connexion ChatGPT : les appels utilisent la voix par défaut de ChatGPT.',
     voiceEngineChangeFailed: 'Impossible de changer le moteur de conversation vocale',
     voiceEngineChainedShort: 'reconnaissance vocale',

@@ -3299,6 +3299,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     voiceAccessNextNone: string
     /** The profile holds the other credential, but the choice excludes it. */
     voiceAccessNextPinned: string
+    voiceAccessVoiceChatGptOnly: string
     voiceAccessVoiceIgnored: string
     voiceEngineChangeFailed: string
     voiceEngineChainedShort: string

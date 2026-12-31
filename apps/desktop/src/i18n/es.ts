@@ -4261,6 +4261,7 @@ export const esOverrides = {
     voiceAccessNextNous: 'Próxima llamada: tus créditos de Nous (se cobra por segundo)',
     voiceAccessNextNone: 'Próxima llamada: aún no disponible.',
     voiceAccessNextPinned: 'Próxima llamada: no disponible con esta opción. Inicia sesión o elige otra opción arriba.',
+    voiceAccessVoiceChatGptOnly: 'Esta voz solo funciona con una cuenta de ChatGPT, así que las llamadas usan la voz predeterminada.',
     voiceAccessVoiceIgnored: 'Esta voz no está disponible con tu cuenta de ChatGPT, así que las llamadas usan la voz predeterminada de ChatGPT.',
     voiceEngineChangeFailed: 'No se pudo cambiar el motor del chat de voz',
     voiceEngineChainedShort: 'voz a texto',

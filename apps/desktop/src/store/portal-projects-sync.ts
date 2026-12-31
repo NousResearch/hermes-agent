@@ -960,6 +960,7 @@ export function loadMorePortalProjectSessions(owner: AgentSidebarOwner, projectI
   const requestedAt = portalCarryClock()
   const removalSnapshot = captureSessionTombstoneGenerations()
   const syncEpoch = capturePortalSyncEpoch(owner)
+  let outdated = false
 
   const job = requestGatewayForAgent<{ project?: SidebarProjectTree | null }>(
     owner.connectionId,
@@ -996,6 +997,8 @@ export function loadMorePortalProjectSessions(owner: AgentSidebarOwner, projectI
         sessionIds
       })
 
+      outdated = !applied
+
       if (applied) {
         reconcilePortalCarriedSessions(owner, pageRows, requestedAt)
       }
@@ -1008,6 +1011,11 @@ export function loadMorePortalProjectSessions(owner: AgentSidebarOwner, projectI
     .finally(() => {
       if (inFlightProjectSessionsMore.get(key)?.promise === job) {
         inFlightProjectSessionsMore.delete(key)
+      }
+
+      // A refresh moved the page's start meanwhile: ask from the new one, or the click did nothing.
+      if (outdated) {
+        void loadMorePortalProjectSessions(owner, projectId)
       }
     })
 

@@ -18,7 +18,8 @@ import {
   type AgentPortalProjects,
   mergePortalProjectView,
   type PortalLocalProjectReads,
-  type PortalProjectBackendSessions
+  type PortalProjectBackendSessions,
+  portalProjectCacheKey
 } from '@/store/portal-projects'
 import { portalProjectSessionsEntry } from '@/store/portal-projects-local'
 
@@ -29,7 +30,7 @@ import type { SessionListCap } from '../simplified-session-list'
 import type { useAgentSidebar } from '../use-agent-sidebar'
 import { agentOwner, type SimplifiedAgent } from '../use-simplified-agents'
 
-import { AGENT_CHAT_STEP, computeShowMoreStep } from './agent-chat-cap'
+import { AGENT_CHAT_CAP, AGENT_CHAT_STEP, computeShowMoreStep } from './agent-chat-cap'
 import { arrangeAgentChats, orderProjectChats } from './agent-chat-order'
 import { bucketAgentSessions } from './agent-session-buckets'
 import { PortalAgentProjects, type RenderProjectChats } from './portal-agent-projects'
@@ -89,6 +90,7 @@ function steppedCap(params: {
     limit,
     loadMore,
     showAll: false,
+    onPushed: count => expand(current => current + count),
     onShowLess: () => expand(() => 0),
     onShowMore: () => expand(current => current + computeShowMoreStep(Math.max(0, loaded - (limit + current)))),
     onToggle: () =>
@@ -203,8 +205,8 @@ interface AgentSessionsProps
   loadingMore: boolean
   localProjectSessions: Readonly<Record<string, PortalLocalProjectReads>>
   onNewSessionSplit?: NewSessionSplitHandler
-  /** How many chats an open project folder holds before its Show more. */
-  projectLimit: number
+  /** How many chats each open project folder holds before its Show more, by its page's key. */
+  projectLimits: Readonly<Record<string, number>>
   optimisticMap: Readonly<Record<string, string | null | undefined>>
   projectSessions: Readonly<Record<string, PortalProjectBackendSessions>>
   removedIds: ReadonlySet<string>
@@ -236,7 +238,7 @@ export const AgentSessions = memo(function AgentSessions({
   onNewSessionSplit,
   optimisticMap,
   ordering,
-  projectLimit,
+  projectLimits,
   projectSessions,
   removedIds,
   resolvedMap,
@@ -340,7 +342,7 @@ export const AgentSessions = memo(function AgentSessions({
                 agentKey={key}
                 branchTags={worktreeTags}
                 fold={fold}
-                limit={projectLimit}
+                limit={projectLimits[portalProjectCacheKey(owner, fold.projectId)] ?? AGENT_CHAT_CAP}
                 list={list}
                 sessions={projectChats}
               />

@@ -50,6 +50,7 @@ import { recordIaAction } from '@/store/ia-metrics'
 import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
 import { $newChatShown } from '@/store/launch-restore'
 import { useListedChats } from '@/store/mark-all-read'
+import { $portalRunningChatIds } from '@/store/portal-running-chats'
 import { $activeGatewayProfile, defaultAgentDisplayName } from '@/store/profile'
 import { $projectOwnerBySessionId, $projects } from '@/store/projects'
 import { $activeSessionId, $messages, knownSessionOwner, ownerLookupSessionRows, sessionMatchesStoredId, sessionPinId } from '@/store/session'
@@ -67,6 +68,7 @@ import { PIN_DROP_SELECTOR, startSessionDrag, UNPIN_DROP_SELECTOR } from '../ses
 
 import { mergeVisibleReorder } from './order'
 import {
+  AGENT_CHAT_STEP,
   capAgentChats,
   liftsFoldedUnread,
   MAX_FOLDED_UNREAD_KEEP,
@@ -110,6 +112,8 @@ export interface SessionListCap {
   extra?: number
   onShowMore?: () => void
   onShowLess?: () => void
+  /** `count` chats arrived above the last one an opened list shows: open it that much further. */
+  onPushed?: (count: number) => void
   /** Older chats the backend has not sent yet: the agent pages them in once its loaded ones are all
    *  shown, so paging lives inside the expanded agent that owns it (HADESK-268). */
   loadMore?: {
@@ -217,6 +221,27 @@ function useFoldBarFocus() {
     },
     ref: barRef
   }
+}
+
+/** An opened list ends at the same chat when new ones arrive on top. Its position is a count, so without this each
+ *  new chat pushed the last one shown back behind Show more. */
+function useKeepListEnd(cap: SessionListCap | undefined, foldAt: null | number, storedKeys: readonly string[]) {
+  const end = useRef<{ index: number; key: string } | null>(null)
+
+  useLayoutEffect(() => {
+    const index = end.current ? storedKeys.indexOf(end.current.key) : -1
+    const pushed = end.current && index >= 0 ? index - end.current.index : 0
+    const lost = foldAt !== null && cap?.extra ? Math.min(pushed, index + 1 - foldAt) : 0
+    const last = foldAt !== null && cap?.extra ? Math.min(foldAt, storedKeys.length) - 1 : -1
+
+    // A larger move is another sort order or filter, not chats arriving.
+    if (lost > 0 && pushed <= AGENT_CHAT_STEP) {
+      end.current = { index, key: storedKeys[index] }
+      cap?.onPushed?.(lost)
+    } else {
+      end.current = last >= 0 ? { index: last, key: storedKeys[last] } : null
+    }
+  })
 }
 
 function SessionFoldBar({
@@ -1317,18 +1342,21 @@ export function SimplifiedSessionList({
   }
   // Rows paint their own dot; the list reads live status for its fold alone, as one letter per
   // session, so it re-renders when a chat's fold standing changes and not on every other flip.
-  // A chat running in another process has no live state here: its row says so, as for the filters.
-  const foldStatus = useStoreSelector($listedSessionStatusById, states =>
-    cap && !props.searching
+  // A chat running in another process has no live state here: the backend's newest answer says so.
+  const foldStatus = useStoresSelector([$listedSessionStatusById, $portalRunningChatIds], () => {
+    const states = $listedSessionStatusById.get()
+    const running = $portalRunningChatIds.get()
+
+    return cap && !props.searching
       ? sessions
           .map(row => {
-            const state = states[row.id] ?? (row.is_running ? 'working' : 'idle')
+            const state = states[row.id] ?? (running.has(row.id) ? 'working' : 'idle')
 
             return hasLiveTurn(state) ? 'l' : state === 'unread' ? 'u' : '-'
           })
           .join('')
       : ''
-  )
+  })
   const foldStatusOf = new Map(sessions.map((row, index) => [row.id, foldStatus[index]]))
   const now = useMinuteClock(true)
   const surface: ListSurface = props.searching ? 'search' : props.showAgent ? 'pinned' : 'agent'
@@ -1385,6 +1413,14 @@ export function SimplifiedSessionList({
       setVisited({ held, keys })
     }
   }
+
+  useKeepListEnd(
+    cap,
+    foldAt,
+    foldAt === null || !cap?.extra
+      ? []
+      : orderedClusters.filter(cluster => !isProvisionalCluster(cluster)).map(cluster => sessionRowKey(cluster.parent))
+  )
 
   const keep = (row: SessionInfo) =>
     row.provisional ||

@@ -438,6 +438,8 @@ test('Webapp sidebar pages 25 chats per project with stable cursors, shelf prese
 
     await loadOlderBtn.click()
     await showAllLoaded(projectGroup)
+    // The two new chats arrive on top now; the last ones shown must not fold away for them.
+    await expect(projectGroup.getByText('Paged Chat #087')).toBeVisible({ timeout: 15_000 })
     await expect(projectGroup.getByText('Paged Chat #060')).toBeVisible({ timeout: 15_000 })
     await expect(projectGroup.getByText('Paged Chat #036')).toBeVisible()
     if (shotDir) {

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { StableNavigateProvider } from '@/app/stable-navigate'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
+import type { SessionInfo } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import {
   $portalProjectChatExpansion,
@@ -16,6 +17,7 @@ import {
   $portalAgentProjects,
   $portalProjectExpanded,
   $portalProjectSessions,
+  appendPortalProjectSessionsPage,
   mergeBackendPortalProjects,
   setPortalProjectSessionsFailed,
   setPortalProjectSessionsLoaded
@@ -60,6 +62,17 @@ const chats = (prefix: string, count: number, project_id: string) =>
 // The gateway says a chat runs in another client; this window holds no live state for it.
 const filed = chats('filed', 25, 'p_work').map((row, i) => (i === 22 ? { ...row, is_running: true } : row))
 const loose = chats('loose', 10, '')
+
+/** One answer of the backend: the folder's newest page, and its running chats below that page. */
+const load = (rows: SessionInfo[], shelfSessions: SessionInfo[] = []) =>
+  setPortalProjectSessionsLoaded(
+    owner,
+    'p_work',
+    rows,
+    rows.map(row => row.id),
+    400,
+    { hasMore: true, nextCursor: 'older', shelfSessions }
+  )
 
 function mount() {
   const { container } = render(
@@ -118,18 +131,12 @@ beforeEach(() => {
   $sessions.set([...filed.slice(0, 5), ...loose])
   mergeBackendPortalProjects(owner, [{ id: 'p_work', name: 'Work', primary_path: '/work' }])
   $portalProjectExpanded.set({ p_work: true })
-  setPortalProjectSessionsLoaded(
-    owner,
-    'p_work',
-    filed,
-    filed.map(row => row.id),
-    400,
-    { hasMore: true, nextCursor: 'older' } as never
-  )
+  load(filed)
 })
 
 afterEach(() => {
   cleanup()
+  vi.restoreAllMocks()
   setPortalPreferred(false)
   $gatewayState.set('idle')
   $sessions.set([])
@@ -174,8 +181,89 @@ it('keeps the position over a restart and an agent rename', () => {
   })
 })
 
-it('asks again for a project whose load failed when the user opens it again', async () => {
+it('stays open to the same last chat when new ones arrive', () => {
+  const { buttons, press, titles } = mount()
+  let rows = filed
+  const arrive = (from: number, count: number) => {
+    rows = [...chats(`new ${from}`, count, 'p_work').map(row => ({ ...row, last_active: now + from })), ...rows]
+    act(() => load(rows))
+  }
+
+  press('Show more')
+  arrive(1, 2)
+  expect(titles().slice(2)).toEqual([...names(13), 'filed 22'])
+  expect(buttons()).toEqual(['Show more (11+)', 'Show less'])
+
+  press('Show more')
+  expect(buttons()).toEqual(['Load older', 'Show less'])
+  arrive(5, 3)
+  expect(titles().at(-1)).toBe('filed 24')
+  expect(buttons()).toEqual(['Load older', 'Show less'])
+
+  press('Show less')
+  arrive(9, 1)
+  expect(titles()).toHaveLength(4)
+})
+
+it('folds a chat away once the backend no longer calls it running', () => {
+  const older = chats('older', 40, 'p_work').slice(25)
   $portalProjectSessions.set({})
+  load(filed.map(row => ({ ...row, is_running: false })), [{ ...older[3]!, is_running: true }])
+  const { titles } = mount()
+  expect(titles()).toEqual([...names(3), 'older 28'])
+
+  // Its idle copy comes with an older page.
+  act(() => {
+    appendPortalProjectSessionsPage(owner, 'p_work', older.map(row => ({ ...row, is_running: false })), {
+      expectedCursor: 'older',
+      hasMore: false,
+      nextCursor: null,
+      sessionCount: 40,
+      sessionIds: []
+    })
+  })
+  expect(titles()).toEqual(names(3))
+
+  // Running again, then missing from the running chats of the next answer: only the kept old row says it runs.
+  const idle = filed.map(row => ({ ...row, is_running: false }))
+  act(() => load(idle, [{ ...older[3]!, is_running: true }]))
+  expect(titles()).toEqual([...names(3), 'older 28'])
+  act(() => load(idle, []))
+  expect(titles()).toEqual(names(3))
+  // A row the window got from a live update says the same, and does not count either.
+  act(() => $sessions.set([...$sessions.get(), { ...older[5]!, is_running: true }]))
+  expect(titles()).toEqual(names(3))
+})
+
+it('gives each folder its own share of the rows', () => {
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(1_080)
+  mergeBackendPortalProjects(owner, [
+    { id: 'p_work', name: 'Work', primary_path: '/work' },
+    { id: 'p_five', name: 'Five', primary_path: '/five' },
+    { id: 'p_more', name: 'More', primary_path: '/more' }
+  ])
+  $portalProjectExpanded.set({ p_five: true, p_more: true, p_work: true })
+  load(filed.map(row => ({ ...row, is_running: false })))
+
+  for (const [id, count] of [['p_five', 5], ['p_more', 25]] as const) {
+    const rows = chats(id, count, id)
+    setPortalProjectSessionsLoaded(owner, id, rows, rows.map(row => row.id), count, { hasMore: false, nextCursor: null })
+  }
+
+  const { container } = mount()
+  const drawn = container.querySelectorAll('[data-slot="agent-group"] :is(.portal-session-item, .portal-session-more-row)')
+  // The 1080px less card, machine and buffer hold 24 rows; three of them are the folders' own.
+  expect(drawn.length).toBeLessThanOrEqual(21)
+})
+
+it.each([
+  ['never loaded', false],
+  ['kept its chats when a refresh failed', true]
+])('asks again when the user opens a failed project again that %s', async (_, cached) => {
+  if (!cached) {
+    $portalProjectSessions.set({})
+  }
+
   setPortalProjectSessionsFailed(owner, 'p_work')
   $gatewayState.set('open')
   const { container } = mount()

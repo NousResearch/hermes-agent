@@ -112,9 +112,15 @@ export function computeAgentChatLimits(input: AgentChatBudgetInput): Record<stri
   let budgetRows = Math.floor(computeUsableAgentPx(input) / rowHeightFor(input.compact))
 
   // Reserve every open agent's baseline rows (full count if already expanded, else min(count, floor)).
+  // A lone chat past the floor is listed in place of the fold row it would need, so it is charged here.
   for (const agent of input.openAgents) {
-    const baseline = agent.showAll ? agent.count : Math.min(agent.count, AGENT_CHAT_CAP)
-    const foldRow = !agent.showAll && agent.count > baseline + 1 ? 1 : 0
+    const baseline = agent.showAll ? agent.count : agent.count === AGENT_CHAT_CAP + 1 ? agent.count : Math.min(agent.count, AGENT_CHAT_CAP)
+    const foldRow = !agent.showAll && agent.count > baseline ? 1 : 0
+
+    if (!agent.showAll) {
+      limits[agent.key] = Math.max(baseline, AGENT_CHAT_CAP)
+    }
+
     budgetRows -= baseline + foldRow
   }
 

@@ -305,6 +305,31 @@ describe('computeAgentChatLimits', () => {
     })
     expect(limits.a).toBe(AGENT_CHAT_CAP + 1)
   })
+
+  it.each([400, 480, 560, 640, 720])('never hands out more rows than %ipx hold, fold rows included', height => {
+    for (const folders of [[4], [4, 4], [5, 25, 25], [2, 4, 9]]) {
+      const openAgents = [
+        { count: 25, key: 'loose' },
+        ...folders.map((count, i) => ({ count, folder: true, key: `folder-${i}` }))
+      ]
+      const limits = computeAgentChatLimits({
+        agentsViewportHeight: height,
+        availableHeight: height,
+        collapsedAgentCount: 0,
+        groupRows: 0,
+        machineCount: 1,
+        openAgents,
+        pinnedRows: 0
+      })
+      const drawn = (rows: (key: string) => number) =>
+        openAgents.reduce((sum, { count, key }) => sum + Math.min(count, rows(key)) + (count > rows(key) ? 1 : 0), 0)
+      // 69px card, 40px machine and 8px buffer around 40px rows; below that every list still gets its floor.
+      const budget = Math.floor((height - 69 - 40 - 8) / 40)
+      const floor = drawn(key => (openAgents.find(list => list.key === key)!.count === 4 ? 4 : AGENT_CHAT_CAP))
+
+      expect(drawn(key => limits[key]!)).toBeLessThanOrEqual(Math.max(budget, floor))
+    }
+  })
 })
 
 describe("an agent card's chats", () => {

@@ -1255,7 +1255,7 @@ export function PortalAgentProjects({
 
               // Opening a folder again is the user's retry of a load that failed.
               if (!open && project.backend && projectFailed?.get(project.id)) {
-                void fetchPortalProjectSessions(owner, project.id)
+                void fetchPortalProjectSessions(owner, project.id, { force: true })
               }
             }}
             open={open}

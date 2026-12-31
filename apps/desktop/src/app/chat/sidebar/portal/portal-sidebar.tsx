@@ -432,14 +432,6 @@ function buildAgentChatLimits(
   })
 }
 
-/** What an agent's open project folders hold before Show more: one number for all of them. */
-function projectChatLimit(limits: Readonly<Record<string, number>>, agentKey: string): number {
-  return Math.max(
-    AGENT_CHAT_CAP,
-    ...Object.entries(limits).flatMap(([key, limit]) => (key.startsWith(`${agentKey}::`) ? [limit] : []))
-  )
-}
-
 export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const gatewayState = useStore($gatewayState)
   const snapshotRefreshing = useStore($sidebarSnapshotRefreshing)
@@ -517,6 +509,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const keepTurns = useMapKeeper<SessionInfo, number>()
   const keepPages = useObjectKeeper<Record<string, PortalProjectBackendSessions>>()
   const keepLocalPages = useObjectKeeper<Record<string, PortalLocalProjectReads>>()
+  const keepLimits = useObjectKeeper<Record<string, number>>()
   const keepIds = useListKeeper<string>()
   const projectSessionsByAgent = useMemo(
     () => keepPages(pagesByAgent(agents.agents, allProjects, projectSessionsCache)),
@@ -728,6 +721,8 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
       screenChromePx: layoutMetrics.screenChromePx,
       sectionsHeight: layoutMetrics.sectionsHeight
     })
+    const projectLimitsByAgent = keepLimits(pagesByAgent(agents.agents, allProjects, dynamicLimits))
+
     return (
       <>
         {nothingFound && (
@@ -798,7 +793,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                   onNewSessionSplit={props.onNewSessionSplit}
                   optimisticMap={optimisticMap}
                   ordering={ordering}
-                  projectLimit={projectChatLimit(dynamicLimits, key)}
+                  projectLimits={projectLimitsByAgent.get(key) ?? NO_PROJECT_PAGES}
                   projectSessions={projectSessionsByAgent.get(key) ?? NO_PROJECT_PAGES}
                   removedIds={removedSessionIds}
                   resolvedMap={resolvedProjectsByAgent.get(key)}

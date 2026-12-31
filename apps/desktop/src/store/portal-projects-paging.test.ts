@@ -458,6 +458,40 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
     expect(afterMore?.sessionCount).toBe(61)
   })
 
+  it('asks for older chats from the new page start when a refresh replaced it meanwhile', async () => {
+    const rows = (from: number) => Array.from({ length: 25 }, (_, i) => makeSession(`s-${from - i}`, 1_700_000_000 + (from - i) * 10))
+    const refresh = (from: number, nextCursor: string) =>
+      setPortalProjectSessionsLoaded(owner, 'p_big', rows(from), [], from, { hasMore: true, nextCursor })
+    const answers = [deferred<unknown>(), deferred<unknown>()]
+    const cursors: unknown[] = []
+    gatewayMock.requestGatewayForAgent.mockImplementation(
+      (_conn: unknown, _prof: unknown, _method: string, params: Record<string, unknown>) =>
+        answers[cursors.push(params.cursor) - 1]!.promise
+    )
+    $portalAgentProjects.set({
+      [agentSidebarKey(owner)]: {
+        projects: [{ backend: true, createdAt: 1, id: 'p_big', name: 'Big', path: '/repo' }],
+        sessionProject: {}
+      }
+    })
+    refresh(60, 'after-36')
+    void loadMorePortalProjectSessions(owner, 'p_big')
+    refresh(62, 'after-38')
+
+    const page = (from: number) => ({
+      project: { hasMore: true, id: 'p_big', nextCursor: 'later', previewSessions: rows(from), repos: [], sessionCount: 62 }
+    })
+    answers[0]!.resolve(page(35))
+    await vi.waitFor(() => expect(cursors).toEqual(['after-36', 'after-38']))
+    answers[1]!.resolve(page(37))
+    await vi.waitFor(() =>
+      expect($portalProjectSessions.get()[portalProjectCacheKey(owner, 'p_big')]).toMatchObject({
+        loadingMore: false,
+        nextCursor: 'later'
+      })
+    )
+  })
+
   it('clips older $sessions rows behind the 25-row page tail in Portal view without double-counting', () => {
     const clipProject: PortalProject = { backend: true, createdAt: 1, id: 'p_clip', name: 'Clip', path: '/repo' }
     $portalAgentProjects.set({ [agentSidebarKey(owner)]: { projects: [clipProject], sessionProject: {} } })

@@ -30,7 +30,8 @@ from approval.detection.fetch_exec import (
 from approval.detection.find_exec import FIND_EXEC_RM_DESCRIPTION, find_exec_rm_findings
 from approval.detection.grep_spans import _grep_safe_detection_variant, _quoted_grep_pattern_spans  # re-exported
 from approval.detection.hermes_store import _HERMES_HOME_BARE, _HERMES_STORE_FILE, _HERMES_STORE_PATH, _HERMES_STORE_ROOT
-from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home
+from approval.detection.home_fold import (
+    _rewrite_resolved_hermes_home, _rewrite_resolved_user_home, dangerous_rule_modes, home_fold_mode)
 from approval.detection.output_options import OUTPUT_OPTION_TOOLS, output_operands
 from approval.detection.raw_disk import (
     DISK_WIPE_DESCRIPTIONS, FORMAT_DESCRIPTION, WIPE_DESCRIPTION, disk_copy_findings, text_rule_wipe, tool_wipes)
@@ -1964,9 +1965,13 @@ def detect_dangerous_command(command: str) -> tuple:
     if wiped := disk_wipe(command):  # first: no saved approval of another finding may cover it
         key, disks = wiped
         return (True, key, f"{key}: {disks}")
+    description = None
     try:
-        with _parser_budget.parser_budget(command):
-            description = with_git_discard(command, next(_iter_dangerous_descriptions(command), None))
+        for mode in dangerous_rule_modes():
+            with home_fold_mode(mode), _parser_budget.parser_budget(command):
+                description = with_git_discard(command, next(_iter_dangerous_descriptions(command), None))
+            if description is not None:
+                break
     except _parser_budget.ParserBudgetExceeded:
         description = _SCAN_INCOMPLETE_DESCRIPTION
     except RecursionError:

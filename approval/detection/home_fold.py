@@ -22,12 +22,19 @@ _mode: contextvars.ContextVar[Literal["any case", "exact case", "off"]] = contex
 
 @contextlib.contextmanager
 def home_fold_mode(mode: Literal["any case", "exact case", "off"]):
-    """How a home is folded on Windows while the ``approvals.deny`` rules read a command (elsewhere case always counts)."""
+    """How a home is folded on Windows while a command is read (elsewhere case always counts)."""
     token = _mode.set(mode)
     try:
         yield
     finally:
         _mode.reset(token)
+
+
+def dangerous_rule_modes() -> tuple[Literal["any case", "exact case"], ...]:
+    """The folds the dangerous-command rules read a command with, one scan each. Some Windows rules need the path as
+    written (a drive letter, ``users/<name>/.ssh``), so folding a home in any case hides it from them. The profile's
+    own case goes first: what it matches keeps the rule name that a saved approval holds."""
+    return ("exact case", "any case") if facts.os_family() == "win32" else ("any case",)
 
 
 # Shell metacharacters, quotes, and whitespace that terminate a path token.

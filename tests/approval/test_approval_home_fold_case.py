@@ -45,6 +45,28 @@ class TestHomePrefixCaseFold:
         monkeypatch.setenv("HERMES_HOME", _PROFILE + r"\AppData\Local\hermes")
         assert detect_dangerous_command(command)[0] is True
 
+    @pytest.mark.parametrize(("command", "rule"), [
+        (r"rm c:\users\casefoldprobe\x", "delete in root path"),
+        (r"cp c:\users\casefoldprobe\.ssh\id_rsa c:\tmp\out", "access to SSH keys (Windows path)"),
+        (r"mv c:\users\casefoldprobe\appdata\local\hermes\.env c:\old", "access to Hermes secrets (Windows path)"),
+        (r"echo x > c:\users\casefoldprobe\.ssh\config", "access to SSH keys (Windows path)"),
+        (r"git checkout -f main && cp x c:\users\casefoldprobe\.bashrc",
+         "git checkout --force (discards uncommitted changes)"),
+    ])
+    def test_a_rule_that_needs_the_path_as_written_keeps_its_name(self, monkeypatch, command, rule):
+        """A saved approval holds the rule name, so the ``~/`` spelling must not replace it either."""
+        monkeypatch.setenv("HOME", _PROFILE)
+        monkeypatch.setenv("USERPROFILE", _PROFILE)
+        monkeypatch.setenv("HERMES_HOME", _PROFILE + r"\AppData\Local\hermes")
+        assert detect_dangerous_command(command) == (True, rule, rule)
+
+    def test_a_long_harmless_script_is_read_in_full_with_each_fold(self, monkeypatch):
+        """Each reading has its own work limit; with a shared one the second reading ran out and asked."""
+        monkeypatch.setenv("HOME", _PROFILE)
+        monkeypatch.setenv("USERPROFILE", _PROFILE)
+        script = "\n".join([r"""v=$(grep -o \"[^\"]*\" c:/users/casefoldprobe/f)"""] * 210)
+        assert detect_dangerous_command(script) == (False, None, None)
+
     def test_a_longer_sibling_of_the_hermes_folder_does_not_ask(self, monkeypatch):
         monkeypatch.setenv("HERMES_HOME", _PROFILE + r"\AppData\Local\hermes")
         assert detect_dangerous_command("mv c:/users/casefoldprobe/appdata/local/HERMES2 c:/old")[0] is False

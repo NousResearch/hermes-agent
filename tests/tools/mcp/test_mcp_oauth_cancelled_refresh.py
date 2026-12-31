@@ -1,15 +1,19 @@
 """A caller leaving after rotation must not discard a still-deliverable refresh (#162048)."""
 
 import asyncio
+import json
+import threading
 
 import anyio
 import pytest
 
-from tests.tools.mcp.fixtures import RunningFakeOAuthServer, reset_mcp_state
+from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, RunningFakeOAuthServer, get_server_entry, reset_mcp_state
 from tests.tools.mcp.test_mcp_oauth_refresh_outage import _SignedIn
-from tools.mcp.auth import coordinator, suppress_interactive_oauth
+from tools.mcp.auth import coordinator, login_device, refresh, suppress_interactive_oauth
 from tools.mcp.connection import sdk_httpx
-from tools.mcp.runtime import _drain_mcp_loop_tasks
+from tools.mcp.manager import register_mcp_servers
+from tools.mcp.models import get_runtime_store
+from tools.mcp.runtime import _drain_mcp_loop_tasks, shutdown_mcp_servers
 from tools.mcp.transport import _build_mcp_http_client
 
 
@@ -19,8 +23,8 @@ def _client(signed_in):
                                   ssl_verify=True, client_cert=None, oauth_auth=signed_in.provider)
 
 
-@pytest.mark.parametrize('leave', ['cancel', 'scope', 'concurrent', 'peer', 'timeout', 'drain', 'drain_timeout'])
-def test_refresh_in_flight(hermes_home, monkeypatch, leave):
+@pytest.mark.parametrize('leave', ['cancel', 'scope', 'concurrent', 'peer', 'timeout', 'drain', 'drain_timeout', 'save_error'])
+def test_refresh_in_flight(hermes_home, monkeypatch, caplog, leave):
     async def run():
         rotated, deliver = asyncio.Event(), asyncio.Event()
 
@@ -84,6 +88,10 @@ def test_refresh_in_flight(hermes_home, monkeypatch, leave):
             with anyio.fail_after(1):
                 async with signed_in.provider.context.lock:
                     pass
+        if leave == 'save_error':
+            assert 'OSError' in caplog.text and 'after cancellation' in caplog.text
+            assert 'private-test-detail' not in caplog.text
+            return
         if leave in ('timeout', 'drain_timeout'):
             return
         # A fresh provider has only the durable grant, not the first one's memory.
@@ -98,6 +106,56 @@ def test_refresh_in_flight(hermes_home, monkeypatch, leave):
 
     with reset_mcp_state(), RunningFakeOAuthServer() as srv, suppress_interactive_oauth():
         signed_in = _SignedIn(hermes_home, srv, monkeypatch)
+        if leave == 'save_error':
+            async def fail_save(tokens):
+                raise OSError('private-test-detail')
+
+            monkeypatch.setattr(signed_in.provider.context.storage, 'set_tokens', fail_save)
         if leave == 'timeout':
             monkeypatch.setattr(coordinator, '_OAUTH_REQUEST_TIMEOUT_SECONDS', 0.5)
         asyncio.run(run())
+
+
+@pytest.mark.parametrize('names', [None, {'srv'}])
+def test_reload_during_stalled_refresh(hermes_home, monkeypatch, names):
+    # Scale down the grace and shutdown deadlines, not the ordinary exchange timeout.
+    monkeypatch.setattr(refresh, '_CANCEL_GRACE_SECONDS', 0.1)
+    started = threading.Event()
+    exchange = refresh._exchange
+
+    async def stall_once(*args):
+        if not started.is_set():
+            started.set()
+            # No rotation: the replacement connection can still refresh. Independent
+            # release prevents an unbounded wait if cancellation stops working.
+            await asyncio.wait_for(asyncio.Event().wait(), timeout=4)
+        return await exchange(*args)
+
+    with RunningFakeHttpMcpServer() as srv, RunningFakeOAuthServer() as issuer, reset_mcp_state():
+        issuer.config.resource_url = srv.url
+        issuer.config.device_pending_polls = 0
+        srv.faults.require_bearer = issuer.config.access_token
+        srv.faults.resource_metadata_url = issuer.protected_resource_metadata_url
+        asyncio.run(login_device('srv', srv.url, {}))
+        config = {'srv': {'url': srv.url, 'trust': 'full', 'auth': 'oauth'}}
+        assert register_mcp_servers(config)
+        key, old = get_server_entry('srv')
+        store = get_runtime_store()
+        provider = coordinator.get_manager().get_or_build_provider('srv', srv.url, None)
+        monkeypatch.setattr(refresh, '_exchange', stall_once)
+        token_file = provider.context.storage._tokens_path()
+        payload = json.loads(token_file.read_text(encoding='utf-8'))
+        token_file.write_text(json.dumps({**payload, 'expires_at': 1.0, 'expires_in': 1}), encoding='utf-8')
+        provider.context.token_expiry_time = 1.0
+        srv.faults.require_bearer = issuer.config.refreshed_token
+        pending = asyncio.run_coroutine_threadsafe(old.session.list_tools(), store.loop)
+        try:
+            assert started.wait(3)
+            shutdown_mcp_servers(names=names, timeout=1.5)
+            assert key not in store.servers
+            assert register_mcp_servers(config)
+            _, new = get_server_entry('srv')
+            assert new is not old and new.session is not None
+            assert asyncio.run_coroutine_threadsafe(new.session.list_tools(), store.loop).result(3).tools
+        finally:
+            pending.cancel()

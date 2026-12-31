@@ -20,6 +20,7 @@ def end_idle_acp_session(authority, session_id, *, target_id=None):
     if live is not None and live.subscribers:
         return False
     store = authority_persistence(authority)
+    receipt = None
     if target_id is None:
         try:
             receipt = store.bindings.receipt(session_id)
@@ -27,8 +28,11 @@ def end_idle_acp_session(authority, session_id, *, target_id=None):
             return False  # not a local session: no ACP policy to end
         if receipt.policy.get('source') != 'acp':
             return False
-        target_id = receipt.entry['session_id']
     try:
+        # Without it the receipt names the target, and a receipt naming none (a non-object entry, a
+        # missing key) ends nothing rather than failing its caller.
+        if receipt is not None:
+            target_id = receipt.entry['session_id']
         return bool(store.bindings.end_idle(epoch=authority.epoch, session_id=session_id,
                                             target_id=target_id, reason=ACP_END_REASON))
     except (AuthorityRefusal, KeyError, TypeError):

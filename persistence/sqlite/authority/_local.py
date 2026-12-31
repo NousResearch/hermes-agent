@@ -424,6 +424,7 @@ _ACP_RECEIPT_TARGETS_SQL = (
     f"SELECT m.key, {local_policy_target_expr('m.value')} FROM sessions s JOIN state_meta m "
     "ON m.key = ? || s.id "
     "WHERE (CASE WHEN json_valid(m.value) THEN json_extract(m.value, '$.policy.source') END) = 'acp' "
+    "AND (CASE WHEN json_valid(m.value) THEN json_type(m.value, '$.entry.session_id') END) = 'text' "
     "AND (s.source = 'acp' OR (s.source = 'local' AND (s.created_source = 'acp' OR ("
     "s.created_source IS NULL AND s.ended_at IS NULL AND EXISTS ("
     "SELECT 1 FROM state_meta k WHERE k.key = ? || s.id)))))")
@@ -431,11 +432,11 @@ _ACP_RECEIPT_TARGETS_SQL = (
 
 def acp_receipt_targets(holder):
     """``(logical_id, target_id)`` of every ACP policy receipt, in one read: a receipt another source
-    turned out to hold, an undecodable one and one naming no target are skipped."""
+    turned out to hold, an undecodable one and one naming no text target are skipped."""
     from ..conversation._store.local import POLICY_PREFIX
     with holder._read_ctx() as conn:
         rows = conn.execute(_ACP_RECEIPT_TARGETS_SQL, (POLICY_PREFIX, POLICY_PREFIX)).fetchall()
-    return [(row[0][len(POLICY_PREFIX):], row[1]) for row in rows if row[1]]
+    return [(row[0][len(POLICY_PREFIX):], row[1]) for row in rows if isinstance(row[1], str) and row[1]]
 
 
 def local_lineages(holder):

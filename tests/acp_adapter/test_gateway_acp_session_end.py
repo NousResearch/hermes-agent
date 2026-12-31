@@ -92,6 +92,45 @@ async def test_last_viewer_or_shutdown_ends_only_idle_acp_sessions(tmp_path, mon
 
 
 @pytest.mark.asyncio
+async def test_an_acp_receipt_without_a_target_ends_nothing_instead_of_raising(tmp_path, monkeypatch):
+    """A stored receipt whose entry names no target (a missing ``session_id``, a non-object entry) ends
+    nothing on the single-session path: the verb answers False and leaves the row open."""
+    from gateway import run
+    from gateway.config import GatewayConfig
+    from gateway.session import SessionStore
+    from gateway.session_acp_lifecycle import end_idle_acp_session
+    from gateway.session_authority import initialize_session_authority
+    from gateway.session_controls import AuthorityConnection
+    from gateway.session_local import create_local_session
+
+    monkeypatch.setattr(run, '_load_gateway_config', lambda: {'platform_toolsets': {'acp': []}})
+    store = SessionStore(tmp_path / 'sessions', GatewayConfig())
+    runner = SimpleNamespace(session_store=store, _session_db=store.persistence, adapters={}, _draining=False,
+                             _cached_agent_for=lambda route: None)
+    runner._adapter_for_source = lambda source: runner.adapters.get(source.platform)
+    authority = await initialize_session_authority(runner, profile_id='fixture', instance_id='owner')
+    db = authority.persistence
+    owner = AuthorityConnection(authority, object(), {'user_id': 'human', 'profile_id': 'fixture'}).actor
+    holder = db.bindings._store.holder()
+
+    def break_entry(sid, raw):
+        holder._execute_write(lambda conn: conn.execute(
+            "UPDATE state_meta SET value=json_set(value, '$.entry', json(?)) WHERE key=?",
+            (raw, 'gateway.local_policy.v1:' + sid)))
+
+    try:
+        for request_id, raw in (('no-target', '{}'), ('scalar-entry', '"oops"')):
+            ref = create_local_session(authority, owner, {'request_id': request_id, 'source': 'acp',
+                                                          'cwd': str(tmp_path), 'model': 'frozen', 'toolsets': []})
+            target = db.bindings.receipt(ref.session_id).entry['session_id']
+            break_entry(ref.session_id, raw)
+            assert end_idle_acp_session(authority, ref.session_id) is False, request_id
+            assert session_row(db, target)['ended_at'] is None, request_id
+    finally:
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
 async def test_acp_session_left_mid_turn_ends_once_its_fifo_drains(tmp_path, monkeypatch):
     """The last viewer leaving during a turn cannot end the session; the drain going idle must."""
     import asyncio

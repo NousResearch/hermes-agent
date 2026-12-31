@@ -9,7 +9,6 @@ import { normalizeProfileKey } from './profile'
 import type { SessionOwnerScope, SessionProfileRoute } from './session-request-router'
 import type { SessionTileDelegate } from './session-states'
 import type { StoredTile } from './session-tile-identity'
-import { BOTS_TILE_BUCKET, WINDOW_TILE_BUCKET } from './session-tile-window'
 
 /** An agent renamed on one machine (This device unless `connectionId` names another). */
 export interface AgentRename {
@@ -36,15 +35,15 @@ export function renameOwnerRoute(
     : { ...owner, profile, ...(targetProfile === undefined ? {} : { targetProfile }) }
 }
 
-/** A tab of the renamed agent follows it: by its owner, or by the scope an ownerless one was opened in. */
-export function renameTileOwner<T extends StoredTile>(tile: T, rename: AgentRename): T {
-  const opened = tile.openedIn === backendScopeKey(rename.connectionId, rename.from)
+/** The key an agent's tabs, name and own chats are remembered under (`botWorkspaceOwnerKey`). */
+export const agentOwnerKey = (connectionId: string, profile: string): string => `bot:${connectionId}::${profile}`
 
-  return {
-    ...tile,
-    ...(opened ? { openedIn: backendScopeKey(rename.connectionId, rename.to) } : {}),
-    ownerRoute: renameOwnerRoute(tile.ownerRoute, rename)
-  }
+/** The renamed agent's remembered owner key under its new name; any other key as is. */
+export function renameAgentOwnerKey(
+  key: string | undefined,
+  { connectionId = LOCAL_CONNECTION_ID, from, to }: AgentRename
+): string | undefined {
+  return key === agentOwnerKey(connectionId, from) ? agentOwnerKey(connectionId, to) : key
 }
 
 /** The gateway ended the renamed agent's running chats with the old name. What is loaded here takes the new one, so
@@ -88,23 +87,20 @@ function renameChatOwner(owner: SessionOwnerScope, rename: AgentRename): Session
   return owner && local && normalizeProfileKey(owner) === rename.from ? rename.to : owner
 }
 
-/** The renamed agent's own bucket moves to its new scope; its tabs in the shared buckets are re-owned in place. */
-export function renameTileBuckets(buckets: Record<string, StoredTile[]>, rename: AgentRename): void {
-  const from = backendScopeKey(rename.connectionId, rename.from)
-  const to = backendScopeKey(rename.connectionId, rename.to)
-  const renamed = (tile: StoredTile) => renameTileOwner(tile, rename)
-  const { [from]: moved } = buckets
+/** A tab of the renamed agent follows it: by its owner, or by the scope an ownerless one was opened in. */
+export function renameTileOwner<T extends StoredTile>(tile: T, rename: AgentRename): T {
+  const opened = tile.openedIn === backendScopeKey(rename.connectionId, rename.from)
+  const ownerRoute = renameOwnerRoute(tile.ownerRoute, rename)
+  const workspaceOwnerKey = renameAgentOwnerKey(tile.workspaceOwnerKey, rename)
 
-  if (moved) {
-    delete buckets[from]
-    buckets[to] = [...(buckets[to] ?? []), ...moved.map(renamed)]
-  }
-
-  for (const shared of [BOTS_TILE_BUCKET, WINDOW_TILE_BUCKET]) {
-    if (buckets[shared]) {
-      buckets[shared] = buckets[shared].map(renamed)
-    }
-  }
+  return !opened && ownerRoute === tile.ownerRoute && workspaceOwnerKey === tile.workspaceOwnerKey
+    ? tile
+    : {
+        ...tile,
+        ...(opened ? { openedIn: backendScopeKey(rename.connectionId, rename.to) } : {}),
+        ...(workspaceOwnerKey ? { workspaceOwnerKey } : {}),
+        ownerRoute
+      }
 }
 
 /** The last agent this window renamed, once its tabs moved: for the page that remembers the chat address it was opened

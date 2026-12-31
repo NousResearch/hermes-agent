@@ -31,7 +31,7 @@ import {
   noteActiveTreeGroup,
   revealTreePane
 } from '@/components/pane-shell/tree/store'
-import { resolveRememberedActivePane, workspaceScopeKey } from '@/components/pane-shell/workspace-scope'
+import { moveWorkspaceOwner, resolveRememberedActivePane, workspaceScopeKey } from '@/components/pane-shell/workspace-scope'
 import { migrateBrowserProfilePrefs } from '@/lib/browser-profile-prefs'
 import { finalizeInterruptedMessages, sealOpenToolParts } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
@@ -72,7 +72,15 @@ import { watchPreviewScope } from './preview-rail-scope'
 import { dropPreviewArtifactsForProfile, migratePreviewArtifactsForProfile } from './preview-status'
 import { $activeGatewayProfile, $profiles, $sessionListProfileScope, ALL_PROFILES, normalizeProfileKey } from './profile'
 import { dropProfileKeyedFamilies } from './profile-keyed-families'
-import { $agentRenamed, type AgentRename, releaseRenamedChats, renameAgentStorageKeys, renameTileBuckets, renameTileOwner } from './profile-owner-rename'
+import {
+  $agentRenamed,
+  agentOwnerKey,
+  type AgentRename,
+  releaseRenamedChats,
+  renameAgentOwnerKey,
+  renameAgentStorageKeys,
+  renameOwnerRoute
+} from './profile-owner-rename'
 import { $projectTree, allProjectTreeSessions } from './project-tree'
 import { clearAllProviderWaits, clearSessionProviderWait } from './provider-wait'
 import { matchesReconnectScope, type ReconcileBusyReconnectScope } from './reconnect-scope'
@@ -1283,7 +1291,7 @@ function changeOwnTiles(change: TileChange): boolean {
   if (change.kind === 'drop') {
     dropClosedTabs(droppedScope(change), tile => !changeTile(change, tile, WINDOW_TILE_BUCKET))
   } else if (change.kind === 'rename') {
-    renameClosedTabs(tile => changeTile(change, tile, WINDOW_TILE_BUCKET) ?? tile)
+    renameClosedTabs(change)
   } else if (change.kind === 'close') {
     live.filter(tile => !next.includes(tile)).forEach(evictClosedTile)
   }
@@ -1766,11 +1774,29 @@ function setBotChatScopes(change: (state: BotChatScopeState) => BotChatScopeStat
 function changeBotChatOwners(change: TileChange, save: boolean): void {
   if (change.kind === 'drop') {
     setBotChatScopes(state => reownBotChatScopes(state, owner => !droppedOwner(change, owner)), save)
+    moveWorkspaceOwner(
+      agentOwnerKey(change.connection || LOCAL_CONNECTION_ID, normalizeProfileKey(change.route?.profile ?? change.profile)),
+      null
+    )
   } else if (change.kind === 'rename') {
     setBotChatScopes(
-      state => reownBotChatScopes(state, () => true, owner => renameLocalOwnerRoute(owner, change.from, change.to)),
+      state =>
+        reownBotChatScopes(
+          state,
+          () => true,
+          scope => {
+            const ownerRoute = renameOwnerRoute(scope.ownerRoute, change)
+            const workspaceOwnerKey = renameAgentOwnerKey(scope.workspaceOwnerKey, change)
+
+            return ownerRoute === scope.ownerRoute && workspaceOwnerKey === scope.workspaceOwnerKey
+              ? scope
+              : { ...scope, ownerRoute, workspaceOwnerKey }
+          }
+        ),
       save
     )
+    const connection = change.connectionId ?? LOCAL_CONNECTION_ID
+    moveWorkspaceOwner(agentOwnerKey(connection, change.from), agentOwnerKey(connection, change.to))
   }
 }
 
@@ -2528,18 +2554,20 @@ export function dropTilesForProfile(
 
 /** Every tab the renamed agent owns, in all buckets, the live set and the recently closed ones. */
 function renameTiles(rename: AgentRename): void {
-  renameTileBuckets(tilesByProfile, rename)
-
+  const change: TileChange = { kind: 'rename', ...rename }
   const live = $sessionTiles.get()
-  const next = live.map(tile => renameTileOwner(tile, rename))
-  const released = releaseRenamedChats(rename, next.filter((t, i) => t.openedIn !== live[i].openedIn || t.ownerRoute !== live[i].ownerRoute), $sessionStates.get(), delegate)
+  const moved = changeTiles(change, live, liveBucket).filter(tile => !live.includes(tile))
+  const released = releaseRenamedChats(rename, moved, $sessionStates.get(), delegate)
+
+  changeOwnTiles(change)
 
   if (released.size > 0) {
-    $sessionTiles.set(next.map(tile => (released.has(tile.storedSessionId) ? toStoredTile(tile) : tile)))
+    $sessionTiles.set($sessionTiles.get().map(tile => (released.has(tile.storedSessionId) ? toStoredTile(tile) : tile)))
   }
 
   persistTiles()
-  renameClosedTabs(rename)
+  changeBotChatOwners(change, true)
+  shareTileChange(change)
   renameLastFocusedChat(rename)
 }
 

@@ -1,6 +1,5 @@
-import { type FormEvent, type KeyboardEvent, type RefObject, useEffect, useId, useState } from 'react'
+import { type FormEvent, type KeyboardEvent, type RefObject, useId } from 'react'
 
-import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Field, FieldHint } from '@/components/ui/field'
@@ -10,9 +9,10 @@ import { Globe } from '@/lib/icons'
 import { isImeComposing } from '@/lib/ime'
 import { cn } from '@/lib/utils'
 
-import type { PreviewSignInCredentials, PreviewSignInRequest } from '../../../../electron/preview-guest-sign-in'
+import type { PreviewSignInCredentials, PreviewSignInEvent } from '../../../../electron/preview-guest-sign-in'
 
-import { guestId, type OffscreenGuest } from './preview-guest-offscreen'
+import type { OffscreenGuest } from './preview-guest-offscreen'
+import { type GuestPromptBridge, useGuestPrompt } from './preview-guest-prompt'
 
 /** Take the keyboard only from this pane (its address bar, its page) or from
  *  nothing: a page the agent opened must not catch what is typed in the chat. */
@@ -24,38 +24,23 @@ function focusOnOpen(form: HTMLFormElement | null) {
   }
 }
 
-interface OpenSignIn {
-  /** Sent: only the address and the cover stay, until the page arrives. */
-  answered: boolean
-  request: PreviewSignInRequest
-  webContentsId: number
+/** `answered`: sent; only the address and the cover stay, until the page arrives. */
+type SignInEvent = PreviewSignInEvent & { answered?: boolean }
+
+const bridge: GuestPromptBridge<SignInEvent> = {
+  refuse: (webContentsId, id) => void window.hermesDesktop?.answerPreviewSignIn?.(webContentsId, id, null),
+  subscribe: callback => window.hermesDesktop?.onPreviewSignIn?.(callback)
 }
 
 /** What the page in `webviewRef` asks for. `open.request.address` belongs in the
  *  address field while it is set: that site is asking, not the page on screen. */
 export function usePreviewSignIn(webviewRef: RefObject<null | OffscreenGuest>) {
-  const visible = usePaneVisible()
-  const [open, setOpen] = useState<null | OpenSignIn>(null)
-
-  useEffect(
-    () =>
-      window.hermesDesktop?.onPreviewSignIn?.(({ request, webContentsId }) => {
-        if (!request) {
-          setOpen(current => (current?.webContentsId === webContentsId ? null : current))
-        } else if (guestId(webviewRef.current) === webContentsId) {
-          if (visible) {
-            setOpen({ answered: false, request, webContentsId })
-          } else {
-            void window.hermesDesktop?.answerPreviewSignIn?.(webContentsId, request.id, null)
-          }
-        }
-      }),
-    [visible, webviewRef]
-  )
+  const [event, setEvent] = useGuestPrompt(webviewRef, bridge)
+  const open = event?.request ? { ...event, request: event.request } : null
 
   const answer = (credentials: null | PreviewSignInCredentials) => {
     if (open) {
-      setOpen(credentials && open.request.address ? { ...open, answered: true } : null)
+      setEvent(credentials && open.request.address ? { ...open, answered: true } : null)
       void window.hermesDesktop?.answerPreviewSignIn?.(open.webContentsId, open.request.id, credentials)
     }
   }

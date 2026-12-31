@@ -46,6 +46,7 @@ import { useI18n } from '@/i18n'
 import { useKeybindHint } from '@/lib/keybinds/use-keybind-hint'
 import { isBrowserOwnedTouch } from '@/lib/touch-interaction'
 import { cn } from '@/lib/utils'
+import { enterPane } from '@/store/fronted-chat'
 import { closeAllOpenSessionTiles, setZoneParkedTiles } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -419,6 +420,7 @@ function CompactZoneTabs({ activeId, belowControls, closeable, newTab, node, por
           }
 
           activateTreePane(node.id, paneId)
+          enterPane(node.id, paneId)
         }}
         portal={concise}
         tabActions={tabActions}
@@ -1023,7 +1025,6 @@ export function TreeGroup({
   const minimizable = !shown.some(id => paneChrome(paneFor(id)).uncloseable)
 
   const activateTab = (paneId: string) => {
-    noteActiveTreeGroup(node.id)
     clearTabSelection()
 
     if (node.minimized) {
@@ -1031,6 +1032,7 @@ export function TreeGroup({
     }
 
     activateTreePane(node.id, paneId)
+    enterPane(node.id, paneId)
   }
 
   // A pane whose store owns Close keeps the gesture even when the pane itself

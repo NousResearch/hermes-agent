@@ -1,7 +1,18 @@
 'use client'
 
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, type CSSProperties, type ReactNode, useEffect, useRef, useState } from 'react'
+import {
+  type ComponentProps,
+  createContext,
+  type CSSProperties,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState
+} from 'react'
 
 import { ShowInFolder } from '@/components/chat/show-in-folder'
 import { ErrorBoundary } from '@/components/error-boundary'
@@ -16,6 +27,7 @@ import {
   lightboxNeighbors,
   type LightboxNeighbors,
   lightboxOccurrence,
+  lightboxThumbnailButton,
   NO_LIGHTBOX_NEIGHBORS,
   revealLightboxThumbnail
 } from '@/lib/lightbox-gallery'
@@ -23,8 +35,10 @@ import { cn } from '@/lib/utils'
 import {
   $transcriptLightbox,
   adoptTranscriptLightbox,
+  closeHostedLightbox,
   closeTranscriptLightbox,
-  openTranscriptLightbox
+  openTranscriptLightbox,
+  type TranscriptLightbox
 } from '@/store/transcript-lightbox'
 
 export interface ZoomableImageProps extends ComponentProps<'img'> {
@@ -69,6 +83,63 @@ function openThumbnail(src: string, anchor: HTMLElement | null | undefined) {
   }
 }
 
+const LightboxHostContext = createContext<string | null>(null)
+
+/**
+ * Shows the open image of the chat it wraps. A thumbnail in a tool drawer
+ * unmounts when the agent moves to its next step, so a viewer mounted beside it
+ * would close under the reader (#177595); mounted here it keeps its zoom and pan
+ * until it is dismissed or the chat changes. Hosted images have no gallery:
+ * those exist only outside chats (a plugin's screenshots).
+ */
+export function TranscriptLightboxHost({ children, sessionId }: { children: ReactNode; sessionId: string | null }) {
+  const { t } = useI18n()
+  const host = useId()
+  const openLightbox = useStore($transcriptLightbox)
+  const current = openLightbox?.hosted?.host === host ? openLightbox : null
+  // The last image stays rendered while the dialog animates out.
+  const shownRef = useRef<TranscriptLightbox | null>(null)
+  shownRef.current = current ?? shownRef.current
+  const src = shownRef.current?.src ?? ''
+  const image = shownRef.current?.hosted
+  const { download, saving } = useImageDownload(src)
+
+  useEffect(() => () => closeHostedLightbox(host), [host, sessionId])
+
+  const closeLightbox = useCallback(() => closeHostedLightbox(host), [host])
+
+  return (
+    <LightboxHostContext.Provider value={host}>
+      {children}
+      {src && (
+        // A viewer failure must not escape to the surface hosting the chat;
+        // close the viewer and keep the rest of the host standing.
+        <ErrorBoundary
+          fallback={({ reset }) => (
+            <LightboxErrorRecovery close={closeLightbox} open={current !== null} reset={reset} />
+          )}
+          label="image-lightbox"
+        >
+          <ImageLightbox
+            alt={image?.alt}
+            copy={t.desktop}
+            filePath={image?.filePath}
+            onClick={download}
+            onOpenChange={open => !open && closeHostedLightbox(host)}
+            open={current !== null}
+            // A remounted row has a new thumbnail; a retracted drawer has none.
+            returnFocus={() =>
+              image?.opener?.isConnected ? image.opener : lightboxThumbnailButton(image?.chat ?? null, src)
+            }
+            saving={saving}
+            src={src}
+          />
+        </ErrorBoundary>
+      )}
+    </LightboxHostContext.Provider>
+  )
+}
+
 export function ZoomableImage({
   buttonClassName,
   className,
@@ -94,7 +165,9 @@ export function ZoomableImage({
   // of an image with the same source does not draw a second viewer (#175935).
   const [owner] = useState(() => `lightbox-${++lightboxOwnerSequence}`)
   const lightbox = useStore($transcriptLightbox)
-  const lightboxOpen = lightbox !== null && lightbox.src === fullSrc && lightbox.owner === owner
+  const lightboxOpen =
+    lightbox !== null && !lightbox.hosted && lightbox.src === fullSrc && lightbox.owner === owner
+  const host = useContext(LightboxHostContext)
   const canOpen = Boolean(src)
   const anchorRef = useRef<HTMLSpanElement>(null)
   const thumbnailRef = useRef<HTMLButtonElement>(null)
@@ -122,6 +195,19 @@ export function ZoomableImage({
     onStep: target => openThumbnail(target, revealLightboxThumbnail(anchorRef.current, target))
   }
 
+  const closeLightbox = useCallback(() => closeTranscriptLightbox(fullSrc, owner), [fullSrc, owner])
+
+  const openImage = () => {
+    if (!host) {
+      return openThumbnail(fullSrc, anchorRef.current)
+    }
+
+    const opener = thumbnailRef.current
+    const chat = opener?.closest('[data-slot="thread"]') ?? null
+
+    openTranscriptLightbox(fullSrc, owner, null, { alt, chat, filePath, host, opener })
+  }
+
   return (
     <>
       <span
@@ -137,7 +223,7 @@ export function ZoomableImage({
             buttonClassName
           )}
           disabled={!canOpen}
-          onClick={() => canOpen && openThumbnail(fullSrc, anchorRef.current)}
+          onClick={() => canOpen && openImage()}
           ref={thumbnailRef}
           type="button"
         >
@@ -148,13 +234,13 @@ export function ZoomableImage({
         )}
         {src && filePath && <ShowImageInFolder className="group-hover/image:opacity-100" path={filePath} />}
       </span>
-      {src && (
+      {src && !host && (
         // A viewer failure must not escape to the markdown boundary, which
         // would swap the whole message for the plain-text fallback and drop
         // every image in it. Close the lightbox and let the message stand.
         <ErrorBoundary
           fallback={({ reset }) => (
-            <LightboxErrorRecovery fullSrc={fullSrc} open={lightboxOpen} owner={owner} reset={reset} />
+            <LightboxErrorRecovery close={closeLightbox} open={lightboxOpen} reset={reset} />
           )}
           label="image-lightbox"
         >
@@ -164,9 +250,7 @@ export function ZoomableImage({
             filePath={filePath}
             gallery={gallery}
             onClick={download}
-            onOpenChange={open =>
-              open ? openThumbnail(fullSrc, anchorRef.current) : closeTranscriptLightbox(fullSrc, owner)
-            }
+            onOpenChange={open => (open ? openImage() : closeTranscriptLightbox(fullSrc, owner))}
             open={lightboxOpen}
             // Closing returns to this image's own thumbnail, also when the
             // viewer was opened on another one and stepped here. A step away
@@ -188,14 +272,12 @@ export function ZoomableImage({
  * the open flag has actually flipped to false.
  */
 function LightboxErrorRecovery({
-  fullSrc,
+  close,
   open,
-  owner,
   reset
 }: {
-  fullSrc: string
+  close: () => void
   open: boolean
-  owner: string
   reset: () => void
 }) {
   // A local two-phase latch for this recovery pass, not a mirrored value.
@@ -205,12 +287,12 @@ function LightboxErrorRecovery({
   useEffect(() => {
     if (open && !closedAfterOpen.current) {
       closedAfterOpen.current = true
-      closeTranscriptLightbox(fullSrc, owner)
+      close()
     } else if (!open && closedAfterOpen.current) {
       closedAfterOpen.current = false
       reset()
     }
-  }, [fullSrc, owner, open, reset])
+  }, [close, open, reset])
 
   return null
 }
@@ -425,7 +507,7 @@ export function ShowImageInFolder({ className, path }: { className?: string; pat
   return (
     <ShowInFolder
       className={cn(
-        'absolute right-12 top-2 size-8 rounded-full border border-border/70 bg-background/80 opacity-0 shadow-sm backdrop-blur transition-opacity hover:bg-accent focus-visible:opacity-100',
+        'pointer-events-auto absolute right-12 top-2 size-8 rounded-full border border-border/70 bg-background/80 opacity-0 shadow-sm backdrop-blur transition-opacity hover:bg-accent focus-visible:opacity-100',
         className
       )}
       path={path}
@@ -450,7 +532,7 @@ export function ImageActionButton({
     <button
       aria-label={saving ? copy.savingImage : copy.downloadImage}
       className={cn(
-        'absolute right-2 top-2 grid size-8 place-items-center rounded-full border border-border/70 bg-background/80 text-muted-foreground opacity-0 shadow-sm backdrop-blur transition-opacity hover:bg-accent hover:text-foreground focus-visible:opacity-100 disabled:opacity-50',
+        'pointer-events-auto absolute right-2 top-2 grid size-8 place-items-center rounded-full border border-border/70 bg-background/80 text-muted-foreground opacity-0 shadow-sm backdrop-blur transition-opacity hover:bg-accent hover:text-foreground focus-visible:opacity-100 disabled:opacity-50',
         className
       )}
       disabled={saving}

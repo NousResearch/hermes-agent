@@ -45,6 +45,7 @@ from tools.mcp.models import (
 from tools.mcp.policy import _check_circuit_breaker
 from tools.mcp.schema import MCP_TOOL_NAME_PREFIX
 from tools.mcp.server_icons import extract_server_icons
+from tools.mcp.unsent_calls import KNOWN_DOWN_WAIT_SEC, wake_while_refused
 from hermes_cli.profile_env import is_process_home
 
 logger = logging.getLogger("tools.mcp.client")
@@ -1096,7 +1097,7 @@ def _profile_parked_scope():
         _parked_profile_fallback.reset(token)
 
 
-def try_revive_parked_tool(tool_name: str, *, timeout: float = 5.0) -> Optional[str]:
+def try_revive_parked_tool(tool_name: str, *, timeout: float = KNOWN_DOWN_WAIT_SEC) -> Optional[str]:
     """Revive a transiently parked MCP server on demand when *tool_name* belonged to it.
 
     Returns ``None`` if *tool_name* does not match a parked server visible in the active scope
@@ -1132,6 +1133,7 @@ def _try_revive_parked_tool(tool_name: str, *, timeout: float) -> Optional[str]:
             return refusal
         breaker = _check_circuit_breaker(server_name)
         if breaker is not None:
+            wake_while_refused(server)
             return _unwrap_tool_error_message(breaker)
         reconnected = _loop._wake_if_disconnected_and_wait(
             server_name,
@@ -1146,8 +1148,9 @@ def _try_revive_parked_tool(tool_name: str, *, timeout: float) -> Optional[str]:
                 return refusal
             _models._bump_server_error(server_name)
             return (
-                f"MCP server '{server_name}' is temporarily disconnected (parked) and did not reconnect. "
-                f"Do NOT retry this tool immediately — wait a few seconds or ask the user to check the server."
+                f"Failed: MCP server '{server_name}' is unreachable: it stays disconnected after several attempts. The "
+                f"call was not sent and nothing ran there. Hermes tries again with the next call. Do NOT retry "
+                f"immediately: go on without this server, or ask the user to check it."
             )
         _models._reset_server_error(server_name)
     from tools.registry import registry  # health: allow PLC0415 -- avoid registry<->mcp cycle

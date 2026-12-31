@@ -1,9 +1,9 @@
 import { newChatProject } from '@/app/session/hooks/use-session-actions/pending-project-create'
 import { defaultNewSessionTarget } from '@/app/session/new-session-route'
-import { noteActiveTreeGroup, revealTreePane } from '@/components/pane-shell/tree/store'
 import { freshDraftScope, requestComposerDraftSync, takeSessionDraft } from '@/store/composer'
 import { $queuedPromptsBySession } from '@/store/composer-queue'
 import { draftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
+import { frontPane } from '@/store/fronted-chat'
 import { draftProjectChanging } from '@/store/portal-project-draft'
 import {
   $activeGatewayProfile,
@@ -197,10 +197,7 @@ function mainIsUntouchedDraft(): boolean {
  */
 export function frontUntouchedDraftTab(target?: DraftTabTarget): boolean {
   if (!target && mainIsUntouchedDraft()) {
-    revealTreePane('workspace')
-    noteActiveTreeGroup(null)
-
-    return true
+    return frontPane('workspace')
   }
 
   const tile = $sessionTiles.get().find(candidate => isUntouchedDraftTile(candidate, target))

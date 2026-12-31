@@ -9,8 +9,8 @@ import os
 
 from approval.detection.ansi_c import expand_ansi_c_quotes
 from approval.detection.env_split import _env_split_payload
-from approval.detection.fetch_exec import heredoc_scan_sources
 from approval.detection.git_programs import git_program_payloads
+from approval.detection.fetch_exec import heredoc_scan_sources
 from approval.detection.parser_budget import _scan_shell
 from approval.detection.patterns import (
     _MAX_EVAL_NESTING, _SHELL_NAMES_RE, _deobfuscate_shell_word_for_detection, _iter_shell_command_word_spans,

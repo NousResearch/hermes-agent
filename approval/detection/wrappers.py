@@ -7,8 +7,7 @@ projections put a verb that IS run back on that anchor:
   ``timeout 5``, ``command``, ``doas -u x``, a ``busybox`` / ``toybox`` applet selector ...), parsing each wrapper's own option grammar so an
   option operand is never mistaken for the program (``timeout -s KILL 5 reboot``).
 * ``carried_command_variants`` re-scans the LITERAL command string a carrier would run: GNU
-  ``env -S`` / ``--split-string``, the ``-c`` / ``--command`` argument of ``su`` / ``runuser``, and the
-  shell alias a ``git -c alias.x=!...`` calls,
+  ``env -S`` / ``--split-string`` and the ``-c`` / ``--command`` argument of ``su`` / ``runuser``,
   plus wrapper-peeled spellings of ``sh -c`` payloads. Computed strings (``sh -c "$(...)"``,
   ``echo cmd | sh``) and argv grammars such as ``find -exec`` are out of reach for a static scan.
 
@@ -327,7 +326,8 @@ def _carried_payloads(command: str):
 
 def carried_command_variants(command: str, capped: list[str] | None = None):
     """Detection variants for literal carried command strings, recursing a bounded depth; each is
-    wrapper-peeled and command-start marked like the top-level command."""
+    wrapper-peeled and command-start marked like the top-level command. The commands git starts for its own
+    settings and aliases count as carried."""
     from approval.detection.patterns import _command_detection_variants
 
     seen, frontier = {command}, [command]

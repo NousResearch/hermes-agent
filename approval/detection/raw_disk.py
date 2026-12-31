@@ -14,6 +14,7 @@ import re
 import shlex
 from collections.abc import Callable, Iterator
 
+from approval.detection.git_programs import with_git_programs
 from approval.detection.parser_budget import DiskWipes, ParserBudgetExceeded, _scan_shell, parser_budget
 from approval.detection.shell_commands import ShellCommand, read_shell, unquoted
 
@@ -149,7 +150,8 @@ def tool_wipes(command: str) -> DiskWipes:
         return ()
     try:
         with parser_budget(command):
-            return tuple(wiped for _, commands in read_shell(command) for wiped in map(_wiped_disk, commands) if wiped)
+            return tuple(wiped for part in with_git_programs(command) for _, commands in read_shell(part)
+                         for wiped in map(_wiped_disk, commands) if wiped)
     except (ParserBudgetExceeded, RecursionError):
         return ((WIPE_DESCRIPTION, ("command too complex to tell which disk",)),)
 

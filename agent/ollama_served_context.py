@@ -2,18 +2,21 @@
 
 Ollama's OpenAI-compatible ``/v1`` route drops the ``num_ctx`` Hermes sends, so the model loads at the
 server's own default and longer prompts are cut without an error (#43900, #132607). ``/api/ps`` reports the
-window really allocated. Checked once per model and endpoint, off the turn's thread, after a reply: the
-reply never waits for it, and nothing but the warning changes.
+window really allocated. Checked once per model and endpoint, on its own thread, from the reply's first chunk
+(the model is loaded by then) and shown once that reply is complete: nothing waits for it, and nothing but the
+warning changes.
 """
 
 from __future__ import annotations
 
 import logging
+import threading
 from typing import Any, Optional
 
 from agent.memory_provider import spawn_context_thread
 
 logger = logging.getLogger(__name__)
+_LOCK = threading.Lock()
 
 _WARNING = (
     "⚠️ Ollama loaded {model} with a {served:,}-token context window, but Hermes asked for {wanted:,}. Ollama's /v1 "
@@ -33,7 +36,7 @@ def query_ollama_served_context(model: str, base_url: str, api_key: Any = "") ->
     bare = _strip_provider_prefix(model)
     server_url = _server_root(base_url)
     try:
-        with httpx.Client(timeout=3.0, headers=_auth_headers(api_key), verify=model_metadata_http.resolve_verify(server_url)) as client:
+        with httpx.Client(timeout=3.0, headers=_auth_headers(api_key, base_url), verify=model_metadata_http.resolve_verify(server_url)) as client:
             resp = client.get(f"{server_url}/api/ps")
             if resp.status_code != 200:
                 return None
@@ -52,22 +55,43 @@ def query_ollama_served_context(model: str, base_url: str, api_key: Any = "") ->
     return None
 
 
-def check_served_context(agent: Any) -> None:
-    """Start the check for the agent's current model unless it already ran for it."""
+class _Check:
+    text = ""  # the warning, until it is shown
+    replied = False
+
+
+def check_served_context(agent: Any, *, replied: bool = False) -> None:
+    """Start the check for the agent's current model unless it already ran for it. ``replied``: its reply is
+    complete, so a warning may be shown now."""
     wanted, base_url = getattr(agent, "_ollama_num_ctx", None), getattr(agent, "base_url", None) or ""
-    key = (agent.model, base_url)
-    checked = vars(agent).setdefault("_ollama_served_windows_checked", set())
-    if not wanted or key in checked:
+    if not wanted:
         return
-    checked.add(key)
     from agent.model_metadata import is_local_endpoint
 
-    if is_local_endpoint(base_url):
-        api_key = agent.api_key if isinstance(getattr(agent, "api_key", None), str) else ""
-        spawn_context_thread(_warn_if_smaller, args=(agent, *key, api_key, wanted), name="ollama-served-context").start()
+    checks = vars(agent).setdefault("_ollama_served_window_checks", {})
+    key = (agent.model, base_url)
+    check = checks.get(key)
+    if check is None:
+        check = checks[key] = _Check()
+        if is_local_endpoint(base_url):
+            api_key = agent.api_key if isinstance(getattr(agent, "api_key", None), str) else ""
+            spawn_context_thread(_warn_if_smaller, args=(agent, check, *key, api_key, wanted), name="ollama-served-context").start()
+    if replied:
+        _show(agent, check, replied=True)
 
 
-def _warn_if_smaller(agent: Any, model: str, base_url: str, api_key: str, wanted: int) -> None:
+def _show(agent: Any, check: _Check, *, text: str = "", replied: bool = False) -> None:
+    """Whichever comes last, the finding or the complete reply, shows the warning: never inside a streamed answer."""
+    with _LOCK:
+        check.text, check.replied = check.text or text, check.replied or replied
+        if not (check.text and check.replied):
+            return
+        text, check.text = check.text, ""
+    # The one warning channel every surface draws: Desktop ignores a plain warn status.
+    agent._emit_startup_warning(text)
+
+
+def _warn_if_smaller(agent: Any, check: _Check, model: str, base_url: str, api_key: str, wanted: int) -> None:
     from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, query_ollama_num_ctx
 
     served = query_ollama_served_context(model, base_url, api_key)
@@ -77,5 +101,4 @@ def _warn_if_smaller(agent: Any, model: str, base_url: str, api_key: str, wanted
         return
     logger.warning("Ollama loaded %s with a %d-token window; Hermes asked for %d", model, served, wanted)
     text = _WARNING + (_SMALLER_WINDOW if served >= MINIMUM_CONTEXT_LENGTH else "")
-    # The one warning channel every surface draws: Desktop ignores a plain warn status.
-    agent._emit_startup_warning(text.format(model=model, served=served, wanted=wanted))
+    _show(agent, check, text=text.format(model=model, served=served, wanted=wanted))

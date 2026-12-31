@@ -656,7 +656,7 @@ def record_response_usage(
     # Local Ollama: the model is loaded now, so /api/ps can say whether /v1 honoured the num_ctx we sent.
     with suppress(Exception):
         from agent.ollama_served_context import check_served_context
-        check_served_context(agent)
+        check_served_context(agent, replied=True)
 
     # Persist per-call token deltas for any session_id so non-CLI runs can't lose
     # accounting; gateway/session-store writes use absolute totals and safely overwrite

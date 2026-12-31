@@ -59,6 +59,11 @@ def is_open(runner) -> bool:
             and not getattr(runner, "_draining", False))
 
 
+def logging_in(runner) -> bool:
+    """:func:`is_open` while the bots are not there yet."""
+    return is_open(runner) and not getattr(runner, "_running", False)
+
+
 def admits(runner, scope) -> bool:
     """:func:`is_open` for a request that carries a local client's ticket. Every other one (a browser, a health
     probe) gets the answer of a gateway that is not ready."""
@@ -153,6 +158,6 @@ def still_connecting(platform: Any = None) -> Optional[str]:
     """What a tool answers while the bot it needs (*platform*; any when None) has not logged in yet, else None."""
     module = sys.modules.get("gateway.run")  # absent outside the gateway
     runner = module._gateway_runner_ref() if module is not None else None
-    if not is_open(runner) or getattr(runner, "_running", False):
+    if not logging_in(runner):
         return None
     return STILL_CONNECTING.format(what=str(getattr(platform, "value", platform) or "The chat platform").capitalize())

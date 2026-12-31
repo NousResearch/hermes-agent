@@ -52,6 +52,9 @@ def queue_admitted_turn(cli, store) -> None:
     state = connection.state(session_id)
     if _adoption_waiting(cli, state):
         return  # an adopted /queue turn is waiting for the input loop: its frames stay queued for its pump
+    if state.snapshot_approvals:
+        from hermes_cli.gateway_agent import answer_snapshot_approvals
+        answer_snapshot_approvals(connection, session_id, cli._approval_callback, lambda: cli.session_id != session_id)
     state.admitted_turn = None  # a header queued earlier whose turn never ran is stale now
     events = connection.events
     while True:
@@ -68,6 +71,12 @@ def queue_admitted_turn(cli, store) -> None:
             return
         params = frame.get("params") if isinstance(frame, dict) else None
         if not isinstance(params, dict) or params.get("session_id") != session_id:
+            continue
+        if params.get("type") == "approval.request":
+            from hermes_cli.gateway_agent import answer_approval
+            # The idle REPL worker has no agent thread's local approval callback.
+            answer_approval(connection, session_id, params.get("payload") or {},
+                            cli._approval_callback, generation=params.get("execution_generation"))
             continue
         if params.get("type") in ("review.summary", "plugin.card"):
             # The background review (/refine, the post-turn review) reports after its turn settled; a

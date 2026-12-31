@@ -16,6 +16,7 @@ import logging
 import queue
 import threading
 import time
+from collections import deque
 from concurrent.futures import CancelledError
 
 from hermes_cli.gateway_client import (DEFAULT_RPC_TIMEOUT, DISCONNECTED, NO_ANSWER, NOT_SENT, RESUME_KEY_MISMATCH,
@@ -142,6 +143,9 @@ class SessionState:
         # Called (loop thread) with each ``request.cancel`` payload: the agent thread may be parked in a
         # modal answering that very request (another viewer settled it), so it cannot read the queue.
         self.request_listeners: list = []
+        # The reader can close a blocking modal while the CLI worker cannot drain events.
+        self.settled_approvals: deque[tuple] = deque(maxlen=_REMEMBERED_ROWS)
+        self.snapshot_approvals: deque[dict] = deque()
         # The next-prompt suggestion's track (``hermes_cli.prompt_suggestion``), advanced here on the loop
         # thread so it sees every turn frame whichever consumer reads it; listeners repaint the composer.
         self.prompt_suggestion = prompt_suggestion.EMPTY_PROMPT_SUGGESTION
@@ -185,6 +189,13 @@ class SessionState:
         self.subscription_id = snapshot.get("subscription_id", self.subscription_id)
         self.execution_generation = snapshot.get("execution_generation", self.execution_generation)
         self.messages = list(snapshot.get("messages") or [])
+        # A resume replaces, rather than replays, outstanding controls. Only a CLI worker
+        # may open the panel: adopt_snapshot also runs on the connection reader.
+        self.snapshot_approvals = deque(
+            p for p in snapshot.get("prompts") or () if isinstance(p, dict) and p.get("kind") == "approval"
+            and p.get("prompt_id") and p.get("execution_generation") is not None
+            and snapshot.get("session_id", self.session_id) == p.get("session_id", self.session_id) == self.session_id
+        )
         if "todo_state" in snapshot:  # null clears an earlier plan; a missing key (older gateway) keeps it
             todo_state = snapshot["todo_state"]
             self.todo_state = dict(todo_state) if isinstance(todo_state, dict) else None
@@ -237,6 +248,8 @@ class SessionState:
             nested = payload.get("usage")
             flat = isinstance(payload.get("api_calls"), int) or not isinstance(nested, dict)
             self.apply_usage(payload if flat else nested)
+        elif kind == "approval.settled" and isinstance(payload, dict):
+            self.settled_approvals.append((payload.get("execution_generation"), payload.get("prompt_id")))
         elif kind == "request.cancel" and isinstance(payload, dict):
             for listener in list(self.request_listeners):
                 listener(payload)

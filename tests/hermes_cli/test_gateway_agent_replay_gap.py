@@ -118,6 +118,39 @@ def test_a_turn_past_its_interrupt_settle_bound_still_reads_its_receipt_and_stat
     assert "prompt.receipt" in methods and "session.stats" in methods, methods
 
 
+def test_queued_gap_answers_snapshot_before_the_live_duplicate(agents, monkeypatch):
+    from tools import terminal_tool
+
+    agent, client = agents([GAP])
+    original = client.rpc
+    prompt = {"kind": "approval", "prompt_id": "desktop", "execution_generation": 6,
+              "choices": ["once", "deny"], "command": "review this"}
+    seen = []
+
+    def approve(command, description, **kwargs):
+        seen.append((command, agent._generation))
+        return "deny"
+
+    async def rpc(method, **params):
+        if method == "session.resume":
+            return {"pending": [{"admission_id": "adm-1", "status": "queued"}],
+                    "prompts": [dict(prompt, kind="clarify", prompt_id="other"), prompt]}
+        result = await original(method, **params)
+        if method == "approval.respond":
+            # The owner cannot start our turn until the snapshot prompt is answered.
+            await client.events.put(frame("approval.request", prompt, generation=6, admission="desktop"))
+            await client.events.put(frame("message.complete", {"outcome": "completed"}))
+            return {"status": "resolved"}
+        return result
+
+    monkeypatch.setattr(terminal_tool, "_get_approval_callback", lambda: approve)
+    monkeypatch.setattr(client, "rpc", rpc)
+    assert run_turn(agent, "queued", 5) is not None
+    assert seen == [("review this", 7)]
+    assert [p for m, p in client.calls if m.endswith(".respond")] == [
+        {"session_id": SID, "execution_generation": 6, "prompt_id": "desktop", "choice": "deny"}]
+
+
 def test_a_long_streamed_reply_keeps_its_delta_buffers_linear():
     """``turn.shown += text`` on an attribute copied the segment per delta: 200k deltas took ~50 s."""
     import time

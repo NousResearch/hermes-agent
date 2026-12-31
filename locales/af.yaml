@@ -2993,6 +2993,7 @@ cli:
     import:
       usage: "Gebruik: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ Profiel '{name}' ingevoer by {path}"
+      left_out: "Nie uit die gedeelde config.yaml oorgeneem nie (stel dit self in as jy dit nodig het): {settings}"
       wrapper_created: "Omhulsel geskep: {path}"
       use_it: "Gebruik dit: hermes -p {name}"
     stop:

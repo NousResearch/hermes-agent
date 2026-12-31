@@ -2993,6 +2993,7 @@ cli:
     import:
       usage: "Kullanım: /backup import <arşiv.tar.gz> [--name <ad>]"
       imported: "✓ '{name}' profili şuraya içe aktarıldı: {path}"
+      left_out: "Paylaşılan config.yaml dosyasından kopyalanmadı (gerekiyorsa kendiniz ayarlayın): {settings}"
       wrapper_created: "Sarmalayıcı oluşturuldu: {path}"
       use_it: "Kullanmak için: hermes -p {name}"
     stop:

@@ -36,10 +36,14 @@ class ScrollObserver {
   disconnect() {}
 }
 
+/** The image reads under test; the item index also syncs each chat's kept list over this hook. */
 const readPaths = () =>
   vi
     .mocked(window.hermesDesktop.api)
-    .mock.calls.map(([request]) => new URLSearchParams(request.path.split('?')[1]).get('path'))
+    .mock.calls
+    .map(([request]) => request.path)
+    .filter(path => path.startsWith('/api/fs/'))
+    .map(path => new URLSearchParams(path.split('?')[1]).get('path'))
 
 beforeEach(() => {
   $shellChoice.set(true)

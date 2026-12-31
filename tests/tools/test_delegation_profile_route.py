@@ -529,7 +529,8 @@ def test_routed_childs_session_grant_stays_in_its_profile_and_ends_with_the_sess
 
 
 @pytest.mark.parametrize("armed_by, coder_mode, child_runs", [
-    ("chat", "manual", False), ("chat", "off", True), ("launch", "manual", True), ("launch, off, on", "manual", False)])
+    ("chat", "manual", False), ("chat", "off", True), ("launch", "manual", True), ("launch, off, on", "manual", False),
+    ("stored toggle after a restart", "manual", False)])
 def test_chat_yolo_does_not_cover_a_profile_routed_child(two_profiles, monkeypatch, armed_by, coder_mode, child_runs):
     """``/yolo`` in the parent chat stops approval prompts for that chat only: a child that runs as another
     profile is gated by that profile's own ``approvals.mode`` (computer use included), and the chat keeps its bypass.
@@ -577,6 +578,8 @@ def test_chat_yolo_does_not_cover_a_profile_routed_child(two_profiles, monkeypat
     try:
         if armed_by == "chat":
             yolo.toggle_session_yolo(session_key, True)
+        elif armed_by == "stored toggle after a restart":
+            yolo.restore_gateway_yolo(session_key, True, launch=True)  # the chat's own ON outlives its launch
         else:
             yolo.apply_launch_yolo(session_key)
         if armed_by == "launch, off, on":

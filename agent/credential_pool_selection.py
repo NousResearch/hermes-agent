@@ -683,8 +683,10 @@ class CredentialPoolSelectionMixin:
 
 def _health(row: dict[str, Any]) -> tuple:
     cooldowns = row.get("model_cooldowns")  # a model-only 429 changes nothing else on the row
+    dated = row.get("model_cooldown_provider_dated")
     return (row.get("last_status"), row.get("last_status_at"), row.get("status_cleared_at"),
-            tuple(sorted(cooldowns.items())) if isinstance(cooldowns, dict) else None)
+            tuple(sorted(cooldowns.items())) if isinstance(cooldowns, dict) else None,
+            tuple(sorted(dated.items())) if isinstance(dated, dict) else None)
 
 
 def persisted_row(rows, entry_id: str) -> dict[str, Any]:

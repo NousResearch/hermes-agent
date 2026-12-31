@@ -314,8 +314,8 @@ def _pool_deadline(pool, model, endpoint):
     return first, bool(local)
 
 
-def _primary_deadline(agent):
-    """``(deadline, is_local)`` for the route a fallback turn restores, or None."""
+def _primary_recovery(agent):
+    """``(deadline, is_local, available_now)`` for the route a fallback turn restores, or None."""
     rt = getattr(agent, '_primary_runtime', None) or {}
     provider = str(rt.get('provider') or '').strip().lower()
     base_url = str(rt.get('base_url') or '')
@@ -327,10 +327,15 @@ def _primary_deadline(agent):
         pool = load_runtime_pool(provider, base_url, rt.get('requested_provider'), rt)
         if pool is None or not snapshot_pool_matches(pool, rt):
             return None
+        deadline = _pool_deadline(pool, model, base_url)
+        if deadline is not None:
+            return deadline[0], deadline[1], False
+        # No future deadline and no serving entry (fail closed) is different from "can serve now":
+        # an available primary keeps the retry short instead of waiting out the fallback's window.
+        return (None, False, True) if pool.has_available(model=model, endpoint_url=base_url) else None
     except (AttributeError, TypeError, ValueError, OverflowError, RuntimeError, OSError):
         logging.getLogger(__name__).warning('Kanban: primary route recovery unavailable')
         return None
-    return _pool_deadline(pool, model, base_url)
 
 
 def _quota_reset(agent, provider, model, last_reset):
@@ -358,8 +363,10 @@ def _quota_reset(agent, provider, model, last_reset):
             attached = False
         if attached and (deadline := _pool_deadline(pool, model, endpoint)) is not None:
             candidates.append(deadline)
-    if fallback and (deadline := _primary_deadline(agent)) is not None:
-        candidates.append(deadline)
+    if fallback and (primary := _primary_recovery(agent)) is not None:
+        if primary[2]:
+            return None, True
+        candidates.append((primary[0], primary[1]))
     if not candidates:
         return last_reset, False
     first, local = min(candidates)

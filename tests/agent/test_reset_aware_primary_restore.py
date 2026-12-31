@@ -233,6 +233,34 @@ class TestNextAvailableAt:
         assert pool.next_available_at(recorded_only=True) is None
         assert pool.next_available_deadline() == (now + 30, True)
 
+    def test_a_losing_local_throttle_keeps_the_winning_providers_source(self, monkeypatch):
+        """A later undated 30s throttle must not relabel a 2h provider window as local."""
+        now = time.time()
+        pool = CredentialPool("anthropic", [
+            replace(_entry("anthropic", "a", STATUS_OK),
+                    model_cooldowns={"m": now + 7200},
+                    model_cooldown_provider_dated={"m": True}),
+        ])
+        monkeypatch.setattr(pool, "_persist", lambda *args, **kwargs: None)
+        pool._cool_down_model(pool.entries()[0], "m", {}, failure_reason="rate_limit")
+        entry = pool.entries()[0]
+        assert entry.model_cooldowns["m"] == now + 7200
+        assert entry.model_cooldown_provider_dated["m"] is True
+        assert pool.next_available_deadline(model="m") == (now + 7200, False)
+
+    def test_reset_cleared_after_returns_the_cleared_provenance(self, monkeypatch):
+        """Cross-process ``hermes auth reset`` clears the cooldown's source with the cooldown."""
+        from agent.credential_pool import pool as pool_module
+        now = time.time()
+        pool = CredentialPool("anthropic", [
+            _entry("anthropic", "a", STATUS_EXHAUSTED, reset_at=now + 60, status_at=now, error_code=429),
+        ])
+        row = {"id": "a", "status_cleared_at": now + 10, "model_cooldowns": None,
+               "model_cooldown_kinds": None, "model_cooldown_provider_dated": None}
+        monkeypatch.setattr(pool_module, "read_credential_pool", lambda provider: [row])
+        health = pool._reset_cleared_after(pool.entries()[0])
+        assert health["model_cooldown_provider_dated"] is None
+
     def test_available_entry_returns_none(self):
         now = time.time()
         pool = CredentialPool(

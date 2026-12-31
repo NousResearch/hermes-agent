@@ -331,8 +331,14 @@ class CredentialPoolModelCooldownMixin:
             if scoped.id != entry.id and not (failed_key and scoped.runtime_api_key == failed_key):
                 continue
             cooldowns = merge_model_cooldowns(scoped.model_cooldowns, {model: until})
-            kinds = {**(scoped.model_cooldown_kinds or {}), model: kind}
-            dated = {**(scoped.model_cooldown_provider_dated or {}), model: provider_dated}
+            kinds = dict(scoped.model_cooldown_kinds or {})
+            dated = dict(scoped.model_cooldown_provider_dated or {})
+            winning = (scoped.model_cooldowns or {}).get(model)
+            # A shorter losing failure must not relabel the deadline that wins: provenance travels
+            # only with the cooldown it describes.
+            if not isinstance(winning, (int, float)) or until >= winning:
+                kinds[model] = kind
+                dated[model] = provider_dated
             extra = scoped.extra if strike is None else {**scoped.extra, "transient_strikes": strike, "transient_at": now}
             self._adopt(scoped, persist=False, model_cooldowns=cooldowns, model_cooldown_kinds=kinds,
                         model_cooldown_provider_dated=dated, extra=extra)

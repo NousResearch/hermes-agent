@@ -390,16 +390,18 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         with self._lock:
             return bool(self._usable_rows())
 
-    def has_available(self, *, model: Optional[str] = None) -> bool:
-        """True if at least one entry is not currently in exhaustion cooldown.
+    def has_available(self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None) -> bool:
+        """True if at least one entry is not currently in exhaustion cooldown (with ``endpoint_url``: one serving it).
 
         ``_available_entries`` is not read-only (it prunes aged-out DEAD
         manual entries and persists), so it must run under ``self._lock``
         like every other caller or a probe can race a concurrent rotation.
         """
         with self._lock:
+            if endpoint_url is not None:
+                endpoint_url = _endpoint_scope(self._usable_rows(), endpoint_url)
             available, _pending = self._available_entries(model=model, new_selection=True)
-            return bool(available)
+            return bool(_serving(available, endpoint_url))
 
     def lift_reopened_cooldowns(self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None) -> bool:
         """Clear cooldowns that have elapsed or (Codex) reopened early, then report availability (with ``endpoint_url``:
@@ -657,7 +659,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             entry, persist=not changed_owner, id=new_id,
             claude_owner=creds["_owner"], extra=extra,
             access_token=creds["accessToken"], refresh_token=creds.get("refreshToken") or None,
-            expires_at_ms=creds["expiresAt"], model_cooldowns=None, model_cooldown_kinds=None, **_CLEAR_STATUS,
+            expires_at_ms=creds["expiresAt"], model_cooldowns=None, model_cooldown_kinds=None,
+            model_cooldown_provider_dated=None, **_CLEAR_STATUS,
         )
 
     def _sync_anthropic_entry_from_credentials_file(
@@ -1427,7 +1430,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             return None
         if not cleared or cleared <= (entry.last_status_at or 0.0):
             return None
-        return {"status_cleared_at": cleared, **{f: row.get(f) or None for f in ("model_cooldowns", "model_cooldown_kinds")}}
+        return {"status_cleared_at": cleared, **{f: row.get(f) or None for f in (
+            "model_cooldowns", "model_cooldown_kinds", "model_cooldown_provider_dated")}}
 
     def _resync_stale_entry(self, entry: PooledCredential, *, new_selection: bool = False) -> PooledCredential:
         """Re-read an exhausted/DEAD singleton-seeded entry from its token authority.

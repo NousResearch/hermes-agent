@@ -1,4 +1,4 @@
-import { chatMessageText } from './parts'
+import { chatMessageText, partsText } from './parts'
 import type { ChatMessage } from './types'
 
 /**
@@ -68,24 +68,38 @@ export function preserveLocalSystemNotices(nextMessages: ChatMessage[], currentM
   return preserved.length === nextMessages.length ? nextMessages : preserved
 }
 
-/** The row of `messages` that is `rows[at]` in the same turn: same row and same text, answering the same prompt.
+/** The stored row a bubble ends with and the text after its last tool call. History folds the tool rounds of a turn
+ *  into the final reply and gives the bubble its first row, while a streamed reply is known by its last one. */
+function closingAnswer(message: ChatMessage): { row?: number; text: string } {
+  const parts = message.parts.slice(message.parts.findLastIndex(part => part.type === 'tool-call') + 1)
+  const stored = parts.findLast(part => part.type === 'text')
+
+  return { row: stored?.sourceRowId ?? message.rowId, text: partsText(parts).trim() }
+}
+
+/** The same row: by the stored row it ends with, else, when a side does not know its own, by the whole text. */
+function sameRow(a: ChatMessage | undefined, b: ChatMessage | undefined): boolean {
+  if (!a || !b || a.role !== b.role) {
+    return a === b
+  }
+
+  const [left, right] = [closingAnswer(a), closingAnswer(b)]
+
+  return left.row !== undefined && right.row !== undefined
+    ? left.row === right.row && left.text === right.text
+    : chatMessageText(a).trim() === chatMessageText(b).trim()
+}
+
+/** The row of `messages` that is `rows[at]` in the same turn: the same row, unchanged, answering the same prompt.
  *  -1 when it is gone or changed, or when two rows could be it. */
 function sameTurnRowIndex(messages: ChatMessage[], rows: ChatMessage[], at: number): number {
-  const same = (a: ChatMessage | undefined, b: ChatMessage | undefined) =>
-    a === b ||
-    (a !== undefined &&
-      b !== undefined &&
-      a.role === b.role &&
-      chatMessageText(a).trim() === chatMessageText(b).trim() &&
-      (a.rowId === undefined || b.rowId === undefined || a.rowId === b.rowId))
-
   const promptOf = (list: ChatMessage[], index: number) =>
     list.slice(0, index + 1).findLast(message => message.role === 'user')
 
   const prompt = promptOf(rows, at)
 
   const found = messages.flatMap((message, index) =>
-    same(message, rows[at]) && same(promptOf(messages, index), prompt) ? [index] : []
+    sameRow(message, rows[at]) && sameRow(promptOf(messages, index), prompt) ? [index] : []
   )
 
   return found.length === 1 ? found[0] : -1

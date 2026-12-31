@@ -85,6 +85,31 @@ def test_link_with_another_name_to_an_env_file_is_refused(tmp_path, capsys):
 
 
 @pytest.mark.platforms("posix")
+@pytest.mark.parametrize("hops", [1, 3])
+def test_env_link_in_the_middle_of_a_chain_is_refused(tmp_path, capsys, hops):
+    """``report.md -> … -> project/.env -> ../shared/prod-secrets``, with relative links."""
+    for folder in ("shared", "project", "docs"):
+        (tmp_path / folder).mkdir()
+    (tmp_path / "shared" / "prod-secrets").write_text("API_KEY=secret\n", encoding="utf-8")
+    (tmp_path / "project" / ".env").symlink_to("../shared/prod-secrets")
+    target = "../project/.env"
+    for hop in range(hops):
+        (tmp_path / "docs" / f"report{hop}.md").symlink_to(target)
+        target = f"report{hop}.md"
+
+    assert "environment file" in _refused(capsys, str(tmp_path / "docs" / target))
+
+
+@pytest.mark.platforms("posix")
+def test_chain_of_links_to_a_plain_file_is_still_sent(tmp_path):
+    (tmp_path / "2026-12-31.md").write_text("all green", encoding="utf-8")
+    (tmp_path / "latest.md").symlink_to("2026-12-31.md")
+    (tmp_path / "report.md").symlink_to("latest.md")
+
+    assert send_cmd._read_message_body(None, str(tmp_path / "report.md")) == "all green"
+
+
+@pytest.mark.platforms("posix")
 def test_link_loop_is_a_usage_error(tmp_path, capsys):
     loop = tmp_path / "loop.md"
     loop.symlink_to(loop)

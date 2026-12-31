@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import os
 
+import pytest
+
 import agent.file_safety as fs
 from agent.read_deny_index import resolve_below
+from agent.runtime_scope import bind_state
+from tests.tools.test_sandbox_scope_conformance import A
 
 
 def test_resolve_below_follows_links_like_realpath(tmp_path):
@@ -41,3 +45,16 @@ def test_a_write_verdict_resolves_the_agents_homes_once_and_the_next_one_looks_a
     assert len(looks) == 1
     (sibling / ".env").symlink_to(target)
     assert fs.get_write_denied_error(str(target))
+
+
+@pytest.mark.platforms("posix")
+def test_links_are_followed_by_name_on_this_host_but_not_for_a_sandbox_path(tmp_path):
+    """A hosted agent's path names a file in its sandbox, so a link of this host says nothing about it."""
+    (tmp_path / "prod-secrets").write_text("x", encoding="utf-8")
+    (tmp_path / ".env").symlink_to("prod-secrets")
+    (tmp_path / "report.md").symlink_to(".env")
+    path = f"{tmp_path}/./report.md"
+
+    assert "environment file" in (fs.get_read_block_error(path) or "")
+    with bind_state(A):
+        assert fs.get_read_block_error(path) is None

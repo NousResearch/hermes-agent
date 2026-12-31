@@ -214,7 +214,7 @@ class HostCron:
 
         with self._bound():
             self._owned(job_id)
-            _check(json.loads(cronjob("resume", job_id=job_id)))
+            _check(json.loads(cronjob("resume", job_id=job_id, _owner_plugin=self._ctx.plugin_id)))
             return self._owned(job_id)
 
     def remove(self, job_id: str) -> None:

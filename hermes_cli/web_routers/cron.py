@@ -755,7 +755,7 @@ def _pause_cron_job_sync(job_id: str, profile: Optional[str] = None, exact: bool
 
 
 def _resume_cron_job_sync(job_id: str, profile: Optional[str] = None, exact: bool = False):
-    return _found(_mutate_cron_for_profile(_job_profile(job_id, profile, exact), "resume_job", job_id))
+    return _found(_mutate_cron_for_profile(_job_profile(job_id, profile, exact), "resume_job_by_person", job_id))
 
 
 def _trigger_cron_job_sync(job_id: str, profile: Optional[str] = None, app: Any = None, exact: bool = False):

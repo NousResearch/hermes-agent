@@ -849,7 +849,7 @@ _CRON_AVAILABLE = False
 try:
     from cron.jobs import (
         list_jobs as _cron_list, get_job as _cron_get, update_job as _cron_update,
-        remove_job as _cron_remove, pause_job as _cron_pause, resume_job as _cron_resume,
+        remove_job as _cron_remove, pause_job as _cron_pause, resume_job_by_person as _cron_resume,
         trigger_job as _cron_trigger)
     from cron.scheduler import (
         CronSchedulerRegistrationError as _CronSchedulerRegistrationError,

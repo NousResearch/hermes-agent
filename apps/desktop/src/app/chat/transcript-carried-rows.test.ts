@@ -99,6 +99,110 @@ describe('a refreshed chat after a compaction saved kept messages under new row 
   })
 })
 
+describe('a long reply the page opens inside', () => {
+  const window = () =>
+    toChatMessages([user(1, 'ask'), reply(2, 'answer'), ...hidden, ...step(4, 'one'), ...step(6, 'two')])
+  const hidden = [{ ...user(3, 'go on'), display_kind: 'hidden' } as SessionMessage]
+
+  it('stays the start of its own turn when a hidden prompt started it', () => {
+    const first = toChatMessages([...step(6, 'two'), ...step(8, 'three')])
+    const second = toChatMessages([...step(8, 'three'), ...step(10, 'four'), reply(12, 'end')])
+    const shown = graftRefreshedTailOntoBackfill(second, graftRefreshedTailOntoBackfill(first, window()))
+
+    expect(lines(shown)).toEqual(['ask', 'answer', 'one', 'two', 'three', 'four', 'end'])
+    expect(shown.map(message => Boolean(message.afterHiddenPrompt))).toEqual([false, false, true])
+  })
+
+  it('keeps the whole tool result the window holds', () => {
+    const page = toChatMessages([...step(6, 'two'), ...step(8, 'three'), reply(10, 'end')]).map(message => ({
+      ...message,
+      parts: message.parts.map(part =>
+        part.type === 'tool-call' ? { ...part, result: 'o', resultTruncated: true } : part
+      )
+    })) as ChatMessage[]
+
+    const card = graftRefreshedTailOntoBackfill(page, window())
+      .flatMap(message => message.parts)
+      .find(part => part.type === 'tool-call' && part.toolCallId === 'call-two')
+
+    expect(card).not.toHaveProperty('resultTruncated')
+  })
+})
+
+describe('a live turn whose rows a compaction saved again', () => {
+  const older = [user(1, 'old ask'), ...step(2, 'old'), ...step(4, 'mid'), reply(6, 'middle')]
+
+  const bubble = (id: number, text: string, extra: Partial<ChatMessage> = {}) =>
+    ({ id: `assistant-stream-${id}`, role: 'assistant', parts: [{ type: 'text', text }], ...extra }) as ChatMessage
+
+  it('shows once when only its prompt has a uid to follow', () => {
+    const persistedTurn = { complete: true, final_assistant_row_id: 10, row_ids: [9, 10], user_row_id: 9 }
+    let shown = [
+      ...toChatMessages([...older, user(9, 'ask')]),
+      bubble(1, 'answer', { rowId: 10, durableComplete: true, persistedTurn } as Partial<ChatMessage>)
+    ]
+    const page = toChatMessages([
+      ...older.slice(3),
+      user(20, 'ask'),
+      reply(21, 'answer'),
+      user(22, 'next'),
+      reply(23, 'new')
+    ])
+
+    for (let refresh = 0; refresh < 2; refresh += 1) {
+      shown = preserveLocalPendingTurnMessages(graftRefreshedTailOntoBackfill(page, shown), shown)
+      expect(lines(shown)).toEqual(['old ask', 'old', 'mid', 'middle', 'ask', 'answer', 'next', 'new'])
+    }
+  })
+
+  const persistedTurn = {
+    complete: true,
+    final_assistant_row_id: 14,
+    row_ids: [7, 8, 9, 10, 11, 12, 13, 14],
+    user_row_id: 7
+  }
+
+  /** A turn longer than the page, after a refresh gave its answer the stored row and left it its receipt. */
+  const longTurn = () =>
+    [
+      ...toChatMessages([user(7, 'ask')]),
+      bubble(1, 'one', { interim: true }),
+      bubble(2, 'two', { interim: true, parts: [call('one'), { type: 'text', text: 'two' }] }),
+      bubble(3, 'three', { interim: true, parts: [call('two'), { type: 'text', text: 'three' }] }),
+      {
+        ...toChatMessages([reply(14, 'end')])[0],
+        persistedTurn,
+        parts: [call('three'), ...toChatMessages([reply(14, 'end')])[0].parts]
+      }
+    ] as ChatMessage[]
+
+  const call = (name: string) =>
+    ({
+      type: 'tool-call',
+      toolCallId: `call-${name}`,
+      toolName: 'terminal',
+      args: {},
+      result: 'ok'
+    }) as ChatMessage['parts'][number]
+
+  const calls = (messages: ChatMessage[]) =>
+    messages.flatMap(message => message.parts.flatMap(part => (part.type === 'tool-call' ? [part.toolCallId] : [])))
+
+  it.each([
+    ['at the end', []],
+    ['above a turn that kept its older ids', [user(15, 'next'), reply(16, 'new')]]
+  ])('shows each step of a turn longer than the page once, %s', (_, below) => {
+    const page = toChatMessages([...step(22, 'two'), ...step(24, 'three'), reply(26, 'end'), ...below])
+    let shown = [...longTurn(), ...toChatMessages(below)]
+
+    for (let refresh = 0; refresh < 2; refresh += 1) {
+      shown = preserveLocalPendingTurnMessages(graftRefreshedTailOntoBackfill(page, shown), shown)
+      expect(lines(shown)).toEqual(['ask', 'one', 'two', 'three', 'end', ...lines(toChatMessages(below))])
+      expect(calls(shown)).toEqual(['call-one', 'call-two', 'call-three'])
+    }
+  })
+})
+
 describe('a reconnect after a compaction saved only the end of a finished turn again', () => {
   it('does not leave that old answer below the newest prompt', () => {
     const oldAnswer = {
@@ -220,6 +324,123 @@ describe('a finished reply the refreshed page does not have', () => {
     ])
 
     expect(refresh(page, held).filter(line => line === 'done.')).toHaveLength(later === 'done.' ? 2 : 1)
+  })
+
+  const row = (id: number, role: string, content: string, extra: object = {}) =>
+    ({ id, role, content, message_uid: `uid-${id}`, timestamp: 1_000 + id, ...extra }) as SessionMessage
+
+  const typed = (display_kind: string) => [row(11, 'user', 'typed row', { display_kind })]
+
+  const summary = row(11, 'user', '[CONTEXT COMPACTION — REFERENCE ONLY] Earlier turns', { display_kind: 'hidden' })
+
+  it.each<[string, SessionMessage[]]>([
+    ['a prompt', [user(11, 'again')]],
+    ['a group room speaker', [row(11, 'user', '[Ben] what about this?')]],
+    ['a finished background job', typed('process_complete')],
+    ['finished background agents', typed('async_delegation_complete')],
+    ['a heartbeat', typed('hidden')],
+    ['a heartbeat from an older backend', [row(11, 'user', '[Background process p1 heartbeat #2 still running]')]],
+    ['a compaction summary and a heartbeat', [summary, row(12, 'user', 'check in', { display_kind: 'hidden' })]],
+    ['a heartbeat and a compaction summary', [...typed('hidden'), { ...summary, id: 12 }]],
+    ['a resumed turn', typed('auto_continue')],
+    ['a refused prompt', typed('content_refused')],
+    ...['model_switch', 'personality_switch', 'plugin_card', 'failed_turn'].map(
+      (display_kind): [string, SessionMessage[]] => [
+        `a heartbeat and then a ${display_kind} notice`,
+        [...typed('hidden'), row(12, 'user', 'notice', { display_kind })]
+      ]
+    )
+  ])('stays when the same words only come after %s', (_, between) => {
+    const saved = [user(7, 'ask'), ...step(8, 'looking')]
+    const page = toChatMessages([...saved, ...between, reply(20, 'done.')])
+    const interim = { ...live(1, 'looking', {}), interim: true, persistedTurn: undefined } as ChatMessage
+    const answer = live(2, 'done.', { final_assistant_row_id: 10, row_ids: [7, 8, 9, 10], user_row_id: 7 })
+    const older = [user(1, 'older ask'), ...step(2, 'one'), ...step(4, 'two'), reply(6, 'older answer')]
+    const held = [...toChatMessages(saved.slice(0, 1)), interim, answer]
+    // The page opens inside an older reply, so the rows merge by id.
+    const overlapping = toChatMessages([...older.slice(3), ...saved, ...between, reply(20, 'done.')])
+
+    for (const shown of [refresh(page, held), refresh(overlapping, [...toChatMessages(older), ...held])]) {
+      expect(shown.filter(line => line === 'done.')).toHaveLength(2)
+    }
+  })
+
+  it.each([
+    ...['model_switch', 'personality_switch', 'plugin_card'].map((kind): [string, SessionMessage] => [
+      `a ${kind} notice`,
+      row(11, 'user', 'notice', { display_kind: kind })
+    ]),
+    ['a compaction summary', summary]
+  ])('is replaced across %s in its turn', (_, between) => {
+    const saved = [user(7, 'ask'), ...step(8, 'looking')]
+    const page = toChatMessages([...saved, between, reply(20, 'done.')])
+    const answer = live(1, 'done.', { final_assistant_row_id: 10, row_ids: [7, 8, 9, 10], user_row_id: 7 })
+
+    expect(refresh(page, [...toChatMessages(saved), answer]).filter(line => line === 'done.')).toHaveLength(1)
+  })
+
+  it.each([
+    ['no result', undefined, {}, 2],
+    ['a shortened result', 'long', { resultTruncated: true }, 2],
+    ['the whole result', 'long output', {}, 1]
+  ])('with a tool result is replaced only by the whole of it: %s', (_, result, extra, copies) => {
+    const saved = [user(7, 'ask'), ...step(8, 'looking')]
+
+    const card = (value: unknown, more: object) => ({
+      type: 'tool-call',
+      toolCallId: 'call-looking',
+      toolName: 'terminal',
+      args: {},
+      ...(value === undefined ? {} : { result: value }),
+      ...more
+    })
+
+    const page = toChatMessages([...saved, reply(20, 'done.')]).map(message => ({
+      ...message,
+      parts: message.parts.map(part => (part.type === 'tool-call' ? card(result, extra) : part))
+    })) as ChatMessage[]
+
+    const answer = live(1, 'done.', { final_assistant_row_id: 10, row_ids: [7, 8, 9, 10], user_row_id: 7 })
+    const whole = { ...answer, parts: [card('long output', {}), ...answer.parts] } as ChatMessage
+    const shown = refresh(page, [...toChatMessages(saved.slice(0, 1)), whole])
+
+    expect(shown.filter(line => line === 'done.')).toHaveLength(copies)
+  })
+
+  it('is replaced across its own steering message, not across one its receipt does not name', () => {
+    const steered = [user(7, 'ask'), ...step(8, 'looking'), user(10, 'also this')]
+    const page = toChatMessages([...steered, reply(20, 'done.')])
+
+    const shown = (row_ids: number[]) =>
+      refresh(page, [
+        ...toChatMessages(steered),
+        live(1, 'done.', { final_assistant_row_id: 11, row_ids, user_row_id: 7 })
+      ]).filter(line => line === 'done.')
+
+    expect(shown([7, 8, 9, 10, 11])).toHaveLength(1)
+    expect(shown([7, 8, 9, 11])).toHaveLength(2)
+  })
+
+  it('stays beside a later hidden turn and a queued message this window drew itself', () => {
+    const saved = [user(7, 'ask'), ...step(8, 'looking')]
+
+    const held = [
+      ...toChatMessages(saved),
+      live(1, 'done.', { final_assistant_row_id: 10, row_ids: [7, 8, 9, 10], user_row_id: 7 }),
+      {
+        ...live(2, 'done.', { final_assistant_row_id: 12, row_ids: [11, 12], user_row_id: 11 }),
+        afterHiddenPrompt: true
+      },
+      { id: 'user-queued-s', role: 'user', parts: [{ type: 'text', text: 'next' }] }
+    ] as ChatMessage[]
+
+    expect(refresh(toChatMessages([...saved, ...typed('hidden'), reply(12, 'done.')]), held)).toEqual([
+      'ask',
+      'looking',
+      'done.',
+      'done.',
+      'next'
+    ])
   })
 
   it('stays when the page runs past its row without any copy of it', () => {

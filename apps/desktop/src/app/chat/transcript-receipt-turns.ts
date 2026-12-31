@@ -127,13 +127,20 @@ function receiptTurnIndices(
 ): number[] {
   const bounds = receiptBounds(window[end])
 
-  if (!bounds || !pageRows.has(bounds.first) || Math.max(...pageRows) < bounds.last) {
+  // After a compaction the prompt can be on the page under a new id while older ids of its turn are gone.
+  const wholeTurn = bounds !== null && pageRows.has(bounds.first)
+
+  if (
+    !bounds ||
+    !(wholeTurn || pageRows.has(bounds.receipt.user_row_id ?? -1)) ||
+    Math.max(...pageRows) < bounds.last
+  ) {
     return []
   }
 
   const indices = windowTurnIndices(window, end, bounds.first, bounds.last, bounds.receipt)
 
-  if (pageHoldsTheReply(window[end], bounds.last, replyRows)) {
+  if (wholeTurn && pageHoldsTheReply(window[end], bounds.last, replyRows)) {
     return indices
   }
 
@@ -318,11 +325,17 @@ export function swapPageRowsCutByTheBoundaryForLiveCopy(window: ChatMessage[], p
     // Without a notice the page folds the final answer into the last tool
     // run. Only that answer may already be bound, never a standalone reply.
     const final = message.rowId === bounds.receipt.final_assistant_row_id ? message.rowId : undefined
+    // A compaction can give the turn newer ids than the turns below it, so its place ends it too.
+    const own = new Set(bounds.receipt.row_ids)
+    const ends = swapped.page.findLastIndex(row => transcriptRowIds(row).some(id => own.has(id)))
+    const below = new Set(ends < 0 ? [] : swapped.page.slice(ends + 1))
+
     const partial = (row: ChatMessage) => {
       const rows = transcriptRowIds(row)
 
       return (
         row.role === 'assistant' &&
+        !below.has(row) &&
         rows.some(id => !bound.has(id)) &&
         rows.every(id => id >= bounds.first && id <= bounds.last && (id === final || !bound.has(id))) &&
         [...toolCallIds([row])].every(id => turnTools.has(id))

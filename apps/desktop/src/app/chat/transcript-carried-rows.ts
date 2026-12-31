@@ -1,3 +1,7 @@
+import type { PersistedTurn } from '@hermes/shared'
+
+import { transcriptRowIds } from '@/app/session/hooks/use-session-actions/pending-turn-identity'
+import { holdsToolResult } from '@/app/session/hooks/use-session-actions/replaced-reply'
 import type { ChatMessage } from '@/lib/chat-messages'
 
 /** Each stored row a list draws: its row id and the uid that outlives it. */
@@ -12,10 +16,26 @@ function storedRows(messages: ChatMessage[]): { rowId: number; uid: string }[] {
   ])
 }
 
+/** `receipt` with its row ids as they are now; a missing or null field stays as it is. */
+function movedReceipt(receipt: PersistedTurn, moved: Map<number, number>): PersistedTurn {
+  const now = (id: number) => moved.get(id) ?? id
+  const { final_assistant_row_id: final, user_row_id: user, user_row_ids: users } = receipt
+
+  return {
+    ...receipt,
+    row_ids: receipt.row_ids.map(now),
+    ...(user != null && { user_row_id: now(user) }),
+    ...(users && { user_row_ids: users.map(now) }),
+    ...(final != null && { final_assistant_row_id: now(final) })
+  }
+}
+
 /**
  * `previous` with the row ids `page` stores its messages under now. A compaction saves the messages it
  * keeps again as new rows under the same uid, so a window drawn before it holds ids nothing stores any
- * more, and a merge by row id would draw both copies. An id the page still holds is left alone.
+ * more, and a merge by row id would draw both copies. An id the page still holds is left alone. A receipt
+ * names the same rows, so its ids move along, also on a live bubble that has no uid of its own. A row below
+ * a moved one, and past the last the page holds under its old id, was saved again or dropped with it: it goes.
  */
 export function withCurrentRowIds(previous: ChatMessage[], page: ChatMessage[]): ChatMessage[] {
   const rows = storedRows(page)
@@ -36,18 +56,41 @@ export function withCurrentRowIds(previous: ChatMessage[], page: ChatMessage[]):
   }
 
   const now = (rowId: number | undefined) => (rowId === undefined ? undefined : moved.get(rowId))
+  const pageRows = new Set(page.flatMap(transcriptRowIds))
+  const pageNewest = Math.max(...pageRows)
+  const newestKept = Math.max(...previous.flatMap(transcriptRowIds).filter(id => pageRows.has(id)))
 
-  return previous.map(message => {
+  const firstMoved = previous.findIndex(message => transcriptRowIds(message).some(id => moved.has(id)))
+  let gone = false
+
+  const kept = previous.toReversed().filter((message, fromEnd) => {
+    const ids = transcriptRowIds(message)
+
+    // The narration a live turn drew has no row of its own: it goes with its answer.
+    if (ids.length || message.role !== 'assistant' || message.pending) {
+      gone =
+        previous.length - 1 - fromEnd > firstMoved &&
+        ids.length > 0 &&
+        ids.every(id => !moved.has(id) && id > newestKept && id < pageNewest)
+    }
+
+    return !gone
+  })
+
+  return kept.reverse().map(message => {
     const rowId = now(message.rowId)
     const carried = message.parts.some(part => part.type === 'text' && now(part.sourceRowId) !== undefined)
+    const receipt = message.persistedTurn
+    const renamed = receipt && [...receipt.row_ids, receipt.user_row_id].some(id => now(id ?? undefined) !== undefined)
 
-    if (rowId === undefined && !carried) {
+    if (rowId === undefined && !carried && !renamed) {
       return message
     }
 
     return {
       ...message,
       ...(rowId !== undefined && { rowId }),
+      ...(renamed && { persistedTurn: movedReceipt(receipt, moved) }),
       ...(carried && {
         parts: message.parts.map(part => {
           const sourceRowId = part.type === 'text' ? now(part.sourceRowId) : undefined
@@ -100,8 +143,18 @@ export function withOpeningReplyJoined(page: ChatMessage[], window: ChatMessage[
       return page
     }
 
-    const { id, rowId, messageUid } = held
-    const parts = [...held.parts.slice(0, heldRows.indexOf(rows[from])), ...opening.parts.slice(from)]
+    // The joined reply starts where the window's does, so it also starts a turn of its own when that did.
+    const { afterHiddenPrompt, afterSummary, id, rowId, messageUid } = held
+
+    // A refresh can bring a call without its result, or a preview of one the window holds in full.
+    const fuller = (part: ChatMessage['parts'][number]) =>
+      part.type !== 'tool-call'
+        ? part
+        : (held.parts.find(
+            own => own.type === 'tool-call' && own.toolCallId === part.toolCallId && !holdsToolResult(part, own)
+          ) ?? part)
+
+    const parts = [...held.parts.slice(0, heldRows.indexOf(rows[from])), ...opening.parts.slice(from).map(fuller)]
 
     const kept = new Set([undefined, ...parts.map(contentKey)])
 
@@ -109,7 +162,9 @@ export function withOpeningReplyJoined(page: ChatMessage[], window: ChatMessage[
       return page
     }
 
-    return page.map((message, index) => (index === at ? { ...opening, id, rowId, messageUid, parts } : message))
+    const joined = { ...opening, id, rowId, messageUid, afterHiddenPrompt, afterSummary, parts }
+
+    return page.map((message, index) => (index === at ? joined : message))
   }
 
   return page

@@ -5,6 +5,8 @@ wins, survives an owner restart), and committed through ``session.mutate``'s own
 drain at the next claim boundary, when nothing is executing. The running turn keeps its route.
 A level rides in the same slot beside the model pick and commits first, as ``apply_pending_reasoning``
 runs before a model pick: a level picked with a later model pick wins, a later level replaces it.
+A typed ``/model`` without ``--provider`` stores that intent in the slot, so its commit reports a
+provider change measured from the route the session then runs, after a restart too.
 """
 import asyncio
 import logging
@@ -15,9 +17,9 @@ from persistence.core.errors import AuthorityRefusal
 logger = logging.getLogger(__name__)
 
 
-def defer_pick(authority, actor, ref, params):
+def defer_pick(authority, actor, ref, params, *, implicit_provider=False):
     """Record *params* (an authorized ``model`` or ``reasoning`` mutation refused only because a turn
-    is running).
+    is running). *implicit_provider*: a model pick whose provider the user left to the resolver.
 
     Blocking SQLite: callers run it off the event loop. Acceptance writes the request's durable
     mutation receipt in the same transaction, so an exact retry returns this result instead of
@@ -37,7 +39,7 @@ def defer_pick(authority, actor, ref, params):
     result = authority_persistence(authority).runtime.defer_model_pick(
         authority.epoch, key=key, digest=digest, session_id=ref.session_id, pick=DeferredPick(
             operation=operation, principal_id=actor.subject, request_id=params['request_id'], payload=params['payload'],
-            shown=shown))
+            shown=shown, implicit_provider=implicit_provider))
     return result
 
 
@@ -205,7 +207,13 @@ async def _apply_pick(authority, ref, live):
         # that still applies mints a fresh token (the stored one is never replayed as consent).
         pick = {k: v for k, v in pick.items() if k != 'awaiting_confirm'}
     live.reask_pick = False
-    result = await _commit(authority, ref, pick, 'model')
+    # A typed pick pins the resolved provider. Carry the original intent into this preparation only.
+    prepare = None
+    if pick.get('implicit_provider'):
+        from functools import partial
+        from gateway.session_mutation_model import prepare_model
+        prepare = partial(prepare_model, implicit_provider=True)
+    result = await _commit(authority, ref, pick, 'model', prepare=prepare)
     if result is None:
         return
     if result.get('status') == 'confirmation_required':

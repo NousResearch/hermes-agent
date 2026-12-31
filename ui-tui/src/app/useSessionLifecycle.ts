@@ -30,6 +30,7 @@ import type { Msg, PanelSection } from '../types.js'
 import { noteBackgroundHandoff } from './backgroundSessionNotices.js'
 import { applyConnectionRequest, clearConnectionOperation } from './connectionOperationStore.js'
 import type { ComposerActions, GatewayRpc, StateSetter } from './interfaces.js'
+import { migrateModelSwitchWarnings, restoreModelSwitchWarnings } from './modelSwitchWarnings.js'
 import { patchOverlayState } from './overlayStore.js'
 import { scheduleResumeScrollToBottom } from './sessionResumeView.js'
 import { renameCanonicalSession } from './slash/canonicalSessionCommands.js'
@@ -699,9 +700,13 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
           const info = r.info ? { ...r.info, stored_session_id: storedSid } : null
           const running = Boolean(r.running || r.status === 'working' || r.status === 'waiting')
 
+          migrateModelSwitchWarnings(id, storedSid)
           resetSession()
           setSessionStartedAt(r.started_at ? r.started_at * 1000 : Date.now())
-          const transcript = [...toTranscriptMessages(r.messages), ...liveSessionInflightMessages(r.inflight)]
+          const transcript = restoreModelSwitchWarnings(storedSid, [
+            ...toTranscriptMessages(r.messages),
+            ...liveSessionInflightMessages(r.inflight)
+          ])
           setHistoryItems(info ? [introMsg(info), ...transcript] : transcript)
           writeActiveSessionFile(storedSid)
           patchUiState({
@@ -815,6 +820,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
 
               // A successful resume authorizes the requested source → canonical
               // successor mapping; ordinary focus changes never migrate input.
+              migrateModelSwitchWarnings(id, storedSid)
               migratePendingInputs(destination, r.session_id, info?.stored_session_id)
 
               // Whether the view we leave is mid-turn is decided here, at adoption, not when the row was
@@ -830,7 +836,10 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
               resetSession()
               setSessionStartedAt(r.started_at ? r.started_at * 1000 : Date.now())
 
-              const resumed = [...toTranscriptMessages(r.messages), ...liveSessionInflightMessages(r.inflight)]
+              const resumed = restoreModelSwitchWarnings(storedSid, [
+                ...toTranscriptMessages(r.messages),
+                ...liveSessionInflightMessages(r.inflight)
+              ])
 
               setHistoryItems(info ? [introMsg(info), ...resumed] : resumed)
               writeActiveSessionFile(storedSid)

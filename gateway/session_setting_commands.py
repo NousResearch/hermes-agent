@@ -182,11 +182,12 @@ def leave_rejected_persistent(runner, source, session_key, model, result, sessio
         logger.exception('Could not turn Persistent off after its refusal on %s', session_key)
 
 
-def defer_local_model_pick(authority, live, result, effort=''):
+def defer_local_model_pick(authority, live, result, effort='', *, implicit_provider=False):
     """A typed ``/model`` on a local session: the resolved target becomes the session's canonical
     ``model`` mutation, committed by the owner at the next turn boundary (the typed command is
     itself the running admission). One writer, so the next request, ``sessions.model`` and
-    ``session.info`` move together, or the commit is announced as a refusal."""
+    ``session.info`` move together, or the commit is announced as a refusal. *implicit_provider*:
+    the command named no ``--provider``; the commit reports a provider change it makes."""
     import uuid
     from gateway.session_contract import SessionRef
     from gateway.session_deferred_pick import defer_pick
@@ -201,4 +202,5 @@ def defer_local_model_pick(authority, live, result, effort=''):
     if effort:
         payload['reasoning'] = effort  # `--reasoning <level>`: committed in the same selection
     defer_pick(authority, owner, SessionRef(authority.profile_id, sid),
-               {'request_id': 'typed-model:' + uuid.uuid4().hex, 'payload': payload})
+               {'request_id': 'typed-model:' + uuid.uuid4().hex, 'payload': payload},
+               implicit_provider=implicit_provider)

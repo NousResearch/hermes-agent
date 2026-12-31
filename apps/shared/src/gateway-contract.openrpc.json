@@ -51630,6 +51630,18 @@
             ],
             "default": null,
             "title": "Outcome"
+          },
+          "timestamp": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Timestamp"
           }
         },
         "required": [

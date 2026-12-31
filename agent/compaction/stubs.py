@@ -859,7 +859,7 @@ class ProactivePruneMixin:
 
     def _rewrite_pruned_rows_in_place(
         self, session_db: Any, session_id: str, messages: list[Message],
-        pruned_msgs: list[Message], model_config_patch: Message, *, persistence: Any = None,
+        pruned_msgs: list[Message], model_config_patch: dict[str, Any], *, persistence: Any = None,
     ) -> Optional[int]:
         """Commit a prune by rewriting only its changed rows (#124102); ``None`` means use the full rewrite.
 

@@ -66,6 +66,8 @@ def test_whisper_picked_again_after_the_move_is_a_choice():
 @pytest.mark.parametrize(("written", "code"), [
     ("en_US.UTF-8", "en"), ("pt-BR", "pt"), ("zh_TW", "zh-Hant"), ("zh-CN", "zh-Hans"), ("nb-NO", "no-Bokmål"),
     ("uz-Cyrl", "uz-Cyrl"), ("no-Nynorsk", "no-Nynorsk"), ("ku_sorani", "ku-Sorani"), ("uz", "uz-Latn"),
+    ("zh-Hans-HK", "zh-Hans"), ("zh-HK", "zh-Hant"), ("uz_Cyrl_UZ.UTF-8", "uz-Cyrl"),
+    ("ja-Kana-JP", "ja-Kana"), ("uz-Latin-Russian", "uz-Latin-Russian"),
     ("C.UTF-8", None), ("ca", None), ("", None), (None, None),
 ])
 def test_language_tags_map_to_a_model(written, code):

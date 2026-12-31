@@ -99,7 +99,11 @@ export function resetTerminalModes(stream: ResettableStream = process.stdout): b
   // likewise: only ones still held, popped on the screen that holds them,
   // since a blind CSI < u pops the mode the shell set before launch.
   const reset =
-    kittyKeyboard.leaveAlt() + TERMINAL_MODE_RESET + kittyKeyboard.popAll() + foreground.restoreSeq() + background.restoreSeq()
+    kittyKeyboard.leaveAlt() +
+    TERMINAL_MODE_RESET +
+    kittyKeyboard.popAll() +
+    foreground.restoreSeq() +
+    background.restoreSeq()
   const fd = typeof stream.fd === 'number' ? stream.fd : stream === process.stdout ? 1 : undefined
 
   if (fd !== undefined) {

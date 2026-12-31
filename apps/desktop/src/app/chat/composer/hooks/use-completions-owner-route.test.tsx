@@ -6,12 +6,7 @@ import type { HermesGateway } from '@/hermes'
 import { queryClient } from '@/lib/query-client'
 import type * as GatewayStore from '@/store/gateway'
 import { $newChatRoute } from '@/store/profile'
-import {
-  $currentCwd,
-  $currentCwdExplicit,
-  _resetSessionOwnerHintsForTests,
-  setSessionOwnerHint
-} from '@/store/session'
+import { $currentCwd, $currentCwdExplicit, _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
 
 import { useAtCompletions } from './use-at-completions'
 import { useSlashCompletions } from './use-slash-completions'

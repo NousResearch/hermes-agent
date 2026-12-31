@@ -113,7 +113,9 @@ export function dropClosedChat(ids: readonly string[], owner?: SessionOwnerScope
   const route = isSessionOwnerRoute(owner) ? owner : undefined
   const names = route ? [route.profile, route.targetProfile] : [owner]
   // A chat tab without an owner of its own belongs to the agent whose history it is in.
-  const scopes = new Set(names.filter(name => typeof name === 'string').map(name => backendScopeKey(route?.connectionId, name)))
+  const scopes = new Set(
+    names.filter(name => typeof name === 'string').map(name => backendScopeKey(route?.connectionId, name))
+  )
 
   const isOwn = (tile: SessionTile, scope: string) => {
     const tileOwner = tile.ownerRoute ?? tile.ownerProfile
@@ -125,7 +127,8 @@ export function dropClosedChat(ids: readonly string[], owner?: SessionOwnerScope
 
   for (const [scope, stack] of Object.entries(tileStacks)) {
     tileStacks[scope] = stack.filter(
-      entry => entry.kind !== 'tile' || !gone.has(currentSessionId(entry.tile.storedSessionId)) || !isOwn(entry.tile, scope)
+      entry =>
+        entry.kind !== 'tile' || !gone.has(currentSessionId(entry.tile.storedSessionId)) || !isOwn(entry.tile, scope)
     )
   }
 }
@@ -147,7 +150,9 @@ export function renameClosedTabs(rename: AgentRename): void {
   const to = backendScopeKey(rename.connectionId, rename.to)
 
   for (const [key, stack] of Object.entries(tileStacks)) {
-    tileStacks[key] = stack.map(entry => (entry.kind === 'tile' ? { ...entry, tile: renameTileOwner(entry.tile, rename) } : entry))
+    tileStacks[key] = stack.map(entry =>
+      entry.kind === 'tile' ? { ...entry, tile: renameTileOwner(entry.tile, rename) } : entry
+    )
   }
 
   changeClosedPages(page => {
@@ -320,7 +325,11 @@ export function reopenLastClosedTab(
 
   const reopen = (entry: Stamped) => {
     const reopened =
-      entry.kind === 'pane' ? reopenClosedPane(entry) : entry.kind === 'page' ? reopenPage(entry) : reopenTile(entry.tile)
+      entry.kind === 'pane'
+        ? reopenClosedPane(entry)
+        : entry.kind === 'page'
+          ? reopenPage(entry)
+          : reopenTile(entry.tile)
 
     if (reopened === 'later') {
       kept.unshift(entry)

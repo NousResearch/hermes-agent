@@ -1869,7 +1869,10 @@ describe('non-repo detection, repo resolution, smart scope fallback, and turn di
         await refreshReview()
 
         for (const prefix of ['/api/fs/git-root', '/api/git/review/list']) {
-          expect(calls.find(call => call.path.startsWith(prefix))).toMatchObject({ connectionId: 'local', profile: 'work' })
+          expect(calls.find(call => call.path.startsWith(prefix))).toMatchObject({
+            connectionId: 'local',
+            profile: 'work'
+          })
         }
       } finally {
         if (host === undefined) {

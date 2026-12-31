@@ -182,10 +182,13 @@ export async function writeClipboardText(
           windowsHide: true
         })
 
-        const timer = setTimeout(() => {
-          child.kill('SIGKILL')
-          resolve(false)
-        }, timeoutMs ?? helperTimeoutMs(cmdEntry.cmd))
+        const timer = setTimeout(
+          () => {
+            child.kill('SIGKILL')
+            resolve(false)
+          },
+          timeoutMs ?? helperTimeoutMs(cmdEntry.cmd)
+        )
 
         const settle = (ok: boolean) => {
           clearTimeout(timer)

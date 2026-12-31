@@ -52,7 +52,9 @@ function app(state: WindowState, page: PageKind, running: ActiveWork = NO_ACTIVE
   } as unknown as WebContents
 
   let reply!: (response: number) => void
-  const showMessageBox = vi.fn((..._args: unknown[]) => new Promise(resolve => (reply = response => resolve({ response }))))
+  const showMessageBox = vi.fn(
+    (..._args: unknown[]) => new Promise(resolve => (reply = response => resolve({ response })))
+  )
   const showMainWindow = vi.fn()
   const seen = { mustGo: false, quit: false, work: running }
 

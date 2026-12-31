@@ -51,6 +51,7 @@ import {
   type SplitNode,
   type TabStripMode
 } from './model'
+import { sideOfColumn } from './own-column'
 import {
   $panesWithCloser,
   paneCloser,
@@ -765,7 +766,8 @@ export function rootRow(): SplitNode | null {
 }
 
 /** Which root-row side a pane currently lives in, or null when it's nested
- *  with main (dragged into the middle) — where a side collapse can't hide it.
+ *  with main (dragged into the middle) or in a column the user built from the
+ *  side panel's tools — where a side collapse can't hide it.
  *  Lets side-bound closers (files/sessions) fall back to dismissal. */
 export function paneRootSide(paneId: string): null | TreeSide {
   const row = rootRow()
@@ -774,24 +776,7 @@ export function paneRootSide(paneId: string): null | TreeSide {
     return null
   }
 
-  const panes = registry.getArea('panes')
-  const index = row.children.findIndex(c => allPaneIds(c).includes(paneId))
-
-  const mainIndices = row.children.flatMap((child, i) =>
-    allPaneIds(child).some(
-      id =>
-        id === 'workspace' ||
-        (contributionById(panes, id)?.data as { placement?: string } | undefined)?.placement === 'main'
-    )
-      ? [i]
-      : []
-  )
-
-  if (index < 0 || mainIndices.length === 0) {
-    return null
-  }
-
-  return index < mainIndices[0] ? 'left' : index > mainIndices[mainIndices.length - 1] ? 'right' : null
+  return sideOfColumn(row.children.map(allPaneIds), paneId, id => id === 'workspace' || isMainStripPane(id))
 }
 
 /** The closer-less Close: dismiss the pane (removed + remembered; reveal
@@ -1181,9 +1166,9 @@ interface PaneDockHint {
   before?: null | string
   /** Enforced dock invariant: the pane is re-homed onto this hint's anchor
    *  on EVERY boot when it isn't already in the declared relationship —
-   *  no one-time token, and user placement does not exempt it. Once per
-   *  adoption lifetime (per boot), so an intra-session drag sticks until the
-   *  next boot. See `enforceDockedPanes`. */
+   *  no one-time token. A tab the user dragged stays where it is, except out
+   *  of the sessions strip: there a drag sticks until the next boot only.
+   *  See `enforceDockedPanes`. */
   enforce?: boolean
 }
 
@@ -1215,9 +1200,9 @@ export function resetEnforcedDocks(): void {
 /**
  * A `panes` contribution whose dock hint carries `enforce: true` is re-homed
  * onto the hint's anchor at every boot's first adoption pass when it isn't
- * already docked there. Unlike the retired one-time heal, nothing
- * exempts the pane — not a burned token, not $userPlacedPanes — because the
- * hint is the owner's standing invariant about where the pane lives
+ * already docked there. Unlike the retired one-time heal, nothing exempts a
+ * pane of the sessions strip — not a burned token, not $userPlacedPanes — as
+ * the hint is the owner's standing invariant about where the pane lives
  * (Bot Mode's Bots pane IS the SESSIONS | BOTS tab strip), not a one-shot
  * migration. Center hints consolidate panes into their anchor's tab strip;
  * edge hints restore the declared split beside their anchor.
@@ -1239,7 +1224,8 @@ function enforceDockedPanes(
       continue
     }
 
-    if (enforcedDocksThisBoot.has(pane.id)) {
+    // A side panel tab the user dragged away stays there. The sessions strip (Bots) keeps its owner's rule.
+    if (enforcedDocksThisBoot.has(pane.id) || (dock.pane !== 'sessions' && $userPlacedPanes.get().has(pane.id))) {
       continue
     }
 
@@ -1332,11 +1318,8 @@ export function adoptContributedPanes(): void {
   const have = new Set(allPaneIds(next))
 
   for (const pane of anchorsFirst(missing, id => dataOf(id)?.dock?.pane)) {
-    const landing = resolveAdoptTarget(next, pane.id, dataOf, {
-      defaultPlacement: 'right',
-      have,
-      mainPaneId: mainId
-    })
+    const landing =
+      resolveAdoptTarget(next, pane.id, dataOf, { defaultPlacement: 'right', have, mainPaneId: mainId })
 
     if (landing) {
       // Silent adoption: don't front over the zone's active tab — a reveal

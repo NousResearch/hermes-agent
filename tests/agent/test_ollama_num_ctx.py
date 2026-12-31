@@ -64,6 +64,74 @@ class TestQueryOllamaNumCtx:
 
         assert result == 32768
 
+    def test_parses_scientific_notation_num_ctx(self):
+        """Ollama formats num_ctx >= 1e6 in scientific notation (e.g. 1.048576e+06)."""
+        show_data = {
+            "model_info": {"qwen4exp.context_length": 2097152},
+            "parameters": "num_ctx 1.048576e+06\ntemperature 1",
+        }
+        mock_ctx, _ = _mock_httpx_client(show_data)
+
+        with patch("agent.model_metadata.detect_local_server_type", return_value="ollama"):
+            import httpx
+            with patch.object(httpx, "Client", return_value=mock_ctx):
+                result = query_ollama_num_ctx("qwen4:1m", "http://localhost:11434/v1")
+
+        assert result == 1048576
+
+    def test_prefers_serving_context_length_over_gguf_max(self):
+        """When no Modelfile num_ctx is set, Ollama 0.40+ serving_context_length reflects OLLAMA_CONTEXT_LENGTH."""
+        show_data = {
+            "model_info": {"qwen4exp.context_length": 1048576},
+            "parameters": "temperature 1",
+            "serving_context_length": 412000,
+        }
+        mock_ctx, _ = _mock_httpx_client(show_data)
+
+        with patch("agent.model_metadata.detect_local_server_type", return_value="ollama"):
+            import httpx
+            with patch.object(httpx, "Client", return_value=mock_ctx):
+                result = query_ollama_num_ctx("qwen4:latest", "http://localhost:11434/v1")
+
+        assert result == 412000
+
+    def test_modelfile_num_ctx_beats_serving_context_length(self):
+        """Explicit Modelfile parameters.num_ctx still takes precedence over serving_context_length."""
+        show_data = {
+            "model_info": {"qwen4exp.context_length": 1048576},
+            "parameters": "num_ctx 262144\ntemperature 1",
+            "serving_context_length": 412000,
+        }
+        mock_ctx, _ = _mock_httpx_client(show_data)
+
+        with patch("agent.model_metadata.detect_local_server_type", return_value="ollama"):
+            import httpx
+            with patch.object(httpx, "Client", return_value=mock_ctx):
+                result = query_ollama_num_ctx("qwen4:256k", "http://localhost:11434/v1")
+
+        assert result == 262144
+
+    def test_hosted_gguf_first_ignores_serving_context_length_and_invalid_num_ctx(self):
+        """Hosted Ollama (gguf_first=True) keeps GGUF max, and non-finite/fractional num_ctx is ignored."""
+        from agent.model_metadata import _ollama_show_context
+
+        assert _ollama_show_context(
+            {
+                "model_info": {"qwen4exp.context_length": 1048576},
+                "parameters": "num_ctx inf\nnum_ctx 123.5\n",
+                "serving_context_length": 412000,
+            },
+            gguf_first=True,
+        ) == 1048576
+        assert _ollama_show_context(
+            {
+                "model_info": {"qwen4exp.context_length": 1048576},
+                "parameters": "num_ctx nan\nnum_ctx -4096\nnum_ctx 123.5\n",
+                "serving_context_length": 412000,
+            },
+            gguf_first=False,
+        ) == 412000
+
 
 
 

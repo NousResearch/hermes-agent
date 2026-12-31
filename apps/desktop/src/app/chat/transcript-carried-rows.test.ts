@@ -124,3 +124,50 @@ describe('a reconnect after a compaction saved only the end of a finished turn a
     expect(shown.at(-1)).toBe('new ask')
   })
 })
+
+describe('a reply the provider cut off and continued', () => {
+  const rows = [
+    user(3, 'long ask'),
+    ...step(4, 'one'),
+    ...step(6, 'two'),
+    reply(8, 'first half'),
+    reply(10, 'second half')
+  ]
+
+  /** The live turn: its prompt, the narration sealed before each tool, then the joined answer. */
+  const live = (rowIds: number[]) => {
+    const bubble = (id: number, text: string, tool: string | undefined, extra: Partial<ChatMessage>) =>
+      ({
+        id: `assistant-stream-${id}`,
+        role: 'assistant',
+        parts: [
+          ...(tool
+            ? [{ type: 'tool-call', toolCallId: `call-${tool}`, toolName: 'terminal', args: {}, result: 'ok' }]
+            : []),
+          { type: 'text', text }
+        ],
+        ...extra
+      }) as ChatMessage
+
+    return [
+      ...toChatMessages(rows.slice(0, 1)),
+      bubble(1, 'one', undefined, { interim: true }),
+      bubble(2, 'two', 'one', { interim: true }),
+      bubble(3, 'first half second half', 'two', {
+        persistedTurn: { complete: false, row_ids: rowIds, user_row_id: 3 }
+      })
+    ]
+  }
+
+  it('is not drawn again under its saved pieces', () => {
+    const shown = lines(preserveLocalPendingTurnMessages(toChatMessages(rows), live([3, 4, 5, 6, 7, 8, 9, 10])))
+
+    expect(shown).toEqual(['long ask', 'one', 'two', 'first half', 'second half'])
+  })
+
+  it('stays on screen when only its tool steps were saved', () => {
+    const shown = lines(preserveLocalPendingTurnMessages(toChatMessages(rows.slice(0, 5)), live([3, 4, 5, 6, 7])))
+
+    expect(shown).toContain('first half second half')
+  })
+})

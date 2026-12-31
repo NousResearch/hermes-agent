@@ -24,7 +24,7 @@
 import type { PersistedTurn } from '@hermes/shared'
 
 import { isRowId, isTurnUserBubble, receiptUserRowIds } from '@/app/session/hooks/use-message-stream/receipt-user-rows'
-import { transcriptRowIds } from '@/app/session/hooks/use-session-actions/pending-turn-identity'
+import { storedReplyRows, transcriptRowIds } from '@/app/session/hooks/use-session-actions/pending-turn-identity'
 import { type ChatMessage, isLocalSystemNotice, isTurnPrompt } from '@/lib/chat-messages'
 
 /** Index of the turn's prompt in the window, by the receipt's own identity. */
@@ -92,18 +92,6 @@ function windowTurnIndices(window: ChatMessage[], end: number, first: number, la
 
   return indices
 }
-
-/** Stored ids of the reply text rows the page paints (an answer or a stopped partial, never a tool row). */
-const pageReplyRows = (page: ChatMessage[]): Set<number> =>
-  new Set(
-    page.flatMap(message =>
-      message.role === 'assistant'
-        ? message.parts.flatMap(part =>
-            part.type === 'text' && part.sourceRowId !== undefined ? [part.sourceRowId] : []
-          )
-        : []
-    )
-  )
 
 /**
  * Whether the page's copy of the turn includes its reply. A receipt that is not `complete` can
@@ -210,7 +198,7 @@ export function dropReceiptTurnsThePageHolds(window: ChatMessage[], page: ChatMe
   }
 
   const dropped = new Set<number>()
-  const replyRows = pageReplyRows(page)
+  const replyRows = storedReplyRows(page)
 
   window.forEach((message, index) => {
     if (!message.persistedTurn || message.pending) {

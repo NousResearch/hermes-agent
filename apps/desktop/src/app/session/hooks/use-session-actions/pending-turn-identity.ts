@@ -13,6 +13,19 @@ export function finalReplyRowId(message: ChatMessage): number | undefined {
   return message.persistedTurn?.final_assistant_row_id ?? message.rowId
 }
 
+/** Stored rows the page shows as reply text: an answer or narration, never a tool row. */
+export function storedReplyRows(page: ChatMessage[]): Set<number> {
+  return new Set(
+    page.flatMap(message =>
+      message.role === 'assistant'
+        ? message.parts.flatMap(part =>
+            part.type === 'text' && part.sourceRowId !== undefined ? [part.sourceRowId] : []
+          )
+        : []
+    )
+  )
+}
+
 /** Unknown identity is not a match, but remains eligible for legacy live projection. */
 export function conflictingTranscriptIdentity(local: ChatMessage, authoritative: ChatMessage): boolean {
   const localIds = transcriptRowIds(local)
@@ -119,6 +132,17 @@ export function receiptRetiresReply(
 
   // The page holds the final row the receipt names: it owns the reply.
   if (storedRowIds.has(receipt.final_assistant_row_id ?? -1)) {
+    return true
+  }
+
+  // A reply the provider cut off and continued is stored in pieces, so its receipt names no single final
+  // row. The page showing the turn's last stored row as reply text has all of it.
+  if (
+    typeof receipt.final_assistant_row_id !== 'number' &&
+    !message.interrupted &&
+    !message.error &&
+    storedReplyRows(page).has(receipt.row_ids.at(-1) ?? -1)
+  ) {
     return true
   }
 

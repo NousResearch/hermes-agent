@@ -274,23 +274,26 @@ function escapeSystemdDoubleQuoted(value: string): string {
     .replace(/\$/g, () => '$$')
 }
 
+/** `value` as a quoted word of this unit line: systemd reads `$$` as `$` in commands only. */
+function escapeForSystemdLine(line: string, value: string): string {
+  const escaped = escapeSystemdDoubleQuoted(value)
+
+  return SYSTEMD_EXEC_LINE.test(line) ? escaped : escaped.replace(/\$\$/g, () => '$')
+}
+
+function replaceSpellings(text: string, spellings: string[], replacement: string): string {
+  return spellings.reduce((updated, spelling) => updated.split(spelling).join(replacement), text)
+}
+
 function replaceQuotedSystemdSegments(line: string, newPayloadRoot: string, prevTrimmed: string): string {
-  const newQuoted = escapeSystemdDoubleQuoted(newPayloadRoot)
-  const prevQuoted = escapeSystemdDoubleQuoted(prevTrimmed)
+  const newQuoted = escapeForSystemdLine(line, newPayloadRoot)
+  // Older releases wrote Environment= values unescaped.
+  const previous = [escapeForSystemdLine(line, prevTrimmed), escapeSystemdDoubleQuoted(prevTrimmed), prevTrimmed]
 
-  return line.replace(/"((?:\\.|[^"\\])*)"/g, (_full, inner: string) => {
-    let updated = inner
-
-    if (updated.includes(prevQuoted)) {
-      updated = updated.split(prevQuoted).join(newQuoted)
-    }
-
-    if (updated.includes(prevTrimmed)) {
-      updated = updated.split(prevTrimmed).join(newQuoted)
-    }
-
-    return `"${updated}"`
-  })
+  return line.replace(
+    /"((?:\\.|[^"\\])*)"/g,
+    (_full, inner: string) => `"${replaceSpellings(inner, previous, newQuoted)}"`
+  )
 }
 
 function replaceUnquotedSystemdLine(line: string, newPayloadRoot: string, prevTrimmed: string): string {
@@ -302,6 +305,13 @@ function replaceUnquotedSystemdLine(line: string, newPayloadRoot: string, prevTr
 
   const key = line.slice(0, eqIdx)
   let value = line.slice(eqIdx + 1)
+
+  // Takes the rest of the line without unquoting it; only `%` is doubled.
+  if (key.trim() === 'WorkingDirectory') {
+    const literal = (dir: string): string => dir.replace(/%/g, '%%')
+
+    return `${key}=${replaceSpellings(value, [literal(prevTrimmed), prevTrimmed], literal(newPayloadRoot))}`
+  }
 
   if (!value.includes(prevTrimmed)) {
     return line
@@ -325,7 +335,7 @@ function replaceUnquotedSystemdLine(line: string, newPayloadRoot: string, prevTr
         return `${key}="${escapeSystemdDoubleQuoted(fullExe)}"${suffixMatch[2]}`
       }
     } else if (trimmedKey === 'Environment' && !value.startsWith('"')) {
-      return `${key}="${escapeSystemdDoubleQuoted(value)}"`
+      return `${key}="${escapeForSystemdLine(line, value)}"`
     }
   }
 
@@ -384,11 +394,9 @@ function extractReferencedBundlePayloadRoots(unitText: string): string[] {
   const re = /(?:^|(?<=[=:"']))(\/[^"'\r\n]*?\/hermes\/bundles\/[^/"'\r\n]+\/agent-payload)/gm
 
   for (const match of unitText.matchAll(re)) {
-    const candidate = match[1]?.replace(/\\"/g, '"').replace(/\\\\/g, '\\').replace(/\/+$/, '')
-
-    if (candidate) {
-      roots.add(candidate)
-    }
+    // As systemd reads it, and as written: older releases left `%` single in Environment= values.
+    // The spelling that names no folder has no install stamp, so the caller drops it.
+    roots.add(unescapeSystemd(match[1])).add(match[1])
   }
 
   return [...roots]
@@ -410,15 +418,9 @@ export function rewriteSystemdBundlePayloadPaths(
     return unitText
   }
 
-  const prevQuoted = escapeSystemdDoubleQuoted(prevTrimmed)
-
   return unitText
     .split('\n')
     .map(line => {
-      if (!line.includes(prevTrimmed) && !line.includes(prevQuoted)) {
-        return line
-      }
-
       if (line.includes('"')) {
         const quotedPass = replaceQuotedSystemdSegments(line, normalizedNew, prevTrimmed)
 

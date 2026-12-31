@@ -74,6 +74,10 @@ vi.mock('@/store/session-focus', async () => {
   // the REAL derivation (tile focus overrides the primary selection), so the
   // mock mirrors session-focus's shape instead of stubbing a static atom.
   const TILE_PANE_PREFIX = 'session-tile:'
+  const $focusedSessionIsTile = computed($focusedTreePaneId, active => Boolean(active?.startsWith(TILE_PANE_PREFIX)))
+  const $focusedStoredSessionId = computed([$focusedTreePaneId, $selectedStoredSessionId], (active, selected) =>
+    active?.startsWith(TILE_PANE_PREFIX) ? active.slice(TILE_PANE_PREFIX.length) : selected
+  )
 
   return {
     isApprovalContentPane: (paneId?: string) =>
@@ -83,10 +87,13 @@ vi.mock('@/store/session-focus', async () => {
     $frontContentPane: $focusedTreePaneId,
     $lastApprovalContentPane: $focusedTreePaneId,
     $focusedTreePaneId,
-    $focusedSessionIsTile: computed($focusedTreePaneId, active => Boolean(active?.startsWith(TILE_PANE_PREFIX))),
-    $focusedStoredSessionId: computed([$focusedTreePaneId, $selectedStoredSessionId], (active, selected) =>
-      active?.startsWith(TILE_PANE_PREFIX) ? active.slice(TILE_PANE_PREFIX.length) : selected
-    )
+    $focusedSessionIsTile,
+    $focusedStoredSessionId,
+    // No pane tree is built here; the drawer follows the mocked focus alone.
+    $visibleChatSessions: computed([$focusedStoredSessionId, $focusedSessionIsTile], (sessionId, isTile) => ({
+      primaryVisible: !isTile,
+      sessionIds: [sessionId]
+    }))
   }
 })
 

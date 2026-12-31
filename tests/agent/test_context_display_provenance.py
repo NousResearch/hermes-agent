@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from agent.compaction.ui.display import compute_session_context_breakdown, render_context_breakdown_lines
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from agent.compaction.context_accounting import capture_usage_anchor
 
 

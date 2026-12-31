@@ -159,6 +159,22 @@ interface TooltipContentProps extends React.ComponentProps<typeof TooltipPrimiti
   boundary?: 'pane' | 'viewport'
 }
 
+/** The tip is portaled out of its row's DOM, but not out of its React tree: a
+ *  click on the floating label still bubbles to the row's resume/open handlers.
+ *  The tip is not a second hit area for the row (controls INSIDE it keep their
+ *  own handlers — they run before the event reaches this boundary), and a
+ *  middle click must land both its press and its release on the row itself. */
+// Stop ONLY React synthetic propagation so portaled tip events never bubble up
+// the React fiber tree into a parent row, while the native event still reaches
+// document/window bubble listeners (drag releases, grab-scroll, popover outside
+// dismissal, and mouse Back).
+function composeTipHandler<E extends React.SyntheticEvent>(handler?: (event: E) => void) {
+  return (event: E) => {
+    handler?.(event)
+    event.isPropagationStopped = () => true
+  }
+}
+
 /** `display: contents` (and detached) elements report an all-zero rect. */
 function hasLayout(element: Element | null): boolean {
   const rect = element?.getBoundingClientRect()
@@ -245,6 +261,12 @@ function PaneClippedContent({
       side={side ?? preferred.side}
       sideOffset={sideOffset}
       {...props}
+      onAuxClick={composeTipHandler(props.onAuxClick)}
+      onClick={composeTipHandler(props.onClick)}
+      onMouseDown={composeTipHandler(props.onMouseDown)}
+      onMouseUp={composeTipHandler(props.onMouseUp)}
+      onPointerDown={composeTipHandler(props.onPointerDown)}
+      onPointerUp={composeTipHandler(props.onPointerUp)}
     >
       <div className="tooltip-bubble-label" data-slot="tooltip-label">
         {children}

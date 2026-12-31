@@ -13,7 +13,7 @@ import {
   requestTimedOutText,
   type ServerRequest,
   type ServerRequestHandler,
-  type UserDeviceDeclaration
+  type UserDeviceDescriptor
 } from '@hermes/shared'
 import { atom, map, type MapStore } from 'nanostores'
 
@@ -22,6 +22,7 @@ import { desktopClientIdentity, desktopClientIdentitySync } from '@/lib/client-i
 import { errorKind, gatewayCloseLine } from '@/lib/identity-trace'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { adoptSnapshotWait } from '@/store/provider-wait'
 import { deviceDeclaration, registerDeviceDeclarer } from '@/store/user-device'
 
 import {
@@ -109,7 +110,7 @@ export type GatewaySessionWire = 'canonical' | 'legacy'
 export type GatewaySocketRole = 'primary' | 'secondary'
 
 /** The resolved connection a dial is for: where its backend runs. */
-export type GatewayDialTarget = Pick<HermesConnection, 'connectionId' | 'launcher' | 'mode' | 'profile' | 'sharedRemote'>
+export type GatewayDialTarget = Pick<HermesConnection, 'connectionId' | 'deviceTarget' | 'launcher' | 'mode' | 'profile' | 'sharedRemote'>
 
 /** Only a remote connection (URL, SSH, Hermes Cloud) reaches another machine; a plugin-launched
  *  profile backend runs on this one. */
@@ -360,6 +361,13 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
   }
 
+  /** An agent on this machine has a new name: no chat is asked for under the old one again. */
+  forgetProfile(profile: string): void {
+    this.localOwners.delete(profile)
+    this.sessionProfiles.forEach(profiles => profiles.delete(profile))
+    this.replayProfiles.forEach((owner, epoch) => owner.profile === profile && this.replayProfiles.delete(epoch))
+  }
+
   override on<K extends GatewayEventName>(type: K, handler: (event: GatewayEvent<K>) => void): () => void {
     // Named listeners run before wildcard listeners in the shared client.
     // Normalize before either kind sees the prompt, including replay delivery.
@@ -554,10 +562,10 @@ export class HermesGateway extends JsonRpcGatewayClient {
   }
 
   /** Never to This device's own gateway: its tools already run here. Names that machine's agents set Off. */
-  protected override userDevice(): null | Promise<null | UserDeviceDeclaration> {
+  protected override userDevice(): null | Promise<null | UserDeviceDescriptor> {
     const target = this.dialTarget()
 
-    return target && reachesOtherMachine(target) ? deviceDeclaration(target.connectionId ?? null) : null
+    return target && reachesOtherMachine(target) ? deviceDeclaration(target.deviceTarget?.connectionId ?? target.connectionId ?? null) : null
   }
 
   /** Opaque identity of this open dial. Each connect gets its own readiness promise,
@@ -1335,6 +1343,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
       replay_epoch?: string
       info?: { profile_name?: string }
       prompts?: Array<Record<string, unknown>>
+      wait_notice?: unknown
     },
     profile?: unknown
   ): void {
@@ -1364,6 +1373,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
       }
 
       this.deliverPendingStop(sid, profile, settled)
+      adoptSnapshotWait(sid, settled.wait_notice)
     }
 
     for (const prompt of settled.prompts ?? []) {
@@ -1842,7 +1852,7 @@ export type SessionOwnerResolver = (sessionId: string) => SessionReadOwnerRoute 
 
 type LocalLineage = (id: string, profile: string) => string[]
 let localLineage: LocalLineage = id => [id]
-let _sessionOwnerResolver: SessionOwnerResolver | null = null
+export let _sessionOwnerResolver: SessionOwnerResolver | null = null
 
 export function setSessionOwnerResolver(resolver: SessionOwnerResolver | null, lineage?: LocalLineage): void {
   localLineage = lineage ?? (id => [id])

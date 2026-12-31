@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import {
+  registrySharedProbeKey,
   REMOTE_LIVENESS_FAILURE_LIMIT,
   RemoteLivenessTracker,
   revalidatePooledRemoteBackends,
@@ -52,11 +53,13 @@ describe('pooled remote liveness ownership', () => {
     const stopBackend = vi.fn()
     const tracker = new RemoteLivenessTracker()
     for (let attempt = 1; attempt < REMOTE_LIVENESS_FAILURE_LIMIT; attempt += 1) {
-      await expect(revalidatePooledRemoteBackends({ entries, tracker, log: vi.fn(), probe, stopBackend }))
-        .resolves.toEqual({ dropped: [] })
+      await expect(
+        revalidatePooledRemoteBackends({ entries, tracker, log: vi.fn(), probe, stopBackend })
+      ).resolves.toEqual({ dropped: [] })
     }
-    await expect(revalidatePooledRemoteBackends({ entries, tracker, log: vi.fn(), probe, stopBackend }))
-      .resolves.toEqual({ dropped: ['dead'] })
+    await expect(
+      revalidatePooledRemoteBackends({ entries, tracker, log: vi.fn(), probe, stopBackend })
+    ).resolves.toEqual({ dropped: ['dead'] })
     expect(probe).toHaveBeenCalledTimes(2 * REMOTE_LIVENESS_FAILURE_LIMIT)
     expect(stopBackend).toHaveBeenCalledExactlyOnceWith('dead')
   })
@@ -103,22 +106,34 @@ describe('pooled remote liveness ownership', () => {
 })
 
 it('does not coalesce two auth configurations for the same registry source or broaden a forced target', async () => {
+  const source = { id: 'a', authMode: 'token', token: 'dummy-old', headers: { 'X-Test': 'old' } }
+  const oldKey = registrySharedProbeKey(source)
+  const newKey = registrySharedProbeKey({ ...source, token: 'dummy-new' })
   const entries: Array<[string, ReturnType<typeof remote>]> = [
-    ['conn:a::old', remote('https://remote.example.com', 'old', 'a:auth-old')],
-    ['conn:a::new', remote('https://remote.example.com', 'new', 'a:auth-new')]
+    ['conn:a::old', remote('https://remote.example.com', 'old', oldKey)],
+    ['conn:a::new', remote('https://remote.example.com', 'new', newKey)]
   ]
   const tracker = new RemoteLivenessTracker(1)
   const probe = vi.fn(async connection => {
-    if (connection.profile === 'old') throw new Error('offline')
+    if (connection.profile === 'old') {
+      throw new Error('offline')
+    }
   })
   const stopBackend = vi.fn()
-  await expect(revalidatePooledRemoteBackends({ entries, tracker, probe, stopBackend, log: vi.fn() }))
-    .resolves.toEqual({ dropped: ['conn:a::old'] })
+  await expect(revalidatePooledRemoteBackends({ entries, tracker, probe, stopBackend, log: vi.fn() })).resolves.toEqual(
+    { dropped: ['conn:a::old'] }
+  )
   expect(probe).toHaveBeenCalledTimes(2)
   stopBackend.mockClear()
   probe.mockClear()
   const forced = await revalidatePooledRemoteBackends({
-    entries, tracker, probe, stopBackend, log: vi.fn(), force: true, matchKey: key => key === 'conn:a::new'
+    entries,
+    tracker,
+    probe,
+    stopBackend,
+    log: vi.fn(),
+    force: true,
+    matchKey: key => key === 'conn:a::new'
   })
   expect(forced).toEqual({ dropped: ['conn:a::new'] })
   expect(stopBackend).toHaveBeenCalledExactlyOnceWith('conn:a::new')
@@ -132,10 +147,69 @@ it('does not let a missing descriptor borrow a sibling host response', async () 
     ['live', live]
   ] as const
   const stopBackend = vi.fn()
-  await expect(revalidatePooledRemoteBackends({
-    entries: [...entries].map(([key, entry]) => [key, entry]),
-    tracker: new RemoteLivenessTracker(1),
-    probe: vi.fn(), stopBackend, log: vi.fn()
-  })).resolves.toEqual({ dropped: ['missing'] })
+  await expect(
+    revalidatePooledRemoteBackends({
+      entries: [...entries].map(([key, entry]) => [key, entry]),
+      tracker: new RemoteLivenessTracker(1),
+      probe: vi.fn(),
+      stopBackend,
+      log: vi.fn()
+    })
+  ).resolves.toEqual({ dropped: ['missing'] })
   expect(stopBackend).toHaveBeenCalledExactlyOnceWith('missing')
+})
+
+it('derives shared probe identity from the same registry source and all auth fields', () => {
+  const source = { id: 'source', authMode: 'token', token: 'dummy-secret', headers: { 'X-Test': 'one' } }
+  const key = registrySharedProbeKey(source)
+  expect(registrySharedProbeKey({ ...source, headers: { ...source.headers } })).toBe(key)
+  for (const changed of [
+    { ...source, id: 'another' },
+    { ...source, authMode: 'oauth' },
+    { ...source, token: 'dummy-other' },
+    { ...source, headers: { 'X-Test': 'two' } }
+  ]) {
+    expect(registrySharedProbeKey(changed)).not.toBe(key)
+  }
+  expect(key).not.toContain(source.token)
+})
+
+it('only evicts the captured sibling still installed after a delayed shared probe', async () => {
+  const baseUrl = 'https://remote.example.com'
+  const first = remote(baseUrl, 'first', 'shared')
+  const oldSibling = remote(baseUrl, 'sibling', 'shared')
+  const replacement = remote(baseUrl, 'sibling', 'shared')
+  const entries = new Map([
+    ['first', first],
+    ['sibling', oldSibling]
+  ])
+  let rejectProbe!: (error: Error) => void
+  let started!: () => void
+  const probing = new Promise<void>(resolve => {
+    started = resolve
+  })
+  const probe = vi.fn(() => {
+    started()
+    return new Promise<void>((_, reject) => {
+      rejectProbe = reject
+    })
+  })
+  const stopBackend = vi.fn(async (key: string) => {
+    entries.delete(key)
+  })
+  const pending = revalidatePooledRemoteBackends({
+    entries,
+    isCurrentEntry: (key, captured) => entries.get(key) === captured,
+    log: vi.fn(),
+    probe,
+    stopBackend,
+    tracker: new RemoteLivenessTracker(1)
+  })
+  await probing
+  entries.set('sibling', replacement)
+  rejectProbe(new Error('old probe offline'))
+  expect(await pending).toEqual({ dropped: ['first'] })
+  expect(probe).toHaveBeenCalledTimes(1)
+  expect(stopBackend).toHaveBeenCalledExactlyOnceWith('first')
+  expect(entries.get('sibling')).toBe(replacement)
 })

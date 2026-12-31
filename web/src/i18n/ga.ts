@@ -217,7 +217,6 @@ export const ga: Translations = {
 
   models: {
     modelsUsed: "Samhlacha úsáidte",
-    estimatedCost: "Costas measta",
     tokens: "tokens",
     sessions: "seisiúin",
     avgPerSession: "meán/seisiún",

@@ -1,10 +1,11 @@
-import type { ReactNode } from 'react'
+import type { ComponentProps, ReactNode } from 'react'
 
 import type { HermesGateway } from '@/hermes'
 import type { Translations } from '@/i18n'
 import { useStoresSelector } from '@/lib/use-session-slice'
 import { type QueuedPromptEntry, removeQueuedPrompt } from '@/store/composer-queue'
 import { notifyError } from '@/store/notifications'
+import { useQueuedChatOffline } from '@/store/queued-chat-route'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 import { $sessionStates, $sessionTiles, storedSessionIdForRuntimeId } from '@/store/session-states'
 
@@ -66,6 +67,11 @@ export function useComposerQueueScopeKey(
   )
 }
 
+/** The panel, told whether the chat's own machine is connected. */
+function RoutedQueuePanel({ queueKey, ...panel }: ComponentProps<typeof QueuePanel> & { queueKey: string }) {
+  return <QueuePanel {...panel} offline={useQueuedChatOffline(queueKey)} />
+}
+
 /**
  * The queue node handed to the status stack: a DetachedWorkerPause while a
  * detached turn is unverified, a QueuePanel for the remaining queued turns,
@@ -109,7 +115,7 @@ export function renderComposerQueueSlot({
   const visible = queuedPrompts.filter(entry => !entry.detachedHold)
 
   const panel = visible.length > 0 ? (
-    <QueuePanel
+    <RoutedQueuePanel
       busy={busy}
       editingId={queueEdit?.entryId ?? null}
       entries={visible}
@@ -189,6 +195,7 @@ export function renderComposerQueueSlot({
         void steerQueuedNow(id)
       }}
       parked={queueParked}
+      queueKey={activeQueueSessionKey}
     />
   ) : null
 

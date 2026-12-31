@@ -2,10 +2,13 @@ import { describe, expect, it, vi } from 'vitest'
 
 import {
   attachPowerResumeRemoteRevalidation,
+  evictDeadSshConnectionsAfterResume,
   POWER_RESUME_REVALIDATION_HOLDOFF_MS,
   RemoteLivenessTracker,
+  revalidatePooledRemoteBackends,
   revalidateSuspectPooledRemoteBackends
 } from './remote-liveness'
+import { createBootstrapCoordinator } from './ssh-bootstrap-coordinator'
 
 describe('revalidateSuspectPooledRemoteBackends (#93910)', () => {
   const descriptor = (baseUrl: string) => ({ baseUrl, mode: 'remote' })
@@ -147,23 +150,90 @@ describe('revalidateSuspectPooledRemoteBackends (#93910)', () => {
     expect(result).toEqual({ rebuilt: [], retired: [] })
   })
 
-  it('clears the shared failure streak for a retired base URL so the rebuilt tunnel starts clean', async () => {
-    const tracker = new RemoteLivenessTracker()
-    tracker.recordFailure('http://127.0.0.1:53101')
-    tracker.recordFailure('http://127.0.0.1:53101')
-
-    await revalidateSuspectPooledRemoteBackends({
-      entries: [['conn:ssh-dead::default', remoteEntry('http://127.0.0.1:53101')]],
-      log: vi.fn(),
-      probe: vi.fn(async () => {
+  it.each([false, true])(
+    'clears only recovered ownership streaks through real sweeps (retire=%s)',
+    async shouldRetire => {
+      const baseUrl = 'http://127.0.0.1:53101'
+      const recovering = { ...remoteEntry(baseUrl), sharedProbeKey: 'recovering-source' }
+      const sibling = { ...remoteEntry(baseUrl), sharedProbeKey: 'recovering-source' }
+      const unrelated = { ...remoteEntry(baseUrl), sharedProbeKey: 'other-source' }
+      const entries = new Map([
+        ['recovering', recovering],
+        ['sibling', sibling],
+        ['unrelated', unrelated]
+      ])
+      const tracker = new RemoteLivenessTracker(3, 60_000, () => 1_000)
+      const offline = vi.fn(async () => {
         throw new Error('socket hang up')
-      }),
-      rebuild: vi.fn(async () => descriptor('http://127.0.0.1:53110')),
-      retire: vi.fn(async () => undefined),
-      tracker
-    })
+      })
+      const stopBackend = vi.fn()
+      const sweep = () =>
+        revalidatePooledRemoteBackends({
+          entries,
+          log: vi.fn(),
+          probe: offline,
+          stopBackend,
+          tracker
+        })
 
-    expect(tracker.recordFailure('http://127.0.0.1:53101')).toEqual({ failures: 1, shouldReset: false })
+      expect(await sweep()).toEqual({ dropped: [] })
+      expect(await sweep()).toEqual({ dropped: [] })
+      const result = await revalidateSuspectPooledRemoteBackends({
+        entries: [
+          ['recovering', recovering],
+          ['sibling', sibling]
+        ],
+        log: vi.fn(),
+        probe: shouldRetire ? offline : vi.fn(async () => ({})),
+        rebuild: vi.fn(async key => {
+          entries.set(key, { ...remoteEntry(baseUrl), sharedProbeKey: 'recovering-source' })
+        }),
+        retire: vi.fn(async key => {
+          entries.delete(key)
+        }),
+        tracker
+      })
+
+      expect(result.retired).toEqual(shouldRetire ? ['recovering', 'sibling'] : [])
+      expect(result.rebuilt).toEqual(shouldRetire ? ['recovering', 'sibling'] : [])
+      expect(await sweep()).toEqual({ dropped: ['unrelated'] })
+      expect(stopBackend).toHaveBeenCalledExactlyOnceWith('unrelated')
+    }
+  )
+
+  it('does not retire or rebuild a descriptor replaced during a resume probe', async () => {
+    const entry = remoteEntry('http://127.0.0.1:53101')
+    const replacement = remoteEntry('http://127.0.0.1:53101')
+    const entries = new Map([['profile', entry]])
+    let rejectProbe!: (error: Error) => void
+    let started!: () => void
+    const probing = new Promise<void>(resolve => {
+      started = resolve
+    })
+    const probe = vi.fn(() => {
+      started()
+      return new Promise<void>((_, reject) => {
+        rejectProbe = reject
+      })
+    })
+    const retire = vi.fn()
+    const rebuild = vi.fn()
+    const pending = revalidateSuspectPooledRemoteBackends({
+      entries,
+      isCurrentEntry: (key, captured) => entries.get(key) === captured,
+      log: vi.fn(),
+      probe,
+      retire,
+      rebuild,
+      tracker: new RemoteLivenessTracker()
+    })
+    await probing
+    entries.set('profile', replacement)
+    rejectProbe(new Error('old descriptor offline'))
+    expect(await pending).toEqual({ rebuilt: [], retired: [] })
+    expect(retire).not.toHaveBeenCalled()
+    expect(rebuild).not.toHaveBeenCalled()
+    expect(entries.get('profile')).toBe(replacement)
   })
 })
 
@@ -249,5 +319,202 @@ describe('attachPowerResumeRemoteRevalidation (#93910)', () => {
     now += POWER_RESUME_REVALIDATION_HOLDOFF_MS + 1
     powerMonitor.emit('resume')
     expect(revalidate).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('evictDeadSshConnectionsAfterResume (#178393)', () => {
+  it('evicts a half-open primary SSH mux and resets the cached primary descriptor while leaving healthy ones untouched', async () => {
+    const deadPrimary = {
+      ownershipId: 'own-primary',
+      ssh: { isAlive: vi.fn(async () => false) }
+    }
+
+    const healthyPooled = {
+      ownershipId: 'own-pooled',
+      ssh: { isAlive: vi.fn(async () => true) }
+    }
+
+    const states = new Map([
+      ['', deadPrimary],
+      ['conn:box::work', healthyPooled]
+    ])
+
+    let primaryPromise: Promise<{ baseUrl: string; mode: string; remoteIdentity: string; remoteKind: string }> | null =
+      Promise.resolve({
+        baseUrl: 'http://127.0.0.1:53101',
+        mode: 'remote',
+        remoteIdentity: 'own-primary',
+        remoteKind: 'ssh'
+      })
+
+    const discard = vi.fn(async (scope: string) => {
+      states.delete(scope)
+    })
+
+    const resetPrimary = vi.fn(() => {
+      primaryPromise = null
+    })
+
+    const result = await evictDeadSshConnectionsAfterResume({
+      bootstraps: createBootstrapCoordinator(),
+      connections: states.entries(),
+      currentConnection: scope => states.get(scope),
+      currentPrimaryPromise: () => primaryPromise,
+      discard,
+      log: vi.fn(),
+      resetPrimary
+    })
+
+    expect(deadPrimary.ssh.isAlive).toHaveBeenCalledWith({ verifyMux: true })
+    expect(healthyPooled.ssh.isAlive).toHaveBeenCalledWith({ verifyMux: true })
+    expect(discard).toHaveBeenCalledWith('', deadPrimary)
+    expect(discard).not.toHaveBeenCalledWith('conn:box::work', expect.anything())
+    expect(resetPrimary).toHaveBeenCalledTimes(1)
+    expect(result).toEqual({ evicted: [''], resetPrimary: true })
+    expect(states.has('')).toBe(false)
+    expect(states.get('conn:box::work')).toBe(healthyPooled)
+  })
+
+  it('evicts a dead pooled SSH mux without resetting a healthy primary SSH connection', async () => {
+    const healthyPrimary = {
+      ownershipId: 'own-primary',
+      ssh: { isAlive: vi.fn(async () => true) }
+    }
+
+    const deadPooled = {
+      ownershipId: 'own-pooled',
+      ssh: { isAlive: vi.fn(async () => false) }
+    }
+
+    const states = new Map([
+      ['', healthyPrimary],
+      ['conn:box::work', deadPooled]
+    ])
+
+    const primaryPromise = Promise.resolve({
+      baseUrl: 'http://127.0.0.1:53101',
+      mode: 'remote',
+      remoteIdentity: 'own-primary',
+      remoteKind: 'ssh'
+    })
+
+    const discard = vi.fn(async (scope: string) => {
+      states.delete(scope)
+    })
+
+    const resetPrimary = vi.fn()
+
+    const result = await evictDeadSshConnectionsAfterResume({
+      bootstraps: createBootstrapCoordinator(),
+      connections: states.entries(),
+      currentConnection: scope => states.get(scope),
+      currentPrimaryPromise: () => primaryPromise,
+      discard,
+      log: vi.fn(),
+      resetPrimary
+    })
+
+    expect(discard).toHaveBeenCalledWith('conn:box::work', deadPooled)
+    expect(resetPrimary).not.toHaveBeenCalled()
+    expect(result).toEqual({ evicted: ['conn:box::work'], resetPrimary: false })
+  })
+
+  it('skips scopes with an in-flight SSH bootstrap so the sweep never closes a mux under a concurrent redial', async () => {
+    const busyState = {
+      ownershipId: 'own-primary',
+      ssh: { isAlive: vi.fn(async () => false) }
+    }
+    const states = new Map([['', busyState]])
+    const discard = vi.fn(async () => undefined)
+    const resetPrimary = vi.fn()
+
+    const result = await evictDeadSshConnectionsAfterResume({
+      connections: states.entries(),
+      currentConnection: scope => states.get(scope),
+      currentPrimaryPromise: () => null,
+      discard,
+      bootstraps: { ...createBootstrapCoordinator(), pending: new Map([['', {}]]) },
+      log: vi.fn(),
+      resetPrimary
+    })
+
+    expect(busyState.ssh.isAlive).not.toHaveBeenCalled()
+    expect(discard).not.toHaveBeenCalled()
+    expect(result).toEqual({ evicted: [], resetPrimary: false })
+  })
+
+  it('does not evict or reset when a newer connection replaced the stale one during verification', async () => {
+    let finishCheck: (alive: boolean) => void = () => undefined
+
+    const stale = {
+      ownershipId: 'own-primary',
+      ssh: {
+        isAlive: vi.fn(
+          () =>
+            new Promise<boolean>(resolve => {
+              finishCheck = resolve
+            })
+        )
+      }
+    }
+
+    const replacement = {
+      ownershipId: 'own-primary',
+      ssh: { isAlive: vi.fn(async () => true) }
+    }
+
+    const states = new Map([['', stale]])
+    const primaryPromise = Promise.resolve({
+      baseUrl: 'http://127.0.0.1:53101',
+      mode: 'remote',
+      remoteIdentity: 'own-primary',
+      remoteKind: 'ssh'
+    })
+
+    const discard = vi.fn(async () => undefined)
+    const resetPrimary = vi.fn()
+
+    const pending = evictDeadSshConnectionsAfterResume({
+      bootstraps: createBootstrapCoordinator(),
+      connections: states.entries(),
+      currentConnection: scope => states.get(scope),
+      currentPrimaryPromise: () => primaryPromise,
+      discard,
+      log: vi.fn(),
+      resetPrimary
+    })
+
+    states.set('', replacement)
+    finishCheck(false)
+
+    await expect(pending).resolves.toEqual({ evicted: [], resetPrimary: false })
+    expect(discard).not.toHaveBeenCalled()
+    expect(resetPrimary).not.toHaveBeenCalled()
+  })
+
+  it('makes a redial that starts during the eviction wait until the dead transport is gone', async () => {
+    const dead = { ownershipId: 'own-primary', ssh: { isAlive: vi.fn(async () => false) } }
+    const states = new Map([['', dead]])
+    const bootstraps = createBootstrapCoordinator()
+    const seen: unknown[] = []
+    let redial: Promise<unknown> = Promise.resolve()
+
+    await evictDeadSshConnectionsAfterResume({
+      bootstraps,
+      connections: states.entries(),
+      currentConnection: scope => states.get(scope),
+      currentPrimaryPromise: () => null,
+      discard: async scope => {
+        // Releasing the tickets makes a waiting request redial at once, before the close is through.
+        redial = bootstraps.start(scope, 'same-host', async () => seen.push(states.get(scope)))
+        await new Promise(resolve => setImmediate(resolve))
+        states.delete(scope)
+      },
+      log: vi.fn(),
+      resetPrimary: vi.fn()
+    })
+    await redial
+
+    expect(seen).toEqual([undefined])
   })
 })

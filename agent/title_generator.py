@@ -22,9 +22,10 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 from agent.auxiliary_client import call_llm
-from agent.context_compressor import LEGACY_SUMMARY_PREFIX
+from agent.compaction.context_compressor import LEGACY_SUMMARY_PREFIX
 from agent.delegation_context import is_dispatcher_owned_worker_context
 from hermes_constants import get_hermes_home
+from session_rules.reference_labels import label_without_leading_references
 from session_rules.turns import flatten_message_text
 
 logger = logging.getLogger(__name__)
@@ -100,6 +101,8 @@ _CJK_RANGES = (
 # ! ? , or a full stop that ends a sentence (followed by space or the end, so "Node.js" is not one).
 # Not "、" or ":": list commas and "Topic: detail" prefixes are title shapes.
 _SENTENCE_PUNCTUATION = re.compile(r"[\u3002!?,]|\.(?:\s|$)")
+# Chat-template control tokens (``<|channel|>``, ``<|im_end|>``): a title model that leaks one has not titled.
+_CONTROL_TOKEN_RE = re.compile(r"<\|[^|<>\s]{1,40}\|>")
 # Output budget for the title call: room for a fenced/prefixed JSON reply and for a reasoning model that
 # thinks despite the thinking-disabled request, without letting a runaway reply burn minutes.
 TITLE_MAX_TOKENS = 512
@@ -395,7 +398,8 @@ def derive_title(user_message: str, title_preview: str | None = None) -> Optiona
     # refuse rather than name the session after the truncated path (#92068).
     if _attachment_only_opener(user_message) and not is_titleable_user_message(user_message, title_preview):
         return None
-    line = " ".join(_first_line(build_title_input(user_message, title_preview)).split())
+    opening = label_without_leading_references(build_title_input(user_message, title_preview))
+    line = " ".join(_first_line(opening).split())
     if len(line) > MAX_DERIVED_TITLE_CHARS:
         cut = line[:MAX_DERIVED_TITLE_CHARS]
         space = cut.rfind(" ")
@@ -752,6 +756,12 @@ def request_title(
         # example). Port of QwenLM/qwen-code#9709.
         if title is not None and _is_prompt_example_echo(title):
             logger.debug("Rejecting prompt-example echo title: %r", title)
+            title = None
+        # Leaked chat-template token (``<|channel|>final``): reject so the next exchange retries, unless the user's
+        # own message carries it (a question about ``<|endoftext|>``). Read before _clean_title's 80-char cut, which
+        # can split the token. Port of can1357/oh-my-pi#22502.
+        if title is not None and any(tok not in user_snippet for tok in _CONTROL_TOKEN_RE.findall(raw_title)):
+            logger.debug("Rejecting title with a leaked control token: %r", title)
             title = None
         return TitleReply(title, needs_context)
     except Exception as e:

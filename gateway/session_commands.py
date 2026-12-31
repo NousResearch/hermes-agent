@@ -9,6 +9,7 @@ import logging
 import os
 from pathlib import Path
 import shlex
+import time
 
 from gateway.session_cron_commands import cron_read
 from persistence.core.errors import AuthorityRefusal
@@ -31,7 +32,8 @@ _UNLISTED_WRITE_VERBS = {'usage': ('reset',)}
 # Reads a viewer runs on a messaging-owned session against the route's existing entry.
 _ROUTE_ENTRY_READS = frozenset({'status', 'context', 'usage'})
 _OWNING_CHAT_COMMANDS = frozenset({'new', 'stop', 'compress', 'retry', 'undo', 'model', 'branch',
-                                   'queue', 'steer', 'resume'})
+                                   'queue', 'steer', 'resume', 'voice', 'rollback', 'bg', 'btw',
+                                   'discard', 'save', 'agents'})
 _CONTROL_COMMANDS = frozenset({'title'})
 # Authoring/workflow commands whose messaging handler (``_command_handler_table``) runs as-is for a
 # local session: goal/loop/heartbeat state on the session's row, the review/refine forks of its
@@ -139,11 +141,79 @@ REFUSAL_HINTS = {
     'backup': 'Run `hermes backup --quick` or `hermes profile export|import` in a terminal.',
     'platforms pause': 'Send `/platforms pause <name>` from a messaging chat: it acts on the running gateway.',
     'platforms resume': 'Send `/platforms resume <name>` from a messaging chat: it acts on the running gateway.',
+    'suggestions': 'Accept, dismiss, or add suggestions from a messaging chat (Telegram, Discord, Slack, ...) '
+                   'or the classic CLI (`hermes --cli`): accepted jobs deliver to that chat.',
     'handoff': 'Hand off from the classic CLI: `hermes --cli --resume <session>`, then /handoff <platform>.',
     'pet hatch': 'Generate a pet from the classic CLI (`hermes --cli`, then /pet hatch), or use /pet to pick one.',
     'worktree': 'Start in a fresh worktree with `hermes -w`, or use the classic CLI (`hermes --cli`).',
     'palette': 'Type / to search commands (the composer completes and filters them).',
+    'new': 'Start a new conversation with `session.mutate` (operation `reset`).',
+    'branch': 'Branch the conversation with `session.mutate` (operation `branch`).',
 }
+
+# Commands that move a local conversation onto another session row. Typed as a turn
+# (``prompt.submit``) they run inside their own admission, and the move refuses a session with a
+# running admission (``require_not_executing``) only after the handler has already stopped the
+# agent and its background work.
+ROUTE_MOVING_COMMANDS = frozenset({'new', 'branch'})
+
+
+def _executing_admission():
+    from gateway.session_ingress import executing_admission
+    return executing_admission.get()
+
+
+def local_admission_refusal(canonical, source):
+    """What to use instead when *canonical* (as the turn resolved it) is a route-moving command
+    running inside a LOCAL session's own admission, else None."""
+    from gateway.config import Platform
+    if (canonical in ROUTE_MOVING_COMMANDS and _executing_admission()
+            and getattr(source, 'platform', None) == Platform.LOCAL):
+        return REFUSAL_HINTS[canonical]
+    return None
+
+
+def suggestions_prompt_reply(event) -> str:
+    """A gateway turn's ``/suggestions`` (``prompt.submit``): the shipped command with the event's
+    own origin, so an accepted schedule answers here. A local session offers only its bare read
+    whichever way the command arrives — ``command_verdict`` fences ``slash.exec`` and
+    ``command.dispatch`` before they reach it; the prompt path is fenced here."""
+    from gateway.config import Platform
+    from gateway.run import _command_origin_for_source
+    from hermes_cli.suggestions_cmd import handle_suggestions_command
+    args = (event.get_command_args() or "").strip()
+    if event.source.platform == Platform.LOCAL and args:
+        return REFUSAL_HINTS['suggestions']
+    return handle_suggestions_command(
+        args, origin=_command_origin_for_source(event.source),
+        surface="local" if event.source.platform == Platform.LOCAL else "gateway")
+
+
+def drop_local_confirm(session_key):
+    """Forget a local chat's slash-confirm once another turn runs in it (a background result included):
+    ``/undo`` acts on the newest exchange, which is no longer the one the prompt was about."""
+    from approval.slash_confirm import clear
+    if _executing_admission():
+        clear(session_key)
+
+
+async def local_confirm_reply(runner, event, session_key):
+    """A LOCAL turn's answer to the slash-confirm the turn before it raised, else None. Only the next
+    submit answers, and only one sent after the prompt went up: a later "yes" is meant for the agent, and
+    one already queued was typed before anybody saw the question. Any other turn drops the prompt."""
+    from agent.stream_diag import TURN_TRACE
+    from approval.slash_confirm import get_pending
+    pending = get_pending(session_key)
+    if not pending:
+        return None
+    trace, reply = TURN_TRACE.get(), None
+    # ``admitted``: the trace the submit itself started, not one begun when the row was claimed.
+    submitted = time.time() - (time.monotonic() - trace.t0) if trace and "admitted" in trace.marks else 0.0
+    if submitted > pending["created_at"] and event.allow_gateway_control and not getattr(event, "_fifo_only", False):
+        reply = await runner._hm_slash_confirm_reply(event, session_key)
+    if reply is None:
+        drop_local_confirm(session_key)
+    return reply
 
 
 def refusal_hint(canonical, definition):
@@ -448,7 +518,7 @@ def _session_workspace(runner, source):
     reads the caller's checkout instead of the gateway process's configured directory."""
     import json
     from agent.runtime_cwd import reset_session_cwd, set_session_cwd
-    from gateway.session_policy import policy_for_source
+    from gateway.session_policy import policy_for_source, route_scope
     from agent.runtime_scope import bind_terminal_policy
     from terminal_backends.terminal_scope import reset_terminal_scope
     policy = policy_for_source(runner, source)
@@ -460,7 +530,8 @@ def _session_workspace(runner, source):
     owner = getattr(active_authority(runner), 'profile_id', None)
     terminal_token = bind_terminal_policy(json.loads(policy.terminal_json), profile_home=owner)
     try:
-        yield
+        with route_scope(policy):
+            yield
     finally:
         reset_terminal_scope(terminal_token)
         reset_session_cwd(cwd_token)
@@ -564,6 +635,9 @@ def _notice_only(name):
 def _command_event(source, typed, files):
     from gateway.platforms.base import MessageEvent
     from gateway.platforms.event import MessageType
+    from gateway.session_identity import replace_source
+    if source.is_bot:
+        source = replace_source(source, is_bot=False)  # the viewer asks, not the bot that wrote last
     if not files:
         return MessageEvent(text=typed, source=source)
     return MessageEvent(text=typed, source=source, message_type=MessageType.DOCUMENT,

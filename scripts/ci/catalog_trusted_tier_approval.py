@@ -27,6 +27,10 @@ plugin-catalog-review-relay.yml on every PR push and review): everything here re
 code, so a PR cannot rewrite the gate judging it.
 
     catalog_trusted_tier_approval.py --sha SHA --base main --relay-title 'Relay PR N'
+    catalog_trusted_tier_approval.py --base main --missed-since 2026-12-31T00:00:00Z
+
+The second form judges nothing: it lists the heads whose gate run died without a verdict (``missed_heads``),
+and the workflow then judges each one with the first form.
 
 Env: ``GITHUB_REPOSITORY``, ``GH_TOKEN`` (statuses: write), optional ``RUN_URL``.
 """
@@ -38,6 +42,7 @@ import base64
 import http.client
 import json
 import os
+import random
 import re
 import sys
 import time
@@ -61,7 +66,34 @@ _UNREADABLE = "<unreadable>"
 Fetch = Callable[[str, str, dict | None], tuple[int, Any]]
 
 
+# The job is killed at 10 minutes; a run that cannot be answered before then ends at once instead, and
+# the scheduled pass picks its head up.
+RATE_LIMIT_WAIT_S = 420
+
+
+def _rate_limit_wait(exc: urllib.error.HTTPError) -> float | None:
+    """Seconds GitHub asks to wait before repeating a request it refused for its rate limit; None when the
+    refusal is anything else (a missing permission is a 403 too). Prints GitHub's own reason either way."""
+    headers = exc.headers
+    try:
+        reason = str(json.loads(exc.read())["message"])
+    except (AttributeError, KeyError, OSError, TypeError, ValueError):
+        reason = "no reason given"
+    seen = {name: headers.get(name) for name in
+            ("Retry-After", "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset", "X-RateLimit-Resource")}
+    print(f"GitHub refused {exc.url} with HTTP {exc.code}: {reason!r} {seen}", flush=True)
+    retry_after, reset = str(seen["Retry-After"]), str(seen["X-RateLimit-Reset"])
+    if retry_after.isascii() and retry_after.isdecimal():
+        return float(retry_after)
+    if seen["X-RateLimit-Remaining"] == "0" and reset.isascii() and reset.isdecimal():
+        return max(float(reset) - time.time(), 0) + 1
+    # The secondary limit may name no time; GitHub's docs ask for at least a minute then.
+    return 60 if exc.code == 429 or "rate limit" in reason.lower() else None
+
+
 def github_fetch(token: str) -> Fetch:
+    give_up = time.monotonic() + RATE_LIMIT_WAIT_S
+
     def fetch(method: str, path: str, body: dict | None) -> tuple[int, Any]:
         request = urllib.request.Request(
             f"https://api.github.com{path}", method=method,
@@ -77,6 +109,18 @@ def github_fetch(token: str) -> Fetch:
             except urllib.error.HTTPError as exc:
                 if exc.code == 404:
                     return 404, None
+                if exc.code in (403, 429):
+                    wait = _rate_limit_wait(exc)
+                    if wait is None:
+                        raise
+                    wait += random.uniform(0, 10)  # every waiting run is told the same second
+                    if time.monotonic() + wait > give_up:
+                        print(f"::error::GitHub's API rate limit is used up for another {wait:.0f}s: no verdict was "
+                              "posted. The next scheduled run of this workflow retries this head.", flush=True)
+                        raise
+                    print(f"Waiting {wait:.0f}s for the rate limit.", flush=True)
+                    time.sleep(wait)
+                    continue
                 if exc.code not in (502, 503, 504) or attempt == 2:
                     raise
                 exc.close()
@@ -369,14 +413,73 @@ def _post(fetch: Fetch, repo: str, sha: str, state: str, description: str) -> No
         raise RuntimeError(f"posting the commit status: HTTP {code}")
 
 
+# A job matrix holds at most 256; the rest wait for the next scheduled run.
+MAX_MISSED = 100
+GATE_WORKFLOW = "plugin-catalog-trusted-tier.yml"
+
+
+def missed_heads(fetch: Fetch, repo: str, base: str, since: str) -> list[dict[str, str]]:
+    """``{sha, title}`` for each open PR head whose gate run failed after ``since`` and that has had no verdict since.
+
+    A failed run posted no verdict, or left its ``pending``: the head stays blocked, or keeps a verdict
+    from before the review that woke the run. The run's title names the head and the relayed PR.
+    """
+    failed: dict[tuple[str, int], str] = {}
+    page = 1
+    while True:
+        runs = _get(fetch, f"/repos/{repo}/actions/workflows/{GATE_WORKFLOW}/runs?status=failure"
+                           f"&created=%3E%3D{since}&per_page=100&page={page}")["workflow_runs"]
+        for run in runs:
+            named = re.fullmatch(r"([0-9a-f]{40}) Relay PR (\d{1,9})", run["display_title"])
+            if named:
+                key = (named[1], int(named[2]))
+                failed[key] = max(failed.get(key, ""), run["created_at"])
+        if len(runs) < 100:
+            break
+        page += 1
+    owner, name = repo.split("/")
+    missed = []
+    heads = sorted(failed.items())
+    for start in range(0, len(heads), 50):  # one GraphQL request (its own budget) instead of two REST reads a head
+        chunk = heads[start:start + 50]
+        fields = " ".join(
+            f"p{i}: pullRequest(number: {number}) {{ state baseRefName headRefOid commits(last: 1) {{ nodes {{ commit "
+            f"{{ status {{ context(name: {json.dumps(CONTEXT)}) {{ state createdAt }} }} }} }} }} }}"
+            for i, ((_, number), _) in enumerate(chunk))
+        query = f"{{ repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) {{ {fields} }} }}"
+        _, answer = fetch("POST", "/graphql", {"query": query})
+        prs = (answer.get("data") or {}).get("repository")
+        if not prs:
+            raise RuntimeError(f"reading the missed heads: {answer.get('errors')}")
+        for i, ((sha, number), failed_at) in enumerate(chunk):
+            pr = prs[f"p{i}"]
+            if not pr or (pr["state"], pr["baseRefName"], pr["headRefOid"]) != ("OPEN", base, sha):
+                continue
+            status = (pr["commits"]["nodes"][0]["commit"]["status"] or {}).get("context")
+            if not status or status["state"] == "PENDING" or status["createdAt"] < failed_at:
+                missed.append({"sha": sha, "title": f"Relay PR {number}"})
+    return missed
+
+
 def main(argv: list[str] | None = None, fetch: Fetch | None = None) -> int:
     parser = argparse.ArgumentParser(description="Post the trusted-tier approval status.")
-    parser.add_argument("--sha", required=True, help="the head commit to judge")
+    parser.add_argument("--sha", help="the head commit to judge")
     parser.add_argument("--base", required=True, help="the branch the ruleset guards")
     parser.add_argument("--relay-title", default="", help="the relay run's title, 'Relay PR <n>'")
+    parser.add_argument("--missed-since", help="only print, as JSON, the heads whose run failed after this UTC time")
     args = parser.parse_args(argv)
+    if bool(args.sha) == bool(args.missed_since):
+        parser.error("give either --sha or --missed-since")
     repo = os.environ["GITHUB_REPOSITORY"]
     fetch = fetch or github_fetch(os.environ["GH_TOKEN"])
+
+    if args.missed_since:
+        heads = json.dumps(missed_heads(fetch, repo, args.base, args.missed_since)[:MAX_MISSED])
+        print(f"Heads to judge again: {heads}")
+        if os.environ.get("GITHUB_OUTPUT"):
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                output.write(f"heads={heads}\n")
+        return 0
 
     named = re.fullmatch(r"Relay PR (\d+)", args.relay_title)
     number = int(named[1]) if named else None

@@ -40,26 +40,58 @@ _SUBSYSTEMS = (MEMORY, SKILLS)
 # state — to disable a subsystem use its own enable flag (e.g. ``memory.memory_enabled``).
 CONFIG_KEY = "write_approval"
 _TRUTHY_STRINGS = frozenset({"on", "true", "yes", "1", "approve", "enabled"})
+# The key in raw YAML with any value but a plain "off" one (comments included), for a config.yaml
+# that does not parse.
+_MAYBE_ON_RE = re.compile(CONFIG_KEY + r"""["']?\s*+:\s*+(?!["']?(?:false|off|no|0)\b)""", re.IGNORECASE)
 
 
 # --- Config resolution ---
 
+def _administrator_value(subsystem: str) -> bool | None:
+    """The gate as the managed config sets it, None when it does not or cannot be read. It holds
+    whatever state the user's config.yaml is in."""
+    try:
+        from hermes_cli.config import cfg_get  # health: allow PLC0415 -- deferred as in write_approval_enabled
+        from hermes_cli.managed_scope import apply_managed_overlay  # health: allow PLC0415 -- same
+        value = cfg_get(apply_managed_overlay({}), subsystem, CONFIG_KEY)
+    except Exception:
+        logger.warning("managed %s.%s could not be read", subsystem, CONFIG_KEY, exc_info=True)
+        return None
+    return None if value is None else _normalize_enabled(value)
+
+
 def write_approval_enabled(subsystem: str) -> bool:
-    """Read ``<subsystem>.write_approval``; any unset/invalid value means gate off."""
+    """Read ``<subsystem>.write_approval``; any unset/invalid value means gate off. A config.yaml that
+    cannot be read, and may turn the gate on, means gate on: the staged write can still be approved,
+    an unreviewed one is already saved."""
     if subsystem not in _SUBSYSTEMS:
         return False
     try:
         from hermes_cli.config import load_config, cfg_get
-        return _normalize_enabled(cfg_get(load_config(), subsystem, CONFIG_KEY, default=False))
+        config = load_config()
+        if _normalize_enabled(cfg_get(config, subsystem, CONFIG_KEY, default=False)):
+            return True
+        from hermes_cli.config_read_errors import FailedConfigRead  # health: allow PLC0415 -- deferred like the config loader above
+        if not (isinstance(config, FailedConfigRead) and config.fallback == "defaults"):
+            return False
+        if (pinned := _administrator_value(subsystem)) is not None:
+            return pinned
+        # Only once the file failed: a process that outlived an update may hold an approval.context without
+        # this name, and must keep honouring a config it can read.
+        from approval.context import setting_unverifiable  # health: allow PLC0415 -- deferred like the config loader above
+        return setting_unverifiable(config, _MAYBE_ON_RE)
     except Exception:
-        return False
+        if (pinned := _administrator_value(subsystem)) is not None:
+            return pinned
+        logger.warning("%s.%s could not be read; holding the write for approval", subsystem, CONFIG_KEY, exc_info=True)
+        return True
 
 
 def _normalize_enabled(value: Any) -> bool:
     """Coerce a config value to bool; unknown → False (gate off). The string branch
-    covers hand-edited configs (YAML already parses bare on/off/yes/no)."""
-    if isinstance(value, bool):
-        return value
+    covers hand-edited configs (YAML already parses bare on/off/yes/no, but 1 stays a number)."""
+    if isinstance(value, (bool, int)):
+        return value == 1
     return isinstance(value, str) and value.strip().lower() in _TRUTHY_STRINGS
 
 
@@ -119,6 +151,15 @@ def get_pending(subsystem: str, pending_id: str) -> Optional[dict[str, Any]]:
         return data if isinstance(data, dict) and data.get("id") == pending_id else None
     except Exception:
         return None
+
+
+def update_pending(record: dict[str, Any]) -> None:
+    """Save a changed pending record; one approved or rejected meanwhile stays gone."""
+    if get_pending(record["subsystem"], record["id"]) is not None:
+        try:
+            atomic_json_write(_pending_path(record["subsystem"], record["id"]), record)
+        except OSError as e:  # it keeps its earlier text
+            logger.error("Failed to update pending %s/%s: %s", record["subsystem"], record["id"], e)
 
 
 def discard_pending(subsystem: str, pending_id: str) -> bool:
@@ -298,6 +339,20 @@ def _find_skill_path(name: str) -> Optional[Path]:
     return found["path"] if found else None
 
 
+def _refused_target(name: str, action: str, file_path: Optional[str]) -> Optional[str]:
+    """Why approval would refuse this write_file/patch target, or None. The path is staged before the
+    write handler checks it, so the preview applies the same check before it reads anything."""
+    if action == "patch" and not file_path:
+        return None  # approval patches SKILL.md itself
+    if file_path is not None and not isinstance(file_path, str):
+        return "file_path must be a string."  # a flat call is staged before its argument types are checked
+    manager, skill_dir = _skill_manager(), _find_skill_path(name)
+    if manager is None or skill_dir is None:
+        return None  # no installed skill, so the preview reads nothing
+    _target, refusal = manager._resolve_supporting_file(skill_dir, file_path or "")
+    return refusal["error"] if refusal else None
+
+
 def _staged_base(name: str, target_label: str, staged: Optional[dict[str, dict[str, str]]]) -> str:
     """What an op diffs against: the content earlier ops of the same batch left in this file,
     else the on-disk copy (empty for a file that does not exist yet)."""
@@ -356,6 +411,8 @@ def _preview_op(payload, staged, history=None) -> tuple[str, Optional[str]]:
 
     # patch/write_file target a file inside the skill; edit always targets SKILL.md.
     target_label = "SKILL.md" if action == "edit" else (payload.get("file_path") or "SKILL.md")
+    if action != "edit" and (refusal := _refused_target(name, action, payload.get("file_path"))):
+        return f"({action} would fail: {refusal})", None
     current = _staged_base(name, target_label, staged)
 
     if action == "patch":

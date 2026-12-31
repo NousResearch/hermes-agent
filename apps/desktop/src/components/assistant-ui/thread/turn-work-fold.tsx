@@ -7,15 +7,23 @@ import { cronUndoJobs } from '@/components/assistant-ui/tool/cron-undo'
 import { delegateRowsFromCall } from '@/components/assistant-ui/tool/delegate-model'
 import { formatDurationSeconds, parseMaybeObject, toolCallFailed } from '@/components/assistant-ui/tool/fallback-model'
 import { summarizeToolRun } from '@/components/assistant-ui/tool/run-summary'
+import { useTranscriptMcpServerLogos } from '@/components/assistant-ui/tool/use-transcript-mcp-logos'
 import { ranOnUserDevice, UserDeviceMark } from '@/components/assistant-ui/tool/user-device-badge'
 import { WorkTaskList, type WorkTaskRowModel, workTaskStatus } from '@/components/assistant-ui/tool/work-task'
 import { SCAFFOLD_LABEL_CLASS, SCAFFOLD_META_CLASS, ScaffoldRow } from '@/components/chat/scaffold-row'
+import { ToolServiceLogo } from '@/components/ui/connector-logo'
 import { useI18n } from '@/i18n'
 import type { Translations } from '@/i18n/types'
 import { connectorTitle } from '@/lib/connector-tools'
 import { stripReasoningBlocks } from '@/lib/markdown-preprocess'
 import { hasReadableReasoning } from '@/lib/reasoning-blocks'
 import { isSilentTool, keepsWhenWorkFolded } from '@/lib/tool-render-class'
+import {
+  externalServiceIdentity,
+  formatIntegrationRunHeadline,
+  resolveEffectiveToolNames,
+  toolServiceSubject
+} from '@/lib/tool-service-logo'
 import { useSessionSlice } from '@/lib/use-session-slice'
 import { $subagentsBySession } from '@/store/subagents'
 
@@ -66,6 +74,8 @@ export interface TurnWorkAction {
   id: string
   /** A settled, non-connection action's own words, from the run summarizer. */
   label: string
+  /** Resolved inner tool names when `toolName === 'tool_call'` wraps bridged calls. */
+  serviceToolNames?: string[]
   tasks?: TurnWorkTask[]
   toolName: string
 }
@@ -85,6 +95,7 @@ interface RowWorkSpan extends TurnWorkSpan {
   /** Index of the first readable thought or drawn call; -1 when the span holds none. */
   at: number
   calls: number
+  serviceToolNames?: string[]
   thought: boolean
   userDevice: boolean
   startedAt?: number
@@ -104,6 +115,8 @@ export interface TurnWorkRun {
   mixed: boolean
   /** Per message id: the indexes of the notes that fold with the run. */
   notes: Readonly<Record<string, readonly number[]>>
+  /** Distinct external/Hermes service tool names invoked during this run, in order. */
+  serviceToolNames?: readonly string[]
   spans: Readonly<Record<string, TurnWorkSpan>>
   userDevice: boolean
   durationS?: number
@@ -222,6 +235,18 @@ function turnWorkRuns(rows: readonly TurnWorkRow[], turnDurationS?: number): Tur
       open.run.mixed ||= span.thought
       open.run.spans[row.id] = { from: open.run.spans[row.id]?.from ?? span.from, to: span.to }
       open.run.userDevice ||= span.userDevice
+
+      if (span.serviceToolNames?.length) {
+        const merged = [...(open.run.serviceToolNames ?? [])]
+
+        for (const name of span.serviceToolNames) {
+          if (!merged.includes(name)) {
+            merged.push(name)
+          }
+        }
+
+        open.run.serviceToolNames = merged
+      }
     })
   })
 
@@ -229,7 +254,9 @@ function turnWorkRuns(rows: readonly TurnWorkRow[], turnDurationS?: number): Tur
 
   return runs.map(({ completedAt, run, startedAt }) => {
     const own = startedAt !== undefined && completedAt !== undefined ? Math.round(completedAt - startedAt) : 0
-    const durationS = lines === 1 ? turnDurationS : own > 0 ? own : undefined
+    // A run longer than its turn mixes two clocks (a gateway whose clock differs), so it names no length.
+    const fits = own > 0 && own <= (turnDurationS ?? own) + 1
+    const durationS = lines === 1 ? turnDurationS : fits ? own : undefined
 
     return { ...run, ...(durationS !== undefined ? { durationS } : {}) }
   })
@@ -370,7 +397,8 @@ function connectionNames(args: unknown): string[] {
     }
 
     const record = parseMaybeObject(entry)
-    const name = typeof record.name === 'string' ? record.name : typeof record.connector === 'string' ? record.connector : ''
+    const name =
+      typeof record.name === 'string' ? record.name : typeof record.connector === 'string' ? record.connector : ''
 
     return name.trim() ? [name.trim().toLowerCase()] : []
   })
@@ -458,10 +486,19 @@ function turnWorkAction(rowId: string, index: number, part: WorkPart): TurnWorkA
   }
 
   const connection = connectionAction(part)
+  const effectiveNames = resolveEffectiveToolNames(toolName, part.args)
+  const serviceToolNames = effectiveNames.filter(name => Boolean(toolServiceSubject(name, undefined)))
   const label = connection
     ? ''
     : summarizeToolRun(
-        [{ args: part.args, ...(part.isError !== undefined ? { isError: part.isError } : {}), result: part.result, toolName }],
+        [
+          {
+            args: part.args,
+            ...(part.isError !== undefined ? { isError: part.isError } : {}),
+            result: part.result,
+            toolName
+          }
+        ],
         false
       )
 
@@ -471,6 +508,7 @@ function turnWorkAction(rowId: string, index: number, part: WorkPart): TurnWorkA
     hasDetail,
     id,
     label: label || toolName,
+    ...(serviceToolNames.length > 0 ? { serviceToolNames } : {}),
     toolName
   }
 }
@@ -493,7 +531,14 @@ const readLength = (text: string) =>
 
 /** A message's parts, cut at its prose and at the cards the fold keeps. */
 function workSpans(parts: readonly WorkPart[]): RowWorkSpan[] {
-  const spanFrom = (from: number): RowWorkSpan => ({ at: -1, calls: 0, from, thought: false, to: ALL_PARTS, userDevice: false })
+  const spanFrom = (from: number): RowWorkSpan => ({
+    at: -1,
+    calls: 0,
+    from,
+    thought: false,
+    to: ALL_PARTS,
+    userDevice: false
+  })
   const spans = [spanFrom(0)]
 
   parts.forEach((part, index) => {
@@ -537,6 +582,14 @@ function workSpans(parts: readonly WorkPart[]): RowWorkSpan[] {
     if (call) {
       span.calls += 1
       span.userDevice ||= ranOnUserDevice(part)
+
+      if (part.toolName) {
+        for (const effective of resolveEffectiveToolNames(part.toolName, part.args)) {
+          if (toolServiceSubject(effective, undefined)) {
+            ;(span.serviceToolNames ??= []).push(effective)
+          }
+        }
+      }
     } else {
       span.thought = true
     }
@@ -648,7 +701,7 @@ type FoldParts = Pick<TurnWorkFold, 'cutoffs' | 'lateAfter'>
 
 interface FoldState extends FoldParts {
   folded: boolean
-  /** Per message id: the indexes of the in-between notes a line holds. */
+  /** Per message id: the indexes of the in-between notes a line holds, open or closed. */
   notes?: Readonly<Record<string, readonly number[]>>
   /** Per message id: parts in view although they are work, of a run the reader opened or one of thoughts alone. */
   shown?: Readonly<Record<string, readonly TurnWorkSpan[]>>
@@ -672,7 +725,9 @@ function cutoffFor(fold: FoldState | null, messageId: string): number {
 export function workFolded(fold: FoldParts, messageId: string, index: number): boolean {
   const answerAt = fold.lateAfter[messageId]
 
-  return index <= (fold.cutoffs[messageId] ?? -1) || (answerAt !== undefined && Number.isFinite(index) && index > answerAt)
+  return (
+    index <= (fold.cutoffs[messageId] ?? -1) || (answerAt !== undefined && Number.isFinite(index) && index > answerAt)
+  )
 }
 
 const partShown = (fold: FoldState, messageId: string, index: number) =>
@@ -753,7 +808,10 @@ const SettledTasks = memo(function SettledTasks({ tasks }: { tasks: readonly Tur
       const child = live.find(
         row =>
           row.id === `delegate-tool:${task.id}` ||
-          (task.delegationId && row.delegationId === task.delegationId && row.taskIndex === index && row.goal === task.goal)
+          (task.delegationId &&
+            row.delegationId === task.delegationId &&
+            row.taskIndex === index &&
+            row.goal === task.goal)
       )
 
       if (!child) {
@@ -774,12 +832,89 @@ const SettledTasks = memo(function SettledTasks({ tasks }: { tasks: readonly Tur
   return <WorkTaskList tasks={rows} />
 })
 
+function TurnActionLogo({
+  action,
+  serviceToolNames
+}: {
+  action?: TurnWorkAction
+  serviceToolNames?: readonly string[]
+}) {
+  const mcpServerLogos = useTranscriptMcpServerLogos()
+  const names = action ? (action.serviceToolNames?.length ? action.serviceToolNames : [action.toolName]) : serviceToolNames
+
+  if (!names?.length) {
+    return null
+  }
+
+  if (action && names.length === 1) {
+    const subject = toolServiceSubject(names[0]!, undefined, mcpServerLogos)
+
+    return subject ? <ToolServiceLogo fallback={null} size="0.875rem" subject={subject} /> : null
+  }
+
+  const subjects: Array<{ key: string; subject: NonNullable<ReturnType<typeof toolServiceSubject>> }> = []
+  const seen = new Set<string>()
+
+  for (const name of names) {
+    const subject = toolServiceSubject(name, undefined, mcpServerLogos)
+    const dedupeKey = externalServiceIdentity(name)?.key ?? subject?.name.toLowerCase()
+
+    if (subject && (action || !subject.hermes) && dedupeKey && !seen.has(dedupeKey)) {
+      seen.add(dedupeKey)
+      subjects.push({ key: dedupeKey, subject })
+
+      if (subjects.length >= 3) {
+        break
+      }
+    }
+  }
+
+  if (subjects.length === 0) {
+    return null
+  }
+
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1" data-slot="turn-run-service-logos">
+      {subjects.map(({ key, subject }) => (
+        <ToolServiceLogo fallback={null} key={key} size="0.875rem" subject={subject} />
+      ))}
+    </span>
+  )
+}
+
+function resolveSummaryHeading(options: {
+  action?: TurnWorkAction
+  copy: WorkCopy
+  durationS?: number
+  serviceToolNames?: readonly string[]
+  worked: string
+  workedFor: (formatted: string) => string
+}): { duration?: number; label: string } {
+  const { action, copy, durationS, serviceToolNames, worked, workedFor } = options
+
+  if (action) {
+    return { duration: action.durationS, label: actionLabel(action, copy) }
+  }
+
+  const integrationHeadline = serviceToolNames?.length ? formatIntegrationRunHeadline(serviceToolNames) : null
+
+  if (integrationHeadline) {
+    return { duration: durationS, label: integrationHeadline }
+  }
+
+  return {
+    duration: undefined,
+    label: durationS === undefined ? worked : workedFor(formatWorkDuration(durationS))
+  }
+}
+
 /** The line one run of a finished turn's work folds into. */
 export const TurnWorkSummary = memo(function TurnWorkSummary({
   action,
   durationS,
   onToggle,
   open,
+  serviceToolNames,
   userDevice
 }: {
   /** The one call this run did, when it did exactly one, with no note or thought around it. */
@@ -787,6 +922,7 @@ export const TurnWorkSummary = memo(function TurnWorkSummary({
   durationS?: number
   onToggle?: () => void
   open: boolean
+  serviceToolNames?: readonly string[]
   userDevice: boolean
 }): ReactNode {
   const { t } = useI18n()
@@ -819,13 +955,20 @@ export const TurnWorkSummary = memo(function TurnWorkSummary({
     )
   }
 
-  const label = action ? actionLabel(action, copy) : durationS === undefined ? t.assistant.thread.worked : t.assistant.thread.workedFor(formatWorkDuration(durationS))
-  const actionDuration = action?.durationS
+  const { duration: actionDuration, label } = resolveSummaryHeading({
+    action,
+    copy,
+    durationS,
+    serviceToolNames,
+    worked: t.assistant.thread.worked,
+    workedFor: t.assistant.thread.workedFor
+  })
   const details = !action || action.hasDetail
 
   return (
     <div className="min-w-0" data-conversation-scaffold="" data-slot="aui_turn-work-summary">
       <ScaffoldRow onToggle={details ? onToggle : undefined} open={open}>
+        <TurnActionLogo action={action} serviceToolNames={serviceToolNames} />
         <span className={SCAFFOLD_LABEL_CLASS}>{label}</span>
         {actionDuration !== undefined && (
           <span className={SCAFFOLD_META_CLASS}> · {formatDurationSeconds(actionDuration)}</span>

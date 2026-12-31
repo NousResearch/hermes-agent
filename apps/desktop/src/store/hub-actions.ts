@@ -297,7 +297,7 @@ export class HubInstallBlockedError extends Error {
  *  offers "View scan"; anything else keeps the generic summary + raw tail. */
 export function notifyHubActionFailed(err: unknown, fallbackTitle: string, skillName?: string): void {
   if (!(err instanceof HubInstallBlockedError)) {
-    notifyError(err, fallbackTitle)
+    notifyError(err, fallbackTitle, { durationMs: 0 })
 
     return
   }

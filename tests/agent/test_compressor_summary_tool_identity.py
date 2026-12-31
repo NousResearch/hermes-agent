@@ -11,12 +11,12 @@ from unittest.mock import patch
 
 import pytest
 
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 
 
 @pytest.fixture()
 def compressor():
-    with patch("agent.context_compressor.get_model_context_length", return_value=100000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=100000):
         return ContextCompressor(model="test/model", threshold_percent=0.85, protect_first_n=2,
                                  protect_last_n=2, quiet_mode=True)
 

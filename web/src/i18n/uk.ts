@@ -217,7 +217,6 @@ export const uk: Translations = {
 
   models: {
     modelsUsed: "Використано моделей",
-    estimatedCost: "Орієнт. вартість",
     tokens: "токени",
     sessions: "сесії",
     avgPerSession: "сер./сесію",

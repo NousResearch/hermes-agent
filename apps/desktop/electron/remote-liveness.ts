@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+
 import { isMissingHealthEndpointError } from './backend-health'
 
 export const REMOTE_LIVENESS_TIMEOUT_MS = 10_000
@@ -428,6 +430,18 @@ export interface PooledRemoteEntry<TConnection extends RemoteConnectionDescripto
   sharedProbeKey?: null | string
 }
 
+/** Called only by the URL/cloud registry producer, never by an independent SSH dial. */
+export function registrySharedProbeKey(source: {
+  id: string
+  authMode?: unknown
+  token?: unknown
+  headers?: unknown
+}): string {
+  return createHash('sha256')
+    .update(JSON.stringify([source.id, source.authMode, source.token, source.headers]))
+    .digest('hex')
+}
+
 function pooledRemoteFailureKey(poolKey: string, entry: PooledRemoteEntry, share = true): string {
   const baseUrl = String(entry.remoteBaseUrl).replace(/\/+$/, '')
   const explicit = share && entry.sharedProbeKey
@@ -437,6 +451,8 @@ function pooledRemoteFailureKey(poolKey: string, entry: PooledRemoteEntry, share
 
 export interface RevalidatePooledRemoteBackendsOptions<TConnection extends RemoteConnectionDescriptor> {
   entries: Iterable<[string, PooledRemoteEntry<TConnection>]>
+  /** Compare the captured entry with the live pool immediately before using a probe result. */
+  isCurrentEntry?: (poolKey: string, entry: PooledRemoteEntry<TConnection>) => boolean
   /** Explicit auth-failure recovery: drop matching remote pooled descriptors without trusting public /api/status. */
   force?: boolean
   log: (message: string) => void
@@ -461,6 +477,7 @@ export interface RevalidatePooledRemoteBackendsOptions<TConnection extends Remot
 export async function revalidatePooledRemoteBackends<TConnection extends RemoteConnectionDescriptor>({
   entries,
   force = false,
+  isCurrentEntry = () => true,
   log,
   matchKey,
   probe,
@@ -475,29 +492,51 @@ export async function revalidatePooledRemoteBackends<TConnection extends RemoteC
   // Forced recovery is always per matching descriptor; never let a healthy
   // public status response or a grouped sibling override that selection.
   if (force) {
-    await Promise.all(remotes.map(async ([poolKey, entry]) => {
-      log(`Forced revalidation for pooled remote backend "${poolKey}"; dropping cached descriptor.`)
-      tracker.recordSuccess(pooledRemoteFailureKey(poolKey, entry))
-      tracker.recordSuccess(pooledRemoteFailureKey(poolKey, entry, false))
-      await stopBackend(poolKey)
-      dropped.push(poolKey)
-    }))
+    await Promise.all(
+      remotes.map(async ([poolKey, entry]) => {
+        if (!isCurrentEntry(poolKey, entry)) {
+          return
+        }
+        log(`Forced revalidation for pooled remote backend "${poolKey}"; dropping cached descriptor.`)
+        tracker.recordSuccess(pooledRemoteFailureKey(poolKey, entry))
+        tracker.recordSuccess(pooledRemoteFailureKey(poolKey, entry, false))
+        await stopBackend(poolKey)
+        dropped.push(poolKey)
+      })
+    )
 
     return { dropped }
   }
 
-  const failed = async (failureKey: string, poolKeys: string[]) => {
+  const failed = async (failureKey: string, members: typeof remotes) => {
+    const currentMembers = members.filter(([poolKey, entry]) => isCurrentEntry(poolKey, entry))
+
+    if (!currentMembers.length) {
+      return
+    }
+
     const failure = tracker.recordFailure(failureKey)
-    const representative = poolKeys[0]
+    const representative = currentMembers[0][0]
 
     if (!failure.shouldReset) {
-      log(`Pooled remote backend for profile "${representative}" failed liveness probe (${failure.failures}/${REMOTE_LIVENESS_FAILURE_LIMIT}); keeping descriptor for retry.`)
+      log(
+        `Pooled remote backend for profile "${representative}" failed liveness probe (${failure.failures}/${REMOTE_LIVENESS_FAILURE_LIMIT}); keeping descriptor for retry.`
+      )
       return
     }
 
     log(`Pooled remote backend for profile "${representative}" failed liveness probe; dropping stale descriptor.`)
-    await Promise.all(poolKeys.map(poolKey => stopBackend(poolKey)))
-    dropped.push(...poolKeys)
+    const stopped = await Promise.all(
+      currentMembers.map(async ([poolKey, entry]) => {
+        // The stop callback deletes synchronously before its first await.
+        if (!isCurrentEntry(poolKey, entry)) {
+          return false
+        }
+        await stopBackend(poolKey)
+        return true
+      })
+    )
+    dropped.push(...currentMembers.filter((_, index) => stopped[index]).map(([poolKey]) => poolKey))
   }
 
   const groups = new Map<string, typeof remotes>()
@@ -521,18 +560,22 @@ export async function revalidatePooledRemoteBackends<TConnection extends RemoteC
 
             const connection = await entry.connectionPromise
 
+            if (!isCurrentEntry(poolKey, entry)) {
+              return null
+            }
+
             if (entry.sharedProbeKey) {
               tracker.recordSuccess(pooledRemoteFailureKey(poolKey, entry, false))
             }
 
-            return { poolKey, connection }
+            return { poolKey, entry, connection }
           } catch {
-            await failed(pooledRemoteFailureKey(poolKey, entry, false), [poolKey])
+            await failed(pooledRemoteFailureKey(poolKey, entry, false), [[poolKey, entry]])
             return null
           }
         })
       )
-      const available = resolved.filter(member => member !== null)
+      const available = resolved.filter(member => member !== null).filter(member => isCurrentEntry(member.poolKey, member.entry))
       const representative = available[0]
 
       if (!representative) {
@@ -541,9 +584,14 @@ export async function revalidatePooledRemoteBackends<TConnection extends RemoteC
 
       try {
         await probe(representative.connection, '/api/status', { timeoutMs: REMOTE_LIVENESS_TIMEOUT_MS })
-        tracker.recordSuccess(failureKey)
+        if (available.some(member => isCurrentEntry(member.poolKey, member.entry))) {
+          tracker.recordSuccess(failureKey)
+        }
       } catch {
-        await failed(failureKey, available.map(member => member.poolKey))
+        await failed(
+          failureKey,
+          available.map(member => [member.poolKey, member.entry])
+        )
       }
     })
   )
@@ -553,6 +601,7 @@ export async function revalidatePooledRemoteBackends<TConnection extends RemoteC
 
 export interface RevalidateSuspectPooledRemoteBackendsOptions<TConnection extends RemoteConnectionDescriptor> {
   entries: Iterable<[string, PooledRemoteEntry<TConnection>]>
+  isCurrentEntry?: (poolKey: string, entry: PooledRemoteEntry<TConnection>) => boolean
   log: (message: string) => void
   probe: (connection: TConnection, path: string, options: { timeoutMs: number }) => Promise<unknown>
   /** Re-dial a retired pool key so the tunnel is rebuilt eagerly, not on the next click. */
@@ -583,6 +632,7 @@ export interface RevalidateSuspectPooledRemoteBackendsOptions<TConnection extend
  */
 export async function revalidateSuspectPooledRemoteBackends<TConnection extends RemoteConnectionDescriptor>({
   entries,
+  isCurrentEntry = () => true,
   log,
   probe,
   rebuild,
@@ -603,7 +653,16 @@ export async function revalidateSuspectPooledRemoteBackends<TConnection extends 
         }
 
         const connection = await entry.connectionPromise
+        if (!isCurrentEntry(poolKey, entry)) {
+          return
+        }
+
         await probe(connection, '/api/status', { timeoutMs: REMOTE_LIVENESS_TIMEOUT_MS })
+
+        if (!isCurrentEntry(poolKey, entry)) {
+          return
+        }
+
         tracker.recordSuccess(failureKey)
         tracker.recordSuccess(pooledRemoteFailureKey(poolKey, entry, false))
 
@@ -612,6 +671,10 @@ export async function revalidateSuspectPooledRemoteBackends<TConnection extends 
         log(
           `Pooled remote backend "${poolKey}" failed its post-resume probe (${probeError instanceof Error ? probeError.message : String(probeError)}); rebuilding tunnel.`
         )
+      }
+
+      if (!isCurrentEntry(poolKey, entry)) {
+        return
       }
 
       try {
@@ -645,6 +708,69 @@ export async function revalidateSuspectPooledRemoteBackends<TConnection extends 
   )
 
   return { rebuilt, retired }
+}
+
+/**
+ * Post-resume verification of cached SSH mux transports (#178393). Evicts half-open masters while keeping healthy ones.
+ * An eviction holds the scope's bootstrap drain: releasing the dead transport sends waiting requests straight to a
+ * redial, which would otherwise pick up the connection still being closed and fail with "SSH connection is closed".
+ */
+export async function evictDeadSshConnectionsAfterResume<
+  TState extends { ownershipId?: null | string; ssh?: { isAlive: (opts?: { verifyMux?: boolean }) => Promise<boolean> } },
+  TPrimary extends RemoteConnectionDescriptor & { remoteIdentity?: null | string; remoteKind?: null | string }
+>({
+  bootstraps, connections, currentConnection, currentPrimaryPromise, discard, log, resetPrimary
+}: {
+  bootstraps: { cancelAndWait: (scope: string, work: () => Promise<void>) => Promise<void>; pending: { has: (scope: string) => boolean } }
+  connections: Iterable<[string, TState]>
+  currentConnection: (scope: string) => TState | undefined
+  currentPrimaryPromise: () => null | Promise<TPrimary>
+  discard: (scope: string, state: TState) => Promise<void>
+  log: (message: string) => void
+  resetPrimary: () => void
+}): Promise<{ evicted: string[]; resetPrimary: boolean }> {
+  const evicted: string[] = []
+  const evictedOwnershipIds = new Set<string>()
+  const primaryPromise = currentPrimaryPromise()
+
+  await Promise.all(
+    [...connections].filter(([scope, state]) => Boolean(state?.ssh) && !bootstraps.pending.has(scope)).map(async ([scope, state]) => {
+      if (
+        (await state.ssh!.isAlive({ verifyMux: true }).catch(() => false)) ||
+        currentConnection(scope) !== state ||
+        bootstraps.pending.has(scope)
+      ) {
+        return
+      }
+      log(`[ssh] cached control master for "${scope || 'primary'}" failed post-resume verification; evicting stale transport.`)
+      try {
+        await bootstraps.cancelAndWait(scope, () => discard(scope, state))
+      } catch (error) {
+        log(`[ssh] could not discard stale transport for "${scope || 'primary'}" after resume (${error instanceof Error ? error.message : String(error)}).`)
+        return
+      }
+      evicted.push(scope)
+      if (state.ownershipId) {
+        evictedOwnershipIds.add(state.ownershipId)
+      }
+    })
+  )
+
+  let didResetPrimary = false
+  if (evictedOwnershipIds.size > 0 && primaryPromise && currentPrimaryPromise() === primaryPromise) {
+    const primary = await primaryPromise.catch(() => null)
+    if (
+      primary?.mode === 'remote' && primary.remoteKind === 'ssh' &&
+      primary.remoteIdentity && evictedOwnershipIds.has(primary.remoteIdentity) &&
+      currentPrimaryPromise() === primaryPromise
+    ) {
+      log('Primary SSH transport failed post-resume verification; resetting cached remote connection.')
+      resetPrimary()
+      didResetPrimary = true
+    }
+  }
+
+  return { evicted, resetPrimary: didResetPrimary }
 }
 
 // macOS fires 'resume' and 'unlock-screen' near-simultaneously on wake, and a

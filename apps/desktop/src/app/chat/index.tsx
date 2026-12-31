@@ -44,6 +44,7 @@ import { $sessionStates, sessionTileDelegate } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
 import { $transcriptTailBySessionId, transcriptTailState } from '@/store/transcript-tail'
 import { isAuxiliaryWindow } from '@/store/windows'
+import type { SessionInfo } from '@/types/hermes'
 
 import { ChatDiscovery } from '../discovery/chat-discovery'
 import { useIntroUnlessHeld } from '../discovery/held-exchange'
@@ -68,6 +69,7 @@ import {
   useComposerSurfaceId
 } from './composer/scope'
 import { useSwitchSendTarget } from './composer/send-target-hint'
+import { composerSurfaceAttributes } from './composer/surface-attributes'
 import { useChatConnectionStatus } from './connection-status'
 import { whenWritable, writableActions } from './free-tier-composer'
 import { useFreeTierChatSurface } from './free-tier-surface'
@@ -104,7 +106,7 @@ interface ChatViewProps extends Omit<React.ComponentProps<'div'>, 'onSubmit'> {
   modelMenuContent?: React.ReactNode
   reasoningMenuContent?: React.ReactNode
   requestModelOptionsForOwner?: <T>(method: string, params?: Record<string, unknown>) => Promise<T>
-  onToggleSelectedPin: () => void
+  onToggleSelectedPin: (session?: SessionInfo) => void
   onDeleteSelectedSession: () => void
   onCancel: (intent?: 'advance') => Promise<void> | void
   onChangeCwd?: (cwd: string, sessionId?: string) => Promise<void>
@@ -349,7 +351,7 @@ export function ChatRuntimeBoundary({
     runtimeId,
     storedSessionId: storedId
   })
-  const runtimeMessageRepository = useRuntimeMessageRepository(paintedMessages)
+  const runtimeMessageRepository = useRuntimeMessageRepository(paintedMessages, history.liveScopeKey)
   // Subscribed (not read imperatively) so the "Show earlier" affordance
   // appears/retires as tail hydrations and backfill pages record their state.
   const transcriptTailStates = useStore($transcriptTailBySessionId)
@@ -529,6 +531,12 @@ function holdComposer(loading: boolean, awaitingBinding: boolean, unusable: bool
 function sessionHasHistory(sessions: ReturnType<typeof $sessions.get>, id: null | string) {
   return Boolean(id && sessions.some(row => sessionMatchesStoredId(row, id) && sessionShouldHaveTranscript(row)))
 }
+
+/** How the pane reads at rest and under the pointer. A window with no pane group is never "hovered". */
+const surfaceAttention = (groupId: null | string, focused: boolean, hovered: boolean) => ({
+  'data-chat-hovered': groupId && hovered ? '' : undefined,
+  'data-chat-unfocused': focused || hovered ? undefined : ''
+})
 
 const ChatViewContent = memo(function ChatViewContent({
   className,
@@ -747,9 +755,8 @@ const ChatViewContent = memo(function ChatViewContent({
       )}
       data-chat-landing={landing.centered}
       data-chat-surface=""
-      data-chat-unfocused={surfaceFocused || surfaceHovered ? undefined : ''}
-      data-composer-surface-id={composerSurfaceId}
-      data-composer-target={composerScope.target}
+      {...surfaceAttention(groupId, surfaceFocused, surfaceHovered)}
+      {...composerSurfaceAttributes(composerScope.target, composerSurfaceId, queueSessionKey)}
       data-guide-arrived={isPrimary && guideStarted ? '' : undefined}
       data-session-anchor={sessionAnchor}
       data-setup-chat={setupChat ? '' : undefined}

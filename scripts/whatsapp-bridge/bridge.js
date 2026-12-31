@@ -1145,6 +1145,9 @@ app.post('/send-media', async (req, res) => {
       case 'video':
         msgPayload = mediaPayloadForFile({ buffer, filePath, mediaType: type, caption, fileName });
         break;
+      case 'sticker':
+        msgPayload = { sticker: buffer, mimetype: MIME_MAP[ext] || 'image/webp' };
+        break;
       case 'audio': {
         // WhatsApp only renders a native voice bubble (ptt) when the file is ogg/opus.
         // Anything else — mp3, wav, m4a (Edge TTS / NeuTTS) and Ogg/Vorbis or Ogg/FLAC

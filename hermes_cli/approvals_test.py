@@ -8,8 +8,9 @@ order the runtime guard (``check_all_command_guards``) applies them:
 that bind-mounts host paths is not isolated), 2. hardline blocklist (never
 bypassable, fires before yolo/off), 3. sudo-stdin guard (unconditional), 4. user ``approvals.deny``
 rules (fire before yolo/off), 5. yolo / ``approvals.mode: off`` bypass (which refuses a command
-the hardline scan could not read to the end: only a human may approve that), 6. permanent
-``command_allowlist`` (not for such a command), 7. dangerous-pattern detection (would prompt).
+the hardline scan could not read to the end: only a human may approve that; a command that erases,
+formats or overwrites a disk still asks), 6. permanent ``command_allowlist`` (not for either),
+7. dangerous-pattern detection (would prompt).
 """
 
 from __future__ import annotations
@@ -134,9 +135,15 @@ def evaluate_command(command: str, env_type: str = "local") -> dict:
             detail="the hardline scan could not read the whole command, so only a human may approve "
                    "it; --yolo / approvals.mode: off (like cron/-q/unattended contexts) refuse it",
         )
-    if (approval._YOLO_MODE_FROZEN
-            or approval.is_current_session_yolo_enabled()
-            or approval_context._get_approval_mode() == "off"):
+    wiped = approval.disk_wipe(command)
+    if wiped:
+        return result(
+            "ask-approval", rule=": ".join(wiped),
+            detail="erases a disk: the runtime asks a person every time, also under --yolo / approvals.mode: off "
+                   "(no saved approval or command_allowlist entry covers it), and refuses it where nobody can "
+                   "answer (cron, -q, unattended platforms)",
+        )
+    if bypass:
         return result(
             "allow",
             detail="approval bypass active (--yolo or approvals.mode: off); "

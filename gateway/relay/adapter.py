@@ -1761,7 +1761,7 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
             return shown
         return SendResult(
             success=False, message_id=shown.message_id, error=f"attachment not delivered: {result.reason}",
-            raw_response={"failure_notice_sent": bool(shown.success), "fallback": shown.raw_response},
+            raw_response={"failure_notice_sent": bool(shown.success), "fallback": shown.raw_response, "caption_sent": bool((shown.raw_response or {}).get("caption_sent"))},
         )
 
     # ── Phase 3 interactive: prompt + react ──────────────────────────────

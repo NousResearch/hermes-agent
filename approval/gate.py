@@ -51,7 +51,7 @@ from approval.floors import (
     _command_matches_permanent_allowlist, _hardline_block_result, _has_allowlist_shell_operator,
     _matching_permanent_allowlist_entry, _match_user_deny_rule, _sudo_stdin_block_result, _user_deny_block_result,
 )
-from approval.gateway_wait import _await_gateway_decision
+from approval.gateway_wait import _await_gateway_decision, live_entries
 from approval.gate_cards import _kept_jobs, _kind_field
 from approval.policy_breaker import policy_denial
 from approval.provenance import allowlisted_result, nearest_saved_rule, preapproved_result, prompt_reason
@@ -183,11 +183,12 @@ def resolve_gateway_approval(session_key: str, choice: str,
     # gates read ``entry.result`` directly, so an alias of "once" must already be "once" here.
     choice = canonical_approval_choice(choice)
     with _lock:  # the card checked is the card settled: one critical section
-        queue = _gateway_queues.get(session_key)
+        queue = _gateway_queues.get(session_key, [])
+        live = live_entries(queue)
         entry = _entry_for_request(session_key, request_id) if request_id else None
-        if not queue or (request_id and entry is None):
+        if not live or (request_id and entry not in live):
             return 0
-        targets = [entry] if entry else list(queue) if resolve_all else queue[:1]
+        targets = [entry] if entry else live if resolve_all else live[:1]
         if include is not None and choice != "deny" and (resolve_all or any(
                 not 1 <= i <= len(targets[0].data.get("jobs") or ()) for i in include)):
             raise ValueError(f"a job selection names jobs of the one card answered, not {sorted(include)}")
@@ -229,7 +230,7 @@ def _entry_for_request(session_key: str, request_id: Optional[str]):
 def has_pending_request(session_key: str, request_id: Optional[str]) -> bool:
     """True while the request with this id is still waiting for an answer in *session_key*."""
     with _lock:
-        return _entry_for_request(session_key, request_id) is not None
+        return _entry_for_request(session_key, request_id) in live_entries(_gateway_queues.get(session_key, []))
 
 
 def restrict_gateway_approval_card_to_deny(session_key: str, request_id: Optional[str], restricted: bool = True) -> None:
@@ -315,13 +316,14 @@ def withdraw_gateway_approval(session_key: str, request_id: str, cause: str) -> 
 def list_gateway_approvals(session_key: str) -> list[dict]:
     """Return replay-safe snapshots of unresolved approvals for one session."""
     with _lock:
-        return [dict(entry.data) for entry in _gateway_queues.get(session_key, [])]
+        return [dict(entry.data) for entry in live_entries(_gateway_queues.get(session_key, []))]
 
 
 def list_gateway_approval_authority(session_key: str) -> list[dict]:
     """Per unresolved approval: its ``request_id`` and who may answer it (requester, approvers)."""
     with _lock:
-        return [{"request_id": e.data.get("request_id"), **e.authority} for e in _gateway_queues.get(session_key, [])]
+        return [{"request_id": e.data.get("request_id"), **e.authority}
+                for e in live_entries(_gateway_queues.get(session_key, []))]
 
 
 def register_gateway_settle(session_key: str, request_id: str, settle) -> bool:
@@ -347,14 +349,13 @@ def observe_gateway_settle(session_key: str, request_id: str, observer) -> bool:
 
 def ack_gateway_approval(session_key: str, request_id: str) -> bool:
     """A client's receipt of one approval request: True while that request is still pending."""
-    with _lock:
-        return _entry_for_request(session_key, request_id) is not None
+    return has_pending_request(session_key, request_id)
 
 
 def has_blocking_approval(session_key: str) -> bool:
     """Check if a session has one or more blocking gateway approvals waiting."""
     with _lock:
-        return bool(_gateway_queues.get(session_key))
+        return bool(live_entries(_gateway_queues.get(session_key, [])))
 
 
 def pending_gateway_approval_count() -> int:
@@ -368,13 +369,7 @@ def pending_gateway_approval_count() -> int:
 def get_pending_gateway_approval(session_key: str) -> dict | None:
     """Copy of the oldest unresolved gateway approval, for reconnecting clients
     to restore a prompt. Read-only snapshot — the queue stays authoritative."""
-    if not session_key:
-        return None
-    with _lock:
-        queue = _gateway_queues.get(session_key)
-        if not queue:
-            return None
-        return dict(queue[0].data)
+    return next(iter(list_gateway_approvals(session_key)), None)
 
 
 def approve_session(session_key: str, pattern_key: str):
@@ -1147,7 +1142,7 @@ def _unattended_deny(command: str, ctx: _Unattended) -> dict | None:
         return None
     description = "; ".join(writes)
     return block(f"Command writes to a remote repository ({description})", noun="remote repository writes",
-                 advice="Do not retry it by another route; leave the merge or push for the user and report "
+                 advice="Do not retry it by another route; leave it for the user and report "
                         "that it is waiting for them.")
 
 
@@ -1456,6 +1451,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
             command=command, description=description, pattern_key=pattern_key, pattern_keys=pattern_keys,
             session_key=session_key, allow_session=not one_shot, allow_permanent=allow_permanent,
             surface=approval_context.gateway_approval_surface() if (is_gateway or is_ask) else "cli",
+            is_command=spec.noun == "command",
         )
         choice, denied = _transport_choice(attempt, pattern_key=pattern_key, description=description)
         if denied is not None:
@@ -1471,7 +1467,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     if is_gateway or is_ask:
         # Redacted copies for user-visible rendering only (the gateway paints them into Discord/Slack); the raw
         # command still executes after approval and persistence keys off pattern_key.
-        display_command = redact_approval_display(command)
+        display_command = redact_approval_display(command, is_command=spec.noun == "command")
         display_description = redact_approval_display(description)
         notify_cb = _gateway_notify_cb(session_key)
         if notify_cb is not None:
@@ -1538,7 +1534,8 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     approval_context._fire_approval_hook("pre_approval_request", **hook_kwargs)
     choice = prompt_dangerous_approval(prompt_command, prompt_description, allow_permanent=allow_permanent,
                                        allow_session=not one_shot, smart_denied=smart_denied, kind=kind, jobs=jobs,
-                                       approval_callback=approval_callback, why=why_text, pattern_key=pattern_key)
+                                       approval_callback=approval_callback, why=why_text, pattern_key=pattern_key,
+                                       is_command=spec.noun == "command")
     approval_context._fire_approval_hook("post_approval_response", **hook_kwargs, choice=choice)
     if choice == "timeout":
         return deny(spec.cli_timeout, "timeout")
@@ -1744,7 +1741,7 @@ def check_dangerous_command(command: str, env_type: str,
 
 
 def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", approval_callback=None,
-                          effect=None) -> dict:
+                          effect=None, changed_call: str = "") -> dict:
     """Escalate an arbitrary tool call to the human-approval gate.
 
     Entry point for a plugin ``pre_tool_call`` hook returning ``{"action": "approve", ...}``:
@@ -1759,10 +1756,17 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
     its arguments: the card shows it, and its fingerprint joins the rule key, so a session or
     always grant covers only the same operation, recipients and account; one with no recipients read or no
     account known is one call at a time (``Effect.reusable``), and one whose account changed grants nothing.
+
+    ``changed_call`` lists the arguments a hook changed, already redacted, with the values that will run:
+    ``reason`` may describe the old ones, so the prompt shows these instead of a label. Both texts say so at
+    their start: a surface may show only one of them, or cut either short.
     """
     description = reason or f"Plugin requires approval for {tool_name}"
     if not rule_key:
         rule_key = f"{tool_name}:{hashlib.sha256(description.encode('utf-8')).hexdigest()[:12]}"
+    if changed_call:
+        description = f"Asked about arguments a plugin has changed: {description}"
+        changed_call = f"Changed by a plugin; these values will run:\n{changed_call}"
     grant_key = f"{rule_key}#{effect.fingerprint()}" if effect is not None else rule_key
     subject = f"Tool '{tool_name}' requires approval ({description})"
     # A plugin escalates when a person has to decide, so the unattended block offers neither another
@@ -1777,7 +1781,8 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
         # Namespaced so plugin-rule approvals share the allowlist machinery without ever colliding with a real
         # command pattern key; the display target is a synthetic label for the display/allowlist layer.
         pattern_key=f"plugin_rule:{grant_key}", description=description,
-        display_target=f"<{tool_name}> (plugin approval rule)", approval_callback=approval_callback, subject=subject,
+        display_target=changed_call or f"<{tool_name}> (plugin approval rule)", approval_callback=approval_callback,
+        subject=subject,
         single_query_deny_message=plugin_deny(_SINGLE_QUERY_CTX.clause),
         cron_deny_message=plugin_deny(_CRON_CTX.clause),
         unattended_deny_message=plugin_deny(_unattended_clause()),
@@ -1958,10 +1963,10 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
     # on every execute_code call. Ask-mode still takes this path even with INTERACTIVE set (how gateway/smart tests
     # and messaging ask-mode drive whole-script approval); when that leaks into a CLI with no notify callback, the
     # engine falls through to the CLI Dangerous Command panel instead of a silent pending_approval.
-    # A gateway-run local CLI/TUI/Desktop session's own turns keep that interactive-CLI rule: the script's terminal()
-    # calls reach the session's own prompt per call, so no whole-script prompt. Injected and automation turns keep the
-    # gate (cron/-q resolved above; messaging/API unchanged).
-    if (not is_gateway and not is_ask) or _is_local_viewer_turn():
+    # A gateway-run local CLI/TUI/Desktop session's own turns keep that interactive-CLI rule (the script's terminal()
+    # calls reach the session's own prompt per call, so no whole-script prompt) unless approvals.ask_in_local_turns
+    # names the tool. Injected and automation turns keep the gate (cron/-q resolved above; messaging/API unchanged).
+    if (not is_gateway and not is_ask) or (_is_local_viewer_turn() and not approval_context.asks_in_local_turns(tool)):
         return _approved()
 
     session_key = get_current_session_key()

@@ -474,6 +474,10 @@ ensure_uv() {
         else
             _digest="$(shasum -a 256 "$_tmp/uv.tar.gz" | cut -d' ' -f1)"
         fi
+        # GNU coreutils prefixes the output line with a backslash when it had to
+        # escape the file name (a backslash or newline in the path), so `cut`
+        # yields the marker glued to the digest; `shasum` never escapes.
+        _digest="${_digest#\\}"
         if [ "$_digest" != "$UV_PIN_SHA256" ]; then
             rm -rf "$_tmp"
             fail "uv download digest mismatch from $_fetched_from (expected $UV_PIN_SHA256, got $_digest)" download_digest_mismatch
@@ -481,7 +485,8 @@ ensure_uv() {
         # Release tarballs record the builder's uid (1001); as root, tar would
         # restore it and hand the uv that root runs to that local account. -o,
         # not --no-same-owner: busybox tar without long options takes only -o.
-        if ! tar -o -xzf "$_tmp/uv.tar.gz" -C "$_tmp"; then
+        # Run inside the folder: tar reads a backslash in a path argument as an escape.
+        if ! (cd "$_tmp" && tar -o -xzf uv.tar.gz); then
             rm -rf "$_tmp"
             fail "failed to extract pinned uv archive" uv_unusable
         fi

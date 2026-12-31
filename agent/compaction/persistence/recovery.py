@@ -6,7 +6,7 @@ import contextlib
 import logging
 import os
 import time
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Optional, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
     from agent.compaction.persistence.locks import _CompressionLease
@@ -28,6 +28,13 @@ logger = logging.getLogger("agent.compaction.conversation_compression")
 # Polls of a parent whose lease is still held (an older writer mid-publication) before giving up: ~1s.
 _LEASED_PARENT_POLLS = 20
 _LEASED_PARENT_POLL_SECONDS = 0.05
+
+
+@runtime_checkable
+class _SessionStateBinder(Protocol):
+    """An engine that rebinds to a session without the ``on_session_start`` hook (``bind_session_state``)."""
+
+    def bind_session_state(self, session_db: Any = None, session_id: str = "", *, persistence: Any = None) -> None: ...
 
 
 def _facade():
@@ -155,22 +162,23 @@ def _adopt_live_compression_child(
     agent._last_flushed_db_idx = len(recovered)
     agent._flushed_db_message_session_id = child_session_id
     agent._flushed_db_message_ids = {id(message) for message in recovered if isinstance(message, dict)}
-    on_session_start = getattr(agent.context_compressor, "on_session_start", None)
+    from agent.context_engine import ContextEngine
+    engine = agent.context_compressor
+    # An engine may opt out of the session hook by setting it to None; it is then only rebound.
+    on_session_start = engine.on_session_start if isinstance(engine, ContextEngine) else None
     if callable(on_session_start):
         with _facade()._swallow('context engine compression-child adoption failed: %s'):
             on_session_start(
                 child_session_id, boundary_reason="compression", old_session_id=parent_session_id,
                 session_db=context_engine_session_db(agent, session_db),
-                platform=getattr(agent, "platform", None) or "cli",
-                conversation_id=getattr(agent, "_gateway_session_key", None),
+                platform=agent.platform or "cli", conversation_id=agent._gateway_session_key,
                 **context_engine_persistence(on_session_start, store),
             )
-    else:
-        bind_state = getattr(agent.context_compressor, "bind_session_state", None)
-        if callable(bind_state):
-            with _facade()._swallow('context engine compression-child bind failed: %s'):
-                bind_state(session_db=context_engine_session_db(agent, session_db), session_id=child_session_id,
-                           **context_engine_persistence(bind_state, store))
+    elif isinstance(engine, _SessionStateBinder):
+        with _facade()._swallow('context engine compression-child bind failed: %s'):
+            engine.bind_session_state(session_db=context_engine_session_db(agent, session_db),
+                                      session_id=child_session_id,
+                                      **context_engine_persistence(engine.bind_session_state, store))
     with _facade()._swallow('memory manager compression-child adoption failed: %s'):
         if agent._memory_manager:
             agent._memory_manager.on_session_switch(

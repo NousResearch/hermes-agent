@@ -417,7 +417,7 @@ async def test_matrix_cross_room_resume_stays_on_matrix_sessions(live):
     result = await runner._handle_resume_command(_event("/resume --cross-room Private notes", caller_b))
 
     runner.session_store.switch_session.assert_not_called()
-    assert "different user or chat" in result
+    assert "No session found" in result
 
 
 @pytest.mark.asyncio

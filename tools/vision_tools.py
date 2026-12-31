@@ -18,7 +18,10 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, NamedTuple, Optional
 from urllib.parse import urlparse
 import httpx
+from agent.gemini_model_family import gemini_uses_thinking_level
 from agent.image_replay import retain_tool_image
+from agent.subagent_lifecycle import get_active_subagent_parent
+from agent.vision_message_prep import _provider_model_key
 from hermes_dir_acl import make_user_dir
 
 # ``agent.auxiliary_client`` costs ~50 ms cold; only the handlers need it. Both names stay
@@ -528,13 +531,22 @@ def _resize_image_for_vision(image_path: Path, mime_type: Optional[str] = None,
 # tool-result envelope (the agent loop unwraps it into an OpenAI-style content list on the
 # `tool` role); no aux LLM, no information loss. Providers whose tool results accept image
 # content: Anthropic Messages (and aggregators proxying Claude — assume support), OpenAI
-# Chat/Responses. Gemini is gated on model: only 3.x supports multimodal functionResponse.
+# Chat/Responses. Gemini is gated on model: only 3 and later take images in a functionResponse.
 _TOOL_RESULT_MEDIA_PROVIDERS = frozenset({
     "openrouter", "nous", "vertex", "bedrock", "anthropic-vertex", "google-vertex",
     "anthropic", "claude", "anthropic-direct",
     "openai", "openai-chat", "openai-codex", "azure-openai",
 })
-_GEMINI_PROVIDERS = frozenset({"google", "gemini", "google-gemini", "google-vertex-gemini"})
+_GEMINI_PROVIDERS = frozenset({"google", "gemini", "google-gemini", "google-vertex-gemini", "google-ai-ultra"})
+
+
+def _gemini_drops_tool_media(provider: str, model: str) -> bool:
+    """Hard veto: Google's own API refuses images in a tool result before Gemini 3, so the adapter leaves
+    them out without an error. The catalog calls those models vision-capable (user images do work), and
+    that must not send a picture the model never gets (#179047)."""
+    p, m = (provider if isinstance(provider, str) else ""), (model if isinstance(model, str) else "")
+    # The same split the adapter makes: Gemini 3+, the unversioned newer ids and the ``-latest`` aliases.
+    return p.strip().lower() in _GEMINI_PROVIDERS and not gemini_uses_thinking_level(m)
 
 
 def _profile_rejects_tool_media(provider: str, model: str = "") -> bool:
@@ -562,8 +574,7 @@ def _supports_media_in_tool_results(provider: str, model: str) -> bool:
     if p in _TOOL_RESULT_MEDIA_PROVIDERS:
         return True
     if p in _GEMINI_PROVIDERS:
-        m = model.strip().lower() if isinstance(model, str) else ""
-        return any(tag in m for tag in ("gemini-3", "gemini-pro-3", "gemini-flash-3"))
+        return not _gemini_drops_tool_media(p, model)
     try:
         from providers import get_provider_profile
         profile = get_provider_profile(p)
@@ -574,10 +585,10 @@ def _supports_media_in_tool_results(provider: str, model: str) -> bool:
 
 def _accepts_tool_result_images(provider: str, model: str, cfg: Optional[dict[str, Any]]) -> bool:
     """One gate for both native lanes — the ``vision_analyze`` fast path and the ``computer_use`` capture route
-    (#115248): the profile's ``supports_vision_tool_messages=False`` veto first, then either the provider's tool
+    (#115248): the profile's ``supports_vision_tool_messages=False`` and Gemini 2.x vetoes first, then either the provider's tool
     results are known to carry media or the per-model capability lookup (config override → catalog incl. the
     profile's ``model_capabilities`` → local probes) attests the model as vision-capable."""
-    if _profile_rejects_tool_media(provider, model):
+    if _profile_rejects_tool_media(provider, model) or _gemini_drops_tool_media(provider, model):
         return False
     if _supports_media_in_tool_results(provider, model):
         return True
@@ -604,6 +615,20 @@ def _should_use_native_vision_fast_path() -> bool:
     except Exception as exc:
         logger.debug("Native vision fast-path check failed: %s", exc)
         return False
+
+
+def _tool_images_refused() -> bool:
+    """The agent running this call already saw its model refuse images in tool results. Message prep would strip
+    the pixels and leave "image loaded" text, so the call takes the text path up front. Keyed on the agent's
+    current route (a fallback changes it mid-turn). Only for a running call: tool availability and
+    descriptions are shared between chats and must not depend on one chat's refusal."""
+    agent = get_active_subagent_parent()
+    rejected = getattr(agent, "_no_list_tool_content_models", None)
+    return bool(rejected) and _provider_model_key(agent) in rejected
+
+
+def _native_vision_for_this_call() -> bool:
+    return not _tool_images_refused() and _should_use_native_vision_fast_path()
 
 
 def _build_native_vision_tool_result(
@@ -903,7 +928,9 @@ async def _run_analysis(
         if is_interrupted():
             return tool_error("Interrupted", success=False)
         logger.info("Analyzing %s: %s", kind, source[:60])
-        logger.info("User prompt: %s", user_prompt[:100])
+        # INFO+ lines reach `hermes debug share` uploads: the prompt text stays at DEBUG.
+        logger.info("User prompt: %d characters", len(user_prompt))
+        logger.debug("User prompt text: %s", user_prompt[:100])
         analysis, scale_note = await stage(user_prompt, debug_call_data, temp_paths)
         analysis_length = len(analysis) if analysis else 0
         logger.info("%s analysis completed (%s characters)", kind.capitalize(), analysis_length)
@@ -1070,7 +1097,7 @@ async def _handle_vision_analyze(args: dict[str, Any], **kw: Any) -> str:
     task_id = kw.get("task_id")
     # No concurrency gate around the whole analysis — the CPU burst is bounded inside the
     # encode/resize step, so multi-image fan-out keeps full request concurrency.
-    if _should_use_native_vision_fast_path():
+    if _native_vision_for_this_call():
         logger.info("vision_analyze: native fast path")
         return await _vision_analyze_native(image_url, question, task_id=task_id, region=region)
 

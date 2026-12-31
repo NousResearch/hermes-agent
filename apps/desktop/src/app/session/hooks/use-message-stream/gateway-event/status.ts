@@ -2,7 +2,7 @@ import { type GatewayEvent, registryBackendScopeKey } from '@hermes/shared'
 
 import { isSessionNotOwnedError } from '@/app/session/hooks/use-prompt-actions/utils'
 import { runtimeTranslations, translateNow } from '@/i18n'
-import { type ChatMessage, textPart } from '@/lib/chat-messages'
+import { type ChatMessage, type GatewayEventPayload, textPart } from '@/lib/chat-messages'
 import { coerceGatewayText } from '@/lib/chat-runtime'
 import { type ErrorSurface, parseErrorSurface } from '@/lib/error-surface'
 import { errorCardText } from '@/lib/error-surface-copy'
@@ -74,7 +74,8 @@ function toastGatewayError(
   surface: ErrorSurface | null,
   toastMessage: string,
   onScreen: boolean,
-  diskFullToastId: string
+  diskFullToastId: string,
+  owner: NoticeOwner['agent']
 ): void {
   if (onScreen && surface) {
     return
@@ -87,10 +88,13 @@ function toastGatewayError(
   }
 
   notify({
+    // A new chat runs into the same provider, sign-in, credit or connection problem.
+    askHermes: surface && surface.layer !== 'runtime' ? false : undefined,
     detail: surface ? errorMessage : undefined,
     id: `gateway-error:${errorMessage}`,
     kind: 'error',
     message: toastMessage,
+    owner,
     title: translateNow('assistant.thread.errorToastTitle')
   })
 }
@@ -221,6 +225,25 @@ function appendStatusNotice(ctx: GatewayEventContext, sessionId: string): void {
   }
 }
 
+/** The toast kind for a closing compaction edge: a failure is an error, a skip (another holder was compacting) is
+ *  information, and a commit (or an older backend that sends no outcome) is a success. */
+export function compressToastKind(outcome: GatewayEventPayload['outcome']): 'error' | 'info' | 'success' {
+  if (outcome === 'failed') {
+    return 'error'
+  }
+
+  return outcome === 'skipped' || outcome === 'deferred' ? 'info' : 'success'
+}
+
+/** The deferred /compress toast. It reuses the id the compress handler notified under, so it replaces the pending
+ *  toast in place instead of stacking a second one. A late failed /compress closes with the same `compacted`
+ *  edge; its `outcome` says so, and the toast keeps the error styling until dismissed. */
+function notifyDeferredCompress(sessionId: string, outcome: GatewayEventPayload['outcome'], message: string): void {
+  const kind = compressToastKind(outcome)
+
+  notify({ ...(kind === 'error' ? {} : { durationMs: 5_000 }), id: `session-compress:${sessionId}`, kind, message })
+}
+
 export function handleStatusEvent(ctx: GatewayEventContext): boolean {
   const { deps, event, payload, sessionId, isActiveEvent, occurredAt } = ctx
 
@@ -259,14 +282,7 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
         coerceGatewayText(payload?.text).trim() || translateNow('notifications.compressDeferredDone')
 
       if (deferredCompress) {
-        // Reuse the id the compress handler notified under, so this replaces
-        // the pending toast in place instead of stacking a second one.
-        notify({
-          durationMs: 5_000,
-          id: `session-compress:${sessionId}`,
-          kind: 'success',
-          message: completionText
-        })
+        notifyDeferredCompress(sessionId, payload?.outcome, completionText)
       }
 
       const announceDeferredCompress = () => {
@@ -479,7 +495,7 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
     if (looksLikeProviderSetup) {
       requestDesktopOnboarding(errorMessage)
     } else {
-      toastGatewayError(errorMessage, surface, toastMessage, isActiveEvent, toastId)
+      toastGatewayError(errorMessage, surface, toastMessage, isActiveEvent, toastId, noticeOwner(ctx).agent)
     }
 
     if (sessionId) {

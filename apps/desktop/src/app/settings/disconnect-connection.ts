@@ -11,7 +11,7 @@ export interface DisconnectConnectionOptions {
   onRegistry?: (registry: DesktopConnectionsRegistry) => void
 }
 
-function clearRemovedDraftBinding(connectionId: string): void {
+export function clearRemovedDraftBinding(connectionId: string): void {
   const route = $newChatRoute.get()
   const source = $newChatConnectionId.get()
 

@@ -13,6 +13,8 @@ unclosed brackets, Python None) don't kill the session.
 
 import json
 
+import pytest
+
 from agent.chat_completion_helpers import _StreamingCall
 
 
@@ -30,6 +32,23 @@ def test_streamed_misnested_arguments_are_repaired_not_flagged_truncated():
     assert json.loads(calls[0].function.arguments) == {
         "edits": [{"path": "a.py", "mode": "w"}, {"path": "b.py", "mode": "w"}],
     }
+
+
+@pytest.mark.parametrize("cut", [
+    '{"path": "a.py", "content": "line one\\n"',  # after a closed string
+    '{"path": "a.py", "edits": [{"old": "a", "new": "b"}',  # after a nested value: ends in "}"
+])
+def test_cut_arguments_are_closed_up_only_for_a_tool_that_changes_nothing(cut):
+    def assembled(name, arguments=cut):
+        acc = _accumulated(arguments)
+        acc[0]["function"]["name"] = name
+        return _StreamingCall._assemble_tool_calls(acc, "tool_calls")[0][0].function.arguments
+
+    # Undecodable, so validation refuses to run it. The last two read, but also install tools / promote tasks.
+    for name in ("write_file", "skill_view", "kanban_list"):
+        assert assembled(name) == cut
+        assert json.loads(assembled(name, '{"path": "a.py",}')) == {"path": "a.py"}  # closed by the model: repaired
+    assert json.loads(assembled("read_file"))["path"] == "a.py"
 
 
 def test_streamed_mid_string_cut_stays_unrepairable():

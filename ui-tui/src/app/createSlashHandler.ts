@@ -231,10 +231,21 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
     }
 
     countTyped()
-    gw.request<SlashExecResponse>('slash.exec', { command: cmd.slice(1), session_id: sid })
+    // /loop keeps its files for every run, so they go with the command: no `send` follows to carry them.
+    const loopFiles = gw?.isCanonical && parsed.name === 'loop' ? (submission?.attachments ?? []) : []
+
+    gw.request<SlashExecResponse>('slash.exec', {
+      command: cmd.slice(1),
+      session_id: sid,
+      ...(loopFiles.length ? { attachments: loopFiles } : {})
+    })
       .then(r => {
         if (stale()) {
           return
+        }
+
+        if (loopFiles.length && !r?.attachments_used) {
+          sys('/loop: the attached images were not used')
         }
 
         if (parseCommandDispatch(r)) {

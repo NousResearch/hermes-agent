@@ -139,6 +139,15 @@ function requesterHost(details: PreviewUblockRequestDetails, type: string): stri
   return normalizeHost(origin) ?? normalizeHost(details.referrer)
 }
 
+// As Chrome does it, a condition that names no resource types never matches a page load.
+function typeMatches({ excludedResourceTypes, resourceTypes }: DnrCondition, type: string): boolean {
+  if (resourceTypes) {
+    return resourceTypes.includes(type) && !excludedResourceTypes?.includes(type)
+  }
+
+  return excludedResourceTypes ? !excludedResourceTypes.includes(type) : type !== 'main_frame'
+}
+
 function ruleMatches(rule: CompiledRule, details: PreviewUblockRequestDetails): boolean {
   const condition = rule.condition
   const requestHost = normalizeHost(details.url)
@@ -157,14 +166,7 @@ function ruleMatches(rule: CompiledRule, details: PreviewUblockRequestDetails): 
   if (domainMatches(initiatorHost, condition.excludedInitiatorDomains)) {
     return false
   }
-  if (condition.resourceTypes && !condition.resourceTypes.includes(type)) {
-    return false
-  }
-  // Chrome's rule: a condition that names no resource types never matches a page load.
-  if (type === 'main_frame' && !condition.resourceTypes && !condition.excludedResourceTypes) {
-    return false
-  }
-  if (condition.excludedResourceTypes?.includes(type)) {
+  if (!typeMatches(condition, type)) {
     return false
   }
   if (condition.requestMethods && !condition.requestMethods.includes((details.method ?? 'GET').toLowerCase())) {

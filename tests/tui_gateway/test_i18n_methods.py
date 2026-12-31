@@ -60,6 +60,53 @@ def test_languages_and_catalog_serve_pack_layers_per_surface(tmp_path, monkeypat
     assert _call(server, "i18n.catalog", {"lang": "pl", "surface": "web"})["error"]["code"] in (4000, 4002)
 
 
+def test_languages_picks_up_overlay_changes_without_restarting(tmp_path, monkeypatch, clean_layers):
+    from tui_gateway import server
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(server, "_hermes_home", tmp_path)
+
+    def surfaces():
+        rows = _call(server, "i18n.languages", {})["result"]["languages"]
+        return {row["id"]: row["surfaces"] for row in rows}
+
+    initial = surfaces()
+    assert "desktop" not in initial["pt"] and "eo" not in initial
+    locales = tmp_path / "locales"
+    locales.mkdir(exist_ok=True)
+    pt = locales / "pt.desktop.yaml"
+    eo = locales / "eo.desktop.yaml"
+    pt.write_text("title: Preferências\n", encoding="utf-8")
+    eo.write_text("title: Agordoj\n", encoding="utf-8")
+    added = surfaces()
+    assert "desktop" in added["pt"] and added["eo"] == ["desktop"]
+
+    pt.write_text("# no messages\n", encoding="utf-8")
+    eo.unlink()
+    assert surfaces() == initial
+
+
+def test_catalog_refreshes_overlays_before_language_list(tmp_path, monkeypatch, clean_layers):
+    """Desktop requests the catalog and the language list in parallel. Either may arrive first."""
+    from tui_gateway import server
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(server, "_hermes_home", tmp_path)
+
+    def catalog():
+        return _call(server, "i18n.catalog", {"lang": "eo", "surface": "desktop"})["result"]
+
+    assert catalog()["lang"] == "en"
+    overlay = tmp_path / "locales" / "eo.desktop.yaml"
+    overlay.parent.mkdir(exist_ok=True)
+    overlay.write_text("title: Unu\n", encoding="utf-8")
+    assert catalog() == {"lang": "eo", "surface": "desktop", "messages": {"title": "Unu"}}
+    overlay.write_text("title: Du\n", encoding="utf-8")
+    assert catalog()["messages"] == {"title": "Du"}
+    overlay.unlink()
+    assert catalog()["lang"] == "en"
+
+
 def test_catalog_answers_for_the_requested_profile_home(tmp_path, monkeypatch, clean_layers):
     """Two on-disk homes; only the named profile overlays de. The method must read that home's overlay
     and leave the launch home's (empty) view intact."""

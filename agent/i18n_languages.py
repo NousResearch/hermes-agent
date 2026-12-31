@@ -67,6 +67,7 @@ def language_options() -> list[LanguageOption]:
     from agent import i18n, i18n_layers
     from hermes_constants import get_hermes_home
 
+    i18n.refresh_language_overlays()
     home = get_hermes_home()
     overlay_langs = i18n_layers.overlay_languages(home)
     surfaces = i18n.language_surfaces(str(home))

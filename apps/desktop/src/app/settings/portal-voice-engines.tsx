@@ -253,8 +253,7 @@ function EngineRow({ authFor, changed, children, engine, mode, picked, suggested
   const held = engine?.credentials
   const setUp = Boolean(engine?.available || held?.apiKey || held?.subscription || held?.nous)
   const authKey = LIVE_ENGINE_SIGN_IN[mode]?.authKey
-  const auth = authKey && authFor(authKey)
-  const pinned = Boolean(auth) && auth !== 'auto'
+  const pinned = authKey !== undefined && liveAuthMode(authFor(authKey)) !== 'auto'
   const [open, setOpen] = useRowOpen(picked, setUp, changed || pinned)
   const state = engine?.available ? kinds.ready : held && !setUp ? t.messaging.setUp : null
 

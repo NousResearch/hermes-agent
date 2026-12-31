@@ -1518,6 +1518,7 @@
     "composer.voiceAccessSubscriptionOnly",
     "composer.voiceAccessThen",
     "composer.voiceAccessUse",
+    "composer.voiceAccessVoiceChatGptOnly",
     "composer.voiceAccessVoiceIgnored",
     "composer.voiceControls",
     "composer.voiceConversationEnded",

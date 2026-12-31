@@ -5,6 +5,7 @@ import { StatusLabel } from '@/app/redesign/status-label'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { type Translations, useI18n } from '@/i18n'
+import { normalize } from '@/lib/text'
 import {
   engineKeyRoute,
   fetchVoiceLiveStatus,
@@ -47,9 +48,13 @@ interface HeldCredentials {
   subscription: boolean
 }
 
-/** A stored `voice.<engine>.auth`; anything unknown reads as Auto, as the backend does. */
-export const liveAuthMode = (raw: unknown): LiveAuthMode =>
-  (LIVE_AUTH_MODES as readonly unknown[]).includes(raw) ? (raw as LiveAuthMode) : 'auto'
+/** A stored `voice.<engine>.auth`, read as `speech/voice/live_auth.py` `auth_preference` reads it: case,
+ *  spaces around it and `-` for `_` do not matter, and anything unknown is Auto. */
+export const liveAuthMode = (raw: unknown): LiveAuthMode => {
+  const mode = normalize(raw).replaceAll('-', '_')
+
+  return LIVE_AUTH_MODES.find(known => known === mode) ?? 'auto'
+}
 
 /** Which credential the next call on an engine uses, from what the profile holds and the
  *  preference being edited (the saved status lags the draft by the autosave). Mirrors

@@ -13,6 +13,7 @@ import {
   $unlistedSessionOwnerRows,
   sessionPinId
 } from '@/store/session'
+import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { sessionRowForOwner } from '@/store/session-row-owner'
 import { $botChatScopes, knownOwnerForSession, type SessionTileWorkspaceScope } from '@/store/session-states'
 import { isAuxiliaryWindow } from '@/store/windows'
@@ -170,6 +171,7 @@ export function ChatHeader({
           align="start"
           onDelete={selectedSessionId ? onDeleteSelectedSession : undefined}
           onPin={selectedSessionId ? toggleSelectedPin : undefined}
+          ownerRoute={sessionOwnerRouteFromRow(activeStoredSession)}
           pinned={selectedIsPinned}
           profile={activeStoredSession?.profile}
           sessionId={selectedSessionId || activeSessionId || ''}

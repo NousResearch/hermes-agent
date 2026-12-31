@@ -22,6 +22,7 @@ import { desktopClientIdentity, desktopClientIdentitySync } from '@/lib/client-i
 import { errorKind, gatewayCloseLine } from '@/lib/identity-trace'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { adoptSnapshotWait } from '@/store/provider-wait'
 import { deviceDeclaration, registerDeviceDeclarer } from '@/store/user-device'
 
 import {
@@ -358,6 +359,13 @@ export class HermesGateway extends JsonRpcGatewayClient {
         this.replayProfiles.delete(epoch)
       }
     }
+  }
+
+  /** An agent on this machine has a new name: no chat is asked for under the old one again. */
+  forgetProfile(profile: string): void {
+    this.localOwners.delete(profile)
+    this.sessionProfiles.forEach(profiles => profiles.delete(profile))
+    this.replayProfiles.forEach((owner, epoch) => owner.profile === profile && this.replayProfiles.delete(epoch))
   }
 
   override on<K extends GatewayEventName>(type: K, handler: (event: GatewayEvent<K>) => void): () => void {
@@ -1335,6 +1343,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
       replay_epoch?: string
       info?: { profile_name?: string }
       prompts?: Array<Record<string, unknown>>
+      wait_notice?: unknown
     },
     profile?: unknown
   ): void {
@@ -1364,6 +1373,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
       }
 
       this.deliverPendingStop(sid, profile, settled)
+      adoptSnapshotWait(sid, settled.wait_notice)
     }
 
     for (const prompt of settled.prompts ?? []) {

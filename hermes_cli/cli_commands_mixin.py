@@ -41,7 +41,7 @@ from hermes_cli.browser_connect import (
     DEFAULT_BROWSER_CDP_URL, discover_local_cdp_url, find_free_debug_port, is_browser_debug_ready,
     launch_chrome_debug, local_port_in_use, manual_chrome_debug_command)
 from hermes_cli.cli_browser_gateway import _normalize_cdp_url
-from hermes_cli.cli_loops_mixin import AutomaticPrompt
+from hermes_cli.cli_loops_mixin import AutomaticPrompt, queue_slash_turn
 from hermes_cli.cli_commands_handoff import CLIHandoffMixin, _db_unavailable_line
 
 
@@ -1146,7 +1146,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         if ack:
             __import__("cli")._cli_visible_print("\n" + ack)
         if hasattr(self, "_pending_input"):
-            self._pending_input.put(AutomaticPrompt(msg))
+            queue_slash_turn(self, AutomaticPrompt(msg))
         else:  # pragma: no cover - defensive (no live input loop)
             print(f"  {_t('shared.needs_active_session', command=command)}")
 
@@ -1518,7 +1518,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
     def _kick_goal(self, prompt: str) -> bool:
         """Queue the next turn without mutating cached conversation history."""
         try:
-            self._pending_input.put(AutomaticPrompt(prompt))
+            queue_slash_turn(self, AutomaticPrompt(prompt))
             return True
         except Exception:
             return False

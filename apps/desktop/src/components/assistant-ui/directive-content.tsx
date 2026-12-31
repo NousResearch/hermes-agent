@@ -15,7 +15,7 @@ import { downscaleDataUrlForPreview, FALLBACK_PLACEHOLDER } from '@/lib/image-re
 import { deferNetworkPreview, gatewayMediaDataUrl, isBlockedRemoteFileMediaPath, isRemoteGateway, mediaKind, mediaName } from '@/lib/media'
 
 import { DirectiveChip, hermesDirectiveFormatter, SessionRefChip, SlashChip } from './directive-text'
-import { unwrapReferenceValue } from './reference-kinds'
+import { referenceFileName, unwrapReferenceValue } from './reference-kinds'
 
 /*
  * The sent-message renderer for directive text. It lives apart from the
@@ -126,7 +126,8 @@ export function splitDirectiveContent(text: string): { media: ReactNode; segment
 
 /**
  * Renders text containing Hermes directives (`@file:...`, `@image:...`) as
- * inline chips. Embedded MEDIA images render below as a thumbnail row.
+ * inline chips; file and folder chips show the name, with the full path on hover
+ * and as the click target. Embedded MEDIA images render below as a thumbnail row.
  */
 export function DirectiveContent({ text }: { text: string }) {
   const { media, segments } = useMemo(() => splitDirectiveContent(text ?? ''), [text])
@@ -146,9 +147,14 @@ export function DirectiveBody({ children, segments }: { children?: ReactNode; se
         ) : segment.type === 'skill' ? (
           <SlashChip key={`m-${index}-${segment.id}`} kind="skill" label={segment.label} value={segment.id} />
         ) : segment.type === 'file' ? (
-          <FileRefChip id={segment.id} key={`m-${index}-${segment.id}`} label={segment.label} />
+          <FileRefChip id={segment.id} key={`m-${index}-${segment.id}`} label={referenceFileName(segment.id)} />
         ) : (
-          <DirectiveChip id={segment.id} key={`m-${index}-${segment.id}`} label={segment.label} type={segment.type} />
+          <DirectiveChip
+            id={segment.id}
+            key={`m-${index}-${segment.id}`}
+            label={segment.type === 'folder' ? referenceFileName(segment.id) : segment.label}
+            type={segment.type}
+          />
         )
       )}
       {children}

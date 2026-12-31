@@ -3,7 +3,7 @@ import { type ResolvedOwner, setSttLease } from '@/hermes'
 // The desktop's voice-input sessions — push-to-talk dictation and the voice
 // conversation loop — are the user telling us STT is about to be needed (or no
 // longer is). The backend turns that into engine lifecycle: acquiring a lease
-// pre-loads the local faster-whisper model (first-use download + load) so the
+// prepares the local speech model (first-use download, and a Whisper size's load) so the
 // transcription request starts hot instead of paying the cold cost inside its
 // timeout (issue #105955); releasing drops the refcount but keeps the shared
 // model resident for the gateway/CLI surfaces.

@@ -49,7 +49,7 @@ import { StatusLabel } from '../redesign/status-label'
 import { CRON_ROUTE, PROFILES_ROUTE, SETTINGS_ROUTE } from '../routes'
 import { useMarkedRoutines } from '../routines/routine-dismissal'
 import { routineIssue } from '../routines/routine-model'
-import { selectRoutine } from '../routines/routines-store'
+import { refOf, selectRoutine } from '../routines/routines-store'
 import { getNested, toolsetDisplayLabel } from '../settings/helpers'
 import { settingsScopeLabel } from '../settings/profile-scope'
 
@@ -129,7 +129,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
     onOpenMessaging: () => navigate(agentPageHref(owner, { kind: 'legacy', section: 'messaging' })),
     onOpenRoutine: job => {
       onClose()
-      selectRoutine({ id: job.id, profile: job.profile ?? owner.profile })
+      selectRoutine(refOf({ connection_id: owner.connectionId, id: job.id, profile: job.profile ?? owner.profile }))
       void navigate(CRON_ROUTE)
     },
     copy

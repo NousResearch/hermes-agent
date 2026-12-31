@@ -12,7 +12,9 @@ import type { MachineProfile } from '../electron/machine-profile'
 import type { HermesNotification } from '../electron/notification-types'
 import type { KeepAwakeMode } from '../electron/power-save'
 import type { PresenceSnapshot } from '../electron/presence'
-import type { PreviewSignInCredentials, PreviewSignInEvent } from '../electron/preview-guest-sign-in'
+import type { PreviewLeaveEvent, PreviewNavigationNotice } from '../electron/preview-guest-leave-question'
+import type { PreviewPermissionEvent } from '../electron/preview-guest-permissions'
+import type { PreviewSignInAnswer, PreviewSignInEvent } from '../electron/preview-guest-sign-in'
 import type { QuickEntryWindowCaptureResult, QuickEntryWindowList } from '../electron/quick-entry-window-picker'
 import type { UpdateHoldWire } from '../electron/update-hold-types'
 import type { UpdateRunReport } from '../electron/updater/update-metrics'
@@ -313,8 +315,10 @@ declare global {
         // secondary gateways scoped to it. Optional: older Electron mains
         // don't emit it.
         onChanged?: (
-          callback: (payload: { connectionId: string; reason: 'removed' | 'saved' | 'updated' }) => void
+          callback: (payload: { connectionId: string; reason: 'removed' | 'saved' | 'signed-in' | 'updated' }) => void
         ) => () => void
+        // After 'signed-in': this window dials that machine on the confirmed login from now on.
+        adoptSignIn?: (id: string) => Promise<void>
       }
       sshConfigHosts: () => Promise<DesktopSshHostsResult>
       sshResolveHost: (host: string) => Promise<DesktopSshResolveResult>
@@ -574,18 +578,32 @@ declare global {
       setPreviewShortcutActive?: (active: boolean) => void
       /** Tell main a preview guest is off screen, so focused-guest gestures skip it. */
       setPreviewGuestHidden?: (webContentsId: number, hidden: boolean) => void
+      /** The machine of the agent this guest's tab belongs to; undefined while that is not known. */
+      setPreviewGuestMachine?: (webContentsId: number, machine: string | undefined, tabId: string) => void
       /** Wake only this window's preview guest while an automation script is pending. */
       beginPreviewGuestActivity?: (webContentsId: number) => Promise<number>
       endPreviewGuestActivity?: (token: number) => Promise<void>
       executePreviewGuestScript?: (token: number, code: string) => Promise<unknown>
       /** A page in this window's in-app Browser asks for an HTTP password (or stopped asking). */
       onPreviewSignIn?: (callback: (event: PreviewSignInEvent) => void) => () => void
-      /** Null credentials cancel. The password goes to the site's server and nowhere else. */
+      /** Null is the user's Cancel, `unseen` a hidden tab's own answer. The password goes to the site's server and nowhere else. */
       answerPreviewSignIn?: (
         webContentsId: number,
         id: number,
-        credentials: null | PreviewSignInCredentials
+        reply: PreviewSignInAnswer
       ) => Promise<void>
+      /** A page in this window's in-app Browser has unsaved changes and stayed where it was. */
+      onPreviewLeave?: (callback: (event: PreviewLeaveEvent) => void) => () => void
+      /** This window is about to send a page somewhere; naming a question the user answered lets it go. */
+      announcePreviewNavigation?: (webContentsId: number, notice: PreviewNavigationNotice) => void
+      /** Leave, on a Back or Forward. False when that page is no longer in the tab's history. */
+      repeatPreviewStep?: (webContentsId: number, question: number) => Promise<boolean>
+      /** A page in this window's in-app Browser asks for the camera or microphone, was given it, or is done. */
+      onPreviewPermission?: (callback: (event: PreviewPermissionEvent) => void) => () => void
+      /** The user's own answer; null when the prompt could not be shown. */
+      answerPreviewPermission?: (webContentsId: number, id: number, allow: boolean | null) => Promise<void>
+      /** Take camera and microphone back from this guest's page, which reloads. */
+      stopPreviewCapture?: (webContentsId: number) => Promise<void>
       /** "Open anyway": trust the certificate this guest's page just failed on, until the app quits. */
       acceptPreviewCertificate?: (webContentsId: number) => Promise<boolean>
       /** Run the page reader in one embedded frame of this window's preview guest. */
@@ -917,7 +935,10 @@ declare global {
       // Soft gateway-mode apply: primary backend was torn down without a window
       // reload. Wipe session lists (skeletons) and re-dial.
       // `detail.profile`: only that profile's route moved (a plugin's setProfileBackend).
-      onConnectionApplied?: (callback: (detail?: { profile?: string }) => void) => () => void
+      // `detail.renamed`: another window renamed this agent; nothing else moved.
+      onConnectionApplied?: (
+        callback: (detail?: { profile?: string; renamed?: { connectionId: string; from: string; to: string } }) => void
+      ) => () => void
       onPowerResume?: (callback: () => void) => () => void
       getOnBattery?: () => Promise<boolean>
       onBatteryChanged?: (callback: (onBattery: boolean) => void) => () => void
@@ -1353,7 +1374,7 @@ export interface HermesConnection {
   nativeChrome?: { start: number; top: number; end: number }
   nativeOverlayWidth: number
   // 'profile': the profile's own saved override, which wins over the window's saved connection.
-  source?: 'env' | 'local' | 'profile' | 'settings'
+  source?: 'env' | 'local' | 'profile' | 'registry' | 'settings'
   token: string
   wsUrl: string
   logs: string[]

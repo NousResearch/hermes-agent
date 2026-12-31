@@ -39,7 +39,7 @@ from hermes_cli.web_routers._common import (
     is_transient_store_error,
 )
 from persistence.conversation.messages import TranscriptCursor, TranscriptRead, TranscriptView
-from persistence.conversation.sessions import SessionCountQuery, SessionOrder, SessionQuery, SessionWindow
+from persistence.conversation.sessions import SessionCountQuery, SessionOrder, SessionQuery, SessionWindow, continues_by_compression
 from persistence.core.errors import AuthorityRefusal, CorruptStoreError, PersistenceError, SearchIndexCorrupt, StoreReplaced
 from session_rules.activity import session_is_active
 from persistence.core.health import StorageState
@@ -478,16 +478,6 @@ def get_sessions(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-def _is_compression_edge(child, parent) -> bool:
-    parent_ended_at = parent.ended_at
-    started_at = child.started_at
-    return (
-        parent.end_reason == "compression"
-        and parent_ended_at is not None
-        and started_at is not None
-        and started_at >= parent_ended_at)
-
-
 @search_router.get("/api/sessions/search")
 async def search_sessions(
     q: str = "", limit: int = 20, profile: Optional[str] = None, source: str | None = None,
@@ -532,7 +522,7 @@ async def search_sessions(
                     s = get_session(cur)
                     parent = s.parent_session_id if s is not None else None
                     parent_session = get_session(parent) if parent else None
-                    if not parent_session or not _is_compression_edge(s, parent_session):
+                    if not parent_session or not continues_by_compression(s, parent_session):
                         root = cur
                         break
                     cur = parent
@@ -555,18 +545,24 @@ async def search_sessions(
                         tip_cache[session_id] = session_id
                 return tip_cache[session_id]
 
-            # One keyspace for id-hits and content-hits, keyed by lineage root;
-            # first hit wins, and ID matches run first.
+            # One keyspace for id-hits and content-hits, keyed by the tip that is shown: segments that reach
+            # another tip stay listed. First hit wins, and ID matches run first.
             seen: dict = {}
 
             def add_lineage_result(raw_sid: str, payload: dict) -> None:
                 if not raw_sid:
                     return
-                root = compression_root(raw_sid)
-                if root in seen or len(seen) >= safe_limit:
-                    return
-                payload = dict(payload)
                 sid = lineage_tip(raw_sid)
+                if sid in seen or len(seen) >= safe_limit:
+                    return
+                root = compression_root(raw_sid)
+                end = root
+                for _ in range(100):  # one walk is bounded; a deep chain takes several
+                    if end == sid or end == (end := lineage_tip(end)):
+                        break
+                if end != sid:
+                    root = sid  # clients key rows by it, so a segment the root does not reach is its own
+                payload = dict(payload)
                 payload["session_id"] = sid
                 payload["lineage_root"] = root
                 payload["profile"] = row_profile
@@ -598,7 +594,7 @@ async def search_sessions(
                         "archived": row.archived})
                 else:
                     payload["id"] = sid
-                seen[root] = payload
+                seen[sid] = payload
 
             def hit_payload(snippet: str, role, source, model, session_started, last_active=None) -> dict:
                 # `last_active` rides only on id-match rows (sessions table); FTS

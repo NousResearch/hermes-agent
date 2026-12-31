@@ -150,6 +150,23 @@ def validate_bootstrap(frame):
     return frame
 
 
+def worker_request(frame):
+    """The hydrated ``request_json`` every worker-side frame reader consults, decoded once per read.
+    A corrupt owner record (invalid JSON, a non-string value, or JSON that is not an object) is the
+    same controlled bootstrap failure as a wrong shape, never a raw ``JSONDecodeError``/``AttributeError``."""
+    policy = frame.get('policy') if isinstance(frame, dict) else None
+    if not isinstance(policy, dict):
+        raise ValueError('invalid_managed_worker_bootstrap')
+    raw = policy.get('request_json')
+    try:
+        request = json.loads('{}' if raw is None or raw == '' else raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError('invalid_managed_worker_bootstrap') from exc
+    if not isinstance(request, dict):
+        raise ValueError('invalid_managed_worker_bootstrap')
+    return request
+
+
 def bind_worker_policy(frame):
     """Freeze the owner's assignment process-wide before any config/provider/agent import.
 
@@ -215,7 +232,7 @@ def forward_activity(agent, channel, done, interval=ACTIVITY_FRAME_SECONDS):
 def activity_frame_interval(frame):
     """Seconds between ``ACTIVITY_FRAME``s the owner asked for in the hydrated request, or None: an
     older owner rejects unknown frames, so it never asks and never receives one."""
-    asked = json.loads(frame['policy'].get('request_json') or '{}').get('activity_frames_v1')
+    asked = worker_request(frame).get('activity_frames_v1')
     if isinstance(asked, dict) and isinstance(asked.get('interval'), (int, float)) and asked['interval'] > 0:
         return float(asked['interval'])
     return None
@@ -224,7 +241,7 @@ def activity_frame_interval(frame):
 def schedule_outcome_callback(frame, channel):
     """The agent's ``status_callback``: forwards only what a turn-end job card saved or left out, and only
     to an owner that asked (an older one rejects unknown frames). Every other status stays in the worker."""
-    if json.loads(frame['policy'].get('request_json') or '{}').get('schedule_outcome_v1') is not True:
+    if worker_request(frame).get('schedule_outcome_v1') is not True:
         return None
     from tools.cronjob_turn_proposals import OUTCOME_STATUS_KIND  # health: allow PLC0415 -- after the policy is frozen
     return lambda kind, text=None: channel.send('schedule_outcome', text=str(text)) if kind == OUTCOME_STATUS_KIND and text else None
@@ -570,7 +587,8 @@ def execute(frame, channel, controls_in=None):
     construct = {'ephemeral_system_prompt': policy.skills_prompt, **construct_kwargs(frame)}
     if controls is None:
         controls = WorkerControls(channel, frame['route'], controls_in)
-    controls.tags_shell = json.loads(frame['policy'].get('request_json') or '{}').get('approval_shell_v1') is True
+    request = worker_request(frame)
+    controls.tags_shell = request.get('approval_shell_v1') is True
     register_gateway_notify(frame['route'], controls.approval)
     agent = None
     turn_done = threading.Event()  # ends forward_activity
@@ -578,7 +596,7 @@ def execute(frame, channel, controls_in=None):
         with policy_scope(policy, home=frame['home']):
             # The owner holds this chat's miss ledger between workers; asked, this turn continues it.
             from agent.prompt_cache_lifecycle.miss import export_state as export_cache_miss, restore_state
-            carried_miss = json.loads(frame['policy'].get('request_json') or '{}').get(CACHE_MISS_FIELD)
+            carried_miss = request.get(CACHE_MISS_FIELD)
             if isinstance(carried_miss, dict):
                 restore_state(scope['session_id'], carried_miss)
             agent = _construct_agent(frame, AIAgent, policy, model=policy.model, provider=policy.provider, base_url=policy.base_url,

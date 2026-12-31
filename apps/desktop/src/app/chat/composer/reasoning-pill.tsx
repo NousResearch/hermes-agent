@@ -52,7 +52,7 @@ export function ReasoningPill({ disabled, model }: { disabled: boolean; model: C
     return null
   }
 
-  const effort = reasoningEffort || defaultEffort || DEFAULT_REASONING_EFFORT
+  const effort = reasoningEffort || model.configuredEffort || defaultEffort || DEFAULT_REASONING_EFFORT
   // A clamped pick (`ultra` → `max`) keeps the pill compact ("Ultra→Max") and
   // spells out the CLI's wording in the tooltip, so Ultra is never shown as a
   // distinct wire level the route does not have (#61634).

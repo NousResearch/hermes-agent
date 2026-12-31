@@ -19,6 +19,8 @@ interface ErrorBoundaryProps {
   fallback?: (props: ErrorBoundaryFallbackProps) => ReactNode
   label?: string
   onError?: (error: Error, info: ErrorInfo) => void
+  /** What the children come from. Once that is something else, a shown error is about something that is gone. */
+  source?: unknown
 }
 
 interface ErrorBoundaryState {
@@ -116,6 +118,13 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
       console.warn(`${tag} auto-recovering from ${race} render race`, error.message)
       this.autoRecoveryPending = true
       this.scheduleAutoRecovery()
+    }
+  }
+
+  componentDidUpdate(previous: ErrorBoundaryProps, { error }: ErrorBoundaryState) {
+    // Not for an error this very change brought: that one is about what is here now.
+    if (error && this.state.error && previous.source !== this.props.source) {
+      this.reset()
     }
   }
 

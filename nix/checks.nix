@@ -1705,7 +1705,15 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
           hermesWithGroups = hermes-agent.override {
             extraDependencyGroups = [ "exa" ];
           };
-        in pkgs.runCommand "hermes-extra-dependency-groups" { } ''
+          minimalWith = groups: builtins.unsafeDiscardStringContext (hermes-agent.override {
+            defaultDependencyGroups = [ ];
+            extraDependencyGroups = groups;
+          }).hermesVenv.drvPath;
+        in
+        # `voice` carried faster-whisper before it became [whisper], and a Nix package cannot add it later.
+        assert minimalWith [ "voice" ] == minimalWith [ "voice" "whisper" ];
+        assert minimalWith [ "stt-whisper" ] == minimalWith [ "whisper" ];
+        pkgs.runCommand "hermes-extra-dependency-groups" { } ''
           set -e
           echo "=== Checking extraDependencyGroups override evaluates ==="
 

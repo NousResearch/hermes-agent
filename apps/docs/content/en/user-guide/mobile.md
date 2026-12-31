@@ -70,6 +70,11 @@ Tailscale Serve terminates tailnet-only HTTPS at `https://<machine>.<tailnet>.ts
 1. Install and sign in to [Tailscale](https://tailscale.com/) on both your host computer and your phone.
    - **MagicDNS** is enabled by default on new tailnets.
    - If **Serve** or **HTTPS Certificates** are not yet enabled on your tailnet, `tailscale serve` prints a one-click browser approval link — open it once to approve, then re-run the command.
+   - **Serve config permission (Linux):** `tailscale serve` writes the serve config through the local API, so a non-root user gets `Access denied: serve config denied`. Either run the commands below with `sudo`, or grant your user the operator role once:
+
+     ```bash
+     sudo tailscale set --operator=$USER
+     ```
 2. Check existing Serve routes first so you don't overwrite an existing port-443 app, then start Tailscale Serve for port `9120`:
 
    ```bash

@@ -7,14 +7,12 @@ import { useNavigate } from 'react-router'
 
 import { TitlebarIcon } from '@/app/shell/titlebar-icon'
 import { PageLoader } from '@/components/page-loader'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
-import { RowButton } from '@/components/ui/row-button'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { MINUTE, relativeTime } from '@/lib/time'
+import { MINUTE } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import {
   $inboxItems,
@@ -39,6 +37,8 @@ import { openSession } from '../open-session'
 import { PageSearchShell } from '../page-search-shell'
 import { PageHeader } from '../redesign/page-header'
 import { CRON_ROUTE } from '../routes'
+
+import { InboxRowCard } from './inbox-row'
 
 type InboxRun = Pick<
   SessionInfo,
@@ -76,7 +76,7 @@ function useMinuteClock(): number {
 }
 
 export function InboxView(props: InboxViewProps) {
-  const { locale, t } = useI18n()
+  const { t } = useI18n()
   const navigate = useNavigate()
   const copy = t.inbox
   const items = useStore($inboxItems)
@@ -176,45 +176,12 @@ export function InboxView(props: InboxViewProps) {
         <ul className="mx-auto flex max-w-3xl flex-col gap-2 px-3 pt-1 pb-3">
           {items.map(item => (
             <li key={item.key}>
-              <RowButton
-                className="flex w-full items-start gap-2.5 rounded-(--portal-radius-settings-card,var(--radius-xl)) bg-(--ui-bg-card) px-4 py-3 text-left hover:bg-[image:linear-gradient(var(--portal-surface-row-hover,var(--chrome-action-hover)),var(--portal-surface-row-hover,var(--chrome-action-hover)))] focus-visible:bg-[image:linear-gradient(var(--portal-surface-row-hover,var(--chrome-action-hover)),var(--portal-surface-row-hover,var(--chrome-action-hover)))] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40"
-                onClick={() => open(item)}
-              >
-                <span
-                  aria-label={item.unread ? copy.unread : undefined}
-                  className={cn(
-                    'mt-1.5 size-1.5 shrink-0 rounded-full',
-                    item.unread ? 'bg-(--ui-success)' : 'bg-transparent'
-                  )}
-                  role={item.unread ? 'status' : undefined}
-                />
-                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <span className="flex min-w-0 items-center gap-2">
-                    <span
-                      className={cn(
-                        'min-w-0 truncate text-[0.8125rem]',
-                        item.unread ? 'font-semibold text-foreground' : 'font-medium text-(--ui-text-secondary)'
-                      )}
-                    >
-                      {item.job_name}
-                    </span>
-                    <span className="max-w-1/3 truncate text-xs text-(--ui-text-tertiary)">
-                      {labels.get(item.profile) ?? profileLabel({ name: item.profile })}
-                    </span>
-                    {item.running && (
-                      <Badge size="xs" variant="warn">
-                        {copy.running}
-                      </Badge>
-                    )}
-                    <span className="ml-auto shrink-0 text-[0.6875rem] text-(--ui-text-tertiary) tabular-nums">
-                      {relativeTime(item.delivered_at * 1000, now, locale)}
-                    </span>
-                  </span>
-                  <span className="line-clamp-2 text-xs leading-relaxed text-(--ui-text-tertiary)">
-                    {item.preview || copy.noPreview}
-                  </span>
-                </span>
-              </RowButton>
+              <InboxRowCard
+                agentLabel={labels.get(item.profile) ?? profileLabel({ name: item.profile })}
+                item={item}
+                now={now}
+                onOpen={open}
+              />
             </li>
           ))}
         </ul>

@@ -6,7 +6,6 @@ Applied to the environment a command starts from (terminal, background jobs, fil
 of Hermes' own workers, which need these values to sign in."""
 
 import logging
-from collections.abc import Mapping
 from pathlib import Path
 
 from agent.secret_scope import current_secret_scope
@@ -14,7 +13,7 @@ from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.config_effective import load_user_config_effective
 from hermes_constants import get_hermes_home, get_routing_process_hermes_home, hermes_home_key
 from terminal_backends.env_passthrough import is_env_passthrough
-from terminal_backends.local_env_policy import _profile_alias_lookups
+from terminal_backends.local_env_policy import _profile_suffixed
 
 logger = logging.getLogger(__name__)
 
@@ -25,39 +24,46 @@ _ENTRA_SIGN_IN_ENV = frozenset({"AZURE_CLIENT_SECRET", "AZURE_CLIENT_CERTIFICATE
 
 
 def _signs_in_with_entra(config_path: Path | None = None) -> bool:
-    """Whether the bound profile's config, or the one at *config_path*, sets ``model.auth_mode: entra_id``."""
+    """Whether the bound profile's config, or the one at *config_path*, signs in to Azure Foundry with Entra ID.
+    Another provider ignores a ``model.auth_mode`` that a model switch left behind (``_resolve_azure_foundry_runtime``)."""
     try:
-        model = load_user_config_effective(config_path, want_deepcopy=False).get("model")
+        try:
+            config = load_user_config_effective(config_path, fail_closed=True, want_deepcopy=False)
+        except Exception:  # a broken file is judged by its last good copy
+            config = load_user_config_effective(config_path, want_deepcopy=False)
+            if "model" not in config:  # there is none
+                raise
     except (Exception, ConfigBackendUnavailable) as exc:  # health: allow BLE001 -- an unknown sign-in is withheld
         logger.warning("Cannot read model.auth_mode; commands run without the AZURE_* sign-in variables: %s", exc)
         return True
-    return isinstance(model, dict) and str(model.get("auth_mode") or "").strip().lower() == "entra_id"
+    model = config.get("model")
+    return isinstance(model, dict) and [str(model.get(key) or "").strip().lower() for key in ("provider", "auth_mode")] == [
+        "azure-foundry", "entra_id"]
 
 
-def _entra_names() -> frozenset[str]:
-    if _signs_in_with_entra():
-        return _ENTRA_SIGN_IN_ENV
+def _launch_sign_in_is_foreign(home: Path) -> bool:
+    """Whether *home* is served by the process of another profile that signs in with Entra ID, and does not
+    itself: the sign-in in the process environment is then not its own."""
     launch = get_routing_process_hermes_home()
-    if hermes_home_key(get_hermes_home()) != hermes_home_key(launch) and _signs_in_with_entra(launch / "config.yaml"):
-        # Served by another profile's process, whose sign-in is in the process environment. A value the
-        # served profile sets itself is its own.
-        return _ENTRA_SIGN_IN_ENV - {name.upper() for name in current_secret_scope() or {}}
-    return frozenset()
+    return (hermes_home_key(home) != hermes_home_key(launch) and _signs_in_with_entra(launch / "config.yaml")
+            and not _signs_in_with_entra(home / "config.yaml"))
 
 
-def withheld_from_commands(env: Mapping[str, str]) -> frozenset[str]:
-    """The names a command must not get, upper-folded: those of *env*, and the fixed ones whether *env*
-    holds them or not, because a login profile may export them."""
-    if not (entra := _entra_names()):
-        return frozenset()
-    aliases = _profile_alias_lookups()  # ``<NAME>_<PROFILE>`` is the same credential
-    names = {*entra, *(name for name in env if any(of(name) in entra for of in aliases))}
-    return frozenset(name.upper() for name in names if not is_env_passthrough(name))
+def withheld_from_commands() -> frozenset[str]:
+    """The names a command must not get, upper-folded, whether its environment holds them or not: a login
+    profile may export them. ``<NAME>_<PROFILE>`` is the same credential as ``<NAME>``."""
+    own: set[str] = set()
+    if not _signs_in_with_entra():
+        if not _launch_sign_in_is_foreign(get_hermes_home()):
+            return frozenset()
+        own = {name.upper() for name in current_secret_scope() or {}}  # what the served profile sets itself
+    names = (_ENTRA_SIGN_IN_ENV | _profile_suffixed(_ENTRA_SIGN_IN_ENV)) - own
+    return frozenset(name for name in names if not is_env_passthrough(name))
 
 
 def drop_withheld_from_commands(env: dict[str, str]) -> dict[str, str]:
     """Drop :func:`withheld_from_commands` from *env* in place; returns *env*."""
-    withheld = withheld_from_commands(env)
+    withheld = withheld_from_commands()
     for name in [name for name in env if name.upper() in withheld]:
         del env[name]
     return env

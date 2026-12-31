@@ -1580,15 +1580,16 @@ class HostEnvShell(BaseEnvironment):
             name for name in merged
             if isinstance(name, str) and _matches_terminal_first_party_prefix(name)))
 
-    @staticmethod
-    def _declared_secret_names() -> tuple[frozenset[str], frozenset[str]]:
+    def _declared_secret_names(self) -> tuple[frozenset[str], frozenset[str]]:
         """Upper-folded ``(declared, numbered)``: the config-declared key holders, secret-source bootstrap tokens,
         plugin strip keys, plugin secrets and what the config keeps from commands, and those of them that a
         numbered suffix matches too."""
         numbered = _home_declared_key_env() | _bootstrap_token_env_now()
-        withheld = _plugin_terminal_env_strip_folded() | numbered | withheld_from_commands(os.environ)
+        withheld = _plugin_terminal_env_strip_folded() | numbered
+        # A sandbox's commands may set these names themselves: only this host's values are kept from them (_make_run_env).
+        from_commands = withheld_from_commands() if self.uses_host_filesystem else frozenset()
         # The profile-suffixed spelling of a withheld name is withheld with it (``_filter_secret_env``).
-        return withheld | _profile_suffixed(withheld) | plugin_secret_env(), numbered
+        return withheld | _profile_suffixed(withheld) | from_commands | plugin_secret_env(), numbered
 
     def _snapshot_excluded_passthrough_names(self) -> tuple[str, ...]:
         """Plus the plugins' session env names: each command gets its own session's values. Plus

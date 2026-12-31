@@ -8,12 +8,14 @@ scripts sign in with the same names. ``terminal.env_passthrough`` allows them ag
 import json
 import os
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from agent import secret_scope
+from agent.terminal_env_provider import HostSandbox, ShellBackend
 from cron.scheduler_script import _run_job_script
 from gateway.session_managed_worker import _worker_env
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
@@ -28,6 +30,7 @@ IDS = ["AZURE_CLIENT_ID", "AZURE_TENANT_ID"]
 NAMES = SIGN_IN + IDS
 ENTRA = "model: {provider: azure-foundry, auth_mode: entra_id}\n"
 API_KEY = "model: {provider: azure-foundry, auth_mode: api_key}\n"
+SWITCHED = "model: {provider: openrouter, auth_mode: entra_id}\n"  # what a switch away from Azure Foundry saves
 KEPT = dict.fromkeys(NAMES, VALUE)
 WITHHELD = {**KEPT, **dict.fromkeys(SIGN_IN)}
 
@@ -81,8 +84,9 @@ if os.name == "nt":
     ("model: {provider: azure-foundry, auth_mode: ' Entra_ID '}\n", WITHHELD),
     (ENTRA + "terminal: {env_passthrough: [AZURE_CLIENT_SECRET]}\n", {**WITHHELD, "AZURE_CLIENT_SECRET": VALUE}),
     (API_KEY, KEPT),
+    (SWITCHED, KEPT),
     ("display: {skin: default}\n", KEPT),
-], ids=["entra", "entra-spelling", "entra-passthrough", "api-key", "no-azure"])
+], ids=["entra", "entra-spelling", "entra-passthrough", "api-key", "switched-away", "no-azure"])
 def test_only_an_entra_profile_withholds_its_sign_in(home, surface, config, expected):
     _config(home, config)
     before = dict(os.environ)
@@ -122,22 +126,91 @@ def test_a_profile_suffixed_spelling_is_withheld_too(home, monkeypatch):
     assert _pick(local._make_run_env({}), names) == {"AZURE_CLIENT_SECRET_WORK": None, "AZURE_CLIENT_ID_WORK": VALUE}
 
 
-@pytest.mark.parametrize("own", [None, "served-profile-value"])
-def test_served_profile_gets_its_own_values_not_the_launch_sign_in(home, own):
-    """The launch profile signs in with Entra; the served one does not and may use the names itself."""
+@pytest.fixture
+def served(home):
+    """The profile ``other``, which does not use Entra ID, served by the process of one that does."""
     _config(home, ENTRA)
     served = home / "profiles" / "other"
     _config(served, API_KEY)
     secret_scope.set_multiplex_active(True)
-    home_token = set_hermes_home_override(served)
-    scope_token = secret_scope.set_secret_scope({"AZURE_CLIENT_SECRET": own} if own else {})
+    token = set_hermes_home_override(served)
+    yield served
+    reset_hermes_home_override(token)
+    secret_scope.set_multiplex_active(False)
+
+
+@contextmanager
+def _own(secrets: dict):
+    """The served profile's own secrets."""
+    token = secret_scope.set_secret_scope(secrets)
     try:
-        seen = _pick(local._make_run_env({}))
+        yield
     finally:
-        secret_scope.reset_secret_scope(scope_token)
-        reset_hermes_home_override(home_token)
-        secret_scope.set_multiplex_active(False)
-    assert seen == {**WITHHELD, "AZURE_CLIENT_SECRET": own}
+        secret_scope.reset_secret_scope(token)
+
+
+@pytest.mark.parametrize("own", [None, "served-profile-value"])
+def test_served_profile_gets_its_own_values_not_the_launch_sign_in(served, own):
+    """The launch profile signs in with Entra; the served one does not and may use the names itself."""
+    with _own({"AZURE_CLIENT_SECRET": own} if own else {}):
+        assert _pick(local._make_run_env({})) == {**WITHHELD, "AZURE_CLIENT_SECRET": own}
+
+
+def test_served_profile_keeps_the_values_when_the_launch_profile_switched_away(home, served):
+    _config(home, SWITCHED)
+    with _own({}):
+        assert _pick(local._make_run_env({})) == KEPT
+
+
+def test_served_profile_keeps_its_own_suffixed_secret(served):
+    """A vault may hold the profile's secret only as ``<NAME>_<PROFILE>``."""
+    names = ["AZURE_CLIENT_SECRET", "AZURE_CLIENT_SECRET_OTHER"]
+    (served / "scripts").mkdir()
+    (served / "scripts" / "probe.py").write_text(
+        f"import json, os\nprint(json.dumps([k for k in {names!r} if k in os.environ]))\n", encoding="utf-8")
+    with _own({"AZURE_CLIENT_SECRET_OTHER": "own"}):
+        ok, output = _run_job_script("probe.py", interpreter=sys.executable)
+        assert ok and json.loads(output) == names[1:], output
+        env = local.LocalEnvironment(cwd=str(served), timeout=30)
+        try:
+            assert observe_terminal(env, names) == {names[0]: None, names[1]: "own"}
+            env.execute("export AZURE_CLIENT_SECRET=typed AZURE_CLIENT_SECRET_OTHER=typed")
+            assert observe_terminal(env, names) == {names[0]: None, names[1]: "typed"}
+        finally:
+            env.cleanup()
+
+
+class _Box(HostSandbox):
+    def prefix(self, launch):
+        return ("env", "IN_BOX=yes")
+
+
+class _Image(ShellBackend):
+    def exec_prefix(self, *, user=None, interactive=True):
+        return ("env", "AZURE_CLIENT_CERTIFICATE_PATH=image")
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("sandbox, supplied", [(_Box, None), (_Image, "image")])
+def test_a_sandbox_session_keeps_what_its_commands_export(home, sandbox, supplied):
+    _config(home, ENTRA)
+    env = sandbox().open(cwd=str(home), timeout=30, scratch=str(home))
+    inside = {**WITHHELD, "AZURE_CLIENT_CERTIFICATE_PATH": supplied}
+    try:
+        assert observe_terminal(env, NAMES) == inside
+        env.execute("export AZURE_CLIENT_SECRET=typed")
+        assert observe_terminal(env, NAMES) == {**inside, "AZURE_CLIENT_SECRET": "typed"}
+    finally:
+        env.cleanup()
+
+
+@pytest.mark.parametrize("last_good, expected", [(None, WITHHELD), (ENTRA, WITHHELD), (API_KEY, KEPT)])
+def test_a_broken_config_is_judged_by_its_last_good_copy(home, last_good, expected):
+    if last_good:
+        _config(home, last_good)
+        assert _pick(local._make_run_env({})) == expected
+    _config(home, "model: {provider: [\n")
+    assert _pick(local._make_run_env({})) == expected
 
 
 def test_an_unreadable_config_withholds(home, monkeypatch):

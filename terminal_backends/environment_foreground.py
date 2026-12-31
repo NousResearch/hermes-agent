@@ -74,6 +74,17 @@ def _quiet_kill(kill: Callable, proc) -> None:
         logger.debug("exit-time kill of a foreground command failed", exc_info=True)
 
 
+def _mark_exit_killed(proc) -> None:
+    """Note on a still running ``proc`` that Hermes is about to kill it. The kill lands between two polls of
+    ``_wait_for_process``, which then sees only an exit code: without the note the command reads as finished,
+    and a resumed child may repeat it. One that already exited keeps its own result."""
+    try:
+        if proc.poll() is None:
+            proc._hermes_exit_killed = True
+    except Exception:
+        logger.debug("exit-time mark of a foreground command failed", exc_info=True)
+
+
 def stop_shell_hook_runs(*, fence: bool) -> None:
     """Stop background shell hooks (``async_rewake``); ``fence`` also refuses later starts, for a caller
     about to ``os._exit`` after a graceful sweep. They exist only where their module was loaded: never
@@ -155,6 +166,8 @@ def kill_live_foreground_processes(*, now: bool = False) -> int:
     remote: list[threading.Thread] = []
 
     def _signal(items: list[tuple[int, tuple[BaseEnvironment, ProcessHandle]]]) -> None:
+        for _, (_, proc) in items:  # all before the first kill: cancelling one SDK command can end its whole sandbox
+            _mark_exit_killed(proc)
         for key, (env, proc) in items:
             if key in killed:
                 continue

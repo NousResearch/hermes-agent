@@ -20,7 +20,7 @@ from starlette.concurrency import run_in_threadpool
 from hermes_cli.web_models import (
     TerminalBackendSelect, ToolsetEnvUpdate, ToolsetModelSelect, ToolsetPostSetup,
     ToolsetProviderSelect, ToolsetToggle)
-from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
+from hermes_cli.config_backend import config_mutation_lock
 from hermes_cli.web_routers._common import (
     _config_profile_scope, _profile_cli_args, _profile_scope, _spawn_hermes_action,
     config_write_allowed_or_409, config_write_scope, env_write_allowed_or_409,
@@ -601,7 +601,7 @@ async def select_toolset_provider(
         with _profile_scope(body.profile or profile):
             config_write_allowed_or_409(f"save the {name} provider selection")
             _require_known_toolset(name)
-            with CONFIG_MUTATION_LOCK:
+            with config_mutation_lock():
                 config = load_config()
                 before = copy.deepcopy(config)
                 preserve_keys = None

@@ -12,7 +12,7 @@ from typing import Callable, Optional
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 
-from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
+from hermes_cli.config_backend import CONFIG_MUTATION_LOCK, config_mutation_lock
 from hermes_cli.web_deps import late
 from hermes_cli.config import cfg_get
 from hermes_cli.web_routers._common import config_scoped_to_thread, config_write_allowed_or_409
@@ -42,7 +42,7 @@ _config_profile_scope = late("_config_profile_scope", "hermes_cli.web_server_pro
 
 def _set_dashboard_key(key: str, value, profile: Optional[str] = None) -> None:
     """Write ``dashboard.<key>`` to the profile's config.yaml under the config mutation lock."""
-    with _config_profile_scope(profile), CONFIG_MUTATION_LOCK:
+    with _config_profile_scope(profile), config_mutation_lock():
         config_write_allowed_or_409(f"save dashboard {key}")
         config = load_config()
         if "dashboard" not in config:
@@ -378,7 +378,7 @@ async def post_plugin_visibility(request: Request, name: str, body: _PluginVisib
     name = _validate_plugin_name(name)
 
     def _run():
-        with _config_profile_scope(profile), CONFIG_MUTATION_LOCK:
+        with _config_profile_scope(profile), config_mutation_lock():
             config_write_allowed_or_409(f"save plugin visibility for {name}")
             config = load_config()
             if "dashboard" not in config or not isinstance(config.get("dashboard"), dict):

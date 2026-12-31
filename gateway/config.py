@@ -455,11 +455,11 @@ class HomeChannel:
 def persist_home_channel(home: HomeChannel, *, enabled_if_new: bool = False) -> None:
     """Persist a logical home without falsely enabling a Relay-fronted adapter."""
     from hermes_cli.config import load_config, save_config
-    from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
-    # One RMW span: save_config's own _CONFIG_LOCK covers only the write, so a concurrent
-    # /sethome on another platform (or a dashboard config save) would otherwise load the same
-    # pre-update snapshot and its save would erase this home_channel.
-    with CONFIG_MUTATION_LOCK:
+    from hermes_cli.config_backend import config_mutation_lock
+    # One RMW span, cross-process included: save_config's own locks cover only the write, so a
+    # concurrent /sethome on another platform (or a dashboard config save in this or another
+    # process) would otherwise load the same pre-update snapshot and erase this home_channel.
+    with config_mutation_lock():
         config = load_config()
         platform_config = _dict_slot(_dict_slot(config, "platforms"), home.platform.value)
         if enabled_if_new:

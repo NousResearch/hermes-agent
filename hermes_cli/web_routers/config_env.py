@@ -19,7 +19,10 @@ from hermes_cli.web_routers._common import (
 from hermes_cli.web_routers.save_gate import SAVE_GATE
 from agent.secret_scope import refresh_installed_secret_scope
 from hermes_constants import get_hermes_home
-from hermes_cli.config_backend import CONFIG_MUTATION_LOCK, ConfigBackendUnavailable, ConfigLockedError, refusing_locked_omissions
+from hermes_cli.config_backend import (
+    CONFIG_MUTATION_LOCK, ConfigBackendUnavailable, ConfigLockedError, config_mutation_lock,
+    refusing_locked_omissions,
+)
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_config import (
     _denormalize_config_from_web, _normalize_config_for_web, _schema_with_dynamic_provider_options,
@@ -223,7 +226,7 @@ async def update_config(
             # schema (``custom_providers``, ``agent.personalities``, ...) are not
             # in the PUT body, so deep-merge incoming over disk rather than
             # full-replace — the frontend can only overwrite what it sends.
-            with CONFIG_MUTATION_LOCK:
+            with config_mutation_lock():
                 # Strict read: the merge below builds a new dict, so a swallowed read error here
                 # would save the PUT body alone over the whole file.
                 existing = require_readable_config_before_write()
@@ -994,10 +997,10 @@ def list_custom_endpoints(profile: Optional[str] = None):
 def upsert_custom_endpoint(body: CustomEndpointUpdate, profile: Optional[str] = None):
     """Create or update a v12+ ``providers`` custom endpoint entry."""
     with http_failure("POST /api/providers/custom-endpoints failed", 500, detail="Failed to save custom endpoint"):
-        # Sync-def endpoints run on worker threads: the load→mutate→save span
-        # holds CONFIG_MUTATION_LOCK so a concurrent config autosave cannot
-        # drop this write (or vice versa).
-        with _config_profile_scope(profile), CONFIG_MUTATION_LOCK:
+        # Sync-def endpoints run on worker threads: the load→mutate→save span holds
+        # config_mutation_lock so a concurrent config save (this or another process)
+        # cannot drop this write (or vice versa).
+        with _config_profile_scope(profile), config_mutation_lock():
             config_write_allowed_or_409("save custom endpoint")
             cfg = load_config()
             providers = cfg.get("providers")
@@ -1087,7 +1090,7 @@ def delete_custom_endpoint(endpoint_id: str, profile: Optional[str] = None):
         f"DELETE /api/providers/custom-endpoints/{endpoint_id} failed", 500,
         detail="Failed to delete custom endpoint",
     ):
-        with _config_profile_scope(profile), CONFIG_MUTATION_LOCK:  # RMW span
+        with _config_profile_scope(profile), config_mutation_lock():  # RMW span
             config_write_allowed_or_409("delete custom endpoint")
             cfg = load_config()
             providers = cfg.get("providers")

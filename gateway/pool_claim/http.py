@@ -15,7 +15,7 @@ from gateway.run_api import _read_bounded_http_body
 from hermes_cli import managed_scope
 from hermes_cli.config import (
     _deep_merge, env_write_refusal, is_managed, require_readable_config_before_write, save_config, save_env_value)
-from hermes_cli.config_backend import CONFIG_MUTATION_LOCK, ConfigBackendUnavailable
+from hermes_cli.config_backend import ConfigBackendUnavailable, config_mutation_lock
 from hermes_cli.pool_claim import available_claim_secret, claim_started
 from hermes_constants import get_process_hermes_home
 
@@ -53,7 +53,7 @@ def _persist(body: PoolClaimBody) -> str | None:
     for key, value in body.env.items():
         save_env_value(key, value)
     if body.config:
-        with CONFIG_MUTATION_LOCK:
+        with config_mutation_lock():
             save_config(_deep_merge(require_readable_config_before_write(), body.config))
     if body.soul is not None:
         atomic_write_text(get_process_hermes_home() / "SOUL.md", body.soul)

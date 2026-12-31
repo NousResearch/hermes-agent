@@ -29,7 +29,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from hermes_cli import config as config_mod, web_deps
-from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
+from hermes_cli.config_backend import config_mutation_lock
 from hermes_cli.web_routers._common import (
     _config_profile_scope, config_scoped_to_thread, config_write_allowed_or_409,
 )
@@ -345,7 +345,7 @@ def _set_runtime_enabled(enabled: bool) -> dict:
     """Persist ``local_runtime.enabled`` and return the config written."""
     # Runs on quickstart/activate/stop job threads; the RMW span races the dashboard's
     # debounced PUT /api/config autosave without the lock.
-    with CONFIG_MUTATION_LOCK:
+    with config_mutation_lock():
         config_write_allowed_or_409("save the local runtime setting")
         config = config_mod.load_config()
         config.setdefault("local_runtime", {})["enabled"] = enabled

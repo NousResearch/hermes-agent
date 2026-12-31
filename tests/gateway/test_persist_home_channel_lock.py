@@ -16,6 +16,7 @@ writer takes — so the two writers serialize instead of clobbering.
 from __future__ import annotations
 
 import threading
+from pathlib import Path
 
 import hermes_yaml as yaml
 
@@ -84,3 +85,88 @@ def test_concurrent_sethome_for_two_platforms_keeps_both_home_channels(monkeypat
         "discord home_channel lost to a concurrent telegram /sethome — "
         "persist_home_channel's read-modify-write span is not serialized"
     )
+
+
+_CHILD_DASHBOARD_SAVE = """
+import os, sys, time
+from pathlib import Path
+
+ready, go = Path(os.environ["RACE_CHILD_READY"]), Path(os.environ["RACE_CHILD_GO"])
+import hermes_cli.config as cfg_mod
+real_save = cfg_mod.save_config
+
+def gated_save(config, *args, **kwargs):
+    ready.write_text("1", encoding="utf-8")
+    deadline = time.monotonic() + 2
+    while not go.exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return real_save(config, *args, **kwargs)
+
+cfg_mod.save_config = gated_save
+from starlette.testclient import TestClient
+from hermes_cli import web_server
+client = TestClient(web_server.app)
+client.headers[web_server._SESSION_HEADER_NAME] = web_server._SESSION_TOKEN
+resp = client.put("/api/config", json={"config": {"display": {"personality": "canary"}}})
+sys.exit(0 if resp.status_code == 200 else 1)
+"""
+
+
+def _wait_for_child_ready(child, ready, timeout: float = 60.0) -> None:
+    import time
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if ready.exists():
+            return
+        if child.poll() is not None:
+            out, err = child.communicate()
+            raise AssertionError(f"dashboard child exited before its save: {child.returncode}\n{out}\n{err}")
+        time.sleep(0.01)
+    raise AssertionError("dashboard child never reached its save")
+
+
+def test_sethome_survives_another_process_dashboard_save(tmp_path):
+    """A dashboard autosave in ANOTHER process holds its load→save span while /sethome runs.
+
+    In-process locking cannot serialize the two: the dashboard process loaded the pre-/sethome
+    config and its save would write that stale copy back. ``persist_home_channel`` takes the
+    shared cross-process config lock for its span, so the other process's save either happens
+    before its read (both updates survive) or waits for it.
+    """
+    import os
+    import subprocess
+    import sys
+
+    import pytest
+
+    pytest.importorskip("starlette.testclient")
+    from gateway.config import HomeChannel, Platform, persist_home_channel
+    from hermes_constants import get_hermes_home
+
+    home = get_hermes_home()
+    ready, go = tmp_path / "child-ready", tmp_path / "parent-done"
+    env = {**os.environ, "RACE_CHILD_READY": str(ready), "RACE_CHILD_GO": str(go)}
+    child = subprocess.Popen(
+        [sys.executable, "-c", _CHILD_DASHBOARD_SAVE],
+        cwd=Path(__file__).resolve().parents[2], env=env,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        _wait_for_child_ready(child, ready)  # it loaded the snapshot from before this /sethome
+        persist_home_channel(
+            HomeChannel(platform=Platform.TELEGRAM, chat_id="555", name="telegram-home"),
+            enabled_if_new=True)
+        go.write_text("1", encoding="utf-8")
+        out, err = child.communicate(timeout=60)
+        assert child.returncode == 0, (child.returncode, out, err)
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+
+    on_disk = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
+    assert on_disk["platforms"]["telegram"]["home_channel"]["chat_id"] == "555", (
+        "home_channel erased by another process's stale dashboard save — "
+        "persist_home_channel does not hold the cross-process config lock"
+    )
+    assert on_disk["display"]["personality"] == "canary"

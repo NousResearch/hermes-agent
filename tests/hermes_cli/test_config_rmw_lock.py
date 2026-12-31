@@ -131,8 +131,8 @@ def test_custom_endpoint_activate_racing_moa_save_keeps_both_writes(client, monk
 
 def test_sethome_racing_config_autosave_keeps_home_channel(client, monkeypatch):
     """A gateway /sethome while the settings-page autosave (PUT /api/config) is in flight:
-    the new home channel AND the autosaved field both survive — both writers hold
-    ``CONFIG_MUTATION_LOCK``, and ``persist_home_channel`` nested inside it does not deadlock."""
+    the new home channel AND the autosaved field both survive — both writers hold the
+    config mutation lock, and ``persist_home_channel`` nested inside it does not deadlock."""
     from gateway.config import HomeChannel, Platform, persist_home_channel
 
     autosave = lambda: client.put(

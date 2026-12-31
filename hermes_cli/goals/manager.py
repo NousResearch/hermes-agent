@@ -42,6 +42,9 @@ DEFAULT_JUDGE_TIMEOUT = 30.0
 DEFAULT_JUDGE_MAX_TOKENS = 4096
 # Cap how much of the last response we send to the judge.
 _JUDGE_RESPONSE_SNIPPET_CHARS = 4000
+# Bounded tail of the assistant turn that raised a needs_user blocker, kept so check_blocker can
+# judge concise replies ("REC", an option label) against the options/recommendation they refer to.
+_BLOCKER_CONTEXT_CHARS = 2000
 # Consecutive judge *parse* failures (empty / non-JSON) before the loop auto-pauses and points at
 # the goal_judge config. API/transport errors do NOT count — those are tracked separately below.
 # Guards against small models that cannot follow the strict JSON contract burning the whole budget.
@@ -557,6 +560,8 @@ class GoalState:
     # Captured when the blocker is saved, not when its turn or slow judge began.
     blocker_since: float = 0.0
     blocker_seq: int | None = None
+    # Tail of the assistant turn that raised the blocker (options + recommendation), for check_blocker.
+    blocker_context: str = ""
     # Bumped by each fresh round (/goal resume|continue): a judge that read the previous round must not
     # save over it (``GoalManager._save``'s compare-and-set keys on it with created_at + goal).
     round: int = 0
@@ -595,6 +600,7 @@ class GoalState:
             edited_round_key=str(data.get("edited_round_key") or ""),
             blocker_since=float(data.get("blocker_since") or 0),
             blocker_seq=data.get("blocker_seq"),
+            blocker_context=str(data.get("blocker_context") or "")[-_BLOCKER_CONTEXT_CHARS:],
             criteria_initialized=bool(data.get("criteria_initialized")),
             evidence=data.get("evidence") or {},
             subgoals=[str(s).strip() for s in raw_subgoals if str(s).strip()] if isinstance(raw_subgoals, list) else [],
@@ -1386,6 +1392,7 @@ class GoalManager:
             return None
         self._state.status = "paused"
         self._state.paused_reason = reason
+        self._state.blocker_context = ""
         self._state.clear_wait()   # a wait barrier is meaningless once paused
         return self._save()
 
@@ -1401,6 +1408,7 @@ class GoalManager:
         self._state.clear_wait()   # resuming starts fresh
         self._state.blocker_checks, self._state.next_blocker_check_at = 0, 0.0
         self._state.blocker_verify_pending = False
+        self._state.blocker_context = ""
         # User resumes invalidate stale judges and queued continuations even when
         # the budget carries over. Automatic blocker checks stay in the same round.
         if reset_budget is not False:
@@ -1780,12 +1788,25 @@ class GoalManager:
             criterion = "A read-only tool check proves this external condition. No user replied; never infer approval"
             evidence = f"External check report:\n{last_response}"
         elif isinstance(user_message, str) and user_message.strip():
-            criterion = "This user's reply explicitly resolves the blocker. Never infer an answer or permission"
-            evidence = f"User's reply:\n{user_message}"
+            criterion = (
+                "This user's reply explicitly resolves the blocker. Never infer an answer or permission "
+                "for anything not shown. A clear concise reply accepting the assistant's stated "
+                "recommendation or naming one of its shown options (e.g. 'REC', 'do all rec', 'option A') "
+                "resolves a recommendation/option-choice blocker; a decline or non-answer does not"
+            )
             # A missing middle or trailing correction could reverse an apparent yes.
-            if len(evidence) > _JUDGE_RESPONSE_SNIPPET_CHARS:
+            if len(user_message) + 200 > _JUDGE_RESPONSE_SNIPPET_CHARS:
                 return _decision("paused", False, None, "needs_user", blocker,
                                  "Goal still paused. Send a short answer or use /goal resume.")
+            # The preceding assistant turn carries the options/recommendation a concise reply refers
+            # to; shrink it (tail first) so the reply itself is never excerpt-truncated by the judge.
+            budget = _JUDGE_RESPONSE_SNIPPET_CHARS - len(user_message) - 200
+            context = (state.blocker_context or "")[-budget:] if budget > 0 else ""
+            evidence = (
+                (f"Assistant's preceding message (the question/options the user is replying to):\n{context}\n\n"
+                 if context else "")
+                + f"User's reply:\n{user_message}"
+            )
         else:
             return _decision("paused", False, None, "needs_user", blocker, "")
         snapshot = _identity(state)
@@ -1893,6 +1914,7 @@ class GoalManager:
         # waving the goal through (#100954). Only an externally verifiable blocker gets idle probes.
         if verdict in {"needs_user", "needs_external"}:
             state.blocker_checks, state.blocker_verify_pending = 0, False
+            state.blocker_context = (last_response or "").strip()[-_BLOCKER_CONTEXT_CHARS:]
             state.next_blocker_check_at = time.time() + BLOCKER_RECHECK_DELAYS[0] if verdict == "needs_external" else 0.0
             return self._pause_decision(
                 f"{NEEDS_USER_PAUSE_PREFIX}{reason}", verdict, reason,

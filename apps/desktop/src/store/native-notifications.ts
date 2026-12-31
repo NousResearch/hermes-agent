@@ -4,6 +4,7 @@ import { atom } from 'nanostores'
 import { translateNow } from '@/i18n'
 import { browserNotificationsAllowed } from '@/lib/browser-notifications'
 import { type HermesOpenTarget, resolveHermesOpenPath } from '@/lib/hermes-open-target'
+import { playNotifyChime } from '@/lib/notify-chime'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { persistString, storedString } from '@/lib/storage'
 
@@ -90,6 +91,9 @@ export function __resetTrackedDesktopChatSessionsForTests(): void {
 export interface NativeNotificationPrefs {
   enabled: boolean
   kinds: Record<NativeNotificationKind, boolean>
+  /** "Sound only" mode: play the in-app chime instead of posting an OS
+   * notification — no banner, and (on macOS) no Dock-icon bounce. */
+  soundOnly: boolean
 }
 
 const STORAGE_KEY = 'hermes:native-notifications'
@@ -105,7 +109,8 @@ const DEFAULT_PREFS: NativeNotificationPrefs = {
     plugin: true,
     turnDone: true,
     turnError: true
-  }
+  },
+  soundOnly: false
 }
 
 function readPrefs(): NativeNotificationPrefs {
@@ -129,6 +134,7 @@ function readPrefs(): NativeNotificationPrefs {
 
     return {
       enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : DEFAULT_PREFS.enabled,
+      soundOnly: typeof parsed.soundOnly === 'boolean' ? parsed.soundOnly : DEFAULT_PREFS.soundOnly,
       kinds
     }
   } catch {
@@ -152,6 +158,12 @@ export function setNativeNotifyKind(kind: NativeNotificationKind, on: boolean) {
   const prev = $nativeNotifyPrefs.get()
   recordFeatureToggle('notification_kind', prev.kinds[kind], on)
   writePrefs({ ...prev, kinds: { ...prev.kinds, [kind]: on } })
+}
+
+export function setNativeNotifySoundOnly(soundOnly: boolean) {
+  const prev = $nativeNotifyPrefs.get()
+  recordFeatureToggle('notification_sound_only', prev.soundOnly, soundOnly)
+  writePrefs({ ...prev, soundOnly })
 }
 
 // De-dupe replayed events for the same kind+session. Self-evicting: entries
@@ -354,7 +366,7 @@ function hostCanNotify(): boolean {
 }
 
 /** Whether this host could show a background `turnDone` OS notification right now, independent of
- *  which session is currently on screen (used for PC-wide connection-level presence). */
+ * which session is currently on screen (used for PC-wide connection-level presence). */
 export function turnDoneHostCanAlert(): boolean {
   const prefs = $nativeNotifyPrefs.get()
 
@@ -362,16 +374,32 @@ export function turnDoneHostCanAlert(): boolean {
 }
 
 /** Whether this client's turn-done notification for `sessionId` passes every guard dispatch applies
- *  before handing it to the host, and the host could show it: in a browser the live permission the
- *  browser bridge checks, on Desktop main's OS notification support. The dispatch throttle is not
- *  predicted (asking must not spend it), nor whether the OS then displays it. */
+ * before handing it to the host, and the host could show it: in a browser the live permission the
+ * browser bridge checks, on Desktop main's OS notification support. The dispatch throttle is not
+ * predicted (asking must not spend it), nor whether the OS then displays it. */
 export function turnDoneNotificationWouldFire(sessionId: string): boolean {
+  // Sound-only mode needs no OS support: the chime plays in the renderer.
+  if (nativeNotificationPasses({ kind: 'turnDone', sessionId }) && $nativeNotifyPrefs.get().soundOnly) {
+    return true
+  }
+
   return nativeNotificationPasses({ kind: 'turnDone', sessionId }) && hostCanNotify()
 }
 
+/** The sound-only path of `dispatchNativeNotification`: the chime stands in for the
+ * OS notification, so nothing is posted — no banner, and (on macOS) no Dock-icon
+ * bounce. The same mutes that silence OS notification sounds silence the chime. */
+function dispatchSoundOnly(input: NativeNotificationInput): boolean {
+  if (!$hapticsMuted.get() && !input.silent) {
+    playNotifyChime()
+  }
+
+  return true
+}
+
 /** Returns true when the notification passed every guard and was handed to the
- *  OS bridge — callers registering per-notification state (plugin handlers)
- *  must only do so on true, or suppressed/throttled notifications leak it. */
+ * OS bridge — callers registering per-notification state (plugin handlers)
+ * must only do so on true, or suppressed/throttled notifications leak it. */
 export function dispatchNativeNotification(input: NativeNotificationInput): boolean {
   if (!nativeNotificationPasses(input)) {
     return false
@@ -382,6 +410,10 @@ export function dispatchNativeNotification(input: NativeNotificationInput): bool
 
   if (throttled(throttleKey, Date.now(), input.coalesceTtlMs)) {
     return false
+  }
+
+  if ($nativeNotifyPrefs.get().soundOnly) {
+    return dispatchSoundOnly(input)
   }
 
   const namedKey = input.sessionId ? (input.namedTitleKey ?? NAMED_TITLE_KEYS[input.kind]) : undefined
@@ -498,7 +530,12 @@ export function clearPluginNotifyHandlers(notifyId?: string): void {
  *  foreground case. */
 export function dispatchPluginNativeNotification(pluginId: string, input: PluginNativeNotificationInput): void {
   const activate = resolveHermesOpenPath(input.activate) ?? undefined
-  const notifyId = input.onActivate || input.actions?.some(a => a.onAction) ? mintNotifyId(pluginId) : undefined
+  // Sound-only mode has nothing to click — a chime can't carry action buttons
+  // or a body-click target — so no notifyId is minted and the callbacks below
+  // stay unregistered instead of leaking for the window's lifetime.
+  const clickable = !$nativeNotifyPrefs.get().soundOnly
+  const notifyId =
+    clickable && (input.onActivate || input.actions?.some(a => a.onAction)) ? mintNotifyId(pluginId) : undefined
 
   const actions: NativeNotificationAction[] | undefined = input.actions?.map(action => ({
     activate: resolveHermesOpenPath(action.activate) ?? undefined,
@@ -582,6 +619,14 @@ export async function respondToApprovalAction(sessionId: null | string, actionId
 // the panel can flag a silent permission failure instead of looking dead.
 export async function sendTestNativeNotification(title: string, body: string): Promise<boolean> {
   const bridge = window.hermesDesktop
+
+  // Sound-only mode never posts an OS notification, so the "send test" button
+  // tests what the user will actually hear instead: the chime.
+  if ($nativeNotifyPrefs.get().soundOnly && !isBrowserHostedDesktop()) {
+    playNotifyChime()
+
+    return true
+  }
 
   if (!bridge?.notify) {
     return false

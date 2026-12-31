@@ -469,6 +469,11 @@ export const SETTINGS_MANIFEST = {
       keywords: ['notifications', 'alerts', 'native', 'banner', 'mute', 'do not disturb'],
       copy: t => ({ label: t.settings.notifications.enableAll, description: t.settings.notifications.enableAllDesc })
     },
+    soundOnly: {
+      subpage: 'alerts',
+      keywords: ['notifications', 'sound', 'chime', 'banner', 'bounce', 'dock', 'silent'],
+      copy: t => ({ label: t.settings.notifications.soundOnly, description: t.settings.notifications.soundOnlyDesc })
+    },
     ...Object.fromEntries(
       NATIVE_NOTIFICATION_KINDS.map(kind => [
         `kind-${kind}`,

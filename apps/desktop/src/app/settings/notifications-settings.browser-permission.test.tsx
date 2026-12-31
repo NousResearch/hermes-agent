@@ -4,6 +4,8 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { setNativeNotifySoundOnly } from '@/store/native-notifications'
+
 import { NotificationsSettings } from './notifications-settings'
 
 vi.mock('@/lib/host-capabilities', () => ({ hostHas: (name: string) => name === 'browserNotifications' }))
@@ -12,11 +14,12 @@ vi.mock('@/store/native-notifications', async () => {
   const { atom } = await import('nanostores')
 
   return {
-    $nativeNotifyPrefs: atom({ enabled: true, kinds: {} }),
+    $nativeNotifyPrefs: atom({ enabled: true, kinds: {}, soundOnly: false }),
     NATIVE_NOTIFICATION_KINDS: [],
     sendTestNativeNotification: vi.fn(async () => true),
     setNativeNotifyEnabled: vi.fn(),
-    setNativeNotifyKind: vi.fn()
+    setNativeNotifyKind: vi.fn(),
+    setNativeNotifySoundOnly: vi.fn()
   }
 })
 
@@ -67,4 +70,15 @@ it.each([
   expect(FakeNotification.requestPermission).toHaveBeenCalled()
   expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull()
   expect(screen.getByText(state)).toBeTruthy()
+})
+
+it('offers the sound-only mode as an everyday alerts control', () => {
+  renderAlerts()
+  const soundOnly = screen.getByRole('switch', { name: 'Sound only (no banners)' })
+  expect(soundOnly.closest('details')).toBeNull()
+  expect(soundOnly.getAttribute('aria-checked')).toBe('false')
+
+  fireEvent.click(soundOnly)
+
+  expect(setNativeNotifySoundOnly).toHaveBeenCalledWith(true)
 })

@@ -4,6 +4,8 @@ export const enNotifications = {
   intro: 'OS notifications (not in-app toasts). Per device.',
   enableAll: 'Enable notifications',
   enableAllDesc: 'Off silences every notification below.',
+  soundOnly: 'Sound only (no banners)',
+  soundOnlyDesc: 'Play a short chime instead of posting system notifications — no banners, and no Dock-icon bounce on macOS.',
   focusedHint: 'Completion alerts only fire while Hermes is in the background.',
   kinds: {
     approval: {

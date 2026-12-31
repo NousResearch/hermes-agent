@@ -4,6 +4,8 @@ export interface NotificationSettingsTranslations {
   intro: string
   enableAll: string
   enableAllDesc: string
+  soundOnly: string,
+  soundOnlyDesc: string,
   focusedHint: string
   kinds: Record<
     'approval' | 'backgroundDone' | 'credits' | 'inbox' | 'input' | 'plugin' | 'turnDone' | 'turnError',

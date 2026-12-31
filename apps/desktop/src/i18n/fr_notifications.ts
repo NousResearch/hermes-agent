@@ -4,6 +4,8 @@ export const frNotifications = {
   intro: "Notifications système (pas les toasts de l'application). Par appareil.",
   enableAll: 'Activer les notifications',
   enableAllDesc: 'Désactivé coupe toutes les notifications ci-dessous.',
+  soundOnly: 'Son seul (sans bannières)',
+  soundOnlyDesc: 'Joue une brève sonnerie au lieu d’afficher des notifications système — pas de bannière ni de rebond d’icône dans le Dock sous macOS.',
   focusedHint: 'Les alertes de fin ne se déclenchent que quand Hermes est en arrière-plan.',
   kinds: {
     approval: {

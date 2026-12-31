@@ -4,6 +4,8 @@ export const esNotifications = {
   intro: 'Notificaciones del sistema operativo (no avisos dentro de la app). Por dispositivo.',
   enableAll: 'Activar notificaciones',
   enableAllDesc: 'Desactivado silencia todas las notificaciones siguientes.',
+  soundOnly: 'Solo sonido (sin banners)',
+  soundOnlyDesc: 'Reproduce un aviso sonoro breve en lugar de mostrar notificaciones del sistema: sin banners ni rebote del icono del Dock en macOS.',
   focusedHint: 'Los avisos de finalización solo se activan cuando Hermes está en segundo plano.',
   kinds: {
     approval: {

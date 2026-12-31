@@ -118,8 +118,7 @@
 
 .library-card:hover {
   background:
-    linear-gradient(var(--portal-surface-row-hover), var(--portal-surface-row-hover)),
-    var(--portal-surface-card);
+    linear-gradient(var(--portal-surface-row-hover), var(--portal-surface-row-hover)), var(--portal-surface-card);
 }
 
 .library-card:focus-visible,
@@ -481,6 +480,87 @@
 
 .library-text-problems [data-slot='path-text'] {
   max-width: 100%;
+}
+
+/* ── Favorites, collections, saved searches (library-keep.tsx) ── */
+
+.library-keep-menu {
+  min-width: 13rem;
+  max-width: min(20rem, calc(100vw - 1rem));
+}
+
+.library-col-keep {
+  width: 3.5rem;
+}
+
+.library-keep-item {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.25rem;
+  color: var(--portal-text-tertiary);
+}
+
+.library-keep-star {
+  display: grid;
+  color: var(--portal-text-secondary);
+}
+
+.library-keep-star svg {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+.library-card-frame {
+  position: relative;
+  display: grid;
+  min-width: 0;
+}
+
+/* Over the thumbnail, on its own surface so it reads on any image. */
+.library-card-frame > .library-keep-item {
+  position: absolute;
+  inset-block-start: 0.75rem;
+  inset-inline-end: 0.75rem;
+  padding-inline: 0.125rem;
+  border-radius: var(--portal-radius-control);
+  background: var(--portal-surface-elevated);
+}
+
+.library-card-frame .library-keep-star {
+  margin-inline-start: 0.25rem;
+}
+
+.library-view-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+[data-page-surface].library-page .library-view-bar > h2 {
+  min-width: 0;
+  margin: 0;
+  margin-inline-end: auto;
+  overflow: hidden;
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-section-size);
+  font-weight: var(--portal-weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.library-view-bar > p {
+  min-width: 0;
+  flex: 1;
+  margin: 0;
+  color: var(--portal-text-tertiary);
+  font-size: var(--portal-type-meta-size);
+}
+
+.library-view-bar > .library-view-missing {
+  flex-basis: 100%;
 }
 
 /* ── Pager (1163:18242): "1–24 of 161 images ‹ 1 2 3 … 7 ›" at the end ── */
@@ -867,6 +947,11 @@
     width: auto;
     min-width: 0;
     flex: 1;
+  }
+
+  /* Room for the search text: the Saved button keeps its icon and accessible name. */
+  .library-saved-label {
+    display: none;
   }
 
   .library-table {

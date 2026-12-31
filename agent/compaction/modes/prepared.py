@@ -481,14 +481,22 @@ def _from_saved_row(row: Any) -> Optional[_Prepared]:
         return None
 
 
-def _no_shrink(entry: PreparedSummary, messages: list[dict[str, Any]], start: int) -> Optional[_Miss]:
+def _no_shrink(
+    entry: PreparedSummary, messages: list[dict[str, Any]], start: int,
+    canonical: Optional[list[dict[str, Any]]] = None,
+) -> Optional[_Miss]:
     """Why *entry* must not splice although its messages match: its summary is no smaller than the window it
     replaces, so the commit would refuse the compaction as growing the transcript and strike the anti-thrash
-    breaker. The window was planned when it was smaller; the fresh window is summarised inline instead."""
+    breaker. The window was planned when it was smaller; the fresh window is summarised inline instead.
+
+    The window is measured on *canonical* (the unpruned rows, index-aligned with *messages*) when given: the
+    commit guard compares against the unpruned transcript, so sizing the pruned plan's stubs would refuse a
+    summary the commit accepts. A non-aligned or absent *canonical* falls back to *messages*."""
     from agent.model_metadata import estimate_messages_tokens_rough
 
+    baseline = canonical if canonical is not None and len(canonical) == len(messages) else messages
     summary = estimate_messages_tokens_rough([{"role": "user", "content": entry.summary}])
-    if summary < estimate_messages_tokens_rough(messages[start:entry.compress_end]):
+    if summary < estimate_messages_tokens_rough(baseline[start:entry.compress_end]):
         return None
     return _Miss("would_grow", "prepared summary is not smaller than the messages it replaces")
 
@@ -735,13 +743,16 @@ class PreparedCompaction:
 
     def take(
         self, messages: list[dict[str, Any]], session_id: str, start: int, *, eligible: bool,
+        canonical: Optional[list[dict[str, Any]]] = None,
     ) -> Optional[PreparedSummary]:
-        """The text summary ``compress()`` splices, under the rules of ``_take``; a held checkpoint is dropped."""
-        taken = self._take(messages, session_id, start, eligible=eligible, route=None)
+        """The text summary ``compress()`` splices, under the rules of ``_take``; a held checkpoint is dropped.
+        *canonical* is the unpruned transcript, index-aligned with *messages*, that sizes the would-grow check."""
+        taken = self._take(messages, session_id, start, eligible=eligible, route=None, canonical=canonical)
         return taken if isinstance(taken, PreparedSummary) else None
 
     def _take(
         self, messages: list[dict[str, Any]], session_id: str, start: int, *, eligible: bool, route: Optional[str],
+        canonical: Optional[list[dict[str, Any]]] = None,
     ) -> Optional[_Prepared]:
         """The completed candidate when it still covers the same messages after ``compress()``'s head, else
         what a running pass whose window does publishes while this compaction waits for it, else None. Either way the state is
@@ -773,7 +784,7 @@ class PreparedCompaction:
                         "running_not_fit", "running pass does not fit",
                     ) if pending is not None else _Miss("none", "no candidate")
             if reason is None and isinstance(entry, PreparedSummary):
-                reason = _no_shrink(entry, messages, start)
+                reason = _no_shrink(entry, messages, start, canonical)
         finally:
             with self._lock:
                 if self._pending is pending:

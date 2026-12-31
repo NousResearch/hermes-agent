@@ -417,6 +417,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     send: string
     set: string
     skip: string
+    /** Read by screen readers only: the name of a list of completions beside a text field. */
+    suggestions: string
     update: string
     tryHint: (term: string) => string
     on: string
@@ -898,6 +900,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       hideThreadTimelineDesc: string
       reasoningCollapsedTitle: string
       reasoningCollapsedDesc: string
+      turnWorkFoldTitle: string
+      turnWorkFoldDesc: string
       chatTextScaleTitle: string
       chatTextScaleDesc: string
       uiScaleTitle: string
@@ -2223,6 +2227,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       noFindings: string
       installStarted: (name: string) => string
       uninstallStarted: (name: string) => string
+      uninstallConfirmTitle: (name: string) => string
+      uninstallConfirmBody: (name: string) => string
+      updateOneUnsupported: string
+      updateSkillStarted: (name: string) => string
       updateStarted: string
       actionFailed: string
       installBlockedTitle: (name: string) => string
@@ -3390,6 +3398,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     removeAttachment: (label: string) => string
     dictating: string
     preparingAudio: string
+    tapToHearReply: string
     speakingResponse: string
     readingAloud: string
     themeSuggestions: string
@@ -3529,6 +3538,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       continuationQueued: string
       continuationBusy: string
       controlUnavailable: (msg: string) => string
+      mustUsePlatform: (platform: string) => string
+      cannotControl: string
       dismissError: string
       add: string
     }

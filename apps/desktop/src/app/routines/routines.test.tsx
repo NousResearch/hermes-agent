@@ -11,6 +11,7 @@ import type { AutomationBlueprint, CronJob, ProfileInfo } from '@/hermes'
 import { en } from '@/i18n/en'
 import { queryClient } from '@/lib/query-client'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
+import { $hermesQuestions } from '@/store/ask-hermes'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $cronJobs, setCronFocusJobId, setCronJobs } from '@/store/cron'
 import { bindDesktopMetrics, captureDesktopMetricsGate, resetDesktopMetricsForTests } from '@/store/desktop-metrics'
@@ -24,7 +25,9 @@ import { $dismissedRoutineRuns } from '@/store/dismissed-routine-runs'
 import { registerGatewayReconnect } from '@/store/gateway-reconnect'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { notify, notifyError } from '@/store/notifications'
+import { $desktopOnboarding } from '@/store/onboarding'
 import { $profiles } from '@/store/profile'
+import { $gatewayState } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 import { deferred } from '@/test/deferred'
 
@@ -212,6 +215,7 @@ afterEach(() => {
   selectRoutine(null)
   $heldRoutine.set(null)
   setCronFocusJobId(null)
+  $hermesQuestions.set([])
   setCronJobs([])
   setInterfaceMode('advanced')
   $shellChoice.set(null)
@@ -932,6 +936,57 @@ describe('editing a routine', () => {
 
     expect(api.updateCronJob).toHaveBeenCalledWith(failing.id, expect.objectContaining({ name: 'Flights' }), listedBy('ops'))
     expect(vi.mocked(notify)).toHaveBeenCalledWith(expect.objectContaining({ title: en.cron.updated }))
+  })
+})
+
+describe('asking the agent to edit a routine', () => {
+  it('opens a chat with that routine’s own agent, its draft naming that job and unsent', async () => {
+    // Two agents each have a routine with the same name: the one open on the stage is the one asked about.
+    const twin = { ...failing, id: 'job-twin', profile: 'default' } as CronJob
+    setCronJobs([twin, failing])
+    api.getCronJobs.mockResolvedValue([twin, failing])
+    selectRoutine(refOf({ id: failing.id, profile: 'ops' }))
+    renderPage()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Ask agent to edit' }))
+
+    // One new chat with the routine's agent, the words in its message box and nothing sent.
+    expect($hermesQuestions.get()).toEqual([
+      {
+        owner: { connectionId: null, profile: 'ops' },
+        text: copy.editInChatPrompt('Flight price monitor', failing.id),
+        unsent: true
+      }
+    ])
+    expect(api.updateCronJob).not.toHaveBeenCalled()
+  })
+})
+
+describe('asking for a routine in words', () => {
+  it('sends what was typed to the agent in use on Enter, and keeps it while nobody can answer', async () => {
+    const words = 'every weekday at 8, send me a summary of my unread mail'
+    renderPage()
+    const field = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Describe a routine' })
+    fireEvent.change(field, { target: { value: words } })
+
+    $gatewayState.set('closed')
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('is not connected'))
+    fireEvent.keyDown(field, { key: 'Enter' })
+    $gatewayState.set('open')
+    $desktopOnboarding.set({ ...$desktopOnboarding.get(), configured: false })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Connect a model' })).toBeTruthy())
+    fireEvent.keyDown(field, { key: 'Enter' })
+    expect([$hermesQuestions.get(), field.value]).toEqual([[], words])
+
+    act(() => $desktopOnboarding.set({ ...$desktopOnboarding.get(), configured: true }))
+    fireEvent.keyDown(field, { isComposing: true, key: 'Enter' })
+    expect($hermesQuestions.get()).toEqual([])
+    fireEvent.keyDown(field, { key: 'Enter' })
+    expect($hermesQuestions.get()).toEqual([
+      { owner: expect.objectContaining({ profile: 'default' }), text: `Set up a routine: ${words}` }
+    ])
+    expect(field.value).toBe('')
+    expect(api.createCronJob).not.toHaveBeenCalled()
   })
 })
 

@@ -43,9 +43,11 @@ describe('board transcript fallback', () => {
     api.mockResolvedValue({
       markdown: '**Board contents**\n\n<em>literal markup</em>\n\n![Photo](https://example.com/image.jpg)'
     })
-    const { container } = render(reply(`Read this.\n\n${marker}`))
+    const japanese = '次の会議の資料をまとめる'
+    const { container } = render(reply(`- ${japanese}\n\n${marker}`))
     const title = await screen.findByText('Board contents', {}, { timeout: 2500 })
     expect(title.getAttribute('data-streamdown')).toBe('strong')
+    expect(screen.getByText(japanese).getAttribute('lang')).toBe('ja')
     expect(container.querySelector('em')).toBeNull()
     expect(container.querySelector('img')).toBeNull()
     expect(container.textContent).not.toContain(id)

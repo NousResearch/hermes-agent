@@ -214,6 +214,7 @@ export const arChat = {
     removeAttachment: label => `إزالة ${label}`,
     dictating: 'جار الإملاء',
     preparingAudio: 'جار تجهيز الصوت',
+    tapToHearReply: 'انقر لسماع الرد',
     speakingResponse: 'جار قراءة الرد',
     readingAloud: 'جار القراءة بصوت عال',
     themeSuggestions: 'اقتراحات سمات سطح المكتب',
@@ -366,6 +367,8 @@ export const arChat = {
       continuationQueued: 'تم استئناف الهدف — المتابعة في قائمة الانتظار حتى انتهاء الدور الحالي',
       continuationBusy: 'تم استئناف الهدف — الجلسة مشغولة، أوقف الرد الحالي أولاً (زر الإيقاف أو Esc) للمتابعة',
       controlUnavailable: msg => `عناصر تحكم الجلسة غير متاحة: ${msg}`,
+      mustUsePlatform: platform => `هذه محادثة على ${platform}. نفّذ هذا الإجراء من ${platform}.`,
+      cannotControl: 'لا يمكن التحكم في هذه المحادثة من هنا.',
       dismissError: 'تجاهل الخطأ',
       add: 'إضافة'
     },

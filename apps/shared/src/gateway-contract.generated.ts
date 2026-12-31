@@ -6002,6 +6002,7 @@ export interface CanonicalPendingPrompt {
   choices: string[]
   command?: string | null
   description?: string | null
+  title?: string | null
   approval_kind?: 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit' | 'spend' | null
   optional?: boolean | null
   edit?: Record<string, unknown> | null
@@ -6973,6 +6974,7 @@ export interface MessageCompletePayload {
   partial?: boolean | null
   persisted_turn?: PersistedTurn | null
   paused?: boolean | null
+  continued_session_id?: string | null
   unsaved?: string | null
   silent?: boolean | null
   runtime_footer?: string | null
@@ -7165,11 +7167,12 @@ export interface BillingStepUpVerificationPayload {
   verification_url: string
   user_code: string
 }
-/** ``methods_prompt._spawn_side_agent``: ``{task_id, **extra, text}``; btw adds ``question``. */
+/** ``methods_prompt._spawn_side_agent``: ``{task_id, **extra, text}``; btw adds ``question``. ``silent``: a ``/bg`` task tagged its answer as not for the chat (its own session keeps it). */
 export interface SideAgentCompletePayload {
   task_id: string
   text: string
   question?: string | null
+  silent?: boolean | null
 }
 /** ``gateway/session_prompt_suggestion.publish_suggestion``: the likely next message after the turn whose ``message.start`` carried ``turn_id``; published only while the session is idle on it. */
 export interface PromptSuggestionPayload {

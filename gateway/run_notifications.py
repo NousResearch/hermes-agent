@@ -1416,14 +1416,14 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                     return
             synth_text = (entries_to_deliver[0][0] if len(entries_to_deliver) == 1
                           else self._format_coalesced_process_completions(entries_to_deliver))
-            from agent.completion_notices.rendering import process_completion_display_text
-            display_text = process_completion_display_text([evt for _text, evt, _future in entries_to_deliver])
+            from agent.completion_notices.rendering import completion_succeeded, process_completion_display_text
+            batch = [evt for _text, evt, _future in entries_to_deliver]
+            facts = {"_display_text": process_completion_display_text(batch), "_all_succeeded": all(map(completion_succeeded, batch))}
             # A duplicate primary returns None from the dedupe seam; try the next identity so a fresh sibling is kept.
             for _text, candidate_evt, _future in entries_to_deliver:
-                candidate_evt = dict(candidate_evt, _display_text=display_text)
+                candidate_evt = dict(candidate_evt, **facts)
                 if getattr(self, 'session_authority', None) is not None:
-                    candidate_evt = dict(candidate_evt, _automation_identities=[
-                        producer_identity(self, evt) for _text, evt, _future in entries_to_deliver])
+                    candidate_evt = dict(candidate_evt, _automation_identities=[producer_identity(self, evt) for evt in batch])
                 delivered = await self._deliver_completion_notification(synth_text, candidate_evt)
                 if delivered is not None:
                     break
@@ -1594,11 +1594,11 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         consolidated = "\n\n".join([header, *blocks])
         if getattr(self, 'session_authority', None) is not None:
             from gateway.session_automation import producer_identity
-            from agent.completion_notices.rendering import completion_resumes_parent, delegation_wakes_parent
-            primary_evt = dict(primary_evt, _automation_identities=[
-                producer_identity(self, event) for event in [primary_evt, *(e for e, _ in siblings)]],
-                # One admission carries the whole batch: a failed sibling wakes the parent too, and a
-                # sibling the parent carries on from resumes it under a cron-run primary.
+            from agent.completion_notices.rendering import completion_resumes_parent, completion_succeeded, delegation_wakes_parent
+            batch = [primary_evt, *(e for e, _ in siblings)]
+            # One admission carries the whole batch: a failed or carried-on-from sibling wakes the parent too.
+            primary_evt = dict(primary_evt, _all_succeeded=all(map(completion_succeeded, batch)), _automation_identities=[
+                producer_identity(self, event) for event in batch],
                 **({"_sibling_failed": True} if any(delegation_wakes_parent(e) for e, _ in siblings) else {}),
                 **({"_sibling_resumes": True} if any(completion_resumes_parent(e) for e, _ in siblings) else {}))
         delivered = await self._deliver_completion_notification(

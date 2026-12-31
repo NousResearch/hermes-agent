@@ -78,6 +78,7 @@ class LiveSession:
     route: str
     task: asyncio.Task | None = None
     subscribers: dict = field(default_factory=dict)
+    on_viewer: collections.abc.Callable[[], None] | None = None  # called when a viewer joins (``cron.session_events``: a scheduled run starts publishing)
     event_stream: SessionEvents = field(default_factory=SessionEvents)
     cancelled_requests: collections.OrderedDict = field(default_factory=collections.OrderedDict)
     controls: PendingControls = field(init=False)
@@ -517,14 +518,13 @@ class SessionAuthority:
     def _join_viewer(self, actor, ref, live, replay_from, handle, pending, history, target, restored=(),
                      turn_started_at=None):
         """``attach``'s join, on the loop under the stream lock: in-memory state only."""
-        from gateway.session_viewer_close import cancel_orphan_close, unpark_viewers
+        from gateway.session_viewer_close import unpark_viewers, viewer_joined
         unpark_viewers(self, ref.session_id, actor)
         subscription = next((key for key, member in live.subscribers.items()
                              if member == actor), None) or uuid.uuid4().hex
         live.subscribers[subscription] = actor
         live.viewer_revision += 1
-        self.pending_closes.pop(ref.session_id, None)
-        cancel_orphan_close(self, ref.session_id)
+        viewer_joined(self, live, ref.session_id)
         from agent.subagents.background import allow_for_session
         allow_for_session((self.profile_id, ref.session_id))  # a closed session's work may start again
         transport = self.events.get(actor.transport_id)

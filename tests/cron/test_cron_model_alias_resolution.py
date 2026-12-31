@@ -1,118 +1,83 @@
-"""Cron model pins resolve through the seat alias table sessions use (#126655).
+"""A cron job's model may be an alias (#126655): the run takes the alias's model, endpoint and key as one route."""
 
-A job pinned ``--model claude-opus`` used to reach the provider as the literal string
-while ordinary sessions routed the same seat alias fine; the pin must go through the
-same ``model.aliases`` / ``model_aliases:`` table, and an explicit provider pin still
-wins over the alias's own provider label.
-"""
+import json
 
 import pytest
 
-from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+ANTHROPIC_KEY = "sk-ant-synthetic-vendor-key"
+CONFIG = {
+    "model": {"default": "main-model", "provider": "anthropic"},
+    "model_aliases": {
+        "corp": {"model": "corp-model", "provider": "anthropic", "base_url": "https://gw.corp.example/v1",
+                 "key_env": "CORP_GW_KEY"},
+        "keyless": {"model": "corp-model", "provider": "anthropic", "base_url": "https://gw.corp.example/v1"},
+        "opus": {"model": "claude-opus-5-5", "provider": "anthropic"},
+    },
+}
 
 
 @pytest.fixture
-def alias_home(tmp_path, monkeypatch):
-    """Tmp hermes home whose config.yaml declares string-form ``model.aliases``."""
-    home = tmp_path / "hermes"
-    (home / "cron").mkdir(parents=True)
-    (home / "config.yaml").write_text(
-        "model:\n"
-        "  aliases:\n"
-        "    claude-opus: anthropic/claude-opus-5-5\n"
-        "    sol: openai-codex/gpt-6-sol\n"
-    )
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.delenv("HERMES_MODEL", raising=False)
-    token = set_hermes_home_override(str(home))
-    try:
-        yield home
-    finally:
-        reset_hermes_home_override(token)
+def home(monkeypatch):
+    from hermes_constants import get_hermes_home
+    monkeypatch.setenv("ANTHROPIC_API_KEY", ANTHROPIC_KEY)
+    monkeypatch.setenv("CORP_GW_KEY", "corp-key")
+    for name in ("HERMES_MODEL", "OPENROUTER_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    return get_hermes_home()
 
 
-def _load(job_extra=None):
-    import cron.scheduler as sched
-    job = {"id": "j", "name": "j", "prompt": "x"}
-    job.update(job_extra or {})
-    return sched._load_cron_job_config(job, "j", "j")
+def _route(home, job, **cron):
+    from cron.scheduler import _load_cron_job_config, _resolve_job_runtime
+    (home / "config.yaml").write_text(json.dumps({**CONFIG, "cron": cron}))
+    runtime, model = _resolve_job_runtime(job, "j", _load_cron_job_config(job, "j", "j"))
+    return model, runtime["base_url"], runtime["api_key"]
 
 
-def test_alias_pin_resolves_to_target_model_and_provider(alias_home):
-    """``--model claude-opus`` routes like a session default: target model + alias provider."""
-    jc = _load({"model": "claude-opus"})
-    assert jc.model == "claude-opus-5-5"
-    assert jc.alias_provider == "anthropic"
+def test_alias_route_never_pairs_its_endpoint_with_another_providers_key(home):
+    corp = ("corp-model", "https://gw.corp.example/v1")
+    assert _route(home, {"model": "corp"}) == (*corp, "corp-key")
+    assert _route(home, {}, model="corp") == (*corp, "corp-key")
+    assert _route(home, {"model": "corp"}, model_provider="anthropic") == (*corp, "corp-key")
+    model, url, key = _route(home, {"model": "keyless"})
+    assert (model, url) == corp and key != ANTHROPIC_KEY
+
+    # ``--pin`` on a main model that is an alias keeps the whole route, never the default provider beside it.
+    from cron.jobs_model_pin import _main_model_pin
+    (home / "config.yaml").write_text(json.dumps({**CONFIG, "model": {"default": "corp", "provider": "anthropic"}}))
+    assert _main_model_pin() == (None, "corp")
+
+    # A provider written beside the name keeps its own endpoint and key; the alias gives only the model.
+    for job, cron in (({"model": "corp", "provider": "anthropic"}, {}),
+                      ({}, {"model": "corp", "model_provider": "anthropic"}),
+                      ({"model": "opus"}, {})):
+        model, url, key = _route(home, job, **cron)
+        assert model == ("claude-opus-5-5" if job.get("model") == "opus" else "corp-model")
+        assert "api.anthropic.com" in url and key == ANTHROPIC_KEY
 
 
-def test_explicit_job_provider_pin_wins_over_alias_provider(alias_home):
-    """The model still resolves, but an explicit per-job provider keeps its route."""
-    jc = _load({"model": "claude-opus", "provider": "openrouter"})
-    assert jc.model == "claude-opus-5-5"
-    assert jc.alias_provider == ""
+def test_short_name_expands_when_saved_and_an_ambiguous_one_is_refused(home, monkeypatch):
+    import hermes_cli.model_switch as ms
+    from cron import jobs
+    from tools.cronjob_tools import cronjob
 
+    (home / "config.yaml").write_text(json.dumps(CONFIG))
+    catalogs = {"testprov": ["kimi-k2.5"], "twoprov": ["kimi-k2.5", "kimi-k2.6"]}
+    monkeypatch.setattr(ms, "list_provider_models", lambda provider, **_kw: list(catalogs.get(provider, [])))
 
-def test_unaliased_pin_passes_through_untouched(alias_home):
-    """A concrete (non-alias) model name is handed on verbatim with no provider injected."""
-    jc = _load({"model": "openai/gpt-5.2"})
-    assert jc.model == "openai/gpt-5.2"
-    assert jc.alias_provider == ""
+    created = json.loads(cronjob(action="create", prompt="p", schedule="every 1h", model="kimi", provider="testprov"))
+    assert created["success"], created
+    assert jobs.get_job(created["job_id"])["model"] == "kimi-k2.5"
 
+    edit = json.loads(cronjob(action="update", job_id=created["job_id"], model="kimi", provider="twoprov"))
+    assert not edit["success"] and "kimi-k2.5" in edit["error"] and "kimi-k2.6" in edit["error"]
+    assert jobs.get_job(created["job_id"])["provider"] == "testprov"
 
-def test_config_default_model_resolves_aliases_too(alias_home):
-    """The unpinned path (config ``model.default``) goes through the same resolution."""
-    (alias_home / "config.yaml").write_text(
-        "model:\n"
-        "  default: claude-opus\n"
-        "  aliases:\n"
-        "    claude-opus: anthropic/claude-opus-5-5\n"
-    )
-    jc = _load()
-    assert jc.model == "claude-opus-5-5"
-    assert jc.alias_provider == "anthropic"
+    # No configured provider: judged on the one the run would auto-detect (here from ANTHROPIC_API_KEY).
+    (home / "config.yaml").write_text(json.dumps({"model": {"provider": "auto"}}))
+    auto = json.loads(cronjob(action="create", prompt="p", schedule="every 1h", model="sonnet"))
+    assert not auto["success"] and "models on anthropic" in auto["error"]
+    (home / "config.yaml").write_text(json.dumps(CONFIG))
 
-
-def test_resolve_job_runtime_uses_alias_provider_when_nothing_explicit(alias_home):
-    """Provider precedence per-job > cron.model_provider > alias label > persisted config."""
-    import cron.scheduler as sched
-    jc = sched._CronJobConfig(
-        cfg={}, model="claude-opus-5-5", model_cfg={},
-        cron_default_provider="", alias_provider="anthropic")
-    captured = {}
-
-    def fake_resolve(**kw):
-        captured.update(kw)
-        return {"provider": "anthropic"}
-
-    import hermes_cli.runtime_provider as rp
-    original = rp.resolve_runtime_provider
-    rp.resolve_runtime_provider = fake_resolve
-    try:
-        runtime, model = sched._resolve_job_runtime({"id": "j", "prompt": "x"}, "j", jc)
-        assert model == "claude-opus-5-5"
-        assert captured["requested"] == "anthropic"
-        assert captured["target_model"] == "claude-opus-5-5"
-    finally:
-        rp.resolve_runtime_provider = original
-
-
-def test_resolve_job_runtime_fleet_provider_beats_alias_label(alias_home):
-    """``cron.model_provider`` is an explicit fleet pin and outranks the alias's own label."""
-    import cron.scheduler as sched
-    jc = sched._CronJobConfig(
-        cfg={}, model="claude-opus-5-5", model_cfg={},
-        cron_default_provider="openrouter", alias_provider="anthropic")
-    captured = {}
-
-    def fake_resolve(**kw):
-        captured.update(kw)
-        return {"provider": "openrouter"}
-
-    import hermes_cli.runtime_provider as rp
-    original = rp.resolve_runtime_provider
-    rp.resolve_runtime_provider = fake_resolve
-    try:
-        sched._resolve_job_runtime({"id": "j", "prompt": "x"}, "j", jc)
-        assert captured["requested"] == "openrouter"
-    finally:
-        rp.resolve_runtime_provider = original
+    # A user alias keeps its name on the job, even when it shadows a built-in short name.
+    alias = json.loads(cronjob(action="create", prompt="p", schedule="every 1h", model="opus"))
+    assert jobs.get_job(alias["job_id"])["model"] == "opus"

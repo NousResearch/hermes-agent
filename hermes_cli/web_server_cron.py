@@ -249,6 +249,13 @@ def _cron_store_scope(home: Path):
         reset_hermes_home_override(token)
 
 
+def _expand_cron_model(profile_name: str, model: Optional[str], provider: Optional[str]) -> Optional[str]:
+    """``cron.job_model.expand_short_name`` against the selected profile's config."""
+    from cron.job_model import expand_short_name
+    with _cron_store_scope(_cron_profile_home(profile_name)[1]):
+        return expand_short_name(model, provider)
+
+
 def _call_cron_for_profile(target_profile: Optional[str], func_name: str, *args, **kwargs):
     """Run a cron.jobs helper against the selected profile's cron directory."""
     profile_name, home = _cron_profile_home(target_profile)
@@ -356,7 +363,7 @@ def _create_cron_job_sync(body: CronJobCreate, profile: Optional[str] = None, dr
             repeat=body.repeat,
             deliver=_cron_optional_text(body.deliver) or "local",
             skills=skills,
-            model=_cron_optional_text(body.model),
+            model=_expand_cron_model(profile_name, _cron_optional_text(body.model), _cron_optional_text(body.provider)),
             provider=_cron_optional_text(body.provider),
             base_url=_cron_optional_text(body.base_url, strip_trailing_slash=True),
             script=script,

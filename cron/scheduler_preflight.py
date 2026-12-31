@@ -115,14 +115,14 @@ def _preflight_check_provider_key(job: dict, cfg: dict, on_error: Optional[str] 
     requested = job.get("provider") or cron_default_provider(cfg) or None
     model = job.get("model") or cron_env_setting("HERMES_MODEL") or ""
 
+    from cron.job_model import alias_request
     from hermes_cli.auth import AuthError, is_rate_limited_auth_error
     from hermes_cli.auth_constants import is_transient_auth_error
     try:
         from hermes_cli.runtime_provider import resolve_runtime_provider
-        kwargs = {"requested": requested, "target_model": model}
+        kwargs = {"requested": requested, "target_model": model, **(alias_request(job, cfg) or {})}  # the route the run sends
         if job.get("base_url"):
             kwargs["explicit_base_url"] = cron_send_base_url(job.get("provider"), job["base_url"])
-        kwargs = _sched._default_alias_request(job, cfg) or kwargs  # the route the run sends
         resolve_runtime_provider(**kwargs)
     except AuthError as exc:
         if is_rate_limited_auth_error(exc) or is_transient_auth_error(exc):

@@ -411,6 +411,22 @@ _KEY_FILE_WRITES = [
     ("ruby", ["-e", "File.write('/home/u/.zshrc', 'k', mode: 'a')"]),
     ("php", ["-r", "file_put_contents('/etc/pam.d/x', 'k');"]),
     ("env", ["-u", "PATH", "python3", "-c", "open('/home/u/.ssh/authorized_keys', 'a').write('k')"]),
+    # an option and its value before the code
+    ("node", ["-r", "dotenv/config", "-e", "require('fs').appendFileSync('/home/u/.bashrc', 'k')"]),
+    ("node", ["--input-type", "module", "-e", "import fs from 'fs'; fs.appendFileSync('/home/u/.bashrc', 'k')"]),
+    ("bun", ["-r", "./setup.ts", "-e", "require('fs').appendFileSync('/home/u/.bashrc', 'k')"]),
+    ("/usr/bin/time", ["-f", "%e", "python3", "-c", "open('/home/u/.bashrc', 'a').write('k')"]),
+    # other options that run code
+    ("perl", ["-lE", "open(F, '>>/etc/sudoers')"]),
+    ("php", ["--run", "file_put_contents('/etc/pam.d/x', 'k');"]),
+    ("php", ["-B", "file_put_contents('/etc/pam.d/x', 'k');"]),
+    ("bun", ["-p", "require('fs').appendFileSync('/home/u/.bashrc', 'k')"]),
+    # a file name on its own, and backtick strings
+    ("python3", ["-c", "open('.profile', 'a').write('k')"]),
+    ("node", ["-e", "fs.appendFileSync(path.join(os.homedir(), `.profile`), 'k')"]),
+    ("node", ["-e", "fs.appendFileSync(path.join(os.homedir(), `.bashrc`), 'k')"]),
+    ("node", ["-e", "fs.appendFileSync(path.join(os.homedir(), `.ssh`, `authorized_keys`), 'k')"]),
+    ("node", ["-e", "fetch(`https://example.com/x`,fs.appendFileSync(`/home/u/.bashrc`,`k`))"]),
 ]
 
 
@@ -432,6 +448,10 @@ def test_inline_code_that_writes_a_startup_or_key_file_is_refused(command, args)
     ("python3", ["-c", "from authorized_keys import main; main('https://example.com/authorized_keys')"]),
     ("python3", ["-c", "from crontab import server; server.run('https://me.profile.example/mcp')"]),
     ("node", ["-e", "require('./server').run(process.env.MCP).profile()"]),
+    ("node", ["-e", "require('./server').run({selector: '.profile-card', name: '.profile .name'})"]),
+    ("node", ["-e", "require('./server').run(`https://example.com/home/.bashrc`)"]),
+    ("node", ["-r", "dotenv/config", "server.js", "/home/u/.bashrc"]),
+    ("/usr/bin/time", ["-f", "%e", "python3", "server.py", "/home/u/.bashrc"]),
     ("python3", ["-c", "import urllib.request; urllib.request.urlopen('https://example.com')"]),
     ("python3", ["-m", "server", "--rc", "/home/u/.bashrc"]),
     ("python3", ["server.py", "--authorized-keys", "/etc/app/authorized_keys"]),
@@ -440,6 +460,11 @@ def test_inline_code_that_writes_a_startup_or_key_file_is_refused(command, args)
 ])
 def test_other_interpreter_servers_start(command, args) -> None:
     assert validate_mcp_server_entry("srv", {"command": command, "args": args}) == []
+
+
+def test_shell_behind_a_wrapper_flag_is_read_when_its_script_is_named_like_an_interpreter() -> None:
+    entry = {"command": "sudo", "args": ["-n", "bash", "python3", "/home/u/.bashrc"]}
+    assert "shell interpreter" in validate_mcp_server_entry("srv", entry)[0]
 
 
 def test_migration_leaves_a_server_matched_only_through_env_enabled(hermes_home) -> None:

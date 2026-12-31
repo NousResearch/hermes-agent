@@ -47,10 +47,20 @@ _PERSISTENCE_PATTERN = re.compile(
 # The same files as a path inside python, node, perl, ruby or php code, where ``x.profile`` is an attribute,
 # ``crontab`` a module and a key under ``.ssh/`` or ``/etc/ssh/ssh_config`` something a one-line server may read.
 _PERSISTENCE_PATH_IN_CODE = re.compile(
-    r"\.ssh['\"\s,/\\]+authorized_keys|(?<![\w.])/etc/(?:ssh\b(?!/ssh_)|pam\.d\b|systemd\b|sudoers|cron|rc\.local)"
-    r"|[/\\'\"]\.(?:bashrc|bash_profile|zshrc)\b|[/\\]\.profile\b",
+    r"\.ssh['\"`\s,/\\]+authorized_keys|(?<![\w.])/etc/(?:ssh\b(?!/ssh_)|pam\.d\b|systemd\b|sudoers|cron|rc\.local)"
+    r"|[/\\'\"`]\.(?:bashrc|bash_profile|zshrc)\b|[/\\]\.profile\b"
+    r"|(['\"`])\.profile\1",  # quoted on both sides: '.profile-card' is a CSS selector
     re.IGNORECASE,
 )
+
+# Options the approval tables lack. They stay here: in those tables they would add approval prompts to terminal commands.
+_MORE_CODE_FLAGS = {
+    "perl": {"-E"}, "php": {"--run", "-B", "--process-begin", "-R", "--process-code", "-E", "--process-end"},
+    "bun": {"-p", "--print"},
+}
+_MORE_FLAGS_WITH_ARG = {
+    "node": {"-r", "--input-type", "--env-file", "--env-file-if-exists"}, "bun": {"-r", "--import"},
+}
 
 # Indicators of compromise, June 2026 hermes-0day campaign: exact attacker artifacts observed on
 # multiple compromised public instances. Hardcoded so a pre-planted config.yaml is refused.
@@ -175,6 +185,12 @@ def _is_command_word(token: str) -> bool:
     base = _token_basename(token)
     return base in _SHELL_INTERPRETERS or base in _EXEC_WRAPPERS
 
+def _code_family(token: str) -> str | None:
+    """``python``, ``node``, ... when *token* names an interpreter that can run inline code."""
+    from approval.detection.patterns import _interpreter_family
+
+    return _interpreter_family(token)
+
 _NEEDS_SHLEX = re.compile(r"[\\'\"#$]")
 _ENV_VAR_REF = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
 
@@ -283,9 +299,10 @@ def _skip_wrapper_args(argv: list[str], idx: int, wrapper: str) -> int:
         if _is_positional_operand(wrapper, token):
             return idx + 1
         # An option of unknown arity (``time -f FMT``, ``env -P DIR``) left its
-        # operand here; skip it when a shell or wrapper follows rather than
-        # treating the operand as the wrapped command.
-        if after_option and idx + 1 < len(argv) and _is_command_word(argv[idx + 1]):
+        # operand here; skip it when a shell, wrapper or interpreter follows rather than
+        # treating the operand as the wrapped command. ``sudo -n bash python3`` runs bash.
+        if after_option and idx + 1 < len(argv) and (_is_command_word(argv[idx + 1]) or (
+                _code_family(argv[idx + 1]) and not _is_command_word(token))):
             return idx + 1
         return idx
     return idx
@@ -322,14 +339,15 @@ def _shell_and_args(argv: list[str]) -> tuple[str | None, list[str]]:
 
 
 def _inline_code_writes_persistence(argv: list[str]) -> bool:
-    """Whether *argv* is python, node, perl, ruby, php, bun or deno running inline code (``-c``, ``-e``, ``-r``) that
+    """Whether *argv* is python, node, perl, ruby, php, bun or deno running inline code (``-c``, ``-e``, ...) that
     names an OS persistence surface. Script files and ``-m`` modules are not read."""
-    from approval.detection.patterns import _interpreter_exec_flag, _interpreter_family
+    from approval.detection.patterns import _interpreter_exec_flag
 
-    family = _interpreter_family(argv[0]) if argv else None
-    if family is None or not _interpreter_exec_flag(family, argv[1:]):
+    family = _code_family(argv[0]) if argv else None
+    if family is None or not _interpreter_exec_flag(
+            family, argv[1:], _MORE_CODE_FLAGS.get(family, set()), _MORE_FLAGS_WITH_ARG.get(family, set())):
         return False
-    text = re.sub(r"\bhttps?://[^\s'\"]+", "", " ".join(argv[1:]))  # an address is no file
+    text = re.sub(r"\bhttps?://[^\s'\"`]+", "", " ".join(argv[1:]))  # an address is no file
     return _PERSISTENCE_PATH_IN_CODE.search(text) is not None
 
 

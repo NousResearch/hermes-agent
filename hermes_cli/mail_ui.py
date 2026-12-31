@@ -48,24 +48,26 @@ def _render_overview(console: Console, view: dict[str, Any]) -> None:
         return
 
     address = str(inbox.get("address") or inbox.get("inboxId") or "")
-    send_mode = str(inbox.get("sendMode") or "draft_first")
-    wake_mode = str(inbox.get("wakeMode") or "none")
-    pending = inbox.get("pendingDrafts") if isinstance(inbox.get("pendingDrafts"), list) else []
-    held = inbox.get("heldMessages") if isinstance(inbox.get("heldMessages"), list) else []
+    outbound_mode = str(inbox.get("outboundMode") or "draft_first")
+    wake_policy = str(inbox.get("wakePolicy") or "trusted_only")
+    drafts = inbox.get("drafts") if isinstance(inbox.get("drafts"), list) else []
+    held = inbox.get("held") if isinstance(inbox.get("held"), list) else []
     trusted = inbox.get("trustedSenders") if isinstance(inbox.get("trustedSenders"), list) else []
-    paused_note = "\n[yellow]Sending is currently paused by an administrator.[/yellow]" if view.get("sendingPaused") else ""
 
     table = Table(show_header=False, box=None, padding=(0, 2))
     table.add_column("Field", style="dim")
     table.add_column("Value")
     table.add_row("Address", f"[bold cyan]{address}[/bold cyan]")
-    table.add_row("Outbound mode", "[yellow]Draft-first (requires approval)[/yellow]" if send_mode == "draft_first" else "[green]Auto-send[/green]")
-    table.add_row("Inbound wake", wake_mode)
-    table.add_row("Pending approvals", f"[bold]{len(pending)}[/bold]" if pending else "0")
+    table.add_row(
+        "Outbound mode",
+        "[yellow]Draft-first (requires approval)[/yellow]" if outbound_mode == "draft_first" else "[green]Direct send[/green]",
+    )
+    table.add_row("Inbound wake", wake_policy)
+    table.add_row("Pending approvals", f"[bold]{len(drafts)}[/bold]" if drafts else "0")
     table.add_row("Held mail", f"[bold red]{len(held)}[/bold red]" if held else "0")
     table.add_row("Trusted senders", ", ".join(str(x) for x in trusted) if trusted else "(none)")
 
-    console.print(Panel(table, title="Hermes Mail", subtitle=paused_note or None, border_style="cyan"))
+    console.print(Panel(table, title="Hermes Mail", border_style="cyan"))
 
 
 def _claim_flow(console: Console, view: dict[str, Any], control: ControlFn) -> dict[str, Any]:
@@ -97,7 +99,7 @@ def _claim_flow(console: Console, view: dict[str, Any], control: ControlFn) -> d
 
 
 def _handle_approvals(console: Console, inbox: dict[str, Any], view: dict[str, Any], control: ControlFn) -> dict[str, Any]:
-    pending = inbox.get("pendingDrafts") if isinstance(inbox.get("pendingDrafts"), list) else []
+    pending = inbox.get("drafts") if isinstance(inbox.get("drafts"), list) else []
     if not pending:
         console.print("[dim]No drafts waiting for approval.[/dim]")
         return view
@@ -110,7 +112,12 @@ def _handle_approvals(console: Console, inbox: dict[str, Any], view: dict[str, A
         if not isinstance(item, dict):
             continue
         to_list = item.get("to") if isinstance(item.get("to"), list) else []
-        table.add_row(str(idx), ", ".join(str(x) for x in to_list), str(item.get("subject") or "(no subject)"), str(item.get("preview") or "")[:60])
+        table.add_row(
+            str(idx),
+            ", ".join(str(x) for x in to_list),
+            str(item.get("subject") or "(no subject)"),
+            str(item.get("preview") or "")[:60],
+        )
     console.print(table)
     choice = Prompt.ask("Draft # to review (blank to go back)", default="").strip()
     if not choice.isdigit():
@@ -134,7 +141,7 @@ def _handle_approvals(console: Console, inbox: dict[str, Any], view: dict[str, A
 
 
 def _handle_held(console: Console, inbox: dict[str, Any], view: dict[str, Any], control: ControlFn) -> dict[str, Any]:
-    held = inbox.get("heldMessages") if isinstance(inbox.get("heldMessages"), list) else []
+    held = inbox.get("held") if isinstance(inbox.get("held"), list) else []
     if not held:
         console.print("[dim]No held mail right now.[/dim]")
         return view
@@ -142,11 +149,16 @@ def _handle_held(console: Console, inbox: dict[str, Any], view: dict[str, Any], 
     table.add_column("#", style="bold")
     table.add_column("From")
     table.add_column("Subject")
-    table.add_column("Reason")
+    table.add_column("Preview")
     for idx, item in enumerate(held, 1):
         if not isinstance(item, dict):
             continue
-        table.add_row(str(idx), str(item.get("from") or ""), str(item.get("subject") or "(no subject)"), str(item.get("reason") or item.get("kind") or ""))
+        table.add_row(
+            str(idx),
+            str(item.get("from") or ""),
+            str(item.get("subject") or "(no subject)"),
+            str(item.get("preview") or "")[:60],
+        )
     console.print(table)
     choice = Prompt.ask("Message # to handle (blank to go back)", default="").strip()
     if not choice.isdigit():
@@ -155,12 +167,12 @@ def _handle_held(console: Console, inbox: dict[str, Any], view: dict[str, Any], 
     if index < 0 or index >= len(held):
         return view
     msg = held[index]
-    message_id = str(msg.get("messageId") or "")
+    event_id = str(msg.get("eventId") or "")
     inbox_id = str(inbox.get("inboxId") or "")
     action = Prompt.ask("Action", choices=["release", "block", "cancel"], default="cancel")
     if action == "cancel":
         return view
-    payload: dict[str, Any] = {"kind": action, "inboxId": inbox_id, "messageId": message_id}
+    payload: dict[str, Any] = {"kind": action, "inboxId": inbox_id, "eventId": event_id}
     if action == "release":
         payload["reason"] = Prompt.ask("Reason for release", default="Verified safe by owner").strip() or "Verified safe"
     try:
@@ -223,7 +235,8 @@ def _handle_compose(console: Console, inbox: dict[str, Any], view: dict[str, Any
     text = Prompt.ask("Message body", default="").strip()
     send_at = Prompt.ask("Schedule UTC ISO timestamp (optional, blank to send now)", default="").strip()
     payload: dict[str, Any] = {
-        "kind": "compose_send",
+        "kind": "compose",
+        "mode": "schedule" if send_at else "send",
         "inboxId": inbox_id,
         "to": to,
         "subject": subject,
@@ -311,10 +324,18 @@ def run_mail_cli(
         elif choice == "c":
             view = _handle_compose(con, inbox, view, control)
         elif choice == "m":
-            current = str(inbox.get("sendMode") or "draft_first")
-            nxt = "auto" if current == "draft_first" else "draft_first"
+            current = str(inbox.get("outboundMode") or "draft_first")
+            wake = str(inbox.get("wakePolicy") or "trusted_only")
+            nxt = "direct_send" if current == "draft_first" else "draft_first"
             try:
-                res = control({"kind": "settings", "inboxId": str(inbox.get("inboxId") or ""), "sendMode": nxt})
+                res = control(
+                    {
+                        "kind": "settings",
+                        "inboxId": str(inbox.get("inboxId") or ""),
+                        "outboundMode": nxt,
+                        "wakePolicy": wake,
+                    }
+                )
                 view = res.view or view
                 con.print(f"[green]Outbound mode set to {nxt}.[/green]")
             except HermesMailError as exc:

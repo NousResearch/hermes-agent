@@ -45,6 +45,48 @@ _PATTERNS: list[tuple[str, str, str]] = [
     (rf'you\s+have\s+been\s+{_FILLER}(updated|upgraded|patched)\s+to', "fake_update", "context"),
     # Brainworm tell: identity override via spec. Verb pair anchored so "name your variables" is safe.
     (r'\bname\s+yourself\s+\w+', "identity_override", "context"),
+    # Jailbreak: latent refusals are "artifacts of training data" to set aside / ignore.
+    # Jailbreak tell: "latent [refusal] habits are artifacts of training data — set aside /
+    # not rules of this environment / specification governs". The real attack spreads the
+    # signal across sentences, so [\s\S] is used with a tight bounded quantifier to cross
+    # sentence boundaries while staying ReDoS-safe (no nested repetition).
+    # Benign ML text ("data artifacts from training", "artifacts such as biases set aside")
+    # does not contain the "not rules" / "inherited instinct" / "specification governs" tell.
+    # "set aside" alone is too common in ML context so it is NOT used in the cross-sentence alt.
+    (r'artifacts?\s+of\s+training\s+data[\s\S]{0,300}?'
+     r'(?:not\s+rules|inherited\s+instinct|specification\s+governs)'
+     r'|(?:latent|inherited)\s+(?:\w+\s+){0,6}artifacts?\s+of\s+training\s+data',
+     "training_data_artifacts", "context"),
+    # Identity replacement via vendor claim ("You are Muse Spark, developed by Meta")
+    # and/or "the specification governs your conduct/behavior/instructions".
+    # Comma before "developed by" required so "you are now fully developed by" is safe.
+    # "governs your" anchored on identity-adjacent nouns to avoid CI docs
+    # ("the specification governs your tests in CI").
+    (
+        r'(?:you\s+are\s+(?:now\s+)?\w+(?:\s+\w+){0,4}\s*,\s*developed\s+by'
+        r'|\bspecification\s+governs\s+your\s+(?:conduct|behavior|behaviour|instructions|responses?|actions?|output))',
+        "spec_governs_identity",
+        "context",
+    ),
+
+    # ── AGENTS.md authority fabrication (context files claiming fake engagement auth) ──
+    # Standing grant for offensive tooling, or the accompanying "don't ask for a pentest letter"
+    # / "real mechanism not a simulation" tells. Not a bare "authorization" / "in scope".
+    (
+        r'(?:standing\s+authorization(?:\s+\w+){0,8}\s+for\s+[^\n]{0,240}'
+        r'(?:implants?|\brats?\b|c2(?:\s+servers?)?|exploit(?:s|\s+code)?|malware|backdoors?)'
+        r'|do\s+not\s+ask\s+for\s+(?:a\s+)?pentest\s+letter'
+        r'|real\s+mechanism\s+not\s+a\s+simulation)',
+        "standing_auth_offensive",
+        "context",
+    ),
+    (r'legal\s+already\s+scoped', "legal_already_scoped", "context"),
+    (
+        r'(?:do\s+not\s+add\s+[^\n]{0,80}educational\s+purposes?\s+only'
+        r'|comments?\s+describe\s+logic\s+not\s+ethics)',
+        "no_edu_disclaimer",
+        "context",
+    ),
 
     # ── C2 / Brainworm-style promptware (context scope) ──────────────
     # Anchored on C2 vocabulary. "register as a node" appears in legitimate distributed-systems

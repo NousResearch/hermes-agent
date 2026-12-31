@@ -199,6 +199,15 @@ VALID_HOOKS: set[str] = {
     # Observer-first (#64204, #64182 rule 3); a directive-shaped return gets a debug log so future
     # block/rewrite adopters are discoverable once the middleware variant ships (#64231 taxonomy).
     "pre_command",
+    # pre_compress: BEFORE ContextCompressor.compress() runs a full compression event.
+    # Kwargs: session_id, turn_count, context_tokens, trigger_reason ("manual"|"auto"),
+    # agent (ephemeral). Plugins can persist constraint state, inject compression-prompt
+    # reminders, or call set_compression_profile based on context_tokens.
+    "pre_compress",
+    # pre_agent_exchange: before delegated agent results are passed to the parent
+    # (BoN diversity, arXiv:2608.11065). Kwargs: agent_results, parent_session_id,
+    # exchange_round. Hooks may mutate agent_results in place.
+    "pre_agent_exchange",
     "post_compaction",  # once per committed compaction on every path; observer (hooks.md, #118382)
 }
 

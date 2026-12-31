@@ -9,6 +9,12 @@ bridge that carries it out: the renderer, the non-consuming accessor, and the
 conversation-loop helper that reads it.
 """
 
+import json
+from decimal import Decimal
+from types import SimpleNamespace
+
+import pytest
+
 from agent.moa_loop import _RefAccounting
 from agent.moa_trace import _slot_trace, slot_metrics
 from agent.usage_pricing import CanonicalUsage
@@ -54,6 +60,12 @@ class TestSlotMetrics:
         m = slot_metrics(_acct(), "label", output="[redacted]")
         assert m["output"] == "[redacted]"
 
+    def test_a_priced_advisor_stays_plain_json(self):
+        # Pricing works in Decimal; the SDK drops a whole event that holds one.
+        acct = _acct()
+        acct.cost_usd = Decimal("0.0042")
+        assert json.loads(json.dumps(slot_metrics(acct, "label")))["cost_usd"] == 0.0042
+
     def test_missing_accounting_does_not_raise(self):
         m = slot_metrics(None, "label")
         assert m["label"] == "label"
@@ -93,3 +105,72 @@ class TestConversationLoopHelper:
         for supplied, expected in [(records, records), (object(), None), ([object()], None)]:
             client = SimpleNamespace(last_reference_metrics=lambda value=supplied: value)
             assert _moa_reference_metrics_for_hook(SimpleNamespace(client=client)) == expected
+
+
+class TestAggregatorPriceReachesPlugins:
+    """The payload names the virtual preset, which has no price: the event must carry the model that
+    answered, priced as the session books it."""
+
+    @staticmethod
+    def _turn(monkeypatch, tmp_path, preset_enabled):
+        from hermes_cli import lifecycle
+        from hermes_cli.plugin_sdk.delivery import SdkCallback
+        from hermes_sdk import hooks
+        from run_agent import AIAgent
+
+        home = tmp_path / ".hermes"
+        home.mkdir()
+        (home / "config.yaml").write_text(f"""
+moa:
+  default_preset: review
+  presets:
+    review:
+      enabled: {str(preset_enabled).lower()}
+      reference_models:
+        - provider: openai-codex
+          model: gpt-5.5
+      aggregator:
+        provider: anthropic
+        model: claude-opus-4-8
+""", encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(home))
+
+        def answer(**kwargs):
+            acting = kwargs["task"] == "moa_aggregator"
+            message = SimpleNamespace(content="acted" if acting else "advice", tool_calls=[])
+            usage = SimpleNamespace(prompt_tokens=1000, completion_tokens=100, total_tokens=1100) if acting else None
+            return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")],
+                                   usage=usage, model=kwargs["model"])
+
+        monkeypatch.setattr("agent.moa_loop.call_llm", answer)
+        events = []
+        subscriber = SdkCallback(lambda event, _session_id: events.append(event), hooks.model.request.finished)
+        monkeypatch.setattr(lifecycle, "has_hook", lambda name: name == "post_api_request")
+        monkeypatch.setattr(lifecycle, "invoke_hook",
+                            lambda name, **payload: subscriber(**payload) if name == "post_api_request" else [])
+        agent = AIAgent(
+            api_key="moa-virtual-provider", base_url="http://127.0.0.1/v1", model="review", provider="moa",
+            quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=["file"], max_iterations=1,
+        )
+        assert agent.run_conversation("solve this")["final_response"] == "acted"
+        return agent, events
+
+    @pytest.mark.parametrize("preset_enabled", [True, False])
+    def test_a_plugin_sees_the_price_the_session_books(self, monkeypatch, tmp_path, preset_enabled):
+        agent, (event,) = self._turn(monkeypatch, tmp_path, preset_enabled)
+
+        assert agent.session_estimated_cost_usd > 0
+        assert event.cost["amount_usd"] == pytest.approx(agent.session_estimated_cost_usd)
+        assert event.cost["status"] == "estimated"
+        assert event.moa_aggregator == {"provider": "anthropic", "model": "claude-opus-4-8"}
+        # The route the user picked stays readable: plugins tell a MoA turn by it.
+        assert (event.provider, event.model) == ("moa", "review")
+        advisors = [(row["provider"], row["cost_usd"]) for row in event.moa_references]
+        assert advisors == ([("openai-codex", 0)] if preset_enabled else [])
+
+    def test_a_turn_without_moa_names_no_aggregator(self):
+        from agent.turn_response_intake import _moa_aggregator_for_hook
+
+        for client in (object(), None, SimpleNamespace(last_aggregator_slot=None),
+                       SimpleNamespace(last_aggregator_slot=object())):
+            assert _moa_aggregator_for_hook(SimpleNamespace(client=client)) is None

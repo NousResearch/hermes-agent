@@ -11,7 +11,12 @@ import { capitalize, firstStringField, normalize } from '@/lib/text'
 import { CONNECTION_CARD_KEY, isCardTool, isFileEditTool, isSilentTool } from '@/lib/tool-render-class'
 import { envelopeErrorText, toolResultRecord } from '@/lib/tool-result-metadata'
 import { extractToolErrorMessage, formatToolResultSummary } from '@/lib/tool-result-summary'
-import { formatServiceToolLabels, hermesNativeToolLabels } from '@/lib/tool-service-logo'
+import {
+  formatServiceToolLabels,
+  hermesNativeToolLabels,
+  isHermesNativeTool,
+  toolPrimaryTarget
+} from '@/lib/tool-service-logo'
 
 import { skillActivityTitle } from '../skill-activity'
 
@@ -256,11 +261,51 @@ const TOOL_ALIASES: Readonly<Record<string, string>> = { cronjob_manage: 'cronjo
 const canonicalTool = (name: string) => TOOL_ALIASES[name] ?? name
 
 /** The tool that titles a row. A call through the `tool_call` bridge is stored with the gateway's label,
- *  which only exists in the present tense, so a tool this app has titles for wears those, as it did live. */
+ *  which only exists in the present tense, so a tool this app has titles for wears those, as it did live.
+ *  A label without a preview field may hold the argument in its words: that row keeps them. */
 function titledTool(part: ToolPart): string {
   const called = canonicalTool(rowToolName(part))
 
+  if (part.innerToolName && part.innerToolName !== part.toolName && part.labelPreview === undefined) {
+    return canonicalTool(part.toolName)
+  }
+
   return isToolTitleKey(called) || hermesNativeToolLabels(called) ? called : canonicalTool(part.toolName)
+}
+
+/** What a bridged call was about, for a row whose own title does not say it. Empty when the row shows it as
+ *  its target hint. */
+function bridgedCallAbout(part: ToolPart, args: Record<string, unknown>): string {
+  let about = part.labelPreview?.trim() ?? ''
+
+  // The gateway clips a past-chat query and wraps it (`recall: "…"`); a read by session has none.
+  if (part.innerToolName === 'session_search' && ('query' in args || 'session_id' in args)) {
+    about = compactPreview(firstStringField(args, ['query']), 120)
+  }
+
+  const target = isHermesNativeTool(rowToolName(part)) ? toolPrimaryTarget(args) : null
+
+  return target?.toLowerCase().startsWith(about.replace(/(?:\.\.\.|…)$/, '').toLowerCase()) ? '' : about
+}
+
+function withCallAbout(
+  parts: ToolTitleParts,
+  plainTitle: string,
+  part: ToolPart,
+  args: Record<string, unknown>
+): ToolTitleParts {
+  // A title with its target in it needs nothing more, and one kept from the gateway's label has the preview in it.
+  const complete = parts.title !== plainTitle || titledTool(part) === canonicalTool(part.toolName)
+  const about = complete ? '' : bridgedCallAbout(part, args)
+
+  if (!about) {
+    return parts
+  }
+
+  return {
+    action: parts.action && { ...parts.action, suffix: `${parts.action.suffix}  ${about}` },
+    title: `${parts.title}  ${about}`
+  }
 }
 
 const INLINE_CODE_SPLIT_RE = /(`[^`\n]+`)/g
@@ -1722,6 +1767,7 @@ export function buildToolView(call: ToolPart, inlineDiff: string): ToolView {
     : titleParts.title
 
   const titleEnriched = title !== baseTitle
+  const shownTitle = withCallAbout({ ...titleParts, title }, baseTitle, part, argsRecord)
   const baseSubtitle = error || toolSubtitle(part, argsRecord, resultRecord)
 
   const keepSubtitleWithTitle =
@@ -1784,8 +1830,8 @@ export function buildToolView(call: ToolPart, inlineDiff: string): ToolView {
     stdout: hasSplitStreams ? stdout || undefined : undefined,
     status,
     subtitle,
-    title,
-    titleAction: unavailable ? undefined : titleParts.action,
+    title: shownTitle.title,
+    titleAction: unavailable ? undefined : shownTitle.action,
     tone: meta.tone
   }
 }

@@ -594,7 +594,7 @@ import { resolveRemoteLaunchTarget, waitForRemoteBackendWithCloudCascade } from 
 import * as remoteLifecycle from './remote-lifecycle'
 import {
   attachPowerResumeRemoteRevalidation, ensureHealthyPooledRemoteBackendForDispatch, evictDeadSshConnectionsAfterResume,
-  REMOTE_POOLED_LIVENESS_FAILURE_WINDOW_MS, RemoteLivenessTracker, type RemoteRevalidateOptions,
+  registrySharedProbeKey, REMOTE_POOLED_LIVENESS_FAILURE_WINDOW_MS, RemoteLivenessTracker, type RemoteRevalidateOptions,
   RemoteRevalidationCoordinator, revalidatePooledRemoteBackends, revalidateRemoteConnection, revalidateSuspectPooledRemoteBackends
 } from './remote-liveness'
 import { type RemoteLogins, windowLogins } from './remote-logins'
@@ -9612,6 +9612,10 @@ async function connectRegistryBackend(
 
   await waitForRemoteHermes(connection)
   poolEntry.remoteBaseUrl = connection.baseUrl
+  // URL/cloud profiles from the same registry source use the same host-level
+  // status endpoint and auth context. Distinguish stale auth configurations
+  // without retaining their secret envelope as a tracker key.
+  poolEntry.sharedProbeKey = registrySharedProbeKey(source)
 
   // Remote/cloud backends live on another host too — disable the WSL path
   // bridge for their profiles for the same reason as the SSH branch above.
@@ -10108,7 +10112,7 @@ async function stopRegistryConnectionBackends(connectionId) {
   )
 }
 
-interface PoolEntry { connectionPromise: Promise<any> | null; remoteBaseUrl: string | null }
+interface PoolEntry { connectionPromise: Promise<any> | null; remoteBaseUrl: string | null; sharedProbeKey?: string }
 function newPoolEntry(): PoolEntry {
   return { connectionPromise: null, remoteBaseUrl: null }
 }
@@ -12781,6 +12785,7 @@ ipcMain.handle('hermes:connection:revalidate', async (_event, opts?: RemoteReval
 function revalidatePool(opts?: { force?: boolean; matchKey?: (poolKey: string) => boolean }) {
   return revalidatePooledRemoteBackends({
     entries: backendPool.entries(),
+    isCurrentEntry: (key, entry) => backendPool.get(key) === entry,
     force: opts?.force,
     log: rememberLog,
     matchKey: opts?.matchKey,
@@ -12819,7 +12824,8 @@ function revalidateSuspectPoolAfterResume() {
       log: sshRememberLog, resetPrimary: () => resetHermesConnectionState({ soft: true })
     })
     return revalidateSuspectPooledRemoteBackends({
-      entries: backendPool.entries(), log: rememberLog, tracker: remoteLiveness,
+      entries: backendPool.entries(), log: rememberLog, tracker: pooledRemoteLiveness,
+      isCurrentEntry: (key, entry) => backendPool.get(key) === entry,
       probe: (connection, path, options) => fetchJsonForBackend(connection, path, { ...options, freshSocket: true }),
       rebuild: poolKey => redialPoolBackendAfterResume(poolKey),
       retire: async poolKey => {

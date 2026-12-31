@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
@@ -17,6 +17,7 @@ import {
   $portalProjectExpanded,
   $portalProjectSessions,
   mergeBackendPortalProjects,
+  setPortalProjectSessionsFailed,
   setPortalProjectSessionsLoaded
 } from '@/store/portal-projects'
 import { $profiles } from '@/store/profile'
@@ -171,4 +172,19 @@ it('keeps the position over a restart and an agent rename', () => {
   expect($portalProjectChatExpansion.get()).toEqual({
     [agentSidebarKey({ ...owner, profile: 'renamed' })]: { p_work: 10 }
   })
+})
+
+it('asks again for a project whose load failed when the user opens it again', async () => {
+  $portalProjectSessions.set({})
+  setPortalProjectSessionsFailed(owner, 'p_work')
+  $gatewayState.set('open')
+  const { container } = mount()
+  const asked = () => gateway.request.mock.calls.filter(call => call[2] === 'projects.project_sessions').length
+  expect(asked()).toBe(0)
+
+  const header = container.querySelector<HTMLElement>('[data-slot="portal-project-row"]')!
+  act(() => header.click())
+  expect(asked()).toBe(0)
+  act(() => header.click())
+  await waitFor(() => expect(asked()).toBe(1))
 })

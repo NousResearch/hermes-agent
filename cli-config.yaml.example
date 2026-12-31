@@ -2149,7 +2149,7 @@ display:
   # Scope: applies to the CLI REPL and gateway platforms. It does not affect the
   # TUI/desktop notification path, which renders notices through its own channel.
   # Default: true for edit-capable tiers (telegram, discord, slack, …); false
-  # for no-edit / batch tiers (signal, bluebubbles, email, sms, webhook).
+  # for no-edit / batch tiers (signal, bluebubbles, email, webhook).
   # Left unset here on purpose: a value under display: applies to EVERY platform
   # and replaces its built-in default.
   # Per-platform override: display.platforms.<platform>.show_credits

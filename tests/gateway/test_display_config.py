@@ -203,7 +203,7 @@ class TestShowCredits:
         from gateway.display_config import resolve_display_setting
 
         discover_plugins()
-        for plat in ("signal", "bluebubbles", "photon", "whatsapp_cloud", "email", "sms", "webhook"):
+        for plat in ("signal", "bluebubbles", "photon", "whatsapp_cloud", "email", "webhook"):
             assert resolve_display_setting({}, plat, "show_credits") is False, plat
 
     def test_unknown_platform_falls_back_to_global_default(self):
@@ -276,7 +276,7 @@ class TestShouldShowCreditNotice:
             assert should_show_credit_notice({}, "telegram", key) is True, key
             assert should_show_credit_notice({}, "discord", key) is True, key
             assert should_show_credit_notice({}, "signal", key) is False, key
-            assert should_show_credit_notice({}, "sms", key) is False, key
+            assert should_show_credit_notice({}, "email", key) is False, key
 
     def test_per_platform_override_controls_routine_notices(self):
         """Explicit per-platform show_credits flips routine notices either way."""

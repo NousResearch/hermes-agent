@@ -544,13 +544,36 @@ describe('preprocessMarkdown', () => {
     expect(preprocessMarkdown('$$____$$')).toBe('$$____$$')
   })
 
-  it('keeps the closing dollar of underline-bold math', () => {
-    // The `__` after the closing `$` ends the bold span; the `$` closes the
-    // formula, so it is not a blank amount.
+  it('keeps formulas inside underline-bold, whatever their last character', () => {
+    // The `__` after a closing `$` ends the bold span, so the whole formula is
+    // copied verbatim — a symbol before the closer cannot turn it into a
+    // blank amount.
     expect(preprocessMarkdown('__$x$__')).toBe('__$x$__')
     expect(preprocessMarkdown('__$5$__')).toBe('__$5$__')
+    expect(preprocessMarkdown('__$|x|$__')).toBe('__$|x|$__')
+    expect(preprocessMarkdown('__$n!$__')).toBe('__$n!$__')
+    expect(preprocessMarkdown('__$5!$__')).toBe('__$5!$__')
+    expect(preprocessMarkdown("__$f'$__")).toBe("__$f'$__")
+    expect(preprocessMarkdown('__$50\\%$__')).toBe('__$50\\%$__')
     // A later `$…$` must not turn the first closing dollar into a currency.
     expect(preprocessMarkdown('__$5$__ = __$7$__')).toBe('__$5$__ = __$7$__')
+  })
+
+  it('escapes prefixed and in-prose blank amounts', () => {
+    expect(preprocessMarkdown('**Materials: US$________** and **Balance: US$________**')).toBe(
+      '**Materials: US\\$________** and **Balance: US\\$________**'
+    )
+    expect(preprocessMarkdown('Deposit $5, balance US$________, fee $10')).toBe(
+      'Deposit \\$5, balance US\\$________, fee \\$10'
+    )
+  })
+
+  it('leaves Grafana-style identifiers alone', () => {
+    const url = preprocessMarkdown('https://example.com/?q=$__interval')
+
+    expect(url).toContain('$__interval')
+    expect(url).not.toContain('\\$')
+    expect(preprocessMarkdown('    WHERE $__timeFilter(t)')).toBe('    WHERE $__timeFilter(t)')
   })
 
   // Prices and shell variables stay text and real math stays math, read from
@@ -579,7 +602,16 @@ describe('preprocessMarkdown', () => {
     ['__$x$__', ['x']],
     ['__$5$__', ['5']],
     ['__$5$__ = __$7$__', ['5', '7']],
+    ['__$|x|$__', ['|x|']],
+    ['__$n!$__', ['n!']],
+    ['__$5!$__', ['5!']],
+    ["__$f'$__", ["f'"]],
+    ['__$50\\%$__', ['50\\%']],
     ['**$x$**', ['x']],
+    ['**Materials: US$________** and **Balance: US$________**', []],
+    ['Deposit $5, balance US$________, fee $10', []],
+    ['https://example.com/?q=$__interval', []],
+    ['    WHERE $__timeFilter(t)', []],
     ['$HOME and $PATH', []],
     ['between 5$ and 10$ each', []],
     ['Price is $5 per seat, or $ 4 per seat billed yearly', []],

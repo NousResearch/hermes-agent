@@ -991,25 +991,40 @@ function insideInlineCode(text: string): (index: number) => boolean {
  * two such blanks on one line pair and the prose between them renders as an
  * equation.
  *
- * The exception is a closer, not a blank: in `__$x$__` the `__` run closes an
- * underline-bold span and the `$` closes the formula inside it. The character
- * before such a `$` is the formula's last one, whereas a placeholder follows
- * prose or a sigil (space, `:`, `|`, `*`).
+ * A blank amount's underscore run has to stand alone (`$________**`,
+ * `$________.00`, `$________,`) and must not spell an identifier
+ * (`$__interval`, `$__timeFilter`). The `__` that closes an underline-bold
+ * formula — `__$|x|$__` — never reaches this test: the escape pass copies
+ * balanced `$…$` spans verbatim and steps over their closer.
  */
 function isCurrencyOpenerAt(text: string, index: number): boolean {
   if (text[index] !== '$' || isEscapedAt(text, index) || text[index - 1] === '$' || text[index + 1] === '$') {
     return false
   }
 
-  if (/\d/u.test(text[index + 1] || '')) {
+  if (/\d/u.test(text[index + 1] || '') || isBlankAmountAt(text, index)) {
     return true
   }
 
-  if (text.startsWith('__', index + 1)) {
-    return !/[\p{L}\p{N})\]}]$/u.test(text[index - 1] || '')
+  return /^[ \u00a0]\d/u.test(text.slice(index + 1, index + 3)) && /^[A-Za-z]$/u.test(text[index - 1] || '')
+}
+
+/**
+ * True when the `$` at `index` opens a blank fill-in amount: a run of two or
+ * more underscores that is not the start of a Grafana-style identifier.
+ */
+function isBlankAmountAt(text: string, index: number): boolean {
+  if (text[index + 2] !== '_') {
+    return false
   }
 
-  return /^[ \u00a0]\d/u.test(text.slice(index + 1, index + 3)) && /^[A-Za-z]$/u.test(text[index - 1] || '')
+  let end = index + 3
+
+  while (text[end] === '_') {
+    end += 1
+  }
+
+  return !/[\p{L}\p{N}]/u.test(text[end] || '')
 }
 
 function findClosingSingleDollar(text: string, openingIndex: number): number {
@@ -1046,6 +1061,12 @@ function isLikelyNumericInlineMath(body: string, followingCharacter: string): bo
     return false
   }
 
+  // `Deposit $5, balance US$________`: punctuation followed by a space is
+  // prose, not a formula body.
+  if (/[,;:]\s/u.test(value)) {
+    return false
+  }
+
   // A dollar immediately followed by a letter/number is more likely the next
   // opener in prose such as `$5 and $10` or `$5 and $x$`. Preserve it only
   // when the candidate body itself carries an unambiguous math signal.
@@ -1073,6 +1094,42 @@ function opensCompleteInlineMath(text: string, openingIndex: number): boolean {
 }
 
 /**
+ * Index of the `$` closing a balanced single-dollar span that opens at
+ * `openingIndex`, following remark-math's shape: neither edge is whitespace
+ * and no digit follows the closer. Returns -1 otherwise.
+ */
+function balancedInlineMathClose(text: string, openingIndex: number, closingIndex: number): number {
+  const innerStart = text[openingIndex + 1]
+
+  if (!innerStart || /\s/u.test(innerStart) || /\s/u.test(text[closingIndex - 1] || '')) {
+    return -1
+  }
+
+  return /\d/u.test(text[closingIndex + 1] || '') ? -1 : closingIndex
+}
+
+/**
+ * True when a currency opener that also reads as math (`$5`, `$2/3$`) is a
+ * balanced formula, so the pass copies it verbatim instead of escaping it.
+ */
+function preservesNumericInlineMath(text: string, openingIndex: number, closingIndex: number): boolean {
+  const body = text.slice(openingIndex + 1, closingIndex)
+  // `__$5$__`: a dollar hugging an underline-bold run closes the formula
+  // inside it, even when a later `$…$` formula would otherwise make this
+  // closer look like an opener of complete math.
+  const closesBoldFormula = text.startsWith('__', closingIndex + 1) && /^[\p{L}\p{N}\\{([|+\-=_^]/u.test(body)
+
+  return (
+    // A second amount on the same line is the NEXT opener, never this span's
+    // closer: `R$ 12.345 … R$ 98.765` is two prices, not one equation
+    // wrapping the prose between them.
+    (!isCurrencyOpenerAt(text, closingIndex) || closesBoldFormula) &&
+    (!opensCompleteInlineMath(text, closingIndex) || closesBoldFormula) &&
+    isLikelyNumericInlineMath(body, text[closingIndex + 1] || '')
+  )
+}
+
+/**
  * Escape price openers without corrupting balanced numeric inline math.
  *
  * The upstream helper deliberately treats every `$` followed by a digit as
@@ -1084,36 +1141,39 @@ function opensCompleteInlineMath(text: string, openingIndex: number): boolean {
 function escapeCurrencyDollarsPreservingMath(text: string): string {
   let out = ''
   let copiedThrough = 0
+  // No closer at `cursor` means none after it either, so this forward scan
+  // runs at most once per line.
+  let noClosingFrom = Number.POSITIVE_INFINITY
 
   const inCode = insideInlineCode(text)
 
   for (let cursor = 0; cursor < text.length; cursor += 1) {
-    if (!isCurrencyOpenerAt(text, cursor) || inCode(cursor)) {
+    if (text[cursor] !== '$' || inCode(cursor)) {
       continue
     }
 
-    const closingIndex = findClosingSingleDollar(text, cursor)
+    const closingIndex = cursor < noClosingFrom ? findClosingSingleDollar(text, cursor) : -1
 
-    if (closingIndex !== -1) {
-      const body = text.slice(cursor + 1, closingIndex)
-      // `__$5$__`: a dollar hugging an underline-bold run closes the formula
-      // inside it, even when a later `$…$` formula would otherwise make this
-      // closer look like an opener of complete math.
-      const closesBoldFormula =
-        text.startsWith('__', closingIndex + 1) && /^[\p{L}\p{N}\\{([|+\-=_^]/u.test(body)
+    if (closingIndex === -1) {
+      noClosingFrom = cursor
+    }
 
-      if (
-        // A second amount on the same line is the NEXT opener, never this
-        // span's closer: `R$ 12.345 … R$ 98.765` is two prices, not one
-        // equation wrapping the prose between them.
-        !isCurrencyOpenerAt(text, closingIndex) &&
-        (!opensCompleteInlineMath(text, closingIndex) || closesBoldFormula) &&
-        isLikelyNumericInlineMath(body, text[closingIndex + 1] || '')
-      ) {
-        cursor = closingIndex
+    if (!isCurrencyOpenerAt(text, cursor)) {
+      // A balanced `$…$` span is copied verbatim; stepping over its closer
+      // keeps `__$|x|$__` from escaping the dollar before the bold run.
+      const mathClose = closingIndex === -1 ? -1 : balancedInlineMathClose(text, cursor, closingIndex)
 
-        continue
+      if (mathClose !== -1) {
+        cursor = mathClose
       }
+
+      continue
+    }
+
+    if (closingIndex !== -1 && preservesNumericInlineMath(text, cursor, closingIndex)) {
+      cursor = closingIndex
+
+      continue
     }
 
     out += `${text.slice(copiedThrough, cursor)}\\$`

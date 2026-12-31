@@ -1,0 +1,20 @@
+name: hermes-r7
+title: Hermes R7
+repo: https://github.com/R7lab/hermes-r7
+sha: "be2d056eb936efc27a80f82c934c494ceef51c36"
+version: "0.1.0"
+description: "Zero-key access to 20 live read-only intelligence feeds from R7Lab's hosted Streamable-HTTP MCP server (https://r7ai.xyz/mcp): Korea (Naver Blog/Finance, Musinsa, Kimchi Premium), Crypto Safety & DeFi (token/wallet audit, yields, DEX trending, gas oracle, stablecoin peg, sentiment, ENS), startups & revenue (YC, TrustMRR), research & media (Substack, Hacker News, arXiv, podcasts), app stores, prediction markets, and GEO/PQC audits. Pure Python stdlib (zero third-party deps); registers 2 tools (r7_explore, r7_call), 2 commands (/r7status, /r7gas), and 1 skill. Disclosure — hosted service; tool calls send arguments to r7ai.xyz/mcp (free tier: 15 calls/hr/IP, zero key required). Optional R7_API_KEY (read via agent.secret_scope.get_secret with os.environ fallback, sent as X-API-Key) unlocks dedicated non-expiring credits (500 free trial credits, 0 credits on error at https://r7ai.xyz/mcp/credits). All 20 tools are read-only with no shell calls, background processes, telemetry, or self-updater."
+maintainer: R7lab
+tier: community
+category: tools
+requires_hermes: ">=0.21.5"
+docs_url: https://github.com/R7lab/hermes-r7#readme
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - r7_explore
+    - r7_call
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

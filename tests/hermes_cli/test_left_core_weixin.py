@@ -497,7 +497,7 @@ def test_a_hermes_cli_parent_still_passes_an_explicit_hermes_weixin_request_to_a
     from agent.subagents.toolsets import _resolve_child_toolsets
     parent = SimpleNamespace(enabled_toolsets=["hermes-cli"], disabled_toolsets=[])
     child, _disabled = _resolve_child_toolsets(parent, ["hermes-weixin"], "leaf")
-    assert child == ["hermes-weixin", "delegation_board"]
+    assert child == ["hermes-weixin"]
 
 
 def test_a_retired_hermes_weixin_parent_still_grants_its_core_toolsets_to_a_child():
@@ -505,4 +505,4 @@ def test_a_retired_hermes_weixin_parent_still_grants_its_core_toolsets_to_a_chil
     from agent.subagents.toolsets import _resolve_child_toolsets
     parent = SimpleNamespace(enabled_toolsets=["hermes-weixin"], disabled_toolsets=[])
     child, _disabled = _resolve_child_toolsets(parent, ["terminal", "web"], "leaf")
-    assert child == ["terminal", "web", "delegation_board"]
+    assert child == ["terminal", "web"]

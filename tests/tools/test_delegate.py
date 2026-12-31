@@ -1184,7 +1184,7 @@ class TestChildCredentialPoolResolution(unittest.TestCase):
 
         self.assertEqual(
             MockAgent.call_args[1]["enabled_toolsets"],
-            ["web", "browser", "delegation_board"],
+            ["web", "browser"],
         )
 
 

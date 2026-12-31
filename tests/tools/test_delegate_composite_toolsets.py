@@ -46,7 +46,7 @@ def test_retired_platform_bundle_parent_still_grants_its_core_toolsets():
 
     parent = SimpleNamespace(enabled_toolsets=["hermes-qqbot"], disabled_toolsets=[])
     child, _disabled = _resolve_child_toolsets(parent, ["terminal", "web"], "leaf")
-    assert child == ["terminal", "web", "delegation_board"]
+    assert child == ["terminal", "web"]
     assert "hermes-qqbot" not in get_toolset_names()
 
 
@@ -88,7 +88,7 @@ def test_left_core_platform_bundle_parent_still_grants_its_toolsets(monkeypatch,
         child, _disabled = _resolve_child_toolsets(parent, ["terminal", "web", "feishu_doc", "discord_admin"], "leaf")
     finally:
         reset_hermes_home_override(token)
-    assert child == ["terminal", "web", "feishu_doc", "delegation_board"]
+    assert child == ["terminal", "web", "feishu_doc"]
 
 
 if __name__ == "__main__":

@@ -106,17 +106,26 @@ def test_invalid_arguments_become_tool_errors_without_writing_the_board():
     assert _call(child, action="list")["count"] == 0
 
 
-def test_delegate_children_get_the_board_toolset_while_the_parent_and_leaf_cap_stay_clean():
+def test_the_board_is_off_by_default_and_granted_only_when_opted_in(monkeypatch):
+    from agent.delegation_context import delegated_child_context
+    from agent.subagents import toolsets as subagent_toolsets
     from agent.subagents.toolsets import _resolve_child_toolsets
     from tools import schemas
     from tools.toolsets import _get_platform_tools, _select_tool_names
 
     parent = SimpleNamespace(enabled_toolsets=["hermes-cli"], disabled_toolsets=[])
+    # Opt-in default false: child toolsets are exactly what they were before the board existed.
+    enabled, disabled = _resolve_child_toolsets(parent, None, "leaf")
+    assert "delegation_board" not in enabled and "delegation" not in enabled
+
+    monkeypatch.setattr(subagent_toolsets, "_get_shared_board", lambda: True)
     enabled, disabled = _resolve_child_toolsets(parent, None, "leaf")
     assert "delegation_board" in enabled and "delegation" not in enabled
-    definitions = schemas.get_tool_definitions(
-        enabled, disabled_toolsets=disabled, quiet_mode=True, skip_tool_search_assembly=True
-    )
+    # A child builds its tool list inside delegated child context (agent/subagents/spawn.py).
+    with delegated_child_context():
+        definitions = schemas.get_tool_definitions(
+            enabled, disabled_toolsets=disabled, quiet_mode=True, skip_tool_search_assembly=True
+        )
     names = {item["function"]["name"] for item in definitions}
     assert "delegate_board" in names
     assert "delegate_task" not in names
@@ -129,18 +138,81 @@ def test_delegate_children_get_the_board_toolset_while_the_parent_and_leaf_cap_s
     assert "delegation_board" not in platform_toolsets
 
 
-def test_a_profile_tool_cap_drops_the_board_unless_the_cap_allows_delegating():
-    """A routed profile's saved tool list is a hard cap: the board is role-granted like ``delegation``
-    and only comes with a cap that names the delegation toolset."""
+def test_the_board_is_admitted_only_with_an_explicit_opt_in_and_no_disable(monkeypatch):
+    from agent.subagents import toolsets as subagent_toolsets
     from agent.subagents.toolsets import ProfileToolLimits, _resolve_child_toolsets
 
     parent = SimpleNamespace(enabled_toolsets=["hermes-cli"], disabled_toolsets=[])
-    capped, _ = _resolve_child_toolsets(parent, ["web", "spotify"], "leaf", ProfileToolLimits(["web", "spotify"], []))
+    monkeypatch.setattr(subagent_toolsets, "_get_shared_board", lambda: True)
+
+    # A routed profile's saved tool list is a hard cap: the board is granted only when the cap
+    # names the delegation_board toolset itself, not merely because the cap allows delegating.
+    capped, _ = _resolve_child_toolsets(
+        parent, ["web", "spotify"], "leaf", ProfileToolLimits(["web", "spotify"], [])
+    )
     assert "delegation_board" not in capped
     capped_del, _ = _resolve_child_toolsets(
         parent, ["web", "delegation"], "orchestrator", ProfileToolLimits(["web", "delegation"], [])
     )
-    assert "delegation_board" in capped_del and "delegation" in capped_del
+    assert "delegation" in capped_del and "delegation_board" not in capped_del
+    capped_board, _ = _resolve_child_toolsets(
+        parent, ["web", "delegation", "delegation_board"], "orchestrator",
+        ProfileToolLimits(["web", "delegation", "delegation_board"], []),
+    )
+    assert "delegation_board" in capped_board
+
+    # A profile that saved no tool list has no cap beyond the parent's: the opt-in is enough.
+    uncapped, _ = _resolve_child_toolsets(parent, None, "leaf", ProfileToolLimits(None, []))
+    assert "delegation_board" in uncapped
+    # The profile's own disabled list blocks the board like the parent's does.
+    disabled_profile, _ = _resolve_child_toolsets(
+        parent, None, "leaf", ProfileToolLimits(None, ["delegation_board"])
+    )
+    assert "delegation_board" not in disabled_profile
+
+    # An inherited disable is respected, never stripped, and stays in the child's disabled list.
+    disabled_parent = SimpleNamespace(
+        enabled_toolsets=["hermes-cli"], disabled_toolsets=["delegation_board"]
+    )
+    enabled, disabled = _resolve_child_toolsets(disabled_parent, None, "leaf")
+    assert "delegation_board" not in enabled
+    assert "delegation_board" in disabled
+
+
+def test_a_board_listed_by_the_parent_is_dropped_when_the_opt_in_is_off(monkeypatch):
+    from agent.subagents import toolsets as subagent_toolsets
+    from agent.subagents.toolsets import _resolve_child_toolsets
+
+    monkeypatch.setattr(subagent_toolsets, "_get_shared_board", lambda: False)
+    parent = SimpleNamespace(
+        enabled_toolsets=["hermes-cli", "delegation_board"], disabled_toolsets=[]
+    )
+    enabled, _ = _resolve_child_toolsets(parent, None, "leaf")
+    assert "delegation_board" not in enabled
+
+
+def test_parent_wildcard_implicit_and_explicit_selection_never_exposes_the_board():
+    """UNLISTED_TOOLSETS hides the toggle; the selection gates enforce child-only exposure:
+    all/*, an implicit all-tools session (no enabled list), and a parent naming the toolset
+    itself do not select delegate_board; a delegated child only gets it from the explicit
+    grant its resolver appends, never through a wildcard, and a disable still wins."""
+    from agent.delegation_context import delegated_child_context
+    from tools.toolsets import _select_tool_names, resolve_toolset
+
+    assert "delegate_board" not in resolve_toolset("all")
+    assert "delegate_board" not in resolve_toolset("*")
+    for enabled in (["all"], ["*"], None, ["hermes-cli", "delegation_board"]):
+        assert "delegate_board" not in _select_tool_names(enabled, None, quiet_mode=True), enabled
+    with delegated_child_context():
+        assert "delegate_board" not in _select_tool_names(["all"], None, quiet_mode=True)
+        assert "delegate_board" not in _select_tool_names(["*"], None, quiet_mode=True)
+        assert "delegate_board" not in _select_tool_names(None, None, quiet_mode=True)
+        assert "delegate_board" in _select_tool_names(
+            ["hermes-cli", "delegation_board"], None, quiet_mode=True
+        )
+        assert "delegate_board" not in _select_tool_names(
+            ["hermes-cli", "delegation_board"], ["delegation_board"], quiet_mode=True
+        )
 
 
 def test_a_child_without_a_dispatch_stamped_batch_id_fails_closed():

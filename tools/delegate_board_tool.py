@@ -5,10 +5,12 @@ in their final summary). This tool exposes the batch board from
 ``agent/delegation_board.py`` so a child can post findings, read what its siblings
 posted, search the entries and claim a subject before working on it.
 
-The toolset ``delegation_board`` is role-granted to delegate children in
-``agent/subagents/toolsets.py`` and is never a user-switchable toolset. The handler
-also refuses any session without a batch id minted at dispatch, so a parent (or any
-other session that reaches the registry entry directly) gets a clear tool error.
+The toolset ``delegation_board`` is opt-in (``delegation.shared_board``, default off) and
+granted to delegate children only by ``agent/subagents/toolsets.py``; selection also gates
+it to a delegated child context, so no wildcard or parent selection exposes it. It is never
+a user-switchable toolset. The handler also refuses any session without a batch id minted
+at dispatch, so a parent (or any other session that reaches the registry entry directly)
+gets a clear tool error.
 The board file and its claim register live under the dispatching parent's profile
 home, which the batch builder pins on every child (``_delegation_board_home``); a
 profile-routed child therefore still shares the one board of its batch.

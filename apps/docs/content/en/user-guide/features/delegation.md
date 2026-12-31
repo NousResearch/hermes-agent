@@ -431,9 +431,9 @@ Both roles retain `execute_code` (programmatic tool calling) so children can bat
 
 ## Shared Board (`delegate_board`)
 
-Sibling children of one `delegate_task` batch can share findings through the `delegate_board` tool instead of talking only back to the parent. Every child of the same batch (leaf workers and orchestrators alike) reads and writes the same per-batch board, so a worker can see what its siblings already established and avoid repeating their work. The parent session has no board; the tool returns an error outside a delegation batch.
+Sibling children of one `delegate_task` batch can share findings through the `delegate_board` tool instead of talking only back to the parent. The board is opt-in: set `delegation.shared_board: true` (default `false`) and every child of the batch (leaf workers and orchestrators alike) gets the tool; with the setting off, delegation behaves as before and no child gets it. Children of the same batch read and write the same per-batch board, so a worker can see what its siblings already established and avoid repeating their work. The parent session has no board; the tool returns an error outside a delegation batch.
 
-The tool is role-granted to delegate children and is not a user-switchable toolset. It takes an `action`:
+The `delegation_board` toolset is not a user-switchable toggle: `hermes tools` does not list it, no wildcard or implicit all-tools selection adds it, and a child whose parent or routed profile disables `delegation_board` (or whose profile's saved tool list leaves it out) does not get it. It takes an `action`:
 
 - `post`: add an entry. `kind` is `note` (default) or `finding`; `text` is capped at 500 characters. An identical `(kind, text)` pair already on the board is returned instead of added again.
 - `list`: the newest entries in order, `limit` default 50, max 200.
@@ -874,6 +874,7 @@ delegation:
   # worktree_isolation: false               # Give each child its own git worktree (see Worktree Isolation above)
   # max_spawn_depth: 1                      # Tree depth (floor 1, no ceiling, default 1 = flat). Raise to 2 to allow orchestrator children to spawn leaves; 3+ for deeper trees.
   # orchestrator_enabled: true              # Disable to force all children to leaf role.
+  # shared_board: false                     # Opt in to the shared delegate_board context board for batch children
   # resumable_ttl_hours: 48                 # How long a stopped child stays continuable after a restart, worktree kept
   # max_resumable: 32                       # Resumable children per profile whose worktree is kept (oldest unpinned first)
   # auto_resume: false                      # Opt-in: the gateway resumes limit/restart-stopped children itself (spends tokens unattended)

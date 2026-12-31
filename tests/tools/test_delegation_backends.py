@@ -891,11 +891,11 @@ def test_a_capped_route_builds_a_briefed_leaf_and_the_default_backend_never_caps
                   override_api_key="k", route_instructions="Never edit files.")
     spawn._build_child_agent(toolsets=None, route_toolsets=["file", "browser"], **common)
     assert "STANDING INSTRUCTIONS FOR THIS SUBAGENT:\nNever edit files." in seen["ephemeral_system_prompt"]
-    assert seen["enabled_toolsets"] == ["file", "delegation_board"]
+    assert seen["enabled_toolsets"] == ["file"]
     # action='continue' rebuilds with the child's own saved toolsets: they win over the route cap, and a child
     # saved without delegation (a capped leaf) stays a leaf.
     spawn._build_child_agent(toolsets=["terminal"], route_toolsets=["file"], **common)
-    assert seen["enabled_toolsets"] == ["terminal", "delegation_board"]
+    assert seen["enabled_toolsets"] == ["terminal"]
     spawn._build_child_agent(toolsets=["terminal", "delegation"], route_toolsets=None, **common)
     assert "delegation" in seen["enabled_toolsets"]
 

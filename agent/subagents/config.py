@@ -172,6 +172,12 @@ def _get_worktree_isolation() -> bool:
     working copy. Git-only and local-backend-only; otherwise silently ignored."""
     return bool(_load_config().get("worktree_isolation", False))
 
+def _get_shared_board() -> bool:
+    """delegation.shared_board (bool, default False): opt in to the shared context board
+    (the ``delegation_board`` toolset) for the children of a delegate_task batch. Off by
+    default; when off, child toolsets are unchanged."""
+    return is_truthy_value(_load_config().get("shared_board", False))
+
 def _get_max_async_children() -> int:
     """Concurrency cap for background delegations == delegation.max_concurrent_children. At capacity a new async
     dispatch is REJECTED (not queued) so a runaway model can't pile up unbounded background work; the caller then

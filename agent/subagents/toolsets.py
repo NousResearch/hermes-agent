@@ -10,7 +10,7 @@ from tools.toolsets import (
     RETIRED_CORE_BUNDLES, TOOLSET_SESSION_PLATFORMS, TOOLSETS, _get_plugin_toolset_names, get_toolset,
     get_toolset_names, resolve_toolset,
 )
-from agent.subagents.config import _get_inherit_mcp_toolsets
+from agent.subagents.config import _get_inherit_mcp_toolsets, _get_shared_board
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
 
@@ -148,6 +148,27 @@ def profile_tool_limits() -> ProfileToolLimits:
     return ProfileToolLimits(None if saved is None else sorted(_get_platform_tools(cfg, saved)), disabled)
 
 
+def _shared_board_admitted(inherited_disabled: list[str], limits: Optional[ProfileToolLimits]) -> bool:
+    """Whether the shared delegation board is admitted to the child being resolved.
+
+    Explicit opt-in policy: ``delegation.shared_board`` must be on (default false), the parent must
+    not have disabled the ``delegation_board`` toolset (an inherited disable is respected, never
+    stripped), and a routed profile's own config must allow it — the profile must not disable the
+    toolset and, when it saved a tool list (``limits.toolsets``), that list must name it. With the
+    knob off, child toolsets are exactly what they were before the board existed.
+    """
+    if not _get_shared_board():
+        return False
+    if "delegation_board" in inherited_disabled:
+        return False
+    if limits is not None:
+        if "delegation_board" in limits.disabled:
+            return False
+        if limits.toolsets is not None and "delegation_board" not in limits.toolsets:
+            return False
+    return True
+
+
 def _resolve_child_toolsets(
     parent_agent, toolsets: Optional[list[str]], effective_role: str, limits: Optional[ProfileToolLimits] = None,
 ) -> tuple[list[str], list[str]]:
@@ -156,9 +177,11 @@ def _resolve_child_toolsets(
     inherited. Blocked tools are stripped twice — whole blocked toolsets here, and exact one-tool deny toolsets via
     ``disabled_toolsets`` so blocked names inside mixed bundles (hermes-cli) are subtracted AFTER composite
     expansion and survive registry refreshes. Orchestrators get ``delegation`` re-added unconditionally
-    (role-granted, not inherited); every child (leaf or orchestrator) gets ``delegation_board`` the same way.
-    ``limits`` (a profile route's own config) narrows the result once more, inherited
-    MCP servers included, and its disabled toolsets join the parent's."""
+    (role-granted, not inherited). ``delegation_board`` is opt-in and child-only: appended only when
+    :func:`_shared_board_admitted` allows it (the ``delegation.shared_board`` knob, no inherited or profile
+    disable, profile cap naming it), never inherited from the parent's list, and removed when not admitted.
+    ``limits`` (a profile route's own config) narrows the result once more, inherited MCP servers included,
+    and its disabled toolsets join the parent's."""
     # enabled_toolsets=None means "all tools", so derive from loaded tool names.
     parent_enabled = getattr(parent_agent, "enabled_toolsets", None)
     if parent_enabled is not None:
@@ -195,15 +218,14 @@ def _resolve_child_toolsets(
         inherited_disabled = [name for name in inherited_disabled if name != "delegation"]
         if "delegation" not in child_toolsets:
             child_toolsets.append("delegation")
-    # The shared delegation board is role-granted to every delegate child (leaf and orchestrator):
-    # siblings of one batch coordinate through it. It is not inherited from the parent (a parent
-    # session never sees the tool) and the handler refuses sessions without a delegation batch id.
-    # A routed profile's saved tool list is a hard cap on its child's tools (ProfileToolLimits):
-    # under one the board follows the delegation role, granted only when the cap allows delegating.
-    if limits is None or limits.toolsets is None or limits.may_delegate:
-        inherited_disabled = [name for name in inherited_disabled if name != "delegation_board"]
+    # The shared delegation board is opt-in and child-only (see _shared_board_admitted): it is
+    # appended explicitly, never inherited from the parent's list, so a parent wildcard ("all"/"*")
+    # or implicit all-tools selection cannot expose it; an inherited disable stays in place.
+    if _shared_board_admitted(inherited_disabled, limits):
         if "delegation_board" not in child_toolsets:
             child_toolsets.append("delegation_board")
+    else:
+        child_toolsets = [name for name in child_toolsets if name != "delegation_board"]
     child_disabled_toolsets = list(
         dict.fromkeys(inherited_disabled + (limits.disabled if limits else [])
                       + _blocked_toolsets_for_role(effective_role) + ["kanban"])

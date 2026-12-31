@@ -19,6 +19,7 @@ class OAuthServerConfig:
     expires_in: int = 3600
     dcr_status: int = 201
     dcr_error_page: str = ""
+    scopes_supported: list[str] = field(default_factory=lambda: ["mcp:read", "mcp:write"])
     reject_refresh: bool = False
     refresh_failure: tuple[int, str | None] | None = None  # (status, Retry-After) while the token endpoint is down
     require_bearer: bool = False  # answer an unauthenticated GET of the resource path with 401
@@ -84,7 +85,7 @@ class RunningFakeOAuthServer:
                     self._send(200, {
                         "resource": parent.config.resource_url or f"{parent.issuer}/mcp",
                         "authorization_servers": [parent.issuer],
-                        "scopes_supported": ["mcp:read", "mcp:write"],
+                        "scopes_supported": parent.config.scopes_supported,
                     })
                     return
 

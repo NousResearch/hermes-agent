@@ -159,6 +159,7 @@ def build_stdio_server() -> MCPServer:
 class HttpFaultConfig:
     require_bearer: str | None = None
     echo_auth_in_401: bool = False
+    sign_in_challenge: str = ""  # appended to the 401's WWW-Authenticate, e.g. ', scope="mcp:write"'
     resource_metadata_url: str | None = None
     fail_next_tool_call_with_404: bool = False
     fail_next_tool_call_with_status: int | None = None
@@ -405,7 +406,7 @@ class _FaultASGIWrapper:
                         self._state._stale_401_all_arrived.set()
                     if self._state._stale_401_release is not None:
                         await asyncio.to_thread(self._state._stale_401_release.wait, 10.0)
-            www_auth = 'Bearer realm="fake-mcp"'
+            www_auth = 'Bearer realm="fake-mcp"' + self._state.sign_in_challenge
             if self._state.resource_metadata_url:
                 www_auth += f', resource_metadata="{self._state.resource_metadata_url}"'
             body: dict[str, Any] = {"error": "unauthorized"}

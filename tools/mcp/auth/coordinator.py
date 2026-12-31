@@ -10,6 +10,7 @@ import json
 import logging
 import re
 import shlex
+import sys
 import tempfile
 import threading
 import time
@@ -25,7 +26,9 @@ import anyio
 
 from agent.redaction.cut import hidden_head
 from hermes_cli.version_info import hermes_user_agent
-from hermes_constants import get_hermes_home, mkdir_under_hermes_home, profile_cli_selector, secure_parent_dir
+from hermes_constants import (
+    display_hermes_home, get_hermes_home, mkdir_under_hermes_home, profile_cli_selector, secure_parent_dir,
+)
 from tools.mcp.auth import flows as _auth_flows
 from tools.mcp.auth import storage as _auth_storage
 from tools.mcp.auth.flows import OAuthNonInteractiveError, _is_interactive, force_interactive_oauth
@@ -890,6 +893,22 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
             self.context.client_info = info.model_copy(update={"issuer": settled})
         return expected
 
+    def _hermes_show_published_scopes(self) -> None:
+        """In a terminal sign-in, list the scopes about to be requested when neither ``oauth.scope`` nor the
+        server's challenge chose them: the SDK then asks for everything the metadata publishes, which can be
+        far more than the user needs. Desktop and dashboard sign-ins have no terminal to print to."""
+        scopes = (self.context.client_metadata.scope or "").split()
+        if not scopes or not _authorization_requested.get() or _auth_flows.get_dashboard_oauth_flow() is not None:
+            return
+        # The server wrote these names. Scopes are printable ASCII (RFC 6749 §3.3); anything else could drive the
+        # terminal, look like another scope or be unprintable in a legacy console encoding.
+        shown = "\n".join("    " + "".join(c if " " < c <= "~" else "?" for c in scope) for scope in scopes)
+        name = self._hermes_server_name
+        print(f"\n  MCP OAuth: '{name}' did not say which scopes this sign-in needs, so every scope it publishes is "
+              f"requested:\n\n{shown}\n\n  To allow less, cancel this sign-in, set `oauth.scope` for '{name}' in "
+              f"{display_hermes_home()}/config.yaml to the scopes you need (separated by spaces) and sign in again.",
+              file=sys.stderr)
+
     def _hermes_pin_configured_scope(self) -> None:
         """Request exactly ``oauth.scope`` when it is set. Scopes the SDK would add from ``scopes_supported``
         are dropped (logged); scopes the server's 401/403 challenge *demands* beyond it fail closed, so a
@@ -897,6 +916,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         pinned, challenge = self._hermes_configured_scope, self._hermes_challenge_scope
         self._hermes_challenge_scope = None
         if not pinned:
+            if challenge is None:
+                self._hermes_show_published_scopes()
             return
         demanded = sorted(set((challenge or "").split()) - set(pinned.split()))
         if demanded:

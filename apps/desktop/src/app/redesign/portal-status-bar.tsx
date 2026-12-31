@@ -4,6 +4,7 @@ import {
   closestCenter,
   DndContext,
   type DragEndEvent,
+  type KeyboardCoordinateGetter,
   KeyboardSensor,
   PointerSensor,
   useSensor,
@@ -234,6 +235,13 @@ export function PortalStatusBar({ children }: { children?: ReactNode }) {
   )
 }
 
+/** Arrow keys step over a chip that draws nothing now: stopping on its empty box, a move got no further. */
+const drawnChipCoordinates: KeyboardCoordinateGetter = (event, args) => {
+  const droppableRects = new Map([...args.context.droppableRects].filter(([, rect]) => rect.width > 0))
+
+  return sortableKeyboardCoordinates(event, { ...args, context: { ...args.context, droppableRects } })
+}
+
 /** One chip on the bar, in the box the bar lays out. A sortable chip is its own keyboard stop for
  *  the move (Space lifts it, arrows carry it, Space drops it, Escape puts it back). Only a press or
  *  key aimed at the box itself starts a move: Space on the chip's own button is that button's, and a
@@ -307,7 +315,7 @@ export function PortalStatusBarItems(props: { contributed: ReadonlySet<string>; 
   // A small travel before a press becomes a move, so a click still opens a chip's popover or runs it.
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
+    useSensor(KeyboardSensor, { coordinateGetter: drawnChipCoordinates })
   )
 
   useEffect(

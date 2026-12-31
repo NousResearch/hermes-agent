@@ -1646,6 +1646,12 @@ print(json.dumps({"wakeAgent": True, "context": {"new_issues": latest - prev}}))
 
 When `wakeAgent` is omitted, the default is `true` (wake the agent as usual).
 
+The same line may also carry `"deliver"`, a target in the job's `deliver` grammar (`telegram:<chat_id>:<thread_id>`, `discord:<channel_id>:<thread_id>`, `slack:<channel_id>`, ...). It routes this run's final answer there instead of the job's `deliver`, for a gate that knows where each item belongs (for example the thread a request came from). It applies to this run only, a job's `failure_deliver` still wins for failure notices, and an empty or missing value keeps the job's own target.
+
+```python
+print(json.dumps({"wakeAgent": True, "deliver": "telegram:-1001234567890:42"}))
+```
+
 #### Recipes: cheap pre-run gates
 
 The `wakeAgent` gate gives you a $0 way to decide whether a scheduled job should spend any LLM tokens at all. Three patterns cover most use cases.

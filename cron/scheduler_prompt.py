@@ -43,6 +43,21 @@ def _parse_wake_gate(script_output: str) -> bool:
     return not isinstance(gate, dict) or gate.get("wakeAgent", True) is not False
 
 
+def _wake_gate_deliver(script_output: str) -> Optional[str]:
+    """This run's delivery target from the same last-line gate JSON (``"deliver"``, in the job's
+    ``deliver`` grammar), or None. Lets a gate that knows where each item belongs route the run's
+    final answer, so the agent never has to deliver anything itself."""
+    stripped_lines = [line for line in (script_output or "").splitlines() if line.strip()]
+    if not stripped_lines:
+        return None
+    try:
+        gate = json.loads(stripped_lines[-1].strip())
+    except (json.JSONDecodeError, ValueError):
+        return None
+    target = gate.get("deliver") if isinstance(gate, dict) else None
+    return target.strip() if isinstance(target, str) and target.strip() else None
+
+
 def _prepend_context_block(prompt: str, heading: str, intro: str, body: str) -> str:
     """Prefix ``prompt`` with a fenced ``## heading`` data block."""
     return f"## {heading}\n{intro}\n\n```\n{body}\n```\n\n{prompt}"

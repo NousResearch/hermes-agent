@@ -937,13 +937,14 @@ def _expand_routing_tokens(part: str) -> list[str]:
 
 def _delivery_lane_value(job: dict, *, for_failure: bool = False):
     """Raw deliver-lane value for a run outcome: the failure lane when ``for_failure`` and the job
-    overrides it, else ``deliver``. Bookkeeping (outcome classification, unresolved-origin, incident
-    'alerted' marking) must read the SAME lane the notice was routed through (NS-788)."""
+    overrides it, else this run's gate-chosen target (``_run_deliver``), else ``deliver``.
+    Bookkeeping (outcome classification, unresolved-origin, incident 'alerted' marking) must read
+    the SAME lane the notice was routed through (NS-788)."""
     if for_failure:
         failure_deliver = job.get("failure_deliver")
         if failure_deliver is not None and str(failure_deliver).strip():
             return failure_deliver
-    return job.get("deliver", "local")
+    return job.get("_run_deliver") or job.get("deliver", "local")
 
 
 def _snapshot_delivery_job(job: Mapping[str, Any]) -> dict[str, Any]:

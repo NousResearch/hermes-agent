@@ -2128,6 +2128,10 @@ def _prepare_job_prompt(
         job, job_id, job_name, extra_prompt, cancel_event, prepared)
     if early is not None:
         return early, None
+    # This run's gate-chosen target (``_wake_gate_deliver``); a previous run's never carries over.
+    job.pop("_run_deliver", None)
+    if prerun_script is not None and prerun_script[0] and (_gate_target := _wake_gate_deliver(prerun_script[1])):
+        job["_run_deliver"] = _gate_target
 
     try:
         prompt = _build_job_prompt(
@@ -4209,7 +4213,7 @@ from cron.scheduler_script import (
 from cron.scheduler_prompt import (
     _PROMPT_FRAME, _PROMPT_HEADING, _PROMPT_SEPARATOR, _RESPONSE_FRAME, _RESPONSE_HEADING,
     _RESPONSE_TERMINATOR, _block_and_pause_job, _build_job_prompt, _guard_job_credential_exfil,
-    NO_RESPONSE_PLACEHOLDER, _job_doc_header, _parse_wake_gate,
+    NO_RESPONSE_PLACEHOLDER, _job_doc_header, _parse_wake_gate, _wake_gate_deliver,
 )
 from cron.scheduler_preflight import (
     BLOCKED_CONFIG_MARKER, BLOCKED_CONFIG_SILENT_MARKER, _cron_preflight_enabled,

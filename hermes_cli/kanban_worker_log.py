@@ -140,8 +140,8 @@ def read_worker_log_from_offset(
     attempt's slice so a large attempt log stays bounded without dipping below ``offset``.
     """
     from hermes_cli import kanban_db as _kb
-    path = _kb.worker_log_path(task_id, board=board)
     try:
+        path = _kb.worker_log_path(task_id, board=board)
         with open(path, "rb") as f:
             size = os.fstat(f.fileno()).st_size
             start = 0 if offset < 0 or offset > size else offset
@@ -154,5 +154,33 @@ def read_worker_log_from_offset(
                 if not f.readline().endswith(b"\n") and f.tell() >= size:
                     f.seek(probe)
             return f.read().decode("utf-8", errors="replace")
-    except OSError:
+    except (OSError, ValueError):  # ValueError: the id names no log file
         return ""
+
+
+def read_worker_log(
+    task_id: str, *, tail_bytes: Optional[int] = None, board: Optional[str] = None,
+) -> Optional[str]:
+    """Worker log text (last ``tail_bytes`` when set); None when missing or id is invalid."""
+    from hermes_cli import kanban_db as _kb
+    try:
+        path = _kb.worker_log_path(task_id, board=board)
+    except ValueError:
+        return None
+    if not path.exists():
+        return None
+    try:
+        if tail_bytes is None:
+            return path.read_text(encoding="utf-8-sig", errors="replace")
+        size = path.stat().st_size
+        with open(path, "rb") as f:
+            if size > tail_bytes:
+                f.seek(size - tail_bytes)
+                # Skip the partial first line unless the window has no newline
+                # at all (readline() would eat everything).
+                probe = f.tell()
+                if not f.readline().endswith(b"\n") and f.tell() >= size:
+                    f.seek(probe)
+            return f.read().decode("utf-8", errors="replace")
+    except OSError:
+        return None

@@ -854,6 +854,26 @@ export function approvalRespondParams(entry: Extract<GroupPrompt, { kind: 'appro
   }
 }
 
+const CLARIFY_ACTIVITY_EVERY_MS = 5_000
+let lastClarifyActivity = { at: 0, id: '' }
+
+/** Someone is filling in a member's question card: the member's gateway starts the question's timeout
+ *  again. Sent at most every few seconds; an older gateway refuses it and keeps its timeout. */
+export function touchGroupClarify(entry: GroupPrompt, member: GroupMember | undefined) {
+  const now = Date.now()
+  const recent = lastClarifyActivity.id === entry.requestId && now - lastClarifyActivity.at < CLARIFY_ACTIVITY_EVERY_MS
+
+  if (!member || !entry.sessionId || recent) {
+    return
+  }
+
+  lastClarifyActivity = { at: now, id: entry.requestId }
+  void requestForBot(member, 'clarify.activity', {
+    request_id: entry.requestId,
+    session_id: entry.sessionId
+  }).catch(() => undefined)
+}
+
 /** Answer a member's pending prompt from the room. The prompt was mirrored
  *  from the member's resume snapshot (`open_requests` / `pending_approval`), so
  *  this window never held the live server request: answer through RPCs routed

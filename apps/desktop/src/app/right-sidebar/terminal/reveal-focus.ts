@@ -5,6 +5,8 @@ import { Terminal } from '@/lib/icons'
 import { isFocusWithin } from '@/lib/keybinds/combo'
 import { trackArea } from '@/store/desktop-metrics'
 
+import { releaseTerminalFocus } from './focus-hold'
+
 const TERMINAL_FOCUS_SCOPE = '[data-terminal]'
 
 // Inactive tabs carry `invisible`. The on-screen instance does not, so this
@@ -55,6 +57,7 @@ export function toggleTerminalPane(): void {
   const revealed = !isPaneVisible('terminal')
 
   if (revealed) {
+    releaseTerminalFocus()
     prepareDeveloperToolPanel('terminal')
     restoreTreePane('terminal')
   } else if (!hideDeveloperToolPanel('terminal')) {

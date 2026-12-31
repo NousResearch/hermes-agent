@@ -264,6 +264,27 @@ def kept_answer_text(result: Any) -> bool:
     return bool((result.get("partial") or not result.get("failed")) and text.strip() != error.strip())
 
 
+# Hermes's own lines inside a streamed reply: the text around them is the model's.
+STREAM_RECONNECTING_NOTICE = "⚠ Connection dropped mid tool-call; reconnecting…"
+CODEX_RECONNECTING_NOTICE = "⚠ Connection dropped; reconnecting…"
+_STALLED_TOOL_NOTICE = ("⚠ Stream stalled mid tool-call ({names}); the action was not executed. "
+                        "Ask me to retry if you want to continue.")
+_STREAM_NOTICES_RE = re.compile(r"\s*(?:{}|{}|{})\s*".format(
+    re.escape(STREAM_RECONNECTING_NOTICE), re.escape(CODEX_RECONNECTING_NOTICE),
+    r"[^\n]*?".join(map(re.escape, _STALLED_TOOL_NOTICE.split("{names}")))))
+
+
+def stalled_tool_notice(names: list[str]) -> str:
+    """The line a reply gets when its stream died inside a tool call."""
+    more = f", +{len(names) - 3} more" if len(names) > 3 else ""
+    return _STALLED_TOOL_NOTICE.format(names=", ".join(names[:3]) + more)
+
+
+def without_stream_notices(text: str) -> str:
+    """*text* without the lines above, for a place where only the model's words may appear."""
+    return _STREAM_NOTICES_RE.sub("\n\n", text).strip() if _STREAM_NOTICES_RE.search(text) else text
+
+
 def is_goal_evidence_turn(result: Any) -> bool:
     """Whether the turn's reply is an answer the ``/goal`` and ``/loop --until`` judges may grade."""
     return classify_turn_outcome(result) in ("complete", "budget_handoff")

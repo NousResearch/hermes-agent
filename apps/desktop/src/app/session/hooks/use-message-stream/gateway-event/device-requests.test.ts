@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { DEVICE_NOT_THIS, requestUserDeviceAgent, userDeviceAgentKey, type UserDevicePolicy } from '@hermes/shared'
+import { DEVICE_CANNOT_RUN, DEVICE_NOT_THIS, DEVICE_REFUSED, requestUserDeviceAgent, userDeviceAgentKey, type UserDevicePolicy } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createClientSessionState } from '@/lib/chat-runtime'
@@ -307,7 +307,7 @@ describe('device.* server requests', () => {
       main.current = 'second'
       // Allow on the old card saves nothing for the new gateway, and the waiting agent is told.
       await expect(answerDeviceConsent($deviceConsents.get()[0], true)).rejects.toThrow(DEVICE_TARGET_CHANGED)
-      expect(await allowed.settled).toEqual({ result: { denied: true, reason: DEVICE_TARGET_CHANGED } })
+      expect(await allowed.settled).toEqual({ error: [DEVICE_REFUSED, DEVICE_TARGET_CHANGED] })
       expect($deviceConsents.get()).toEqual([])
       expect($userDevice.get()!.agents).toEqual({})
       // A new reach from the old socket is refused without a card.
@@ -322,7 +322,7 @@ describe('device.* server requests', () => {
       await vi.waitFor(() => expect($deviceConsents.get()).toHaveLength(1))
       bridge.setMode = () => Promise.reject(new Error(DEVICE_PORTAL_AGENT_CHANGED))
       await expect(answerDeviceConsent($deviceConsents.get()[0], true)).rejects.toThrow(DEVICE_PORTAL_AGENT_CHANGED)
-      expect(await settled).toEqual({ result: { denied: true, reason: DEVICE_PORTAL_AGENT_CHANGED } })
+      expect(await settled).toEqual({ error: [DEVICE_REFUSED, DEVICE_PORTAL_AGENT_CHANGED] })
       expect($deviceConsents.get()).toEqual([])
     })
 
@@ -352,7 +352,7 @@ describe('device.* server requests', () => {
       main.current = 'second'
       await setUserDeviceMode({ connectionId: 'spark', profile: 'coder' }, 'on', 'second')
 
-      expect(await settled).toEqual({ result: { denied: true, reason: DEVICE_TARGET_CHANGED } })
+      expect(await settled).toEqual({ error: [DEVICE_REFUSED, DEVICE_TARGET_CHANGED] })
       expect((await askFrom('second').settled).result).toMatchObject({ scope: 'session' })
     })
 
@@ -388,6 +388,17 @@ describe('device.* server requests', () => {
 
       await vi.waitFor(() => expect($deviceConsents.get()).toHaveLength(1))
       expect(hasBlockingPromptRequest('s1')).toBe(true)
+    })
+
+    it('Allow that this computer cannot carry out is told as that failure, never as a refusal by the user', async () => {
+      const { bridge } = installBridge({})
+      const { settled } = ask()
+
+      await vi.waitFor(() => expect($deviceConsents.get()).toHaveLength(1))
+      bridge.authorize = async () => ({ code: DEVICE_CANNOT_RUN, message: 'no shell here', ok: false })
+      await answerDeviceConsent($deviceConsents.get()[0], true)
+      expect(await settled).toEqual({ error: [DEVICE_CANNOT_RUN, 'no shell here'] })
+      expect($deviceConsents.get()).toEqual([])
     })
 
     it('Allow on a chat stopped while main mints the grant never hands it over, and gives it back', async () => {

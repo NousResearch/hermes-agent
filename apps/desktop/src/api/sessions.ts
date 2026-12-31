@@ -704,17 +704,28 @@ export function searchSessions(query: string, profile?: null | string): Promise<
 // the given `profile`). The backend resolves exact ids and unique prefixes and
 // 404s when the id isn't on that profile — so a cheap by-id lookup replaces the
 // cross-profile list scan when locating an unknown id's owner.
-export function getSession(id: string, profile?: ProfileScope): Promise<SessionInfo> {
+export async function getSession(id: string, profile?: ProfileScope): Promise<SessionInfo> {
   // Pin the read to the session's OWNER connection (#125372): the ambient dial
   // 404s on the wrong backend whenever two connections expose a same-named
   // profile.
   const scope = { ...sessionScoped(profile), ...sessionReadOwnerPin(id, profile) }
   const suffix = scope.profile ? `?profile=${encodeURIComponent(scope.profile)}` : ''
 
-  return hermesApi<SessionInfo>({
+  const row = await hermesApi<SessionInfo>({
     ...scope,
     path: `/api/sessions/${encodeURIComponent(id)}${suffix}`
   })
+
+  return withBooleanFlags(row)
+}
+
+/** This route answers its flags as SQLite's 0/1 where the lists answer booleans. Pin sync reads a
+ *  `pinned` that is no boolean as "this gateway cannot say" and sent its own stale pin back, so an
+ *  unpinned chat was pinned again by opening it (#169317). A flag the gateway left out stays out. */
+function withBooleanFlags(row: SessionInfo): SessionInfo {
+  const flags = (['archived', 'pinned'] as const).filter(flag => typeof row?.[flag] === 'number')
+
+  return flags.length ? { ...row, ...Object.fromEntries(flags.map(flag => [flag, Boolean(row[flag])])) } : row
 }
 
 // Reads another profile's transcript. For a remote profile Electron reroutes

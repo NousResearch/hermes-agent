@@ -8,7 +8,7 @@ import {
   beginPreviewServerRestart,
   closeAgentPreview,
   completePreviewServerRestart,
-  openPreview,
+  openAgentPreview,
   progressPreviewServerRestart,
   renderedHtmlTarget,
   requestPreviewReload
@@ -143,7 +143,7 @@ export function usePreviewRouting({ baseHandleGatewayEvent, currentCwd, requestG
               const ownerConnectionId =
                 runtimeOwner && typeof runtimeOwner === 'object' ? runtimeOwner.connectionId : undefined
 
-              openPreview(
+              openAgentPreview(
                 renderedHtmlTarget(trimmedLabel ? { ...reached, label: trimmedLabel } : reached),
                 previewOwnerForEvent(event.session_id),
                 // The runtime that ran the tool, should its stored id lag.

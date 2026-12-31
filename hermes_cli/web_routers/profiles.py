@@ -1333,7 +1333,8 @@ async def open_profile_terminal_endpoint(name: str):
         command = _profile_setup_command(name)
 
         if sys.platform.startswith("win"):
-            subprocess.Popen(["cmd.exe", "/c", "start", "", command])  # noqa: ASYNC220 -- fire-and-forget spawn; Popen returns immediately and callers need the Popen object
+            from hermes_platform.resolver.windows_system import system_tool
+            subprocess.Popen(["cmd.exe", "/c", "start", "", command], executable=system_tool("cmd"))  # noqa: ASYNC220 -- fire-and-forget spawn; Popen returns immediately and callers need the Popen object
         elif sys.platform == "darwin":
             escaped = command.replace("\\", "\\\\").replace('"', '\\"')
             subprocess.Popen(["osascript", "-e",  # noqa: ASYNC220 -- fire-and-forget spawn; Popen returns immediately and callers need the Popen object
@@ -1574,10 +1575,12 @@ async def import_profile_endpoint(body: ProfileImport):
     if not archive:
         raise HTTPException(status_code=400, detail="archive path is required")
 
+    left_out: list[str] = []
     with _profile_errors("POST /api/profiles/import failed",
                          bad_request=(ValueError, FileExistsError)):
         profile_dir = await run_in_threadpool(
-            profiles_mod.import_profile, archive, name=(body.name or "").strip() or None, sign_ins=False)
+            profiles_mod.import_profile, archive, name=(body.name or "").strip() or None, sign_ins=False,
+            left_out=left_out)
 
     imported = profile_dir.name
 
@@ -1593,7 +1596,7 @@ async def import_profile_endpoint(body: ProfileImport):
         desktop_overlay = _best_effort(
             "Reading desktop.json from imported profile %s failed", imported,
             fn=lambda: _read_desktop_overlay(profile_dir))
-    return {"ok": True, "name": imported, "path": str(profile_dir), "desktop": desktop_overlay}
+    return {"ok": True, "name": imported, "path": str(profile_dir), "desktop": desktop_overlay, "left_out": left_out}
 
 
 @router.get("/api/profiles/{name}/desktop-overlay")

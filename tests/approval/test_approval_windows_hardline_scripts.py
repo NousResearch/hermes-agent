@@ -1,10 +1,9 @@
 """Windows hardline rules inside PowerShell -Command scripts and around attached redirects (#87419)."""
 
-import time
-
 import pytest
 
 from approval.gate import detect_dangerous_command, detect_hardline_command
+from tests.fixtures.linear_time import assert_linear
 
 
 @pytest.mark.parametrize("cmd", [
@@ -245,16 +244,6 @@ def test_later_list_element_below_the_root_stays_approvable(cmd):
     assert detect_dangerous_command(cmd)[0], cmd
 
 
-def _scan_cpu_seconds(command: str) -> float:
-    # This thread's CPU time, best of 3: a busy runner delays the scan but does not bill it here.
-    best = float("inf")
-    for _ in range(3):
-        start = time.thread_time()
-        assert not detect_hardline_command(command)[0]
-        best = min(best, time.thread_time() - start)
-    return best
-
-
 @pytest.mark.parametrize("unit, count", [
     ("\r", 2000),
     (" \r", 1000),
@@ -265,9 +254,10 @@ def _scan_cpu_seconds(command: str) -> float:
 def test_bare_cr_runs_scan_in_linear_time(unit, count):
     # A bare CR starts a PowerShell statement; a run of them must not make each CR rescan the rest of the run.
     # An 8x longer run costs ~8x the CPU when the scan is linear and 33-60x when each CR rescans the rest.
-    short = _scan_cpu_seconds("Get-Date" + unit * (count // 8) + "; x")
-    long_run = _scan_cpu_seconds("Get-Date" + unit * count + "; x")
-    assert long_run < 20 * short, (short, long_run)
+    def scan(command):
+        assert not detect_hardline_command(command)[0]
+
+    assert_linear(scan, lambda n: "Get-Date" + unit * n + "; x", count, repeats=3, max_ratio=20, floor=0)
 
 
 @pytest.mark.parametrize("cmd", [

@@ -11,6 +11,7 @@ import {
   adoptGoneSessionDraft,
   adoptNewSessionDraft,
   advanceMainDraftGeneration,
+  appendDraftBlock,
   type ComposerAttachment,
   type ComposerDraftSyncMode,
   draftKey,
@@ -19,6 +20,7 @@ import {
   mainComposerScope,
   newSessionDraftAnnouncedFor,
   onComposerDraftSyncRequest,
+  onSessionDraftAppend,
   reloadPersistedDrafts,
   savedDraftAt,
   stashSessionDraft,
@@ -33,7 +35,7 @@ import {
   retryAttachmentIds,
   writeDraftRetry
 } from '@/store/composer-draft-retry'
-import { isBrowsingHistory } from '@/store/composer-input-history'
+import { isBrowsingHistory, updateBrowsedDraft } from '@/store/composer-input-history'
 import { adoptInterruptedSend, type InterruptedSendHandlers, restoreInterruptedSend } from '@/store/composer-outbox'
 import { $composerPopout } from '@/store/composer-popout'
 import { migrateQueuedPrompts } from '@/store/composer-queue'
@@ -984,6 +986,55 @@ export function useComposerDraft({
       }),
     [queueEditRef, target]
   )
+
+  // Text handed back to this chat's draft (an unsent clarify answer whose card went away). Matched on
+  // the scope whose draft is loaded, not the render-time key, and taken while the input is disabled
+  // too: a reconnect is when such a card goes away. It never takes focus; a caret in use stays put.
+  const appendToDraft = (scopes: readonly string[], text: string): boolean => {
+    const scope = draftScopeRef.current
+
+    if (!scopes.some(candidate => sameDraftScope(candidate, scope))) {
+      return false
+    }
+
+    // While the editor shows a queued prompt or a recalled message, the draft waits elsewhere.
+    const editing = queueEditStateRef.current
+
+    if (editing && sameDraftScope(editing.sessionKey, scope)) {
+      // In place: the open edit is matched by identity until its save settles.
+      editing.draft = appendDraftBlock(editing.draft, text)
+      stashAt(scope, editing.draft, editing.attachments)
+
+      return true
+    }
+
+    const browsed = updateBrowsedDraft(sessionIdRef.current, draft => appendDraftBlock(draft, text))
+
+    if (browsed !== null) {
+      stashAt(scope, browsed)
+
+      return true
+    }
+
+    const next = appendDraftBlock(syncDraftFromEditor(), text)
+    const editor = editorRef.current
+    const caret = editor && document.activeElement === editor ? caretOffsetInEditor(editor) : null
+
+    paintDraft(next, false)
+
+    if (editor && caret !== null) {
+      placeCaretAtOffset(editor, caret)
+    }
+
+    stashAt(scope, next)
+
+    return true
+  }
+
+  const appendToDraftRef = useRef(appendToDraft)
+  appendToDraftRef.current = appendToDraft
+
+  useEffect(() => onSessionDraftAppend((scopes, text) => appendToDraftRef.current(scopes, text)), [])
 
   // pagehide is load-bearing: React skips effect cleanups on reload, so Cmd+R
   // inside the debounce/rAF window would drop trailing keystrokes without this.

@@ -7,6 +7,7 @@ import { useI18n } from '@/i18n'
 import { isSubmitEnter } from '@/lib/ime'
 import { cn } from '@/lib/utils'
 import type { ClarifyQuestion } from '@/store/clarify'
+import type { ClarifyStage } from '@/store/clarify-edits'
 
 import { ChoiceButton, KeyBadge, letterFor, OPTION_ROW_CLASS } from './choice-row'
 import { CLARIFY_TEXTAREA_CLASS } from './shell'
@@ -136,14 +137,3 @@ function otherFieldKeyDown(event: KeyboardEvent<HTMLTextAreaElement>, submit: ()
     }
   }
 }
-
-/** A question's staged picks and typed text. `other` says whether a single-select's answer is the
- *  typed text: picking a choice or moving the cursor turns it off but keeps the text, so choosing
- *  Other again brings the draft back. A multi-select always counts its text. */
-export interface ClarifyStage {
-  choices: string[]
-  draft: string
-  other: boolean
-}
-
-export const emptyStage: ClarifyStage = { choices: [], draft: '', other: false }

@@ -9,7 +9,8 @@ import { type SessionView, SessionViewProvider } from '@/app/chat/session-view'
 import { hiddenPaneProps } from '@/components/pane-shell/pane-visibility'
 import { $activeTreeGroup, $hoveredTreeGroup } from '@/components/pane-shell/tree/store'
 import { I18nProvider } from '@/i18n'
-import { $settledClarifyResults, clearClarifyRequest, setClarifyRequest } from '@/store/clarify'
+import { $clarifyRequests, $settledClarifyResults, clearClarifyRequest, setClarifyRequest } from '@/store/clarify'
+import { clearSessionDraft } from '@/store/composer'
 import { $gateway } from '@/store/gateway'
 import { answerParkedCard } from '@/store/parked-card-answers'
 import { $profiles } from '@/store/profile'
@@ -1109,6 +1110,30 @@ describe('ClarifyTool batch card', () => {
     })
     await waitFor(() => expect(request).toHaveBeenCalledTimes(5))
     expect(request.mock.calls.slice(3)).toEqual([petLock('q0', 'blue'), petLock('q1', 'a ferret')])
+  })
+
+  it('keeps every question\u2019s picks and typed text through a remount', () => {
+    renderLiveBatch(undefined, true)
+    fireEvent.click(screen.getByRole('button', { name: /red/ }))
+    fireEvent.change(screen.getByPlaceholderText(/Other/), { target: { value: 'with a stripe' } })
+    fireEvent.change(screen.getByPlaceholderText('Type your answer…'), { target: { value: 'a long answer' } })
+
+    cleanup()
+    renderClarify(<ClarifyTool {...liveBatchProps()} />)
+
+    expect(screen.getByRole('button', { name: /red/ }).getAttribute('aria-pressed')).toBe('true')
+    expect((screen.getByPlaceholderText(/Other/) as HTMLTextAreaElement).value).toBe('with a stripe')
+    expect((screen.getByPlaceholderText('Type your answer…') as HTMLTextAreaElement).value).toBe('a long answer')
+  })
+
+  it('starts a new request with the same wording empty', () => {
+    renderLiveBatch()
+    fireEvent.change(screen.getByPlaceholderText('Type your answer…'), { target: { value: 'a long answer' } })
+
+    act(() => setClarifyRequest({ ...$clarifyRequests.get()['session-1']!, requestId: 'request-next' }))
+
+    expect((screen.getByPlaceholderText('Type your answer…') as HTMLTextAreaElement).value).toBe('')
+    clearSessionDraft('session-1')
   })
 
   it('pre-stages replayed locked answers from a reconnect', () => {

@@ -186,4 +186,20 @@ export function isBrowsingHistory(sessionId: string | null | undefined): boolean
   return s ? s.cursor >= 0 : false
 }
 
+/** Change the draft a browsing session returns to. Returns it, or null when the session is not browsing. */
+export function updateBrowsedDraft(
+  sessionId: string | null | undefined,
+  update: (draft: string) => string
+): string | null {
+  if (!valid(sessionId) || !isBrowsingHistory(sessionId)) {
+    return null
+  }
+
+  const s = ensure(sessionId)
+  s.draftSnapshot = update(s.draftSnapshot)
+  persist()
+
+  return s.draftSnapshot
+}
+
 export { $perSessionBrowse }

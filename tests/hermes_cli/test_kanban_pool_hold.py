@@ -24,13 +24,16 @@ def _pool_entry(name, reset, endpoint=POOL_HERE):
         provider="anthropic", id=name, label=name, auth_type="api_key", priority=0,
         source="manual", access_token="fixture-" + name, base_url=endpoint,
         model_cooldowns={"model-a": reset, "model-b": time.time() + 60},
+        model_cooldown_provider_dated={"model-a": True, "model-b": True},
     )
 
 
 def _pooled_run(monkeypatch, context, pool, last, *, reason="rate_limit", provider="anthropic",
-                fallback=False, final_response=None):
+                fallback=False, primary_runtime=None, final_response=None):
     agent = SimpleNamespace(provider=provider, model="model-a", base_url=POOL_HERE,
                             _credential_pool=pool, _fallback_activated=fallback)
+    if primary_runtime is not None:
+        agent._primary_runtime = primary_runtime
     result = {"failed": True, "failure_reason": reason, "failure_resets_at": last}
     if final_response is not None:
         result["final_response"] = final_response
@@ -186,12 +189,59 @@ def test_reset_sentence_does_not_restore_a_cleared_window(tmp_path, monkeypatch)
         assert kbd.check_respawn_guard(conn, tid) is None
 
 
-def test_fallback_activated_worker_keeps_its_undated_reset(tmp_path, monkeypatch):
-    """The attached pool serves the fallback route; its 6h window must not date the card."""
+def _primary_runtime():
+    return {"provider": "anthropic", "requested_provider": "anthropic",
+            "base_url": POOL_HERE, "model": "model-a"}
+
+
+def test_fallback_without_a_primary_route_keeps_its_undated_reset(tmp_path, monkeypatch):
+    """The attached pool serves the fallback route; with no primary snapshot its 6h window must
+    not date the card."""
     _, context = _bound_claim(tmp_path, monkeypatch)
     now = int(time.time())
     pool = CredentialPool("anthropic", [_pool_entry("fallback", now + 21600)])
     assert "failure_resets_at" not in _pooled_run(monkeypatch, context, pool, None, fallback=True)
+
+
+def test_fallback_takes_the_primary_routes_earlier_recovery(tmp_path, monkeypatch):
+    """A fallback's reported 6h reset must not hold a card whose primary route reopens in 2h."""
+    from agent import custom_entry_pool
+    _, context = _bound_claim(tmp_path, monkeypatch)
+    now = int(time.time())
+    fallback = CredentialPool("anthropic", [_pool_entry("fallback", now + 21600)])
+    primary = CredentialPool("anthropic", [_pool_entry("primary", now + 7200)])
+    monkeypatch.setattr(custom_entry_pool, "load_runtime_pool", lambda *_a, **_k: primary)
+    receipt = _pooled_run(monkeypatch, context, fallback, now + 21600,
+                          fallback=True, primary_runtime=_primary_runtime())
+    assert receipt["failure_resets_at"] == now + 7200
+    assert receipt["provider"] == "anthropic" and receipt["model"] == "model-a"
+
+
+def test_undated_fallback_takes_the_primary_routes_recovery(tmp_path, monkeypatch):
+    """An undated fallback exit still uses the primary route's dated reopening."""
+    from agent import custom_entry_pool
+    _, context = _bound_claim(tmp_path, monkeypatch)
+    now = int(time.time())
+    fallback = CredentialPool("anthropic", [_pool_entry("fallback", now + 21600)])
+    primary = CredentialPool("anthropic", [_pool_entry("primary", now + 7200)])
+    monkeypatch.setattr(custom_entry_pool, "load_runtime_pool", lambda *_a, **_k: primary)
+    receipt = _pooled_run(monkeypatch, context, fallback, None,
+                          fallback=True, primary_runtime=_primary_runtime())
+    assert receipt["failure_resets_at"] == now + 7200
+
+
+def test_primary_local_retry_timer_clears_the_fallback_window(tmp_path, monkeypatch):
+    """An earlier primary local retry beats the fallback's dated 6h window: stay undated."""
+    from agent import custom_entry_pool
+    _, context = _bound_claim(tmp_path, monkeypatch)
+    now = int(time.time())
+    fallback = CredentialPool("anthropic", [_pool_entry("fallback", now + 21600)])
+    primary = CredentialPool("anthropic", [_local_throttle("primary", now)])
+    monkeypatch.setattr(custom_entry_pool, "load_runtime_pool", lambda *_a, **_k: primary)
+    receipt = _pooled_run(monkeypatch, context, fallback, now + 21600,
+                          fallback=True, primary_runtime=_primary_runtime())
+    assert receipt.get("failure_resets_at_cleared") is True
+    assert "failure_resets_at" not in receipt
 
 
 @pytest.mark.parametrize("kind", ["account", "transient", "quota", "entitlement"])
@@ -199,6 +249,7 @@ def test_pooled_worker_does_not_turn_a_local_backoff_into_a_reset(tmp_path, monk
     """A local retry timer is not a provider reset: leave the undated receipt to backoff."""
     _, context = _bound_claim(tmp_path, monkeypatch)
     entry = _pool_entry("only", time.time() + 30)
+    entry.model_cooldown_provider_dated = None
     pool = CredentialPool("anthropic", [entry])
     if kind == "account":
         entry.model_cooldowns = {}
@@ -207,3 +258,51 @@ def test_pooled_worker_does_not_turn_a_local_backoff_into_a_reset(tmp_path, monk
         entry.model_cooldown_kinds = {"model-a": kind}
     assert pool.next_available_at(model="model-a") is not None
     assert _pooled_run(monkeypatch, context, pool, None).get("failure_resets_at") is None
+
+
+def test_provider_dated_transient_retry_after_holds_to_the_header(tmp_path, monkeypatch):
+    """A transient verdict with a provider ``Retry-After: 5`` is a 5s reset, not the 300s backoff."""
+    monkeypatch.setenv("HERMES_KANBAN_RATE_LIMIT_COOLDOWN_SECONDS", "300")
+    _, context = _bound_claim(tmp_path, monkeypatch)
+    now = int(time.time())
+    entry = _pool_entry("fast", now + 5)
+    entry.model_cooldown_kinds = {"model-a": "transient"}
+    pool = CredentialPool("anthropic", [entry])
+    with kbc.connect() as conn:
+        tid, pid = _dead_worker(monkeypatch, context)
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET worker_pid=? WHERE id=?", (pid, tid))
+        receipt = _pooled_run(monkeypatch, context, pool, None)
+        assert receipt["failure_resets_at"] == now + 5
+        kbd._record_worker_exit(pid, _exited_status(receipt["exit_code"]))
+        kbd.detect_crashed_workers(conn)
+        assert _run_metadata(conn, context["run_id"])["quota_resets_at"] == now + 5
+        monkeypatch.setattr(time, "time", lambda: now + 4)
+        assert kbd.check_respawn_guard(conn, tid) == "rate_limit_cooldown"
+        monkeypatch.setattr(time, "time", lambda: now + 5)
+        assert kbd.check_respawn_guard(conn, tid) is None
+
+
+def test_unverified_legacy_timer_stays_on_the_short_backoff(tmp_path, monkeypatch):
+    """An older writer's kindless 3000s timer is a local backoff: release around 300s, not 3000s."""
+    monkeypatch.setenv("HERMES_KANBAN_RATE_LIMIT_COOLDOWN_SECONDS", "300")
+    _, context = _bound_claim(tmp_path, monkeypatch)
+    now = int(time.time())
+    entry = _pool_entry("legacy", now + 3000)
+    entry.model_cooldown_kinds = None
+    entry.model_cooldown_provider_dated = None
+    pool = CredentialPool("anthropic", [entry])
+    with kbc.connect() as conn:
+        tid, pid = _dead_worker(monkeypatch, context)
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET worker_pid=? WHERE id=?", (pid, tid))
+        receipt = _pooled_run(monkeypatch, context, pool, None)
+        assert receipt.get("failure_resets_at_cleared") is True
+        assert "failure_resets_at" not in receipt
+        kbd._record_worker_exit(pid, _exited_status(receipt["exit_code"]))
+        kbd.detect_crashed_workers(conn)
+        assert "quota_resets_at" not in _run_metadata(conn, context["run_id"])
+        monkeypatch.setattr(time, "time", lambda: now + 299)
+        assert kbd.check_respawn_guard(conn, tid) == "rate_limit_cooldown"
+        monkeypatch.setattr(time, "time", lambda: now + 301)
+        assert kbd.check_respawn_guard(conn, tid) is None

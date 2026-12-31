@@ -36,7 +36,6 @@ from agent.credential_pool.entries import (
 from agent.credential_pool.providers import get_pool_strategy
 from agent.credential_pool_admin import CredentialPoolAdminMixin
 from agent.credential_pool_errors import (
-    COOLDOWN_KIND_WINDOW,
     _normalize_error_context,
     bench_fields,
     redact_error_text,
@@ -476,7 +475,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                     local = (until != _parse_absolute_timestamp(entry.last_error_reset_at)
                              or entry.last_error_reason == REFRESH_UNAVAILABLE_REASON)
                 elif model:
-                    local = (entry.model_cooldown_kinds or {}).get(model) not in (None, COOLDOWN_KIND_WINDOW)
+                    local = not (entry.model_cooldown_provider_dated or {}).get(model, False)
                 else:
                     local = model_hold_is_local(entry, until)
                 candidates.append((until, local))

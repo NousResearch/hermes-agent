@@ -741,9 +741,11 @@ def _reconciled(entry: PooledCredential, row: dict[str, Any], counters: bool, *,
         # Model cooldowns are health too: another pool's model-only 429 benches the model here as well, and a
         # `hermes auth reset` run elsewhere cleared this pool's (#148937), which a later write must not put back.
         cooldowns = merged.get("model_cooldowns") or None
-        if cooldowns != (entry.model_cooldowns or None):
+        dated = merged.get("model_cooldown_provider_dated") or None
+        if cooldowns != (entry.model_cooldowns or None) or dated != (entry.model_cooldown_provider_dated or None):
             updates["model_cooldowns"] = cooldowns
             updates["model_cooldown_kinds"] = merged.get("model_cooldown_kinds") or None
+            updates["model_cooldown_provider_dated"] = dated
         cleared = _parse_absolute_timestamp(row.get("status_cleared_at"))
         if cleared and cleared > (entry.status_cleared_at or 0.0):
             updates["status_cleared_at"] = cleared

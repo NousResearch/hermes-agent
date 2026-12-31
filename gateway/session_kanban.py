@@ -299,34 +299,71 @@ def _credential_failure_meta(exc):
     return None, None
 
 
-def _quota_reset(agent, provider, model, last_reset):
-    """``(reset_epoch_or_None, cleared)`` for a rate-limited worker's report.
-
-    The last failed credential need not be the first one back in rotation. ``cleared`` says a
-    local retry timer on the route reopens earlier than the reported reset, so the receipt must
-    stay undated and must not let the reset sentence in its text re-assert the window."""
-    from agent.custom_entry_pool import pool_matches_runtime
-    pool = getattr(agent, '_credential_pool', None)
-    endpoint = getattr(agent, 'base_url', None)
+def _pool_deadline(pool, model, endpoint):
+    """``(deadline, is_local)`` for an attached pool, or None when it has no future deadline."""
     if pool is None or not model or not endpoint:
-        return last_reset, False
-    if getattr(agent, '_fallback_activated', False):
-        # The attached pool serves the fallback route; its window says nothing about the primary
-        # route the card returns to, so the worker's own estimate stands.
-        return last_reset, False
+        return None
     try:
-        requested = getattr(agent, 'requested_provider', None)
-        if not pool_matches_runtime(pool, provider, requested, base_url=endpoint):
-            return last_reset, False
         first, local = pool.next_available_deadline(model=model, endpoint_url=endpoint)
     except (AttributeError, TypeError, ValueError, OverflowError, RuntimeError, OSError):
         # Never log credential data from a pool adapter.
         logging.getLogger(__name__).warning('Kanban: pool reset unavailable; keeping worker estimate')
-        return last_reset, False
+        return None
+    if first is None or not math.isfinite(first):
+        return None
+    return first, bool(local)
+
+
+def _primary_deadline(agent):
+    """``(deadline, is_local)`` for the route a fallback turn restores, or None."""
+    rt = getattr(agent, '_primary_runtime', None) or {}
+    provider = str(rt.get('provider') or '').strip().lower()
+    base_url = str(rt.get('base_url') or '')
+    model = str(rt.get('model') or '').strip()
+    if rt.get('explicit_credential') or not provider or not base_url or not model:
+        return None
+    try:
+        from agent.custom_entry_pool import load_runtime_pool, snapshot_pool_matches
+        pool = load_runtime_pool(provider, base_url, rt.get('requested_provider'), rt)
+        if pool is None or not snapshot_pool_matches(pool, rt):
+            return None
+    except (AttributeError, TypeError, ValueError, OverflowError, RuntimeError, OSError):
+        logging.getLogger(__name__).warning('Kanban: primary route recovery unavailable')
+        return None
+    return _pool_deadline(pool, model, base_url)
+
+
+def _quota_reset(agent, provider, model, last_reset):
+    """``(reset_epoch_or_None, cleared)`` for a rate-limited worker's report.
+
+    The failed credential need not be the first one back in rotation. A fallback turn also weighs
+    the primary route it restores, so a later fallback window never holds a card whose primary
+    reopens sooner; ``cleared`` says an earlier local retry timer beat every dated reset, so the
+    receipt must stay undated and its text must not re-assert a window."""
+    from agent.custom_entry_pool import pool_matches_runtime
     now = time.time()
-    if first is None or not math.isfinite(first) or first <= now:
+    candidates = []
+    if last_reset is not None and math.isfinite(last_reset) and last_reset > now:
+        candidates.append((last_reset, False))
+    pool = getattr(agent, '_credential_pool', None)
+    endpoint = getattr(agent, 'base_url', None)
+    fallback = bool(getattr(agent, '_fallback_activated', False))
+    # The attached pool serves the fallback route, which the card leaves on its next dispatch:
+    # only the route it returns to (the primary snapshot) may date the wait.
+    if pool is not None and model and endpoint and not fallback:
+        try:
+            requested = getattr(agent, 'requested_provider', None)
+            attached = pool_matches_runtime(pool, provider, requested, base_url=endpoint)
+        except (AttributeError, TypeError, ValueError, OverflowError, RuntimeError, OSError):
+            attached = False
+        if attached and (deadline := _pool_deadline(pool, model, endpoint)) is not None:
+            candidates.append(deadline)
+    if fallback and (deadline := _primary_deadline(agent)) is not None:
+        candidates.append(deadline)
+    if not candidates:
         return last_reset, False
-    if last_reset is not None and now < last_reset < first:
+    first, local = min(candidates)
+    if first <= now:
         return last_reset, False
     # A local retry timer is not a provider reset: leave the card undated for the short backoff.
     return (None, True) if local else (first, False)

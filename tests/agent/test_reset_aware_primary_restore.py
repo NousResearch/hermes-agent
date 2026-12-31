@@ -143,6 +143,7 @@ class TestNextAvailableAt:
         )
         assert pool.next_available_at() == now + 3600
         pool.entries()[1].model_cooldowns = {"a": now + 5400, "b": now + 9000}
+        pool.entries()[1].model_cooldown_provider_dated = {"a": True, "b": True}
         assert pool.next_available_at(model="a") == now + 5400
         assert pool.next_available_at(model="b") == now + 7200
 
@@ -152,9 +153,11 @@ class TestNextAvailableAt:
         now = time.time()
         pool = CredentialPool("anthropic", [
             replace(_entry("anthropic", "a", STATUS_EXHAUSTED, reset_at=now + 4800, error_code=429),
-                    model_cooldowns={"claude": now + 12600}),
+                    model_cooldowns={"claude": now + 12600},
+                    model_cooldown_provider_dated={"claude": True}),
             replace(_entry("anthropic", "b", STATUS_EXHAUSTED, reset_at=now + 18000, error_code=429),
-                    model_cooldowns={"claude": now + 18000}),
+                    model_cooldowns={"claude": now + 18000},
+                    model_cooldown_provider_dated={"claude": True}),
         ])
         assert pool.next_available_at(model="claude") == now + 12600
 
@@ -183,16 +186,40 @@ class TestNextAvailableAt:
         assert pool.next_available_deadline() == (now + 3600, True)
         assert pool.next_available_at(recorded_only=True) is None
 
-    def test_model_less_deadline_reads_the_winning_models_kind(self):
-        """A model-less route must not read an untyped ``.get(None)`` as a recorded window."""
+    def test_model_less_deadline_reads_the_winning_models_source(self):
+        """Only an explicit provider source makes a model cooldown a recorded reset; a model-less
+        route must not read an untyped ``.get(None)`` as a window."""
         now = time.time()
         entry = _entry(id="a", status=STATUS_OK)
         entry.model_cooldowns = {"m": now + 30}
         pool = CredentialPool("anthropic", [entry])
-        for kind, is_local in (("transient", True), ("quota", True), ("window", False), (None, False)):
-            entry.model_cooldown_kinds = None if kind is None else {"m": kind}
-            assert pool.next_available_deadline() == (now + 30, is_local), kind
+        for dated, is_local in ((True, False), (False, True), (None, True)):
+            entry.model_cooldown_provider_dated = None if dated is None else {"m": dated}
+            assert pool.next_available_deadline() == (now + 30, is_local), dated
             assert pool.next_available_at(recorded_only=True) == (None if is_local else now + 30)
+
+    def test_provider_dated_transient_window_survives_a_reload(self):
+        """Anthropic's ``Retry-After: 5`` on an ``allowed`` response stays a 5s reset even though
+        the verdict is transient: the deadline, not the kind, says it is provider-supplied."""
+        now = time.time()
+        entry = _entry(id="a", status=STATUS_OK)
+        entry.model_cooldowns = {"m": now + 5}
+        entry.model_cooldown_kinds = {"m": "transient"}
+        entry.model_cooldown_provider_dated = {"m": True}
+        reloaded = PooledCredential.from_dict("anthropic", entry.to_dict())
+        pool = CredentialPool("anthropic", [reloaded])
+        assert pool.next_available_deadline() == (now + 5, False)
+        assert pool.next_available_at(recorded_only=True) == now + 5
+
+    def test_unverified_legacy_model_timer_stays_local_after_reload(self):
+        """An older writer's kindless 3000s timer has no source; it must not become a reset."""
+        now = time.time()
+        entry = _entry(id="a", status=STATUS_OK)
+        entry.model_cooldowns = {"m": now + 3000}
+        reloaded = PooledCredential.from_dict("anthropic", entry.to_dict())
+        pool = CredentialPool("anthropic", [reloaded])
+        assert pool.next_available_deadline() == (now + 3000, True)
+        assert pool.next_available_at(recorded_only=True) is None
 
     def test_refresh_unavailable_estimate_is_local(self):
         """The short timer ``mark_refresh_failed`` records is this process's retry, not a

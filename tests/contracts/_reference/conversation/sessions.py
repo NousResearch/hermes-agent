@@ -15,7 +15,7 @@ import json
 import threading
 import time
 from datetime import UTC, datetime
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Sequence
 
 from persistence import (
     JsonValue,

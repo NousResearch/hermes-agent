@@ -31,6 +31,7 @@ from agent.subagents import config as delegate_tool_config
 from agent.subagents.auto_resume import refuse_waiting_duplicates
 from agent.subagents.dispatch_receipts import admit
 from agent.subagents import live_log  # called through its owner so a rebinding of live_log.create_live_transcripts applies
+from agent.subagents.fork_seed import read_fork_seed, warm_fork_gate
 from agent.subagents.child_run import (
     _ChildRun, _attach_child, _build_child_goal_message, _close_child, _detach_child, _build_result_entry, _dump_subagent_timeout_diagnostic, _fabricated_entry,
     _lease_child_credential, _merge_late_steer, _register_child, _reserve_child_transcript, _Heartbeat, _validate_child_output_schema,
@@ -58,7 +59,7 @@ from agent.subagents.registry import (
 )
 from tools.delegate_tool_tasks import (
     _MAX_TASK_IMAGES, _coerce_task_images, _coerce_task_schemas, _normalize_task_images, _normalize_task_list,
-    continue_route_refusal,
+    continue_route_refusal, _coerce_task_forks,
 )
 from agent.inline_tool_executors import share_preview_bridge
 from agent.subagents.resumable import refused_start
@@ -637,8 +638,7 @@ def _build_children(
             # names match; otherwise the child stays exactly as built and the record says warm=False.
             _fork = t.get("fork_from_parent")
             if _fork is not None:
-                from agent.subagents.fork_seed import read_fork_seed, warm_fork_gate
-                from agent.turn_context import effective_system_prompt
+                from agent.turn_context import effective_system_prompt  # health: allow PLC0415 -- agent.turn_context imports the subagent package (cycle)
 
                 child._delegate_fork_seed = read_fork_seed(parent_agent, **_fork)
                 _parent_text = effective_system_prompt(parent_agent, getattr(parent_agent, "_cached_system_prompt", None))
@@ -817,7 +817,6 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
     if not err:
         task_images, err = _coerce_task_images(task_list, images)
     if not err:
-        from tools.delegate_tool_tasks import _coerce_task_forks
         err = _coerce_task_forks(task_list)
     if not err:
         # One route per task from the active delegation provider (delegation.backend), or from credentials_cfg

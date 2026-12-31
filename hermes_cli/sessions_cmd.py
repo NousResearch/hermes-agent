@@ -987,6 +987,7 @@ def _cmd_fork(args, *, persistence=None):
     """``hermes sessions fork``: a branch child through the store verb, which copies the parent's rows through
     the boundary and never writes the parent (unlike /branch, the parent stays open). A raw tool tail is
     closed through the one call site and its closure row travels to the verb as ``closure_rows``."""
+    assert persistence is not None  # the dispatcher opens the store before any _DB_HANDLERS call
     from datetime import datetime
     from persistence.core.errors import NotFound
     from session_rules.session_ids import new_session_id
@@ -1039,6 +1040,7 @@ def _cmd_branch_metadata(args, name, write, *, persistence=None):
     """``hermes sessions label <id> <text>`` / ``summary <id> <text>``: the branch metadata verbs through the real
     command path. Exit 0 when the row changed (an empty text clears); exit 1 with the reason on an unknown session
     or a ``MetadataTooLong`` refusal, nothing written in either case."""
+    assert persistence is not None  # the dispatcher opens the store before any _DB_HANDLERS call
     from persistence.conversation.sessions import MetadataTooLong
     resolved_session_id = persistence.sessions.resolve_id(args.session_id)
     if not resolved_session_id:
@@ -1060,6 +1062,7 @@ def _cmd_tree(args, *, persistence=None):
     ``parent_session_id`` up through the record read verb, children enumerated through ``list_sessions`` with
     ``include_children=True``, labels and summaries from each session's record. A session with no tree prints
     itself; an unknown id exits 1 with the reason. No new lineage verb."""
+    assert persistence is not None  # the dispatcher opens the store before any _DB_HANDLERS call
     from datetime import datetime
     from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
     raw = getattr(args, "session_id", None)

@@ -151,8 +151,9 @@ class ModelEndpoint:
 
     Add `/chat/completions`, `/responses` or `/v1/messages` to the path of `base_url`, by `api_mode`, and send
     `headers` to that host only. They are what Hermes sends to authenticate and identify a call, plus the
-    headers the user configured. Add the protocol's own, such as `anthropic-version`. `accepts_images` is
-    None when Hermes does not know.
+    headers the user configured. Add the protocol's own, such as `anthropic-version`. Send `query` as the
+    request's query parameters: Azure's Anthropic endpoint needs its `api-version` there, most need none.
+    `accepts_images` is None when Hermes does not know.
 
     Never store or log one. `repr` leaves out the headers and the address: a user can put a credential in both.
     """
@@ -162,6 +163,7 @@ class ModelEndpoint:
     headers: Mapping[str, str] = field(repr=False)
     sign_in_kind: SignInKind
     accepts_images: bool | None = None
+    query: Mapping[str, str] = field(default_factory=dict, repr=False)
 
 
 @dataclass(frozen=True, slots=True)

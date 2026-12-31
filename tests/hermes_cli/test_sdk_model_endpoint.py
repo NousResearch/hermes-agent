@@ -38,7 +38,7 @@ def ask_endpoint(ctx: ToolCall, provider: str, model: str = "m") -> dict:
         kind = next(c.__name__ for c in (PermissionError, LookupError, ValueError) if isinstance(exc, c))
         return {"error": kind, "text": str(exc)}
     return {"url": found.base_url, "mode": found.api_mode, "headers": dict(found.headers), "kind": found.sign_in_kind,
-            "images": found.accepts_images, "repr": repr(found), "type": type(found).__name__}
+            "images": found.accepts_images, "query": dict(found.query), "repr": repr(found), "type": type(found).__name__}
 """
 
 
@@ -148,6 +148,42 @@ def test_the_sign_in_kind_and_wire_headers_follow_the_credential(home, monkeypat
     _configure(home, providers={"local": {"base_url": "http://127.0.0.1:9/v1", "models": ["m"]}})
     local = _ask("local")
     assert local["kind"] == "none" and "Authorization" not in local["headers"]
+
+
+def test_the_azure_messages_endpoint_keeps_its_api_version(home, monkeypatch):
+    from agent.anthropic_adapter import _base_client_kwargs
+
+    url = "https://res.services.ai.azure.com/anthropic"
+    monkeypatch.setenv("AZURE_FOUNDRY_API_KEY", _KEY)
+    _configure(home, model={"provider": "azure-foundry", "base_url": url, "api_mode": "anthropic_messages"})
+    _load(home, ["azure-foundry", "lab"])
+    found = _ask("azure-foundry", "claude-sonnet-4-6")
+    assert (found["url"], found["mode"]) == (url, "anthropic_messages")
+    assert found["query"] == _base_client_kwargs(url, None)[1]["default_query"] and "api-version" in found["query"]
+    assert _ask("lab")["query"] == {}
+
+
+@pytest.mark.parametrize("alias", ["ollama", "vllm"])
+def test_a_local_server_name_never_stands_for_the_undeclared_custom_endpoint(home, alias):
+    main = {"provider": "custom", "default": "m", "base_url": "https://mine.example/v1", "api_key": _LATER_KEY}
+    local = "http://127.0.0.1:11434/v1"
+    _load(home, [alias])
+    for provider in ("custom", "auto", "vllm" if alias == "ollama" else "ollama"):
+        _configure(home, model={**main, "provider": provider})
+        refused = _ask(alias)
+        assert refused["error"] == "PermissionError" and "'custom'" in refused["text"]
+        assert _LATER_KEY not in str(refused) and "mine.example" not in str(refused)
+
+    _configure(home, model={**main, "provider": alias, "base_url": local})
+    assert _ask(alias)["url"] == local  # the main model runs on it
+    _configure(home, model=main, providers={alias: {"base_url": local, "api_key": _KEY, "models": ["m"]}})
+    named = _ask(alias)
+    assert (named["url"], named["headers"]["Authorization"]) == (local, f"Bearer {_KEY}")
+
+    _configure(home, providers={})
+    for declared in ([alias, "custom"], ["custom"], ["*"]):
+        _load(home, declared)
+        assert _ask(alias)["url"] == main["base_url"]
 
 
 def test_what_cannot_be_called_with_headers_is_refused(home, monkeypatch):

@@ -23,6 +23,22 @@ ANY_PROVIDER = "*"
 _NOT_A_PROVIDER = frozenset({"", "auto", "moa", ANY_PROVIDER})
 
 
+def _uses_custom_endpoint(provider: str) -> bool:
+    """Whether *provider* is a local server name (`ollama`, `vllm`) with no route of its own in the bound profile.
+    Hermes then resolves it to the user's `custom` endpoint, whatever server that is."""
+    from hermes_cli.config import load_config_readonly
+    from hermes_cli.models_detect import _is_custom_alias
+    from hermes_cli.runtime_provider_custom import _get_named_custom_provider
+
+    from .facts import _is_main_route, _main_model
+
+    if not _is_custom_alias(provider):
+        return False
+    config = load_config_readonly() or {}
+    return not (_get_named_custom_provider(provider, config=config, resolve_credentials=False)
+                or _is_main_route(provider, _main_model(config)))
+
+
 def require_access(ctx: "PluginContext", provider: str, normalize: Callable[[str], str]) -> None:
     """`PermissionError` unless *ctx*'s plugin may have *provider*'s credential. Call it in the owning profile."""
     from hermes_cli.plugins_cmd_catalog import login_backend_provenance_error
@@ -30,7 +46,15 @@ def require_access(ctx: "PluginContext", provider: str, normalize: Callable[[str
     if refusal := login_backend_provenance_error(ctx.manifest, rule=MODEL_ENDPOINT_RULE):
         raise PermissionError(refusal)
     declared = [name.lower() for name in ctx.manifest.requires_model_endpoints]
-    if ANY_PROVIDER in declared or provider in declared:
+    if ANY_PROVIDER in declared:
+        return
+    if _uses_custom_endpoint(provider):
+        if "custom" in declared:
+            return
+        raise PermissionError(
+            f"Plugin '{ctx.plugin_id}' must list 'custom' under `requires_model_endpoints` in plugin.yaml: "
+            f"{provider!r} has no endpoint of its own in this profile, so Hermes would use the custom one")
+    if provider in declared:
         return
     # Local server names (`ollama`, `vllm`) all normalize to `custom`, yet each is an endpoint of its own.
     canonical = normalize(provider)
@@ -145,10 +169,10 @@ def resolve_endpoint(provider: str, model: str) -> "ModelEndpoint":
         raise LookupError(f"Model provider {provider!r} has no API key or sign-in in this profile")
     if key in (NO_KEY_PLACEHOLDER, LMSTUDIO_NOAUTH_PLACEHOLDER):
         key = ""
-    url = _base_client_kwargs(base_url, None)[0] if api_mode == "anthropic_messages" else base_url.rstrip("/")
+    url, options = _base_client_kwargs(base_url, None) if api_mode == "anthropic_messages" else (base_url.rstrip("/"), {})
     return ModelEndpoint(
         base_url=url, api_mode=cast("EndpointApiMode", api_mode), headers=_headers(runtime, key, url),
-        sign_in_kind=_sign_in_kind(runtime, key),
+        sign_in_kind=_sign_in_kind(runtime, key), query=options.get("default_query", {}),
         accepts_images=_lookup_supports_vision(
             provider, model, load_config_readonly() or {}, requested_provider=provider))
 

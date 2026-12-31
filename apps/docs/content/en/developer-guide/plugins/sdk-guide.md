@@ -338,13 +338,14 @@ found = ctx.services.models.endpoint("openrouter", "anthropic/claude-sonnet-4.6"
 if found.sign_in_kind == "claude_subscription":
     return "Pick a provider with an API key."
 if found.api_mode == "chat_completions":
-    send(f"{found.base_url}/chat/completions", headers=dict(found.headers))
+    send(f"{found.base_url}/chat/completions", headers=dict(found.headers), params=dict(found.query))
 ```
 
 This hands your plugin a live credential, so Hermes limits it:
 
 - The plugin must be bundled with Hermes, or installed from the catalog at tier verified or official at the reviewed pin. No setting relaxes this.
 - `plugin.yaml` must list the provider: `requires_model_endpoints: [openrouter]`, or `["*"]` for any provider the user set up. `hermes plugins show` and the install output display it, and an update that adds a provider asks the user first.
+- A local server name such as `ollama` or `vllm` covers that server only: a `providers.<name>` entry, or the main model on it. Otherwise Hermes would use the user's custom endpoint, so the plugin must list `custom` too.
 - Hermes logs the plugin and provider on each call, never the credential. It does not prompt. `sign_in_kind` tells an API key (`api_key`) from an account sign-in (`oauth`) and a Claude subscription token (`claude_subscription`), so ask for consent yourself before you use a sign-in.
 
 Call it again before each batch of requests: Hermes resolves the provider and refreshes a sign-in every time. Send the headers only to `base_url`, never follow a redirect with them, and never store or log them. Any other plugin gets `PermissionError`. `LookupError` means the provider is unknown, signed out or not running. `ValueError` means it has no HTTP endpoint with reusable headers, as for AWS Bedrock.

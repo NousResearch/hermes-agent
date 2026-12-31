@@ -580,10 +580,9 @@ class EmailAdapter(BasePlatformAdapter):
         self._quote_original = _esecret_bool("EMAIL_QUOTE_ORIGINAL", is_truthy_value(extra.get("quote_original"), default=False))
         self._quote_max_chars = _esecret_int("EMAIL_QUOTE_MAX_CHARS", coerce_port(extra.get("quote_max_chars"), _DEFAULT_QUOTE_MAX_CHARS))
         self._quote_header = str(extra.get("quote_header") or _DEFAULT_QUOTE_HEADER)
-        # Originals by Message-ID so parallel mails from one sender quote the right one; the per-sender entry
-        # covers mails without a Message-ID. Only populated while quoting is on.
+        # Originals by Message-ID: only a send that replies to that id quotes, so cron and other proactive
+        # mail (no reply_to) never does. Only populated while quoting is on.
         self._original_by_msg_id: OrderedDict[str, dict[str, str]] = OrderedDict()
-        self._last_original_by_sender: OrderedDict[str, dict[str, str]] = OrderedDict()
         self._quote_lock = threading.Lock()  # sends run concurrently in executor threads
         self._seen_uids: set = set()
         self._seen_uids_max: int = 2000   # cap to prevent unbounded memory growth
@@ -952,11 +951,8 @@ class EmailAdapter(BasePlatformAdapter):
         # of message_type, but document-context injection gates strictly on MessageType.DOCUMENT — so DOCUMENT surfaces both.
         kinds = {att["type"] for att in attachments}
         self._thread_context[sender_addr] = {"subject": subject, "message_id": msg_data["message_id"]}
-        if self._quote_original:  # pair/decline replies to not-granted senders never quote
-            if msg_data.get("sender_granted"):
-                self._remember_original(msg_data)
-            else:
-                self._forget_sender_original(sender_addr)
+        if self._quote_original and msg_data.get("sender_granted"):  # pair/decline replies never quote
+            self._remember_original(msg_data)
         name = msg_data["sender_name"] or sender_addr
         event = MessageEvent(
             text=text or "(empty email)", message_id=msg_data["message_id"],
@@ -972,42 +968,28 @@ class EmailAdapter(BasePlatformAdapter):
     def _remember_original(self, msg_data: dict[str, Any]) -> None:
         """Keep what a later reply needs to quote this mail (bounded)."""
         message_id = (msg_data.get("message_id") or "").strip()
+        if not message_id:
+            return  # nothing a reply could name
         record = {"message_id": message_id, "body": msg_data.get("body") or "", "date": msg_data.get("date") or "",
                   "name": msg_data.get("sender_name") or "", "address": msg_data["sender_addr"], "state": ""}
         with self._quote_lock:
-            if message_id:
-                self._original_by_msg_id[message_id] = record
-                self._original_by_msg_id.move_to_end(message_id)
-                while len(self._original_by_msg_id) > _QUOTE_LOOKUP_MAX:
-                    self._original_by_msg_id.popitem(last=False)
-            self._last_original_by_sender[msg_data["sender_addr"]] = record
-            self._last_original_by_sender.move_to_end(msg_data["sender_addr"])
-            while len(self._last_original_by_sender) > _QUOTE_LOOKUP_MAX:
-                self._last_original_by_sender.popitem(last=False)
-
-    def _forget_sender_original(self, sender_addr: str) -> None:
-        """Drop the per-sender fallback so a reply to a not-granted mail cannot quote an earlier one."""
-        with self._quote_lock:
-            self._last_original_by_sender.pop(sender_addr, None)
+            self._original_by_msg_id[message_id] = record
+            self._original_by_msg_id.move_to_end(message_id)
+            while len(self._original_by_msg_id) > _QUOTE_LOOKUP_MAX:
+                self._original_by_msg_id.popitem(last=False)
 
     def _claim_quote(self, to_addr: str, body: str, reply_to_msg_id: Optional[str], *, final: bool) -> tuple[str, Optional[dict[str, str]]]:
         """``(body with quote, claimed record)``; the record is ``None`` when nothing was quoted.
 
-        Only a turn's final-reply send (``final``, from ``metadata["notify"]``) quotes: the claim marks the
+        Only a final-marked send (``final``, from ``metadata["notify"]``) that replies to a remembered mail
+        (*reply_to_msg_id*) quotes; cron and other proactive sends carry ``notify`` but no reply id. The claim marks the
         record pending so a concurrent send skips it, ``_settle_quote`` finalizes it after SMTP success or
         releases it on failure. The agent's own text is never shortened; the quote shrinks (or is dropped) to
         fit MAX_MESSAGE_LENGTH."""
         if not self._quote_original or not final:
             return body, None
-        original_msg_id = (reply_to_msg_id or self._thread_context.get(to_addr, {}).get("message_id") or "").strip()
         with self._quote_lock:
-            record = self._original_by_msg_id.get(original_msg_id) if original_msg_id else None
-            if record is None:
-                # Fall back to the sender's last mail only when it is the same mail (or carried no Message-ID),
-                # never quote a different mail than the one being replied to.
-                last = self._last_original_by_sender.get(to_addr)
-                if last is not None and (not original_msg_id or last["message_id"] == original_msg_id):
-                    record = last
+            record = self._original_by_msg_id.get((reply_to_msg_id or "").strip())
             if record is None or record["address"] != to_addr or record["state"]:
                 return body, None
             fixed = len(_build_quote("x", date=record["date"], name=record["name"], address=record["address"],

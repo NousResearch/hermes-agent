@@ -165,10 +165,10 @@ platforms:
 
 or set `EMAIL_QUOTE_ORIGINAL=true` (and optionally `EMAIL_QUOTE_MAX_CHARS`) in `~/.hermes/.env`. The environment variables take precedence over `config.yaml`.
 
-- The quote is added to the turn's final reply to the received email (the reply the gateway marks as the final response for that turn). It is never added to cron jobs or other proactive messages.
+- The quote is added to the turn's final reply to the received email (the reply the gateway marks as the final response for that turn). It is never added to cron jobs or other proactive messages, and an email that arrived without a `Message-ID` header is not quoted.
 - Progress, status, approval and busy-acknowledgement messages are never quoted, only the final reply is.
 - Senders who are not authorized are never quoted, including the pairing code or decline reply sent with `unauthorized_dm_behavior: pair` / `decline`.
-- Each received email is quoted once. A failed send releases the quote, so the retry quotes again. A final reply that consists only of attachments quotes on the first attachment mail.
+- Each received email is quoted once. A failed send releases the quote, so the retry quotes again. A final reply that consists only of attachments is not quoted.
 - The quote is shortened (or left out) so the email stays within the 50,000-character limit; the agent's answer is never shortened.
 - Replies stay plain text; attachments and HTML formatting of the original are not quoted.
 

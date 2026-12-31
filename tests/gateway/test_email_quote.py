@@ -119,7 +119,7 @@ class TestQuoteOriginal(unittest.TestCase):
         adapter = _make_adapter(extra={"quote_original": True})
         _dispatch(adapter, _msg_data())
         with _SmtpCapture() as smtp:
-            adapter._send_email("user@test.com", "The answer.", None, final=True)
+            adapter._send_email("user@test.com", "The answer.", "<orig-1@test.com>", final=True)
         self.assertEqual(smtp.bodies[0], "The answer.\n\nOn Wed, 16 Sep 2026 15:53 +0200, Some User <user@test.com> wrote:\n"
                                          "> Hello Hermes,\n> please help.")
 
@@ -127,7 +127,7 @@ class TestQuoteOriginal(unittest.TestCase):
         adapter = _make_adapter(extra={"quote_original": "true"})
         _dispatch(adapter, _msg_data())
         with _SmtpCapture() as smtp:
-            adapter._send_email("user@test.com", "The answer.", None, final=True)
+            adapter._send_email("user@test.com", "The answer.", "<orig-1@test.com>", final=True)
         self.assertIn("> please help.", smtp.bodies[0])
 
     def test_flag_via_env_without_config(self):
@@ -135,7 +135,7 @@ class TestQuoteOriginal(unittest.TestCase):
         self.assertTrue(adapter._quote_original)
         _dispatch(adapter, _msg_data())
         with _SmtpCapture() as smtp:
-            adapter._send_email("user@test.com", "The answer.", None, final=True)
+            adapter._send_email("user@test.com", "The answer.", "<orig-1@test.com>", final=True)
         self.assertIn("> Hello Hermes,", smtp.bodies[0])
 
     def test_env_wins_over_config(self):
@@ -146,7 +146,7 @@ class TestQuoteOriginal(unittest.TestCase):
         adapter = _make_adapter(extra={"quote_original": True, "quote_max_chars": len("> line 1\n> [...]")})
         _dispatch(adapter, _msg_data(body="line 1\nline 2\nline 3"))
         with _SmtpCapture() as smtp:
-            adapter._send_email("user@test.com", "Answer", None, final=True)
+            adapter._send_email("user@test.com", "Answer", "<orig-1@test.com>", final=True)
         self.assertTrue(smtp.bodies[0].endswith("\n> line 1\n> [...]"))
 
     def test_quote_shrinks_to_max_message_length_and_reply_is_untouched(self):
@@ -156,7 +156,7 @@ class TestQuoteOriginal(unittest.TestCase):
         _dispatch(adapter, _msg_data(body="\n".join(f"original line {i}" for i in range(2000))))
         reply = "r" * (MAX_MESSAGE_LENGTH - 500)
         with _SmtpCapture() as smtp:
-            adapter._send_email("user@test.com", reply, None, final=True)
+            adapter._send_email("user@test.com", reply, "<orig-1@test.com>", final=True)
         body = smtp.bodies[0]
         self.assertTrue(body.startswith(reply))
         self.assertLessEqual(len(body), MAX_MESSAGE_LENGTH)
@@ -169,7 +169,7 @@ class TestQuoteOriginal(unittest.TestCase):
         _dispatch(adapter, _msg_data())
         reply = "r" * MAX_MESSAGE_LENGTH
         with _SmtpCapture() as smtp:
-            adapter._send_email("user@test.com", reply, None, final=True)
+            adapter._send_email("user@test.com", reply, "<orig-1@test.com>", final=True)
         self.assertEqual(smtp.bodies[0], reply)
 
     def test_oversized_final_reply_goes_out_as_one_unquoted_email(self):
@@ -201,12 +201,30 @@ class TestQuoteOriginal(unittest.TestCase):
             adapter._send_email("user@test.com", "Reply", "<evicted@test.com>", final=True)
         self.assertEqual(smtp.bodies, ["Reply"])
 
-    def test_mail_without_message_id_uses_sender_fallback(self):
+    def test_mail_without_message_id_is_not_quoted(self):
         adapter = _make_adapter(extra={"quote_original": True})
         _dispatch(adapter, _msg_data(body="no id here", message_id=""))
         with _SmtpCapture() as smtp:
             adapter._send_email("user@test.com", "Reply", None, final=True)
-        self.assertIn("> no id here", smtp.bodies[0])
+        self.assertEqual(smtp.bodies, ["Reply"])
+
+    def test_cron_delivery_during_an_open_turn_does_not_quote(self):
+        """Cron mail carries notify but no reply id; the turn's own reply still gets the quote afterwards."""
+        adapter = _make_adapter(extra={"quote_original": True})
+        _dispatch(adapter, _msg_data())
+        with tempfile.NamedTemporaryFile(suffix=".txt", delete=False) as f:
+            f.write(b"doc")
+            tmp_path = f.name
+        try:
+            with _SmtpCapture() as smtp:
+                asyncio.run(adapter.send("user@test.com", "Cron report", metadata={"job_id": "j1", "notify": True}))
+                asyncio.run(adapter.send_document("user@test.com", tmp_path, "Cron file", metadata={"notify": True}))
+                asyncio.run(adapter.send("user@test.com", "The answer.", "<orig-1@test.com>", metadata={"notify": True}))
+        finally:
+            os.unlink(tmp_path)
+        self.assertEqual(smtp.bodies[0], "Cron report")
+        self.assertNotIn("please help", smtp.bodies[1])
+        self.assertIn("> Hello Hermes,", smtp.bodies[2])
 
     def test_only_first_send_per_inbound_mail_quotes(self):
         """Several final-marked sends for one turn (final text + final attachments) still claim the quote once."""
@@ -258,7 +276,7 @@ class TestQuoteOriginal(unittest.TestCase):
         try:
             with _SmtpCapture() as smtp:
                 result = asyncio.run(adapter.send_document("user@test.com", tmp_path, "Here is the file",
-                                                            metadata={"notify": True}))
+                                                            reply_to="<orig-1@test.com>", metadata={"notify": True}))
             self.assertTrue(result.success)
             self.assertIn("Here is the file\n\nOn ", smtp.bodies[0])
             self.assertIn("> please help.", smtp.bodies[0])
@@ -306,13 +324,13 @@ class TestQuoteOriginal(unittest.TestCase):
                                            reply_to="<orig-1@test.com>", metadata={"notify": True}))
         self.assertIn("> Hello Hermes,", smtp.bodies[0])
 
-    def test_send_multiple_images_pass_through_notify(self):
+    def test_send_multiple_images_has_no_reply_id_and_does_not_quote(self):
         adapter = _make_adapter(extra={"quote_original": True})
         _dispatch(adapter, _msg_data())
         with _SmtpCapture() as smtp:
             asyncio.run(adapter.send_multiple_images(
                 "user@test.com", [("https://example.com/x.png", "look")], metadata={"notify": True}))
-        self.assertIn("> Hello Hermes,", smtp.bodies[0])
+        self.assertNotIn("Hello Hermes", smtp.bodies[0])
 
     def test_no_context_no_quote(self):
         adapter = _make_adapter(extra={"quote_original": True})
@@ -353,11 +371,11 @@ class TestQuoteOriginal(unittest.TestCase):
 
     def test_revoked_sender_does_not_quote_an_earlier_mail(self):
         adapter = _make_adapter(extra={"quote_original": True, "unauthorized_dm_behavior": "decline"})
-        _dispatch(adapter, _msg_data(message_id=""))
+        _dispatch(adapter, _msg_data(message_id="<a@test.com>"))
         with patch.dict(os.environ, {"EMAIL_ALLOW_ALL_USERS": "", "EMAIL_ALLOWED_USERS": "friend@test.com"}):
-            _dispatch(adapter, _msg_data(body="second mail", message_id=""))
+            _dispatch(adapter, _msg_data(body="second mail", message_id="<b@test.com>"))
         with _SmtpCapture() as smtp:
-            adapter._send_email("user@test.com", "Access declined.", None, final=True)
+            adapter._send_email("user@test.com", "Access declined.", "<b@test.com>", final=True)
         self.assertEqual(smtp.bodies, ["Access declined."])
 
     def test_failure_building_the_reply_releases_the_quote(self):
@@ -382,17 +400,6 @@ class TestQuoteOriginal(unittest.TestCase):
         self.assertEqual(len(adapter._original_by_msg_id), _QUOTE_LOOKUP_MAX)
         self.assertNotIn("<m0@test.com>", adapter._original_by_msg_id)
         self.assertIn(f"<m{_QUOTE_LOOKUP_MAX + 49}@test.com>", adapter._original_by_msg_id)
-
-    def test_sender_fallback_is_bounded(self):
-        from plugins.platforms.email.adapter import _QUOTE_LOOKUP_MAX
-
-        adapter = _make_adapter(extra={"quote_original": True})
-        adapter.handle_message = AsyncMock()
-        for i in range(_QUOTE_LOOKUP_MAX + 50):
-            asyncio.run(adapter._dispatch_message(_msg_data(message_id="", sender=f"user{i}@test.com")))
-        self.assertEqual(len(adapter._last_original_by_sender), _QUOTE_LOOKUP_MAX)
-        self.assertNotIn("user0@test.com", adapter._last_original_by_sender)
-        self.assertIn(f"user{_QUOTE_LOOKUP_MAX + 49}@test.com", adapter._last_original_by_sender)
 
 
 if __name__ == "__main__":

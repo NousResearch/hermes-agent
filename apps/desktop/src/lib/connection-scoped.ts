@@ -246,7 +246,13 @@ export function connectionScopedAtom<T>(
       return
     }
 
-    writeKey(entry.key + suffixFor(entry), entry.codec.encode(value))
+    const encoded = entry.codec.encode(value)
+    // Removing the key would let the next load fall back to the place used before the id, so a list
+    // the user cleared would return. Empty is stored there as a value of its own.
+    const cleared = encoded === null && Array.isArray(value) && value.length === 0
+    const hasEarlierPlace = unnamedSshSuffix(activeConnection, entry.includeProfile) !== null
+
+    writeKey(entry.key + suffixFor(entry), cleared && hasEarlierPlace ? '[]' : encoded)
   })
 
   return entry.$value

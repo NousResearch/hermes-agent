@@ -5,7 +5,9 @@ import { useRef, useState } from 'react'
 
 import { connectionName } from './canonical-group-capabilities'
 import { $botMeta, $lastRoster, botRosterKey, botSourceStatus } from './data'
-import { resolveGroupResponders } from './group-rounds'
+import { $groupChats } from './group-chat'
+import { groupMemberKey } from './group-membership'
+import { resolveGroupResponders, unaddressedGroupMentions } from './group-rounds'
 import { useBots } from './i18n'
 import { displayName } from './labels'
 import { botRosterMeta } from './routing'
@@ -18,9 +20,16 @@ export function useSeatQuestion(chooseMachine: () => void) {
   const [asked, setAsked] = useState<null | { machines: string; names: string; send: () => void }>(null)
   const without = useRef(false)
 
-  const holds = (seats: RosterRow[], text: string, send: () => void) => {
-    const unsure = without.current ? [] : resolveGroupResponders([{ at: 0, from: { kind: 'user', name: 'You' }, text }], seats)
-      .filter(seat => seat.unproven && botSourceStatus(seat).available)
+  /** `reply` is the thread the message continues: an agent another one asked there without an answer comes next. */
+  const holds = (seats: RosterRow[], text: string, send: () => void, reply?: { group: string; thread: string }) => {
+    const stopped = $groupChats.get()[reply?.group || '']?.holds || {}
+
+    const next = new Set([
+      ...resolveGroupResponders([{ at: 0, from: { kind: 'user', name: 'You' }, text }], seats).map(groupMemberKey),
+      ...(reply ? unaddressedGroupMentions(reply.group, seats, reply.thread).filter(key => !stopped[key]) : [])
+    ])
+
+    const unsure = without.current ? [] : seats.filter(seat => next.has(groupMemberKey(seat)) && seat.unproven && botSourceStatus(seat).available)
 
     if (!unsure.length) {return false}
     const taken = new Set(seats.filter(seat => !seat.unproven).map(botRosterKey))

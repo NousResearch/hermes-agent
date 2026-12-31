@@ -50,32 +50,43 @@ import {
   groupChatMemberBots,
   groupMemberKey,
   groupMembershipPatch,
-  groupSessionMemberKey
+  groupSessionMemberKey,
+  resolveLegacyMemberDescriptor
 } from './group-membership'
 import { harvestStrandedGroupReply } from './group-turns'
 import { botsText, useBots } from './i18n'
 import { displayName } from './labels'
 import { botRosterMeta } from './routing'
-import type { BotMeta, RosterRow } from './types'
+import type { BotMeta, GroupMember, RosterRow } from './types'
 
-/** Rewrite the room record for a new seat list. Removed members lose their
+/** Apply what the person changed to the room record; every other member keeps
+ *  its stored descriptor and state as they are. Removed members lose their
  *  per-member room state (sticky hold, stranded marker, thread sessions and
  *  watermarks) so a later re-add starts clean instead of stop-held; a
  *  stranded reply is harvested first so finished work is not lost. The
  *  roster write bumps the room's sync revision: the gateway mirror unions
  *  members on a revision tie, so an unbumped save would let the very next
  *  poll seat the removed Bot again. */
-async function commitGroupChatRoster(group: string, previous: RosterRow[], seated: RosterRow[]) {
-  const kept = new Set(seated.map(botRosterKey))
-  const removed = previous.filter(member => !kept.has(botRosterKey(member)))
+async function commitGroupChatRoster(group: string, previous: RosterRow[], changes: MembershipWrite[]) {
+  const changed = new Set(changes.map(({ bot }) => botRosterKey(bot)))
+  const removed = changes.filter(({ enabled }) => !enabled).map(({ bot }) => bot)
 
   for (const member of removed) {
     await harvestStrandedGroupReply(group, member)
   }
 
   // Local members are keyed by bare name, stored descriptors by roster key;
-  // the same Bot may own state under either, so drop both spellings.
-  const gone = new Set(removed.flatMap(member => [groupMemberKey(member), botRosterKey(member), member.name]))
+  // the same Bot may own state under either, so drop both spellings, except the
+  // bare name when that is a namesake who stays.
+  const roster = $lastRoster.get()
+  const seatKey = (seat: GroupMember) => botRosterKey(resolveLegacyMemberDescriptor(seat, roster))
+  const staying = groupChatMemberBots(group, roster, $botMeta.get()).filter(member => !changed.has(botRosterKey(member)))
+
+  const gone = new Set(removed.flatMap(member => [
+    groupMemberKey(member),
+    botRosterKey(member),
+    ...((member.connectionId || 'local') !== 'local' && staying.some(other => other.name === member.name) ? [] : [member.name])
+  ]))
 
   const without = <T,>(record: Record<string, T> | undefined, memberOf: (key: string) => string) =>
     Object.fromEntries(Object.entries(record || {}).filter(([key]) => !gone.has(memberOf(key))))
@@ -89,10 +100,22 @@ async function commitGroupChatRoster(group: string, previous: RosterRow[], seate
   // room Desktop-driven that was not already.
   const connectionId = host.state.connectionId.get()
 
+  const editedSeats = (stored: GroupMember[]) => {
+    const kept = stored.filter(seat => !changed.has(seatKey(seat)))
+    const keys = new Set(kept.map(seatKey))
+    const added = changes.filter(({ enabled }) => enabled).map(({ bot }) => bot)
+
+    return [
+      ...kept,
+      ...durableGroupChatMembers(staying.filter(member => !keys.has(botRosterKey(member)))),
+      ...durableGroupChatMembers(added).map(member => ({ ...member, placed: true }))
+    ]
+  }
+
   updateGroupChat(group, (room: GroupChatRoom) => ({
     ...room,
     ...stickyGroupEngine(room, groupDrivenByDesktop(room, previous, connectionId) ? { engine: 'desktop' } : undefined),
-    members: seated.flatMap(bot => durableGroupChatMembers([bot]).map(member => (bot.unproven ? member : { ...member, placed: true }))),
+    members: editedSeats(room.members || []),
     heldMessages: without(room.heldMessages, key => key),
     holds: without(room.holds, key => key),
     stranded: without(room.stranded, key => key),
@@ -110,7 +133,7 @@ export function memberMachineOffline(bot: RosterRow, connectionId: null | string
   return onOtherMachine(bot, connectionId) && (Boolean(bot.ghost) || !botSourceStatus(bot).available)
 }
 
-/** Unticked in the editor: ticking a machine there is what says where the member is. */
+/** Neither ticked nor unticked in the editor until the person says where the member is. */
 const toConfirm = (member: RosterRow) => Boolean(member.unproven) && botSourceStatus(member).available
 
 /** A stored member descriptor carries its connection but not `remoteSource`. */
@@ -128,6 +151,8 @@ const REMOTE_WRITE_MISSED = new Set(['failed', 'unreachable'])
 
 /** An undo its machine confirmed, or one with no server copy to undo (older gateway). */
 const UNDO_LANDED = new Set(['persisted', 'unsupported'])
+
+const seatedIn = (members: RosterRow[], bot: RosterRow) => members.some(member => botRosterKey(member) === botRosterKey(bot))
 
 interface MembershipWrite {
   bot: RosterRow
@@ -193,23 +218,22 @@ async function undoMembershipWrites(group: string, applied: AppliedWrite[]): Pro
  *  those machines actually hold: re-read each one, and when it still does not
  *  answer, keep its change (it may well have persisted there). */
 async function reconcileStuckWrites(group: string, previous: RosterRow[], stuck: AppliedWrite[]) {
-  let seats = previous
+  const changes: MembershipWrite[] = []
 
   for (const write of stuck) {
     const server = await readBotMetaFromServer(write.bot)
     const groups = server ? botGroups(server) : botGroups(groupMembershipPatch(botRosterMeta(write.bot, $botMeta.get()), group, write.enabled))
     await setLocalBotMeta(write.bot, { group: groups[0] || null, groups })
 
-    const key = botRosterKey(write.bot)
-    seats = seats.filter(member => botRosterKey(member) !== key)
+    const enabled = groups.includes(group)
 
-    if (groups.includes(group)) {
-      seats = [...seats, write.bot]
+    if (enabled !== seatedIn(previous, write.bot)) {
+      changes.push({ bot: write.bot, enabled })
     }
   }
 
-  if ($groupChats.get()[group]) {
-    await commitGroupChatRoster(group, previous, seats)
+  if (changes.length && $groupChats.get()[group]) {
+    await commitGroupChatRoster(group, previous, changes)
   }
 }
 
@@ -246,43 +270,36 @@ async function writeMembershipChanges(group: string, writes: MembershipWrite[], 
   }
 }
 
-/** Persist the room-side member picker result: each Bot's `groups[]` metadata
- * (on its owning connection) and the room's stored descriptors together. Fails
+/** Persist the room-side member picker result: the `groups[]` metadata (on its
+ * owning connection) and the stored descriptor of each Bot the person changed.
+ * A row passed on as not certain (`unproven`) is a member left alone. Fails
  * when a removed member's machine is offline or a remote write does not land. */
 export function setGroupChatMembers(group: string, selected: RosterRow[]) {
   if (selected.length < 2 || selected.length > GROUP_CHAT_MAX_MEMBERS) {
     return Promise.reject(new Error(botsText().group.memberSizeError(GROUP_CHAT_MAX_MEMBERS)))
   }
 
-  return queueMembershipEdit([...$lastRoster.get(), ...selected], () => saveGroupChatMembers(group, selected))
+  const before = groupChatMemberBots(group, $lastRoster.get(), $botMeta.get())
+
+  // Source-qualified: a remote and a local Bot may share a profile name.
+  const changes = [
+    ...before.filter(member => !seatedIn(selected, member)).map(bot => ({ bot, enabled: false })),
+    ...selected.filter(bot => !bot.unproven && !seatedIn(before.filter(member => !member.unproven), bot)).map(bot => ({ bot, enabled: true }))
+  ]
+
+  return queueMembershipEdit([...$lastRoster.get(), ...selected], () => saveGroupChatMembers(group, changes))
 }
 
-async function saveGroupChatMembers(group: string, selected: RosterRow[]) {
-  // A remote and local Bot may share a profile name.  Membership selection is
-  // source-qualified everywhere else, so the room picker must use the same
-  // identity rather than accidentally seating its local namesake too.
-  const selectedKeys = new Set(selected.map(botRosterKey))
+async function saveGroupChatMembers(group: string, changes: MembershipWrite[]) {
   const meta = $botMeta.get()
   const previous = groupChatMemberBots(group, $lastRoster.get(), meta)
 
-  // Every row, remote ones included: member resolution seats any bot whose
-  // groups[] names the room, so a remote member whose list still names it would
-  // take its seat back. saveBotMeta writes a remote row through its own
-  // connection, as the per-Bot door does.
-  const writes: MembershipWrite[] = []
-
-  for (const bot of $lastRoster.get()) {
-    const enabled = selectedKeys.has(botRosterKey(bot))
-
-    // An agent that was never proven to be the member may belong to somebody else's group chat of that name.
-    if (!enabled && previous.some(member => member.unproven && botRosterKey(member) === botRosterKey(bot))) {
-      continue
-    }
-
-    if (botGroups(botRosterMeta(bot, meta)).includes(group) !== enabled) {
-      writes.push({ bot, enabled })
-    }
-  }
+  // Remote rows included: member resolution seats any bot whose groups[] names
+  // the room, so a remote member whose list still names it would take its seat
+  // back. An agent that was never proven to be the member may belong to
+  // somebody else's group chat of that name, so its own list is left alone.
+  const writes = changes.filter(({ bot, enabled }) =>
+    seatedIn($lastRoster.get(), bot) && (enabled || !bot.unproven) && botGroups(botRosterMeta(bot, meta)).includes(group) !== enabled)
 
   const connectionId = host.state.connectionId.get()
   const stranded = writes.find(write => !write.enabled && memberMachineOffline(write.bot, connectionId))
@@ -292,7 +309,7 @@ async function saveGroupChatMembers(group: string, selected: RosterRow[]) {
   }
 
   await writeMembershipChanges(group, writes, previous)
-  await commitGroupChatRoster(group, previous, selected)
+  await commitGroupChatRoster(group, previous, changes)
 }
 
 /** The per-Bot door ("Manage groups"): toggle ONE Bot's seat in a room. Writes
@@ -320,10 +337,7 @@ async function saveGroupMembership(bot: RosterRow, group: string, enabled: boole
     return
   }
 
-  const key = botRosterKey(bot)
-  const others = previous.filter(member => botRosterKey(member) !== key)
-
-  await commitGroupChatRoster(group, previous, enabled ? [...others, bot] : others)
+  await commitGroupChatRoster(group, previous, [{ bot, enabled }])
 }
 
 interface GroupMemberPickerProps {
@@ -351,32 +365,62 @@ export function GroupMemberPicker({ group, members, open, onClose }: GroupMember
   // out of the room on the next Save.
   const roster = useMemo(() => {
     const rows = seatableGroupBots(liveRoster, { connectionId, mode, seatable })
-    const seen = new Set(rows.map(botRosterKey))
 
-    // An offline member that is not certain is kept as stored; a reachable one is saved as the row shown.
-    const kept = new Map(members.filter(member => member.unproven && !toConfirm(member)).map(member => [botRosterKey(member), member]))
-
-    return [...rows.map(row => kept.get(botRosterKey(row)) ?? row), ...members.filter(member => !seen.has(botRosterKey(member)))]
+    return [...rows, ...members.filter(member => !seatedIn(rows, member))]
   }, [connectionId, liveRoster, members, mode, seatable])
 
-  const seated = () => new Set(members.filter(member => !toConfirm(member)).map(botRosterKey))
-  const [selected, setSelected] = useState(seated)
-  const atCap = selected.size >= GROUP_CHAT_MAX_MEMBERS
+  // Only what the person clicked: everything else follows the room, which is
+  // rebuilt on every roster poll.
+  const [clicked, setClicked] = useState<ReadonlyMap<string, boolean>>(new Map())
 
-  // Re-seed from the room only when the dialog opens: `members` is rebuilt on
-  // every roster poll, so keying on it would wipe the user's picks mid-edit.
   useEffect(() => {
     if (open) {
-      setSelected(seated())
+      setClicked(new Map())
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
+
+  const memberFor = (bot: RosterRow) => members.find(member => botRosterKey(member) === botRosterKey(bot))
+
+  // Ticking an agent on another machine moves the one member of that name that is not certain.
+  // Every machine has a `default`, so there the shown name has to be the same too.
+  const replacedBy = (bot: RosterRow) => {
+    const unsure = memberFor(bot) ? [] : members.filter(member => toConfirm(member) && !clicked.has(botRosterKey(member)) && member.name === bot.name &&
+      (bot.name !== 'default' || displayName(member, botRosterMeta(member, allMeta)) === displayName(bot, botRosterMeta(bot, allMeta))))
+
+    return unsure.length === 1 ? botRosterKey(unsure[0]) : undefined
+  }
+
+  const replaced = new Set(roster.filter(bot => clicked.get(botRosterKey(bot))).map(replacedBy))
+
+  /** `mixed`: a member that is not certain and that the person left alone, so it stays as it is. */
+  const stateOf = (bot: RosterRow): 'mixed' | boolean => {
+    const key = botRosterKey(bot)
+    const member = memberFor(bot)
+
+    return clicked.get(key) ?? (member?.unproven && !replaced.has(key) ? 'mixed' : Boolean(member) && !replaced.has(key))
+  }
+
+  // A member that is not certain goes from undecided to ticked, unticked and back.
+  const click = (bot: RosterRow) => {
+    const key = botRosterKey(bot)
+    const next = new Map(clicked)
+
+    if (clicked.get(key) === false && memberFor(bot)?.unproven) {
+      next.delete(key)
+    } else {
+      next.set(key, stateOf(bot) !== true)
+    }
+
+    setClicked(next)
+  }
+
+  const selected = roster.filter(stateOf)
 
   const save = async () => {
     try {
       await setGroupChatMembers(
         group,
-        roster.filter(bot => selected.has(botRosterKey(bot)))
+        selected.map(bot => (stateOf(bot) === 'mixed' ? memberFor(bot)! : { ...bot, unproven: undefined }))
       )
       onClose()
     } catch (error) {
@@ -397,12 +441,12 @@ export function GroupMemberPicker({ group, members, open, onClose }: GroupMember
         <div className="grid max-h-80 gap-0.5 overflow-y-auto" data-testid="group-member-picker">
           {roster.map(bot => {
             const key = botRosterKey(bot)
-            const checked = selected.has(key)
+            const checked = stateOf(bot)
             const meta = botRosterMeta(bot, allMeta)
             // A seated member whose machine is offline cannot be removed from
             // here: the removal could not reach that machine (see memberMachineOffline).
-            const locked = checked && memberMachineOffline(bot, connectionId)
-            const disabled = locked || (!checked && atCap)
+            const locked = Boolean(checked) && memberMachineOffline(bot, connectionId)
+            const disabled = locked || (!checked && selected.length >= GROUP_CHAT_MAX_MEMBERS && !replacedBy(bot))
 
             return (
               <RowButton
@@ -413,31 +457,19 @@ export function GroupMemberPicker({ group, members, open, onClose }: GroupMember
                 )}
                 disabled={disabled}
                 key={key}
-                onClick={() =>
-                  setSelected(current => {
-                    const next = new Set(current)
-
-                    if (checked) {
-                      next.delete(key)
-                    } else {
-                      next.add(key)
-                    }
-
-                    return next
-                  })
-                }
+                onClick={() => click(bot)}
                 role="checkbox"
               >
                 <Codicon
                   className={cn(checked ? 'text-(--ui-accent)' : 'text-(--ui-text-quaternary)')}
-                  name={checked ? 'pass-filled' : 'circle-large-outline'}
+                  name={checked === 'mixed' ? 'question' : checked ? 'pass-filled' : 'circle-large-outline'}
                 />
                 <div className="min-w-0 flex-1 text-left">
                   <div className="truncate text-xs text-foreground">{displayName(bot, meta)}</div>
                   <div className="truncate text-[0.625rem] text-(--ui-text-quaternary)">
                     {`@${botHandle(bot.name, bot)}${bot.remoteSource && bot.connectionLabel ? ` · ${bot.connectionLabel}` : ''}`}
                   </div>
-                  {!checked && members.some(member => toConfirm(member) && botRosterKey(member) === key) && (
+                  {checked === 'mixed' && !locked && (
                     <div className="text-[0.625rem] text-(--ui-text-tertiary)">{b.crossGateway.seatConfirm}</div>
                   )}
                   {locked && (
@@ -454,7 +486,7 @@ export function GroupMemberPicker({ group, members, open, onClose }: GroupMember
           <Button onClick={onClose} variant="secondary">
             {t.common.cancel}
           </Button>
-          <Button disabled={selected.size < 2 || selected.size > GROUP_CHAT_MAX_MEMBERS} onClick={() => void save()}>
+          <Button disabled={selected.length < 2 || selected.length > GROUP_CHAT_MAX_MEMBERS} onClick={() => void save()}>
             {b.group.saveMembers}
           </Button>
         </DialogFooter>

@@ -210,7 +210,9 @@ async function runVisibleMemberTurn(
 async function seatRefused(context: GroupRoundMemberContext, member: GroupMember): Promise<boolean> {
   const key = botRosterKey(member)
   const roster = $lastRoster.get()
-  const seat = groupChatMemberBots(context.group, roster, $botMeta.get()).find(bot => botRosterKey(bot) === key) ?? member
+
+  // Not certain when the message was sent, so it was sent without this member: nothing learned since changes that.
+  const seat = member.unproven ? member : groupChatMemberBots(context.group, roster, $botMeta.get()).find(bot => botRosterKey(bot) === key) ?? member
 
   const unavailable = () => {
     recordGroupActivity(context.group, { kind: 'failed', member: groupMemberKey(member), reason: 'member_unavailable', thread: context.thread })
@@ -230,7 +232,8 @@ async function seatRefused(context: GroupRoundMemberContext, member: GroupMember
   // Stop can be pressed while the machine answers.
   if (!context.isCurrent()) {return true}
 
-  return Boolean(answer?.install_id) && answer?.install_id !== seat.installId && unavailable()
+  // No answer, or one without the id, is no proof either.
+  return answer?.install_id !== seat.installId && unavailable()
 }
 
 export async function runGroupRoundMember(

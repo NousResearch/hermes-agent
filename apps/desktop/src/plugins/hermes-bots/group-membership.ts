@@ -377,7 +377,7 @@ export function groupChatMemberBots(
 }
 
 /** Stored descriptor resolved against the live roster when its `name` is not a real slug (#92794). Exact matches pass through; unmatched keys re-try by friendly name, then previous profile names (#110200) — unresolvable ones return as-is, visible-but-degraded ghosts never used as a `profile:` target. */
-function resolveLegacyMemberDescriptor(descriptor: RosterRow, roster: RosterRow[]): RosterRow {
+export function resolveLegacyMemberDescriptor(descriptor: RosterRow, roster: RosterRow[]): RosterRow {
   const rows = roster || []
 
   if (rows.some(bot => botRosterKey(bot) === botRosterKey(descriptor))) {
@@ -437,7 +437,8 @@ function resolveLegacyMemberDescriptor(descriptor: RosterRow, roster: RosterRow[
  *  source's row may become remote after a connection switch, so retaining it
  *  here is what keeps the same room intact across machines. */
 export function durableGroupChatMembers(bots: RosterRow[]): GroupMember[] {
-  return (bots || []).filter(bot => !bot.unproven || bot.unproven.seat).map(bot => {
+  // A member that is not certain keeps its descriptor; one without gets it without the machine's id, and so stays uncertain.
+  return (bots || []).map(row => (row.unproven ? { ...row, installId: undefined } : row)).map(bot => {
     if (bot.unproven?.seat) {return bot.unproven.seat}
 
     // Persistence pass over the whole seated roster: an orphaned member

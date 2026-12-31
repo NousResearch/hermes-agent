@@ -1354,7 +1354,7 @@ function LegacyGroupChatWorkspace({ group, members, onBack, paneId, visible = tr
     const text = (replyDrafts[thread] || '').trim()
     const images = imagesFor(thread)
 
-    if ((!text && !images.length) || seatQuestion.holds(memberDescriptors(), text, () => submitReply(thread))) {
+    if ((!text && !images.length) || seatQuestion.holds(memberDescriptors(), text, () => submitReply(thread), { group, thread })) {
       return
     }
 

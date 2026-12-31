@@ -266,8 +266,9 @@ listener may decompress a body before Hermes can pass it on, so another profile'
 `max_body_bytes` can be up to 16 MiB on the platform's own port or a shared webhook listener. A shared API
 server refuses requests that declare more than 10,000,000 bytes, whatever `max_body_bytes` says.
 
-Delivery is at-least-once, because a service may resend after a 503 or a timeout: deduplicate by the
-provider's message ID, and answer promptly instead of awaiting a slow dispatch.
+A service may resend a request after a 503 or a timeout, so deduplicate by the provider's message ID. Await
+`dispatch` before you answer 2xx: it hands the message to the gateway without waiting for the agent's turn. If
+the connection closes after a 2xx but before `dispatch`, the message is lost and the service does not resend it.
 
 For Telegram, pair `button_data(prefix, value)` with `@plugin.button(prefix)`.
 `@plugin.http_route(method, path)` mounts under `/plugins/<id>` on the API server.

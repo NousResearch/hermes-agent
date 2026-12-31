@@ -203,7 +203,7 @@ def _refusal(status, message):
     return error
 
 
-def _turn_overtaken_by_a_commit(tmp_path, monkeypatch, refusal, *, separate=None):
+def _turn_overtaken_by_a_commit(tmp_path, monkeypatch, refusal, *, separate=None, merged=False):
     """One turn whose first request is refused; another holder's compaction commits while it is in flight.
     Returns ``(result, request bodies, live rows, summary calls of the turn)``."""
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
@@ -219,6 +219,9 @@ def _turn_overtaken_by_a_commit(tmp_path, monkeypatch, refusal, *, separate=None
         if not separate:
             seed_messages(store, sid, {"role": "assistant", "content": "noted"})
         winner.context_compressor.protect_last_n = 6
+    if merged:  # head protection decays after a first compaction; the kept tail starts at the observed row
+        seed_messages(store, sid, *({"role": r, "content": f"{r} step"} for r in ("assistant", "user", "assistant")))
+        winner.context_compressor.protect_first_n, winner.context_compressor.protect_last_n = 0, 4
     before = history = _loaded(store, sid)
     question = "the new question"
     if separate is not None:
@@ -267,6 +270,14 @@ def test_adoption_preserves_observed_context(tmp_path, monkeypatch, separate):
         assert text.count("[Alex] lunch at noon") == 1
         if separate:
             assert text.index("[Observed Telegram group context") < text.index("[Alex] lunch at noon")
+
+
+def test_adoption_keeps_a_summary_merged_into_an_observed_row(tmp_path, monkeypatch):
+    refusal = _refusal(400, "prompt is too long: 1200000 tokens > 1000000 maximum")
+    result, bodies, rows, _ = _turn_overtaken_by_a_commit(tmp_path, monkeypatch, refusal, separate=True, merged=True)
+    assert any("FIRST SUMMARY" in row and "[Alex] lunch at noon" in row for row in rows)  # it really merged
+    assert result["completed"] and len(bodies) == 2
+    assert sum(text.count("FIRST SUMMARY") for text in bodies[1]) == 1
 
 
 @pytest.mark.parametrize("refusal", [

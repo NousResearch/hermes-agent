@@ -41,33 +41,29 @@ from agent.compaction.modes.native import has_new_native_compaction_checkpoint, 
 from agent.tool_guardrails import _reset_read_dedup_caches
 from agent.turn_identity_projection import compress_keeping_turn, publish_selected_candidate, record_selection
 from agent.compaction.persistence.locks import (
-    CompressionClock, CompressionCommitFence, _CompressionActivityHeartbeat, _CompressionLease,
-    _CompressionLockLeaseRefresher, _prior_timeout_failures, _release_compression_lock, _resolve_lock_api,
-    lease_bound, request_exceeds_model_window, resolve_context_compression_timeouts,
+    CompressionCommitFence, _CompressionActivityHeartbeat, _CompressionLease, _release_compression_lock,
+    _resolve_lock_api, lease_bound, request_exceeds_model_window, resolve_context_compression_timeouts,
 )
 from agent.compaction.host_defaults import pending_engine_notice
 from agent.compaction.protocols import AttemptOwner, CooldownEngine, NoticeSink, PreparedEngine
 from agent.compaction.ui.telemetry import CompressionTelemetryMixin
 from agent.compaction.attempt import (
-    DurableStateMixin, _COMPRESSOR_COOLDOWN_STATE_FIELDS, _snapshot_compressor_attempt_state, _COMPRESSOR_ATTEMPT_GENERATION,
-    _claim_compressor_attempt, _mark_compressor_working_attempt, _raise_if_stale_attempt, _caller_attempt_is_current,
+    DurableStateMixin, _snapshot_compressor_attempt_state, _COMPRESSOR_ATTEMPT_GENERATION,
+    _claim_compressor_attempt, _mark_compressor_working_attempt, _raise_if_stale_attempt,
     _working_attempt_is_current, _install_compression_cancelled_check, _clear_compression_cancelled_check_if_owner,
     _restore_compressor_attempt_state,
 )
 from agent.compaction._feasibility import (
-    _direct_messages_for_pre_compress_memory, _lower_threshold_to_aux_context, check_compression_model_feasibility,
-    lazy_compression_feasibility_check, replay_compression_warning,
+    _direct_messages_for_pre_compress_memory, check_compression_model_feasibility, lazy_compression_feasibility_check,
+    replay_compression_warning,
 )
 from agent.compaction.transcript_anchors import (
-    conversation_history_after_compression, _is_real_user_message, _compressed_has_busy_steer, _replace_message_content,
-    _PRUNED_SKILL_RELOAD_NOTICE_HEADER, _pruned_skill_reload_notice, _merge_anchor_into_user_message,
-    _insert_real_user_anchor, _ensure_compressed_has_user_turn, _stamp_scoped_twins,
+    _is_real_user_message, _replace_message_content, _pruned_skill_reload_notice, _ensure_compressed_has_user_turn,
     _ensure_compressed_keeps_last_assistant_reply,
 )
-from agent.compaction.context_accounting import set_usage_anchor
 from agent.compaction._scaffolding import (
     _message_text, _strip_stale_todo_snapshot, _strip_stale_todo_snapshot_from_row, _todo_snapshot_is_only_content,
-    close_todo_snapshot, is_user_role_scaffolding, strip_stale_todo_snapshot_from_merge_prefix,
+    close_todo_snapshot, strip_stale_todo_snapshot_from_merge_prefix,
 )
 from agent.compaction.ui.telemetry import (
     _emit_aborted_attempt_telemetry, _emit_blocked_attempt_telemetry, _emit_bypassed_attempt_telemetry,
@@ -81,12 +77,19 @@ from agent.model_metadata import estimate_messages_tokens_rough, estimate_reques
 from agent.turn_surface_tools import rebind_turn_tools, request_tools
 from agent.prompt_refresh import refresh_if_seeded
 from agent.system_prompt import RequestState
-from agent.session_activity import ActivityProvenance, compaction_persists_session_activity, normalize_activity_provenance
+from agent.session_activity import ActivityProvenance, compaction_persists_session_activity
 from process_identity import holder_namespace_token
 from agent.compaction.persistence.store import (
     UNREAD_ROWS_BLOCK, _active_watermark, _capture_authoritative_cooldown_under_lease, _checkpoint_blocked,
-    _checkpoint_incapable, _cover_unseen_rows, _read_conversation, _rollback_durable_cooldown,
-    held_history_predates_commit, held_watermark,
+    _checkpoint_incapable, _cover_unseen_rows, forget_replaced_usage, held_history_predates_commit, held_watermark,
+    release_to_committed_history,
+)
+# Rolling-update shims: the previous release's modules import these from this hub at call time (e.g. its
+# ``runtime_bridge._sync_persisted_markers``), and a process updated in place may hold those modules while
+# loading this one. Current callers import them from their owners. Retire with the other update shims.
+from agent.compaction.attempt import _COMPRESSOR_COOLDOWN_STATE_FIELDS, _caller_attempt_is_current
+from agent.compaction.transcript_anchors import (
+    _PRUNED_SKILL_RELOAD_NOTICE_HEADER, _stamp_scoped_twins, conversation_history_after_compression,
 )
 
 logger = logging.getLogger(__name__)
@@ -263,8 +266,8 @@ from agent.compaction._engine_bindings import (
     finalize_context_engine_compression_notification,
 )
 from agent.compaction.persistence.recovery import (
-    _adopt_if_parent_rotated, _adopt_live_compression_child, _hand_off_session_segment, _rebind_session_context,
-    _reopen_orphaned_parent, _session_was_rotated_by_compression, recover_rotated_compression_session,
+    _adopt_if_parent_rotated, _adopt_live_compression_child, _hand_off_session_segment, _reopen_orphaned_parent,
+    _session_was_rotated_by_compression, recover_rotated_compression_session,
 )
 
 
@@ -1055,12 +1058,7 @@ def _finish_compaction_boundary(
         compressed, system_prompt=new_system_prompt or "", tools=request_tools(agent, agent.tools) or None
     )
     compressor.last_compression_rough_tokens = _compressed_est
-    compressor.last_prompt_tokens = -1
-    compressor.last_completion_tokens = 0
-    compressor.awaiting_real_usage_after_compression = True
-    # Transcript rewritten: invalidate the usage anchor's base snapshot explicitly
-    # (its structural check would fail closed anyway); estimate until re-anchored.
-    set_usage_anchor(agent, None)
+    forget_replaced_usage(agent)
     # Arm the effectiveness verdict only after a completed rewrite crosses the
     # boundary so later usage isn't charged to an attempt that changed nothing.
     if compression_made_progress:
@@ -1512,6 +1510,13 @@ def _announce_compression_start(
     return CompactionLifecycle(agent, bool(status), deferred=deferred, emit_done=lambda: _emit_compaction_done(agent))
 
 
+def _forget_reads_if_adopted(agent: Any, task_id: Any, held: list, adopted: list) -> list:
+    """``adopted``; a history compacted elsewhere may have summarized earlier reads away, so a reread returns them."""
+    if adopted is not held:
+        _reset_read_dedup_caches(task_id, session_id=agent.session_id or "", agent=agent, messages=adopted)
+    return adopted
+
+
 def compress_context(
     agent: Any, messages: list, system_message: str, *, approx_tokens: Optional[int] = None,
     task_id: str = "default", focus_topic: Optional[str] = None, force: bool = False,
@@ -1618,15 +1623,14 @@ def compress_context(
     _adopted = current and _adopt_if_parent_rotated(
         agent, lease, messages, system_message, attempt=attempt, approx_tokens=approx_tokens)
     if _adopted:
-        if _adopted[0] is not messages:  # the adopted chat was compacted elsewhere: earlier reads may be gone
-            _reset_read_dedup_caches(task_id, session_id=agent.session_id or "", agent=agent, messages=_adopted[0])
+        _forget_reads_if_adopted(agent, task_id, messages, _adopted[0])
         return _adopted
     # A contender queued behind a committed compaction holds pre-commit history (#134239).
     if not (current and _rows_known) or held_history_predates_commit(
             lease.sid, messages, verbatim_tail, persistence=lease.store):
         _emit_aborted_attempt_telemetry(agent, attempt.started_at, "snapshot_stale", attempt.seed)
-        lease.release()
-        return messages, _existing_system_prompt(agent, system_message)
+        adopted = _forget_reads_if_adopted(agent, task_id, messages, release_to_committed_history(agent, lease, messages))
+        return adopted, _existing_system_prompt(agent, system_message)
 
     # Snapshot durable cooldown only once we own the lease. Runs for force=True
     # too but skips the automatic breaker gate: manual compression retries now.

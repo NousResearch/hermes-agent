@@ -90,12 +90,13 @@ def _gateway_origin_json(agent: "AIAgent") -> Optional[str]:
 
 
 from agent.iteration_budget import IterationBudget
+from agent.child_identity import ChildIdentity
 from hermes_cli.env_loader import load_hermes_dotenv
 import home_retirement
 from hermes_cli.mem_trim import note_agent_building
 from hermes_cli.timeouts import get_provider_default_stale_timeout, get_provider_request_timeout, get_provider_stale_timeout
 
-_hermes_home = get_hermes_home()  # read by agent_init via _ra()._hermes_home
+_hermes_home = get_hermes_home()
 _loaded_env_paths = load_hermes_dotenv(hermes_home=_hermes_home, project_env=Path(project_root_str()) / '.env')
 for _env_path in _loaded_env_paths:
     logger.info("Loaded environment variables from %s", _env_path)
@@ -104,9 +105,7 @@ if not _loaded_env_paths:
 
 
 from tools.schemas import get_toolset_for_tool
-from terminal_backends.lifecycle import cleanup_vm
 from tools.context import set_interrupt as _set_interrupt
-from browser.session_lifecycle import cleanup_browser
 from tools.connectors.turn import agent_connection_surface, scoped_connection_surface
 
 from agent.memory_provider import is_trivial_prompt
@@ -130,7 +129,7 @@ from agent.lazy_forward import forward as _forward, forward_static as _forward_s
 from agent.session_activity import ActivityProvenance, reset_session_activity_persist_window
 from agent.process_transport import implicit_non_stream_stale_timeout
 from agent.message_sanitization import uniquify_tool_call_ids as _sanitize_uniquify_tool_call_ids
-from session_rules.turns import coalesce_tool_call_id as _sanitize_coalesce_tool_call_id
+from session_rules.turns import coalesce_tool_call_id
 from agent.codex_responses_adapter import (
     _derive_responses_function_call_id as _codex_derive_responses_function_call_id,
     _split_responses_tool_id as _codex_split_responses_tool_id,
@@ -143,10 +142,6 @@ from utils import base_url_host_matches, base_url_hostname, env_float
 
 
 _MAX_TOOL_WORKERS = 8
-
-
-# Spawn the OpenRouter pre-warm thread once per process, not per AIAgent (gateway thread leak).
-_openrouter_prewarm_done = threading.Event()
 
 
 def _quietly(fn: Callable, *args, **kwargs) -> None:
@@ -196,18 +191,6 @@ def _notify_context_engine_session_end(agent: Any, messages: Optional[list]) -> 
         _quietly(lambda: engine.on_session_end(agent.session_id or "", messages or []))
         from agent.compaction.turn.runtime_bridge import reset_engine_compaction_session
         _quietly(lambda: reset_engine_compaction_session(engine))
-
-
-def _pool_may_recover_from_rate_limit(pool, model: Optional[str] = None) -> bool:
-    """Wait for credential-pool rotation (True) or fall back to ``fallback_model`` (False) after a 429.
-
-    Rotation only helps when the pool has somewhere to go; a single-credential pool would retry the same quota.
-    Asked for the failing *model*: a cooldown another model left on an entry does not stop it serving this one,
-    and the model-blind answer sent the turn to the fallback while a healthy entry sat idle (#120216).
-
-    See issues #11314 and #13636.
-    """
-    return pool is not None and pool.has_available(model=model) and len(pool.entries()) > 1
 
 
 class _StreamErrorEvent(Exception):
@@ -296,6 +279,7 @@ class AIAgent(
         capabilities: dict[str, bool] | None = None, cwd: str | None = None,
         side_agent: bool = False, memory_manager=None, memory_agent_context: str | None = None,
         tool_result_metadata_callback: Optional[Callable[..., dict]] = None,
+        *, child_identity: Optional[ChildIdentity] = None, skip_memory_prompt: bool = False,
     ):
         """Forwarder — see ``agent.agent_init.init_agent`` (same keyword parameters, minus ``tool_delay``)."""
         init_kwargs = {k: v for k, v in locals().items() if k not in ("self", "tool_delay")}
@@ -1214,7 +1198,7 @@ class AIAgent(
 
         tool_calls = assistant_msg.get("tool_calls")
         return isinstance(tool_calls, list) and any(
-            cls._get_tool_call_id_static(tc) == tool_call_id and is_todo_tool_call(tc) for tc in tool_calls
+            coalesce_tool_call_id(tc) == tool_call_id and is_todo_tool_call(tc) for tc in tool_calls
         )
 
     @property
@@ -1223,17 +1207,6 @@ class AIAgent(
         return self._interrupt_requested
 
     _build_system_prompt = _forward("agent.system_prompt", "build_system_prompt")
-
-    # Call ID of a tool_call entry (dict or object); policy owner: ``session_rules.turns.coalesce_tool_call_id``.
-    _get_tool_call_id_static = staticmethod(_sanitize_coalesce_tool_call_id)
-
-    @staticmethod
-    def _get_tool_call_name_static(tc) -> str:
-        """Function name of a tool_call entry (dict or object); Gemini requires it on every ``role: tool`` message."""
-        if isinstance(tc, dict):
-            fn = tc.get("function")
-            return (fn.get("name", "") or "") if isinstance(fn, dict) else ""
-        return getattr(getattr(tc, "function", None), "name", "") or ""
 
     _VALID_API_ROLES = frozenset({"system", "user", "assistant", "tool", "function", "developer"})
     _sanitize_api_messages = _forward_static("agent.agent_runtime_helpers", "sanitize_api_messages")

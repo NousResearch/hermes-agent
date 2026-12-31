@@ -29,9 +29,10 @@ import time
 from typing import TYPE_CHECKING, Any, Callable, Optional, Sequence
 
 from agent.compaction.stubs import _elision_marker, elide_middle
+from agent.message_sanitization import coerce_tool_name
 from agent.model_metadata import estimate_messages_tokens_rough
 from persistence.workers.vocabulary import FALLBACK_PROBE_AT_MODEL_CONFIG_KEY
-from session_rules.tool_result_pairing import ToolPosition, tool_result_positions
+from session_rules.tool_result_pairing import ToolPosition, summary_call_id, tool_result_positions
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +67,8 @@ TYPED_TURNS_POINTER = (
 _CONVERSATION_START = "[Start of the recorded conversation to summarize.]"
 _CONVERSATION_END = "[End of the recorded conversation to summarize.]"
 _NO_RESULT = "[no result recorded]"
+# The transcript has the result, but it was elided or stands further down as text.
+_RESULT_NOT_SHOWN = "[result not shown here]"
 
 
 # ---------------------------------------------------------------------------
@@ -225,11 +228,12 @@ class SummaryInputSamplingMixin:
     @classmethod
     def _sample_summary_records(
         cls, records: Sequence[str], slices_out: Optional[list[SampledSlice]] = None,
-        max_chars: Optional[int] = None, recovery_hint: bool = True,
+        max_chars: Optional[int] = None, recovery_hint: bool = True, max_slices: Optional[int] = None,
     ) -> tuple[str, dict[str, int]]:
         """Sample complete serialized records while retaining the character bound (*max_chars*, default
         ``_SUMMARY_INPUT_MAX_CHARS``). ``slices_out`` receives the kept ``(start, display_records)`` runs for
-        typed input; ``recovery_hint`` says whether elision markers may name ``session_search``.
+        typed input; ``recovery_hint`` says whether elision markers may name ``session_search``;
+        ``max_slices`` (default ``_SAMPLED_INPUT_SLICES``) caps the kept regions: 2 keeps the head and the tail.
 
         Returns the bounded transcript and record-level coverage counters for compression
         telemetry. `input_chars` counts raw serialized record content; `sampled_chars` counts the
@@ -258,7 +262,7 @@ class SummaryInputSamplingMixin:
                 slices_out.append((0, list(records)))
             return separator.join(records), _coverage(input_chars, len(records))
 
-        n = max(1, min(cls._SAMPLED_INPUT_SLICES, len(records)))
+        n = max(1, min(cls._SAMPLED_INPUT_SLICES if max_slices is None else max_slices, len(records)))
         def _marker(first: int, last: int, elided: int) -> str:
             return separator + records_elided_marker(first, last, elided, recovery_hint) + separator
 
@@ -350,7 +354,7 @@ class SummaryInputSamplingMixin:
 # ---------------------------------------------------------------------------
 
 
-def _call_arguments(raw: str) -> str:
+def call_arguments(raw: str) -> str:
     """Tool-call arguments as a JSON object string (cut/redacted args no longer parse; wrap them)."""
     try:
         if isinstance(json.loads(raw), dict):
@@ -379,6 +383,7 @@ def typed_summary_messages(
     out: list[dict[str, Any]] = []
     if positions is None:
         positions = tool_result_positions(turns)
+    answered = set(positions.values())
     pending: dict[ToolPosition, dict[str, Any]] = {}
 
     def _text(role: str, text: str) -> None:
@@ -418,11 +423,13 @@ def typed_summary_messages(
                 for n, tc in enumerate(msg["tool_calls"]):
                     if not isinstance(tc, dict):
                         continue
+                    key = (index, n)
+                    cid = summary_call_id(tc, index, n)
                     fn = tc.get("function") or {}
-                    cid = str(tc.get("id") or f"call_{index}_{n}")
                     calls.append({"id": cid, "type": "function", "function": {
-                        "name": fn.get("name") or "tool", "arguments": _call_arguments(render_args(fn.get("arguments") or ""))}})
-                    pending[index, n] = {"role": "tool", "tool_call_id": cid, "content": _NO_RESULT}
+                        "name": coerce_tool_name(fn.get("name"), fallback="tool"), "arguments": call_arguments(render_args(fn.get("arguments") or ""))}})
+                    pending[key] = {"role": "tool", "tool_call_id": cid,
+                                    "content": _RESULT_NOT_SHOWN if key in answered else _NO_RESULT}
                 out.append({"role": "assistant", "content": text, "tool_calls": calls})
                 # Reserve in call order. A sampled gap leaves the placeholder in place.
                 out.extend(pending.values())

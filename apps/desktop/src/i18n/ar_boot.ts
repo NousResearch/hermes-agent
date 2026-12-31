@@ -88,7 +88,7 @@ export const arBoot = {
   },
   previewDraft: {
     discardTitle: 'تجاهل التغييرات غير المحفوظة؟',
-    discardBody: label => `يحتوي ${label} على تعديلات لم تُحفظ. إغلاق التبويب يتجاهلها.`,
+    discardBody: label => `يحتوي ${label} على تعديلات لم تُحفظ. لا يمكن التراجع عن تجاهلها.`,
     discardConfirm: 'تجاهل التغييرات'
   },
   butterbar: {

@@ -1,5 +1,7 @@
 import { atom } from 'nanostores'
 
+import type { ParkedEditor } from '@/components/chat/code-editor-parking'
+
 // Unsaved spot-editor drafts, keyed by tab id: a file's url can be respelled or
 // renamed under an open tab, and two chats can edit the same file. The editor in
 // `preview-file.tsx` is the sole writer. A file preview's body unmounts
@@ -12,6 +14,8 @@ export interface PreviewDraft {
   /** The disk text the edit started from (the save-time conflict check). */
   baseline: string
   draft: string
+  /** The editor that held `draft`, once it unmounted: undo history, caret and scroll. The next edit drops it. */
+  editor?: null | ParkedEditor
   /** The connection/profile the edit belongs to; saving elsewhere is refused. */
   scope: string
 }
@@ -51,6 +55,22 @@ export function setPreviewDraft(tabId: string, draft: null | PreviewDraft): void
 
 export function previewDraft(tabId: string): PreviewDraft | undefined {
   return drafts.get(tabId)
+}
+
+/** Editor props for `text`: what it continues from, and where its state goes when it unmounts. */
+export function resumablePreviewEditor(tabId: string, text: string) {
+  return {
+    initialValue: text,
+    onPark: (editor: null | ParkedEditor) => {
+      const draft = drafts.get(tabId)
+
+      // Without a draft there is nothing to come back to.
+      if (draft) {
+        drafts.set(tabId, { ...draft, editor })
+      }
+    },
+    parked: drafts.get(tabId)?.editor
+  }
 }
 
 /** Tabs (ids) whose close is waiting on the discard confirmation, in the

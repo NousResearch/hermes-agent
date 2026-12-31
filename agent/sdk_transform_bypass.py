@@ -1,6 +1,6 @@
-"""Route bulk request payloads around the OpenAI SDK's request transform (#93650).
+"""Route bulk request payloads around the OpenAI and Anthropic SDKs' request transform (#93650).
 
-``responses.create`` and ``chat.completions.create`` both re-walk the whole request
+``responses.create``, ``chat.completions.create`` and ``messages.stream``/``create`` all re-walk the whole request
 body against their TypedDict/union param graph client-side, with the GIL held,
 before any byte leaves the process. #93650 documents that walk wedging for 12+
 hours on a ~1.4 MB conversation — starving the TTFB/stale watchdogs whose job is
@@ -21,8 +21,9 @@ from typing import Any
 # else is scalar configuration the SDK transform handles in microseconds.
 RESPONSES_BYPASS_FIELDS = ("input", "tools")
 CHAT_COMPLETIONS_BYPASS_FIELDS = ("messages", "tools")
+ANTHROPIC_BYPASS_FIELDS = ("system", "messages", "tools")
 
-# One hatch for both API families (established by #93650); restores the typed SDK path.
+# One hatch for every API family (established by #93650); restores the typed SDK path.
 ESCAPE_HATCH_ENV = "HERMES_CODEX_SDK_TRANSFORM"
 
 
@@ -78,3 +79,11 @@ def bypass_chat_sdk_request_transform(request_kwargs: dict, client: Any) -> dict
     if completions is None or not type(completions).__module__.startswith("openai."):
         return request_kwargs
     return bypass_sdk_request_transform(request_kwargs, CHAT_COMPLETIONS_BYPASS_FIELDS, keep_slots=True)
+
+
+def bypass_anthropic_sdk_request_transform(request_kwargs: dict, client: Any) -> dict:
+    """Anthropic Messages bypass, gated on the real SDK like the chat one (Bedrock and Vertex
+    clients share the SDK's ``Messages`` resource, so they qualify)."""
+    if not type(getattr(client, "messages", None)).__module__.startswith("anthropic."):
+        return request_kwargs
+    return bypass_sdk_request_transform(request_kwargs, ANTHROPIC_BYPASS_FIELDS, keep_slots=True)

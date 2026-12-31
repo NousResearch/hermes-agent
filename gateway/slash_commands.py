@@ -1369,6 +1369,7 @@ class GatewaySlashCommandsMixin(
         persisted on the routing entry so it survives a gateway restart."""
         from approval.gate import is_session_yolo_enabled
         from approval.yolo import toggle_session_yolo
+        from gateway.session_approval_mode import publish_session_yolo
         from gateway.slash_access import policy_for_runner_source
         session_key = self._session_key_for_source(event.source)
         persisted, persist = False, None
@@ -1394,6 +1395,7 @@ class GatewaySlashCommandsMixin(
                 return EphemeralReply(t("gateway.yolo.shared_refused"))
         # Off the loop: the persist is a routing-store write (thread-safe, like AsyncSessionStore's calls).
         await asyncio.to_thread(toggle_session_yolo, session_key, enabled=enable, persist=persist)
+        await asyncio.to_thread(publish_session_yolo, self, session_key)
         return EphemeralReply(t("gateway.yolo.enabled" if enable else "gateway.yolo.disabled"))
 
     async def _handle_verbose_command(self, event: MessageEvent) -> str:

@@ -17,7 +17,8 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator, Sequence
-from typing import Any
+from functools import lru_cache
+from typing import Any, Literal
 
 ToolPosition = tuple[int, int]  # assistant row, slot in tool_calls
 UNPAIRED: tuple[str, str] = ("unknown", "")
@@ -53,48 +54,98 @@ def _shared_label(calls: list[Any], hits: list[int]) -> tuple[str, str]:
     return names[0], arguments[0] if len(set(arguments)) == 1 else ""
 
 
-def _result_matches(messages: Sequence[Any], *, for_summary: bool) -> Iterator[tuple[int, int, list[int]]]:
+def summary_call_id(call: Any, row: int, slot: int) -> str:
+    """The ID sent in the rebuilt assistant call, including the fallback for missing IDs."""
+    return str(_field(call, "id") or f"call_{row}_{slot}")
+
+
+def _summary_slots(
+    calls: list[Any], uids: list[Any], row: int, slots: list[int], result: dict[str, Any],
+) -> list[int]:
+    """Match within a row, keeping folded occurrences of one provider ID together."""
+    from session_rules.turns import coalesce_tool_call_id, tool_call_id_variants
+
+    raw_id = result.get("tool_call_id")
+    exact = {i for i in slots if summary_call_id(calls[i], row, i) == raw_id}
+    if len(slots) > 1 and exact:
+        # An emitted ID outranks another call's alias, but an occurrence UID can
+        # still identify a sibling with the same primary ID.
+        primary = {coalesce_tool_call_id(calls[i]) for i in exact}
+        slots = [i for i in slots if coalesce_tool_call_id(calls[i]) in primary]
+    if len(slots) == 1 and exact and raw_id not in tool_call_id_variants(calls[slots[0]]):
+        return slots  # The summarizer supplied a missing or non-string ID.
+
+    hits = possible_calls([calls[i] for i in slots], [uids[i] for i in slots], result)
+    matched = [slots[i] for i in hits]
+    return [i for i in matched if i in exact] or matched
+
+
+def _result_matches(
+    messages: Sequence[Any], *, mode: Literal["archive", "summary", "position"],
+) -> Iterator[tuple[int, int, list[int]]]:
     """Yield each result index, its owning assistant row and the possible call slots in that row."""
     from session_rules.turns import TOOL_CALL_UIDS, ordered_tool_call_uids, tool_call_id_variants, tool_result_id_variants
 
-    # alias -> (index of its newest assistant row, the calls there)
+    @lru_cache(maxsize=1)
+    def row_uids(row: int) -> list[Any]:
+        assistant = messages[row]
+        return ordered_tool_call_uids(assistant["tool_calls"], assistant.get(TOOL_CALL_UIDS))
+
     latest: dict[str, tuple[int, list[int]]] = {}
     for at, msg in enumerate(messages):
         role = msg.get("role") if isinstance(msg, dict) else None
-        if for_summary and role == "user":
+        if role == "user" and mode != "archive":
             latest.clear()
-        if role == "tool":
-            raw_id = msg.get("tool_call_id")
-            # The id as stored wins; else the newest row naming a part of it, its parts in a fixed order only within
-            # one row (a set of strings iterates differently per process).
-            hits = [latest[v] for v in sorted(tool_result_id_variants(raw_id)) if v in latest]
-            exact = latest.get(raw_id) if isinstance(raw_id, str) else None
-            owner = exact or max(hits, key=lambda hit: hit[0], default=None)
-            if owner is None:
-                continue
-            row, slots = owner
-            # A summary must not number a call by whichever half of a composite id sorts first.
-            split = for_summary and not exact and any(r == row and ids != slots for r, ids in hits)
-            if len(slots) > 1 or split:
-                assistant = messages[row]
-                calls = assistant["tool_calls"]
-                slots = possible_calls(calls, ordered_tool_call_uids(calls, assistant.get(TOOL_CALL_UIDS)), msg)
-            if slots:
-                yield at, row, slots
+        if role == "assistant":
+            named: dict[str, list[int]] = {}
+            for slot, call in enumerate(msg.get("tool_calls") or ()):
+                variants = tool_call_id_variants(call)
+                if mode != "archive":
+                    variants = variants | {summary_call_id(call, at, slot)}
+                for variant in variants:
+                    named.setdefault(variant, []).append(slot)
+            for variant, siblings in named.items():
+                latest[variant] = (at, siblings)
+        if role != "tool":
             continue
-        if role != "assistant":
+
+        raw_id = msg.get("tool_call_id")
+        hits = [latest[v] for v in sorted(tool_result_id_variants(raw_id)) if v in latest]
+        exact = latest.get(raw_id) if isinstance(raw_id, str) else None
+        # Pruned rows keep the original label. Only a live call can receive a typed reply.
+        owner = None if mode == "position" else exact
+        owner = owner or max(hits, key=lambda hit: (hit[0], hit == exact), default=None)
+        if owner is None:
             continue
-        named: dict[str, list[int]] = {}
-        for i, tc in enumerate(msg.get("tool_calls") or ()):
-            for variant in tool_call_id_variants(tc):
-                named.setdefault(variant, []).append(i)
-        for variant, siblings in named.items():
-            latest[variant] = (at, siblings)
+        row, slots = owner
+        calls = messages[row]["tool_calls"]
+        # A batch can mix composite IDs and separate fields. The item
+        # narrows the search unless a later row has reused it.
+        siblings = slots
+        if isinstance(raw_id, str) and "|" in raw_id:
+            primary, _, item = raw_id.partition("|")
+            for part in (item, primary):
+                candidate = latest.get(part.strip())
+                if candidate and candidate[0] == row:
+                    siblings = candidate[1]
+                    break
+        if mode != "archive":
+            slots = _summary_slots(calls, row_uids(row), row, siblings, msg)
+        elif len(slots) > 1 or (exact and len(siblings) > 1):
+            # Keep a stored ID unless the result identifies a different occurrence.
+            matches = possible_calls(calls, row_uids(row), msg)
+            if len(slots) > 1 or len(matches) == 1:
+                slots = matches
+        if mode == "position":
+            # Reusing one alias retires the whole older call, including its other aliases.
+            slots = [i for i in slots if all(latest[v][0] == row for v in tool_call_id_variants(calls[i]))]
+        if slots:
+            yield at, row, slots
 
 
 def tool_result_positions(messages: Sequence[Any]) -> dict[int, ToolPosition]:
     """Only a uniquely identified call can supply a result's number or receive its typed reply."""
-    return {at: (row, slots[0]) for at, row, slots in _result_matches(messages, for_summary=True) if len(slots) == 1}
+    return {at: (row, slots[0]) for at, row, slots in _result_matches(messages, mode="position") if len(slots) == 1}
 
 
 def calls_for_rows(messages: list[Any], *, for_summary: bool = False) -> list[tuple[str, str]]:
@@ -104,7 +155,7 @@ def calls_for_rows(messages: list[Any], *, for_summary: bool = False) -> list[tu
     at the user boundary while archive lookups can follow an id through the whole history.
     """
     out = [UNPAIRED] * len(messages)
-    for at, row, slots in _result_matches(messages, for_summary=for_summary):
+    for at, row, slots in _result_matches(messages, mode="summary" if for_summary else "archive"):
         calls = messages[row]["tool_calls"]
         out[at] = _label(calls[slots[0]]) if len(slots) == 1 else _shared_label(calls, slots)
     return out

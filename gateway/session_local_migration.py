@@ -16,6 +16,7 @@ from gateway.config import Platform
 from gateway.session import SessionEntry, SessionSource
 from gateway.session_contract import SessionRef
 from gateway.session_persistence import authority_persistence, owner_rule
+from hermes_cli.runtime_provider import is_foreign_provider_endpoint
 from persistence.core.errors import AuthorityRefusal, MUTATION_GUARD_REFUSALS
 from persistence.conversation.sessions import parse_model_config
 
@@ -139,6 +140,12 @@ def legacy_launch_params(row):
         # an endpoint left without a provider is a custom route, never one to pair with the
         # profile's provider.
         route.setdefault('provider', 'custom')
+    if route.get('provider', '').lower() == 'nous' and is_foreign_provider_endpoint('nous', route.get('base_url')):
+        # Copied from the pool row before a stored URL was checked. Only nous: other vendors' regional
+        # endpoints are registered as providers of their own (minimax and minimax-cn) and stay.
+        # Before the scheme test below, which raises on a saved URL that does not parse.
+        route.pop('base_url')
+        route.pop('api_mode', None)
     if (route.get('provider', 'custom') != 'custom'
             and urlsplit(route.get('base_url', '')).scheme not in ('', 'http', 'https')):
         # A provider's own pseudo-address (process://, moa://) is not an endpoint the session picked,

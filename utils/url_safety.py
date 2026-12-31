@@ -6,7 +6,8 @@ that answers DNS with a fake-ip block (Mihomo/Clash fake-ip, Surge enhanced) dec
 in ``security.fake_ip_ranges`` so its sentinel answers are dialable instead of looking private;
 the list is empty by default, so the sentinel stays blocked for everyone else. DNS rebinding
 (TOCTOU) is closed for Hermes-owned httpx paths by ``create_ssrf_safe_[async_]client()``, which
-re-apply the policy at TCP connect and dial the validated IP while preserving Host/SNI. Redirect
+re-apply the policy at TCP connect and dial the validated IP while preserving Host/SNI (aiohttp
+downloads: ``create_ssrf_safe_aiohttp_session()``). Redirect
 bypass is mitigated by response hooks re-validating each target (``redirect_target_from_response``).
 """
 
@@ -17,7 +18,9 @@ import socket
 import asyncio
 import re
 from contextlib import contextmanager
+from contextvars import ContextVar
 from enum import Enum
+from functools import lru_cache
 from typing import Any, Optional
 from urllib.parse import quote, unquote, urljoin, urlparse, urlsplit, urlunsplit
 
@@ -529,7 +532,7 @@ def is_always_blocked_url(url: str) -> bool:
         return False
     except Exception as exc:
         # Parse/unexpected errors are not "always blocked"; caller decides fail-open/closed.
-        logger.debug("is_always_blocked_url error for %s: %s", url, exc)
+        logger.debug("is_always_blocked_url error (%s)", type(exc).__name__)
         return False
 
 
@@ -609,7 +612,8 @@ def check_url(url: str, *, public_only: bool = False) -> UrlVerdict:
         return UrlVerdict.SAFE
     except Exception as exc:  # health: allow BLE001 -- the guard fails closed on whatever parsing raises
         # Fail closed: parsing edge cases must not become SSRF bypass vectors.
-        logger.warning("Blocked request — URL safety check error for %s: %s", url, exc)
+        # The class only: the URL may be a presigned link, and the error text can repeat it.
+        logger.warning("Blocked request — URL safety check error (%s)", type(exc).__name__)
         return UrlVerdict.BLOCKED
 
 
@@ -819,6 +823,47 @@ def create_ssrf_safe_client(*, public_only: bool = False, **kwargs: Any) -> Any:
     client = httpx.Client(**_with_default_user_agent(kwargs))
     _install_ssrf_guard_on_client(client, public_only=public_only)
     return client
+
+
+@lru_cache(maxsize=1)
+def _ssrf_safe_aiohttp_connector() -> type:
+    from aiohttp.connector import TCPConnector  # health: allow PLC0415 -- optional messaging extra; url_safety loads without it
+    dialing: ContextVar[Any] = ContextVar("hermes_ssrf_aiohttp_target", default=None)
+
+    class _SSRFSafeTCPConnector(TCPConnector):
+        async def _create_connection(self, req: Any, traces: Any, timeout: Any) -> Any:
+            # A proxied request dials the proxy, which resolves the target itself (as httpx proxy mounts).
+            token = dialing.set(None if req.proxy else req.url.scheme)
+            try:
+                return await super()._create_connection(req, traces, timeout)
+            finally:
+                dialing.reset(token)
+
+        async def _resolve_host(self, host: str, port: int, traces: Any = None) -> Any:
+            # Here, not in a resolver: aiohttp never asks a resolver about a literal IP.
+            scheme = dialing.get()
+            if scheme is None:
+                return await super()._resolve_host(host, port, traces=traces)
+            ips = await asyncio.to_thread(_resolved_http_connect_ips, host, port, scheme)
+            return [{"hostname": host, "host": ip, "port": port, "proto": 0, "flags": socket.AI_NUMERICHOST,
+                     "family": socket.AF_INET6 if ":" in ip else socket.AF_INET} for ip in ips]
+
+    return _SSRFSafeTCPConnector
+
+
+def create_ssrf_safe_aiohttp_session(**session_kwargs: Any) -> Any:
+    """``aiohttp.ClientSession`` with the connect-time policy of ``create_ssrf_safe_client``: every
+    direct dial, literal IPs included, is validated and pinned, else ``SSRFConnectionBlocked``.
+    Only the dial to a proxy is exempt, so an aiohttp-socks ``connector`` is kept; a plain one is refused.
+    For links from messages only: a configured server on a private network needs a plain session.
+    Redirects are the caller's: fetch through ``ssrf_checked_aiohttp_get``."""
+    import aiohttp  # health: allow PLC0415 -- optional messaging extra; url_safety loads without it
+    connector = session_kwargs.get("connector")
+    if connector is None:
+        session_kwargs["connector"] = _ssrf_safe_aiohttp_connector()()
+    elif type(connector) is aiohttp.TCPConnector:
+        raise ValueError("a plain aiohttp connector would dial unchecked addresses")
+    return aiohttp.ClientSession(**session_kwargs)
 
 
 def redirect_target_from_response(response: Any) -> Optional[str]:

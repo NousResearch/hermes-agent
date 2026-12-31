@@ -480,6 +480,7 @@ export const arCommandCenter = {
     exportProfile: 'تصدير ملف شخصي…',
     exportMenu: 'تصدير…',
     imported: 'تم استيراد الملف الشخصي',
+    importLeftOut: 'لم يُنسخ من config.yaml المشترك (اضبطه بنفسك إذا احتجت إليه)',
     exported: 'تم تصدير الملف الشخصي',
     failedImport: 'فشل استيراد الملف الشخصي',
     failedExport: 'فشل تصدير الملف الشخصي',

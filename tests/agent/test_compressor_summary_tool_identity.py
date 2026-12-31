@@ -7,6 +7,7 @@ indistinguishable from a failed ``terminal`` once the id was the only label.
 Ported from PrimeIntellect-ai/prime-agent#2424.
 """
 
+import json
 from unittest.mock import patch
 
 import pytest
@@ -82,7 +83,9 @@ def test_result_without_a_unique_call_keeps_its_id_and_name(compressor, sibling)
     (("call_1|fc_a", "call_1|fc_b"), ("call_1|fc_a", "fc_b")),
     (("call_1", "call_1"), ("call_1", "call_1")),
 ], ids=["bridge-aliases", "folded-occurrences"])
-def test_parallel_results_keep_their_call_in_both_summary_formats(compressor, call_ids, results):
+@pytest.mark.parametrize("tail_mode", ["lean", "legacy"])
+def test_parallel_results_keep_their_call_in_both_summary_formats(compressor, call_ids, results, tail_mode):
+    compressor.tail_mode = tail_mode
     turns = [
         {"role": "user", "content": "Compare the files"},
         {"role": "assistant", "tool_calls": [
@@ -106,3 +109,46 @@ def test_parallel_results_keep_their_call_in_both_summary_formats(compressor, ca
         (call_ids[0], "first"), (call_ids[1], "second"),
     ]
     assert any(m["role"] == "assistant" and "[TOOL RESULT call_1]: uncertain" in m["content"] for m in messages)
+
+
+@pytest.mark.parametrize("late", [
+    {"tool_call_id": "call_1", "name": "clarify"},
+    {"tool_call_id": "call_1", "_tool_call_uid": "a"},
+    {"tool_call_id": "call_1|fc_a"},
+])
+def test_late_results_do_not_displace_the_current_reply(compressor, late):
+    turns = [
+        {"role": "user", "content": "Read the selected file."},
+        {"role": "assistant", "_tool_call_uids": {"call_1": "a"}, "tool_calls": [_call("call_1|fc_a", "clarify", "{}")]},
+        {"role": "assistant", "_tool_call_uids": {"call_1": "b"}, "tool_calls": [_call("call_1|fc_b", "read_file", "{}")]},
+        {"role": "tool", **late, "content": "late answer"},
+        {"role": "tool", "tool_call_id": "call_1|fc_b", "content": "file contents"},
+    ]
+    with patch.object(compressor, "_call_summary_llm", return_value="Read the file.") as summarize:
+        compressor._generate_summary(turns)
+    messages = summarize.call_args.args[0]
+    replies = [(m["tool_call_id"], m["content"]) for m in messages if m["role"] == "tool"]
+    assert replies[-1] == ("call_1|fc_b", "file contents")
+    assert any(m["role"] == "assistant" and "late answer" in m["content"] for m in messages)
+
+
+@pytest.mark.parametrize("question, result_id", [
+    (_call("a|item", "clarify", "{}"), "a"),
+    ({**_call("item", "clarify", "{}"), "call_id": "a"}, "a|item"),
+])
+def test_folded_call_uid_identifies_the_filtered_result(compressor, question, result_id):
+    answer = json.dumps({"question": "Choose a file" + "?" * 500, "user_response": "report.md"})
+    contents = "file contents " * 40
+    turns = [
+        {"role": "user", "content": "Read the selected file."},
+        {"role": "assistant", "_tool_call_uids": {"a": ["u1", None]}, "tool_calls": [
+            question, _call(result_id, "read_file", "{}"),
+        ]},
+        {"role": "tool", "tool_call_id": result_id, "_tool_call_uid": "u1", "content": answer},
+        {"role": "tool", "tool_call_id": result_id, "name": "read_file", "content": contents},
+        {"role": "assistant", "content": "Read the file."},
+    ]
+    plan, _ = compressor._prune_old_tool_results(turns, protect_tail_count=1)
+    text = compressor._serialize_for_summary(summary_view(plan, turns, 0, len(turns)))
+    assert '[TOOL RESULT #1 clarify]: [clarify] user responded: "report.md"' in text
+    assert f"[TOOL RESULT #2 read_file]: {contents.strip()}" in text

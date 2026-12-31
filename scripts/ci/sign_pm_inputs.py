@@ -31,6 +31,7 @@ from scripts.ci.archive_inputs import Archive, InputPin, pinned_inputs
 from scripts.releases import r2
 
 SIGNED_PACKAGES = frozenset({
+    "hermes-asr",
     "llamacpp-cpu",
     "llamacpp-cuda",
     "llamacpp-hip",
@@ -332,7 +333,7 @@ def main(argv: list[str] | None = None) -> int:
     from pm import paths
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true", help="verify every Windows llama.cpp ZIP has a signed entry")
+    parser.add_argument("--check", action="store_true", help="verify every signable Windows ZIP has a signed entry")
     parser.add_argument("--manifest", type=Path, help="override pm/signed-artifacts.json input path")
     parser.add_argument("--verify-public", action="store_true", help="HEAD each mapped signed object on the public mirror")
     parser.add_argument("--output", type=Path, help="write the resulting manifest to this path instead of updating the repo")

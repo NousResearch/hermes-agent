@@ -270,7 +270,8 @@ def test_the_maintainers_switch_on_the_base_makes_a_diff_advisory(repo):
 
 def test_generated_files_are_not_judged(repo):
     block = gitio.GENERATED_BLOCK[0] + "/pkg/a.py linguist-generated\n" + gitio.GENERATED_BLOCK[1]
-    _commit(repo, {".gitattributes": block, "pkg/b.py": _SWALLOW})
+    _commit(repo, {".gitattributes": block, "pkg/b.py": _SWALLOW, "pkg/gone.py": "G = 1\n"})
+    (repo / "pkg/gone.py").unlink()  # tracked, but no longer in the working tree
     counts = {json.loads(_run(repo, "--json", *args).stdout)["files"] for args in ((), ("--base", "HEAD"))}
     assert len(counts) == 1
     assert {f["file"] for f in _report(repo)[1] if f["file"].startswith("pkg/")} == {"pkg/b.py"}
@@ -286,7 +287,7 @@ def test_an_unparseable_file_is_a_new_error(repo):
     ("pkg/b.py", "import os\n", "F401", False),
     ("pkg/b.py", 'D = {"k": 1, "k": 2}\n', "F601", True),
     ("pkg/b.py", "import yaml  # type: ignore\n\nyaml.dump(1)\n", "PGH003", True),
-    ("pkg/b.py", "# ruff: noqa\n", "PGH004", True),
+    ("pkg/b.py", "# ruff: noqa because it is generated\n", "PGH004", True),
     ("pkg/b.py", "# type: ignore\nX = 1\n", "PGH003", True),
     ("pkg/b.py", "import yaml  # noqa\n\nyaml.dump(1)\n", "PGH004", True),
     ("pkg/b.py", "for x in (1, 2):\n    try:\n        print(x)\n    except Exception:\n        continue\n", "S112", False),
@@ -305,7 +306,8 @@ def test_a_planted_case_fails_the_diff_only_when_its_rule_blocks(repo, path, sou
 
 
 def test_prose_about_a_suppression_is_not_one(repo):
-    prose = ("# Import it instead of adding # noqa here.\n"
+    prose = ("# pyright: ignore\n"
+             "# Import it instead of adding # noqa here.\n"
              "# mypy wanted # type: ignore\n"
              "# noqa is validated by the linter\n# type: ignore comments are too\n"
              "U = 1\n# Written like this:\n# type: ignore\n"
@@ -315,7 +317,7 @@ def test_prose_about_a_suppression_is_not_one(repo):
     (repo / "pkg/b.py").write_text(prose, encoding="utf-8")
     assert _report(repo, "--base", "HEAD") == (0, [])
     (repo / "pkg/b.py").write_text(prose + "Y = 1  # why # noqa\nZ = 1  # type: ignore # why\n", encoding="utf-8")
-    assert [(f["rule"], f["line"]) for f in _report(repo, "--base", "HEAD")[1]] == [("PGH004", 11), ("PGH003", 12)]
+    assert [(f["rule"], f["line"]) for f in _report(repo, "--base", "HEAD")[1]] == [("PGH004", 12), ("PGH003", 13)]
 
 
 def test_only_a_waiver_that_waives_nothing_is_mechanical(repo):

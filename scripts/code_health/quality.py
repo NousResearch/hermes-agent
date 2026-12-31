@@ -111,9 +111,9 @@ def _duplicates(copies: Iterable[tuple[str, dict]]) -> list[dict]:
 
 
 def _judged(repo: Path) -> list[str]:
-    """The tree's Python in scope."""
+    """The tree's Python in scope that is there to read."""
     generated = gitio.generated_files(repo, None)
-    return [p for p in gitio.tracked_files(repo, None) if in_scope(p) == "py" and p not in generated]
+    return [p for p in gitio.tracked_files(repo, None) if in_scope(p) == "py" and p not in generated and (repo / p).is_file()]
 
 
 def full_scan(repo: Path) -> dict:

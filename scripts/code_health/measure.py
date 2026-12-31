@@ -122,23 +122,22 @@ def _executable_lines(text: str, tree: ast.Module) -> list[str]:
     return _physical_lines("".join("".join(row) for row in rows))
 
 
-# Each rule's own directive, naming no code.
+# Each rule's own directive, naming no code: beside code, and the forms that cover a whole file from a line
+# of their own (a plain `# noqa` or `# pyright: ignore` there suppresses nothing).
 _BLANKET = {"PGH003": r"#\s*(?:type|pyright|ty):\s*ignore\b(?!\[)", "PGH004": r"#\s*(?:(?:ruff|flake8):\s*)?noqa\b(?!:)"}
+_BLANKET_FILE = {"PGH003": r"#\s*type:\s*ignore\s*(?:#|-|$)", "PGH004": r"#\s*(?:ruff|flake8):\s*noqa\b(?!:)"}
 
 
 def _suppresses(fm: FileMeasure, code: str, line: int) -> bool:
     """Whether the comment on ``line`` is the blanket suppression ``code`` is about, not prose that mentions
-    one (ruff reports both): after code it opens with the directive or holds it as a ``#`` part of its own; on a line of its own it
-    is a file-level directive and nothing else (a plain ``# noqa`` there suppresses nothing)."""
+    one (ruff reports both): beside code it opens with the directive or holds it as a ``#`` part of its own."""
     comment = fm.comments.get(line, "")
-    alone = _BLANKET[code] + r"\s*(?:#|-|$)"
     if fm.code_line(line):
-        return bool(re.match(_BLANKET[code], comment, re.IGNORECASE) or re.search(alone, comment, re.IGNORECASE))
-    if not re.match(alone, comment, re.IGNORECASE):
-        return False
-    if code == "PGH004":
-        return ":" in comment.lower().partition("noqa")[0]
-    return not any(fm.code_line(n) for n in range(1, line))  # type checkers honour it above the first code only
+        return bool(re.match(_BLANKET[code], comment, re.IGNORECASE)
+                    or re.search(_BLANKET[code] + r"\s*(?:#|$)", comment, re.IGNORECASE))
+    # Type checkers honour the file-wide form above the first code only.
+    return bool(re.match(_BLANKET_FILE[code], comment, re.IGNORECASE)) and (
+        code == "PGH004" or not any(fm.code_line(n) for n in range(1, line)))
 
 
 _OTHER_ENCODING = re.compile(r"coding[:=]\s*(?!utf-?8)", re.IGNORECASE)

@@ -19,8 +19,98 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from agent.message_metadata import append_message
+from session_rules.turns import _is_ephemeral_scaffolding
 
 logger = logging.getLogger("agent.conversation_loop")
+
+_PRE_VERIFY_DELIVERY_REMINDER = (
+    "\n\n[Note: Your previous draft above was held back for verification and will not be "
+    "delivered as the final reply (including any MEDIA: attachments). Once verification is "
+    "complete, write a standalone final reply containing your full user-facing summary and "
+    "any MEDIA:<path> lines.]"
+)
+_INTERCEPTED_DRAFT_FINISH_REASONS = frozenset({"verify_hook_continue", "verification_required"})
+
+
+def _current_turn_messages(
+    messages: list[dict[str, Any]], turn_start: Optional[int]
+) -> list[dict[str, Any]]:
+    """Return messages after this turn's opening user row (``turn_start``).
+
+    Late-LSP, background-completion and continuation notes are unflagged ``user`` rows inside
+    the turn, so the last-user-row scan is only the fallback for an unusable index.
+    """
+    if turn_start is not None and 0 <= turn_start < len(messages):
+        if messages[turn_start].get("role") == "user":
+            return messages[turn_start + 1:]
+    for idx in range(len(messages) - 1, -1, -1):
+        msg = messages[idx]
+        if isinstance(msg, dict) and msg.get("role") == "user" and not _is_ephemeral_scaffolding(msg):
+            return messages[idx + 1:]
+    return messages
+
+
+def _format_media_tag(path: str) -> str:
+    return f'MEDIA:"{path}"' if any(ch.isspace() for ch in path) else f"MEDIA:{path}"
+
+
+def preserve_intercepted_media_tags(
+    messages: list[dict[str, Any]], final_response: str, *, turn_start: Optional[int] = None
+) -> str:
+    """Carry forward explicit ``MEDIA:<path>`` directives from same-turn intercepted drafts.
+
+    When ``pre_verify`` or verify-on-stop intercepts a draft answer (``verify_hook_continue`` /
+    ``verification_required``), the follow-up reply may contain only a verification verdict and
+    omit the draft's ``MEDIA:`` lines. Scans only the current turn so earlier turns never leak
+    onto later replies.
+    """
+    if not isinstance(final_response, str):
+        return final_response
+    from gateway.response_filters import is_intentional_silence_response
+
+    if is_intentional_silence_response(final_response):
+        return final_response
+    drafts = [
+        text
+        for msg in _current_turn_messages(messages, turn_start)
+        if isinstance(msg, dict)
+        and msg.get("role") == "assistant"
+        and msg.get("finish_reason") in _INTERCEPTED_DRAFT_FINISH_REASONS
+        and isinstance(text := (msg.get("content") or msg.get("api_content")), str)
+        and "media:" in text.lower()
+    ]
+    if not drafts:
+        return final_response
+    from gateway.platforms.base import BasePlatformAdapter
+
+    existing_media, _ = BasePlatformAdapter.extract_media(final_response)
+    seen_paths = {path for path, _ in existing_media}
+    missing_tags: list[str] = []
+    needs_voice = False
+    needs_document = False
+    for draft in drafts:
+        draft_media, _ = BasePlatformAdapter.extract_media(draft)
+        added_from_draft = False
+        for path, is_voice in draft_media:
+            if path in seen_paths:
+                continue
+            seen_paths.add(path)
+            missing_tags.append(_format_media_tag(path))
+            added_from_draft = True
+            if is_voice:
+                needs_voice = True
+        if added_from_draft and "[[as_document]]" in draft:
+            needs_document = True
+    if not missing_tags:
+        return final_response
+    directives: list[str] = []
+    if needs_voice and "[[audio_as_voice]]" not in final_response:
+        directives.append("[[audio_as_voice]]")
+    if needs_document and "[[as_document]]" not in final_response:
+        directives.append("[[as_document]]")
+    lines = directives + missing_tags
+    base = final_response.rstrip()
+    return "\n".join(lines) if not base else f"{base}\n" + "\n".join(lines)
 
 
 @dataclass
@@ -213,6 +303,8 @@ def apply_stop_gates(
         _append_interim_answer(
             agent, final_msg, messages, conversation_history, "pre_verify interim flush failed"
         )
+        if isinstance(final_response, str) and final_response.strip():
+            _verify_nudge2 = f"{_verify_nudge2.rstrip()}{_PRE_VERIFY_DELIVERY_REMINDER}"
         verdict = _continue(_verify_nudge2, "_pre_verify_synthetic")
         logger.debug("pre_verify nudge issued (attempt %d)", agent._pre_verify_nudges)
         return verdict

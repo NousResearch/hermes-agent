@@ -497,7 +497,11 @@ set_scope_resolver(resolve)
 
 An agent without a home folder has the scope `ProfileScope(profile_dir=None, name="default", store_key=key)`. The key is an opaque string that only the host and its storage backend interpret. Such a store has no file: `store_location()` returns `None` and the admin functions return `AdminUnsupported`. Code that needs a folder uses `scope.home`, which raises `StoreScopeRefused` when there is none, and no local file is read instead.
 
-An activity with a home folder uses only its own `state.db`. `open_persistence_reader` and `open_store_admin` accept a file path only when it leads to that store, and then open the store rather than the path. If the store file is or becomes a link to another file, every use raises `StoreScopeRefused`, so a host that moves store files elsewhere must move the home folder, not link `state.db`. Admin verbs that take a file path, such as `backup_to`, `restore_from` and `recover_transcripts`, are refused.
+An activity with a home folder uses only its own `state.db`. `open_persistence_reader` and `open_store_admin` accept a file path only when it leads to that store, and then open the store rather than the path. If the store file is or becomes a link to another file, every use raises `StoreScopeRefused`, so a host that moves store files elsewhere must move the home folder, not link `state.db`. `close_stores_under` follows the same rule: it refuses a linked store and closes nothing. Admin verbs that take a file path, such as `backup_to`, `restore_from` and `recover_transcripts`, are refused.
+
+Under a resolver, `open_store_admin(path, provider=...)` ignores `provider`. The path stands for the activity's own store, so the provider in that profile's configuration serves it. Without a resolver, `provider` still wins over the configured one.
+
+`try_acquire_auto_maintenance_lock()` returns a lock that you free with `lock.release()`. The older `admin.release_auto_maintenance_lock(lock)` still works without a resolver, and the automatic prune still uses it on a custom admin that has it. An admin handle opened under a resolver does not have this verb, because a release that depends on the current activity could leave the lock held. Code that runs under a resolver must call `lock.release()`.
 
 Without a resolver, every profile keeps its own `state.db`, as before.
 

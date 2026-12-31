@@ -173,7 +173,8 @@ class _ScopeResolution:
 
 class _OwnFileAdmin:
     """An admin handle that acts on its own store only: a verb that is given a path (a file to inspect, recover, restore
-    from or back up to) refuses, since no resolver was asked whose file that is."""
+    from or back up to) refuses, since no resolver was asked whose file that is. It has no verb that releases a lock:
+    checked, it would keep the lock held once the activity changed, so the lock's own ``release`` is the only way."""
 
     __slots__ = ("__admin",)
 
@@ -181,6 +182,8 @@ class _OwnFileAdmin:
         self.__admin = admin
 
     def __getattr__(self, name: str) -> Any:
+        if name == "release_auto_maintenance_lock":
+            raise AttributeError(name)
         value = getattr(self.__admin, name)
         if not callable(value) or not any("Path" in str(part.annotation) for part in inspect.signature(value).parameters.values()):
             return value
@@ -552,8 +555,8 @@ def open_store_admin(target: ProfileScope | Path, *, read_only: bool = True,
     configured provider. A file target reads no configuration of the folder it lies in: it uses ``provider`` when the
     caller passes one, else the provider configured for the current home; an unknown provider raises ``ValueError``.
     A scope without a home folder has no store file, so it answers ``AdminUnsupported`` whatever its provider. Under a
-    scope resolver a file target must be the current activity's own store and opens as that scope, and the handle's
-    verbs that take a path refuse."""
+    scope resolver a file target must be the current activity's own store and opens as that scope: that profile's
+    configured provider serves it, ``provider`` is ignored, and the handle's verbs that take a path refuse."""
     if isinstance(target, ProfileScope):
         _resolution.require(target)
         if not target.local:

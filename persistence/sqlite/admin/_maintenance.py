@@ -759,6 +759,11 @@ class MaintenanceAdmin(AdminFile):
         """Non-blocking cross-process lock for one auto-maintenance pass; None means skip the pass."""
         return try_acquire_auto_maintenance_lock(self.db_path)
 
+    def release_auto_maintenance_lock(self, handle: AutoMaintenanceLock) -> None:
+        """``handle.release()``, for callers written before the lock carried its own release. Not on ``StoreAdmin``: an
+        admin handle under a scope resolver does not have it."""
+        handle.release()
+
     def fts_optimize_available(self) -> bool:
         with self._reader() as holder:
             return _FtsStorageOptimizer(holder).fts_optimize_available()

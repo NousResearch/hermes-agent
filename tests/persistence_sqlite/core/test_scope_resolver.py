@@ -584,6 +584,15 @@ def test_a_path_to_the_activitys_own_store_opens_it(pinned, tmp_path):
         assert assembly.open_store_admin(path).session_row_count() == 1
 
 
+def test_an_admin_opened_by_path_ignores_the_callers_provider(pinned):
+    """The store belongs to the profile, so the profile's own configuration names its provider."""
+    path = pinned[0].profile_dir / "state.db"
+    assert assembly.open_store_admin(path, provider="no-such-provider").session_row_count() == 1
+    (pinned[0].profile_dir / "config.yaml").write_text("persistence:\n  provider: configured\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="configured"):
+        assembly.open_store_admin(path, provider="sqlite")
+
+
 def test_an_admin_handle_opened_by_path_never_follows_its_link_again(pinned, tmp_path):
     alpha, beta = pinned
     link = tmp_path / "state.db"
@@ -784,6 +793,20 @@ def test_a_pass_refused_midway_frees_its_lock_and_reports_the_refusal(two_homes,
             result = session_retention.run_auto_prune_and_vacuum(store, admin, store_home=alpha.profile_dir, media_root="")
         assert "may not use this store" in result["error"]
         assert admin.try_acquire_auto_maintenance_lock() is not None
+
+
+def test_a_local_admin_still_releases_the_lock_it_is_given_back(resolution):
+    """The release older local callers use; under a resolver the admin handle has none."""
+    scope = assembly.profile_scope(home=profile_home("alpha"))
+    with assembly.open_persistence(scope, eager=True):
+        admin = assembly.open_store_admin(scope, read_only=False)
+        lock = admin.try_acquire_auto_maintenance_lock()
+        assert lock is not None and admin.try_acquire_auto_maintenance_lock() is None
+        admin.release_auto_maintenance_lock(lock)
+        second = admin.try_acquire_auto_maintenance_lock()
+        admin.release_auto_maintenance_lock(lock)  # spent: it frees nothing taken since
+        assert second is not None and admin.try_acquire_auto_maintenance_lock() is None
+        second.release()
 
 
 def test_only_the_acquired_lock_can_be_released(two_homes):

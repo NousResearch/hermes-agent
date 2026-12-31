@@ -102,6 +102,17 @@ class _Admin:
         return 0
 
 
+class _OlderAdmin(_Admin):
+    """An admin written when the lock was opaque and went back to the handle that acquired it."""
+
+    def try_acquire_auto_maintenance_lock(self):
+        self.calls.append("acquire")
+        return self.lock
+
+    def release_auto_maintenance_lock(self, handle):
+        self.calls.append(("release", handle))
+
+
 def _messages(caplog, *, debug=False):
     return [(r.levelname, r.getMessage()) for r in caplog.records if r.name == "hermes_state" and (debug or r.levelname != "DEBUG")]
 
@@ -332,9 +343,10 @@ def test_run_auto_prune_skips_while_the_lock_is_held(backend, scope_a, events):
     assert events == []
 
 
-def test_run_auto_prune_reports_a_failing_prune_and_releases_the_lock(backend, scope_a, caplog, monkeypatch):
+@pytest.mark.parametrize("kind", [_Admin, _OlderAdmin])
+def test_run_auto_prune_reports_a_failing_prune_and_releases_the_lock(backend, scope_a, caplog, monkeypatch, kind):
     store = backend.open(scope_a)
-    admin = _Admin()
+    admin = kind()
 
     def boom(*args, **kwargs):
         raise RuntimeError("prune boom")
@@ -347,18 +359,20 @@ def test_run_auto_prune_reports_a_failing_prune_and_releases_the_lock(backend, s
     assert admin.calls == ["acquire", ("release", "lock-1")]
 
 
-def test_a_failing_lock_release_does_not_replace_the_passs_own_error(backend, scope_a, caplog, monkeypatch):
+@pytest.mark.parametrize("kind", [_Admin, _OlderAdmin])
+def test_a_failing_lock_release_does_not_replace_the_passs_own_error(backend, scope_a, caplog, monkeypatch, kind):
     store = backend.open(scope_a)
 
     def boom(*args, **kwargs):
         raise RuntimeError("prune boom")
 
-    def stuck(lock):
+    def stuck(*_):
         raise OSError("release boom")
 
     monkeypatch.setattr(store.maintenance, "prune_sessions", boom)
     monkeypatch.setattr(_Lock, "release", stuck)
-    assert _prune(store, scope_a, _Admin(), retention_days=90)["error"] == "prune boom"
+    monkeypatch.setattr(_OlderAdmin, "release_auto_maintenance_lock", stuck)
+    assert _prune(store, scope_a, kind(), retention_days=90)["error"] == "prune boom"
     assert "release boom" in caplog.text
 
 

@@ -18,7 +18,7 @@ import stat
 import sys
 from itertools import pairwise
 from pathlib import Path
-from typing import Callable, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from cron import script_reader
 
@@ -281,6 +281,12 @@ _SHELL_COMMAND_FLAGS = {"-c", "--command"}
 _MAX_REFERENCED_SCRIPT_BYTES = 1024 * 1024
 _MAX_REFERENCED_SCRIPT_DEPTH = 8
 _CONTROL_CHARS = frozenset(";&|()")
+_CONTROL_OPERATOR_RE = re.compile(r"\|\||&&|\|&|[;&|()]")  # shlex joins adjacent ones: `)|`, `|(`
+# Quoted or escaped text, and the characters in it that must not be read as operators.
+_QUOTED_TEXT_RE = re.compile(r"""\\.|'[^']*'|"(?:\\.|[^"\\])*\"""")
+_QUOTED_OPERATORS = str.maketrans(dict.fromkeys(";&|()<>", "_"))
+# An unquoted redirection. Digits are its descriptor only as a whole word: `sh 2>f`, not `sh2>f`.
+_REDIRECTION_RE = re.compile(r"(?<![|&])&>>?|(?:(?<![^\s;&|()<>])\d+)?(?:>\||[<>]&|<<-|[<>]+)")
 
 # FileProvider-backed subtrees (iCloud Drive, ~/Library/CloudStorage); one list shared with the reader.
 _CLOUD_PLACEHOLDER_MARKERS = script_reader.CLOUD_PLACEHOLDER_MARKERS
@@ -301,6 +307,19 @@ _DOT_COMMAND_ARGUMENT = re.compile(r"^\.[A-Za-z]")
 _PIPE_TO_INTERPRETER = re.compile(
     r"\|\s*&?\s*(?:sudo\s+)?(?:sh|bash|dash|ksh|zsh|xargs|eval|source)\b"
 )
+# psql arguments are SQL, but `COPY ... TO/FROM PROGRAM '<command>'` runs a shell command.
+_SQL_PROGRAM_ARGUMENT = re.compile(r"(?i)\b(?:to|from)\s+program\b")
+# The same with SQL comments between the two words: they nest, so only the first `/*` and the last `*/`
+# are matched. A `--` comment ends at a newline, and a line cut inside its quotes is never masked.
+_SQL_COMMENTED_TARGET = re.compile(r"(?i)\b(?:to|from)\s*/\*")
+_SQL_COMMENTED_PROGRAM = re.compile(r"(?i)\*/\s*program\b")
+# SQL string literals, with the pattern match in front when there is one: a pattern is only text, any
+# other literal may be run (`DO '...'`, `EXECUTE '...'`, `SET command = '...'`).
+_SQL_LITERAL = re.compile(r"(?i)((?:\bi?like|~\*?)\s*)?'(?:[^']|'')*'")
+# Escapes, dollar quotes and shell variables: `_SQL_LITERAL` cannot pair the quotes of such an argument.
+_SQL_UNPAIRED_QUOTES = re.compile(r"[\\$]")
+# The same for comments and quoted names, outside a literal (after `--` nothing on the line runs).
+_SQL_UNPAIRED_QUOTES_OUTSIDE = re.compile(r"/\*|\"")
 
 # How long one referenced-script read may take. A read the reader process cannot complete (it times
 # out, crashes or does not start) refuses the command, whether the command runs the file or only
@@ -317,7 +336,7 @@ _ReadRemoteScriptFn = Callable[[str], Optional[str]]
 # `sudo ` this way for the pipe case; this generalises that reading to the command position.
 _TRANSPARENT_COMMAND_PREFIXES = frozenset({
     "sudo", "doas", "env", "nohup", "setsid", "nice", "ionice", "stdbuf",
-    "timeout", "exec", "command", "builtin", "eatmydata",
+    "timeout", "exec", "command", "builtin", "eatmydata", "busybox",
     # Privilege and namespace wrappers: options, then the command they run.
     "pkexec", "su", "runuser", "setpriv", "systemd-run", "nsenter", "unshare",
 })
@@ -747,6 +766,66 @@ def contains_launchctl_submit_command(command: str) -> bool:
     return False
 
 
+def _pipeline_tokens(line: str) -> list[str]:
+    """Tokens of *line* without redirections and their targets (``2>/dev/null``, ``sh>f``, ``1>&2``,
+    ``>| f``). shlex drops the quotes, so quoted operators are replaced with ``_`` before it runs."""
+    line = _QUOTED_TEXT_RE.sub(lambda match: match[0].translate(_QUOTED_OPERATORS), line)
+    kept: list[str] = []
+    target_follows = False
+    for token in _shlex_tokens(_REDIRECTION_RE.sub(" > ", line)):
+        if token == ">":
+            target_follows = True
+            continue
+        if not target_follows or (token and set(token) <= _CONTROL_CHARS):
+            kept.append(token)
+        target_follows = False
+    return kept
+
+
+def _pipes_into_interpreter(line: str) -> bool:
+    """``_PIPE_TO_INTERPRETER`` for a command named by path (``| /bin/sh``), run by another one
+    (``| timeout 5 bash``), grouped (``| (cd /tmp; sh)``: every command of a group reads its input) or
+    behind a redirection; an interpreter that is only an argument (``| nice grep bash``) is not run."""
+    groups: list[bool] = []  # for each open `(` or `{`: whether piped data reaches it
+    fed, at_command = False, True
+    for segment in _split_segments(_pipeline_tokens(line), keep_controls=True):
+        if segment[0] and set(segment[0]) <= _CONTROL_CHARS:
+            for operator in _CONTROL_OPERATOR_RE.findall(segment[0]):
+                if operator == "(":
+                    fed = fed and at_command  # after a command word it is `$(` or `<(`, not a group
+                    groups.append(fed)
+                elif operator == ")":
+                    fed = False
+                    del groups[-1:]
+                else:
+                    fed = operator in {"|", "|&"} or groups[-1:] == [True]
+                at_command = operator != ")"
+            continue
+        start = 0
+        while start < len(segment) and segment[start] in {"{", "!", "time"}:
+            if segment[start] == "{":
+                groups.append(fed)
+            start += 1
+        command = segment[start:]
+        at_command = not command
+        if command[:1] == ["}"]:
+            del groups[-1:]
+        elif fed and (index := _executed_command_index(command)) is not None:
+            if _executable_name(command[index]) in _SHELL_EXECUTABLES | {"xargs", "eval", "source"}:
+                return True
+    return False
+
+
+def _sql_runs_program(argument: str) -> bool:
+    if not _SQL_UNPAIRED_QUOTES.search(argument):
+        if not _SQL_UNPAIRED_QUOTES_OUTSIDE.search(_SQL_LITERAL.sub("''", argument)):
+            argument = _SQL_LITERAL.sub(lambda match: "''" if match[1] else match[0], argument)
+    if _SQL_PROGRAM_ARGUMENT.search(argument):
+        return True
+    commented = _SQL_COMMENTED_TARGET.search(argument)
+    return commented is not None and _SQL_COMMENTED_PROGRAM.search(argument, commented.end()) is not None
+
+
 def _mask_data_sink_arguments(text: str) -> str:
     """Replace data-sink executables' arguments with a neutral placeholder.
 
@@ -767,14 +846,18 @@ def _mask_data_sink_arguments(text: str) -> str:
         except ValueError:
             lines_out.append(line)
             continue
+        if _pipes_into_interpreter(line):
+            lines_out.append(line)
+            continue
 
         rebuilt: list[str] = []
         for segment in _split_segments(tokens, keep_controls=True):
             index = _command_token_index(segment)
-            if index is not None and Path(segment[index]).name in _DATA_SINK_EXECUTABLES:
+            if index is not None and (name := Path(segment[index]).name) in _DATA_SINK_EXECUTABLES:
                 arguments = segment[index + 1 :]
                 if not any(
                     _DOT_COMMAND_ARGUMENT.match(argument)
+                    or (name == "psql" and _sql_runs_program(argument))
                     or any(marker in argument for marker in _UNSAFE_DATA_ARG_MARKERS)
                     for argument in arguments
                 ):
@@ -1728,11 +1811,26 @@ def contains_gateway_lifecycle_command_or_referenced_script(
     return scan_gateway_lifecycle(command, cwd=cwd, read_remote_script=read_remote_script)[0]
 
 
-def check_gateway_lifecycle(prompt: Optional[str], script: Optional[str] = None) -> None:
-    """Raise ``GatewayLifecycleBlocked`` if *prompt* or *script* contains a gateway-lifecycle
-    command. The script is read from disk and concatenated with the prompt so a command cannot slip
-    through by being split across the two. Callers let the ``ValueError``-shaped exception
-    propagate."""
+def check_job_edit(job: dict[str, Any], updated: dict[str, Any]) -> None:
+    """``check_gateway_lifecycle`` for *updated*, the stored *job* after an edit, when the edit changes
+    what it runs: renaming or rescheduling a job never re-judges its script. Values are compared, not the
+    fields sent: Desktop and the dashboard send the prompt with every save, trimmed."""
+    if any(str(job.get(key) or "").strip() != str(updated.get(key) or "").strip()
+           for key in ("prompt", "script", "monitor_script")):
+        prompt = updated.get("prompt")
+        check_gateway_lifecycle(
+            prompt if isinstance(prompt, str) else None, updated.get("script"), updated.get("monitor_script"))
+
+
+def check_gateway_lifecycle(
+    prompt: Optional[str], script: Optional[str] = None, monitor_script: Optional[str] = None,
+) -> None:
+    """Raise ``GatewayLifecycleBlocked`` if *prompt*, *script* or *monitor_script* contains a
+    gateway-lifecycle command. The script is read from disk and concatenated with the prompt so a
+    command cannot slip through by being split across the two; the monitor script runs on its own and
+    is judged on its own. Callers let the ``ValueError``-shaped exception propagate."""
+    if monitor_script:
+        check_gateway_lifecycle(None, monitor_script)
     combined = prompt or ""
     python_script = False
     refusal: Optional[str] = None

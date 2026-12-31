@@ -43,7 +43,7 @@ from cron.jobs_normalize import (
 )
 from cron import jobs_time
 from cron.scheduler_ownership import _claim_owner_is_dead
-from cron import extra_fire, jobs_error_text, store_health
+from cron import extra_fire, jobs_error_text, lifecycle_guard, store_health
 from typing import Optional, Dict, List, Any, Callable, Set, Tuple, Union, Collection
 
 logger = logging.getLogger(__name__)
@@ -1854,8 +1854,7 @@ def create_job(
     if not prompt_text and not f["script"] and not normalized_skills:
         raise ValueError(EMPTY_PAYLOAD_ERROR)
     # Reject gateway-lifecycle commands (respawn loops) here, not just in the CLI: covers the tool.
-    from cron.lifecycle_guard import check_gateway_lifecycle
-    check_gateway_lifecycle(prompt_text, f["script"])
+    lifecycle_guard.check_gateway_lifecycle(prompt_text, f["script"], f["monitor_script"])
 
     label_source = (
         prompt_text
@@ -2082,8 +2081,7 @@ def _apply_schedule_update(updated: dict[str, Any], updates: dict[str, Any], job
 
 
 def _fill_missing_next_run(updated: dict[str, Any]) -> None:
-    """An enabled, unpaused record must never persist without ``next_run_at`` (it would never fire).
-    """
+    """An enabled, unpaused record must never persist without ``next_run_at`` (it would never fire)."""
     if (
         not updated.get("enabled", True)
         or updated.get("state") == "paused"
@@ -2120,6 +2118,7 @@ def merge_job_update(job: dict[str, Any], updates: dict[str, Any], *,
         _validate_job_mode_invariants(
             updated.get("monitor_script") or None, updated.get("monitor_url") or None,
             bool(updated.get("no_agent")), _normalize_job_optional_text(updated.get("script")))
+    lifecycle_guard.check_job_edit(job, updated)
     if any(k in updates for k in _PAYLOAD_FIELDS) and job_payload_is_empty(updated):
         raise ValueError(EMPTY_PAYLOAD_ERROR)
     if {"timezone", "grace_minutes"}.intersection(updates):

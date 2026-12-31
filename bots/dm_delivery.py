@@ -407,6 +407,22 @@ def _held_error(refusal: dict | None) -> LiveTargetHeldError:
     return (LiveTargetRegistryUnprovableError if unprovable else LiveTargetHeldError)(refusal)
 
 
+class LiveIntentUnreadableError(RuntimeError):
+    """The pinned live-DM intent exists but cannot be parsed as JSON: the pin is written before
+    admission, so an earlier attempt may already have reached the owner. Whether the message was
+    delivered is therefore unknown — never the definite no-send ``LiveTargetUnavailableError``
+    ("safe to resend") — and the damaged file stays in place as evidence. ``_run_delivery`` and
+    ``_start_delivery`` already answer any other admission failure as that unknown outcome."""
+
+
+def _read_pinned_intent(intent_path: Path) -> dict[str, Any]:
+    """Read a pinned live-DM intent; a damaged pin fails closed with a controlled error."""
+    try:
+        return json.loads(intent_path.read_text(encoding="utf-8-sig"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise LiveIntentUnreadableError(f"pinned live-DM intent is unreadable ({exc})") from exc
+
+
 def _unavailable_payload(dm_file: str, exc: LiveTargetUnavailableError) -> str:
     return json.dumps({"reason": exc.reason, "delivery_id": _dm_delivery_id(dm_file),
                        "error": f"{exc} — the message was NOT sent; it is safe to resend {exc.resend}."})
@@ -443,7 +459,7 @@ def _admit_live_dm(profile_home: Path | None, dm_file: str, author: Optional[dic
     intent_path = Path(_live_intent_file(dm_file))
     pinned_now = False
     if intent_path.exists():
-        intent = json.loads(intent_path.read_text(encoding="utf-8-sig"))
+        intent = _read_pinned_intent(intent_path)
     else:
         assert profile_home is not None
         try:
@@ -459,7 +475,7 @@ def _admit_live_dm(profile_home: Path | None, dm_file: str, author: Optional[dic
         try:
             fd = os.open(intent_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         except FileExistsError:
-            intent = json.loads(intent_path.read_text(encoding="utf-8-sig"))
+            intent = _read_pinned_intent(intent_path)
         else:
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
                 json.dump(intent, stream)

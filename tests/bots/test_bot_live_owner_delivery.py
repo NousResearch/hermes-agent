@@ -363,3 +363,40 @@ def test_pre_dial_failure_on_a_retried_intent_stays_ambiguous(tmp_path, monkeypa
     with pytest.raises(live.PreDialError):
         bot_mode_dm._admit_live_dm(None, dm_file)
     assert intent.exists() and Path(dm_file).exists()
+
+
+@pytest.mark.parametrize("intent_state", ["existing", "raced"])
+def test_corrupt_pinned_intent_is_a_controlled_unknown_not_a_parse_error(tmp_path, monkeypatch, intent_state, capsys):
+    """A damaged pinned intent is the unknown admission outcome with a controlled message, not a
+    raw ``json.decoder.JSONDecodeError``, and its file stays in place: whether an earlier attempt
+    was admitted is unproven, so this is never the definite no-send ('safe to resend')."""
+    from bots import live_delivery as live
+    from bots import dm_delivery as bot_mode_dm
+
+    payload = tmp_path / "message.txt"
+    payload.write_text("hello", encoding="utf-8")
+    intent = Path(bot_mode_dm._live_intent_file(payload))
+    if intent_state == "existing":
+        intent.write_bytes(b"{broken")
+        home = None
+    else:
+        monkeypatch.setattr(live, "find_canonical_live_owner", lambda profile_home: _owner(tmp_path))
+        real_open = os.open
+
+        def competing_intent(path, flags, *args, **kwargs):
+            if Path(path) == intent:
+                intent.write_bytes(b"{broken")
+            return real_open(path, flags, *args, **kwargs)
+
+        monkeypatch.setattr(os, "open", competing_intent)
+        home = tmp_path
+
+    with pytest.raises(bot_mode_dm.LiveIntentUnreadableError, match="pinned live-DM intent is unreadable"):
+        bot_mode_dm._admit_live_dm(home, str(payload))
+    assert not issubclass(bot_mode_dm.LiveIntentUnreadableError, bot_mode_dm.LiveTargetUnavailableError)
+    assert intent.read_bytes() == b"{broken"
+
+    assert bot_mode_dm._run_delivery([], str(payload), stdin_file=False, profile_home=tmp_path) == 1
+    printed = capsys.readouterr().out
+    assert '"status": "ambiguous"' in printed and "safe to resend" not in printed
+    assert payload.exists() and intent.read_bytes() == b"{broken"

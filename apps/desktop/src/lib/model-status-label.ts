@@ -76,6 +76,55 @@ export function modelBaseId(model: string): string {
   return slash >= 0 ? trimmed.slice(slash + 1) : trimmed
 }
 
+// `glm-5.4`, `kimi-k3`, `Gemini 4 Helium`: a word, then a version number, not in one run like `ai21`.
+const NAMES_A_MODEL = /^(?=.*[-.:_\s])\D*[a-z]\D*\d/i
+const PROSE = /[\s\u0080-\uffff]/
+
+const endpoints = new WeakMap<readonly string[], { ids: ReadonlySet<string>; perAccount: boolean }>()
+
+/** One endpoint's own list, read once: does it offer `<model>` and also `<model>/<account>`? */
+function endpointFacts(listed: readonly string[]) {
+  let facts = endpoints.get(listed)
+
+  if (!facts) {
+    const ids = new Set(listed)
+
+    const perAccount = listed.some(id => {
+      const [head, tail, ...rest] = id.split('/')
+
+      return Boolean(tail) && !rest.length && ids.has(head) && NAMES_A_MODEL.test(head) && !NAMES_A_MODEL.test(tail)
+    })
+
+    facts = { ids, perAccount }
+    endpoints.set(listed, facts)
+  }
+
+  return facts
+}
+
+/** Some local gateways list `<model>` and, for each account serving it, `<model>/<account>`: the reverse
+ *  of `<vendor>/<model>`. Only the endpoint's own list can tell them apart, so without `listed` an id
+ *  reads as `<vendor>/<model>`. The part before the slash is the name only when it carries a version and
+ *  is listed by itself (or that endpoint pins other models this way and the rest is plain words). Any
+ *  other listed part (`Qwen` beside `Qwen/Qwen3-32B`) is only the tag that tells the rows apart. */
+function splitModelId(model: string, listed?: readonly string[]): { base: string; qualifier: string } {
+  const [head, tail, ...rest] = model.trim().split('/')
+  const vendorFirst = { base: modelBaseId(model), qualifier: '' }
+
+  if (!listed || !head || !tail || rest.length) {
+    return vendorFirst
+  }
+
+  const { ids, perAccount } = endpointFacts(listed)
+  const known = ids.has(head)
+
+  if ((known || (perAccount && PROSE.test(tail))) && NAMES_A_MODEL.test(head) && !NAMES_A_MODEL.test(tail)) {
+    return { base: head, qualifier: tail }
+  }
+
+  return known ? { base: tail, qualifier: head } : vendorFirst
+}
+
 // Trailing model-id variants that should render as a grayed tag beside the
 // name (e.g. "Opus 4.8" + "Fast") rather than collapsing two distinct ids to
 // the same display name. `-flash` splits look-alike pairs the same way
@@ -193,9 +242,11 @@ function splitTrailingTags(base: string): { base: string; variant: string; quant
 }
 
 /** Split a model id into a clean display name plus an optional grayed variant
- *  tag, so distinct ids (e.g. `…-4.8` vs `…-4.8-fast`) don't collapse. */
-export function modelDisplayParts(model: string): { name: string; tag: string } {
-  let { base, variant, quant } = splitTrailingTags(modelBaseId(model))
+ *  tag, so distinct ids (e.g. `…-4.8` vs `…-4.8-fast`) don't collapse. `listed` is
+ *  every id the same endpoint offers; pass it wherever the catalog row is at hand. */
+export function modelDisplayParts(model: string, listed?: readonly string[]): { name: string; tag: string } {
+  const { base: id, qualifier } = splitModelId(model, listed)
+  let { base, variant, quant } = splitTrailingTags(id)
 
   const tags = [variant, quant].filter(Boolean)
 
@@ -209,6 +260,10 @@ export function modelDisplayParts(model: string): { name: string; tag: string } 
     base = base.slice(0, -contextWindow[0].length)
   }
 
+  if (qualifier) {
+    tags.push(qualifier)
+  }
+
   // Drop a trailing date-pin (`…-20251101`) — snapshot noise, not a name.
   base = base.replace(/-\d{8}$/, '')
 
@@ -218,8 +273,8 @@ export function modelDisplayParts(model: string): { name: string; tag: string } 
 /** Friendly one-line model name for menus and the status bar. The variant
  *  tag is part of the name: `…-4.8` vs `…-4.8-thinking` must never collapse
  *  to the same label on any surface (#88597). */
-export function displayModelName(model: string): string {
-  const { name, tag } = modelDisplayParts(model)
+export function displayModelName(model: string, listed?: readonly string[]): string {
+  const { name, tag } = modelDisplayParts(model, listed)
 
   return tag ? `${name} ${tag}` : name
 }
@@ -265,16 +320,18 @@ export function formatModelPillLabel(
   model: string,
   options?: {
     fastMode?: boolean
+    listed?: readonly string[]
     requireCapabilities?: boolean
     serviceTier?: string
     supportsFast?: boolean
     supportsUltrafast?: boolean
   }
 ): string {
-  const name = modelDisplayParts(model).name
-  const tag = model.trim() ? pillSpeedTag(options) || modelVariantTag(model) : ''
+  const { name } = modelDisplayParts(model, options?.listed)
+  const { base, qualifier } = splitModelId(model, options?.listed)
+  const tag = model.trim() ? pillSpeedTag(options) || modelVariantTag(base) : ''
 
-  return tag ? `${name} · ${tag}` : name
+  return [name, tag, qualifier].filter(Boolean).join(' · ')
 }
 
 const FAST_TIERS = new Set(['fast', 'priority', 'on'])

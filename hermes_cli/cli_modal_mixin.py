@@ -18,7 +18,7 @@ from agent.i18n import t
 from approval.slash_confirm import gate_on, persist_opt_out, typed_choice
 from hermes_cli.callbacks import prompt_for_secret
 from hermes_cli.cli_approval_kinds import BatchJob, approval_card, batch_answer
-from hermes_cli.cli_approval_panel import approval_panel_layout
+from hermes_cli.cli_approval_panel import LONG_COMMAND, fit_approval_panel, print_full_approval_text
 from typing import Any, Optional
 
 _TIMED_OUT = object()  # sentinel returned by _poll_modal_queue when the deadline passes
@@ -1241,7 +1241,7 @@ class CLIModalMixin:
                            *, allow_permanent: bool = True,
                            allow_session: bool = True,
                            smart_denied: bool = False, why: str | None = None,
-                           kind: str = "command",
+                           kind: str = "command", title: str | None = None,
                            jobs: list | None = None, optional: bool = False, settled=None) -> str:
         """Dangerous-command approval through the prompt_toolkit UI (agent thread).
 
@@ -1249,12 +1249,14 @@ class CLIModalMixin:
         description, the panel's truncatable tail, so it never pushes the command or choices off.
 
         Choices: once / session / always / deny (see ``_approval_choices``), plus 'view' for long
-        commands; ``kind`` picks the card copy (``hermes_cli/cli_approval_kinds.py``). ``jobs`` (a
+        commands and any text the panel cuts; ``kind`` picks the card copy (``hermes_cli/cli_approval_kinds.py``) and
+        ``title`` replaces its header for a consent question that is not a shell command (MCP, card fill). ``jobs`` (a
         batched schedule card) adds per-job toggles; the answer then carries the kept jobs as
         ``include``. ``_approval_lock`` serializes concurrent requests (parallel delegation subtasks)
         so the shared ``_approval_state`` / ``_approval_deadline`` aren't clobbered. ``optional``: a job
         suggestion, which a typed message dismisses. ``settled`` (a gateway session) says the card was withdrawn or answered elsewhere: the panel closes, answering nothing.
         """
+        from agent.redact_approval_display import sanitize_command_for_display
         from cli import CLI_CONFIG, _DIM, _RST, _cprint
         from hermes_cli.cli_tui_mixin import _approval_panel_rows
 
@@ -1269,6 +1271,7 @@ class CLIModalMixin:
                 "command": command,
                 "description": f"{description}\n{why}" if why else description,
                 "kind": kind,
+                "title": sanitize_command_for_display(title or ""),
                 "optional": optional,
                 "choices": card.choices(self._approval_choices(
                     command,
@@ -1283,7 +1286,8 @@ class CLIModalMixin:
             # The job goes to scrollback only when the panel's row budget cuts it (a short pane cuts even one
             # long line), so it is shown once, never above the panel and again inside it. ``body_printed``
             # records it, because a resize re-lays the panel and only a printed job may be "printed above".
-            if card.body_is_description and approval_panel_layout(state, _approval_panel_rows()).body_cut:
+            layout = fit_approval_panel(state, _approval_panel_rows())
+            if card.body_is_description and layout.body_cut:
                 _cprint(f"\n{subject}\n")
                 state["body_printed"] = True
             # Published only now, so no paint sees the panel before ``body_printed`` is settled.
@@ -1323,7 +1327,7 @@ class CLIModalMixin:
             choices = ["once", "session", "always", "deny"]
         else:
             choices = ["once", "session", "deny"]
-        if len(command) > 70:
+        if len(command) > LONG_COMMAND:
             choices.append("view")
         return choices
 
@@ -1369,6 +1373,7 @@ class CLIModalMixin:
         if self._approval_key_too_early(state, chosen):
             return
         if chosen == "view":
+            print_full_approval_text(state)
             state["show_full"] = True
             new_choices = [choice for choice in choices if choice != "view"]
             state["choices"] = new_choices

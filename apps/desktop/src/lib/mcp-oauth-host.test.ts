@@ -1,13 +1,19 @@
 // @vitest-environment jsdom
+import { JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { type ConnectionRequest, type ConnectionTarget, setConnectionRequest } from '@/store/connection-request'
 import { requestGatewayForAgent } from '@/store/gateway'
 
+import { signInFromCard } from './mcp-card-sign-in'
 import { McpOAuthCancelled } from './mcp-dashboard-oauth'
 import { completeMcpOAuth } from './mcp-oauth-host'
 import type { BrowserHostGlobals } from './platform'
 
-vi.mock('@/store/gateway', () => ({ requestGatewayForAgent: vi.fn() }))
+vi.mock('@/store/gateway', async original => ({
+  ...(await original<Record<string, unknown>>()),
+  requestGatewayForAgent: vi.fn()
+}))
 
 const defaultCallback = 'https://chat.example.com/api/mcp/oauth/callback/reports'
 const defaultAuthUrl = `https://idp.example/authorize?state=s1&redirect_uri=${encodeURIComponent(defaultCallback)}`
@@ -500,5 +506,95 @@ describe('browser-hosted MCP OAuth', () => {
     expect(popup.location.href).toBe('')
     expect(openExternal).not.toHaveBeenCalled()
     expect(api).toHaveBeenCalledWith(expect.objectContaining({ method: 'DELETE', path: '/api/mcp/oauth/flows/f1' }))
+  })
+
+  describe('from a chat card', () => {
+    const ownLink = `https://idp.example/authorize?state=s0&redirect_uri=${encodeURIComponent('http://127.0.0.1:9001/callback')}`
+
+    const target: ConnectionTarget = {
+      action: 'install',
+      connectionId: '',
+      connectUrl: ownLink,
+      detail: '',
+      discoveryError: null,
+      instructions: null,
+      kind: 'mcp',
+      name: 'reports',
+      requiredEnv: [],
+      state: 'initiated',
+      tools: []
+    }
+
+    const request: ConnectionRequest = {
+      deadlineAt: 1_800_000_000,
+      opId: 'op-1',
+      seq: 1,
+      sessionId: 's1',
+      settled: false,
+      settledBy: null,
+      targets: [target],
+      toolCallId: 'call-1'
+    }
+
+    const noAddress = () => {
+      throw new JsonRpcGatewayError('no address', { code: 4002, data: { reason: 'NO_PUBLIC_ADDRESS' } })
+    }
+
+    function card(signIn: () => unknown) {
+      const page = harness()
+      setConnectionRequest(request)
+      vi.mocked(requestGatewayForAgent).mockImplementation(async (_connection, _profile, method) =>
+        method === 'connection.sign_in' ? signIn() : { ok: true, status: 'approved' }
+      )
+
+      return page
+    }
+
+    it("returns through the gateway's public address, with no address chosen by the page", async () => {
+      const { api, popup } = card(() => ({ connect_url: defaultAuthUrl, flow_id: 'flow-1' }))
+
+      await expect(signInFromCard({ connectionId: null, profile: 'work' }, request, target)).resolves.toBeNull()
+      expect(popup.location.href).toBe(defaultAuthUrl)
+      expect(vi.mocked(requestGatewayForAgent).mock.calls[0]).toEqual([
+        null,
+        'work',
+        'connection.sign_in',
+        { name: 'reports', op_id: 'op-1', owner: { session_id: 's1', type: 'session' } },
+        60_000
+      ])
+      expect(api).not.toHaveBeenCalled()
+    })
+
+    it('says so when the gateway has no address this browser can return to', async () => {
+      const { popup } = card(noAddress)
+
+      await expect(signInFromCard({ connectionId: null, profile: 'work' }, request, target)).resolves.toContain(
+        'webapp.public_url'
+      )
+      expect(popup.location.href).toBe('')
+      expect(popup.close).toHaveBeenCalled()
+    })
+
+    // `localhost` is the gateway's own machine or one end of an SSH port forward: the page cannot tell.
+    it("never opens the card's own link, which returns to a port this browser may not reach", async () => {
+      setBrowserLocation('http://localhost:19120/')
+      const { popup } = card(noAddress)
+
+      await expect(signInFromCard({ connectionId: null, profile: 'work' }, request, target)).resolves.toContain(
+        'webapp.public_url'
+      )
+      expect(popup.location.href).toBe('')
+      expect(popup.close).toHaveBeenCalled()
+    })
+
+    it('opens the link that returns to the address this page is open at', async () => {
+      setBrowserLocation('http://localhost:19120/')
+
+      const forwarded = `https://idp.example/authorize?state=s1&redirect_uri=${encodeURIComponent('http://localhost:19120/api/mcp/oauth/callback/reports')}`
+      const { popup } = card(() => ({ connect_url: forwarded, flow_id: 'flow-1' }))
+
+      await expect(signInFromCard({ connectionId: null, profile: 'work' }, request, target)).resolves.toBeNull()
+      expect(popup.location.href).toBe(forwarded)
+    })
   })
 })

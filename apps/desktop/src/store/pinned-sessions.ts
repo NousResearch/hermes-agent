@@ -1,9 +1,28 @@
 import { activeGatewayScopeSuffix, connectionScopedAtom, isLoadingScopedValue } from '@/lib/connection-scoped'
 import { Codecs } from '@/lib/persisted'
-import { readKey, writeKey } from '@/lib/storage'
+import { readKey, storedStringArray, writeKey } from '@/lib/storage'
 
 const SIDEBAR_PINNED_STORAGE_KEY = 'hermes.desktop.pinnedSessions'
 const PIN_INTENTS_STORAGE_KEY = 'hermes.desktop.pinIntents'
+
+/** The pins saved for every gateway this app has shown, each list in the order it was kept in. */
+export function savedPinLists(): string[][] {
+  const keys: string[] = []
+
+  try {
+    for (let index = 0; index < window.localStorage.length; index += 1) {
+      const key = window.localStorage.key(index)
+
+      if (key?.startsWith(SIDEBAR_PINNED_STORAGE_KEY)) {
+        keys.push(key)
+      }
+    }
+  } catch {
+    // Storage is blocked: there is nothing saved to carry over.
+  }
+
+  return keys.map(storedStringArray)
+}
 
 /** A pin or unpin the user made here whose write the gateway has not acknowledged. */
 export interface PinIntent {

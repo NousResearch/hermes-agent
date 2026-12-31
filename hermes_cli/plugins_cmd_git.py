@@ -46,7 +46,7 @@ def _read_install_metadata() -> dict[str, dict[str, object]]:
         return {}
     try:
         value = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:  # ValueError: bad JSON and bytes that are not UTF-8
         raise _pc().PluginOperationError(f"Could not read plugin install metadata: {exc}") from exc
     if not isinstance(value, dict):
         raise _pc().PluginOperationError("Plugin install metadata must be a JSON object.")

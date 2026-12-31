@@ -28,6 +28,8 @@ interface ConfirmDialogProps {
   doneLabel?: string
   cancelLabel?: string
   destructive?: boolean
+  /** Open on Cancel, and let Enter press the focused button, in the classic shell too. */
+  safeDefault?: boolean
   /** Close as soon as onConfirm resolves — for optimistic actions that finish in the background. */
   dismissOnConfirm?: boolean
   /** A third, non-destructive way out, shown between Cancel and Confirm (e.g.
@@ -59,11 +61,12 @@ export function ConfirmDialog({
   cancelLabel,
   destructive = false,
   dismissOnConfirm = false,
+  safeDefault: safeInClassic = false,
   secondaryAction
 }: ConfirmDialogProps) {
   const { t } = useI18n()
   const portal = usePortalShell()
-  const safeDefault = portal && destructive
+  const safeDefault = safeInClassic || (portal && destructive)
   const confirmRef = useRef<HTMLButtonElement>(null)
   const cancelRef = useRef<HTMLButtonElement>(null)
   const closeTimerRef = useRef<null | number>(null)
@@ -150,6 +153,9 @@ export function ConfirmDialog({
       <DialogContent
         className="max-w-md"
         onKeyDown={event => {
+          // React events bubble through portals: a dialog behind this one must not act on its keys.
+          event.stopPropagation()
+
           // Enter/Space confirm regardless of which button holds focus
           // (preventDefault stops a focused Cancel from swallowing it).
           if ((event.key === 'Enter' || event.key === ' ') && !busy && !safeDefault) {

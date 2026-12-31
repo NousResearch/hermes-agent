@@ -35,11 +35,11 @@ from agent.turn_lineage import launched_by_hermes_turn
 from hermes_cli.cli_agent_setup_mixin import CLIAgentSetupMixin
 from hermes_cli.cli_commands_mixin import CLICommandsMixin
 from hermes_cli.cli_billing_mixin import CLIBillingMixin
-from hermes_cli.cli_loops_mixin import CLILoopsMixin, preserve_slash_origin, queued_text
+from hermes_cli.cli_loops_mixin import CLILoopsMixin, preserve_slash_origin, queue_slash_turn, queued_text
 from hermes_cli.cli_info_mixin import CLIInfoMixin
 from hermes_cli.cli_terminal_mixin import CLITerminalMixin
 from hermes_cli.cli_modal_mixin import CLIModalMixin
-from hermes_cli.cli_stream_mixin import CLIStreamMixin
+from hermes_cli.cli_stream_mixin import CLIStreamMixin, expand_paste_references
 from hermes_cli.cli_stream_output import worker_output
 from hermes_cli.cli_session_mixin import CLISessionMixin
 from hermes_cli.cli_model_switch_mixin import CLIModelSwitchMixin
@@ -307,23 +307,7 @@ def _reverse_alias_for_display(model_name: str) -> str:
     return _REVERSE_ALIAS_CACHE.get(model_name, model_name)
 
 
-def format_token_count_compact(*args, **kwargs):
-    value = int(args[0] if args else kwargs.get("value", 0))
-    abs_value = abs(value)
-    if abs_value < 1_000:
-        return str(value)
-
-    sign = "-" if value < 0 else ""
-    units = ((1_000_000_000, "B"), (1_000_000, "M"), (1_000, "K"))
-    for threshold, suffix in units:
-        if abs_value >= threshold:
-            scaled = abs_value / threshold
-            text = f"{scaled:.{2 if scaled < 10 else 1 if scaled < 100 else 0}f}"
-            if "." in text:
-                text = text.rstrip("0").rstrip(".")
-            return f"{sign}{text}{suffix}"
-
-    return f"{value:,}"
+format_token_count_compact = _lazy_shim("agent.usage_pricing", "format_token_count_compact")
 
 
 realign_markdown_tables = _lazy_shim("agent.markdown_tables", "realign_markdown_tables")
@@ -697,10 +681,6 @@ def _replay_output_history(fit=None, output=None) -> None:
 _strip_leaked_bracketed_paste_wrappers = _lazy_shim(
     "hermes_cli.input_sanitize", "strip_leaked_bracketed_paste_wrappers", "_strip_leaked_bracketed_paste_wrappers"
 )
-
-
-# OSC sequences (e.g. OSC-8 links): pt's ANSI parser strips the ESC but leaks the payload as text.
-_OSC_ESCAPE_RE = re.compile(r"\x1b\][\s\S]*?(?:\x07|\x1b\\)")
 
 
 def _looks_like_slash_command(text: str) -> bool:
@@ -1145,7 +1125,7 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
         "undo": ("_cmd_undo", True), "save": ("save_conversation", True), "skills": ("_cmd_skills", True),
         "platforms": ("_cmd_platforms", True), "status": ("_show_session_status", False),
         "context": ("_show_context_breakdown", True),
-        "statusbar": ("_cmd_statusbar", True), "verbose": ("_handle_verbose_command", True), "yolo": ("_toggle_yolo", False),
+        "statusbar": ("_cmd_statusbar", True), "verbose": ("_handle_verbose_command", True), "yolo": ("_cmd_yolo", True),
         "compress": ("_manual_compress", True), "insights": ("_show_insights", True), "update": ("_cmd_update", True),
         "version": ("_cmd_version", True), "paste": ("_handle_paste_command", False), "reload": ("_cmd_reload", True),
         "plugins": ("_cmd_plugins", True), "mcp": ("_cmd_mcp", False), "backup": ("_cmd_backup", True), "stop": ("_handle_stop_command", False),
@@ -1156,6 +1136,15 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
     def _cmd_backup(self, cmd: str) -> None:
         from hermes_cli.cli_backup_command import run_backup_command
         run_backup_command(self, cmd)
+
+    def _cmd_yolo(self, cmd: str) -> None:
+        from approval.yolo import parse_yolo_arg
+        try:
+            enabled = parse_yolo_arg(cmd.partition(" ")[2])
+        except ValueError as usage:
+            _cprint(f"  {usage}")
+            return
+        self._toggle_yolo(*(() if enabled is None else (enabled,)))
 
     def _cmd_mcp(self) -> None:
         load_tools = load_server_tools
@@ -1314,6 +1303,7 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
 
     def _run_plugin_slash_command(self, base_cmd: str, user_args: str):
         from hermes_cli import gateway_plugin_commands
+        user_args = expand_paste_references(user_args)  # free text here: the command name is already resolved
         answered = gateway_plugin_commands.run(self, base_cmd.lstrip("/"), user_args)
         if answered:
             return answered  # ran beside the plugin's hooks, tools and MCP servers in the gateway, or GONE
@@ -1336,7 +1326,7 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
 
     def _queue_skill_message(self, msg) -> None:
         if hasattr(self, '_pending_input'):
-            self._pending_input.put(queued_text(msg))  # a /loop tick's skill stays the loop's, not the person's
+            queue_slash_turn(self, queued_text(msg))  # a /loop tick's skill stays the loop's, not the person's
 
     def _run_skill_bundle_command(self, base_cmd: str, bundle_info: dict, user_instruction: str) -> None:
         """``/<bundle>`` loads several skills at once (bundles win over same-named skills)."""
@@ -1728,7 +1718,8 @@ def _start_worktree_setup(list_tools, list_toolsets, worktree, w):
             return info
         global _active_worktree
         _active_worktree = info
-        os.environ["TERMINAL_CWD"] = info["path"]
+        from hermes_cli.terminal_env import claim_session_cwd
+        claim_session_cwd(info["path"])
         atexit.register(_cleanup_worktree, info)
         # GC stale worktrees AFTER _setup_worktree so they never race on git's worktree
         # metadata (the new tree is immune: <24h age gate + live pid lock); then repack

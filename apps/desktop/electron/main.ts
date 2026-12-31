@@ -1,6 +1,6 @@
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 
-import { globalRemoteInUse } from './global-remote-in-use'
+import { createPrimaryRemoteChecks } from './global-remote-in-use'
 import { createGlobalRemoteSessionRoute, probeRemoteAuthMode } from './global-remote-session-route'
 import { createHermesCloudRuntime, lateCloudTokenRoute, registerHermesCloudIpc } from './hermes-cloud-runtime'
 import { cloudSelectionChanges, cloudSelectionFailure, prepareCloudSelection } from './light-cloud-selection'
@@ -8711,7 +8711,7 @@ function persistSshConnectionToken(profile, source, token, registryConnectionId 
 // the connection test (which pass no profile) are unchanged.
 async function resolveRemoteBackend(
   profile,
-  options: { forceRegistryPrimary?: boolean; poolKey?: string; primary?: boolean } = {}
+  options: { forceRegistryPrimary?: boolean; onRemote?: (source: string) => void; poolKey?: string; primary?: boolean } = {}
 ) {
   const profileKey = String(profile || '').trim() || 'default'
 
@@ -8746,6 +8746,7 @@ async function resolveRemoteBackend(
         ? currentRoute.source
         : `registry:${source.id}`
 
+    options.onRemote?.(persistenceSource)
     const connection = await bootstrapSshConnection(
       persistenceSource === 'profile' ? profileKey : null,
       sshConfig,
@@ -8781,6 +8782,8 @@ async function resolveRemoteBackend(
   if (!route) {
     return null
   }
+
+  options.onRemote?.(route.source)
 
   let connection
 
@@ -8832,23 +8835,20 @@ function configuredRemoteProfileNames() {
   return Object.keys(config.profiles || {}).filter(name => profileHasRemoteConnection(config, name))
 }
 
+const primaryRemote = createPrimaryRemoteChecks({
+  envUrl: () => process.env.HERMES_DESKTOP_REMOTE_URL,
+  primaryHasRemoteOverride: () => Boolean(profileHasRemoteOverride(primaryProfileKey())),
+  registry: readAvailableConnections,
+  running: () => backendConnectionState.getConnection() ?? backendConnectionState.getPendingRemote(),
+  savedMode: () => readDesktopConnectionConfig().mode
+})
+
 function globalRemoteActive() {
-  return globalRemoteInUse({
-    envUrl: process.env.HERMES_DESKTOP_REMOTE_URL,
-    registry: readAvailableConnections,
-    running: () => backendConnectionState.getConnection(),
-    savedMode: () => readDesktopConnectionConfig().mode
-  })
+  return primaryRemote.globalRemote()
 }
 
-// True when the PRIMARY profile's backend resolves to a remote/cloud host —
-// i.e. resolveRemoteBackend(primaryProfileKey()) would return a descriptor
-// rather than null. Mirrors that function's precedence (per-profile override →
-// env → global) so a startHermes() failure can be classified as remote (never
-// latch — transient, must stay retryable) vs local (latch to break install
-// loops) BEFORE the throwing resolve/mint runs.
 function primaryBackendIsRemote() {
-  return Boolean(profileHasRemoteOverride(primaryProfileKey())) || globalRemoteActive()
+  return primaryRemote.primaryIsRemote()
 }
 
 // GET a profile's resolved backend (remote pool or local primary), parsed JSON.
@@ -9307,7 +9307,7 @@ async function ensureBackend(
 
 const registryLocalBackendDeps: RegistryLocalBackendDeps<PoolEntry> = {
   assertCanStart: key => profileDeletionGate.assertCanStart(key), backendPool, delegate: ensureBackend,
-  dialForcedLocal: dialPoolBackend, globalRemote: globalRemoteActive, logSpawnFailure: logPoolSpawnFailure, newEntry: newPoolEntry,
+  dialForcedLocal: dialPoolBackend, globalRemote: primaryRemote.thisDeviceApart, logSpawnFailure: logPoolSpawnFailure, newEntry: newPoolEntry,
   localProfileExists: raw => directoryExists(path.join(HERMES_HOME, 'profiles', raw.toLowerCase())),
   profileRemoteOverride: key => Boolean(profileHasRemoteOverride(key))
 }
@@ -10517,7 +10517,7 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false, m
         // both for an already-saved remote and after first-run remote Apply.
         attemptedRemote = managedPrimaryRestoreOwners.size > 0 || primaryBackendIsRemote()
 
-        return resolveRemoteBackend(primaryProfile, { primary: true })
+        return resolveRemoteBackend(primaryProfile, { onRemote: connectionAttempt.onRemote, primary: true })
       },
       selectRegistryPrimary: async () => {
         // The pre-update resolve can miss a registry primary (stale cache, v1
@@ -10526,7 +10526,7 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false, m
         gatewayConnectionsStore.invalidate()
         attemptedRemote = true
 
-        return resolveRemoteBackend(primaryProfile, { primary: true, forceRegistryPrimary: true })
+        return resolveRemoteBackend(primaryProfile, { onRemote: connectionAttempt.onRemote, primary: true, forceRegistryPrimary: true })
       },
       waitForDecision: backend => getFirstRunSetupGate().wait(backend, bootstrapRepairRequested),
       // Mutual exclusion with an in-app update (#50238). Remote connections
@@ -13401,7 +13401,7 @@ const sshProfileInventory = createSshProfileInventory({
 
 const localRouteForRoster = () =>
   resolveRegistryLocalRoute('default', {
-    globalRemote: globalRemoteActive(),
+    globalRemote: primaryRemote.thisDeviceApart(),
     profileRemoteOverride: Boolean(profileHasRemoteOverride(primaryProfileKey()))
   })
 

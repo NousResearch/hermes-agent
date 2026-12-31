@@ -1,11 +1,13 @@
 import { modeIsRemoteLike } from './connection-config'
 import type { ConnectionRegistry } from './connection-registry'
 
+/** The connected primary backend, or the remote it is still dialling; null while there is neither. */
+export type RunningPrimary = { mode?: string; source?: string } | null
+
 export interface GlobalRemoteSources {
   envUrl?: string
   registry: () => Pick<ConnectionRegistry, 'connections' | 'primary'>
-  /** The connected primary backend's descriptor; null while none is connected. */
-  running: () => { mode?: string; source?: string } | null
+  running: () => RunningPrimary
   savedMode: () => unknown
 }
 
@@ -42,5 +44,36 @@ export function globalRemoteInUse({ envUrl, registry, running, savedMode }: Glob
     return kind === 'remote' || kind === 'cloud' || kind === 'ssh'
   } catch {
     return false
+  }
+}
+
+/**
+ * True while the primary is on a remote and "This device" must not share it. Unlike globalRemoteInUse this counts a
+ * remote of the primary's own agent once that choice is removed ("Save for next restart" leaves it connected). While
+ * the choice stands, "This device" follows it on purpose (#90477, #88296).
+ */
+function primaryLeftOnRemote(primary: RunningPrimary, primaryHasRemoteOverride: () => boolean): boolean {
+  return primary?.mode === 'remote' && !(primary.source === 'profile' && primaryHasRemoteOverride())
+}
+
+interface PrimaryRemoteDeps extends Omit<GlobalRemoteSources, 'envUrl'> {
+  envUrl: () => string | undefined
+  primaryHasRemoteOverride: () => boolean
+}
+
+/** The questions main.ts asks about a remote primary, each answered from the live state. */
+export function createPrimaryRemoteChecks({ envUrl, primaryHasRemoteOverride, ...sources }: PrimaryRemoteDeps) {
+  const globalRemote = () => globalRemoteInUse({ ...sources, envUrl: envUrl() })
+
+  // "This device" needs its own backend: the primary is, or is becoming, another machine.
+  const thisDeviceApart = () => globalRemote() || primaryLeftOnRemote(sources.running(), primaryHasRemoteOverride)
+
+  return {
+    globalRemote,
+    // The PRIMARY profile's backend resolves to a remote/cloud host, by resolveRemoteBackend's precedence (its own
+    // override, env, global), so a startHermes() failure is classified as remote (transient, must stay retryable)
+    // or local (latched, to break install loops) BEFORE the throwing resolve/mint runs.
+    primaryIsRemote: () => primaryHasRemoteOverride() || thisDeviceApart(),
+    thisDeviceApart
   }
 }

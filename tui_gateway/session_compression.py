@@ -329,7 +329,7 @@ def _manual_compress_turn(sid: str, session: dict):
             raise CompressionBusy("session closed")
         _require_transcript_owner(session)  # the commit archives and rewrites the chat's transcript
         session["running"] = session["_manual_compress_active"] = True
-        session.pop("_notif_turn_claim", None)
+        session.pop("_turn_claim", None)
     try:
         yield
     finally:

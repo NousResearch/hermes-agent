@@ -24,7 +24,7 @@ from hermes_cli.plugin_catalog import (
     CATALOG_TIERS, PluginCatalogEntry, RemovedEntry, cached_removed_entries, entry_capability_summary, entry_from_mapping,
     filter_entries,
     find_catalog_entry_for_user, find_removed, get_live_catalog_entry, load_catalog_live, match_removed,
-    resolved_removed_entries,
+    resolved_removed_entries, shipped_name_note,
     _NAME_RE, _normalize_repo,
 )
 from pm.filesystem import is_junction
@@ -1038,6 +1038,9 @@ def cmd_info(name: str) -> None:
     if removed is not None:
         console.print(f"[red bold]✗ REMOVED from catalog: {removed.reason or 'no reason recorded'}"
                       f"{f' ({removed.date})' if removed.date else ''}[/red bold]")
+        console.print()
+    if note := shipped_name_note(entry):
+        console.print(f"[yellow]⚠ {note}.[/yellow]")
         console.print()
     held = catalog_hermes_error(entry)
     if held:

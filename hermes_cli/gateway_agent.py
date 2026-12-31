@@ -135,6 +135,22 @@ def _stage_clip(connection, session_id, path):
     return {"path": staged["path"], "mime": staged["mime"]}
 
 
+def stage_file(connection, session_id, path):
+    """One image, audio file or video from the composer staged on the owner as ``{path, mime}``."""
+    from pathlib import Path
+    from agent.media_input import split_media_paths
+    images = split_media_paths([str(path)])[0]
+    if not images:
+        return _stage_clip(connection, session_id, path)
+    from agent.image_routing import build_native_content_parts
+    for part in build_native_content_parts("", images)[0]:
+        if part.get("type") == "image_url":
+            staged = connection.call("image.attach_bytes", session_id=session_id,
+                                     content_base64=part["image_url"]["url"])
+            return {"path": staged["path"], "mime": staged["mime"]}
+    raise ClipRefused(f"attached file {Path(path).name} cannot be read")
+
+
 class _CompressorView:
     """``agent.context_compressor`` for a remote viewer: the gateway session's occupancy as its usage
     frames last reported it. A ``SnapshotSource``, so every meter (status bar, banner, ``/usage``, the
@@ -1471,6 +1487,8 @@ class GatewayAgent:
             # The card kind (``schedule`` = a new cron job) picks the panel copy; command cards omit it.
             kind = payload.get("approval_kind")
             extra = {"kind": kind} if kind and callback_accepts(callback, "kind") else {}
+            if payload.get("title") and callback_accepts(callback, "title"):  # else the panel titles it by kind
+                extra["title"] = payload["title"]
             if payload.get("jobs") and callback_accepts(callback, "jobs"):  # a batched schedule card
                 extra["jobs"] = payload["jobs"]
             if payload.get("why") and callback_accepts(callback, "why"):

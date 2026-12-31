@@ -10,7 +10,6 @@ never invoked. In-process sessions record nothing here.
 """
 from __future__ import annotations
 
-import json
 import logging
 from typing import Any
 
@@ -29,7 +28,8 @@ _UNRECORDED_MESSAGE = ("Tool was not executed: Hermes could not durably record t
 def owner_requests_tool_dispatch(frame: dict) -> bool:
     """Whether the owner's hydrated request asked this worker for ``tool.dispatch`` receipts. An older
     owner refuses the operation, so it never asks and its worker never sends one."""
-    asked = json.loads(frame['policy'].get('request_json') or '{}').get('tool_dispatch_v1')
+    from agent.managed_worker import worker_request
+    asked = worker_request(frame).get('tool_dispatch_v1')
     return isinstance(asked, dict) and asked.get('before_handler') is True
 
 

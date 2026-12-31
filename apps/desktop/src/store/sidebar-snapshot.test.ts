@@ -3,6 +3,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import type { HermesConnection } from '@/global'
 import { onPersistenceEvent, readKey, writeKey } from '@/lib/storage'
+import { $closedErrors } from '@/store/closed-errors'
 import { $activeGatewayProfile } from '@/store/profile'
 import {
   $sessions,
@@ -449,7 +450,10 @@ describe('sidebar snapshot persistence guard', () => {
 })
 
 describe('sidebar snapshot sign-out', () => {
-  it('removes every cached page and the index', () => {
+  it('removes every cached page and the index, and the errors kept in Notifications', () => {
+    $closedErrors.set([
+      { closedAt: 0, count: 1, notification: { createdAt: 0, id: 'x', kind: 'error', message: 'x' }, seen: false }
+    ])
     saveSidebarSnapshot(localScope, [row('default-row')])
     saveSidebarSnapshot(workScope, [row('work-row')])
     expect(readSidebarSnapshot(localScope)).toHaveLength(1)
@@ -461,6 +465,7 @@ describe('sidebar snapshot sign-out', () => {
     expect(readKey(workScope)).toBeNull()
     expect(readKey(`${SIDEBAR_SNAPSHOT_KEY_PREFIX}.index`)).toBeNull()
     expect(readSidebarSnapshot(localScope)).toBeNull()
+    expect($closedErrors.get()).toEqual([])
   })
 })
 

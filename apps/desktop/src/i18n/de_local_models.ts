@@ -18,6 +18,13 @@ export const deLocalModels: TranslationOverride<Translations['settings']['localM
   installing: 'Laufzeit wird installiert…',
   installFailed: 'Laufzeit-Installation fehlgeschlagen',
   hardwareTitle: 'Dieser Rechner',
+  hardwareTitleOn: machine => `Hardware von ${machine}`,
+  installDetailOn: machine =>
+    `Lädt die llama.cpp-Inferenz-Engine (einige hundert MB) auf ${machine} herunter. Heruntergeladene Modelle laufen vollständig auf ${machine}, ohne Konto.`,
+  quickstartDetailOn: (model, size, machine) =>
+    `Ein Klick richtet auf ${machine} alles ein: die lokale Engine, ${model} (${size} Download) und Ihre Voreinstellung für neue Chats.`,
+  quickstartDetailReadyOn: (model, machine) =>
+    `Ein Klick macht ${model} zu Ihrer Voreinstellung für neue Chats. Alles läuft auf ${machine}.`,
   hardwareLoading: 'Ihre Hardware wird geprüft…',
   vram: label => `${label} GPU-Speicher`,
   ram: label => `${label} RAM`,

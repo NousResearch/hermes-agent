@@ -10,6 +10,13 @@ const PROBE_MS = 600
 // The tap that unlocks may also be the one that opens another chat: let its click land first.
 const GESTURE_SETTLE_MS = 250
 const GESTURES = ['pointerup', 'touchend', 'click', 'keydown'] as const
+// A tap, not a scroll, drag or long press: the limits the composer's touch buttons use.
+const TAP_MAX_MOVE_PX = 10
+const TAP_MAX_MS = 500
+/** On a control that silences speech: a press there never counts as asking to hear the reply. */
+export const STOPS_SPEECH = 'data-stops-speech'
+// A key press inside a control belongs to it; one that activates it arrives as a click.
+const KEY_OWNER = 'a, button, input, select, summary, textarea, [contenteditable], [role]'
 
 let context: AudioContext | null = null
 let element: HTMLAudioElement | null = null
@@ -92,7 +99,7 @@ async function unlock(): Promise<void> {
 }
 
 /** Run `act` on every tap or key press (contributed in #170931). Returns the disarm. */
-function onGesture(act: () => void): () => void {
+function onGesture(act: (event: Event) => void): () => void {
   GESTURES.forEach(name => window.addEventListener(name, act, true))
 
   return () => GESTURES.forEach(name => window.removeEventListener(name, act, true))
@@ -127,18 +134,58 @@ export async function soundAllowed(): Promise<boolean> {
   return isUnlocked()
 }
 
-/** Resolves true once a gesture has unlocked sound; false when `cancel` runs first or the gesture
- *  took the user to another page. */
+/** Tells the inputs that ask for the waiting reply (a tap, a click, Enter or Space) from the ones
+ *  that merely may unlock sound (Tab, arrows, Escape, a scroll's end). */
+function askWatcher(): (event: Event) => boolean {
+  let press: null | PointerEvent = null
+
+  return event => {
+    const target = event.target instanceof Element ? event.target : null
+    const began = press
+
+    if (event.type.startsWith('pointer')) {
+      press = event.type === 'pointerdown' && (event as PointerEvent).isPrimary ? (event as PointerEvent) : null
+    }
+
+    if (target?.closest(`[${STOPS_SPEECH}]`)) {
+      return false
+    }
+
+    if (event.type === 'keydown') {
+      const { altKey, ctrlKey, key, metaKey } = event as KeyboardEvent
+
+      return (key === 'Enter' || key === ' ') && !altKey && !ctrlKey && !metaKey && !target?.closest(KEY_OWNER)
+    }
+
+    if (event.type === 'pointerup' && began) {
+      // iPhone Safari may send no click for a tap (#169453), so the tap itself asks.
+      const { clientX, clientY, pointerType, timeStamp } = event as PointerEvent
+
+      return (
+        pointerType === 'touch' &&
+        timeStamp - began.timeStamp <= TAP_MAX_MS &&
+        Math.hypot(clientX - began.clientX, clientY - began.clientY) <= TAP_MAX_MOVE_PX
+      )
+    }
+
+    return event.type === 'click'
+  }
+}
+
+/** Resolves true once the user asked for the reply and sound is unlocked; false when `cancel` runs
+ *  first or the tap took the user to another page. Unlocked sound alone never plays it. */
 export function waitForSound(): { cancel: () => void; heard: Promise<boolean> } {
   const page = window.location.hash
   let cancel = (): void => undefined
 
   const heard = new Promise<boolean>(resolve => {
+    const asks = askWatcher()
+    let asked = false
     let settling: null | number = null
 
     const finish = (value: boolean) => {
       disarm()
-      context?.removeEventListener('statechange', check)
+      window.removeEventListener('pointerdown', onPress, true)
 
       if (settling !== null) {
         window.clearTimeout(settling)
@@ -148,19 +195,23 @@ export function waitForSound(): { cancel: () => void; heard: Promise<boolean> } 
     }
 
     const check = () => {
-      if (isUnlocked()) {
+      if (asked && isUnlocked()) {
         settling ??= window.setTimeout(() => finish(window.location.hash === page), GESTURE_SETTLE_MS)
       }
     }
 
-    const disarm = onGesture(() => {
+    // Each new press speaks for itself: a tap the browser refused is not kept for a later Tab.
+    const onPress = (event: Event) => {
+      asked = asks(event)
+    }
+
+    const disarm = onGesture(event => {
+      asked = asks(event) || (asked && event.type !== 'keydown')
       void unlock().then(check, () => undefined)
     })
 
+    window.addEventListener('pointerdown', onPress, true)
     cancel = () => finish(false)
-    // A slow audio device that starts after the probe gave up needs no tap.
-    context?.addEventListener('statechange', check)
-    check()
   })
 
   return { cancel: () => cancel(), heard }

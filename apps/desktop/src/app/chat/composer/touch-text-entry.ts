@@ -121,20 +121,37 @@ export function touchTapFocusHandlers() {
 function touchTapClickHandlers() {
   const { ended, onTouchStart, ...tracking } = tapTracker()
   let tappedAt: null | number = null
+  let pressed: null | string = null
+  // The button became another one under the finger (Stop turning into Talk): act on neither.
+  const replaced = (button: Element) => pressed !== null && button.getAttribute('aria-label') !== pressed
 
   return {
     ...tracking,
     onClickCapture(event: ReactMouseEvent<HTMLButtonElement>) {
+      const mouse = (event.nativeEvent as PointerEvent).pointerType === 'mouse'
+
       // `detail` 0 is a keyboard, screen reader or scripted click, ours included.
-      if (event.detail > 0 && tappedAt !== null && event.timeStamp - tappedAt < TRAILING_CLICK_MS) {
+      const trailing = tappedAt !== null && event.timeStamp - tappedAt < TRAILING_CLICK_MS
+
+      // Replacing the button's icon also loses its touchend: this click is all that arrives then.
+      if (event.detail > 0 && !mouse && (trailing || replaced(event.currentTarget))) {
         event.preventDefault()
         event.stopPropagation()
       }
 
+      pressed = null
       tappedAt = null
     },
     onTouchEnd(event: ReactTouchEvent<HTMLButtonElement>) {
-      if (!ended(event)) {
+      const tapped = ended(event)
+
+      if (replaced(event.currentTarget)) {
+        event.preventDefault()
+
+        return
+      }
+
+      if (!tapped) {
         return
       }
 
@@ -143,6 +160,7 @@ function touchTapClickHandlers() {
       tappedAt = event.timeStamp
     },
     onTouchStart(event: ReactTouchEvent<HTMLElement>) {
+      pressed = event.currentTarget.getAttribute('aria-label')
       tappedAt = null
       onTouchStart(event)
     }
@@ -150,9 +168,10 @@ function touchTapClickHandlers() {
 }
 
 /** Spread on a composer button that acts on click, so one tap is enough on a touch host
- *  (`touchTapClickHandlers`). Undefined elsewhere: mouse and keyboard keep the plain click. */
-export function useTouchTapClick() {
-  const touchPointer = useStore($touchPointer)
+ *  (`touchTapClickHandlers`). Undefined elsewhere: mouse and keyboard keep the plain click.
+ *  `anyHost`: for a touch on every host, where a lost tap would do harm. */
+export function useTouchTapClick(anyHost = false) {
+  const touchPointer = useStore($touchPointer) || anyHost
 
   return useMemo(() => (touchPointer ? touchTapClickHandlers() : undefined), [touchPointer])
 }

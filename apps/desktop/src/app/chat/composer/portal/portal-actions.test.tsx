@@ -100,4 +100,37 @@ describe('composer buttons on a touch host (#169453)', () => {
     touch(screen.getByRole('button', { name: 'Talk to Hermes' }), { at: 80 })
     expect(base.onStartConversation).not.toHaveBeenCalled()
   })
+
+  it('Stop that turns into Talk under the finger starts no voice', () => {
+    $touchPointer.set(true)
+    const view = wrap(<PortalPrimaryActions {...base} busy hasComposerPayload={false} />)
+    const button = screen.getByRole('button', { name: 'Stop' })
+
+    fireEvent.touchStart(button, { changedTouches: [point(10, 10)], touches: [point(10, 10)] })
+    view.rerender(
+      <MemoryRouter>
+        <I18nProvider configClient={null} initialLocale="en">
+          <PortalPrimaryActions {...base} hasComposerPayload={false} />
+        </I18nProvider>
+      </MemoryRouter>
+    )
+    expect(screen.getByRole('button', { name: 'Talk to Hermes' })).toBe(button)
+    // The finger's own node (the Stop icon) is gone, and its touchend with it: only the click comes.
+    fireEvent.click(button, { detail: 1 })
+
+    expect(base.onStartConversation).not.toHaveBeenCalled()
+    expect(base.onStop).not.toHaveBeenCalled()
+  })
+
+  it('a mouse click right after a touch acts too', () => {
+    $touchPointer.set(true)
+    wrap(<PortalPrimaryActions {...base} hasComposerPayload={false} />)
+    const talk = screen.getByRole('button', { name: 'Talk to Hermes' })
+
+    touch(talk, { at: 80 })
+    const click = new PointerEvent('click', { bubbles: true, cancelable: true, detail: 1, pointerType: 'mouse' })
+    Object.defineProperty(click, 'timeStamp', { value: 5_300 })
+    fireEvent(talk, click)
+    expect(base.onStartConversation).toHaveBeenCalledTimes(2)
+  })
 })

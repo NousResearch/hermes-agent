@@ -8,9 +8,10 @@ import { hostHas } from '@/lib/host-capabilities'
 import { iconSize, Loader2, Mic, Volume2, VolumeX } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { stopVoicePlayback } from '@/lib/voice-playback'
-import { sharedSpeechContext } from '@/lib/voice-sound-gate'
+import { sharedSpeechContext, STOPS_SPEECH } from '@/lib/voice-sound-gate'
 import { $voicePlayback } from '@/store/voice-playback'
 
+import { useTouchTapClick } from './touch-text-entry'
 import type { VoiceActivityState } from './types'
 
 type BrowserAudioContext = typeof AudioContext
@@ -244,6 +245,7 @@ function LiveTranscript({ text, title }: { text: string; title: string }) {
 export function VoicePlaybackActivity() {
   const { t } = useI18n()
   const playback = useStore($voicePlayback)
+  const stopTap = useTouchTapClick(true)
 
   if (playback.status === 'idle') {
     return null
@@ -280,6 +282,8 @@ export function VoicePlaybackActivity() {
       </div>
 
       <Button
+        {...stopTap}
+        {...{ [STOPS_SPEECH]: '' }}
         className="h-6 shrink-0 gap-1 rounded-full px-2 text-[0.6875rem]"
         onClick={stopVoicePlayback}
         size="sm"

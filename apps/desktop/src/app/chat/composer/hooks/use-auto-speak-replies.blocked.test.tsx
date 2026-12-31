@@ -2,7 +2,7 @@
 // #170924: a browser refuses sound until the page is tapped. The reply that should be read aloud
 // waits for that tap, plays once, and is gone when its chat is. The browser's refusal is Chromium's:
 // play() rejects and an AudioContext's resume() stays pending.
-import { act, cleanup, render, renderHook, screen } from '@testing-library/react'
+import { act, cleanup, createEvent, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
@@ -14,10 +14,12 @@ import { stopVoicePlayback } from '@/lib/voice-playback'
 import { forgetUnlockedSoundForTests } from '@/lib/voice-sound-gate'
 import { $autoSpeakReplies } from '@/store/voice-prefs'
 
+import { PortalMicButton } from '../portal/portal-mic-button'
 import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '../scope'
 import { VoicePlaybackActivity } from '../voice-activity'
 
 import { clearOwnedSpeechTurnsForTests, useAutoSpeakReplies } from './use-auto-speak-replies'
+import { useVoiceRecorder } from './use-voice-recorder'
 
 vi.mock('@/lib/platform', async original => ({
   ...(await original<object>()),
@@ -31,6 +33,23 @@ vi.mock('@/hermes', async original => ({
   ...(await original<object>()),
   speakText: vi.fn(async (text: string) => ({ data_url: `data:reply,${text}`, mime_type: 'audio/mpeg', ok: true }))
 }))
+
+// The microphone itself: its permission question stays open until the test answers it.
+const mic = vi.hoisted(() => ({ answer: (_error?: Error) => {} }))
+vi.mock('./use-mic-recorder', async () => {
+  const levelStore = (await import('nanostores')).atom(0)
+
+  const handle = {
+    cancel: () => undefined,
+    start: () =>
+      new Promise<void>((resolve, reject) => {
+        mic.answer = error => (error ? reject(error) : resolve())
+      }),
+    stop: async () => null
+  }
+
+  return { useMicRecorder: () => ({ handle, levelStore, recording: false }) }
+})
 
 let allowed = false
 let played: string[] = []
@@ -73,7 +92,35 @@ class PageAudioContext extends EventTarget {
 
 function tap() {
   allowed = true
-  window.dispatchEvent(new Event('pointerup'))
+  fireEvent.click(window.document.body)
+}
+
+/** A finger's tap as iPhone Safari may report it: pointer and touch events, but no click. */
+function tapWithoutClick(target: HTMLElement) {
+  allowed = true
+  const point = { clientX: 5, clientY: 5, identifier: 0 }
+  const press = { bubbles: true, clientX: 5, clientY: 5, isPrimary: true, pointerType: 'touch' }
+  target.dispatchEvent(new PointerEvent('pointerdown', press))
+  fireEvent(target, createEvent.touchStart(target, { changedTouches: [point], touches: [point] }))
+  target.dispatchEvent(new PointerEvent('pointerup', press))
+  fireEvent(target, createEvent.touchEnd(target, { changedTouches: [point], touches: [] }))
+}
+
+function Dictation() {
+  const { dictate, voiceActivityState, voiceStatus } = useVoiceRecorder({
+    focusInput: () => undefined,
+    onTranscribeAudio: async () => '',
+    onTranscript: () => undefined
+  })
+
+  return (
+    <PortalMicButton
+      disabled={false}
+      levelStore={voiceActivityState.levelStore}
+      onDictate={dictate}
+      status={voiceStatus}
+    />
+  )
 }
 
 const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
@@ -116,6 +163,7 @@ function openChat() {
   render(
     <I18nProvider configClient={null} initialLocale="en">
       <VoicePlaybackActivity />
+      <Dictation />
     </I18nProvider>
   )
 
@@ -174,4 +222,70 @@ it('says a tap is needed, holds past every timeout, then plays the newest reply 
   await wait(1_000)
   expect(played).toEqual(['second'])
   expect(screen.getByText('Reading aloud')).toBeTruthy()
+})
+
+it('keys that only move around never play the waiting reply, and Stop cancels it on the touch alone', async () => {
+  const { $messages } = openChat()
+  act(() => $messages.set([reply('a1', 'private')]))
+  await wait(1_000)
+  allowed = true
+
+  for (const key of ['Tab', 'ArrowDown', 'Escape', 'Shift']) {
+    act(() => void fireEvent.keyDown(window.document.body, { key }))
+    await wait(1_000)
+  }
+
+  expect(screen.getByText('Tap to hear the reply')).toBeTruthy()
+
+  act(() => tapWithoutClick(screen.getByRole('button', { name: 'Stop' })))
+  await wait(1_000)
+  expect(screen.queryByText('Tap to hear the reply')).toBeNull()
+  expect(played).toEqual([])
+})
+
+it('Enter with nothing focused, or a tap without its click, plays the waiting reply', async () => {
+  const { $messages } = openChat()
+  act(() => $messages.set([reply('a1', 'first')]))
+  await wait(1_000)
+  act(() => tapWithoutClick(window.document.body))
+  await wait(1_000)
+  expect(played).toEqual(['first'])
+
+  act(() => stopVoicePlayback())
+  forgetUnlockedSoundForTests()
+  allowed = false
+  act(() => $messages.set([reply('a1', 'first'), reply('a2', 'second')]))
+  await wait(1_000)
+  allowed = true
+  act(() => void fireEvent.keyDown(window.document.body, { key: 'Enter' }))
+  await wait(1_000)
+  expect(played).toEqual(['first', 'second'])
+})
+
+it('the dictation mic cancels the waiting reply, and nothing is read until the mic is free', async () => {
+  const { $messages } = openChat()
+  act(() => $messages.set([reply('a1', 'old')]))
+  await wait(1_000)
+
+  allowed = true
+  act(() => void fireEvent.click(screen.getByRole('button', { name: 'Dictate' })))
+  expect(screen.queryByText('Tap to hear the reply')).toBeNull()
+
+  // The browser is still asking for the microphone when the next reply lands.
+  act(() => $messages.set([reply('a1', 'old'), reply('a2', 'new')]))
+  await wait(1_000)
+  expect(played).toEqual([])
+
+  await act(async () => mic.answer(new Error('refused')))
+  await wait(1_000)
+  expect(played).toEqual(['new'])
+})
+
+it('a chat switch while the browser is still being asked leaves nothing waiting', async () => {
+  const { $messages, show } = openChat()
+  act(() => $messages.set([reply('a1', 'from chat A')]))
+  await wait(100)
+  act(() => show('chat-b'))
+  await wait(1_000)
+  expect(screen.queryByText('Tap to hear the reply')).toBeNull()
 })

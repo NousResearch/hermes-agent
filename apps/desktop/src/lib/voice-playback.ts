@@ -104,8 +104,8 @@ export interface VoicePlaybackOptions extends OwnerScope {
   turnKey?: string
   /** This playback's first audio is sounding (any rung): the voice turn's timing mark. */
   onFirstAudio?: () => void
-  /** The browser refused sound: this playback now waits for the user's tap. */
-  onBlocked?: () => void
+  /** The browser refused sound: this playback now waits for the user's tap. Return false to drop it. */
+  onBlocked?: () => boolean
   /** Audio already synthesized for this text (lib/voice-ack-cache.ts); null → synthesize as usual. */
   prerendered?: () => Promise<AudioBuffer | null>
 }
@@ -128,9 +128,14 @@ async function audible(options: VoicePlaybackOptions): Promise<boolean> {
     return false
   }
 
+  if (options.onBlocked?.() === false) {
+    setVoicePlaybackState(currentState('idle'))
+
+    return false
+  }
+
   const { cancel, heard } = waitForSound()
   liveStops.add(cancel)
-  options.onBlocked?.()
   setVoicePlaybackState(currentState('blocked', options))
   const allowed = await heard
   liveStops.delete(cancel)

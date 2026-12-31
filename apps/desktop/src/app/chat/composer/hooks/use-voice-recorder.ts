@@ -6,9 +6,12 @@ import { useI18n } from '@/i18n'
 import { readOwnerSttGate } from '@/lib/stt-gate'
 import { syncSttLease, VOICE_INPUT_LEASE } from '@/lib/stt-lease'
 import { fetchVoiceClientConfigFor } from '@/lib/voice-client-direct'
+import { stopVoicePlayback } from '@/lib/voice-playback'
 import { type DictationStreamSession, openDictationStream } from '@/lib/voice-stream'
 import { recordFeatureUse } from '@/store/desktop-metrics'
 import { notify, notifyError } from '@/store/notifications'
+import { countDictation } from '@/store/voice-owner'
+import { $voicePlayback } from '@/store/voice-playback'
 import { knownVoiceMaxRecordingSeconds, rememberVoiceMaxRecordingSeconds } from '@/store/voice-prefs'
 
 import { useComposerScope } from '../scope'
@@ -79,6 +82,16 @@ export function useVoiceRecorder({
   const dictationRef = useRef<Dictation | null>(null)
   // A permission prompt owns the mic before the UI can report recording.
   const hasDictation = useCallback(() => dictationRef.current !== null, [])
+
+  // A take still open at unmount never reaches `finish`. Declared before the cleanup that drops it.
+  useEffect(
+    () => () => {
+      if (dictationRef.current) {
+        countDictation(-1)
+      }
+    },
+    []
+  )
 
   const clearTimers = () => {
     if (intervalRef.current) {
@@ -227,6 +240,7 @@ export function useVoiceRecorder({
   // shared model resident regardless.
   const finish = (dictation: Dictation) => {
     dictationRef.current = null
+    countDictation(-1)
     onDictationChange?.(false)
     setPartial('')
     void dictation.live?.().then(session => session?.cancel())
@@ -249,7 +263,14 @@ export function useVoiceRecorder({
     const stream = liveStream(owner, () => dictationRef.current === dictation)
     dictation = { live: stream.session, liveComplete: stream.complete, owner, warmup: Promise.resolve() }
     dictationRef.current = dictation
+    countDictation(1)
     onDictationChange?.(true)
+
+    // In this same press: a reply read aloud, or waiting for the browser's tap, must not talk over
+    // the dictation (the mic would write it down).
+    if ($voicePlayback.get().source === 'read-aloud') {
+      stopVoicePlayback()
+    }
 
     try {
       const ownerCap = readOwnerCap(owner)
@@ -431,7 +452,10 @@ export function useVoiceRecorder({
  *  delay or block the take. null when the read fails (the take keeps the last known cap). */
 async function readOwnerCap(owner: ResolvedOwner): Promise<null | number> {
   try {
-    return rememberVoiceMaxRecordingSeconds(owner, await hermesApiAs<Record<string, unknown>>(owner, { path: '/api/config' }))
+    return rememberVoiceMaxRecordingSeconds(
+      owner,
+      await hermesApiAs<Record<string, unknown>>(owner, { path: '/api/config' })
+    )
   } catch {
     return null
   }

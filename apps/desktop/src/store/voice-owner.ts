@@ -1,4 +1,4 @@
-import { atom } from 'nanostores'
+import { atom, computed } from 'nanostores'
 
 /** The composer holding voice input across every tab, tile and window of this app: the last to
  *  start wins (#140954). `remote`: claimed in another window, which holds its own speech lease. */
@@ -20,6 +20,18 @@ let minted = 0
 // the shared performance timeline, even if the newer take has already ended.
 let latestStart = 0
 let latestToken = ''
+
+// Dictations of this window, from the press that opens the mic until the transcript settled. Counted
+// apart from the owner: a dictation outside every composer claims no ownership.
+const $dictations = atom(0)
+
+/** The microphone is being opened or used for dictation: no reply is read aloud over it. */
+export const $dictating = computed(
+  [$dictations, $voiceOwner],
+  (open, owner) => open > 0 || owner?.conversation === false
+)
+
+export const countDictation = (change: -1 | 1) => $dictations.set($dictations.get() + change)
 
 export const mintVoiceToken = () => `${WINDOW_ID}:${++minted}`
 

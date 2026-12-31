@@ -492,8 +492,8 @@ def _register_lazy_from_cache(new_servers: dict[str, dict]) -> tuple[dict[str, d
     return eager_servers, lazy_registered, lazy_server_count
 
 
-async def _discover_all(new_servers: dict[str, dict]) -> None:
-    """Connect every candidate concurrently; record per-server outcome.
+async def _discover_all(new_servers: dict[str, dict], recorded: set[str]) -> None:
+    """Connect every candidate concurrently; record per-server outcome and add its name to *recorded*.
 
     Concurrency is bounded: every stdio server spawns child processes, so an
     unbounded gather turns a config with many servers into a simultaneous
@@ -520,6 +520,7 @@ async def _discover_all(new_servers: dict[str, dict]) -> None:
         async with semaphore or contextlib.nullcontext():
             [result] = await asyncio.gather(_discover_and_register_server(name, cfg), return_exceptions=True)
         # Record now, not after the slowest server: a pass timeout must not replace this outcome.
+        recorded.add(name)
         if isinstance(result, BaseException):
             command = cfg.get("command")
             message = _note_connect_failure(name, result, cfg)
@@ -539,17 +540,19 @@ def _run_discovery_pass(new_servers: dict[str, dict]) -> None:
     _was_interrupted = _is_interrupted()
     if _was_interrupted:
         _set_interrupt(False)
+    recorded: set[str] = set()
     try:
         if mcp_startup.discovery_stopped():  # after the clear: a later stop finds the wait below
             raise InterruptedError("this discovery was stopped before it connected")
         cap = _discovery_connect_concurrency() or len(new_servers) or 1
         waves = max(1, -(-len(new_servers) // cap))
         timeout = min(120 * waves, _models._MCP_DISCOVERY_PASS_MAX_SEC)
-        _loop._run_on_mcp_loop(lambda: _discover_all(new_servers), timeout=timeout)
+        _loop._run_on_mcp_loop(lambda: _discover_all(new_servers, recorded), timeout=timeout)
     except (TimeoutError, InterruptedError) as _e:
         how = "timed out" if isinstance(_e, TimeoutError) else "interrupted"
         with _store.lock:
-            stale = [n for n in new_servers if _server_key(n) in _store.connecting]
+            # A recorded server that is connecting again belongs to a newer attempt.
+            stale = [n for n in new_servers if n not in recorded and _server_key(n) in _store.connecting]
             if stale and mcp_startup.discovery_stopped():  # not a failure: no error, no retry cooldown
                 for _sn in stale:
                     _store.connecting.discard(_server_key(_sn))

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import socket
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any
 
 import pytest
@@ -976,3 +976,28 @@ def test_discovery_timeout_keeps_the_error_a_server_already_failed_with(hermes_h
     assert retried["state"] == "connected"
     assert "error" not in retried and "failure_class" not in retried
     assert store.connect_error_classes == {}
+
+
+def test_discovery_timeout_leaves_a_newer_retry_of_a_failed_server_alone(monkeypatch) -> None:
+    from tests.waiting import wait_until
+
+    monkeypatch.delenv("MCP_TEST_UNSET_TOKEN", raising=False)
+    monkeypatch.setattr("tools.mcp.models._MCP_DISCOVERY_PASS_MAX_SEC", 3)
+    store = get_runtime_store()
+    with socket.create_server(("127.0.0.1", 0)) as silent, ThreadPoolExecutor(2) as pool:
+        slow = {"url": f"http://127.0.0.1:{silent.getsockname()[1]}/mcp"}
+        unset = {**slow, "headers": {"Authorization": "Bearer ${MCP_TEST_UNSET_TOKEN}"}}
+        first: Future[Any] = pool.submit(register_mcp_servers, {"retried": unset, "slow": slow})
+        wait_until(lambda: "retried" in store.connect_errors, timeout=2.0, what="the first pass recorded the failure")
+        monkeypatch.setattr("tools.mcp.models._MCP_DISCOVERY_PASS_MAX_SEC", 6)
+        retry_mcp_connections_now({"retried"})
+        second: Future[Any] = pool.submit(register_mcp_servers, {"retried": slow})
+        wait_until(lambda: "retried" not in store.connect_errors, timeout=2.0, what="the retry started")
+
+        with pytest.raises(TimeoutError):
+            first.result(timeout=10.0)
+        assert not second.done()
+        assert store.connecting == {"retried"}
+        assert set(store.connect_errors) == set(store.connect_failures) == {"slow"}
+        with pytest.raises(TimeoutError):
+            second.result(timeout=15.0)

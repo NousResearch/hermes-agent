@@ -14,7 +14,7 @@ import uuid
 from pm import paths, plugin_inputs
 from pm.package import InstallBusy, InstallError, Runner, StatePackage
 from pm.plugin_inputs import Candidates, Members, PluginInput, Selection
-from pm.runtime import is_runtime, runtime_command, runtime_environment
+from pm.runtime import is_runtime, runtime_command, runtime_environment, start_runtime
 from pm.worker_operations import OPERATIONS
 
 
@@ -107,6 +107,11 @@ def _raise_worker_error(error: dict):
     raise _WORKER_ERRORS.get(error["type"], RuntimeError)(error["message"])
 
 
+def _start_worker(command: list[str], environment: dict) -> subprocess.Popen:
+    return start_runtime(command, lambda argv: subprocess.Popen(
+        argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8", env=environment))
+
+
 class _SharedWorker:
     """The worker process that serves every request of a :func:`one_worker` block, one at a time."""
 
@@ -129,8 +134,7 @@ class _SharedWorker:
         if self._process is not None and (self._command != command or self._process.poll() is not None):
             self.close()
         if self._process is None:
-            self._process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                             text=True, encoding="utf-8", env=environment)
+            self._process = _start_worker(command, environment)
             self._command = command
         return self._process
 
@@ -288,12 +292,12 @@ def _request(operation, arguments, *, callbacks=None, pause_event=None, project_
                 session.close(terminate=True)  # mid-request: its protocol state is unknown
                 raise
         else:
-            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                  text=True, encoding="utf-8", env=environment) as process:
+            with _start_worker(command, environment) as process:
                 try:
                     response, callback_error = _exchange(process, message, callbacks=callbacks,
                                                          pause_event=pause_event)
-                    process.stdin.close()
+                    if process.stdin is not None:
+                        process.stdin.close()
                     if process.wait(timeout=5):
                         raise InstallError("pm", "worker exited unsuccessfully")
                 finally:

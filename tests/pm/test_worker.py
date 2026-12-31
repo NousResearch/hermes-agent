@@ -526,6 +526,63 @@ def test_worker_dead_before_the_request_write_reports_transport_failure(client, 
             client.ensure("node", explicit=True)
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("shared", [False, True], ids=["own-worker", "shared-worker"])
+def test_a_packaged_python_windows_refuses_to_start_runs_from_its_copy(client, tmp_path, monkeypatch, isolated_python,
+                                                                       shared):
+    """A Store build's PM Python is under WindowsApps, which only package processes may start. The
+    dependency check then answers from PM's copy of it instead of raising "Access is denied",
+    which the memory page showed as a provider that is not available (#178013)."""
+    from pm import registry, runtime, user_facing
+    from pm.lock import Facts, Lockfile
+    from pm.packages import Python
+    from pm.store import current_target, tree_digest
+
+    shipped, writable = tmp_path / "payload" / "tools", tmp_path / "home" / "tools"
+    package, target, sha = Python(), current_target(), "3" * 64
+    package.verify = lambda entry, target: ""
+    monkeypatch.setitem(registry._packages, "python", package)
+    lock = Lockfile(tmp_path / "lock.json")
+    lock.set_pin("python", "test", {target: {"url": "https://test.invalid", "sha256": sha}})
+    lock.save()
+    entry = shipped / package.store_entry("test", target)
+    packaged = package.binary(entry, target)
+    packaged.parent.mkdir(parents=True)
+    packaged.write_text(f'#!/bin/sh\nexec "{isolated_python}" "$@"\n')
+    packaged.chmod(0o755)
+    Facts(shipped / "facts.json").record("python", "test", entry.name, package.env(entry, target), shipped,
+                                         target=target, artifacts=[sha], digest=tree_digest(entry))
+    site = next((isolated_python.parent.parent / "lib").glob("python*/site-packages"))
+    _current_environment(tmp_path, monkeypatch, [])
+    monkeypatch.setattr(paths, "store_root", lambda: shipped)
+    monkeypatch.setattr(paths, "writable_store_root", lambda: writable)
+    monkeypatch.setattr(runtime, "_resident_runtime", lambda: (packaged, site))
+    monkeypatch.setattr(client, "is_runtime", lambda: False)
+    monkeypatch.setattr(user_facing, "applies", lambda: True)
+    monkeypatch.setattr(user_facing, "in_package", lambda: True)
+    monkeypatch.setattr("pm.install.lazy_installs_allowed", lambda: True)
+    real_popen, refused, started = subprocess.Popen, [], []
+
+    def windows_popen(argv, *args, **kwargs):
+        if Path(argv[0]).is_relative_to(tmp_path / "payload"):
+            refused.append(argv[0])
+            raise PermissionError(13, "Access is denied")
+        started.append(argv[0])
+        return real_popen(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", windows_popen)
+    if shared:
+        with client.one_worker():
+            assert client.venv_is_current(plugins=Members([])) is True
+    else:
+        assert client.venv_is_current(plugins=Members([])) is True
+    assert refused and Path(started[-1]).is_relative_to(writable)
+
+    # No copy to run (not a Store build): callers see PM's own runtime missing, not an OS error.
+    monkeypatch.setattr(user_facing, "in_package", lambda: False)
+    assert client.venv_is_current(plugins=Members([])) is False
+
+
 def test_foreign_checkout_sync_uses_its_own_pm_generation(client, tmp_path, monkeypatch, isolated_python):
     from pm import venv_is_current
     from pm.environments import selected_venv, runtime_facts_path

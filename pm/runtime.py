@@ -13,7 +13,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-from typing import Callable
+from typing import Any, Callable
 import uuid
 
 from pm.filesystem import long_root, native
@@ -331,7 +331,50 @@ def runtime_command(script: Path, args: tuple[str, ...] | list[str] = (), *,
     return [str(python), "-I", "-S", "-B", "-c", launcher, str(site), str(script), *args]
 
 
+def _outside_package(command: list[str]) -> list[str] | None:
+    """*command* on PM's verified copy of the packaged Python, or ``None`` when it does not run that one."""
+    from pm.registry import get_package
+    from pm.store import current_target
+    from pm.user_facing import applies, in_package, writable_copy
+
+    resident = _resident_runtime()
+    if resident is None or command[0] != str(resident[0]) or not (applies() and in_package()):
+        return None
+    try:
+        location = writable_copy("python")
+    except InstallError as exc:  # lazy installs are off, or the copy failed
+        raise InstallError("pm-runtime", exc.cause, exc.remedy) from exc
+    if location is None:
+        return None
+    facts, store = location
+    python = get_package("python").binary(store.entry(facts.get("python")["entry"]), current_target())
+    return [native(python), *command[1:]] if python is not None else None
+
+
+def start_runtime(command: list[str], start: Callable[[list[str]], Any]) -> Any:
+    """``start(command)``, moving a packaged interpreter Windows refuses to run to PM's copy of it.
+
+    A Store (MSIX) build ships PM's Python under ``WindowsApps``, where Windows starts files only
+    for a process with the package's identity. Hermes running from an environment outside the
+    package can lack it and gets "Access is denied" (#178013), as cmd.exe does for the packaged
+    Node (``pm.user_facing``). A runtime that cannot start is a missing ``pm-runtime`` to callers.
+    """
+    try:
+        try:
+            return start(command)
+        except PermissionError:
+            copied = _outside_package(command)
+            if copied is None:
+                raise
+            return start(copied)
+    except OSError as exc:
+        raise InstallError("pm-runtime", f"could not start: {exc}", "reinstall this application") from exc
+
+
 def run_cli(argv: list[str]) -> int:
-    result = subprocess.run(runtime_command(Path(__file__).with_name("launch.py"), argv),
-                            env=runtime_environment(), check=False)
+    environment = runtime_environment()
+    result = start_runtime(
+        runtime_command(Path(__file__).with_name("launch.py"), argv),
+        # health: allow HX006 -- the user's own foreground pm command; an install takes as long as it takes
+        lambda command: subprocess.run(command, env=environment, check=False))
     return result.returncode

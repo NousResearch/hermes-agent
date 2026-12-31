@@ -11,6 +11,11 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 
+class RoutineNotice(str):
+    """An outcome that asks nothing of anyone (a platform's plugin installed, settings unchanged): kept for a turn one
+    person sees (terminal, Desktop, a direct message), never posted where a whole group or channel reads it."""
+
+
 def defer_startup_notice(message: str, *, log: bool = True, home: Path | None = None) -> None:
     """Hand *message* to the active home's next turn someone sees (:func:`claim_kept_notices`), once.
     For boot-path work that runs before any agent exists. *log* False: the caller already logged it."""
@@ -50,7 +55,7 @@ def _queue_notice(home: Path, message: str) -> bool:
     produced it (a CLI resolving the provider, a gateway start) often runs no agent for that home itself.
     A line already kept is not kept again: every start with ``allow_lazy_installs`` off reports the same row."""
     import json
-    line = json.dumps(message)
+    line = json.dumps({"routine": message} if isinstance(message, RoutineNotice) else message)
     try:
         with _notices_locked(home) as path:
             if path.exists() and line in path.read_text(encoding="utf-8-sig").splitlines():
@@ -63,29 +68,38 @@ def _queue_notice(home: Path, message: str) -> bool:
         return False
 
 
-def _claim_notices(home: Path) -> list[str]:
+def _claim_notices(home: Path, *, shared: bool = False) -> list[str]:
     """Take every notice kept for *home*, exactly once across processes: read and removed under the notice
     lock, so of several agents starting at once only one gets (and delivers) them. A crash before the
-    removal leaves them for the next claimant rather than losing them."""
+    removal leaves them for the next claimant rather than losing them. *shared*: a group or channel reads this
+    turn, so :class:`RoutineNotice` lines stay kept."""
     import json
     if not _notice_file(home).exists():  # the common case: no lock taken
         return []
     try:
         with _notices_locked(home) as path:
             lines = path.read_text(encoding="utf-8-sig").splitlines()
-            path.unlink()
+            left = [line for line in lines if line.startswith('{"routine"')] if shared else []
+            if left == lines:
+                return []
+            if left:
+                path.write_text("".join(f"{line}\n" for line in left), encoding="utf-8")
+            else:
+                path.unlink()
     except OSError:  # another claimant took them first, or the lock timed out (they stay kept)
         return []
     messages = []
-    for line in dict.fromkeys(lines):
+    for line in dict.fromkeys(line for line in lines if line not in left):
         try:
-            messages.append(str(json.loads(line)))
+            message = json.loads(line)
+            messages.append(str(message["routine"] if isinstance(message, dict) and "routine" in message else message))
         except ValueError:  # a line from outside Hermes: skip it only
             continue
     return messages
 
 
-def claim_kept_notices() -> list[str]:
-    """Every notice kept for the active home in any process, for a turn someone sees (exactly once)."""
+def claim_kept_notices(*, shared: bool = False) -> list[str]:
+    """The notices kept for the active home in any process, for a turn someone sees (exactly once); *shared* leaves
+    the :class:`RoutineNotice` ones for a turn only one person sees."""
     from hermes_constants import get_hermes_home
-    return _claim_notices(Path(get_hermes_home()))
+    return _claim_notices(Path(get_hermes_home()), shared=shared)

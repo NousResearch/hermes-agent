@@ -61,11 +61,6 @@ def _client_direct_enabled() -> bool:
 MANAGED_GATEWAY_RELAY = "nous managed gateway (server-side)"
 
 
-def _is_managed_audio_gateway(base_url: Any) -> bool:
-    from tools.managed_tool_gateway import build_vendor_gateway_url
-    return str(base_url or "").rstrip("/").startswith(build_vendor_gateway_url("openai-audio").rstrip("/"))
-
-
 def _relay(reason: str) -> dict[str, Any]:
     """A relay verdict that tells the client WHY, without secrets."""
     return {"mode": "relay", "reason": reason}
@@ -166,7 +161,7 @@ def _resolve_stt_client_config() -> dict[str, Any]:
             api_key, base_url = tt._resolve_openai_audio_client_config()
         except ValueError as exc:
             return _relay(f"openai resolution failed: {exc}")
-        if _is_managed_audio_gateway(base_url):
+        if tc.is_managed_audio_gateway(base_url):
             return _relay(MANAGED_GATEWAY_RELAY)
         return direct(STT_WIRE_OPENAI, base_url, api_key,
                       tc.served_stt_model(provider, section.get("model") or tc.DEFAULT_STT_MODEL, base_url),

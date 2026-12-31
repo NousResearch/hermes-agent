@@ -41,7 +41,7 @@ WEEKDAY_PRESETS: dict[str, str] = {
     "weekdays": "1-5",
     "weekends": "0,6",
 }
-_DAY_TO_DOW = {
+DAY_TO_DOW = {
     "sunday": "0", "monday": "1", "tuesday": "2", "wednesday": "3",
     "thursday": "4", "friday": "5", "saturday": "6",
 }
@@ -376,7 +376,7 @@ CATALOG: list[AutomationBlueprint] = [
             BlueprintSlot(
                 name="recurrence", type="weekdays", label="Repeat on",
                 default="monday",
-                options=(*WEEKDAY_PRESETS, *_DAY_TO_DOW),
+                options=(*WEEKDAY_PRESETS, *DAY_TO_DOW),
             ),
             _DELIVER,
         ],
@@ -718,7 +718,7 @@ def _resolve_schedule(blueprint: AutomationBlueprint, values: dict[str, Any]) ->
         if "recurrence" in values:
             # A preset ("weekdays") or a single day name ("monday") for weekly runs.
             preset = str(values.get("recurrence", "everyday")).lower()
-            dow = WEEKDAY_PRESETS.get(preset) or _DAY_TO_DOW.get(preset)
+            dow = WEEKDAY_PRESETS.get(preset) or DAY_TO_DOW.get(preset)
             if dow is None:
                 raise BlueprintFillError(
                     f"unknown recurrence {preset!r} — one of {', '.join(WEEKDAY_PRESETS)} "
@@ -727,9 +727,9 @@ def _resolve_schedule(blueprint: AutomationBlueprint, values: dict[str, Any]) ->
             repl["dow"] = dow
         elif "day" in values:
             day = str(values.get("day", "")).lower()
-            if day not in _DAY_TO_DOW:
+            if day not in DAY_TO_DOW:
                 raise BlueprintFillError(f"unknown day {day!r}")
-            repl["dow"] = _DAY_TO_DOW[day]
+            repl["dow"] = DAY_TO_DOW[day]
         else:
             repl["dow"] = "*"
 

@@ -113,7 +113,7 @@ def build_blueprint_seed(blueprint) -> str:
     calls the ``cronjob`` tool with the cron expression built from ``schedule_template`` and the
     rendered prompt. Defaults are stated so the agent can offer them.
     """
-    from cron.blueprint_catalog import WEEKDAY_PRESETS
+    from cron.blueprint_catalog import DAY_TO_DOW, WEEKDAY_PRESETS
     lines: list[str] = [
         f"Set up the '{blueprint.title}' automation for me (automation blueprint "
         f"'{blueprint.key}'). {blueprint.description}",
@@ -140,7 +140,7 @@ def build_blueprint_seed(blueprint) -> str:
         "with action='create'. Build the schedule as a cron expression from "
         f"this template: `{blueprint.schedule_template}` "
         "(fill {minute}/{hour} from the chosen time, {dow} from the weekday "
-        f"choice using {dict(WEEKDAY_PRESETS)}, {{interval_min}} from any "
+        f"choice using {WEEKDAY_PRESETS | DAY_TO_DOW}, {{interval_min}} from any "
         "interval). Use this exact prompt for the job (substituting my "
         f"answers into any {{slot}} placeholders): \"{blueprint.prompt_template}\".{create_options} "
         "Confirm the schedule and what it will do before you create it."

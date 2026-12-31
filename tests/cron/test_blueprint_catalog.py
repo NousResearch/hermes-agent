@@ -84,8 +84,18 @@ class TestScheduleResolution:
         assert croniter.is_valid(spec["schedule"]), spec["schedule"]
 
     def test_single_day_recurrence_runs_weekly(self):
-        spec = fill_blueprint(get_blueprint("competitor-watch"), {"recurrence": "friday"})
-        assert spec["schedule"] == "0 9 * * 5"
+        blueprint = get_blueprint("competitor-watch")
+        assert fill_blueprint(blueprint, {})["schedule"] == "0 9 * * 1"  # the skill's Monday 09:00 recipe
+        assert fill_blueprint(blueprint, {"recurrence": "friday"})["schedule"] == "0 9 * * 5"
+
+    def test_conversational_setup_maps_every_offered_recurrence(self):
+        from hermes_cli.blueprint_cmd import build_blueprint_seed
+
+        blueprint = get_blueprint("competitor-watch")
+        seed = build_blueprint_seed(blueprint)
+        recurrence = next(s for s in blueprint.slots if s.name == "recurrence")
+        for option in recurrence.options:
+            assert f"'{option}': " in seed, option
 
 
 class TestValidation:

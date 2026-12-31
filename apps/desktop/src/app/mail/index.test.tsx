@@ -41,9 +41,13 @@ describe('MailView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Claim permanent address' }))
 
     await waitFor(() => {
-      expect(requestGatewayForAgent).toHaveBeenLastCalledWith(null, 'default', 'hermes_mail.control', {
-        action: { kind: 'claim', username: 'alex-agent' }
-      })
+      expect(requestGatewayForAgent).toHaveBeenLastCalledWith(
+        null,
+        'default',
+        'hermes_mail.control',
+        { action: { kind: 'claim', username: 'alex-agent' } },
+        40_000
+      )
     })
     expect(await screen.findByText('alex-agent@agentmail.to')).toBeTruthy()
   })
@@ -83,9 +87,57 @@ describe('MailView', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Approve & send' }))
 
     await waitFor(() => {
-      expect(requestGatewayForAgent).toHaveBeenLastCalledWith(null, 'default', 'hermes_mail.control', {
-        action: { draftId: 'd-1', inboxId: 'alex@agentmail.to', kind: 'approve' }
+      expect(requestGatewayForAgent).toHaveBeenLastCalledWith(
+        null,
+        'default',
+        'hermes_mail.control',
+        { action: { draftId: 'd-1', inboxId: 'alex@agentmail.to', kind: 'approve' } },
+        40_000
+      )
+    })
+  })
+
+  it('discards out-of-order folder replies so an older Sent reply cannot overwrite Inbox', async () => {
+    let resolveSent!: (value: unknown) => void
+    let resolveInbox!: (value: unknown) => void
+    const sentPromise = new Promise(resolve => {
+      resolveSent = resolve
+    })
+    const inboxPromise = new Promise(resolve => {
+      resolveInbox = resolve
+    })
+
+    requestGatewayForAgent
+      .mockResolvedValueOnce({
+        available: true,
+        view: {
+          defaultDomain: 'agentmail.to',
+          inboxes: [{ address: 'alex@agentmail.to', inboxId: 'alex@agentmail.to', outboundMode: 'draft_first' }]
+        }
       })
+      .mockResolvedValueOnce({ available: true, view: { threads: { items: [] } } })
+      .mockReturnValueOnce(sentPromise)
+      .mockReturnValueOnce(inboxPromise)
+
+    render(<MailView />)
+    await screen.findByText('alex@agentmail.to')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sent' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Inbox' }))
+
+    resolveInbox({
+      available: true,
+      view: { threads: { items: [{ senders: ['a@b.com'], subject: 'Newest Inbox Thread', threadId: 't-inbox' }] } }
+    })
+    expect(await screen.findByText('Newest Inbox Thread')).toBeTruthy()
+
+    resolveSent({
+      available: true,
+      view: { threads: { items: [{ senders: ['me@b.com'], subject: 'Stale Sent Thread', threadId: 't-sent' }] } }
+    })
+    await waitFor(() => {
+      expect(screen.queryByText('Stale Sent Thread')).toBeNull()
+      expect(screen.getByText('Newest Inbox Thread')).toBeTruthy()
     })
   })
 })

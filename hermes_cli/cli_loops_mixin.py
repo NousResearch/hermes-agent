@@ -360,7 +360,7 @@ class CLILoopsMixin:
         with self._busy_command(self._slow_command_status(cmd_original)):
             self._handle_skills_command(cmd_original)
 
-    def _cmd_mail(self, cmd_original: str):
+    def _handle_mail_command(self, cmd_original: str):
         from hermes_cli.mail_ui import run_mail_cli
 
         parts = cmd_original.split()

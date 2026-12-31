@@ -1020,6 +1020,33 @@ describe('sending a routine to the Inbox', () => {
     expect(api.updateCronJob).toHaveBeenCalledWith(brief.id, expect.objectContaining({ deliver: 'inbox' }), listedBy('default'))
   })
 
+  it('still says no channel is connected when the Inbox is the only place besides the agent’s chat', async () => {
+    const edit = await editSheet(brief)
+    await within(edit).findByRole('checkbox', { name: 'Inbox' })
+
+    expect(within(edit).getByText(copy.noChannels)).toBeTruthy()
+  })
+
+  it('keeps a saved Inbox route ticked through an unrelated edit when an older gateway does not list it', async () => {
+    api.getOwnerCronDeliveryTargets.mockResolvedValue([
+      { home_env_var: null, home_target_set: true, id: 'local', name: 'Local (save only)' },
+      { home_env_var: null, home_target_set: true, id: 'telegram', name: 'Telegram' }
+    ])
+    api.updateCronJob.mockResolvedValue(brief)
+    const edit = await editSheet({ ...brief, deliver: 'inbox,telegram' })
+    await within(edit).findByRole('checkbox', { name: 'Telegram' })
+    expect(within(edit).getByRole('checkbox', { name: 'Inbox' }).getAttribute('aria-checked')).toBe('true')
+
+    fireEvent.change(within(edit).getByLabelText(new RegExp(`^${copy.name}`)), { target: { value: 'Digest' } })
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: copy.saveRoutine })))
+
+    expect(api.updateCronJob).toHaveBeenCalledWith(
+      brief.id,
+      expect.objectContaining({ deliver: 'inbox,telegram', name: 'Digest' }),
+      listedBy('default')
+    )
+  })
+
   it('does not offer the Inbox to a script-only routine', async () => {
     const edit = await editSheet(sweep)
     // The sheet lists its targets once they load; the agent's own chat is always one of them.

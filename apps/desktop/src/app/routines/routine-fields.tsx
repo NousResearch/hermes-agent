@@ -211,6 +211,9 @@ export function DeliveryField({ onChange, profile, scope, scriptOnly = false, va
       .map(id => ({ home_env_var: null, home_target_set: true, id, name: id }))
   ]
 
+  // The Inbox is part of the app, so it does not count as a connected channel.
+  const hasChannel = options.some(target => target.id !== 'inbox' && agentChatTarget(target.id) === null)
+
   const label = (id: string, name: string) => {
     const chat = agentChatTarget(id)
 
@@ -241,7 +244,7 @@ export function DeliveryField({ onChange, profile, scope, scriptOnly = false, va
             </label>
           )
         })}
-        {!targets.isPending && !options.some(target => agentChatTarget(target.id) === null) && (
+        {!targets.isPending && !hasChannel && (
           <p className="routines-field-note">{copy.noChannels}</p>
         )}
         <p className="routines-field-note">{copy.nothingSelected}</p>

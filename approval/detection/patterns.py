@@ -29,6 +29,7 @@ from approval.detection.fetch_exec import (
 from approval.detection.grep_spans import _grep_safe_detection_variant, _quoted_grep_pattern_spans  # re-exported
 from approval.detection.hermes_store import _HERMES_HOME_BARE, _HERMES_STORE_FILE, _HERMES_STORE_PATH, _HERMES_STORE_ROOT
 from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home
+from approval.detection.numeric_permissions import numeric_permission_findings
 from approval.detection.output_options import OUTPUT_OPTION_TOOLS, output_operands
 from approval.detection.shell_tokens import _shell_tokens_with_spans
 from approval.detection.windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
@@ -127,12 +128,6 @@ _SENSITIVE_OUTPUT_DIR_RE = re.compile(
     r'(?:(?:~|\$home|\$\{home\})/\.ssh(?:/.*)?|(?:/private)?/etc(?:/.*)?'
     r'|(?:(?:~|\$home|\$\{home\})/\.hermes|\$hermes_home|\$\{hermes_home\})(?:/profiles/[^/]+)?/?)', re.DOTALL)
 _OUTPUT_OPTION_WRITE_DESCRIPTION = "overwrite sensitive file via a tool's output or extract-to option"
-# An octal chmod mode whose last ("other") digit carries the write bit (2/3/6/7): 0777, 1777, 757, 077.
-# Callers anchor it at a word start and end it with \b. The {2,3} floor keeps one- and two-digit words
-# (`chmod 2 files`, `echo chmod 7`) out; the cap keeps 7775 (other = 5) out.
-_WORLD_WRITABLE_OCTAL = r'0*[0-7]{2,3}[2367]'
-# chown owner uid 0 (root) as `0`, `00`, `0:...`, `0.0`; `0123` (uid 123) and `10` are not root.
-_ROOT_UID = r'0+\b'
 
 # ---- Hardline (unconditional) blocklist ---------------------------------------------------
 # Commands that NEVER run via the agent, regardless of --yolo, approvals.mode=off, or cron approve
@@ -649,11 +644,8 @@ DANGEROUS_PATTERNS = [
     # ── end of Windows tier
     (r'\bchmod\s+(-[^\s]*\s+)*(777|666|o\+[rwx]*w|a\+[rwx]*w)\b', "world/other-writable permissions"),
     (r'\bchmod\s+--recursive\b.*(777|666|o\+[rwx]*w|a\+[rwx]*w)', "recursive world/other-writable (long flag)"),
-    # A row of its own after both: answers saved for `chmod --recursive 0777` carry the long-flag key.
-    (r'\bchmod\s+(-[^\s]*\s+)*' + _WORLD_WRITABLE_OCTAL + r'\b', "world/other-writable permissions"),
-    (r'\bchown\s+(-[^\s]*)?R\s+(?:root|' + _ROOT_UID + r')', "recursive chown to root"),
-    # uid 0 only in the owner position: a `.*` before it would match `&& sleep 0.5` and add backtracking.
-    (r'\bchown\s+--recur[a-z]*\b(?:.*root|\s+(?:-[^\s]+\s+)*' + _ROOT_UID + r')', "recursive chown to root (long flag)"),
+    (r'\bchown\s+(-[^\s]*)?R\s+root', "recursive chown to root"),
+    (r'\bchown\s+--recur[a-z]*\b.*root', "recursive chown to root (long flag)"),
     # _CMDPOS-anchored like the hardline twins: quoted prose mentioning mkfs/dd must not require approval to echo.
     # See #93392.
     (_CMDPOS + r'mkfs\b', "format filesystem"),
@@ -988,12 +980,11 @@ for _canonical_key, _legacy_key in [
 
 # Regex edits change a pattern's regex-derived legacy key; keep each pre-change spelling resolvable so
 # approvals stored under it still match: (?-i:-D) scoping, the optional drive letter (#38964), and
-# `git reset --hard` accepting abbreviated `--h`/`--ha`/`--har`, and chown uid-0 spellings.
+# `git reset --hard` accepting abbreviated `--h`/`--ha`/`--har`.
 for _canonical_key, _old_key in [
     ("git branch force delete", r"git\s+branch\s+-D"),
     ("delete in root path", r"rm\s+(-[^\s]*\s+)*/"),
     ("git reset --hard (destroys uncommitted changes)", r"git\s+reset\s+--hard"),
-    ("recursive chown to root", r"chown\s+(-[^\s]*)?R\s+root"),
 ]:
     _PATTERN_KEY_ALIASES.setdefault(_canonical_key, set()).add(_old_key)
     _PATTERN_KEY_ALIASES.setdefault(_old_key, set()).add(_canonical_key)
@@ -1888,8 +1879,11 @@ def _execution_flag_findings_both_reads(command: str):
         yield from _execution_flag_findings(_normalize_command_for_detection(text))
 
 
-def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = None):
+def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = None, *,
+                                 numeric_permissions: list[str] | None = None):
     """Yield the description (= pattern key) of every dangerous match, in detection order; may repeat.
+    Numeric chmod/chown matches go into *numeric_permissions* instead: they count only when nothing
+    else does, which the caller knows after its own checks.
     *only* restricts the scan to those pattern rules and skips the parser-limit, execution-flag and
     gateway-splice checks, which no content rule is."""
     if _command_parser_limit_exceeded(command):
@@ -1906,6 +1900,7 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
         (pattern_re, description) for pattern_re, description in DANGEROUS_PATTERNS_COMPILED if description in only
     ]
     capped: list[str] = []
+    numeric_found = numeric_permissions if numeric_permissions is not None else []
     for command_variant in _command_detection_variants(command, capped=capped):
         command_lower = _lower_preserving_flags(command_variant)
         masked_lower: str | None = None
@@ -1929,6 +1924,7 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
                 yield description
         if only is None:
             yield from _output_option_write_findings(command_variant)
+            numeric_found += numeric_permission_findings(command_lower)
     if capped and only is None:
         yield _PARSER_LIMIT_DESCRIPTION
     if only is not None:
@@ -1946,15 +1942,19 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
 
 def detect_dangerous_command(command: str) -> tuple:
     """Check dangerous patterns -> (is_dangerous, pattern_key, description) for the first match."""
+    numeric_permissions: list[str] = []
     try:
         with _parser_budget.parser_budget(command):
-            description = next(_iter_dangerous_descriptions(command), None)
+            description = next(_iter_dangerous_descriptions(command, numeric_permissions=numeric_permissions), None)
     except _parser_budget.ParserBudgetExceeded:
         description = _SCAN_INCOMPLETE_DESCRIPTION
     except RecursionError:
         description = _PARSER_LIMIT_DESCRIPTION
     if description is None and hardline_scan_incomplete(command):
         description = _SCAN_INCOMPLETE_DESCRIPTION
+    # Last: only the first match counts at the gate, and these must not answer for any other check.
+    if description is None and numeric_permissions:
+        description = numeric_permissions[0]
     if description is None:
         return (False, None, None)
     return (True, description, description)

@@ -4,6 +4,7 @@ A fire owns its chat: only its frozen ``{cron_job, extra_prompt, request_id}`` r
 answering the brief is not that fire, so their turn runs in a new ordinary chat seeded with the
 transcript they were reading. The job's own retry and any producer's wake still get the refusal.
 """
+import asyncio
 import json
 from types import SimpleNamespace
 
@@ -55,6 +56,7 @@ def job_chat(owner, monkeypatch, tmp_path):
     adapter.register_source(source)
     owner.runner.adapters = {Platform.LOCAL: adapter}
     owner.runner._adapter_for_source = lambda _source: owner.runner.adapters[_source.platform]
+    owner.runner._cached_agent_for = lambda _route: None  # a job chat's refused reply runs no agent (a Stop finds none)
     owner.sessions[_JOB_CHAT] = LiveSession(source, owner.runner.session_store._generate_session_key(source))
     adapter.policies[_JOB_CHAT] = SimpleNamespace(
         source='cron', platform='cron', request_json=json.dumps(
@@ -216,6 +218,39 @@ async def test_a_client_that_cannot_follow_the_reply_keeps_the_card(job_chat, id
 
     assert forked is None and complete['error_surface'] == _CARD
     assert set(job_chat.owner.sessions) == before
+
+
+@pytest.mark.asyncio
+async def test_a_stop_while_the_brief_is_copied_runs_nothing(job_chat, monkeypatch):
+    """Stop pressed while the new chat is still being seeded: the reply is admitted nowhere, and the
+    job chat's turn ends stopped rather than pointing at a chat where the message runs anyway."""
+    import threading
+
+    import gateway.session_cron_fork as cron_fork
+    from gateway.session_cron_fork import note_reply_client
+
+    copying, release, seed = threading.Event(), threading.Event(), cron_fork.seed_transcript
+
+    def held_seed(*args):
+        copying.set()
+        release.wait(30)
+        seed(*args)
+
+    monkeypatch.setattr(cron_fork, 'seed_transcript', held_seed)
+    owner, ref = job_chat.owner, SessionRef(job_chat.owner.profile_id, _JOB_CHAT)
+    connection, before = _desktop(owner), set(owner.sessions)
+    submission = Submission('typed:stop', ref, {'text': 'approve', **_DESKTOP_TURN}, 'queue')
+    note_reply_client(connection, ref, submission.request_id)
+    await owner.submit(connection.actor, submission)
+    settling = asyncio.ensure_future(_settle(job_chat))
+    assert await asyncio.to_thread(copying.wait, 30)
+    await owner.interrupt(connection.actor, ref, owner._handle(ref).execution_generation)
+    release.set()
+    complete, forked = await asyncio.wait_for(settling, 30)
+
+    assert forked is None and complete['status'] == 'interrupted'
+    (new_chat,) = set(owner.sessions) - before  # holds the copy only
+    assert _admitted(job_chat, new_chat) == []
 
 
 @pytest.mark.asyncio

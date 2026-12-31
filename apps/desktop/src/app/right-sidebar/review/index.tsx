@@ -284,7 +284,6 @@ export function ReviewPane() {
   const hasFiles = files.length > 0
   const showGitChrome = loading || isRepo
   const showHeader = showGitChrome || fallbackMode
-  const showTurnDiffBadge = fallbackMode || diffFromTurn
   const showTreeSkeleton = useDelayedTrue(loading && !hasFiles)
   const showDiffSkeleton = useDelayedTrue(diffLoading)
 
@@ -328,7 +327,7 @@ export function ReviewPane() {
           diffSize={diffSize}
           selectedFile={selectedFile}
           showDiffSkeleton={showDiffSkeleton}
-          showTurnDiffBadge={showTurnDiffBadge}
+          showTurnDiffBadge={diffFromTurn}
         />
       )}
 

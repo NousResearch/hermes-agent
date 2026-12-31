@@ -200,6 +200,10 @@ function reviewDiffProblem(error: unknown): ReviewDiffProblem {
   return !refusal ? 'failed' : /\boutside\b/i.test(refusal[1]) ? 'outside' : 'refused'
 }
 
+// Files a gateway refused, until it shows them again: no later view may show the change recorded in one.
+const refusedFiles = new Map<string, ReviewDiffProblem>()
+const refusalKey = (root: null | string, path: string) => `${currentGatewayKey()}\0${root ? `${root}/` : ''}${path}`
+
 // Ship state: gh availability + this branch's PR, and a busy flag for the
 // commit/push/PR action bar (disables buttons + shows progress).
 export const $reviewShipInfo = atom<HermesReviewShipInfo>({ ghReady: false, pr: null })
@@ -424,11 +428,13 @@ function selectTurnDiffEntry(
   repoRoot: null | string
 ): void {
   const matched = matchTurnFile(turnFiles, file.path, repoRoot)
+  const refusal = refusedFiles.get(refusalKey(repoRoot, file.path)) ?? null
 
   reviewSelectionSeq += 1
   $reviewSelectedPath.set(file.path)
-  $reviewDiff.set(matched?.diff ?? '')
-  $reviewDiffFromTurn.set(true)
+  $reviewDiffProblem.set(refusal)
+  $reviewDiff.set((!refusal && matched?.diff) || '')
+  $reviewDiffFromTurn.set(!refusal)
   $reviewDiffLoading.set(false)
 }
 
@@ -469,7 +475,7 @@ function reconcileSelection(files: readonly HermesReviewFile[], selectionSeq: nu
 
   if (selected && !selectedFile) {
     clearReviewSelection()
-  } else if (selectedFile && $reviewDiff.get() === null) {
+  } else if (selectedFile && ($reviewDiff.get() === null || $reviewDiffProblem.get() === 'failed')) {
     void selectReviewFile(selectedFile)
   }
 }
@@ -715,11 +721,13 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
     $reviewDiffFromTurn.set(Boolean(match?.diff))
   }
 
+  const refusal = refusalKey(ctx.cwd, file.path)
   $reviewDiffLoading.set(true)
 
   try {
     const { scope, baseRef } = reviewReadParams()
     const diff = await ctx.review.diff(ctx.cwd, file.path, scope, baseRef, file.staged)
+    refusedFiles.delete(refusal)
 
     if (!ownsSelection()) {
       return
@@ -732,8 +740,14 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
       showTurnDiff()
     }
   } catch (error) {
+    const read = reviewDiffProblem(error)
+
+    if (read !== 'failed') {
+      refusedFiles.set(refusal, read)
+    }
+
     if (ownsSelection()) {
-      const problem = reviewDiffProblem(error)
+      const problem = refusedFiles.get(refusal) ?? read
       $reviewDiffProblem.set(problem)
 
       // A refused file stays hidden, the change this chat recorded in it included.

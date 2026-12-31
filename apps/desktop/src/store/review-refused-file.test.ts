@@ -7,10 +7,14 @@ import {
   $reviewDiff,
   $reviewDiffFromTurn,
   $reviewDiffProblem,
+  $reviewFallbackMode,
+  $reviewFiles,
   $reviewScope,
   $reviewSelectedPath,
   openReviewForPath,
-  selectReviewFile
+  refreshReview,
+  selectReviewFile,
+  selectReviewScope
 } from './review'
 import { $connection, $currentCwd } from './session'
 
@@ -55,9 +59,9 @@ it.each([
   ['403: {"detail":"Access to sensitive files is not allowed"}', 'refused']
 ])('shows only the reason for a file the gateway refuses: %s', async (message, problem) => {
   stubReview(vi.fn(async () => Promise.reject(new Error(message))), [file('a.ts')])
-  $currentCwd.set('/repo')
+  $currentCwd.set('/repo-refused')
 
-  await openReviewForPath('/repo/a.ts', null, 'main', { baseCwd: '/repo', turnFiles: [turnFile('/repo/a.ts')] })
+  await openReviewForPath('/repo-refused/a.ts', null, 'main', { baseCwd: '/repo-refused', turnFiles: [turnFile('/repo-refused/a.ts')] })
   expect($reviewDiffProblem.get()).toBe(problem)
   expect($reviewDiff.get()).toBe('')
   expect($reviewDiffFromTurn.get()).toBe(false)
@@ -89,4 +93,53 @@ it('still shows the recorded change, or no diff, for a read that succeeds empty'
 
   await selectReviewFile(file('older.ts'))
   expect([$reviewDiff.get(), $reviewDiffFromTurn.get()]).toEqual(['', false])
+})
+
+it('keeps a refused file hidden when the chat change stands in for Git, until the gateway shows it', async () => {
+  const diff = vi.fn(async (): Promise<string> => {
+    throw new Error('403: {"detail":"Path is outside the managed read boundary"}')
+  })
+
+  const files = [file('a.ts')]
+  stubReview(diff, files)
+  $currentCwd.set('/repo-locked')
+
+  const turnFiles = [turnFile('/repo-locked/a.ts'), turnFile('/repo-locked/b.ts')]
+  await openReviewForPath('/repo-locked/a.ts', null, 'main', { baseCwd: '/repo-locked', turnFiles })
+
+  diff.mockRejectedValueOnce(new Error('Request timed out'))
+  await selectReviewFile(file('a.ts'))
+  expect([$reviewDiffProblem.get(), $reviewDiff.get()]).toEqual(['outside', ''])
+
+  // Committed since: Git lists nothing, so Last turn shows what the chat recorded.
+  files.length = 0
+  selectReviewScope('lastTurn')
+  await vi.waitFor(() => expect($reviewFallbackMode.get()).toBe(true))
+  await selectReviewFile(file('a.ts'))
+  expect([$reviewDiffProblem.get(), $reviewDiff.get(), $reviewDiffFromTurn.get()]).toEqual(['outside', '', false])
+
+  await selectReviewFile(file('b.ts'))
+  expect([$reviewDiffProblem.get(), $reviewDiffFromTurn.get()]).toEqual([null, true])
+  expect($reviewDiff.get()).toContain('+new')
+
+  files.push(file('a.ts'))
+  diff.mockResolvedValue('live')
+  selectReviewScope('uncommitted')
+  await vi.waitFor(() => expect($reviewFiles.get()).toHaveLength(1))
+  await selectReviewFile(file('a.ts'))
+  expect([$reviewDiffProblem.get(), $reviewDiff.get()]).toEqual([null, 'live'])
+})
+
+it('reads the file again on Refresh after a failed read', async () => {
+  const diff = vi.fn(async () => 'live')
+  diff.mockRejectedValueOnce(new Error('fetch failed'))
+  stubReview(diff, [file('a.ts')])
+  $currentCwd.set('/repo-back')
+
+  await openReviewForPath('/repo-back/a.ts', null, 'main', { baseCwd: '/repo-back' })
+  expect($reviewDiffProblem.get()).toBe('failed')
+
+  await refreshReview()
+  await vi.waitFor(() => expect($reviewDiff.get()).toBe('live'))
+  expect($reviewDiffProblem.get()).toBeNull()
 })

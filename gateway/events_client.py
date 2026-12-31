@@ -131,8 +131,8 @@ class EventsLink:
             through = _seq(frame["to"])
             new = await asyncio.to_thread(self._inbox.save, self._agent_id, incarnation, through,
                                           _entries(frame, "items"), _entries(frame, "expired"), self._own_profile())
+            self._on_saved(new)  # before the line can drop: what is saved does not come again
             await socket.send(json.dumps({"type": "event.ack", "to": through}))
-            self._on_saved(new)
 
 
 def _seq(value: Any) -> int:
@@ -227,8 +227,7 @@ class _Links:
                     wait = _AFTER_ERROR_SECONDS
                 await asyncio.sleep(wait)
         finally:
-            for agent_id in self._agents:
-                await self._close(agent_id)
+            await asyncio.gather(*map(self._close, self._agents), return_exceptions=True)
 
     async def keep(self) -> None:
         # Read before the question: a trigger that is written meanwhile then asks once more.
@@ -335,18 +334,18 @@ class _Links:
         if end.kind == "revoked":
             await self._revoked(agent_id, end.token)
         else:
-            agent.has_triggers, agent.asked = False, frozenset({end.token})
+            agent.has_triggers, agent.asked = False, agent.saved | {end.token}
 
     async def _open(self, agent_id: str) -> None:
         from gateway.status import acquire_scoped_lock
 
-        inbox = await asyncio.to_thread(event_inbox, inbox_path())
+        url, inbox = connect_url(), await asyncio.to_thread(event_inbox, inbox_path())
         # Another gateway of this machine may serve the same agent, and two connections replace each other for ever.
         held, _owner = await asyncio.to_thread(acquire_scoped_lock, _LOCK_SCOPE, agent_id)
         if held:
             agent = self._agents[agent_id]
             # The gateway's own profile comes first. Read at each delivery, because that profile can sign out.
-            link = EventsLink(agent_id, connect_url(), inbox, lambda: self.token_of(agent_id),
+            link = EventsLink(agent_id, url, inbox, lambda: self.token_of(agent_id),
                               lambda: next(iter(agent.homes)), self._on_saved)
             agent.link = asyncio.create_task(link.run(), name="events-link")
 

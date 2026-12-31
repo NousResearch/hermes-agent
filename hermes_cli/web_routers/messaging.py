@@ -170,15 +170,19 @@ def _platform_enablement(
     if scoped:
         # ``source_keys``: names the profile's enabled secret sources resolved (1Password, Bitwarden, a plugin).
         configured = bool(required) and all(env_on_disk.get(key) or key in source_keys for key in required)
-        if platform_id == "whatsapp":
-            # Baileys has no required env credentials: pairing lives in this
-            # profile's session. An empty required_env tuple must not turn a
-            # live named-profile WhatsApp account into "not_configured".
-            configured = (_whatsapp_session_path() / "creds.json").is_file()
         try:
             config = (read_config or load_config)()
             plat_cfg = (config.get("platforms") or {}).get(platform_id)
             plat_cfg = plat_cfg if isinstance(plat_cfg, dict) else {}
+            if platform_id == "whatsapp":
+                # Baileys has no required env credentials: pairing lives in this
+                # profile's session. An empty required_env tuple must not turn a
+                # live named-profile WhatsApp account into "not_configured". The
+                # creds read follows the ADAPTER-resolved dir (extra.session_path
+                # moves it), the same one the identity route reads; resolved from
+                # the shared config read above, so no extra config read is added.
+                from plugins.platforms.whatsapp.adapter import _session_dir
+                configured = (_session_dir(plat_cfg.get("extra")) / "creds.json").is_file()
             hc = plat_cfg.get("home_channel")
             status = None if required else builtin_platform_status(platform_id, config)
             if status is not None:
@@ -412,6 +416,9 @@ def _whatsapp_linked_account_from_session(session_path: Path) -> tuple[str | Non
     try:
         payload = json.loads((session_path / "creds.json").read_text(encoding="utf-8-sig"))
     except Exception:
+        return None, None, None
+    if not isinstance(payload, dict):
+        # Fail closed: valid JSON that is not an object (null, a list, a string, a number) proves no account.
         return None, None, None
     candidates = (payload.get("me"), payload.get("account"), payload)
     account_id = next((v for v in (_first_str(c, ("id", "jid", "lid")) for c in candidates) if v), None)
@@ -1035,29 +1042,148 @@ async def get_messaging_platforms(profile: Optional[str] = None):
     return await asyncio.to_thread(_run)
 
 
+def _whatsapp_extra_config() -> dict[str, Any]:
+    """``platforms.whatsapp.extra`` of the config in scope (call inside ``_profile_scope``), else {}."""
+    extra = ((load_config().get("platforms") or {}).get("whatsapp") or {}).get("extra")
+    return extra if isinstance(extra, dict) else {}
+
+
+def _whatsapp_served_session_dir() -> Path:
+    """The session dir the WhatsApp ADAPTER resolves for the profile in scope (call inside ``_profile_scope``).
+
+    ``platforms.whatsapp.extra.session_path`` moves the session away from the onboarding default,
+    so credential reads and every bridge-identity comparison must follow this dir — not the
+    onboarding helper's, which would read (and compare against) another profile's session.
+    """
+    from plugins.platforms.whatsapp.adapter import _session_dir
+
+    return _session_dir(_whatsapp_extra_config())
+
+
+def _whatsapp_bridge_endpoint(session_path: Path) -> tuple[int, str]:
+    """``(port, token)`` of the bridge that serves ``session_path`` (call inside ``_profile_scope``).
+
+    The token is read READ-ONLY from the session's ``.bridge-token`` — never minted: only the
+    adapter that spawned the bridge writes it, and a bridge spawned without a token serves
+    nothing. The port comes from line 3 of the session's ``bridge.pid``, the ``--port`` the
+    adapter serving THIS session wrote at spawn, so the probe is bound to the very listener
+    that serves these credentials; without a pidfile it falls back to the read-only standalone
+    resolution (explicit ``extra.bridge_port``, else the profile's ``bridge_port`` record, else
+    3000). ValueError/OSError propagate: an unresolvable endpoint is the caller's fail-closed
+    ``bridge_endpoint_unresolved``, never a guessed probe target.
+    """
+    from plugins.platforms.whatsapp.adapter import _read_bridge_pidfile, _read_bridge_token
+
+    token = _read_bridge_token(session_path)
+    port = _read_bridge_pidfile(session_path)[2]
+    if port is None:
+        from plugins.platforms.whatsapp.bridge_ownership import standalone_bridge_port
+
+        port = standalone_bridge_port(get_hermes_home(), _whatsapp_extra_config().get("bridge_port"))
+    return port, token
+
+
+async def _live_whatsapp_bridge(port: int, token: str, session_path: Path) -> tuple[bool, str]:
+    """``(connected, reason)``: is the bridge on 127.0.0.1:*port* LIVE and serving *session_path*?
+
+    Probes the bridge's own authenticated ``/health`` (HMAC challenge first, so the bearer is
+    never handed to an impostor) and only passes on ``status == "connected"`` for this session
+    dir. Adapter state alone proves nothing: ``_wait_for_bridge`` proceeds after a 30s timeout
+    and the adapter is marked connected anyway. Unreachable/unauthenticated/foreign/disconnected
+    (and any probe error) all fail closed with the matching reason; "" means connected.
+    """
+    if not token:
+        return False, "bridge_token_missing"
+    try:
+        import aiohttp
+        from plugins.platforms.whatsapp.adapter import _authenticated_bridge_health
+
+        # 127.0.0.1 exactly as the bridge binds it: localhost may resolve to ::1 and reach a different listener.
+        async with aiohttp.ClientSession() as session:
+            ok, health = await _authenticated_bridge_health(
+                session, f"http://127.0.0.1:{port}", token, aiohttp.ClientTimeout(total=2),
+            )
+    except Exception:  # health: allow BLE001 -- fail-closed probe boundary: any failure means "no live verdict", logged with traceback
+        # Fail closed at the trust boundary: anything raised under the probe (refused port,
+        # timeout, missing aiohttp) carries no identity evidence, so it is never "connected".
+        _log.debug("WhatsApp bridge probe on 127.0.0.1:%s failed", port, exc_info=True)
+        return False, "bridge_unreachable"
+    if not ok:
+        return False, "bridge_unauthenticated"
+    if not isinstance(health, dict):
+        return False, "bridge_no_health"
+    reported = health.get("session")
+    if reported and str(reported) != str(session_path):
+        return False, "bridge_foreign_session"
+    if health.get("status") != "connected":
+        return False, "bridge_disconnected"
+    return True, ""
+
+
 @router.get("/api/messaging/whatsapp/identity")
 async def get_whatsapp_identity(profile: Optional[str] = None):
-    """Return the live self-chat account identity, or a fail-closed result."""
+    """Return the live self-chat account identity, or a fail-closed result.
+
+    Identity is returned only when the bridge serving the ADAPTER-resolved session dir answers
+    an authenticated ``/health`` with ``status == "connected"`` for that same session dir.
+    Adapter state alone is insufficient: ``_wait_for_bridge`` proceeds after a 30s timeout and
+    the adapter is marked connected anyway, so the final verdict is always the bridge's own.
+    ``reason`` names the failed rung when ``connected`` is false (None when it is true).
+    """
     def _run() -> dict[str, Any]:
         with _profile_scope(profile) as scoped_dir:
-            session_path = _whatsapp_session_path()
+            session_path = _whatsapp_served_session_dir()
             payload = _platform_payloads(scoped_dir, [_require_platform("whatsapp")])[0]
             mode = str(payload.get("whatsapp_setup", {}).get("mode") or "").strip()
             account_id, account_name, account_phone = _whatsapp_linked_account_from_session(session_path)
-            connected = (
-                payload.get("gateway_running") is True
-                and payload.get("state") == "connected"
-                and mode == "self-chat"
-                and bool(account_phone)
-            )
-            if not connected:
-                account_id = account_name = account_phone = None
+            port, token, endpoint_error = 0, "", False
+            try:
+                port, token = _whatsapp_bridge_endpoint(session_path)
+            except Exception:  # health: allow BLE001 -- fail-closed boundary: an unresolvable endpoint closes the route, logged with traceback
+                # Fail closed: without a provable (port, token) pair there is no safe probe target.
+                _log.debug("WhatsApp bridge endpoint for %s unresolved", session_path, exc_info=True)
+                endpoint_error = True
             return {
-                "connected": connected,
+                "session_path": session_path,
+                "payload": payload,
+                "mode": mode,
                 "account_id": account_id,
                 "account_name": account_name,
                 "account_phone": account_phone,
+                "port": port,
+                "token": token,
+                "endpoint_error": endpoint_error,
             }
+
+    probe = await asyncio.to_thread(_run)
+    session_path: Path = probe["session_path"]
+    payload: dict[str, Any] = probe["payload"]
+    adapter_ready = (
+        payload.get("gateway_running") is True
+        and payload.get("state") == "connected"
+        and probe["mode"] == "self-chat"
+        and bool(probe["account_phone"])
+    )
+    if probe["endpoint_error"]:
+        live, reason = False, "bridge_endpoint_unresolved"
+    elif not adapter_ready:
+        # Cheap rung first: a not-ready adapter is never probed, so a stopped gateway cannot
+        # turn a foreign listener on the port into identity evidence.
+        live, reason = False, "adapter_not_connected"
+    else:
+        live, reason = await _live_whatsapp_bridge(probe["port"], probe["token"], session_path)
+    connected = live  # already implies adapter_ready: the bridge verdict only runs on a ready adapter
+    if connected:
+        account_id, account_name, account_phone = probe["account_id"], probe["account_name"], probe["account_phone"]
+    else:
+        account_id = account_name = account_phone = None
+    return {
+        "connected": connected,
+        "account_id": account_id,
+        "account_name": account_name,
+        "account_phone": account_phone,
+        "reason": None if connected else reason,
+    }
 
 
 @router.get("/api/messaging/platforms/signature")

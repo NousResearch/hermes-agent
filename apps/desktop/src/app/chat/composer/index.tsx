@@ -1636,6 +1636,7 @@ export const ChatBar = memo(function ChatBar({
         contentEditable={!inputDisabled}
         data-placeholder={placeholder}
         {...promptSuggestion.editorProps}
+        data-queue-edit={Boolean(queueEdit)}
         data-slot={RICH_INPUT_SLOT}
         dir={textDirection}
         onBeforeInput={handleEditorBeforeInput}

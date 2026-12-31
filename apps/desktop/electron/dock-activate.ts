@@ -7,10 +7,7 @@ const HUD_ANSWER_MS = 500
 
 type AskedHud = Pick<BrowserWindow, 'isDestroyed' | 'webContents'>
 
-/**
- * Ask the HUD whether it can close without losing anything. Only its own page
- * knows: attached files, a recording or a call live in that page's memory.
- */
+/** Ask the HUD whether it holds nothing at all. Only its own page knows. */
 export function askHudToYield(win: AskedHud, ipc: Pick<IpcMain, 'on' | 'removeListener'>): Promise<boolean> {
   const { webContents } = win
 
@@ -34,7 +31,7 @@ export function askHudToYield(win: AskedHud, ipc: Pick<IpcMain, 'on' | 'removeLi
 }
 
 interface DockActivateDeps {
-  /** Closes the HUD the normal way; its teardown brings the main window back once the draft is saved. */
+  /** Closes the HUD the normal way; its teardown brings the main window back. */
   closeHud: () => void
   createWindow: () => unknown
   getHudWindow: () => AskedHud | null
@@ -44,13 +41,21 @@ interface DockActivateDeps {
 
 /**
  * macOS `activate`: the user clicked Hermes in the Dock, or opened it again.
- * The HUD stands in for the main window, so it makes way (#170329), unless it
- * holds something that cannot move to the main window.
+ * An empty HUD makes way for the main window it hid (#170329). A HUD that holds
+ * anything stays. So does one whose main window is already on screen: there is
+ * nothing to bring back, and the hand-over would reload that window's own draft.
  */
 export async function handleDockActivate(deps: DockActivateDeps): Promise<void> {
   const hud = deps.getHudWindow()
-  const yields = hud && !hud.isDestroyed() ? await askHudToYield(hud, deps.ipc) : false
-  const main = deps.getMainWindow()
+
+  const alive = () => {
+    const main = deps.getMainWindow()
+
+    return main && !main.isDestroyed() ? main : null
+  }
+
+  const yields = hud && !hud.isDestroyed() && !alive()?.isVisible() ? await askHudToYield(hud, deps.ipc) : false
+  const main = alive()
 
   if (yields) {
     deps.closeHud()
@@ -58,7 +63,7 @@ export async function handleDockActivate(deps: DockActivateDeps): Promise<void> 
 
   // Guard on the main window itself, not the window count: a Dock click brings
   // it back also when only secondary session windows remain open.
-  if (!main || main.isDestroyed()) {
+  if (!main) {
     deps.createWindow()
   } else if (!yields) {
     // #130810: explicit, so restore with activation, never showInactive.

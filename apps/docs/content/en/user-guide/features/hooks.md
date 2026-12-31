@@ -2276,6 +2276,14 @@ hooks:
 
 A per-entry `fail_closed` (either spelling) overrides the default; a value that is present but not a boolean is a typo, not an opt-out — the entry warns and falls back to the policy. `fail_closed_default: true` never turns a non-blocking event into a blocker: entries on other events inherit the value, still warn that it is ignored there, and fail open exactly as a per-entry `fail_closed: true` on that event would.
 
+### Background helpers
+
+A hook finishes when **its own process** exits. A helper it leaves running in the background (`some-daemon &`) keeps running, even when it still holds the hook's stdout/stderr; the hook's verdict is read from what it printed before exiting, and only the timeout and Ctrl+C paths kill the hook's whole process tree. Redirect a helper's output (`> /dev/null 2>&1`) when you don't want its later writes to land in the hook's pipes, and to keep the event from waiting up to 2 seconds for them.
+
+### Hooks that print a lot
+
+A hook may print as much as it likes: it runs to its own end or its timeout. Hermes keeps the first **16 MiB** of stdout and of stderr and drops the rest, so a runaway hook cannot fill memory. If a `pre_tool_call` or `pre_llm_call` hook's JSON answer itself is larger than that, Hermes cannot read it and blocks, because the answer may have been a veto. An `async_rewake` hook keeps only its newest output.
+
 ### Async rewake: wake an idle session [#async-rewake]
 
 A hook with `async_rewake: true` runs in the background instead: the event that fired it goes on at once, the hook may wait for minutes or hours, and when it **exits 2** Hermes starts a new turn in the session that fired it, even when that session is idle. This is Hermes' counterpart of Claude Code's `asyncRewake`.

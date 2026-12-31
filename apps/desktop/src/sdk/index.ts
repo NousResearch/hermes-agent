@@ -111,7 +111,7 @@ import { logBotWake } from './bot-wake-log'
 import { pluginDecisions, profiles, skills, toolsets } from './bridge'
 import { composerHost } from './composer'
 import { i18nHost } from './i18n'
-import { openPluginWorkspace } from './open-workspace'
+import { openPluginWorkspace, setWorkspaceTitle } from './open-workspace'
 import { planPluginOpenSession } from './plugin-open-session-plan'
 import { profileBackendHost } from './profile-backend'
 import { dropLeftoverProfilePrefs, warmProfile } from './profile-local'
@@ -1140,6 +1140,11 @@ export const host = {
    *  (`typeof host.openWorkspace === 'function'`) and keep an in-panel
    *  fallback. */
   openWorkspace: (id: string, options: PluginWorkspaceOptions): (() => void) => openPluginWorkspace(id, options),
+
+  /** Rename the open workspace in pane `paneId` (`plugin-workspace:<id>`) without fronting it: its tab,
+   *  and the browser tab while it is in front. Feature-detect on older desktops
+   *  (`typeof host.setWorkspaceTitle === 'function'`). */
+  setWorkspaceTitle,
 
   /** Say which agent New chat starts while the workspace in pane `paneId`
    *  (`plugin-workspace:<id>`) is the conversation in front: the button, the

@@ -12,6 +12,7 @@ import { confirm } from '@/store/confirm'
 import { $activeConnectionId } from '@/store/connections'
 import { $draftTabFolders, draftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
 import { frontPane } from '@/store/fronted-chat'
+import { $gateway } from '@/store/gateway'
 import { $newChatShown } from '@/store/launch-restore'
 import {
   $activeGatewayProfile,
@@ -231,21 +232,22 @@ export function collectCurrentProvisionalChats(untitledLabel: string): SessionIn
  *  reads: the explicit agent route, the profile pick, the source captured with
  *  that pick (`$newChatConnectionId`), and the ambient gateway/profile. */
 export function useDraftOwner(): DraftOwner {
-  const route = useStore($newChatRoute)
-  const newChatProfile = useStore($newChatProfile)
-  const newChatConnection = useStore($newChatConnectionId)
-  const activeProfile = useStore($activeGatewayProfile)
-  const activeConnection = useStore($activeConnectionId)
+  // Selected, not memoized on the subscribed values: the resolver takes no arguments, so a compiled
+  // memo kept the last machine when a new chat moved to the same agent name on another one.
+  const key = useStoresSelector(
+    [$newChatRoute, $newChatProfile, $newChatConnectionId, $activeGatewayProfile, $activeConnectionId, $gateway],
+    () => {
+      const owner = ownerFromRoute(resolveNewChatOwnerRoute(), $newChatProfile.get() || $activeGatewayProfile.get())
+
+      return JSON.stringify([owner.connectionId, owner.profile])
+    }
+  )
 
   return useMemo(() => {
-    // These subscribed values all feed `resolveNewChatOwnerRoute()`; naming
-    // them here keys the memo on an intent the resolver reads without params.
-    void route
-    void newChatConnection
-    void activeConnection
+    const [connectionId, profile] = JSON.parse(key) as [null | string, string]
 
-    return ownerFromRoute(resolveNewChatOwnerRoute(), newChatProfile || activeProfile)
-  }, [activeConnection, activeProfile, newChatConnection, newChatProfile, route])
+    return { connectionId, profile }
+  }, [key])
 }
 
 /** The main draft's folder, computed FROM the subscribed values: the React

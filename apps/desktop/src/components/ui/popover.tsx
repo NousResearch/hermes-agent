@@ -4,6 +4,7 @@ import * as React from 'react'
 
 import { usePopoverPortalContainer } from '@/components/ui/dialog-portal-context'
 import { menuSurfaceClass } from '@/components/ui/menu'
+import { keepOpenForToast } from '@/components/ui/toast-outside'
 import { useWindowChromeCollision } from '@/components/ui/window-chrome-collision'
 import { cn } from '@/lib/utils'
 
@@ -61,6 +62,7 @@ function PopoverContent({
   children,
   className,
   collisionPadding = 8,
+  onInteractOutside,
   ref,
   variant,
   sideOffset = variant === 'menu' ? 4 : 6,
@@ -80,6 +82,7 @@ function PopoverContent({
         collisionPadding={chrome.collisionPadding}
         data-slot="popover-content"
         data-variant={variant ?? 'default'}
+        onInteractOutside={keepOpenForToast(onInteractOutside)}
         ref={chrome.ref}
         sideOffset={sideOffset}
         {...props}

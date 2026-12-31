@@ -77,7 +77,7 @@ function CreateFooter({ draft, onSavePaused, pausedOnly, ready, saving, source }
             disabled={saving}
             onClick={() => {
               closeRoutineSheet()
-              openRoutineChat(source.connectionId, draft.profile, copy.askInChatPrompt)
+              openRoutineChat({ connection_id: source.connectionId, profile: draft.profile }, copy.askInChatPrompt)
             }}
             type="button"
             variant="secondary"

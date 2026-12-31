@@ -482,6 +482,13 @@ creates a new draft, so check the list first. A retry cannot restore a deleted
 or expired routine. The profile keeps an empty marker named by a hash of the
 draft key, not the routine's name, instructions, or schedule.
 
+To make a routine by typing, open **Routines** and write what should happen and when
+in the field at the top, for example `every weekday at 8, summarize my unread mail`.
+Enter opens a new chat with the agent you are using and sends the request. Hermes asks
+only for what is missing, and the usual cards apply. **Open routine** under its reply
+goes to the new routine's page. Without a connected model or machine nothing is sent,
+and the text stays in the field. **New routine** opens the form.
+
 To change a routine in words instead of the form, open it in **Routines** and choose
 **Ask agent to edit**. Desktop opens a new chat with that routine's own agent, on
 the machine it lives on, and fills the composer with an unsent request naming the

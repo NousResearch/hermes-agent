@@ -9,7 +9,10 @@ import { setApiRequestConnection } from '@/api/client'
 import type * as CronApi from '@/api/cron'
 import type { CronOwnerScope } from '@/api/cron'
 import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '@/app/chat/composer/scope'
+import { $routineSelection } from '@/app/routines/routines-store'
+import { $cronReviewRequest } from '@/store/cron'
 import { $profiles } from '@/store/profile'
+import { $shellChoice } from '@/store/shell-variant'
 
 const deleteCronJob = vi.fn(async (_id: string, _scope?: CronOwnerScope, _undoSession?: string) => ({ ok: true }))
 
@@ -66,6 +69,25 @@ describe('Undo on a job Hermes saved without a card', () => {
     expect(cronUndoJobId('tool_call', JSON.stringify(saved))).toBeUndefined()
     expect(cronUndoJobId('terminal', saved)).toBeUndefined()
     expect(cronUndoJobId('cronjob_manage', { ...saved, success: false })).toBeUndefined()
+  })
+
+  it('links a reply to each routine it created, on the machine and agent of its chat', async () => {
+    $shellChoice.set(true)
+    const created = (id: string, name: string) => ({ job_id: id, name, success: true })
+
+    render(
+      <CronUndoOnReply
+        parts={[
+          { result: created('0a1b2c3d4e5f', 'Mail summary'), toolName: 'cronjob_manage', type: 'tool-call' },
+          { result: created('abcdef012345', 'Quoted'), toolName: 'web_extract', type: 'tool-call' }
+        ]}
+      />
+    )
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Open routine' }))
+    expect($routineSelection.get()).toEqual({ connectionId: 'tile-gw', id: '0a1b2c3d4e5f', profile: 'work' })
+    expect($cronReviewRequest.get()).toBe(1)
+    $shellChoice.set(null)
   })
 
   it("removes exactly that job on the gateway and profile that own the row's session", async () => {

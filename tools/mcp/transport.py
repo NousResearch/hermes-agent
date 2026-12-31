@@ -1349,9 +1349,11 @@ def _interpolate_env_vars(value):
             if not resolved:
                 missed.append(m.group(0))
             return resolved or m.group(0)
-        if not _ENV_VAR_PATTERN.search(template):
+        end = template.rfind("}")  # nothing past the last ``}`` can match; rescanning it per ``${`` is quadratic
+        head = template[:end + 1]
+        if not _ENV_VAR_PATTERN.search(head):
             return value
-        text = _ENV_VAR_PATTERN.sub(_replace, template)
+        text = _ENV_VAR_PATTERN.sub(_replace, head) + template[end + 1:]
         return _RenderedStr(text, template, missed=bool(missed), unset_ref=missed == [template])
     if isinstance(value, dict):
         return {k: _interpolate_env_vars(v) for k, v in value.items()}

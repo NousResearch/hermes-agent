@@ -47,8 +47,8 @@ from utils.files import read_regular_text
 from hermes_cli.config_set_scalars import _legacy_boolean_word, _looks_structured_value, parse_setting_text
 from hermes_cli.config_issues import ConfigIssue, _issue
 from hermes_cli.config_env_refs import (
-    _ENV_REF_RE, _env_ref_lookup, _env_ref_var_name, _expand_env_vars, env_snapshot_current, expand_config_refs,
-    one_override_scope_per_read, process_env_key, typed_ref_unchanged,
+    _ENV_REF_RE, _env_ref_lookup, _env_ref_var_name, _expand_env_vars, env_ref_scan_text, env_snapshot_current,
+    expand_config_refs, one_override_scope_per_read, process_env_key, typed_ref_unchanged,
 )
 from hermes_cli.config_credential_values import (
     _check_non_ascii_credential, normalize_env_value_for_write, refuse_redacted_config_credentials,
@@ -1345,7 +1345,7 @@ def _env_ref_snapshot(obj, snapshot=None):
     if snapshot is None:
         snapshot = {}
     if isinstance(obj, str):
-        for raw in _ENV_REF_RE.findall(obj):
+        for raw in _ENV_REF_RE.findall(env_ref_scan_text(obj)):
             name = _env_ref_var_name(raw)
             if name is not None:
                 snapshot[name] = _env_ref_lookup(name)

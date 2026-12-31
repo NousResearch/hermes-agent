@@ -6,6 +6,7 @@ import asyncio
 import base64
 import json
 import logging
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -403,3 +404,20 @@ def test_repeated_list_cursor_stops_after_one_replay(cursors) -> None:
     items = asyncio.run(_paginate_full_list(list_tools, "tools", "srv"))
     assert calls == [None, *cursors[:-1]]
     assert len(items) == len(cursors)
+
+
+def test_env_interpolation_is_linear_on_unclosed_brace_floods(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MCP_PURE_TOK", "val-99")
+    monkeypatch.delenv("MCP_PURE_MISSING", raising=False)
+    unclosed = "${" * 30_000
+
+    started = time.perf_counter()
+    assert _interpolate_env_vars("${MCP_PURE_TOK}" + unclosed) == "val-99" + unclosed
+    assert _interpolate_env_vars(unclosed) == unclosed
+    assert _interpolate_env_vars("${" * 30_000 + "}") == "${" * 30_000 + "}"
+    assert time.perf_counter() - started < 1.0
+
+    # Unmatchable text stays literal: `[^}]+` needs a body and the inner ref of `${A:-${B}}`
+    # was already part of the outer one (the template is kept as written).
+    assert _interpolate_env_vars("${}") == "${}"
+    assert _interpolate_env_vars("${MCP_PURE_MISSING:-${MCP_PURE_TOK}}") == "${MCP_PURE_MISSING:-${MCP_PURE_TOK}}"

@@ -364,10 +364,13 @@ def _route_turn_images(agent, prompt: Any, attachments: list[str]) -> Any:
         cfg = _tui_load_config()
         requested = getattr(agent, "requested_provider", "") or ""
         api_mode = getattr(agent, "api_mode", "") or ""
-        modes["image"] = decide_image_input_mode(_provider, _model, cfg, requested_provider=requested)
+        live_base_url = (getattr(agent, "base_url", "") or "").strip() or None
+        modes["image"] = decide_image_input_mode(
+            _provider, _model, cfg, requested_provider=requested, base_url=live_base_url)
         for kind in ("audio", "video"):
             modes[kind] = decide_media_input_mode(
-                kind, _provider, _model, cfg, requested_provider=requested, api_mode=api_mode)
+                kind, _provider, _model, cfg, requested_provider=requested, api_mode=api_mode,
+                base_url=live_base_url)
         if api_mode == "codex_app_server":
             modes = dict.fromkeys(modes, "text")
     except Exception as _img_exc:  # health: allow BLE001 -- routing must degrade to path notes, never drop the turn

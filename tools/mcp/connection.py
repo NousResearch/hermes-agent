@@ -89,10 +89,8 @@ from tools.mcp.transport import (
 
 logger = logging.getLogger("tools.mcp.client")
 
-# Serializes the SDK's module-level DISCOVER_TIMEOUT_SECONDS cap while a probe runs: discovery connects
-# up to _DISCOVERY_CONNECT_CONCURRENCY servers at once, and one server's restore must not reset the cap
-# another server is still probing under (#180216).
-_DISCOVER_CAP_LOCK = asyncio.Lock()
+# No lock around DISCOVER_TIMEOUT_SECONDS: send_discover reads the cap before its first await,
+# so concurrent probes do not clobber each other's restore (#180216).
 _store = get_runtime_store()
 
 
@@ -1163,21 +1161,20 @@ class MCPServerTask:
         The SDK's `send_discover` reads the module-level `DISCOVER_TIMEOUT_SECONDS`
         (10 s) for the probe, ignoring `connect_timeout`. A child that takes
         longer than 10 s to start then looks like a rejected probe, and the
-        fallback `initialize` runs on a child still starting. Raise the cap for
-        the duration of the probe so a slow child gets the same budget as a
-        legacy `initialize`.
+        fallback `initialize` runs on a child still starting. Cap the probe at
+        half the budget so a slow child gets extra time while `initialize`
+        still has room to fall back to (#180216).
         """
         from mcp.client import session as _sdk_session  # health: allow PLC0415 -- keep mcp SDK lazy on startup
 
-        previous = getattr(_sdk_session, "DISCOVER_TIMEOUT_SECONDS", None)
-        if previous is None or connect_timeout <= previous:
-            return await asyncio.wait_for(session.discover(), timeout=connect_timeout)
-        async with _DISCOVER_CAP_LOCK:
-            _sdk_session.DISCOVER_TIMEOUT_SECONDS = connect_timeout
+        async def probe():
+            _sdk_session.DISCOVER_TIMEOUT_SECONDS = max(10.0, connect_timeout / 2)
             try:
-                return await asyncio.wait_for(session.discover(), timeout=connect_timeout)
+                return await session.discover()
             finally:
-                _sdk_session.DISCOVER_TIMEOUT_SECONDS = previous
+                _sdk_session.DISCOVER_TIMEOUT_SECONDS = 10.0
+
+        return await asyncio.wait_for(probe(), timeout=connect_timeout)
 
     async def _negotiate_session(self, session, connect_timeout: float):
         def call(method: str):

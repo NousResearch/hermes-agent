@@ -2179,7 +2179,10 @@ class CLITuiMixin:
             # loop per keystroke (WSL2/slow FS). ThreadedCompleter moves it off the UI event loop.
             completer=ThreadedCompleter(_completer),
             complete_while_typing=True,
-            auto_suggest=SlashCommandAutoSuggest(history_suggest=AutoSuggestFromHistory(), completer=_completer),
+            auto_suggest=SlashCommandAutoSuggest(
+                history_suggest=prompt_suggestion.auto_suggest(self, AutoSuggestFromHistory()),
+                completer=_completer,
+            ),
         )
         # Keep prompt_toolkit on its simple tempfile path: buffer.tempfile = "prompt.md" takes
         # the complex-tempfile branch that re-mkdir()s the mkdtemp() dir and raises EEXIST.

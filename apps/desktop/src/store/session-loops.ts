@@ -11,9 +11,9 @@ import {
   rosterSaysIdle,
   sessionsWithHydratedProjects
 } from './live-work-roster'
+import { $loopNews } from './loop-news'
 import { $portalProjectSessions } from './portal-projects'
 import { $sessions, lineageAliases } from './session'
-import { $sessionControlBySession, sessionControlHeardAt } from './session-control'
 import { $storedIdByRuntime } from './stored-id-by-runtime'
 
 let loopingIds: readonly string[] = []
@@ -24,33 +24,28 @@ let loopingIds: readonly string[] = []
  *  own state. */
 export const $loopingSessionIds = computed(
   [
-    $sessionControlBySession,
+    $loopNews,
     $storedIdByRuntime,
     $sessions,
     $portalProjectSessions,
     $liveWorkRoster,
     $liveWorkRosterRoutes
   ],
-  (controls, bindings, sessions, projectSessions, roster, routes) => {
+  (news, bindings, sessions, projectSessions, roster, routes) => {
     const ids = new Set<string>()
     const eventFedAt = new Map<string, number>()
     const lineageRows = sessionsWithHydratedProjects(sessions, projectSessions)
 
-    for (const [runtimeId, { snapshot }] of Object.entries(controls)) {
-      if (!snapshot) {
-        continue
-      }
-
+    for (const [runtimeId, { active, at }] of Object.entries(news)) {
       const aliases = lineageAliases(bindings[runtimeId] ?? runtimeId, lineageRows)
 
       if (hasAmbiguousRosterRoute(aliases, routes)) {
         continue
       }
 
-      const heardAt = sessionControlHeardAt(snapshot)
-      noteEventFed(eventFedAt, aliases, heardAt)
+      noteEventFed(eventFedAt, aliases, at)
 
-      if (snapshot.loop?.status === 'active' && !rosterSaysIdle(roster, 'loop', aliases, heardAt, routes)) {
+      if (active && !rosterSaysIdle(roster, 'loop', aliases, at, routes)) {
         aliases.forEach(alias => ids.add(alias))
       }
     }

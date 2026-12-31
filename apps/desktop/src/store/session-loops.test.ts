@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createClientSessionState } from '@/lib/chat-runtime'
 
 import { $liveWorkRoster, $liveWorkRosterRoutes, setLiveWorkRosterSource } from './live-work-roster'
-import { applySessionControlUpdate, clearAllSessionControl } from './session-control'
+import { applySessionControlSnapshot, applySessionControlUpdate, clearAllSessionControl } from './session-control'
 import { $loopingSessionIds } from './session-loops'
 import { clearAllSessionStates, publishSessionState } from './session-states'
 
@@ -69,6 +69,23 @@ describe('$loopingSessionIds', () => {
 
     // The pane closed and heard nothing more; a later read says the loop ended.
     roster(400, false)
+    expect($loopingSessionIds.get()).toEqual([])
+  })
+
+  it('never starts from a read, and an unchanged empty roster still ends it', () => {
+    const emptyRoster = (at: number) => setLiveWorkRosterSource('src', [], at, ['chat'])
+
+    emptyRoster(100)
+    publishSessionState('rt', createClientSessionState('chat'))
+
+    // Opening a chat whose classic CLI quit: its dormant loop is still saved as active.
+    vi.setSystemTime(200)
+    applySessionControlSnapshot('rt', control('active'))
+    expect($loopingSessionIds.get()).toEqual([])
+
+    applySessionControlUpdate('rt', control('active'))
+    expect($loopingSessionIds.get()).toEqual(['chat'])
+    emptyRoster(300)
     expect($loopingSessionIds.get()).toEqual([])
   })
 })

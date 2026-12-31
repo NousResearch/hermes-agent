@@ -5,6 +5,7 @@ import { type ChatControlRefusal, chatControlRefusal, gatewayRefusalDetail } fro
 
 import { $gateway } from './gateway'
 import { refreshSessionGoal } from './goals'
+import { $loopNews, forgetLoopNews, noteLoopNews } from './loop-news'
 import { isSessionGone, isSessionGoneForBackgroundPolling, markSessionGone } from './runtime-gone'
 import { ambientRequestFor } from './session-gone-latch'
 import { requestForOwnedSession } from './session-states'
@@ -149,8 +150,6 @@ const DISPATCH_TYPES = new Set<SessionControlDispatch['type']>(['exec', 'send'])
 const ERROR_LIMIT = 240
 
 const versions = new Map<string, number>()
-/** When this window first held each snapshot, on its own clock (`updated_at` is the gateway's). */
-const heardAt = new WeakMap<SessionControlSnapshot, number>()
 const eventVersions = new Map<string, number>()
 
 export const $sessionControlBySession = atom<Record<string, SessionControlEntry>>({})
@@ -472,10 +471,7 @@ export function parseSessionControlSnapshot(value: unknown): SessionControlSnaps
     return null
   }
 
-  const snapshot = { goal, heartbeat, loop, revision: value.revision, updated_at: value.updated_at }
-  heardAt.set(snapshot, Date.now())
-
-  return snapshot
+  return { goal, heartbeat, loop, revision: value.revision, updated_at: value.updated_at }
 }
 
 function parseSessionControlDispatch(value: unknown): SessionControlDispatch | null {
@@ -501,9 +497,6 @@ function parseSessionControlDispatch(value: unknown): SessionControlDispatch | n
     type: value.type as SessionControlDispatch['type']
   }
 }
-
-/** When `snapshot` arrived; a snapshot no read or event delivered never outranks another source. */
-export const sessionControlHeardAt = (snapshot: SessionControlSnapshot): number => heardAt.get(snapshot) ?? -Infinity
 
 function emptyEntry(): SessionControlEntry {
   return { capability: 'unknown', error: null, loading: false, pendingAction: null, snapshot: null }
@@ -560,6 +553,13 @@ function publishEntry(sessionId: string, next: SessionControlEntry): SessionCont
 
 function applyParsedSnapshot(sessionId: string, snapshot: SessionControlSnapshot): SessionControlEntry {
   advanceVersion(sessionId)
+
+  // A read says what is saved, not that it will run: a loop whose CLI quit stays saved as active. So a read
+  // can end a loop's mark but never start one; a live event or the gateway's roster does that.
+  if (snapshot.loop?.status !== 'active') {
+    noteLoopNews(sessionId, false)
+  }
+
   const current = $sessionControlBySession.get()[sessionId] ?? emptyEntry()
   const nextSnapshot = current.snapshot?.revision === snapshot.revision ? current.snapshot : snapshot
 
@@ -599,6 +599,7 @@ export function applySessionControlUpdate(sessionId: string, rawSnapshot: unknow
   const actionIsPending = current.pendingAction !== null
 
   advanceEventVersion(sessionId)
+  noteLoopNews(sessionId, snapshot.loop?.status === 'active')
 
   if (!actionIsPending) {
     advanceVersion(sessionId)
@@ -623,6 +624,7 @@ export function clearSessionControl(sessionId: string): void {
   }
 
   advanceVersion(sessionId)
+  forgetLoopNews(sessionId)
   const entries = $sessionControlBySession.get()
 
   if (!(sessionId in entries)) {
@@ -645,6 +647,7 @@ export function clearAllSessionControl(): void {
   }
 
   $sessionControlBySession.set({})
+  $loopNews.set({})
   versions.clear()
   eventVersions.clear()
 }

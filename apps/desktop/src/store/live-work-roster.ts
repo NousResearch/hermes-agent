@@ -1,6 +1,7 @@
 import { atom } from 'nanostores'
 
 import { $heldBackgroundByStoredId } from './durable-status-holds'
+import { $loopNews } from './loop-news'
 import { lineageAliases } from './session'
 import type { RuntimeBindings } from './stored-id-by-runtime'
 import { $subagentsBySession, type SubagentStatus } from './subagents'
@@ -78,6 +79,10 @@ $subagentsBySession.listen((bySession, previous) => {
 
     recordLiveWorkEvent(Math.max(...items.map(item => item.updatedAt || 0)))
   }
+})
+
+$loopNews.listen(news => {
+  recordLiveWorkEvent(Math.max(...Object.values(news).map(({ at }) => at)))
 })
 
 $heldBackgroundByStoredId.listen((holds, previous) => {

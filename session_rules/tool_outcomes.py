@@ -36,6 +36,9 @@ _PERSISTED_OUTPUT_TAG = "<persisted-output>"
 _PERSISTED_OUTPUT_CLOSING_TAG = "\n</persisted-output>"
 _SPILL_PREVIEW_LINE = re.compile(r"^Preview \(first (\d+) chars\):\n", re.MULTILINE)
 _SPILL_METADATA_TAG = "<tool-result-metadata>\n"
+# agent/tool_dispatch_helpers.py opens external text with this tag, a notice line and a blank line; a result spilled
+# after that keeps them at the start of its preview.
+_UNTRUSTED_BLOCK_OPENING = re.compile(r'<untrusted_tool_result source="[^"\n]*">\n[^\n]*\n\n')
 # tools/results.py's inline fallback for a failed spill save: the result was cut and nothing kept the rest,
 # so whatever the cut dropped (a closing brace, a status, the last line) cannot be read.
 _UNSAVED_TRUNCATION_SUFFIX = " chars. Full output could not be saved to sandbox.]"
@@ -122,18 +125,20 @@ def _is_unfinished_spill(text: str) -> bool:
     preview is cut to a fixed size, so a JSON result kept verbatim or a metadata block longer than the
     preview loses its closing brace, and the status or exit code it held cannot be read. A failed
     command whose output the preview cuts head-only has lost the last line, where an interrupt or
-    timeout marker would stand."""
+    timeout marker would stand. An external result is read inside its untrusted-data block."""
     tag = text.find(_PERSISTED_OUTPUT_TAG)
     preview = _SPILL_PREVIEW_LINE.search(text, tag) if tag >= 0 else None
     if preview is None:
         return False
-    body = text[preview.end():]
+    shown = text[preview.end():]
+    opening = _UNTRUSTED_BLOCK_OPENING.match(shown)
+    body = shown[opening.end():] if opening else shown
     if body.startswith(_SPILL_METADATA_TAG):
         envelope = _leading_envelope(body[len(_SPILL_METADATA_TAG):])
         if envelope is None or _is_unfinished_envelope(envelope):
             return True
         return ("text_field" in envelope and envelope.get("exit_code") not in (0, None)
-                and _is_head_only_cut(body, int(preview.group(1))))
+                and _is_head_only_cut(shown, int(preview.group(1))))
     if not body.startswith("{"):
         return False
     envelope = _leading_envelope(body)

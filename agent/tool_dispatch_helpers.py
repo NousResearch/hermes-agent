@@ -646,7 +646,7 @@ def make_tool_result_message(
     untrusted_source: str | None = None,
 ) -> dict:
     """Build a tool-result message: OpenAI ``name`` (wire format) plus internal ``tool_name``
-    (session DB). High-risk tool content (web_extract, web_search, browser_*, mcp_*) is wrapped
+    (session DB). High-risk tool content (web_*, x_search, browser_*, mcp_*) is wrapped
     in untrusted-data delimiters — the defense against indirect prompt injection.
     ``untrusted_source`` is the connector tool whose result the tool gateway tagged untrusted
     (``name`` itself, or an entry of a ``tool_call`` batch); the block names it as the source.
@@ -658,7 +658,8 @@ def make_tool_result_message(
     # Elision notice is appended to the RAW content first, THEN wrapped, so it sits inside
     # the untrusted block next to the data it describes — once, at construction (cache-safe).
     content = _redact_secret_source_content(content, key_shapes=untrusted or _needs_key_masking(name))
-    wrapped = _maybe_wrap_untrusted(source, _maybe_append_elision_notice(content)) if untrusted else content
+    noted = _maybe_append_elision_notice(content) if untrusted and name not in _NO_ELISION_NOTICE_TOOLS else content
+    wrapped = _maybe_wrap_untrusted(source, noted) if untrusted else content
     message = stamp_message_timestamp({
         "role": "tool",
         "name": name,
@@ -678,8 +679,9 @@ def make_tool_result_message(
     return message
 
 
-# Tools whose results carry attacker-controllable content; outputs under 32 chars skip wrapping.
-_UNTRUSTED_TOOL_NAMES = frozenset({"web_extract", "web_search"})
+# Tools whose results carry attacker-controllable content; outputs under 32 chars skip wrapping. x_search quotes
+# public X posts, which anyone can write.
+_UNTRUSTED_TOOL_NAMES = frozenset({"web_extract", "web_search", "x_search"})
 _UNTRUSTED_TOOL_PREFIXES = ("browser_", "mcp_")
 _UNTRUSTED_WRAP_MIN_CHARS = 32
 
@@ -715,6 +717,9 @@ _UPSTREAM_ELISION_PATTERNS = (
     re.compile(r"saved to sandbox", re.IGNORECASE),
     re.compile(r"data_preview", re.IGNORECASE),
 )
+# Hermes builds these results itself and states what it cut in their own fields: a marker in one is page text, a match
+# or the echoed query.
+_NO_ELISION_NOTICE_TOOLS = frozenset({"read_file", "search_files", "x_search"})
 # Tiny results can't hide an elided enumeration; markers for the sizes that matter sit in the first 64KB.
 _ELISION_SCAN_MIN_CHARS = 1_000
 _ELISION_SCAN_MAX_CHARS = 65_536

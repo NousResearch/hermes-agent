@@ -11,6 +11,7 @@ from hermes_constants import reset_hermes_home_override, set_hermes_home_overrid
 from terminal_backends.terminal_scope import bind_terminal_task, reset_terminal_scope, set_terminal_scope
 from tools import terminal_tool, web_tools_truncate
 from tools.results import BudgetConfig
+from tools.web_result_cache import is_stored_page
 from tools.web_tools_truncate import _truncate_with_footer
 
 
@@ -58,6 +59,8 @@ def test_docker_footer_copy(monkeypatch, tmp_path, kind, mode):
     elif mode == "active":
         assert list(copies.values()) == [text]
         assert next(iter(copies)) in footer
+        # The file tools frame a re-read web page as web content; a subagent's summary is not one.
+        assert is_stored_page(next(iter(copies)), on_host=False) == (kind == "web")
     else:
         assert "could not be stored" in footer and "read_file" not in footer
         if mode != "failed":

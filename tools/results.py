@@ -963,6 +963,8 @@ class _Pageable(NamedTuple):
     trail: str = ""
     command_output: bool = False
     preview_lead: str = ""
+    block_start: str = ""  # opens an untrusted-data block, at the start of the lead; not counted against a preview's size
+    block_end: str = ""  # closes that block; a cut preview needs it again
 
     @property
     def content(self) -> str:
@@ -1061,8 +1063,14 @@ def _pageable_text(content: str, *, archive_width: int = 0) -> _Pageable:
     and dicts go in a second block AFTER it, so they cannot push the text out of the preview (a
     ``skill_view`` result's ``linked_files`` and ``metadata`` filled all of it). Either way
     nothing is dropped: the spill file is the only copy left once the result is replaced by the
-    preview.
+    preview. A result already inside the untrusted-data block is split inside it: the block stays around the text.
     """
+    from agent.compaction.stubs import _UNTRUSTED_BLOCK_RE  # health: allow PLC0415 -- stubs' imports reach tools.results
+
+    if isinstance(content, str) and (block := _UNTRUSTED_BLOCK_RE.match(content)):
+        page = _pageable_text(block[1], archive_width=archive_width)
+        return page._replace(lead=content[:block.start(1)] + page.lead, trail=page.trail + content[block.end(1):],
+                             block_start=content[:block.start(1)], block_end=content[block.end(1):block.end()])
     try:
         payload = json.loads(content)
     except (TypeError, ValueError, RecursionError):
@@ -1146,11 +1154,17 @@ def _json_archive_text(raw: str, width: int) -> str:
 def pageable_archive_text(raw: str, path: str, max_line_length: int) -> tuple[str, bool]:
     """The pageable rendering of a prune archive, nothing dropped, and whether long lines were wrapped.
 
-    A JSON archive pages by the text it wraps (the spill files' own rendering). Any line still longer than
-    *max_line_length* is split into consecutive lines of that width, so ``offset``/``limit`` reach every
-    character: the per-line cap otherwise cut a one-line 300K-char archive at its first 2,000."""
+    A JSON archive pages by the text it wraps (the spill files' own rendering), also inside the untrusted-data
+    block, which stays around it. Any line still longer than *max_line_length* is split into consecutive lines
+    of that width, so ``offset``/``limit`` reach every character: the per-line cap otherwise cut a one-line
+    300K-char archive at its first 2,000."""
+    from agent.compaction.stubs import _UNTRUSTED_BLOCK_RE  # health: allow PLC0415 -- stubs' imports reach tools.results
+
     width = max(1, max_line_length)
-    text = _json_archive_text(raw, width) if path.endswith(".json") else raw
+    if block := _UNTRUSTED_BLOCK_RE.match(raw):
+        text = raw[:block.start(1)] + _json_archive_text(block[1], width) + raw[block.end(1):]
+    else:
+        text = _json_archive_text(raw, width) if path.endswith(".json") else raw
     return _wrap_archive_lines(text, width)
 
 
@@ -1234,14 +1248,14 @@ def _session_container(task: str | None):
     return None
 
 
-def spill_session_text(content: str) -> str | None:
+def spill_session_text(content: str, prefix: str = "") -> str | None:
     """Best effort, only to this turn's existing per-session container."""
     from terminal_backends.terminal_scope import bound_terminal_task  # health: allow PLC0415 -- backends import tools.results
 
     env = _session_container(bound_terminal_task())
     if env is None:
         return None
-    path = f"{_resolve_storage_dir(env)}/{uuid4().hex}.txt"
+    path = f"{_resolve_storage_dir(env)}/{prefix}{uuid4().hex}.txt"
     return path if _write_to_sandbox(content, path, env) else None
 
 
@@ -1336,8 +1350,13 @@ def maybe_persist_tool_result(content: str, tool_name: str, tool_use_id: str, en
     page = _pageable_text(content)
     persisted_content = page.content
     filename = _content_named(_safe_result_filename(tool_use_id), persisted_content)
-    preview, has_more = _head_tail_preview(page, config.preview_size) or generate_preview(
-        page.preview_lead + persisted_content, max_chars=config.preview_size)
+    shown = page.preview_lead + persisted_content[len(page.block_start):].removesuffix(page.block_end)
+    preview, has_more = (_head_tail_preview(page, config.preview_size + len(page.block_start))
+                         or generate_preview(shown, max_chars=config.preview_size))
+    if not preview.startswith(page.block_start):
+        preview = page.block_start + preview
+    if page.block_end not in preview:
+        preview += page.block_end
 
     def _persisted(path: str, host_suffix: str = "") -> str:
         logger.info("Persisted large tool result: %s (%s, %d chars -> %s%s)",

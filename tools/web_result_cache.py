@@ -11,6 +11,7 @@ Lives here, not in tool dispatch, so hits sit *after* every safety check and ski
 import hashlib
 import json
 import logging
+import posixpath
 import re
 import threading
 import time
@@ -19,6 +20,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 from urllib.parse import urlparse
+from hermes_constants import get_hermes_dir
 from tools.registry import CHECK_FN_CACHE_BYPASS, check_fn_cache_scope
 from utils import atomic_json_write
 
@@ -29,6 +31,9 @@ _LIMIT_BUCKETS = (10, 20, 50, 100)
 
 DEFAULT_TTL_MINUTES = 20
 
+STORED_PAGE_PREFIX = "web-page-"  # names a page saved in a per-session container
+_SANDBOX_PAGE_RE = re.compile(
+    rf"/\.hermes/cache/web(?:/|\Z)|/hermes-results/{STORED_PAGE_PREFIX}[0-9a-f]{{32}}\.txt\Z")
 _INDEX_FILENAME = "extract-index.json"
 _INDEX_MAX_ENTRIES = 500  # oldest entries evicted past this
 
@@ -175,12 +180,25 @@ _index_lock = threading.Lock()
 
 def _cache_dir() -> Optional[Path]:
     try:
-        from hermes_constants import get_hermes_dir
         d = get_hermes_dir("cache/web", "web_cache")
         d.mkdir(parents=True, exist_ok=True)
         return d
     except Exception:
         return None
+
+
+def is_stored_page(path: str, *, on_host: bool) -> bool:
+    """True when a file tool's *path* is a page ``web_tools_truncate`` saved for paging (or ``cache/web`` itself).
+    A host path comes resolved, links followed.
+    In a sandbox it is judged by spelling: the folder is mounted or synced under some home's ``.hermes``, or kept at
+    its host path (a plugin backend without ``cache_path_base``), and a per-session container gets its pages in the
+    results folder instead."""
+    cache_dir = get_hermes_dir("cache/web", "web_cache")
+    if on_host:
+        return Path(path).is_relative_to(cache_dir.resolve())
+    norm = posixpath.normpath(path)
+    return _SANDBOX_PAGE_RE.search(norm) is not None or any(
+        Path(norm).is_relative_to(folder) for folder in (cache_dir, cache_dir.resolve()))
 
 
 def _load_index() -> dict:

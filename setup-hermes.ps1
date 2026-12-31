@@ -48,8 +48,13 @@ if (Test-Path $uv) {
     Write-Host ("pinned uv found: " + (& $uv --version)) -ForegroundColor Green
 } else {
     Write-Host "Staging pinned uv $($uvPin.version) ($target) into the pm store..." -ForegroundColor Cyan
-    $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("hermes-setup-" + [guid]::NewGuid().ToString('n'))
+    # Stage inside the store so the swap is a same-volume rename, and never
+    # delete the installed entry before its replacement exists: move it aside
+    # and put it back if the replacement move fails or the script aborts.
+    New-Item -ItemType Directory -Force -Path $store | Out-Null
+    $tmp = Join-Path $store ('.bootstrap-' + [guid]::NewGuid().ToString('n'))
     New-Item -ItemType Directory -Path $tmp | Out-Null
+    $old = Join-Path $tmp 'old'
     try {
         $archive = Join-Path $tmp ([uri]$artifact.url).Segments[-1]
         Invoke-WebRequest -Uri $artifact.url -OutFile $archive
@@ -62,10 +67,12 @@ if (Test-Path $uv) {
         # flatten a single wrapping dir
         $inner = @(Get-ChildItem $tree)
         $src = if ($inner.Count -eq 1 -and $inner[0].PSIsContainer) { $inner[0].FullName } else { $tree }
-        New-Item -ItemType Directory -Force -Path $store | Out-Null
-        if (Test-Path $entry) { Remove-Item -Recurse -Force $entry }
+        if (Test-Path $entry) { Move-Item $entry $old }
         Move-Item $src $entry
     } finally {
+        if ((Test-Path $old) -and -not (Test-Path $entry)) {
+            Move-Item $old $entry -ErrorAction SilentlyContinue
+        }
         Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
     }
     Write-Host ("uv installed: " + (& $uv --version)) -ForegroundColor Green

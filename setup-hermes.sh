@@ -169,7 +169,16 @@ else
   [ -n "$url" ] && [ -n "$sha" ] || { echo -e "${RED}✗${NC} no uv artifact for $target" >&2; exit 1; }
   echo -e "${CYAN}→${NC} Staging pinned uv $uv_version ($target) into the pm store..."
   mkdir -p "$store"
-  tmp="$(mktemp -d "$store/.bootstrap-XXXXXX")"; trap 'rm -rf "$tmp"' EXIT
+  tmp="$(mktemp -d "$store/.bootstrap-XXXXXX")"
+  # A previous $entry moved aside mid-swap is restored here before $tmp goes
+  # away, so a failure or interrupt between the two moves cannot lose it.
+  uv_stage_cleanup() {
+    if [ ! -e "$entry" ] && [ ! -L "$entry" ] && { [ -e "$tmp/old" ] || [ -L "$tmp/old" ]; }; then
+      mv "$tmp/old" "$entry" 2>/dev/null || true
+    fi
+    rm -rf "$tmp"
+  }
+  trap uv_stage_cleanup EXIT
   archive="$tmp/${url##*/}"
   # curl has no idle timeout of its own, so a stalled transfer would hang here
   # and never reach the mirror; < 1 KiB/s for 30s exits 28 instead.
@@ -209,8 +218,18 @@ else
   else
     mv "$tmp/tree" "$tmp/entry"
   fi
-  rm -rf "$entry"
-  mv "$tmp/entry" "$entry"
+  # Never delete the installed entry before its replacement is in place: move
+  # it aside (same filesystem) and restore it if the swap fails.
+  if [ -e "$entry" ] || [ -L "$entry" ]; then
+    mv "$entry" "$tmp/old"
+  fi
+  if ! mv "$tmp/entry" "$entry"; then
+    if [ -e "$tmp/old" ] || [ -L "$tmp/old" ]; then
+      mv "$tmp/old" "$entry" 2>/dev/null || true
+    fi
+    echo -e "${RED}✗${NC} Failed to install uv into $entry" >&2
+    exit 1
+  fi
   echo -e "${GREEN}✓${NC} uv installed ($("$uv" --version 2>/dev/null))"
 fi
 

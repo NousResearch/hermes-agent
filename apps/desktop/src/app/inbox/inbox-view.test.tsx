@@ -778,6 +778,8 @@ it.each([
       { ownerRoute: { connectionId: 'lab', profile: 'work' }, storedSessionId: 'run' }
     ])
     expect(screen.queryByRole('status', { name: 'Unread' })).toBeNull()
+    // Left pending, it would load this agent's chat when Back returns to another agent's chat with the same id.
+    expect($sessionResumeRequest.get()).toBeNull()
   } finally {
     forgetDigest()
   }

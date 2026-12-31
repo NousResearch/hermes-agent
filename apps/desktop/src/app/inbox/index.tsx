@@ -124,7 +124,11 @@ export function InboxView(props: InboxViewProps) {
         forgetSessionOwnerHintsForSession(id)
       }
 
-      requestSessionResume(id, ownerRoute)
+      // Only the main chat consumes this. Left pending by a tab or window, it would answer for a later chat.
+      if (intent === 'in-place') {
+        requestSessionResume(id, ownerRoute)
+      }
+
       openSession(id, navigate, intent, { ownerRoute, workspaceMode: 'sessions' })
     })
 

@@ -1161,6 +1161,7 @@ export const arSettings = {
       disconnectInTerminal: 'قطع الاتصال (يشغّل أمر الإزالة في الطرفية)',
       removeConfirm: provider => `إزالة ${provider}؟`,
       removeExternalGeneric: provider => `${provider} يُدار عبر CLI خاص به — أزله من هناك.`,
+      openDefaultProfile: 'افتح حسابات الملف الشخصي الافتراضي',
       removeInherited: (provider, command) =>
         `${provider} مسجّل الدخول عبر الملف الشخصي الافتراضي؛ افصله من هناك. يمنحك \`${command}\` تسجيل دخول خاصًا بهذا الملف الشخصي.`,
       removeKeyManaged: provider => `${provider} مُعدّ من مفتاح API. أزله من مفاتيح API.`,

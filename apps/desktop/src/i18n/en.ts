@@ -2036,6 +2036,7 @@ export const en: Translations = {
       disconnectInTerminal: 'Disconnect (runs the removal command in the terminal)',
       removeConfirm: provider => `Remove ${provider}?`,
       removeExternalGeneric: provider => `${provider} is managed by its own CLI — remove it there.`,
+      openDefaultProfile: 'Open the default profile’s accounts',
       removeInherited: (provider, command) =>
         `${provider} is signed in through the default profile; disconnect it there. \`${command}\` gives this profile a login of its own.`,
       removeKeyManaged: provider => `${provider} is configured from an API key. Remove it from API Keys.`,

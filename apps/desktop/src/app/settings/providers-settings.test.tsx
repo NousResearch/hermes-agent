@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ConfirmHost } from '@/components/confirm-host'
 import { I18nProvider } from '@/i18n'
 import { $confirmRequest } from '@/store/confirm'
+import { $routeRequest } from '@/store/recovery-requests'
 import { $shellChoice } from '@/store/shell-variant'
 import type { EnvVarInfo, OAuthProvider, ProfileInfo } from '@/types/hermes'
 
@@ -56,7 +57,7 @@ vi.mock('./local-models-settings', () => ({
 // Load once at module scope so no test's 15s budget pays the heavy transform
 // + import (the first-test timeout flake under CI load).
 const { ProvidersSettings } = await import('./providers-settings')
-const { $settingsScopeOverride } = await import('@/store/settings-scope')
+const { $settingsScopeOverride, $settingsScopeProfile } = await import('@/store/settings-scope')
 const { $localModelsEnabled } = await import('@/store/local-models-flag')
 const { SettingsOwnerContext } = await import('./profile-scope')
 const { $activeGatewayProfile, $profiles } = await import('@/store/profile')
@@ -405,9 +406,34 @@ describe('ProvidersSettings', () => {
 
       fireEvent.click(screen.getByText('Nous Portal'))
       expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', 'beta')
+
+      fireEvent.click(screen.getByRole('button', { name: '打开默认配置文件的账号' }))
+      expect($settingsScopeProfile.get()).toBe('default')
     } finally {
       $settingsScopeOverride.set(null)
     }
+  })
+
+  it("opens the default profile on the same machine from an agent's own page", async () => {
+    listOAuthProviders.mockResolvedValue({
+      providers: [provider('nous', true, { disconnectable: false, status: { inherited: true, logged_in: true } })]
+    })
+    await act(async () => {
+      render(
+        <SettingsOwnerContext.Provider value={{ connectionId: 'studio', profile: 'beta' }}>
+          <ProvidersSettings embedded onClose={vi.fn()} onViewChange={vi.fn()} view="accounts" />
+        </SettingsOwnerContext.Provider>
+      )
+    })
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Open the default profile’s accounts' }))
+
+    const params = new URLSearchParams($routeRequest.get()?.path.split('?')[1])
+    expect(Object.fromEntries(params)).toMatchObject({
+      agentProfile: 'default',
+      connection: 'studio',
+      tab: 'providers'
+    })
   })
 
   it("keeps the backend's own hint for an external-flow login that also reads as inherited", async () => {

@@ -2485,6 +2485,7 @@ export const deOverrides = {
       disconnectInTerminal: 'Trennen (führt den Entfernungsbefehl im Terminal aus)',
       removeConfirm: provider => `${provider} entfernen?`,
       removeExternalGeneric: provider => `${provider} wird von einer eigenen CLI verwaltet – entfernen Sie ihn dort.`,
+      openDefaultProfile: 'Konten des Standardprofils öffnen',
       removeInherited: (provider, command) =>
         `${provider} ist über das Standardprofil angemeldet – trennen Sie die Verbindung dort. \`${command}\` gibt diesem Profil einen eigenen Login.`,
       removeKeyManaged: provider =>

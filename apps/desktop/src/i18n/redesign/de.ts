@@ -315,6 +315,11 @@ export const deRedesign: RedesignOverlay = {
       webappHostTitle: 'Hermes-Rechner',
       envOverrideTitle: 'Diese Verbindung wurde durch den Start von Hermes festgelegt.'
     },
+    providers: {
+      openDefaultProfile: 'Konten des Standardagenten öffnen',
+      removeInherited: (provider, command) =>
+        `${provider} ist über den Standardagenten angemeldet – trennen Sie die Verbindung dort. \`${command}\` gibt diesem Agenten einen eigenen Login.`
+    },
     profileScope: {
       editsProfile: profile => `Änderungen auf dieser Seite gelten für den Agenten „${profile}“.`
     },

@@ -373,6 +373,11 @@ export const enRedesign: RedesignOverlay = {
       saveFailed: 'Could not save machine settings',
       webappHostTitle: 'Hermes machine'
     },
+    providers: {
+      openDefaultProfile: 'Open the default agent’s accounts',
+      removeInherited: (provider, command) =>
+        `${provider} is signed in through the default agent; disconnect it there. \`${command}\` gives this agent a login of its own.`
+    },
     profileScope: {
       editsProfile: profile => `Changes on this page apply to the “${profile}” agent.`
     },

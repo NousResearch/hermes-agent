@@ -319,6 +319,9 @@ export const ruRedesign: RedesignOverlay = {
       }
     },
     providers: {
+      openDefaultProfile: 'Открыть аккаунты агента по умолчанию',
+      removeInherited: (provider, command) =>
+        `Вход в ${provider} выполнен через агента по умолчанию — отключите его там. \`${command}\` даст этому агенту собственный вход.`,
       localEndpoint: {
         description:
           'Подключите агента к любому OpenAI-совместимому эндпоинту (Zyphra, vLLM, llama.cpp, Ollama и т. д.).'

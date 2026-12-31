@@ -299,6 +299,11 @@ export const esRedesign: RedesignOverlay = {
       saveFailed: 'No se pudieron guardar los ajustes de la máquina',
       webappHostTitle: 'Máquina de Hermes'
     },
+    providers: {
+      openDefaultProfile: 'Abrir las cuentas del agente predeterminado',
+      removeInherited: (provider, command) =>
+        `${provider} tiene la sesión iniciada a través del agente predeterminado; desconéctalo allí. \`${command}\` da a este agente un inicio de sesión propio.`
+    },
     profileScope: {
       editsProfile: profile => `Los cambios de esta página se aplican al agente “${profile}”.`
     },

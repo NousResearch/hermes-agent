@@ -6700,6 +6700,7 @@
     "settings.providers.manageConnections",
     "settings.providers.noKeysMatch",
     "settings.providers.noProviderKeys",
+    "settings.providers.openDefaultProfile",
     "settings.providers.otherProviders",
     "settings.providers.removeConfirm",
     "settings.providers.removeExternalGeneric",

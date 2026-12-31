@@ -38,7 +38,8 @@ import { activeGatewayConnectionId } from '@/store/gateway'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { notify, notifyError } from '@/store/notifications'
 import { $desktopOnboarding, startManualLocalEndpoint, startManualProviderOAuth } from '@/store/onboarding'
-import { $settingsRequestProfile } from '@/store/settings-scope'
+import { requestRoute } from '@/store/recovery-requests'
+import { $settingsRequestProfile, setSettingsScope } from '@/store/settings-scope'
 import { usePortalShell } from '@/store/shell-variant'
 import type { EnvVarInfo, OAuthProvider } from '@/types/hermes'
 
@@ -57,6 +58,7 @@ import {
   useSettingsOwner,
   useSettingsRequestScope
 } from './profile-scope'
+import { pinnedProviderSettingsRoute } from './provider-settings-route'
 import {
   SettingsAddRow,
   SettingsCard,
@@ -684,7 +686,15 @@ function connectedRowModel(
     provider.subtitle ||
     (provider.cli_login ? onboarding.cliSignIn.rowSubtitle : onboarding.flowSubtitles[provider.flow])
 
-  return { canDisconnect, hint, keyConfigured, showHint, subtitle, terminalDisconnect, Trail }
+  return { canDisconnect, hint, inherited: inheritedHint !== null, keyConfigured, showHint, subtitle, terminalDisconnect, Trail }
+}
+
+/** Shows the default profile's accounts, on the machine this page is for. */
+function useOpenDefaultProfileAccounts() {
+  const owner = useSettingsOwner()
+
+  return () =>
+    owner ? requestRoute(pinnedProviderSettingsRoute({ ...owner, profile: 'default' })) : setSettingsScope('default')
 }
 
 function ConnectedProviderRow({
@@ -709,13 +719,11 @@ function ConnectedProviderRow({
   const title = providerTitle(provider)
   const canRunInTerminal = useCanRunInTerminal()
   const connectedEmail = connectedAccountEmail(provider)
-  const { canDisconnect, hint, keyConfigured, showHint, subtitle, terminalDisconnect, Trail } = connectedRowModel(
-    provider,
-    canRunInTerminal,
-    copy,
-    t.onboarding,
-    title
-  )
+  const { canDisconnect, hint, inherited, keyConfigured, showHint, subtitle, terminalDisconnect, Trail } =
+    connectedRowModel(provider, canRunInTerminal, copy, t.onboarding, title)
+
+  const openDefaultProfile = useOpenDefaultProfileAccounts()
+
   const open = () => {
     if (terminalDisconnect) {
       onTerminalDisconnect(provider)
@@ -807,6 +815,19 @@ function ConnectedProviderRow({
         onRemove={onRemove}
         provider={provider}
       />
+      {inherited && (
+        <div className={cn('pb-2.5', !redesign && 'px-3')}>
+          <Button
+            className="text-[0.68rem] leading-4"
+            onClick={openDefaultProfile}
+            size="inline"
+            type="button"
+            variant="textStrong"
+          >
+            {copy.openDefaultProfile}
+          </Button>
+        </div>
+      )}
       {provider.cli_login?.accounts ? (
         <div className={cn(!redesign && 'px-3')}>
           <CliLoginAccounts profile={profile} provider={provider} />

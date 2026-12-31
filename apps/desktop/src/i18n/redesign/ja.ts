@@ -198,6 +198,11 @@ export const jaRedesign: RedesignOverlay = {
       webappHostTitle: 'Hermes マシン',
       envOverrideTitle: 'この接続は Hermes の起動方法によって固定されています。'
     },
+    providers: {
+      openDefaultProfile: 'デフォルトのエージェントのアカウントを開く',
+      removeInherited: (provider, command) =>
+        `${provider} はデフォルトのエージェント経由でログインしています。そこで切断してください。\`${command}\` を実行すると、このエージェント専用のログインになります。`
+    },
     profileScope: {
       editsProfile: profile => `このページの変更はエージェント「${profile}」に適用されます。`
     },

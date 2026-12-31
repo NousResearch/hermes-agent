@@ -233,6 +233,11 @@ export const arRedesign: RedesignOverlay = {
       webappHostTitle: 'جهاز Hermes',
       envOverrideTitle: 'تم تثبيت هذا الاتصال بحسب طريقة تشغيل Hermes.'
     },
+    providers: {
+      openDefaultProfile: 'افتح حسابات الوكيل الافتراضي',
+      removeInherited: (provider, command) =>
+        `${provider} مسجّل الدخول عبر الوكيل الافتراضي؛ افصله من هناك. يمنح \`${command}\` هذا الوكيل تسجيل دخول خاصًا به.`
+    },
     profileScope: {
       editsProfile: profile => `تنطبق التغييرات في هذه الصفحة على الوكيل «${profile}».`
     },

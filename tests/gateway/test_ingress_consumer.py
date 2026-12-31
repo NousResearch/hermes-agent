@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import socket
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -24,7 +25,7 @@ _SECRET = "expected-client-state"
 _SOURCE = "msgraph_webhook"
 
 _CONSUMER = """
-import json, os, time
+import json, os, socket
 from hermes_sdk import Plugin
 
 plugin = Plugin()
@@ -32,7 +33,8 @@ plugin = Plugin()
 @plugin.ingress_consumer("msgraph_webhook")
 {prefix}def take(services, n):
     if n.payload["resource"] == "hang":
-        time.sleep(1.5)
+        with socket.create_connection(("127.0.0.1", n.payload["resourceData"]["port"])) as gate:
+            gate.recv(1)  # until the test closes its end
     if n.payload["resource"] == "broken" and not (services.data_dir / "fixed").exists():
         raise RuntimeError("store unavailable")
     services.data_dir.mkdir(parents=True, exist_ok=True)
@@ -155,10 +157,18 @@ async def test_the_consumer_takes_verified_notifications_instead_of_the_agent(pr
 @pytest.mark.parametrize("isolation", ["in_process", "host"])
 async def test_a_consumer_that_takes_too_long_makes_graph_retry(profiles, monkeypatch, isolation):
     home = profiles("work", {"meetings": _CONSUMER.format(prefix="")}, isolation=isolation)
-    monkeypatch.setattr(ingress_consumer, "DELIVERY_TIMEOUT_SECONDS", 0.5)
+    monkeypatch.setattr(ingress_consumer, "DELIVERY_TIMEOUT_SECONDS", 3.0)
     async with _Listener(home) as listener:
-        assert await listener.post({"id": "slow", "resource": "hang"}) == 503
-        assert await listener.post({"id": "next", "resource": "a"}) == 202  # one stuck call does not block others
+        with socket.create_server(("127.0.0.1", 0)) as gate:
+            gate.settimeout(30)
+            hang = {"id": "slow", "resource": "hang", "resourceData": {"port": gate.getsockname()[1]}}
+            assert await listener.post(hang) == 503
+            held, _ = await asyncio.to_thread(gate.accept)  # the handler did start, and still waits
+            with held:
+                monkeypatch.setattr(ingress_consumer, "DELIVERY_TIMEOUT_SECONDS", 30.0)
+                assert await listener.post({"id": "next", "resource": "a"}) == 202  # a stuck call blocks no other
+                assert [row[2] for row in listener.seen()] == ["next"]
+        await async_wait_until(lambda: len(listener.seen()) == 2, what="the released handler to finish")
         assert listener.turns == []
 
 
@@ -280,18 +290,18 @@ async def test_a_source_has_one_consumer_and_reloads_leave_it_in_place(profiles,
         assert await listener.post({"id": "n1", "resource": "a"}) == 202
         assert [row[2] for row in listener.seen()] == ["n1"] and not listener.seen("second")
 
-        monkeypatch.setattr(ingress_consumer, "_SWEEP_WAIT_SECONDS", 0.1)
+        monkeypatch.setattr(ingress_consumer, "_SWEEP_WAIT_SECONDS", 2.0)
         held, release = threading.Event(), threading.Event()
 
         def sweep():
             with manager._discovery_lock:
                 held.set()
-                release.wait(20)
+                release.wait(60)
 
         thread = threading.Thread(target=sweep)
         thread.start()
         try:
-            assert held.wait(5)
+            assert await asyncio.to_thread(held.wait, 30)
             assert await listener.post({"id": "n2", "resource": "a"}) == 503  # half-loaded: Graph sends it again
         finally:
             release.set()

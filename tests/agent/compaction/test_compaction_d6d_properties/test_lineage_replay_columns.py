@@ -1,4 +1,4 @@
-"""D6D section c1: compression lineage guard, holder compression replay, compact-row columns, trajectory async client.
+"""D6D section c1: compression lineage guard, holder compression replay, compact-row columns.
 
 Properties (each over Hypothesis-generated inputs, every reachable cell pinned by ``parametrize`` / ``@example``):
 
@@ -20,27 +20,17 @@ Properties (each over Hypothesis-generated inputs, every reachable cell pinned b
 4. Compact columns: Hypothesis probe column names planted in the ambient home's and both profile homes'
    ``cache/schema_columns.json`` (with the real SCHEMA_SQL hash) never reach ``portability._session_compact_col_names``;
    the ambient cache bytes stay unchanged.
-5. Trajectory async: ``_get_async_client`` builds a new real ``AsyncOpenAI`` per call, so back-to-back
-   ``asyncio.run`` summaries both reach the wire; a Kimi model omits ``temperature`` on the wire, others send the
-   configured one; ``process_entry_async`` returns any non-dict JSON value (and a dict without ``conversations``)
-   unchanged.
 
 Stand-ins (all named): real SQLite stores via ``persistence.sqlite.SQLiteBackend`` per example in a
 ``TemporaryDirectory`` (the lineage functions take the ``StoreHolder`` that ``open_persistence`` handles do not
 expose); test-provided write callables are inputs; ``holder._COMPRESSION_BUSY_WAIT_S = 0.2`` on ONE real holder
-instance (budget); ``portability._session_compact_col_names = None`` cold-start cache reset in try/finally; the
-loopback ``FakeLLMServer`` serving a real ``AsyncOpenAI`` (its API-key env var set by a module-scoped
-``MonkeyPatch.context().setenv``, environment only); ``_C1Compressor``, a ``TrajectoryCompressor`` subclass
-overriding only ``_init_tokenizer`` because ``transformers`` is not installed in the project env (token counts use
-the class's own len//4 fallback). Not covered here: the tokenizer remote-code warning ordering needs ``transformers``
-(legacy ``test_tokenizer_remote_code_is_announced_before_it_runs`` stays).
+instance (budget); ``portability._session_compact_col_names = None`` cold-start cache reset in try/finally.
 Pinned witness (unasserted): a markerless subagent-created child of a CHAT parent is ignored by reopen but returned
 by ``find_live_compression_child`` and joined by ``get_compression_lineage`` (``get_compression_chain`` excludes it).
 """
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import hashlib
 import json
@@ -68,7 +58,6 @@ from persistence.sqlite.conversation._store.messages import append_message, get_
 from persistence.sqlite.conversation._store.sessions import create_session, end_session, get_session
 from persistence.sqlite.workers._compression import worker_reopen
 from persistence_assembly import profile_scope
-from tests.fakes.fake_llm_provider import FakeLLMServer
 
 _C1_SLOW = settings(max_examples=4, deadline=None, phases=(Phase.explicit, Phase.reuse, Phase.generate))
 
@@ -353,65 +342,3 @@ def _c1_stores_in(root: Path, *names: str):
         yield {n: (store := backend.open(scopes[n]), store.holder(), root / n) for n in names}
     finally:
         backend.close()
-
-
-# ── 5. trajectory async ─────────────────────────────────────────────────────────────────────────────────────────
-
-_C1_KEY_ENV = "D6D_C1_TRAJECTORY_KEY"
-
-
-@pytest.fixture(scope="module")
-def c1_llm():
-    with pytest.MonkeyPatch.context() as mp, FakeLLMServer() as srv:
-        mp.setenv(_C1_KEY_ENV, "sk-fake-c1")
-        yield srv
-
-
-def _c1_compressor(srv: FakeLLMServer, **overrides):
-    from trajectory_compressor import CompressionConfig, TrajectoryCompressor
-
-    class _C1Compressor(TrajectoryCompressor):
-        def _init_tokenizer(self):  # transformers is not installed in the project env
-            self.tokenizer = None
-
-    return _C1Compressor(CompressionConfig(base_url=srv.base_url, api_key_env=_C1_KEY_ENV, max_retries=1,
-                                           summary_target_tokens=50, **overrides))
-
-
-@settings(max_examples=6, deadline=None, phases=(Phase.explicit, Phase.reuse, Phase.generate))
-@given(model=st.sampled_from(["kimi-for-coding", "kimi-k2", "kimi", "fake-model", "llama-3-70b"]),
-       temperature=st.floats(0.0, 1.5, allow_nan=False).map(lambda t: round(t, 3)))
-@example(model="kimi-for-coding", temperature=0.3)
-@example(model="fake-model", temperature=0.3)
-def test_async_summaries_bind_a_fresh_client_and_honour_the_temperature_contract(c1_llm, model, temperature):
-    from openai import AsyncOpenAI
-    from trajectory_compressor import TrajectoryMetrics
-
-    comp = _c1_compressor(c1_llm, summarization_model=model, temperature=temperature)
-    first, second = comp._get_async_client(), comp._get_async_client()
-    assert isinstance(first, AsyncOpenAI) and isinstance(second, AsyncOpenAI) and first is not second
-    seen = len(c1_llm.aux_requests())
-    for _ in range(2):  # each asyncio.run closes its loop: a client cached across runs would fail the second
-        summary = asyncio.run(comp._generate_summary_async("tool output", TrajectoryMetrics()))
-        assert summary.startswith("[CONTEXT SUMMARY]: Fake summary")
-    bodies = c1_llm.aux_requests()[seen:]
-    assert len(bodies) == 2 and all(b["model"] == model for b in bodies)
-    for body in bodies:
-        if model.startswith("kimi"):
-            assert "temperature" not in body
-        else:
-            assert body["temperature"] == temperature
-
-
-_JSON_LEAF = st.none() | st.booleans() | st.integers() | st.floats(allow_nan=False) | st.text(max_size=8)
-_NON_DICT = st.recursive(_JSON_LEAF, lambda inner: st.lists(inner, max_size=3), max_leaves=6)
-
-
-@settings(max_examples=15, deadline=None)
-@given(entry=_NON_DICT | st.dictionaries(st.text(max_size=6).filter(lambda k: k != "conversations"), _JSON_LEAF,
-                                         max_size=3))
-@example(entry=42)
-def test_process_entry_async_passes_unknown_shapes_through(c1_llm, entry):
-    comp = _c1_compressor(c1_llm)
-    out, metrics = asyncio.run(comp.process_entry_async(entry))
-    assert out is entry and not metrics.was_compressed

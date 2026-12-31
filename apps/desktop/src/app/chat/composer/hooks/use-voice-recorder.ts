@@ -1,10 +1,12 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { hermesApiAs } from '@/api/client'
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { type ResolvedOwner, resolveOwnerNow } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { writeClipboardText } from '@/lib/clipboard'
+import { isTopEscapeLayer } from '@/lib/escape-layers'
+import { composerFocusBlockedBySurface } from '@/lib/keybinds/composer-focus-keys'
 import { readOwnerSttGate } from '@/lib/stt-gate'
 import { syncSttLease, VOICE_INPUT_LEASE } from '@/lib/stt-lease'
 import { fetchVoiceClientConfigFor } from '@/lib/voice-client-direct'
@@ -59,6 +61,8 @@ interface Dictation {
   liveComplete?: () => boolean
   /** The newest live words, kept in the draft when the take itself cannot be transcribed. */
   heard: string
+  /** ↑ was pressed: the transcript goes out as the turn. Stop or Esc before it arrives takes that back. */
+  send: boolean
   /** Set once the take's chat left the screen: its words go here, and nothing else is touched. */
   left?: LandWords
 }
@@ -81,6 +85,9 @@ export function useVoiceRecorder({
   const { connectionId: ownerConnectionId, profile: ownerProfile } = owner ?? scope
   const ownerRef = useRef({ connectionId: ownerConnectionId, profile: ownerProfile })
   ownerRef.current = { connectionId: ownerConnectionId, profile: ownerProfile }
+  // Transcribing takes a while: the send runs on the composer as it is by then (reply ended, file added).
+  const sendRef = useRef(onTranscriptAndSend)
+  sendRef.current = onTranscriptAndSend
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatus>('idle')
   const [elapsedSeconds, setElapsedSeconds] = useState(0)
   const [partial, setPartial] = useState('')
@@ -144,13 +151,16 @@ export function useVoiceRecorder({
       return Promise.resolve()
     }
 
-    dictation.stopping ??= stopTake(dictation, andSend, quiet)
+    if (!dictation.stopping) {
+      dictation.send = andSend
+      dictation.stopping = stopTake(dictation, quiet)
+    }
 
     return dictation.stopping
   }
 
   // `quiet`: a take turned off for another reason (a call starting) says nothing about silence.
-  const stopTake = async (dictation: Dictation, andSend: boolean, quiet: boolean) => {
+  const stopTake = async (dictation: Dictation, quiet: boolean) => {
     const live = () => dictationRef.current === dictation
     const wanted = () => live() || Boolean(dictation.left)
 
@@ -173,8 +183,8 @@ export function useVoiceRecorder({
         return
       }
 
-      if (andSend && whole) {
-        onTranscriptAndSend?.(text, dictation)
+      if (dictation.send && whole) {
+        sendRef.current?.(text, dictation)
 
         return
       }
@@ -362,7 +372,7 @@ export function useVoiceRecorder({
         setPartial(text)
       }
     })
-    dictation = { heard: '', live: stream.session, liveComplete: stream.complete, owner, warmup: Promise.resolve() }
+    dictation = { heard: '', live: stream.session, liveComplete: stream.complete, owner, send: false, warmup: Promise.resolve() }
     dictationRef.current = dictation
     countDictation(1)
     onDictationChange?.(true)
@@ -529,6 +539,42 @@ export function useVoiceRecorder({
     return stop(false, true)
   }
 
+  /** The chat's Stop or Esc: the take ends and its words wait in the draft, also when ↑ was already
+   *  pressed and the transcript is still on its way. */
+  const haltDictation = (): Promise<void> => {
+    if (dictationRef.current) {
+      dictationRef.current.send = false
+    }
+
+    return finishDictation()
+  }
+
+  // Escape after ↑ with no reply running to stop: the send is all there is to take back.
+  useEffect(() => {
+    if (voiceStatus !== 'transcribing') {
+      return
+    }
+
+    const onKey = (event: KeyboardEvent) => {
+      const dictation = dictationRef.current
+
+      if (event.key !== 'Escape' || event.defaultPrevented || !dictation?.send) {
+        return
+      }
+
+      if (composerFocusBlockedBySurface() || !isTopEscapeLayer(0)) {
+        return
+      }
+
+      event.preventDefault()
+      dictation.send = false
+    }
+
+    window.addEventListener('keydown', onKey)
+
+    return () => window.removeEventListener('keydown', onKey)
+  }, [voiceStatus])
+
   const stopAndSend = () => {
     if (voiceStatus === 'recording') {
       void stop(true)
@@ -542,7 +588,7 @@ export function useVoiceRecorder({
     status: voiceStatus
   }
 
-  return { cancel, dictate, finishDictation, hasDictation, leave, stopAndSend, voiceActivityState, voiceStatus }
+  return { cancel, dictate, finishDictation, haltDictation, hasDictation, leave, stopAndSend, voiceActivityState, voiceStatus }
 }
 
 /** The dictation owner's cap. Bot tiles can outlive foreground profile changes, so it comes from

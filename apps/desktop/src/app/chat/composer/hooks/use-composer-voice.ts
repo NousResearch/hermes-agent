@@ -217,6 +217,7 @@ export function useComposerVoice({
     cancel: discardTake,
     dictate,
     finishDictation,
+    haltDictation,
     hasDictation,
     leave: leaveDictation,
     stopAndSend,
@@ -1011,10 +1012,10 @@ export function useComposerVoice({
   return {
     cancelDictation,
     // The chat's Stop/Esc: what a live call still has in flight is cancelled with the run, and a
-    // dictation ends too (its words stay in the draft): Stop never leaves a microphone open.
+    // dictation ends too (its words stay in the draft, unsent): Stop never leaves a microphone open.
     cancelVoicePending: () => {
       liveConversation.cancelPending()
-      void finishDictationRef.current()
+      void haltDictation()
     },
     conversation,
     dictate,

@@ -98,7 +98,7 @@ function open(place: 'kept' | 'tile' = 'kept') {
 }
 
 const micButton = (view: ReturnType<typeof render>) =>
-  within(view.container).getByRole('button', { hidden: true, name: /(stop|turn off) dictation/i })
+  within(view.container).getByRole('button', { hidden: true, name: 'Stop dictation' })
 
 async function dictate(view: ReturnType<typeof render>) {
   await act(async () => requestComposerDictation('main'))

@@ -76,6 +76,13 @@ def image_count_limit_from_error(error: Exception) -> Optional[int]:
     return None
 
 
+# Fixed text: these rows sit in the cached prefix, so a note that follows the request's state (which images
+# are reserved now, a ceiling guessed lower later) would rewrite old rows on every such change.
+_IMAGE_NOTE = "[Earlier image omitted: this provider limits how many images one request may carry]"
+_SHOT_NOTE = ("[Screenshot omitted: this provider limits how many images one request may carry, and the user's newest "
+              "images come first. If they fill the limit, another capture is omitted too]")
+
+
 def _row_images(msg: Any) -> tuple[int, ...]:
     """Identity of each image a row carries, in order (a string's hash is cached, so re-reading is cheap)."""
     from agent.compaction.media import _is_image_part, _tool_result_parts  # health: allow PLC0415 -- classifier imports this module
@@ -146,21 +153,23 @@ def strip_images_to_count_limit(
     if reserved > limit:
         return 0
     carriers = [pos for pos, (i, _) in enumerate(images) if i != latest_user]  # oldest first
-    count = outbound_image_retire_count([len(rows[pos]) for pos in reversed(carriers)], reserved, limit=limit, floor=0)
-    retired = set(carriers[:count])
+    held: set[int] = set()
     if boundary is not None:
-        if not retired and rows == [keys for pos, keys in enumerate(boundary.rows) if pos not in boundary.retired]:
+        if sum(map(len, rows)) <= limit and rows == [
+                keys for pos, keys in enumerate(boundary.rows) if pos not in boundary.retired]:
             return 0  # a retry of the copy this boundary already trimmed: keep the full record
         if boundary.rows == rows[: len(boundary.rows)]:
-            retired |= boundary.retired.intersection(carriers)
+            held = set(boundary.retired.intersection(carriers))
+    # Only images still in the request count: a dropped screenshot already made room for the upload before it.
+    live = [pos for pos in carriers if pos not in held]
+    count = outbound_image_retire_count([len(rows[pos]) for pos in reversed(live)], reserved, limit=limit, floor=0)
+    retired = held.union(live[:count])
+    if boundary is not None:
         boundary.rows, boundary.retired = rows, frozenset(retired)
-    note = f"[Earlier image omitted: this provider accepts at most {limit} images per request]"
-    tool_note = f"[Screenshot omitted: this provider accepts at most {limit} images per request" + (
-        "; the user's message already uses them all, so another capture would be omitted too]" if reserved == limit else "]")
     removed = 0
     for pos in retired:
         i, keys = images[pos]
-        new_msg = _without_images(api_messages[i], tool_note if api_messages[i].get("role") == "tool" else note)
+        new_msg = _without_images(api_messages[i], _SHOT_NOTE if api_messages[i].get("role") == "tool" else _IMAGE_NOTE)
         if new_msg is not None:
             api_messages[i] = new_msg
             removed += len(keys)
@@ -222,3 +231,17 @@ def learn_image_count_limit(agent: Any, api_error: Exception, api_messages: Any)
         limits = vars(agent).setdefault("_image_count_limits", {})  # per agent, so per session
         limits[key] = min(limit, limits.get(key, limit))
     return removed, limit
+
+
+def recover_image_count_rejection(agent: Any, api_error: Exception, retry: Any, api_messages: Any) -> bool:
+    """One rung of the turn's recovery: learn the ceiling, drop the oldest images from this attempt, retry."""
+    if retry.too_many_images_retry_attempted:
+        return False
+    removed, limit = learn_image_count_limit(agent, api_error, api_messages)
+    # An unstated ceiling is guessed lower on every rejection; each retry drops an image, so this ends.
+    retry.too_many_images_retry_attempted = not removed or image_count_limit_from_error(api_error) is not None
+    if removed:
+        agent._vprint(
+            f"{agent.log_prefix}📐 Provider accepts at most {limit} images per request — "
+            f"omitted {removed} older image(s) and retrying...", force=True, diagnostic=True)
+    return bool(removed)

@@ -5,6 +5,7 @@ reacted-to message (text excerpt or media name) as reply context. Prompt reactio
 the bot's own, unauthorized, duplicate and replayed reactions never start a turn; off by default.
 """
 
+import os
 import types
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -12,6 +13,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from gateway.config import PlatformConfig
+from gateway.platforms.base import ProcessingOutcome
 from gateway.session import build_session_key
 from plugins.platforms.matrix.reaction_triggers import parse_reaction_triggers
 
@@ -234,12 +236,101 @@ async def test_reaction_turn_gets_no_lifecycle_reactions():
     await adapter._on_reaction(_reaction(target))
 
     await adapter.on_processing_start(captured[0])
+    await adapter.on_processing_complete(captured[0], ProcessingOutcome.SUCCESS)
+    await adapter.on_processing_complete(captured[0], ProcessingOutcome.FAILURE)
+    adapter.on_processing_abandoned(captured[0])
 
     adapter._send_reaction.assert_not_awaited()
+    assert adapter._pending_reactions == {}
+
+
+@pytest.mark.asyncio
+async def test_reaction_after_an_edit_quotes_the_edited_text_in_the_same_thread():
+    captured = []
+    adapter = _make_adapter(captured)
+    target = await _bot_sends(adapter, {"msgtype": "m.text", "body": "Draft: blue", **_thread("$root")})
+    for text in ("Draft: green", "Final: red"):
+        assert (await adapter.edit_message(ROOM, target, text)).success
+
+    await adapter._on_reaction(_reaction(target))
+
+    [event] = captured
+    assert event.reply_to_text == "Final: red"
+    assert event.reply_to_message_id == target
+    assert event.source.thread_id == "$root"
+
+
+@pytest.mark.asyncio
+async def test_edit_of_an_uncached_message_keeps_the_fetched_thread_root():
+    captured = []
+    adapter = _make_adapter(captured)
+    adapter._client.events["$old"] = SimpleNamespace(
+        type="m.room.message", sender=BOT, content={"msgtype": "m.text", "body": "Draft", **_thread("$root")})
+    assert (await adapter.edit_message(ROOM, "$old", "Final")).success
+
+    await adapter._on_reaction(_reaction("$old"))
+
+    assert captured[0].source.thread_id == "$root"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("triggers, routed", [("true", 0), (["👍"], 1)])
+async def test_unloadable_target_is_dropped_in_all_mode_and_routes_bare_under_an_allowlist(triggers, routed):
+    captured = []
+    adapter = _make_adapter(captured, triggers=triggers)
+
+    await adapter._on_reaction(_reaction("$gone"))
+
+    assert len(captured) == routed
+    for event in captured:
+        assert event.reply_to_text is None
+        assert event.reply_to_is_own_message is False
+
+
+@pytest.mark.asyncio
+async def test_authorization_policy_is_prepared_before_the_reactor_is_judged():
+    captured, loaded = [], []
+    adapter = _make_adapter(captured)
+    target = await _bot_sends(adapter, {"msgtype": "m.text", "body": "hi"})
+
+    async def prepare():
+        loaded.append(True)
+
+    adapter._authorization_check = SimpleNamespace(prepare=prepare)
+    adapter._is_authorized_user = lambda user_id, room_id=None: bool(loaded)
+
+    await adapter._on_reaction(_reaction(target))
+
+    assert len(captured) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("members, shared, assumed", [(2, False, False), (3, True, False), (None, True, True)])
+async def test_dm_membership_is_classified_like_a_typed_message(monkeypatch, members, shared, assumed):
+    monkeypatch.setenv("HERMES_MATRIX_TEXT_BATCH_DELAY_SECONDS", "0")
+    captured = []
+    adapter = _make_adapter(captured)
+    (await adapter._resolve_room_identity(ROOM)).joined_member_count = members
+    target = await _bot_sends(adapter, {"msgtype": "m.text", "body": "hi"})
+
+    await adapter._on_reaction(_reaction(target))
+    await adapter._handle_text_message(ROOM, OWNER, "$typed", 0.0, {"msgtype": "m.text", "body": "ok"}, {})
+
+    assert [(e.source.shared_session, e.source.shared_session_assumed) for e in captured] == [(shared, assumed)] * 2
+
+
+@pytest.mark.parametrize("value", [True, ["👍"], []])
+def test_yaml_key_reaches_the_adapter_without_an_env_var(monkeypatch, value):
+    from plugins.platforms.matrix.adapter import _apply_yaml_config
+
+    monkeypatch.delenv("MATRIX_REACTION_TRIGGERS", raising=False)
+    assert _apply_yaml_config({}, {"reaction_triggers": value}) == {"reaction_triggers": value}
+    assert "MATRIX_REACTION_TRIGGERS" not in os.environ
 
 
 @pytest.mark.parametrize("raw, expected", [
     (None, None), (False, None), ("off", None), ("", None),
+    ([], None), (["", " ", "\ufe0f"], None), (" , ", None),
     (True, frozenset()), ("all", frozenset()), ("true", frozenset()),
     ("👍, ✅\ufe0f", frozenset({"👍", "✅"})), (["👎"], frozenset({"👎"})),
 ])

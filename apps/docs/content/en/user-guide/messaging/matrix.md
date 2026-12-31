@@ -118,7 +118,6 @@ MATRIX_SESSION_SCOPE=room       # recommended for stable project-room context
 MATRIX_AUTO_THREAD=true
 MATRIX_DM_MENTION_THREADS=false
 MATRIX_REACTIONS=true          # default: true — emoji reactions during processing
-MATRIX_REACTION_TRIGGERS=      # default: off — route user reactions to the agent (see below)
 MATRIX_ALLOW_ROOM_MENTIONS=false
 ```
 
@@ -140,12 +139,13 @@ matrix:
   # reaction_triggers: ["👍", "👎", "✅", "❌"]
 ```
 
-Environment equivalent: `MATRIX_REACTION_TRIGGERS` (`true`/`all`, or a comma-separated emoji list).
+An empty list, or one with only blank entries, turns routing off. This setting is `config.yaml` only; there is no environment variable.
 
 Behavior:
 
 - The reaction arrives as a normal agent turn with the text `reaction:added:👍` (the same convention Slack uses), in the session of the reacted-to message: a reaction inside a thread lands in that thread's session.
-- The reacted-to message is passed as reply context, so the agent sees `[Replying to your previous message: "..."]` with a text excerpt, or `[image: name.png]` / `[file: report.pdf]` for media the bot sent. Messages sent before the last gateway restart are fetched from the homeserver (and decrypted in E2EE rooms).
+- The reacted-to message is passed as reply context, so the agent sees `[Replying to your previous message: "..."]` with a text excerpt, or `[image: name.png]` / `[file: report.pdf]` for media the bot sent. If the bot has edited the message, the excerpt is the edited text. Messages sent before the last gateway restart are fetched from the homeserver (and decrypted in E2EE rooms) and quoted as originally sent.
+- If the reacted-to message can't be loaded (redacted, missing keys, homeserver error), the outcome depends on the mode. With `true`/`all` the reaction is dropped, because the bot can't confirm the message is its own. With an explicit emoji list it still routes, without reply context.
 - Reactions claimed by an approval, model-picker or choice-picker prompt keep their existing meaning and never also become a turn.
 - The reactor must pass the same checks as a typed message (`allowed_users`, `allowed_rooms`, `ignore_user_patterns`, bridge senders). Unauthorized reactions are dropped silently and never start pairing. `@mention` requirements don't apply, since a reaction can't mention the bot.
 - The bot's own reactions (including the 👀/✅/❌ lifecycle markers), duplicate deliveries, and reactions replayed by the startup sync are ignored.

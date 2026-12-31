@@ -8,7 +8,6 @@ Env vars (config.yaml ``matrix:`` keys alias several — env wins):
   MATRIX_RECOVERY_KEY_OUTPUT_FILE (one-time 0600 write of a bootstrapped key), MATRIX_PROXY;
   MATRIX_ALLOWED_USERS, MATRIX_ALLOWED_ROOMS (whitelist; DMs exempt), MATRIX_IGNORE_USER_PATTERNS
   (regexes for bridge ghosts), MATRIX_HOME_ROOM (cron delivery), MATRIX_REACTIONS (default true);
-  MATRIX_REACTION_TRIGGERS (route user reactions to the agent; default off, see reaction_triggers.py);
   MATRIX_REQUIRE_MENTION (default true), MATRIX_THREAD_REQUIRE_MENTION, MATRIX_FREE_RESPONSE_ROOMS,
   MATRIX_PROCESS_NOTICES, MATRIX_ALLOW_ROOM_MENTIONS, MATRIX_ALLOW_PUBLIC_ROOMS (all default false);
   MATRIX_AUTO_THREAD (default true), MATRIX_DM_AUTO_THREAD, MATRIX_DM_MENTION_THREADS,
@@ -741,8 +740,7 @@ class MatrixAdapter(BasePlatformAdapter):
         self._process_notices: bool = self._extra_truthy(config, "process_notices", "MATRIX_PROCESS_NOTICES", "false")
         self._reactions_enabled: bool = str(_extra_or_secret(config.extra, "reactions", "MATRIX_REACTIONS", "true")).lower() not in {"false", "0", "no"}
         self._pending_reactions: dict[tuple[str, str], str] = {}
-        self._reaction_triggers = MatrixReactionTriggers(
-            _extra_or_secret(config.extra, "reaction_triggers", "MATRIX_REACTION_TRIGGERS", None))
+        self._reaction_triggers = MatrixReactionTriggers(config.extra.get("reaction_triggers"))
         # Let the final message land before redacting reactions ("missing event" in some
         # clients). 5s is empirically safe; if it must be tunable, use config.yaml not env.
         self._reaction_redaction_delay_seconds = 5.0
@@ -2015,15 +2013,19 @@ class MatrixAdapter(BasePlatformAdapter):
             user_name=display_name, thread_id=thread_id, chat_topic=identity.room_topic,
             guild_id=identity.server_name, parent_chat_id=room_id if thread_id else None, message_id=event_id,
             is_bot=is_bot)
-        # An unnamed m.direct room is classed "dm" whatever its size; its one room-keyed session is
-        # shared unless it provably has at most two members, so session-scoped state (turning the /yolo
-        # bypass on) fails closed when the count is unknown: a guess, good for this message only.
-        members = getattr(identity, "joined_member_count", None) if is_dm else 2
-        source.shared_session, source.shared_session_assumed = members is None or members > 2, members is None
+        self._classify_shared_session(source, identity, is_dm)
         if thread_id:
             await self._threads.mark_async(thread_id)  # covers real roots and synthetic ones alike
         self._background_read_receipt(room_id, event_id)
         return body, is_dm, chat_type, thread_id, display_name, source
+
+    @staticmethod
+    def _classify_shared_session(source: Any, identity: Any, is_dm: bool) -> None:
+        """An unnamed m.direct room is classed "dm" whatever its size; its one room-keyed session is
+        shared unless it provably has at most two members, so session-scoped state (turning the /yolo
+        bypass on) fails closed when the count is unknown: a guess, good for this message only."""
+        members = getattr(identity, "joined_member_count", None) if is_dm else 2
+        source.shared_session, source.shared_session_assumed = members is None or members > 2, members is None
 
     async def _extract_reply_context(
         self, room_id: str, body: str, relates_to: dict
@@ -2421,7 +2423,7 @@ class MatrixAdapter(BasePlatformAdapter):
                 or any(pattern.search(sender) for pattern in self._ignored_user_patterns)
                 or not await self._is_allowed_matrix_room_event(room_id)):
             return
-        if not self._is_authorized_user(sender, room_id):
+        if not (await authorization_ready(self) and self._is_authorized_user(sender, room_id)):
             logger.info("Matrix: ignoring reaction trigger from unauthorized user %s", sender)
             return
         target = await self._reaction_triggers.resolve_target(self._client, room_id, reacts_to)
@@ -2437,8 +2439,7 @@ class MatrixAdapter(BasePlatformAdapter):
             chat_id=room_id, chat_name=identity.display_name, chat_type="dm" if is_dm else "group", user_id=sender,
             user_name=display_name, thread_id=thread_id, chat_topic=identity.room_topic,
             guild_id=identity.server_name, parent_chat_id=room_id if thread_id else None, message_id=event_id)
-        members = getattr(identity, "joined_member_count", None)
-        source.shared_session = bool(is_dm and (members is None or members > 2))
+        self._classify_shared_session(source, identity, is_dm)
         await self.handle_message(MessageEvent(
             text=f"reaction:added:{key}", source=source, message_id=event_id, message_type=MessageType.TEXT,
             raw_message={"_hermes_reaction": {"key": key, "reacted_to": reacts_to}},
@@ -3210,14 +3211,17 @@ _YAML_BRIDGE = (  # (yaml key, env var, kind) for apply_yaml_bridge
     ("allowed_users", "MATRIX_ALLOWED_USERS", "csv"), ("free_response_rooms", "MATRIX_FREE_RESPONSE_ROOMS", "csv"),
     ("allowed_rooms", "MATRIX_ALLOWED_ROOMS", "csv"), ("ignore_user_patterns", "MATRIX_IGNORE_USER_PATTERNS", "csv"),
     ("max_message_length", "MATRIX_MAX_MESSAGE_LENGTH", "str"),
-    ("reaction_triggers", "MATRIX_REACTION_TRIGGERS", "csv"),
 )
 
 
 def _apply_yaml_config(yaml_cfg: dict, matrix_cfg: dict) -> dict | None:
     """``apply_yaml_config_fn`` (#24849): config.yaml matrix: keys → MATRIX_* env (env wins; skipped under a
-    multiplexed secondary profile's scope) + ``PlatformConfig.extra`` (extra-first readers)."""
-    return _apply_yaml_bridge(matrix_cfg, _YAML_BRIDGE)
+    multiplexed secondary profile's scope) + ``PlatformConfig.extra`` (extra-first readers).
+    ``reaction_triggers`` is config.yaml only, so it is seeded without an env var."""
+    seeded = _apply_yaml_bridge(matrix_cfg, _YAML_BRIDGE) or {}
+    if "reaction_triggers" in matrix_cfg:
+        seeded["reaction_triggers"] = matrix_cfg["reaction_triggers"]
+    return seeded or None
 
 
 def _is_connected(config) -> bool:

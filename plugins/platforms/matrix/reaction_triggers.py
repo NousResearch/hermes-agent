@@ -1,7 +1,7 @@
 """Route free-form Matrix reactions into the agent loop (``matrix.reaction_triggers``).
 
 Reactions that no approval / model-picker / choice-picker prompt claims are dropped unless
-``reaction_triggers`` (or ``MATRIX_REACTION_TRIGGERS``) opts in. The semantics mirror Slack's
+``reaction_triggers`` opts in. The semantics mirror Slack's
 ``reaction_triggers``: ``true``/``all`` routes any emoji placed on the bot's OWN messages; an
 explicit emoji list routes only those emoji, on any message. The routed turn uses the shared
 ``reaction:added:<emoji>`` convention (Slack, Photon) with the reacted-to message as the reply
@@ -19,7 +19,7 @@ from __future__ import annotations
 import logging
 import re
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
@@ -39,7 +39,8 @@ def normalize_emoji(key: str) -> str:
 
 def parse_reaction_triggers(raw: Any) -> Optional[frozenset[str]]:
     """None = routing off (default); empty set = any emoji on the bot's own messages;
-    non-empty = only these emoji, on any message. Accepts YAML bool/list or a CSV string."""
+    non-empty = only these emoji, on any message. Accepts YAML bool/list or a CSV string.
+    A list with no usable entry is off: clearing the allowlist must not admit every emoji."""
     if raw is None:
         return None
     if isinstance(raw, bool):
@@ -53,7 +54,7 @@ def parse_reaction_triggers(raw: Any) -> Optional[frozenset[str]]:
         if text.lower() in _TRUE_WORDS:
             return frozenset()
         items = [normalize_emoji(part) for part in re.split(r"[,\s]+", text)]
-    return frozenset(item for item in items if item)
+    return frozenset(item for item in items if item) or None
 
 
 @dataclass(frozen=True)
@@ -102,7 +103,8 @@ class MatrixReactionTriggers:
 
     def admits_target(self, target: Optional[ReactionTarget], is_own: bool) -> bool:
         """Without an explicit allowlist only reactions on the bot's own messages route; with one,
-        any message does (an unresolvable target then routes without context)."""
+        any message does. So a target that cannot be loaded is dropped in ``true``/``all`` mode
+        (ownership is unknown) but routes without context under an allowlist."""
         if self.triggers:
             return True
         return target is not None and is_own
@@ -110,8 +112,19 @@ class MatrixReactionTriggers:
     def remember_outbound(self, event_id: Any, sender: str, content: dict) -> None:
         if not self.enabled or not event_id:
             return
-        self._outbound[str(event_id)] = target_from_content(sender, content)
-        self._outbound.move_to_end(str(event_id))
+        key, target = str(event_id), target_from_content(sender, content)
+        relates_to = content.get("m.relates_to") or {}
+        if relates_to.get("rel_type") == "m.replace":
+            # Users react to the original event id, so an edit refreshes that entry; m.new_content
+            # carries no thread relation, so the root stays the original's.
+            key = str(relates_to.get("event_id") or "")
+            original = self._outbound.get(key)
+            if original is None:
+                return  # not cached: resolve_target fetches the original, with its thread root
+            edited = target_from_content(sender, content.get("m.new_content") or content)
+            target = replace(original, summary=edited.summary)
+        self._outbound[key] = target
+        self._outbound.move_to_end(key)
         while len(self._outbound) > OUTBOUND_CACHE_MAX:
             self._outbound.popitem(last=False)
 
@@ -126,7 +139,7 @@ class MatrixReactionTriggers:
             crypto = getattr(client, "crypto", None)
             if str(getattr(event, "type", "")) == "m.room.encrypted" and crypto is not None:
                 event = await crypto.decrypt_megolm_event(event)
-        except Exception:  # context is best-effort: the reaction still routes without it
+        except Exception:  # admits_target decides whether it still routes, without context
             logger.debug("Matrix: could not load reacted-to event %s", event_id, exc_info=True)
             return None
         return target_from_content(str(getattr(event, "sender", "")), _content_dict(getattr(event, "content", None)))

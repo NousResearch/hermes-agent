@@ -23,6 +23,7 @@ import { $localModelsEnabled } from '@/store/local-models-flag'
 import { localModelsKey, localModelsOwner } from '@/store/local-runtime-jobs'
 import { setShowModelPricing } from '@/store/model-pricing'
 import {
+  $knownModels,
   $modelVisibilityOpen,
   $visibleModels,
   modelVisibilityKey,
@@ -508,7 +509,10 @@ describe('a remembered picker filter (#169504)', () => {
     getGlobalModelOptions.mockResolvedValue({ providers: [google, added] })
   })
 
-  afterEach(() => window.localStorage.removeItem(KEY))
+  afterEach(() => {
+    window.localStorage.clear()
+    $knownModels.set(null)
+  })
 
   it('says which filter hides models and shows them all in one click, for good', async () => {
     remember({ providerId: 'google' })
@@ -682,7 +686,13 @@ describe('a remembered picker filter (#169504)', () => {
           for (const control of CONTROLS) {
             queryClient.clear()
             $favoriteModels.set(favorite ? [favoriteModelKey(favorite, 'glm-5.3')] : [])
-            $visibleModels.set(state === 'only its active model shown' ? new Set([modelVisibilityKey('newly-added', 'glm-5.3')]) : null)
+            $knownModels.set(null)
+            $visibleModels.set(null)
+
+            if (state === 'only its active model shown') {
+              setVisibleModels(new Set([modelVisibilityKey('newly-added', 'glm-5.3')]), [google, added])
+            }
+
             remember(chosen)
             renderMenu({ model: 'gemini-3.1-pro', provider: 'google' })
             const input = await screen.findByRole('textbox')

@@ -3087,6 +3087,7 @@ export const en: Translations = {
     importProfile: 'Import profile…',
     exportProfile: 'Export profile…',
     imported: 'Profile imported',
+    importLeftOut: 'Not copied from the shared config.yaml (set them yourself if you need them)',
     exported: 'Profile exported',
     failedImport: 'Failed to import profile',
     failedExport: 'Failed to export profile',

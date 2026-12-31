@@ -6,6 +6,7 @@ import sys
 from typing import Any, Callable
 
 from hermes_cli.auth_nous import _clear_shared_nous_state, _nous_shared_store_path
+from hermes_cli.login_inheritance import inherits_default_logins
 
 
 def clear_shared_login(reset_config: Callable[[], Any] | None) -> None:
@@ -14,7 +15,12 @@ def clear_shared_login(reset_config: Callable[[], Any] | None) -> None:
 
     ``_clear_shared_nous_state`` only logs a failure, which is right for a token that is already dead. After a
     logout the file still holds a working login, and the next start would sign this profile in with it again.
+    A profile on its own logins never does that: the file is the other profiles' login and stays.
     """
+    if not inherits_default_logins():
+        if reset_config is not None:
+            reset_config()
+        return
     _clear_shared_nous_state("logout")
     try:
         if reset_config is not None:

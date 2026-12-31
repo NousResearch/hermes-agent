@@ -2251,6 +2251,7 @@ export const jaOverrides = {
     importProfile: 'プロファイルをインポート…',
     exportProfile: 'プロファイルをエクスポート…',
     imported: 'プロファイルをインポートしました',
+    importLeftOut: '共有された config.yaml からコピーしなかった設定（必要なら自分で設定してください）',
     exported: 'プロファイルをエクスポートしました',
     failedImport: 'プロファイルのインポートに失敗しました',
     failedExport: 'プロファイルのエクスポートに失敗しました',

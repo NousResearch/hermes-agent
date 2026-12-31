@@ -3108,6 +3108,7 @@ export const zhOverrides = {
     importProfile: '导入配置档案…',
     exportProfile: '导出配置档案…',
     imported: '配置档案已导入',
+    importLeftOut: '未从共享的 config.yaml 复制（如有需要请自行设置）',
     exported: '配置档案已导出',
     failedImport: '导入配置档案失败',
     failedExport: '导出配置档案失败',

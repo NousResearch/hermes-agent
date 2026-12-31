@@ -533,6 +533,7 @@ describe('item index', () => {
 
     const unpinned = row('switch-chat', 100)
     const waiters = Array.from({ length: 5 }, () => ensureChatIndexed(unpinned, 'local'))
+    await vi.waitFor(() => expect(getSessionMessages).toHaveBeenCalled())
 
     $connection.set(machine('remote-b'))
     release()

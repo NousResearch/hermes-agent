@@ -1,0 +1,46 @@
+name: phone-cli
+title: phone-cli
+repo: https://github.com/lusor-ai/phone-cli
+sha: 04d2cbc14a32fc7bb36dcf6edee48d46e3716196
+subdir: integrations/hermes
+description: >-
+  Control real iPhones (iOS 27+ over USB, Wi-Fi, or Tailscale with zero Xcode) and Android phones
+  (USB adb, Wireless Debugging over Wi-Fi, or Android Emulators) from Hermes over local stdio MCP
+  using `phone mcp`. Portable Agent Plugins v1 package (plugin.json + mcp.json), configuration only.
+  Exposes local tools for listing devices, checking setup (`phone_doctor`), reading accessibility
+  trees (`phone_snapshot`), taking screenshots (`phone_screenshot`), tapping, typing, swiping,
+  scrolling, pressing keys, launching apps, and Chrome DevTools Protocol (`phone_cdp`).
+  Disclosure: local-first stdio MCP server with zero LLM API keys and zero Lusor account required.
+  Users install the pinned `phone-cli` v0.7.5 CLI separately (build from source at tag v0.7.5 or use
+  a SHA-256-verified GitHub Release tarball; MIT source with third-party notices in NOTICE, see
+  docs_url); this package contains only JSON configuration and never downloads or self-updates
+  binaries. `phone mcp` locks every MCP tool, including `phone_doctor`, to local mode even when
+  `LUSOR_API_KEY` or `~/.lusor/config.json` exists (per-call `cloud: true` and cloud doctor targets
+  are rejected with `mode_locked`); starting `phone mcp --cloud` locks every tool to Lusor Cloud
+  Phones and rejects local targets the same way. Local mode sends zero traffic to Lusor servers; on
+  first-time local iOS 27+ connect when the Cryptex1 DDI is not cached, `phone-cli` fetches it from
+  `raw.githubusercontent.com/doronz88/DeveloperDiskImage` and contacts Apple TSS
+  (`http://gs.apple.com/TSS/controller?action=2`) to personalize it, and optional Direct ADB reads
+  or creates `~/.android/adbkey`. MCP `phone_screenshot` returns inline PNG bytes only by default
+  and rejects `path` or `base64: false`; when the operator passes `--screenshot-dir <dir>` (or
+  `PHONE_CLI_MCP_SCREENSHOT_DIR`), relative paths are confined to that folder with exclusive file
+  creation (`openat`/`mkdirat`/`unlinkat` with `O_CREAT|O_EXCL|O_NOFOLLOW` on Unix) and symlinks are
+  refused. Screenshots and accessibility text enter the Hermes session context and therefore reach
+  the user's configured model provider. Optional `--cloud` mode (opt-in by changing args to
+  `["mcp", "--cloud"]` and setting `LUSOR_API_KEY`) connects to hosted Lusor Cloud Phones. The
+  package sets `trust: untrusted` under `com.nousresearch.hermes` so Hermes prompts for approval
+  before invoking tools on a real device (approval-off modes can bypass this).
+maintainer: Lusor
+tier: community
+category: automation
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/lusor-ai/phone-cli/blob/04d2cbc14a32fc7bb36dcf6edee48d46e3716196/integrations/hermes/README.md
+version: "0.7.5"
+platforms: []
+known_issues:
+  - "Install the pinned v0.7.5 CLI separately from source (tag v0.7.5) or a SHA-256-verified GitHub Release tarball; see docs_url"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -100,6 +100,10 @@ TOOLSETS = {
         "X (Twitter) Search.",
         ["x_search"],
     ),
+    "code_search": _ts(
+        "Code search and indexing: build code index, search symbols, find usages across indexed files (opt-in, not in default toolset)",
+        ["code_index", "symbol_search"],
+    ),
     "vision": _ts("Image analysis and vision tools", ["vision_analyze"]),
     "video": _ts("Video analysis and understanding tools (opt-in, not in default toolset)", ["video_analyze"]),
     "image_gen": _ts("Creative generation tools (images)", ["image_generate"]),
@@ -721,6 +725,7 @@ PLATFORMS = {k: {"label": info.label, "default_toolset": info.default_toolset} f
 # --- Toolset Registry ---
 # Toolsets shown in the configurator: (toolset key in TOOLSETS, label, description).
 CONFIGURABLE_TOOLSETS = [
+    ("code_search",     "Code Search",                    "code_index, symbol_search: build index + symbols/usages lookup"),
     ("web",             "🔍 Web Search & Scraping",    "web_search, web_extract"),
     ("browser",         "🌐 Browser Automation",       "navigate, click, type, scroll"),
     ("terminal",        "💻 Terminal & Processes",      "terminal, process"),
@@ -752,7 +757,7 @@ CONFIGURABLE_TOOLSETS = [
 # OFF by default for new installs (still in _HERMES_CORE_TOOLS; the checklist won't pre-select them). x_search
 # auto-enables when xAI creds exist; its check_fn still gates the schema. ``spotify`` and ``a2a`` are plugin
 # toolsets (catalog / bundled plugin) that stay opt-in once installed.
-_DEFAULT_OFF_TOOLSETS = {"spotify", "discord", "discord_admin", "video", "video_gen", "x_search", "a2a", "kanban"}
+_DEFAULT_OFF_TOOLSETS = {"spotify", "discord", "discord_admin", "video", "video_gen", "x_search", "a2a", "kanban", "code_search"}
 
 # Configurable for resolution (saved lists, platform bundles) but never offered to users as a toggle:
 # ``context_engine`` carries the tools of the engine chosen in ``context.engine`` and is on whenever a

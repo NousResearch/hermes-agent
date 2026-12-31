@@ -123,3 +123,105 @@ class TestDecideImageInputMode:
             assert decide_image_input_mode("custom", "other-model", cfg) == "text"
         finally:
             clear_runtime_main()
+
+
+# ---------------------------------------------------------------------------
+# model.base_url route fallback (#180735)
+# ---------------------------------------------------------------------------
+
+VISION_URL = "http://vision.example.test:8000/v1"
+OTHER_URL = "http://text-only.example.test:8000/v1"
+
+
+def _bare_route_cfg(base_url: str, *, vision: bool | None = True) -> dict:
+    """Config of a bare custom route: the endpoint, not a name, identifies the provider."""
+    return {
+        "model": {"provider": "custom", "default": "vision-model", "base_url": base_url},
+        "custom_providers": [
+            {
+                "name": "vision-gateway",
+                "base_url": VISION_URL,
+                "models": {"vision-model": {"supports_vision": vision}},
+            }
+        ],
+    }
+
+
+class TestBaseUrlRouteFallback:
+    """A bare ``custom`` route resolves its declared capability through ``model.base_url``.
+
+    Named custom providers are rewritten to ``provider="custom"`` at runtime and a
+    bare custom route has no name at all, so name-based candidate lookup alone never
+    finds the entry the endpoint belongs to.
+    """
+
+    def test_custom_route_matches_entry_by_base_url(self):
+        from agent.image_routing import _supports_vision_override, decide_image_input_mode
+
+        cfg = _bare_route_cfg(VISION_URL)
+        assert _supports_vision_override(cfg, "custom", "vision-model") is True
+        assert decide_image_input_mode("custom", "vision-model", cfg) == "native"
+
+    def test_custom_route_matches_entry_by_base_url_false(self):
+        from agent.image_routing import _supports_vision_override, decide_image_input_mode
+
+        cfg = _bare_route_cfg(VISION_URL, vision=False)
+        assert _supports_vision_override(cfg, "custom", "vision-model") is False
+        assert decide_image_input_mode("custom", "vision-model", cfg) == "text"
+
+    def test_base_url_trailing_slash_is_normalized(self):
+        from agent.image_routing import _supports_vision_override
+
+        cfg = _bare_route_cfg(f"{VISION_URL}/")
+        assert _supports_vision_override(cfg, "custom", "vision-model") is True
+        entry_slash_cfg = _bare_route_cfg(VISION_URL)
+        entry_slash_cfg["custom_providers"][0]["base_url"] = f"{VISION_URL}/"
+        assert _supports_vision_override(entry_slash_cfg, "custom", "vision-model") is True
+
+    def test_non_matching_base_url_does_not_inherit(self):
+        from agent.image_routing import _supports_vision_override, decide_image_input_mode
+
+        cfg = _bare_route_cfg(OTHER_URL)
+        assert _supports_vision_override(cfg, "custom", "vision-model") is None
+        assert decide_image_input_mode("custom", "vision-model", cfg) == "text"
+
+    def test_providers_entry_is_matched_by_base_url_too(self):
+        from agent.image_routing import _supports_vision_override
+
+        cfg = {
+            "model": {"provider": "custom", "base_url": VISION_URL},
+            "providers": {
+                "vision-gateway": {
+                    "base_url": VISION_URL,
+                    "models": {"vision-model": {"supports_vision": True}},
+                }
+            },
+        }
+        assert _supports_vision_override(cfg, "custom", "vision-model") is True
+
+    def test_named_builtin_provider_ignores_stale_base_url_entry(self):
+        """A stale ``model.base_url`` left by an older provider must not speak for openai."""
+        from agent.image_routing import _supports_vision_override
+
+        cfg = _bare_route_cfg(VISION_URL)
+        cfg["model"]["provider"] = "openai"
+        assert _supports_vision_override(cfg, "openai", "vision-model") is None
+
+    def test_other_named_custom_provider_ignores_stale_base_url_entry(self):
+        """``custom:other`` owns another endpoint; a stale URL match must not lend it vision."""
+        from agent.image_routing import _supports_vision_override
+
+        cfg = {
+            "model": {"provider": "custom:other", "base_url": VISION_URL},
+            "custom_providers": [
+                {"name": "other", "base_url": OTHER_URL, "models": {"vision-model": {}}},
+                {
+                    "name": "vision-gateway",
+                    "base_url": VISION_URL,
+                    "models": {"vision-model": {"supports_vision": True}},
+                },
+            ],
+        }
+        assert _supports_vision_override(
+            cfg, "custom", "vision-model", requested_provider="custom:other"
+        ) is None

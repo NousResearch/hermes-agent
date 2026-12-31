@@ -144,6 +144,38 @@ def _custom_provider_list(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     return [e for e in raw if isinstance(e, dict)] if isinstance(raw, list) else []
 
 
+def _route_declares_capability(
+    cfg: dict[str, Any],
+    model: str,
+    candidates: list[str],
+    route: str,
+    keys: tuple[str, str],
+) -> Optional[bool]:
+    """Per-model *keys* override of the ``custom_providers`` / ``providers`` entry the
+    configured route's ``model.base_url`` names, or None when that route declares none.
+
+    A bare custom route has no name to match, so its URL is the only identity: the
+    entry the endpoint resolves to speaks for it. A named route is different: its
+    ``model.base_url`` can be stale config a previous provider left behind, so a URL
+    match may only come from an entry carrying one of the route's own names — never a
+    built-in provider's endpoint that happens to equal another entry's URL.
+    """
+    base_url = _clean_str(_dict_or_empty(cfg.get("model")).get("base_url"))
+    if not base_url:
+        return None
+    from hermes_cli.config_providers import _entries_for_route
+
+    named_route = route not in ("", "custom")
+    wanted = {c.lower() for c in candidates}
+    for entry in _entries_for_route(base_url, None, cfg):
+        if named_route and _clean_str(entry.get("name")).lower() not in wanted:
+            continue
+        override = _model_supports_vision_override(entry.get("models"), model, keys)
+        if override is not None:
+            return override
+    return None
+
+
 def _supports_vision_override(
     cfg: Optional[dict[str, Any]],
     provider: str,
@@ -155,10 +187,18 @@ def _supports_vision_override(
     """Resolve user-declared vision capability (or the one *keys* names) from config.yaml; None when unset.
 
     First hit wins: ``model.supports_vision`` → ``providers.<p>.models.<model>``
-    → legacy ``custom_providers[].models.<model>``. Named custom providers are
+    → legacy ``custom_providers[].models.<model>`` → the entry the configured
+    route's ``model.base_url`` names (``custom_providers`` or ``custom``-typed
+    ``providers``; trailing slashes normalized). Named custom providers are
     rewritten to ``provider="custom"`` at runtime while config keeps the user's
     name under ``model.provider``, so the requested, runtime and config
     identities are all tried, plus the bare ``<name>`` of any ``custom:<name>``.
+
+    The base-URL fallback only runs when no named entry declares the capability:
+    a bare ``custom``/unnamed route is identified by its URL alone, so the
+    matching entry speaks for it; a named route accepts a URL match only from an
+    entry carrying that name, because a stale ``model.base_url`` left by a
+    previous provider must not override a built-in provider's capability.
     """
     if not isinstance(cfg, dict):
         return None
@@ -177,7 +217,13 @@ def _supports_vision_override(
     providers_cfg = _dict_or_empty(cfg.get("providers"))
     model_maps = [_dict_or_empty(providers_cfg.get(p)).get("models") for p in candidates]
     model_maps += [entry.get("models") for entry in _custom_provider_entries(cfg, candidates)]
-    return next((v for v in (_model_supports_vision_override(m, model, keys) for m in model_maps) if v is not None), None)
+    override = next((v for v in (_model_supports_vision_override(m, model, keys) for m in model_maps) if v is not None), None)
+    if override is not None:
+        return override
+    # The declared identity wins over the runtime one: a named custom provider reaches
+    # this as ``provider="custom"`` while ``model.provider`` keeps the user's name.
+    route = _clean_str(requested_provider) or _clean_str(model_cfg.get("provider")) or _clean_str(provider)
+    return _route_declares_capability(cfg, model, candidates, route.lower(), keys)
 
 
 def _resolve_inference_value(

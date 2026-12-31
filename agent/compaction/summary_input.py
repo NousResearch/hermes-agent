@@ -183,6 +183,17 @@ def _merged_runs(runs: list[tuple[int, int]]) -> list[tuple[int, int]]:
     return out
 
 
+def _fair_record_limit(lengths: Sequence[int], budget: int) -> int:
+    """The largest per-record limit whose capped lengths sum to at most *budget* (water-filling)."""
+    remaining, ordered = budget, sorted(lengths)
+    for kept, length in enumerate(ordered):
+        share = remaining // (len(ordered) - kept)
+        if length > share:
+            return max(share, 0)
+        remaining -= length
+    return ordered[-1] if ordered else 0
+
+
 class SummaryInputSamplingMixin:
     """Class-level helpers that bound the serialized transcript sent to the summary model."""
 
@@ -191,6 +202,9 @@ class SummaryInputSamplingMixin:
 
     # Lean-mode sampling slice count: 8 keeps slices ~20K chars at the 160K cap.
     _SAMPLED_INPUT_SLICES: int = 8
+    # Over the cap, every record is kept and the largest are middle-cut to one shared limit while that
+    # limit stays at or above this floor; below it, records are cut to the floor and then sampled.
+    _FAIR_RECORD_FLOOR: int = 5_500
 
     @classmethod
     def _bound_summary_input(cls, content: str, max_chars: Optional[int] = None) -> str:
@@ -216,13 +230,14 @@ class SummaryInputSamplingMixin:
 
     @classmethod
     def _bound_oversized_record(cls, record: str, limit: int) -> str:
-        """Bound an oversized record with an explicit intra-record truncation marker."""
+        """Bound an oversized record with an explicit intra-record truncation marker, keeping head and tail
+        8:3 (the legacy 4,000:1,500 per-record cut) so the opening of a record, where its point usually is, stays."""
         if len(record) <= limit:
             return record
         marker_reserve = len(_elision_marker(omitted=len(record), total=len(record)))
         if limit <= marker_reserve:
             return record[:limit]
-        head_len = (limit - marker_reserve) // 2
+        head_len = (limit - marker_reserve) * 8 // 11
         return elide_middle(record, head_len, limit - marker_reserve - head_len)
 
     @classmethod
@@ -234,6 +249,8 @@ class SummaryInputSamplingMixin:
         ``_SUMMARY_INPUT_MAX_CHARS``). ``slices_out`` receives the kept ``(start, display_records)`` runs for
         typed input; ``recovery_hint`` says whether elision markers may name ``session_search``;
         ``max_slices`` (default ``_SAMPLED_INPUT_SLICES``) caps the kept regions: 2 keeps the head and the tail.
+        Records that fit are kept whole. Over the cap, every record is kept and the largest are middle-cut to
+        one shared limit while it stays at least ``_FAIR_RECORD_FLOOR``; only below that are records sampled.
 
         Returns the bounded transcript and record-level coverage counters for compression
         telemetry. `input_chars` counts raw serialized record content; `sampled_chars` counts the
@@ -262,6 +279,14 @@ class SummaryInputSamplingMixin:
                 slices_out.append((0, list(records)))
             return separator.join(records), _coverage(input_chars, len(records))
 
+        # Shrink before dropping: cut only the largest records, to one shared limit, so every record stays.
+        limit = _fair_record_limit([len(r) for r in records], cap - len(separator) * (len(records) - 1))
+        if limit >= cls._FAIR_RECORD_FLOOR:
+            shrunk = [cls._bound_oversized_record(r, limit) for r in records]
+            if slices_out is not None:
+                slices_out.append((0, shrunk))
+            return separator.join(shrunk), _coverage(sum(len(r) for r in shrunk), len(records))
+
         n = max(1, min(cls._SAMPLED_INPUT_SLICES if max_slices is None else max_slices, len(records)))
         def _marker(first: int, last: int, elided: int) -> str:
             return separator + records_elided_marker(first, last, elided, recovery_hint) + separator
@@ -270,9 +295,9 @@ class SummaryInputSamplingMixin:
         budget = max(cap - marker_len * (n - 1), 1)
         target = max(1, budget // n)
 
-        # Oversized records are bounded to slice target with explicit intra-record truncation markers
-        # so they cannot consume other regions' budget or evict the newest record.
-        display_records = [cls._bound_oversized_record(r, target) for r in records]
+        # Oversized records are bounded to the slice target (at most the fair floor) with explicit
+        # intra-record truncation markers so they cannot consume other regions' budget or evict the newest record.
+        display_records = [cls._bound_oversized_record(r, min(target, cls._FAIR_RECORD_FLOOR)) for r in records]
 
         starts = [round(i * len(records) / n) for i in range(n)]
         selected: list[tuple[int, int]] = []
@@ -364,6 +389,16 @@ def call_arguments(raw: str) -> str:
     return json.dumps({"arguments": raw}, ensure_ascii=False)
 
 
+def _bounded_call_arguments(rendered: str, limit: int) -> str:
+    """``call_arguments`` of *rendered*, middle-cut until the JSON object fits *limit*. A cut no longer parses, so
+    it is wrapped and its quotes escaped; the cut shrinks by each overshoot until the wrapped form fits."""
+    args, cut = call_arguments(rendered), min(limit, len(rendered))
+    while len(args) > limit and cut > 0:
+        args = call_arguments(SummaryInputSamplingMixin._bound_oversized_record(rendered, cut))
+        cut -= max(len(args) - limit, 1)
+    return args
+
+
 def _rebuilt_calls(msg: dict[str, Any], row: int) -> list[tuple[tuple[int, int], str, dict[str, Any]]]:
     """``(key, id sent, call)`` for each tool call of ``turns[row]``."""
     calls = [tc for tc in msg.get("tool_calls") or () if isinstance(tc, dict)]
@@ -402,9 +437,11 @@ def typed_summary_messages(
 ) -> list[dict[str, Any]]:
     """OpenAI-shape messages for the sampled ``slices`` (start index, display records) of ``turns``.
 
-    ``records`` are the serializer's redacted/elided text, 1:1 with ``turns``; ``render_args`` is the
+    ``records`` are the serializer's redacted, uncut text, 1:1 with ``turns``; ``render_args`` is the
     serializer's redact-and-cap for tool-call arguments. Synthetic harness user turns, orphaned tool
-    results and elision markers become assistant text.
+    results and elision markers become assistant text. An assistant record the sampler cut still sends
+    its calls as ``tool_calls`` (prose and arguments middle-cut within its display size), so its results
+    stay ``role=tool``.
     """
     out: list[dict[str, Any]] = []
     calls_by_result = _calls_by_result(turns)
@@ -442,17 +479,26 @@ def typed_summary_messages(
                 else:
                     _text("assistant", body and "[INTERNAL CONTEXT]: " + body)
             elif (call_key := calls_by_result.get(index)) in open_calls:
-                body = record.split("]: ", 1)[1] if record.startswith("[TOOL RESULT") else record
+                body = record.split("]: ", 1)[-1] if record.startswith("[TOOL RESULT") else record
                 out.append({"role": "tool", "tool_call_id": open_calls.pop(call_key), "content": body})
-            # A record the sampler cut stays text: rebuilding its calls would undo the input cap.
-            elif role == "assistant" and record == records[index] and any(isinstance(tc, dict) for tc in msg.get("tool_calls") or ()):
+            elif role == "assistant" and (rebuilt := _rebuilt_calls(msg, index)):
                 _close_calls()
-                text = record.removeprefix("[ASSISTANT]: ").rsplit("\n[Tool calls:\n", 1)[0]
+                text = records[index].removeprefix("[ASSISTANT]: ").rsplit("\n[Tool calls:\n", 1)[0]
+                fns = [tc.get("function") or {} for _, _, tc in rebuilt]
+                names = [coerce_tool_name(fn.get("name"), fallback="tool") for fn in fns]
+                rendered = [render_args(fn.get("arguments") or "") for fn in fns]
+                if record == records[index]:
+                    arguments = [call_arguments(args) for args in rendered]
+                else:
+                    # The sampler cut this record: its calls stay structured (so their results stay role=tool),
+                    # with the prose and every call's arguments middle-cut to one shared limit within its display size.
+                    limit = _fair_record_limit([len(text), *(len(call_arguments(a)) for a in rendered)],
+                                               len(record) - sum(map(len, names)))
+                    text = SummaryInputSamplingMixin._bound_oversized_record(text, limit)
+                    arguments = [_bounded_call_arguments(args, limit) for args in rendered]
                 calls: list[dict[str, Any]] = []
-                for key, cid, tc in _rebuilt_calls(msg, index):
-                    fn = tc.get("function") or {}
-                    calls.append({"id": cid, "type": "function", "function": {
-                        "name": coerce_tool_name(fn.get("name"), fallback="tool"), "arguments": call_arguments(render_args(fn.get("arguments") or ""))}})
+                for (key, cid, _), name, args in zip(rebuilt, names, arguments):
+                    calls.append({"id": cid, "type": "function", "function": {"name": name, "arguments": args}})
                     open_calls[key] = cid
                 out.append({"role": "assistant", "content": text, "tool_calls": calls})
             else:

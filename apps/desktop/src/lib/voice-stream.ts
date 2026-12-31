@@ -24,8 +24,9 @@ import { resolveSiblingWsUrl } from '@/lib/sibling-ws-url'
 export interface DictationStreamSession {
   /** Feed one PCM chunk (s16le mono at the announced rate). No-op once settled. */
   pushAudio: (chunk: ArrayBuffer) => void
-  /** End the recording; resolves with the final transcript ('' = heard nothing). */
-  stop: () => Promise<string>
+  /** End the recording; resolves with the final transcript ('' = heard nothing). `sent`: the user ended it
+   *  by hand, so the host keeps its words even when it hears no speech. */
+  stop: (sent?: boolean) => Promise<string>
   /** Abort without a transcript (cancel / unmount). */
   cancel: () => void
   /** Partials only: the final text is always the recorded clip's. */
@@ -151,7 +152,7 @@ export async function openDictationStream(
       }
     },
     preview,
-    stop: () => {
+    stop: (sent = false) => {
       if (preview) {
         cancel()
 
@@ -166,7 +167,7 @@ export async function openDictationStream(
         }
 
         pending = { reject, resolve }
-        ws.send(JSON.stringify({ eos: true }))
+        ws.send(JSON.stringify(sent ? { eos: true, sent } : { eos: true }))
       })
     },
     cancel

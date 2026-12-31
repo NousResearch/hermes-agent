@@ -107,7 +107,7 @@ it('joins a browser to the existing panel without moving conversation tabs', () 
   expect(isPaneVisible('preview-tile:browser')).toBe(false)
 })
 
-it('hides only the built-in tools: a plugin pane stacked into the panel stays shown, with its panel', () => {
+it('hides the whole panel with a plugin pane stacked into it, and any tool brings that tab back', () => {
   $shellChoice.set(true)
   $layoutTree.set(DEFAULT_TREE)
   prepareDeveloperToolPanel('terminal')
@@ -121,11 +121,11 @@ it('hides only the built-in tools: a plugin pane stacked into the panel stays sh
     expect(isPaneVisible(tool)).toBe(false)
   }
 
-  expect($hiddenTreePanes.get().has('plugin:notes')).toBe(false)
-  expect(isPaneVisible('plugin:notes')).toBe(true)
-  // A tool tile still brings its tool back beside the plugin pane.
+  expect($hiddenTreePanes.get().has('plugin:notes')).toBe(true)
+  expect($developerToolShown.get()).toBe(false)
   revealTreePane('files')
   expect(isPaneVisible('files')).toBe(true)
+  expect($hiddenTreePanes.get().has('plugin:notes')).toBe(false)
   expect(findGroupOfPane($layoutTree.get()!, 'plugin:notes')?.id).toBe(panel.id)
 })
 

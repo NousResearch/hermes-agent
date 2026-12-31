@@ -11,6 +11,7 @@ import { KeptChatRoutes, LayoutTreeCover } from '@/app/contrib/route-cover'
 import { I18nProvider } from '@/i18n'
 import { mainComposerScope, stashSessionDraft, takeSessionDraft } from '@/store/composer'
 import { enqueueQueuedPrompt } from '@/store/composer-queue'
+import { $dictating } from '@/store/voice-owner'
 
 import { requestComposerDictation } from './focus'
 import { forgetLandedWords, landDictation } from './land-dictation'
@@ -126,8 +127,11 @@ it.each(['/artifacts', '/settings', '/agents'])('opening %s over the chat closes
   const { box, view } = open()
   await dictate(view)
 
+  expect($dictating.get()).toBe(true)
   await act(async () => go(page))
   expect(mic.stop).toHaveBeenCalledOnce()
+  // Replies may be read aloud again.
+  expect($dictating.get()).toBe(false)
   await act(async () => transcript.resolve('book a table'))
   // The shortcut does not open it again while the chat is out of view.
   await act(async () => requestComposerDictation('main'))
@@ -147,6 +151,10 @@ it('a page beside a chat that stays in view does not end its dictation', async (
 
   expect(mic.stop).not.toHaveBeenCalled()
   expect(mic.cancel).not.toHaveBeenCalled()
+  expect($dictating.get()).toBe(true)
+
+  view.unmount()
+  expect($dictating.get()).toBe(false)
 })
 
 it('words that arrive while a queued message is edited wait in the draft under it', async () => {

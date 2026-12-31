@@ -8,9 +8,12 @@ import { writeClipboardText } from '@/lib/clipboard'
 import { readOwnerSttGate } from '@/lib/stt-gate'
 import { syncSttLease, VOICE_INPUT_LEASE } from '@/lib/stt-lease'
 import { fetchVoiceClientConfigFor } from '@/lib/voice-client-direct'
+import { stopVoicePlayback } from '@/lib/voice-playback'
 import { type DictationStreamSession, openDictationStream } from '@/lib/voice-stream'
 import { recordFeatureUse } from '@/store/desktop-metrics'
 import { notify, notifyError } from '@/store/notifications'
+import { countDictation } from '@/store/voice-owner'
+import { $voicePlayback } from '@/store/voice-playback'
 import { knownVoiceMaxRecordingSeconds, rememberVoiceMaxRecordingSeconds } from '@/store/voice-prefs'
 
 import { useComposerScope } from '../scope'
@@ -317,6 +320,7 @@ export function useVoiceRecorder({
 
   const retire = () => {
     dictationRef.current = null
+    countDictation(-1)
     onDictationChange?.(false)
     setPartial('')
     setVoiceStatus('idle')
@@ -360,7 +364,14 @@ export function useVoiceRecorder({
     })
     dictation = { heard: '', live: stream.session, liveComplete: stream.complete, owner, warmup: Promise.resolve() }
     dictationRef.current = dictation
+    countDictation(1)
     onDictationChange?.(true)
+
+    // In this same press: a reply read aloud, or waiting for the browser's tap, must not talk over
+    // the dictation (the mic would write it down).
+    if ($voicePlayback.get().source === 'read-aloud') {
+      stopVoicePlayback()
+    }
 
     try {
       const ownerCap = readOwnerCap(owner)
@@ -539,7 +550,10 @@ export function useVoiceRecorder({
  *  delay or block the take. null when the read fails (the take keeps the last known cap). */
 async function readOwnerCap(owner: ResolvedOwner): Promise<null | number> {
   try {
-    return rememberVoiceMaxRecordingSeconds(owner, await hermesApiAs<Record<string, unknown>>(owner, { path: '/api/config' }))
+    return rememberVoiceMaxRecordingSeconds(
+      owner,
+      await hermesApiAs<Record<string, unknown>>(owner, { path: '/api/config' })
+    )
   } catch {
     return null
   }

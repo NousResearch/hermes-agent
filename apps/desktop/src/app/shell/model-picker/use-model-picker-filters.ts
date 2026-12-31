@@ -13,9 +13,10 @@ import { modelPickerCopy, type ModelPickerCopy } from './copy'
 import {
   $recentModels,
   applyModelPickerFilters,
-  DEFAULT_MODEL_PICKER_FILTER_STATE,
+  initialModelPickerFilterState,
   type ModelPickerFilterState,
-  recordRecentModel
+  recordRecentModel,
+  rememberModelPickerSort
 } from './filter-state'
 import {
   cancelModelPickerSearchCompleted,
@@ -56,7 +57,7 @@ export function useModelPickerFilterState(
   const [pickerOpenId] = useState(() => `model-picker-${randomUuid()}`)
   const searchRef = useRef<HTMLInputElement>(null)
   const hadSearchRef = useRef(false)
-  const [filterState, setFilterState] = useState<ModelPickerFilterState>(DEFAULT_MODEL_PICKER_FILTER_STATE)
+  const [filterState, setFilterState] = useState<ModelPickerFilterState>(initialModelPickerFilterState)
   const filterStateRef = useRef(filterState)
   const pickerOpenedAt = useRef(0)
   filterStateRef.current = filterState
@@ -74,6 +75,11 @@ export function useModelPickerFilterState(
 
       filterStateRef.current = next
       setFilterState(next)
+
+      if (next.sort !== previous.sort) {
+        rememberModelPickerSort(next.sort)
+      }
+
       trackModelPickerFilterChanged({ inputMethod, next, pickerOpenId, previous })
     },
     [pickerOpenId]
@@ -247,7 +253,8 @@ export function useSelectModelFamily({
         pickToken,
         {
           inheritEffort: preset.effort === undefined,
-          inheritSpeed: (preset.serviceTier ?? preset.fast) === undefined
+          inheritSpeed: (preset.serviceTier ?? preset.fast) === undefined,
+          speedInModelId: variantFast
         }
       )
 

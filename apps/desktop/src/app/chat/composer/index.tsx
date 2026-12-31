@@ -237,7 +237,7 @@ function ComposerAboveStrip({
           historySignIn={connection.historySignIn}
           machine={connection.connectionName}
           message={connection.banner}
-          onRetry={connection.retry}
+          onRetry={connection.gatewaySilent ? undefined : connection.retry}
           reconnecting={connection.reconnecting}
         />
       )}
@@ -859,6 +859,7 @@ export const ChatBar = memo(function ChatBar({
     refreshTrigger,
     replaceTriggerWithChip,
     slashFreeTextArgStage,
+    completionList,
     trigger,
     triggerActive,
     triggerActiveExplicit,
@@ -1613,8 +1614,10 @@ export const ChatBar = memo(function ChatBar({
   const input = (
     <div className={cn('relative', inputWidthClass)}>
       <div
+        {...completionList.fieldProps}
         aria-disabled={inputDisabled ? true : undefined}
         aria-label={surfaceMode.label}
+        aria-multiline
         aria-placeholder={surfaceMode.label}
         {...composerTextEntryProps(touchPointer)}
         {...tapFocus}
@@ -1810,6 +1813,7 @@ export const ChatBar = memo(function ChatBar({
                 activeIndex={triggerActive}
                 items={triggerItems}
                 kind={trigger.kind}
+                listId={completionList.listId}
                 loading={triggerLoading}
                 onHover={hoverTriggerActive}
                 onPick={replaceTriggerWithChip}

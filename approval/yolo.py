@@ -29,6 +29,19 @@ def _persist(persist: Persist, enabled: bool, session_key: str) -> None:
         logger.warning("failed to persist session yolo=%s for %s", enabled, session_key, exc_info=True)
 
 
+YOLO_USAGE = "Usage: /yolo [on|off]"
+_YOLO_CHOICES = {"": None, "on": True, "off": False}
+
+
+def parse_yolo_arg(arg: str) -> Optional[bool]:
+    """What follows a typed ``/yolo``: nothing toggles (None), on/off sets. Any other word raises ValueError
+    with the usage, so a mistyped "off" never turns approvals off."""
+    word = arg.strip().lower()
+    if word not in _YOLO_CHOICES:
+        raise ValueError(YOLO_USAGE)
+    return _YOLO_CHOICES[word]
+
+
 def toggle_session_yolo(session_key: str, enabled: Optional[bool] = None, *, persisted: bool = False,
                         persist: Persist = None) -> bool:
     """Flip (``enabled=None``) or set the bypass for *session_key*; returns the new state.

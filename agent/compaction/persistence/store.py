@@ -3,6 +3,9 @@
 One module that no release or canary shipped, so a process that outlived ``hermes update`` never gets
 a stale copy of it through an old path's shim. Importing it loads only the standard library: every
 first-party dependency is imported inside the function that uses it.
+
+Every read and write goes through the storage interface handle (``store`` / ``persistence``) when the session store
+has one, else through ``session_db``, a client of the file's owner (a managed worker's, the classic CLI's).
 """
 
 from __future__ import annotations
@@ -15,75 +18,97 @@ import logging
 import sys
 import time
 from collections import Counter
-from typing import TYPE_CHECKING, Any, Optional, Protocol, Sequence, runtime_checkable
+from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Optional, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
     from persistence.conversation.messages import HeldMessage
 
-
-# --- conversation_compression_store ---------------------------------------------------------------
-# Compression's reads and writes of the session store outside the compaction commit, for
-# ``agent.compaction.conversation_compression``: the durable cooldown snapshot and its rollback, the unseen-row cover and the
-# transcript reads, each through the store's interface handle when it has one. ``conversation_compression`` imports
-# every name it calls.
-
 # Log-record parity with the origin module.
 logger = logging.getLogger("agent.compaction.conversation_compression")
 
+_Message = dict[str, Any]  # a message, or a store row, as the loaders hand it out
+
 UNREAD_ROWS_BLOCK = "unread_rows"  # why a turn with ``_compaction_put_off`` does not compact
+ABSORBED_ROW_IDS = "_absorbed_row_ids"
 
 
-def _compressor_interface(compressor: Any) -> Any:
-    """The writer handle bound beside the compressor's store (read off the instance, never a class default)."""
+def _positive_id(value: object) -> Optional[int]:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+# --- durable cooldown snapshot and rollback -------------------------------------------------------
+
+
+def _durable_binding(compressor: Any) -> tuple[Any, Any, Any]:
+    """``(session store, writer handle, session id)`` the compressor is bound to, read off the instance, never a
+    class default; ``(None, None, None)`` for an unbound one, which has no durable row to mutate or restore."""
     from agent.agent_init_session import writer_interface
     values = vars(compressor)
-    return writer_interface(values.get("_persistence"), values.get("_session_db"))
+    session_db, session_id = values.get("_session_db"), values.get("_session_id")
+    if session_db is None or not session_id:
+        return None, None, None
+    return session_db, writer_interface(values.get("_persistence"), session_db), session_id
+
+
+def _restore_cooldown_row(session_db: Any, store: Any, session_id: str, state: Optional[_Message]) -> None:
+    """Put back the exact raw row; the store verifies the read-back and failures propagate."""
+    from agent.compaction.protocols import CooldownRowRestorer, class_provides
+    if state is not None and store is not None:
+        from persistence.conversation.messages import CooldownSnapshot
+        store.messages.restore_compression_cooldown(
+            session_id, CooldownSnapshot(state["session_exists"], state["cooldown_until"], state["error"]))
+    elif state is not None and class_provides(session_db, CooldownRowRestorer):
+        type(session_db).restore_compression_failure_cooldown_row(session_db, session_id, copy.deepcopy(state))
+    else:
+        raise RuntimeError("exact compression cooldown rollback API is unavailable")
 
 
 def _rollback_durable_cooldown(
-    compressor: Any, snapshot: dict[str, Any], authoritative: Optional[bool], durable_state: Optional[dict[str, Any]]
+    compressor: Any, snapshot: _Message, authoritative: Optional[bool], durable_state: Optional[_Message]
 ) -> None:
     """Recreate/clear the durable cooldown row from the attempt snapshot.
-    Authoritative captures use the exact raw-row restore API (verifies read-back, propagates failure); the
-    legacy path re-derives deadline/error best-effort."""
-    session_db = vars(compressor).get("_session_db")
-    session_id = vars(compressor).get("_session_id")
-    if session_db is None or not session_id:
+    Authoritative captures restore the exact raw row; otherwise deadline/error are re-derived best-effort."""
+    session_db, store, session_id = _durable_binding(compressor)
+    if session_db is None:
         return
-    store = _compressor_interface(compressor)
-    if authoritative is True and store is not None:
-        if durable_state is None:
-            raise RuntimeError("exact compression cooldown rollback API is unavailable")
-        from persistence.conversation.messages import CooldownSnapshot
-        store.messages.restore_compression_cooldown(session_id, CooldownSnapshot(
-            durable_state["session_exists"], durable_state["cooldown_until"], durable_state["error"]))
-        return
-    from agent.compaction.protocols import CooldownClearer, CooldownRecorder, CooldownRowRestorer, class_provides
     if authoritative is True:
-        if not class_provides(session_db, CooldownRowRestorer) or durable_state is None:
-            raise RuntimeError("exact compression cooldown rollback API is unavailable")
-        type(session_db).restore_compression_failure_cooldown_row(session_db, session_id, copy.deepcopy(durable_state))
+        _restore_cooldown_row(session_db, store, session_id, durable_state)
         return
     from agent.compaction.conversation_compression import _swallow
+    from agent.compaction.protocols import CooldownClearer, CooldownRecorder, class_provides
     with _swallow('compression cooldown persistence rollback failed', exc_info=True):
-        deadline = float(snapshot["_summary_failure_cooldown_until"] or 0.0)
-        remaining = max(0.0, deadline - time.monotonic())
-        if remaining > 0 and store is not None:
-            store.messages.record_compression_cooldown(
-                session_id, time.time() + remaining, snapshot.get("_last_summary_error"))
-        elif remaining > 0:
-            if class_provides(session_db, CooldownRecorder):
-                type(session_db).record_compression_failure_cooldown(
-                    session_db, session_id, time.time() + remaining, snapshot.get("_last_summary_error"))
+        remaining = float(snapshot["_summary_failure_cooldown_until"] or 0.0) - time.monotonic()
+        until, error = time.time() + remaining, snapshot.get("_last_summary_error")
+        if remaining > 0:
+            if store is not None:
+                store.messages.record_compression_cooldown(session_id, until, error)
+            elif class_provides(session_db, CooldownRecorder):
+                type(session_db).record_compression_failure_cooldown(session_db, session_id, until, error)
         elif store is not None:
             store.messages.clear_compression_cooldown(session_id)
         elif class_provides(session_db, CooldownClearer):
             type(session_db).clear_compression_failure_cooldown(session_db, session_id)
 
 
+def _read_cooldown_row(session_db: Any, store: Any, session_id: str) -> Optional[_Message]:
+    """The raw persisted row (the active getter filters expired ones), or None when the store cannot read it."""
+    from agent.compaction.protocols import CooldownRowReader, class_provides
+    if store is not None:
+        raw = store.messages.read_compression_cooldown_snapshot(session_id)
+        return {"session_exists": raw.present, "cooldown_until": raw.until, "error": raw.error}
+    if not class_provides(session_db, CooldownRowReader):
+        return None
+    row = type(session_db).get_compression_failure_cooldown_row(session_db, session_id)
+    if not isinstance(row, dict):
+        raise TypeError("raw compression cooldown snapshot must be a mapping")
+    return row
+
+
 def _capture_authoritative_cooldown_under_lease(
-    compressor: Any, attempt_snapshot: dict[str, Any]
-) -> tuple[Optional[bool], Optional[dict[str, Any]]]:
+    compressor: Any, attempt_snapshot: _Message
+) -> tuple[Optional[bool], Optional[_Message]]:
     """Refresh and snapshot built-in durable cooldown state under the lease.
     Third-party compressors are not invoked: plugin code must not run under the lease. Returns ``False`` on
     durable read failure (rollback must not mistake unknown state for an empty row) and ``None`` when the
@@ -92,24 +117,12 @@ def _capture_authoritative_cooldown_under_lease(
         from agent.compaction.context_compressor import ContextCompressor
         if not isinstance(compressor, ContextCompressor):
             return None, None
-        values = vars(compressor)
-        session_db = values.get("_session_db")
-        session_id = values.get("_session_id")
-        if session_db is None or not session_id:
-            # Unbound compressors have no durable row to mutate or restore.
+        session_db, store, session_id = _durable_binding(compressor)
+        if session_db is None:
             return None, None
-        # Read the raw persisted row: the active getter filters expired rows and is not a lossless rollback snapshot.
-        store = _compressor_interface(compressor)
-        if store is not None:
-            raw = store.messages.read_compression_cooldown_snapshot(session_id)
-            durable_state = {"session_exists": raw.present, "cooldown_until": raw.until, "error": raw.error}
-        else:
-            from agent.compaction.protocols import CooldownRowReader, class_provides
-            if not class_provides(session_db, CooldownRowReader):
-                return False, None
-            durable_state = type(session_db).get_compression_failure_cooldown_row(session_db, session_id)
-        if not isinstance(durable_state, dict):
-            raise TypeError("raw compression cooldown snapshot must be a mapping")
+        durable_state = _read_cooldown_row(session_db, store, session_id)
+        if durable_state is None:
+            return False, None
         ContextCompressor.get_active_compression_failure_cooldown(compressor, refresh=True)
     except Exception as exc:
         logger.debug("authoritative compression cooldown capture failed: %s", exc)
@@ -117,64 +130,67 @@ def _capture_authoritative_cooldown_under_lease(
     authoritative = compressor._last_cooldown_refresh_was_authoritative
     if authoritative is not True:
         return authoritative, None
-    values = vars(compressor)
     from agent.compaction.attempt import _COMPRESSOR_COOLDOWN_STATE_FIELDS
-    for name in _COMPRESSOR_COOLDOWN_STATE_FIELDS:
-        if name in values:
-            attempt_snapshot[name] = copy.deepcopy(values[name])
+    values = vars(compressor)
+    attempt_snapshot.update(
+        {name: copy.deepcopy(values[name]) for name in _COMPRESSOR_COOLDOWN_STATE_FIELDS if name in values})
     return True, copy.deepcopy(durable_state)
 
 
-def _row_key(message: dict[str, Any]) -> str:
+# --- unseen rows and committed history ------------------------------------------------------------
+
+
+def _row_key(message: _Message) -> str:
     """What the commit matches a row without a name by (``retired_row_payload``), as a comparable value."""
     from session_rules.turns import retired_row_payload
-
     payload = retired_row_payload(message)
     return json.dumps({**payload, "content": payload["content"] or None}, sort_keys=True, default=str)
 
 
-def _name_held_rows(messages: list, rows: dict[int, dict[str, Any]], saved_row: int) -> tuple[set[int], bool]:
-    """``(ids of ``rows`` the held list stands for, certain)``.
+@dataclass(frozen=True, slots=True)
+class _HeldClaim:
+    """The stored rows one held dict stands for."""
 
-    A dict names its row by id or ``message_uid``, and the rows folded into it the same way. One it cannot name
-    is matched by its loaded fields, as the commit does. Not ``certain`` when a dict stands for a row nothing
-    identifies, or when more rows look alike than the list holds: one of them may be another writer's."""
+    named: set[int]  # by id or ``message_uid``, folded rows included
+    alike: Counter[str]  # by loaded fields only (``_row_key``), as the commit matches them
+    own_row: Optional[int]
+    certain: bool  # False when the dict stands for a row nothing identifies
+
+
+def _held_claim(m: _Message, rows: dict[int, _Message], by_uid: dict[str, int]) -> _HeldClaim:
     from session_rules.turns import (
-        ABSORBED_MESSAGE_UIDS,
-        MERGED_DURABLE_ROWS,
-        OWN_ROW,
-        RETIRED_DURABLE_ROWS,
-        UNNAMED_DURABLE_ROWS,
-        uid_list,
+        ABSORBED_MESSAGE_UIDS, MERGED_DURABLE_ROWS, OWN_ROW, RETIRED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS, uid_list,
     )
+    own = m["_row_id"] if m.get("_row_id") in rows else by_uid.get(m.get("message_uid", ""))
+    folded = {r for r in m.get(ABSORBED_ROW_IDS) or () if r in rows}
+    folded |= {by_uid[uid] for uid in uid_list(m.get(ABSORBED_MESSAGE_UIDS)) if uid in by_uid}
+    retired = [r for r in m.get(RETIRED_DURABLE_ROWS) or () if isinstance(r, dict)]
+    dropped = [r for r in retired if not r.get(OWN_ROW)]
+    alike = Counter(map(_row_key, dropped)) - Counter(_row_key(rows[r]) for r in folded)
+    if own is None and not (m.get("_row_id") or m.get("message_uid")):  # else its own row is gone
+        alike[_row_key(next((r for r in retired if r.get(OWN_ROW)), m))] += 1
+    merged = int(m.get(MERGED_DURABLE_ROWS) or 1) - 1
+    certain = (merged <= sum(rows[r].get("role") == "user" for r in folded)
+               and int(m.get(UNNAMED_DURABLE_ROWS) or 0) <= len(dropped))
+    return _HeldClaim(folded if own is None else {own, *folded}, alike, own, certain)
 
+
+def _name_held_rows(messages: list, rows: dict[int, _Message], saved_row: int) -> tuple[set[int], bool]:
+    """``(ids of ``rows`` the held list stands for, certain)``. Not ``certain`` when a dict stands for a row nothing
+    identifies, or when more rows look alike than the list holds: one of them may be another writer's."""
     by_uid = {row["message_uid"]: row_id for row_id, row in rows.items() if row.get("message_uid")}
-    held, certain, loaded = {saved_row}, True, False
-    claims: Counter[str] = Counter()
-    for m in messages:
-        if not isinstance(m, dict) or m.get("_projected_orphan"):
-            continue
-        own = m["_row_id"] if m.get("_row_id") in rows else by_uid.get(m.get("message_uid"))
-        nameless = own is None and not (m.get("_row_id") or m.get("message_uid"))  # else its own row is gone
-        loaded = loaded or own not in (None, saved_row)
-        folded = {r for r in m.get(ABSORBED_ROW_IDS) or () if r in rows}
-        folded |= {by_uid[uid] for uid in uid_list(m.get(ABSORBED_MESSAGE_UIDS)) if uid in by_uid}
-        held |= folded if own is None else {own, *folded}
-        retired = [r for r in m.get(RETIRED_DURABLE_ROWS) or () if isinstance(r, dict)]
-        merged = int(m.get(MERGED_DURABLE_ROWS) or 1) - 1
-        dropped = [r for r in retired if not r.get(OWN_ROW)]
-        if merged > sum(rows[r].get("role") == "user" for r in folded) or int(m.get(UNNAMED_DURABLE_ROWS) or 0) > len(dropped):
-            certain = False
-        named = Counter(_row_key(rows[r]) for r in folded)
-        claims.update(Counter(map(_row_key, dropped)) - named)
-        if nameless:
-            claims[_row_key(next((r for r in retired if r.get(OWN_ROW)), m))] += 1
-    if not loaded:
+    claims = [_held_claim(m, rows, by_uid) for m in messages if isinstance(m, dict) and not m.get("_projected_orphan")]
+    if all(claim.own_row in (None, saved_row) for claim in claims):
         return set(rows), True  # a client-managed history without row names: covered, as ever
+    held = {saved_row}.union(*(claim.named for claim in claims))
+    certain = all(claim.certain for claim in claims)
     alike: dict[str, list[int]] = {}
     for row_id, row in rows.items():
         alike.setdefault(_row_key(row), []).append(row_id)
-    for key, count in claims.items():
+    wanted: Counter[str] = Counter()
+    for claim in claims:
+        wanted.update(claim.alike)
+    for key, count in wanted.items():
         unnamed = [r for r in alike.get(key, ()) if r not in held]
         if key not in alike or len(unnamed) > count:
             certain = False
@@ -205,8 +221,7 @@ def _cover_unseen_rows(agent: Any, lease: Any, messages: list) -> bool:
         return True  # an earlier in-place pass replaced it, and that commit already kept such rows
     known = {row_id: m for row_id, m in ids.items() if row_id <= saved_row}
     held, certain = _name_held_rows(messages, known, saved_row)
-    below = sorted(row_id for row_id in known if row_id != saved_row)
-    if not below or below[-1] in held:
+    if max(known.keys() - {saved_row}, default=saved_row) in held:
         return True  # nothing landed right before the save
     if not certain:
         logger.info("compression deferred: session=%s has rows this turn may not have read", lease.sid)
@@ -223,24 +238,30 @@ def _put_compaction_off(agent: Any) -> bool:
 
 
 def _active_watermark(store: Any, session_db: Any, session_id: str) -> int:
-    """MAX(id) of the session's active rows (0 when none), through ``store`` when given, else ``session_db``."""
+    """MAX(id) of the session's active rows (0 when none)."""
     if store is not None:
         return int(store.messages.active_watermark(session_id).last_active or 0)
     return session_db.get_active_message_watermark(session_id)
 
 
-def _read_conversation(store: Any, session_id: str, *, include_row_ids: bool = False) -> list[dict[str, Any]]:
+def _read_conversation(store: Any, session_id: str, *, include_row_ids: bool = False) -> list[_Message]:
     """The session's active conversation as message dicts, read through the writer handle ``store``."""
     from persistence.conversation.messages import ConversationRequest
     return [message.as_openai_message() for message in store.messages.read_conversation(
         session_id, ConversationRequest(include_row_ids=include_row_ids))]
 
 
+def _row_is_live(session_db: Any, persistence: Any, session_id: str, row_id: int) -> bool:
+    if persistence is None:
+        return session_db.get_message_role(session_id, row_id) is not None
+    from persistence.core.identity import MessageId
+    return persistence.messages.message_role(session_id, MessageId(row_id)) is not None
+
+
 def forget_replaced_usage(agent: Any) -> None:
     """The provider's last token counts describe a history the model no longer gets: estimate until the next reply.
     The usage anchor's structural check would fail closed anyway; its base snapshot is dropped explicitly."""
     from agent.compaction.context_accounting import set_usage_anchor
-
     compressor = agent.context_compressor
     compressor.last_prompt_tokens = -1
     compressor.last_completion_tokens = 0
@@ -251,7 +272,6 @@ def forget_replaced_usage(agent: Any) -> None:
 def _replay_prefix(prefix: list, messages: list) -> list:
     """The gateway may have moved observed chatter into the current message's context-only block."""
     from session_rules.turns import MESSAGE_UID
-
     held = {m[MESSAGE_UID] for m in messages if m.get(MESSAGE_UID)}
     return [m for m in prefix if not m.get("observed") or m.get(MESSAGE_UID) in held]
 
@@ -262,12 +282,10 @@ def release_to_committed_history(agent: Any, lease: Any, messages: list) -> list
     attachments). Kept on the outdated list, every later pass of the turn is refused too, and an overflow ends as
     ``compression_exhausted``: the gateway resets a chat that is already short.
 
-    The commit may keep the row count (one huge reply became one summary row), so the row the turn starts at proves
-    nothing: ``held_history_predates_commit`` does.
-
-    ``messages`` itself unless there is such a commit and the live rows from the turn's input on are exactly the turn's own: a row not saved yet,
-    another writer's row, a summary merged into one of them (it keeps the row's uid, and the turn's own dict lacks
-    it), an unreadable store, or no turn at all (manual ``/compress`` reports a no-op)."""
+    ``messages`` itself unless there is such a commit (``held_history_predates_commit``: the commit may keep the row
+    count, so the row the turn starts at proves nothing) and the live rows from the turn's input on are exactly the
+    turn's own: a row not saved yet, another writer's row, a summary merged into one of them (it keeps the row's uid,
+    and the turn's own dict lacks it), an unreadable store, or no turn at all (manual ``/compress`` reports a no-op)."""
     from agent.message_metadata import DB_ROW_SNAPSHOT
     from persistence.core.errors import PersistenceError
     from session_rules.turns import MESSAGE_UID, turn_row_index
@@ -287,8 +305,8 @@ def release_to_committed_history(agent: Any, lease: Any, messages: list) -> list
     finally:
         lease.release()
     at, own = turn_row_index(live, turn_uid), messages[start:]
-    if at < 0 or [m.get(MESSAGE_UID) for m in live[at:]] != [m.get(MESSAGE_UID) for m in own] or any(
-            m.get(MESSAGE_UID) in summaries for m in own):
+    own_uids = [m.get(MESSAGE_UID) for m in own]
+    if at < 0 or [m.get(MESSAGE_UID) for m in live[at:]] != own_uids or not summaries.isdisjoint(own_uids):
         return messages
     logger.info("compression: session=%s was compacted by another holder; the turn goes on with that history "
                 "(%d -> %d msgs)", lease.sid, len(messages), len(live))
@@ -299,24 +317,30 @@ def release_to_committed_history(agent: Any, lease: Any, messages: list) -> list
     return [*_replay_prefix(live[:at], messages), *({**m, **stamp} for m, stamp in zip(own, stamps))]
 
 
-# --- conversation_compression_archive -------------------------------------------------------------
-# Exact held-row coverage for an in-place archive.
-#
-# A watermark cap archives every active row up to the newest id the caller held.
-# That deletes a gap below that id, and a trailing unpersisted turn makes the cap
-# fall back to the lease watermark. When the caller can name the rows the
-# compressor actually held, the commit archives those and clones the rest.
-
-ABSORBED_ROW_IDS = "_absorbed_row_ids"
+# --- exact held-row coverage of an in-place archive -----------------------------------------------
+# A watermark cap archives every active row up to the newest id the caller held. That deletes a gap below that id,
+# and a trailing unpersisted turn makes the cap fall back to the lease watermark. When the caller can name the rows
+# the compressor actually held, the commit archives those and clones the rest.
 
 
-def _positive_id(value: Any) -> Optional[int]:
-    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-        return value
-    return None
+def _text(value: object) -> Optional[str]:
+    return value if isinstance(value, str) else None
 
 
-def held_message(message: dict[str, Any]) -> HeldMessage:
+def _items(value: object) -> tuple:
+    return tuple(value) if isinstance(value, (list, tuple)) else ()
+
+
+def _tool_calls(value: object) -> tuple:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (ValueError, RecursionError):
+            return ()
+    return _items(value)
+
+
+def held_message(message: _Message) -> HeldMessage:
     """One live message dict as the held record the store compares against its row.
 
     Reads what the store's held compare and coverage proof read off the dict, the repair's markers
@@ -326,42 +350,23 @@ def held_message(message: dict[str, Any]) -> HeldMessage:
     from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     from persistence.conversation.messages import HeldMessage
     from persistence.core.identity import MessageId
-    from session_rules.turns import (
-        MERGED_DURABLE_ROWS,
-        OWN_ROW,
-        RETIRED_DURABLE_ROWS,
-        RETIRED_ROW,
-    )
+    from session_rules.turns import MERGED_DURABLE_ROWS, OWN_ROW, RETIRED_DURABLE_ROWS, RETIRED_ROW
 
-    role, tool_call_id = message.get("role"), message.get("tool_call_id")
-    tool_calls = message.get("tool_calls")
-    if isinstance(tool_calls, str):
-        try:
-            tool_calls = json.loads(tool_calls)
-        except (ValueError, RecursionError):
-            tool_calls = []
-    timestamp, row_id = message.get("timestamp"), _positive_id(message.get("_row_id"))
-    snapshot, uid = message.get("_db_row_snapshot"), message.get("message_uid")
-    absorbed = message.get(ABSORBED_ROW_IDS)
-    merged, retired = message.get(MERGED_DURABLE_ROWS), message.get(RETIRED_DURABLE_ROWS)
-    call_ids = message.get("tool_call_ids")
+    timestamp, merged = message.get("timestamp"), message.get(MERGED_DURABLE_ROWS)
+    row_id = _positive_id(message.get("_row_id"))
     return HeldMessage(
-        role=role if isinstance(role, str) and role else "unknown", content=message.get("content"),
-        tool_call_id=tool_call_id if isinstance(tool_call_id, str) else None,
-        tool_calls=tuple(tool_calls) if isinstance(tool_calls, (list, tuple)) else (),
+        role=_text(message.get("role")) or "unknown", content=message.get("content"),
+        tool_call_id=_text(message.get("tool_call_id")), tool_calls=_tool_calls(message.get("tool_calls")),
         timestamp=float(timestamp) if isinstance(timestamp, float) else (
             timestamp if type(timestamp) is int else None),
         row_id=None if row_id is None else MessageId(int(row_id)),
         persisted=bool(message.get(_DB_PERSISTED_MARKER)),
-        db_row_snapshot=snapshot if isinstance(snapshot, str) else None,
-        message_uid=uid if isinstance(uid, str) and uid else None,
-        absorbed_row_ids=tuple(
-            MessageId(int(i)) for i in (absorbed if isinstance(absorbed, (list, tuple)) else ())
-            if _positive_id(i) is not None),
+        db_row_snapshot=_text(message.get("_db_row_snapshot")), message_uid=_text(message.get("message_uid")) or None,
+        absorbed_row_ids=tuple(MessageId(int(i)) for i in _items(message.get(ABSORBED_ROW_IDS)) if _positive_id(i)),
         merged_durable_rows=merged if type(merged) is int and merged > 0 else 0,
         retired_durable_rows=tuple(
-            held_message(row) for row in (retired if isinstance(retired, (list, tuple)) else ()) if isinstance(row, dict)),
-        tool_call_ids=tuple(call_ids) if isinstance(call_ids, (list, tuple)) else (),
+            held_message(row) for row in _items(message.get(RETIRED_DURABLE_ROWS)) if isinstance(row, dict)),
+        tool_call_ids=_items(message.get("tool_call_ids")),
         own_row=bool(message.get(OWN_ROW)), retired_row=bool(message.get(RETIRED_ROW)))
 
 
@@ -375,38 +380,33 @@ def post_commit_annotations():
         logging.getLogger(__name__).warning("Compaction committed but row annotation failed", exc_info=True)
 
 
+def _is_projected(message: object) -> bool:
+    """A replay notice: it has no durable row to claim, rewind or copy, and the next read regenerates it."""
+    return isinstance(message, dict) and bool(message.get("_projected_orphan"))
+
+
 def commit_compaction(
-    session_db: Any, persistence: Any, session_id: str, compacted_messages: list[dict[str, Any]], **kwargs: Any,
+    session_db: Any, persistence: Any, session_id: str, compacted_messages: list[_Message], **kwargs: Any,
 ) -> None:
     """``archive_and_compact(session_id, compacted_messages, **kwargs)``: ``MessageRepository.compact`` on the
     storage interface handle *persistence*, which stamps each dict with the row state the commit gave it as
     the store's own writer does, else the method of *session_db*, a client of the file's owner. Held dicts
-    become held records; a ``None`` ``covered_ids`` keeps the watermark path."""
-    # A replay notice has no original to rewind or copy. The surviving partial
-    # batch regenerates its notice on the next read. Keep the caller's view intact.
-    from persistence.conversation.messages import (
-        HeldCoverage,
-        NewMessage,
-        Watermark,
-        stamp_live,
-    )
+    become held records; a ``None`` ``covered_ids`` keeps the watermark path. The caller's lists are kept intact."""
+    from persistence.conversation.messages import HeldCoverage, NewMessage, Watermark, stamp_live
     from persistence.core.identity import MessageId, SessionId
-    def projected(m):
-        return isinstance(m, dict) and m.get("_projected_orphan")
 
-    if any(map(projected, compacted_messages)):
+    if any(map(_is_projected, compacted_messages)):
         start = max(0, len(compacted_messages) - kwargs.get("tail_count", 0))
-        kwargs["tail_count"] = kwargs.get("tail_count", 0) - sum(
-            bool(projected(m)) for m in compacted_messages[start:])
-        compacted_messages = [m for m in compacted_messages if not projected(m)]
+        kwargs["tail_count"] = kwargs.get("tail_count", 0) - sum(map(_is_projected, compacted_messages[start:]))
+        compacted_messages = [m for m in compacted_messages if not _is_projected(m)]
     for key in ("held_for_cas", "carried_messages"):
         if kwargs.get(key):
-            kwargs[key] = [m for m in kwargs[key] if not projected(m)]
+            kwargs[key] = [m for m in kwargs[key] if not _is_projected(m)]
     # Transcript-only writes must still bind to adapters predating the prompt keyword.
-    system_prompt = kwargs.pop("system_prompt", None)
-    prompt = {} if system_prompt is None else {"system_prompt": system_prompt}
+    if kwargs.get("system_prompt", "") is None:
+        del kwargs["system_prompt"]
     if persistence is None:
-        session_db.archive_and_compact(session_id, compacted_messages, **kwargs, **prompt)
+        session_db.archive_and_compact(session_id, compacted_messages, **kwargs)
         return
 
     def held(key: str) -> Optional[tuple[HeldMessage, ...]]:
@@ -421,69 +421,62 @@ def commit_compaction(
         model_config_patch=kwargs.get("model_config_patch"), carried=held("carried_messages") or (),
         coverage=None if covered_ids is None else HeldCoverage(
             covered_ids=tuple(MessageId(int(i)) for i in covered_ids), unresolved=held("unresolved_held") or ()),
-        held_for_cas=held("held_for_cas"), **prompt)
+        held_for_cas=held("held_for_cas"), **{k: v for k, v in kwargs.items() if k == "system_prompt"})
     with post_commit_annotations():
         stamp_live(compacted_messages, result)
 
 
+def _held_dicts(messages: Optional[Iterable[object]], verbatim_tail: Optional[Iterable[object]]) -> Iterator[tuple[dict, bool]]:
+    """Every held dict in order, with whether it is a ``here N`` tail copy (marker-swept)."""
+    for batch, copied in ((messages, False), (verbatim_tail, True)):
+        for message in batch or ():
+            if isinstance(message, dict):
+                yield message, copied
+
+
+def _exact_ids(messages: Optional[Sequence[object]], verbatim_tail: Optional[Sequence[object]]) -> list[Optional[int]]:
+    """Per held dict, the id that still names the row the compressor saw, else None.
+
+    An id is exact while its dict is unchanged since it was loaded: a dict loaded from the DB is born carrying both
+    the id and the persist marker, and a pass that rewrote its content (a repair merge, a context engine that rewrites
+    in place) drops the marker and keeps the id. Such a row absorbed later durable rows whose ids are gone from the
+    held set, so its id no longer names what the summary covered. ``compress_now`` keeps a ``here N`` copy's id only
+    when its source still carried the marker, so those are trusted as given."""
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
+    return [_positive_id(m.get("_row_id")) if copied or m.get(_DB_PERSISTED_MARKER) else None
+            for m, copied in _held_dicts(messages, verbatim_tail)]
+
+
+def newest_exact_held_id(messages: Sequence[object], verbatim_tail: Optional[Sequence[object]] = None) -> Optional[int]:
+    """Newest held id that still names the row the compressor saw (:func:`_exact_ids`)."""
+    return max(filter(None, _exact_ids(messages, verbatim_tail)), default=None)
+
+
 def held_archive_coverage(
-    messages: Sequence[Any], verbatim_tail: Optional[Sequence[Any]] = None,
-) -> tuple[list[int], list[dict[str, Any]]]:
+    messages: Sequence[object], verbatim_tail: Optional[Sequence[object]] = None,
+) -> tuple[list[int], list[_Message]]:
     """``(covered ids, unresolved dicts)`` from the history the compressor was handed.
 
-    A positive ``_row_id`` is covered, including ids a repair merged into that dict.
-    A dict with no id is unresolved: the commit matches one durable row, and a
-    marker-less miss is an unpersisted turn rather than a reason to archive the
-    lease watermark.
-    """
-    covered: list[int] = []
-    unresolved: list[dict[str, Any]] = []
-    for batch in (messages or (), verbatim_tail or ()):
-        for message in batch:
-            # Replay-only notices skip the append scan but have no durable row to claim.
-            if not isinstance(message, dict) or message.get("_projected_orphan"):
-                continue
-            row_id = _positive_id(message.get("_row_id"))
-            if row_id is None:
-                unresolved.append(message)
-            else:
-                covered.append(row_id)
-            for absorbed in message.get(ABSORBED_ROW_IDS) or ():
-                absorbed_id = _positive_id(absorbed)
-                if absorbed_id is not None:
-                    covered.append(absorbed_id)
-    return list(dict.fromkeys(covered)), unresolved
-
-
-def newest_exact_held_id(
-    messages: Sequence[Any], verbatim_tail: Optional[Sequence[Any]] = None,
-) -> Optional[int]:
-    """Newest held id that still names the row the compressor saw.
-
-    A head row counts only while it still carries the persist marker. A ``here N``
-    tail is marker-swept copies; its id counts when the copy kept one.
-    """
-    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
-
-    exact: list[int] = []
-    for message in messages or ():
-        if not isinstance(message, dict) or not message.get(_DB_PERSISTED_MARKER):
+    A positive ``_row_id`` is covered, including ids a repair merged into that dict. A dict with no id is
+    unresolved: the commit matches one durable row, and a marker-less miss is an unpersisted turn rather than a
+    reason to archive the lease watermark."""
+    covered: dict[int, None] = {}
+    unresolved: list[_Message] = []
+    for message, _copied in _held_dicts(messages, verbatim_tail):
+        if _is_projected(message):
             continue
         row_id = _positive_id(message.get("_row_id"))
-        if row_id is not None:
-            exact.append(row_id)
-    for message in verbatim_tail or ():
-        if isinstance(message, dict):
-            row_id = _positive_id(message.get("_row_id"))
-            if row_id is not None:
-                exact.append(row_id)
-    return max(exact) if exact else None
+        if row_id is None:
+            unresolved.append(message)
+        ids = map(_positive_id, (row_id, *(message.get(ABSORBED_ROW_IDS) or ())))
+        covered.update(dict.fromkeys(i for i in ids if i is not None))
+    return list(covered), unresolved
 
 
 def coverage_for_commit(
-    session_db: Any, session_id: str, messages: Sequence[Any],
-    verbatim_tail: Optional[Sequence[Any]] = None, *, persistence: Any = None,
-) -> tuple[Optional[list[int]], Optional[list[dict[str, Any]]]]:
+    session_db: Any, session_id: str, messages: Sequence[object],
+    verbatim_tail: Optional[Sequence[object]] = None, *, persistence: Any = None,
+) -> tuple[Optional[list[int]], Optional[list[_Message]]]:
     """Coverage to pass into ``archive_and_compact``, or ``(None, None)`` to keep the watermark.
 
     ``None`` when the newest exact held row is already inactive (another compaction
@@ -494,58 +487,157 @@ def coverage_for_commit(
     The rows a dict names in ``RETIRED_DURABLE_ROWS`` join the unresolved set, so a
     dropped row does not throw away the coverage of everything else: the watermark
     would also archive rows another surface appended that the compressor never saw.
-    ``persistence`` is the storage interface handle the liveness read goes through when the store has one.
     """
     from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
-    from persistence.core.identity import MessageId
-    from session_rules.turns import (
-        OWN_ROW,
-        RETIRED_DURABLE_ROWS,
-        RETIRED_ROW,
-        UNNAMED_DURABLE_ROWS,
-    )
+    from agent.compaction.protocols import MessageRoleReader
+    from session_rules.turns import OWN_ROW, RETIRED_DURABLE_ROWS, RETIRED_ROW, UNNAMED_DURABLE_ROWS
 
     newest = newest_exact_held_id(messages, verbatim_tail)
-    if persistence is not None:
-        if newest is not None and persistence.messages.message_role(session_id, MessageId(newest)) is None:
-            return None, None
-    else:
-        from agent.compaction.protocols import MessageRoleReader
-        if (newest is not None and isinstance(session_db, MessageRoleReader)
-                and session_db.get_message_role(session_id, newest) is None):
-            return None, None
+    readable = persistence is not None or isinstance(session_db, MessageRoleReader)
+    if newest is not None and readable and not _row_is_live(session_db, persistence, session_id, newest):
+        return None, None
     covered, unresolved = held_archive_coverage(messages, verbatim_tail)
-    retired: list[dict[str, Any]] = []
+    retired: list[_Message] = []
     for message in unresolved:
         named = [row for row in message.get(RETIRED_DURABLE_ROWS) or () if isinstance(row, dict)]
-        if int(message.get(UNNAMED_DURABLE_ROWS) or 0) > sum(1 for row in named if not row.get(OWN_ROW)):
+        if int(message.get(UNNAMED_DURABLE_ROWS) or 0) > sum(not row.get(OWN_ROW) for row in named):
             return None, None
         retired.extend({**row, _DB_PERSISTED_MARKER: True, RETIRED_ROW: True} for row in named)
-    unresolved = [*unresolved, *retired]
-    marked = [
-        message for message in unresolved
-        if isinstance(message, dict) and message.get(_DB_PERSISTED_MARKER)
-    ]
-    if not covered and not marked:
+    unresolved += retired
+    if not covered and not any(message.get(_DB_PERSISTED_MARKER) for message in unresolved):
         return None, None
     return covered, unresolved
 
 
-# --- conversation_compression_checkpoint ----------------------------------------------------------
-# Fail-closed pre-compress checkpoint gate for ``agent.compaction.conversation_compression``.
-#
-# The refusal type, its remediation text and the startup warning for
-# ``compression.checkpoint_required`` (``conversation_compression`` re-exports the refusal
-# helpers), plus the record for lossy authorities outside compression the armed gate withholds.
+# --- held-row watermark cap and its lease-less staleness gate (#124102) ---------------------------
 
+
+def _refuse_rewritten_rows(session_db: Any, persistence: Any, session_id: str, messages: list) -> None:
+    """Raise :class:`StaleHeldHistory` when an exact persisted held row now holds something else.
+
+    An in-place prune keeps every row id and activity flag, so the stored payloads are its only trace: publishing the
+    held copy would republish the pre-rewrite text over the winner. Compared through the store's row-version CAS /
+    loader-lens compare, never raw storage bytes against a loaded view."""
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER, StaleHeldHistory
+    from agent.compaction.protocols import RewrittenRowReader
+    exact = [m for m, _ in _held_dicts(messages, None) if m.get(_DB_PERSISTED_MARKER) and _positive_id(m.get("_row_id"))]
+    if persistence is not None:
+        rewritten = persistence.messages.rewritten_held_row_ids(session_id, [held_message(m) for m in exact])
+    elif isinstance(session_db, RewrittenRowReader):
+        rewritten = session_db.rewritten_held_row_ids(session_id, exact)
+    else:
+        return
+    if rewritten:
+        raise StaleHeldHistory(f"held row {min(rewritten)} of session {session_id} was rewritten in place")
+
+
+def held_archive_watermark(
+    session_db: Any, session_id: str, watermark: Optional[int], messages: list, verbatim_tail: Optional[list] = None,
+    *, stale_raises: bool = False, persistence: Any = None,
+) -> Optional[int]:
+    """The in-place archive watermark, capped at the newest durable row the compressor was handed.
+
+    The lease watermark is the newest row in state.db, but a surface compacts the history it holds, and that
+    can be older: a Desktop/TUI or CLI ``/compress`` does not hold turns another surface appended to the same
+    session since it loaded. Archived under the watermark, those rows would leave every surface's
+    history and search, and the summary never saw them. Above the cap they take the concurrent-append path
+    instead (cloned after the compacted set).
+
+    Only while the held history is a live prefix of the session: its LAST row names an exact id
+    (:func:`_exact_ids`), and that row is still active (after another surface compacted, the held rows are archived
+    and every live row would be cloned beside the new summary). A trailing row of unknown provenance may be durable
+    under the lease watermark without any stamp (the TUI model-switch marker, written with a bare
+    ``append_message``); capped below it, the clone would land beside its own carried copy.
+
+    *stale_raises*: the newest exact held row being inactive means another compaction already committed.
+    Under the in-place lease that cannot overlap a live compaction, so the lease watermark is returned; a
+    lease-less caller (prune) passes ``True`` and gets :class:`StaleHeldHistory` instead, because for it the
+    fallback would publish a stale generation beside the winner. It also gets the in-place rewrites an id/activity
+    check cannot see (:func:`_refuse_rewritten_rows`), checked first so that an unstamped trailing message cannot
+    suppress them for the durable prefix.
+    """
+    if watermark is None:
+        return None
+    from agent.compaction.context_compressor import StaleHeldHistory
+    ids = _exact_ids(messages, verbatim_tail)
+    if stale_raises and any(ids):
+        _refuse_rewritten_rows(session_db, persistence, session_id, messages)
+    if not ids or ids[-1] is None:
+        return watermark
+    newest_held = max(filter(None, ids))
+    # A lease-less caller checks liveness even when nothing was appended: a commit-time re-check against a
+    # watermark read before the slow step never sees newest_held < watermark, yet the winner may have landed.
+    if newest_held >= watermark and not stale_raises:
+        return watermark
+    if _row_is_live(session_db, persistence, session_id, newest_held):
+        return min(newest_held, watermark)
+    if stale_raises:
+        raise StaleHeldHistory(f"held row {newest_held} of session {session_id} is no longer active")
+    return watermark
+
+
+def held_history_predates_commit(
+    session_id: str, messages: list, verbatim_tail: Optional[list] = None, *, persistence: Any = None,
+) -> bool:
+    """True when a compaction committed after this history was loaded (#134239).
+
+    Checked under the in-place lease before the summary call, where :func:`held_archive_watermark`'s
+    "cannot overlap" premise fails: a contender that queued behind the lease still holds the history it
+    loaded before the winner committed, and summarizing it would publish a summary of the pre-commit
+    transcript over the winner's. Stale when some held row was archived AND the session has a live
+    compaction summary the held history does not name: a current holder names the live summary (a load
+    stamps its id, a commit stamps fresh ids) and holds no archived row. Whether the held tip is live does
+    not matter (the turn may have flushed a row after the commit). A deleted row with no newer summary is
+    not a commit, and a locally repaired row (a merge) is not either, so neither blocks compaction.
+    Held rows are matched by exact row id and by ``message_uid``: the gateway's live-replay loader
+    stamps no row ids, but every load restores each row's uid and every flush stamps one. Unknown
+    provenance (neither, or a handle without the storage interface) stays fresh. A failed store read
+    proves nothing either way, so it answers stale: the caller releases its lease and skips this
+    cycle rather than unwinding with the lock held or summarizing what it could not check.
+    """
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
+    from persistence.core.errors import PersistenceError
+    from session_rules.turns import _loaded_view_content
+
+    rows = [m for m, _copied in _held_dicts(messages, verbatim_tail)]
+    loaded = [m for m in rows if m.get(_DB_PERSISTED_MARKER)]
+    named = {row_id for m in rows if (row_id := _positive_id(m.get("_row_id")))}
+    exact = {row_id for m in loaded if (row_id := _positive_id(m.get("_row_id")))}
+    uids = {uid for m in loaded if (uid := _text(m.get("message_uid")))}
+    if persistence is None or not (exact or uids):
+        return False
+    # A summary merged into a tail row keeps that row's uid (with a fresh row id), so a held uid names the
+    # live summary only when the held copy also carries the summary's text, stored or as a load returns it.
+    held = {m["message_uid"]: m.get("content") for m in rows if m.get("message_uid") in uids}
+    try:
+        archived = bool(exact) and not exact <= set(persistence.messages.active_message_ids(session_id))
+        transcript = persistence.messages.read_transcript(session_id)
+        if not archived and uids <= {row.message_uid for row in transcript}:
+            return False
+        return any(row.compressed_summary and row.id not in named
+                   and held.get(row.message_uid) not in (row.content, _loaded_view_content(row.role, row.content))
+                   for row in transcript)
+    except PersistenceError as exc:
+        logger.warning("held-history check for session %s failed (%s); skipping this compression cycle",
+                       session_id, type(exc).__name__)
+        return True
+
+
+def held_watermark(agent: Any, watermark: Optional[int], messages: list, verbatim_tail: Optional[list]) -> Optional[int]:
+    """The in-place commit's cap; see :func:`held_archive_watermark`."""
+    from agent.agent_init_session import agent_interface
+    return held_archive_watermark(agent._session_db, agent.session_id, watermark, messages, verbatim_tail,
+                                  persistence=agent_interface(agent))
+
+
+# --- fail-closed pre-compress checkpoint gate -----------------------------------------------------
 
 
 class CompressionCheckpointUnavailable(RuntimeError):
     """Raised when required durable pre-compress checkpointing is unavailable."""
 
 
-# Shared by the startup warning and compress-time block so operators see the
-# same recovery path: disable the fail-closed flag, or switch providers.
+# Shared by the startup warning and the compress-time block, so operators see the same recovery path.
 _CHECKPOINT_REQUIRED_REMEDIATION = (
     "set compression.checkpoint_required: false, or switch to a memory "
     "provider that implements checkpoint API v2"
@@ -556,16 +648,10 @@ def _active_memory_provider_label(agent: Any) -> str:
     """Human-readable active provider name, or an explicit none sentinel."""
     from agent.memory_manager import MemoryManager
     from agent.memory_provider import MemoryProvider
-    memory_manager = agent._memory_manager
-    if not isinstance(memory_manager, MemoryManager):
-        return "no active provider"
-    names: list[str] = []
-    for provider in memory_manager.providers:
-        if isinstance(provider, MemoryProvider):
-            name = provider.name
-            if isinstance(name, str) and name.strip():
-                names.append(name.strip())
-    return ", ".join(names) if names else "no active provider"
+    manager = agent._memory_manager
+    providers = manager.providers if isinstance(manager, MemoryManager) else ()
+    names = [_text(provider.name) for provider in providers if isinstance(provider, MemoryProvider)]
+    return ", ".join(name.strip() for name in names if name and name.strip()) or "no active provider"
 
 
 def _checkpoint_blocked(reason: str) -> CompressionCheckpointUnavailable:
@@ -582,37 +668,24 @@ def _checkpoint_incapable(reason: str) -> CompressionCheckpointUnavailable:
 
 
 def _warn_checkpoint_required_without_capable_provider(agent: Any) -> None:
-    """Startup warning when fail-closed compress will block (init itself must not refuse).
-
-    Capability-probe exceptions are suppressed so a broken provider cannot crash
-    agent construction.
-    Probe failures log at DEBUG so a flaky probe can be diagnosed without
-    refusing init or emitting the incapable-provider WARNING.
-    """
+    """Startup warning when fail-closed compress will block (init itself must not refuse). A failed capability
+    probe is only logged at DEBUG: a broken provider must not crash agent construction or read as incapable."""
     from agent.memory_provider import PRE_COMPRESS_CHECKPOINT_API_VERSION
     from agent.memory_manager import MemoryManager
     if agent.compression_checkpoint_required is not True:
         return
-    memory_manager = agent._memory_manager
-    if isinstance(memory_manager, MemoryManager):
-        try:
-            if bool(memory_manager.supports_pre_compress_checkpoint(PRE_COMPRESS_CHECKPOINT_API_VERSION)):
-                return
-        except Exception as exc:
-            logger.debug(
-                "checkpoint-required capability probe failed; init continues: %s",
-                exc,
-                exc_info=True,
-            )
+    manager = agent._memory_manager
+    try:
+        if isinstance(manager, MemoryManager) and manager.supports_pre_compress_checkpoint(PRE_COMPRESS_CHECKPOINT_API_VERSION):
             return
-
+    except Exception as exc:
+        logger.debug("checkpoint-required capability probe failed; init continues: %s", exc, exc_info=True)
+        return
     logger.warning(
         "compression.checkpoint_required is enabled but the active memory "
         "provider (%s) does not implement checkpoint API v%s. Compress will "
         "fail closed. Recover by %s.",
-        _active_memory_provider_label(agent),
-        PRE_COMPRESS_CHECKPOINT_API_VERSION,
-        _CHECKPOINT_REQUIRED_REMEDIATION,
+        _active_memory_provider_label(agent), PRE_COMPRESS_CHECKPOINT_API_VERSION, _CHECKPOINT_REQUIRED_REMEDIATION,
     )
 
 
@@ -639,10 +712,8 @@ def checkpoint_required_from_config() -> bool:
     a fork is given a provider exactly when it would refuse to compact without one. An unreadable
     config reads as "not armed", matching ``init_agent``."""
     from utils import is_truthy_value
-
     try:
         from hermes_cli.config import load_config_readonly
-
         compression = (load_config_readonly() or {}).get("compression") or {}
     except Exception:  # health: allow BLE001 -- an unreadable config reads as not armed, like init_agent
         return False
@@ -664,12 +735,9 @@ _checkpoint_gate_warned: set[str] = next(
 
 
 def _record_checkpoint_gate_suppression(agent: Any, authority: str) -> None:
-    """Count a lossy authority the armed gate withheld; warn once per process per authority.
-
-    The suppression itself is re-evaluated on every call, only the log is deduplicated (per
-    authority, so an operator sees which path was lost). The line names the availability
-    trade: with every other reclamation path withheld, a checkpoint outage halts the session.
-    """
+    """Count a lossy authority the armed gate withheld; warn once per process per authority (the suppression itself
+    is re-evaluated on every call). The line names the availability trade: with every other reclamation path
+    withheld, a checkpoint outage halts the session."""
     agent._checkpoint_gate_suppression_count = agent._checkpoint_gate_suppression_count + 1
     if authority in _checkpoint_gate_warned:
         return
@@ -686,7 +754,7 @@ def _record_checkpoint_gate_suppression(agent: Any, authority: str) -> None:
 class _ToolResultPruner(Protocol):
     """The ``ContextEngine`` prune hook alone: the gate judges any engine-shaped object that occupies it."""
 
-    def prune_tool_results_only(self, messages: list[dict[str, Any]], *args: Any, **kwargs: Any) -> Any: ...
+    def prune_tool_results_only(self, messages: list[_Message], *args: Any, **kwargs: Any) -> Any: ...
 
 
 @runtime_checkable
@@ -707,180 +775,23 @@ def _prune_would_have_run(compressor: Any, current_tokens: int) -> bool:
     """
     from agent.context_engine import ContextEngine
     from hermes_cli.plugin_host import is_hosted_object
-
-    if not isinstance(compressor, _ToolResultPruner):
+    prune = compressor.prune_tool_results_only if isinstance(compressor, _ToolResultPruner) else None
+    if (not callable(prune) or getattr(prune, "__func__", None) is ContextEngine.prune_tool_results_only
+            or is_hosted_object(compressor)):
         return False
-    prune = compressor.prune_tool_results_only
-    if not callable(prune) or getattr(prune, "__func__", None) is ContextEngine.prune_tool_results_only:
-        return False
-    if is_hosted_object(compressor):
-        return False
-    if not isinstance(compressor, _ProactivePrunePredicate):
-        return True
     try:
-        return bool(compressor.would_proactively_prune(current_tokens))
+        return not isinstance(compressor, _ProactivePrunePredicate) or bool(
+            compressor.would_proactively_prune(current_tokens))
     except Exception:
         logger.debug("would_proactively_prune() failed; counting the withheld prune", exc_info=True)
         return True
 
 
-# --- conversation_compression_watermark -----------------------------------------------------------
-# The held-row watermark cap and its lease-less staleness gate (#124102).
-#
-# Split out of :mod:`agent.compaction.conversation_compression` (FILE_LINES ratchet): the watermark math the
-# in-place compaction commit and the proactive prune share. The origin module
-# imports :func:`held_watermark` (the agent-bound wrapper) from here.
-
-
-def held_archive_watermark(
-    session_db: Any, session_id: str, watermark: Optional[int], messages: list, verbatim_tail: Optional[list] = None,
-    *, stale_raises: bool = False, persistence: Any = None,
-) -> Optional[int]:
-    """The in-place archive watermark, capped at the newest durable row the compressor was handed.
-
-    The lease watermark is the newest row in state.db, but a surface compacts the history it holds, and that
-    can be older: a Desktop/TUI or CLI ``/compress`` does not hold turns another surface appended to the same
-    session since it loaded. Archived under the watermark, those rows would leave every surface's
-    history and search, and the summary never saw them. Above the cap they take the concurrent-append path
-    instead (cloned after the compacted set).
-
-    Only while the held history is a live prefix of the session: its LAST row names an exact ``_row_id``, and
-    that row is still active (after another surface compacted, the held rows are archived and every live row
-    would be cloned beside the new summary). An id is exact while its dict is unchanged since it was loaded: a
-    dict loaded from the DB is born carrying both the id and the persist marker, and a pass that rewrote its
-    content drops the marker and keeps the id (the user/assistant merges in ``repair_message_sequence``, or a
-    context engine that rewrites in place). Such a row absorbed later durable rows whose ids are gone from the
-    held set, so its id no longer names what the summary covered: capped there, those rows would be cloned
-    live beside a summary that already contains them. A trailing row of unknown provenance may be durable
-    under the lease watermark without any stamp (the TUI model-switch marker, written with a bare
-    ``append_message``); capped below it, the clone would land beside its own carried copy. A ``here N`` tail
-    is marker-swept copies, so ``compress_now`` keeps a copy's id only when its source still carried the
-    marker; their ids are trusted as given.
-
-    *stale_raises*: the newest exact held row being inactive means another compaction already committed.
-    Under the in-place lease that cannot overlap a live compaction, so the lease watermark is returned; a
-    lease-less caller (prune) passes ``True`` and gets :class:`StaleHeldHistory` instead,
-    because for it the fallback would publish a stale generation beside the winner. It also catches the
-    generation change an id/activity check cannot see: an in-place prune rewrites a row's body under its
-    own id, so ``stale_raises`` additionally compares each exact persisted held row against its stored
-    payload (through the store's row-version CAS / loader-lens compare — never raw storage bytes against
-    a loaded view). That comparison runs for every exact persisted held row, so an unstamped trailing
-    message (which caps the watermark through the early return below) cannot suppress it for the durable
-    prefix.
-
-    *persistence* is the storage interface handle both store reads go through when the store has one.
-    """
-    if watermark is None:
-        return None
-    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER, StaleHeldHistory
-
-    def _exact_id(m: dict, copied: bool) -> Optional[int]:
-        rid = m.get("_row_id")
-        if not isinstance(rid, int) or isinstance(rid, bool) or rid <= 0:
-            return None
-        return rid if copied or m.get(_DB_PERSISTED_MARKER) else None
-
-    ids = [_exact_id(m, False) for m in messages if isinstance(m, dict)]
-    ids += [_exact_id(m, True) for m in (verbatim_tail or ()) if isinstance(m, dict)]
-    held = [rid for rid in ids if rid is not None]
-    if stale_raises and held:
-        # An IN-PLACE commit (the proactive prune) keeps every row id and activity flag, so the liveness
-        # check below cannot see it. The stored payloads are the only trace: a held row whose active row
-        # now holds something else belongs to a generation this caller never saw, and publishing the held
-        # copy would republish the pre-rewrite text over the winner (#124102). Runs before the
-        # trailing-row early return: an unstamped trailing message may cap the watermark, but it must not
-        # suppress the version check for the durable prefix this caller does hold exactly.
-        exact = [m for m in messages if isinstance(m, dict) and _exact_id(m, False) is not None]
-        if persistence is not None:
-            rewritten = persistence.messages.rewritten_held_row_ids(session_id, [held_message(m) for m in exact])
-        else:
-            from agent.compaction.protocols import RewrittenRowReader
-            rewritten = (session_db.rewritten_held_row_ids(session_id, exact)
-                         if isinstance(session_db, RewrittenRowReader) else None)
-        if rewritten:
-            raise StaleHeldHistory(
-                f"held row {min(rewritten)} of session {session_id} was rewritten in place")
-    if not ids or ids[-1] is None:
-        return watermark
-    newest_held = max(held)
-    # A lease-less caller checks liveness even when nothing was appended: a commit-time re-check against a
-    # watermark read before the slow step never sees newest_held < watermark, yet the winner may have landed.
-    if newest_held >= watermark and not stale_raises:
-        return watermark
-    if persistence is not None:
-        from persistence.core.identity import MessageId
-        role = persistence.messages.message_role(session_id, MessageId(newest_held))
-    else:
-        role = session_db.get_message_role(session_id, newest_held)
-    if role is None:
-        if stale_raises:
-            raise StaleHeldHistory(f"held row {newest_held} of session {session_id} is no longer active")
-        return watermark
-    return min(newest_held, watermark)
-
-
-def held_history_predates_commit(
-    session_id: str, messages: list, verbatim_tail: Optional[list] = None, *, persistence: Any = None,
-) -> bool:
-    """True when a compaction committed after this history was loaded (#134239).
-
-    Checked under the in-place lease before the summary call, where :func:`held_archive_watermark`'s
-    "cannot overlap" premise fails: a contender that queued behind the lease still holds the history it
-    loaded before the winner committed, and summarizing it would publish a summary of the pre-commit
-    transcript over the winner's. Stale when some held row was archived AND the session has a live
-    compaction summary the held history does not name: a current holder names the live summary (a load
-    stamps its id, a commit stamps fresh ids) and holds no archived row. Whether the held tip is live does
-    not matter (the turn may have flushed a row after the commit). A deleted row with no newer summary is
-    not a commit, and a locally repaired row (a merge) is not either, so neither blocks compaction.
-    Held rows are matched by exact row id and by ``message_uid``: the gateway's live-replay loader
-    stamps no row ids, but every load restores each row's uid and every flush stamps one. Unknown
-    provenance (neither, or a handle without the storage interface) stays fresh. A failed store read
-    proves nothing either way, so it answers stale: the caller releases its lease and skips this
-    cycle rather than unwinding with the lock held or summarizing what it could not check.
-    """
-    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
-    from persistence.core.errors import PersistenceError
-    from session_rules.turns import _loaded_view_content
-
-    rows = [m for m in (*messages, *(verbatim_tail or ())) if isinstance(m, dict)]
-    named = {m["_row_id"] for m in rows if isinstance(m.get("_row_id"), int) and not isinstance(m["_row_id"], bool)}
-    exact = {m["_row_id"] for m in rows if m.get(_DB_PERSISTED_MARKER) and m.get("_row_id") in named}
-    uids = {m["message_uid"] for m in rows
-            if m.get(_DB_PERSISTED_MARKER) and isinstance(m.get("message_uid"), str) and m["message_uid"]}
-    if persistence is None or not (exact or uids):
-        return False
-    # A summary merged into a tail row keeps that row's uid (with a fresh row id), so a held uid names the
-    # live summary only when the held copy also carries the summary's text, stored or as a load returns it.
-    held = {m["message_uid"]: m.get("content") for m in rows if m.get("message_uid") in uids}
-
-    try:
-        archived = bool(exact) and not exact <= set(persistence.messages.active_message_ids(session_id))
-        transcript = persistence.messages.read_transcript(session_id)
-        archived = archived or not uids <= {row.message_uid for row in transcript if row.message_uid}
-        if not archived:
-            return False
-        return any(row.compressed_summary and row.id not in named
-                   and held.get(row.message_uid) not in (row.content, _loaded_view_content(row.role, row.content))
-                   for row in transcript)
-    except PersistenceError as exc:
-        logger.warning("held-history check for session %s failed (%s); skipping this compression cycle",
-                       session_id, type(exc).__name__)
-        return True
-
-
-def held_watermark(agent: Any, watermark: Optional[int], messages: list, verbatim_tail: Optional[list]) -> Optional[int]:
-    """The in-place commit's cap; see :func:`held_archive_watermark`."""
-    from agent.agent_init_session import agent_interface
-    return held_archive_watermark(agent._session_db, agent.session_id, watermark, messages, verbatim_tail,
-                                  persistence=agent_interface(agent))
-
-
 # Row-kind markers releases v0.21.6..v1.1.1 import from ``agent.conversation_compression_archive``, which
 # re-exported them from ``session_rules.turns``; resolved on first use so importing this module stays light.
-_REEXPORTS: dict[str, str] = {
-    name: "session_rules.turns"
-    for name in ("MERGED_DURABLE_ROWS", "OWN_ROW", "RETIRED_DURABLE_ROWS", "RETIRED_ROW", "UNNAMED_DURABLE_ROWS")
-}
+_REEXPORTS: dict[str, str] = dict.fromkeys(
+    ("MERGED_DURABLE_ROWS", "OWN_ROW", "RETIRED_DURABLE_ROWS", "RETIRED_ROW", "UNNAMED_DURABLE_ROWS"),
+    "session_rules.turns")
 
 
 def __getattr__(name: str) -> Any:

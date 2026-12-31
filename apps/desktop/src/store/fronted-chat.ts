@@ -58,12 +58,18 @@ export function frontNewTab(watch: OpenWatch, front: () => void): void {
 }
 
 /** The one step for a chat brought to the front by hand: its zone becomes the active one and its
- *  composer gets the keyboard. Any other pane only takes the zone. */
+ *  composer gets the keyboard. Any other pane only takes the zone. A chat that opens after the user moved
+ *  on takes neither: the keys and the tab shortcuts stay with the chat in use. */
 export function enterPane(groupId: null | string, paneId: string): void {
-  noteActiveTreeGroup(groupId)
   const target = paneId === 'workspace' ? 'main' : paneId.startsWith('session-tile:') && paneId.replace('session-', '')
 
-  if (target && !movedOn) {
+  if (target && movedOn) {
+    return
+  }
+
+  noteActiveTreeGroup(groupId)
+
+  if (target) {
     $frontedChat.set({ target })
   }
 }

@@ -31,6 +31,8 @@ export const HOST_CAPABILITIES = Object.freeze({
   clipboardIpc: 'native',
   /** Gateway connection management (switch, connect, recover) lives on this host. */
   gatewayManagement: 'native',
+  /** The browser may refuse sound until the user touches the page (Electron windows never do). */
+  gestureGatedSound: 'browser',
   /** Links may open in the in-app browser pane instead of the OS browser. */
   inAppLinks: 'native',
   /** A composer press keeps editor focus (iOS blurs before submit runs). */

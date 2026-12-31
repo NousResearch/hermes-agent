@@ -875,12 +875,12 @@ export function usePromptActions({
   )
 
   const transcribeVoiceAudio = useCallback(
-    async (audio: Blob, owner?: ResolvedOwner) => {
+    async (audio: Blob, owner?: ResolvedOwner, handsFree = false) => {
       if (!owner && !sttEnabled) {
         throw new Error(copy.sttDisabled)
       }
 
-      return transcribeVoiceClip(audio, owner)
+      return transcribeVoiceClip(audio, owner, handsFree)
     },
     [copy, sttEnabled]
   )

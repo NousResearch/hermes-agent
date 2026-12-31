@@ -62,6 +62,10 @@ export function terminalLcCtype(
   return platform === 'darwin' ? 'UTF-8' : env.LANG || 'C.UTF-8'
 }
 
+// xterm's answer to the cursor-position query (ESC[6n).
+// eslint-disable-next-line no-control-regex
+const CURSOR_REPORT_RE = /\x1b\[\d+;\d+R/
+
 export function registerTerminalIpc({
   isWindows,
   findOnPath,
@@ -256,6 +260,23 @@ export function registerTerminalIpc({
     })
   }
 
+  // ConPTY with an inherited cursor asks the terminal where it is, and closing
+  // it with that query open crashes this process. A tab can close before its
+  // xterm answered, so answer for it.
+  function killPty(sessionInfo) {
+    if (sessionInfo.cursorQueryOpen) {
+      sessionInfo.cursorQueryOpen = false
+
+      try {
+        sessionInfo.pty.write('\x1b[1;1R')
+      } catch {
+        // Already gone.
+      }
+    }
+
+    sessionInfo.pty.kill()
+  }
+
   function disposeTerminalSession(id: string) {
     const sessionInfo = terminalSessions.get(id)
 
@@ -266,7 +287,7 @@ export function registerTerminalIpc({
     terminalSessions.delete(id)
 
     try {
-      sessionInfo.pty.kill()
+      killPty(sessionInfo)
     } catch {
       // Process may already be gone.
     }
@@ -291,7 +312,7 @@ export function registerTerminalIpc({
       // shell stops now.
       if (terminalSessions.has(id)) {
         try {
-          info.pty.kill()
+          killPty(info)
         } catch {
           // Already gone.
         }
@@ -396,13 +417,23 @@ export function registerTerminalIpc({
         ? buildWindowsInteractiveCommand(String(payload?.cwd || '').trim())
         : undefined
 
+    // Without conptyInheritCursor a new ConPTY clears the screen, and with it the
+    // history the tab just restored. node-pty ignores the option elsewhere.
+    const ptyOptions = {
+      cols,
+      conptyInheritCursor: isWindows,
+      env: terminalShellEnv(command),
+      name: 'xterm-256color',
+      rows
+    }
+
     const ptyProcess = sshTarget
       ? nodePty.spawn(
           sshBinary(),
           buildInteractiveSshArgs(sshTarget.ssh, String(payload?.cwd || '').trim(), undefined, remoteCommand),
-          { cols, cwd: app.getPath('home'), env: terminalShellEnv(command), name: 'xterm-256color', rows }
+          { ...ptyOptions, cwd: app.getPath('home') }
         )
-      : nodePty.spawn(command, args, { cols, cwd, env: terminalShellEnv(command), name: 'xterm-256color', rows })
+      : nodePty.spawn(command, args, { ...ptyOptions, cwd })
 
     const send = (suffix, payload) => {
       if (event.sender.isDestroyed()) {
@@ -419,6 +450,7 @@ export function registerTerminalIpc({
     })
 
     terminalSessions.set(id, {
+      cursorQueryOpen: isWindows,
       outputGate,
       pty: ptyProcess,
       webContentsId: event.sender.id,
@@ -463,6 +495,10 @@ export function registerTerminalIpc({
 
     if (!sessionInfo) {
       return false
+    }
+
+    if (sessionInfo.cursorQueryOpen && CURSOR_REPORT_RE.test(String(data || ''))) {
+      sessionInfo.cursorQueryOpen = false
     }
 
     try {

@@ -16,6 +16,7 @@ import { DASHBOARD_TUI_MODE, NO_CONFIRM_DESTRUCTIVE } from '../../../config/env.
 import { dailyFortune, randomFortune } from '../../../content/fortunes.js'
 import { hotkeys } from '../../../content/hotkeys.js'
 import { t } from '../../../i18n/runtime.js'
+import { slashReplyText } from '../../../lib/chatMarkup.js'
 import { writeClipboardText } from '../../../lib/clipboard.js'
 import { writeOsc52Clipboard } from '../../../lib/osc52.js'
 import { writeSessionExport } from '../../../lib/sessionExport.js'
@@ -266,7 +267,7 @@ export const coreCommands: SlashCommand[] = [
           .request<SlashExecResponse>('slash.exec', { command: 'status', session_id: ctx.sid })
           .then(r => {
             if (!ctx.stale()) {
-              ctx.transcript.page(r?.output || t('slashCmd.core.status.empty'), t('slashCmd.core.status.pageTitle'))
+              ctx.transcript.page(slashReplyText(r) || t('slashCmd.core.status.empty'), t('slashCmd.core.status.pageTitle'))
             }
           })
           .catch(ctx.guardedErr)

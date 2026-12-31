@@ -1,4 +1,5 @@
-import { Box, stringWidth, Text } from '@hermes/ink'
+import { Ansi, Box, stringWidth, Text } from '@hermes/ink'
+import { hasAnsi, sanitizeAnsiForRender } from '@hermes/shared/ansi'
 import { useStore } from '@nanostores/react'
 import type { ReactNode } from 'react'
 
@@ -434,7 +435,7 @@ export function FloatingOverlays({
             )}
 
             {pager.lines.slice(pager.offset, pager.offset + pagerPageSize).map((line, i) => (
-              <Text key={i}>{line}</Text>
+              <Text key={i}>{hasAnsi(line) ? <Ansi>{sanitizeAnsiForRender(line)}</Ansi> : line}</Text>
             ))}
 
             <Box marginTop={1}>

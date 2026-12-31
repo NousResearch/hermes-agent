@@ -90,6 +90,8 @@ export function parseSlashCommand(command: string): ParsedSlashCommand {
 }
 
 export interface ExecCommandDispatchResponse {
+  /** `output` is a messaging handler's reply, written in chat Markdown. */
+  markdown?: boolean
   output?: string
   type: 'exec' | 'plugin'
 }
@@ -148,7 +150,7 @@ export function parseCommandDispatch(raw: unknown): CommandDispatchResponse | nu
     case 'exec':
 
     case 'plugin':
-      return { output: str(row.output), type: row.type }
+      return { output: str(row.output), type: row.type, ...(row.markdown === true && { markdown: true }) }
 
     case 'prefill':
       return typeof row.message === 'string' ? { message: row.message, notice: str(row.notice), type: 'prefill' } : null

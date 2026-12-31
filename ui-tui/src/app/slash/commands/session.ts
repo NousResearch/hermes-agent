@@ -15,6 +15,7 @@ import { sessionScopedModelArg, TUI_SESSION_MODEL_FLAG } from '@hermes/shared/sl
 import { usageBarsText } from '../../../components/overlayPrimitives.js'
 import { introMsg, toTranscriptMessages } from '../../../domain/messages.js'
 import { t } from '../../../i18n/runtime.js'
+import { slashReplyText } from '../../../lib/chatMarkup.js'
 import { formatVoiceRecordKey, parseVoiceRecordKey } from '../../../lib/platform.js'
 import type { PanelSection } from '../../../types.js'
 import { applyConfiguredTuiTheme } from '../../createGatewayEventHandler.js'
@@ -177,7 +178,7 @@ export const sessionCommands: SlashCommand[] = [
       if (/^--runtime(\s|$)/i.test(arg.trim())) {
         return void ctx.gateway.gw
           .request<SlashExecResponse>('slash.exec', { command: cmd.slice(1), session_id: ctx.sid })
-          .then(ctx.guarded<SlashExecResponse>(r => ctx.transcript.sys(r.output || '(no output)')))
+          .then(ctx.guarded<SlashExecResponse>(r => ctx.transcript.sys(slashReplyText(r) || '(no output)')))
           .catch(ctx.guardedErr)
       }
 
@@ -272,7 +273,7 @@ export const sessionCommands: SlashCommand[] = [
       if (!arg && ctx.gateway.gw?.isCanonical) {
         return ctx.gateway.gw
           .request<SlashExecResponse>('slash.exec', { command: 'personality', session_id: ctx.sid })
-          .then(ctx.guarded<SlashExecResponse>(r => r.output && ctx.transcript.sys(r.output)))
+          .then(ctx.guarded<SlashExecResponse>(r => r.output && ctx.transcript.sys(slashReplyText(r)!)))
           .catch(ctx.guardedErr)
       }
 

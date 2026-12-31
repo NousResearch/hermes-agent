@@ -244,6 +244,9 @@ class ApiReceived(Attempt):
     assistant_content_chars: int
     assistant_tool_call_count: int
     moa_references: Json = None
+    moa_aggregator: Arguments | None = None
+    """The `provider` and `model` that wrote this response on a Mixture of Agents turn, where the event's own
+    name the preset. `cost` is their price. None on other turns."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

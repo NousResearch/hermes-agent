@@ -60,10 +60,13 @@ def event_cost(payload: Mapping[str, object]) -> "UsageCost | None":
     usage = payload.get("usage")
     if not isinstance(usage, dict):
         return None
-    model = payload.get("response_model") or payload.get("model")
+    # A MoA payload names the virtual preset. Session accounting prices the aggregator's slot, and so does this.
+    aggregator = payload.get("moa_aggregator")
+    route = cast("Mapping[str, object]", aggregator) if isinstance(aggregator, dict) else payload
+    model = route.get("response_model") or route.get("model")
     base_url = payload.get("base_url")
     return usage_cost(
-        str(model or ""), {str(key): value for key, value in usage.items()}, str(payload.get("provider") or ""),
+        str(model or ""), {str(key): value for key, value in usage.items()}, str(route.get("provider") or ""),
         base_url if isinstance(base_url, str) else None,
     )
 

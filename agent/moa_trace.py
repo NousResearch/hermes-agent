@@ -67,6 +67,8 @@ def slot_metrics(acct: Any, label: str, output: Any = None) -> dict[str, Any]:
     privacy-redacted advisor text lives alongside the accounting, not on it."""
     trace = _slot_trace(acct, label)
     trace.pop("input_messages", None)
+    if trace["cost_usd"] is not None:  # a Decimal is not JSON: the plugin SDK drops the whole event over one
+        trace["cost_usd"] = float(trace["cost_usd"])
     if output is not None:
         trace["output"] = output
     return trace

@@ -6,12 +6,11 @@ from typing import Any, Optional
 logger = logging.getLogger("gateway.run")
 
 
-def channel_override_route(config: Any, source: Any, *, read_only: bool = False) -> tuple[Optional[str], Optional[dict], Optional[str]]:
+def channel_override_route(config: Any, source: Any) -> tuple[Optional[str], Optional[dict], Optional[str]]:
     """``(model, route, force_provider)`` for ``source``'s channel override, as the turn resolves it
     (``_resolve_session_agent_runtime``): the override model, and the override provider's own
     endpoint/credentials. ``force_provider`` names the provider when its runtime cannot be
-    resolved, so the display still reports it. ``(None, None, None)`` without an override.
-    ``read_only`` names the route from config alone: no credential is resolved, so no login is renewed."""
+    resolved, so the display still reports it. ``(None, None, None)`` without an override."""
     from gateway.run import _get_channel_override, _resolve_runtime_agent_kwargs_for_provider
     if source is None or config is None:
         return None, None, None
@@ -25,10 +24,6 @@ def channel_override_route(config: Any, source: Any, *, read_only: bool = False)
     model = ch.model or None
     if not ch.provider:
         return model, None, None
-    if read_only:
-        from hermes_cli.runtime_provider_custom import _get_named_custom_provider
-        entry = _get_named_custom_provider(ch.provider, resolve_credentials=False) or {}
-        return model or entry.get("model") or None, {"provider": ch.provider, "base_url": entry.get("base_url") or ""}, None
     try:
         runtime = _resolve_runtime_agent_kwargs_for_provider(ch.provider, target_model=model)
     except Exception:  # health: allow BLE001 -- a broken override must not break /new; logged

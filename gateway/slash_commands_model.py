@@ -12,7 +12,7 @@ import asyncio
 import contextlib
 import dataclasses
 import logging
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from agent.i18n import t
 from gateway.platforms.event import MessageEvent
@@ -155,6 +155,10 @@ class GatewayModelCommandsMixin:
         def _profile_scope_for_source(self, source: Any) -> contextlib.AbstractContextManager: ...
         def _serving_channel_config(self, source: Any, *, unbound_reads_home: bool = False) -> Any: ...
         def _session_model_override(self, session_key: str) -> Optional[dict]: ...
+        def _snapshot_session_model_override(self, session_key: str) -> Any: ...
+        def _resolve_profile_home_for_source(self, source: Any) -> Any: ...
+        def _normalize_source_for_session_key(self, source: Any) -> Any: ...
+        def _session_key_for_source(self, source: Any) -> str: ...
 
     # ----------------------------------------------------------------- /model
 
@@ -526,7 +530,7 @@ class GatewayModelCommandsMixin:
         """The chat's own /model pick, live or (after a restart) as saved, without activating it: no
         credential is resolved, so reading it never renews a login. ``{}`` without one, and for a pick
         whose provider is gone, where the next turn runs on the default route."""
-        from hermes_cli.models_detect import saved_provider_is_gone
+        from hermes_cli.models_detect import configured_route, saved_provider_is_gone
         from hermes_cli.runtime_provider import is_foreign_provider_endpoint
         pick = self._session_model_override(session_key)
         try:
@@ -543,18 +547,25 @@ class GatewayModelCommandsMixin:
             if not pick.get("provider"):
                 return {"model": pick["model"]} if pick.get("model") else {}  # served by the default provider
             with self._profile_scope_for_source(source):
-                return {} if saved_provider_is_gone(pick["provider"], pick.get("base_url")) else pick
+                if saved_provider_is_gone(pick["provider"], pick.get("base_url")):
+                    return {}
+                return pick if pick.get("base_url") else {**pick, "base_url": configured_route(pick["provider"])["base_url"]}
         except Exception:  # health: allow BLE001 -- /model is fail-open; it shows the pick as chosen
             logger.debug("/model could not check the chat's own pick", exc_info=True)
             return pick or {}
 
-    def _channel_route(self, source, *, read_only: bool) -> tuple:
+    def _channel_route(self, source, model: str, *, read_only: bool) -> dict:
+        """The channel override's route laid over the configured ``model``, by the turn's own rules."""
+        if read_only:
+            from gateway.run_turn_prepare import _resolve_channel_runtime
+            from hermes_cli.models_detect import configured_route
+            with self._profile_scope_for_source(source):
+                model, route = _resolve_channel_runtime(self, source, model, {}, resolve=configured_route)
+            return {**route, "model": model}
         from gateway.session_info_route import channel_override_route
         config = self._serving_channel_config(source) if source is not None else None
-        if not read_only:
-            return channel_override_route(config, source)
-        with self._profile_scope_for_source(source):
-            return channel_override_route(config, source, read_only=True)
+        ch_model, route, forced = channel_override_route(config, source)
+        return {"model": ch_model or model, **(route or ({"provider": forced} if forced else {}))}
 
     async def _model_listing_reply(
         self, event: MessageEvent, ctx: _ModelSwitchContext, profile_home
@@ -654,24 +665,26 @@ class GatewayModelCommandsMixin:
             if event.source is not None and (denied := self._check_slash_access(event.source, "model-runtime")):
                 return denied
             return await self._handle_codex_runtime_command(event, args=runtime_args)
-        async with self._model_switch_lock():
-            reply = await self._handle_model_command_locked(event)
-        # The listing commits nothing: its catalog and endpoint reads must not hold up another chat's switch.
-        return reply if reply is None or isinstance(reply, str) else await reply()
-
-    async def _handle_model_command_locked(
-        self, event: MessageEvent
-    ) -> str | Callable[[], Awaitable[Optional[str]]] | None:
-        """The reply, or for a bare ``/model`` the listing still to be built, outside the lock."""
-        from gateway.run import _hermes_home
-        from hermes_cli.model_switch import parse_model_switch_args, resolve_persist_behavior
-
-        profile_home = None
-        if getattr(getattr(self, "config", None), "multiplex_profiles", False):
-            profile_home = self._resolve_profile_home_for_source(event.source)
+        from hermes_cli.model_switch import parse_model_switch_args
         request = parse_model_switch_args(event.get_command_args().strip())  # single-owner parser
         if request.errors:
             return f"❌ {request.error_messages()[0]}"  # gateway decoration over canonical copy
+        profile_home = None
+        if getattr(getattr(self, "config", None), "multiplex_profiles", False):
+            profile_home = self._resolve_profile_home_for_source(event.source)
+        listing = not (request.target or request.explicit_provider or request.is_reset)
+        async with self._model_switch_lock():
+            ctx = await self._model_switch_context(event, request, profile_home, read_only=listing)
+            if not listing:
+                return await self._switch_model_locked(event, request, ctx)
+        # The listing commits nothing: its catalog and endpoint reads must not hold up another chat's switch.
+        return await self._model_listing_reply(event, ctx, profile_home)
+
+    async def _model_switch_context(self, event: MessageEvent, request, profile_home, *, read_only: bool) -> _ModelSwitchContext:
+        """The route the chat is on now: what a switch starts from and a bare ``/model`` shows."""
+        from gateway.run import _hermes_home
+        from hermes_cli.model_switch import resolve_persist_behavior
+
         if request.force_refresh:  # bust the disk caches and revalidate the manifest so the picker shows live data
             with contextlib.suppress(Exception):
                 from hermes_cli.model_catalog import refresh_catalogs
@@ -707,17 +720,19 @@ class GatewayModelCommandsMixin:
         )
         ctx.read_config()
         if request.is_reset:
-            return await self._handle_model_reset(event, ctx)
+            return ctx
         # Turn precedence: session /model > channel_overrides > config.yaml.
         # The channel's full route as the turn resolves it, so a config-backed endpoint (custom) survives.
         # A bare /model only reads: no login is renewed for it, on the channel's route or the chat's own.
-        listing = not request.target and not request.explicit_provider
-        _ch_model, _ch_route, _ch_forced = await asyncio.to_thread(self._channel_route, source, read_only=listing)
-        if _ch_model:
-            ctx.apply_override({"model": _ch_model, **(_ch_route or ({"provider": _ch_forced} if _ch_forced else {}))})
+        ctx.apply_override(await asyncio.to_thread(self._channel_route, source, ctx.current_model, read_only=read_only))
         ctx.apply_override(await asyncio.to_thread(self._chosen_model_pick, source, session_key))
-        if listing:
-            return lambda: self._model_listing_reply(event, ctx, profile_home)
+        return ctx
+
+    async def _switch_model_locked(self, event: MessageEvent, request, ctx: _ModelSwitchContext) -> Optional[str]:
+        """``/model <name>`` and ``/model reset``, under the switch lock."""
+        if request.is_reset:
+            return await self._handle_model_reset(event, ctx)
+        source = ctx.source
         result, error = await self._perform_model_switch(ctx, request.target, request.explicit_provider, source)
         if error is not None:
             return error

@@ -521,6 +521,22 @@ def test_newer_site_link_does_not_hide_the_confirmation_email():
         assert emailer.link_from_messages([site], broker)["link"] == f"https://www.{broker_id}.com/"
 
 
+def test_older_mail_does_not_hide_a_fresh_confirmation():
+    """A confirmation link without an opt-out word must not lose to an older mail's privacy page."""
+    fresh = {"from": "no-reply@spokeo.com", "text": "Confirm: https://email.spokeo.com/c/abc"}
+    older = {"from": "news@spokeo.com", "text": "See https://www.spokeo.com/privacy"}
+    hit = emailer.link_from_messages([fresh, older], brokers.get("spokeo"))
+    assert hit["link"] == "https://email.spokeo.com/c/abc"
+    sites = [{"from": "news@intelius.com", "text": f"https://www.intelius.com/{page}"} for page in ("new", "old")]
+    assert emailer.link_from_messages(sites, brokers.get("intelius"))["link"].endswith("/new")
+
+
+def test_link_on_the_optout_page_host_beats_a_privacy_link_on_the_brokers_site():
+    link = "https://suppression.peopleconnect.us/c/abc"
+    text = f"Privacy: https://www.intelius.com/privacy Continue: {link}"
+    assert email_modes.extract_verification_link(text, brokers.get("intelius")) == link
+
+
 def test_every_declared_removal_contact_counts_as_the_brokers():
     ticket = "https://whitepagesprivacy.zendesk.com/verify/x"
     for text, expected in ((ticket, ticket), ("https://other.zendesk.com/verify/x", None)):

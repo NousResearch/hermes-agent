@@ -18,6 +18,7 @@ import paths
 
 _LINK_RE = re.compile(r"https?://[^\s\"'<>)\]]+", re.IGNORECASE)
 _VERIFY_HINTS = ("opt", "remov", "verif", "confirm", "unsubscrib", "suppress", "delete", "privacy")
+WEAK_LINK = 1  # score of a link on a broker domain that nothing ties to the opt-out
 
 # A declared address on one of these does not make the domain the broker's: anyone can get a page
 # (told apart only by its path), a subdomain, or a mailbox there.
@@ -114,16 +115,22 @@ def score_verification_link(email_body: str, broker: dict | None = None) -> tupl
     """Return (score, link) for the best opt-out/verification link in an email body, or (0, None).
 
     Anti-phishing: a link is only returned if its host is on one of the broker's own
-    domains; an opt-out hint in the URL ranks it higher. The broker's name elsewhere in
-    a URL, or in the email text, never makes a link on another host eligible.
+    domains. The broker's name elsewhere in a URL, or in the email text, never makes a link
+    on another host eligible. The opt-out page's own host and an opt-out hint in the URL rank
+    a link higher; one with neither scores WEAK_LINK (it may be any page of the broker's site).
     """
-    domains = broker_domains(broker or {})
+    broker = broker or {}
+    domains = broker_domains(broker)
+    page = (broker.get("optout") or {}).get("url") or (broker.get("search") or {}).get("url")
+    page_host = _declared_host(page).removeprefix("www.")
     best_score, best_link = 0, None
     for found in _LINK_RE.findall(email_body or ""):
         link = found.rstrip(".,;!")  # sentence punctuation, not part of the URL
         if not _on_broker_domain(link, domains):
             continue
-        score = 3
+        score = WEAK_LINK
+        if page_host and _on_broker_domain(link, [page_host]):
+            score += 3
         if any(h in link.lower() for h in _VERIFY_HINTS):
             score += 2
         if score > best_score:

@@ -345,9 +345,10 @@ def link_from_messages(messages: list[dict], broker: dict) -> dict | None:
 
     A message is only considered if its From domain OR any contained link matches
     the broker's own domains; the link itself must pass the anti-phishing scorer.
-    Messages come newest first; the best-scoring link of all of them wins, the newest on a tie.
+    Messages come newest first and the newest link wins, except that a weak one (any page of
+    the broker's site) is returned only when no message has a better link.
     """
-    best_score, best = 0, None
+    weak = None
     domains = email_modes.broker_domains(broker)
     for m in messages:
         sender = (m.get("from") or "").lower()
@@ -357,11 +358,14 @@ def link_from_messages(messages: list[dict], broker: dict) -> dict | None:
         if not (sender_match or body_match):
             continue
         score, link = email_modes.score_verification_link(text, broker)
-        if score > best_score:
-            best_score = score
-            best = {"link": link, "from": m.get("from"), "subject": m.get("subject"),
-                    "date": m.get("date")}
-    return best
+        if not link:
+            continue
+        hit = {"link": link, "from": m.get("from"), "subject": m.get("subject"),
+               "date": m.get("date")}
+        if score > email_modes.WEAK_LINK:
+            return hit
+        weak = weak or hit
+    return weak
 
 
 def find_verification_link(broker: dict, env: dict | None = None, since_days: int = 3,

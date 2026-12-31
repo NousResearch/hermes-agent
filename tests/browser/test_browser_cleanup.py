@@ -28,6 +28,44 @@ class TestBrowserCleanup:
         bs._session_last_activity.update(self.orig_session_last_activity)
         bs._cleanup_done = self.orig_cleanup_done
 
+    def test_cleanup_browser_stops_a_standalone_cdp_override_supervisor(self, monkeypatch):
+        """browser_vault/browser_cdp/browser_dialog attach a supervisor straight to browser.cdp_url with
+        no session record; the per-turn teardown must stop it by task id (#179925)."""
+        from browser import session_cdp
+
+        stopped = []
+        monkeypatch.setattr(session_cdp, "stop_cdp_supervisor", stopped.append)
+
+        lifecycle.cleanup_browser("task-override-only")
+
+        assert stopped == ["task-override-only"]
+
+    @pytest.mark.parametrize("key", ["task-owned@profile", "task-owned::local"])
+    def test_owned_session_key_keeps_the_immediate_turn_cleanup(self, key, monkeypatch):
+        """A task's session record can live under an owned key (<task>@<home> / <task>::local): headless
+        turn cleanup must still tear its browser down now, not defer it as a standalone supervisor."""
+        from browser.supervisor import SUPERVISOR_REGISTRY
+
+        bs._active_sessions[key] = {"session_name": "s"}
+        sup = SimpleNamespace(_driven_target_id="T-own",
+                              snapshot=lambda: SimpleNamespace(pending_dialogs=()))
+        monkeypatch.setattr(SUPERVISOR_REGISTRY, "get", lambda task_id: sup)
+
+        assert lifecycle.defer_browser_cleanup("task-owned", headed=False) is False
+
+    def test_using_a_standalone_supervisor_refreshes_its_idle_clock(self, monkeypatch):
+        """Every browser tool reads the supervisor from the registry; a standalone supervisor has no
+        session record, so that read is what keeps the idle reaper from stopping it mid-task."""
+        from browser.supervisor import SUPERVISOR_REGISTRY
+
+        touched = []
+        monkeypatch.setattr(lifecycle, "update_session_activity", touched.append)
+        monkeypatch.setattr(SUPERVISOR_REGISTRY, "_by_task", {"standalone-task": object()})
+
+        assert SUPERVISOR_REGISTRY.get("standalone-task") is not None
+
+        assert touched == ["standalone-task"]
+
     def test_cleanup_browser_clears_tracking_state(self):
         bs._active_sessions["task-1"] = {
             "session_name": "sess-1",

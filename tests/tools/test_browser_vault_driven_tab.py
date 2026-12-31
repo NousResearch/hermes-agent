@@ -250,3 +250,34 @@ def test_a_call_the_bot_desktop_fence_refuses_leaves_the_driven_tab_alone(tmp_pa
 
     assert json.loads(bu_cli.browser_exec("print(1)", task_id="t"))["code"] == "human_has_control"
     assert recorded == []  # the refused call never ran, so the supervisor keeps the tab it had
+
+
+def test_turn_cleanup_keeps_the_driven_override_tab_until_idle(monkeypatch):
+    """A standalone browser.cdp_url supervisor (no session record) holds the tab browser_exec drove, so
+    per-turn cleanup defers it to the idle reaper; an explicit cleanup_browser still stops it (#179925)."""
+    from types import SimpleNamespace
+
+    from agent import chat_completion_helpers as helpers
+    from browser import session as bs
+    from browser import session_lifecycle as lifecycle
+    from browser.supervisor import SUPERVISOR_REGISTRY
+
+    bs._active_sessions.pop("task-driven", None)
+    stopped, touched, started = [], [], []
+    sup = SimpleNamespace(_driven_target_id="T-own",
+                          snapshot=lambda: SimpleNamespace(pending_dialogs=()))
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "get", lambda task_id: sup)
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "stop", stopped.append)
+    monkeypatch.setattr(lifecycle, "update_session_activity", touched.append)
+    monkeypatch.setattr(lifecycle, "start_cleanup_thread", lambda: started.append(True))
+    monkeypatch.setattr(helpers, "cleanup_browser", lambda task_id: stopped.append(task_id))
+    monkeypatch.setattr(helpers, "is_persistent_env", lambda task_id: True)  # the VM half is not under test
+    monkeypatch.setattr("browser.session_cloud.is_headed_mode", lambda: False)
+
+    helpers.cleanup_task_resources(SimpleNamespace(verbose_logging=False), "task-driven")
+
+    assert stopped == []  # the driven tab survives the turn ...
+    assert touched == ["task-driven"] and started  # ... and the idle reaper now owns it
+
+    lifecycle.cleanup_browser("task-driven")  # an explicit teardown still stops it
+    assert stopped == ["task-driven"]

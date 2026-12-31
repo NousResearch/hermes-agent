@@ -572,8 +572,37 @@ def cleanup_browser(task_id: Optional[str] = None) -> None:
             keys = [key for key in bs._active_sessions if key == task or bs.owner_task_id(key) == task]
     for key in keys:
         cleanup_single_session(key)
+    # browser_vault/browser_cdp/browser_dialog attach a supervisor straight to the configured CDP
+    # endpoint without a session record: stop it by task id too, or it outlives the turn.
+    _session_cdp.stop_cdp_supervisor(task)
     if not keys:
         _forget_session_tracking(task)
+
+
+def defer_browser_cleanup(task_id: str, *, headed: bool) -> bool:
+    """Whether this turn must leave ``task_id``'s browser to the idle reaper instead of stopping it now.
+
+    A standalone supervisor attached from ``browser.cdp_url`` has no session record, and it carries the
+    tab browser_exec drove plus any dialog queued: stopping it after every turn would lose that state on
+    the next one. It is deferred while ``headed`` or while it holds either, and the janitor reaps it on
+    idle (``cleanup_inactive_sessions`` → ``cleanup_single_session`` stops the supervisor). A plain
+    standalone supervisor with nothing to lose, or a task with a session record, keeps the old immediate
+    cleanup (unless headed)."""
+    task = task_id or "default"
+    supervisor = SUPERVISOR_REGISTRY.get(task)
+    if supervisor is None:
+        return headed
+    bs = _bs()
+    with bs._cleanup_lock:
+        # The record may sit under an owned key: <task>@<home> (served profile) or <task>::local.
+        if any(key == task or bs.owner_task_id(key) == task for key in bs._active_sessions):
+            return headed
+    if not (headed or _supervisor_driven_target(task, {}, allow_owner_lookup=False)
+            or supervisor.snapshot().pending_dialogs):
+        return False
+    update_session_activity(task)
+    start_cleanup_thread()
+    return True
 
 
 def cleanup_profile_browsers(home_key: str) -> None:

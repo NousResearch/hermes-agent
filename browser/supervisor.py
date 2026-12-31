@@ -17,8 +17,9 @@ import json
 import logging
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Dict, List, Optional, Tuple, TYPE_CHECKING
+from urllib.parse import urlsplit
 
 from browser.supervisor_dialogs import (
     DEFAULT_DIALOG_POLICY, DEFAULT_DIALOG_TIMEOUT_S, RECENT_DIALOGS_MAX, _VALID_POLICIES, DialogRecord,
@@ -66,6 +67,38 @@ def _schedule(coro, loop, *, timeout: float):
     if fut is None:
         raise _LoopUnavailable("Browser supervisor loop unavailable")
     return fut.result(timeout=timeout)
+
+
+def _frame_in_tree(tree: dict[str, Any], frame_id: str) -> Optional[dict[str, Any]]:
+    """The raw ``Page.getFrameTree`` node for ``frame_id`` at any depth, or None."""
+    frame = tree.get("frame") or {}
+    if frame.get("id") == frame_id:
+        return frame
+    for child in tree.get("childFrames") or []:
+        if (found := _frame_in_tree(child, frame_id)) is not None:
+            return found
+    return None
+
+
+def _touch_activity(task_id: str) -> None:
+    """Refresh the idle reaper's clock while a browser tool holds ``task_id``'s supervisor. A standalone
+    ``browser.cdp_url`` supervisor has no session record, so this is the only activity mark keeping the
+    reaper from stopping it in the middle of a long turn."""
+    try:
+        # health: allow PLC0415 -- browser.session_lifecycle imports this module; the mark is call-time only
+        from browser import session_lifecycle
+        session_lifecycle.update_session_activity(task_id)
+    except Exception:  # health: allow BLE001 -- an activity mark must never break a browser call
+        logger.debug("CDP supervisor: activity mark for %s failed", task_id)
+
+
+def _origin_of(url: str) -> str:
+    """``scheme://host:port`` of ``url`` ("" when it carries no host)."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return ""
+    return f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else ""
 
 
 def _fail(error: str, *, code: str = "") -> dict[str, Any]:
@@ -422,6 +455,79 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         except Exception as exc:
             return _err(exc)
 
+    def _reset_page_session(self) -> None:
+        """Forget the per-connection page session and invalidate every cached frame's session id: the
+        socket they were attached on is gone. Frame metadata (parent, origin, url, name) stays, so
+        ``frame_tree.children`` survives the reconnect and routing re-attaches on demand."""
+        self._page_session_id = None
+        with self._state_lock:
+            for fid, info in self._frames.items():
+                self._frames[fid] = replace(info, cdp_session_id=None)
+
+    def attach_frame(self, frame_id: str, *, timeout: float = 10.0) -> Optional[dict[str, Any]]:
+        """Discover and attach the target holding ``frame_id`` when it is not one the supervisor tracks:
+        the initial attach picks the FIRST page target, so a frame in a second tab is unknown (#179925).
+        An OOPIF's frame id IS its iframe target id, so that target is attached directly and its child
+        session recorded for ``browser_cdp(frame_id=...)`` routing; an other-frame is located in a page's
+        frame tree (no dedicated session) and returned without one. None when no open target holds it."""
+        loop = self._loop
+        if loop is None or not loop.is_running():
+            return None
+
+        async def _lookup() -> Optional[dict[str, Any]]:
+            targets = (await self._cdp("Target.getTargets", timeout=timeout)).get("result", {}).get("targetInfos", [])
+            if (iframe := next((t for t in targets if t.get("targetId") == frame_id and t.get("type") == "iframe"),
+                               None)) is not None:
+                # Chrome emits Target.attachedToTarget for this target BEFORE the call's reply, and that
+                # handler rewrites the entry (origin "", title as name): read what we knew first.
+                with self._state_lock:
+                    old = self._frames.get(frame_id)
+                attach = await self._cdp("Target.attachToTarget", {"targetId": frame_id, "flatten": True},
+                                         timeout=timeout)
+                sid = attach["result"]["sessionId"]
+                await self._enable_page_domains(sid, timeout=timeout)
+                await self._install_dialog_bridge(sid)
+                with self._state_lock:
+                    fresh = self._frames.get(frame_id)  # the attach event's version, when it arrived
+                # The iframe may have navigated while detached: prefer the target's current URL.
+                frame_url = str(iframe.get("url") or "") or getattr(fresh, "url", "") or getattr(old, "url", "")
+                known_origin = getattr(old, "origin", "")
+                moved_origin = _origin_of(frame_url)
+                frame = FrameInfo(
+                    frame_id=frame_id,
+                    url=frame_url,
+                    # keep the tracked origin unless that URL moved the frame to another site
+                    origin=(moved_origin if moved_origin and moved_origin != known_origin else known_origin)
+                    or getattr(fresh, "origin", ""),
+                    parent_frame_id=getattr(old, "parent_frame_id", None) or getattr(fresh, "parent_frame_id", None),
+                    is_oopif=True, cdp_session_id=sid,
+                    name=getattr(old, "name", "") or getattr(fresh, "name", ""),
+                )
+                self._set_frame(frame)
+                return frame.to_dict()
+            for target in (t for t in targets if t.get("type") == "page"):
+                attach = await self._cdp("Target.attachToTarget", {"targetId": target["targetId"], "flatten": True},
+                                         timeout=timeout)
+                sid = attach["result"]["sessionId"]
+                try:
+                    tree = (await self._cdp("Page.getFrameTree", session_id=sid, timeout=timeout)).get(
+                        "result", {}).get("frameTree") or {}
+                    frame = _frame_in_tree(tree, frame_id)
+                finally:  # a probe only: the page the supervisor drives stays the one it already had
+                    await self._cdp("Target.detachFromTarget", {"sessionId": sid}, timeout=timeout)
+                if frame is None:
+                    continue
+                return {"frame_id": frame_id, "url": str(frame.get("url") or ""),
+                        "origin": str(frame.get("securityOrigin") or frame.get("origin") or ""), "is_oopif": False}
+            return None
+
+        try:
+            return _schedule(_lookup(), loop, timeout=timeout + 1)
+        except Exception as exc:  # health: allow BLE001 -- discovery is best effort; the caller refuses
+            logger.debug("CDP supervisor %s: frame lookup for %s failed: %s", self.task_id, frame_id,
+                         _redact_cdp_error_text(exc))
+            return None
+
     # ── Supervisor loop internals ────────────────────────────────────────────
 
     def _thread_main(self) -> None:
@@ -502,10 +608,11 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
 
             reader_task = asyncio.create_task(self._read_loop(), name="cdp-reader")
             try:
-                # Reset the per-connection page session id; ``_pending_dialogs`` / ``_frames``
-                # are deliberately kept — they reconcile as fresh events arrive (worst case a
-                # stale dialog entry is rejected with "no dialog is showing", logged only).
-                self._page_session_id = None
+                # Reset the per-connection state. ``_pending_dialogs`` are deliberately kept — they
+                # reconcile as fresh events arrive (worst case a stale dialog entry is rejected with
+                # "no dialog is showing", logged only). Cached frames keep their metadata but lose the
+                # dead socket's session id, so their routing re-attaches on demand.
+                self._reset_page_session()
                 await self._attach_initial_page()
                 self._set_active(True)
                 last_success_at = time.time()
@@ -616,7 +723,10 @@ class _SupervisorRegistry:
 
     def get(self, task_id: str) -> Optional[CDPSupervisor]:
         with self._lock:
-            return self._by_task.get(task_id)
+            supervisor = self._by_task.get(task_id)
+        if supervisor is not None:
+            _touch_activity(task_id)  # in use: the idle reaper must not stop it mid-task
+        return supervisor
 
     def _pop(self, task_id: str) -> Optional[CDPSupervisor]:
         with self._lock:
@@ -634,6 +744,7 @@ class _SupervisorRegistry:
                      dialog_timeout_s: float = DEFAULT_DIALOG_TIMEOUT_S, start_timeout: float = 15.0) -> CDPSupervisor:
         """Idempotently ensure a supervisor runs for ``(task_id, cdp_url)``; one bound to a
         different ``cdp_url`` or unhealthy (dead thread / stopped loop) is stopped and replaced."""
+        _touch_activity(task_id)  # a browser tool just attached/used it: keep the reaper off it
         from hermes_constants import hermes_home_key
         home = hermes_home_key()
         with self._lock:

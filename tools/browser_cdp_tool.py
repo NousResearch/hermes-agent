@@ -15,6 +15,7 @@ import traceback
 from typing import Any, Callable, Dict, Optional
 
 from agent.redaction.cdp_path import redact_cdp_url
+from browser import session_cdp as browser_session_cdp
 from tools.registry import registry, tool_error
 
 logger = logging.getLogger(__name__)
@@ -331,6 +332,9 @@ def _browser_cdp_via_supervisor(task_id: str, frame_id: str, method: str, params
                           "supervisor attached via /browser connect or an active Browserbase session.")
 
     supervisor = SUPERVISOR_REGISTRY.get(task_id)
+    if supervisor is None:  # browser.cdp_url set without browser_exec: attach on demand
+        browser_session_cdp.ensure_cdp_supervisor(task_id)
+        supervisor = SUPERVISOR_REGISTRY.get(task_id)
     if supervisor is None:
         return tool_error(f"No CDP supervisor is attached for task={task_id!r}. Call browser_exec or "
                           "/browser connect first so the supervisor can attach; Page.getFrameTree lists the "
@@ -343,6 +347,10 @@ def _browser_cdp_via_supervisor(task_id: str, frame_id: str, method: str, params
         with supervisor._state_lock:  # type: ignore[attr-defined]
             raw = supervisor._frames.get(frame_id)  # type: ignore[attr-defined]
         frame_info = raw.to_dict() if raw is not None else None
+    if frame_info is None or (frame_info.get("is_oopif") and not frame_info.get("session_id")):
+        # A frame in a tab the supervisor never attached (a second tab), or an OOPIF whose child session
+        # went away: attach the target holding it. None keeps what we already had for the error below.
+        frame_info = supervisor.attach_frame(frame_id, timeout=timeout) or frame_info
     if frame_info is None:
         return tool_error(f"frame_id {frame_id!r} not found in supervisor state. "
                           "Call Page.getFrameTree to see the current frames.")

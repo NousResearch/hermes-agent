@@ -261,6 +261,84 @@ def test_frame_id_route_screenshot_base64_passes_through(fake_supervisor):
     assert result["result"]["data"] == data
 
 
+def test_frame_id_route_attaches_the_configured_cdp_override(fake_supervisor, monkeypatch):
+    """browser.cdp_url set without browser_exec: the supervisor is attached on demand for frame_id
+    routing instead of reporting that none is attached (#179925)."""
+    calls = []
+
+    def attach(task_id):
+        calls.append(task_id)
+        fake_supervisor({"result": {"type": "string", "value": "ok"}})
+
+    monkeypatch.setattr(browser_session_cdp, "ensure_cdp_supervisor", attach)
+
+    result = json.loads(browser_cdp_tool._browser_cdp_via_supervisor(
+        task_id="default", frame_id="oopif-1", method="Runtime.evaluate", params={}, timeout=5))
+
+    assert result["success"] is True
+    assert calls == ["default"]
+
+
+def test_frame_id_route_attaches_the_second_tab_target(fake_supervisor):
+    """A frame id read from Page.getFrameTree on a tab the supervisor never attached: attach that
+    target and route into it instead of refusing (two-tab case, #179925)."""
+    fake_supervisor({"result": {"type": "string", "value": "ok"}})
+    from browser.supervisor import SUPERVISOR_REGISTRY
+
+    supervisor = SUPERVISOR_REGISTRY.get("default")
+    supervisor.snapshot = lambda: type("Top", (), {"frame_tree": {"top": {"frame_id": "tab-1-top"}}})()
+    attached = []
+
+    def attach(frame_id, *, timeout=None):
+        attached.append((frame_id, timeout))
+        return {"frame_id": frame_id, "session_id": "child-2", "is_oopif": True}
+
+    supervisor.attach_frame = attach
+
+    result = json.loads(browser_cdp_tool._browser_cdp_via_supervisor(
+        task_id="default", frame_id="oopif-2", method="Runtime.evaluate", params={}, timeout=5))
+
+    assert result["success"] is True
+    assert result["session_id"] == "child-2"
+    assert attached == [("oopif-2", 5)]  # the tool's timeout reaches the discovery call
+
+
+def test_frame_id_route_refuses_when_no_endpoint_is_configured(fake_supervisor, monkeypatch):
+    """No override and no session: the refusal stays (frame_id routing never falls back to argv)."""
+    monkeypatch.setattr(browser_session_cdp, "ensure_cdp_supervisor", lambda task_id: None)
+
+    result = json.loads(browser_cdp_tool._browser_cdp_via_supervisor(
+        task_id="default", frame_id="oopif-1", method="Runtime.evaluate", params={}, timeout=5))
+
+    assert "No CDP supervisor" in result["error"]
+
+
+def test_frame_id_route_reattaches_a_detached_oopif(fake_supervisor):
+    """An OOPIF whose child session went away (detached iframe target): re-attach and route there."""
+    fake_supervisor({"result": {"type": "string", "value": "ok"}})
+    from browser.supervisor import SUPERVISOR_REGISTRY
+
+    supervisor = SUPERVISOR_REGISTRY.get("default")
+    supervisor.snapshot = lambda: type("Top", (), {"frame_tree": {"top": {"frame_id": "tab-1-top"}}})()
+    supervisor._frames = {
+        "oopif-1": type("Frame", (), {"to_dict": lambda self: {"frame_id": "oopif-1", "is_oopif": True}})(),
+    }
+    reattached = []
+
+    def attach(frame_id, *, timeout=None):
+        reattached.append((frame_id, timeout))
+        return {"frame_id": frame_id, "session_id": "child-new", "is_oopif": True}
+
+    supervisor.attach_frame = attach
+
+    result = json.loads(browser_cdp_tool._browser_cdp_via_supervisor(
+        task_id="default", frame_id="oopif-1", method="Runtime.evaluate", params={}, timeout=5))
+
+    assert result["success"] is True
+    assert result["session_id"] == "child-new"
+    assert reattached == [("oopif-1", 5)]  # a re-attach gets the same timeout as the call
+
+
 def test_screenshot_base64_passes_through_unredacted(cdp_server):
     """The Fernet pattern matches arbitrary spans inside base64 payloads —
     a screenshot whose base64 contains "gAAAA..." must stay byte-identical

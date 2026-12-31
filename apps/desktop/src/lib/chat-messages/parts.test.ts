@@ -15,9 +15,7 @@ describe('MEDIA paths inside Markdown links', () => {
   })
 
   it('rewrites a wrapped image directive as a single image card', () => {
-    expect(renderMediaTags('![Render](MEDIA:/tmp/render.png)')).toBe(
-      '[Image: render.png](#media:%2Ftmp%2Frender.png)'
-    )
+    expect(renderMediaTags('![Render](MEDIA:/tmp/render.png)')).toBe('[Image: render.png](#media:%2Ftmp%2Frender.png)')
   })
 
   it.each([

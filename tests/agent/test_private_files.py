@@ -125,11 +125,12 @@ def test_a_file_of_another_profile_follows_that_profile(home, monkeypatch, write
     ("", 0o600),
     ("HERMES_MANAGED=nixos\n", 0o644),
     ("HERMES_MANAGED=${CHECKOUT_MODE:-false}\n", 0o644),  # loaded after the checkout's .env, so it sees it
+    ("HERMES_MANAGED=${OWN_MODE:-nixos}\n", 0o600),  # the profile's own .env is loaded before it, so it does not
 ])
 def test_the_administrators_env_beats_the_env_of_the_other_profile(home, tmp_path, monkeypatch, administrator, mode):
     other = home / "profiles" / "other"
     other.mkdir(parents=True)
-    (other / ".env").write_text("HERMES_MANAGED=false\n", encoding="utf-8")
+    (other / ".env").write_text("HERMES_MANAGED=false\nOWN_MODE=${CHECKOUT_MODE:-false}\n", encoding="utf-8")
     policy = tmp_path / "policy"
     policy.mkdir()
     (policy / ".env").write_text(administrator, encoding="utf-8")
@@ -183,6 +184,24 @@ def test_a_switch_of_the_service_counts_when_a_dotenv_names_it_too(
     monkeypatch.setattr(private_files, "project_root_str", lambda: str(tmp_path))
     _load_into_this_process(monkeypatch, home / ".env", tmp_path / ".env")
     assert _mode(write(home, other)) == mode
+
+
+@pytest.mark.parametrize("name", ["SHARED_MODE", "TZ"])  # a routed child keeps TZ from the launch profile's .env
+@pytest.mark.parametrize("service, launch, mode", [
+    ("nixos", "false", 0o644),
+    (None, "nixos", 0o600),  # only the launch profile's .env has it
+])
+def test_a_reference_to_a_variable_of_the_service_is_expanded_when_a_dotenv_names_it_too(
+        home, monkeypatch, name, service, launch, mode):
+    other = home / "profiles" / "other"
+    other.mkdir(parents=True)
+    monkeypatch.setenv(name, service or "")  # so that what the load below writes is undone
+    if service is None:
+        monkeypatch.delenv(name)
+    (home / ".env").write_text(f"{name}={launch}\n", encoding="utf-8")
+    (other / ".env").write_text(f"HERMES_MANAGED=${{{name}:-false}}\n", encoding="utf-8")
+    _load_into_this_process(monkeypatch, home / ".env")
+    assert _mode(_other_tui_save(home, other)) == mode
 
 
 @pytest.mark.parametrize("own, mode", [(None, 0o644), ("HERMES_SKIP_CHMOD=\n", 0o600)])
@@ -256,7 +275,8 @@ def test_a_process_from_before_an_update_can_write_for_another_profile(home, mon
     if started_on == "v1.0.5":
         now = env_loader.resolve_home_dotenv_layers
         monkeypatch.setattr(env_loader, "resolve_home_dotenv_layers",
-                            lambda home, *, lookup_env=None: now(home, lookup_env=lookup_env))
+                            lambda home, *, include_managed=True, lookup_env=None: now(
+                                home, include_managed=include_managed, lookup_env=lookup_env))
     else:
         monkeypatch.delattr(env_loader, "resolve_home_dotenv_layers")
         monkeypatch.delattr("hermes_cli.profile_env.is_process_home")

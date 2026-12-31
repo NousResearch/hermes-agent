@@ -7,7 +7,6 @@ on purpose, so the umask decides there. A file that already exists keeps the mod
 
 from __future__ import annotations
 
-import inspect
 import os
 import stat
 from collections.abc import Mapping
@@ -16,8 +15,6 @@ from pathlib import Path
 
 from hermes_cli._startup_fast import project_root_str
 from hermes_constants import _IGNORED_MANAGED_VALUES, _MANAGED_FALSE_VALUES, _detect_container, get_hermes_home
-
-_SWITCHES = ("HERMES_MANAGED", "HERMES_CONTAINER", "HERMES_SKIP_CHMOD")
 
 
 def _environ_of(home: Path) -> Mapping[str, str]:
@@ -30,22 +27,17 @@ def _environ_of(home: Path) -> Mapping[str, str]:
         from hermes_cli.profile_env import is_process_home
         if is_process_home(home):
             return os.environ
-        # Not at the top: the terminal backend is a large import that only a process serving several profiles needs.
-        from hermes_cli.env_loader import environ_before_dotenv, resolve_home_dotenv_layers, resolve_project_dotenv
-        from terminal_backends.local import strip_launch_profile_env
+        from hermes_cli.env_loader import (
+            environ_before_dotenv_all, resolve_home_dotenv_layers, resolve_project_dotenv)
     except ImportError:
         return os.environ
-    env = {**strip_launch_profile_env(dict(os.environ), home, routed=True), "HERMES_HOME": str(home)}
-    # That strip goes by name, so it also drops a switch the service set when the launch profile's or the
-    # checkout's ``.env`` names it too. The service's value counts for every profile it serves.
-    env.update((name, value) for name in _SWITCHES if (value := environ_before_dotenv(name)) is not None)
-    # The checkout's ``.env`` belongs to no profile: every process loads it, before the administrator's.
-    project = resolve_project_dotenv(Path(project_root_str()) / ".env", home)
-    layers = partial(resolve_home_dotenv_layers, home, lookup_env=env)
-    if "source_fill" in inspect.signature(resolve_home_dotenv_layers).parameters:
-        layers = partial(layers, source_fill=project)
-    own, managed = layers()
-    return {**env, **own, **project, **managed}
+    # What the service set counts for every profile it serves, also when a ``.env`` this process loaded names it too.
+    env = {**environ_before_dotenv_all(), "HERMES_HOME": str(home)}
+    env.update(resolve_home_dotenv_layers(home, include_managed=False, lookup_env=env)[0])
+    # The checkout's ``.env`` belongs to no profile: every process loads it, before the administrator's, whose
+    # references see it. So that one is read on its own, for a home that does not exist and so has no ``.env``.
+    env.update(resolve_project_dotenv(Path(project_root_str()) / ".env", home))
+    return {**env, **resolve_home_dotenv_layers(home / ".no-such-home", lookup_env=env)[1]}
 
 
 def _names_a_manager(value: str) -> bool:

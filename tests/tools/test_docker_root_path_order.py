@@ -206,6 +206,9 @@ def test_root_script_never_runs_a_command_from_the_inherited_path(tmp_path: Path
     if dropped is None:
         assert drops == []
         return
+    if case == "02-reconcile-profiles":
+        # Only the reconciler gets the user's PATH, not the owner-side chmod.
+        assert drops.pop(0) == (None, ["/bin/chmod", "0755", str(tmp_path / "scan")])
     assert len(drops) == 1, drops
     child_path, child = drops[0]
     assert Path(child[0]).name == dropped, child

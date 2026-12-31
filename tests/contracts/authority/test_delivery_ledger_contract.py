@@ -137,9 +137,13 @@ def test_crash_left_reply_is_unowned_attempting_and_idempotent(backend, scope_a,
     coord.record_crash_left_reply(
         obligation_id="crash-stream", content="hello ![chart](https://example.org/chart.png)", since=NOW, **route)
     assert coord.obligation_state("crash-stream") is None
+    coord.record_crash_left_reply(
+        obligation_id="row", fallback_recovery_id="crash-stream", content="hello with chart", since=NOW, **route)
+    assert coord.obligation_state("row") is None
     payload = {"text_complete": False, "attachments": [{"complete": False}]}
     coord.record_crash_left_reply(
-        obligation_id="steer", content="hello", since=NOW, output_payload=payload, **route)
+        obligation_id="steer", fallback_recovery_id="crash-stream", content="hello", since=NOW + 1,
+        output_payload=payload, **route)
     assert coord.output_payload("steer") == payload
     coord.mark_obligation_delivered(obligation_id="steer")
     assert coord.obligation_state("steer") == "attempting"

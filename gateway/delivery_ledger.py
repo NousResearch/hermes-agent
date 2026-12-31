@@ -311,11 +311,12 @@ def resolve_reply_receipt(session_key: str, platform: str, chat_id: str, thread_
 
 def record_crash_left_reply(*, obligation_id: str, session_key: str, platform: str, chat_id: str,
                             thread_id: Optional[str], content: str, since: float,
-                            adapter_profile: Optional[str] = None, inbound_ids: Optional[list[str]] = None) -> None:
+                            adapter_profile: Optional[str] = None, inbound_ids: Optional[list[str]] = None,
+                            fallback_recovery_id: Optional[str] = None) -> None:
     """Adopt a reply a killed process persisted but never ledgered. Unowned, so this boot's sweep
     claims it, and 'attempting', because a streamed reply may already be on screen: it is
     redelivered once, with the recovered marker. A no-op when the same reply was already ledgered
-    since *since* (the turn start), and idempotent across boots that die before their sweep."""
+    since *since* (the current prompt), and idempotent across boots that die before their sweep."""
     from gateway.platforms.base import BasePlatformAdapter, _strip_media_directives
 
     media, cleaned = BasePlatformAdapter.extract_media(content)
@@ -329,7 +330,7 @@ def record_crash_left_reply(*, obligation_id: str, session_key: str, platform: s
         store.coordination.record_crash_left_reply(
             obligation_id=obligation_id, session_key=session_key, platform=platform, chat_id=chat_id,
             thread_id=thread_id, content=text, since=since, adapter_profile=adapter_profile,
-            inbound_ids=inbound_ids, output_payload=payload)
+            inbound_ids=inbound_ids, output_payload=payload, fallback_recovery_id=fallback_recovery_id)
 
 
 def mark_attempting(obligation_id: str) -> None:

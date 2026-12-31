@@ -35,6 +35,7 @@ from gateway.restart import (
 from gateway.run_shutdown import _log_suppressed, _send_error
 from gateway.run_startup_warmup import GatewayStartupWarmupMixin
 from hermes_cli.observability.shared_metrics_busy import note_running_chat_owner
+from hermes_cli.timefmt import coerce_epoch
 from gateway.shutdown_watchdog import (
     DEFAULT_HEARTBEAT_INTERVAL_S, loop_heartbeat_forever,
 )
@@ -725,12 +726,12 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
         from gateway.shutdown_flush import durable_output_started_turns
         resumed = ledgered = 0
         max_age = crash_turn_max_age()
-        # A streamed durable turn may have reached a chat without a final ledger row.
-        # Retire its exact marker before either crash-left replies or auto-resume can act.
-        for key, token in await asyncio.to_thread(durable_output_started_turns):
-            await self.async_session_store.clear_turn_active(key, token)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         with _log_suppressed(logging.WARNING, "Crash-left reply recovery on startup failed: %s"):
             ledgered = await self._ledger_crash_left_replies(max_age)
+        # Preserve committed finals first. A stream with no final may already be
+        # visible, so retire its exact marker before counting strikes or resuming.
+        for key, token in await asyncio.to_thread(durable_output_started_turns):
+            await self.async_session_store.clear_turn_active(key, token)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         with _log_suppressed(logging.WARNING, "Crash-left strike counting on startup failed: %s"):
             from gateway.stuck_loop_counts import count_crash_left_turns
             await count_crash_left_turns(self, max_age)
@@ -776,9 +777,12 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
                 await asyncio.to_thread(
                     record_crash_left_reply, inbound_ids=inbound_ids,
                     obligation_id=crash_reply_id(key, token, text, inbound_ids, row_id=final.get("_row_id")),
+                    fallback_recovery_id=crash_reply_id(key, token, text) if not inbound_ids else None,
                     session_key=key,
                     platform=str(getattr(origin.platform, "value", origin.platform)), chat_id=origin.chat_id,
-                    thread_id=origin.thread_id, content=text, since=started, adapter_profile=profile)
+                    thread_id=origin.thread_id, content=text, adapter_profile=profile,
+                    # A later /steer can repeat the same text under the same marker.
+                    since=max(started, coerce_epoch(prompt.get("timestamp")) or started))
             if await self.async_session_store.clear_turn_active(key, token) and text:
                 ledgered += 1
         return ledgered
@@ -797,7 +801,6 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
         )
         from gateway.run_turn import _unexpected_silence_reply
         from gateway.warning_notifications import diagnostic_turn_muted
-        from hermes_cli.timefmt import coerce_epoch
         from session_rules.turns import is_interrupted_fragment as _interrupted_fragment
         visible = [m for m in history if m.get("role") not in ("session_meta", "system")]
         last = visible[-1] if visible else {}

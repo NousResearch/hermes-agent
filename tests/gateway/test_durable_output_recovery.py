@@ -25,6 +25,7 @@ from gateway.platforms.base import _IMAGE_EXTS, SendResult
 from gateway.platforms.base_delivery_ledger import deliver_adapter_turn_response
 from gateway.platforms.event import MessageEvent
 from gateway.run import GatewayRunner
+from persistence.core.errors import StoreContention
 from plugins.platforms.telegram.adapter import TelegramAdapter
 from tests.gateway.durable_crash import run_crashing_child
 from tests.gateway.test_active_turn_recovery import _make_db_store
@@ -142,7 +143,7 @@ def runner_for(adapter):
     return runner
 
 
-def crash_after_stream_obligation_commit(tmp_path, source, key, boundary):
+def crash_after_stream_obligation_commit(tmp_path, source, key, boundary, fail_lookup=False):
     socket.socket.connect = socket.socket.connect_ex = refuse_network
     adapter = TelegramAdapter(PlatformConfig(enabled=True, token="fixture", extra={}))
     events, batch = inputs(source, key)
@@ -164,7 +165,13 @@ def crash_after_stream_obligation_commit(tmp_path, source, key, boundary):
     store.append_to_transcript(entry.session_id, prompt)
     store.append_to_transcript(entry.session_id, {"role": "assistant", "content": response})
 
+    if fail_lookup:
+        assert store.latest_assistant_row_id(key) is not None
+        store.persistence.messages.latest_row_id = MagicMock(side_effect=StoreContention("busy"))
+
     def crash_at_transfer(_):
+        if fail_lookup:
+            store.persistence.messages.latest_row_id.assert_called_once()
         assert bool(list(spool._get_inbound_dir().glob("inbound-*.json"))) == (boundary == "commit")
         assert store.lookup_by_session_key(key).active_turn_token
         if boundary in ("followup", "repeat", "late-steer"):
@@ -193,13 +200,16 @@ def crash_after_stream_obligation_commit(tmp_path, source, key, boundary):
         text_already_delivered=True, stream_consumer=SimpleNamespace(message_id="stream-receipt")))
 
 
-@pytest.mark.parametrize("boundary", ["commit", "document", "image", "legacy-image"])
-def test_confirmed_stream_survives_first_obligation_commit(world, tmp_path, boundary):
+@pytest.mark.parametrize("boundary,fail_lookup", [
+    ("commit", False), ("document", False), ("image", False), ("legacy-image", False),
+    pytest.param("legacy-image", True, id="transient-row-lookup"),
+])
+def test_confirmed_stream_survives_first_obligation_commit(world, tmp_path, boundary, fail_lookup):
     _, source, key = world
     document = tmp_path / "deliverable.txt"
     if boundary == "document":
         document.write_text("synthetic deliverable", encoding="utf-8")
-    run_crashing_child(tmp_path, crash_after_stream_obligation_commit, source, key, boundary)
+    run_crashing_child(tmp_path, crash_after_stream_obligation_commit, source, key, boundary, fail_lookup)
 
     snapshot = restart(tmp_path, simulate_dead_owner=False)
     assert snapshot["images"] == ([["https://example.org/plot.png", "plot"]] if boundary.endswith("image") else [])
@@ -226,9 +236,10 @@ def test_stream_receipt_does_not_settle_a_later_reply_under_the_same_marker(worl
     assert len(snapshot["links"]) == 6
 
 
-def test_confirmed_stream_does_not_settle_identical_late_steer_reply(world, tmp_path):
+@pytest.mark.parametrize("fail_lookup", [False, True], ids=["row", "fallback"])
+def test_confirmed_stream_does_not_settle_identical_late_steer_reply(world, tmp_path, fail_lookup):
     _, source, key = world
-    run_crashing_child(tmp_path, crash_after_stream_obligation_commit, source, key, "late-steer")
+    run_crashing_child(tmp_path, crash_after_stream_obligation_commit, source, key, "late-steer", fail_lookup)
 
     snapshot = restart(tmp_path, simulate_dead_owner=False)
     rows = dict(snapshot["rows"])
@@ -242,12 +253,18 @@ def test_confirmed_stream_does_not_settle_identical_late_steer_reply(world, tmp_
     assert snapshot["images"] == [["https://example.org/plot.png", "plot"]]
 
 
-def crash_after_media_transcript_commit(tmp_path, source, key):
+def crash_after_media_transcript_commit(tmp_path, source, key, streamed):
     store = _make_db_store(tmp_path)
     entry = store.get_or_create_session(source)
     event = MessageEvent(text="send report", source=source, message_id="queued-2")
     assert spool.record_durable_inbound_event(key, event)
-    assert store.mark_turn_active(key)
+    runner = object.__new__(GatewayRunner)
+    runner.session_store = store
+    runner._reply_is_private = lambda event: False
+    assert asyncio.run(runner._mark_durable_active_turn(event, key))
+    if streamed:
+        assert spool.mark_durable_inbound_output_started(event) == 1
+        assert (key, entry.active_turn_token) in spool.durable_output_started_turns()
     store.append_to_transcript(entry.session_id, {
         "role": "user", "content": event.text,
         "display_metadata": {"original_inputs": event.original_inputs()},
@@ -258,11 +275,12 @@ def crash_after_media_transcript_commit(tmp_path, source, key):
     os._exit(73)
 
 
-def test_crash_left_media_manifest_survives_inbound_spool_retirement(world, tmp_path):
+@pytest.mark.parametrize("streamed", [False, True], ids=["unstreamed", "output-started"])
+def test_crash_left_media_manifest_survives_inbound_spool_retirement(world, tmp_path, streamed):
     _, source, key = world
     document = tmp_path / "report.txt"
     document.write_text("synthetic report", encoding="utf-8")
-    run_crashing_child(tmp_path, crash_after_media_transcript_commit, source, key)
+    run_crashing_child(tmp_path, crash_after_media_transcript_commit, source, key, streamed)
     (spooled_input,) = spool._get_inbound_dir().glob("inbound-*.json")
 
     snapshot = restart(tmp_path, simulate_dead_owner=False)
@@ -277,6 +295,7 @@ def test_crash_left_media_manifest_survives_inbound_spool_retirement(world, tmp_
     assert state == "delivered"
     assert not snapshot["pending"]
     assert not spooled_input.exists()
+    assert not list(spool._get_inbound_dir().glob("indeterminate-inbound-*.json"))
 
 
 @pytest.mark.asyncio
@@ -494,3 +513,70 @@ async def test_recursive_terminal_recovers_only_unconfirmed_attachment(world, tm
     assert len(snapshot["rows"]) == 2  # opening output plus ONE terminal output
     assert [item["file_path"] for item in snapshot["documents"]] == [str(second)]
     assert snapshot["sent"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("terminal_event_only", [False, True], ids=["live-handoff", "explicit-null-event"])
+async def test_live_eventless_steer_dispatches_both_images(world, tmp_path, terminal_event_only):
+    from gateway.durable_transfer import apply_queued_terminal_result
+    from gateway.turn_context import TurnContext
+
+    adapter, source, key = world
+    _, opening = inputs(source, key)
+    opening.ledger_message_id = "opener-ledger-id"
+    inbound_ids = {member["inbound_id"] for member in opening.original_inputs()}
+    runner = runner_for(adapter)
+    runner.session_store = store = _make_db_store(tmp_path)
+    entry = store.get_or_create_session(source)
+    assert entry.session_key == key
+    runner._session_state(key).turn.event = opening
+    runner._intake_adapter_for = lambda source: None
+    runner._delivery_adapter_for = lambda source: adapter
+    runner._refresh_agent_cache_message_count = AsyncMock()
+    adapter.send_typing = AsyncMock()
+    adapter.send_multiple_images = AsyncMock(side_effect=[
+        SendResult(success=True, message_id="opener-image"),
+        SendResult(success=True, message_id="steer-image"),
+    ])
+    assert await runner._mark_durable_active_turn(opening, key)
+    response = "streamed final\n![plot](https://example.org/plot.png)"
+    store.append_to_transcript(entry.session_id, {"role": "user", "content": opening.text})
+    store.append_to_transcript(entry.session_id, {"role": "assistant", "content": response})
+
+    async def run_followup(**kwargs):
+        store.append_to_transcript(entry.session_id, {"role": "user", "content": kwargs["message"]})
+        store.append_to_transcript(entry.session_id, {"role": "assistant", "content": response})
+        return {"final_response": response, "already_sent": True, "delivery_message_id": "steer-text"}
+
+    runner._run_agent = run_followup
+    ctx = TurnContext(source=source, session_id=entry.session_id, session_key=key,
+                      inbound_event=opening, inbound_message_id=opening.message_id, history=[])
+    ctx.stream_consumer_holder[0] = SimpleNamespace(message_id="opener-text", final_response_sent=True)
+    first = {"final_response": response, "pending_steer": "/help"}
+    pending_event, pending = runner._merge_leftover_steer(first, adapter, source, key, None, None)
+    assert pending_event is None and pending == "/help"
+
+    try:
+        terminal = await runner._run_agent_queued_followup(ctx, adapter, pending, pending_event, first, first, None)
+        if terminal_event_only:
+            terminal.pop("queued_terminal_inbound_id")
+        apply_queued_terminal_result(opening, terminal)
+        await runner._hmwa_deliver_turn_response(opening, source, entry, key, None, terminal, [], response, "", False)
+    finally:
+        store.close_all_db_handles()
+
+    receipts = [dl.resolve_reply_receipt(key, "telegram", source.chat_id, None, text_id)
+                for text_id in ("opener-text", "steer-text")]
+    with dl._store() as ledger_store, raw_holder(ledger_store)._read_ctx() as conn:
+        rows = dict(conn.execute("SELECT obligation_id, state FROM delivery_obligations"))
+    assert len(rows) == 2, "the opener and eventless /steer each owe an image"
+    assert set(rows.values()) == {"delivered"}
+    opener, steer = receipts
+    assert {opener["obligation_id"], steer["obligation_id"]} == set(rows)
+    assert set(opener["inbound_ids"]) == inbound_ids
+    assert steer["inbound_ids"] == []
+    assert opening.terminal_event.ledger_message_id != "opener-ledger-id"
+    assert [call.kwargs["images"] for call in adapter.send_multiple_images.await_args_list] == [
+        [("https://example.org/plot.png", "plot")], [("https://example.org/plot.png", "plot")],
+    ]
+    adapter._send_with_retry.assert_not_awaited()

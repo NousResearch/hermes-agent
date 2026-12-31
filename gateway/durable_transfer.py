@@ -8,6 +8,7 @@ import logging
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import quote as _quote
+from uuid import uuid4
 
 logger = logging.getLogger("gateway.run")
 
@@ -338,8 +339,20 @@ def apply_queued_terminal_result(event: Any, agent_result: Any) -> None:
     """Bind the terminal follow-up's identity and flags onto the outer chain opener event."""
     if not isinstance(agent_result, dict):
         return
-    event.terminal_event = agent_result.get("queued_terminal_event")
+    terminal_event = agent_result.get("queued_terminal_event")
     terminal_inbound = agent_result.get("queued_terminal_inbound_id")
+    queued = "queued_terminal_event" in agent_result or "queued_terminal_inbound_id" in agent_result
+    if queued and terminal_event is None and not terminal_inbound:
+        from gateway.platforms.event import MessageEvent
+
+        # A leftover steer has no inbound event to transfer. Give only its output a fresh
+        # identity so an identical reply cannot reuse the opener's obligation or input links.
+        terminal_event = MessageEvent(
+            text="", source=agent_result.get("queued_terminal_source") or event.source,
+            ledger_message_id=f"followup:{uuid4().hex}",
+            _reply_private=agent_result.get("queued_terminal_reply_private"),
+        )
+    event.terminal_event = terminal_event
     if terminal_inbound:
         event.ledger_message_id = str(terminal_inbound)
     if "queued_terminal_reply_private" in agent_result:

@@ -660,10 +660,12 @@ class CoordinationRepository(SubagentLedger, Protocol):
         self, *, obligation_id: str, session_key: str, platform: str, chat_id: str,
         thread_id: Optional[str], content: str, since: float, adapter_profile: Optional[str] = None,
         inbound_ids: Optional[list[str]] = None, output_payload: Optional[dict[str, Any]] = None,
+        fallback_recovery_id: Optional[str] = None,
     ) -> None:
         """Atomically adopt a crash-left reply and its inputs unless already owned.
-        Commit any attachment payload with the links. Without links, prefer an exact recovery
-        id and only compare content for rows without one."""
+        Commit any attachment payload with the links. Without links, match the exact row
+        or a live text fallback recorded since this prompt. Compare plain content only
+        when the stored output has no recovery id."""
         ...
 
     def mark_obligation_attempting(self, *, obligation_id: str) -> None:

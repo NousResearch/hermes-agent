@@ -165,6 +165,7 @@ class ObligationLedger:
         self, *, obligation_id: str, session_key: str, platform: str, chat_id: str,
         thread_id: Optional[str], content: str, since: float, adapter_profile: Optional[str] = None,
         inbound_ids: Optional[list[str]] = None, output_payload: Optional[dict[str, Any]] = None,
+        fallback_recovery_id: Optional[str] = None,
     ) -> None:
         now = time.time()
         rows = self._obligations()
@@ -179,7 +180,11 @@ class ObligationLedger:
                 recovery_id = (row.get("output_payload") or {}).get("recovery_id")
                 if recovery_id == obligation_id:
                     return
-                if recovery_id is None and row["content"] == content and row["created_at"] >= since:
+                if row["created_at"] < since:
+                    continue
+                if recovery_id is not None and recovery_id == fallback_recovery_id:
+                    return
+                if recovery_id is None and row["content"] == content:
                     return
         links.update(dict.fromkeys(members, obligation_id))
         rows[obligation_id] = {

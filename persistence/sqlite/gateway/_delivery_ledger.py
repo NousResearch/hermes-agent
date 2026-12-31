@@ -239,6 +239,7 @@ class DeliveryObligationVerbs:
         self, *, obligation_id: str, session_key: str, platform: str, chat_id: str,
         thread_id: Optional[str], content: str, since: float, adapter_profile: Optional[str] = None,
         inbound_ids: Optional[list[str]] = None, output_payload: Optional[dict[str, Any]] = None,
+        fallback_recovery_id: Optional[str] = None,
     ) -> None:
         """Prefer the persisted input links. A queued turn can repeat an earlier answer verbatim."""
         now = time.time()
@@ -254,8 +255,10 @@ class DeliveryObligationVerbs:
             if not members and conn.execute(
                 """SELECT 1 FROM delivery_obligations WHERE session_key = ? AND (
                        json_extract(output_payload, '$.recovery_id') = ? OR
-                       (json_extract(output_payload, '$.recovery_id') IS NULL AND content = ? AND created_at >= ?))""",
-                (session_key, obligation_id, content, since),
+                       (created_at >= ? AND (
+                           json_extract(output_payload, '$.recovery_id') = ? OR
+                           (json_extract(output_payload, '$.recovery_id') IS NULL AND content = ?))))""",
+                (session_key, obligation_id, since, fallback_recovery_id, content),
             ).fetchone():
                 return
             cursor = conn.execute(

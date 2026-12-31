@@ -12,17 +12,20 @@ CRONTAB_REMOVAL_DESCRIPTION = "delete the whole crontab (crontab -r)"
 # One word of crontab's own options (cronie, Debian, BSD, busybox): flags, then maybe an option that takes a value,
 # attached or in the next word. A word with any other letter (`-print`) is not one.
 _OPTIONS_RE = re.compile(r"-([lerisnfV]*+)(?:[ucx](.*))?", re.DOTALL)
-# Programs that run their arguments as a command or print them for a shell (`echo crontab -r | sh`), besides the wrappers `_wrapper_prefix_end` reads (sudo, env, xargs ...).
+# Programs that run their arguments as a command or print them for a shell (`echo crontab -r | sh`), besides the wrappers `_wrapper_prefix_end` reads (sudo, xargs ...).
+# It stops at `env` before a split string (`env -S crontab -r`) and at `nice` / `ionice` before a value it cannot read (`-n $N`);
+# a wrapper it cannot read behind `env` also leaves the name at `env`.
 _LAUNCHERS = frozenset({
-    "ssh", "sshpass", "pkexec", "runuser", "su", "gosu", "su-exec", "setpriv", "chroot", "chrt", "taskset", "nice", "parallel",
+    "ssh", "sshpass", "pkexec", "runuser", "su", "gosu", "su-exec", "setpriv", "chroot", "chrt", "taskset", "nice", "ionice", "env", "parallel",
     "echo", "printf", "find", "watch", "script", "tmux", "strace", "systemd-run", "unshare", "nsenter",
     "docker", "docker-compose", "podman", "nerdctl", "kubectl", "oc", "lxc", "incus", "wsl", "vagrant", "multipass", "gcloud",
 })
 # Their quoted argument is a search pattern or a message, not a command string.
 _TEXT_PROGRAMS = frozenset({"grep", "egrep", "fgrep", "zgrep", "rg", "ag", "git", "gh"})
 # The program inside a command string: bare or in a bin directory, so `/etc/crontab` stays a file. It may follow
-# a `=`, `[` or `,` (`--parameters "commands=crontab -r"`) or a case pattern's `)`.
-_PROGRAM_RE = re.compile(r"(?<![^\s()`;&|=\[,{])(?:(?:/[\w.-]+)*/s?bin/)?crontab(?=[\s<>])")
+# a `=`, `[` or `,` (`--parameters "commands=crontab -r"`), a case pattern's `)`, or env's own `-S` (`env -Scrontab -r`;
+# a quoted option word arrives in lower case).
+_PROGRAM_RE = re.compile(r"(?<![^\s()`;&|=\[,{])(?:-\w*[sS])?(?:(?:/[\w.-]+)*/s?bin/)?crontab(?=[\s<>])")
 
 
 def _removes(text: str, pos: int) -> bool:

@@ -21,6 +21,9 @@ _REMOVAL = "delete the whole crontab (crontab -r)"
     "crontab -u `whoami` -r", "crontab -rf", "echo crontab -r | sh", "nice -n $N crontab -r", "ssh host /opt/homebrew/bin/crontab -r",
     "ssh host 'cd /x;crontab -r'", "ssh host 'crontab>/dev/null -r'", 'aws ssm send-command --parameters "commands=crontab -r"',
     'ssh host "case \\$1 in off)crontab -r;; esac"', "CMD='crontab -r'\ngit fetch\n$CMD",
+    # `env -S` splits a string into the command, and `ionice` with a value the wrapper reader cannot judge.
+    "env -S crontab -r", "sudo /usr/bin/env -iS crontab -u bob -r", "env --split-string=crontab -r", "env -iScrontab -r", "env '-Scrontab -r'",
+    "ionice -c2 -n $N crontab -r",
     # Nested quotes, a string spliced around a variable, and an apostrophe in a heredoc body.
     'vagrant ssh -c "bash -c \\"crontab -r\\""', "gcloud compute ssh vm --command 'crontab -u '\"$USER\"' -r'",
     "cat > note.txt <<EOF\nIt's done\nEOF\ncrontab -r",
@@ -40,6 +43,7 @@ def test_removing_the_table_asks(command):
     # Another program's -r after a quoted newline or `find -exec`.
     "ssh host 'crontab -l\ngrep -r backup /etc/cron.d'", "ssh host 'crontab - <<X\n0 1 * * * cp -r /a /b\nX'",
     "find /etc -name crontab -exec grep -r backup {} +", "echo `crontab -l` -r", "echo `crontab -u bob` -r",
+    "env -S crontab -l", "env -S find /etc -name crontab -print", "env -S ls -l /etc/crontab -r", "ionice -n $N ls /etc/crontab -r",
 ])
 def test_reading_and_installing_a_table_stay_quiet(command):
     assert detect_dangerous_command(command) == (False, None, None)

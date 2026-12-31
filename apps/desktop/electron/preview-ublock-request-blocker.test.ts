@@ -1,10 +1,24 @@
-import { describe, expect, it, vi } from 'vitest'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 
+import type { Session } from 'electron'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { installPreviewFileScope } from './preview-file-scope'
 import {
   compilePreviewUblockRules,
   createPreviewUblockRequestBlocker,
   shouldBlockPreviewUblockRequest
 } from './preview-ublock-request-blocker'
+
+const temporaryPaths: string[] = []
+
+afterEach(() => {
+  for (const temporaryPath of temporaryPaths.splice(0)) {
+    fs.rmSync(temporaryPath, { force: true, recursive: true })
+  }
+})
 
 describe('preview uBlock request blocker', () => {
   it('blocks matching static rules and keeps non-matching requests', () => {
@@ -38,31 +52,107 @@ describe('preview uBlock request blocker', () => {
     expect(shouldBlockPreviewUblockRequest(rules, { url: 'https://ads.example/safe/image.png' })).toBe(false)
   })
 
-  it('applies rules only to registered Preview webviews while enabled', () => {
-    let listener:
-      | ((details: { url: string; webContentsId?: number }, callback: (response: { cancel: boolean }) => void) => void)
-      | undefined
-    const session = {
-      webRequest: {
-        onBeforeRequest(next: typeof listener) {
-          listener = next
-        },
-        removeListener: vi.fn()
-      }
+})
+
+interface FakeRequest {
+  id?: number
+  resourceType?: string
+  url: string
+  webContents?: unknown
+  webContentsId?: number
+}
+
+/** A session as Electron behaves: one `onBeforeRequest` listener, the last one registered wins. */
+function fakeSession() {
+  let filter: string[] = []
+  let listener: ((details: FakeRequest, callback: (response: { cancel?: boolean }) => void) => void) | undefined
+
+  const session = {
+    webRequest: {
+      onBeforeRequest(next: { urls: string[] }, handler: typeof listener) {
+        filter = next.urls
+        listener = handler
+      },
+      onHeadersReceived: vi.fn()
     }
+  } as unknown as Session
+
+  /** True when the request is cancelled. A URL outside the filter never reaches the listener. */
+  const cancels = (url: string, webContentsId: number): boolean => {
+    const scheme = url.slice(0, url.indexOf(':') + 1)
+
+    if (!filter.some(pattern => pattern.startsWith(scheme))) {
+      return false
+    }
+
+    const callback = vi.fn()
+    listener?.({ resourceType: 'image', url, webContentsId }, callback)
+
+    return callback.mock.calls[0][0].cancel === true
+  }
+
+  return { cancels, filter: () => filter, session }
+}
+
+function rulesetFixture(): string {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-preview-ublock-blocker-'))
+  temporaryPaths.push(directory)
+  fs.writeFileSync(
+    path.join(directory, 'manifest.json'),
+    JSON.stringify({ declarative_net_request: { rule_resources: [{ enabled: true, id: 'ads', path: 'ads.json' }] } })
+  )
+  fs.writeFileSync(
+    path.join(directory, 'ads.json'),
+    JSON.stringify([{ action: { type: 'block' }, condition: { urlFilter: '||ads.example^' } }])
+  )
+
+  return directory
+}
+
+const AD = 'https://ads.example/banner.png'
+// No tab owns this request, so the file gate refuses it.
+const UNOWNED_FILE = 'file:///etc/hosts'
+
+describe('preview uBlock request blocker on a session', () => {
+  it('blocks in registered Preview guests only, and stops when disabled', () => {
+    const { cancels, session } = fakeSession()
     const blocker = createPreviewUblockRequestBlocker({ session })
-    const respond = (webContentsId: number) => {
-      const callback = vi.fn()
-      listener?.({ url: 'https://ads.example/banner.png', webContentsId }, callback)
+    blocker.registerGuest(12, 99)
+    expect(blocker.loadRules(rulesetFixture())).toBe(true)
 
-      return callback
+    expect(cancels(AD, 12)).toBe(false)
+    blocker.setActive(true)
+    expect(cancels(AD, 12)).toBe(true)
+    expect(cancels(AD, 13)).toBe(false)
+    expect(cancels('https://example.com/logo.png', 12)).toBe(false)
+    blocker.setActive(false)
+    expect(cancels(AD, 12)).toBe(false)
+    expect(blocker.getBlockedRequestCount()).toBe(1)
+  })
+
+  it.each(['file gate first', 'blocker first'])('keeps the file gate across enable and disable: %s', order => {
+    const { cancels, filter, session } = fakeSession()
+
+    if (order === 'file gate first') {
+      installPreviewFileScope(session)
     }
 
+    const blocker = createPreviewUblockRequestBlocker({ session })
     blocker.registerGuest(12, 99)
+    blocker.loadRules(rulesetFixture())
     blocker.setActive(true)
+    installPreviewFileScope(session)
 
-    // Exercise the session boundary with a loaded rule set; the matching
-    // semantics are covered above, so this assertion stays focused on scope.
-    expect(respond(13)).toHaveBeenCalledWith({ cancel: false })
+    expect(cancels(UNOWNED_FILE, 12)).toBe(true)
+    expect(cancels(AD, 12)).toBe(true)
+
+    blocker.setActive(false)
+    expect(cancels(UNOWNED_FILE, 12)).toBe(true)
+    expect(filter()).toEqual(['file://*/*'])
+
+    blocker.setActive(true)
+    blocker.dispose()
+    expect(cancels(UNOWNED_FILE, 12)).toBe(true)
+    expect(cancels(AD, 12)).toBe(false)
   })
 })

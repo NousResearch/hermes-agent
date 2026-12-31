@@ -1,3 +1,5 @@
+import type { Session } from 'electron'
+
 import type {
   PreviewUblockController,
   PreviewUblockExtension,
@@ -21,7 +23,6 @@ import {
 import {
   createPreviewUblockRequestBlocker,
   type PreviewUblockRequestBlocker,
-  type PreviewUblockRequestBlockerSession
 } from './preview-ublock-request-blocker'
 import { readPreviewUblockSettings, writePreviewUblockSettings } from './preview-ublock-settings'
 import {
@@ -140,7 +141,7 @@ export function createPreviewUblockRuntime({
           blockCounter?.recordBlockedRequest(details.webContentsId, details.id)
         }
       },
-      session: previewSession as PreviewUblockRequestBlockerSession
+      session: previewSession as unknown as Session
     })
 
     const nextController = createPreviewUblockController({

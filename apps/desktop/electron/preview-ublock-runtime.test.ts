@@ -28,6 +28,7 @@ function session(): PreviewUblockRuntimeSession {
     onBeforeRequest: vi.fn(),
     onCompleted: vi.fn(),
     onErrorOccurred: vi.fn(),
+    onHeadersReceived: vi.fn(),
     removeCompletedListener: vi.fn(),
     removeListener: vi.fn()
   }

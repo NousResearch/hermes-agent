@@ -1,6 +1,10 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
+import type { Session } from 'electron'
+
+import { setPreviewRequestBlockPolicy } from './preview-file-scope'
+
 export interface PreviewUblockRequestDetails {
   id?: number
   method?: string
@@ -8,13 +12,6 @@ export interface PreviewUblockRequestDetails {
   resourceType?: string
   url: string
   webContentsId?: number
-}
-
-export interface PreviewUblockRequestBlockerSession {
-  webRequest: {
-    onBeforeRequest(listener: (details: PreviewUblockRequestDetails, callback: (response: { cancel: boolean }) => void) => void): void
-    removeListener?(listener: (details: PreviewUblockRequestDetails, callback: (response: { cancel: boolean }) => void) => void): void
-  }
 }
 
 interface DnrRule {
@@ -372,32 +369,30 @@ export function createPreviewUblockRequestBlocker({
   session
 }: {
   onBlocked?: (details: Pick<PreviewUblockRequestDetails, 'id' | 'webContentsId'>) => void
-  session: PreviewUblockRequestBlockerSession
+  session: Session
 }): PreviewUblockRequestBlocker {
   let active = false
   let blockedRequestCount = 0
   let disposed = false
   let rules: PreviewUblockRuleIndex | null = null
   const guestsByRequestWebContentsId = new Map<number, number>()
-  const onBeforeRequest = (details: PreviewUblockRequestDetails, callback: (response: { cancel: boolean }) => void): void => {
+
+  const policy = (details: PreviewUblockRequestDetails): boolean => {
     const previewGuestId =
       typeof details.webContentsId === 'number' ? guestsByRequestWebContentsId.get(details.webContentsId) : undefined
-    const cancel =
-      !disposed &&
-      active &&
-      typeof previewGuestId === 'number' &&
-      rules !== null &&
-      shouldBlockPreviewUblockRequest(rules, details)
 
-    if (cancel) {
-      blockedRequestCount += 1
-      onBlocked?.({ id: details.id, webContentsId: previewGuestId })
+    if (typeof previewGuestId !== 'number' || !rules || !shouldBlockPreviewUblockRequest(rules, details)) {
+      return false
     }
 
-    callback({ cancel })
+    blockedRequestCount += 1
+    onBlocked?.({ id: details.id, webContentsId: previewGuestId })
+
+    return true
   }
 
-  session.webRequest.onBeforeRequest(onBeforeRequest)
+  // Off means no policy at all, so a disabled blocker leaves web traffic off the listener.
+  const apply = (): void => setPreviewRequestBlockPolicy(session, active && rules ? policy : null)
 
   return {
     dispose() {
@@ -410,23 +405,20 @@ export function createPreviewUblockRequestBlocker({
       blockedRequestCount = 0
       rules = null
       guestsByRequestWebContentsId.clear()
-      session.webRequest.removeListener?.(onBeforeRequest)
+      apply()
     },
     getBlockedRequestCount() {
       return blockedRequestCount
     },
     loadRules(extensionPath) {
-      const nextRules = loadPreviewUblockStaticRules(extensionPath)
+      const nextRules = disposed ? null : loadPreviewUblockStaticRules(extensionPath)
 
       if (!nextRules) {
         return false
       }
 
       rules = nextRules
-      // Electron permits only one listener per webRequest stage. Loading the
-      // extension can replace the listener installed at construction, so
-      // re-attach after every successful extension load.
-      session.webRequest.onBeforeRequest(onBeforeRequest)
+      apply()
 
       return true
     },
@@ -435,7 +427,12 @@ export function createPreviewUblockRequestBlocker({
       guestsByRequestWebContentsId.set(ownerWebContentsId, webContentsId)
     },
     setActive(nextActive) {
+      if (disposed || active === nextActive) {
+        return
+      }
+
       active = nextActive
+      apply()
     },
     unregisterGuest(webContentsId) {
       for (const [requestWebContentsId, guestId] of guestsByRequestWebContentsId) {

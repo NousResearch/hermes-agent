@@ -3,9 +3,12 @@ import os from 'node:os'
 import path from 'node:path'
 import { domainToUnicode } from 'node:url'
 
-import type { Session, WebContents } from 'electron'
+import type { OnBeforeRequestListenerDetails, Session, WebContents } from 'electron'
 
 import { resolveRequestedPathForIpc, sensitiveFileBlockReason, sensitiveHermesHomes } from './hardening'
+
+/** Content blocking's say on a non-file request of a preview session: true cancels it. */
+export type PreviewRequestBlockPolicy = (details: OnBeforeRequestListenerDetails) => boolean
 
 /** Where a preview tab's committed `file://` document lives. `file` is null for a directory listing. */
 export interface PreviewFilePin {
@@ -143,6 +146,7 @@ export function previewFilePinFor(url: string): null | PreviewFilePin {
 }
 
 const gatedSessions = new WeakSet<Session>()
+const blockPolicies = new WeakMap<Session, PreviewRequestBlockPolicy>()
 const pins = new Map<number, PreviewFilePin>()
 const trackedGuests = new Set<number>()
 
@@ -171,24 +175,18 @@ function trackPreviewGuest(guest: WebContents): void {
   })
 }
 
-/**
- * Gate every `file://` load on a preview-family session. Install before the guest's first
- * request (at `will-attach-webview`); idempotent per session. Electron keeps a single
- * `onBeforeRequest` and `onHeadersReceived` listener per session and nothing else registers
- * one on the preview family, so a future hook there must be folded into these. A request no
- * tab owns is refused, top-level or not.
- *
- * Worker scripts and every load a worker makes skip `onBeforeRequest` (and a `file`
- * protocol handler) entirely on Electron 44, so a local document may not start workers:
- * `worker-src 'none'` on each `file://` response, which about:blank and data: frames inherit.
- */
-export function installPreviewFileScope(session: Session): Session {
-  if (gatedSessions.has(session)) {
-    return session
-  }
+// Electron keeps one `onBeforeRequest` listener per session, so this is the only place that
+// registers one on the preview family. It sees web traffic only while a block policy is set.
+function listenForRequests(session: Session): void {
+  const urls = blockPolicies.has(session)
+    ? ['file://*/*', 'http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*']
+    : ['file://*/*']
 
-  gatedSessions.add(session)
-  session.webRequest.onBeforeRequest({ urls: ['file://*/*'] }, (details, callback) => {
+  session.webRequest.onBeforeRequest({ urls }, (details, callback) => {
+    if (!/^file:/i.test(details.url)) {
+      return callback({ cancel: blockPolicies.get(session)?.(details) ?? false })
+    }
+
     const guest = details.webContents
 
     if (!guest) {
@@ -203,9 +201,43 @@ export function installPreviewFileScope(session: Session): Session {
         !previewFileVerdict(realLocalPath(details.url), details.resourceType, pin)
     })
   })
+}
+
+/**
+ * Gate every `file://` load on a preview-family session. Install before the guest's first
+ * request (at `will-attach-webview`); idempotent per session. Electron keeps a single
+ * `onBeforeRequest` and `onHeadersReceived` listener per session and nothing else registers
+ * one on the preview family: a request rule belongs in a block policy
+ * (`setPreviewRequestBlockPolicy`), any other hook must be folded into these. A file request
+ * no tab owns is refused, top-level or not.
+ *
+ * Worker scripts and every load a worker makes skip `onBeforeRequest` (and a `file`
+ * protocol handler) entirely on Electron 44, so a local document may not start workers:
+ * `worker-src 'none'` on each `file://` response, which about:blank and data: frames inherit.
+ */
+export function installPreviewFileScope(session: Session): Session {
+  if (gatedSessions.has(session)) {
+    return session
+  }
+
+  gatedSessions.add(session)
+  listenForRequests(session)
   session.webRequest.onHeadersReceived({ urls: ['file://*/*'] }, (details, callback) =>
     callback({ responseHeaders: { ...details.responseHeaders, 'Content-Security-Policy': ["worker-src 'none'"] } })
   )
 
   return session
+}
+
+/** Set or clear (null) content blocking on a preview session, keeping its file gate. */
+export function setPreviewRequestBlockPolicy(session: Session, policy: null | PreviewRequestBlockPolicy): void {
+  installPreviewFileScope(session)
+
+  if (policy) {
+    blockPolicies.set(session, policy)
+  } else {
+    blockPolicies.delete(session)
+  }
+
+  listenForRequests(session)
 }

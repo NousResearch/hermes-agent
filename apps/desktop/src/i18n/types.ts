@@ -3390,6 +3390,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     removeAttachment: (label: string) => string
     dictating: string
     preparingAudio: string
+    tapToHearReply: string
     speakingResponse: string
     readingAloud: string
     themeSuggestions: string

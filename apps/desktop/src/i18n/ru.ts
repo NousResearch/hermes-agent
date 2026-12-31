@@ -3243,6 +3243,7 @@ export const ruOverrides = {
     removeAttachment: label => `Удалить ${label}`,
     dictating: 'Диктовка',
     preparingAudio: 'Подготовка аудио',
+    tapToHearReply: 'Нажмите, чтобы услышать ответ',
     speakingResponse: 'Зачитывает ответ',
     readingAloud: 'Читает вслух',
     themeSuggestions: 'Предложения тем desktop',

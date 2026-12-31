@@ -4,9 +4,11 @@ import { useEffect, useRef } from 'react'
 import { Button } from '@/components/ui/button'
 import { FadeScroll } from '@/components/ui/fade-scroll'
 import { useI18n } from '@/i18n'
+import { hostHas } from '@/lib/host-capabilities'
 import { iconSize, Loader2, Mic, Volume2, VolumeX } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { stopVoicePlayback } from '@/lib/voice-playback'
+import { sharedSpeechContext } from '@/lib/voice-sound-gate'
 import { $voicePlayback } from '@/store/voice-playback'
 
 import type { VoiceActivityState } from './types'
@@ -21,6 +23,11 @@ const elementAnalysers = new WeakMap<HTMLAudioElement, ElementAnalyser>()
 let playbackAudioContext: AudioContext | null = null
 
 function getPlaybackAudioContext(): AudioContext | null {
+  // A second context would still be locked in Safari, and the element plays through this one.
+  if (hostHas('gestureGatedSound') && window.AudioContext) {
+    return sharedSpeechContext()
+  }
+
   if (playbackAudioContext && playbackAudioContext.state !== 'closed') {
     return playbackAudioContext
   }
@@ -90,7 +97,7 @@ function getElementAnalyser(audioElement: HTMLAudioElement): ElementAnalyser | n
     elementAnalysers.set(audioElement, entry)
   }
 
-  void playbackAudioContext?.resume()
+  void getPlaybackAudioContext()?.resume()
 
   return entry
 }
@@ -244,11 +251,15 @@ export function VoicePlaybackActivity() {
 
   const preparing = playback.status === 'preparing'
 
-  const title = preparing
-    ? t.composer.preparingAudio
-    : playback.source === 'voice-conversation'
-      ? t.composer.speakingResponse
-      : t.composer.readingAloud
+  const blocked = playback.status === 'blocked'
+
+  const title = blocked
+    ? t.composer.tapToHearReply
+    : preparing
+      ? t.composer.preparingAudio
+      : playback.source === 'voice-conversation'
+        ? t.composer.speakingResponse
+        : t.composer.readingAloud
 
   return (
     <div
@@ -265,7 +276,7 @@ export function VoicePlaybackActivity() {
 
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <span className="truncate font-medium text-foreground/85">{title}</span>
-        {!preparing && <PlaybackWaveform audioElement={playback.audioElement} />}
+        {!preparing && !blocked && <PlaybackWaveform audioElement={playback.audioElement} />}
       </div>
 
       <Button

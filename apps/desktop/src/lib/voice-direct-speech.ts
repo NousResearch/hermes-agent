@@ -27,6 +27,9 @@ import type { SpeechStreamSession } from './voice-playback'
 export const DIRECT_LOOKAHEAD = 2
 
 export interface DirectSpeechHost {
+  /** The context the session speaks through, and how to cut and give it back (default: its own). */
+  closeContext?: (context: AudioContext) => void
+  openContext?: () => AudioContext
   /** Register the session's barge stop until it settles; returns the unregister. */
   track: (stop: () => void) => () => void
   /** The session's first audio is sounding now. */
@@ -106,7 +109,7 @@ export function openClientDirectSpeechSession(tts: DirectTtsConfig, host: Direct
 
   const audio = (): AudioContext => {
     if (!context) {
-      context = new AudioContext()
+      context = host.openContext?.() ?? new AudioContext()
 
       // A wake-word-started turn has no user gesture: resume a suspended context.
       if (context.state === 'suspended') {
@@ -146,7 +149,13 @@ export function openClientDirectSpeechSession(tts: DirectTtsConfig, host: Direct
       timers.clear()
       audibleEnds.forEach(end => end())
       audibleEnds.clear()
-      void context?.close().catch(() => undefined)
+
+      if (context && host.closeContext) {
+        host.closeContext(context)
+      } else {
+        void context?.close().catch(() => undefined)
+      }
+
       context = null
       notify()
       resolve(value)

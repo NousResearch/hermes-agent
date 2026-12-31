@@ -1,9 +1,11 @@
 import { useStore } from '@nanostores/react'
 import { useEffect, useRef } from 'react'
 
+import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import type { ChatMessage } from '@/lib/chat-messages'
 import { isLiveTailReplyId, releaseUnplayedSpokenReply, spokenReplyOf, spokenSegmentKey } from '@/lib/spoken-reply'
 import { playSpeechText, stopVoicePlayback } from '@/lib/voice-playback'
+import { unlockSoundOnGesture } from '@/lib/voice-sound-gate'
 import { ownsAmbientCue } from '@/store/ambient'
 import { notifyError } from '@/store/notifications'
 import { $voicePlayback } from '@/store/voice-playback'
@@ -110,6 +112,24 @@ export function useAutoSpeakReplies({
   const { $messages, connectionId, profile } = useComposerScope()
   const latest = useRef({ connectionId, conversationActive, failureLabel, markSpoken, pendingReply, profile })
   latest.current = { connectionId, conversationActive, failureLabel, markSpoken, pendingReply, profile }
+  const paneVisible = usePaneVisible()
+
+  // Read-aloud on: any tap from here on (Send, the mic) lets later replies start by themselves.
+  useEffect(() => (enabled ? unlockSoundOnGesture() : undefined), [enabled])
+
+  // A reply still waiting for the browser's tap belongs to the chat it arrived in: once that chat,
+  // its agent or its place on screen changes, or a call starts, a later tap must not speak it.
+  useEffect(
+    () => () => {
+      const { messageId, status } = $voicePlayback.get()
+
+      if (status === 'blocked' && messageId !== null && autoStartedReplies.has(messageId)) {
+        stopVoicePlayback()
+      }
+    },
+    [connectionId, conversationActive, paneVisible, profile, sessionId]
+  )
+
   useEffect(() => {
     if (!enabled) {
       const playback = $voicePlayback.get()
@@ -155,7 +175,10 @@ export function useAutoSpeakReplies({
     const speakLatest = () => {
       const { connectionId, conversationActive, failureLabel, markSpoken, pendingReply, profile } = latest.current
 
-      if (conversationActive || $voicePlayback.get().status !== 'idle') {
+      const { status } = $voicePlayback.get()
+
+      // A reply waiting for a tap gives way to a newer one.
+      if (conversationActive || (status !== 'idle' && status !== 'blocked')) {
         return
       }
 
@@ -191,16 +214,19 @@ export function useAutoSpeakReplies({
         }
 
         autoStartedReplies.add(reply.id)
+        // Dropped while it waited for a tap: gone for good, never spoken at some later update.
+        let waited = false
 
         void playSpeechText(reply.text, {
           connectionId,
           messageId: reply.id,
+          onBlocked: () => (waited = true),
           profile,
           source: 'read-aloud',
           ...(segmentKey ? { turnKey: segmentKey } : {})
         }).then(
           started => {
-            if (!started && attempt === attemptSeq) {
+            if (!started && !waited && attempt === attemptSeq) {
               releaseUnplayedSpokenReply(sessionId, marked)
             }
           },

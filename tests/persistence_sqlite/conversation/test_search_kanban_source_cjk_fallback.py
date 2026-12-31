@@ -36,3 +36,12 @@ def test_explicit_kanban_filter_finds_cjk_through_like_while_unfiltered_keeps_in
     assert [row["id"] for row in search_messages(db, "大别山项目")] == [cli_id]
     # The word index still serves the Kanban transcript for non-CJK queries.
     assert [row["id"] for row in search_messages(db, "worker")] == [kanban_id]
+
+
+def test_unfiltered_cjk_retry_does_not_return_kanban_rows(db: StoreHolder):
+    create_session(db, "kanban", source="kanban")
+    kanban_id = append_message(db, "kanban", role="assistant", content="worker 大别山项目 交付完成")
+
+    # The trigram miss retry scans LIKE, but only rows the trigram index covers.
+    assert search_messages(db, "大别山项目") == []
+    assert [row["id"] for row in search_messages(db, "大别山项目", source_filter=["kanban"])] == [kanban_id]

@@ -214,6 +214,7 @@ export const arChat = {
     removeAttachment: label => `إزالة ${label}`,
     dictating: 'جار الإملاء',
     preparingAudio: 'جار تجهيز الصوت',
+    tapToHearReply: 'انقر لسماع الرد',
     speakingResponse: 'جار قراءة الرد',
     readingAloud: 'جار القراءة بصوت عال',
     themeSuggestions: 'اقتراحات سمات سطح المكتب',

@@ -461,7 +461,7 @@ def set_latest_matching_message_display_kind(holder: StoreHolder, session_id: st
     return holder._execute_write(_do)
 
 
-def _reaction_list(holder: StoreHolder, meta: Optional[dict[str, Any]]) -> list[dict[str, Any]]:
+def _reaction_list(meta: Optional[dict[str, Any]]) -> list[dict[str, Any]]:
     """Well-formed (dict) reactions stored under ``REACTIONS_METADATA_KEY``."""
     reactions = (meta or {}).get(REACTIONS_METADATA_KEY)
     return [r for r in reactions if isinstance(r, dict)] if isinstance(reactions, list) else []
@@ -479,7 +479,7 @@ def set_message_reaction(holder: StoreHolder, session_id: str, message_row_id: i
         rows = conn.execute(sql, params).fetchall()
         if not rows or rows[0]["id"] != message_row_id:
             return None
-        existing = _reaction_list(holder, _decode_display_metadata(rows[0]["display_metadata"]))
+        existing = _reaction_list(_decode_display_metadata(rows[0]["display_metadata"]))
         reactions = [r for r in existing if r.get("author") != author]
         previous = next((r for r in existing if r.get("author") == author), None)
         if emoji and (previous is None or previous.get("emoji") != emoji):
@@ -502,38 +502,53 @@ def _reaction_row_query(holder: StoreHolder, session_id: str, message_row_id: in
     return _DISPLAY_META_ROW_SQL.format(ids=_placeholders(lineage)), (*lineage, *[message_row_id] * 3)
 
 
-def take_unseen_reactions(holder: StoreHolder, session_id: str, *, author: str = "user") -> list[dict[str, Any]]:
-    """Return *author*'s not-yet-surfaced reactions and mark them seen. Reactions are announced on the
-    NEXT user turn (never by rewriting the reacted message: cache-safe); ``seen`` makes it exactly once, also
-    for a message stored in several copies. Compaction-archived rows count, rewound/superseded ones do not."""
+def _unseen_reactions(rows, author: str) -> list[tuple[Any, dict[str, Any], dict[str, Any]]]:
+    """``(row, its metadata, reaction)`` for each reaction of *author*'s not yet announced."""
+    return [(row, meta, reaction) for row in rows if (meta := _decode_display_metadata(row["display_metadata"]))
+            for reaction in _reaction_list(meta) if reaction.get("author") == author and not reaction.get("seen")]
+
+
+def take_unseen_reactions(holder: StoreHolder, session_id: str, *, author: str = "user", mark: bool = True,
+                          only: Optional[set[tuple[int, str]]] = None) -> list[dict[str, Any]]:
+    """Return *author*'s not-yet-surfaced reactions and mark them seen (``mark=False``: only read them; ``only``: the
+    ``(row_id, emoji)`` pairs of such a read). Reactions are announced on the NEXT user turn (never by rewriting the
+    reacted message: cache-safe); ``seen`` makes it exactly once, also for a message stored in several copies.
+    Compaction-archived rows count, rewound/superseded ones do not."""
     if not session_id:
         return []
-    lineage = _resume_lineage_ids(holder, session_id)
-    def _do(conn):
-        pending = {}
-        # Only reaction-bearing rows cross into Python: display_metadata also carries delivery /
-        # attachment markers on most rows, and the lineage scan grows with the session's age.
-        for row in conn.execute("SELECT id, message_uid, role, content, display_metadata FROM messages "
-                f"WHERE session_id IN ({_placeholders(lineage)}){_DISPLAY_ACTIVE_CLAUSE} "
-                f"AND {_sql_json_extract('display_metadata', '$.' + REACTIONS_METADATA_KEY)} IS NOT NULL "
-                "ORDER BY id", tuple(lineage)).fetchall():
-            meta = _decode_display_metadata(row["display_metadata"])
-            reactions = meta.get(REACTIONS_METADATA_KEY) if meta else None
-            if not isinstance(reactions, list):
-                continue
-            changed = False
-            for reaction in reactions:
-                if not isinstance(reaction, dict) or reaction.get("author") != author or reaction.get("seen"):
-                    continue
-                reaction["seen"] = True
-                changed = True
-                content = _decode_content(row["content"])
-                pending.setdefault((row["message_uid"] or row["id"], reaction.get("emoji")), {
-                    "row_id": row["id"], "role": row["role"], "emoji": reaction.get("emoji") or "",
-                    "text": content if isinstance(content, str) else ""})
-            if changed:
-                conn.execute(_SET_DISPLAY_META_SQL, (_encode_display_metadata(meta), row["id"]))
+    lineage = tuple(_resume_lineage_ids(holder, session_id))
+    # Only reaction-bearing rows cross into Python: display_metadata also carries delivery /
+    # attachment markers on most rows, and the lineage scan grows with the session's age.
+    sql = ("SELECT id, message_uid, role, content, display_metadata FROM messages "
+           f"WHERE session_id IN ({_placeholders(lineage)}){_DISPLAY_ACTIVE_CLAUSE} "
+           f"AND {_sql_json_extract('display_metadata', '$.' + REACTIONS_METADATA_KEY)} IS NOT NULL ORDER BY id")
+
+    def key(row, reaction):
+        return row["message_uid"] or row["id"], str(reaction.get("emoji") or "")
+
+    def collect(found):
+        pending: dict[tuple[Any, str], dict[str, Any]] = {}
+        for row, _meta, reaction in found:
+            content = _decode_content(row["content"])
+            pending.setdefault(key(row, reaction), {
+                "row_id": row["id"], "role": row["role"], "emoji": str(reaction.get("emoji") or ""),
+                "text": content if isinstance(content, str) else ""})
         return list(pending.values())
+
+    unseen = _unseen_reactions(holder._read_all(sql, lineage), author)
+    if not mark or not unseen:  # nothing to write: never take the writer lock for the scan
+        return collect(unseen)
+
+    def _do(conn):
+        found = _unseen_reactions(conn.execute(sql, lineage).fetchall(), author)
+        if only is not None:
+            # A compaction may have copied the message since the read: every copy goes by its identity.
+            wanted = {key(row, r) for row, _meta, r in found if (row["id"], str(r.get("emoji") or "")) in only}
+            found = [entry for entry in found if key(entry[0], entry[2]) in wanted]
+        for row, meta, reaction in found:
+            reaction["seen"] = True
+            conn.execute(_SET_DISPLAY_META_SQL, (_encode_display_metadata(meta), row["id"]))
+        return collect(found)
     return holder._execute_write(_do)
 
 

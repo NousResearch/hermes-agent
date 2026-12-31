@@ -1009,7 +1009,6 @@ class GatewayTurnPrepareMixin:
             self._hmwa_apply_message_timestamp(event, message_text)
         )
 
-        # Taken after the early-out: the read marks the reactions announced.
         if persist_user_display_kind is None and not event.internal:
             if _reaction_note := await pending_reaction_note(self, session_key, session_entry.session_id):
                 turn_sidecar_notes.append(_reaction_note)

@@ -15,6 +15,8 @@ from typing import Any, Callable, Optional
 logger = logging.getLogger(__name__)
 
 DEFAULT_SCRIPT_TIMEOUT_SECONDS = 30
+# Maximum all/any/not nesting accepted by WebhookRouteProcessor.filter_matches.
+_MAX_FILTER_DEPTH = 64
 _MISSING = object()
 
 
@@ -132,20 +134,37 @@ class WebhookRouteProcessor:
         return value
 
     def filter_matches(self, spec: Any, payload: dict, event_type: str, headers: Any) -> bool:
-        """Evaluate one declarative webhook filter spec (``all``/``any``/``not`` combinators, then field ops)."""
+        """Evaluate one declarative webhook filter spec (``all``/``any``/``not`` combinators, then field ops).
+
+        Specs nested deeper than ``_MAX_FILTER_DEPTH`` are rejected with a warning and match nothing.
+        """
+        return self._filter_matches(spec, payload, event_type, headers, 0) is True
+
+    def _filter_matches(self, spec: Any, payload: dict, event_type: str, headers: Any, depth: int) -> Optional[bool]:
+        """Return the match result, or ``None`` past ``_MAX_FILTER_DEPTH`` so enclosing ``not`` cannot flip a rejection."""
+        if depth > _MAX_FILTER_DEPTH:
+            logger.warning("[webhook] Ignoring filter spec: nesting depth exceeds %d", _MAX_FILTER_DEPTH)
+            return None
         if not isinstance(spec, dict):
             logger.warning("[webhook] Ignoring invalid filter spec: %r", spec)
             return False
-
-        def _sub(item) -> bool:
-            return self.filter_matches(item, payload, event_type, headers)
-
-        for key, combine in (("all", all), ("any", any)):
+        for key in ("all", "any"):
             if key in spec:
                 items = spec.get(key)
-                return isinstance(items, list) and combine(_sub(item) for item in items)
+                if not isinstance(items, list):
+                    return False
+                for item in items:
+                    result = self._filter_matches(item, payload, event_type, headers, depth + 1)
+                    if result is None:
+                        return None
+                    if key == "all" and not result:
+                        return False
+                    if key == "any" and result:
+                        return True
+                return key == "all"
         if "not" in spec:
-            return not _sub(spec.get("not"))
+            result = self._filter_matches(spec.get("not"), payload, event_type, headers, depth + 1)
+            return None if result is None else not result
         value = self.resolve_filter_field(spec.get("field"), payload, event_type, headers)
         if "exists" not in spec and spec.get("missing") is True:
             return value is _MISSING

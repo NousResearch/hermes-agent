@@ -485,7 +485,7 @@ class LoopManager:
         elif s.max_ticks:
             caps = [f"{s.ticks_fired}/{s.max_ticks} budget"]
         else:
-            caps = ["no limit", fired] if s.ticks_fired else ["no limit"]
+            caps = ["no limit", fired]
         if s.until:
             caps.append(f"until: {s.until}")
         meta = f"{s.cadence_label()}, {', '.join(caps)}"

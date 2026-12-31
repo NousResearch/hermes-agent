@@ -22,6 +22,7 @@ from typing import Optional
 
 from agent.i18n import t
 from agent.turn_failure_copy import classify_turn_outcome, kept_answer_text
+from hermes_cli.goals.no_reply import ended_without_reply
 
 from hermes_cli.cli_abandoned_turn import (
     AbandonedTurn, adopt_turn_state, defer_message, deliver_leftover_steer, stamp_settled_session,
@@ -233,7 +234,7 @@ class CLIChatTurnMixin:
         set_secret_capture_callback(self._secret_capture_callback)
         # Reset per turn; only a real interrupt flips it, so early returns leave it False.
         self._last_turn_interrupted = False
-        self._last_turn_failed = False
+        self._last_turn_failed = self._last_turn_no_reply = False
         if getattr(self, "_abandoned_turn", None) is not None:
             waited = wait_for_abandoned_turn(self)
             # The TUI still shows a turn running while the wait is up, so anything typed then sits in
@@ -368,12 +369,14 @@ class CLIChatTurnMixin:
             _img_provider = (_split_model_config_default(self.provider)[1]
                              if isinstance(self.provider, dict) else str(self.provider or ""))
             cfg, requested = load_config(), (self.requested_provider or "").strip()
+            live_base_url = (getattr(self, "base_url", "") or "").strip() or None
             modes["image"] = decide_image_input_mode(
-                _img_provider.strip(), _img_model.strip(), cfg, requested_provider=requested)
+                _img_provider.strip(), _img_model.strip(), cfg, requested_provider=requested, base_url=live_base_url)
             api_mode = str(getattr(getattr(self, "agent", None), "api_mode", "") or "")
             for kind in ("audio", "video") if (audio or video) else ():
                 modes[kind] = decide_media_input_mode(
-                    kind, _img_provider.strip(), _img_model.strip(), cfg, requested_provider=requested, api_mode=api_mode)
+                    kind, _img_provider.strip(), _img_model.strip(), cfg, requested_provider=requested,
+                    api_mode=api_mode, base_url=live_base_url)
         except Exception as _img_exc:
             logging.debug("image_routing decision failed, defaulting to text: %s", _img_exc)
         native_audio = audio if modes["audio"] == "native" else []
@@ -916,6 +919,7 @@ class CLIChatTurnMixin:
         self._last_turn_interrupted = _interrupted_this_turn
         # ... and on a failed or cut-off one (a refused turn, a provider error, no result): nothing to judge.
         self._last_turn_failed = outcome == "unfinished"
+        self._last_turn_no_reply = ended_without_reply(turn.result)
         if _interrupted_this_turn:
             pending_message = turn.result.get("interrupt_message") or interrupt_msg
             _show_interrupt_marker = bool(response and pending_message)

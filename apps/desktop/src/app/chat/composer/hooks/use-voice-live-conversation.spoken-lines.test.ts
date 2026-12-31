@@ -7,6 +7,7 @@ import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { LiveTranscriptFragment, VoiceLiveHandlers } from '@/lib/voice-live'
+import type { VoicePrompts } from '@/store/voice-prompts'
 
 import { useVoiceLiveConversation } from './use-voice-live-conversation'
 
@@ -85,10 +86,11 @@ type Reply = null | {
 }
 
 /** A GPT-Live call driven through its handlers; `beginSpokenLine` is the composer's binding. */
-async function liveCall(beginSpokenLine: () => null | ((text: string) => void)) {
+async function liveCall(beginSpokenLine: () => null | ((text: string) => void), voicePrompts?: VoicePrompts) {
   const turn = { reply: null as Reply }
   const onSubmit = vi.fn()
   const onSteer = vi.fn(async () => true)
+  const onInterrupt = vi.fn()
 
   const hook = renderHook(
     ({ busy }) =>
@@ -99,10 +101,12 @@ async function liveCall(beginSpokenLine: () => null | ((text: string) => void)) 
           turn.reply = null
         },
         enabled: true,
+        onInterrupt,
         onSteer,
         onSubmit,
         pendingResponse: () => turn.reply,
-        seedHistory: () => []
+        seedHistory: () => [],
+        voicePrompts
       }),
     { initialProps: { busy: false } }
   )
@@ -116,7 +120,7 @@ async function liveCall(beginSpokenLine: () => null | ((text: string) => void)) 
       await vi.advanceTimersByTimeAsync(ms)
     })
 
-  return { handlers: transport.handlers.at(-1)!, hook, onSteer, onSubmit, session: transport.sessions.at(-1)!, turn, wait }
+  return { handlers: transport.handlers.at(-1)!, hook, onInterrupt, onSteer, onSubmit, session: transport.sessions.at(-1)!, turn, wait }
 }
 
 const REQUEST = [{ endMs: 1, speaker: 'user' as const, startMs: 0, text: 'Which is warmer today, Rome or Lisbon?' }]
@@ -512,3 +516,32 @@ describe('Review: a filed exchange never drops request words', () => {
   })
 })
 
+describe('"Abbrechen!" that GPT-Live kept to itself', () => {
+  const approval: VoicePrompts = {
+    answer: vi.fn(async () => false),
+    pending: () => ({ choices: [], key: 'approval:a1', kind: 'approval', question: 'Run it?', sessionId: 's1' }),
+    speech: prompt => prompt.question
+  }
+
+  it.each([
+    ['stops the running task', 'Abbrechen!', undefined, 1],
+    ['does not when only asked about', 'Abbrechen?', undefined, 0],
+    ['does not while a card waits for an answer', 'Abbrechen!', approval, 0]
+  ])('%s', async (_outcome, words, prompts, stops) => {
+    const { handlers, hook, onInterrupt, onSubmit, wait } = await liveCall(() => () => {}, prompts)
+    const ask = heard('Reservier einen Tisch für zwei', 1, 0)
+
+    act(() => {
+      void handlers.onDelegation('d1', [ask])
+    })
+    hook.rerender({ busy: true })
+    await wait(3_000)
+    act(() => {
+      void handlers.onDelegation('d1', [ask, heard(words, 2, 7_000)], { action: 'aside', request: words, utterance: 2 })
+    })
+    await wait(6_000)
+
+    expect(onInterrupt).toHaveBeenCalledTimes(stops)
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+  })
+})

@@ -53,6 +53,7 @@ from hermes_cli.auth_oauth_grants import (
     uses_single_use_refresh_grants,
 )
 from hermes_cli.config import get_env_value_prefer_dotenv
+from hermes_cli.login_inheritance import lent_row_ids
 from hermes_constants import OPENROUTER_BASE_URL
 
 logger = logging.getLogger("agent.credential_pool")
@@ -126,7 +127,8 @@ def _upsert_entry(entries: list[PooledCredential], provider: str, source: str, p
             extra_updates[key] = value
     # A rotated token makes the old exhaustion/error state stale, model benches too (a re-login may be a new plan, #127917).
     if token_changed and (existing.last_status is not None or existing.model_cooldowns):
-        field_updates.update(_CLEAR_STATUS, model_cooldowns=None, model_cooldown_kinds=None)
+        field_updates.update(_CLEAR_STATUS, model_cooldowns=None, model_cooldown_kinds=None,
+                             model_cooldown_provider_dated=None)
     if field_updates or extra_updates:
         if extra_updates:
             field_updates["extra"] = {**existing.extra, **extra_updates}
@@ -680,12 +682,14 @@ def load_pool(provider: str) -> CredentialPool:
         active_entries = active_pool.get(provider) if isinstance(active_pool, dict) else None
         changed |= bool(active_entries)
 
+    read_tokens = {entry.id: entry.access_token for entry in entries}
     seeded, owns_provider = hydrate_pool_rows(provider, entries, disk_ids)
     changed |= seeded
 
     pool = CredentialPool(provider, entries)
     pool._persisted_token_pairs = auth_mod._token_pairs_by_id(raw_entries)
     pool._store_seen = seen_in_store(raw_entries) if _profile_owns_pool_provider(provider) else None  # rows it owns
+    pool._lent_ids = lent_row_ids(provider, entries, read_tokens) if pool._store_seen is None else frozenset()
     if changed:
         pool._persist_loaded(sorted(disk_ids - {entry.id for entry in entries}), reordered=reordered)
     # Remember the root's borrowed rows so a later ``add_entry`` in this

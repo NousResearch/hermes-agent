@@ -25,6 +25,9 @@ export const arDiagnostics = {
   },
   notifications: {
     region: 'الإشعارات',
+    providerAuth: {
+      signInExpired: provider => `انتهت صلاحية تسجيل الدخول إلى ${provider}. سجّل الدخول مرة أخرى.`
+    },
     hide: 'إخفاء',
     show: 'إظهار',
     more: count => `${count} إشعار إضافي`,
@@ -96,6 +99,7 @@ export const arDiagnostics = {
       microphoneStartFailed: 'تعذر بدء تسجيل الميكروفون.',
       microphoneUnsupported: 'هذا المتصفح لا يدعم تسجيل الميكروفون.',
       noMicrophone: 'لم يتم العثور على ميكروفون.',
+      chosenMicrophoneMissing: name => `الميكروفون «${name}» غير متصل. يُستخدم الميكروفون الافتراضي.`,
       noSpeechDetected: 'لم يتم اكتشاف كلام',
       playbackFailed: 'فشل تشغيل الصوت',
       ackCode: 'أعمل على ذلك.',
@@ -104,6 +108,7 @@ export const arDiagnostics = {
       ackWeb: 'سأتحقق من ذلك الآن.',
       promptApproval: what => `يريد Hermes ${what}. هل يتابع؟ قل نعم أو لا.`,
       promptChoices: list => `خياراتك: ${list}.`,
+      promptNotChosen: 'لم أختر أي شيء.',
       fullAnswerInChat: 'الإجابة الكاملة في المحادثة.',
       progressCode: 'ما زلت أعمل، أراجع التفاصيل الآن.',
       progressCodeLater: 'ما زلت أعمل، أجمع كل شيء معًا.',

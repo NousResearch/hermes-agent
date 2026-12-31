@@ -219,6 +219,25 @@ const MEDIA_LINE_RE = new RegExp(
   'g'
 )
 
+// A tag a model wrote as a link target: `[label](MEDIA:/path)` or `![alt](MEDIA:/path "title")`.
+// The path runs to the closing parenthesis, over spaces and one level of its own parentheses.
+const MEDIA_LINK_RE =
+  /!?\[(?:[^[\]\n]|\[[^[\]\n]*\])*\]\([\t ]*MEDIA:[\t ]*((?:[^()\n]|\([^()\n]*\))+?)(?:[\t ]+"[^"\n]*")?[\t ]*\)/g
+
+/** Each such link as the plain tag it stands for, its path quoted because the link already said where it ends.
+ *  Left alone, the tag's own card link would land inside the outer link's target (#178787). */
+function unwrapMediaLinks(text: string): string {
+  if (!text.includes('MEDIA:')) {
+    return text
+  }
+
+  return text.replace(MEDIA_LINK_RE, (match, raw: string) => {
+    const path = unquoteMediaPath(raw)
+
+    return isPlausibleMediaPath(path) && !path.includes('`') ? `MEDIA:\`${path}\`` : match
+  })
+}
+
 const MEDIA_TAG_RE = new RegExp(
   `[\`"']?MEDIA:\\s*(?<inline>\`[^\`\n]+\`|"[^"\n]+"|'[^'\n]+'|${_MEDIA_PATH_ANCHORED}|${_MEDIA_PATH_BARE})[\`"']?`,
   'g'
@@ -277,7 +296,7 @@ function mediaLink(value: string): string | null {
 }
 
 export function renderMediaTags(text: string): string {
-  return text
+  return unwrapMediaLinks(text)
     .replace(MEDIA_LINE_RE, (match, lead: string, value: string, trailer: string) => {
       const link = mediaLink(value)
 
@@ -290,7 +309,7 @@ export function renderMediaTags(text: string): string {
  *  Bare captures shed trailing sentence punctuation (same rule as
  *  {@link renderMediaTags}); degenerate non-path captures are dropped. */
 export function mediaTagValues(text: string): string[] {
-  return [...text.matchAll(MEDIA_TAG_RE)]
+  return [...unwrapMediaLinks(text).matchAll(MEDIA_TAG_RE)]
     .map(match => match[1] ?? '')
     .flatMap(value => {
       const { path, punctuation } = splitTrailingPunctuation(unquoteMediaPath(value))

@@ -14,6 +14,7 @@ import { $focusedWorkspaceCwd } from '@/store/session-states'
 import { setTerminalTakeover } from '../store'
 
 import { seedAgentTerminalCommand } from './agent-terminal-stream'
+import { releaseTerminalFocus } from './focus-hold'
 import { forgetRemoteTerminalApi, terminalApiFor } from './remote-terminal-api'
 import type { TerminalGateway } from './terminal-gateway'
 
@@ -322,7 +323,13 @@ const $frontChatCwd = computed(
  *  tie to session/project state) and the gateway: an explicit one, else the one
  *  picked in Sessions now, so a failed first start can never retry elsewhere.
  *  Returns the id. */
-export function createTerminal(cwd: string = $frontChatCwd.get(), gateway?: TerminalGateway): string {
+export function createTerminal(cwd?: string, gateway?: TerminalGateway): string {
+  releaseTerminalFocus()
+
+  return addTerminal(cwd, gateway)
+}
+
+function addTerminal(cwd: string = $frontChatCwd.get(), gateway?: TerminalGateway): string {
   const id = newId()
   const owner = gateway ?? $defaultGateway.get()
   $terminals.set([...$terminals.get(), { id, title: 'Terminal', auto: true, cwd, kind: 'user', ...owner }])
@@ -415,6 +422,7 @@ export function ensureAgentTerminal(procId: string, title: string): string | nul
 /** Open + focus an agent process's tab (the status-stack link), recreating it if
  *  the user had closed it. Opens the pane. */
 export function openAgentTerminal(procId: string, title: string): void {
+  releaseTerminalFocus()
   surfacedProcs.add(procId)
   seedAgentTerminalCommand(procId, title)
   const id = findByProc(procId)?.id
@@ -435,11 +443,13 @@ export function openAgentTerminal(procId: string, title: string): void {
  *  second, unrelated user shell just because the pane became visible. */
 export function ensureTerminal(): void {
   if ($terminals.get().length === 0) {
-    createTerminal()
+    addTerminal()
   }
 }
 
 export function selectTerminal(id: string): void {
+  releaseTerminalFocus()
+
   if ($terminals.get().some(term => term.id === id)) {
     $activeTerminalId.set(id)
   }
@@ -513,6 +523,7 @@ $frontChatCwd.listen(followSessionCwd)
 
 /** Move the active tab by `direction` (+1 next / -1 prev), wrapping around. */
 export function cycleTerminal(direction: 1 | -1): void {
+  releaseTerminalFocus()
   const list = $terminals.get()
 
   if (list.length < 2) {

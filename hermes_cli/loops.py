@@ -11,6 +11,8 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import mimetypes
+import os
 import re
 import time
 import uuid
@@ -43,6 +45,12 @@ _LOOP_COMPLETE_RE = re.compile(
 _INTERVAL_TOKEN_RE = re.compile(
     r"^(?=\d)(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$", re.IGNORECASE
 )
+
+
+# References a client puts on their own lines ahead of the typed text (``@file:<path>``): they would
+# otherwise hide the interval and the control words. Only a line that is nothing but one reference counts:
+# ``@file:TODO.md finish the next item`` is a prompt.
+_LEADING_REFS_RE = re.compile(r"""(?:@(?:file|folder|git|url):(?:`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|[^\s`"']\S*)[ \t]*\n)+\n*""", re.IGNORECASE)
 
 
 WAKEUP_PROMPT_TEMPLATE = (
@@ -137,6 +145,53 @@ def parse_loop_args(text: str) -> dict[str, Any]:
     if not raw:
         return {**result, "error": "missing prompt (usage: /loop [interval] <prompt>)"}
     return {**result, "interval_seconds": interval, "prompt": raw, "times": times, "until": until}
+
+
+def _split_refs(args: str) -> tuple[list[str], str]:
+    """``(leading references, the typed arguments)``."""
+    args = (args or "").strip()
+    refs = _LEADING_REFS_RE.match(args)
+    return (refs.group().split("\n"), args[refs.end():].strip()) if refs else ([], args)
+
+
+def loop_takes_files(args: str) -> bool:
+    """Whether ``/loop <args>`` starts a loop whose runs an agent reads: not a control word or bad input, and
+    not a loop over a command that sends the agent nothing (``/loop 10m /recap``; a skill does)."""
+    _refs, arg = _split_refs(args)
+    if arg.lower() in _CONTROL_COMMANDS:
+        return False
+    parsed = parse_loop_args(arg)
+    if parsed["error"]:
+        return False
+    if not parsed["prompt"].startswith("/"):
+        return True
+    from agent.skill_commands import resolve_skill_command_key
+
+    words = parsed["prompt"][1:].split(None, 1)
+    return bool(words) and resolve_skill_command_key(words[0], interactive=True) is not None
+
+
+def _file_notes(files: list[dict[str, str]]) -> str:
+    """The notes that point a run's agent at the loop's files. Notes, not inline media: up to 100 runs in one
+    conversation would each add the same image to it."""
+    # Never ``gateway.run``: importing it moves the classic CLI's working directory (its config bridge).
+    from gateway.run_inbound import GatewayInboundMixin
+    from gateway.run_inbound_media import _build_document_context_note
+    from gateway.session_busy_controls import steer_media_text
+
+    media, notes = [], []
+    for path, mime in ((f["path"], f["mime"]) for f in files):
+        name, visible = GatewayInboundMixin._inbound_attachment_display_name(path)
+        if not os.path.isfile(path):
+            notes.append(f"[The file {name} the user attached to this loop is no longer available.]")
+        elif mime.startswith(("image/", "audio/", "video/")):
+            media.append((path, mime))
+        else:
+            kind = mime or mimetypes.guess_type(path)[0] or "application/octet-stream"
+            notes.append(_build_document_context_note(name, visible, kind, content_inlined=False))
+    if media:
+        notes.insert(0, steer_media_text("", [p for p, _m in media], [m for _p, m in media]))
+    return "\n\n".join(notes)
 
 
 def format_interval(seconds: float) -> str:
@@ -430,7 +485,7 @@ class LoopManager:
         elif s.max_ticks:
             caps = [f"{s.ticks_fired}/{s.max_ticks} budget"]
         else:
-            caps = ["no limit", fired] if s.ticks_fired else ["no limit"]
+            caps = ["no limit", fired]
         if s.until:
             caps.append(f"until: {s.until}")
         meta = f"{s.cadence_label()}, {', '.join(caps)}"
@@ -454,9 +509,11 @@ class LoopManager:
         route: Optional[dict[str, str]] = None,
         forever: bool = False,
         later: bool = False,
+        files: Optional[list[dict[str, str]]] = None,
     ) -> LoopState:
         """Start a new loop (replaces any existing one for the session). ``forever`` drops the
-        ``loops.max_ticks`` cap; ``later`` holds the first run one interval (or self-paced delay)."""
+        ``loops.max_ticks`` cap; ``later`` holds the first run one interval (or self-paced delay);
+        ``files`` (``keep_files``' result) are named in every run."""
         prompt = (prompt or "").strip()
         if not prompt:
             raise ValueError("loop prompt is empty")
@@ -476,11 +533,18 @@ class LoopManager:
             next_due_at=now,
             route=dict(route or {}),
             quiet=bool(forever and later),  # the /heartbeat form keeps heartbeat's quiet delivery
+            files=list(files or ()),
         )
         if later:
             state.next_due_at = now + state.current_delay
         self._state = state
         return self._save()
+
+    def keep_files(self, files: list[tuple[str, str]]) -> list[dict[str, str]]:
+        """``[(path, mime)]`` -> copies the loop can still open after the originals are cleaned up."""
+        from gateway.session_ingress_media import retain_files
+
+        return retain_files(files)
 
     def pause(self, reason: str = "user-paused") -> Optional[LoopState]:
         s = self._state
@@ -538,10 +602,12 @@ class LoopManager:
             return None
 
         if s.prompt.lstrip().startswith("/"):
-            return s.prompt.strip()
-        cadence = f", {s.cadence_label()}" if s.mode == "interval" else ", self-paced"
-        template = WAKEUP_PROMPT_WITH_UNTIL_TEMPLATE if s.until else WAKEUP_PROMPT_TEMPLATE
-        return template.format(tick=s.ticks_fired, cadence=cadence, prompt=s.prompt, until=s.until)
+            text = s.prompt.strip()
+        else:
+            cadence = f", {s.cadence_label()}" if s.mode == "interval" else ", self-paced"
+            template = WAKEUP_PROMPT_WITH_UNTIL_TEMPLATE if s.until else WAKEUP_PROMPT_TEMPLATE
+            text = template.format(tick=s.ticks_fired, cadence=cadence, prompt=s.prompt, until=s.until)
+        return f"{text}\n\n{_file_notes(s.files)}" if s.files else text
 
     def abandon_tick(self, *, keep_due: bool = False) -> None:
         """Roll back a fired tick whose injection failed (nothing ran); a loop changed since is left alone.
@@ -744,15 +810,17 @@ def dispatch_loop_command(
     *,
     route: Optional[dict[str, str]] = None,
     heartbeat: Any = None,
+    files: Optional[list[tuple[str, str]]] = None,
 ) -> dict[str, Any]:
     """Surface-agnostic handler for ``/loop <args>`` → ``{"output": str, "created": bool}``.
 
     ``output`` is printed/sent verbatim by each surface. ``route`` is stored on new loops so the
     gateway's idle watcher can inject wakeups into the right chat; CLI/TUI pass None. ``heartbeat`` is the
     session's ``HeartbeatManager``: a control word that acted on it adds ``"heartbeat": <word>`` so the
-    surface can (re)start or drop its heartbeat driver.
+    surface can (re)start or drop its heartbeat driver. ``files`` (``[(path, mime)]``) and references ahead of
+    the arguments go to every run; ``files_used`` says a new loop took what the command carried.
     """
-    arg = (args or "").strip()
+    refs, arg = _split_refs(args)
     control = _CONTROL_COMMANDS.get(arg.lower())
     if control is not None:
         return _heartbeat_control(mgr, heartbeat, arg.lower()) or {"output": control(mgr), "created": False}
@@ -764,6 +832,14 @@ def dispatch_loop_command(
         return {"output": f"/loop: {parsed['error']}", "created": False}
 
     replacing = mgr.has_loop()
+    takes_files = bool(files or refs) and loop_takes_files(arg)
+    if refs and takes_files:
+        parsed["prompt"] = " ".join([parsed["prompt"], *filter(None, refs)])
+    try:
+        kept = mgr.keep_files(files) if files and takes_files else []
+    except (OSError, ValueError) as exc:
+        return {"output": f"/loop: the attached files could not be read ({getattr(exc, 'detail', None) or exc}). "
+                          "No loop was set.", "created": False}
     try:
         state = mgr.set(
             parsed["prompt"],
@@ -773,13 +849,19 @@ def dispatch_loop_command(
             route=route,
             forever=parsed["forever"],
             later=parsed["later"],
+            **({"files": kept} if kept else {}),
         )
     except ValueError as exc:
         return {"output": f"/loop: {exc}", "created": False}
+    if state is None:  # the classic CLI's gateway did not answer, or refused the files
+        return {"output": "/loop: the gateway did not save the loop.", "created": False}
 
     lines = [f"↻ Loop set ({state.cadence_label()}): {state.prompt}"]
     if replacing:
         lines.append("(replaced the previous loop for this session)")
+    if kept:
+        lines.append(f"Every run gets the {len(kept)} attached files." if len(kept) > 1
+                     else "Every run gets the attached file.")
     if parsed["interval_seconds"] is not None and parsed["interval_seconds"] < state.interval_seconds:
         lines.append(
             f"(interval raised to the {format_interval(state.interval_seconds)} minimum — "
@@ -801,7 +883,7 @@ def dispatch_loop_command(
     first = ("fires now, then on the cadence above" if state.next_due_at <= state.created_at
              else f"in {format_interval(state.next_due_at - state.created_at)}")
     lines.append(f"First wakeup {first}. Controls: /loop status · pause · resume · stop.")
-    return {"output": "\n".join(lines), "created": True}
+    return {"output": "\n".join(lines), "created": True, "files_used": takes_files}
 
 
 __all__ = [
@@ -819,6 +901,7 @@ __all__ = [
     "heartbeat_control_output",
     "list_active_loops",
     "load_loop",
+    "loop_takes_files",
     "migrate_loop_to_session",
     "parse_interval_token",
     "parse_loop_args",

@@ -268,10 +268,12 @@ def test_tui_run_prompt_submit_omits_start_fields_for_synthesized_turns_only(mon
     monkeypatch.setattr(server, "_emit", lambda event, _sid, payload=None: emitted.append((event, payload)))
     monkeypatch.setattr(server, "_routing_provenance_db", lambda _s: nullcontext(None))
     monkeypatch.setattr(server, "_start_session_work", lambda *_a, **_kw: object())
-    synth_session = {"session_key": "s1", "_turn_claim": server.InterruptScope()}
+    synth_session = {"session_key": "s1", "_turn_claim": server.TurnClaim()}
     server._run_prompt_submit("r-goal", "s1", synth_session, "[Continuing toward your standing goal]")
     server._run_prompt_submit("r-drain", "s1", synth_session, "queued human prompt", user_prompt=True)
-    mixed_session = {"session_key": "s1", "_turn_claim": server.InterruptScope(), "_start_user_text": "hello"}
+    mixed_claim = server.TurnClaim()
+    mixed_claim.start_text = "hello"  # the drain's human text, owned by the batch's claim
+    mixed_session = {"session_key": "s1", "_turn_claim": mixed_claim}
     server._run_prompt_submit(
         "r-mixed",
         "s1",
@@ -288,7 +290,6 @@ def test_tui_run_prompt_submit_omits_start_fields_for_synthesized_turns_only(mon
         {"user_text": "hello"},
         {"user_text": "direct human prompt"},
     ]
-    assert "_start_user_text" not in mixed_session
 
 
 def test_queued_hidden_prompt_forwards_display_kind_and_omits_user_text(monkeypatch):

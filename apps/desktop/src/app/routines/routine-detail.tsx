@@ -1,3 +1,4 @@
+import { useStore } from '@nanostores/react'
 import { useState } from 'react'
 
 import { Button } from '@/components/ui/button'
@@ -11,6 +12,8 @@ import { PageBreadcrumb } from '../redesign/page-breadcrumb'
 import { PageHeader } from '../redesign/page-header'
 import { PageCard } from '../redesign/page-section'
 
+import { openRoutineChat } from './routine-chat'
+import { $otherMachines } from './routine-machines'
 import {
   deliveryTargets,
   nextRunIsExternal,
@@ -19,7 +22,7 @@ import {
   routineStatus,
   routineTitle
 } from './routine-model'
-import { RoutineBanner, StatusChip, useAgentLabel } from './routine-parts'
+import { RoutineBanner, StatusChip, useAgentLabel, useOwnerLabel } from './routine-parts'
 import { RoutineRuns } from './routine-runs'
 import { capitalized, describeSchedule, formatMoment } from './routine-schedule'
 import type { RoutineSource } from './routine-source'
@@ -43,7 +46,7 @@ export function useDeliveryLabel(): (job: CronJob) => string {
     return targets
       .map(target => {
         if (target === 'bot-chat' || target.startsWith('bot-chat:')) {
-          return copy.agentChat(agentLabel(target.slice('bot-chat:'.length) || job.profile || ''))
+          return copy.agentChat(agentLabel(target.slice('bot-chat:'.length) || job.profile || '', job.connection_id))
         }
 
         return t.cron.deliveryLabels[target] ?? target
@@ -95,8 +98,10 @@ export function RoutineDetail({ actions, job, onBack, onOpenSession, source }: R
   )
 }
 
-/** Run now (Run routine while paused; Stop while a run is live), Pause or Resume, and Edit, each with
- *  its tooltip on hover and on keyboard focus (rev 1406:23973). */
+/** Run now (Run routine while paused; Stop while a run is live), Pause or Resume, Ask agent to edit and
+ *  Edit, each with its tooltip on hover and on keyboard focus (rev 1406:23973). Ask agent to edit opens
+ *  a chat with the routine's own agent on its machine, holding an unsent request that names this job's
+ *  id, so a same-named routine of another agent is never the one changed. */
 function RoutineHeaderActions({ actions, job }: { actions: RoutineActions; job: CronJob }) {
   const { t } = useI18n()
   const c = t.cron
@@ -134,6 +139,15 @@ function RoutineHeaderActions({ actions, job }: { actions: RoutineActions; job: 
           </Button>
         </Tip>
       )}
+      <Tip label={copy.actions.askToEditHint}>
+        <Button
+          onClick={() => openRoutineChat(job, copy.editInChatPrompt(routineTitle(job), job.id))}
+          variant="secondary"
+        >
+          <Codicon name="comment-discussion" />
+          {copy.actions.askToEdit}
+        </Button>
+      </Tip>
       <Tip label={c.edit}>
         <Button
           aria-label={c.edit}
@@ -157,6 +171,8 @@ function RoutineSummary({ job }: { job: CronJob }) {
   const { locale, t } = useI18n()
   const copy = useRoutinesCopy()
   const deliveryLabel = useDeliveryLabel()
+  const ownerLabel = useOwnerLabel()
+  const severalMachines = useStore($otherMachines).length > 0
   const [expanded, setExpanded] = useState(false)
   const words = { copy, dayName: (day: string) => t.cron.days[day] ?? day, locale }
   const instruction = jobIsScriptOnly(job) && !job.prompt ? copy.scriptRoutine : (job.prompt ?? '')
@@ -169,6 +185,7 @@ function RoutineSummary({ job }: { job: CronJob }) {
       : copy.notScheduled
 
   const facts: [string, string, string?][] = [
+    ...(severalMachines ? [[copy.agent, ownerLabel(job)] as [string, string]] : []),
     [copy.frequency, describeSchedule(job.schedule, words, job.next_run_at)],
     [copy.lastRan, job.last_run_at ? capitalized(formatMoment(job.last_run_at, locale), locale) : copy.notRunYet],
     [copy.nextRunLabel, next, nextRunIsExternal(job) ? copy.externalSchedulerHint : undefined],
@@ -179,7 +196,7 @@ function RoutineSummary({ job }: { job: CronJob }) {
     <PageCard aria-label={routineTitle(job)} as="section" className="routines-summary">
       <div className="routines-summary-instruction">
         <h2>{copy.instruction}</h2>
-        <p data-folded={long && !expanded ? '' : undefined}>{instruction}</p>
+        <p data-folded={long && !expanded ? '' : undefined} data-selectable-text="true">{instruction}</p>
         {long && (
           <Button aria-expanded={expanded} onClick={() => setExpanded(!expanded)} size="inline" variant="textStrong">
             {expanded ? t.common.collapse : t.common.expand}

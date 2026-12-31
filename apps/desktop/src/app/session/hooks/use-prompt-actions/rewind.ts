@@ -15,6 +15,7 @@ import { JsonRpcGatewayError, randomUuid } from '@hermes/shared'
 import { agentOnlyNoteFor } from '@/app/chat/composer/contrib'
 import type { ClientSessionState, ImageAttachResponse } from '@/app/types'
 import { unquoteReferenceValue } from '@/components/assistant-ui/reference-kinds'
+import { turnWorkFold, turnWorkRow } from '@/components/assistant-ui/thread/turn-work-fold'
 import { PROMPT_SUBMIT_REQUEST_TIMEOUT_MS } from '@/hermes'
 import {
   branchGroupForUser,
@@ -949,6 +950,30 @@ async function confirmIfDeepCut<P extends { truncateOrdinal: number | undefined 
   return (await confirmDeep()) ? { ...plan, confirmDeepTruncate: true } : null
 }
 
+/** A prompt sent again, dated from the resend: without a measured length, "Worked for" counts from its timestamp. */
+const resentAt = (prompt: ChatMessage, startedAtMs: number): ChatMessage => ({
+  ...prompt,
+  timestamp: startedAtMs / 1000
+})
+
+/** The replaced replies of `prompt`, the last one keeping the length its row shows: without a measured one, the row
+ *  counts from the prompt, which the rerun is about to date anew. */
+function withShownLength(replies: ChatMessage[], prompt: ChatMessage): ChatMessage[] {
+  const hiddenTurn = replies.findIndex(reply => reply.afterHiddenPrompt)
+  const own = replies.slice(0, hiddenTurn < 0 ? undefined : hiddenTurn)
+  const at = own.findLastIndex(reply => reply.role === 'assistant' && !reply.hidden)
+
+  const rows = own
+    .filter(reply => reply.role === 'assistant' && !reply.hidden)
+    .map(({ completedAt, durationS, id, parts, timestamp }) =>
+      turnWorkRow(id, parts, { durationS, timelineCompletedAt: completedAt, timelineTimestamp: timestamp })
+    )
+
+  const durationS = turnWorkFold(rows, prompt.timestamp)?.durationS
+
+  return at < 0 || durationS === undefined ? replies : replies.with(at, { ...replies[at], durationS })
+}
+
 /** Optimistic reload state: keep the user turn, hide the branch's assistants. Later turns, a delivered
  *  result's included, leave with the backend cut. */
 export function applyReloadOptimistic(state: ClientSessionState, plan: ReloadPlan): ClientSessionState {
@@ -971,11 +996,19 @@ export function applyReloadOptimistic(state: ClientSessionState, plan: ReloadPla
     if (target && target.rowId === undefined && target.submissionId) {
       messages[plan.userIndex] = { ...target, submissionId: undefined }
     }
-    for (let i = plan.userIndex + 1; i < end; i++) {
-      const m = state.messages[i]
+    const replies = state.messages.slice(plan.userIndex + 1, end)
+
+    for (const m of target ? withShownLength(replies, target) : replies) {
       messages.push(m.role === 'assistant' ? { ...m, branchGroupId: plan.branchGroupId, hidden: true } : m)
     }
   }
+
+  const turnStartedAt = Date.now()
+
+  if (messages[plan.userIndex]) {
+    messages[plan.userIndex] = resentAt(messages[plan.userIndex], turnStartedAt)
+  }
+
   return {
     ...state,
     awaitingResponse: true,
@@ -989,7 +1022,7 @@ export function applyReloadOptimistic(state: ClientSessionState, plan: ReloadPla
     // with no clock is settled by the first running=false heartbeat, so a
     // regenerate racing a heartbeat would lose its spinner mid-flight.
     turnLive: false,
-    turnStartedAt: Date.now()
+    turnStartedAt
   }
 }
 
@@ -1229,26 +1262,32 @@ export function retryKeepsDeepConfirm(
 }
 
 /** Optimistic rewind-to state for restore/edit: drop everything after the
- *  source turn (edit swaps in the edited message; restore keeps the original). */
+ *  source turn and resend the edited or restored prompt. */
 export function applyRewindOptimistic(
   state: ClientSessionState,
   sourceIndex: number,
   editedMessage?: ChatMessage
 ): ClientSessionState {
+  const turnStartedAt = Date.now()
+  const messages = state.messages.slice(0, sourceIndex)
+  const prompt = editedMessage ?? state.messages[sourceIndex]
+
+  if (prompt) {
+    messages.push(resentAt(prompt, turnStartedAt))
+  }
+
   return {
     ...state,
     awaitingResponse: true,
     busy: true,
     interrupted: false,
-    messages: editedMessage
-      ? [...state.messages.slice(0, sourceIndex), editedMessage]
-      : state.messages.slice(0, sourceIndex + 1),
+    messages,
     pendingBranchGroup: null,
     sawAssistantPayload: false,
     // Same as applyReloadOptimistic: seed the clock so the no-payload settle
     // gate holds through the submit round trip but never latches (#86795).
     turnLive: false,
-    turnStartedAt: Date.now()
+    turnStartedAt
   }
 }
 

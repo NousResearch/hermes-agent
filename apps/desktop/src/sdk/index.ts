@@ -529,11 +529,12 @@ export const host = {
      *  should follow the user between tiles (context, tokens, cost). */
     focusedSessionId: readonlyAtom<null | string>($focusedRuntimeId),
     /** Connection-qualified owner of the focused chat. Prefer this for any
-     *  readout or mutation where separate sources can share a profile name. */
+     *  readout or mutation where separate sources can share a profile name.
+     *  Null when no single machine is known for it: `ctx.rest` then goes to
+     *  `profile` on `connectionId`. */
     focusedSessionOwner: readonlyAtom<PluginFocusedSessionOwner | null>($focusedAgentOwner),
-    /** Owner profile of the focused chat (session-row stamp, falling back to
-     *  the gateway profile for drafts/uncached ids). Compatibility projection
-     *  of `focusedSessionOwner`; use the complete owner for source routing. */
+    /** Same value as `profile`, kept for older plugins; use
+     *  `focusedSessionOwner` for source routing. */
     focusedSessionProfile: readonlyAtom<string>($focusedAgentProfile),
     /** Stored (durable) id of the focused session — for navigation and
      *  session-list matching, where runtime ids don't survive reloads. */
@@ -553,7 +554,7 @@ export const host = {
     /** True while the Portal Overview side-panel tab is open and visible. */
     overviewOpen: readonlyAtom<boolean>($overviewPaneVisible),
     /** The agent the plugin is being used for: the focused chat's owner, a draft's agent, else the
-     *  window's own agent. Same derivation as `focusedSessionOwner`; follows focus live. */
+     *  window's own agent. Always the agent `ctx.rest` / `ctx.socket` reach; follows focus live. */
     profile: readonlyAtom<string>($focusedAgentProfile),
     /** The agent the window's gateway socket is homed on. One backend serves every agent, so this
      *  does not follow the chat on screen — read it only to fence work to that socket (with

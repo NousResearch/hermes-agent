@@ -266,15 +266,18 @@ def _channel_override(runner, source):
     ) if cfg else None
 
 
-def _resolve_channel_runtime(runner, source, model, runtime_kwargs, keep_model=False) -> tuple[str, dict]:
-    from gateway.run import _resolve_runtime_agent_kwargs_for_provider
+def _resolve_channel_runtime(runner, source, model, runtime_kwargs, keep_model=False, resolve=None) -> tuple[str, dict]:
+    """The channel override laid over the default route. ``resolve`` looks up the override's provider: a turn
+    resolves its credentials, a bare /model reads its route from config (``configured_route``)."""
+    if resolve is None:
+        from gateway.run import _resolve_runtime_agent_kwargs_for_provider as resolve
 
     ch = _channel_override(runner, source)
     if ch:
         if ch.model and not (keep_model and not ch.provider):  # a fallback entry's model outranks a provider-less one
             model = ch.model
         if ch.provider:
-            runtime_kwargs = _resolve_runtime_agent_kwargs_for_provider(ch.provider, target_model=model or None)
+            runtime_kwargs = resolve(ch.provider, target_model=model or None)
             ch_runtime_model = runtime_kwargs.pop("model", None)
             # Adopt the provider's bundled model only when the override named none.
             if ch_runtime_model and not ch.model:

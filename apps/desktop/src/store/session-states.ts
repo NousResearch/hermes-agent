@@ -116,7 +116,7 @@ import {
   setTurnStartedAt
 } from './session'
 import { $sessionsWaitingOnCard, sessionNeedsInput } from './session-card-wait'
-import { $focusedStoredSessionId, frontMainIfSelected, portalMainCopyIsOpen, TILE_PANE_PREFIX } from './session-focus'
+import { $focusedStoredSessionId, frontMainIfSelected, noteChatContinuation, portalMainCopyIsOpen, TILE_PANE_PREFIX } from './session-focus'
 import { turnHasReply, withNoReplyNotice } from './session-no-reply'
 import { noteUserSessionOpen } from './session-open-intent'
 import { assertSessionOwnerResolved } from './session-owner-resolution'
@@ -1376,6 +1376,7 @@ export function rekeySessionTile(
 
   const visibleTiles = $sessionTiles.get()
   const visibleTile = visibleTiles.find(t => t.storedSessionId === previousStoredSessionId)
+  noteChatContinuation(previousStoredSessionId, nextStoredSessionId, runtimeSessionId, visibleTiles)
 
   const owner =
     (runtimeSessionId ? knownOwnerForSession(runtimeSessionId) : undefined) ??
@@ -1404,10 +1405,6 @@ export function rekeySessionTile(
   const candidateBuckets = Object.entries(tilesByProfile).filter(([, tiles]) =>
     tiles.some(t => t.storedSessionId === previousStoredSessionId)
   )
-
-  if (candidateBuckets.length === 0) {
-    return
-  }
 
   const resolvedProfile = ownerProfileKey(owner)
 

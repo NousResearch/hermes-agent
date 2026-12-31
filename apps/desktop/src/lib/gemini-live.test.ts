@@ -7,6 +7,7 @@ import { $bargeInEnabled } from '@/store/voice-prefs'
 import { GeminiLiveSession } from './gemini-live'
 import { GeminiCaptionFilter } from './gemini-live-captions'
 import { float32ToPcm16, resampleLinear } from './live-pcm'
+import { fakeGainParam } from './pcm-player.fixture'
 import type { VoiceLiveHandlers } from './voice-live'
 
 class FakeWebSocket {
@@ -689,7 +690,7 @@ function audioRig() {
       return processor
     }
     createGain() {
-      const gain = { value: 1 }
+      const gain = fakeGainParam()
 
       if (this.sampleRate === 24_000) {
         voiceGains.push(gain)
@@ -712,7 +713,8 @@ function audioRig() {
   }
 
   /** The voice is audible (its output gain is up). */
-  const voiceAudible = () => voiceGains.length > 0 && voiceGains.every(gain => gain.value > 0)
+  // Its output gain is the first one made.
+  const voiceAudible = () => voiceGains.length > 0 && voiceGains[0].value > 0
 
   /** One ~100 ms mic frame (16 kHz) with these levels on each capture; the clock moves on. */
   const hear = (cancelled: number, uncancelled: number) => {

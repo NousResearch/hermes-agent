@@ -181,6 +181,18 @@ def authorize_local_source(runner, source):
 _PLATFORM_LABELS = {'api_server': 'api'}
 
 
+class OwnedElsewhereRefusal(AuthorityRefusal):
+    """A write on a session another surface owns. ``platform`` is the messaging app's bare token, so a
+    client can say it in its user's language; never the chat's name or id. None for a non-chat session."""
+
+    def __init__(self, source, shown):
+        from gateway.config import PLATFORMS_WITHOUT_MESSAGING_INGRESS
+        super().__init__('unsupported_command', field='session_source',
+                         detail=_nonlocal_owner_detail(source, shown))
+        platform = getattr(getattr(source, 'platform', None), 'value', None)
+        self.platform = None if platform in PLATFORMS_WITHOUT_MESSAGING_INGRESS else platform
+
+
 def _nonlocal_owner_detail(source, shown):
     """Where a refused write actually runs: a messaging chat, or a non-chat session."""
     from gateway.config import PLATFORMS_WITHOUT_MESSAGING_INGRESS
@@ -215,9 +227,7 @@ def refuse_unless_local_command(runner, source, *, command='', label=None):
         shown = command if command.split()[0].startswith('/') else f'/{command}'
     else:
         shown = 'This command'
-    raise AuthorityRefusal(
-        'unsupported_command', field='session_source',
-        detail=_nonlocal_owner_detail(source, shown))
+    raise OwnedElsewhereRefusal(source, shown)
 
 
 def _bypass_policy(params, *, private_secrets, client_local=False):

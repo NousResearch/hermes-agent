@@ -4085,6 +4085,8 @@ export const en: Translations = {
       continuationQueued: 'Goal resumed — continuation queued until the current turn finishes',
       continuationBusy: 'Goal resumed — session busy, stop the current reply first (Stop button or Esc) to continue',
       controlUnavailable: msg => `Session controls unavailable: ${msg}`,
+      mustUsePlatform: platform => `This is a ${platform} chat. Do this in ${platform}.`,
+      cannotControl: "This chat can't be controlled from here.",
       dismissError: 'Dismiss error',
       add: 'Add'
     },

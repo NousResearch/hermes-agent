@@ -13,9 +13,11 @@ import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '@/app/chat/composer/
 import type { DesktopConnectionsRegistry } from '@/global'
 import { en } from '@/i18n/en'
 import type { ErrorCardCopy } from '@/i18n/types'
+import { parseErrorSurface } from '@/lib/error-surface'
 import { $touchPointer } from '@/lib/touch-interaction'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $displayTimestamps } from '@/store/display-timestamps'
+import { $desktopOnboarding } from '@/store/onboarding'
 import { $activeSessionId } from '@/store/session'
 import { type SessionTileDelegate, setSessionTileDelegate } from '@/store/session-states'
 import { $settingsScopeOverride, $settingsScopeProfile } from '@/store/settings-scope'
@@ -362,6 +364,28 @@ describe('AssistantMessage branch button visibility (bug #2 fix)', () => {
     expect(enabled.hasAttribute('disabled')).toBe(false)
     fireEvent.click(enabled)
     await waitFor(() => expect(onReload).toHaveBeenCalledTimes(1))
+  })
+
+  it.each([false, true])('announces deferred compression as a status (toolsMayHaveRun=%s)', async toolsMayHaveRun => {
+    const failed = failedMessage({
+      code: 'compression_deferred',
+      layer: 'gateway',
+      message: 'Context compression is already running for this session.',
+      retryable: !toolsMayHaveRun,
+      toolsMayHaveRun
+    })
+
+    render(<Harness assistant={failed} />)
+
+    const deferred = codes.compression_deferred
+    const title = await screen.findByText(copy(deferred.title))
+    const body = toolsMayHaveRun ? deferred.bodyNoRetry : deferred.body
+
+    expect(title.closest('[role="status"]')).toBeTruthy()
+    expect(body && screen.getByText(copy(body))).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByRole('button', { name: en.assistant.thread.errorDetails })).toBeNull()
+    expect(Boolean(screen.queryByRole('button', { name: en.assistant.thread.errorRetry }))).toBe(!toolsMayHaveRun)
   })
 
   it('offers no Retry on the error card of a turn a delivered result started', async () => {
@@ -956,7 +980,43 @@ describe('switch provider on a live session (#95066)', () => {
   })
 })
 
+describe('a message sent before any provider was set up', () => {
+  it("opens provider setup for this chat's agent instead of blaming an API key", async () => {
+    $desktopOnboarding.set({ ...$desktopOnboarding.get(), firstRunSkipped: true, manual: false })
+    render(
+      <MemoryRouter>
+        <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, connectionId: 'gw-b', profile: 'bot-b' }}>
+          <Harness
+            assistant={failedMessage({
+              ...parseErrorSurface({ code: 'auth_permanent', layer: 'auth', provider_missing: true, retryable: false })
+            })}
+          />
+        </ComposerScopeProvider>
+      </MemoryRouter>
+    )
+
+    ;(await screen.findByRole('button', { name: en.assistant.thread.errorProviderMissing.action })).click()
+
+    expect(screen.queryByRole('button', { name: 'Update API key' })).toBeNull()
+    expect($desktopOnboarding.get()).toMatchObject({
+      manual: true,
+      targetScope: { connectionId: 'gw-b', profile: 'bot-b' }
+    })
+  })
+})
+
 describe('expired OAuth grant recovery', () => {
+  it('signs in for the default agent when the chat is its own and the machine is unknown', async () => {
+    render(
+      <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, connectionId: undefined, profile: 'default' }}>
+        <Harness assistant={oauthExpiredMessage()} />
+      </ComposerScopeProvider>
+    )
+    ;(await screen.findByRole('button', { name: 'Sign in to Nous Portal again' })).click()
+
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', 'default')
+  })
+
   it('explains the expiry and re-runs that provider sign-in in one click', async () => {
     render(<Harness assistant={oauthExpiredMessage()} />)
 

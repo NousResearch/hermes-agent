@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 
 import {
-  applyRegistrySessionTotals,
   buildSidebarSessionSliceParams,
   composeUnifiedSessionResponse,
   fetchAllProfilesAggregatePerProfile,
@@ -17,14 +16,12 @@ import {
   isAllProfilesSessionListRequest,
   isRemoteSessionRequestPath,
   mergeProfileSessionWindow,
-  mergeRegistrySessionRows,
   pathWithRemoteOwnerScope,
   primaryAggregateConnectionId,
   remoteOwnerRoutePath,
   remoteProfileQueryScope,
   settleRemoteProfileSessions,
   shouldIncludeLocalRegistrySessionSource,
-  spliceRegistrySessionRows,
   tagPrimaryAggregateRows,
   tagPrimarySessionRows,
   tagRegistrySessionResponse,
@@ -32,6 +29,11 @@ import {
   uncoveredRegistryConnections,
   withUncoveredConnections
 } from './profile-session-routing'
+import {
+  applyRegistrySessionTotals,
+  mergeRegistrySessionRows,
+  spliceRegistrySessionRows
+} from './registry-session-merge'
 import { assembleSidebarSessionSlices } from './session-slice-assembly'
 
 test('remote session routing includes the mutation snapshot and session reads, no other child route', () => {
@@ -39,6 +41,7 @@ test('remote session routing includes the mutation snapshot and session reads, n
   assert.equal(isRemoteSessionRequestPath('/api/sessions/stored-session/messages'), true)
   assert.equal(isRemoteSessionRequestPath('/api/sessions/stored-session/mutation-snapshot'), true)
   assert.equal(isRemoteSessionRequestPath('/api/sessions/stored-session/timeline'), true)
+  assert.equal(isRemoteSessionRequestPath('/api/sessions/stored-session/library-items'), true)
   assert.equal(isRemoteSessionRequestPath('/api/sessions/stored-session/messages/around'), true)
   assert.equal(isRemoteSessionRequestPath('/api/sessions/stored-session/messages/42'), true)
   assert.equal(isRemoteSessionRequestPath('/api/sessions/stored-session/export'), false)

@@ -328,9 +328,67 @@ def _iter_proc_fd_targets():
         except OSError:
             continue  # process gone or not ours
         for fd in fds:
-            with contextlib.suppress(OSError):
-                fd_path = f"{fd_dir}/{fd}"
-                yield int(pid_str), os.readlink(fd_path), fd_path
+            fd_path = f"{fd_dir}/{fd}"
+            try:
+                target = os.readlink(fd_path)
+            except OSError:
+                continue  # closed since the listing
+            yield int(pid_str), target, fd_path
+
+
+class _ProcFdScan:
+    """One ``/proc`` walk shared by the callers waiting for it: a multi-profile boot opens every store at once.
+
+    A caller takes only the result of a walk that STARTED after it arrived, so a sidecar deleted before the call
+    is always seen; nothing is kept for a later caller. One walk runs at a time. A walk that raised is not
+    published: its own caller gets the error and the others walk again."""
+
+    def __init__(self) -> None:
+        self._fork_reset_registered = False
+        self._reset()
+
+    def _reset(self) -> None:
+        # Also run in a forked child: the walking thread does not exist there and the lock may be held.
+        self._cond = threading.Condition()
+        self._walking = False
+        self._started = self._published = 0
+        self._deleted: list[tuple[int, str, str]] = []
+
+    def deleted_targets(self) -> list[tuple[int, str, str]]:
+        """``(pid, target, fd path)`` of every readable descriptor whose target reads `` (deleted)``."""
+        with self._cond:
+            if not self._fork_reset_registered and hasattr(os, "register_at_fork"):
+                self._fork_reset_registered = True
+                os.register_at_fork(after_in_child=self._reset)
+            wanted = self._started + 1  # the walk in flight may have passed our holder already
+            while self._published < wanted and self._walking:
+                self._cond.wait()
+            if self._published >= wanted:
+                return self._deleted
+            self._walking = True
+            self._started = walk = self._started + 1
+        found: list[tuple[int, str, str]] | None = None
+        try:
+            found = [entry for entry in _iter_proc_fd_targets() if " (deleted)" in entry[1]]
+        finally:
+            with self._cond:
+                self._walking = False
+                if found is not None:
+                    self._deleted, self._published = found, walk
+                self._cond.notify_all()
+        return found
+
+
+_PROC_FD_SCAN = _ProcFdScan()
+
+
+def _names_other_file_now(fd_path: str, target: str) -> bool:
+    """Whether the descriptor number was closed and reused since the walk read *target* (a gone descriptor is
+    :func:`_fd_is_truly_unlinked`'s case)."""
+    try:
+        return os.readlink(fd_path) != target
+    except OSError:
+        return False
 
 
 def _iter_darwin_sidecar_holders(db_path) -> list[tuple[int, str]]:
@@ -367,9 +425,9 @@ def iter_deleted_sqlite_sidecar_holders(db_path) -> list[tuple[int, str]]:
             holders = _iter_darwin_sidecar_holders(db_path)
         elif sys.platform.startswith("linux"):
             watched = _watched_sqlite_sidecar_paths(db_path)
-            for pid, target, fd_path in _iter_proc_fd_targets():
+            for pid, target, fd_path in _PROC_FD_SCAN.deleted_targets():
                 canonical = canonical_sqlite_path(target)
-                if (" (deleted)" in target and canonical in watched
+                if (canonical in watched and not _names_other_file_now(fd_path, target)
                         and _fd_is_truly_unlinked(fd_path, watched[canonical])):
                     holders.append((pid, target))
     except Exception as exc:

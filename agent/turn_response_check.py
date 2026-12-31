@@ -13,15 +13,23 @@ import logging
 import time
 from typing import Any, Dict, Optional
 
+from agent.codex_persistent_turn import (
+    PERSISTENT_REJECTED, refused_persistent_response, refused_persistent_result, refused_response_status,
+    request_accepted,
+)
 from agent.credential_auth_recovery import end_auth_episodes
 from agent.error_classifier import FailoverReason
+from agent.post_fallback_transition import FallbackResume, activate_fallback_transition
 from agent.prompt_cache_lifecycle import start_prompt_cache_warming
 from agent.provider_outage_budget import note_model_response
+from agent.reply_delivery import reply_held
+from agent.repetition_guard import PROVIDER_REPETITION_FINISH_REASONS
 from agent.transports.chat_completions import is_metered_empty_completion
 from agent.turn_api_call import stop_thinking_spinner
 from agent.turn_failure_copy import invalid_response_failure_reason, provider_label_for, site_copy, stamp_failure
+from agent.turn_recovery import record_answer_text
 from agent.turn_retry_state import RouteAttemptTally
-from agent.turn_truncation import handle_content_policy_refusal, recover_from_truncation
+from agent.turn_truncation import handle_content_policy_refusal, is_partial_stream_stub, recover_from_truncation
 from agent.turn_usage import record_response_usage
 
 logger = logging.getLogger("agent.conversation_loop")
@@ -36,7 +44,6 @@ class ResponseCheckVerdict:
     action: str
     thinking_spinner: Any
     messages: Any
-    active_system_prompt: Any
     finish_reason: Any
     retry_count: Any
     compression_attempts: Any
@@ -92,6 +99,8 @@ def _derive_finish_reason(agent: Any, response: Any, messages: Any) -> tuple[str
     reasoning and only empty or whitespace text. Leave reasoning markup and rich content
     to final response assembly, outside the transport retry handler."""
     if agent.api_mode == "codex_responses":
+        if is_partial_stream_stub(response):
+            return "length", False  # an answer cut mid-sentence: continue it (run_codex_stream)
         finish_reason = _codex_finish_reason(response)
         # A function_call cut off by max_output_tokens is not a text turn to continue: the
         # Codex incomplete path would replay the partial and re-hit the same cap. Route it
@@ -104,6 +113,11 @@ def _derive_finish_reason(agent: Any, response: Any, messages: Any) -> tuple[str
         return transport.response_finish_reason(response), False
     normalized = transport.normalize_response(response)  # Bedrock already normalized at dispatch
     finish_reason = normalized.finish_reason
+    if finish_reason in PROVIDER_REPETITION_FINISH_REASONS:
+        # The provider cut a repetition loop: hand it to the length path's runaway stop, which
+        # ends the turn before any continuation or tool call from the looped reply runs.
+        response._runaway_repetition = True
+        return "length", False
     if agent.api_mode != "bedrock_converse" and agent._should_treat_stop_as_truncated(
         finish_reason, normalized, messages
     ):
@@ -111,6 +125,7 @@ def _derive_finish_reason(agent: Any, response: Any, messages: Any) -> tuple[str
             f"{agent.log_prefix}⚠️  Treating suspicious Ollama/GLM stop response as truncated",
             force=True, diagnostic=True,
         )
+        response._stop_read_as_length = True  # its continuation does not resume at the cut
         return "length", False
     blank_stop = (
         finish_reason == "stop" and agent.api_mode == "chat_completions"
@@ -126,7 +141,7 @@ def _derive_finish_reason(agent: Any, response: Any, messages: Any) -> tuple[str
 
 def check_api_response(
     agent: Any, *, response: Any, _retry: Any, thinking_spinner: Any, messages: Any,
-    api_messages: Any, api_kwargs: Any, active_system_prompt: Any, conversation_history: Any,
+    api_kwargs: Any, conversation_history: Any,
     finish_reason: Any, retry_count: Any, max_retries: Any, compression_attempts: Any,
     max_compression_attempts: Any, length_continue_retries: Any, truncated_response_parts: Any,
     truncated_tool_call_retries: Any, current_turn_user_idx: Any, api_call_count: Any,
@@ -141,8 +156,7 @@ def check_api_response(
 
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> ResponseCheckVerdict:
         return ResponseCheckVerdict(
-            action=action, thinking_spinner=thinking_spinner, messages=messages,
-            active_system_prompt=active_system_prompt, finish_reason=finish_reason,
+            action=action, thinking_spinner=thinking_spinner, messages=messages, finish_reason=finish_reason,
             retry_count=retry_count, compression_attempts=compression_attempts,
             length_continue_retries=length_continue_retries,
             truncated_response_parts=truncated_response_parts,
@@ -164,6 +178,19 @@ def check_api_response(
         resp_model = getattr(response, 'model', 'N/A') if response else 'N/A'
         logging.debug(f"API Response received - Model: {resp_model}, Usage: {response.usage if hasattr(response, 'usage') else 'N/A'}")
 
+    # A Persistent request refused in a ``response.failed`` body ends the turn as the HTTP refusal does.
+    if (_refused := refused_persistent_response(agent, response, api_kwargs)) is not None:
+        logger.warning("%sPersistent reasoning refused by the endpoint; turned off: %s", agent.log_prefix, _refused[1])
+        agent._invoke_api_request_error_hook(
+            task_id=effective_task_id, turn_id=turn_id, api_request_id=api_request_id,
+            api_call_count=api_call_count, api_start_time=api_start_time, api_kwargs=api_kwargs,
+            error_type="InvalidAPIResponse", error_message=_refused[1],
+            status_code=refused_response_status(response),
+            retry_count=retry_count, max_retries=max_retries, retryable=False, reason=PERSISTENT_REJECTED,
+        )
+        agent._flush_status_buffer()
+        agent._persist_session(messages, conversation_history)
+        return _verdict("return", refused_persistent_result(_refused, messages, api_call_count))
     response_invalid, error_details = validate_response_shape(agent, response)
     if response_invalid:
         # Charge the original route before retry/fallback, without pricing discarded context.
@@ -175,8 +202,7 @@ def check_api_response(
             )
         _iv = retry_invalid_response(
             agent, response=response, error_details=error_details, _retry=_retry,
-            thinking_spinner=thinking_spinner, messages=messages, api_messages=api_messages,
-            api_kwargs=api_kwargs, active_system_prompt=active_system_prompt,
+            thinking_spinner=thinking_spinner, messages=messages, api_kwargs=api_kwargs,
             conversation_history=conversation_history, retry_count=retry_count,
             max_retries=max_retries, compression_attempts=compression_attempts,
             api_call_count=api_call_count, api_request_id=api_request_id,
@@ -184,16 +210,21 @@ def check_api_response(
             effective_task_id=effective_task_id, turn_id=turn_id,
         )
         thinking_spinner = _iv.thinking_spinner
-        active_system_prompt = _iv.active_system_prompt
         retry_count = _iv.retry_count
         compression_attempts = _iv.compression_attempts
         if _iv.action != "fallthrough":
+            # A held turn's fragments reach nobody before its transform, which a failed turn never runs.
+            if _iv.result and _iv.result.get("failed") and not reply_held(agent):
+                from agent.conversation_loop import _join_truncated_parts
+                record_answer_text(agent, _iv.result, agent._strip_think_blocks(_join_truncated_parts(truncated_response_parts)))
             return _verdict(_iv.action, _iv.result)
 
     agent._turn_received_provider_response = True
+    agent._unshown_answer_parts, agent._dropped_answer = [], None  # its text supersedes any attempt that died
     # The route answered: an outage it was parked on is over, even when the answer is a truncated partial or a
     # refusal that continues or returns before normalization (agent/provider_outage_budget.py).
     note_model_response(agent)
+    request_accepted(agent)
     # The reasoning this accepted request carried (a one-shot override or an omission included): a
     # voice turn's same-runtime review fork resends it (voice_turn_route.end_voice_turn_route).
     agent._accepted_wire_reasoning = getattr(agent, "_wire_reasoning_config", None)
@@ -225,19 +256,16 @@ def check_api_response(
         _note_steer_response(agent)
         _rv = handle_content_policy_refusal(
             agent, response, _retry, thinking_spinner=thinking_spinner, messages=messages,
-            api_messages=api_messages, api_kwargs=api_kwargs,
-            active_system_prompt=active_system_prompt, conversation_history=conversation_history,
+            api_kwargs=api_kwargs, conversation_history=conversation_history,
             api_call_count=api_call_count, effective_task_id=effective_task_id, turn_id=turn_id,
             api_request_id=api_request_id, api_start_time=api_start_time, retry_count=retry_count,
             max_retries=max_retries, current_turn_user_idx=current_turn_user_idx,
             route_attempts=route_attempts,
         )
         thinking_spinner = None
-        active_system_prompt = _rv.active_system_prompt
-        if _rv.action == "return":
+        if _rv.transition is None:
             return _verdict("return", _rv.result)
-        retry_count = 0
-        compression_attempts = 0
+        retry_count, compression_attempts = _rv.transition.restart_counters
         return _verdict("break")
 
     if finish_reason == "length":
@@ -281,9 +309,10 @@ def check_api_response(
     # Clearing Nous rate-limit state proves the limit reset so other sessions may resume.
     if agent.provider == "nous":
         try:
-            from agent.nous_rate_guard import clear_nous_rate_limit
+            from agent.nous_rate_guard import clear_nous_rate_limit, on_chatgpt_plan
             from hermes_cli.anon_auth import is_anonymous_agent
-            clear_nous_rate_limit(anonymous=is_anonymous_agent(agent))
+            if not on_chatgpt_plan(agent.api_key, agent.model):
+                clear_nous_rate_limit(anonymous=is_anonymous_agent(agent))
         except Exception:
             pass
     from agent import relay_llm
@@ -297,12 +326,11 @@ def check_api_response(
 class InvalidResponseVerdict:
     """``action``: ``"continue"`` (retry the API call after backoff), ``"break"`` (fallback
     armed / redirect pending) or ``"return"`` (``result``: terminal invalid-response result or
-    interrupt during backoff). Rebinds ``thinking_spinner``/``active_system_prompt``/
-    ``retry_count``/``compression_attempts``."""
+    interrupt during backoff). Rebinds ``thinking_spinner``/``retry_count``/
+    ``compression_attempts``."""
 
     action: str
     thinking_spinner: Any
-    active_system_prompt: Any
     retry_count: Any
     compression_attempts: Any
     result: Optional[dict[str, Any]] = None
@@ -310,7 +338,7 @@ class InvalidResponseVerdict:
 
 def retry_invalid_response(
     agent: Any, *, response: Any, error_details: Any, _retry: Any, thinking_spinner: Any,
-    messages: Any, api_messages: Any, api_kwargs: Any, active_system_prompt: Any,
+    messages: Any, api_kwargs: Any,
     conversation_history: Any, retry_count: Any, max_retries: Any, compression_attempts: Any,
     api_call_count: Any, api_request_id: Any, api_start_time: Any, api_duration: Any,
     effective_task_id: Any, turn_id: Any,
@@ -318,7 +346,6 @@ def retry_invalid_response(
     """Malformed/empty provider response: fire the error hook, stop the spinner, eager
     fallback (empty responses often mean rate limiting), terminal result at max retries,
     else jittered backoff that preserves a pending redirect."""
-    from agent.conversation_loop import _arm_fallback_restart
     from agent.retry_utils import jittered_backoff
     from agent.turn_interrupt_exit import interruptible_backoff_sleep
     from agent.turn_recovery import describe_invalid_response
@@ -326,8 +353,7 @@ def retry_invalid_response(
 
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> InvalidResponseVerdict:
         return InvalidResponseVerdict(
-            action=action, thinking_spinner=thinking_spinner,
-            active_system_prompt=active_system_prompt, retry_count=retry_count,
+            action=action, thinking_spinner=thinking_spinner, retry_count=retry_count,
             compression_attempts=compression_attempts, result=result,
         )
 
@@ -360,13 +386,10 @@ def retry_invalid_response(
     # Eager fallback: empty/malformed responses often mean rate limiting.
     if agent._fallback_index < len(agent._fallback_chain):
         agent._buffer_diagnostic_status("⚠️ Empty/malformed response — switching to fallback...")
-    if agent._try_activate_fallback():
+    if (_switched := activate_fallback_transition(agent, FallbackResume.RESTART_ATTEMPT, retry=_retry)) is not None:
         # The buffered status above is dropped once the fallback answers: log the trigger (#152101).
         logger.warning("%sInvalid API response (%s) — switched to fallback", agent.log_prefix, ", ".join(error_details))
-        active_system_prompt = _arm_fallback_restart(
-            agent, api_messages, active_system_prompt, _retry)
-        retry_count = 0
-        compression_attempts = 0
+        retry_count, compression_attempts = _switched.restart_counters
         return _verdict("break")
 
     error_msg, provider_name, _failure_hint = describe_invalid_response(
@@ -380,11 +403,8 @@ def retry_invalid_response(
     if retry_count >= max_retries:
         if agent._has_pending_fallback():
             agent._buffer_diagnostic_status(f"⚠️ Max retries ({max_retries}) for invalid responses — trying fallback...")
-        if agent._try_activate_fallback():
-            active_system_prompt = _arm_fallback_restart(
-                agent, api_messages, active_system_prompt, _retry)
-            retry_count = 0
-            compression_attempts = 0
+        if (_switched := activate_fallback_transition(agent, FallbackResume.RESTART_ATTEMPT, retry=_retry)) is not None:
+            retry_count, compression_attempts = _switched.restart_counters
             return _verdict("break")
         # Terminal — flush buffered retry trace so user sees what happened.
         agent._flush_status_buffer()

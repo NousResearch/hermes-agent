@@ -280,16 +280,13 @@ def test_get_usage_reports_real_current_occupancy():
     agent = types.SimpleNamespace(
         model="test-model",
         session_total_tokens=1_900_000,
-        context_compressor=types.SimpleNamespace(
-            last_prompt_tokens=60_000,
-            context_length=120_000,
-            compression_count=2,
-        ),
+        context_compressor=_compressor(120_000, last_prompt_tokens=60_000, compression_count=2),
     )
     usage = server._get_usage(agent)
     assert usage["context_used"] == 60_000
     assert usage["context_max"] == 120_000
     assert usage["context_percent"] == 50
+    assert usage["compressions"] == 2
 
 
 def test_get_usage_clamps_post_compression_sentinel():
@@ -300,15 +297,31 @@ def test_get_usage_clamps_post_compression_sentinel():
     agent = types.SimpleNamespace(
         model="test-model",
         session_total_tokens=4_000_000,
-        context_compressor=types.SimpleNamespace(
-            last_prompt_tokens=-1,
-            context_length=1_048_576,
-            compression_count=6,
-        ),
+        context_compressor=_compressor(1_048_576, last_prompt_tokens=-1, compression_count=6),
     )
     usage = server._get_usage(agent)
     assert "context_used" not in usage
     assert "context_percent" not in usage
+    assert usage["compressions"] == 6
+
+
+def test_get_usage_hides_stale_pre_compaction_reading():
+    """A compaction leaves the last provider figure pricing the pre-compaction prompt; while the engine
+    awaits its first real reading the usage frame carries no occupancy rather than that stale figure."""
+    compressor = _compressor(200_000, last_prompt_tokens=150_000, compression_count=1)
+    compressor.awaiting_real_usage_after_compression = True
+    usage = server._get_usage(types.SimpleNamespace(model="test-model", context_compressor=compressor))
+    assert "context_used" not in usage
+    assert usage["compressions"] == 1
+
+
+def _compressor(window, **fields):
+    from agent.compaction.context_compressor import ContextCompressor
+
+    compressor = ContextCompressor(model="gpt-4o", config_context_length=window, quiet_mode=True)
+    for name, value in fields.items():
+        setattr(compressor, name, value)
+    return compressor
 
 
 def _fake_tts_modules(monkeypatch, *, requirements=True, playback_stops=None, listen=None, transcribe=None):

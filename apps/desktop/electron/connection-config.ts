@@ -706,6 +706,8 @@ export interface ProfileRouteOptions {
   /** A named primary can itself be served by the root multiplexer. */
   localPrimaryOwner?: null | string
   profileRemoteOverride?: boolean
+  /** That override is a URL/cloud gateway (`isUrlOverrideBackend`), not SSH or a plugin's launcher. */
+  profileUrlOverride?: boolean
   /** The primary profile's own backend resolves to a remote host. */
   primaryRemoteActive?: boolean
   /** A desktop plugin's launcher runs the primary profile (a sandbox serving
@@ -715,6 +717,7 @@ export interface ProfileRouteOptions {
   ownEntry?: boolean
   /** `HERMES_DESKTOP_ISOLATED_BACKEND=1`: opt out of the host singleton. */
   isolatedBackend?: boolean
+  requestBody?: unknown
   requestMethod?: null | string
   requestPath?: null | string
 }
@@ -775,6 +778,7 @@ const LOCAL_PRIMARY_SCOPED_ROUTES = new Set([
   // import) REFUSE an unnamed profile while several are served, so the query is
   // not optional here.
   'GET /api/memory',
+  'GET /api/memory/pending',
   'PUT /api/memory/provider',
   'POST /api/memory/reset',
   'GET /api/curator',
@@ -800,6 +804,16 @@ const LOCAL_PRIMARY_SCOPED_ROUTES = new Set([
   'GET /api/linear/issue'
 ])
 
+const LOCAL_PRIMARY_SCOPED_PATTERNS: ReadonlyArray<RegExp> = [
+  /^POST \/api\/memory\/pending\/[^/]+\/(?:approve|discard)$/
+]
+
+function isLocalPrimaryScopedRoute(method: string, pathname: string): boolean {
+  const key = `${method} ${pathname}`
+
+  return LOCAL_PRIMARY_SCOPED_ROUTES.has(key) || LOCAL_PRIMARY_SCOPED_PATTERNS.some(pattern => pattern.test(key))
+}
+
 function localPrimaryRequestScope(opts: ProfileRouteOptions): boolean | null {
   const rawPath = String(opts.requestPath || '')
 
@@ -817,10 +831,9 @@ function localPrimaryRequestScope(opts: ProfileRouteOptions): boolean | null {
 
   const method = String(opts.requestMethod || 'GET').toUpperCase()
 
-  if (LOCAL_PRIMARY_SCOPED_ROUTES.has(`${method} ${pathname}`)) {
+  if (isLocalPrimaryScopedRoute(method, pathname)) {
     return true
   }
-
   // Action-status polls MUST land on the same backend as the endpoints that
   // spawned them: `_spawn_hermes_action` registers the (often dynamic, e.g.
   // `skills-install-<slug>-<hash>`) action name only in the spawning
@@ -1047,7 +1060,7 @@ function pathWithGlobalRemoteProfile(path, profile, opts: ProfileRouteOptions = 
   }
 
   if (!resolveProfileBackendRoute(profile, opts).scopePath) {
-    return path
+    return opts.profileUrlOverride ? pathNamingChatProfile(path, opts.backendProfile || profile, opts.requestBody) : path
   }
 
   return pathWithProfileScope(path, profile)
@@ -1152,10 +1165,34 @@ function pathWithProfileScope(path, profile, method?: string) {
 }
 
 export interface RegistryBackendRequestScope {
+  launcher?: unknown
   mode?: string
+  remoteKind?: string
   remoteProfile?: null | string
   sharedPrimary?: boolean
   sharedRemote?: boolean
+  source?: string
+}
+
+/**
+ * Whether a backend is one profile's own URL/cloud override. Its gateway may serve several profiles.
+ * An SSH override runs as the profile, and a plugin's launcher refuses a request that names it.
+ */
+function isUrlOverrideBackend(backend: RegistryBackendRequestScope): boolean {
+  return backend.source === 'profile' && backend.remoteKind !== 'ssh' && !backend.launcher
+}
+
+/**
+ * A file request naming a chat (`session_id`, in the query or the body) names the chat's profile too: the gateway
+ * looks the chat up there, and refuses it in its own default profile (#174620). Requests naming no chat stay unscoped.
+ */
+function pathNamingChatProfile(path, profile, body?: unknown) {
+  const requestPath = String(path || '')
+  const chatInBody = Boolean((body as null | undefined | { session_id?: unknown })?.session_id)
+
+  return /^\/api\/(?:files|fs)\//.test(requestPath) && (chatInBody || /\?(?:.*&)?session_id=./.test(requestPath))
+    ? pathWithProfileScope(path, profile)
+    : path
 }
 
 /**
@@ -1165,10 +1202,20 @@ export interface RegistryBackendRequestScope {
  * isolated SSH backends already own one profile but may translate a Desktop
  * alias in an existing self-profile filter.
  */
-function pathForRegistryBackendRequest(path, profile, backend: RegistryBackendRequestScope, method?: string) {
-  return backend.sharedRemote || backend.sharedPrimary || backend.mode === 'local'
-    ? pathWithProfileScope(path, profile, method)
-    : translateSelfProfileQuery(path, profile, backend.remoteProfile)
+function pathForRegistryBackendRequest(
+  path,
+  profile,
+  backend: RegistryBackendRequestScope,
+  method?: string,
+  body?: unknown
+) {
+  if (backend.sharedRemote || backend.sharedPrimary || backend.mode === 'local') {
+    return pathWithProfileScope(path, profile, method)
+  }
+
+  const translated = translateSelfProfileQuery(path, profile, backend.remoteProfile)
+
+  return isUrlOverrideBackend(backend) ? pathNamingChatProfile(translated, backend.remoteProfile || profile, body) : translated
 }
 
 /**
@@ -1224,11 +1271,26 @@ function tokenPreview(value) {
 
 /**
  * Classify a gateway's auth mode from its public /api/status body.
- * `auth_required: true` → OAuth gate engaged; otherwise legacy token auth.
+ * `auth_required: true` → sign-in gate engaged; otherwise legacy token auth.
+ * A gate that lists `session-token` and no `native_pkce` flow has no sign-in to
+ * offer, only the provisioned token (#167625). Both are checked because v0.19.1
+ * to v0.20.1 also omit `native_pkce` for username/password gateways.
  * Returns 'oauth' | 'token'.
  */
 function authModeFromStatus(statusBody) {
-  return statusBody && statusBody.auth_required ? 'oauth' : 'token'
+  if (!statusBody?.auth_required) {
+    return 'token'
+  }
+
+  const { auth_flows: flows, auth_providers: providers } = statusBody
+
+  const tokenOnly =
+    Array.isArray(flows) &&
+    !flows.includes('native_pkce') &&
+    Array.isArray(providers) &&
+    providers.includes('session-token')
+
+  return tokenOnly ? 'token' : 'oauth'
 }
 
 /**
@@ -1264,11 +1326,14 @@ function resolveAuthMode(inputAuthMode, existingAuthMode) {
  * need to know whether an unexpired access token is present right now.
  */
 function cookiesHaveSession(cookies) {
-  if (!Array.isArray(cookies)) {
-    return false
-  }
+  return sessionCookieValues(cookies).length > 0
+}
 
-  return cookies.some(c => c && isCookieVariant(c.name, AT_COOKIE_VARIANTS) && c.value)
+/** The access-token values in `cookies`: a renewal tells the new session from the refused one by them. */
+function sessionCookieValues(cookies): string[] {
+  return Array.isArray(cookies)
+    ? cookies.filter(c => c && isCookieVariant(c.name, AT_COOKIE_VARIANTS) && c.value).map(c => c.value)
+    : []
 }
 
 /**
@@ -1308,6 +1373,7 @@ export {
   hostLabelFromBaseUrl,
   isGatewayAuthRejection,
   isSessionTokenCookieName,
+  isUrlOverrideBackend,
   localProfileEntry,
   modeIsRemoteLike,
   normalizeLauncherUrl,
@@ -1335,6 +1401,7 @@ export {
   RT_COOKIE_VARIANTS,
   sanitizeRemoteHeaderValue,
   savedProfileSsh,
+  sessionCookieValues,
   sshScopeKey,
   tokenPreview,
   translateSelfProfileQuery,

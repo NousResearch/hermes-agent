@@ -3,7 +3,14 @@ import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import type { SettingsOwner } from '@/app/settings/profile-scope'
 import { revokeGrantsIfUninstalled } from '@/contrib/plugin-files'
 import type { PluginRecord } from '@/contrib/plugins-store'
-import { discoverRuntimePlugins, uninstallDiskPlugin } from '@/contrib/runtime-loader'
+import {
+  discoverRuntimePlugins,
+  earlierPluginId,
+  removablePluginGrantId,
+  unidentifiedPluginFile,
+  uninstallDiskPlugin
+} from '@/contrib/runtime-loader'
+import { offerUnclaimedAccess } from '@/contrib/unclaimed-plugin-access'
 import type { Translations } from '@/i18n/types'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import {
@@ -35,7 +42,11 @@ const ownerOnThisMachine = (owner: SettingsOwner | undefined) =>
  *  rescan the root (a concurrent scan would read the pre-copy state), then reload the list. The
  *  halves are refreshed even when the user has since opened another agent's page, because the change
  *  already happened; only the list reload is skipped then, so it cannot paint over the newer page. */
-export async function rescanAll(requestGateway: GatewayRequest, scope: null | string, owner: SettingsOwner | undefined) {
+export async function rescanAll(
+  requestGateway: GatewayRequest,
+  scope: null | string,
+  owner: SettingsOwner | undefined
+) {
   if (ownerOnThisMachine(owner)) {
     await window.hermesDesktop?.reconcileDesktopPlugins?.().catch(() => undefined)
     await discoverRuntimePlugins()
@@ -43,6 +54,22 @@ export async function rescanAll(requestGateway: GatewayRequest, scope: null | st
 
   if (isCurrentAgentPluginRequest(requestGateway)) {
     await loadAgentPlugins(requestGateway, scope)
+  }
+}
+
+/** What removing row *rowId* can leave access behind for. Read while the row is still there. Returns how to say
+ *  so once it is gone: for a plugin whose id cannot be told, and for the id its file exported earlier. */
+function leftoverAccessOf(rowId: string, name: string, p: PluginsCopy): () => Promise<void> {
+  const unidentified = unidentifiedPluginFile(rowId)
+  const earlier = earlierPluginId(rowId)
+  const file = unidentified ?? earlier?.file
+
+  return async () => {
+    if (file) {
+      await offerUnclaimedAccess(file, name, earlier?.id, !unidentified).catch(error =>
+        notifyError(error, p.folderAccess.loadFailed(name))
+      )
+    }
   }
 }
 
@@ -68,6 +95,10 @@ export async function runAgentPluginUninstall(
     return false
   }
 
+  // Read while its row is still there: the row can be named after the folder, the grants never are.
+  const grants = desktop ? removablePluginGrantId(desktop.id) : null
+  const offerLeftoverAccess = desktop ? leftoverAccessOf(desktop.id, row.name, p) : undefined
+
   // The row's canonical key names THIS plugin; two installs can share a manifest name.
   if (!(await removeAgentPlugin(request, row.key ?? row.name, p.uninstallFailed(row.name), scope))) {
     return false
@@ -75,8 +106,9 @@ export async function runAgentPluginUninstall(
 
   notify({ kind: 'success', message: p.uninstalled(row.name) })
   void rescanAll(request, scope, owner)
-    .then(() => desktop && revokeGrantsIfUninstalled(desktop.id))
+    .then(() => (grants === null ? false : revokeGrantsIfUninstalled(grants)))
     .catch(error => notifyError(error, p.folderAccess.revokeFailed(row.name)))
+    .then(offerLeftoverAccess)
 
   return true
 }
@@ -100,6 +132,9 @@ export async function runDesktopPluginUninstall(
     return false
   }
 
+  // Read while its row is still there.
+  const offerLeftoverAccess = leftoverAccessOf(record.id, record.name, p)
+
   const result = await uninstallDiskPlugin(
     record.id,
     isBrowserHostedDesktop() ? ({ name }) => removeDesktopPluginHalf(request, { name, profile: scope }) : undefined
@@ -107,6 +142,7 @@ export async function runDesktopPluginUninstall(
 
   if (result.ok) {
     notify({ kind: 'success', message: p.uninstalledDesktop(record.name) })
+    void offerLeftoverAccess()
   } else {
     notifyError(result.error, p.uninstallFailed(record.name))
   }

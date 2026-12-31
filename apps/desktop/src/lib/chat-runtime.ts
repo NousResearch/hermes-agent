@@ -5,6 +5,7 @@ import { SLASH_COMMAND_RE } from '@hermes/shared'
 import type { QuickModelOption } from '@/app/chat/composer/types'
 import type { ClientSessionState } from '@/app/types'
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
+import { labelWithoutLeadingRefs } from '@/components/assistant-ui/reference-kinds'
 import {
   branchRowSessions,
   type ChatMessage,
@@ -72,12 +73,22 @@ export function markReasoningEffortPending(state: ClientSessionState): ClientSes
 }
 
 export function sessionTitle(session: SessionInfo): string {
-  return session.title?.trim() || session.preview?.trim() || 'Untitled session'
+  return session.title?.trim() || labelWithoutLeadingRefs(session.preview?.trim() ?? '') || 'Untitled session'
 }
 
 /** What a session is called before it has been sent — and before its composer
  *  has been typed into, which is the only thing that can name it earlier. */
 export const NEW_SESSION_TITLE = 'New session'
+
+/** A completion's reply text and its runtime footer: `text` ends with the footer for viewers that do
+ *  not draw it themselves; here it is drawn under the reply, as the stored row's is. */
+export function splitRuntimeFooter(text: string, footer: unknown): { footer?: string; text: string } {
+  if (typeof footer !== 'string' || !footer) {
+    return { text }
+  }
+
+  return { footer, text: text.endsWith(footer) ? text.slice(0, -footer.length).trimEnd() : text }
+}
 
 export function coerceGatewayText(value: unknown): string {
   if (typeof value === 'string') {
@@ -622,6 +633,7 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
         ...timelineMeta,
         ...(message.completedAt !== undefined ? { timelineCompletedAt: message.completedAt } : {}),
         ...(message.durationS !== undefined ? { durationS: message.durationS } : {}),
+        ...(message.runtimeFooter ? { runtimeFooter: message.runtimeFooter } : {}),
         // Structured failure layer for the error card (see lib/error-surface).
         ...(message.errorSurface ? { errorSurface: message.errorSurface } : {}),
         // A failure a later reply already got past: painted as a history line, not a card.

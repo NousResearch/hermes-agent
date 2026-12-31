@@ -181,17 +181,18 @@ def list_session_admissions(holder, *, session_id: str, pending_only: bool = Tru
 _ADMISSION_STATUSES = ('queued', 'started', 'unknown', 'terminal')  # the table's status CHECK
 
 
-def latest_session_admission(holder, *, session_id: str, payload_marker: str) -> dict | None:
-    """The newest admission whose decoded payload holds the top-level key ``payload_marker``, stopping at the first
-    match: a restored lane needs only its latest envelope, not the session's whole history. One newest-first stream
-    per status, merged by ``seq``, so each walks the (target, status, seq) index with no sort."""
+def latest_session_admission(holder, *, session_id: str, payload_marker: str, accept=None) -> dict | None:
+    """The newest admission whose decoded payload holds the top-level key ``payload_marker`` (and passes ``accept``),
+    stopping at the first match: a restored lane needs only its latest envelope, not the session's whole history. One
+    newest-first stream per status, merged by ``seq``, so each walks the (target, status, seq) index with no sort."""
     sql = "SELECT * FROM session_admissions WHERE target_session_id=? AND status=? ORDER BY seq DESC"
     with holder._read_ctx() as conn:
         cursors = [conn.execute(sql, (session_id, status)) for status in _ADMISSION_STATUSES]
         try:
             rows = heapq.merge(*cursors, key=lambda row: row['seq'], reverse=True)
             return next((row for row in map(_row, rows)
-                         if isinstance(row['payload'], dict) and payload_marker in row['payload']), None)
+                         if isinstance(row['payload'], dict) and payload_marker in row['payload']
+                         and (accept is None or accept(row['payload']))), None)
         finally:
             for cursor in cursors:  # before the connection goes back to the pool
                 cursor.close()
@@ -476,6 +477,28 @@ def revert_steer_input(holder, *, epoch: int, admission_id: str, generation: int
     return holder._execute_write(write)
 
 
+def send_session_input_next(holder, *, epoch: int, admission_id: str) -> tuple[dict, bool]:
+    """Give a still-queued admission the priority ``claim_session_input`` reads (``intent='redirect'``) and
+    resume the queue a Stop held, in one write: ``(row, kept)``, ``kept`` as ``resume_hold`` answers it. The
+    latest pick outranks every earlier redirect: it takes the first of their ``seq`` places and they move back
+    one. The digest stays the submission's own, so an exact retry of that submit still replays this row."""
+    def write(conn):
+        _epoch(conn, epoch)
+        row = _admission(conn, admission_id)
+        if row['status'] != 'queued':
+            raise AuthorityRefusal('admission_started')
+        conn.execute("UPDATE session_admissions SET intent='redirect' WHERE admission_id=?", (admission_id,))
+        places = conn.execute("SELECT seq, admission_id FROM session_admissions WHERE target_session_id=? "
+                              "AND status='queued' AND intent='redirect' ORDER BY seq", (row['target_session_id'],)).fetchall()
+        order = [admission_id, *(other for _, other in places if other != admission_id)]
+        moves = [(place[0], moved) for place, moved in zip(places, order) if place[1] != moved]
+        # ``seq`` is the primary key: free every place that changes hands before filling it.
+        conn.executemany('UPDATE session_admissions SET seq=-seq WHERE admission_id=?', [(moved,) for _, moved in moves])
+        conn.executemany('UPDATE session_admissions SET seq=? WHERE admission_id=?', moves)
+        return _row(_admission(conn, admission_id)), resume_hold(conn, row['target_session_id'])
+    return holder._execute_write(write)
+
+
 def rehome_queued_inputs(holder, *, epoch: int, old_session_id: str, new_session_id: str,
                          principal_prefix: str) -> list[str]:
     """Re-target the old owner's still-queued ``principal_prefix*`` admissions onto
@@ -556,13 +579,15 @@ def recover_session_inputs(holder, *, epoch: int) -> int:
         from ..workers._runtime_workers import retire_stale_children, transfer_detached_workers
         transfer_detached_workers(conn, epoch)
         retire_stale_children(conn, epoch)
-        conn.execute("UPDATE worker_executions SET status='unknown' WHERE status IN ('registered','running') AND owner_epoch!=?", (epoch,))
+        conn.execute("UPDATE worker_executions SET status='unknown' WHERE status!='terminal' "
+                     "AND status IN ('registered','running') AND owner_epoch!=?", (epoch,))
         # A steer handed to a lost claim may or may not have reached its agent: never replayed.
         conn.execute("UPDATE session_admissions SET outcome='interrupted' WHERE status='terminal' AND outcome=? "
                      "AND owner_epoch!=?", (STEERING, epoch))
         lost = conn.execute("SELECT DISTINCT target_session_id FROM session_admissions "
-                            "WHERE status='started' AND owner_epoch!=?", (epoch,)).fetchall()
-        marked = conn.execute("UPDATE session_admissions SET status='unknown' WHERE status='started' AND owner_epoch!=?", (epoch,)).rowcount
+                            "WHERE status!='terminal' AND status='started' AND owner_epoch!=?", (epoch,)).fetchall()
+        marked = conn.execute("UPDATE session_admissions SET status='unknown' WHERE status!='terminal' "
+                              "AND status='started' AND owner_epoch!=?", (epoch,)).rowcount
         for (session_id,) in lost:
             sync_turn_clock(conn, session_id)
         return marked

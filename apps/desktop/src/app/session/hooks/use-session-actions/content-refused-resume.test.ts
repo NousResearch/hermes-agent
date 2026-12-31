@@ -42,7 +42,10 @@ describe('warm-resume merge of a content-refused turn', () => {
     expect(stored.role).toBe('system')
     expect(stored.contentRefused).toEqual({ notice: NOTICE })
 
-    const merged = reconcileDurableHistory([stored], [optimisticPrompt()])
+    // A turn stopped before it began said that notice as its live reply too.
+    const liveNotice: ChatMessage = { id: 'assistant-stream-1', role: 'assistant', parts: [textPart(NOTICE)] }
+
+    const merged = reconcileDurableHistory([stored], [optimisticPrompt(), liveNotice])
 
     // Exactly the stored greyed row survives — the optimistic prompt is its
     // local counterpart, not a second unsent turn.

@@ -17,6 +17,7 @@ import {
   reopenLastClosedTile,
   type SessionTile
 } from '@/store/session-states'
+import { $shellChoice } from '@/store/shell-variant'
 
 import {
   requestCloseSessionTile,
@@ -139,25 +140,33 @@ describe('unbindTilesForBackendIdentityChange', () => {
 })
 
 describe('startTileBackendIdentityGuard', () => {
+  const sshTile = { ownerRoute: { connectionId: '100-106-105-2', profile: 'writer' }, runtimeId: 'rt-ssh', storedSessionId: 'ssh-chat' }
+
   afterEach(() => {
+    $shellChoice.set(null)
     $connection.set(null)
     $sessionTiles.set([])
   })
 
   it('unbinds persisted tiles when an unqualified local boot replaces their owner', () => {
-    $sessionTiles.set([
-      {
-        ownerRoute: { connectionId: '100-106-105-2', profile: 'writer' },
-        runtimeId: 'rt-ssh',
-        storedSessionId: 'ssh-chat'
-      }
-    ])
+    $shellChoice.set(false)
+    $sessionTiles.set([sshTile])
 
     const stop = startTileBackendIdentityGuard()
     $connection.set(localConnection())
 
     expect($sessionTiles.get()[0]?.error).toBe(WRONG_BACKEND_TILE_ERROR)
     expect($sessionTiles.get()[0]?.runtimeId).toBeUndefined()
+    stop()
+  })
+
+  it('keeps a redesign tab on another machine bound when the active machine changes', () => {
+    $sessionTiles.set([sshTile])
+
+    const stop = startTileBackendIdentityGuard()
+    $connection.set(localConnection())
+
+    expect($sessionTiles.get()).toEqual([sshTile])
     stop()
   })
 })

@@ -68,7 +68,28 @@ def bootstrap(start: bool, recover: bool = False) -> dict:
             "profile_id": endpoint.profile_id, "instance_id": endpoint.instance_id}
 
 
+def save_prompts() -> None:
+    """``--save-prompts``: add the prompts on stdin (a JSON list) to this profile's history, for a TUI whose
+    gateway did not. The same check as the gateway's own ``prompt.history.add`` leaves out credentials.
+
+    stdin is read before the slow imports, so the TUI can exit as soon as the text is in the pipe."""
+    prompts = json.loads(sys.stdin.buffer.read())
+    from pm.environments import activate_dependencies
+
+    activate_dependencies(python_root())
+    from gateway.session_prompt_history import _append
+    from hermes_constants import get_hermes_home
+
+    path = get_hermes_home() / ".hermes_history"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for prompt in prompts:
+        _append(path, prompt)
+
+
 if __name__ == "__main__":
+    if "--save-prompts" in sys.argv:
+        save_prompts()
+        sys.exit(0)
     try:
         with contextlib.redirect_stdout(sys.stderr):
             result = bootstrap("--start" in sys.argv, recover="--recover" in sys.argv)

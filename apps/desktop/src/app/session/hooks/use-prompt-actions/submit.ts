@@ -1,10 +1,13 @@
-import { type PromptSubmitResult, randomUuid } from '@hermes/shared'
+import { gatewayFailureKind, JsonRpcGatewayError, type PromptSubmitResult, randomUuid } from '@hermes/shared'
 import { type MutableRefObject, useCallback } from 'react'
 
+import { libraryChips, refuseLibraryChipsInQueue } from '@/app/chat/composer/hooks/library-chip-queue'
+import { draftTarget, libraryRevisionsCurrent } from '@/app/library/library-attach'
 import { getSession, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS } from '@/hermes'
 import { translateNow, type Translations } from '@/i18n'
 import { type ChatMessage, finalizeInterruptedMessages, textPart } from '@/lib/chat-messages'
 import { sentAttachmentRefs } from '@/lib/chat-runtime'
+import { writeClipboardText } from '@/lib/clipboard'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { isMediaAttachmentKind } from '@/lib/media-attachments'
 import { setMutableRef } from '@/lib/mutable-ref'
@@ -33,6 +36,7 @@ import { noteDesktopChatSession } from '@/store/native-notifications'
 import { clearNotifications, diskFullNotificationKey, isDiskFullError, notify, notifyError } from '@/store/notifications'
 import { consumePendingCredentialWarning, requestDesktopOnboarding } from '@/store/onboarding'
 import { trackPendingSubmission } from '@/store/pending-submissions'
+import { draftProjectSettled } from '@/store/portal-project-draft'
 import { flushPresenceForSubmit } from '@/store/presence'
 import { isStoredTranscriptReadOnly } from '@/store/read-only-transcript'
 import { replyToWire } from '@/store/reply-target'
@@ -49,8 +53,9 @@ import {
 } from '@/store/session'
 import { isSessionNotFoundError } from '@/store/session-gone-latch'
 import { recordSessionSubmitScope } from '@/store/session-live-source'
+import { ambientGatewayOwnsEverySession, sessionOwnerIsKnown } from '@/store/session-owner-resolution'
 import { isSessionOwnerRoute, profileScopeForSessionOwner, type SessionOwnerScope } from '@/store/session-request-router'
-import { $sessionStates, $sessionTiles, knownOwnerForSession } from '@/store/session-states'
+import { $sessionStates, $sessionTiles, knownOwnerForSession, noteSessionEvent } from '@/store/session-states'
 import { $failedSendRollsBack } from '@/store/shell-policy'
 import { requestScrollToBottom } from '@/store/thread-scroll'
 import type { SessionInfo } from '@/types/hermes'
@@ -70,7 +75,12 @@ import {
   writePreparedSubmission
 } from './prepared-submissions'
 import { registerRecoveredRuntime, singleFlightSessionResume, takeRecoveredRuntime } from './single-flight-resume'
-import { captureSubmissionDestination, destinationAfterCreate, sameAuthorityPublishedOwner } from './submission-destination'
+import {
+  captureSubmissionDestination,
+  destinationAfterCreate,
+  sameAuthorityPublishedOwner,
+  type SubmissionDestination
+} from './submission-destination'
 import {
   acquireSubmitInFlight,
   agentOnlyTextParam,
@@ -367,10 +377,106 @@ const clearOwnClock = (enteredAt: number) => (current: null | number) => (curren
 
 // Keep the owner's socket through staging until prompt.submit takes its turn
 // lease. Eager uploads and polls outside a send cannot wake the machine.
+const captureAmbientDestination = (
+  sessionId: null | string | undefined,
+  request: GatewayRequest,
+  restoredOwner?: { owner: SessionOwnerScope }
+) => captureSubmissionDestination(sessionId, request, restoredOwner, { ambient: true })
+
 function retainForStaging(owner: SessionOwnerScope) {
   return isSessionOwnerRoute(owner)
     ? retainGatewayForAgent(owner.connectionId, owner.profile, { userTurn: true })
     : undefined
+}
+
+/** An existing stored session whose owner no synchronous rung knows yet: the
+ *  async probe must land BEFORE any bookkeeping that names a scope (retry
+ *  journal, optimistic submit scope) or side channel (staging) takes it. */
+function needsLateAmbientOwner(destination: SubmissionDestination): boolean {
+  return (
+    !sessionOwnerIsKnown(destination.owner) &&
+    Boolean(destination.sessionId) &&
+    !ambientGatewayOwnsEverySession()
+  )
+}
+
+function shouldSettleAmbientOwner(
+  destination: SubmissionDestination,
+  provided: SubmissionDestination | undefined
+): boolean {
+  return !provided && needsLateAmbientOwner(destination)
+}
+
+/** Recapture an ambient destination with the owner its lazy probe just proved,
+ *  so owner/source/scopeKey/requestGateway all name the same backend. */
+async function settleAmbientOwner(
+  destination: SubmissionDestination,
+  request: GatewayRequest,
+  runtimeId: null | string
+): Promise<SubmissionDestination> {
+  const owner = await destination.assertResolved('prompt.submit', runtimeId)
+
+  if (!sessionOwnerIsKnown(owner)) {
+    return destination
+  }
+
+  return captureSubmissionDestination(destination.sessionId, request, { owner }, { ambient: true })
+}
+
+/** A retained journal entry with no owner predates owner bookkeeping; use the
+ *  probe's proof rather than falling back to the ambient host. */
+function captureRetainedDestination(
+  retained: PreparedSubmission,
+  captured: SubmissionDestination,
+  sessionId: null | string | undefined,
+  request: GatewayRequest
+): SubmissionDestination {
+  return captureAmbientDestination(sessionId, request, {
+    owner: sessionOwnerIsKnown(retained.owner) ? retained.owner : captured.owner
+  })
+}
+
+function presentComposerAttachments(items: readonly ComposerAttachment[]): ComposerAttachment[] {
+  return items.filter((attachments): attachments is ComposerAttachment => Boolean(attachments))
+}
+
+function submitHasNothingToSend(
+  blocked: boolean,
+  visibleText: string,
+  attachments: readonly ComposerAttachment[]
+): boolean {
+  return blocked || (!visibleText && attachments.length === 0)
+}
+
+/** Freeze `@terminal:` chips into transport text before send. Queue drains
+ *  already carry frozen transport (tokens stripped at enqueue) — re-resolving
+ *  against the live selection would inject unrelated output (#77078). */
+function prepareSubmitTransport(
+  rawText: string,
+  options: SubmitTextOptions | undefined
+): null | { bubbleOverride: string | undefined; transportRaw: string } {
+  if (options?.fromQueue) {
+    return { bubbleOverride: options.displayText, transportRaw: rawText }
+  }
+
+  const frozen = freezeComposerTransportPayload(rawText)
+
+  if (frozen.missingLabels.length > 0) {
+    notify({
+      kind: 'warning',
+      title: translateNow('composer.terminalSelectionMissingTitle'),
+      message: translateNow('composer.terminalSelectionMissingBody')
+    })
+
+    return null
+  }
+
+  return {
+    bubbleOverride:
+      options?.displayText ||
+      (frozen.displayText !== frozen.transportText ? frozen.displayText : undefined),
+    transportRaw: frozen.transportText
+  }
 }
 
 // Attachments that need no upload: a retry's already-staged ones, or none at all. Answered without
@@ -561,15 +667,132 @@ function isPreAdmissionRefusal(error: unknown): boolean {
   return code === 4094 || (code === 4000 && typeof message === 'string' && /submission_id/.test(message))
 }
 
-function noteAcceptedPromptSubmit(receiptSessionId: string): void {
-  noteDesktopChatSession(receiptSessionId)
-  const sentFrom = $sessionTiles.get().find(tile => tile.runtimeId === receiptSessionId)
+// A foreground send can miss its entire event stream. Arm the silence check at
+// admission, unless an event or a newer submission already took over the clock.
+function noteAcceptedPromptSubmit(
+  runtimeId: string,
+  enteredAt: number,
+  result: SubmitReceipt,
+  queueOnly: boolean,
+  legacy: boolean
+) {
+  noteDesktopChatSession(runtimeId)
+  const sentFrom = $sessionTiles.get().find(tile => tile.runtimeId === runtimeId)
   noteSentMessage(sentFrom?.workspaceMode ?? 'sessions')
+
+  if (queueOnly || legacy || !result.admission_id || (result.status !== 'queued' && result.status !== 'started')) {
+    return
+  }
+
+  const pending = $sessionStates.get()[runtimeId]
+
+  if (pending?.submittedTurnAt === enteredAt && pending.awaitingResponse && !pending.turnLive && !pending.sawAssistantPayload) {
+    noteSessionEvent(runtimeId, result.admission_id)
+  }
+}
+
+/** A Library file must still be the revision the user picked when it leaves. Checked for every send,
+ *  queue drains included (a row queued before queues refused Library chips): a send that starts now
+ *  is rechecked; one the owner admits behind work would run past the check, so it is refused and the
+ *  row or draft stays. */
+async function libraryChipsStopSend(
+  attachments: ComposerAttachment[],
+  queueAdmission: boolean,
+  sendsTo: () => null | string
+): Promise<boolean> {
+  return queueAdmission
+    ? refuseLibraryChipsInQueue(attachments)
+    : !(await libraryRevisionsCurrent(attachments, () => draftTarget(sendsTo())))
+}
+
+/** A queue drain for a session other than the one on screen. */
+const drainsBackgroundSession = (options: SubmitTextOptions | undefined, selectedStoredSessionId: null | string) =>
+  Boolean(options?.fromQueue && options.storedSessionId && options.storedSessionId !== selectedStoredSessionId)
+
+/** Typing barge-in: a new send silences any in-flight spoken reply. */
+function silenceSpokenReply(): void {
+  if (isVoicePlaybackActive()) {
+    markVoicePlaybackInterrupted()
+    stopVoicePlayback()
+  }
+}
+
+/** The prompt text: the attachments' refs, then what the user typed (terminal fences are already
+ *  frozen into it), else a question for media sent alone. */
+function contextTextFor(atts: ComposerAttachment[], visibleText: string): string {
+  // The post-sync array can reintroduce holes; filter before touching a.refText / a.kind.
+  const present = atts.filter((a): a is ComposerAttachment => Boolean(a))
+
+  const contextRefs = present
+    .map(a => a.refText)
+    .filter(Boolean)
+    .join('\n')
+
+  return (
+    [contextRefs, visibleText].filter(Boolean).join('\n\n') ||
+    (present.some(a => a.kind === 'audio' || a.kind === 'video')
+      ? "What's in this attachment?"
+      : present.some(a => a.kind === 'image')
+        ? 'What do you see in this image?'
+        : '')
+  )
 }
 
 /** The first large-paste preview among the attachments (titler input only). */
 function firstTitlePreview(attachments: ComposerAttachment[]): string | undefined {
   return attachments.find(a => typeof a.titlePreview === 'string' && a.titlePreview.trim())?.titlePreview
+}
+
+/** A dropped reply can leave a running turn off screen. Let the next open attach to it
+ *  before waiting for the retry journal, without claiming success or replaying the send. */
+async function handleSubmitError(error: unknown, journaled: Promise<string>, send: {
+  prepared: PreparedSubmission
+  journalSession: string
+  sessionId: string
+  options: SubmitTextOptions | undefined
+  queueAdmission: boolean
+  targetStoredSessionId: string | null | undefined
+  updateSessionState: SubmitPromptDeps['updateSessionState']
+  dropOptimistic: (id: string) => void
+  releaseBusy: () => void
+  targetIsCurrentView: () => boolean
+}): Promise<false> {
+  const { id, text, displayText, legacyAttempted } = send.prepared
+  const disconnected = !legacyAttempted && !(error instanceof JsonRpcGatewayError) &&
+    gatewayFailureKind(error) === 'disconnected'
+
+  if (disconnected) {
+    trackPendingSubmission(send.journalSession, { id, text, displayText, unconfirmed: true })
+  }
+
+  // The entry an explicit retry adopts must exist before the composer gets its text back.
+  await journaled.catch(err => console.warn('[prepared-submission-write]', err))
+
+  if (!disconnected) {
+    throw error
+  }
+
+  const message = translateNow('promptNotices.legacySendUnconfirmed')
+  send.releaseBusy()
+
+  // A send no composer gets back keeps its bubble: if it never arrived, that is its only copy.
+  if (!send.queueAdmission) {
+    answerRefusedSend(send.options, {
+      rollBack: () => send.dropOptimistic(send.sessionId),
+      card: () =>
+        send.updateSessionState(
+          send.sessionId,
+          state => withFailedSendCard(state, new Error(message), message),
+          send.targetStoredSessionId
+        )
+    })
+  }
+
+  if (send.queueAdmission || send.targetIsCurrentView()) {
+    notify({ kind: 'warning', message })
+  }
+
+  return false
 }
 
 // Mark ambiguous transport failures only at the prompt boundary, never during staging, and flush
@@ -580,7 +803,14 @@ function createPromptSender(
 ): (sent: Record<string, unknown>) => Promise<SubmitReceipt> {
   let presenceFlushed = false
 
-  return sent => {
+  return async sent => {
+    // A tab still moving to a project just picked: go once it is there, not in the old folder.
+    const settling = draftProjectSettled(String(sent.session_id ?? ''))
+
+    if (settling) {
+      await settling
+    }
+
     if (!presenceFlushed && !options?.fromQueue && options?.displayKind !== 'hidden') {
       presenceFlushed = true
       flushPresenceForSubmit()
@@ -623,39 +853,17 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       // this, the sibling iterations below (a.kind / a.label / a.refText, and the
       // sync step) throw "Cannot read properties of undefined (reading 'refText')"
       // and break the chat surface.
-      const attachments = (options?.attachments ?? scope.readAttachments()).filter((a): a is ComposerAttachment =>
-        Boolean(a)
-      )
+      const attachments = presentComposerAttachments(options?.attachments ?? scope.readAttachments())
 
       const titlePreview = firstTitlePreview(attachments)
 
-      // Freeze `@terminal:` chips into transport text before send. Queue drains
-      // already carry frozen transport (tokens stripped at enqueue) — never
-      // re-resolve against the live selection map, or a later Cmd+L that reused
-      // the same shell:row label silently injects unrelated output (#77078).
-      let transportRaw = rawText
-      let bubbleOverride = options?.displayText
+      const preparedTransport = prepareSubmitTransport(rawText, options)
 
-      if (!options?.fromQueue) {
-        const frozen = freezeComposerTransportPayload(rawText)
-
-        if (frozen.missingLabels.length > 0) {
-          notify({
-            kind: 'warning',
-            title: translateNow('composer.terminalSelectionMissingTitle'),
-            message: translateNow('composer.terminalSelectionMissingBody')
-          })
-
-          return false
-        }
-
-        transportRaw = frozen.transportText
-
-        if (!bubbleOverride && frozen.displayText !== frozen.transportText) {
-          bubbleOverride = frozen.displayText
-        }
+      if (!preparedTransport) {
+        return false
       }
 
+      const { transportRaw, bubbleOverride } = preparedTransport
       const visibleText = sanitizeComposerInput(transportRaw).trim()
 
       // Refs are recomputed after sync (file.attach rewrites @file: refs to
@@ -664,26 +872,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       // Images paint a bounded preview and record their resend source (sentAttachmentRefs).
       let attachmentRefs = sentAttachmentRefs(attachments)
 
-      const buildContextText = (atts: ComposerAttachment[]): string => {
-        // atts may be the post-sync array, which can reintroduce holes; filter
-        // before touching a.refText / a.kind.
-        const present = atts.filter((a): a is ComposerAttachment => Boolean(a))
-
-        const contextRefs = present
-          .map(a => a.refText)
-          .filter(Boolean)
-          .join('\n')
-
-        // Terminal fences live inside visibleText (frozen above / at enqueue).
-        return (
-          [contextRefs, visibleText].filter(Boolean).join('\n\n') ||
-          (present.some(a => a.kind === 'audio' || a.kind === 'video')
-            ? "What's in this attachment?"
-            : present.some(a => a.kind === 'image')
-              ? 'What do you see in this image?'
-              : '')
-        )
-      }
+      const buildContextText = (atts: ComposerAttachment[]) => contextTextFor(atts, visibleText)
 
       // Queue drains fire on the busy→false settle edge, where busyRef (synced
       // from $busy by a separate effect) may still read true — honoring it would
@@ -698,15 +887,18 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         options, options?.sessionId ?? activeSessionIdRef.current, busyRef.current, selectedStoredSessionIdRef.current
       )
 
-      if (blocked || (!visibleText && !attachments.length)) {
+      if (submitHasNothingToSend(blocked, visibleText, attachments)) {
         return false
       }
 
-      // Typing barge-in: a new send silences any in-flight spoken reply.
-      if (isVoicePlaybackActive()) {
-        markVoicePlaybackInterrupted()
-        stopVoicePlayback()
+      // Awaited only when a chip is present, so every other send still leaves in the Enter task.
+      const sendsTo = () => options?.storedSessionId ?? selectedStoredSessionIdRef.current
+
+      if (libraryChips(attachments).length > 0 && (await libraryChipsStopSend(attachments, queueAdmission, sendsTo))) {
+        return false
       }
+
+      silenceSpokenReply()
 
       if (opensDeferredOnboarding(options)) {
         return false
@@ -759,9 +951,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       // session the user happens to be viewing (cross-session leak). When the
       // drain is for the current view (no storedSessionId, or it matches the
       // foreground), the foreground runtime is correct and must be kept.
-      const isBackgroundQueueDrain = Boolean(
-        options?.fromQueue && options?.storedSessionId && options.storedSessionId !== selectedStoredSessionIdRef.current
-      )
+      const isBackgroundQueueDrain = drainsBackgroundSession(options, selectedStoredSessionIdRef.current)
 
       let sessionId: null | string = options?.sessionId ?? (isBackgroundQueueDrain ? null : activeSessionIdRef.current)
 
@@ -826,8 +1016,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         targetStartedInCurrentView = true
       }
 
-      const captured =
-        options?.destination ?? captureSubmissionDestination(targetStoredSessionId ?? sessionId, ambientRequestGateway)
+      let captured = options?.destination ?? captureAmbientDestination(targetStoredSessionId ?? sessionId, ambientRequestGateway)
 
       const retryKeyForTarget = () =>
         preparedSubmissionKey(
@@ -843,6 +1032,13 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       let retainedKey: string | undefined
 
       try {
+        // An existing chat whose owner only the async probe can name must be
+        // resolved before the retry journal and optimistic scope are built from
+        // its source; known owners and drafts stay synchronous.
+        if (shouldSettleAmbientOwner(captured, options?.destination)) {
+          captured = await settleAmbientOwner(captured, ambientRequestGateway, sessionId)
+        }
+
         const adoption = adoptionForRetry(options?.submission_id, retryKeyForTarget)
         const adopted = adoption && (await adoption)
 
@@ -870,10 +1066,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       }
 
       let destination = retained
-        ? captureSubmissionDestination(targetStoredSessionId ?? sessionId, ambientRequestGateway, retained)
+        ? captureRetainedDestination(retained, captured, targetStoredSessionId ?? sessionId, ambientRequestGateway)
         : captured
 
-      let requestGateway = destination.requestGateway
       const submissionId = retained?.id ?? options?.submission_id ?? randomUuid()
 
       let startingStoredSessionId = routedSessionNeedsResume
@@ -1167,6 +1362,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         }
 
         sessionId = routedRuntimeId
+        destination = destinationAfterCreate(destination, routedStoredSessionId, ambientRequestGateway)
       }
 
       // A target stored session exists but its runtime binding is gone (the
@@ -1189,7 +1385,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
             : await singleFlightSessionResume(storedId, async () => {
                 const resumeProfile = await resolveSessionProfile(storedId)
 
-                return requestGateway<{ session_id: string }>('session.resume', {
+                return destination.requestGateway<{ session_id: string }>('session.resume', {
                   session_id: storedId,
                   source: 'desktop',
                   omit_messages: true,
@@ -1224,7 +1420,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
                 activeSessionIdRef,
                 paneState:
                   paneRuntimeId && paneRuntimeId !== resumedSessionId ? $sessionStates.get()[paneRuntimeId] : undefined,
-                resumedRuntimeId: resumedSessionId,
+                resumedRuntimeId: resumed.session_id,
                 sessions: $sessions.get(),
                 storedSessionId: storedId,
                 updateSessionState
@@ -1265,6 +1461,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         }
 
         sessionId = resumedRuntimeId
+        destination = destinationAfterCreate(destination, targetStoredSessionId, ambientRequestGateway)
       }
 
       // Genuine new-chat draft: create the backend session it submits into.
@@ -1287,7 +1484,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           releaseBusy()
 
           if (targetIsCurrentView()) {
-            notifyError(err, copy.sessionUnavailable)
+            notifyError(err, copy.sessionUnavailable, { askHermes: false })
           }
 
           return false
@@ -1309,7 +1506,16 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           releaseBusy()
 
           if (targetIsCurrentView()) {
-            notify({ kind: 'error', title: copy.sessionUnavailable, message: copy.createSessionFailed })
+            notify({
+              askHermes: false,
+              kind: 'error',
+              title: copy.sessionUnavailable,
+              message: copy.createSessionFailed,
+              // The words went back to the draft they were sent from; once that was replaced, no composer shows it.
+              ...(options?.displayKind === 'hidden'
+                ? {}
+                : { action: { label: translateNow('common.copy'), onClick: () => void writeClipboardText(bubbleText) } })
+            })
           }
 
           return false
@@ -1384,7 +1590,6 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
         sessionId = createdRuntimeId
         destination = destinationAfterCreate(destination, targetStoredSessionId ?? sessionId, ambientRequestGateway)
-        requestGateway = destination.requestGateway
       }
 
       let acceptedByServer = false
@@ -1399,7 +1604,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           attachResult = await syncAttachmentsForSubmit(sessionId, attachments, {
             updateComposerAttachments: usingComposerAttachments,
             storedSessionId: targetStoredSessionId,
-            requestGateway
+            requestGateway: destination.requestGateway
           })
         }
 
@@ -1425,11 +1630,10 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         // No pre-send stale-transcript guard (removed on main, fcfc5c66ede):
         // windows on one backend share the live session and turns are
         // serialized, so a send from a window behind its chat cannot fork it.
-        trackPendingSubmission(targetStoredSessionId ?? liveSessionId, {
-          id: submissionId,
-          text,
-          displayText: options?.displayText
-        })
+        const pending = { id: submissionId, text, displayText: options?.displayText }
+        const journalSession = targetStoredSessionId ?? liveSessionId
+
+        trackPendingSubmission(journalSession, pending)
 
         const imageAttachments = syncedAttachments
           .filter(attachment => (attachment.kind === 'image' || isMediaAttachmentKind(attachment.kind)) && attachment.mime)
@@ -1451,8 +1655,10 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           // to read the window underneath and work in it.
           ...($hudMode.get() && { surface: 'hud' }),
           // A GPT-Live delegation: the text is a voice transcript and the reply
-          // will be spoken by the voice model. Wins over HUD for this turn.
+          // will be spoken by the voice model. Wins over HUD for this turn; `hud_origin` keeps
+          // where it was spoken.
           ...(options?.surface && { surface: options.surface }),
+          ...(options?.surface && $hudMode.get() && { hud_origin: true }),
           ...(options?.surface && options.voiceContext && { voice_context: options.voiceContext }),
           ...(options?.voiceTurn && { voice_turn: true }),
           ...(options?.voiceAside && { voice_aside: options.voiceAside }),
@@ -1484,8 +1690,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           return abortForSessionSwitch(liveSessionId)
         }
 
-        const sendPrompt = createPromptSender(requestGateway, options)
-        let submitErr: unknown = null
+        const sendPrompt = createPromptSender(destination.requestGateway, options)
         let legacyAccepted = false
         // The identity the backend actually accepted: the live runtime id,
         // replaced below when a stale binding was recovered.
@@ -1557,7 +1762,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
                 }
               }),
             {
-              requestGateway,
+              requestGateway: destination.requestGateway,
               driftReason: sessionDriftReason,
               onRecovered: recoveredId => {
                 if (onRuntimeRecovered) {
@@ -1611,12 +1816,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
             }
 
             if ((result?.submission_id ?? result?.admission_id) === submissionId) {
-              trackPendingSubmission(targetStoredSessionId ?? liveSessionId, {
-                id: submissionId,
-                text,
-                displayText: options?.displayText,
-                status: result.status
-              })
+              trackPendingSubmission(journalSession, { ...pending, status: result.status })
 
               // Queued is also the initial receipt for an idle session's first
               // turn. Keep its input and any start event that raced this ACK;
@@ -1689,7 +1889,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           acceptedRuntimeSessionId = receiptSessionId
           acceptedByServer = true
           showAcceptedInterrupt(result, receiptSessionId, targetStoredSessionId, updateSessionState, seedTurn)
-          noteAcceptedPromptSubmit(receiptSessionId)
+          noteAcceptedPromptSubmit(receiptSessionId, enteredAt, result, queueAdmission, legacyAccepted)
         } catch (firstErr) {
           if (firstErr instanceof SessionRecoveryAborted) {
             console.warn('[submit-drift-abort]', firstErr.reason, { phase: 'post-resume-retry' })
@@ -1697,14 +1897,10 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
             return abortForSessionSwitch(sessionId)
           }
 
-          submitErr = firstErr
-        }
-
-        if (submitErr !== null) {
-          // The entry an explicit retry adopts must exist before the failure is reported.
-          await journaled.catch(error => console.warn('[prepared-submission-write]', error))
-
-          throw submitErr
+          return await handleSubmitError(firstErr, journaled, {
+            prepared, journalSession, sessionId, options, queueAdmission, targetStoredSessionId, updateSessionState,
+            dropOptimistic, releaseBusy, targetIsCurrentView
+          })
         }
 
         // The gateway admitted it: a failed journal retirement (ENOSPC/EIO) must not report a

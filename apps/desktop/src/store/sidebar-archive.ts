@@ -1,5 +1,5 @@
 import { backendScopeKey } from '@hermes/shared'
-import { atom, computed } from 'nanostores'
+import { atom } from 'nanostores'
 
 import { $apiRequestScope } from '@/api/client'
 import { listAllProfileSessions } from '@/api/sessions'
@@ -7,7 +7,6 @@ import type { SessionInfo } from '@/types/hermes'
 
 import { nextDeltaFenceTick, recordDeltaRefreshCommit } from './delta-refresh-watermarks'
 import { $sidebarShowArchived } from './layout'
-import { $sessions } from './session'
 
 // The backend's `/api/profiles/sessions` page cap (`le=500`). The Electron
 // merge path (remote profiles, registry gateways) answers every page by
@@ -257,13 +256,3 @@ $apiRequestScope.listen(() => {
     void loadArchivedSessions()
   }
 })
-
-/** Spend on a session — provider-reported price when we have one, our own
- *  estimate otherwise. */
-export const sessionCostUsd = (session: SessionInfo): number =>
-  session.actual_cost_usd || session.estimated_cost_usd || 0
-
-/** Whether ANY loaded session reports spend. Subscription auth never quotes a
- *  price, so for those users a cost sort would rank a list of zeroes — the
- *  menu hides the option instead of offering a dead one. */
-export const $sessionsHaveCost = computed($sessions, sessions => sessions.some(session => sessionCostUsd(session) > 0))

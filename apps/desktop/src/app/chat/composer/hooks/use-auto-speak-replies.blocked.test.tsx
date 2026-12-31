@@ -8,8 +8,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { speakText } from '@/hermes'
 import { I18nProvider } from '@/i18n'
-import { assistantTextPart, type ChatMessage, chatMessageText } from '@/lib/chat-messages'
-import { clearSpokenRepliesForTests, markAssistantIdSpoken, resolveSpokenReply } from '@/lib/spoken-reply'
+import { assistantTextPart, type ChatMessage } from '@/lib/chat-messages'
+import { clearHeldTurnForTests } from '@/lib/speech-delivery/sink'
 import { stopVoicePlayback } from '@/lib/voice-playback'
 import { forgetUnlockedSoundForTests } from '@/lib/voice-sound-gate'
 import { $autoSpeakReplies } from '@/store/voice-prefs'
@@ -18,7 +18,7 @@ import { PortalMicButton } from '../portal/portal-mic-button'
 import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '../scope'
 import { VoicePlaybackActivity } from '../voice-activity'
 
-import { clearOwnedSpeechTurnsForTests, useAutoSpeakReplies } from './use-auto-speak-replies'
+import { useAutoSpeakReplies } from './use-auto-speak-replies'
 import { useVoiceRecorder } from './use-voice-recorder'
 
 vi.mock('@/lib/platform', async original => ({
@@ -123,34 +123,21 @@ function Dictation() {
 }
 
 const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
-const reply = (id: string, text: string): ChatMessage => ({ id, parts: [assistantTextPart(text)], role: 'assistant' })
+// The ledger outlives a test, as it does a chat: each test has prompts of its own.
+let page = 0
+
+/** A prompt and its reply. */
+const reply = (id: string, text: string): ChatMessage[] => [
+  { id: `user-${page}-${id}`, parts: [assistantTextPart(id)], role: 'user', submissionId: `${page}-${id}` },
+  { id: `${page}-${id}`, parts: [assistantTextPart(text)], role: 'assistant' }
+]
 
 function openChat() {
   const $messages = atom<ChatMessage[]>([])
 
-  const lastReply = () => $messages.get().findLast(message => message.role === 'assistant')
-
   const view = renderHook(
     ({ sessionId }) =>
-      useAutoSpeakReplies({
-        conversationActive: false,
-        failureLabel: 'failed',
-        markSpoken: () => {
-          const last = lastReply()
-
-          if (last) {
-            markAssistantIdSpoken(sessionId, $messages.get(), last.id)
-          }
-        },
-        pendingReply: () => {
-          const last = lastReply()
-
-          return !last || last.id === resolveSpokenReply(sessionId, $messages.get())?.id
-            ? null
-            : { id: last.id, pending: false, text: chatMessageText(last) }
-        },
-        sessionId
-      }),
+      useAutoSpeakReplies({ conversationActive: false, sessionId }),
     {
       initialProps: { sessionId: 'chat-a' },
       wrapper: ({ children }) => (
@@ -171,6 +158,7 @@ function openChat() {
 
 beforeEach(() => {
   // Each test is a freshly loaded page, with no tap yet.
+  page += 1
   forgetUnlockedSoundForTests()
   vi.useFakeTimers()
   vi.stubGlobal('Audio', PageAudio)
@@ -183,8 +171,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   stopVoicePlayback()
-  clearSpokenRepliesForTests()
-  clearOwnedSpeechTurnsForTests()
+  clearHeldTurnForTests()
   $autoSpeakReplies.set(false)
   vi.useRealTimers()
   vi.unstubAllGlobals()
@@ -193,7 +180,7 @@ afterEach(() => {
 
 it('drops the waiting reply with its chat, and never speaks it later', async () => {
   const { $messages, show } = openChat()
-  act(() => $messages.set([reply('a1', 'from chat A')]))
+  act(() => $messages.set([...reply('a1', 'from chat A')]))
   await wait(1_000)
   expect(screen.getByText('Tap to hear the reply')).toBeTruthy()
 
@@ -208,12 +195,12 @@ it('drops the waiting reply with its chat, and never speaks it later', async () 
 
 it('says a tap is needed, holds past every timeout, then plays the newest reply once', async () => {
   const { $messages } = openChat()
-  act(() => $messages.set([reply('a1', 'first')]))
+  act(() => $messages.set([...reply('a1', 'first')]))
   await wait(60_000)
   expect(played).toEqual([])
   expect(screen.getByText('Tap to hear the reply')).toBeTruthy()
 
-  act(() => $messages.set([reply('a1', 'first'), reply('a2', 'second')]))
+  act(() => $messages.set([...reply('a1', 'first'), ...reply('a2', 'second')]))
   await wait(1_000)
   act(() => tap())
   await wait(1_000)
@@ -225,7 +212,7 @@ it('says a tap is needed, holds past every timeout, then plays the newest reply 
 
 it('keys that only move around never play the waiting reply, and Stop cancels it on the touch alone', async () => {
   const { $messages } = openChat()
-  act(() => $messages.set([reply('a1', 'private')]))
+  act(() => $messages.set([...reply('a1', 'private')]))
   await wait(1_000)
   allowed = true
 
@@ -244,7 +231,7 @@ it('keys that only move around never play the waiting reply, and Stop cancels it
 
 it('Enter with nothing focused, or a tap without its click, plays the waiting reply', async () => {
   const { $messages } = openChat()
-  act(() => $messages.set([reply('a1', 'first')]))
+  act(() => $messages.set([...reply('a1', 'first')]))
   await wait(1_000)
   act(() => tapWithoutClick(window.document.body))
   await wait(1_000)
@@ -253,7 +240,7 @@ it('Enter with nothing focused, or a tap without its click, plays the waiting re
   act(() => stopVoicePlayback())
   forgetUnlockedSoundForTests()
   allowed = false
-  act(() => $messages.set([reply('a1', 'first'), reply('a2', 'second')]))
+  act(() => $messages.set([...reply('a1', 'first'), ...reply('a2', 'second')]))
   await wait(1_000)
   allowed = true
   act(() => void fireEvent.keyDown(window.document.body, { key: 'Enter' }))
@@ -263,7 +250,7 @@ it('Enter with nothing focused, or a tap without its click, plays the waiting re
 
 it('the dictation mic cancels the waiting reply, and nothing is read until the mic is free', async () => {
   const { $messages } = openChat()
-  act(() => $messages.set([reply('a1', 'old')]))
+  act(() => $messages.set([...reply('a1', 'old')]))
   await wait(1_000)
 
   allowed = true
@@ -271,7 +258,7 @@ it('the dictation mic cancels the waiting reply, and nothing is read until the m
   expect(screen.queryByText('Tap to hear the reply')).toBeNull()
 
   // The browser is still asking for the microphone when the next reply lands.
-  act(() => $messages.set([reply('a1', 'old'), reply('a2', 'new')]))
+  act(() => $messages.set([...reply('a1', 'old'), ...reply('a2', 'new')]))
   await wait(1_000)
   expect(played).toEqual([])
 
@@ -282,9 +269,44 @@ it('the dictation mic cancels the waiting reply, and nothing is read until the m
 
 it('a chat switch while the browser is still being asked leaves nothing waiting', async () => {
   const { $messages, show } = openChat()
-  act(() => $messages.set([reply('a1', 'from chat A')]))
+  act(() => $messages.set([...reply('a1', 'from chat A')]))
   await wait(100)
   act(() => show('chat-b'))
   await wait(1_000)
   expect(screen.queryByText('Tap to hear the reply')).toBeNull()
+})
+
+it('synthesizes nothing before the tap, and then reads a long reply through once', async () => {
+  const { $messages } = openChat()
+
+  const parts = [
+    'The ferry leaves the northern pier at seven. It crosses the wide bay in about forty minutes, calling at both of the outer islands on the way.',
+    'Bring a warm coat and two sandwiches. The upper deck is windy even in July, and the small kiosk on board closes early.',
+    'Your ticket also covers the last crossing home. Ask the purser for a stamp before you step ashore on the far side.'
+  ]
+
+  act(() => $messages.set([...reply('a1', parts.join('\n\n'))]))
+  await wait(30_000)
+  expect(screen.queryByRole('button', { name: 'Pause' })).toBeNull()
+  expect(speakText).not.toHaveBeenCalled()
+
+  act(() => tap())
+  await wait(1_000)
+  expect(played.join(' ')).toContain('ferry')
+  expect(screen.getByRole('button', { name: 'Pause' })).toBeTruthy()
+})
+
+it('starting dictation stops the reply being read, and it is not read again afterwards', async () => {
+  allowed = true
+  const { $messages } = openChat()
+  act(() => $messages.set([...reply('a1', 'Granite steps lead down to the harbour.')]))
+  await wait(1_000)
+  expect(played).toHaveLength(1)
+
+  act(() => void fireEvent.click(screen.getByRole('button', { name: 'Dictate' })))
+  expect(screen.queryByText('Reading aloud')).toBeNull()
+
+  await act(async () => mic.answer(new Error('refused')))
+  await wait(5_000)
+  expect(played).toHaveLength(1)
 })

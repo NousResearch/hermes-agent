@@ -9,7 +9,11 @@
  * it — replies that arrive while you watch, never a session's history. Opening a chat also reads the
  * replies not heard yet when `$readAloudUnheard` is on; off, it only finishes one it had started.
  *
- * WHO speaks it: read-aloud yields to a voice conversation, which speaks its own replies.
+ * WHO speaks it: read-aloud yields to a voice conversation, which speaks its own replies, and starts
+ * nothing while the microphone is open for dictation.
+ *
+ * A browser may refuse sound until the page is tapped. The clip then waits for that tap, and gives way
+ * for good to a newer reply, another chat, agent or tab, and a call.
  *
  * WITH WHOSE VOICE: the composer's current owner (connection/profile), read at play time — a
  * pane whose session moves to another profile speaks with that profile's TTS, and the turn's
@@ -32,7 +36,8 @@ import { continuousSentenceChunker, createDeliveryCore, speechMessages } from '@
 import type { PreviousTurn, TurnSyncInput } from '@/lib/speech-delivery'
 import { createLiveTurnGate } from '@/lib/speech-delivery/live-turn-gate'
 import { createVoicePlaybackSink } from '@/lib/speech-delivery/sink'
-import { haltVoicePlayback, voicePlaybackHaltToken } from '@/lib/voice-playback'
+import { dropBlockedPlayback, haltVoicePlayback, voicePlaybackHaltToken } from '@/lib/voice-playback'
+import { unlockSoundOnGesture } from '@/lib/voice-sound-gate'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $readAloudFinalOnly } from '@/store/read-aloud-final-only'
 import { $readAloudStopMode } from '@/store/read-aloud-stop'
@@ -40,6 +45,7 @@ import { $readAloudUnheard } from '@/store/read-aloud-unheard'
 import { $connection } from '@/store/session'
 import { rendererSpeechLedger } from '@/store/speech-ledger'
 import { sessionDraftingTool } from '@/store/tool-drafting'
+import { $dictating } from '@/store/voice-owner'
 import { $voicePlayback } from '@/store/voice-playback'
 import { $autoSpeakReplies } from '@/store/voice-prefs'
 
@@ -283,6 +289,39 @@ function owningUserId(messages: Parameters<typeof selectTurnToSpeak>[0], assista
  *  that shows it next does not wait for them to expire. */
 const newPaneId = () => `pane-${randomUuid()}`
 
+/** The reply this pane holds for the browser's tap. */
+interface WaitingReply {
+  /** Its clip was refused and may still wait (`$voicePlayback` says whether it does). */
+  blocked: boolean
+  /** Replies dropped while they waited: each counts as a Stop, for this pane's turns only. */
+  drops: number
+  /** The prompt of the newest reply when the pass that waits began. */
+  newest: ChatMessage | undefined
+  /** Counts the views this pane has shown: a reply belongs to the one it arrived in. */
+  view: number
+}
+
+const newestOwner = (messages: ChatMessage[]): ChatMessage | undefined => {
+  const newest = speakableTurns(messages).at(-1)
+
+  return newest && usersUpTo(messages, newest.id)[0]
+}
+
+/** Has a reply to a later prompt than `prompt` arrived? The saved prompt can carry a new id. */
+function answeredSince(messages: ChatMessage[], prompt: ChatMessage | undefined): boolean {
+  const newest = newestOwner(messages)
+
+  const at = messages.findIndex(
+    message =>
+      message.role === 'user' &&
+      (message.id === prompt?.id ||
+        (prompt?.rowId !== undefined && message.rowId === prompt.rowId) ||
+        (prompt?.submissionId !== undefined && message.submissionId === prompt.submissionId))
+  )
+
+  return newest !== undefined && at >= 0 && messages.indexOf(newest) > at
+}
+
 /** Re-drive delay for a sync that left words unread. */
 const RETRY_MS = 1500
 /** A claim held by another pane frees when that pane finishes, leaves or dies. */
@@ -330,6 +369,21 @@ export function useAutoSpeakReplies({ conversationActive, sessionId, turnBusy = 
     visible
   }
 
+  const dictating = useStore($dictating)
+  const waiting = useMemo((): WaitingReply => ({ blocked: false, drops: 0, newest: undefined, view: 0 }), [])
+  const haltToken = useMemo(() => () => voicePlaybackHaltToken() + waiting.drops, [waiting])
+
+  const dropWaiting = useMemo(
+    () => () => {
+      if (waiting.blocked && $voicePlayback.get().status === 'blocked') {
+        waiting.blocked = false
+        waiting.drops += 1
+        dropBlockedPlayback()
+      }
+    },
+    [waiting]
+  )
+
   const gate = useMemo(() => createLiveTurnGate(undefined, () => $readAloudUnheard.get()), [])
   const reportSilent = useMemo(silentTickReporter, [])
 
@@ -338,17 +392,28 @@ export function useAutoSpeakReplies({ conversationActive, sessionId, turnBusy = 
       createDeliveryCore({
         ledger: rendererSpeechLedger(),
         sink: createVoicePlaybackSink({
-          playback: () => ({
-            connectionId: latest.current.connectionId,
-            profile: latest.current.profile,
-            source: 'read-aloud'
-          })
+          playback: () => {
+            const { view } = waiting
+
+            return {
+              connectionId: latest.current.connectionId,
+              onBlocked: () => {
+                waiting.blocked = view === waiting.view
+                // The chat may have changed while the browser was still being asked.
+                waiting.drops += waiting.blocked ? 0 : 1
+
+                return waiting.blocked
+              },
+              profile: latest.current.profile,
+              source: 'read-aloud'
+            }
+          }
         }),
         chunk: continuousSentenceChunker,
         alert: raiseFailedSpanAlert,
         // ONE Stop halts EVERYTHING: the user Stop advances this token and the core retires
         // the rest of the turn instead of advancing to the next queued span.
-        haltToken: voicePlaybackHaltToken,
+        haltToken,
         // Read at each Stop, so a change in Settings applies to the next Stop.
         stopMode: () => $readAloudStopMode.get(),
         yieldTurn: () => latest.current.conversationActive,
@@ -356,12 +421,25 @@ export function useAutoSpeakReplies({ conversationActive, sessionId, turnBusy = 
         standBy: turnSession =>
           // Read from the store: a pane that unmounted mid-reply sees no more renders.
           !$autoSpeakReplies.get() ||
+          $dictating.get() ||
           !latest.current.visible ||
           turnSession !== latest.current.sessionId,
         identityScope: () => identityScopeOf(latest.current),
         windowId: newPaneId()
       }),
-    []
+    [haltToken, waiting]
+  )
+
+  // Read-aloud on: any tap from here on (Send, the mic) lets later replies start by themselves.
+  useEffect(() => (enabled ? unlockSoundOnGesture() : undefined), [enabled])
+
+  // A reply waiting for the browser's tap belongs to the chat it arrived in: a later tap must not speak it.
+  useEffect(
+    () => () => {
+      waiting.view += 1
+      dropWaiting()
+    },
+    [connectionId, conversationActive, dropWaiting, profile, sessionId, visible, waiting]
   )
 
   // Switching read-aloud off silences the reply it is reading, here and when another window flips
@@ -462,7 +540,7 @@ export function useAutoSpeakReplies({ conversationActive, sessionId, turnBusy = 
       return all.filter(turn => behind.has(turn) || gate.admits(messages, turn.id, Boolean(turn.pending)))
     }
 
-    const onScreen = () => pane.mounted && latest.current.visible
+    const onScreen = () => pane.mounted && latest.current.visible && !$dictating.get()
 
     const run = async (): Promise<void> => {
       if (running) {
@@ -500,13 +578,15 @@ export function useAutoSpeakReplies({ conversationActive, sessionId, turnBusy = 
 
           // One Stop silences every reply already waiting, not just the one speaking: the turns of this
           // pass were all known before any Stop that lands during it.
-          const haltAtPass = voicePlaybackHaltToken()
+          const haltAtPass = haltToken()
+
+          waiting.newest = newestOwner(current.messages)
 
           for (const [index, speech] of turns.entries()) {
             noteText(current.messages, speech)
 
             if (!onScreen()) {
-              break // closed or hidden mid-pass: the rest waits for the tab to be shown
+              break // closed, hidden or dictating: the rest waits until this pane may speak again
             }
 
             // Final-only: the live turn stays silent until it ends; then only its final reply reads.
@@ -518,7 +598,7 @@ export function useAutoSpeakReplies({ conversationActive, sessionId, turnBusy = 
 
             const input: TurnSyncInput = { ...syncInputOf(current, speech), ...turnContext(current.messages, speech.id) }
 
-            if (voicePlaybackHaltToken() !== haltAtPass) {
+            if (haltToken() !== haltAtPass) {
               await core.dismiss(input)
               reportSilent(speech.id, 'stopped-waiting')
 
@@ -526,6 +606,8 @@ export function useAutoSpeakReplies({ conversationActive, sessionId, turnBusy = 
             }
 
             const outcome = await core.sync(input)
+
+            waiting.blocked = false
 
             if (outcome.emittedSpans > 0) {
               reportSilent(outcome.turnId ?? speech.id, 'spoke')
@@ -561,15 +643,20 @@ export function useAutoSpeakReplies({ conversationActive, sessionId, turnBusy = 
     }
 
     return run
-  }, [core, gate, pane, reportSilent])
+  }, [core, gate, haltToken, pane, reportSilent, waiting])
 
   useEffect(() => {
     // Every snapshot feeds the gate — even while read-aloud is off — so the baseline is the
     // transcript as it was when the session was entered.
     gate.observe(sessionId ?? null, messages, !enabled || !visible)
 
-    if (!enabled || !visible) {
+    if (!enabled || !visible || dictating) {
       return
+    }
+
+    // A reply waiting for a tap gives way to a newer one.
+    if (waiting.blocked && answeredSince(messages, waiting.newest)) {
+      dropWaiting()
     }
 
     // Text that arrives while a clip plays: warm the next clip now, not after this one ends.
@@ -580,5 +667,19 @@ export function useAutoSpeakReplies({ conversationActive, sessionId, turnBusy = 
     }
 
     void drive()
-  }, [core, drafting, drive, enabled, finalOnly, gate, messages, sessionId, turnBusy, visible])
+  }, [
+    core,
+    dictating,
+    drafting,
+    drive,
+    dropWaiting,
+    enabled,
+    finalOnly,
+    gate,
+    messages,
+    sessionId,
+    turnBusy,
+    visible,
+    waiting
+  ])
 }

@@ -804,7 +804,10 @@ async function permitted(options: VoicePlaybackOptions, ownSequence: number): Pr
 
 /** Give up the clip that waits for the browser's tap, and only it: a clip queued behind it goes next. */
 export function dropBlockedPlayback(): void {
-  cancelBlocked?.()
+  if (cancelBlocked) {
+    cancelBlocked()
+    setVoicePlaybackState(currentState('idle'))
+  }
 }
 
 /** A streamed reply's context. The Webapp speaks through the one a gesture unlocked. */

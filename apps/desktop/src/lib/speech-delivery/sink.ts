@@ -106,10 +106,18 @@ export function createVoicePlaybackSink(options: VoiceSinkOptions): SpeechSinkPo
 
       let played = false
       let heard = false
+      let waited = false
 
       try {
+        const playback = options.playback()
+
         played = await play(span.text, {
-          ...options.playback(),
+          ...playback,
+          onBlocked: () => {
+            waited = true
+
+            return playback.onBlocked?.() ?? true
+          },
           queued: true,
           // Labels this turn's audio in the trace; the ledger, not this id, decides what may play.
           utterance: span.turnId,
@@ -124,8 +132,10 @@ export function createVoicePlaybackSink(options: VoiceSinkOptions): SpeechSinkPo
         // retries, unless part of the clip was already heard.
         audioTrace('span:error', `turn=${span.turnId} seq=${span.seq} ${String(error)}`)
       } finally {
-        // A finished reply's last clip has no next clip to wait for.
-        holdTurn(span.turnId, span.last || stopped() ? 0 : TURN_HOLD_MS)
+        // A finished reply's last clip has no next clip to wait for, nor has one dropped before its tap.
+        const over = span.last || stopped() || (waited && !played && !heard)
+
+        holdTurn(span.turnId, over ? 0 : TURN_HOLD_MS)
       }
 
       if (stopped()) {

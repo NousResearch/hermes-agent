@@ -676,17 +676,19 @@ See [the ntfy messaging guide](../user-guide/messaging/ntfy.md) — particularly
 
 ### IRC
 
-Connect Hermes to an IRC server. No external dependencies. See [the IRC messaging guide](../user-guide/messaging/irc.md).
+Connect Hermes to an IRC server. Read by the `irc` Hermes Labs plugin; see [IRC](../user-guide/messaging/irc.md).
 
 | Variable | Description |
 |----------|-------------|
-| `IRC_SERVER` | IRC server hostname (e.g. `irc.libera.chat`). Required. |
+| `IRC_SERVER` | IRC server hostname (e.g. `irc.example.org`). Required. |
 | `IRC_CHANNEL` | Channel(s) to join (e.g. `#hermes`); comma-separate for multiple. Required. |
 | `IRC_NICKNAME` | Bot nickname (default: `hermes-bot`). Required. |
 | `IRC_PORT` | Server port (default: `6697` with TLS, `6667` without). |
 | `IRC_USE_TLS` | Use TLS (`true`/`false`; default `true` on port 6697). |
 | `IRC_SERVER_PASSWORD` | Server password for the `PASS` command (optional). |
 | `IRC_NICKSERV_PASSWORD` | NickServ password for automatic IDENTIFY on connect (optional). |
+| `IRC_SASL_USERNAME` | Account for SASL PLAIN login (default: the nickname). |
+| `IRC_SASL_PASSWORD` | Password for SASL PLAIN login before registration (optional). |
 | `IRC_ALLOWED_USERS` | Comma-separated nicks allowed to talk to the bot. |
 | `IRC_ALLOW_ALL_USERS` | Allow anyone in the channel to talk to the bot (dev only). |
 | `IRC_HOME_CHANNEL` | Channel for cron / notification delivery (defaults to `IRC_CHANNEL`). |

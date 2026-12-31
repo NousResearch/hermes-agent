@@ -28,6 +28,7 @@ from speech.transcription.settings import (
     DEFAULT_GROQ_STT_MODEL, DEFAULT_LOCAL_MODEL, DEFAULT_MISTRAL_STT_MODEL, DEFAULT_PROVIDER,
     DEFAULT_STT_MODEL, LOCAL_STT_COMMAND_ENV, LOCAL_STT_LANGUAGE_ENV, TINYASR_MODEL,
     normalize_xai_stt_model, _error_result, _get_stt_section, _ok_result)
+from speech.transcription.languages import single_language
 from speech.transcription.audio import (
     _convert_caf_to_wav, _prepare_audio_for_transcription, _trim_silence_for_cloud_stt,
     _validate_audio_file, _validate_audio_source_file)
@@ -448,7 +449,7 @@ def _transcribe_local(
             return _error_result("Local whisper model failed to load")
         # pre_transcription hook overrides win over config-resolved values.
         transcribe_kwargs = build_local_transcribe_kwargs(stt_config)
-        effective_language = language if language is not None else transcribe_kwargs.get("language")
+        effective_language = single_language(language) if language is not None else transcribe_kwargs.get("language")
         normalized_language = _normalize_local_stt_language(
             effective_language, getattr(model, "supported_languages", None))
         if normalized_language:
@@ -722,3 +723,12 @@ def transcribe_audio_local_fallback(file_path: str, model: Optional[str] = None)
     if _has_local_command():
         return _transcribe_local_command(file_path, _whisper_model(local_model))
     return _error_result("No installed local STT backend is available.", provider="local")
+
+
+def second_opinion(file_path: str, first: dict[str, Any]) -> Optional[str]:
+    """What an already installed TinyASR hears in a clip the configured engine found no words in, or None.
+    Only TinyASR: it writes nothing for noise, where Whisper invents sentences. Never downloads or uses a cloud."""
+    stt_config = _load_stt_config()
+    if first.get("model") == TINYASR_MODEL or not tinyasr.covers(stt_config) or tinyasr.engine_path() is None:
+        return None
+    return tinyasr.transcribe(file_path, stt_config, download=False)["transcript"].strip() or None

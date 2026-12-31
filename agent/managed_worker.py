@@ -206,7 +206,7 @@ ACTIVITY_FRAME = {'type': 'activity'}
 # stripped on one side and refused on the other.
 APPROVAL_FRAME_FIELDS = frozenset({'request_id', 'command', 'description', 'allow_session', 'allow_permanent',
                                    'smart_denied', 'edit', 'runs_on', 'boundary', 'why', 'effect', 'kind', 'jobs',
-                                   'optional', 'file_diff', 'shell_masked'})
+                                   'optional', 'file_diff', 'shell_masked', 'title'})
 
 
 def activity_interval(wedge_timeout):
@@ -302,6 +302,8 @@ def _die_with_owner(delay=ORPHAN_GRACE_SECONDS, before=None):
 class WorkerControls:
     # Set when the owner reads ``shell_masked``: *command* is a shell command, and whether it is masked already.
     tags_shell = False
+    # Set when the owner reads ``title``. An owner still running the version before an update refuses the frame.
+    takes_title = False
 
     def __init__(self, channel, route, stream=None):
         self.channel, self.route = channel, route
@@ -403,6 +405,8 @@ class WorkerControls:
         prompt_id = data['request_id']
         from approval.schedule_card import is_optional_card
         frame = {k: v for k, v in data.items() if k in APPROVAL_FRAME_FIELDS}
+        if not getattr(self, 'takes_title', False):
+            frame.pop('title', None)
         if getattr(self, 'tags_shell', False) and isinstance(data.get('command'), ShellCommand):
             # Neither the tag nor its ``source`` survives the frame, and every owner surface asks for ``force``.
             frame['command'] = redact_approval_display(data['command'], force=True)
@@ -587,6 +591,7 @@ def execute(frame, channel, controls_in=None):
         controls = WorkerControls(channel, frame['route'], controls_in)
     request = worker_request(frame)
     controls.tags_shell = request.get('approval_shell_v1') is True
+    controls.takes_title = request.get('approval_title_v1') is True
     register_gateway_notify(frame['route'], controls.approval)
     agent = None
     turn_done = threading.Event()  # ends forward_activity

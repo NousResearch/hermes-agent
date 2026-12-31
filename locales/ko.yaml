@@ -1592,9 +1592,6 @@ platform:
   email:
     image_line: "이미지: {url}"
     standalone_subject: "Hermes Agent"
-  irc:
-    quit_message: "Hermes Agent를 종료하는 중"
-    standalone_quit: "전송됨"
   relay:
     confirm_approve_once: "한 번 승인"
     confirm_always_approve: "항상 승인"

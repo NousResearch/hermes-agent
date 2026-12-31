@@ -16,6 +16,7 @@ import textwrap
 import threading
 import time
 from contextlib import contextmanager, suppress
+from agent.dsml_markup import strip_dsml_markup
 from agent.i18n import t
 from agent.think_scrubber import THINK_TAG_NAMES
 from hermes_cli.banner import format_banner_version_label
@@ -66,7 +67,7 @@ def _strip_reasoning_tags(text: str) -> str:
     from agent.agent_runtime_helpers import _STRAY_TOOL_CALL_CLOSER_PATTERN, _UNTERMINATED_TOOL_CALL_PATTERN
     cleaned = _STRAY_TOOL_CALL_CLOSER_PATTERN.sub('', cleaned)
     cleaned = _UNTERMINATED_TOOL_CALL_PATTERN.sub('', cleaned)
-    return cleaned.strip()
+    return strip_dsml_markup(cleaned).strip()
 
 
 def _assistant_content_as_text(content: Any) -> str:

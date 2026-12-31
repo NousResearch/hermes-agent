@@ -69,6 +69,13 @@ def test_language_pin_propagates(voice_home, monkeypatch):
     assert stt["language"] == "de"
 
 
+def test_several_languages_reach_only_a_model_that_takes_a_list(voice_home, monkeypatch):
+    monkeypatch.setenv("VOICE_TOOLS_OPENAI_KEY", "sk-test")
+    for model, sent in (("gpt-transcribe", "en, ko"), ("gpt-4o-transcribe", None)):
+        voice_home({"stt": {"provider": "openai", "language": "en, ko", "openai": {"model": model}}})
+        assert _resolve()["stt"]["language"] == sent
+
+
 def test_local_whisper_relays(voice_home):
     voice_home({"stt": {"provider": "local"}})
     stt = _resolve()["stt"]

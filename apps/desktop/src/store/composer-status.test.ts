@@ -2,6 +2,10 @@
 import { JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { loadLocaleCopy } from '@/i18n/registry'
+import { setRuntimeI18nLocale } from '@/i18n/runtime'
+import { zh } from '@/i18n/zh'
+
 import {
   $backgroundStatusBySession,
   $statusItemsBySession,
@@ -356,15 +360,22 @@ describe('refreshBackgroundProcesses dead-session guard', () => {
     expect(items()).toEqual([])
   })
 
-  it('keeps the row and reports failure when the gateway is disconnected', async () => {
+  it.each(['disconnected', 'rejected'])('keeps the row and localizes the stop error when %s', async failure => {
     reconcileBackgroundProcesses(SID, [running('unreachable')])
-    $gateway.set(null as never)
+    const request = vi.fn().mockRejectedValue(new Error('Permission denied'))
+    $gateway.set((failure === 'disconnected' ? null : { request }) as never)
     vi.mocked(notifyError).mockClear()
 
-    await stopBackgroundProcess(SID, 'unreachable')
+    await loadLocaleCopy('zh')
+    setRuntimeI18nLocale('zh')
+    try {
+      await stopBackgroundProcess(SID, 'unreachable')
 
-    expect(items()).toEqual([expect.objectContaining({ id: 'unreachable', state: 'running' })])
-    expect(notifyError).toHaveBeenCalledWith(expect.any(Error), 'Could not stop the process')
+      expect(items()).toEqual([expect.objectContaining({ id: 'unreachable', state: 'running' })])
+      expect(notifyError).toHaveBeenCalledWith(expect.any(Error), zh.desktop.stopProcessFailed)
+    } finally {
+      setRuntimeI18nLocale('en')
+    }
   })
 
   it('dismisses and latches when Stop discovers the runtime is gone', async () => {

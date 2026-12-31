@@ -2063,6 +2063,7 @@
     "desktop.slashCommandIgnoredTitle",
     "desktop.stopFailed",
     "desktop.stopHoldNotStored",
+    "desktop.stopProcessFailed",
     "desktop.stopRetry",
     "desktop.sttCheckFailed",
     "desktop.sttDisabled",

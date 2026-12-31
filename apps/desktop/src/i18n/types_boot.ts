@@ -60,6 +60,7 @@ export interface BootTranslations {
     portInUse: string
     installMissing: string
     savedState: string
+    storageCorrupt: string
   }
   failure: {
     title: string

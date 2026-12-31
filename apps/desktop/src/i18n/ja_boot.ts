@@ -42,7 +42,8 @@ export const jaBoot = {
       ipcBridgeUnavailable: 'デスクトップ IPC ブリッジが利用できません。'
     },
     causes: {
-      savedState: 'このバージョンの Hermes は保存済みの作業の一部を読み取れないため、起動しませんでした。'
+      savedState: 'このバージョンの Hermes は保存済みの作業の一部を読み取れないため、起動しませんでした。',
+      storageCorrupt: 'チャットを保存しているファイルが破損しているため、Hermes で開けません。復旧ガイドに沿って、まだ残っているチャットを取り戻してから、もう一度お試しください。'
     },
     failure: {
       title: 'Hermes を起動できませんでした',

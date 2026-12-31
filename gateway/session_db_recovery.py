@@ -13,6 +13,7 @@ from typing import Any, Callable
 
 from hermes_constants import hermes_home_key
 from home_retirement import in_use, on_retire
+from storage_errors import is_lasting_damage
 
 _INITIAL_RETRY_DELAY_SECONDS = 1.0
 _MAX_RETRY_DELAY_SECONDS = 60.0
@@ -24,6 +25,7 @@ class _Unavailable:
     next_retry_at: float = 0.0
     in_flight: bool = False
     error: str = ""
+    damaged: bool = False
 
 
 class _HealthSource:
@@ -137,6 +139,7 @@ class RecoverableHandleCache:
                 if not stale:
                     unavailable.failures += 1
                     unavailable.error = f"{type(exc).__name__}: {exc}"
+                    unavailable.damaged = is_lasting_damage(exc)
                     backoff = self._initial_retry_delay * (2 ** min(unavailable.failures - 1, 30))
                     unavailable.next_retry_at = self._clock() + min(backoff, self._max_retry_delay)
                     unavailable.in_flight = False
@@ -182,11 +185,11 @@ class RecoverableHandleCache:
                     handle.close()
         self._forget_health(paths)
 
-    def last_error(self, path: Path) -> str:
-        """The exception the latest failed open of *path* raised (``''`` when none is recorded)."""
+    def last_error(self, path: Path) -> tuple[bool, str]:
+        """``(is_lasting_damage, text)`` of the exception the latest failed open of *path* raised (``''``: none)."""
         target = Path(path).resolve()
         with self.lock:
-            return next((u.error for key, u in self._unavailable.items() if key.resolve() == target), "")
+            return next(((u.damaged, u.error) for key, u in self._unavailable.items() if key.resolve() == target), (False, ""))
 
     def close_all(self, close: Callable[[Any], None]) -> None:
         """Drain cached handles under the lock and close them outside it."""

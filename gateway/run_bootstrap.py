@@ -1253,7 +1253,8 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
         exiting = sys.exc_info()[1]  # a verdict the shutdown tail already raised (SystemExit 75), if any
         try:
             if runner is not None:
-                from gateway.run_runtime import drain_gateway_runtime
+                from gateway.run_runtime import drain_gateway_runtime, record_late_damage
+                record_late_damage(runner, exiting)  # first: a client that sees the drain looks for the reason
                 await drain_gateway_runtime(runner)
                 # Startup may have opened adapters before an exception or an early exit verdict. The
                 # same stop path owns their writers and DB handles on every exit, but when no stop ran

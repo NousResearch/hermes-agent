@@ -12,13 +12,14 @@ scoped or not, exactly as before.
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+import logging
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from hermes_constants import get_hermes_home, get_hermes_home_override, hermes_home_key
-from persistence.core.errors import AuthorityRefusal
+from persistence.core.errors import AuthorityRefusal, CorruptStoreError
 
 
 class SessionAuthorities:
@@ -268,21 +269,35 @@ def admission_owner(authority, session_id):
     return authority_persistence(authority).bindings.lineage_owner(sid)
 
 
+@contextmanager
+def contain_damage(authority, step):
+    """Damage in a served profile's store skips *step* instead of ending the start for every
+    profile (#140018). Damage in the launch profile's store still ends it."""
+    try:
+        yield
+    except CorruptStoreError:
+        if authority is authority.runner.session_authority:
+            raise
+        logging.getLogger('gateway.run').error('The chat database of %s is damaged, skipping %s',
+                                               authority.profile_id, step, exc_info=True)
+
+
 def holds_admission(authority, session_id) -> bool:
     """Whether *authority*'s store holds a canonical admission for *session_id*. A parked profile's
-    retained (retiring) store that cannot answer counts as holding one: startup auto-resume fails
-    closed for that entry instead of stopping the boot or resuming a turn that FIFO may own."""
+    retained (retiring) store that cannot answer, or a served one's that is damaged, counts as
+    holding one: startup auto-resume fails closed for that entry instead of stopping the boot or
+    resuming a turn that FIFO may own."""
     from gateway.session_persistence import authority_persistence
     try:
-        return authority_persistence(authority).admissions.has_pending(
-            session_ids=(session_id, admission_owner(authority, session_id)))
+        with contain_damage(authority, f'auto-resume of {session_id}'):
+            return authority_persistence(authority).admissions.has_pending(
+                session_ids=(session_id, admission_owner(authority, session_id)))
     except Exception as exc:
         if not getattr(authority, 'retiring', False):
             raise
-        import logging
         logging.getLogger('gateway.run').warning("Skipping auto-resume of %s: retained store %s cannot answer: %s",
                                                  session_id, getattr(authority, 'profile_id', '?'), exc)
-        return True
+    return True  # the store could not answer
 
 
 def _prepare_owner_scope(home: Path):

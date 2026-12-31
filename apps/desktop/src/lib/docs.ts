@@ -10,5 +10,9 @@ export const DESKTOP_DOCS_URL = 'https://hermes-agent.nousresearch.com/docs/user
 export const ROLLBACK_DOCS_URL =
   'https://hermes-agent.nousresearch.com/docs/getting-started/updating#rolling-back-to-an-older-release'
 
+/** The way back for a damaged chat database. */
+export const STORAGE_RECOVERY_DOCS_URL =
+  'https://hermes-agent.nousresearch.com/docs/user-guide/session-storage-recovery#recovering-readable-rows-from-a-damaged-database'
+
 /** The docs home, for a general "Documentation" link. */
 export const DOCS_URL = 'https://hermes-agent.nousresearch.com/docs/'

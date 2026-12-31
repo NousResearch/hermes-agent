@@ -17,15 +17,17 @@ export type LocalBootCause =
   | 'permission'
   | 'portInUse'
   | 'savedState'
+  | 'storageCorrupt'
   | 'timedOut'
 
 // Order matters: the more specific causes (disk, permission, port, missing
 // install) are checked before the generic exit/timeout shapes that usually
 // accompany them in the same output.
 const CAUSE_PATTERNS: readonly [LocalBootCause, RegExp][] = [
-  // Only where the gateway puts its reason (session_rules/state_compat.py), for its own start or a
-  // parked profile's: a detail can carry any path, and a profile can be named like this.
+  // Only where the gateway puts its reason (session_rules/state_compat.py, gateway/run_runtime.py), for its
+  // own start or a parked profile's: a detail can carry any path, and a profile can be named like this.
   ['savedState', /\bGateway \w+ \(incompatible_saved_state\)|\bsession store unusable: incompatible_saved_state \(/],
+  ['storageCorrupt', /\bGateway \w+ \(storage_corrupt\)|\bsession store unusable: storage_corrupt \(/],
   ['diskFull', /no space left on device|database or disk is full|\bENOSPC\b|disk full/i],
   ['permission', /permission denied|\bEACCES\b|\bEPERM\b|read-only file system|\bEROFS\b|operation not permitted/i],
   ['portInUse', /address already in use|\bEADDRINUSE\b|port .* (?:is )?(?:already )?in use/i],

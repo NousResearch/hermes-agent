@@ -7,7 +7,8 @@ import errno
 import re
 import sqlite3
 
-from persistence.core.errors import PERSISTENCE_ERROR_CAUSES, DiskFull, PersistenceError, StoreContention
+from persistence.core.errors import (PERSISTENCE_ERROR_CAUSES, CorruptStoreError, DiskFull, MalformedSchema, PersistenceError,
+                                     SearchIndexCorrupt, StoreContention)
 
 __all__ = [
     "PERSISTENCE_ERROR_CAUSES",
@@ -15,6 +16,7 @@ __all__ = [
     "fts_index_in_finding",
     "is_disk_full_error",
     "is_fts_scoped_corruption_error",
+    "is_lasting_damage",
     "is_lock_contention",
     "is_malformed_db_error",
     "is_sqlite_lock_error",
@@ -145,6 +147,11 @@ def is_fts_scoped_corruption_error(exc_or_str) -> bool:
 _FTS_INDEX_FINDING_RE = re.compile(
     r'(?:malformed inverted index for FTS5 table \w+\.|fts5: [^"]* table ")(messages_fts(?:_trigram)?)"?'
 )
+
+
+def is_lasting_damage(exc: BaseException) -> bool:
+    """Damage Hermes never repairs by itself. It tries to repair a malformed schema and to rebuild a search index."""
+    return isinstance(exc, CorruptStoreError) and not isinstance(exc, (MalformedSchema, SearchIndexCorrupt))
 
 
 def fts_index_in_finding(finding: str) -> str | None:

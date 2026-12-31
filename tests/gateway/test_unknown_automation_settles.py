@@ -6,8 +6,10 @@ run, a ``local_automation_v1`` completion, a native automation envelope) has nob
 settles ``interrupted`` (never replayed), the transcript gets a notice, and the FIFO moves on.
 Real ``SessionStore`` SQLite, two real owner epochs; no store monkeypatching.
 """
+import contextlib
 import logging
 import queue
+import sqlite3
 from types import SimpleNamespace
 
 import pytest
@@ -18,6 +20,7 @@ from gateway.session_authority import LiveSession, admission_row, initialize_ses
 from gateway.session_contract import SessionRef, Submission
 from gateway.session_controls import AuthorityConnection
 from persistence.authority.vocabulary import CRON_PRINCIPAL_ID
+from persistence.core.errors import CorruptStoreError
 from tests.fixtures.storage_read import transcript_rows
 from tests.fixtures.storage_seed import seed_messages, seed_session
 from tests.waiting import async_wait_until
@@ -123,6 +126,47 @@ async def test_unknown_automation_settles_interrupted_and_fifo_moves_on(tmp_path
         messages = transcript_rows(authority.persistence, 's')
         notices = [m for m in messages if m.get('display_kind') == 'failed_turn']
         assert notices and 'automat' in notices[0]['content'].lower(), messages
+    finally:
+        store.close_all_db_handles()
+
+
+def _damage_page_of(text, db_path):
+    """Garbage over the page that holds *text* in the closed *db_path*: what a failing disk leaves."""
+    with contextlib.closing(sqlite3.connect(db_path)) as conn:
+        conn.execute('VACUUM')  # leaves no old copy of the text after the real one
+        conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+        page_size = conn.execute('PRAGMA page_size').fetchone()[0]
+    with open(db_path, 'r+b') as store:
+        store.seek(store.read().rindex(text) // page_size * page_size)
+        store.write(b'\xde\xad\xbe\xef' * (page_size // 4))
+
+
+@pytest.mark.asyncio
+async def test_damage_only_the_file_cleanup_reads_does_not_end_the_start(tmp_path, monkeypatch):
+    """Settling a lost automation also cleans up old files, which reads every finished turn. No later start does it
+    again, so the next one would open; Desktop stops at the first."""
+    store, runner = _runner(tmp_path, monkeypatch, [])
+    db = store.persistence
+    first = await initialize_session_authority(runner, profile_id='p', instance_id='owner-1')
+    for session_id in ('old', 's'):
+        seed_session(db, session_id, 'telegram')
+    for request_id in ('a', 'b'):  # long, so each fills a page
+        old, _created = db.admissions.admit(epoch=first.epoch, principal_id='human', session_id='old',
+                                            request_id=request_id, payload={'text': request_id * 3000})
+        claimed = db.admissions.claim(epoch=first.epoch, session_id='old')
+        db.admissions.settle(epoch=first.epoch, admission_id=old.admission_id, generation=claimed.generation,
+                             outcome='completed')
+    lost_id = await _cron_head(first, None, None)
+    assert db.admissions.claim(epoch=first.epoch, session_id='s').admission_id == lost_id
+    store.close_all_db_handles()
+    _damage_page_of(b'a' * 3000, tmp_path / 'state.db')
+    store, runner = _runner(tmp_path, monkeypatch, [])
+    try:
+        second = await initialize_session_authority(runner, profile_id='p', instance_id='owner-2')
+        lost = second.persistence.admissions.get(admission_id=lost_id)
+        assert (lost.status, lost.outcome) == ('terminal', 'interrupted')
+        with pytest.raises(CorruptStoreError):  # what the cleanup met
+            second.persistence.admissions.settled_media()
     finally:
         store.close_all_db_handles()
 

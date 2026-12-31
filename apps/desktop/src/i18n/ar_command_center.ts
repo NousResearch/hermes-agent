@@ -39,7 +39,9 @@ export const arCommandCenter = {
       adoptFailed: 'تعذّر تبنّي ذلك الحيوان الأليف.',
       toggleFailed: enabled => `تعذّر ${enabled ? 'تشغيل' : 'إيقاف'} الحيوان الأليف.`,
       noneAvailable: 'لا توجد حيوانات أليفة متاحة — اختر واحدا أدناه لتثبيته.',
-      otherConnection: machine => `تعمل هذه المحادثة على ${machine}. انتقل إلى ${machine} لتغيير حيوانها الأليف.`
+      otherConnection: machine => `تعمل هذه المحادثة على ${machine}. انتقل إلى ${machine} لتغيير حيوانها الأليف.`,
+      unclearConnection: 'لا يمكن تحديد الجهاز الذي تعمل عليه هذه المحادثة. افتح محادثة أخرى لتغيير الحيوان الأليف.',
+      madeElsewhere: machine => `أُنشئ هذا الحيوان الأليف على ${machine}. انتقل إلى ${machine} لإكماله.`
     },
     generatePet: {
       title: 'توليد حيوان أليف',

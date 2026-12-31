@@ -2595,7 +2595,9 @@ export const en: Translations = {
       adoptFailed: 'Could not adopt that pet.',
       toggleFailed: enabled => `Could not turn the pet ${enabled ? 'on' : 'off'}.`,
       noneAvailable: 'No pets available — pick one below to install.',
-      otherConnection: machine => `This chat runs on ${machine}. Switch to ${machine} to change its pet.`
+      otherConnection: machine => `This chat runs on ${machine}. Switch to ${machine} to change its pet.`,
+      unclearConnection: 'It is not clear which machine this chat runs on. Open another chat to change the pet.',
+      madeElsewhere: machine => `This pet was made on ${machine}. Switch to ${machine} to finish it.`
     },
     generatePet: {
       title: 'Generate a pet',

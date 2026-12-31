@@ -4,7 +4,7 @@ import { translateNow } from '@/i18n'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { normalize } from '@/lib/text'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
-import { $focusedMachineOutOfReach } from '@/store/focused-agent'
+import { $focusedMachineInDoubt, $focusedMachineOutOfReach } from '@/store/focused-agent'
 import {
   $petInfo,
   hasPetSpriteForMeta,
@@ -313,14 +313,15 @@ function patchGallery(fn: (gallery: PetGallery) => PetGallery): void {
 export function petChangeRefusal(): null | string {
   const machine = $focusedMachineOutOfReach.get()
 
-  if (!machine) {
-    return null
+  if (machine) {
+    return translateNow('commandCenter.pets.otherConnection', machineLabel(machine))
   }
 
-  const label = $connectionsRegistry.get()?.connections.find(row => row.id === machine)?.label
-
-  return translateNow('commandCenter.pets.otherConnection', label || machine)
+  return $focusedMachineInDoubt.get() ? translateNow('commandCenter.pets.unclearConnection') : null
 }
+
+export const machineLabel = (machine: string): string =>
+  $connectionsRegistry.get()?.connections.find(row => row.id === machine)?.label || machine
 
 function refuseForeignOwner(): boolean {
   const refusal = petChangeRefusal()

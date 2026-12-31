@@ -27,7 +27,6 @@ import {
   $petGenStage,
   $petGenStatus,
   adoptHatched,
-  cancelGenerate,
   checkPetGenAvailable,
   cleanPetName,
   closePetGenerate,
@@ -167,16 +166,11 @@ export function PetGenerateContent() {
     setRemixPending(draft)
   }
 
-  // Hatch the selected draft. The user can pick one before the rest stream in —
-  // if so, abort the remaining generations first (keeping the drafts we have).
+  // Hatch the selected draft. The user can pick one before the rest stream in.
   // The prompt is grounding text, not a label; the user names it on reveal.
   const hatch = () => {
     if (selected === null) {
       return
-    }
-
-    if (generating) {
-      cancelGenerate()
     }
 
     void hatchSelected(requestGateway, { name: cleanPetName(prompt), prompt: prompt.trim() })
@@ -276,9 +270,9 @@ export function PetGenerateContent() {
           </div>
         )}
 
-        {/* Hatch failed but the drafts are still here — show why above the grid so
+        {/* Hatch failed or was refused but the drafts are still here — show why above the grid so
             the user can re-pick and retry without losing their options. */}
-        {status === 'error' && hasDrafts && (
+        {(status === 'error' || (generating && error)) && hasDrafts && (
           <Alert variant="destructive">
             <AlertDescription>{error || copy.genericError}</AlertDescription>
           </Alert>

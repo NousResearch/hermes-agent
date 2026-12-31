@@ -2626,7 +2626,9 @@ export const zhOverrides = {
       adoptFailed: '无法领养该宠物。',
       toggleFailed: enabled => `无法${enabled ? '开启' : '关闭'}宠物显示。`,
       noneAvailable: '暂无可用宠物——请在下方选择一个安装。',
-      otherConnection: machine => `此聊天运行在 ${machine} 上。请切换到 ${machine} 以更换其宠物。`
+      otherConnection: machine => `此聊天运行在 ${machine} 上。请切换到 ${machine} 以更换其宠物。`,
+      unclearConnection: '无法确定此聊天运行在哪台机器上。请打开其他聊天以更换宠物。',
+      madeElsewhere: machine => `此宠物是在 ${machine} 上制作的。请切换到 ${machine} 以完成它。`
     },
     generatePet: {
       title: '生成宠物',

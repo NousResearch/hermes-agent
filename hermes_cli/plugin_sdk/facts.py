@@ -366,10 +366,9 @@ class HostModels:
     def alias(self, name: str) -> "ModelRoute | None":
         from hermes_cli.config import load_config_readonly
         from hermes_cli.model_switch_providers import configured_alias
-        from hermes_cli.plugins_loader import _plugin_home_scope
         from hermes_sdk.models import ModelRoute
 
-        with _plugin_home_scope(self._home()):
+        with _serving_scope(self._home()):
             alias = configured_alias(name, dict(load_config_readonly() or {}))
         if alias is None:
             return None

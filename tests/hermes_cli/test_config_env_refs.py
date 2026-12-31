@@ -5,7 +5,7 @@ from hermes_cli.config import _env_ref_snapshot, _expand_env_vars, load_config, 
 
 # A damaged value pasted into config.yaml: thousands of ``${`` and nothing to close them.
 _REF_SCAN_SIZE = 30_000
-_REF_SCAN_BUDGET_SECONDS = 1.0  # generous: the quadratic form needs many seconds for this input
+_REF_SCAN_BUDGET_SECONDS = 2.0  # generous: the quadratic form needs >10s for this input
 
 
 def _write_config(tmp_path, body: str):

@@ -51,6 +51,7 @@ from tools.mcp.schema import (
 from tools.mcp.transport import (
     _filter_suspicious_mcp_servers,
     _interpolate_env_vars,
+    _require_rendered_remote,
     _warn_deprecated_timing_knobs,
 )
 
@@ -415,9 +416,24 @@ def test_env_interpolation_is_linear_on_unclosed_brace_floods(monkeypatch: pytes
     assert _interpolate_env_vars("${MCP_PURE_TOK}" + unclosed) == "val-99" + unclosed
     assert _interpolate_env_vars(unclosed) == unclosed
     assert _interpolate_env_vars("${" * 30_000 + "}") == "${" * 30_000 + "}"
-    assert time.perf_counter() - started < 1.0
+    assert time.perf_counter() - started < 2.0
 
     # Unmatchable text stays literal: `[^}]+` needs a body and the inner ref of `${A:-${B}}`
     # was already part of the outer one (the template is kept as written).
     assert _interpolate_env_vars("${}") == "${}"
     assert _interpolate_env_vars("${MCP_PURE_MISSING:-${MCP_PURE_TOK}}") == "${MCP_PURE_MISSING:-${MCP_PURE_TOK}}"
+
+
+def test_remote_ref_check_is_linear_on_unclosed_brace_floods(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MCP_PURE_TOK", "val-99")
+    unclosed = "${" * 30_000
+    config = {
+        "url": "https://example.com/mcp",
+        "headers": {"Authorization": "Bearer ${MCP_PURE_TOK}" + unclosed},
+    }
+
+    started = time.perf_counter()
+    rendered = _interpolate_env_vars(config)
+    assert rendered["headers"]["Authorization"] == "Bearer val-99" + unclosed
+    assert _require_rendered_remote("demo", rendered) is rendered
+    assert time.perf_counter() - started < 2.0

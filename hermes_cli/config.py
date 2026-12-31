@@ -1378,7 +1378,7 @@ def _preserve_env_ref_templates(current, raw, loaded_expanded=None):
     loaded (expanded) config never writes the plaintext secret back to ``config.yaml``."""
     if typed_ref_unchanged(current, raw, loaded_expanded):  # ``enabled: ${X}`` loaded as a bool/int/list
         return raw
-    if isinstance(current, str) and isinstance(raw, str) and _ENV_REF_RE.search(raw):
+    if isinstance(current, str) and isinstance(raw, str) and _ENV_REF_RE.search(env_ref_scan_text(raw)):
         if current in (raw, loaded_expanded) or _expand_env_vars(raw) == current:
             return raw
         return current

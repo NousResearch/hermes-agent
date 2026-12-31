@@ -917,8 +917,8 @@
   row-gap: 2px;
 }
 
-/* Dictation on: the card keeps every control; the live words get their own row under the draft,
-   so the speech reads as the draft's next paragraph. */
+/* Dictation on: the live words get their own row under the draft, so the speech reads as the draft's
+   next paragraph, and the dictation bar takes the control row. */
 :root[data-shell='portal'] [data-portal-composer] .portal-composer-body[data-dictating] {
   grid-template-columns: auto minmax(0, 1fr) auto;
   grid-template-areas:
@@ -926,7 +926,7 @@
     'chips chips chips'
     'field field field'
     'words words words'
-    'add . tools';
+    'add dictation dictation';
   row-gap: 2px;
 }
 
@@ -934,29 +934,9 @@
   grid-area: words;
 }
 
-/* The status stays mounted for assistive technology without taking up space when empty. */
-:root[data-shell='portal'] [data-portal-composer] .portal-dictation-feedback {
-  display: contents;
-}
-
-:root[data-shell='portal'] [data-portal-composer] .portal-dictation-feedback[data-pending] {
-  display: block;
-  grid-area: words;
-  min-width: 0;
-}
-
-:root[data-shell='portal'] [data-portal-composer] .portal-dictation-pending {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--portal-text-secondary);
-  font-size: var(--portal-type-meta-size);
-  padding-inline: 6px;
-}
-
-:root[data-shell='portal'] [data-portal-composer] .portal-dictation-pending:empty {
-  position: absolute;
-  padding: 0;
+/* The usual controls wait behind the dictation bar. */
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-tools[hidden] {
+  display: none;
 }
 
 /* Nothing typed yet: the empty field folds away, so the words lead the card. */
@@ -1487,6 +1467,11 @@
   min-height: 2.25rem;
 }
 
+/* The status region wraps the lane for screen readers only; the lane itself is the flex item. */
+:root[data-shell='portal'] [data-portal-composer] .portal-dictation-status {
+  display: contents;
+}
+
 /* The middle lane is one box in both states: the live waveform while recording, the
    transcription spinner afterwards. It stays `flex: 1`, so the timer and the two
    trailing 36px actions never move as only the lane's CONTENT swaps. */
@@ -1540,11 +1525,16 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Dictation on: the mic grows into a pill holding its live waveform. */
-:root[data-shell='portal'] [data-portal-composer] .portal-composer-mic[data-dictation='on'] {
-  width: auto;
-  gap: 4px;
-  padding-inline: 10px 6px;
+/* Dictating in the chat composer: the waveform runs from `+` to Stop and Send. */
+:root[data-shell='portal'] [data-portal-composer] .portal-dictation-bar {
+  grid-area: dictation;
+}
+
+/* A flat square beside the round Send, filled so it reads as a button and not as part of the wave. */
+:root[data-shell='portal'] [data-portal-composer] .portal-dictation-stop {
+  border-radius: var(--portal-radius-composer-control) !important;
+  background: var(--portal-raw-ink-10);
+  color: var(--ui-text-primary);
 }
 
 /* ── Call mic waveform: 2px bars on a 4px pitch, 16px tall, a 2px dot at rest ─ */

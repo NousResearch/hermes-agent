@@ -98,6 +98,7 @@ Inside the CLI and TUI you can manage the pet without leaving the session:
 - `/pet list` — browse the gallery.
 - `/pet scale <factor>` — resize the pet everywhere (e.g. `/pet scale 0.5`).
 - `/pet <slug>` — adopt a specific pet.
+- `/pet ask <question>` — the pet answers about this conversation (desktop app).
 - `/pet off` — disable the pet.
 
 In the TUI, `/pet list` opens an interactive picker overlay; in the desktop app
@@ -137,12 +138,14 @@ instantly; adopting a new pet lights it up within a moment.
 
 ### Roaming
 
-Settings → Appearance has a **Roam** toggle: when enabled, the pet wanders the
-window on its own while the agent is idle — walking surfaces, pausing, and
-hopping between spots. Roaming only runs while the pet is in-window, active,
-and the agent is at rest; any agent-driven state (working, celebrating)
-immediately takes over. The toggle is off by default and persists across
-restarts.
+Settings → Appearance has a **Roam** toggle: when enabled, the pet wanders on
+its own while the agent is idle — walking surfaces, pausing, and hopping
+between spots. A **Where to roam** choice decides how far it goes:
+**Hermes window** keeps the pet inside the app window, **Desktop** lets it
+wander the whole desktop and every monitor, popping it out of the window into
+the overlay (below). Roaming only runs while the pet is active and the agent
+is at rest; any agent-driven state (working, celebrating) immediately takes
+over. The toggle is off by default and both settings persist across restarts.
 
 ### Alt+wheel resizing
 
@@ -162,19 +165,20 @@ floating pet, and the pop-out overlay — react off the same signal.
 
 ### Pop-out overlay
 
-**Shift-click** the floating pet to pop it out into its own transparent,
-always-on-top desktop window. Out there it stays visible while Hermes is
-minimized (Codex-style), so a glance tells you what the agent is doing.
+With **Roam** on and **Where to roam** set to **Desktop**, the pet pops out of
+the app window into its own transparent, always-on-top desktop window. Out
+there it stays visible while Hermes is minimized (Codex-style), so a glance
+tells you what the agent is doing. Switching the scope back to **Hermes
+window**, or turning **Roam** off, brings the pet back into the app.
 
 Gestures once it's popped out:
 
 | Gesture | Action |
 | --- | --- |
 | **Drag** | Move the pet anywhere on screen, even outside the app. Its spot and in/out state persist across restarts. |
-| **Single-click** | Open a mini composer to send a prompt to the most recent session — without surfacing the app. |
-| **Double-click** | Toggle the app window: minimize it if it's up front, restore it if it's hidden. |
-| **Shift-click** | Pop the pet back into the window. |
-| **Mail icon** | Appears only when a turn finished while you were away; click to raise the app on the most recent thread (and mark it read). |
+| **Click** | The pet reacts — single, double, and rapid clicks each get their own expression. Clicks never open the chat or move the window; a click shows a temporary chat icon instead. |
+| **Bubble indicators** | The chat icon, thinking dots ("…"), or exclamation mark ("!") open the companion chatbox. "!" means a pet answer arrived while the chat was closed — the answer is saved in the thread, waiting. |
+| **Mail icon** | Appears only when a turn finished while you were away; click to restore and focus the app window. |
 
 Only the popped-out pet shows a **speech bubble** (`working…`, `thinking…`,
 `your turn`, …) — in-window the app itself is the surface, so the pet stays
@@ -182,6 +186,15 @@ quiet there.
 
 The overlay is a pure puppet of the in-app pet — it carries no separate gateway
 connection and never appears in the dock or app switcher.
+
+### Companion chatbox
+
+The companion chatbox asks the agent about the current conversation in the
+pet's voice. In-window, click the pet and tap the chat icon that appears;
+popped out, click the pet's bubble indicators. The answer runs against a
+snapshot of the conversation, so the live chat's history and prompt cache stay
+untouched. The same question works as a desktop slash command:
+`/pet ask <question>`.
 
 ## Configuration
 

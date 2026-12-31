@@ -14,6 +14,19 @@ const DEMO_CONTRIBUTION = {
   plugin: 'demo'
 }
 
+async function loadWithLateShortcut() {
+  const store = await import('./keybinds')
+  const { registry } = await import('@/contrib/registry')
+  const { KEYBINDS_AREA } = await import('@/lib/keybinds/actions')
+  registry.register({
+    area: KEYBINDS_AREA,
+    ...DEMO_CONTRIBUTION,
+    data: { ...DEMO_CONTRIBUTION.data, defaults: ['mod+alt+j'] }
+  })
+
+  return store
+}
+
 // #116331: the writer (`persistBindings`) diffs over the action universe at
 // call time, while the reader keeps unknown ids verbatim for plugins that
 // register late. A persist that runs while a contributed action is not (yet /
@@ -22,6 +35,39 @@ describe('keybinds store persist vs late-registered contributed actions', () => 
   beforeEach(() => {
     window.localStorage.clear()
     vi.resetModules()
+  })
+
+  it.each([
+    { choice: 'untouched', saved: undefined },
+    { choice: 'explicitly cleared', saved: [] },
+    { choice: 'rebound', saved: ['mod+alt+l'] }
+  ])('preserves the $choice plugin shortcut across an unrelated rebind and reload', async ({ saved }) => {
+    if (saved !== undefined) {
+      const previous = await loadWithLateShortcut()
+      previous.setBinding('demo.late', saved)
+      vi.resetModules()
+    }
+
+    const expected = saved ?? ['mod+alt+j']
+    const store = await loadWithLateShortcut()
+    expect(store.bindingsFor('demo.late')).toEqual(expected)
+    store.setBinding('session.new', ['mod+alt+k'])
+    const persisted = storedDiff()
+
+    vi.resetModules()
+    const reloaded = await loadWithLateShortcut()
+    expect(reloaded.bindingsFor('session.new')).toEqual(['mod+alt+k'])
+    expect(reloaded.bindingsFor('demo.late')).toEqual(expected)
+    expect(persisted['demo.late']).toEqual(saved)
+  })
+
+  it('keeps a plugin shortcut another window cleared when this window saves something else', async () => {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ 'demo.late': ['alt+y'] }))
+    const store = await loadWithLateShortcut()
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ 'demo.late': [] }))
+    store.setBinding('session.new', ['mod+alt+k'])
+
+    expect(storedDiff()).toEqual({ 'demo.late': [], 'session.new': ['mod+alt+k'] })
   })
 
   it('keeps stored overrides for plugin actions that register after boot', async () => {
@@ -138,11 +184,17 @@ describe('keybinds store persist vs late-registered contributed actions', () => 
     expect($comboIndex.get().get('mod+e')).toEqual(['session.new', 'view.editPreview'])
   })
 
-  it('treats Backspace and Delete during capture as a cleared binding', async () => {
+  it('clears bare Backspace and Delete but records modified chords', async () => {
     const keybinds = await import('./keybinds')
 
     expect(keybinds.captureStep('Backspace', null)).toEqual({ type: 'set', combos: [] })
-    expect(keybinds.captureStep('Delete', 'mod+b')).toEqual({ type: 'set', combos: [] })
+    expect(keybinds.captureStep('Backspace', 'backspace')).toEqual({ type: 'set', combos: [] })
+    expect(keybinds.captureStep('Backspace', 'mod+shift+backspace')).toEqual({
+      type: 'set',
+      combos: ['mod+shift+backspace']
+    })
+    expect(keybinds.captureStep('Delete', 'alt+delete')).toEqual({ type: 'set', combos: ['alt+delete'] })
+    expect(keybinds.captureStep('Delete', 'delete')).toEqual({ type: 'set', combos: [] })
     expect(keybinds.captureStep('Escape', null)).toEqual({ type: 'cancel' })
     expect(keybinds.captureStep('b', null)).toEqual({ type: 'wait' })
     expect(keybinds.captureStep('b', 'mod+b')).toEqual({ type: 'set', combos: ['mod+b'] })

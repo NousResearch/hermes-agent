@@ -19,9 +19,11 @@ class SubmittedPrompt(str):
     """Keep the human submission time through /queue and gateway adoption, not dequeue time."""
 
     submitted_at: float
+    literal: bool  # queued as a prompt: a leading ``/`` or ``!`` is text for the model, never a command
 
-    def __new__(cls, text: str, *, submitted_at: float | None = None):
+    def __new__(cls, text: str, *, submitted_at: float | None = None, literal: bool = False):
         item = super().__new__(cls, text)
+        item.literal = literal
         item.submitted_at = time.time() if submitted_at is None else submitted_at
         return item
 
@@ -58,13 +60,13 @@ def preserve_slash_origin(dispatch):
     return wrapped
 
 
-def queued_text(text, source=None):
+def queued_text(text, source=None, *, literal=False):
     origin = _slash_origin.get() if source is None else source
     if isinstance(origin, AutomaticPrompt):
         item = AutomaticPrompt(text)
         item.typed = origin.typed
         return item
-    return SubmittedPrompt(text, submitted_at=getattr(origin, "submitted_at", None))
+    return SubmittedPrompt(text, submitted_at=getattr(origin, "submitted_at", None), literal=literal)
 
 
 class GoalReminder(AutomaticPrompt):
@@ -467,12 +469,14 @@ class CLILoopsMixin:
 
     def _queue_enqueue(self, text: str) -> None:
         from cli import _cprint
-        payload = queued_text(self._expand_paste_references(text), _slash_origin.get() or text)
+        from hermes_cli import gateway_queue
         store = self._gateway_queue_store() if self._agent_running else None
-        if store is not None:
+        # Held here behind a command, it still runs as the gateway would run it: as text.
+        text, source = self._expand_paste_references(text), _slash_origin.get() or text  # ty: ignore[missing-attribute]
+        payload = queued_text(text, source, literal=store is not None)
+        if store is not None and not gateway_queue.local_input_waits(self):
             # #134889 N5: the gateway's durable FIFO holds it (committed at accept, kept across an owner
             # restart, run once after the current turn), never this process.
-            from hermes_cli import gateway_queue
             try:
                 gateway_queue.submit_queued(self, store, payload)
             except gateway_queue.QueueOutcomeUnknown as exc:  # sent, no answer: it may be queued
@@ -576,8 +580,11 @@ class CLILoopsMixin:
             if 1 <= local <= len(items):
                 # A voice-queued item keeps its sentinel so the concise voice-response
                 # prefix still applies (#65827).
-                voice = isinstance(items[local - 1], _VoiceInputMessage)
-                items[local - 1] = _VoiceInputMessage(new_text) if voice else new_text
+                old = items[local - 1]
+                edited = queued_text(new_text, new_text, literal=getattr(old, "literal", False))
+                if isinstance(old, tuple):  # (text, images): the edit is of the text
+                    edited = (edited, old[1])
+                items[local - 1] = _VoiceInputMessage(new_text) if isinstance(old, _VoiceInputMessage) else edited
             return items
 
         before, after = self._mutate_pending_input(_edit)

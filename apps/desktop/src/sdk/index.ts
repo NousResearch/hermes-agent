@@ -50,6 +50,7 @@ import { safeConnectionId, traceIdentityChange } from '@/lib/identity-trace'
 import { completeMcpOAuth as completeMcpOAuthForHost } from '@/lib/mcp-oauth-host'
 import { stableRecord } from '@/lib/stable-array'
 import { $focusedAgentOwner, $focusedAgentProfile, type FocusedAgentOwner } from '@/store/focused-agent'
+import { frontFor, type OpenWatch, watchOpen } from '@/store/fronted-chat'
 import {
   $gateway,
   activeGatewayConnectionId,
@@ -255,6 +256,8 @@ export interface PluginOpenSessionOptions {
    *  itself because only this SDK layer sees $resumeExhaustedSessionId. */
   retryHydrationTimeoutOnce?: boolean
   tabTitle?: string
+  /** From `prepareUserOpen`, when the click came before this call. */
+  watch?: OpenWatch
 }
 
 export interface PluginNewChatOptions {
@@ -758,9 +761,14 @@ export const host = {
     ensureGatewayAgent(connectionId ?? null, (profile ?? '').trim() || 'default'),
 
   /** Before a user-initiated open (row click, Open chat) of an agent: redial the window's own
-   *  machine when its socket is down, as the user's Reconnect would (see `@/store/window-machine-redial`). */
-  prepareUserOpen: (connectionId: null | string | undefined): Promise<void> =>
-    redialWindowMachineForUserOpen(connectionId),
+   *  machine when its socket is down, as the user's Reconnect would (see `@/store/window-machine-redial`).
+   *  Pass the result to `openSession` as `watch`: it knows whether the user moved on since the click. */
+  prepareUserOpen: async (connectionId: null | string | undefined): Promise<OpenWatch> => {
+    const watch = watchOpen()
+    await redialWindowMachineForUserOpen(connectionId)
+
+    return watch
+  },
 
   /** Session-list mutations (pin, reorder, colour) — see `./sessions`. */
   sessions: sessionsHost,
@@ -781,6 +789,7 @@ export const host = {
    *  also scope chrome onto that profile and collapse the sidebar. */
   openSession: async (storedSessionId: string, options: PluginOpenSessionOptions = {}): Promise<void> => {
     const generation = ++openSessionGeneration
+    const watch = options.refreshInPlace ? null : (options.watch ?? watchOpen())
 
     // A new wake owns the syncing affordance — a lingering badge from an
     // earlier paint-first wake must not survive into this one.
@@ -983,14 +992,16 @@ export const host = {
           }
 
           if (options.workspaceMode === 'bots') {
-            openSession(storedSessionId, navigate, intent, {
-              ownerRoute: ownerRoute ?? undefined,
-              workspaceMode: 'bots',
-              workspaceOwnerKey: options.workspaceOwnerKey,
-              ...(options.tabTitle ? { workspaceTabTitle: options.tabTitle } : {})
-            })
+            frontFor(watch, () =>
+              openSession(storedSessionId, navigate, intent, {
+                ownerRoute: ownerRoute ?? undefined,
+                workspaceMode: 'bots',
+                workspaceOwnerKey: options.workspaceOwnerKey,
+                ...(options.tabTitle ? { workspaceTabTitle: options.tabTitle } : {})
+              })
+            )
           } else {
-            openSession(storedSessionId, navigate, intent)
+            frontFor(watch, () => openSession(storedSessionId, navigate, intent))
           }
 
           // Judge the main surface AFTER the open: on a cold start the persisted

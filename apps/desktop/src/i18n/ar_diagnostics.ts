@@ -96,6 +96,7 @@ export const arDiagnostics = {
       microphoneStartFailed: 'تعذر بدء تسجيل الميكروفون.',
       microphoneUnsupported: 'هذا المتصفح لا يدعم تسجيل الميكروفون.',
       noMicrophone: 'لم يتم العثور على ميكروفون.',
+      chosenMicrophoneMissing: name => `الميكروفون «${name}» غير متصل. يُستخدم الميكروفون الافتراضي.`,
       noSpeechDetected: 'لم يتم اكتشاف كلام',
       playbackFailed: 'فشل تشغيل الصوت',
       ackCode: 'أعمل على ذلك.',

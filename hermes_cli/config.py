@@ -47,8 +47,8 @@ from utils.files import read_regular_text
 from hermes_cli.config_set_scalars import _legacy_boolean_word, _looks_structured_value, parse_setting_text
 from hermes_cli.config_issues import ConfigIssue, _issue
 from hermes_cli.config_env_refs import (
-    _ENV_REF_RE, _env_ref_lookup, _env_ref_var_name, _expand_env_vars, env_snapshot_current, expand_config_refs,
-    one_override_scope_per_read, process_env_key, typed_ref_unchanged,
+    _ENV_REF_RE, _env_ref_lookup, _env_ref_var_name, _expand_env_vars, env_ref_scan_text, env_snapshot_current,
+    expand_config_refs, one_override_scope_per_read, process_env_key, typed_ref_unchanged,
 )
 from hermes_cli.config_credential_values import (
     _check_non_ascii_credential, normalize_env_value_for_write, refuse_redacted_config_credentials,
@@ -518,8 +518,8 @@ def _ensure_default_soul_md(home: Path) -> None:
     A SOUL.md the user actually customized is never touched."""
     soul_path = home / "SOUL.md"
     if soul_path.exists():
-        try:
-            existing = soul_path.read_text(encoding="utf-8-sig")
+        try:  # read_regular_text refuses a FIFO SOUL.md; read_text would block in open() (#180417)
+            existing = read_regular_text(soul_path)
         except (OSError, UnicodeDecodeError):
             return
         if not is_legacy_template_soul(existing):
@@ -1345,7 +1345,7 @@ def _env_ref_snapshot(obj, snapshot=None):
     if snapshot is None:
         snapshot = {}
     if isinstance(obj, str):
-        for raw in _ENV_REF_RE.findall(obj):
+        for raw in _ENV_REF_RE.findall(env_ref_scan_text(obj)):
             name = _env_ref_var_name(raw)
             if name is not None:
                 snapshot[name] = _env_ref_lookup(name)
@@ -1378,7 +1378,7 @@ def _preserve_env_ref_templates(current, raw, loaded_expanded=None):
     loaded (expanded) config never writes the plaintext secret back to ``config.yaml``."""
     if typed_ref_unchanged(current, raw, loaded_expanded):  # ``enabled: ${X}`` loaded as a bool/int/list
         return raw
-    if isinstance(current, str) and isinstance(raw, str) and _ENV_REF_RE.search(raw):
+    if isinstance(current, str) and isinstance(raw, str) and _ENV_REF_RE.search(env_ref_scan_text(raw)):
         if current in (raw, loaded_expanded) or _expand_env_vars(raw) == current:
             return raw
         return current

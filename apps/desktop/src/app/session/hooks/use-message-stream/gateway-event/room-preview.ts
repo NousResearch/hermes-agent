@@ -1,6 +1,8 @@
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
+import { PAGE_STAYED } from '@/lib/preview-leave'
 import { reachablePreviewUrl } from '@/lib/preview-reach'
-import { closeAgentPreview, closeRightRailTab, openPreview, previewTabsFor, renderedHtmlTarget } from '@/store/preview'
+import { closeAgentPreview, closeRightRailTab, openAgentPreview, previewTabsFor, renderedHtmlTarget } from '@/store/preview'
+import { closingForAgent } from '@/store/preview-page-close'
 import { roomMemberIsInFront } from '@/store/room-views'
 import { previewScopeForRuntime } from '@/store/session-states'
 
@@ -16,7 +18,7 @@ async function openTab(sessionId: string, target: string, cwd: string, label: st
   const url = resolved.kind === 'url' ? await reachablePreviewUrl(resolved.url) : resolved.url
   const named = label || (url === resolved.url ? '' : resolved.label || target)
 
-  openPreview(
+  openAgentPreview(
     renderedHtmlTarget({ ...resolved, ...(named && { label: named }), url }),
     sessionId,
     // With the group chat in front this is the open the user is watching for; behind another tab it only
@@ -31,14 +33,14 @@ async function openTab(sessionId: string, target: string, cwd: string, label: st
   return { success: true }
 }
 
+const closeResult = (closed: boolean) => (closed ? { success: true } : { error: PAGE_STAYED, success: false })
+
 async function closeTabs(sessionId: string, target: string, cwd: string) {
   if (!target) {
     // Its pages are pinned (openTab), and the plain agent close leaves every pin to the user.
-    for (const tab of previewTabsFor(sessionId)) {
-      closeRightRailTab(tab.id)
-    }
-
-    return { success: true }
+    return closeResult(
+      await closingForAgent(() => previewTabsFor(sessionId).forEach(tab => closeRightRailTab(tab.id)))
+    )
   }
 
   const resolved = await normalizeOrLocalPreviewTarget(target, cwd || undefined, { sessionId })
@@ -48,9 +50,7 @@ async function closeTabs(sessionId: string, target: string, cwd: string) {
     candidates.push(await reachablePreviewUrl(resolved.url))
   }
 
-  closeAgentPreview(sessionId, candidates)
-
-  return { success: true }
+  return closeResult(await closeAgentPreview(sessionId, candidates))
 }
 
 const CLAIM_STEP_MS = 40

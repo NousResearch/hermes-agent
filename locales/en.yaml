@@ -3089,6 +3089,7 @@ cli:
     import:
       usage: "Usage: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ Imported profile '{name}' at {path}"
+      left_out: "Not copied from the shared config.yaml (set them yourself if you need them): {settings}"
       wrapper_created: "Wrapper created: {path}"
       use_it: "Use it: hermes -p {name}"
     stop:
@@ -4006,7 +4007,7 @@ tips:
   t149: "If a cron response starts with [SILENT], delivery is suppressed — useful for monitoring-only jobs."
   t150: "Cron supports relative delays (30m), intervals (every 2h), cron expressions, and ISO timestamps."
   t151: "Cron jobs run in completely fresh agent sessions — prompts must be self-contained."
-  t152: "Voice mode works with zero API keys if faster-whisper is installed (free local speech-to-text)."
+  t152: "Voice mode works with zero API keys: speech-to-text runs on this machine for free."
   t153: "Five TTS providers available: Edge TTS (free), ElevenLabs, OpenAI, NeuTTS (free local), MiniMax."
   t154: "/voice on enables voice mode in the CLI. Ctrl+B toggles push-to-talk recording."
   t155: "Streaming TTS plays sentences as they generate — you don't wait for the full response."

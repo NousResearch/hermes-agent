@@ -2993,6 +2993,7 @@ cli:
     import:
       usage: "Úsáid: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ Iompórtáladh an phróifíl '{name}' ag {path}"
+      left_out: "Níor cóipeáladh ón config.yaml comhroinnte (socraigh féin iad más gá): {settings}"
       wrapper_created: "Cruthaíodh clúdach: {path}"
       use_it: "Úsáid é: hermes -p {name}"
     stop:
@@ -3895,7 +3896,7 @@ tips:
   t149: "Má thosaíonn freagra cron le [SILENT], cuirtear an seachadadh faoi chois — úsáideach do thascanna monatóireachta amháin."
   t150: "Tacaíonn cron le moilleanna coibhneasta (30m), eatraimh (every 2h), sloinn cron, agus stampaí ama ISO."
   t151: "Ritheann tascanna cron i seisiúin gníomhaire atá go hiomlán nua — ní mór do na leideanna a bheith féinchuimsitheach."
-  t152: "Oibríonn mód gutha gan aon eochair API má tá faster-whisper suiteáilte (urlabhra-go-téacs áitiúil saor in aisce)."
+  t152: "Oibríonn mód gutha gan aon eochair API: ritheann urlabhra-go-téacs saor in aisce ar an ngléas seo."
   t153: "Cúig sholáthraí TTS ar fáil: Edge TTS (saor in aisce), ElevenLabs, OpenAI, NeuTTS (áitiúil, saor in aisce), MiniMax."
   t154: "Cumasaíonn /voice on mód gutha sa CLI. Scoránaíonn Ctrl+B taifeadadh brúigh-le-labhairt."
   t155: "Seinneann TTS sruthaithe abairtí fad a ghintear iad — ní fhanann tú leis an bhfreagra iomlán."

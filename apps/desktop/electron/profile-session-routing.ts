@@ -560,6 +560,19 @@ const failedProfilesOf = (page: unknown): string[] => {
   return Array.isArray(errors) ? errors.map(error => String(error?.profile ?? '').trim()).filter(Boolean) : []
 }
 
+/** Join the primary's read into what the other reads of its machine (`owner`) said in `partial`: a profile is unread
+ *  only if every read missed it. A remote primary without a saved id has no `owner`, so it covers no one else. */
+export function joinPrimaryRead(partial: PartialReads, data: unknown, owner: null | string): void {
+  const reads = owner ? partial[owner] : undefined
+
+  if (!owner || !reads) {
+    return
+  }
+
+  const unread = failedProfilesOf(data).filter(name => reads.unread?.includes(name) ?? !reads.read?.includes(name))
+  partial[owner] = { unread }
+}
+
 /** Read one registry source without sending a page larger than the backend cap. */
 async function fetchSessionRowsInPages(
   basePath: string,

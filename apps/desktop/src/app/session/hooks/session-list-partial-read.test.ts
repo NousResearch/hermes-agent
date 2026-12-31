@@ -4,11 +4,13 @@ import { _resetCoveredSessionRowsForTests } from '@/store/covered-session-rows'
 import type { PaginatedSessions, SessionInfo } from '@/types/hermes'
 
 import {
+  fetchOwnedPrimarySessions,
   fetchRegistrySessionRows,
   type PartialReads,
   type RegistrySessionSource,
   uncoveredRegistryConnections
 } from '../../../../electron/profile-session-routing'
+import { mergeRegistrySessionRows } from '../../../../electron/registry-session-merge'
 
 import { reconcileCoveredSlicePage } from './session-list-refresh-coverage'
 
@@ -112,4 +114,68 @@ it('does not take the rows of a remote primary it read for those of an unread Th
   })
 
   expect(names(page)).toEqual(['local/default/mine'])
+})
+
+/** A window pinned to `office`: the primary is read first, then This device's pool, where only the default agent runs. */
+async function pinnedRefresh(primary: object, onScreen: SessionInfo[], answer: object): Promise<string[]> {
+  const params = new URLSearchParams({ limit: '20', profile: 'all' })
+
+  const aggregate = {
+    fetchJsonForGlobalRemote: async () => answer,
+    globalRemote: false,
+    primaryProfileRemoteOverride: false,
+    servedBy: async () => primary
+  }
+
+  const { data, owner } = await fetchOwnedPrimarySessions(params, async () => answer, { aggregate }, 'office')
+  const rows = [...(data.sessions as unknown[])]
+  const answered = new Set(owner ? [owner] : [])
+  const partial: PartialReads = {}
+
+  await mergeRegistrySessionRows(
+    [{ ...ownBackends('local', 'local', 'default'), profilesOnDisk: ['default', 'work'] }],
+    params,
+    async () => ({ sessions: [{ id: 'd1' }] }),
+    rows,
+    {},
+    {},
+    answered,
+    undefined,
+    undefined,
+    partial,
+    { data, owner }
+  )
+
+  return names(
+    reconcileCoveredSlicePage({
+      defaultOwner: 'office',
+      incoming: rows as SessionInfo[],
+      partialConnections: partial,
+      previous: onScreen,
+      slice: 'recents',
+      uncoveredConnections: uncoveredRegistryConnections(saved.slice(0, 1), answered, owner === 'local')
+    })
+  )
+}
+
+const mine = [chat('local', 'default', 'd1'), chat('local', 'work', 'archived'), chat('local', 'work', 'before-compaction')]
+
+it('drops an archived chat and lists a compacted one once when the primary read This device in full', async () => {
+  const answer = { sessions: [{ id: 'd1', profile: 'default' }, { id: 'after-compaction', profile: 'work' }] }
+
+  expect(await pinnedRefresh({ mode: 'local' }, mine, answer)).toEqual(['local/default/d1', 'local/work/after-compaction'])
+})
+
+it('keeps the chats of a profile that no read of This device covered', async () => {
+  const answer = { errors: [{ error: 'database is locked', profile: 'work' }], sessions: [{ id: 'd1', profile: 'default' }] }
+  const all = ['local/default/d1', 'local/work/archived', 'local/work/before-compaction']
+
+  expect(await pinnedRefresh({ mode: 'local' }, mine, answer)).toEqual(all)
+})
+
+it('does not count a remote primary without a saved id as a read of This device', async () => {
+  const answer = { sessions: [{ id: 'r1', profile: 'work' }] }
+  const list = await pinnedRefresh({ mode: 'remote' }, mine, answer)
+
+  expect(list).toEqual(['-/work/r1', 'local/default/d1', 'local/work/archived', 'local/work/before-compaction'])
 })

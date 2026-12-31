@@ -322,8 +322,10 @@ When dispatching subagents for implementation, enforce TDD in the goal:
 
 ```python
 delegate_task(
-    goal="Implement [feature] using strict TDD",
-    context="""
+    tasks=[
+        {
+            "goal": "Implement [feature] using strict TDD",
+            "context": """
     Follow test-driven-development skill:
     1. Write failing test FIRST
     2. Run test to verify it fails
@@ -335,7 +337,9 @@ delegate_task(
     Project test command: pytest tests/ -q
     Project structure: [describe relevant files]
     """,
-    toolsets=['terminal', 'file']
+            "toolsets": ["terminal", "file"],
+        }
+    ]
 )
 ```
 

@@ -1,7 +1,8 @@
+import { memo } from 'react'
+
 import { Badge } from '@/components/ui/badge'
 import { RowButton } from '@/components/ui/row-button'
 import { useI18n } from '@/i18n'
-import { relativeTime } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import type { InboxRow } from '@/store/inbox'
 
@@ -9,14 +10,14 @@ interface InboxRowCardProps {
   item: InboxRow
   /** The agent that ran the routine. */
   agentLabel: string
-  /** The page's minute clock (ms), so every row's age moves together. */
-  now: number
+  /** How long ago it arrived, in words. The words, not the clock: most rows sit out a minute tick. */
+  age: string
   onOpen: (item: InboxRow) => void
 }
 
 /** One result in the Inbox list. */
-export function InboxRowCard({ agentLabel, item, now, onOpen }: InboxRowCardProps) {
-  const { locale, t } = useI18n()
+export const InboxRowCard = memo(function InboxRowCard({ age, agentLabel, item, onOpen }: InboxRowCardProps) {
+  const { t } = useI18n()
   const copy = t.inbox
 
   return (
@@ -51,7 +52,7 @@ export function InboxRowCard({ agentLabel, item, now, onOpen }: InboxRowCardProp
             </Badge>
           )}
           <span className="ml-auto shrink-0 text-[0.6875rem] text-(--ui-text-tertiary) tabular-nums">
-            {relativeTime(item.delivered_at * 1000, now, locale)}
+            {age}
           </span>
         </span>
         <span className="line-clamp-2 text-xs leading-relaxed text-(--ui-text-tertiary)">
@@ -60,4 +61,4 @@ export function InboxRowCard({ agentLabel, item, now, onOpen }: InboxRowCardProp
       </span>
     </RowButton>
   )
-}
+})

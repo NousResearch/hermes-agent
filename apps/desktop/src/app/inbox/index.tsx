@@ -12,7 +12,7 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { MINUTE } from '@/lib/time'
+import { MINUTE, relativeTime } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import {
   $inboxItems,
@@ -77,7 +77,7 @@ function useMinuteClock(): number {
 }
 
 export function InboxView(props: InboxViewProps) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const navigate = useNavigate()
   const copy = t.inbox
   const items = useStore($inboxItems)
@@ -88,14 +88,11 @@ export function InboxView(props: InboxViewProps) {
   const now = useMinuteClock()
   const [refreshing, setRefreshing] = useState(false)
 
-  const refresh = async () => {
+  // Not `try/finally`: the React Compiler skips a component that has one, and every row redraws with it.
+  const refresh = () => {
     setRefreshing(true)
 
-    try {
-      await refreshInbox()
-    } finally {
-      setRefreshing(false)
-    }
+    return refreshInbox().finally(() => setRefreshing(false))
   }
 
   useRefreshHotkey(() => void refresh())
@@ -179,9 +176,9 @@ export function InboxView(props: InboxViewProps) {
           {items.map(item => (
             <li data-inbox-key={item.key} key={item.key}>
               <InboxRowCard
+                age={relativeTime(item.delivered_at * 1000, now, locale)}
                 agentLabel={labels.get(item.profile) ?? profileLabel({ name: item.profile })}
                 item={item}
-                now={now}
                 onOpen={open}
               />
             </li>

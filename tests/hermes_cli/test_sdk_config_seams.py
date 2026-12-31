@@ -34,6 +34,7 @@ from tests.hermes_cli.plugin_host_support import _home_with_plugins
 from tests.plugins.config_backends.stub_plane import StubPlane, remote_env
 from tests.waiting import wait_until
 from tools.calls import handle_function_call
+from tools.web_tools import _get_extract_backend, _get_search_backend
 
 # One entry runs `[method path, args, kwargs]` steps, so the tool and the command try exactly the same calls.
 _KIT = """
@@ -88,6 +89,16 @@ class Keyless(Search):
     def is_keyless_available(self):
         return True
 
+class Reader(Search):
+    name = "reader"
+    def supports_extract(self):
+        return True
+
+class Neither(Search):
+    name = "neither"
+    def supports_search(self):
+        return False
+
 class Local(Pages):
     name = "local"
 
@@ -101,7 +112,7 @@ def raises(self):
     raise RuntimeError("no key")
 
 plugin = Plugin()
-for provider in (Voice(), Shadow(), Ears(), Search(), Keyless(), Pages(), Local(), Loud(), Routes(), Broken()):
+for provider in (Voice(), Shadow(), Ears(), Search(), Keyless(), Reader(), Neither(), Pages(), Local(), Loud(), Routes(), Broken()):
     plugin.provider(provider)
 for base in (Voice, Ears, Search, Pages):
     for name, answer in (("offline", refuses), ("raising", raises)):
@@ -648,6 +659,7 @@ def test_a_hosted_thread_or_late_callback_cannot_select(kit, tmp_path: Path, how
     home, call = kit
     steps = [step for family in _SELECTIONS for step in (
         ["backends.select", [family, "voice-kit"], {}],
+        ["backends.release", [family, "voice-kit"], {}],
         ["backends.update_config", ["voice-kit", {"speed": 2}], {"family": family, "select": True}])]
     rest = [["backends.update_config", ["voice-kit", {"speed": 3}], {"family": "tts"}],
             ["backends.select", ["delegation", "routes"], {}]]
@@ -927,6 +939,133 @@ def test_a_remote_lock_refuses_settings_and_selection_together(kit, monkeypatch:
                         *_select_both_ways("transcription")) == [None] * 3
             values = plane.profile("default")["values"]
             assert values["tts"] == {"voice-kit": {"speed": 2}} and values["stt"]["provider"] == "voice-kit"
+        finally:
+            for key in remote_env(plane):
+                monkeypatch.delenv(key)
+            reset()
+
+
+def _pin(name: str, *capabilities: str, **extra) -> tuple:
+    return "backends.select", ["web", name], {"capabilities": list(capabilities), **extra}
+
+
+def test_web_capabilities_are_chosen_one_by_one(kit) -> None:
+    home, call = kit
+    before = _stored(home)
+    assert call(_pin("reader", "search")) == [None]
+    assert _stored(home) == {**before, "web": {**before["web"], "search_backend": "reader"}}
+    assert (_get_search_backend(), _get_extract_backend()) == ("reader", "exa")
+    # Both named elsewhere refuses a plain choice, and is what the per-capability one replaces.
+    _edit_config(home, lambda config: config["web"].update(search_backend="exa", use_gateway=True))
+    assert call(("backends.select", ["web", "reader"], {}), _pin("reader", "search", "extract")) == ["ValueError", None]
+    assert _stored(home)["web"] == {"backend": "exa", "search_backend": "reader", "extract_backend": "reader",
+                                    "use_gateway": True}
+    assert (_get_search_backend(), _get_extract_backend()) == ("reader", "reader")
+    # A search-only provider takes search and leaves extract alone.
+    assert call(_pin("voice-kit", "extract", "search")) == [None]
+    assert (_get_search_backend(), _get_extract_backend()) == ("voice-kit", "reader")
+
+
+def test_a_capability_choice_keeps_the_rules_of_select(kit, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home, call = kit
+    before = (home / "config.yaml").read_bytes()
+    assert call(_pin("reader"), _pin("reader", "crawl"), _pin("voice-kit", "extract"), _pin("neither", "search"),
+                _pin("offline", "search"), _pin("absent", "search"), _pin("reader", "search", now=True),
+                ("backends.select", ["web", "reader"], {"capabilities": "search"}),
+                ("backends.select", ["tts", "voice-kit"], {"capabilities": ["search"]}),
+                ("backends.select", ["delegation", "routes"], {"capabilities": ["search"]})) == ["ValueError"] * 10
+    assert call(_pin("reader", "search"), tool=True) == ["PermissionError"]
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    (managed / "config.yaml").write_text("web: {extract_backend: exa}\n")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    assert call(_pin("reader", "search", "extract")) == ["PermissionError"]
+    assert (home / "config.yaml").read_bytes() == before
+    assert call(_pin("reader", "search")) == [None]
+
+
+def test_release_clears_only_the_plugins_own_choice(kit) -> None:
+    home, call = kit
+    before = (home / "config.yaml").read_bytes()
+    for family in (*_SELECTIONS, "delegation"):
+        name = "routes" if family == "delegation" else "voice-kit"
+        assert call(("backends.release", [family, name], {})) == [False], family
+    assert call(("backends.release", ["tts", "rival"], {}), ("backends.release", ["terminal", "voice-kit"], {})) == [
+        "ValueError"] * 2
+    assert (home / "config.yaml").read_bytes() == before
+    for family, (section, key) in _SELECTIONS.items():
+        assert call(("backends.select", [family, "voice-kit"], {})) == [None]
+        chosen = _stored(home)
+        session_cloud._cached_providers[(str(home), "stale")] = None
+        assert call(*[("backends.release", [family, "voice-kit"], {})] * 2, ("backends.selected", [family], {})) == [
+            True, False, ""]
+        assert chosen[section].pop(key) == "voice-kit"
+        assert _stored(home) == chosen
+    assert (str(home), "stale") not in session_cloud._cached_providers
+    assert call(("backends.select", ["delegation", "routes"], {}), ("backends.release", ["delegation", "routes"], {}),
+                ("backends.selected", ["delegation"], {})) == [None, True, "default"]
+
+
+def test_release_reaches_every_web_key_that_names_the_backend(kit, monkeypatch: pytest.MonkeyPatch) -> None:
+    home, call = kit
+    release = "backends.release", ["web", "voice-kit"], {}
+    monkeypatch.setenv("KIT_REF", "voice-kit")
+    _edit_config(home, lambda config: config.update(web={
+        "backend": "Voice-Kit", "search_backend": "${KIT_REF}", "extract_backend": "exa", "voice-kit": {"speed": 2}}))
+    assert call(release) == [True]
+    assert _stored(home)["web"] == {"extract_backend": "exa", "voice-kit": {"speed": 2}}
+    _edit_config(home, lambda config: config.update(web={"backend": "exa", "extract_backend": "voice-kit"}))
+    assert call(release) == [True]
+    assert _stored(home)["web"] == {"backend": "exa"}
+
+
+def test_a_backend_that_stopped_working_can_still_be_released(kit) -> None:
+    home, call = kit
+    for family, (section, key) in _SELECTIONS.items():
+        _edit_config(home, lambda config, section=section, key=key: config[section].update({key: "offline"}))
+        assert call(("backends.release", [family, "offline"], {})) == [True], family
+        assert key not in _stored(home)[section]
+
+
+@pytest.mark.parametrize("mine", [True, False], ids=["file", "pin-only"])
+def test_release_is_the_users_action_and_respects_pins(
+    kit, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mine: bool,
+) -> None:
+    home, call = kit
+    release = [("backends.release", [family, "voice-kit"], {}) for family in _SELECTIONS]
+    if mine:
+        for section, key in _SELECTIONS.values():
+            _edit_config(home, lambda config, section=section, key=key: config[section].update({key: "voice-kit"}))
+    before = (home / "config.yaml").read_bytes()
+    assert call(*release, tool=True) == ["PermissionError"] * 4
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    pins = {section: {key: "voice-kit"} for section, key in _SELECTIONS.values()}
+    (managed / "config.yaml").write_text(yaml.safe_dump(pins))
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    assert call(*release) == ["PermissionError"] * 4
+    assert (home / "config.yaml").read_bytes() == before
+
+
+@pytest.mark.parametrize("locks", [[], [{"path": "tts.provider", "level": "tenant"}]], ids=["inherited", "locked"])
+def test_release_of_a_choice_remote_config_supplies(kit, monkeypatch: pytest.MonkeyPatch, locks: list) -> None:
+    home, call = kit
+    with StubPlane() as plane:
+        plane.home = home
+        plane.upper = {"tts": {"provider": "voice-kit"}}
+        plane.upper_locks = locks
+        plane.profile("default").update(values={key: value for key, value in _stored(home).items() if key != "tts"}, version=1)
+        for key, value in remote_env(plane).items():
+            monkeypatch.setenv(key, value)
+
+        def reset() -> None:
+            remote._reset_for_tests()
+            remote_credentials._IDP_CACHE.clear()
+
+        reset()
+        try:
+            answers = call(("backends.release", ["tts", "voice-kit"], {}), ("backends.selected", ["tts"], {}))
+            assert answers == (["PermissionError", "voice-kit"] if locks else [True, ""])
         finally:
             for key in remote_env(plane):
                 monkeypatch.delenv(key)

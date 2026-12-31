@@ -66,6 +66,7 @@ Public imports from `hermes_sdk` and its submodules.
 [`SessionStoreError`](./services.md#session-store-error),
 [`SpeechAudio`](./services.md#speech-audio), [`SpeechSettings`](./services.md#speech-settings),
 [`Transcript`](./services.md#transcript), [`TranscriptView`](./services.md#transcript-view),
+[`WebCapability`](./services.md#web-capability),
 [`configure_sqlite`](./services.md#configure_sqlite),
 [`is_default_soul`](./services.md#is_default_soul)
 

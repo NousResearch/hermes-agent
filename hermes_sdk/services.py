@@ -98,6 +98,7 @@ __all__ = [
     "ToolsService",
     "Transcript",
     "TranscriptView",
+    "WebCapability",
     "configure_sqlite",
     "is_default_soul",
 ]
@@ -1192,6 +1193,9 @@ class TaskChoice:
     description: str = ""
 
 
+WebCapability = Literal["search", "extract"]
+
+
 class Backends(Protocol):
     """The backend families' selection, and the settings of the plugin's own backends.
 
@@ -1200,7 +1204,8 @@ class Backends(Protocol):
     - `delegation`: `delegation.backend` and `delegation.backends.<name>`
     - `tts`: `tts.provider` and `tts.<name>`
     - `transcription`: `stt.provider` and `stt.<name>`
-    - `web`: `web.backend` and `web.<name>`
+    - `web`: `web.backend` and `web.<name>`. `web.search_backend` and `web.extract_backend` outrank
+      `web.backend` for their own capability.
     - `browser`: `browser.cloud_provider` and `browser.<name>`
 
     `list`, `section` and `task_choices` answer for `delegation` only; an unsupported family raises `ValueError`.
@@ -1219,7 +1224,14 @@ class Backends(Protocol):
         where Hermes picks one itself."""
         ...
 
-    def select(self, family: str, name: str, *, now: "CommandContext | None" = None) -> None:
+    def select(
+        self,
+        family: str,
+        name: str,
+        *,
+        now: "CommandContext | None" = None,
+        capabilities: Sequence[WebCapability] | None = None,
+    ) -> None:
         """Save *name* as the family's choice.
 
         Running sessions keep what they were built with and pick it up from their next session.
@@ -1233,6 +1245,26 @@ class Backends(Protocol):
         A call during a model's turn or tool call raises `PermissionError`, and under
         `plugins.isolation: host` so does one from a background thread or task: only the user's
         own command, CLI, dashboard or setup action may change the choice.
+
+        `capabilities` (`web` only) saves the choice for those capabilities alone, replacing an
+        earlier per-capability one. `web.backend`, which `selected` reports, stays as it is. A
+        capability the provider does not support is skipped; `ValueError` when none is left, for an
+        unknown or empty list, and for another family.
+        """
+        ...
+
+    def release(self, family: str, name: str) -> bool:
+        """Clear the family's choice where it names *name*, a backend this plugin registered.
+
+        Returns `False`, with nothing written, when the choice names something else or is unset. For
+        `web` this covers `web.backend` and both per-capability choices: each one that names the
+        backend is cleared and the others stay. The backend need not be able to run, and its settings
+        stay. `delegation` returns to `default`; elsewhere Hermes picks a provider itself, as on a new
+        install, which for `web` can be any available one, this plugin's included.
+
+        Who may call it follows `select`, and a choice the administrator pins raises `PermissionError`.
+        Hermes releases without this call also lack `select`'s `capabilities`: check
+        `hasattr(services.backends, "release")` for both.
         """
         ...
 

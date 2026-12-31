@@ -6,13 +6,13 @@ process: the settings edit runs in the plugin's process and is saved only when t
 still what config.yaml holds.
 """
 
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, get_args
 import json
 
 from .adapters import _public_url
@@ -20,7 +20,7 @@ from .adapters import _public_url
 if TYPE_CHECKING:
     from hermes_sdk import CommandContext
     from hermes_sdk.projection import Json
-    from hermes_sdk.services import BackendInfo, TaskChoice
+    from hermes_sdk.services import BackendInfo, TaskChoice, WebCapability
     from .activation import Registrar
 
 _EDIT_ATTEMPTS = 5
@@ -193,6 +193,70 @@ def _choose(user_config: dict[str, Any], family: str, key: str, capabilities: tu
     user_config[spec.section] = after
 
 
+def _requested_capabilities(family: str, capabilities: Sequence[str]) -> tuple[str, ...]:
+    from hermes_sdk.services import WebCapability
+
+    if family != "web":
+        raise ValueError(f"`capabilities` applies only to the web family, not {family!r}")
+    known = get_args(WebCapability)
+    if not capabilities or any(name not in known for name in capabilities):
+        raise ValueError(f"`capabilities` takes one or more of {', '.join(known)}")
+    return tuple(name for name in known if name in capabilities)
+
+
+def _names(value: object, key: str) -> bool:
+    """Whether a stored choice resolves to the backend registered as *key*; Hermes reads choices in lower case."""
+    text = value.strip() if isinstance(value, str) else ""
+    return key in (text, text.lower())
+
+
+def _effective_section(section: str, value: Mapping[str, Any]) -> Mapping[str, Any]:
+    """*value* as Hermes will read it: `${VAR}`s expanded and the administrator's pins applied."""
+    from hermes_cli.config_effective import _effective
+
+    effective = _effective({section: dict(value)}).get(section)
+    return effective if isinstance(effective, dict) else {}
+
+
+def _choose_capabilities(user_config: dict[str, Any], key: str, capabilities: tuple[str, ...]) -> None:
+    """Write `web.<capability>_backend` as the per-capability picker does. Those keys outrank `web.backend` and
+    `web.use_gateway`, which stay as they are for the other capability."""
+    section = user_config.get("web")
+    before = section if isinstance(section, dict) else {}
+    pins = [f"{name}_backend" for name in capabilities]
+    after = {**before, **dict.fromkeys(pins, key)}
+    _refuse_pinned(before, after, "web")
+    effective = _effective_section("web", after)
+    for pin in pins:
+        if not _names(effective.get(pin), key):
+            raise PermissionError(f"web.{pin} is administrator-managed")
+    if other := _shadowed_by("web", key, dict(effective), capabilities):
+        raise ValueError(f"Selecting the web backend {key!r} would not run it: Hermes would use {other}")
+    user_config["web"] = after
+
+
+def _release(user_config: dict[str, Any], family: str, key: str, *, mask: bool = False) -> bool:
+    """Drop every selection key that names *key*, or none: False when no key does. *mask* stores null instead."""
+    spec = _FAMILIES[family]
+    section = user_config.get(spec.section)
+    before = section if isinstance(section, dict) else {}
+    choices = (spec.selection, *(("search_backend", "extract_backend") if family == "web" else ()))
+    effective = _effective_section(spec.section, before)
+    named = [choice for choice in choices if _names(effective.get(choice), key)]
+    if not named:
+        return False
+    after = {name: value for name, value in before.items() if name not in named}
+    if mask:
+        after.update(dict.fromkeys(named))
+    _refuse_pinned(before, after, spec.section)
+    left = _effective_section(spec.section, after)
+    for choice in named:  # a pin the user's file does not repeat
+        if _names(left.get(choice), key):
+            raise PermissionError(f"{spec.section}.{choice} is administrator-managed")
+    user_config[spec.section] = after
+    return True
+
+
 class HostBackends:
     """`ctx.backends` for one plugin, bound to its profile. Settings edits are limited to the
     backends this plugin registered."""
@@ -258,9 +322,11 @@ class HostBackends:
         with self._scope():
             return saved_backend() if family == "delegation" else read_selection(spec.section) or ""
 
-    def select(self, family: str, name: str, *, session_key: str = "", apply_now: bool = False) -> None:
+    def select(self, family: str, name: str, *, session_key: str = "", apply_now: bool = False,
+               capabilities: Sequence[str] | None = None) -> None:
         from agent.delegation_backends import set_global_backend
 
+        requested = None if capabilities is None else _requested_capabilities(family, capabilities)
         if family == "delegation":
             with self._scope():
                 set_global_backend(name, session_key=session_key, apply_now=apply_now)
@@ -268,9 +334,28 @@ class HostBackends:
         spec, key = self._own(name, family)
         if apply_now:
             raise ValueError("`now` applies only to the delegation family")
-        capabilities = self._require_selectable(family, key)
+        supported = self._require_selectable(family, key)
+        if requested is not None:
+            chosen = tuple(name for name in requested if name in supported)
+            if not chosen:
+                raise ValueError(f"The web backend {key!r} does not support {' or '.join(requested)}")
+            self._edit(f"web.{chosen[0]}_backend", lambda user_config: _choose_capabilities(user_config, key, chosen))
+            return
         self._edit(f"{spec.section}.{spec.selection}",
-                   lambda user_config: _choose(user_config, family, key, capabilities))
+                   lambda user_config: _choose(user_config, family, key, supported))
+
+    def release(self, family: str, name: str) -> bool:
+        from hermes_cli.config_backend import supports_file_tooling
+
+        spec, key = self._own(name, family)
+        if family != "delegation":
+            _refuse_model_turn(family)
+        dotted = f"{spec.section}.{spec.selection}"
+        released = self._edit(dotted, lambda user_config: _release(user_config, family, key))
+        if released and not supports_file_tooling():
+            # Remote Config may supply the same choice above the profile, where only a stored null hides it.
+            self._edit(dotted, lambda user_config: _release(user_config, family, key, mask=True))
+        return released
 
     def section(self, family: str) -> dict[str, "Json"]:
         from hermes_cli.config import read_user_config_raw
@@ -401,9 +486,14 @@ class PluginBackends:
     def selected(self, family: str) -> str:
         return str(self._ctx.backends.selected(family))
 
-    def select(self, family: str, name: str, *, now: "CommandContext | None" = None) -> None:
+    def select(self, family: str, name: str, *, now: "CommandContext | None" = None,
+               capabilities: "Sequence[WebCapability] | None" = None) -> None:
         session_key = now.session_key if now is not None else ""
-        self._ctx.backends.select(family, name, session_key=session_key, apply_now=now is not None)
+        only = {} if capabilities is None else {"capabilities": list(capabilities)}
+        self._ctx.backends.select(family, name, session_key=session_key, apply_now=now is not None, **only)
+
+    def release(self, family: str, name: str) -> bool:
+        return self._ctx.backends.release(family, name)
 
     def section(self, family: str) -> Mapping[str, "Json"]:
         return self._ctx.backends.section(family)
@@ -439,9 +529,13 @@ class _Backends:
         self._check()
         return self._inner.selected(family)
 
-    def select(self, family: str, name: str, *, now=None) -> None:
+    def select(self, family: str, name: str, *, now=None, capabilities=None) -> None:
         self._check()
-        self._inner.select(family, name, now=now)
+        self._inner.select(family, name, now=now, capabilities=capabilities)
+
+    def release(self, family: str, name: str) -> bool:
+        self._check()
+        return self._inner.release(family, name)
 
     def section(self, family: str):
         self._check()

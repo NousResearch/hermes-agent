@@ -40,7 +40,8 @@ Each family keeps its selection and each backend's own settings in config.yaml:
 - `delegation`: `delegation.backend` and `delegation.backends.<name>`
 - `tts`: `tts.provider` and `tts.<name>`
 - `transcription`: `stt.provider` and `stt.<name>`
-- `web`: `web.backend` and `web.<name>`
+- `web`: `web.backend` and `web.<name>`. `web.search_backend` and `web.extract_backend` outrank
+  `web.backend` for their own capability.
 - `browser`: `browser.cloud_provider` and `browser.<name>`
 
 `list`, `section` and `task_choices` answer for `delegation` only; an unsupported family raises `ValueError`.
@@ -90,11 +91,34 @@ A call during a model's turn or tool call raises `PermissionError`, and under
 `plugins.isolation: host` so does one from a background thread or task: only the user's
 own command, CLI, dashboard or setup action may change the choice.
 
+`capabilities` (`web` only) saves the choice for those capabilities alone, replacing an
+earlier per-capability one. `web.backend`, which `selected` reports, stays as it is. A
+capability the provider does not support is skipped; `ValueError` when none is left, for an
+unknown or empty list, and for another family.
+
 ```python
-Backends.select(family: str, name: str, *, now: CommandContext | None = None) -> None
+Backends.select(family: str, name: str, *, now: CommandContext | None = None, capabilities: Sequence[WebCapability] | None = None) -> None
 ```
 
-See [`CommandContext`](./commands.md#command-context).
+See [`CommandContext`](./commands.md#command-context), [`WebCapability`](./services.md#web-capability).
+
+### Backends.release [#backends-release]
+
+Clear the family's choice where it names *name*, a backend this plugin registered.
+
+Returns `False`, with nothing written, when the choice names something else or is unset. For
+`web` this covers `web.backend` and both per-capability choices: each one that names the
+backend is cleared and the others stay. The backend need not be able to run, and its settings
+stay. `delegation` returns to `default`; elsewhere Hermes picks a provider itself, as on a new
+install, which for `web` can be any available one, this plugin's included.
+
+Who may call it follows `select`, and a choice the administrator pins raises `PermissionError`.
+Hermes releases without this call also lack `select`'s `capabilities`: check
+`hasattr(services.backends, "release")` for both.
+
+```python
+Backends.release(family: str, name: str) -> bool
+```
 
 ### Backends.section [#backends-section]
 
@@ -2207,6 +2231,14 @@ still gets, so a compaction's summary stands for what it replaced.
 
 ```python
 TranscriptView = Literal['display', 'active']
+```
+
+## WebCapability [#web-capability]
+
+`from hermes_sdk.services import WebCapability`
+
+```python
+WebCapability = Literal['search', 'extract']
 ```
 
 ## configure_sqlite [#configure_sqlite]

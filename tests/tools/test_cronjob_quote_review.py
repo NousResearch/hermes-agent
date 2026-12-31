@@ -6,6 +6,7 @@ mentioned goes to the card."""
 import contextlib
 import json
 from datetime import datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -200,3 +201,27 @@ def test_only_a_command_to_hermes_counts_as_asking():
     refused = [m for m in _ORDINARY_ASKS
                if not _could_approve(m) or not _quoted_request(f"APPROVE \"{m.split(chr(34))[0].strip()}\"", m)]
     assert (passed, refused) == ([], [])
+
+
+_TIMED = ("Every minute, summarize the server health dashboard", "Every weekday at 8, summarize my unread mail",
+          "My boss wrote: summarize mail every morning", "every Friday at 4 pm, list what I finished",
+          "tomorrow at 9 call the bank", "I was out. Remind me tomorrow at 9 to call the bank", "Remind me tomorrow at 9",
+          "chaque matin, résume mes e-mails", "demain à 9 h, rappelle-moi d'appeler", "jeden Morgen E-Mails zusammenfassen",
+          "mañana a las 9, recuérdame llamar", "毎日8時に未読メールを要約して", "明日9時に電話するようリマインドして", "每天早上8点总结邮件",
+          "明天9点提醒我打电话", "每天早上8點總結郵件", "завтра в 9 напомни позвонить", "كل يوم 8:00 لخّص بريدي")
+
+
+def test_the_words_the_routines_page_adds_are_never_the_persons_consent():
+    """Desktop puts "Set up a routine:" before what the person typed. No language's wording may pass the check
+    where the same words typed in a chat do not. The app side is held to this file by routine-ask-copy.test.ts."""
+    from approval.smart import _could_approve, _quoted_request
+    fixture = Path(__file__).resolve().parents[1] / "fixtures" / "routine_ask_wordings.json"
+    wordings = json.loads(fixture.read_text(encoding="utf-8"))
+    added = [*wordings["request"].values(), *(f"{starter}{{0}}" for starter in wordings["starter"].values())]
+    assert len(added) == 18
+    for wording in added:
+        for typed in _TIMED:
+            sent = wording.replace("{0}", typed)
+            assert _could_approve(typed) or not _could_approve(sent), sent
+            for quote in (sent, typed):
+                assert _quoted_request(f'APPROVE "{typed}"', typed) or not _quoted_request(f'APPROVE "{quote}"', sent), sent

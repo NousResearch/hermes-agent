@@ -215,9 +215,9 @@ def _transcribe_openai(
         transcript_text = _extract_transcript_text(transcription)
         logger.info("Transcribed %s via %s (%s, %d chars)",
                     Path(file_path).name, provider_label, model_name, len(transcript_text))
-        # gpt-transcribe lists the languages it heard; the other models' answers carry none.
+        # gpt-transcribe lists the languages it heard as {code}; a compatible server may list bare codes.
         heard = getattr(transcription, "languages", None)
-        language_heard = agreed_language(item.code for item in heard) if isinstance(heard, list) else None
+        language_heard = agreed_language(getattr(item, "code", item) for item in heard) if isinstance(heard, list) else None
         return _ok_result(transcript_text, provider_label, language=language_heard)
     return _with_openai_client(api_key, base_url, file_path, stt_provider_label(provider_label), _run)
 

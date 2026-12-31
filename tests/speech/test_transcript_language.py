@@ -49,10 +49,12 @@ def test_cloud_answers(clip, monkeypatch, provider, body, stt, expected):
     assert _heard(reply) == expected
 
 
-@pytest.mark.parametrize(("languages", "expected"), [(["fr"], "fr"), (["fr", "en"], None), ([], None), (None, None)])
+@pytest.mark.parametrize(("languages", "expected"), [
+    ([SimpleNamespace(code="fr")], "fr"), ([SimpleNamespace(code="fr"), SimpleNamespace(code="en")], None),
+    (["fr"], "fr"), ([None], None),  # a compatible server's own shape never costs the transcript
+    ([], None), (None, None)])
 def test_openai_names_a_language_only_when_it_heard_one(clip, monkeypatch, languages, expected):
-    codes = languages and [SimpleNamespace(code=code) for code in languages]
-    answer = SimpleNamespace(text="salut", languages=codes)
+    answer = SimpleNamespace(text="salut", languages=languages)
     client = SimpleNamespace(audio=SimpleNamespace(transcriptions=SimpleNamespace(create=lambda **_kw: answer)))
     monkeypatch.setattr(cloud, "_with_openai_client", lambda _key, _url, _path, _label, body: body(client))
     monkeypatch.setattr(transcriber, "_load_stt_config", dict)

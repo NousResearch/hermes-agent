@@ -4923,16 +4923,67 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             return None
         return " ".join(f"<@{uid}>" for uid in user_ids)
 
+    _PARTICIPANT_LOOKUP_TIMEOUT = 2.0
+
+    async def _approval_mention_content_scoped(self, channel, *, require_admin, admin_user_ids) -> Optional[str]:
+        content = self._approval_mention_content()
+        # Per-profile read (env → YAML → default), so a secondary profile that omits the key
+        # gets this default rather than the launch profile's bridged value.
+        scope = _extra_or_secret(
+            getattr(self.config, "extra", None), "approval_mentions_scope",
+            "DISCORD_APPROVAL_MENTIONS_SCOPE", "all",
+        )
+        scope = str(scope if scope is not None else "all").strip().lower()
+        if not content or scope != "participants":
+            return content
+        approver_ids = {str(uid) for uid in self._allowed_user_ids if str(uid).isdigit()}
+        if require_admin:
+            approver_ids.intersection_update(admin_user_ids)
+        if not approver_ids or discord is None or not isinstance(channel, discord.Thread):  # ty: ignore[missing-attribute]
+            return content
+        # Keep most of the gateway's delivery deadline available for the send.
+        try:
+            async with asyncio.timeout(self._PARTICIPANT_LOOKUP_TIMEOUT):
+                found = await self._thread_approvers(channel, approver_ids)
+        except TimeoutError:
+            return content
+        return " ".join(f"<@{uid}>" for uid in sorted(found)) if found else content
+
+    async def _thread_approvers(self, channel, approver_ids: set[str]) -> set[str]:
+        found = set()
+        try:
+            async for message in channel.history(limit=100):
+                author = getattr(message, "author", None)
+                uid = str(getattr(author, "id", ""))
+                if author is not None and not getattr(author, "bot", False) and uid in approver_ids:
+                    found.add(uid)
+        except Exception:
+            logger.warning("[%s] Could not read thread history for approval mentions", self.name, exc_info=True)
+            return set()
+        if found != approver_ids:
+            starter = getattr(channel, "starter_message", None)
+            if starter is None and getattr(channel, "parent", None) is not None:
+                try:
+                    starter = await channel.parent.fetch_message(channel.id)
+                except Exception:  # expected when the thread was not started from a message
+                    logger.debug("[%s] No starter message for approval mentions", self.name, exc_info=True)
+            author = getattr(starter, "author", None)
+            uid = str(getattr(author, "id", ""))
+            if author is not None and not getattr(author, "bot", False) and uid in approver_ids:
+                found.add(uid)
+        return found
+
     async def _send_prompt(
         self, chat_id: str, metadata: Optional[dict], build, *, fail_log: Optional[str] = None,
     ) -> SendResult:
         """Shared tail for interactive prompts: resolve target channel, call ``build(channel) ->
-        (send_kwargs, view)``, send, remember the message on the view. ``fail_log`` labels failures."""
+        (send_kwargs, view)`` (sync or async), send, remember the message on the view. ``fail_log`` labels failures."""
         if not self._client or not DISCORD_AVAILABLE:
             return SendResult(success=False, error="Not connected")
         try:
             channel = await self._resolve_channel(_prompt_target_id(chat_id, metadata))
-            send_kwargs, view = build(channel)
+            built = build(channel)
+            send_kwargs, view = await built if inspect.isawaitable(built) else built
             if view is not None:
                 view.live_auth, view.answer_extra = self._component_live_auth, getattr(self.config, "extra", None) or {}
                 view.current_gates = self._current_gate_sets
@@ -4990,9 +5041,11 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         if view.request_id and not self._observe_exec_approval_settle(prompt.session_key, view):
             view.pending_retire = "gone"  # already gone: how it ended is unknown
 
-        def _build(_channel):
+        async def _build(channel):
             content = prompt.text
-            mention_content = self._approval_mention_content()
+            mention_content = await self._approval_mention_content_scoped(
+                channel, require_admin=require_admin, admin_user_ids=admin_user_ids,
+            )
             if mention_content:
                 content = f"{mention_content}\n{content}"
             embed = discord.Embed(
@@ -6482,6 +6535,7 @@ def _apply_yaml_config(yaml_cfg: dict, discord_cfg: dict) -> dict | None:
     if approval_mentions_cfg is not None:
         seeded_extra["approval_mentions"] = approval_mentions_cfg
         _env_default("DISCORD_APPROVAL_MENTIONS", str(approval_mentions_cfg).lower())
+    _gate("approval_mentions_scope", "DISCORD_APPROVAL_MENTIONS_SCOPE", from_platform_extra=True, lower=True)
     _gate("free_response_channels", "DISCORD_FREE_RESPONSE_CHANNELS", from_platform_extra=False)
     for key, env_key in (
         ("auto_thread", "DISCORD_AUTO_THREAD"),

@@ -101,6 +101,7 @@ The second command changes the number of saved output files per job. Use `hermes
 | Setting | Default | When to use it |
 |---|---|---|
 | `discord.approval_mentions` | `false` | Mention allowed users when requesting approval in shared channels. |
+| `discord.approval_mentions_scope` | `"all"` | With mentions enabled, `participants` limits pings in Discord threads to allowlisted users who wrote the starter or one of the last 100 messages. Only admins count when approvals require an admin. Hermes mentions the full numeric allowlist outside threads, when no eligible participant matches, when history is unavailable, or when the shared two-second lookup times out. This setting does not change who can approve. |
 | `discord.server_actions` | `""` | Limit server actions with a list or comma-separated names. Empty allows all actions permitted by the bot's permissions and intents. |
 | `mattermost.free_response_channels` | `""` | Comma-separated channel IDs where no mention is needed. |
 | `mattermost.require_mention` | `true` | Require a mention before replying in channels outside the exception list. |

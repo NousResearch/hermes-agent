@@ -1138,6 +1138,7 @@ function annotateInPageCore(
           emit({ number: pin.number, rect: viewOf(live), type: 'open-pin' })
         })
       )
+      pinsLayer.appendChild(wrap)
       livePins.push(live)
 
       if (live.el) {

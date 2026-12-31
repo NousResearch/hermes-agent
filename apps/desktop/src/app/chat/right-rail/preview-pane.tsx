@@ -229,6 +229,9 @@ const asUser = (tabId: string | undefined, run: () => unknown) => () => {
   run()
 }
 
+/** As the window's x does: `window.close()` would skip the `close` that main holds to ask the page. */
+const closeByMain = () => window.hermesDesktop?.windowControls.close()
+
 /** Escape is the universal "leave where I am" key, and a preview webview that
  *  navigated away from the original page (a report's in-page links) is a
  *  dead end without it. Only the pane that holds DOM focus backs up, so two
@@ -1581,7 +1584,7 @@ export function PreviewPane({
             onNavigate={navigateTo}
             onOpenExternal={externalOpenerFor(currentUrl)}
             onPageKey={onAddressKey}
-            onPopIn={isBrowserWindow() ? () => window.close() : undefined}
+            onPopIn={isBrowserWindow() ? closeByMain : undefined}
             onPopOut={
               target.kind !== 'url' || isBrowserWindow() || !tabId || !canOpenBrowserWindow()
                 ? undefined

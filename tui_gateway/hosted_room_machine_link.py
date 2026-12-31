@@ -94,7 +94,18 @@ def forget(connection_id: str) -> None:
             _known.pop((connection_id, background), None)
 
 
-def _reason(exc: Exception) -> str:
+def is_unreachable_reason(reason: str) -> bool:
+    """True for bare ``unreachable`` and structured ``unreachable:<hop>:<elapsed>s`` codes."""
+    return reason == "unreachable" or reason.startswith("unreachable:")
+
+
+def _unreachable_detail(hop: str, elapsed: float | None = None) -> str:
+    if elapsed is None:
+        return f"unreachable:{hop}"
+    return f"unreachable:{hop}:{max(0.0, elapsed):.1f}s"
+
+
+def _reason(exc: Exception, *, hop: str | None = None, elapsed: float | None = None) -> str:
     from hermes_cli import gateway_connections as store
     from hermes_cli.cloud_agents import passes
     from hermes_cli.cloud_agents.state import SIGN_IN_REFUSAL_CODES
@@ -109,7 +120,10 @@ def _reason(exc: Exception) -> str:
         return "sign_in_required"
     if isinstance(exc, SshReachError) and exc.kind in _SSH_ATTENTION:
         return "ssh_" + exc.kind.replace("-", "_")
-    return "unreachable"
+    if hop is None:
+        return "unreachable"
+    kind = "timeout" if isinstance(exc, TimeoutError) else "failed"
+    return _unreachable_detail(f"{hop}_{kind}", elapsed)
 
 
 def _resolve(connection_id: str, rejected: str, background: bool) -> MachineTarget:
@@ -127,12 +141,13 @@ def _start(key: tuple[str, str, bool], entry: dict) -> Future:
 
     def run() -> None:
         answer: MachineTarget | MachineUnreachable
+        started = time.monotonic()
         try:
             answer = _resolve(connection_id, rejected, background)
         except MachineUnreachable as exc:
             answer = exc
         except Exception as exc:  # health: allow BLE001 -- tunnel, sign-in, portal and list failures all mean not reached
-            answer = MachineUnreachable(_reason(exc))
+            answer = MachineUnreachable(_reason(exc, hop="resolve", elapsed=time.monotonic() - started))
         reuse = _REUSE_SECONDS if isinstance(answer, MachineTarget) else _FAILED_REUSE_SECONDS
         with _lock:
             _known[(connection_id, background)] = (entry, time.monotonic() + reuse, answer)
@@ -164,10 +179,11 @@ def resolve(connection_id: str, *, rejected: str = "",
             key = (connection_id, rejected, background)
             answer = _resolving.get(key) or _start(key, entry)
     if isinstance(answer, Future):
+        started = time.monotonic()
         try:
             answer = answer.result(timeout=timeout)
         except FutureTimeout:
-            raise MachineUnreachable("unreachable") from None
+            raise MachineUnreachable(_unreachable_detail("resolve_timeout", time.monotonic() - started)) from None
     if isinstance(answer, MachineUnreachable):
         raise MachineUnreachable(answer.reason)
     return answer
@@ -251,7 +267,7 @@ def rpc(connection_id: str, method: str, params: dict[str, Any], **options: Any)
         try:
             return _rpc(connection_id, method, params, **options)
         except MachineUnreachable as exc:
-            if exc.reason != "unreachable" or time.monotonic() + _WAKE_RETRY_SECONDS >= deadline:
+            if not is_unreachable_reason(exc.reason) or time.monotonic() + _WAKE_RETRY_SECONDS >= deadline:
                 raise
         time.sleep(_WAKE_RETRY_SECONDS)
 
@@ -261,18 +277,22 @@ def _rpc(connection_id: str, method: str, params: dict[str, Any], *,
     from websockets.exceptions import InvalidStatus
     for attempt in range(2):
         target = resolve(connection_id, timeout=reach_timeout)
+        hop, hop_started = "ws_handshake", time.monotonic()
         try:
             with _socket(connection_id, target, _upkeep.get(), timeout) as ws:
+                hop, hop_started = "ws_rpc", time.monotonic()
                 return _answer(ws, method, params, timeout)
         except MachineRefused:
             raise
         except InvalidStatus as exc:
             forget(connection_id)
             if exc.response.status_code not in {401, 403}:
-                raise MachineUnreachable("unreachable") from exc
+                raise MachineUnreachable(
+                    _unreachable_detail(f"ws_status_{exc.response.status_code}", time.monotonic() - hop_started)
+                ) from exc
             if attempt:
                 raise MachineUnreachable("sign_in_required") from exc
         except Exception as exc:  # health: allow BLE001 -- socket, ticket and sign-in failures are classified like a resolution's
             forget(connection_id)
-            raise MachineUnreachable(_reason(exc)) from exc
+            raise MachineUnreachable(_reason(exc, hop=hop, elapsed=time.monotonic() - hop_started)) from exc
     raise AssertionError("unreachable")

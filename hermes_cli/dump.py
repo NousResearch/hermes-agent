@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from hermes_cli.config import get_hermes_home, get_env_path, get_project_root, load_config
+from hermes_cli.config_read_errors import section_mapping
 from hermes_cli.credential_presence import pool_holds_credential_for
 from hermes_cli.env_loader import load_hermes_dotenv
 from hermes_cli.profile_env import load_env_file
@@ -250,7 +251,7 @@ def _version_line(project_root: Path) -> str:
 def _effective_terminal_backend(config: dict) -> str:
     """The EFFECTIVE backend: a TERMINAL_ENV set directly in .env / the shell overrides ``terminal.backend`` and
     is what terminal_tool uses. run_dump() has already loaded .env, so os.environ reflects the override."""
-    config_backend = config.get("terminal", {}).get("backend", "local")
+    config_backend = section_mapping(config, "terminal").get("backend", "local")
     env_backend = (os.environ.get("TERMINAL_ENV") or "").strip().lower()
     if env_backend and env_backend != str(config_backend).strip().lower():
         return f"{env_backend}  (TERMINAL_ENV overrides config.yaml terminal.backend={config_backend})"
@@ -325,8 +326,8 @@ def run_dump(args):
         "", "api_keys:", *_api_key_lines(show_keys),
         "", "features:",
         f"  toolsets:           {', '.join(toolsets) if toolsets else '(default)'}",
-        f"  mcp_servers:        {len(config.get('mcp', {}).get('servers', {}))}",
-        f"  memory_provider:    {config.get('memory', {}).get('provider', '') or 'built-in'}",
+        f"  mcp_servers:        {len(section_mapping(config, 'mcp_servers'))}",
+        f"  memory_provider:    {section_mapping(config, 'memory').get('provider', '') or 'built-in'}",
         f"  gateway:            {_gateway_status()}",
         f"  platforms:          {', '.join(platforms) if platforms else 'none'}",
         f"  cron_jobs:          {_cron_summary(hermes_home)}",

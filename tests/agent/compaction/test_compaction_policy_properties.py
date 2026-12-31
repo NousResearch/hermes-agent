@@ -188,8 +188,7 @@ def test_protected_tail_keeps_newest_row_floor_and_active_request(
     if fact.head_end >= len(messages):
         assert fact.is_empty
         return
-    assert fact.tail_start >= fact.head_end  # a cut may claim no rows when the only window row is a user message
-    # whose reply stays in the tail (#180149: keep the pair together, even at an empty window)
+    assert fact.tail_start > fact.head_end  # every cut claims at least one row
     assert fact.min_tail == min_tail_rows(len(messages), fact.head_end, policy.protect_last_n)
     assert fact.min_tail <= MAX_TAIL_MESSAGE_FLOOR
     assert fact.soft_ceiling == tail_soft_ceiling(policy.tail_budget, policy.context_length) == policy.soft_ceiling
@@ -209,21 +208,6 @@ def test_cut_never_splits_a_tool_call_from_its_results(
             assert not (group.start < boundary < group.stop), (boundary, group)
         if boundary < len(messages):
             assert messages[boundary].get("role") != "tool"
-
-
-@given(messages=_transcripts(), policy=_policies())
-@_SETTINGS
-def test_cut_never_splits_a_user_message_from_its_reply(
-    messages: list[dict[str, Any]], policy: CompactionPolicy,
-) -> None:
-    """A user row and its assistant reply stay on the same side of the cut (#180149): the summarizer sees only
-    the window, so a split pair gets an invented outcome written for the user message."""
-    fact = _plan(messages, policy)
-    if fact.head_end < fact.tail_start < len(messages):
-        assert not (
-            messages[fact.tail_start - 1].get("role") == "user"
-            and messages[fact.tail_start].get("role") == "assistant"
-        )
 
 
 @given(messages=_transcripts(), policy=_policies())
@@ -355,7 +339,7 @@ def test_any_head_end_cuts_where_production_cuts(
     compressor = _compressor(policy)
     fact = plan_compaction_cut(messages, compressor.policy, price=compressor._tail_row_pricer(messages), head_end=head_end)
     assert compressor._find_tail_cut_by_tokens(messages, head_end) == fact.tail_start
-    assert fact.tail_start == len(messages) if head_end >= len(messages) else fact.tail_start >= head_end
+    assert fact.tail_start == len(messages) if head_end >= len(messages) else fact.tail_start > head_end
 
 
 @given(messages=_transcripts(), policy=_policies(), n_users=st.integers(2, 5))

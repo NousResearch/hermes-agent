@@ -137,6 +137,20 @@ it.each(Object.entries(openEditor))(
   }
 )
 
+it.each(Object.entries(openEditor))('undo after a paste into %s mid-composition removes only the paste', async (_name, open) => {
+  const editor = await open()
+
+  // The words typed so far, the last of them still uncommitted.
+  editor.textContent = 'earlier words きょうは'
+  fireEvent.compositionStart(editor)
+  paste(editor, 'PASTED')
+  editor.textContent += 'PASTED' // what the browser does
+  fireEvent.compositionEnd(editor, { data: '' })
+  act(() => void fireEvent.keyDown(editor, { ctrlKey: true, key: 'z' }))
+
+  expect(composerPlainText(editor)).toBe('earlier words きょうは')
+})
+
 it('a long paste mid-composition still becomes a file', async () => {
   const editor = await openEditor['the message box']()
   const long = 'a line of the pasted log\n'.repeat(1000).trim()

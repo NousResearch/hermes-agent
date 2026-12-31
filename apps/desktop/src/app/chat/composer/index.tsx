@@ -1006,6 +1006,7 @@ export const ChatBar = memo(function ChatBar({
     const attachesAsFile = Boolean(onAttachPastedText) && shouldConvertPasteToAttachment(pastedText)
 
     if (composingRef.current && !attachesAsFile) {
+      recordUndoPoint()
       leavePasteToComposition(event.currentTarget)
 
       return

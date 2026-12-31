@@ -698,6 +698,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
     rememberInitialDraft()
 
     if (composingRef.current) {
+      recordUndoPoint()
       leavePasteToComposition(event.currentTarget)
 
       return

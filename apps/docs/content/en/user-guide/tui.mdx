@@ -128,7 +128,7 @@ All slash commands work unchanged. A few are TUI-owned — they produce richer o
 |---------|--------------|
 | `/help` | Overlay with categorized commands, arrow-key navigable |
 | `/rewind` | Transcript browsing (no prime step): **←/→** pick an earlier prompt, **Enter** puts it in the composer to edit and resend (everything from it on is removed when you send), **f** forks a new session from just before it, **Esc** goes back. Also `Esc`, `Esc` on an empty composer |
-| `/resume` | Session switcher — list open TUI sessions, switch between them, close them, or start another one |
+| `/resume` | Session switcher — switch between live sessions, resume a saved session, close a live session, or start a new one |
 | `/model` | Modal model picker grouped by provider, with cost hints |
 | `/skin` | Live preview — theme change applies as you browse |
 | `/verbose details` | Toggle verbose tool-call details (global or per-section) |
@@ -142,7 +142,7 @@ Every other slash command (including installed skills, quick commands, and perso
 
 ## Live session switcher
 
-Use the live session switcher when you want one terminal to act as a dispatcher for several TUI sessions. It lists only sessions that are currently live in this TUI process; closed sessions remain saved transcripts and can still be reopened with `/resume` or `hermes --tui --resume <id-or-title>`.
+The switcher lists live sessions first, followed by saved sessions you can resume. A session that’s already live appears only in the live section. You can also resume a saved session from the command line with `hermes --tui --resume <id-or-title>`.
 
 Open it with any of these:
 
@@ -158,7 +158,7 @@ Open it with any of these:
 Inside the switcher:
 
 - `↑` / `↓` move the selection; mouse clicks select rows too.
-- `Enter` switches to the selected live session.
+- `Enter` switches to a live session or resumes a saved session, depending on the selected row.
 - `Ctrl+D` closes the selected live session.
 - `Ctrl+N` starts a blank live session.
 - `Ctrl+R` refreshes the live-session list.
@@ -196,7 +196,7 @@ display:
   tui_status_indicator: kaomoji   # kaomoji | emoji | unicode | ascii
 ```
 
-Or in-session: `/statusbar indicator emoji` (etc.). Styles ship with matched glyph widths so the rest of the status bar doesn't jitter on rotation.
+Or in-session: `/statusbar indicator emoji` (etc.). Kaomoji frames vary in width. The TUI uses the widest frame in the current language to calculate how much space is available for other status items. Text after the indicator can still shift as the frames rotate.
 
 ## Auto-resume
 
@@ -230,7 +230,7 @@ The status line also shows:
 
 - **Working directory with git branch** — `~/projects/hermes-agent (docs/two-week-gap-sweep)`. The branch suffix updates when you `git checkout` in a side terminal (mtime-cached) so the TUI reflects your actual active branch, not whatever it was at launch.
 - **Per-prompt elapsed time** — `⏱ 12s/3m 45s` while the turn is running (live), frozen to `⏲ 32s / 3m 45s` after the turn completes. First number is time since last user message; second is total session duration. Resets on every new prompt.
-- **`🗜️ N`** — number of times the running session has been auto-compressed. Appears once the first compression fires.
+- **`cmp N`** — `N` counts automatic context compressions in the current session. The counter stays hidden until the first compression, when it shows `cmp 1`.
 - **`▶ N`** — number of `/bg` tasks currently running in this session. Appears whenever at least one task is in flight.
 - **`⚠ YOLO`** — visible warning whenever YOLO mode is on (`hermes --yolo`, `/yolo`, or `HERMES_YOLO_MODE=1`). The same badge also appears in the startup banner so you cannot launch an auto-approving session without noticing.
 

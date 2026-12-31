@@ -118,7 +118,7 @@ function moveGuestSearch(focused: Element | null, query: string): boolean {
  * for the route-change close logic; see lib/find-in-page-scope.ts for the
  * "current view" predicate (#81726).
  */
-export function openFindBar(): void {
+export function openFindBar(hint: FindScopeHint = scopeHint()): void {
   const prev = $findInPage.get()
   const focused = document.activeElement
 
@@ -158,7 +158,7 @@ export function openFindBar(): void {
     return
   }
 
-  const scope = captureFindScope(scopeHint(), scopeListener)
+  const scope = captureFindScope(hint, scopeListener)
 
   returnFocusTo = returnTargetFor(focused, scope)
 }
@@ -374,7 +374,8 @@ function watchCarry(pending: FindCarry): void {
 
     stop()
     carry = null
-    openFindBar()
+    // The opened chat, not a file preview the user clicked before the sidebar.
+    openFindBar({})
     void setFindQuery(term)
   }
 

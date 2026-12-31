@@ -3,6 +3,7 @@ import { MemoryRouter, useNavigate } from 'react-router'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { FindBar } from '@/components/find-bar'
+import { $activeTreeGroup } from '@/components/pane-shell/tree/store'
 import { I18nProvider } from '@/i18n'
 import { $findInPage, carryFindQuery, closeFindBar } from '@/store/find-in-page'
 
@@ -23,6 +24,9 @@ function renderShell() {
         <CaptureNavigate />
         <div data-chat-surface="" data-testid="surface">
           <p>an older chat about zanzibar</p>
+        </div>
+        <div data-tree-group="files">
+          <div data-find-scope="preview">a file preview</div>
         </div>
         <FindBar />
       </I18nProvider>
@@ -47,7 +51,10 @@ function renderShell() {
 }
 
 afterEach(() => {
-  act(() => closeFindBar())
+  act(() => {
+    closeFindBar()
+    $activeTreeGroup.set(null)
+  })
   cleanup()
 })
 
@@ -55,6 +62,8 @@ describe('FindBar search-hit carry', () => {
   it('opens the chat a search hit named with its searched words highlighted once the transcript renders', async () => {
     const { open, surface } = renderShell()
 
+    // The user last clicked a file preview; the hit still searches the chat it opens.
+    $activeTreeGroup.set('files')
     // The sidebar search matches a quoted phrase or any word; the bar highlights the first the chat shows.
     carryFindQuery('"to zanzibar" ferries', 'session-b')
     await open('session-b', 'We sailed to Zanzibar last spring.')

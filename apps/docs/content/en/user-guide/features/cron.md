@@ -604,8 +604,9 @@ passes. Unknown attempts are audit records and are never automatically rerun.
 
 Inspect recent attempts with `hermes cron runs [job-id] --limit 20` (alias:
 `history`); each row shows the run's status and what happened to its message
-(`delivery=delivered`, `NOT delivered`, `nothing sent`, …). Terminal history is bounded; active attempts are never pruned. The
-ledger is included in quick backups.
+(`delivery=delivered`, `NOT delivered`, `nothing sent`, …). Terminal history keeps the
+newest 1,000 attempts across all jobs; set `cron.execution_retention` to keep more or fewer. Active
+attempts are never pruned. The ledger is included in quick backups.
 
 Scheduled attempts also record their exact scheduled instant, separately from
 the time they were claimed. If an old `jobs.json` snapshot re-arms an occurrence

@@ -59,8 +59,11 @@ def _coerce_block(block: Any) -> Any:
     repaired = _repair_block(block)
     try:
         _ContentBlock.validate_python(repaired)
-    except ValidationError:
-        logger.warning("ACP prompt content block omitted (malformed or unsupported): %r", block)
+    except ValidationError as exc:
+        # Metadata only: the block can carry base64 image/audio data or private file paths.
+        invalid = sorted({str(err["loc"][0]) for err in exc.errors() if err.get("loc")})
+        logger.warning("ACP prompt content block omitted (malformed or unsupported): type=%r keys=%s invalid=%s",
+                       str(block.get("type", ""))[:64], sorted(map(str, block)), invalid)
         return _omitted_note(block)
     return repaired
 

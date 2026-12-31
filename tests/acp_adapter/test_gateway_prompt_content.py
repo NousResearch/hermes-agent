@@ -1,6 +1,7 @@
 """ACP prompt blocks reach canonical admission with the same conversion main's server uses."""
 import base64
 import json
+import logging
 
 import pytest
 from acp.schema import ImageContentBlock, TextContentBlock
@@ -191,6 +192,21 @@ async def test_unparseable_prompt_block_degrades_to_a_text_note_instead_of_rejec
     assert submitted['text'].startswith('see attached') and note in submitted['text']
     assert 'attachments' not in submitted
     assert wire.frames[-1].get('error') is None and wire.frames[-1]['result'] == {'stopReason': 'end_turn'}
+
+
+@pytest.mark.asyncio
+async def test_a_block_omitted_from_the_prompt_is_never_dumped_into_the_logs(tmp_path, monkeypatch, caplog):
+    """The rejected block can carry base64 media or private paths: the warning keeps metadata only."""
+    _, connection, _wire = _dispatched_agent(tmp_path, monkeypatch)
+    try:
+        with caplog.at_level(logging.WARNING):
+            code, _response = await _dispatch(connection, 'session/prompt', {
+                'sessionId': 's', 'prompt': [{'type': 'image', 'data': 'SECRET_BASE64_PAYLOAD'}]})
+    finally:
+        await connection.close()
+    assert code is None
+    assert 'SECRET_BASE64_PAYLOAD' not in caplog.text
+    assert 'type=' in caplog.text and 'keys=' in caplog.text
 
 
 @pytest.mark.asyncio

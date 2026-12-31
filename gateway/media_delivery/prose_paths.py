@@ -13,11 +13,13 @@ _OUTPUT_DIRS = frozenset({
     "workspace", "home", "sandboxes", "downloads", "wikis", "profile-exports", "session-exports",
 })
 
-# Folders under cache/ that hold saved tool output and Hermes' own state. The others stay output folders, since
-# skills write what they make to folders of their own there.
+# Folders under cache/ that hold saved tool output, downloaded packages and models, and Hermes' own state. The others
+# stay output folders, since skills write what they make to folders of their own there.
 _OWN_CACHE_DIRS = frozenset({
-    "blocked-scripts", "browser", "computer_use", "connectors", "delegation", "exec", "gateway-skills", "mcp-npx",
-    "plugin-update-locks", "plugin_host", "project_skill_scans", "pruned", "spillover", "terminal-output", "web",
+    "attachment-names", "blocked-scripts", "browser", "citations", "computer_use", "connectors", "delegation", "exec",
+    "gateway-skills", "library_items", "mcp-npx", "partials", "piper-voices", "plugin-pending-delete",
+    "plugin-update-locks", "plugin_host", "pnpm", "project_skill_scans", "pruned", "spillover", "terminal-output",
+    "uv", "video", "vision", "wakewords", "web", "whisper.cpp",
 })
 
 # How a withheld path is logged, by its delivery verdict: a refused credential deserves a warning, a reply that

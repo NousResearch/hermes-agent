@@ -21,9 +21,9 @@ A bare path to a file inside the Hermes home is attached only from the home's
 output folders:
 
 - subfolders of `cache/`, such as `cache/scratch/` and folders that skills create
-  there. Files directly in `cache/` and the folders with saved tool output or Hermes'
-  own state (`cache/web/`, `cache/exec/`, `cache/delegation/`, `cache/spillover/` and
-  similar) are not included.
+  there. Files directly in `cache/` and the folders with saved tool output, downloaded
+  packages and models, or Hermes' own state (`cache/web/`, `cache/exec/`,
+  `cache/citations/`, `cache/uv/` and similar) are not included.
 - `image_cache/`, `audio_cache/`, `video_cache/`, `document_cache/`,
   `browser_screenshots/`, `workspace/`, `home/`, `sandboxes/` (in a sandbox's own
   `.hermes/`, only its output folders), `downloads/`, `wikis/` (except dot files),

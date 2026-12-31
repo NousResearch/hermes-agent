@@ -76,6 +76,16 @@ def test_task_summary_attaches_outputs_but_keeps_internal_names(root, internal, 
     assert text == f"See {state}"
 
 
+@pytest.mark.parametrize("folder", [
+    "attachment-names", "citations", "library_items", "partials", "piper-voices", "plugin-pending-delete", "pnpm",
+    "uv", "video", "vision", "wakewords", "whisper.cpp",
+])
+def test_cache_folder_with_downloads_or_state_stays_text(root, folder):
+    cited = f"See {_file(root / 'cache' / folder / 'x/a.json')}"
+    report = _file(root / "cache/scratch/r.pdf")
+    assert _Adapter().extract_local_files(f"{cited}\n{report}") == ([report], cited)
+
+
 @pytest.mark.platforms("posix")
 def test_link_to_internal_file_respects_operator_allow_dirs(root, monkeypatch):
     path = _file(root / "plans/notes.md")

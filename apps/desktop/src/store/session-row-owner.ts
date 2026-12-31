@@ -1,6 +1,10 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
+
 import type { SessionInfo } from '@/types/hermes'
 
+import { normalizeProfileKey } from './profile'
 import { ownerLookupSessionRows, sessionMatchesStoredId } from './session'
+import { isSessionOwnerRoute, type SessionOwnerScope } from './session-request-router'
 
 /** The route a chat's owner names: a Desktop profile alias is served as `targetProfile` on its
  *  backend (`work` → `ceo`), and that is the profile the backend's list rows carry. */
@@ -50,4 +54,25 @@ export function sessionRowForOwner(
   return ownerLookupSessionRows()
     .filter(row => sessionMatchesStoredId(row, sessionId))
     .find(row => sessionRowMatchesOwner(row, owner))
+}
+
+/** The agent and machine that something closed belonged to. No machine: not known. */
+export interface ClosedOwner {
+  machine?: string
+  profile: string
+  /** The agent's name on its own machine, when it has another one there. */
+  targetProfile?: string
+}
+
+/** Whether `owner` (a route, or an agent's name alone) is the one it belonged to. A backend names an
+ *  agent as it does itself, so a route without a target may hold either name. */
+export function ownsClosed(owner: SessionOwnerScope, { machine, profile, targetProfile }: ClosedOwner): boolean {
+  const route = isSessionOwnerRoute(owner) ? owner : { connectionId: undefined, profile: owner || profile, targetProfile: undefined }
+  const name = normalizeProfileKey(route.targetProfile || route.profile)
+
+  return (
+    (!machine || route.connectionId === undefined || (route.connectionId.trim() || LOCAL_CONNECTION_ID) === machine) &&
+    (name === normalizeProfileKey(targetProfile || profile) ||
+      (!route.targetProfile && normalizeProfileKey(route.profile) === normalizeProfileKey(profile)))
+  )
 }

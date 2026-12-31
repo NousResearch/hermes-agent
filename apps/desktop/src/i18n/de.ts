@@ -782,6 +782,10 @@ export const deOverrides = {
       'composer.help': 'Schnellhilfe',
       'composer.history': 'Popover / Verlauf durchblättern',
       'composer.cancel': 'Popover schließen · Lauf abbrechen',
+      'browser.reload': 'Browser-Seite: neu laden',
+      'browser.hardReload': 'Browser-Seite: ohne Cache neu laden',
+      'browser.address': 'Browser-Seite: zum Adressfeld',
+      'browser.print': 'Browser-Seite: als PDF drucken',
       'editor.save': 'Datei speichern',
       'editor.comment': 'Zeilen ein-/auskommentieren',
       'editor.indent': 'Zeilen einrücken',
@@ -5476,6 +5480,8 @@ export const deOverrides = {
     },
     page: {
       copyPageUrl: 'Seiten-URL kopieren',
+      print: 'Als PDF drucken…',
+      saveAs: 'Seite speichern unter…',
       inspectElement: 'Element untersuchen'
     }
   },

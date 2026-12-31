@@ -63,6 +63,7 @@ interface PreviewBrowserBarProps {
   onForward: () => void
   onNavigate: (url: string) => void
   onOpenExternal?: () => void
+  onPageKey?: (key: KeyboardEvent) => boolean
   onPopIn?: () => void
   onPopOut?: () => void
   onReload: () => void
@@ -115,6 +116,7 @@ export function PreviewBrowserBar({
   onForward,
   onNavigate,
   onOpenExternal,
+  onPageKey,
   onPopIn,
   onPopOut,
   onReload,
@@ -167,6 +169,7 @@ export function PreviewBrowserBar({
         loading={loading}
         nativeControls={nativeControls}
         onNavigate={onNavigate}
+        onPageKey={onPageKey}
         onStop={stop}
         owner={pagesOwner}
         signInUrl={signInUrl}

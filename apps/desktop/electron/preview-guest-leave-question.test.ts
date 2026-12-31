@@ -207,7 +207,6 @@ describe('a Leave is good for its own navigation only', () => {
   it.each<[string, (tab: Tab) => void]>([
     ['was answered before', tab => void tab.announce({ kind: 'reload', question: tab.told().question })],
     ['was about an earlier page', tab => tab.land('/next')],
-    ['is older than what the agent did', tab => tab.announce({ kind: 'none' })],
     ['is older than a gesture in the page', tab => noteGuestCommand(tab.guest, 'back')]
   ])('is refused for a question that %s', (_name, happens) => {
     const tab = openTab()
@@ -218,6 +217,17 @@ describe('a Leave is good for its own navigation only', () => {
     happens(tab)
     tab.announce({ kind: 'reload', question })
     expect(tab.object()).toBe(false)
+  })
+
+  it('still answers its question when the agent did something in the page meanwhile', () => {
+    const tab = openTab()
+
+    tab.announce({ kind: 'reload' })
+    tab.object()
+    const { question } = tab.told()
+    tab.announce({ kind: 'none' })
+    tab.announce({ kind: 'reload', question })
+    expect(tab.object()).toBe(true)
   })
 
   it('is taken only from the window that shows the page', () => {

@@ -1,5 +1,6 @@
 """Tests for agent/insights.py — InsightsEngine analytics and reporting."""
 
+import json
 import time
 import pytest
 
@@ -60,6 +61,7 @@ def populated_db(db):
         role="assistant",
         content="Let me load the PR workflow skill.",
         tool_calls=[{"function": {"name": "skill_view", "arguments": '{"name":"github-pr-workflow"}'}}],
+        timestamp=now - 2 * day + 1800,
     ))
     seed_messages(db, "s1", dict(role="user", content="Thanks!"))
     seed_messages(db, "s1", dict(role="assistant", content="You're welcome!"))
@@ -102,6 +104,7 @@ def populated_db(db):
         role="assistant",
         content="Load the debugging skill.",
         tool_calls=[{"function": {"name": "skill_view", "arguments": '{"name":"systematic-debugging"}'}}],
+        timestamp=now - 10 * day + 1800,
     ))
 
     # Session 4: Discord, same model as s1, ended, 1 day ago
@@ -122,6 +125,7 @@ def populated_db(db):
             {"function": {"name": "skill_view", "arguments": '{"name":"github-pr-workflow"}'}},
             {"function": {"name": "skill_manage", "arguments": '{"name":"github-code-review"}'}},
         ],
+        timestamp=now - 1 * day + 300,
     ))
 
     # Session 5: Old session, 45 days ago (should be excluded from 30-day window)
@@ -135,6 +139,14 @@ def populated_db(db):
     seed_usage(db, "s_old", input_tokens=5000, output_tokens=2000)
     seed_messages(db, "s_old", dict(role="user", content="old message"))
     seed_messages(db, "s_old", dict(role="assistant", content="old reply"))
+    # s_old started outside every window these tests read, but a resumed turn loaded a skill an hour ago: skill
+    # actions are windowed by their own row time, not by the session's start.
+    seed_messages(db, "s_old", dict(
+        role="assistant",
+        content="Load a skill in this old session.",
+        tool_calls=[{"function": {"name": "skill_view", "arguments": '{"name":"ancient-session-skill"}'}}],
+        timestamp=now - 3600,
+    ))
 
     return db
 
@@ -309,10 +321,11 @@ class TestInsightsPopulated:
         report = engine.generate(days=30)
         skills = report["skills"]
 
-        assert skills["summary"]["distinct_skills_used"] == 3
-        assert skills["summary"]["total_skill_loads"] == 3
+        # ancient-session-skill counts: s_old started 45 days ago, but its skill_view is an hour old.
+        assert skills["summary"]["distinct_skills_used"] == 4
+        assert skills["summary"]["total_skill_loads"] == 4
         assert skills["summary"]["total_skill_edits"] == 1
-        assert skills["summary"]["total_skill_actions"] == 4
+        assert skills["summary"]["total_skill_actions"] == 5
 
         top_skill = skills["top_skills"][0]
         assert top_skill["skill"] == "github-pr-workflow"
@@ -320,6 +333,31 @@ class TestInsightsPopulated:
         assert top_skill["manage_count"] == 0
         assert top_skill["total_count"] == 2
         assert top_skill["last_used_at"] is not None
+
+    def test_skill_breakdown_respects_days_filter(self, populated_db):
+        skills = InsightsEngine(populated_db, persistence=populated_db).generate(days=3)["skills"]
+        # github-pr-workflow (s1 + s4), github-code-review (s4) and ancient-session-skill (s_old, an hour ago) are in the
+        # window; systematic-debugging was loaded 10 days ago.
+        assert skills["summary"]["distinct_skills_used"] == 3
+        assert skills["summary"]["total_skill_loads"] == 3
+        assert skills["summary"]["total_skill_edits"] == 1
+        names = [s["skill"] for s in skills["top_skills"]]
+        assert "systematic-debugging" not in names
+        assert "ancient-session-skill" in names
+
+    def test_skill_action_windowed_by_its_row_time_not_session_start(self, populated_db):
+        engine = InsightsEngine(populated_db, persistence=populated_db)
+        cutoff = time.time() - 3 * 86400
+        assert not any(s["id"] == "s_old" for s in engine._get_sessions(cutoff))
+        assert "ancient-session-skill" in [s["skill"] for s in engine._get_skill_usage(cutoff)]
+
+    def test_skill_breakdown_source_filter(self, populated_db):
+        skills = InsightsEngine(populated_db, persistence=populated_db).generate(days=30, source="cli")["skills"]
+        names = [s["skill"] for s in skills["top_skills"]]
+        # github-code-review only occurs in s4 (discord).
+        assert "github-code-review" not in names
+        assert {"github-pr-workflow", "systematic-debugging", "ancient-session-skill"} <= set(names)
+        assert next(s for s in skills["top_skills"] if s["skill"] == "github-pr-workflow")["view_count"] == 1
 
     # The Insights assistant tool-call queries (the store's usage analytics reads) pin
     # idx_messages_assistant_calls_by_session via INDEXED BY.  The test
@@ -329,8 +367,6 @@ class TestInsightsPopulated:
     _PINNED_QUERIES = (
         ("_GET_TOOL_CALLS_ALL", (0.0,)),
         ("_GET_TOOL_CALLS_WITH_SOURCE", (0.0, "cli", "cli")),  # label, then created_source of a local row
-        ("_GET_SKILL_CALLS_ALL", (0.0,)),
-        ("_GET_SKILL_CALLS_WITH_SOURCE", (0.0, "cli", "cli")),
     )
 
     def test_assistant_call_queries_use_partial_index_without_analyze(
@@ -362,6 +398,21 @@ class TestInsightsPopulated:
                 )
                 assert self._INDEX in plan, f"{attr} did not use the index:\n{plan}"
 
+
+    @pytest.mark.parametrize("attr, params", [
+        ("_GET_SKILL_CALLS_ALL", (0.0,)),
+        ("_GET_SKILL_CALLS_WITH_SOURCE", (0.0, "cli", "cli")),
+        ("_GET_SKILL_RESULTS_ALL", (0.0, 0.0)),
+        ("_GET_SKILL_RESULTS_WITH_SOURCE", (0.0, "cli", "cli", 0.0)),
+    ])
+    def test_skill_reads_range_each_session_by_row_time(self, populated_db, attr, params):
+        """The skill reads bound rows by their own time, so no session filter narrows them: each session's window must
+        be a range on idx_messages_session, never a scan of the whole transcript table, on a fresh DB without ANALYZE."""
+        with raw_holder(populated_db)._read_ctx() as conn:
+            plan = [row["detail"] for row in conn.execute("EXPLAIN QUERY PLAN " + getattr(_InsightQueries, attr), params)]
+        outer = "t" if "RESULTS" in attr else "m"
+        assert any(f"SEARCH {outer} USING INDEX idx_messages_session (session_id=? AND timestamp>?)" in d for d in plan), plan
+        assert not any(d.startswith(f"SCAN {outer}") for d in plan), plan
 
     def test_missing_index_falls_back_to_unpinned_queries(self, populated_db):
         """INDEXED BY would be a hard error if the index is missing — which
@@ -401,6 +452,180 @@ class TestInsightsPopulated:
         assert "github-pr-workflow" in skill_names
         # github-code-review was in discord (s4), not cli
         assert "github-code-review" not in skill_names
+
+
+# =========================================================================
+# Skill usage accuracy: identity from the correlated result, failures, reads
+# =========================================================================
+
+def _skill_call(call_id, tool, **args):
+    return {"id": call_id, "type": "function", "function": {"name": tool, "arguments": json.dumps(args)}}
+
+
+def _skill_turn(db, session_id, call, result, **result_fields):
+    """One assistant row carrying ``call`` and, unless ``result`` is None, its tool row (``result`` dumped when not text)."""
+    seed_messages(db, session_id, dict(role="assistant", content="", tool_calls=[call]))
+    if result is not None:
+        content = result if isinstance(result, str) else json.dumps(result)
+        seed_messages(db, session_id, dict(role="tool", content=content, tool_call_id=call["id"], **result_fields))
+
+
+def _view_result(path, name="axolotl", **extra):
+    return {"success": True, "name": name, "content": "# body", "path": path, **extra}
+
+
+def _skills(db, **kwargs):
+    return InsightsEngine(db, persistence=db).generate(days=30, **kwargs)["skills"]
+
+
+def _by_skill(skills):
+    return {s["skill"]: (s["view_count"], s["manage_count"]) for s in skills["top_skills"]}
+
+
+class TestSkillUsageAccuracy:
+
+    def test_every_spelling_of_one_skill_meets_at_its_resolved_path(self, db):
+        seed_session(db, session_id="alias", source="cli", model="m")
+        for call_id, spelling in (("c1", "axolotl"), ("c2", "mlops/axolotl"), ("c3", "mlops:axolotl")):
+            _skill_turn(db, "alias", _skill_call(call_id, "skill_view", name=spelling), _view_result("mlops/axolotl/SKILL.md"))
+        assert _by_skill(_skills(db)) == {"mlops/axolotl": (3, 0)}
+
+    def test_same_bare_name_in_two_categories_stays_apart(self, db):
+        seed_session(db, session_id="collide", source="cli", model="m")
+        _skill_turn(db, "collide", _skill_call("c1", "skill_view", name="mlops/axolotl"), _view_result("mlops/axolotl/SKILL.md"))
+        _skill_turn(db, "collide", _skill_call("c2", "skill_view", name="research/axolotl"), _view_result("research/axolotl/SKILL.md"))
+        assert _by_skill(_skills(db)) == {"mlops/axolotl": (1, 0), "research/axolotl": (1, 0)}
+
+    def test_windows_separators_meet_the_posix_spelling(self, db):
+        """skill_view writes the host's native separators (``str(relative_to(...))``)."""
+        seed_session(db, session_id="win", source="cli", model="m")
+        _skill_turn(db, "win", _skill_call("c1", "skill_view", name="axolotl"), _view_result("mlops\\axolotl\\SKILL.md"))
+        _skill_turn(db, "win", _skill_call("c2", "skill_view", name="mlops/axolotl"), _view_result("mlops/axolotl/SKILL.md"))
+        _skill_turn(db, "win", _skill_call("c3", "skill_view", name="axolotl", file_path="references\\api.md"),
+                    {"success": True, "name": "axolotl", "file": "references\\api.md", "content": "..."})
+        assert _by_skill(_skills(db)) == {"mlops/axolotl": (2, 0)}
+
+    def test_plugin_skill_without_a_path_counts_under_its_qualified_name(self, db):
+        seed_session(db, session_id="plugin", source="cli", model="m")
+        _skill_turn(db, "plugin", _skill_call("c1", "skill_view", name="my-plugin:axolotl"),
+                    {"success": True, "name": "my-plugin:axolotl", "content": "# body"})
+        assert _by_skill(_skills(db)) == {"my-plugin:axolotl": (1, 0)}
+
+    def test_supporting_file_read_is_not_a_load(self, db):
+        seed_session(db, session_id="refs", source="cli", model="m")
+        _skill_turn(db, "refs", _skill_call("c1", "skill_view", name="axolotl"), _view_result("axolotl/SKILL.md"))
+        _skill_turn(db, "refs", _skill_call("c2", "skill_view", name="axolotl", file_path="references/api.md"),
+                    {"success": True, "name": "axolotl", "file": "references/api.md", "content": "...", "file_type": ".md"})
+        skills = _skills(db)
+        assert _by_skill(skills) == {"axolotl": (1, 0)}
+        assert skills["summary"]["total_skill_loads"] == 1
+
+    def test_unchanged_repeat_view_stub_is_not_another_load(self, db):
+        """A repeat view of an unchanged skill returns the pathless dedup stub (tools/skills_tool_dedup.py)."""
+        seed_session(db, session_id="dedup", source="cli", model="m")
+        _skill_turn(db, "dedup", _skill_call("c1", "skill_view", name="mlops/axolotl"), _view_result("mlops/axolotl/SKILL.md"))
+        _skill_turn(db, "dedup", _skill_call("c2", "skill_view", name="axolotl"),
+                    {"success": True, "status": "unchanged", "name": "axolotl", "file": "SKILL.md", "dedup": True,
+                     "content_returned": False, "message": "Skill content unchanged since it was loaded earlier"})
+        assert _by_skill(_skills(db)) == {"mlops/axolotl": (1, 0)}
+
+    def test_categorized_create_and_its_later_view_are_one_skill(self, db):
+        seed_session(db, session_id="create", source="cli", model="m")
+        _skill_turn(db, "create", _skill_call("c1", "skill_manage", action="create", name="axolotl", category="mlops", content="---"),
+                    {"success": True, "message": "Skill 'axolotl' created.", "path": "mlops\\axolotl", "category": "mlops",
+                     "skill_md": "C:\\h\\skills\\mlops\\axolotl\\SKILL.md"})
+        _skill_turn(db, "create", _skill_call("c2", "skill_view", name="axolotl"), _view_result("mlops/axolotl/SKILL.md"))
+        # An edit reports an absolute directory, no relative identity: it keeps the name it was called with.
+        _skill_turn(db, "create", _skill_call("c3", "skill_manage", action="edit", name="axolotl", content="---"),
+                    {"success": True, "message": "Skill 'axolotl' updated (full rewrite).", "path": "/h/skills/mlops/axolotl"})
+        # A create under an absolute create_dir is reported absolute too.
+        _skill_turn(db, "create", _skill_call("c4", "skill_manage", action="create", name="fleet", content="---"),
+                    {"success": True, "message": "Skill 'fleet' created.", "path": "/srv/fleet-skills/fleet"})
+        assert _by_skill(_skills(db)) == {"mlops/axolotl": (1, 1), "axolotl": (0, 1), "fleet": (0, 1)}
+
+    def test_failed_actions_do_not_count_and_successes_do(self, db):
+        seed_session(db, session_id="failed", source="cli", model="m")
+        _skill_turn(db, "failed", _skill_call("c1", "skill_manage", action="patch", name="ghost", old_string="x", new_string="y"),
+                    {"success": False, "error": "Skill 'ghost' not found."})
+        _skill_turn(db, "failed", _skill_call("c2", "skill_view", name="ghost"), {"error": "boom"})
+        _skill_turn(db, "failed", _skill_call("c3", "skill_manage", action="patch", name="axolotl", old_string="x", new_string="y"),
+                    {"success": True, "message": "Patched SKILL.md in skill 'axolotl' (1 replacement)."})
+        skills = _skills(db)
+        assert _by_skill(skills) == {"axolotl": (0, 1)}
+        assert skills["summary"]["total_skill_actions"] == 1
+
+    def test_unverifiable_calls_keep_their_argument(self, db):
+        """No result row (interrupted turn), no call id (older rows) or a result that is not JSON: count, don't guess."""
+        seed_session(db, session_id="legacy", source="cli", model="m")
+        _skill_turn(db, "legacy", _skill_call("c1", "skill_view", name="interrupted"), None)
+        seed_messages(db, "legacy", dict(role="assistant", content="", tool_calls=[
+            {"function": {"name": "skill_view", "arguments": '{"name":"no-id"}'}}]))
+        _skill_turn(db, "legacy", _skill_call("c2", "skill_view", name="timed-out"), "Error executing tool 'skill_view': timed out")
+        assert _by_skill(_skills(db)) == {"interrupted": (1, 0), "no-id": (1, 0), "timed-out": (1, 0)}
+
+    def test_a_notice_after_the_result_still_verifies_it(self, db):
+        seed_session(db, session_id="notice", source="cli", model="m")
+        content = json.dumps(_view_result("mlops/axolotl/SKILL.md")) + "\n\n[Subdirectory context: AGENTS.md]\n..."
+        _skill_turn(db, "notice", _skill_call("c1", "skill_view", name="axolotl"), content)
+        assert _by_skill(_skills(db)) == {"mlops/axolotl": (1, 0)}
+
+    def test_reused_call_ids_pair_each_call_with_its_own_result(self, db):
+        """Providers that number calls per turn reuse ``call_0`` within one session: each call takes the first result
+        after it, and a call whose result never landed does not borrow the next call's."""
+        seed_session(db, session_id="reuse", source="cli", model="m")
+        _skill_turn(db, "reuse", _skill_call("call_0", "skill_view", name="axolotl"), _view_result("mlops/axolotl/SKILL.md"))
+        _skill_turn(db, "reuse", _skill_call("call_0", "skill_view", name="lost"), None)
+        _skill_turn(db, "reuse", _skill_call("call_0", "skill_manage", action="patch", name="ghost"), {"success": False, "error": "nope"})
+        # Another session's result with the same id is not this session's.
+        seed_session(db, session_id="other", source="cli", model="m")
+        seed_messages(db, "other", dict(role="tool", content=json.dumps({"success": False}), tool_call_id="call_0"))
+        assert _by_skill(_skills(db)) == {"mlops/axolotl": (1, 0), "lost": (1, 0)}
+
+    def test_report_of_sessions_all_started_before_the_window_keeps_their_skills(self, db):
+        """Every session started before the cutoff, so the session report is empty, yet a skill was loaded in the window."""
+        seed_session(db, session_id="resumed", source="cli", model="m")
+        _sql(db, "UPDATE sessions SET started_at = ? WHERE id = 'resumed'", (time.time() - 60 * 86400,))
+        _skill_turn(db, "resumed", _skill_call("c1", "skill_view", name="axolotl"), _view_result("mlops/axolotl/SKILL.md"))
+        engine = InsightsEngine(db, persistence=db)
+        report = engine.generate(days=30)
+        assert report["empty"] is True
+        assert _by_skill(report["skills"]) == {"mlops/axolotl": (1, 0)}
+        assert "mlops/axolotl" in engine.format_terminal(report)
+        assert "mlops/axolotl" in engine.format_gateway(report)
+        assert engine.get_usage_breakdown(days=30)["skills"] == report["skills"]
+
+    def test_source_filter_applies_to_the_correlated_reads(self, db):
+        seed_session(db, session_id="cli-s", source="cli", model="m")
+        _skill_turn(db, "cli-s", _skill_call("c1", "skill_view", name="axolotl"), _view_result("mlops/axolotl/SKILL.md"))
+        seed_session(db, session_id="tg-s", source="telegram", model="m")
+        _skill_turn(db, "tg-s", _skill_call("c1", "skill_view", name="axolotl"), _view_result("research/axolotl/SKILL.md"))
+        assert _by_skill(_skills(db, source="cli")) == {"mlops/axolotl": (1, 0)}
+        assert _by_skill(_skills(db, source="telegram")) == {"research/axolotl": (1, 0)}
+
+    def test_reads_bind_a_fixed_number_of_variables_whatever_the_session_count(self, db, monkeypatch):
+        """A per-session ``IN (...)`` list would exceed SQLite's bound-variable limit on a large report; force a tiny
+        limit on the insights read connection so the regression shows on any SQLite build."""
+        import contextlib
+        import sqlite3
+
+        for i in range(10):
+            seed_session(db, session_id=f"many-{i}", source="cli", model="m")
+            _skill_turn(db, f"many-{i}", _skill_call("call_1", "skill_view", name="axolotl"), _view_result("axolotl/SKILL.md"))
+        holder = raw_holder(db)
+        original = holder._read_ctx_with_timeout
+
+        @contextlib.contextmanager
+        def limited(busy_timeout_s):
+            with original(busy_timeout_s) as conn:
+                previous = conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 4)
+                try:
+                    yield conn
+                finally:
+                    conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, previous)
+
+        monkeypatch.setattr(holder, "_read_ctx_with_timeout", limited)
+        assert _by_skill(_skills(db, source="cli")) == {"axolotl": (10, 0)}
+        assert _by_skill(_skills(db)) == {"axolotl": (10, 0)}
 
 
 # =========================================================================

@@ -380,18 +380,81 @@ def test_insight_tool_call_payloads_are_the_stored_text(backend, scope_a):
     assert payloads(started_since=FAR) == []
 
 
-def test_insight_skill_call_payloads_match_the_text_anywhere(backend, scope_a):
+def _seed_skill_calls(backend: Any, scope: Any, store: Any) -> dict[str, Any]:
+    """Skill calls and results around ``C`` in a session started long before it, a ``local`` one created by ``cli`` and a
+    ``telegram`` one; returns each row's id by label."""
+    ids: dict[str, Any] = {}
+
+    def append(label: str, session_id: str, role: str, content: str, at: float, **fields: Any) -> None:
+        ids[label] = store.messages.append(SessionId(session_id), NewMessage(role, content, at, **fields))
+
+    _session(backend, scope, store, "k-old", C - 30 * 86400)
+    append("early", "k-old", "assistant", "", C - 5, tool_calls=(_call("e1", "skill_view", '{"name": "early"}'),))
+    append("early-result", "k-old", "tool", '{"success": true}', C + 1, tool_call_id="e1")
+    append("view", "k-old", "assistant", "", C + 2, tool_calls=(_call("v1", "skill_view", '{"name": "alpha"}'), _call("v2", "terminal", '{"command": "ls"}')))
+    append("view-result", "k-old", "tool", '{"success": true, "path": "a/alpha/SKILL.md"}', C + 3, tool_call_id="v1")
+    append("terminal-result", "k-old", "tool", "ls output", C + 4, tool_call_id="v2")
+    append("named-result", "k-old", "tool", '{"success": false}', C + 5, tool_name="skill_view", tool_call_id="v1")
+    append("unquoted-result", "k-old", "tool", "other", C + 6, tool_call_id="v")
+    store.sessions.create(NewSession(SessionId("k-local"), "local"))
+    store.sessions.create(NewSession(SessionId("k-local"), "cli"))
+    backend.scope_store(scope)["sessions"]["k-local"]["started_at"] = datetime.fromtimestamp(C + 10, UTC)
+    append("manage", "k-local", "assistant", "", C + 11, tool_calls=(_call("v1", "skill_manage", '{"action": "patch", "name": "beta"}'),))
+    append("manage-result", "k-local", "tool", '{"success": true}', C + 12, tool_call_id="v1")
+    _session(backend, scope, store, "k-tg", C + 20, source="telegram")
+    append("mention", "k-tg", "assistant", "", C + 21, tool_calls=(_call("t1", "terminal", '{"command": "hermes skill_manage list"}'),))
+    append("mention-result", "k-tg", "tool", "listing", C + 22, tool_name="terminal", tool_call_id="t1")
+    append("foreign-result", "k-tg", "tool", "stray", C + 23, tool_call_id="v1")
+    return ids
+
+
+def test_insight_skill_calls_window_by_row_time_and_match_the_text_anywhere(backend, scope_a):
     store = backend.open(scope_a)
-    (skills,) = _reads(store, "insight_skill_call_payloads")
-    _seed_messages(backend, scope_a, store)
-    # CONTRACT: assistant rows whose tool_calls text contains skill_view or skill_manage anywhere (a name inside a terminal
-    # call's arguments included), with the row timestamp, unordered.
-    assert _bag(skills(started_since=C)) == _bag([
-        {"tool_calls": CLI_CALLS, "timestamp": C + 2},
-        {"tool_calls": TG_CALLS, "timestamp": C + 11},
-    ])
-    assert skills(started_since=C, source="cli") == [{"tool_calls": CLI_CALLS, "timestamp": C + 2}]
-    assert skills(started_since=C, source="local") == []
+    (calls,) = _reads(store, "insight_skill_calls")
+    ids = _seed_skill_calls(backend, scope_a, store)
+    view = r'[{"id": "v1", "type": "function", "function": {"name": "skill_view", "arguments": "{\"name\": \"alpha\"}"}}, {"id": "v2", "type": "function", "function": {"name": "terminal", "arguments": "{\"command\": \"ls\"}"}}]'
+    manage = r'[{"id": "v1", "type": "function", "function": {"name": "skill_manage", "arguments": "{\"action\": \"patch\", \"name\": \"beta\"}"}}]'
+    mention = r'[{"id": "t1", "type": "function", "function": {"name": "terminal", "arguments": "{\"command\": \"hermes skill_manage list\"}"}}]'
+    rows = {
+        "view": {"session_id": "k-old", "message_id": ids["view"], "tool_calls": view, "timestamp": C + 2},
+        "manage": {"session_id": "k-local", "message_id": ids["manage"], "tool_calls": manage, "timestamp": C + 11},
+        "mention": {"session_id": "k-tg", "message_id": ids["mention"], "tool_calls": mention, "timestamp": C + 21},
+    }
+    # CONTRACT: assistant rows written at or after the bound whose tool_calls text names a skill tool anywhere (inside a
+    # terminal call's arguments too), unordered; a session started before the bound still reports its later rows, and a
+    # row written before the bound is excluded.
+    assert _bag(calls(called_since=C)) == _bag(list(rows.values()))
+    # CONTRACT: the bound is inclusive on the row's own time.
+    assert _bag(calls(called_since=C + 11)) == _bag([rows["manage"], rows["mention"]])
+    # CONTRACT: the source filter applies, local surface arm included.
+    assert _bag(calls(called_since=C, source="cli")) == _bag([rows["view"], rows["manage"]])
+    assert calls(called_since=C, source="telegram") == [rows["mention"]]
+    assert calls(called_since=C, source="nope") == []
+    # CONTRACT: message ids increase in write order.
+    assert ids["early"] < ids["view"] < ids["manage"] < ids["mention"]
+
+
+def test_insight_skill_call_results_read_only_the_quoted_skill_results(backend, scope_a):
+    store = backend.open(scope_a)
+    (results,) = _reads(store, "insight_skill_call_results")
+    ids = _seed_skill_calls(backend, scope_a, store)
+
+    def row(label: str, session_id: str, call_id: str, content: str) -> dict[str, Any]:
+        return {"session_id": session_id, "message_id": ids[label], "tool_call_id": call_id, "content": content}
+
+    view_result = row("view-result", "k-old", "v1", '{"success": true, "path": "a/alpha/SKILL.md"}')
+    named_result = row("named-result", "k-old", "v1", '{"success": false}')
+    manage_result = row("manage-result", "k-local", "v1", '{"success": true}')
+    # CONTRACT: tool rows written at or after the bound, with an unset or skill tool name, whose id is a skill entry's id
+    # in an earlier in-window call row of the same session. Excluded: the unnamed result of the terminal call sharing the
+    # skill call's row, a row whose id is only a substring of the row's text, the result of a call written before the
+    # bound, a result named for another tool and a row answering a call of another session.
+    assert _bag(results(called_since=C)) == _bag([view_result, named_result, manage_result])
+    # CONTRACT: a later bound drops the calls before it, and with them their results.
+    assert _bag(results(called_since=C + 3)) == _bag([manage_result])
+    assert _bag(results(called_since=C, source="cli")) == _bag([view_result, named_result, manage_result])
+    assert results(called_since=C, source="local") == [manage_result]
+    assert results(called_since=C, source="telegram") == []
 
 
 def test_insight_message_stats_over_rows_and_over_none(backend, scope_a):

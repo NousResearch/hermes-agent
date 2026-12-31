@@ -3,6 +3,7 @@
 import json
 import multiprocessing as mp
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -431,7 +432,6 @@ def test_shipped_skill_is_not_agent_created_without_manifest(skills_home, monkey
 @pytest.mark.parametrize("customization", ["independent", "support-file"])
 def test_same_named_user_skill_remains_local(skills_home, monkeypatch, tmp_path, customization):
     from tools import skill_usage
-    from tools.skills_sync_client import is_sync_eligible
 
     shipped = tmp_path / "shipped"
     source = _write_skill(shipped, "github")
@@ -448,7 +448,6 @@ def test_same_named_user_skill_remains_local(skills_home, monkeypatch, tmp_path,
     assert skill_usage.is_agent_created("github")
     assert skill_usage.is_curation_eligible("github")
     assert skill_usage.telemetry_provenance("github") == "local"
-    assert is_sync_eligible("github")
     assert [r["name"] for r in skill_usage.unmanaged_report()] == ["github"]
     assert skill_usage.adopt_skill("github")[0]
     assert "github" in skill_usage.list_agent_created_skill_names()
@@ -460,7 +459,6 @@ def test_same_named_user_skill_remains_local(skills_home, monkeypatch, tmp_path,
 
 def test_restored_package_matches_at_old_path_ignoring_runtime_cache(skills_home, monkeypatch, tmp_path):
     from tools import skill_usage
-    from tools.skills_sync_client import is_sync_eligible
 
     shipped = tmp_path / "shipped"
     source = _write_skill(shipped, "restored", "current")
@@ -474,7 +472,6 @@ def test_restored_package_matches_at_old_path_ignoring_runtime_cache(skills_home
     assert skill_usage.provenance("restored") == "bundled"
     assert not skill_usage.is_curation_eligible("restored")
     assert skill_usage.telemetry_provenance("restored") == "installed"
-    assert not is_sync_eligible("restored")
     assert skill_usage.unmanaged_report() == []
     assert not skill_usage.adopt_skill("restored")[0]
     assert not skill_usage.archive_skill("restored")[0]
@@ -545,10 +542,11 @@ def test_reports_scan_bundled_tree_once_and_refresh_without_manifest(skills_home
     assert skill_usage.provenance("restored-0") == "agent"
     (skills_home / "skills" / ".curator_suppressed").write_text("restored-0\n")
     assert skill_usage.provenance("restored-0") == "bundled"
-    assert skill_usage._bundled_report_cache.get() is None
 
 
-def test_report_snapshot_profile_isolation_and_exception_cleanup(skills_home, monkeypatch, tmp_path):
+def test_reports_are_per_call_not_cached_across_profiles(skills_home, monkeypatch, tmp_path):
+    """Provenance is answered per call — no snapshot survives a report — so switching
+    ``HERMES_HOME`` mid-process re-answers against the live profile's trees."""
     from tools import skill_usage
 
     shipped = tmp_path / "shipped"
@@ -561,17 +559,62 @@ def test_report_snapshot_profile_isolation_and_exception_cleanup(skills_home, mo
     for home, expected in [(skills_home, "bundled"), (other, "agent"), (skills_home, "bundled")]:
         monkeypatch.setenv("HERMES_HOME", str(home))
         assert skill_usage.usage_report()[0]["provenance"] == expected
-        assert skill_usage._bundled_report_cache.get() is None
 
-    def broken(*args, **kwargs):
-        raise RuntimeError("interrupted report")
 
-    with monkeypatch.context() as patcher:
-        patcher.setattr(skill_usage, "_report_row", broken)
-        with pytest.raises(RuntimeError, match="interrupted report"):
-            skill_usage.usage_report()
-    assert skill_usage._bundled_report_cache.get() is None
-    assert skill_usage.usage_report()[0]["provenance"] == "bundled"
+def test_customized_canonical_copy_with_pristine_legacy_copy_stays_local(skills_home, monkeypatch, tmp_path):
+    """A pristine legacy copy must not lend bundled provenance to a customized canonical copy:
+    the content fallback checks the EFFECTIVE copy only (#129599)."""
+    from tools import skill_usage
+
+    shipped = tmp_path / "shipped"
+    source = _write_skill(shipped, "box")
+    (source / "reference.txt").write_text("shipped reference")
+    canonical = _write_skill(skills_home / "skills", "box")
+    (canonical / "SKILL.md").write_text("---\nname: box\n---\nMy own take on box\n")
+    legacy = _write_skill(skills_home / "skills", "box", category="legacy")
+    (legacy / "reference.txt").write_text("shipped reference")
+    monkeypatch.setattr(skill_usage, "get_bundled_skills_dir", lambda _default: shipped)
+
+    assert skill_usage.provenance("box") == "agent"
+    assert skill_usage.is_bundled("box") is False
+    assert skill_usage.is_agent_created("box")
+    assert [r["name"] for r in skill_usage.unmanaged_report()] == ["box"]
+
+    shutil.rmtree(canonical)  # only the pristine legacy copy remains
+    assert skill_usage.provenance("box") == "bundled"
+
+
+def test_hub_owned_pristine_copy_is_not_content_proven(skills_home, monkeypatch, tmp_path):
+    """Hub-owned install paths are excluded from the content fallback exactly as rename
+    recovery excludes them: the hub owns that copy, not the bundled origin."""
+    from tools import skill_usage
+    from tools import skills_sync
+
+    shipped = tmp_path / "shipped"
+    _write_skill(shipped, "box")
+    _write_skill(skills_home / "skills", "box")
+    monkeypatch.setattr(skill_usage, "get_bundled_skills_dir", lambda _default: shipped)
+    monkeypatch.setattr(skills_sync, "_read_hub_install_paths", lambda: {"box"})
+
+    assert skill_usage.is_bundled("box") is False
+    assert skill_usage.provenance("box") == "agent"
+
+
+def test_recorded_name_does_not_walk_the_trees(skills_home, monkeypatch):
+    """A recorded name answers from the manifest alone: content discovery is never reached."""
+    from tools import skill_usage
+    from tools import skills_sync
+
+    skills_dir = skills_home / "skills"
+    _write_skill(skills_dir, "box")
+    (skills_dir / ".bundled_manifest").write_text("box:recorded\n", encoding="utf-8")
+
+    def _no_walk(*_args, **_kwargs):
+        raise AssertionError("recorded names must not discover the shipped tree")
+
+    monkeypatch.setattr(skills_sync, "_discover_bundled_skills", _no_walk)
+    assert skill_usage.is_bundled("box") is True
+    assert skill_usage.provenance("box") == "bundled"
 
 
 # ---------------------------------------------------------------------------

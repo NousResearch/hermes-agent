@@ -265,7 +265,7 @@ describe('TurnActivityIndicator tail gating (#68634)', () => {
 // A row landing under a working reply (a review note, a steer, the user's next message) makes the runtime
 // append an empty reply under it. That reply's row must not claim the model is slow while a tool runs above.
 describe('wait row under a running tool', () => {
-  const SLOW = 'Waiting for Opus 4.6 · taking longer than usual'
+  const SLOW = 'Still processing · Opus 4.6'
   const REVIEW = systemMessage('review-1', "review:Self-improvement review: Skill 'demo' patched")
 
   const toolReply = (result?: string, status = 'running', interim = false): ThreadMessage =>
@@ -325,7 +325,7 @@ describe('wait row under a running tool', () => {
 
   it.each([
     ['a review note', REVIEW, 'Reviewing tool output'],
-    ['a message sent mid-turn', userMessage('user-2', 'also check lint'), 'Waiting for Opus 4.6']
+    ['a message sent mid-turn', userMessage('user-2', 'also check lint'), 'Processing request · Opus 4.6']
   ])('stays silent over %s, then times the wait from the result', async (_, below, next) => {
     const view = render(chat(toolReply(), below))
     await wait(260)
@@ -353,7 +353,7 @@ describe('wait row under a running tool', () => {
   it('keeps the plain wait when the note came after a finished reply', async () => {
     $turnStartedAt.set(Date.now())
     render(chat(toolReply('ok', 'complete'), REVIEW))
-    expect(waits()).toEqual(['Waiting for Opus 4.6'])
+    expect(waits()).toEqual(['Processing request · Opus 4.6'])
     await wait(45)
     expect(waits()).toEqual([SLOW])
   })

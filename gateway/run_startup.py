@@ -18,6 +18,7 @@ from contextlib import nullcontext, suppress
 from functools import partial
 from pathlib import Path
 from agent.i18n import t
+from agent.redaction.setting import redaction_flag_enabled
 from gateway.config import Platform
 from gateway.delivery import looks_like_telegram_private_chat_id, prime_revived_egress
 from gateway.inbound_reply_context import record_replayed_cron, recording_cron_delivery
@@ -917,7 +918,7 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
         with suppress(Exception):
             # Redaction status: ON by default (#17691).
             _redact_raw = os.getenv("HERMES_REDACT_SECRETS", "true")
-            if _redact_raw.lower() in {"1", "true", "yes", "on"}:
+            if redaction_flag_enabled(_redact_raw):
                 logger.info(
                     "Secret redaction: ENABLED (tool output, logs, and chat "
                     "responses are scrubbed before delivery)"

@@ -16,6 +16,7 @@ import time
 from agent.i18n import t
 from agent.interrupt_compat import request_hard_interrupt
 from agent import terminal_image
+from agent.redaction.setting import redaction_flag_enabled
 from contextlib import suppress
 from hermes_constants import get_hermes_home
 from prompt_toolkit.application import Application
@@ -461,7 +462,7 @@ class CLITuiRuntimeMixin:
             # process — we just want the operator to see that they're running without the safety net. See
             # #17691.
             _redact_raw = os.getenv("HERMES_REDACT_SECRETS", "true")
-            if _redact_raw.lower() not in {"1", "true", "yes", "on"}:
+            if not redaction_flag_enabled(_redact_raw):
                 self._console_print(
                     f"[bold red]{t('cli.tui.redaction_disabled_title')}[/] "
                     + t("cli.tui.redaction_disabled_body", value=_escape(_redact_raw),

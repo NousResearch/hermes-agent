@@ -502,7 +502,7 @@ try:
     _cfg_path = get_hermes_home() / "config.yaml"
     if config_exists(_cfg_path):
         _early_cfg_raw = _load_effective_early(_cfg_path)
-        if "HERMES_REDACT_SECRETS" not in os.environ:
+        if not os.environ.get("HERMES_REDACT_SECRETS", "").strip():  # health: allow HX005 -- launch bridge; blank leaves it to config.yaml
             _early_sec_cfg = _early_cfg_raw.get("security", {})
             if isinstance(_early_sec_cfg, dict):
                 _early_redact = _early_sec_cfg.get("redact_secrets")

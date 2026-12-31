@@ -19,7 +19,6 @@ import { ExternalOpenFailedDialog } from '@/components/external-open-failed-dial
 import { FindBar } from '@/components/find-bar'
 import { GatewayConnectingOverlay } from '@/components/gateway-connecting-overlay'
 import { PendingMemoryDialog } from '@/components/memory/pending-memory-dialog'
-import { NotificationStack } from '@/components/notifications'
 import { $newSessionTabAction, registerPaneCloser } from '@/components/pane-shell/tree/store'
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import { FloatingPet } from '@/components/pet/floating-pet'
@@ -134,6 +133,7 @@ import { resetProjectTreeState } from '../right-sidebar/files/use-project-tree'
 import { closeAllTerminals } from '../right-sidebar/terminal/terminals'
 import {
   CRON_ROUTE,
+  noteChatAddress,
   routeSessionId,
   sessionRoute,
   SETTINGS_ROUTE,
@@ -185,6 +185,7 @@ import { UpdatesOverlay } from '../updates-overlay'
 
 import { archiveSessionActions } from './archive-session-actions'
 import { ContribWiringContext } from './context'
+import { ErrorToasts } from './error-toasts'
 import { submitToFrontChat } from './front-chat'
 import { useAskHermesRun } from './hooks/use-ask-hermes-run'
 import {
@@ -543,6 +544,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   useEffect(() => {
     syncWorkspaceRoute(location.pathname)
   }, [location.pathname])
+  useEffect(() => noteChatAddress(location.pathname, location.search), [location.pathname, location.search])
   useSessionHistoryReplay(navigate)
 
   const {
@@ -1470,7 +1472,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
         )}
 
         {/* Toasts above everything. */}
-        <NotificationStack />
+        <ErrorToasts />
 
         {/* Shell modal hosts: confirm()'s question + the install gate's connect-to-existing step. */}
         <ShellModalHosts />

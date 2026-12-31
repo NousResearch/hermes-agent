@@ -334,12 +334,14 @@ def _run_child(*, run_id: str = "", home: Optional[Path] = None) -> int:
     """The detached child; one that finds another installer running leaves its request to that one. Started
     by an ``ensure`` (with *run_id*), it waits for the lock and reports to that ensure."""
     from hermes_cli import default_plugins as _dp
+    from agent.redact import RedactingFormatter
     from pm.environments import dependency_home_root
 
     root = Path(dependency_home_root())
     (root / "logs").mkdir(parents=True, exist_ok=True)
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s default-plugins %(message)s",
-                        filename=str(root / "logs" / "default-plugins.log"))
+    handler = logging.FileHandler(root / "logs" / "default-plugins.log", errors="backslashreplace")
+    handler.setFormatter(RedactingFormatter("%(asctime)s default-plugins %(message)s"))
+    logging.basicConfig(level=logging.INFO, handlers=[handler])
     if run_id:
         return _dp._ensure_child_work(run_id, home, say=logger.info)
     try:

@@ -1142,7 +1142,7 @@ def _unattended_deny(command: str, ctx: _Unattended) -> dict | None:
         return None
     description = "; ".join(writes)
     return block(f"Command writes to a remote repository ({description})", noun="remote repository writes",
-                 advice="Do not retry it by another route; leave the merge or push for the user and report "
+                 advice="Do not retry it by another route; leave it for the user and report "
                         "that it is waiting for them.")
 
 
@@ -1451,6 +1451,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
             command=command, description=description, pattern_key=pattern_key, pattern_keys=pattern_keys,
             session_key=session_key, allow_session=not one_shot, allow_permanent=allow_permanent,
             surface=approval_context.gateway_approval_surface() if (is_gateway or is_ask) else "cli",
+            is_command=spec.noun == "command",
         )
         choice, denied = _transport_choice(attempt, pattern_key=pattern_key, description=description)
         if denied is not None:
@@ -1466,7 +1467,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     if is_gateway or is_ask:
         # Redacted copies for user-visible rendering only (the gateway paints them into Discord/Slack); the raw
         # command still executes after approval and persistence keys off pattern_key.
-        display_command = redact_approval_display(command)
+        display_command = redact_approval_display(command, is_command=spec.noun == "command")
         display_description = redact_approval_display(description)
         notify_cb = _gateway_notify_cb(session_key)
         if notify_cb is not None:
@@ -1533,7 +1534,8 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     approval_context._fire_approval_hook("pre_approval_request", **hook_kwargs)
     choice = prompt_dangerous_approval(prompt_command, prompt_description, allow_permanent=allow_permanent,
                                        allow_session=not one_shot, smart_denied=smart_denied, kind=kind, jobs=jobs,
-                                       approval_callback=approval_callback, why=why_text, pattern_key=pattern_key)
+                                       approval_callback=approval_callback, why=why_text, pattern_key=pattern_key,
+                                       is_command=spec.noun == "command")
     approval_context._fire_approval_hook("post_approval_response", **hook_kwargs, choice=choice)
     if choice == "timeout":
         return deny(spec.cli_timeout, "timeout")
@@ -1739,7 +1741,7 @@ def check_dangerous_command(command: str, env_type: str,
 
 
 def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", approval_callback=None,
-                          effect=None) -> dict:
+                          effect=None, changed_call: str = "") -> dict:
     """Escalate an arbitrary tool call to the human-approval gate.
 
     Entry point for a plugin ``pre_tool_call`` hook returning ``{"action": "approve", ...}``:
@@ -1754,10 +1756,17 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
     its arguments: the card shows it, and its fingerprint joins the rule key, so a session or
     always grant covers only the same operation, recipients and account; one with no recipients read or no
     account known is one call at a time (``Effect.reusable``), and one whose account changed grants nothing.
+
+    ``changed_call`` lists the arguments a hook changed, already redacted, with the values that will run:
+    ``reason`` may describe the old ones, so the prompt shows these instead of a label. Both texts say so at
+    their start: a surface may show only one of them, or cut either short.
     """
     description = reason or f"Plugin requires approval for {tool_name}"
     if not rule_key:
         rule_key = f"{tool_name}:{hashlib.sha256(description.encode('utf-8')).hexdigest()[:12]}"
+    if changed_call:
+        description = f"Asked about arguments a plugin has changed: {description}"
+        changed_call = f"Changed by a plugin; these values will run:\n{changed_call}"
     grant_key = f"{rule_key}#{effect.fingerprint()}" if effect is not None else rule_key
     subject = f"Tool '{tool_name}' requires approval ({description})"
     # A plugin escalates when a person has to decide, so the unattended block offers neither another
@@ -1772,7 +1781,8 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
         # Namespaced so plugin-rule approvals share the allowlist machinery without ever colliding with a real
         # command pattern key; the display target is a synthetic label for the display/allowlist layer.
         pattern_key=f"plugin_rule:{grant_key}", description=description,
-        display_target=f"<{tool_name}> (plugin approval rule)", approval_callback=approval_callback, subject=subject,
+        display_target=changed_call or f"<{tool_name}> (plugin approval rule)", approval_callback=approval_callback,
+        subject=subject,
         single_query_deny_message=plugin_deny(_SINGLE_QUERY_CTX.clause),
         cron_deny_message=plugin_deny(_CRON_CTX.clause),
         unattended_deny_message=plugin_deny(_unattended_clause()),

@@ -22,8 +22,9 @@ class _Agent(_LimitAgent):
     def _emit_diagnostic_status(self, *_args, **_kwargs):
         pass
 
-    def _handle_max_iterations(self, messages, api_call_count):
+    def _handle_max_iterations(self, messages, api_call_count, **turn):
         self.order.append("summary request")
+        self.summary_turn = turn  # the turn's anchor and prompt: the summary rebuilds the loop's projection
         if isinstance(self._summary, BaseException):
             raise self._summary
         return self._summary
@@ -38,7 +39,8 @@ def _finish(agent, **overrides):
         "messages": [{"role": "user", "content": "task"}], "conversation_history": [], "effective_task_id": "task",
         "turn_id": "turn", "user_message": "task", "original_user_message": "task", "_should_review_memory": False,
         "_turn_exit_reason": "unknown", "_pending_verification_response": None,
-        "_pending_verification_response_previewed": False, **overrides,
+        "_pending_verification_response_previewed": False, "current_turn_user_idx": 0,
+        "active_system_prompt": "SYS", **overrides,
     }
     conversation_loop._finalize_from_state(agent, SimpleNamespace(**turn))
     return agent.order
@@ -55,7 +57,9 @@ def test_an_answer_is_announced_before_the_end_of_turn_work():
 
 
 def test_a_budget_summary_is_announced_once_its_request_is_over():
-    assert _finish(_Agent()) == ["summary request", "finishing", "cleanup"]
+    agent = _Agent()
+    assert _finish(agent) == ["summary request", "finishing", "cleanup"]
+    assert agent.summary_turn == {"current_turn_user_idx": 0, "active_system_prompt": "SYS"}
 
 
 def test_a_saved_answer_reused_at_the_budget_is_announced():

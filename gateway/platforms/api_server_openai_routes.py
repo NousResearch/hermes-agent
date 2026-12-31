@@ -19,7 +19,7 @@ from contextlib import suppress
 from typing import Any, Dict, List, Optional
 
 from agent.i18n import t
-from gateway.session_results import settled_outcome
+from agent.turn_failure_copy import TurnOutcome, classify_turn_outcome
 from persistence.conversation.messages import ConversationRequest
 from session_rules.api_payloads import history_without_audio
 
@@ -65,37 +65,28 @@ async def _iter_stream_items(stream_q, agent_task, response):
         last_activity = time.monotonic()
 
 
-def _result_flags(result: Any) -> tuple:
-    """``(completed, partial, failed, error)`` from an agent result dict (defaults if not a dict)."""
+def _result_flags(result: Any) -> tuple[TurnOutcome, bool, bool, Any]:
+    """``(outcome, partial, failed, error)``: the turn's ``classify_turn_outcome`` plus the raw wire
+    facts the Hermes extras echo. ``completed`` on the wire is ``outcome == "complete"``."""
     if not isinstance(result, dict):
-        return True, False, False, None
-    return (bool(result.get("completed", True)) and not result.get('interrupted'), bool(result.get("partial")),
-            bool(result.get("failed")), result.get("error"))
+        return classify_turn_outcome(result), False, False, None
+    return classify_turn_outcome(result), bool(result.get("partial")), bool(result.get("failed")), result.get("error")
 
 
-def _budget_exhausted(result: Any) -> bool:
-    """The turn ran out of its iteration budget; its final text is the agent's own wrap-up."""
-    reason = str(result.get("turn_exit_reason") or "") if isinstance(result, dict) else ""
-    return reason.startswith(("budget_exhausted", "max_iterations_reached("))
+# OpenAI ``finish_reason`` per outcome; downstream SDKs accept "error" / custom codes (#22496).
+# "cancelled" is reserved for an interrupt: a broker reading it discards the answer, so a budget
+# handoff delivers its wrap-up as "length", and a loop that gave up is an "error".
+_FINISH_REASON: dict[TurnOutcome, str] = {
+    "complete": "stop", "interrupted": "cancelled", "budget_handoff": "length", "unfinished": "error"}
 
 
-def _finish_reason(completed, is_partial, is_failed, err_msg, agent_error=None, *, interrupted, budget_exhausted=False) -> str:
-    """OpenAI ``finish_reason``: "length" for truncation, "error" for failure, "cancelled" for an
-    interrupted turn, else "stop"."""
-    # OpenAI uses "length" for truncation, "stop" for normal completion, and downstream SDKs accept "error"
-    # / custom codes. See issue #22496.
-    if is_partial and err_msg and "truncat" in err_msg.lower():
-        return "length"
-    if agent_error is not None or is_failed or (not completed and err_msg):
+def _finish_reason(outcome: TurnOutcome, is_partial, err_msg, agent_error=None) -> str:
+    """OpenAI ``finish_reason`` for *outcome*; an unfinished partial cut off by truncation is "length"."""
+    if agent_error is not None:
         return "error"
-    # "cancelled" means the user interrupted; a budget-capped turn stopped short of the task instead,
-    # and a broker reading "cancelled" discards a usable wrap-up answer.
-    if budget_exhausted:
+    if outcome == "unfinished" and is_partial and err_msg and "truncat" in err_msg.lower():
         return "length"
-    if completed:
-        return "stop"
-    # Nobody stopped this one: the loop gave up without an ``error`` (a restart limit).
-    return "cancelled" if interrupted else "error"
+    return _FINISH_REASON[outcome]
 
 
 _RESPONSES_FINGERPRINT_KEYS = (
@@ -142,19 +133,30 @@ def _store_nonstream_response(store, snapshot, replay_record, conversation, term
         store.put(*replay_record)
 
 
+# Responses API ``status`` per outcome: a budget handoff kept its wrap-up but stopped short.
+_RESPONSE_STATUS: dict[TurnOutcome, str] = {
+    "complete": "completed", "budget_handoff": "incomplete", "interrupted": "cancelled", "unfinished": "failed"}
+
+
 def _response_status(result):
-    outcome = settled_outcome(result)
-    if outcome == 'completed':
-        return 'incomplete' if result.get('completed') is False else 'completed'
-    return 'cancelled' if outcome == 'interrupted' else 'failed'
+    return _RESPONSE_STATUS[classify_turn_outcome(result)]
 
 
-def _hermes_extras(completed, is_partial, is_failed, err_msg, finish_reason: str, *,
-                   budget_exhausted: bool = False) -> dict[str, Any]:
-    error_code = ("iteration_budget_exhausted" if budget_exhausted and finish_reason == "length"
+def _hermes_extras(outcome: TurnOutcome, is_partial, is_failed, err_msg, finish_reason: str) -> dict[str, Any]:
+    completed = outcome == "complete"
+    error_code = ("iteration_budget_exhausted" if outcome == "budget_handoff" and finish_reason == "length"
                   else "output_truncated" if finish_reason == "length" else "agent_error")
     return {"completed": completed, "partial": is_partial, "failed": is_failed, "error": err_msg,
             "error_code": error_code}
+
+
+def _fallback_answer_meta(result: dict, text: str) -> dict[str, int]:
+    """Identify just the model prefix already on the wire, never send a second copy of it."""
+    answer = result.get("answer_text")
+    if isinstance(answer, str) and text.startswith(answer):
+        return {"answer_prefix_chars": len(answer)}
+    runtime_text = result.get("answer_kept") is False or result.get("runtime_reply")
+    return {"answer_prefix_chars": 0} if runtime_text else {}
 
 
 def _transformed_notice() -> str:
@@ -1128,12 +1130,10 @@ class OpenAICompatRoutesMixin:
         result, usage = outcome
         presentation_muted = result.get("_notification_presentation_suppressed") is True
         final_response = _resolve_media_to_data_urls(result.get("final_response") or "")
-        completed, is_partial, is_failed, err_msg = _result_flags(result)
+        outcome, is_partial, is_failed, err_msg = _result_flags(result)
         if err_msg:
             err_msg = _redact_api_error_text(err_msg)
-        budget_exhausted = _budget_exhausted(result)
-        finish_reason = _finish_reason(completed, is_partial, is_failed, err_msg,
-                                       interrupted=result.get("interrupted"), budget_exhausted=budget_exhausted)
+        finish_reason = _finish_reason(outcome, is_partial, err_msg)
         # Same #13437 identity contract as the SSE path: an explicit-header client is echoed
         # the stable id it sent; a fingerprint-derived (header-less) turn keeps reporting the
         # id the agent actually resolved, so headerless clients still learn where the turn went.
@@ -1155,10 +1155,9 @@ class OpenAICompatRoutesMixin:
         reasoning_text = _turn_reasoning_text(history, user_message, result)
         if reasoning_text and not presentation_muted:
             response_data["choices"][0]["message"]["reasoning_content"] = reasoning_text
-        if is_partial or is_failed or not completed:
+        if outcome != "complete":
             response_data["hermes"] = _hermes_extras(
-                completed, is_partial, is_failed, "" if presentation_muted else err_msg, finish_reason,
-                budget_exhausted=budget_exhausted)
+                outcome, is_partial, is_failed, "" if presentation_muted else err_msg, finish_reason)
             response_headers["X-Hermes-Completed"] = "false"
             response_headers["X-Hermes-Partial"] = "true" if is_partial else "false"
             if err_msg and not presentation_muted:
@@ -1175,13 +1174,13 @@ class OpenAICompatRoutesMixin:
         from gateway.platforms.api_server import _openai_error
         if (not_found := self._requested_model_not_found(result, selection)) is not None:
             return web.json_response(not_found, status=404, headers=headers)
-        completed, is_partial, is_failed, _ = _result_flags(result)
+        outcome, is_partial, is_failed, _ = _result_flags(result)
         if final_response or not (is_failed or is_partial):
             return None
         err_body = _openai_error(
             "" if muted else (err_msg or "Agent run did not produce a response."), err_type="server_error",
             code="agent_incomplete")
-        err_body["error"]["hermes"] = {"completed": completed, "partial": is_partial, "failed": is_failed}
+        err_body["error"]["hermes"] = {"completed": outcome == "complete", "partial": is_partial, "failed": is_failed}
         headers["X-Hermes-Completed"] = "false"
         headers["X-Hermes-Partial"] = "true" if is_partial else "false"
         return web.json_response(err_body, status=502, headers=headers)
@@ -1327,16 +1326,13 @@ class OpenAICompatRoutesMixin:
             except Exception as exc:
                 agent_error = exc
                 logger.error("Agent task %s failed during SSE streaming: %s", completion_id, exc)
-            completed, is_partial, is_failed, err_msg = _result_flags(result)
+            outcome, is_partial, is_failed, err_msg = _result_flags(result)
             if agent_error is not None:
                 is_failed = True
                 err_msg = err_msg or str(agent_error)
             if err_msg:
                 err_msg = _redact_api_error_text(err_msg)
-            budget_exhausted = _budget_exhausted(result)
-            finish_reason = _finish_reason(
-                completed, is_partial, is_failed, err_msg, agent_error,
-                interrupted=isinstance(result, dict) and result.get("interrupted"), budget_exhausted=budget_exhausted)
+            finish_reason = _finish_reason(outcome, is_partial, err_msg, agent_error)
             effective_model = self._effective_response_model(result, usage, model)
             finish_chunk = _chunk({}, finish_reason, usage=_chat_usage_payload(usage))
             finish_chunk["model"] = effective_model
@@ -1348,8 +1344,10 @@ class OpenAICompatRoutesMixin:
             # content) can return a final_response without firing any content delta; emit it
             # once so the client does not see an empty stream (#31449). Mirrors
             # _ResponsesStream.collect_result for /v1/responses.
+            fallback_meta = {}
             if not content_sent and not presentation_muted and isinstance(result, dict):
                 fallback_text = _resolve_media_to_data_urls(result.get("final_response") or "")
+                fallback_meta = _fallback_answer_meta(result, fallback_text)
                 if fallback_text:
                     await response.write(_sse_frame(_chunk({"content": fallback_text})))
             elif not presentation_muted:
@@ -1362,8 +1360,10 @@ class OpenAICompatRoutesMixin:
                 if error is not None:
                     finish_chunk["error"] = error
                 finish_chunk["hermes"] = _hermes_extras(
-                    completed, is_partial, is_failed, "" if presentation_muted else err_msg, finish_reason,
-                    budget_exhausted=budget_exhausted)
+                    outcome, is_partial, is_failed, "" if presentation_muted else err_msg, finish_reason)
+                # Distinguish a single streamed answer from the one-frame fallback above.
+                finish_chunk["hermes"]["content_streamed"] = content_sent
+                finish_chunk["hermes"].update(fallback_meta)
             await response.write(_sse_frame(finish_chunk))
             await response.write(b"data: [DONE]\n\n")
         except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, OSError):

@@ -5,6 +5,8 @@ export interface CronJob {
   connection_id?: null | string
   /** Jobs whose last output is injected into each run; `"self"` is the job's own previous run. */
   context_from?: null | string[]
+  /** ISO time the job was saved. */
+  created_at?: null | string
   deliver?: null | string
   enabled: boolean
   /** Configured to use an external scheduler; whether that holds the next run is not known here. */

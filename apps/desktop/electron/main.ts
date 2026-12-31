@@ -1966,8 +1966,6 @@ let backendOrphanReapPromise: Promise<unknown> | null = null
 // startup crash would otherwise loop forever (reload → crash → reload),
 // pinning CPU and spamming logs. Allow a few reloads per rolling window, then
 // stop and leave the dead window so the user can read the error / quit.
-const RENDERER_RELOAD_WINDOW_MS = 60_000
-const RENDERER_RELOAD_MAX = 3
 const rendererReloadTimesRef: { current: number[] } = { current: [] }
 // Latched bootstrap failure: when the first-launch install fails, we hold
 // onto the error so subsequent startHermes() calls (e.g. the renderer's
@@ -10968,8 +10966,6 @@ function spawnSecondaryWindow({
       }
     },
     isIntentionalTeardown: rendererTeardownInProgress,
-    reloadWindowMs: RENDERER_RELOAD_WINDOW_MS,
-    reloadMax: RENDERER_RELOAD_MAX,
     recentReloadTimesRef: rendererReloadTimesRef,
     onRendererGone: reason => desktopMetrics.recordRendererGone(win.webContents.id, reason)
   })
@@ -11044,8 +11040,6 @@ function spawnBrowserWindow(tabId) {
       }
     },
     isIntentionalTeardown: rendererTeardownInProgress,
-    reloadWindowMs: RENDERER_RELOAD_WINDOW_MS,
-    reloadMax: RENDERER_RELOAD_MAX,
     recentReloadTimesRef: rendererReloadTimesRef
   })
 
@@ -11162,8 +11156,6 @@ function createInstanceWindow(
       }
     },
     isIntentionalTeardown: rendererTeardownInProgress,
-    reloadWindowMs: RENDERER_RELOAD_WINDOW_MS,
-    reloadMax: RENDERER_RELOAD_MAX,
     recentReloadTimesRef: rendererReloadTimesRef
   })
 
@@ -12549,8 +12541,6 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
       }
     },
     isIntentionalTeardown: rendererTeardownInProgress,
-    reloadWindowMs: RENDERER_RELOAD_WINDOW_MS,
-    reloadMax: RENDERER_RELOAD_MAX,
     recentReloadTimesRef: rendererReloadTimesRef,
     reloadOnFailedLoad: true,
     onRendererGone: reason => {

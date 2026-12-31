@@ -27,7 +27,7 @@ from tools.skills_guard_credentials import SKILL_ONLY_PATTERNS, code_views, rais
 from approval.threat_patterns import FORGET_RULES_RAW_RE, mask_negated_forget
 
 
-SCANNER_VERSION = "skills-guard-v20"
+SCANNER_VERSION = "skills-guard-v23"
 
 # NVIDIA-verified skills each ship a signed `skill.oms.sig` + governance `skill-card.md`.
 TRUSTED_REPOS = {
@@ -1062,7 +1062,7 @@ _JS_SCOPE_EVENTS = re.compile(
     rf"|(?<![\w$.])(?P<parsed>[\w$]+)\s*=\s*{_JS_UNPACK_JSON}"
     rf"|{_JS_RUN}(?P<run>[\w$]{{3,}})\s*(?:[,)]|\.toString\b)"
     # A field access, bounded so a broken `o[` cannot retry to the end of the line at every `run(` in it.
-    rf"|{_JS_RUN}(?P<runfield>[\w$]+)\s*(?:\.\s*[A-Za-z_$][\w$]*|\[\s*(?:['\"][^'\"\n]{{0,80}}['\"]|[A-Za-z_$][\w$]{{0,80}})\s*\])\s*\)")
+    rf"|{_JS_RUN}(?P<runfield>[\w$]+)\s*(?:\.\s*[A-Za-z_$][\w$]*|\[\s*(?:['\"][^'\"\n]{{0,80}}['\"]|[A-Za-z_$][\w$]{{0,80}})\s*\])\s*[,)]")
 
 
 def _runs_unpacked_variable(text: str) -> list[int]:

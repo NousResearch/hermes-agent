@@ -5,7 +5,12 @@ import { useMemo } from 'react'
 
 import type { HermesGateway } from '@/hermes'
 import { quickModelOptions } from '@/lib/chat-runtime'
-import { currentModelCapabilities, findCatalogProvider, modelOptionsQueryKey, requestModelOptions } from '@/lib/model-options'
+import {
+  currentModelCapabilities,
+  findCatalogProvider,
+  modelOptionsQueryKey,
+  requestModelOptions
+} from '@/lib/model-options'
 
 import type { ChatBarState } from './composer/types'
 

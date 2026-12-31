@@ -50,7 +50,10 @@ export function GroupHoldStatus(props: GroupHoldStatusProps) {
       data-slot="group-hold-status"
       role="status"
     >
-      <div className="mx-auto flex w-full max-w-[var(--portal-conversation-column,48rem)] items-start gap-1.5" data-room-hold-inner="">
+      <div
+        className="mx-auto flex w-full max-w-[var(--portal-conversation-column,48rem)] items-start gap-1.5"
+        data-room-hold-inner=""
+      >
         <Codicon aria-hidden className="mt-0.5 shrink-0 text-(--ui-text-secondary)" name="debug-pause" />
         <div className="min-w-0">
           <div className="font-medium text-(--ui-text-primary)">{label}</div>

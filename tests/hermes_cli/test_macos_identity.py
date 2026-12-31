@@ -28,7 +28,7 @@ def test_concurrent_first_launch_and_switch_to_base_python(tmp_path):
     def launch(python):
         exe = macos_identity.named_python("cron", tmp_path, python)
         assert exe is not None
-        probe = "import json, sys, ssl; print(json.dumps([sys.executable, sys.prefix, sys.path]))"
+        probe = "import json, sys, ssl; print(json.dumps([sys.executable, sys.prefix, sys.base_prefix, sys.path]))"
         expected = subprocess.check_output([python, "-I", "-c", probe], timeout=15)
         actual = subprocess.check_output([exe, "-I", "-c", probe], timeout=15,
                                          env={**os.environ, "__PYVENV_LAUNCHER__": python})
@@ -80,7 +80,20 @@ def _check_gateway(report, python):
     info = plistlib.loads((contents / "Info.plist").read_bytes())
     assert info["CFBundleDisplayName"] == info["CFBundleExecutable"] == Path(path).name
     assert info["LSBackgroundOnly"] is True
-    assert (contents / "Resources" / info["CFBundleIconFile"]).read_bytes().startswith(b"icns")
+    from io import BytesIO
+
+    from PIL import Image
+
+    icon = (contents / "Resources" / info["CFBundleIconFile"]).read_bytes()
+    assert icon.startswith(b"icns")
+    with Image.open(BytesIO(icon)) as image:
+        # The black silhouette alone disappears against dark system rows.
+        small = image.convert("RGBA").resize((16, 16))
+        for shade in (27, 255):
+            row = Image.new("RGBA", small.size, (shade, shade, shade, 255))
+            row.alpha_composite(small)
+            lo, hi = row.convert("L").getextrema()
+            assert hi - lo > 80
     return xpc
 
 

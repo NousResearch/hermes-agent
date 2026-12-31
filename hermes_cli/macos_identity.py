@@ -18,6 +18,8 @@ import subprocess
 import sys
 import tempfile
 import time
+from functools import lru_cache
+from io import BytesIO
 from pathlib import Path
 from typing import Literal
 
@@ -30,10 +32,42 @@ logger = logging.getLogger(__name__)
 _last_failed_probe: tuple[Path, str, float] | None = None
 
 
+# Direct exec gives us the name, but no running application record. The
+# public (deprecated) Process Manager query checks in a background bundle
+# without NSApplication, a Dock item or an event loop. Registration follows
+# the PID across exec. Keep native state out of the actual job, and don't run
+# site hooks twice or let the working directory shadow ctypes.
+_CHECK_IN = """\
+import os, sys
+try:
+    import ctypes
+    services = ctypes.CDLL('/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices')
+    serial = (ctypes.c_uint32 * 2)()
+    services.GetCurrentProcess(ctypes.byref(serial))
+except (ImportError, OSError, AttributeError):
+    pass
+os.execve(sys.argv[1], sys.argv[2:], dict(os.environ, __PYVENV_LAUNCHER__=sys.executable))
+"""
+
+
+def background_argv(exe: Path, argv: list[str]) -> list[str]:
+    """Run the selected interpreter's original arguments after isolated check-in."""
+    return [str(exe), "-I", "-S", "-c", _CHECK_IN, str(exe), *argv]
+
+
+@lru_cache(maxsize=1)
 def _icon() -> bytes:
     # The CLI (including packaged installs) ships a 256px PNG. ICNS type ic08
     # holds exactly that PNG, without needing iconutil or a writable checkout.
-    png = Path(__file__).with_name("assets").joinpath("nous-girl-black.png").read_bytes()
+    from PIL import Image, ImageDraw
+
+    badge = Image.new("RGBA", (256, 256))
+    ImageDraw.Draw(badge).rounded_rectangle((0, 0, 255, 255), radius=52, fill="#ffb854")
+    with Image.open(Path(__file__).with_name("assets") / "nous-girl-black.png") as logo:
+        badge.alpha_composite(logo.convert("RGBA").resize((224, 224)), (16, 16))
+    stream = BytesIO()
+    badge.save(stream, format="PNG")
+    png = stream.getvalue()
     return struct.pack(">4sI4sI", b"icns", len(png) + 16, b"ic08", len(png) + 8) + png
 
 
@@ -46,9 +80,11 @@ def _publish(app: Path, image: bytes, lib: Path, icon: bytes, python: str) -> No
         executable.parent.mkdir(parents=True)
         executable.write_bytes(image)
         executable.chmod(0o700)
-        # uv's @executable_path/../lib is relative to the real image, NOT
-        # the selected venv. Never mirror pyvenv.cfg or venv site-packages.
-        (contents / "lib").symlink_to(lib, target_is_directory=True)
+        # Expose only the runtime dylib. A link to the entire lib directory
+        # makes relocatable CPython treat Contents as its standard library root.
+        (contents / "lib").mkdir()
+        for dylib in lib.glob("libpython*.dylib"):
+            (contents / "lib" / dylib.name).symlink_to(dylib)
         resources = contents / "Resources"
         resources.mkdir()
         (resources / "Hermes.icns").write_bytes(icon)
@@ -97,7 +133,7 @@ def named_python(role: Literal["gateway", "cron"], home: Path, python: str) -> P
         icon = _icon()
         # Never retarget a path already handed to a concurrent spawn. The
         # venv is selected afresh at exec, not part of this shared image.
-        key = hashlib.sha256(image + os.fsencode(lib) + icon).hexdigest()[:24]
+        key = hashlib.sha256(b"dylibs-v1\0" + image + os.fsencode(lib) + icon).hexdigest()[:24]
         root = mkdir_under_hermes_home(home / "macos-apps" / key)
         app = root / f"{name}.app"
         if not app.exists():
@@ -112,10 +148,13 @@ def named_python(role: Literal["gateway", "cron"], home: Path, python: str) -> P
         contents = app / "Contents"
         exe = contents / "MacOS" / name
         if (exe.is_symlink() or not os.access(exe, os.X_OK) or exe.read_bytes() != image
-                or (contents / "lib").readlink() != lib or (contents / "pyvenv.cfg").exists()):
+                or (contents / "lib").is_symlink() or (contents / "pyvenv.cfg").exists()):
+            return None
+        expected = {p.name: p for p in lib.glob("libpython*.dylib")}
+        if {p.name: p.readlink() for p in (contents / "lib").iterdir()} != expected:
             return None
         return exe
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+    except (ImportError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         logger.debug("Using original %s interpreter; macOS identity unavailable: %s", role, exc)
         return None
 
@@ -151,7 +190,7 @@ def enter_gateway() -> bool:
         python = sys.executable
         exe = named_python("gateway", get_hermes_home(), python)
         if exe is not None:
-            os.execve(exe, [python, *argv[1:]], {**os.environ, "__PYVENV_LAUNCHER__": python})
+            os.execve(exe, background_argv(exe, [python, *argv[1:]]), {**os.environ, "__PYVENV_LAUNCHER__": python})
     except (OSError, psutil.Error) as exc:
         logger.debug("Keeping the original gateway interpreter: %s", exc)
     return False

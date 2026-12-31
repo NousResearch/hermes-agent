@@ -1,12 +1,13 @@
 """A bot whose first login fails while the gateway starts gets what waited for it when it logs in later.
 
 The real ``GatewayRunner.start()``, handoff watcher, process watcher, cron queue drain, delivery ledger and reconnect
-pass run. Stubbed: the platform, the model turn of the handoff, and the store re-check of the state.db warning (it
-would find this throwaway store healthy).
+pass run. Stubbed: the platform and the store re-check of the state.db warning (it would find this throwaway store
+healthy).
 """
 
 import asyncio
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,7 +20,8 @@ from gateway.run import GatewayRunner
 from tests.waiting import async_wait_until
 
 BOT = "latebot"
-KINDS = ("OWED-REPLY", "HANDOFF-REPLY", "CRON-RESULT", "make probe", "Session database", "Cron store")
+EARLY = "earlybot"  # another platform, connected all along
+KINDS = ("OWED-REPLY", "CRON-RESULT", "make probe", "Session database", "Cron store")
 
 
 class _Bot(BasePlatformAdapter):
@@ -48,6 +50,18 @@ class _Bot(BasePlatformAdapter):
         return {"id": chat_id, "type": "dm"}
 
 
+class _EarlyBot(_Bot):
+    def __init__(self, config=None):
+        BasePlatformAdapter.__init__(self, config or PlatformConfig(enabled=True, token="t"), Platform(EARLY))
+        self.got, self.refuses = [], False
+
+    async def send(self, chat_id, content, reply_to=None, metadata=None):
+        if self.refuses:
+            return SendResult(success=False, error="chat not found")
+        self.got.append(content)
+        return SendResult(success=True, message_id=str(len(self.got)))
+
+
 def _delivered() -> dict:
     return {kind: sum(kind in text for text in _Bot.sent) for kind in KINDS}
 
@@ -56,21 +70,11 @@ def _leave_one_of_each(runner, home, monkeypatch):
     """What a previous gateway, a CLI and the start itself leave waiting for the bot."""
     from cron import delivery_queue, store_health
     from gateway import delivery_ledger
-    from persistence import SessionId
-    from persistence.conversation.sessions import NewSession
     from terminal_backends.process_registry import ProcessSession, process_registry
 
     delivery_ledger.record_crash_left_reply(
         obligation_id="owed", session_key=f"agent:main:{BOT}:dm:u", platform=BOT, chat_id="u", thread_id=None,
         content="OWED-REPLY", since=time.time() - 5, adapter_profile="default")
-    sid = SessionId("cli-1")
-    runner.persistence.sessions.create(NewSession(session_id=sid, source="cli"))
-    assert runner.persistence.coordination.request_handoff(session_id=sid, platform=BOT)
-
-    async def turn(event):
-        return "HANDOFF-REPLY"
-
-    monkeypatch.setattr(runner, "_handle_message", turn)
     delivery_queue.enqueue("exec-1", {"id": "job-1", "name": "nightly", "deliver": f"{BOT}:c"}, "CRON-RESULT")
     process_registry._finished["proc_late00001"] = ProcessSession(
         id="proc_late00001", command="make probe", exited=True, exit_code=0, started_at=time.time() - 60,
@@ -82,6 +86,13 @@ def _leave_one_of_each(runner, home, monkeypatch):
     monkeypatch.setattr(runner, "_open_session_db_for_active_scope", lambda *a, **k: None)
     (home / "cron").mkdir(exist_ok=True)
     store_health.note_unwritable(OSError(28, "No space left on device"), "probe", "probe", cron_dir=home / "cron")
+
+
+def _cli_session(runner):
+    from persistence import SessionId
+    from persistence.conversation.sessions import NewSession
+    runner.persistence.sessions.create(NewSession(session_id=SessionId("cli-1"), source="cli"))
+    return SessionId("cli-1")
 
 
 async def _retry_login(runner):
@@ -101,7 +112,11 @@ def runner(tmp_path, monkeypatch):
     from terminal_backends.process_registry import process_registry
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    (tmp_path / "config.yaml").write_text(f"platforms:\n  {BOT}:\n    enabled: true\n    token: t\n")
+    (tmp_path / "config.yaml").write_text("platforms:\n" + "".join(
+        f"  {name}:\n    enabled: true\n    token: t\n    home_channel:\n      platform: {name}\n"
+        "      chat_id: home\n      name: Home\n" for name in (BOT, EARLY)))
+    monkeypatch.setitem(platform_registry._entries, EARLY, PlatformEntry(
+        name=EARLY, label="Early", adapter_factory=_EarlyBot, check_fn=lambda: True, source="plugin"))
     monkeypatch.setitem(platform_registry._entries, BOT, PlatformEntry(
         name=BOT, label="Late", adapter_factory=_Bot, check_fn=lambda: True, source="plugin"))
     bot = Platform(BOT)
@@ -156,13 +171,14 @@ def _dropped(runner):
 @pytest.mark.asyncio
 async def test_a_login_that_never_succeeds_holds_nothing_for_good(runner, monkeypatch):
     from cron import delivery_queue
-    from persistence import SessionId
 
     monkeypatch.setattr("gateway.run_first_login.FIRST_LOGIN_WAIT_SECONDS", 0.0)
     _Bot.refuse_logins = 100
+    sid = _cli_session(runner)
+    assert runner.persistence.coordination.request_handoff(session_id=sid, platform=BOT)
 
     def handoff():
-        return runner.persistence.coordination.get_handoff(session_id=SessionId("cli-1"))
+        return runner.persistence.coordination.get_handoff(session_id=sid)
 
     try:
         assert await runner.start() is True
@@ -173,3 +189,124 @@ async def test_a_login_that_never_succeeds_holds_nothing_for_good(runner, monkey
         assert _Bot.sent == []
     finally:
         await runner.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_handoff_client_waits_past_its_minute_for_a_later_retry(runner, monkeypatch, capsys):
+    """The real CLI wait, handoff verbs and watcher. Stubbed: the socket between them, its authorization and the
+    model turn; the client's 60 s are 4 s."""
+    from cli import HermesCLI, _handed_off_session_ids
+    from gateway import session_handoff
+    from hermes_cli import gateway_cli_commands
+
+    async def turn(event):
+        return "HANDOFF-REPLY"
+
+    monkeypatch.setattr(runner, "_handle_message", turn)
+    monkeypatch.setattr(HermesCLI, "_HANDOFF_PENDING_TIMEOUT", 4.0)
+    monkeypatch.setattr(session_handoff, "authorize", lambda *a: None)
+    monkeypatch.setattr(session_handoff, "authority_persistence", lambda authority: runner.persistence)
+    sid, loop = _cli_session(runner), asyncio.get_running_loop()
+    verbs = session_handoff.handlers(SimpleNamespace(authority=SimpleNamespace(
+        runner=runner, sessions={sid: SimpleNamespace(task=None)})))
+
+    def call(method, **params):
+        return asyncio.run_coroutine_threadsafe(
+            verbs[method](SimpleNamespace(session_id=sid), params), loop).result(20)
+
+    cli = HermesCLI.__new__(HermesCLI)
+    cli.session_id, cli._agent_running, cli._should_exit = sid, False, False
+    _Bot.refuse_logins = 2
+    try:
+        assert await runner.start() is True
+        await asyncio.sleep(6)  # health: allow HX013 -- the handoff watcher starts after 5 s
+        client = asyncio.create_task(asyncio.to_thread(
+            gateway_cli_commands._handoff, cli, SimpleNamespace(call=call), f"/handoff {BOT}"))
+        await _retry_login(runner)  # refused again
+        await asyncio.sleep(6)  # health: allow HX013 -- longer than the client waits for a silent gateway
+        assert not client.done(), capsys.readouterr().out
+        await _retry_login(runner)
+        assert await asyncio.wait_for(client, 30) is gateway_cli_commands.EXIT_SESSION
+        assert sum("HANDOFF-REPLY" in text for text in _Bot.sent) == 1
+        assert f"Waiting for {BOT} to log in" in capsys.readouterr().out
+    finally:
+        _handed_off_session_ids.discard(sid)
+        await runner.stop()
+
+
+def test_a_handoff_is_held_only_while_a_client_that_knows_polls(monkeypatch):
+    """An older client, one that went away (Ctrl+C) and a row no client asked for here are claimed as ever."""
+    from gateway import run_first_login as late
+
+    runner = _late_runner()
+    row = SimpleNamespace(session_id="s", platform=BOT)
+    assert not late.holds_handoff(runner, None, row)
+    late.handoff_requested(runner, "s")
+    assert late.holds_handoff(runner, None, row) and late.handoff_waits(runner, "s", False)
+    now = time.monotonic()
+    monkeypatch.setattr(late.time, "monotonic", lambda: now + 9)
+    late.handoff_waits(runner, "s", True)
+    monkeypatch.setattr(late.time, "monotonic", lambda: now + 25)
+    late.handoff_waits(runner, "s", False)  # keeps nothing
+    assert late.holds_handoff(runner, None, row)
+    monkeypatch.setattr(late.time, "monotonic", lambda: now + 45)
+    assert not late.holds_handoff(runner, None, row)
+
+
+def _late_runner(platform=BOT, **maps):
+    """A runner past its start whose launch bot on *platform* has yet to log in."""
+    from gateway.run_first_login import note_first_login_owed
+    runner = SimpleNamespace(adapters={}, _profile_adapters={}, _profile_bot_platforms={}, config=None, **maps)
+    note_first_login_owed(runner, None, SimpleNamespace(value=platform))
+    return runner
+
+
+@pytest.fixture
+def cron_home(tmp_path, monkeypatch, runner):
+    from cron import delivery_queue
+    delivery_queue.claim_next(execution_id="exec-1")  # the fixture's own row is out of the way
+    return delivery_queue
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deliver", [f"{BOT}:c,{EARLY}:c", f"local,{BOT}:c"], ids=["other-platform", "local"])
+async def test_a_result_with_one_reachable_destination_goes_out_at_once(cron_home, deliver):
+    late, early = _late_runner(), _EarlyBot()
+    late.adapters[Platform(EARLY)] = early
+    cron_home.enqueue("mixed", {"id": "j", "name": "alert", "deliver": deliver}, "MIXED")
+    await _drain_cron(late)
+    assert cron_home.get_status("mixed")["status"] == "failed"  # the late one fails, as without this change
+    assert sum("MIXED" in text for text in early.got) == (EARLY in deliver)  # and the usual failure notice
+
+
+@pytest.mark.asyncio
+async def test_a_late_relay_does_not_hold_another_agents_inbox(cron_home, tmp_path, monkeypatch):
+    """Stubbed: the inbox write, and the served-profile walk."""
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    home = tmp_path / "profiles" / "b"
+    home.mkdir(parents=True)
+    filed = []
+    monkeypatch.setattr("cron.inbox.file_run", lambda job, content: filed.append(content))
+    monkeypatch.setattr(gateway_run, "_handoff_watch_scopes", lambda _r: [(None, None), ("b", home)])
+    late = _late_runner("relay")
+    late._profile_adapters["b"] = {}
+    token = set_hermes_home_override(home)
+    try:
+        cron_home.enqueue("inbox", {"id": "j", "name": "report", "deliver": "inbox"}, "INBOX")
+        await _drain_cron(late)
+        assert cron_home.get_status("inbox")["status"] == "delivered"
+    finally:
+        reset_hermes_home_override(token)
+    assert len(filed) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_alert_made_by_the_drain_waits_for_the_late_bot(cron_home):
+    late, early = _late_runner(), _EarlyBot()
+    early.refuses, late.adapters[Platform(EARLY)] = True, early
+    cron_home.enqueue("run", {"id": "j", "name": "report", "deliver": f"{EARLY}:c", "failure_deliver": f"{BOT}:c"}, "X")
+    await _drain_cron(late)
+    assert cron_home.get_status("run")["status"] == "failed"
+    with cron_home._transaction() as conn:
+        rows = [tuple(row) for row in conn.execute("SELECT status FROM deliveries WHERE for_failure=1")]
+    assert rows == [("pending",)]

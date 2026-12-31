@@ -5007,6 +5007,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       systemNote: (platform: string) => string
       failed: (error: string) => string
       timedOut: string
+      waitingForLogin: (platform: string) => string
       startMessaging: string
     }
   }

@@ -3323,6 +3323,7 @@ cli:
       already_in_flight: "Une passation de cette session est déjà en cours. Attendez qu'elle se stabilise, puis réessayez."
       queued: "Passation de '{title}' → {platform} mise en file (accueil : {home})."
       waiting: "En attente de prise en charge par le gateway..."
+      waiting_login: "En attente de la connexion de {platform}..."
       config_load_failed: "Impossible de charger la configuration du gateway : {error}"
       unknown_platform: "Plateforme inconnue '{platform}'."
       platform_not_enabled: "La plateforme '{platform}' n'est pas configurée/activée dans le gateway."

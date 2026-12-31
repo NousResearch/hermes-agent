@@ -6281,6 +6281,7 @@ export const deOverrides = {
       systemNote: platform => `↻ Übergeben an ${platform} — jederzeit hier fortsetzen.`,
       failed: error => `Übergabe fehlgeschlagen: ${error}`,
       timedOut: 'Zeitüberschreitung beim Warten auf das Gateway. Läuft `hermes gateway`?',
+      waitingForLogin: platform => `Warte, bis ${platform} angemeldet ist. Die Übergabe startet direkt danach.`,
       startMessaging: 'Messaging starten'
     }
   },

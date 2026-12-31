@@ -9,6 +9,7 @@ home channel) is that profile's, the one the watcher delivers through. SQLite ru
 import asyncio
 from functools import partial
 
+from gateway.run_first_login import handoff_requested, handoff_waits
 from gateway.session_busy_controls import authorize
 from gateway.session_persistence import authority_persistence
 from persistence.authority.coordination import HandoffStatus
@@ -102,15 +103,19 @@ async def request(connection, ref, params):
             raise HandoffRefusal('session_busy', 'a handoff of this session is already in flight; wait for it to settle',
                            field='handoff')
         return home
+    handoff_requested(connection.authority.runner, ref.session_id)
     home = await asyncio.to_thread(write)
     return {'queued': True, 'session_key': ref.session_id, 'platform': platform_name, 'home_name': home.name}
 
 
 async def state(connection, ref, params):
-    _session(connection, ref, params, {'session_id', 'profile'}, 'session:read')
+    """``waiting``: the platform's bot has yet to log in. A client that shows it polls with ``wait`` from then on."""
+    _session(connection, ref, params, {'session_id', 'profile', 'wait'}, 'session:read')
     coordination = authority_persistence(connection.authority).coordination
     record = await asyncio.to_thread(coordination.get_handoff, session_id=ref.session_id)
-    return {field: str(getattr(record, field, None) or '') for field in ('state', 'platform', 'error')}
+    reply = {field: str(getattr(record, field, None) or '') for field in ('state', 'platform', 'error')}
+    waits = handoff_waits(connection.authority.runner, ref.session_id, params.get('wait') is True)
+    return {**reply, 'waiting': True} if waits and reply['state'] == 'pending' else reply
 
 
 async def fail(connection, ref, params):

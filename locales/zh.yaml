@@ -3050,6 +3050,7 @@ cli:
       already_in_flight: "会话正在移交中。请等待其完成后再重试。"
       queued: "已排队移交 '{title}' → {platform}（主频道：{home}）。"
       waiting: "正在等待网关接管..."
+      waiting_login: "正在等待 {platform} 登录..."
       config_load_failed: "无法加载网关配置：{error}"
       unknown_platform: "未知平台 '{platform}'。"
       platform_not_enabled: "平台 '{platform}' 未在网关中配置/启用。"

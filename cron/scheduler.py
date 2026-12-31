@@ -1355,8 +1355,8 @@ def _reclaim_fds_best_effort() -> None:
 
 
 def drain_delivery_queue(adapters, loop, awaits_login: Any = None) -> int:
-    """Send queued worker results through this gateway's live adapters. A result for a platform whose bot
-    ``awaits_login(platform)`` stays queued."""
+    """Send queued worker results through this gateway's live adapters. A result stays queued while every
+    destination ``awaits_login(target)``; one that can be served now sends it at once."""
     from cron.delivery_queue import _path, drain
 
     # Only restart-safe workers create the queue file.  Every gateway (macOS,
@@ -1376,9 +1376,12 @@ def drain_delivery_queue(adapters, loop, awaits_login: Any = None) -> int:
             _mark_incident_alerted(queued_job.get("_failure_incident_id"))
         return error
 
-    hold = None if awaits_login is None else lambda job, for_failure: any(
-        awaits_login(target["platform"]) for target in _resolve_delivery_targets(job, for_failure=for_failure))
-    return drain(send, hold=hold)
+    def hold(job, for_failure):
+        lanes = _normalize_deliver_value(_delivery_lane_value(job, for_failure=for_failure)).lower().split(",")
+        targets = _resolve_delivery_targets(job, for_failure=for_failure)
+        return "local" not in map(str.strip, lanes) and bool(targets) and all(map(awaits_login, targets))
+
+    return drain(send, hold=hold if awaits_login is not None else None)
 
 
 _DEFAULT_SCRIPT_TIMEOUT = 3600  # seconds (1 hour)

@@ -357,16 +357,18 @@ export interface HandoffRequestResult {
   platform: string
   home_name: string
 }
-/** Any method addressed at one live session. */
-export interface SessionParams {
+/** ``wait``: sent only after a reply said ``waiting``; the client goes on waiting for the login. */
+export interface HandoffStateParams {
   session_id: string
   profile?: string | null
+  wait?: boolean | null
 }
-/** ``state`` is pending | running | completed | failed, or '' when nothing was requested. */
+/** ``state`` is pending | running | completed | failed, or '' when nothing was requested. ``waiting``: pending until the platform's bot has logged in. */
 export interface HandoffStateResult {
   state: string
   platform: string
   error: string
+  waiting?: boolean | null
 }
 export interface HandoffFailParams {
   session_id: string
@@ -2815,6 +2817,11 @@ export interface ForeignTurn {
 export interface SessionForeignImportResult {
   session_id: string
   already_imported?: boolean
+}
+/** Any method addressed at one live session. */
+export interface SessionParams {
+  session_id: string
+  profile?: string | null
 }
 /** ``delegations``: recently failed async delegation tasks for the session (durable store), newest first. ``outcomes``: every finished task of the session's recent calls (whole calls only), so a fan-out card settles after a process reload; absent from older backends. */
 export interface SubagentListResult {
@@ -7543,7 +7550,7 @@ export interface RpcMethods {
   /** Queue a handoff to a messaging platform's home channel; the gateway watcher claims it. */
   'handoff.request': { params: HandoffRequestParams; result: HandoffRequestResult }
   /** Poll the handoff row for this session. */
-  'handoff.state': { params: SessionParams; result: HandoffStateResult }
+  'handoff.state': { params: HandoffStateParams; result: HandoffStateResult }
   /** Pack + overlay messages for one language and surface; the renderer merges them over its bundled catalog. */
   'i18n.catalog': { params: I18nCatalogParams; result: I18nCatalogResult }
   /** Every language some layer supplies (bundled ∪ user overlay ∪ plugin packs), en first. */

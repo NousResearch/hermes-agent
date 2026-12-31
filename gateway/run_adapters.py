@@ -35,7 +35,7 @@ from gateway.run_adapters_recovery import (
     _adapter_unavailable_message,
     discount_suspended_wait,
 )
-from gateway.run_first_login import after_first_login, awaits_first_login
+from gateway.run_first_login import after_first_login, holds_handoff
 from gateway.run_shutdown import _log_suppressed
 from gateway.session import SessionSource
 from hermes_cli.env_loader import resolve_home_dotenv
@@ -594,8 +594,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             pending = await store.aio.coordination.list_pending_handoffs()
             for handoff in pending:
                 session_id = handoff.session_id
-                if not session_id or session_id in inflight or awaits_first_login(
-                        self, profile_name, handoff.platform):
+                if not session_id or session_id in inflight or holds_handoff(self, profile_name, handoff):
                     continue
                 if not await store.aio.coordination.claim_handoff(session_id=session_id):
                     # Another tick or another gateway already claimed it.

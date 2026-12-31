@@ -3050,6 +3050,7 @@ cli:
       already_in_flight: "Sessie is reeds besig om oorgedra te word. Wag tot dit tot rus kom en probeer dan weer."
       queued: "Oordrag van '{title}' → {platform} in tou geplaas (tuiste: {home})."
       waiting: "Wag dat die gateway dit optel..."
+      waiting_login: "Wag dat {platform} aanmeld..."
       config_load_failed: "Kon nie gateway-konfigurasie laai nie: {error}"
       unknown_platform: "Onbekende platform '{platform}'."
       platform_not_enabled: "Platform '{platform}' is nie in die gateway opgestel/geaktiveer nie."

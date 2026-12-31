@@ -2,15 +2,15 @@
 
 The start does its after-login work once, for the bots connected by then. A bot still owed its first login gets
 the same work from its reconnect (:func:`after_first_login`), once; a later drop and reconnect does not repeat it.
-Work that is claimed only once (a /handoff, a queued cron result, a finished-process notice) waits for that login
-(:func:`awaits_first_login`), but not forever: after ``FIRST_LOGIN_WAIT_SECONDS`` it runs, and fails, as before."""
+Work that is claimed only once (a /handoff its client waits for, a queued cron result, a finished-process notice)
+waits for that login (:func:`awaits_first_login`), but not forever: after ``FIRST_LOGIN_WAIT_SECONDS`` it runs, and
+fails, as before."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
 import time
-from functools import partial
 from typing import Any, Optional
 
 logger = logging.getLogger("gateway.run")
@@ -28,17 +28,27 @@ def _adapter(runner: Any, profile: Optional[str], platform: str) -> Any:
     return next((adapter for key, adapter in list(adapters.items()) if key.value == platform), None)
 
 
-def awaits_first_login(runner: Any, profile: Optional[str], platform: str) -> bool:
-    """Whether a send for *profile* on *platform* would only miss a bot that has yet to log in: its own, or
-    the launch profile's (shared bot, Relay). Safe from the cron thread."""
+def awaits_first_login(runner: Any, profile: Optional[str], platform: str, *, shared: bool = True,
+                       relay: bool = True) -> bool:
+    """Whether a send for *profile* on *platform* would only miss a bot that has yet to log in: its own or, where
+    the profile has none, the launch profile's (*shared*) or the *relay* that fronts the platform. Safe from the
+    cron thread."""
     if not (owed := getattr(runner, "_first_login_owed", None)):
         return False
-    profile = None if profile == "default" else profile
+    profile, platform = None if profile == "default" else profile, platform.lower()
     if (adapter := _adapter(runner, profile, platform)) is not None and not adapter.send_path_degraded:
         return False
+    keys = [(profile, platform)]
+    own = (getattr(runner, "_profile_bot_platforms", None) or {}).get(profile) or ()
+    if platform not in {key.value for key in list(own)}:
+        if shared:
+            keys.append((None, platform))
+        if relay and owed.get((None, "relay")):
+            from gateway.relay import relay_fronted_platforms
+            if platform in relay_fronted_platforms():
+                keys.append((None, "relay"))
     oldest = time.monotonic() - FIRST_LOGIN_WAIT_SECONDS
-    return any(owed.get(key) and owed[key] > oldest for key in (
-        (profile, platform), (None, platform), (None, "relay")))
+    return any(owed.get(key) and owed[key] > oldest for key in keys)
 
 
 async def first_login_or_timeout(runner: Any, profile: Optional[str], platform: str) -> None:
@@ -48,7 +58,36 @@ async def first_login_or_timeout(runner: Any, profile: Optional[str], platform: 
 
 def cron_login_hold(runner: Any, profile: Optional[str]) -> dict:
     """``drain_delivery_queue`` arguments: a start with every bot logged in drains as it always did."""
-    return {"awaits_login": partial(awaits_first_login, runner, profile)} if hasattr(runner, "_first_login_owed") else {}
+    if not hasattr(runner, "_first_login_owed"):
+        return {}
+    from cron.scheduler_preflight import shared_route_serves
+    return {"awaits_login": lambda target: awaits_first_login(
+        runner, profile, target["platform"], shared=profile is not None and shared_route_serves(target))}
+
+
+def handoff_requested(runner: Any, session_id: str) -> None:
+    """A client asks for a /handoff here: time for the watcher and that client to find out about a late bot."""
+    runner.__dict__.setdefault("_handoff_holds", {})[session_id] = [time.monotonic() + 10, False]
+
+
+def handoff_waits(runner: Any, session_id: str, client_waits: bool) -> bool:
+    """A client's poll: whether the handoff waits for a login. *client_waits*: it knows, and keeps waiting."""
+    hold = getattr(runner, "_handoff_holds", {}).get(session_id)
+    if hold and hold[1] and client_waits:
+        hold[0] = time.monotonic() + 30
+    return bool(hold and hold[1])
+
+
+def holds_handoff(runner: Any, profile: Optional[str], handoff: Any) -> bool:
+    """The watcher's side: held while the bot is late and a client that knows is still there. A handoff nobody
+    waits for (an older client, Ctrl+C) is claimed as ever: it must not move the session minutes later."""
+    if not (hold := getattr(runner, "_handoff_holds", {}).get(handoff.session_id)):
+        return False
+    hold[1] = hold[0] > time.monotonic() and awaits_first_login(
+        runner, profile, handoff.platform, shared=False, relay=profile is None)
+    if not hold[1]:
+        del runner._handoff_holds[handoff.session_id]
+    return hold[1]
 
 
 async def send_start_warnings(runner: Any, only: Any = None) -> None:

@@ -3050,6 +3050,7 @@ cli:
       already_in_flight: "La sessione è già in fase di trasferimento. Attendi che si stabilizzi, poi riprova."
       queued: "Trasferimento di '{title}' → {platform} in coda (canale principale: {home})."
       waiting: "In attesa che il gateway lo prenda in carico..."
+      waiting_login: "In attesa dell'accesso di {platform}..."
       config_load_failed: "Impossibile caricare la configurazione del gateway: {error}"
       unknown_platform: "Piattaforma sconosciuta '{platform}'."
       platform_not_enabled: "La piattaforma '{platform}' non è configurata/attiva nel gateway."

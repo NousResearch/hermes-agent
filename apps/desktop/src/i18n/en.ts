@@ -5538,6 +5538,7 @@ export const en: Translations = {
       failed: error => `Handoff failed: ${error}`,
       timedOut:
         "Hermes couldn't reach your messaging connection. Start it from Settings → Messaging, then try the handoff again.",
+      waitingForLogin: platform => `Waiting for ${platform} to log in. The handoff starts right after.`,
       startMessaging: 'Start messaging'
     }
   },

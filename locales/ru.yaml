@@ -3050,6 +3050,7 @@ cli:
       already_in_flight: "Сеанс уже передаётся. Дождитесь завершения, затем повторите."
       queued: "Передача «{title}» → {platform} поставлена в очередь (домашний канал: {home})."
       waiting: "Ожидаем, когда шлюз подхватит сеанс..."
+      waiting_login: "Ожидаем входа {platform}..."
       config_load_failed: "Не удалось загрузить конфигурацию шлюза: {error}"
       unknown_platform: "Неизвестная платформа «{platform}»."
       platform_not_enabled: "Платформа «{platform}» не настроена/не включена в шлюзе."

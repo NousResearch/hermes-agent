@@ -6264,6 +6264,7 @@ export const esOverrides = {
       failed: error => `La transferencia falló: ${error}`,
       timedOut:
         'Hermes no pudo llegar a tu conexión de mensajería. Iníciala desde Configuración → Mensajería y vuelve a intentar el traspaso.',
+      waitingForLogin: platform => `Esperando a que ${platform} inicie sesión. La transferencia empieza justo después.`,
       startMessaging: 'Iniciar mensajería'
     }
   },

@@ -3050,6 +3050,7 @@ cli:
       already_in_flight: "A sessão já está em transferência. Aguarde a conclusão e tente novamente."
       queued: "Transferência de '{title}' → {platform} colocada na fila (canal inicial: {home})."
       waiting: "Aguardando o gateway assumir..."
+      waiting_login: "Aguardando o login de {platform}..."
       config_load_failed: "Não foi possível carregar a configuração do gateway: {error}"
       unknown_platform: "Plataforma desconhecida '{platform}'."
       platform_not_enabled: "A plataforma '{platform}' não está configurada/ativada no gateway."

@@ -6288,6 +6288,7 @@ export const frOverrides = {
       systemNote: platform => `↻ Transféré vers ${platform} — reprenez ici à tout moment.`,
       failed: error => `Échec du transfert : ${error}`,
       timedOut: "Délai d'expiration en attendant la Gateway. `hermes gateway` est-il en cours d'exécution ?",
+      waitingForLogin: platform => `En attente de la connexion de ${platform}. Le transfert démarre juste après.`,
       startMessaging: 'Démarrer la messagerie'
     }
   },

@@ -232,36 +232,56 @@ def rename_offer(old: str, new: str) -> None:
     edit_user_config(f"plugins.{OFFERS}", move)
 
 
-def restore_turned_off(manifests: Mapping[str, "PluginManifest"], is_off: Callable[["PluginManifest"], bool]) -> None:
-    """Withdraw the offers of installed plugins that config no longer lets load."""
-    from hermes_cli.config import load_config_readonly
+def _read_config() -> dict[str, Any] | None:
+    """The bound profile's config, or None, with a warning, when it cannot be read. A reader that falls back to
+    defaults would make an enabled plugin look disabled and the user's own endpoint look missing."""
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    from hermes_cli.config_store import ConfigStore, OnReadError
 
-    for key in list(_offers(load_config_readonly() or {})):
+    try:
+        return ConfigStore.active().read(on_error=OnReadError.RAISE, readonly=True)
+    except (Exception, ConfigBackendUnavailable):  # the latter is a SystemExit
+        logger.warning("Could not read the config; the main model and the saved offers stay as they are", exc_info=True)
+        return None
+
+
+def restore_turned_off(manifests: Mapping[str, "PluginManifest"],
+                       is_off: Callable[["PluginManifest", dict[str, Any]], bool]) -> None:
+    """Withdraw the offers of installed plugins that config no longer lets load. An unreadable config says nothing."""
+    config = _read_config()
+    for key in list(_offers(config or {})):
         manifest = manifests.get(key)
-        if manifest is not None and is_off(manifest):
+        if manifest is not None and is_off(manifest, config or {}):
             _withdraw(key, frozenset())
 
 
 def _withdraw(key: str, names: frozenset[str]) -> None:
-    from hermes_cli.config import load_config_readonly
+    from hermes_cli.config_backend import ConfigBackendUnavailable
 
+    config = _read_config()
+    if config is None:
+        return
     try:
-        record = _offers(load_config_readonly() or {}).get(key)
+        record = _offers(config).get(key)
         if not names and record is None:
             return
         names |= _names(record) | {_provider(record)} - {""}
-        gone = frozenset(name for name in names if not _served(name))
+        gone = frozenset(name for name in names if not _served(name, config))
         edit_user_config("model", lambda config: _undo(config, key, gone))
-    except Exception:  # the plugin is already off; a failed restore must not report that it is not
+    except (Exception, ConfigBackendUnavailable):  # the plugin is already off; a failed restore must not report that it is not
         logger.warning("Could not restore the main model plugin %s replaced; pick one with `hermes model`",
                        key, exc_info=True)
 
 
-def _served(name: str) -> bool:
-    """Whether *name* still resolves without the plugin: a bundled provider, another plugin's, or the user's."""
+def _served(name: str, config: dict[str, Any]) -> bool:
+    """Whether *name* still resolves without the plugin: a bundled provider, another plugin's, or the user's in
+    *config*. The provider lookup reads the config itself and answers a failed read like a missing endpoint."""
     import providers
     from hermes_cli.auth_plugin_providers import registry_lookup
+    from hermes_cli.runtime_provider_custom import _get_named_custom_provider
 
+    if _get_named_custom_provider(name, config=config, resolve_credentials=False):
+        return True
     providers.refresh_bound_home()
     return providers.get_provider_profile(name) is not None or registry_lookup(name) is not None
 

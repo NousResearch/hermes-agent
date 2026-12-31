@@ -10,8 +10,10 @@ import pytest
 import hermes_yaml as yaml
 from agent.subagent_lifecycle import bind_subagent_parent
 from hermes_cli import plugins, plugins_cmd
+from hermes_cli.config_backend import ConfigBackendUnavailable
+from hermes_cli.config_store import ConfigStore
 from hermes_cli.plugin_command_dispatch import invoke_plugin_command
-from hermes_cli.plugin_sdk.model_offer import rename_offer
+from hermes_cli.plugin_sdk.model_offer import _withdraw, rename_offer
 from hermes_cli.plugins_cmd_toggle import _persist_plugin_selection
 from tests._fixtures.provider_registry_isolation import isolated_provider_registry
 from tests.hermes_cli import test_dashboard_plugin_services as dashboard_services
@@ -362,3 +364,44 @@ def test_dashboard_setup_may_offer_from_a_thread_after_the_reply(served, tmp_pat
     config = _config(home)
     assert config["model"]["provider"] == "kit-route"
     assert config["plugins"]["model_offers"]["panel"]["replaced"]["default"] == "mine"
+
+
+def _down(*_args, **_kwargs):
+    raise ConfigBackendUnavailable("backend down")
+
+
+def _unread(*_args, **_kwargs):
+    raise OSError("config.yaml is busy")
+
+
+@in_process
+@pytest.mark.parametrize("read, error", [
+    ("hermes_cli.config.load_config", _unread), ("hermes_cli.config.load_config_readonly", _down),
+    ("hermes_cli.config_store.ConfigStore.read", _unread), ("hermes_cli.config_store.ConfigStore.read", _down)])
+def test_an_unreadable_config_never_counts_as_a_disabled_plugin(kit, monkeypatch, caplog, read, error) -> None:
+    kit.offer()
+    before = _config(kit.home)
+    with monkeypatch.context() as patch:
+        patch.setattr(read, error)
+        kit.manager._restore_offered_models()
+        if read.endswith("ConfigStore.read"):
+            assert "Could not read" in caplog.text
+    assert _config(kit.home) == before
+    _hand_edit(kit)  # the record is still there for a real disable
+    assert _config(kit.home)["model"] == MINE
+
+
+@in_process
+def test_a_failed_read_never_takes_the_users_endpoint_for_the_plugins(kit, monkeypatch, caplog) -> None:
+    own = {"provider": "kit-route", "default": "x"}
+    _edit(kit.home, model=dict(own), providers={"kit-route": {"base_url": "http://10.0.0.5/v1", "models": ["x"]}})
+    before = _config(kit.home)
+    for error in (_unread, _down):
+        with monkeypatch.context() as patch:
+            patch.setattr(ConfigStore, "read", error)
+            _withdraw("kit", frozenset({"kit-route"}))
+        assert _config(kit.home) == before and "Could not read" in caplog.text
+        caplog.clear()
+    monkeypatch.setattr("hermes_cli.runtime_provider.load_config", _unread)  # the lookup by name swallows this one
+    plugins_cmd.cmd_disable("kit")
+    assert _config(kit.home)["model"] == own

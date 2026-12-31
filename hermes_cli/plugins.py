@@ -574,10 +574,15 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         from hermes_cli.plugin_sdk.model_offer import restore_turned_off
 
         installed = self._installed_manifests or {}
-        disabled, enabled, keys = _get_disabled_plugins(), _get_enabled_plugins(), frozenset(installed)
+        keys = frozenset(installed)
+
+        def is_off(manifest: PluginManifest, config: dict[str, Any]) -> bool:
+            # The lists of the one read that succeeded: read on their own, a failure looks like "nothing enabled".
+            return gate_manifest(manifest, _get_disabled_plugins(config), _get_enabled_plugins(config),
+                                 keys).action == "placeholder"
+
         try:
-            restore_turned_off(
-                installed, lambda manifest: gate_manifest(manifest, disabled, enabled, keys).action == "placeholder")
+            restore_turned_off(installed, is_off)
         except Exception:
             logger.warning("Could not check for models of disabled plugins", exc_info=True)
 

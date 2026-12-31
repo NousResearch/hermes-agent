@@ -152,3 +152,37 @@ def test_repaired_name_reaches_the_native_replay(name, repaired):
     assert verdict.action == "ok" and tc.function.name == repaired
     assert [b["name"] for b in _convert_assistant_message(stored)["content"] if b["type"] == "tool_use"] == [repaired]
     assert [b["toolUse"]["name"] for b in _assistant_blocks(stored, "") if "toolUse" in b] == [repaired]
+
+
+def test_repaired_name_reaches_sanitized_anthropic_sidecar_without_hitting_sibling():
+    """Sanitized Anthropic IDs collide for 'call.1' and 'call:1'; only the renamed call updates."""
+    from agent.anthropic_message_convert import _convert_assistant_message
+    from agent.transports.anthropic import AnthropicTransport
+    from agent.turn_tool_validation import validate_tool_calls
+    from run_agent import AIAgent
+
+    def _block(**fields):
+        return SimpleNamespace(model_dump=lambda **_: dict(fields), **fields)
+
+    agent = AIAgent.__new__(AIAgent)
+    agent.provider, agent.model, agent.session_id, agent.tools = "anthropic", "m", "s1", []
+    agent.valid_tool_names = set(VALID)
+    agent.log_prefix, agent._base_url, agent.api_mode = "", "https://api.example.invalid", "anthropic_messages"
+    agent._invalid_tool_retries = agent._invalid_json_retries = 0
+    agent._vprint = lambda *a, **k: None
+    response = SimpleNamespace(stop_reason="tool_use", content=[
+        _block(type="thinking", thinking="read both", signature="sig"),
+        _block(type="tool_use", id="call.1", name="READ_FILE", input={"path": "a.txt"}),
+        _block(type="tool_use", id="call:1", name="read_file", input={"path": "b.txt"}),
+    ])
+    message = AnthropicTransport().normalize_response(response)
+    verdict = validate_tool_calls(agent, message, "tool_calls", messages=[], conversation_history=[],
+                                  api_call_count=1, effective_task_id="t1")
+    stored = {"role": "assistant", "content": "", **message.provider_data, "tool_calls": [
+        {"id": tc.id, "type": "function", "function": {"name": tc.function.name, "arguments": tc.function.arguments}}
+        for tc in message.tool_calls]}
+    uses = [b for b in _convert_assistant_message(stored)["content"] if b["type"] == "tool_use"]
+    assert verdict.action == "ok"
+    assert [(b["id"], b["name"], b["input"]) for b in message.provider_data["anthropic_content_blocks"][1:]] == [
+        ("call_1", "read_file", {"path": "a.txt"}), ("call_1", "read_file", {"path": "b.txt"})]
+    assert [(b["id"], b["name"]) for b in uses] == [("call_1", "read_file"), ("call_1", "read_file")]

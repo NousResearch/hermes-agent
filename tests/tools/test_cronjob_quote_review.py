@@ -216,7 +216,7 @@ def test_the_words_the_routines_page_adds_are_never_the_persons_consent():
     where the same words typed in a chat do not. The app side is held to this file by routine-ask-copy.test.ts."""
     from approval.smart import _could_approve, _quoted_request
     fixture = Path(__file__).resolve().parents[1] / "fixtures" / "routine_ask_wordings.json"
-    wordings = json.loads(fixture.read_text(encoding="utf-8"))
+    wordings = json.loads(fixture.read_text(encoding="utf-8-sig"))
     added = [*wordings["request"].values(), *(f"{starter}{{0}}" for starter in wordings["starter"].values())]
     assert len(added) == 18
     for wording in added:

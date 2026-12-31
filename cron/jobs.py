@@ -713,6 +713,9 @@ _DAYSPEC_TO_CRON_DOW = {
 def _parse_clock_time(text: str) -> Optional[tuple]:
     """Parse ``9am``/``9:30am``/``14:00``/``7`` (bare 24h hour)/``noon``/``midnight`` into a
     24-hour ``(hour, minute)`` tuple, or None when unrecognized."""
+    # Commas in day lists become spaces. Never turn "1, 8" into 18:00.
+    if re.search(r"\d\s+\d", text):
+        return None
     t = text.strip().lower().replace(" ", "")
     if not t:
         return None

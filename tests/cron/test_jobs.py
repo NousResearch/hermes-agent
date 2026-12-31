@@ -159,6 +159,13 @@ class TestParseSchedule:
         assert parse_schedule("monday and friday at 5pm")["expr"] == "0 17 * * 1,5"
         assert parse_schedule("every tue, thu 8am")["expr"] == "0 8 * * 2,4"
 
+    def test_separated_clock_digits_do_not_form_a_different_time(self):
+        pytest.importorskip("croniter")
+        for phrase in ("every day at 1, 8", "daily at 1 2 pm", "monday at 9:3 0"):
+            with pytest.raises(ValueError):
+                parse_schedule(phrase)
+        assert parse_schedule("Monday, Wednesday at 9:30 PM")["expr"] == "30 21 * * 1,3"
+
     def test_natural_form_negatives_still_reject(self):
         pytest.importorskip("croniter")
         with pytest.raises(ValueError):

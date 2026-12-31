@@ -403,12 +403,16 @@ async def test_side_question_says_that_the_balance_is_used_up(error):
     (_status_error(429, "You have reached your API usage limits. You will regain access on 2033-09-01.",
                    details={"error_code": "enforced_spend_limit_reached"}), "rate-limiting"),
     (_status_error(429, f"Rate limit reached for requests per min (RPM). {OPENAI_QUOTA}"), "rate-limiting"),
+    (_status_error(402, "Usage limit reached, resets 3pm (Asia/Tokyo)"), "rate-limiting"),
+    (_status_error(402, "Usage limit reached, resets 23:52"), "rate-limiting"),
+    (_status_error(429, "Refused, resets Nov 20, 3pm", code="organization_spend_limit_exceeded"), "rate-limiting"),
 ], ids=["retry-named", "window-named", "window-field", "window-field-429", "429-retry", "credit-on-hold", "402-tokens", "deactivated",
         "deactivated-workspace", "plan-without-model", "free-tier", "free-tier-prose", "extra-usage", "permission-quota-code", "permission-denied",
         "reset-at", "resets-at", "minute-window", "spending-limit-window", "monthly-budget-window",
         "spend-code-window", "spend-cap-window", "permission-budget-window", "later",
         "google-exhausted", "google-delay", "retry-after-field", "http-date", "reset-at-first", "few-minutes", "429-few-minutes", "tomorrow", "bare-try-again",
-        "named-window", "short-window", "wait-until", "daily-limit", "402-per-min", "google-text", "requests-left", "anthropic-date", "anthropic-cap-date", "per-min"])
+        "named-window", "short-window", "wait-until", "daily-limit", "402-per-min", "google-text", "requests-left", "anthropic-date", "anthropic-cap-date", "per-min",
+        "clock", "clock-24h", "calendar-date"])
 def test_an_error_that_is_not_about_a_spent_balance_keeps_its_reply(error, reply):
     text = _sanitize_gateway_final_response(Platform.TELEGRAM, str(error))
     assert reply in text and "balance" not in text, text
@@ -436,9 +440,19 @@ def test_an_error_that_is_not_about_a_spent_balance_keeps_its_reply(error, reply
     _status_error(429, "Payment required. Please update your payment method and try again."),
     _status_error(429, "Hard billing limit reached for this key. Increase your limit and retry."),
     _status_error(429, "Billing hard limit reached. Increase it and try again."),
+    _status_error(429, "Your project has exceeded its monthly spending cap. Please retry in 33.6s.", status="RESOURCE_EXHAUSTED"),
+    _status_error(429, "Insufficient balance. Details are available in your billing dashboard."),
+    _status_error(429, "Insufficient credits for this context-window"),
+    _status_error(429, "Insufficient credits for this billing window"),
+    _status_error(429, "Insufficient balance. The limit resets after payment."),
+    _status_error(402, "Usage limit reached. Do not retry."),
+    _status_error(402, "Usage limit reached. You will regain access once you add a card."),
+    _status_error(402, "Usage limit reached. Purchase a subscription and retry."),
 ], ids=["credits", "no-requests-left", "budget-limit", "429", "billing-code", "empty-reset-field", "429-no-requests-left",
         "context-window", "awaiting-payment", "429-try-again", "zero-reset", "past-reset", "code-and-short-wait",
-        "anthropic-cap", "google-cap", "google-cap-retry", "exhausted-funds", "payment", "hard-billing-limit", "billing-hard-limit"])
+        "anthropic-cap", "google-cap", "google-cap-retry", "exhausted-funds", "payment", "hard-billing-limit", "billing-hard-limit",
+        "google-cap-delay", "dashboard", "context-window-hyphen", "billing-window", "after-payment", "do-not-retry",
+        "regain-once-paid", "purchase"])
 def test_advice_to_retry_after_paying_is_not_a_reset(error):
     assert "balance or quota is used up" in _sanitize_gateway_final_response(Platform.TELEGRAM, str(error))
 

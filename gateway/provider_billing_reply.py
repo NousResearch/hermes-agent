@@ -18,6 +18,9 @@ _CODE_OR_TYPE_FIELD_RE = re.compile(r"""['"](?:code|type)['"]\s*:\s*['"][^'"]*['
 # Structured reset fields as the SDKs print them; ``retryDelay`` is Google's ("34s").
 _RESET_AT_FIELD_RE = re.compile(r"""\bresets?_at['"]?\s*[:=]\s*['"]?([\d.]+\b(?![-:])|[^'"}]+)""")
 _RETRY_FIELD_RE = re.compile(r"""\b(?:retry_after|retrydelay)['"]?\s*[:=]\s*['"]?([\d.]+)""")
+# A clock time or a calendar date ("resets 3pm", "resets 23:52", "resets nov 20"), which the delay grammars leave out.
+_RESET_CLOCK_RE = re.compile(
+    r"\bresets? (?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? \d{1,2}\b|\d{1,2}(?::\d\d| ?[ap]m)\b)")
 # Refusals that topping up does not lift, whatever the status or code next to them says.
 _NOT_A_SPENT_BALANCE = (
     *_FREE_TIER_REFUSAL_PATTERNS, "not supported on the free tier", "deactivated", "plan does not include", "out of extra usage")
@@ -30,11 +33,11 @@ _LIMITS = (
 # Whole phrases, since "context window" or "0 requests remaining" do not say that a wait helps.
 _WAIT_HELPS_RE = re.compile(
     r"\b(?:try again|retry) (?:later|shortly|soon|tomorrow|in (?:an?|few|some|several)\b)|\bplease wait\b|\bwait (?:\d|an? |until )"
-    r"|\b(?:resets?|rests?) (?:at|in|after|until)\b|(?<!not )\bavailable (?:again|in)\b|\bper (?:min|minute|second)\b"
-    r"|\b[1-9]\d* requests remaining|(?<!context )\bwindow\b|\bperiodic (?:usage|quota|limit)")
+    r"|\b(?:resets?|rests?) (?:at|in|after|until)\b(?! payment)|(?<!not )\bavailable (?:again|in)\b(?! your)|\bper (?:min|minute|second)\b"
+    r"|\b[1-9]\d* requests remaining|(?<!context[ -])(?<!billing )\bwindow\b|\bperiodic (?:usage|quota|limit)")
 # A bare "try again" helps only where the text does not ask for money: it may mean "after you paid".
-_BARE_RETRY_RE = re.compile(r"\b(?:try again|retry)\b")
-_ASKS_FOR_MONEY = ("credit", "balance", "funds", "budget", "spending", "top up", "upgrade", "payment", "billing limit", "hard limit")
+_BARE_RETRY_RE = re.compile(r"(?<!not )\b(?:try again|retry)\b")
+_ASKS_FOR_MONEY = ("credit", "balance", "funds", "budget", "spending", "top up", "upgrade", "payment", "purchase", "billing limit", "hard limit")
 
 
 def _permission_refusal(msg: str) -> bool:
@@ -54,13 +57,16 @@ def _about_billing(msg: str) -> bool:
 
 def _names_reset(msg: str) -> bool:
     # Upper case again: an ISO instant's "z" is only read as "Z".
-    return bool(reset_delay_from_message(msg) or names_spent_minute_window(msg) or "will regain access on" in msg
-                or any(body_reset({"reset_at": at.upper()}) for at in _RESET_AT_FIELD_RE.findall(msg)))
+    return bool(reset_delay_from_message(msg) or names_spent_minute_window(msg) or "will regain access on " in msg
+                or _RESET_CLOCK_RE.search(msg) or any(body_reset({"reset_at": at.upper()}) for at in _RESET_AT_FIELD_RE.findall(msg)))
 
 
 def _limit_reopens(msg: str) -> bool:
     """Whether the error is a limit that a wait clears: it names its reset, or it is a limit without a billing
     code and says to wait."""
+    # Google puts a wait of seconds beside every limit, so one next to its monthly cap is not the cap's reset.
+    if _SPENDING_CAP in msg:
+        return False
     if _names_reset(msg):
         return True
     if any(c in msg for c in _SPENT_CODES):

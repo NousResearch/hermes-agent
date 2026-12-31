@@ -165,7 +165,7 @@ class A2ARequestHandler(BaseHTTPRequestHandler):
     server_version = "Hermes-A2A"
     sys_version = ""
 
-    def version_string(self) -> str:  # pragma: no cover - trivial
+    def version_string(self) -> str:
         return self.server_version
 
     @property

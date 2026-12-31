@@ -125,6 +125,16 @@ class GatewayGoalsWakeupMixin:
         if wake is None or not wake[0]:
             return False  # nothing is due: the wait may be spent by whoever asks next
         prompt, state = wake
+        if state.max_turns > 0 and state.turns_used >= state.max_turns:
+            # The wait lifted with every turn spent: queueing a continuation would only burn a turn the
+            # goal has not got, so pause for the budget exactly as a judged turn would.
+            decision = await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                self._pause_exhausted_goal_wait, sid)
+            if decision is None:
+                return False  # replaced, resumed or not due since the scan: nothing to retry
+            logger.info("goal wakeup — %s paused on its turn budget after the wait lifted", sid)
+            await self._send_goal_status_notice(source, decision["message"])  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return False
         adapter = self._delivery_adapter_for(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if adapter is None and source.platform == Platform.LOCAL and session_key:
             # A restarted gateway registers the local adapter lazily: restoring the orphaned chat's
@@ -161,6 +171,26 @@ class GatewayGoalsWakeupMixin:
             session_key in getattr(self, "_running_agents", {})
             or session_key in getattr(adapter, "_active_sessions", {})
             or self._is_session_running(session_key)))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+
+    def _pause_exhausted_goal_wait(self, sid: str) -> dict | None:
+        """Persist the budget pause of a parked goal whose wait lifted with no turn left: a continuation
+        would only burn a turn the goal has not got. READ-then-write under the manager's compare-and-set,
+        so a goal another writer replaced since the scan is left untouched (None)."""
+        from hermes_cli.goals.manager import BUDGET_PAUSE_PREFIX
+
+        mgr = GoalManager(session_id=sid, default_max_turns=self._goal_max_turns_from_config())  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        state = mgr.state
+        if (state is None or state.status != "active" or not is_parked(state)
+                or not (0 < state.max_turns <= state.turns_used)
+                or barrier_still(sid, state, resuming=True) is not False):
+            return None  # resumed, replaced or still waiting: nothing of ours to pause
+        with mgr.unless_replaced():
+            mgr.pause(f"{BUDGET_PAUSE_PREFIX} ({state.turns_used}/{state.max_turns})")
+        if mgr.superseded:
+            return None
+        return {"message": f"⏸ Goal paused — {state.turns_used}/{state.max_turns} turns used. "
+                           f"Use /goal continue for {state.max_turns} more turns (or /goal continue <N>), "
+                           "or /goal clear to stop."}
 
     def _settle_goal_wait(self, sid: str, waited: tuple) -> None:
         """Clear the barrier the dispatched wake was read from. A barrier another writer set since is kept,

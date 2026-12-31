@@ -290,9 +290,10 @@ class _WaitAdapter:
         self._message_handler = object()  # an adapter that can start a turn for an idle chat
         self.handled = []
         self.events = []
+        self.sent = []
 
     async def send(self, *_args, **_kwargs):
-        return None
+        self.sent.append(_args[1] if len(_args) > 1 else "")
 
     async def handle_message(self, event):
         event._gateway_accepted = True  # the receipt ``admit_internal_event`` requires
@@ -802,3 +803,143 @@ class TestIdleParkedGoalWake:
 
         assert calls == []
         assert _goal_state().waiting_until  # saved for a manual resume, never woken by this process
+
+    def test_a_judged_wait_at_the_budget_pauses_instead_of_parking(self, hermes_home):
+        """The turn that just ran was the last one, and the judge asked for a wait: parking would leave
+        no turn to continue with, so the budget pause wins over setting the barrier."""
+        sid = f"sid-budget-wait-{uuid.uuid4().hex}"
+        mgr = goals.GoalManager(sid)
+        mgr.set("ship the benchmark", max_turns=1)
+        with patch("hermes_cli.goals.manager.judge_goal",
+                   return_value=("wait", "waiting on CI", False, {"seconds": 600}, False)):
+            decision = mgr.evaluate_after_turn("worked a bit")
+
+        assert decision["status"] == "paused" and decision["should_continue"] is False
+        assert (mgr.state.paused_reason or "").startswith("turn budget exhausted")
+        assert mgr.state.waiting_until == 0.0  # never parked on a barrier the goal could not retry
+
+    def _park_exhausted(self, *, budget: int, used: int) -> None:
+        mgr = goals.GoalManager(_WAIT_SID)
+        mgr.set("ship the benchmark", max_turns=budget)
+        mgr.wait_for_seconds(3600, reason="waiting on CI")
+        mgr.state.waiting_until = time.time() - 1
+        mgr.state.turns_used = used
+        goals.save_goal(_WAIT_SID, mgr.state)
+
+    @pytest.mark.asyncio
+    async def test_an_exhausted_parked_goal_pauses_on_the_idle_wake(self, wait_env, monkeypatch):
+        """A parked goal persisted before the budget check existed: its wait lifted, but it has no turn
+        left, so the wake pauses it (and says so) instead of queueing a continuation it cannot judge."""
+        runner, adapter = _wait_runner()
+        self._park_exhausted(budget=2, used=2)
+        calls = _admissions(monkeypatch)
+
+        await GatewayRunner._parked_goal_wakeup(runner, None, set())
+
+        state = _goal_state()
+        assert calls == [] and adapter.handled == []  # no continuation queued
+        assert state.status == "paused" and (state.paused_reason or "").startswith("turn budget exhausted")
+        assert state.waiting_until == 0.0  # the spent barrier is cleared with the pause
+        assert adapter.sent and "turns used" in adapter.sent[-1]
+
+    @pytest.mark.asyncio
+    async def test_a_parked_goal_with_budget_left_still_wakes(self, wait_env, monkeypatch):
+        runner, _adapter = _wait_runner()
+        self._park_exhausted(budget=3, used=2)
+        calls = _admissions(monkeypatch)
+
+        await GatewayRunner._parked_goal_wakeup(runner, None, set())
+
+        assert [producer for producer, *_ in calls] == ["goal-continuation"], calls
+        assert _goal_state().waiting_until == 0.0
+
+    def test_a_replaced_goal_is_not_paused_by_the_wake(self, wait_env, monkeypatch):
+        import gateway.run_goals_wakeup as wakeup
+
+        self._park_exhausted(budget=1, used=1)
+
+        def replaced_then_lifted(*_args, **_kwargs):
+            goals.GoalManager(_WAIT_SID).set("a different objective")  # replaced mid-check
+            return False
+
+        monkeypatch.setattr(wakeup, "barrier_still", replaced_then_lifted)
+        runner, _adapter = _wait_runner()
+
+        assert runner._pause_exhausted_goal_wait(_WAIT_SID) is None  # the stale write is refused
+
+        fresh = goals.GoalManager(_WAIT_SID).state
+        assert (fresh.goal, fresh.status) == ("a different objective", "active")
+        assert not fresh.paused_reason and not fresh.waiting_until
+
+    @pytest.mark.asyncio
+    async def test_a_worker_process_in_the_checkpoint_keeps_the_goal_parked(self, wait_env, monkeypatch):
+        """A managed worker's poller lives in ITS registry, not this interpreter's: only the profile's
+        processes.json checkpoint can still see it. The goal waits while the host PID is alive and wakes
+        once it is not."""
+        import json
+        import sys
+
+        from hermes_constants import get_hermes_home
+
+        worker = await asyncio.create_subprocess_exec(sys.executable, "-c", "import time; time.sleep(60)")
+        try:
+            (get_hermes_home() / "processes.json").write_text(json.dumps([{
+                "session_id": "proc-worker-poller", "pid": worker.pid, "pid_scope": "host",
+                "command": "poll the tracker"}]), encoding="utf-8")
+            runner, adapter = _wait_runner()
+            mgr = goals.GoalManager(_WAIT_SID)
+            mgr.set("ship the benchmark")
+            mgr.wait_on_session("proc-worker-poller", reason="waiting on the worker's poller")
+            calls = _admissions(monkeypatch)
+
+            await GatewayRunner._parked_goal_wakeup(runner, None, set())
+
+            assert calls == [] and adapter.handled == []
+            assert _goal_state().waiting_on_session == "proc-worker-poller"  # still live, still parked
+
+            worker.kill()
+            await worker.wait()
+            await GatewayRunner._parked_goal_wakeup(runner, None, set())
+
+            assert [producer for producer, *_ in calls] == ["goal-continuation"], calls
+            assert _goal_state().waiting_until == 0.0  # settled only after the wake ran
+        finally:
+            if worker.returncode is None:
+                worker.kill()
+                await worker.wait()
+
+    @pytest.mark.asyncio
+    async def test_a_durable_delegation_keeps_the_goal_parked(self, wait_env, monkeypatch):
+        """A restarted profile has no in-process delegation records; the ledger row still owes the
+        result, so the delegation wait holds until that row completes."""
+        from tests.fixtures.storage_holder import raw_holder
+
+        runner, adapter = _wait_runner()
+        mgr = goals.GoalManager(_WAIT_SID)
+        mgr.set("ship the benchmark")
+        mgr.wait_for_seconds(3600, reason="waiting on a subagent", on_delegations=1)
+        db = goals._get_session_db()
+        now = time.time()
+
+        def insert(conn):
+            conn.execute("INSERT INTO async_delegations (delegation_id, origin_session, state, dispatched_at, "
+                         "updated_at, parent_session_id) VALUES (?, ?, 'running', ?, ?, ?)",
+                         ("deleg_durable_1", _WAIT_KEY, now, now, _WAIT_SID))
+
+        raw_holder(db)._execute_write(insert)
+        calls = _admissions(monkeypatch)
+
+        await GatewayRunner._parked_goal_wakeup(runner, None, set())
+
+        assert calls == [] and adapter.handled == []
+        assert _goal_state().waiting_until  # the ledger still owes the result
+
+        def complete(conn):
+            conn.execute("UPDATE async_delegations SET state='completed', completed_at=? WHERE delegation_id=?",
+                         (time.time(), "deleg_durable_1"))
+
+        raw_holder(db)._execute_write(complete)
+        await GatewayRunner._parked_goal_wakeup(runner, None, set())
+
+        assert [producer for producer, *_ in calls] == ["goal-continuation"], calls
+        assert _goal_state().waiting_until == 0.0

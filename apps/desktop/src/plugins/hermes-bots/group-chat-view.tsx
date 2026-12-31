@@ -256,6 +256,9 @@ export async function disbandGroupChat(group: string, members: RosterRow[]) {
   }
 }
 
+/** Old names of the renames running here: `renameGroupChat` moves their tab itself, once memberships moved. */
+const renamingHere = new Set<string>()
+
 /** Rename a group chat. The group's NAME is its identity everywhere — the
  *  room-map key, each local member's ui_meta membership list, and derived
  *  state — so a rename re-keys all of them. Member gateway sessions are kept
@@ -313,6 +316,8 @@ export async function renameGroupChat(oldName: string, newName: string, members:
     all[next] = room
   }
 
+  renamingHere.add(oldName)
+
   $groupChats.set(all)
 
   const needs: Record<string, boolean> = {
@@ -366,6 +371,8 @@ export async function renameGroupChat(oldName: string, newName: string, members:
     closeGroupChatMainTab(oldName)
     openGroupChat(next, 'name')
   }
+
+  renamingHere.delete(oldName)
 
   // Same convergence as disband: drop the pre-rename roster snapshot so the
   // old name can't linger anywhere the fence doesn't cover.
@@ -1802,6 +1809,23 @@ function LegacyGroupChatWorkspace({ group, members, onBack, paneId, visible = tr
   )
 }
 
+/** A room kept on this Desktop is keyed by its name. Renamed in another window or on another machine, its
+ *  record moves away from under the open tab, which then follows as after a rename here. */
+function useFollowRename(group: string, roomId: null | string | undefined, visible: boolean) {
+  const rooms: Record<string, GroupChatRoom> = useValue($groupChats)
+
+  useEffect(() => {
+    if (!roomId || rooms[group] || !visible || renamingHere.has(group)) {return}
+
+    const next = Object.keys(rooms).find(name => rooms[name].roomId === roomId && !rooms[name].tombstone)
+
+    if (next && !gatewayGroupEngine(rooms[next]).engine) {
+      closeGroupChatMainTab(group)
+      openGroupChat(next, 'name')
+    }
+  }, [group, roomId, rooms, visible])
+}
+
 /** Main-window wrapper: seats the member roster reactively (live roster +
  *  bot meta + the room's stored cross-connection descriptors) so the room
  *  keeps working as members change while the tab is open. Also subscribes to
@@ -1811,9 +1835,10 @@ function LegacyGroupChatWorkspace({ group, members, onBack, paneId, visible = tr
 interface GroupChatMainViewProps {
   group: string
   origin: CanonicalGroupOrigin
+  roomId?: null | string
 }
 
-function GroupChatMainView({ group, origin }: GroupChatMainViewProps) {
+function GroupChatMainView({ group, origin, roomId }: GroupChatMainViewProps) {
   const allMeta = useValue($botMeta)
   // Subscribe: membership changes ride bot meta AND the room record.
   useValue($groupChats)
@@ -1830,6 +1855,7 @@ function GroupChatMainView({ group, origin }: GroupChatMainViewProps) {
   )
 
   const visible = useValue($visible)
+  useFollowRename(group, roomId, visible)
 
   return (
     <GroupChatWorkspace group={group} inMainTab members={members} onBack={() => closeGroupChatMainTab(group)} origin={origin} paneId={paneId} visible={visible} />
@@ -1867,13 +1893,14 @@ export function openGroupChat(group: string, origin: CanonicalGroupOrigin): void
     try {
       const route = { connectionId: host.state.connectionId.get() ?? '', profile: host.state.gatewayProfile.get() }
       const title = canonicalGroupBindingFor($canonicalGroupBindings.get(), route, group, origin)?.roomName || group
+      const roomId = $groupChats.get()[group]?.roomId
 
       const close = host.openWorkspace(`${ID}:group:${slugifyProfileName(group)}`, {
         approvalScope: 'per-profile',
         conversation: true,
         title,
         minWidth: '24rem',
-        render: () => <GroupChatMainView group={group} origin={origin} />,
+        render: () => <GroupChatMainView group={group} origin={origin} roomId={roomId} />,
         onClose: () => {
           dropGroupMainTab(group)
 

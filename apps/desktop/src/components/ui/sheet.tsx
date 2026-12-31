@@ -19,6 +19,7 @@ import {
   startSheetExit,
   startSheetReveal
 } from '@/components/ui/sheet-motion'
+import { keepOpenForToast } from '@/components/ui/toast-outside'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 
@@ -461,7 +462,8 @@ function useSheetExitPayload<T extends object>(live: T | null): { payload: T | n
   return { payload: live ?? retained, release }
 }
 
-function SheetContent({ onExitComplete, side = 'right', ...props }: SheetContentProps) {
+function SheetContent({ onExitComplete, onInteractOutside, side = 'right', ...rest }: SheetContentProps) {
+  const props = { ...rest, onInteractOutside: keepOpenForToast(onInteractOutside) }
   const attrs = props as Record<string, unknown>
   const isSidebar = attrs['data-sidebar'] !== undefined || attrs['data-slot'] === 'sidebar'
 

@@ -582,7 +582,8 @@ def execute(frame, channel, controls_in=None):
     set_current_session_key(route)
     os.environ['HERMES_GATEWAY_SESSION'] = '1'
     from gateway.session_worker_construct import (
-        checkpoint_agent_kwargs, construct_kwargs, routing_agent_kwargs, worker_disabled_toolsets)
+        arm_adaptive_reasoning, checkpoint_agent_kwargs, construct_kwargs, routing_agent_kwargs,
+        worker_disabled_toolsets)
     config = policy.config()
     construct = {'ephemeral_system_prompt': policy.skills_prompt, **construct_kwargs(frame)}
     if controls is None:
@@ -625,6 +626,7 @@ def execute(frame, channel, controls_in=None):
                 # The engine restored its counts while the agent was built; the turn has rewritten nothing yet.
                 from agent.prompt_cache_lifecycle.miss import adopt_worker_baseline
                 adopt_worker_baseline(agent)
+            arm_adaptive_reasoning(agent, policy)  # agent.adaptive_reasoning, as the in-process turn arms it
             interval = activity_frame_interval(frame)
             if interval is not None:
                 from agent.memory_provider import spawn_context_thread

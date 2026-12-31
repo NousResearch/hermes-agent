@@ -6,6 +6,7 @@ import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Dict, Iterator, List, NamedTuple, Optional
+from agent.subagents.reasoning_pin import _delegation_reasoning_pin, _explicit_child_effort
 from utils import base_url_hostname, is_truthy_value, same_base_url_origin
 from hermes_cli.config import resolve_turn_limit
 from hermes_cli.config_read_errors import FailedConfigRead, _backups_dir_display
@@ -646,22 +647,15 @@ class ResolvedReasoning(NamedTuple):
 
 def _child_reasoning(parent_agent, delegation_cfg: dict, route_effort: Any) -> Any:
     """Child reasoning config: a :class:`ResolvedReasoning` route value as-is, else the route's raw effort >
-    ``delegation.reasoning_effort`` > the parent's level. Keep the raw value — a YAML ``false`` must disable
-    thinking, not coerce to "" and inherit."""
+    ``delegation.reasoning_effort`` > the parent's current effective level."""
     if isinstance(route_effort, ResolvedReasoning):
         return route_effort.config
-    child_reasoning = getattr(parent_agent, "reasoning_config", None)
-    delegation_effort = route_effort
-    if not (delegation_effort or delegation_effort is False):
-        delegation_effort = (delegation_cfg or {}).get("reasoning_effort")
-    if delegation_effort or delegation_effort is False:
-        from hermes_constants import parse_reasoning_effort
-        parsed = parse_reasoning_effort(delegation_effort)
-        if parsed is None:
-            logger.warning("Unknown delegation.reasoning_effort '%s', inheriting parent level", delegation_effort)
-        else:
-            child_reasoning = parsed
-    return child_reasoning
+    parsed = _delegation_reasoning_pin(delegation_cfg, route_effort)
+    if parsed is not None:
+        return parsed
+    if (raw := _explicit_child_effort(delegation_cfg, route_effort)) is not None:
+        logger.warning("Unknown delegation.reasoning_effort '%s', inheriting parent level", raw)
+    return getattr(parent_agent, "reasoning_config", None)
 
 
 def _complete_url_override(parent, model, provider, url, key, mode):
@@ -775,6 +769,9 @@ def _resolve_child_runtime(
         "capabilities": _inherit_parent_capabilities(parent_agent, override_provider, override_base_url),
         "api_mode": effective_api_mode, "acp_command": effective_acp_command, "acp_args": effective_acp_args,
         "reasoning_config": child_reasoning,
+        # The adaptive policy rides separately from route/fallback ownership: an unpinned child reclassifies its
+        # own goal even when auxiliary.review owns its provider route (_child_reasoning_pinned marks the pins).
+        "adaptive_reasoning": getattr(parent_agent, "adaptive_reasoning", None),
         # Resolve routing and recovery policy from the same configuration owner. A pinned provider, endpoint, or
         # model never borrows the parent's chain; an explicitly declared child chain still remains available.
         "fallback_model": _resolve_child_fallback_chain(

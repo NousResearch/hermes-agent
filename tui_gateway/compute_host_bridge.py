@@ -12,6 +12,7 @@ from typing import Any
 from tui_gateway import user_device_sidecar
 
 from .method_ctx import HandlerRegistry, bind_module
+from .session_registry import _deferred_build_agent_kwargs
 
 # Supplied by server.py when bind_module installs these functions.
 _adopt_continuation_key: Any
@@ -69,6 +70,7 @@ def _compute_host_turn_frame(
         attached_media = [] if image_paths is not None else list(session.get("attached_media") or [])
         # The parent owns the queue: a fresh child session starts from its generation (ComputeHost._run_real_turn).
         queue_generation = int(session.get("_queued_prompt_generation", 0))
+    runtime = _deferred_build_agent_kwargs(session, None)
     return {
         "type": "turn.start", "sid": sid, "request_id": rid,
         "session_key": session.get("session_key") or sid, "text": text,
@@ -88,7 +90,8 @@ def _compute_host_turn_frame(
         # cleared only after a successful isolated turn (_on_compute_host_turn_done),
         # so the fail-open in-process path can still apply it if the host dispatch fails.
         "pending_model_switch": session.get("pending_model_switch"),
-        "reasoning_config_override": session.get("create_reasoning_override"),
+        "reasoning_config_override": runtime.get("reasoning_config_override"),
+        "reasoning_user_override": runtime.get("reasoning_user_override"),
         "service_tier_override": session.get("create_service_tier_override"),
         "source": _session_source(session), "attached_images": attached_images,
         "attached_media": attached_media,

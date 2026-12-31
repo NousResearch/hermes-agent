@@ -43,6 +43,9 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 
 | Setting | Default | Environment | Flag | Explained in |
 |---|---|---|---|---|
+| `agent.adaptive_reasoning.enabled` | `false` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `agent.adaptive_reasoning.max_effort` | `"xhigh"` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `agent.adaptive_reasoning.min_effort` | empty |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `agent.agent_cache.idle_ttl_secs` | `3600` |  |  | [API Server](../user-guide/features/api-server.md) |
 | `agent.agent_cache.max_evictions_per_pass` | `16` |  |  | [Gateway Session Lifecycle](../developer-guide/gateway-session-lifecycle.md) |
 | `agent.agent_cache.max_size` | `128` |  |  | [Gateway Session Lifecycle](../developer-guide/gateway-session-lifecycle.md) |
@@ -545,7 +548,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `delegation.orchestrator_enabled` | `true` |  |  | [Subagent Delegation](../user-guide/features/delegation.md) |
 | `delegation.prefix_stagger_seconds` | `0` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `delegation.provider` | empty |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
-| `delegation.reasoning_effort` | empty |  |  | [Configuring Models](../user-guide/configuring-models.md) |
+| `delegation.reasoning_effort` | empty |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `delegation.request_overrides` | empty |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `delegation.resumable_ttl_hours` | `48` |  |  | [Subagent Delegation](../user-guide/features/delegation.md) |
 | `delegation.subagent_auto_approve` | `false` |  |  | [Subagent Delegation](../user-guide/features/delegation.md) |

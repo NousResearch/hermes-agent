@@ -8,6 +8,7 @@ import threading
 import time
 from argparse import Namespace
 from collections.abc import Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,7 @@ from agent.credential_pool import PooledCredential, load_pool
 from agent.runtime_scope import bind_state, scope_for_profile
 from hermes_cli import plugins
 from hermes_cli.auth import _auth_store_lock, _merge_disk_cooldown_state
+from hermes_cli.auth_commands import auth_refresh_command
 from hermes_cli.auth_constants import AuthError
 from hermes_cli.auth_plugin_providers import plugin_auth_handler
 from hermes_cli.plugin_host_wire import PluginHostError
@@ -355,6 +357,58 @@ def test_a_late_401_does_not_refresh_a_signed_out_login(homes: Homes, refreshing
     assert chat.select().id == login["id"]
     assert chat.try_refresh_matching(credential_id=login["id"], api_key_hint="at-1").access_token == "at-2"
     assert (spent, _stored(homes)) == (["rt-1"], ("ok", None, "at-2", "rt-2"))
+
+
+@pytest.mark.parametrize("status_code", [401, 429])
+def test_a_chat_that_saw_a_sign_out_accepts_the_reinstated_login(
+    homes: Homes, refreshing: tuple[Any, Any, list[str]], status_code: int,
+) -> None:
+    login, chat, _ = refreshing
+    assert homes.call("sign_out", login["id"], "paused")
+    chat.mark_exhausted_and_rotate(status_code=429, credential_id=login["id"])  # a request under way
+    assert homes.call("reinstate", login["id"])
+    if status_code == 401:
+        assert chat.try_refresh_matching(credential_id=login["id"], api_key_hint="at-1").access_token == "at-2"
+    else:
+        chat.mark_exhausted_and_rotate(status_code=429, credential_id=login["id"])
+    assert homes.call("logins")[0]["state"] == ("active" if status_code == 401 else "rate_limited")
+
+
+def test_a_sign_out_waiting_for_a_refresh_stands(
+    homes: Homes, refreshing: tuple[Any, Any, list[str]], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    login, chat, _ = refreshing
+    at_the_lock = threading.Event()
+    signing_out: list[Future[bool]] = []
+    refresher = threading.get_ident()
+
+    def store_lock(*args: Any, **kwargs: Any) -> Any:
+        if threading.get_ident() != refresher:
+            at_the_lock.set()
+        return _auth_store_lock(*args, **kwargs)
+
+    with ThreadPoolExecutor(1) as other_thread:  # joined on the way out, also when an assertion fails
+
+        def refresh(entry: PooledCredential) -> dict[str, str]:
+            context = contextvars.copy_context()
+            signing_out.append(other_thread.submit(context.run, homes.call, "sign_out", login["id"], "paused"))
+            assert at_the_lock.wait(30), "the sign-out never asked for the store lock"
+            return {"access_token": "at-2", "refresh_token": "rt-2"}  # saved before the lock is released
+
+        monkeypatch.setattr("hermes_cli.auth._auth_store_lock", store_lock)
+        monkeypatch.setattr(providers.get_provider_profile("acme-plan"), "refresh_credential", refresh)
+        chat.try_refresh_matching(credential_id=login["id"], api_key_hint="at-1")
+        assert signing_out[0].result(30) is True
+    assert _stored(homes) == ("dead", "explicit_sign_out", "at-2", "rt-2")
+    assert chat.select() is None
+
+
+def test_refreshing_a_signed_out_login_names_the_reset(homes: Homes, refreshing: tuple[Any, Any, list[str]]) -> None:
+    login, _, spent = refreshing
+    assert homes.call("sign_out", login["id"], "paused")
+    with pytest.raises(SystemExit, match="signed out on request.*hermes auth reset acme-plan 1"):
+        auth_refresh_command(Namespace(provider="acme-plan", target=None))
+    assert spent == []
 
 
 @pytest.mark.parametrize("outcome", ["rotated", "unavailable", "refused", "rotated elsewhere"])

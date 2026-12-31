@@ -85,6 +85,7 @@ describe('right-clicking a tool panel tab', () => {
     openContextMenu(tabEl('logs')!)
 
     expect(await screen.findByRole('menuitem', { name: /^close$/i })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: /hide tabs/i })).toBeTruthy()
   })
 
   it('offers Close when logs is ALONE in its zone', async () => {
@@ -102,6 +103,8 @@ describe('right-clicking a tool panel tab', () => {
     openContextMenu(tab!)
 
     expect(await screen.findByRole('menuitem', { name: /^close$/i })).toBeTruthy()
+    // The last pane's strip never hides, so the row would do nothing (#171479).
+    expect(screen.queryByRole('menuitem', { name: /hide tabs/i })).toBeNull()
   })
 
   it('offers Close while the zone is MINIMIZED to its rail', async () => {

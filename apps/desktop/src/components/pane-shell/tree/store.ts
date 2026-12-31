@@ -61,7 +61,7 @@ import {
 import { isTreePaneParked } from './parked-panes'
 import { zoneKeepingFront } from './preset-tree'
 import { FLOATING_PLACEMENT } from './renderer/floating-rect'
-import { resolveDisplayedGroupPanes, tabStripVisibleForZone } from './renderer/strip-visibility'
+import { resolveDisplayedGroupPanes, tabStripPinnedForZone, tabStripVisibleForZone } from './renderer/strip-visibility'
 import { showsInSheet } from './shows-in-sheet'
 import { isNarrowViewport } from './store-narrow-viewport'
 import { $routeCollapsedPanes, toggledSet } from './store-route-collapse'
@@ -1943,26 +1943,25 @@ export function targetZoneTabStripVisible(): boolean | null {
   return group ? tabStripVisibleForGroup(group) : null
 }
 
-/** Flip a zone's strip against what is currently displayed (`opts` lets callers
- *  that resolved edit-mode displayed panes reuse them without drifting). */
+/** Flip a zone's strip against what is currently displayed (`opts`: edit-mode displayed panes).
+ *  Null, and nothing stored, for a strip that has to stay (its zone's last handle). */
 export function toggleGroupTabStrip(
   group: GroupNode,
-  opts?: {
-    active?: string
-    paneFor?: Parameters<typeof tabStripVisibleForZone>[0]['paneFor']
-    shown?: readonly string[]
+  opts?: Partial<Pick<Parameters<typeof tabStripVisibleForZone>[0], 'active' | 'paneFor' | 'shown'>>
+): TabStripMode | null {
+  const zone = {
+    active: opts?.active ?? group.active,
+    isCollapsePane,
+    mode: group.tabStrip,
+    paneFor: opts?.paneFor ?? ((id: string) => contributionById(registry.getArea('panes'), id)),
+    shown: opts?.shown ?? shownPanesInGroup(group)
   }
-): TabStripMode {
-  const visible = opts
-    ? tabStripVisibleForZone({
-        active: opts.active ?? group.active,
-        isCollapsePane,
-        mode: group.tabStrip,
-        paneFor: opts.paneFor ?? (id => contributionById(registry.getArea('panes'), id)),
-        shown: opts.shown ?? shownPanesInGroup(group)
-      })
-    : tabStripVisibleForGroup(group)
-  const next: TabStripMode = visible ? 'never' : 'always'
+
+  if (tabStripPinnedForZone(zone)) {
+    return null
+  }
+
+  const next: TabStripMode = tabStripVisibleForZone(zone) ? 'never' : 'always'
   setTreeGroupTabStrip(group.id, next)
 
   return next

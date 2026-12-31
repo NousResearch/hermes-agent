@@ -6,6 +6,7 @@ import { group, type GroupNode, split } from '../model'
 import {
   $layoutTree,
   markCollapsePane,
+  noteActiveTreeGroup,
   registerPaneCloser,
   setTreeGroupTabStrip,
   tabStripVisibleForGroup,
@@ -56,6 +57,16 @@ describe('tab strip hide grammar', () => {
     expect(tabStripVisibleForGroup(groupNode())).toBe(false)
 
     expect(toggleTargetZoneTabStrip()).toBe('always')
+    expect(tabStripVisibleForGroup(groupNode())).toBe(true)
+  })
+  // #171479: the last pane's strip never hides, so a stored choice would only take effect later,
+  // when a second tab arrives.
+  it('stores nothing for a zone whose strip has to stay', () => {
+    $layoutTree.set(split('column', [group(['terminal'], { id: 'grp-main' })]))
+    noteActiveTreeGroup('grp-main')
+
+    expect(toggleTargetZoneTabStrip()).toBeNull()
+    expect(groupNode().tabStrip).toBeUndefined()
     expect(tabStripVisibleForGroup(groupNode())).toBe(true)
   })
 })

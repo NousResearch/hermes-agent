@@ -191,6 +191,8 @@ def test_gateway_picker_readback_and_request_routing(tmp_path, monkeypatch):
             assert x_search.check_x_search_requirements() is True
             assert _toolset_needs_configuration_prompt("x_search", config) is False
             assert "x_search" in _get_platform_tools(config, "cli")
+            opted_out = {**config, "platform_toolsets": {"cli": []}}
+            assert "x_search" not in _get_platform_tools(opted_out, "cli")
             after = client.get("/api/tools/toolsets/x_search/config").json()
             assert after["active_provider"] == gateway_row
             assert next(p for p in after["providers"] if p["name"] == gateway_row)["status"] == "ready"

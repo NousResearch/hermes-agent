@@ -969,7 +969,7 @@ def _composite_toolsets(toolset_names: list[str], config: dict, platform: str, e
     all_tool_names = {t for ts_name in toolset_names for t in _resolve_preset(ts_name)}
     enabled = _configurable_subset_of(all_tool_names, platform)
     default_off = _default_off_toolsets(platform, explicitly_configured)
-    if _toolset_allowed_for_platform("x_search", platform) and _x_search_credentials_present(config):
+    if toolset_names and _toolset_allowed_for_platform("x_search", platform) and _x_search_credentials_present(config):
         enabled.add("x_search")
         default_off.discard("x_search")
     return enabled - default_off

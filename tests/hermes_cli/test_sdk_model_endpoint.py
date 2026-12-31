@@ -129,7 +129,7 @@ def test_the_sign_in_kind_and_wire_headers_follow_the_credential(home, monkeypat
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-" + "k" * 40)
     keyed = _ask("anthropic", "claude-opus-4-6")  # declared under an alias
     assert (keyed["mode"], keyed["kind"]) == ("anthropic_messages", "api_key")
-    assert {name.lower(): value for name, value in keyed["headers"].items()} == {"x-api-key": "sk-ant-api03-" + "k" * 40}
+    assert {name.lower(): value for name, value in keyed["headers"].items() if name != "anthropic-beta"} == {"x-api-key": "sk-ant-api03-" + "k" * 40}
 
     monkeypatch.delenv("ANTHROPIC_API_KEY")
     token = "sk-ant-oat01-" + "t" * 40
@@ -357,3 +357,23 @@ def test_an_azure_messages_address_keeps_the_version_it_names(home, monkeypatch,
     found = _ask("azure-foundry", "claude-sonnet-4-6")
     default = _base_client_kwargs(url, None)[1]["default_query"]["api-version"]
     assert (found["url"], found["query"]) == (url, {"api-version": version or default, "tenant": "a"})
+
+
+@pytest.mark.parametrize("extra", [{}, {"Anthropic-Beta": "mine-2026-01-01"}, {"anthropic-beta": "only-mine"}])
+@pytest.mark.parametrize("url, key", [
+    ("https://api.anthropic.com", "sk-" + "ant-oat01-" + "t" * 40), ("https://api.anthropic.com", "sk-" + "ant-api03-" + "k" * 40),
+    ("https://api.minimax.io/anthropic", _KEY), ("https://proxy.example/anthropic", _KEY),
+    ("https://res.services.ai.azure.com/anthropic", _KEY)])
+def test_messages_headers_are_the_ones_hermes_own_client_sends(home, url, key, extra):
+    from agent.anthropic_adapter import build_anthropic_client
+
+    _configure(home, providers={"lab": {
+        "base_url": url, "api_key": key, "models": ["m"], "api_mode": "anthropic_messages", "extra_headers": extra}})
+    _load(home, ["lab"])
+    handed = {name.lower(): value for name, value in _ask("lab")["headers"].items()}
+    client = build_anthropic_client(key, url, provider="custom", requested_provider="lab")
+    sent = {name.lower(): value for name, value in client.default_headers.items() if isinstance(value, str)}
+    for name in ("authorization", "x-api-key", "anthropic-beta", "x-app"):
+        assert handed.get(name) == sent.get(name), name
+    if "oat01" in key and "Anthropic-Beta" in extra:
+        assert {"oauth-2025-04-20", "mine-2026-01-01"} <= set(handed["anthropic-beta"].split(","))

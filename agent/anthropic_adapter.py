@@ -533,6 +533,18 @@ def _build_anthropic_client_with_bearer_hook(
     return _new_sdk_client(sdk, kwargs, headers, route=base_url, identity=(provider, requested_provider))
 
 
+def merge_extra_headers(headers: dict[str, Any], configured: dict[str, str]) -> dict[str, Any]:
+    """A route's own *headers* with the user's *configured* ``extra_headers`` over them, as every Messages client sends."""
+    extra = merge_headers_ci(configured)
+    for name in [n for n in extra if n.lower() == "anthropic-beta" and n != "anthropic-beta"]:
+        # Another spelling has always added to the built-in betas; only ``anthropic-beta`` itself replaces them.
+        # It keeps its spelling, so fast mode's own per-request list goes out beside it instead of over it.
+        betas = f"{headers.get('anthropic-beta', '')},{extra[name]}".split(",")
+        extra[name] = ",".join(dict.fromkeys(beta.strip() for beta in betas if beta.strip()))
+    replaced = {name.lower() for name in extra}  # case-insensitive; ``Omit()`` values must survive as objects
+    return {**{k: v for k, v in headers.items() if k.lower() not in replaced}, **extra}
+
+
 def _new_sdk_client(sdk, kwargs: dict[str, Any], headers: dict[str, str], route: str | None = None,
                     identity: tuple[str | None, str | None] = (None, None)):
     """``sdk.Anthropic(**kwargs)`` with ``headers`` attached, sending exactly ONE credential.
@@ -554,15 +566,8 @@ def _new_sdk_client(sdk, kwargs: dict[str, Any], headers: dict[str, str], route:
     # Per-provider ``custom_providers[].extra_headers`` last: the most specific config level wins
     # over the SDK User-Agent and the attribution/beta sets above, on every builder path (init,
     # /model switch, rebuild, auxiliary) — the OpenAI-wire clients already do this (#24293, #9721).
-    extra = merge_headers_ci(_custom_provider_extra_headers(
+    merged = merge_extra_headers(merged, _custom_provider_extra_headers(
         route or kwargs.get("base_url"), *identity, kwargs.get("api_key") or kwargs.get("auth_token")))
-    for name in [n for n in extra if n.lower() == "anthropic-beta" and n != "anthropic-beta"]:
-        # Another spelling has always added to the built-in betas; only ``anthropic-beta`` itself replaces them.
-        # It keeps its spelling, so fast mode's own per-request list goes out beside it instead of over it.
-        betas = f"{merged.get('anthropic-beta', '')},{extra[name]}".split(",")
-        extra[name] = ",".join(dict.fromkeys(beta.strip() for beta in betas if beta.strip()))
-    replaced = {name.lower() for name in extra}  # case-insensitive; ``Omit()`` values above must survive as objects
-    merged = {**{k: v for k, v in merged.items() if k.lower() not in replaced}, **extra}
     if merged:
         kwargs["default_headers"] = merged
     client = install_llm_response_hook(sdk.Anthropic(**kwargs))
@@ -607,6 +612,24 @@ def _auth_style(api_key, base_url, normalized_base_url, provider=None) -> str:
     return "api_key"
 
 
+def route_headers(style: str, base_url: str | None, normalized_base_url: str, *,
+                  drop_context_1m_beta: bool = False) -> dict[str, str]:
+    """What a Messages route of auth *style* (:func:`_auth_style`) sends besides its credential."""
+    common_betas = _common_betas_for_base_url(normalized_base_url, drop_context_1m_beta=drop_context_1m_beta)
+    headers = _beta_header(common_betas + _OAUTH_ONLY_BETAS if style == "oauth" else common_betas)
+    if style == "kimi":
+        headers = {**_attribution_headers(), **headers}
+    elif style == "oauth":
+        headers["user-agent"] = f"claude-code/{_get_claude_code_version()} (external, cli)"
+        headers["x-app"] = "cli"
+    if _is_opencode_endpoint(base_url):
+        # OpenCode identifies clients by request headers (like OpenRouter). The OpenAI-wire paths
+        # get these from profile.default_headers, but this route never sees the profile.
+        for k, v in _attribution_headers().items():
+            headers.setdefault(k, v)
+    return headers
+
+
 def build_anthropic_client(
     api_key, base_url: str | None = None, timeout: float | None = None, *,
     drop_context_1m_beta: bool = False, provider: str | None = None, requested_provider: str | None = None,
@@ -630,20 +653,9 @@ def build_anthropic_client(
     normalized_base_url, kwargs = _base_client_kwargs(base_url, timeout)
     if "default_query" in kwargs:  # historical: this path also strips a stray trailing slash on Azure
         kwargs["base_url"] = normalized_base_url.rstrip("/")
-    common_betas = _common_betas_for_base_url(normalized_base_url, drop_context_1m_beta=drop_context_1m_beta)
     style = _auth_style(api_key, base_url, normalized_base_url, provider)
     kwargs["auth_token" if style in ("bearer", "oauth") else "api_key"] = api_key
-    headers = _beta_header(common_betas + _OAUTH_ONLY_BETAS if style == "oauth" else common_betas)
-    if style == "kimi":
-        headers = {**_attribution_headers(), **headers}
-    elif style == "oauth":
-        headers["user-agent"] = f"claude-code/{_get_claude_code_version()} (external, cli)"
-        headers["x-app"] = "cli"
-    if _is_opencode_endpoint(base_url):
-        # OpenCode identifies clients by request headers (like OpenRouter). The OpenAI-wire paths
-        # get these from profile.default_headers, but this route never sees the profile.
-        for k, v in _attribution_headers().items():
-            headers.setdefault(k, v)
+    headers = route_headers(style, base_url, normalized_base_url, drop_context_1m_beta=drop_context_1m_beta)
     return _new_sdk_client(sdk, kwargs, headers, route=base_url, identity=(provider, requested_provider))
 
 

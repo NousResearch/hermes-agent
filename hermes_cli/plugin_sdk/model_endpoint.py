@@ -158,17 +158,13 @@ def _anthropic_headers(key: str, base_url: str, provider: str) -> dict[str, str]
     from agent import anthropic_adapter as adapter
 
     style = adapter._auth_style(key, base_url, base_url, provider)
-    headers = {"Authorization": f"Bearer {key}"} if style in ("bearer", "oauth") else {"x-api-key": key}
-    if style == "oauth":  # Anthropic refuses a subscription token without these
-        headers.update(adapter._beta_header(adapter._OAUTH_ONLY_BETAS))
-        headers.update({"user-agent": f"claude-code/{adapter._get_claude_code_version()} (external, cli)", "x-app": "cli"})
-    elif style == "kimi" or adapter._is_opencode_endpoint(base_url):
-        headers.update(adapter._attribution_headers())
-    return headers
+    credential = {"Authorization": f"Bearer {key}"} if style in ("bearer", "oauth") else {"x-api-key": key}
+    return {**(credential if key else {}), **adapter.route_headers(style, base_url, base_url)}
 
 
 def _headers(runtime: Mapping[str, Any], key: str, base_url: str) -> dict[str, str]:
     """What Hermes' own client sends on this route: the credential, the provider's headers, then the user's."""
+    from agent.anthropic_adapter import merge_extra_headers
     from agent.auxiliary_client import _endpoint_default_headers
     from agent.codex_headers import apply_required_codex_headers
     from agent.custom_entry_pool import custom_header_name
@@ -180,7 +176,7 @@ def _headers(runtime: Mapping[str, Any], key: str, base_url: str) -> dict[str, s
     extra = get_custom_provider_extra_headers(configured, provider_name=custom_header_name(
         provider, str(runtime.get("requested_provider") or ""), configured, key))
     if runtime.get("api_mode") == "anthropic_messages":
-        return merge_headers_ci(_anthropic_headers(key, base_url, provider) if key else None, extra)
+        return merge_extra_headers(_anthropic_headers(key, base_url, provider), extra)
     client = {"default_headers": merge_headers_ci(
         {"Authorization": f"Bearer {key}"} if key else None,
         _endpoint_default_headers(configured, provider, xai=True), extra)}

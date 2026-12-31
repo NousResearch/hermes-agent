@@ -72,6 +72,87 @@ def adopt_claude_code_login_enabled() -> bool:
     return adopt_external_logins_enabled() and not cli_login_served_by("claude_code")
 
 
+def found_in_environment(name: str) -> bool:
+    """Whether the variable *name* only came with the process environment: not from a ``.env`` file Hermes loaded
+    (its own, an administrator's, a project's) or a secret manager configured for it."""
+    from hermes_cli.config import load_env
+    from hermes_cli.env_loader import get_secret_source, in_fallback_dotenv, is_dotenv_publication
+    value = os.environ.get(name)
+    return (bool(value) and not is_dotenv_publication(name, value) and not in_fallback_dotenv(name, value)
+            and not load_env().get(name) and not get_secret_source(name))
+
+
+def _credential_source(agent, key: str) -> str:
+    """The pool-row source of *agent*'s *key* (``env:VAR``, ``claude_code``, ...), "" when unknown."""
+    pool, provider = getattr(agent, "_credential_pool", None), getattr(agent, "provider", "")
+    row_id = pool.entry_id_for_api_key(key) if pool else None  # the selected row, when two hold the same key
+    source = next((e.source for e in (pool.entries() if pool else ()) if e.id == row_id), "")
+    # Adoption also writes the login into a ``manual:device_code`` row that held the previous one.
+    if provider == "openai-codex" and source in ("", "device_code", "manual:device_code"):
+        from hermes_cli.auth import _load_auth_store, _load_provider_state
+        state = _load_provider_state(_load_auth_store(), provider) or {}
+        adopted = state.get("adopted_from_cli") and (state.get("tokens") or {}).get("access_token") == key
+        return "codex_cli" if adopted else source
+    if source or provider != "anthropic":
+        return source
+    # ``--provider anthropic`` before anthropic is configured runs without a row. Read the login (on macOS a
+    # Keychain call) only for a token that no variable explains. A variable read without a row (an azure.com
+    # endpoint) is not reported: ``hermes auth remove``, which the notice names, does not stop it.
+    from agent.anthropic_credentials import _is_oauth_token, read_claude_code_credentials
+    names = ("ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY")
+    if any(os.environ.get(n, "").strip() == key for n in names):
+        return ""
+    return "claude_code" if _is_oauth_token(key) and (read_claude_code_credentials() or {}).get("accessToken") == key else ""
+
+
+def found_credential_notice(agent) -> str:
+    """The sentence naming the credential *agent* runs on when Hermes found it on this computer (an environment
+    variable not set for Hermes, or another CLI's login) and how to stop using it; "" when the user gave it."""
+    key, provider = getattr(agent, "api_key", None), getattr(agent, "provider", "") or ""
+    if not key or not isinstance(key, str) or key == getattr(agent, "_launch_api_key", None):
+        return ""
+    source = _credential_source(agent, key)
+    off = "`hermes config set auth.adopt_external_logins false`"
+    if source == "claude_code":
+        what, stop = "your Claude Code login, which it found on this computer", off
+    elif source == "codex_cli":  # adoption copied the login into Hermes's own store
+        what, stop = "your Codex CLI login, which it found on this computer", f"{off} and `hermes auth logout openai-codex`"
+    elif (name := source.removeprefix("env:")) != source and found_in_environment(name):
+        what, stop = f"{name} from your environment for {provider}", f"`hermes auth remove {provider} {name}`"
+    else:
+        return ""
+    return f"Hermes is using {what}. To stop, run {stop}, then pick a provider with `hermes model`."
+
+
+def tell_found_credential(agent, conversation_history) -> None:
+    """On the first turn of the home's first chat, show :func:`found_credential_notice` to the person reading it.
+    Later chats, messaging chats, one-shot runs, cron and subagents show nothing."""
+    from agent.session_source import UI_TRANSPORT_SOURCES, is_attended
+    from agent.side_question_lease import is_unattended_turn
+    from persistence.conversation.sessions import SessionCountQuery
+    # A model or personality picked before the first message leaves a marker in the history.
+    talked = any(m.get("display_kind") not in ("model_switch", "personality_switch") for m in conversation_history or ())
+    if (talked or getattr(agent, "suppress_status_output", False) or is_unattended_turn(agent)
+            or not is_attended(agent) or (persistence := getattr(agent, "persistence", None)) is None):
+        return
+    try:
+        row = persistence.sessions.get(agent.session_id)  # may not be written yet, or hold only this input
+        if row and row.message_count > 1 and not conversation_history:
+            return
+        # Only an answered chat on a surface that shows the notice uses it up: a draft can hold one switch marker.
+        # The gateway stores its own chats as ``local``.
+        shown_on = (*UI_TRANSPORT_SOURCES, "cli")
+        chats = persistence.sessions.count_sessions(SessionCountQuery(
+            sources=(*shown_on, "local"), local_created_sources=shown_on, min_message_count=2, include_archived=True))
+        own = row and row.message_count > 1 and (row.created_source if row.source == "local" else row.source) in shown_on
+        if chats > bool(own):
+            return
+        if notice := found_credential_notice(agent):
+            agent._emit_startup_warning(notice)
+    except Exception:  # health: allow BLE001 -- a notice must never fail the turn; logged
+        logger.debug("found-credential notice failed", exc_info=True)
+
+
 def claude_code_row_off(provider: str, entry) -> bool:
     """A pooled anthropic ``claude_code`` row whose login is no longer borrowed. A pool loaded before the
     opt-out (or the serving plugin) keeps the row in memory, so leasing and refreshing ask again."""

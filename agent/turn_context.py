@@ -1617,6 +1617,8 @@ def build_turn_context(
         agent, task_id, stream_callback, persist_user_message,
         persist_user_timestamp, persist_user_platform_id,
     )
+    from agent.credential_sources import tell_found_credential
+    tell_found_credential(agent, conversation_history)
     _reset_per_turn_agent_state(agent)
 
     _preview_text = summarize_user_message_for_log(user_message)

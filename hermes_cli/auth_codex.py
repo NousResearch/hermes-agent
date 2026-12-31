@@ -208,7 +208,7 @@ def _sync_codex_pool_entries(
 
 def _save_codex_tokens(
     tokens: dict[str, str], last_refresh: str | None = None, label: str | None = None, *,
-    set_active: bool = True, write_through: bool = False,
+    set_active: bool = True, write_through: bool = False, adopted: bool = False,
 ) -> None:
     """Save Codex OAuth tokens to the auth store the grant was resolved FROM.
 
@@ -222,7 +222,8 @@ def _save_codex_tokens(
     Only a token REFRESH passes ``write_through=True``: a fresh login or import under a profile
     is the profile's own grant and must not overwrite the root account it was borrowing.
     ``set_active=False`` stores credentials for a side tool (image gen) without making Codex the
-    active inference provider.
+    active inference provider. ``adopted=True`` records that Hermes took the Codex CLI's login without
+    asking; a refresh keeps that record and any other save clears it.
     """
     from hermes_cli.auth import (
         _auth_file_path, _load_auth_store, _provider_state_transaction, _same_path,
@@ -236,6 +237,10 @@ def _save_codex_tokens(
         previous_singleton_tokens = (
             state.get("tokens") if isinstance(state.get("tokens"), dict) else None)
         state.update(tokens=tokens, last_refresh=last_refresh, auth_mode="chatgpt")
+        if adopted:
+            state["adopted_from_cli"] = True
+        elif not write_through:
+            state.pop("adopted_from_cli", None)
         if label and str(label).strip():
             state["label"] = str(label).strip()
         target_store, target_path = auth_store, None
@@ -287,7 +292,7 @@ def _recover_codex_tokens_from_cli(
                 reason, _codex_relogin_command())
             return None
         logger.info("Codex auth recovered from Codex CLI auth.json (%s).", reason)
-        _save_codex_tokens(imported)  # nested: the per-path lock is reentrant
+        _save_codex_tokens(imported, adopted=True)  # nested: the per-path lock is reentrant
     return dict(imported)
 
 

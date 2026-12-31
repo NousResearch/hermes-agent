@@ -40,7 +40,7 @@ from agent.credential_pool.providers import (
     custom_provider_pool_key_candidates,
 )
 from agent.credential_pool_selection import seen_in_store
-from agent.credential_sources import adopt_claude_code_login_enabled
+from agent.credential_sources import adopt_claude_code_login_enabled, found_in_environment
 from hermes_cli.auth import (
     PROVIDER_REGISTRY,
     _load_auth_store,
@@ -438,9 +438,9 @@ _ENV_INGESTION_WARNED: set[str] = set()
 
 
 def _warn_env_ingestion_once(provider: str, env_var: str) -> None:
-    """WARN once per process per provider when an env credential is ingested into a paid pool.
+    """WARN once per process per provider when an env credential is ingested into a pool.
 
-    Auto-ingesting OPENROUTER_API_KEY is what ARMS silent OpenRouter spend —
+    Auto-ingesting a key is what ARMS silent spend on that provider —
     every downstream auto-detect keys off the pool having credentials.
     Ingestion stays allowed (an exported key is arguable intent) but must
     never be silent.
@@ -546,7 +546,9 @@ def _seed_from_env(provider: str, entries: list[PooledCredential], *, offline: b
             base_url = cached_zai_base_url(token, pconfig.inference_base_url)
         elif provider in _ENV_SEED_PROFILE_BASE_URL:
             base_url = resolve_provider_base_url(provider, token, pconfig.inference_base_url, env_url, bundled_only=True)
-        seed.upsert(f"env:{env_var}", _env_payload(env_var=env_var, token=token, base_url=base_url))
+        if (seed.upsert(f"env:{env_var}", _env_payload(env_var=env_var, token=token, base_url=base_url))
+                and found_in_environment(env_var)):
+            _warn_env_ingestion_once(provider, env_var)
     return seed.result
 
 

@@ -158,10 +158,12 @@ def _selection_generation(record: object) -> str | None:
     if not isinstance(record, dict):
         return None
     generation = record.get("generation")
-    if not isinstance(generation, str) or "\0" in generation:
+    if not isinstance(generation, str) or "\\" in generation or "\0" in generation:
         return None
     parts = Path(generation).parts
-    return generation if len(parts) == 2 and parts[0] == "generations" else None
+    if len(parts) != 2 or parts[0] != "generations" or parts[1] in {".", ".."}:
+        return None
+    return generation
 
 
 def _invalid_selection(selected: Path) -> InstallError:
@@ -190,6 +192,8 @@ def prepare_runtime(uv: Path, python: Path, root: Path, *, offline: bool = False
             fact = json.loads(selected.read_text(encoding="utf-8-sig"))
         except FileNotFoundError:
             fact = {}  # no selection yet: a fresh install
+        except PermissionError:
+            raise  # the launchers turn this into the "state dir is not writable" message
         except (OSError, ValueError) as exc:
             raise _invalid_selection(selected) from exc
         if not isinstance(fact, dict):

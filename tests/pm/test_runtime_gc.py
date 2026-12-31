@@ -154,6 +154,11 @@ UNSAFE_GENERATIONS = [
     pytest.param("", id="empty"),
     pytest.param("generations", id="no-name"),
     pytest.param("live", id="not-under-generations"),
+    pytest.param("generations/..", id="dotdot"),
+    pytest.param("generations/.", id="dot"),
+    pytest.param("generations/./..", id="dot-dotdot"),
+    pytest.param("./generations/..", id="leading-dot"),
+    pytest.param("generations\\..", id="backslash"),
     pytest.param("../generations/live", id="traversal"),
     pytest.param("/generations/live", id="absolute"),
 ]
@@ -223,6 +228,28 @@ def test_a_selection_naming_no_real_generation_is_rejected(tmp_path, monkeypatch
     assert staged == []
     assert collect_runtime_generations(root) == []
     assert live.is_dir() and superseded.is_dir()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0, reason="root opens mode-0 files")
+def test_an_unreadable_selection_stays_a_permission_error(tmp_path, monkeypatch):
+    """The launchers answer a bare PermissionError with their `chmod` guidance; an
+    InstallError here would bury that under "reinstall this application"."""
+    runtime, project, staged = _staging(monkeypatch, tmp_path)
+    root = tmp_path / "pm-runtime"
+    root.mkdir()
+    selected = root / "selected.json"
+    selected.write_text("{}", encoding="utf-8")
+    superseded = _generation(root, "superseded")
+    selected.chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            runtime.prepare_runtime(tmp_path / "uv", Path(sys.executable), root, project=project)
+        assert staged == []
+        assert collect_runtime_generations(root) == []
+        assert superseded.is_dir()
+    finally:
+        selected.chmod(0o600)
 
 
 def test_no_selection_at_all_still_collects_superseded_generations(tmp_path):

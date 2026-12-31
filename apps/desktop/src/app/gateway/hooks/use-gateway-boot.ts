@@ -134,6 +134,7 @@ import {
   recordSessionEventScope,
   resetTileRuntimeBindings
 } from '@/store/session-states'
+import { gatewayLiveness } from '@/store/silent-gateways'
 import { isMainWindow, isPeerInstanceWindow, isRestartedWindow, relayedWindowOwnerRoute, windowProfileOverride } from '@/store/windows'
 
 import { sshGatewayAttachErrorKind } from '../../../../../shared/src/ssh-gateway-attach-errors'
@@ -1135,7 +1136,7 @@ export function useGatewayBoot({
     setFocusedRuntimeIdReader(() => $focusedRuntimeId.get())
     const gateway = adoptedFromHmr
       ? survivor!.gateway
-      : new HermesGateway({ dialTarget: primaryDialTarget, focusedRuntimeId: () => $focusedRuntimeId.get(), workingSessionCount: () => $workingSessionIds.get().length })
+      : new HermesGateway({ ...gatewayLiveness(() => primaryConnection, () => primaryConnection?.connectionId), dialTarget: primaryDialTarget, focusedRuntimeId: () => $focusedRuntimeId.get(), workingSessionCount: () => $workingSessionIds.get().length })
 
     // Every socket this window owns (the primary below, every registry
     // secondary via onEvent) funnels through this one gate before any store

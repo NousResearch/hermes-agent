@@ -40,7 +40,7 @@ import { $primaryGatewayRoute, notePrimaryGatewaySwap } from '@/store/gateway-pr
 import type { RegistryConfig } from '@/store/gateway-registry-config'
 import { gatewayState } from '@/store/gateway-registry-state'
 import { publishRequestConnection } from '@/store/gateway-request-scope'
-import { probeSecondaryLiveness, secondaryWorkCount } from '@/store/gateway-secondary-liveness'
+import { probeSecondaryLiveness, secondaryLiveness, secondaryWorkCount } from '@/store/gateway-secondary-liveness'
 import {
   forgetPrimaryRiders,
   isPrimaryRegistryRoute,
@@ -814,7 +814,7 @@ function createSecondary(profile: string, connectionId: null | string = null): S
   // Stall probe reads the forced-wake probe's work signal (#95327); `entry` is set before it runs.
   const gateway = new HermesGateway({
     closeLogTarget: () => entry.connection,
-    dialTarget: () => secondaryDialTarget(entry), focusedRuntimeId: getFocusedRuntimeId,
+    ...secondaryLiveness(() => entry), dialTarget: () => secondaryDialTarget(entry), focusedRuntimeId: getFocusedRuntimeId,
     role: 'secondary',
     workingSessionCount: () => secondaryWorkCount(entry)
   })

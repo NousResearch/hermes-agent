@@ -104,11 +104,10 @@ _AUTH_PROP_RE = re.compile(
     rf'|(?:{_QUOTED}|[^\s"])+',
     re.IGNORECASE,
 )
-# Quoting the inbound mail under replies (opt-in, platforms.email.quote_original / EMAIL_QUOTE_ORIGINAL).
 _DEFAULT_QUOTE_HEADER = "On {date}, {name} <{address}> wrote:"
 _DEFAULT_QUOTE_MAX_CHARS = 10_000
 _QUOTE_TRUNCATED = "> [...]"
-_QUOTE_LOOKUP_MAX = 500  # remembered originals (oldest evicted first)
+_QUOTE_LOOKUP_MAX = 500
 
 
 def _esecret_int(name: str, default: int) -> int:
@@ -472,7 +471,6 @@ def _extract_attachments(msg: email_lib.message.Message, skip_attachments: bool 
 
 
 def _quote_limit(value: Any) -> int:
-    """``quote_max_chars`` as a positive integer; anything else warns and falls back to the default."""
     if value is None:
         return _DEFAULT_QUOTE_MAX_CHARS
     try:
@@ -487,7 +485,6 @@ def _quote_limit(value: Any) -> int:
 
 
 def _format_quote_date(raw: str) -> str:
-    """Human-readable ``Date:`` value; the raw header when unparseable, '' when missing."""
     if not (raw := (raw or "").strip()):
         return ""
     try:
@@ -497,10 +494,7 @@ def _format_quote_date(raw: str) -> str:
 
 
 def _build_quote(original_body: str, *, date: str, name: str, address: str, header_fmt: str, max_chars: int) -> str:
-    """Classic ``> `` quote block for appending under a reply: ``"\n\n" + header + "\n" + quoted lines``.
-
-    *max_chars* bounds the quoted lines (prefixes included, header excluded); the cut lands on a line end and is
-    marked with ``> [...]``. Already-quoted lines just gain another level (``>> ``). Empty body (or no line fits) → ''."""
+    """``max_chars`` bounds the quoted lines including their ``>`` prefixes, not the header."""
     lines = [line.rstrip() for line in (original_body or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")]
     while lines and not lines[-1]:
         lines.pop()
@@ -523,7 +517,7 @@ def _build_quote(original_body: str, *, date: str, name: str, address: str, head
         text = "\n".join([*kept, _QUOTE_TRUNCATED])
     shown_date, shown_name = _format_quote_date(date), (name or "").strip() or address
     fmt = header_fmt or _DEFAULT_QUOTE_HEADER
-    if not shown_date:  # "On {date}, X wrote:" -> "X wrote:"
+    if not shown_date:
         fmt = re.sub(r"On\s*\{date\},?\s*", "", fmt).replace("{date}", "").strip()
     try:
         header = fmt.format(date=shown_date, name=shown_name, address=address)
@@ -594,8 +588,6 @@ class EmailAdapter(BasePlatformAdapter):
         self._quote_original = is_truthy_value(extra.get("quote_original"), default=False)
         self._quote_max_chars = _quote_limit(extra.get("quote_max_chars"))
         self._quote_header = str(extra.get("quote_header") or _DEFAULT_QUOTE_HEADER)
-        # Originals by Message-ID: only a send that replies to that id quotes, so cron and other proactive
-        # mail (no reply_to) never does. Only populated while quoting is on.
         self._original_by_msg_id: OrderedDict[str, dict[str, str]] = OrderedDict()
         self._quote_lock = threading.Lock()  # sends run concurrently in executor threads
         self._seen_uids: set = set()
@@ -903,9 +895,7 @@ class EmailAdapter(BasePlatformAdapter):
         return isinstance(behavior, str) and behavior.strip().lower() in {"pair", "decline"}
 
     def _sender_accepted(self, sender_addr: str, msg_data: dict[str, Any]) -> bool:
-        """Pre-dispatch sender gate: self, automated, authorization, From: authentication.
-
-        Records the authorization verdict as ``msg_data["sender_granted"]`` (False for pair/decline answers)."""
+        """Pre-dispatch sender gate: self, automated, authorization, From: authentication."""
         if sender_addr == self._address.translate(_ASCII_LOWER):
             return False
         if _is_automated_sender(sender_addr, {}):
@@ -933,7 +923,7 @@ class EmailAdapter(BasePlatformAdapter):
             granted = verdict if verdict is not None else (not allowed_raw and self._allow_all_senders())
         # Drop senders the gateway would neither authorize nor answer (pair/decline) before a MessageEvent (and thread
         # context) exists — otherwise a dispatch/authorization race can send a reply even though the handler returned None.
-        msg_data["sender_granted"] = granted
+        msg_data["sender_granted"] = granted  # an answered but not granted sender must never be quoted
         if not granted and not self._answers_unknown_senders():
             logger.debug("[Email] Dropping unauthorized sender at dispatch (unknown senders are ignored): %s", sender_addr)
             return False
@@ -965,7 +955,7 @@ class EmailAdapter(BasePlatformAdapter):
         # of message_type, but document-context injection gates strictly on MessageType.DOCUMENT — so DOCUMENT surfaces both.
         kinds = {att["type"] for att in attachments}
         self._thread_context[sender_addr] = {"subject": subject, "message_id": msg_data["message_id"]}
-        if self._quote_original and msg_data.get("sender_granted"):  # pair/decline replies never quote
+        if self._quote_original and msg_data.get("sender_granted"):
             self._remember_original(msg_data)
         name = msg_data["sender_name"] or sender_addr
         event = MessageEvent(
@@ -980,7 +970,6 @@ class EmailAdapter(BasePlatformAdapter):
         await self.handle_message(event)
 
     def _remember_original(self, msg_data: dict[str, Any]) -> None:
-        """Keep what a later reply needs to quote this mail (bounded)."""
         message_id = (msg_data.get("message_id") or "").strip()
         if not message_id:
             return  # nothing a reply could name
@@ -993,13 +982,7 @@ class EmailAdapter(BasePlatformAdapter):
                 self._original_by_msg_id.popitem(last=False)
 
     def _claim_quote(self, to_addr: str, body: str, reply_to_msg_id: Optional[str], *, final: bool) -> tuple[str, Optional[dict[str, str]]]:
-        """``(body with quote, claimed record)``; the record is ``None`` when nothing was quoted.
-
-        Only a final-marked send (``final``, from ``metadata["notify"]``) that replies to a remembered mail
-        (*reply_to_msg_id*) quotes; cron and other proactive sends carry ``notify`` but no reply id. The claim marks the
-        record pending so a concurrent send skips it, ``_settle_quote`` finalizes it after SMTP success or
-        releases it on failure. The agent's own text is never shortened; the quote shrinks (or is dropped) to
-        fit MAX_MESSAGE_LENGTH."""
+        # Cron mail also carries notify, so only a final send that names a remembered reply id may quote.
         if not self._quote_original or not final:
             return body, None
         with self._quote_lock:
@@ -1017,7 +1000,6 @@ class EmailAdapter(BasePlatformAdapter):
         return (body + quote if body else quote.lstrip("\n")), record
 
     def _settle_quote(self, record: Optional[dict[str, str]], sent: bool) -> None:
-        """Finalize a claimed quote after SMTP success, or release it so a retry quotes again."""
         if record is not None:
             with self._quote_lock:
                 record["state"] = "done" if sent else ""
@@ -1031,7 +1013,7 @@ class EmailAdapter(BasePlatformAdapter):
             return SendResult(success=False, error=str(e))
 
     async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None) -> SendResult:
-        """Send an email reply to the given address; only a turn's final-reply send (``metadata["notify"]``) quotes."""
+        """Send an email reply to the given address."""
         final = bool((metadata or {}).get("notify"))
         return await self._run_send(self._send_email, (chat_id, content, reply_to, final), "[Email] Send failed to %s: %s", chat_id)
 
@@ -1143,7 +1125,7 @@ class EmailAdapter(BasePlatformAdapter):
 
     async def send_document(self, chat_id: str, file_path: str, caption: Optional[str] = None,
                             file_name: Optional[str] = None, reply_to: Optional[str] = None, **kwargs) -> SendResult:
-        """Send a file as an email attachment; only a turn's final-reply send (``kwargs["metadata"]["notify"]``) quotes."""
+        """Send a file as an email attachment."""
         final = bool((kwargs.get("metadata") or {}).get("notify"))
         return await self._run_send(self._send_email_with_attachment, (chat_id, caption or "", file_path, file_name, reply_to, final),
                                     "[Email] Send document failed: %s")

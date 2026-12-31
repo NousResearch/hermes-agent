@@ -44,8 +44,6 @@ def _body_of(sent_msg):
 
 
 class _SmtpCapture:
-    """Patches smtplib.SMTP; ``bodies`` holds the plain-text body of every sent message."""
-
     def __init__(self, fail_first=False):
         self.bodies, self._fail_first = [], fail_first
 
@@ -237,7 +235,6 @@ class TestQuoteOriginal(unittest.TestCase):
         self.assertIn("> Hello Hermes,", smtp.bodies[2])
 
     def test_only_first_send_per_inbound_mail_quotes(self):
-        """Several final-marked sends for one turn (final text + final attachments) still claim the quote once."""
         adapter = _make_adapter(extra={"quote_original": True})
         _dispatch(adapter, _msg_data())
         with _SmtpCapture() as smtp:

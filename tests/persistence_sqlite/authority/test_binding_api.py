@@ -1,13 +1,16 @@
-"""``SessionBindingRepository.bind_api`` on SQLite: the API route binding, built from the gateway's own records, is one
-write transaction that a failure right after its first mutating statement leaves unchanged.
-"""
+"""SQLite API bindings publish atomically and refuse unreadable stored receipts."""
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
+import pytest
+
 from persistence.authority.bindings import NewApiBinding
+from persistence.core.errors import AuthorityRefusal
 from persistence.core.identity import SessionId
+from persistence.sqlite.conversation._store.local import API_BINDING_PREFIX
 from tests.persistence_sqlite.authority._admission_support import begin_epoch
 from tests.persistence_sqlite.authority.test_runtime_picks import assert_one_write, build_seed
 
@@ -35,3 +38,43 @@ def test_bind_api_is_one_write(store):
         receipt={"profile_id": "default", "session_id": API_SID, "route": route, "entry": entry, "declared_key": "declared-1"},
         started_at=now.timestamp())
     assert_one_write(store, lambda: store.bindings.bind_api(epoch=1, binding=binding))
+
+
+@pytest.mark.parametrize("missing", ["profile_id", "session_id", "route", "entry"])
+def test_api_binding_refuses_an_incomplete_receipt(store, missing):
+    receipt = {"profile_id": "default", "session_id": API_SID, "route": "route", "entry": {}}
+    del receipt[missing]
+    key = API_BINDING_PREFIX + API_SID
+    raw = json.dumps(receipt)
+    store.state_meta.set(key, raw)
+
+    with pytest.raises(AuthorityRefusal) as caught:
+        store.bindings.api_binding(SessionId(API_SID))
+
+    assert caught.value.reason == "storage_unavailable"
+    assert store.state_meta.get(key) == raw
+
+
+@pytest.mark.parametrize("invalid", [
+    {"route": None},
+    {"entry": []},
+    {"declared_key": []},
+    {"storage_source": None},
+    {"room_identity": None},
+    {"room_identity": 42},
+    {"room_identity": ["home", "room"]},
+    {"room_identity": ["home", "room", None, "default"]},
+    {"room_generation": "unknown"},
+    {"room_generation": None},
+    {"room_generation": True},
+    {"room_generation": 1.5},
+])
+def test_api_binding_refuses_malformed_room_receipts(store, invalid):
+    receipt = {"profile_id": "default", "session_id": API_SID, "route": "route", "entry": {},
+               "storage_source": "bot_room", "room_identity": ["home", "room", "member", "default"], **invalid}
+    store.state_meta.set(API_BINDING_PREFIX + API_SID, json.dumps(receipt))
+
+    with pytest.raises(AuthorityRefusal) as caught:
+        store.bindings.api_binding(SessionId(API_SID))
+
+    assert caught.value.reason == "storage_unavailable"

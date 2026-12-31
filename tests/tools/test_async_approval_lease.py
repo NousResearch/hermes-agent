@@ -53,6 +53,8 @@ def test_child_approval_after_parent_finished(monkeypatch, choice):
         if choice != "once":
             assert decisions[0]["outcome"] == {"deny": "denied", "timeout": "timeout",
                 "cancel": "cancelled", "missing": "notify_failed"}[choice]
+            # A refusal offers no answer, so it does not say what one would cover.
+            assert decisions[0]["description"] == approval._EXECUTE_CODE_DESCRIPTION
         assert not approval.has_blocking_approval(key)
     finally:
         ask.set()

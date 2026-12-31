@@ -326,6 +326,8 @@ def test_prompt_names_only_the_answers_it_offers(gw_session, monkeypatch, tool, 
     assert result["approved"] is False
     if surface == "gateway":
         shown.append(card["approval_data"]["description"])
+        offered = (card["approval_data"]["allow_session"], card["approval_data"]["allow_permanent"])
+        assert offered == (verdict != "deny", verdict != "deny" and not always_withheld)
     elif surface == "pending":
         assert result["status"] == "pending_approval"
         shown.append(result["description"])

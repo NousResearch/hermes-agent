@@ -930,7 +930,7 @@ def _gateway_notify_cb(session_key: str):
 
 def _pending_result(spec, session_key: str, *, command: str, description: str,
                     pattern_key: str, pattern_keys: list[str], body: str | None,
-                    smart_denied: bool, gateway: bool = False, one_shot: bool = False) -> dict:
+                    smart_denied: bool, gateway: bool, one_shot: bool, allow_permanent: bool) -> dict:
     """Return the result for an approval nobody can answer right now (no gateway notifier, no
     CLI panel): a refusal when the scanners could not read the command to the end (only a human
     may approve it), a fail-closed denial for a gateway background child no chat can prompt for
@@ -943,6 +943,7 @@ def _pending_result(spec, session_key: str, *, command: str, description: str,
         return _disk_wipe_block(description)
     if (denied := stranded_denial(session_key, gateway, spec.noun, pattern_key, description)) is not None:
         return denied
+    description = _with_offered_scope(spec.noun, pattern_key, description, one_shot=one_shot, allow_permanent=allow_permanent)
     if not spec.pending_keys:
         return {
             "approved": False, "pattern_key": pattern_key, "status": "approval_required",
@@ -1447,11 +1448,11 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
         # Redacted copies for user-visible rendering only (the gateway paints them into Discord/Slack); the raw
         # command still executes after approval and persistence keys off pattern_key.
         display_command = redact_approval_display(command, is_command=spec.noun == "command")
-        display_description = redact_approval_display(asked)
+        display_description = redact_approval_display(description)
         notify_cb = _gateway_notify_cb(session_key)
         if notify_cb is not None:
             data = _gateway_command_prompt(
-                display_command, display_description, pattern_key, pattern_keys,
+                display_command, redact_approval_display(asked), pattern_key, pattern_keys,
                 one_shot=one_shot, allow_permanent=allow_permanent, runs_on=runs_on, smart_denied=smart_denied,
                 boundary=boundary() if boundary and runs_on else None,
                 why=redact_approval_display(why_text), effect=effect.to_wire() if effect is not None else None, file_diff=file_diff,
@@ -1500,7 +1501,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
             return _pending_result(
                 spec, session_key, command=display_command, description=display_description, pattern_key=pattern_key,
                 pattern_keys=pattern_keys, body=pending_body, smart_denied=smart_denied, gateway=is_gateway,
-                one_shot=one_shot,
+                one_shot=one_shot, allow_permanent=allow_permanent,
             )
 
     # CLI interactive: single combined prompt, wrapped in the pre/post plugin hooks.
@@ -1877,8 +1878,7 @@ _CODE_GATES = {
     "execute_code": (_EXECUTE_CODE_GATE, _EXECUTE_CODE_DESCRIPTION),
     "browser_exec": (_BROWSER_EXEC_GATE, (
         "browser_exec script execution. The script runs as Python on this host (never inside the "
-        "terminal sandbox) and can spawn subprocesses or mutate files without passing through terminal "
-        "command approval")),
+        "terminal sandbox) and can spawn subprocesses or mutate files without passing through terminal command approval")),
 }
 
 

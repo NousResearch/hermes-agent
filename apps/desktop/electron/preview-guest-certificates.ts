@@ -89,7 +89,13 @@ async function trustedBySystem(session: Session, url: URL, fingerprint: string):
   }
 }
 
-export function watchPreviewGuestCertificates(guest: WebContents, platform = process.platform): void {
+/** Without `ask`, a page the user may open anyway fails and its tab's error page offers it. A window
+ *  that has no such page passes `ask`: the request waits for the answer, so nothing it carries is lost. */
+export function watchPreviewGuestCertificates(
+  guest: WebContents,
+  platform = process.platform,
+  ask?: (url: string, answer: (trusted: boolean) => void) => boolean
+): void {
   let navigation = 0
 
   guest.on('did-start-navigation', details => {
@@ -119,6 +125,18 @@ export function watchPreviewGuestCertificates(guest: WebContents, platform = pro
         const current = askedBy === navigation && !guest.isDestroyed()
 
         if (isMainFrame && current && mayOpenUntrustedCertificate(rawUrl, error)) {
+          const decide = (trusted: boolean) => {
+            if (trusted) {
+              trust(guest.session, key)
+            }
+
+            callback(trusted)
+          }
+
+          if (ask?.(rawUrl, decide)) {
+            return
+          }
+
           offers.set(guest, key)
         }
 
@@ -139,6 +157,10 @@ export function watchPreviewGuestCertificates(guest: WebContents, platform = pro
   )
 }
 
+function trust(session: Session, key: string): void {
+  exceptions.set(session, (exceptions.get(session) ?? new Set()).add(key))
+}
+
 /** The user pressed "Open anyway" on the error page `sender` shows for `guest`. */
 export function acceptPreviewCertificate(sender: WebContents, guest: undefined | WebContents): boolean {
   const key = guest && !guest.isDestroyed() && guest.hostWebContents === sender ? offers.get(guest) : undefined
@@ -147,8 +169,7 @@ export function acceptPreviewCertificate(sender: WebContents, guest: undefined |
     return false
   }
 
-  const accepted = exceptions.get(guest.session) ?? new Set()
-  exceptions.set(guest.session, accepted.add(key))
+  trust(guest.session, key)
   offers.delete(guest)
 
   return true

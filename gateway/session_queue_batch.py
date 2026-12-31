@@ -182,6 +182,8 @@ def compile_claim(claim, batch):
         if not all(d.get('presentation', 'notice' if identity_producer(d['identity']) in NOTICE_PRODUCERS
                          else 'user') == 'notice' for d in descriptors):
             merged['presentation'] = 'user'  # one person's words in the batch: it paints as theirs
+        if not all(d.get('work_succeeded') for d in descriptors):
+            merged.pop('work_succeeded', None)  # one failure in the batch: its answer is shown
         for flag in ('resumes_parent', 'wakes_parent'):
             if any(d.get(flag) for d in descriptors):
                 merged[flag] = True

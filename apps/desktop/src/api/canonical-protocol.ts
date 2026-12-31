@@ -3,7 +3,7 @@
 // existing protocol; wire negotiation never changes the transport's auth credentials.
 // Unsupported explicit semantics fail before network admission.
 
-import { randomUuid } from '@hermes/shared'
+import { randomUuid, type ServerRequest } from '@hermes/shared'
 import { isOptionWord, typedModelWords } from '@hermes/shared/slash-input'
 
 export const CANONICAL_GATEWAY_PROTOCOL = 'hermes-gateway-v1'
@@ -61,6 +61,27 @@ const canonicalOwners = new WeakMap<object, string>()
 export const canonicalOwnerProfile = (value: object): string | undefined => canonicalOwners.get(value)
 
 export const recordCanonicalOwner = (value: object, profile: string): void => { canonicalOwners.set(value, profile) }
+
+/** Stamp a `plugin.request` with the agent whose copy of the chat asks. The gateway names none and asks only
+ *  sockets attached to the chat: attached to one agent's copy, it is that one. Attached to several with the
+ *  same id nobody can tell, and the socket's own tag stays. */
+export function ownPluginRequest(
+  request: ServerRequest,
+  attachedAs: (sessionId: string) => Set<string>,
+  displayNames: ReadonlyMap<string, string>
+): ServerRequest {
+  const sessionId = request.method === 'plugin.request' ? request.params.session_id : undefined
+
+  if (typeof sessionId === 'string') {
+    const [profile, another] = attachedAs(sessionId)
+
+    if (profile && !another) {
+      recordCanonicalOwner(request, displayNames.get(canonicalSessionKey(sessionId, profile)) ?? profile)
+    }
+  }
+
+  return request
+}
 
 // Mirrors hermes_cli/gateway_mutations.slash_mutation: the typed directives
 // that are canonical mutations, not gateway-executed slash commands. `--provider`
@@ -193,6 +214,7 @@ export function splitRewindSubmit(params: Record<string, unknown>): { rewind: Re
 // The manage_connections card's calls the owner serves for a session-owned operation (gateway/session_connections.py); any other session-owned connector call stays refused.
 const OWNER_CONNECTION_VERBS = new Set([
   'connection.respond',
+  'connection.sign_in',
   'connectors.operation.status',
   'connectors.operation.wake',
   'connectors.connect'

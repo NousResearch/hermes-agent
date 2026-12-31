@@ -1089,6 +1089,29 @@ class CLIStatusBarMixin:
         self._status_bar_field_set_cache = result
         return result
 
+    def _status_bar_reasoning_label(self, model: str) -> str:
+        """Match the Ink footer, using the live route after a model fallback."""
+        from agent.reasoning_effort import requested_effort, session_effort_wire
+        from cli import CLI_CONFIG
+        from hermes_cli.codex_runtime_switch import get_current_runtime
+        from hermes_constants import VALID_REASONING_EFFORTS
+
+        agent = getattr(self, "agent", None)
+        config = getattr(agent, "reasoning_config", None)
+        if not isinstance(config, dict):
+            config = getattr(self, "reasoning_config", None)
+        if isinstance(config, dict) and config.get("enabled") is False:
+            return "none"
+        effort = requested_effort(config)
+        if effort not in VALID_REASONING_EFFORTS or effort == "medium":
+            return ""
+        wire = session_effort_wire(
+            effort, getattr(agent, "provider", None) or getattr(self, "provider", None), model,
+            getattr(agent, "api_mode", None) or get_current_runtime(CLI_CONFIG),
+            getattr(agent, "base_url", None) or getattr(self, "base_url", None),
+        )
+        return f"{effort}→{wire}" if wire and wire != effort else effort
+
     def _status_bar_segments(
         self, snapshot, width: int, field_set, yolo_active: bool, *, styled: bool) -> list:
         """Ordered status-bar segments for one width tier (<52 / <76 / wide), each a list of
@@ -1119,6 +1142,9 @@ class CLIStatusBarMixin:
                 segs.append([(_SB, " ☤ "), (_STRONG, model_short)])
             else:
                 segs.append([("", f"☤ {model_short}")])
+            effort = self._status_bar_reasoning_label(snapshot.get("model_name", model_short))
+            if effort:
+                segs[-1].append((_DIM if styled else "", f" {effort}"))
         narrow, wide = width < 52, width >= 76
         if narrow:
             # Narrow bars put duration ahead of the goal segment; the other tiers reverse it.

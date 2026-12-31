@@ -100,6 +100,44 @@ class TestCLIStatusBar:
         assert cli_obj._status_bar_visible is False
 
 
+    def test_reasoning_in_narrow_model_field_tracks_live_route(self):
+        cli_obj = _make_cli("other-model")
+        cli_obj.reasoning_config = {"effort": "low"}
+        cli_obj.agent = SimpleNamespace(
+            provider="openai-codex", model="gpt-5.6-sol", api_mode="codex_responses",
+            reasoning_config={"effort": "ultra"},
+        )
+        cli_obj._status_bar_visible = True
+        cli_obj._get_tui_terminal_width = lambda: 44
+        assert "gpt-5.6-sol ultra→max" in cli_obj._build_status_bar_text(44)
+        for modern in (False, True):
+            cli_obj._modern_layout = modern
+            text = "".join(t for _, t in cli_obj._get_status_bar_fragments())
+            assert "gpt-5.6-sol ultra→max" in text
+            assert cli_obj._status_bar_display_width(text) <= 44
+        cli_obj.agent.api_mode = "codex_app_server"
+        text = cli_obj._build_status_bar_text(80)
+        assert "gpt-5.6-sol ultra" in text and "→" not in text
+
+    def test_hidden_model_also_hides_reasoning(self):
+        cli_obj = _make_cli("example-model")
+        cli_obj.reasoning_config = {"effort": "high"}
+        assert "example-model high" in cli_obj._build_status_bar_text(80)
+        cli_obj._status_bar_field_set_cache = frozenset({"duration"})
+        text = cli_obj._build_status_bar_text(80)
+        assert "15m" in text and "example-model" not in text and "high" not in text
+
+    def test_reasoning_falls_back_to_cli_and_filters_defaults(self):
+        cli_obj = _make_cli("example-model")
+        cli_obj.agent = SimpleNamespace(reasoning_config=None)
+        cli_obj.reasoning_config = {"effort": " HIGH "}
+        assert "example-model high" in cli_obj._build_status_bar_text(120)
+        cli_obj.agent.reasoning_config = {"enabled": False}
+        assert "example-model none" in cli_obj._build_status_bar_text(120)
+        for effort in (None, "medium", "normal", "default", "unknown"):
+            cli_obj.agent.reasoning_config = {"effort": effort}
+            assert cli_obj._build_status_bar_text(44).startswith("☤ example-model · ")
+
     def test_build_status_bar_text_for_wide_terminal(self):
         cli_obj = _attach_agent(
             _make_cli(),

@@ -53,6 +53,7 @@ _AUDIO_MIME_EXTENSIONS: dict[str, str] = {
 
 _MAX_TRANSCRIPTION_UPLOAD_BYTES = 25 * 1024 * 1024
 _MAX_CHECKED_STREAM_S = 60
+_SPEECH_CHECK_GRACE_S = 0.25  # how long a finished live transcript waits for the check
 
 _SPEAK_MIME_BY_EXT = {
     ".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".opus": "audio/ogg", ".wav": "audio/wav",
@@ -117,7 +118,7 @@ def _posted_recording(payload: AudioTranscriptionRequest) -> tuple[bytes, str]:
 
 
 @router.post("/api/audio/speech-check")
-async def speech_check_upload(payload: AudioTranscriptionRequest):
+async def speech_check_upload(payload: AudioTranscriptionRequest, profile: Optional[str] = None):
     """Whether anybody speaks in a hands-free take that Desktop sends to its provider directly.
 
     ``speech`` is null when this host cannot tell; the client drops a take only on false."""
@@ -132,7 +133,7 @@ async def speech_check_upload(payload: AudioTranscriptionRequest):
                 out.write(audio_bytes)
             return speech_in(path)
 
-    return {"ok": True, "speech": await asyncio.to_thread(_check)}
+    return {"ok": True, "speech": await _run_config_scoped(profile, _check)}
 
 
 @router.post("/api/audio/transcribe")
@@ -615,7 +616,8 @@ async def transcribe_stream_ws(ws: WebSocket) -> None:
 
     Protocol:
       client → ``{"sample_rate": N}`` first (8000-48000), then binary s16le mono PCM frames,
-               ``{"eos": true}`` when the recording ends (disconnect = cancel)
+               ``{"eos": true}`` when the recording ends (disconnect = cancel); ``"sent": true`` beside it
+               when the user ended the take by hand, which is never dropped as "nobody spoke"
       ``?mode=preview`` → partials only (re-transcribed by a provider with no live wire); the client
                cancels at the end and transcribes its clip, so no ``final`` is sent for it
       server → ``{"type": "partial", "text": ...}`` as speech is recognized,
@@ -687,8 +689,10 @@ async def transcribe_stream_ws(ws: WebSocket) -> None:
                     heard += message["bytes"]
                     if len(heard) > _MAX_CHECKED_STREAM_S * 2 * rate:
                         heard = None
-            elif message.get("text") and json.loads(message["text"]).get("eos"):
+            elif message.get("text") and (end := json.loads(message["text"])).get("eos"):
                 ended = True
+                if end.get("sent"):
+                    heard = None
                 break
     except (WebSocketDisconnect, ValueError, RuntimeError) as exc:
         _log.debug("transcribe-stream client ended early: %s", exc)
@@ -702,11 +706,16 @@ async def transcribe_stream_ws(ws: WebSocket) -> None:
 
     def _nobody_spoke() -> bool:
         from speech.transcription.speech_check import speech_in_pcm
-        return bool(heard) and speech_in_pcm(bytes(heard), rate) is False
+        if not heard:
+            return False
+        with grant_home_scope(grant), _config_profile_scope(profile):
+            return speech_in_pcm(bytes(heard), rate) is False
 
-    # Side by side, so a spoken turn waits for the slower of the two, not for both.
-    result, silent = await asyncio.gather(loop.run_in_executor(None, _finalize), asyncio.to_thread(_nobody_spoke))
-    if silent and result.get("success"):
+    # Side by side, so finished words wait only a moment for a check that is still running.
+    check = loop.run_in_executor(None, _nobody_spoke)
+    result = await loop.run_in_executor(None, _finalize)
+    done, _ = await asyncio.wait({check}, timeout=_SPEECH_CHECK_GRACE_S)
+    if done and check.exception() is None and check.result() and result.get("success"):
         result = {**result, "transcript": ""}
     await asyncio.sleep(0)  # let the last partial flush before the final frame
     forwarder.cancel()

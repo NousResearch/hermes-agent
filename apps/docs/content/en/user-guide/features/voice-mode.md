@@ -232,10 +232,10 @@ Say **"stop"** — and nothing else — to end the voice conversation hands-free
 
 ### Room noise is not a turn
 
-Whisper and the cloud speech-to-text engines often write a sentence for a recording in which nobody speaks. When the microphone is open hands-free (Desktop Voice Chat, CLI and TUI voice mode, a Discord voice channel), Hermes first checks the recording with the voice detector that comes with its local engine, whichever engine transcribes. A recording with no speech in it is dropped, and Hermes keeps listening. There is nothing to set up: the detector (about 6 MB) is downloaded in the background the first time it is needed, unless `security.allow_lazy_installs` is off.
+Whisper and the cloud speech-to-text engines often write a sentence for a recording in which nobody speaks. When the microphone is open hands-free (Desktop Voice Chat, CLI and TUI voice mode, a Discord voice channel), Hermes first checks the recording with the voice detector that comes with its local engine, whichever engine transcribes. A recording with no speech in it is dropped, and Hermes keeps listening. There is nothing to set up: the detector (about 6 MB), and `ffmpeg` on a machine that has none, are downloaded in the background the first time they are needed, unless `security.allow_lazy_installs` is off for the agent you talk to.
 
-- Only a clear "nobody spoke" drops a recording. Without the detector, or when it cannot tell, the recording is transcribed as usual.
-- Dictation, voice notes, audio files, and a Voice Chat turn you end with the button are always transcribed.
+- Only a clear "nobody spoke" drops a recording. Without the detector, or when it cannot tell within 2 seconds, the recording is transcribed as usual.
+- A turn you end yourself (the record key, the Voice Chat button, Mute) is always transcribed. So are dictation, voice notes and audio files.
 - Speech from a television or from other people is speech, so it can still become a turn. Mute the microphone or end the call when you leave the room.
 
 ### Live transcription (streaming STT)

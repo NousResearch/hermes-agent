@@ -515,9 +515,9 @@ def _transcribe_prepared_audio(
     if not is_stt_enabled(stt_config):
         return _error_result("STT is disabled in config.yaml (stt.enabled: false).")
     provider = provider or _action_provider(stt_config)
-    if hands_free and _nobody_spoke(file_path, provider, stt_config):
-        logger.info("No speech in %s; not transcribed", Path(file_path).name)
-        return _error_result("No speech in the recording", provider=provider, no_speech=True)
+    # Which local engine runs is known only once the hints are resolved: see _dispatch_hands_free_local.
+    if hands_free and provider not in ("local", "none") and (silent := _nobody_spoke(file_path, provider)):
+        return silent
     remote = not _is_local_stt_provider(provider)
     with ExitStack() as cleanup:
         # Never overwrite a neighboring WAV or leave converted voice notes behind.
@@ -540,14 +540,17 @@ def _transcribe_prepared_audio(
                 hints = _resolve_dispatch_hints(file_path, provider, stt_config, model, source)
                 return transcribe_oversized(
                     file_path, limit, lambda part: _route_stt_provider(part, provider, stt_config, *hints))
+        if hands_free and provider == "local":
+            return _dispatch_hands_free_local(file_path, stt_config, model, source)
         return _dispatch_stt_provider(file_path, provider, stt_config, model, source)
 
 
-def _nobody_spoke(file_path: str, provider: str, stt_config: dict[str, Any]) -> bool:
-    """A definite "no speech" from the voice detector. TinyASR runs the same detector itself."""
-    if provider == "none" or (provider == "local" and _uses_tinyasr(stt_config)):
-        return False
-    return speech_check.speech_in(file_path) is False
+def _nobody_spoke(file_path: str, provider: str) -> Optional[dict[str, Any]]:
+    """The ``no_speech`` answer when the voice detector is sure that nobody speaks in the clip."""
+    if speech_check.speech_in(file_path) is not False:
+        return None
+    logger.info("No speech in %s; not transcribed", Path(file_path).name)
+    return _error_result("No speech in the recording", provider=provider, no_speech=True)
 
 
 def _limit_model_name(provider: str, stt_config: dict[str, Any], model: Optional[str]) -> Optional[str]:
@@ -600,6 +603,17 @@ def _dispatch_stt_provider(
     """Route *file_path* to the handler for *provider* (built-in > command > plugin)."""
     return _route_stt_provider(
         file_path, provider, stt_config, *_resolve_dispatch_hints(file_path, provider, stt_config, model, source))
+
+
+def _dispatch_hands_free_local(
+    file_path: str, stt_config: dict[str, Any], model: Optional[str], source: Optional[str]) -> dict[str, Any]:
+    """A hands-free clip on the local provider. TinyASR runs the voice detector itself; Whisper does not, also
+    when a caller's model or a hook's language sends the clip there."""
+    hints = _resolve_dispatch_hints(file_path, "local", stt_config, model, source)
+    engine = _normalize_local_model(_builtin_model_name("local", stt_config, hints[0]))
+    checks_itself = engine == TINYASR_MODEL and tinyasr.covers(stt_config, hints[1])
+    silent = None if checks_itself else _nobody_spoke(file_path, "local")
+    return silent or _route_stt_provider(file_path, "local", stt_config, *hints)
 
 
 def _route_stt_provider(

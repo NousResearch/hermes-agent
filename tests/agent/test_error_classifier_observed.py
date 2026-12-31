@@ -79,10 +79,18 @@ OBSERVED = [
     ("dashscope-compat-token-throttle-no-code", "custom", _status(openai.RateLimitError, 429, {
         "error": _DASHSCOPE_THROTTLE}),
      FailoverReason.rate_limit, True, True),
+    # The same throttle as an SSE error frame after HTTP 200: the SDK raises it without a status.
+    ("dashscope-compat-token-throttle-sse", "custom", openai.APIError(
+        _DASHSCOPE_THROTTLE["message"], _REQUEST, body={**_DASHSCOPE_THROTTLE, "code": "insufficient_quota"}),
+     FailoverReason.rate_limit, True, True),
+    ("dashscope-compat-token-throttle-sse-no-code", "custom", openai.APIError(
+        _DASHSCOPE_THROTTLE["message"], _REQUEST, body=_DASHSCOPE_THROTTLE),
+     FailoverReason.rate_limit, True, True),
     # Spent allowances share the "allocated quota exceeded" wording.
     *((f"dashscope-{w.split()[0].lower()}-quota-spent", "custom", _status(openai.RateLimitError, 429, {"error": {
         "type": "insufficient_quota", "code": "insufficient_quota", "message": w}}), FailoverReason.billing, False, True)
-      for w in ("Free allocated quota exceeded.", "week allocated quota exceeded", "month allocated quota exceeded")),
+      for w in ("Free allocated quota exceeded.", "week allocated quota exceeded", "month allocated quota exceeded",
+                "month allocated quota exceeded, please increase your quota limit.")),
     ("openrouter-upstream-dashscope-throttle", "openrouter", _status(openai.RateLimitError, 429, {"error": {
         "message": "Provider returned error", "code": 429, "metadata": {
             "provider_name": "Alibaba", "raw": json.dumps({"error": _DASHSCOPE_THROTTLE})}}}),

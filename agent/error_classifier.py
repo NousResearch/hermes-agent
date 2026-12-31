@@ -1132,13 +1132,13 @@ def _moa_special_cases(c: _Ctx) -> Optional[Verdict]:
 def _by_error_code(c: _Ctx, last_resort: bool = False) -> Optional[Verdict]:
     """Structured error codes from the response body. An unwrapped stream error's bare type counts here only when it
     names billing: any other is generic, so the message is read first and the type only as the ``last_resort``."""
-    # Request-validation failure as plain-text ``event: error`` SSE data behind
-    # HTTP 200: retrying cannot succeed, a configured fallback still may.
+    # Request-validation failure as plain-text ``event: error`` SSE data behind HTTP 200: only a fallback may succeed.
     if c.code == PROVIDER_STREAM_NON_JSON_ERROR_CODE and "request validation failed:" in c.msg:
         return _V_FORMAT_ERROR
     code = c.code or (c.bare_type if last_resort or c.bare_type in _BILLING_ERROR_CODES else "")
     family = _PROVIDER_CODE_FAMILIES.get(c.provider_slug, c.provider_slug)
-    return _ERROR_CODE_VERDICTS.get(code) or _PROVIDER_CODE_VERDICTS.get(family, {}).get(code)
+    return _V_RATE_LIMIT if is_miscoded_token_throttle(code, c.msg) else (
+        _ERROR_CODE_VERDICTS.get(code) or _PROVIDER_CODE_VERDICTS.get(family, {}).get(code))
 
 
 def _by_message(c: _Ctx) -> Optional[Verdict]:

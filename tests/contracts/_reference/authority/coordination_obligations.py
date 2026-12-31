@@ -164,7 +164,7 @@ class ObligationLedger:
     def record_crash_left_reply(
         self, *, obligation_id: str, session_key: str, platform: str, chat_id: str,
         thread_id: Optional[str], content: str, since: float, adapter_profile: Optional[str] = None,
-        inbound_ids: Optional[list[str]] = None,
+        inbound_ids: Optional[list[str]] = None, output_payload: Optional[dict[str, Any]] = None,
     ) -> None:
         now = time.time()
         rows = self._obligations()
@@ -172,19 +172,21 @@ class ObligationLedger:
         members = [(session_key, inbound_id) for inbound_id in inbound_ids or ()]
         if obligation_id in rows or any(member in links for member in members):
             return
-        if not members and any(
-            row["session_key"] == session_key and (
-                (row["content"] == content and row["created_at"] >= since)
-                or (row.get("output_payload") or {}).get("recovery_id") == obligation_id
-            ) for row in rows.values()
-        ):
-            return
+        if not members:
+            for row in rows.values():
+                if row["session_key"] != session_key:
+                    continue
+                recovery_id = (row.get("output_payload") or {}).get("recovery_id")
+                if recovery_id == obligation_id:
+                    return
+                if recovery_id is None and row["content"] == content and row["created_at"] >= since:
+                    return
         links.update(dict.fromkeys(members, obligation_id))
         rows[obligation_id] = {
             "obligation_id": obligation_id, "session_key": session_key, "platform": platform, "chat_id": str(chat_id),
             "thread_id": str(thread_id) if thread_id else None, "content": content, "state": "attempting", "attempts": 0,
             "created_at": now, "updated_at": now, "owner_pid": None, "owner_started_at": None,
-            "last_error": None, "adapter_profile": _profile(adapter_profile)}
+            "last_error": None, "adapter_profile": _profile(adapter_profile), "output_payload": deepcopy(output_payload)}
 
     def _update_state(self, obligation_id: str, state: str, error: str = "") -> None:
         row = self._obligations().get(obligation_id)

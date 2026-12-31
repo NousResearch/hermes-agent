@@ -659,10 +659,11 @@ class CoordinationRepository(SubagentLedger, Protocol):
     def record_crash_left_reply(
         self, *, obligation_id: str, session_key: str, platform: str, chat_id: str,
         thread_id: Optional[str], content: str, since: float, adapter_profile: Optional[str] = None,
-        inbound_ids: Optional[list[str]] = None,
+        inbound_ids: Optional[list[str]] = None, output_payload: Optional[dict[str, Any]] = None,
     ) -> None:
         """Atomically adopt a crash-left reply and its inputs unless already owned.
-        Without input links, match the recovery id or content ledgered since the turn started."""
+        Commit any attachment payload with the links. Without links, prefer an exact recovery
+        id and only compare content for rows without one."""
         ...
 
     def mark_obligation_attempting(self, *, obligation_id: str) -> None:

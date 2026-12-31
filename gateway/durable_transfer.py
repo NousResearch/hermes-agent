@@ -118,7 +118,7 @@ def attach_runtime_footer_to_manifest(
 
 
 async def record_queued_durable_obligation(
-    adapter: Any, transfer_event: Any, session_key: str, response: str, *,
+    runner: Any, adapter: Any, transfer_event: Any, session_key: str, response: str, *,
     deliver_media: bool, metadata: Optional[dict[str, Any]], event_message_id: Optional[str],
     text_already_delivered: bool, stream_consumer: Any, footer_line: str,
     image_exts: frozenset[str],
@@ -140,13 +140,14 @@ async def record_queued_durable_obligation(
     text_receipt_ids = recovery_id = None
     if text_already_delivered and getattr(stream_consumer, "delivery_uncertain", False) is not True:
         text_receipt_ids = adapter._delivery_receipt_ids(stream_consumer)
-        # Startup sees the transcript before image extraction. Commit its identity with the
-        # receipt so removing the inbound spool cannot leave two owners for the same reply.
+        # A late /steer can reuse the marker and the exact answer. Capture the row
+        # before starting the follow-up, even for transcripts without input links.
         token = getattr(transfer_event, "_gateway_active_turn_token", None) or getattr(
             transfer_event, "_stream_owner_token", None)
         if token:
-            reply = crash_reply_text(transfer_event.source.platform, response)
-            recovery_id = crash_reply_id(session_key, token, reply)
+            row_id = await runner.async_session_store.latest_assistant_row_id(session_key)
+            reply = crash_reply_text(transfer_event.source.platform, response) if row_id is None else ""
+            recovery_id = crash_reply_id(session_key, token, reply, row_id=row_id)
     delivery_adapter = adapter._final_delivery_adapter(transfer_event.source)
     recorded = await adapter._record_delivery_obligation(
         transfer_event, session_key,
@@ -176,7 +177,7 @@ async def deliver_queued_first_response(
         delivery_state["footer_delivered"] = False
     transfer_event = inbound_event or runner._queued_ledger_event(source, inbound_message_id, session_key)
     obligation_id, already_owned = await record_queued_durable_obligation(
-        adapter, transfer_event, session_key or "", response,
+        runner, adapter, transfer_event, session_key or "", response,
         deliver_media=deliver_media, metadata=metadata, event_message_id=event_message_id,
         text_already_delivered=text_already_delivered, stream_consumer=stream_consumer,
         footer_line=footer_line, image_exts=_IMAGE_EXTS,

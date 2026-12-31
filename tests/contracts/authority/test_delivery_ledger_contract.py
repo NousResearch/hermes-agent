@@ -124,7 +124,7 @@ def test_component_receipts_and_transfer_survive_until_retention(backend, scope_
 
 
 def test_crash_left_reply_is_unowned_attempting_and_idempotent(backend, scope_a, clock):
-    # CONTRACT: inserted unowned and attempting unless the same session key and content was ledgered since ``since``.
+    # CONTRACT: prefer input links and recovery identity. Legacy rows only have content and time.
     coord = backend.open(scope_a).coordination
     record(coord, "o-ledgered", content="hello")
     coord.record_crash_left_reply(obligation_id="o-crash-1", session_key="sk-o-ledgered", platform="telegram", chat_id="42", thread_id=None, content="hello", since=NOW - 1)
@@ -137,6 +137,14 @@ def test_crash_left_reply_is_unowned_attempting_and_idempotent(backend, scope_a,
     coord.record_crash_left_reply(
         obligation_id="crash-stream", content="hello ![chart](https://example.org/chart.png)", since=NOW, **route)
     assert coord.obligation_state("crash-stream") is None
+    payload = {"text_complete": False, "attachments": [{"complete": False}]}
+    coord.record_crash_left_reply(
+        obligation_id="steer", content="hello", since=NOW, output_payload=payload, **route)
+    assert coord.output_payload("steer") == payload
+    coord.mark_obligation_delivered(obligation_id="steer")
+    assert coord.obligation_state("steer") == "attempting"
+    coord.record_component_receipt("steer", 0)
+    assert coord.obligation_state("steer") == "delivered"
     coord.record_crash_left_reply(
         obligation_id="duplicate", content="rendered differently", inbound_ids=["b"], since=NOW, **route)
     assert coord.obligation_state("duplicate") is None

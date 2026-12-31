@@ -102,10 +102,18 @@ def recovery_snapshot(home, simulate_dead_owner):
         dl._owner_alive = lambda *args: False
     runner.session_store = _make_db_store(Path(home))
     try:
-        resumed, _ = asyncio.run(runner._recover_unclean_sessions())
+        resumed, ledgered = asyncio.run(runner._recover_unclean_sessions())
         assert not resumed
     finally:
         runner.session_store.close_all_db_handles()
+    payloads_before_spool = {}
+    if ledgered:
+        # Startup must commit the full output before the spool sees the transfer.
+        with dl._store() as store, raw_holder(store)._read_ctx() as conn:
+            payloads_before_spool = {
+                oid: json.loads(payload) if payload else None
+                for oid, payload in conn.execute("SELECT obligation_id, output_payload FROM delivery_obligations")
+            }
     pending = spool.recover_durable_inbound_events()
     claimed = dl.sweep_recoverable()
     asyncio.run(runner._redeliver_claimed_obligations(claimed))
@@ -113,7 +121,8 @@ def recovery_snapshot(home, simulate_dead_owner):
         rows = [tuple(row) for row in conn.execute("SELECT obligation_id, state FROM delivery_obligations")]
         links = [tuple(row) for row in conn.execute("SELECT inbound_id, obligation_id FROM delivery_input_links")]
     return {"pending": [e.original_inputs() for e in pending], "claimed": claimed,
-            "sent": sent, "images": images, "documents": documents, "rows": rows, "links": links}
+            "sent": sent, "images": images, "documents": documents, "rows": rows, "links": links,
+            "payloads_before_spool": payloads_before_spool}
 
 
 def restart(home, *, simulate_dead_owner=True):
@@ -147,7 +156,7 @@ def crash_after_stream_obligation_commit(tmp_path, source, key, boundary):
     response = "streamed final"
     if boundary == "document":
         response += f"\nMEDIA:{tmp_path / 'deliverable.txt'}"
-    elif boundary in ("image", "legacy-image", "followup", "repeat"):
+    elif boundary in ("image", "legacy-image", "followup", "repeat", "late-steer"):
         response += "\n![plot](https://example.org/plot.png)"
     prompt = {"role": "user", "content": batch.text}
     if boundary != "legacy-image":
@@ -158,15 +167,21 @@ def crash_after_stream_obligation_commit(tmp_path, source, key, boundary):
     def crash_at_transfer(_):
         assert bool(list(spool._get_inbound_dir().glob("inbound-*.json"))) == (boundary == "commit")
         assert store.lookup_by_session_key(key).active_turn_token
-        if boundary in ("followup", "repeat"):
+        if boundary in ("followup", "repeat", "late-steer"):
             # A queued follow-up shares the opener's marker but still needs its own answer.
-            next_event = MessageEvent(text="and next?", source=source, message_id="next")
-            assert spool.record_durable_inbound_event(key, next_event)
+            if boundary == "late-steer":
+                runner._session_state(key).turn.event = batch
+                next_event = runner._carry_over_event(key, source, "and again?")
+                assert next_event.message_id is None
+                assert not any(member["inbound_id"] for member in next_event.original_inputs())
+            else:
+                next_event = MessageEvent(text="and next?", source=source, message_id="next")
+                assert spool.record_durable_inbound_event(key, next_event)
             store.append_to_transcript(entry.session_id, {
                 "role": "user", "content": next_event.text,
-                "display_metadata": {"original_inputs": next_event.original_inputs()}})
+                "display_metadata": {"original_inputs": None if boundary == "late-steer" else next_event.original_inputs()}})
             store.append_to_transcript(entry.session_id, {
-                "role": "assistant", "content": response if boundary == "repeat" else "next answer"})
+                "role": "assistant", "content": "next answer" if boundary == "followup" else response})
         os._exit(73)
 
     if boundary == "commit":
@@ -209,6 +224,59 @@ def test_stream_receipt_does_not_settle_a_later_reply_under_the_same_marker(worl
     assert [item["content"] for item in snapshot["sent"]] == [dl.RECOVERED_MARKER + expected]
     assert not snapshot["pending"]
     assert len(snapshot["links"]) == 6
+
+
+def test_confirmed_stream_does_not_settle_identical_late_steer_reply(world, tmp_path):
+    _, source, key = world
+    run_crashing_child(tmp_path, crash_after_stream_obligation_commit, source, key, "late-steer")
+
+    snapshot = restart(tmp_path, simulate_dead_owner=False)
+    rows = dict(snapshot["rows"])
+    assert len(rows) == 2, "the confirmed opener and eventless /steer each owe a reply"
+    assert set(rows.values()) == {"delivered"}
+    receipt = dl.resolve_reply_receipt(key, "telegram", source.chat_id, None, "stream-receipt")
+    assert {oid for _, oid in snapshot["links"]} == {receipt["obligation_id"]}
+    assert not snapshot["pending"]
+    (reply,) = snapshot["sent"]
+    assert reply["content"] == dl.RECOVERED_MARKER + "streamed final\n![plot](https://example.org/plot.png)"
+    assert snapshot["images"] == [["https://example.org/plot.png", "plot"]]
+
+
+def crash_after_media_transcript_commit(tmp_path, source, key):
+    store = _make_db_store(tmp_path)
+    entry = store.get_or_create_session(source)
+    event = MessageEvent(text="send report", source=source, message_id="queued-2")
+    assert spool.record_durable_inbound_event(key, event)
+    assert store.mark_turn_active(key)
+    store.append_to_transcript(entry.session_id, {
+        "role": "user", "content": event.text,
+        "display_metadata": {"original_inputs": event.original_inputs()},
+    })
+    store.append_to_transcript(entry.session_id, {
+        "role": "assistant", "content": f"Here is your report.\nMEDIA:{tmp_path / 'report.txt'}",
+    })
+    os._exit(73)
+
+
+def test_crash_left_media_manifest_survives_inbound_spool_retirement(world, tmp_path):
+    _, source, key = world
+    document = tmp_path / "report.txt"
+    document.write_text("synthetic report", encoding="utf-8")
+    run_crashing_child(tmp_path, crash_after_media_transcript_commit, source, key)
+    (spooled_input,) = spool._get_inbound_dir().glob("inbound-*.json")
+
+    snapshot = restart(tmp_path, simulate_dead_owner=False)
+    (oid, state), = snapshot["rows"]
+    payload = snapshot["payloads_before_spool"][oid]
+    assert payload is not None, "inbound ownership must carry its attachment manifest before retirement"
+    (attachment,) = payload["attachments"]
+    assert attachment["media_files"] == [[str(document), False]]
+    assert not attachment["complete"]
+    assert [item["content"] for item in snapshot["sent"]] == [dl.RECOVERED_MARKER + "Here is your report."]
+    assert [item["file_path"] for item in snapshot["documents"]] == [str(document)]
+    assert state == "delivered"
+    assert not snapshot["pending"]
+    assert not spooled_input.exists()
 
 
 @pytest.mark.asyncio

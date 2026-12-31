@@ -241,19 +241,29 @@ def compute_obligation_id(session_key: str, message_ref: str, content: str, *, s
 
 
 def crash_reply_text(platform: Any, response: str) -> str:
-    """Match the persisted final reply before live delivery splits out Markdown images."""
-    from gateway.platforms.base import _strip_media_directives
+    """Preserve attachment directives until recovery has built the delivery manifest."""
     from gateway.response_filters import strip_trailing_silence_marker
     from gateway.run import _sanitize_gateway_final_response
 
     reply = strip_trailing_silence_marker(response)
-    return _strip_media_directives(_sanitize_gateway_final_response(platform, reply)).strip()
+    return _sanitize_gateway_final_response(platform, reply).strip()
 
 
-def crash_reply_id(session_key: str, token: str, content: str, inbound_ids: Optional[list[str]] = None) -> str:
-    """The same turn marker can span multiple queued answers. Identify the particular reply."""
-    return compute_obligation_id(session_key, f"crash:{token}", content,
-                                 stable_inbound_id=inbound_ids[0] if inbound_ids else None)
+def crash_reply_id(session_key: str, token: str, content: str, inbound_ids: Optional[list[str]] = None,
+                   *, row_id: Optional[int] = None) -> str:
+    """The same turn marker can span several replies, including identical ones."""
+    ref = f"crash:{token}"
+    if row_id is not None:
+        # Live rendering may have changed the body of the same persisted reply.
+        ref, content = f"{ref}:row:{row_id}", ""
+    return compute_obligation_id(session_key, ref, content, stable_inbound_id=inbound_ids[0] if inbound_ids else None)
+
+
+def delivery_payload(session_key: str, content: str, attachments: Optional[list], metadata: dict,
+                     reply_to: Optional[str] = None, recovery_id: Optional[str] = None) -> dict[str, Any]:
+    """The component state consumed by both live delivery and boot replay."""
+    return {"version": 1, "attachments": attachments or [], "text_complete": not bool(content),
+            "metadata": metadata, "reply_to": reply_to, "session_key": session_key, "recovery_id": recovery_id}
 
 
 def obligation_state(obligation_id: str) -> Optional[str]:
@@ -306,10 +316,20 @@ def record_crash_left_reply(*, obligation_id: str, session_key: str, platform: s
     claims it, and 'attempting', because a streamed reply may already be on screen: it is
     redelivered once, with the recovered marker. A no-op when the same reply was already ledgered
     since *since* (the turn start), and idempotent across boots that die before their sweep."""
+    from gateway.platforms.base import BasePlatformAdapter, _strip_media_directives
+
+    media, cleaned = BasePlatformAdapter.extract_media(content)
+    manifest = BasePlatformAdapter._delivery_manifest(media, [], [], "[[as_document]]" in content)
+    text = _strip_media_directives(cleaned).strip()
+    if not text and not manifest:
+        return
+    metadata = {"thread_id": thread_id} if thread_id else {}
+    payload = delivery_payload(session_key, text, manifest, metadata) if manifest else None
     with _DB_LOCK, _store() as store:
         store.coordination.record_crash_left_reply(
             obligation_id=obligation_id, session_key=session_key, platform=platform, chat_id=chat_id,
-            thread_id=thread_id, content=content, since=since, adapter_profile=adapter_profile, inbound_ids=inbound_ids)
+            thread_id=thread_id, content=text, since=since, adapter_profile=adapter_profile,
+            inbound_ids=inbound_ids, output_payload=payload)
 
 
 def mark_attempting(obligation_id: str) -> None:

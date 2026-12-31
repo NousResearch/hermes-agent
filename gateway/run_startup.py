@@ -763,17 +763,20 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
             if started < cutoff:
                 continue
             decision = await self.async_session_store.get_session_metadata(key, "room_silence_decision", {})
-            history = await self.async_session_store.load_transcript(session_id)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            history = await self.async_session_store.load_transcript(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                session_id, include_row_ids=True)
             text = self._crash_left_reply(history, started, origin, silence_decision=decision, active_token=token)
             if text is None or (text and not ledger_on):
                 continue  # no final reply to deliver: the turn resumes
             if text:
+                final = next(m for m in reversed(history) if m.get("role") == "assistant")
                 prompt = next((m for m in reversed(history) if m.get("role") == "user"), {})
                 members = (prompt.get("display_metadata") or {}).get("original_inputs") or []
                 inbound_ids = [m["inbound_id"] for m in members if isinstance(m, dict) and m.get("inbound_id")]
                 await asyncio.to_thread(
                     record_crash_left_reply, inbound_ids=inbound_ids,
-                    obligation_id=crash_reply_id(key, token, text, inbound_ids), session_key=key,
+                    obligation_id=crash_reply_id(key, token, text, inbound_ids, row_id=final.get("_row_id")),
+                    session_key=key,
                     platform=str(getattr(origin.platform, "value", origin.platform)), chat_id=origin.chat_id,
                     thread_id=origin.thread_id, content=text, since=started, adapter_profile=profile)
             if await self.async_session_store.clear_turn_active(key, token) and text:

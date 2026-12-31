@@ -148,7 +148,7 @@ async def record_final_obligation(
         return None, False
     try:
         from gateway.delivery_ledger import (
-            compute_obligation_id, ledger_enabled, mark_attempting, record_obligation)
+            compute_obligation_id, delivery_payload, ledger_enabled, mark_attempting, record_obligation)
         from gateway.shutdown_flush import (
             acknowledge_durable_inbound_event, durable_inbound_obligation_id)
         if not await asyncio.to_thread(ledger_enabled):
@@ -176,10 +176,7 @@ async def record_final_obligation(
             routing_metadata=send_metadata,
             preserve_existing=bool(inbound_id), inbound_ids=inbound_ids,
             text_receipt_ids=text_receipt_ids,
-            output_payload={"version": 1, "attachments": attachments or [],
-                            "text_complete": not bool(text_content),
-                            "metadata": send_metadata, "reply_to": reply_to,
-                            "session_key": session_key, "recovery_id": recovery_id})
+            output_payload=delivery_payload(session_key, text_content, attachments, send_metadata, reply_to, recovery_id))
         if inbound_id:
             await asyncio.to_thread(acknowledge_durable_inbound_event, event)
             if not created:

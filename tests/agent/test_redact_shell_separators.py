@@ -146,6 +146,10 @@ def test_a_command_with_too_many_pieces_is_masked_whole(command, monkeypatch):
     'API_KEY="" rm -rf build', "API_KEY= ./deploy.sh --prod", "API_KEY= ./deploy_v2.sh",
     "DB_PASSWORD= './deploy.sh'", "API_KEY= 'rm'; ls", 'API_KEY= "./deploy.sh"',
     "DB_PASSWORD= /usr/local/bin/deploy_v2.sh",
+    # A command before the assignment is no prefix for it, and pasting the guard in front of the branch
+    # must not turn the program into an assignment value either.
+    "env TERM=x API_KEY= rm -rf build", "echo $(date); API_KEY= rm -rf build",
+    "echo `date` && API_KEY= rm -rf build",
 ])
 def test_an_empty_assignment_keeps_the_program_visible(command):
     assert redact_approval_display(command, force=True, is_command=True) == command
@@ -387,6 +391,12 @@ def test_spaced_value_keeps_the_next_quoted_argument_in_context():
     f"env --split-string echo API_KEY= {V} >> sample.env",
     f"env --split-string=echo API_KEY= {V} >> sample.env",
     f"env -S '-u OLD_VAR echo' API_KEY= {V} >> sample.env",
+    # An escaped character belongs to the word it is in (``\\`` + newline continues the line), and an
+    # attached ``-S…`` argument is env's own words too.
+    f"export \\\n  API_KEY= {V}",
+    f"echo \\( API_KEY= {V} \\)",
+    f"env -Secho API_KEY= {V} >> sample.env",
+    f"sudo env -Secho API_KEY= {V} >> sample.env",
 ])
 def test_assignment_argument_keeps_the_plain_text_mask(command):
     assert V not in redact_approval_display(command, force=True, is_command=True)
@@ -408,6 +418,7 @@ def test_wrapper_or_separator_keeps_the_program_visible(prefix):
     # ``env -S``'s argument is env's own words, so an option or an assignment in it does not become the
     # program: the word after the assignment is still the command that runs.
     "env -S '-i' DB_PASSWORD= rm -rf build",
+    "env -S'-i' DB_PASSWORD= rm -rf build",
     "env -S '-u OLD_VAR FOO=bar' API_KEY= rm -rf build",
     "env --split-string='-i' DB_PASSWORD= rm -rf build",
     "env --split-string='-u OLD_VAR FOO=bar' API_KEY= rm -rf build",

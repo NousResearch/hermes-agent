@@ -147,6 +147,11 @@ def _mark_data_arguments(text: str, mask: list[str]) -> None:
                 i += 1
                 continue
             c, code = text[i], mask[i] == ""
+        if code and c == "\\" and i + 1 < n:  # an escape: the character after it is the word's, not a separator
+            if start < 0 and text[i + 1] != "\n":  # a line continuation adds no word of its own
+                start = i
+            i += 2
+            continue
         if start < 0:
             if code and c in _WORD_END:
                 if c in _SEPARATORS:
@@ -164,10 +169,13 @@ def _mark_data_arguments(text: str, mask: list[str]) -> None:
             elif not at_start:
                 if eq > start:
                     mask[eq] = "argument"
-            elif wrapper == "env" and not options_end and word.startswith(_ENV_SPLIT_INLINE):
-                # ``--split-string=…`` carries its argument in the same word, which has an ``=`` of its own
+            elif wrapper == "env" and not options_end and (
+                    word.startswith(_ENV_SPLIT_INLINE) or word.startswith("-S") and len(word) > 2):
+                # An attached argument carries its own ``=`` (``--split-string=echo``) or its own quotes
+                # (``-S'-i'``): cut the option word and read the rest as env's words.
+                cut = len(_ENV_SPLIT_INLINE) if word.startswith(_ENV_SPLIT_INLINE) else 2
                 wrapper, at_start, skip_value, options_end = _env_arg(
-                    word[len(_ENV_SPLIT_INLINE):], at_start, skip_value, options_end)
+                    word[cut:], at_start, skip_value, options_end)
             elif eq < 0:  # the program word, or the wrapper and the words it takes before it
                 if wrapper == "env" and not options_end and word in _ENV_SPLIT:
                     split_arg = True

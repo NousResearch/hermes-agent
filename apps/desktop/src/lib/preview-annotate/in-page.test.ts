@@ -619,7 +619,7 @@ describe('annotate on every kind of page', () => {
       throw new Error(event.type)
     }
 
-    return { kind: 'area', number, page: event.page, rect: event.rect }
+    return { ...event.anchor, kind: 'area', number, page: event.page, rect: event.rect }
   }
 
   const again = (api: AnnotateInPage, pins: AnnotatePinChrome[]) => {
@@ -712,6 +712,45 @@ describe('annotate on every kind of page', () => {
     }
   )
 
+  it('leaves no words of a comment with the page, and nothing at all once the comments are gone', async () => {
+    window.document.body.innerHTML = '<p id="salary">Secret plan</p>'
+    boxed(window.document.querySelector('p')!, 0, 100, 200, 60)
+    over(window.document, window.document.querySelector('p')!)
+    const left = () => Object.entries(window).filter(([name]) => /^__hermesAnnotate(Pins|Births)$/.test(name))
+    let api = start()
+    const pins = [pick(await press(api), 1)]
+    api.showPins(pins)
+    pins.push(pick(await press(api, [10, 110], [60, 140]), 2))
+    api.showPins(pins)
+    expect(pins[1]).toMatchObject({ off: { x: 10, y: 10 }, selector: '#salary', text: 'Secret plan' })
+    expect(left()).toHaveLength(2)
+    const words = (value: unknown) => JSON.stringify(value, (key, held) => (key === 'el' ? undefined : held))
+    expect(words(left())).not.toMatch(/salary|Secret/)
+
+    // Another page of the same document, and back.
+    api.showPins([], false, true)
+    expect(words(left())).not.toMatch(/salary|Secret/)
+    api = again(api, pins)
+    expect([mark(1), mark(2)]).toEqual(['100px', '110px'])
+    api.showPins([])
+    api.teardown()
+    expect(left()).toEqual([])
+  })
+
+  it('takes a mirrored frame itself for the target, not a guess at what is in it', async () => {
+    window.document.body.innerHTML = '<iframe style="transform: matrix(-1, 0, 0, 1, 0, 0)"></iframe>'
+    const frame = window.document.querySelector('iframe')!
+    frame.contentDocument!.body.innerHTML = '<i>Sell</i>'
+    boxed(frame, 100, 200, 300, 300)
+    boxed(frame.contentDocument!.body.firstElementChild!, 5, 7)
+    over(window.document, frame)
+    over(frame.contentDocument!, frame.contentDocument!.body.firstElementChild!)
+    const api = start()
+
+    expect(await press(api, [110, 210])).toMatchObject({ identity: { tag: 'iframe' } })
+    api.teardown()
+  })
+
   it.each([false, true])('follows an area in a scrolled box after another page and back (drawn anew: %s)', async anew => {
     window.document.body.innerHTML = '<div style="overflow:auto"><p>Text</p></div>'
     boxed(window.document.querySelector('div')!, 0, 0, 300, 400)
@@ -721,7 +760,7 @@ describe('annotate on every kind of page', () => {
     const api = start()
     const pin = pick(await press(api, [10, 110], [60, 140]), 1)
     // Saved with the page already elsewhere.
-    api.showPins([{ ...pin, away: true }])
+    api.showPins([], false, true)
     expect(window.document.querySelector('hermes-annotate')!.shadowRoot!.querySelector('[data-annotate-pin]')).toBeNull()
 
     if (anew) {

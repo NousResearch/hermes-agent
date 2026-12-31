@@ -158,8 +158,8 @@ export async function waitAnnotateEvent(guest: PreviewAnnotateGuest): Promise<An
   return event?.type === 'end' || event?.type === 'lost' ? event : { failed: true, type: 'end' }
 }
 
-/** Draw the marks of the comments left on the page at `url`. Those of another
- *  page go along as `away`: here they could only point at the wrong thing.
+/** Draw the marks of the comments left on the page at `url`, and tell it nothing
+ *  of those left on another but that there are any: it may be another site's.
  *  `keepDraft`: a comment is still being written, and is none of `pins`. */
 export async function syncAnnotatePins(
   guest: PreviewAnnotateGuest,
@@ -167,22 +167,41 @@ export async function syncAnnotatePins(
   url: string,
   keepDraft = false
 ): Promise<void> {
-  const chrome = pins.map(
-    ({ identity, kind, number, page, pageUrl, rect }): AnnotatePinChrome => ({
-      away: !samePage(pageUrl, url) || undefined,
-      inside: identity?.inside,
-      kind,
-      number,
-      page,
-      rect,
-      selector: identity?.selector,
-      text: identity?.text
-    })
-  )
+  const own = pins.filter(pin => samePage(pin.pageUrl, url))
 
+  const chrome = own.map(({ anchor, identity = anchor, kind, number, page, rect }): AnnotatePinChrome => {
+    const { inside, selector, text } = identity ?? {}
+
+    return { inside, kind, number, off: anchor?.off, page, rect, selector, text }
+  })
+
+  // Another page can take over before this runs, and must not get them either.
+  // With no mark left at all, nothing stays behind, also when comment mode is off.
   await guest.executeJavaScript(`
-    window.__hermesAnnotate && window.__hermesAnnotate.showPins(${JSON.stringify(chrome)}, ${keepDraft})
+    (function () {
+      ${own.length ? `if (!(${isAt(url)})) return;` : ''}
+      if (window.__hermesAnnotate) {
+        window.__hermesAnnotate.showPins(${JSON.stringify(chrome)}, ${keepDraft}, ${own.length < pins.length});
+      } else if (${!pins.length}) {
+        if (window.__hermesAnnotateBirths) window.__hermesAnnotateBirths.watch.disconnect();
+        delete window.__hermesAnnotateBirths;
+        delete window.__hermesAnnotatePins;
+      }
+    })()
   `)
+}
+
+/** Script that is true in the page at `url`, wherever in it the address points. */
+function isAt(url: string): string {
+  try {
+    const at = new URL(url)
+
+    return (['protocol', 'host', 'pathname', 'search'] as const)
+      .map(part => `window.location.${part} === ${JSON.stringify(at[part])}`)
+      .join(' && ')
+  } catch {
+    return 'false'
+  }
 }
 
 /** The same page, wherever in it the address points. */

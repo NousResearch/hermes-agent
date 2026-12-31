@@ -22,6 +22,8 @@ export interface CoverKit {
    *  secret controls and what is marked, and the smallest parts that repeat
    *  what a protected field they are tied to holds. */
   hiddenIn(els: Element[], tied: SecretTies): Set<Element>
+  /** Turned, slanted or mirrored: points in it cannot be found by its box. */
+  turned(frame: Element): boolean
   /** The part of `rect`, a box in `from` or its own, that the boxes and frames
    *  around it let through, or null when it is scrolled out of them. */
   within(from: Element | null, position: string, rect: AnnotatePageRect): AnnotatePageRect | null
@@ -367,5 +369,5 @@ export function coverKit(doc: Document, win: null | Window, secrets: SecretKit, 
     return boxes
   }
 
-  return { covers, hiddenIn, within }
+  return { covers, hiddenIn, turned, within }
 }

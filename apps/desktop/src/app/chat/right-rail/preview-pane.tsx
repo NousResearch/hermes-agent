@@ -651,7 +651,10 @@ export function PreviewPane({
     annotateLoopRef.current?.abort()
     setDraftNote('')
     setAnnotate(emptyAnnotateSession())
-  }, [])
+    const guest = annotateGuest()
+
+    void (guest && syncAnnotatePins(guest, [], '').catch(() => undefined))
+  }, [annotateGuest])
 
   useEffect(() => {
     if (annotateConversationRef.current !== selectedStoredSessionId) {
@@ -823,6 +826,7 @@ export function PreviewPane({
       }
 
       const draft = {
+        anchor: event.type === 'pick-area' ? event.anchor : undefined,
         imageDataUrl,
         identity: event.type === 'pick-element' ? compactIdentity(event.identity) : undefined,
         kind: event.type === 'pick-element' ? ('element' as const) : ('area' as const),

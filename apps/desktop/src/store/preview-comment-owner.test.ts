@@ -10,7 +10,8 @@ vi.mock('./session-focus', async original => ({
 }))
 
 const { freshDraftScope } = await import('./composer')
-const { $previewTabs, newBrowserTab } = await import('./preview')
+const { $previewTabs, newBrowserTab, openBrowserTab } = await import('./preview')
+const { openTabFromPage } = await import('./preview-page-tab')
 const { previewCommentOwner } = await import('./preview-comment-owner')
 const { $pendingRuntimeByTab } = await import('./preview-ownership')
 
@@ -51,4 +52,29 @@ it('remembers the group room a tab is opened in, not another one on screen', () 
   $previewTabs.set([])
   newBrowserTab()
   expect(previewCommentOwner($previewTabs.get()[0])).toBeNull()
+})
+
+it.each([
+  ['a room', 'sales', { room: 'id:sales' }],
+  ['a room that takes no comments', '', null]
+])('a tab that a page opens belongs where that page does: %s', (_name, key, owner) => {
+  window.document.body.innerHTML = key
+    ? `<div data-preview-annotate-destination="group" data-preview-annotate-composer-key="id:${key}"
+        data-preview-annotate-pane="plugin-workspace:hermes-bots:group:${key}"></div>`
+    : ''
+  front.room = true
+  newBrowserTab()
+  const [opener] = $previewTabs.get()
+  front.room = false
+  expect(openTabFromPage(opener.id, 'http://site.test/next')).toBe(true)
+
+  // Shown again from another place, a tab stays whose it was.
+  openBrowserTab()
+  const tabs = $previewTabs.get()
+  expect(tabs).toHaveLength(2)
+
+  for (const item of tabs) {
+    const found = previewCommentOwner(item)
+    expect(found && typeof found === 'object' ? { room: found.room } : found).toEqual(owner)
+  }
 })

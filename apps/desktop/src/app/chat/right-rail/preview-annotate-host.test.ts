@@ -45,22 +45,35 @@ describe('preview annotate host', () => {
     expect(await waitAnnotateEvent(guest)).toEqual({ failed: true, type: 'end' })
   })
 
-  it('marks on a page only the comments that were left there', async () => {
-    const executeJavaScript = vi.fn(async (_code: string) => undefined)
+  it('tells a page nothing of the comments left on another, also when that takes over meanwhile', async () => {
+    const run = vi.fn(async (_code: string) => undefined)
     const rect = { height: 1, width: 1, x: 1, y: 1 }
-    const pin = { imageDataUrl: '', kind: 'area' as const, note: '', pageTitle: '', rect }
+    const identity = { css: {}, html: '<b>Pay</b>', selector: '#pay', tag: 'b', text: 'Pay 90 euros' }
+    const pin = { identity, imageDataUrl: '', kind: 'element' as const, note: 'my note', pageTitle: 'Bank', rect }
 
-    await syncAnnotatePins(
-      { executeJavaScript, withActivity: withoutScheduling },
-      [
-        { ...pin, id: 'a', number: 1, pageUrl: 'http://site.test/one#part' },
-        { ...pin, id: 'b', number: 2, pageUrl: 'http://site.test/two' }
-      ],
-      'http://site.test/one'
-    )
+    const pins = [
+      { ...pin, id: 'a', number: 1, pageUrl: 'http://site.test/one#part' },
+      { ...pin, id: 'b', number: 2, pageUrl: 'http://bank.test/two', identity: { ...identity, text: 'Other' } }
+    ]
 
-    expect(executeJavaScript.mock.calls[0][0]).toContain('[{"kind":"area","number":1,')
-    expect(executeJavaScript.mock.calls[0][0]).toContain('{"away":true,"kind":"area","number":2,')
+    await syncAnnotatePins({ executeJavaScript: run, withActivity: withoutScheduling }, pins, 'http://site.test/one')
+    const code = run.mock.calls[0][0]
+    expect(code).toContain('Pay 90 euros')
+    expect(code).not.toMatch(/bank|Other|my note/i)
+
+    const showPins = vi.fn()
+
+    const at = (href: string) =>
+      new Function('window', code)({ __hermesAnnotate: { showPins }, location: new URL(href) })
+
+    at('http://evil.test/one')
+    expect(showPins).not.toHaveBeenCalled()
+    at('http://site.test/one#elsewhere')
+    expect(showPins).toHaveBeenCalledWith([expect.objectContaining({ number: 1, selector: '#pay' })], false, true)
+
+    // A site that has none of them hears only that there are some.
+    await syncAnnotatePins({ executeJavaScript: run, withActivity: withoutScheduling }, pins, 'http://evil.test/')
+    expect(run.mock.calls[1][0]).not.toMatch(/bank|pay|Other|my note|site\.test/i)
   })
 
   it('pads the element crop before capture', async () => {

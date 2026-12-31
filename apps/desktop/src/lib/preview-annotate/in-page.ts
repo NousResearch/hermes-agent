@@ -41,7 +41,8 @@ export interface AnnotatePageIdentity {
 
 export type AnnotatePageEvent =
   | { identity: AnnotatePageIdentity; rect: AnnotatePageRect; type: 'pick-element' }
-  | { page: AnnotatePageRect; rect: AnnotatePageRect; type: 'pick-area' }
+  /** `anchor`: what the area is on, for when the page draws that anew. */
+  | { anchor?: AnnotateAnchor; page: AnnotatePageRect; rect: AnnotatePageRect; type: 'pick-area' }
   | { page: AnnotatePageRect; rect: AnnotatePageRect; type: 'reposition' }
   /** `failed`: the page answered with something that is no event at all. */
   | { failed?: boolean; type: 'end' }
@@ -59,25 +60,27 @@ export interface AnnotatePinChrome {
   selector?: string
   /** What the element said, to tell it from one that took over its place. */
   text?: string
-  /** Left on another page: not shown, but still followed when that is back. */
-  away?: boolean
+  /** Where in that element a dragged area starts. */
+  off?: { x: number; y: number }
 }
 
 /** How to find an element again. */
 type Trail = Pick<AnnotatePinChrome, 'inside' | 'selector' | 'text'>
 
+/** The same for a dragged area. */
+export type AnnotateAnchor = Pick<AnnotatePinChrome, 'off'> & Trail
+
 /** What a mark on the page follows. */
 interface Track {
-  /** What a dragged area is on, for when the page draws that anew. */
-  anchor?: Trail
   el: Element | null
   /** Where in `el` a dragged area starts. Absent: the mark is `el`'s own box. */
   off?: { x: number; y: number }
   page: AnnotatePageRect
 }
 
-interface LivePin extends Track {
-  away?: boolean
+/** What stays with the page while its mark is not drawn. The page's scripts can
+ *  read it, so it holds no words: those come from the host with every drawing. */
+interface KeptPin extends Track {
   /** It was scrolled out of sight when last seen. */
   cut?: boolean
   /** When its element was last looked for in vain. */
@@ -87,6 +90,9 @@ interface LivePin extends Track {
   seen?: number
   /** As the host named it, to know the same pin again in a later session. */
   rect: AnnotatePageRect
+}
+
+interface LivePin extends KeptPin {
   trail: Trail
   wrap: HTMLElement
 }
@@ -112,8 +118,9 @@ export interface AnnotateInPage {
   isInstalled: () => boolean
   relocate: () => void
   showDraft: (rect: AnnotatePageRect, number: number) => void
-  /** `keepDraft`: a comment is still being written, and is none of `pins`. */
-  showPins: (pins: AnnotatePinChrome[], keepDraft?: boolean) => void
+  /** `keepDraft`: a comment is still being written, and is none of `pins`.
+   *  `others`: more were left on other pages, so keep track of those not named. */
+  showPins: (pins: AnnotatePinChrome[], keepDraft?: boolean, others?: boolean) => void
   teardown: () => void
   wait: () => Promise<AnnotatePageEvent>
 }
@@ -192,8 +199,9 @@ function annotateInPageCore(
   let liveDraft: Track | null = null
   // Marks outlive the session that made them, so that starting again finds the
   // very elements and not whatever their selectors match by then.
-  const shelf = win as unknown as { __hermesAnnotateBirths?: Births; __hermesAnnotatePins?: LivePin[] } | null
-  let livePins: LivePin[] = (shelf && shelf.__hermesAnnotatePins) || []
+  const shelf = win as unknown as { __hermesAnnotateBirths?: Births; __hermesAnnotatePins?: KeptPin[] } | null
+  let livePins: LivePin[] = []
+  let parked: KeptPin[] = (shelf && shelf.__hermesAnnotatePins) || []
   let raf = 0
   let lastDraftKey = ''
 
@@ -583,10 +591,12 @@ function annotateInPageCore(
       if (shadowRoot && shadowRoot.nodeType === 11) {
         root = shadowRoot
       } else if (/^i?frame$/.test(hit.localName) && contentDocument && contentDocument.documentElement) {
+        // Its box does not say which point of a turned page was meant.
+        const flat: boolean = !cover.turned(hit)
         const from = visibility.outward(contentDocument.documentElement, 0, 0)
         const to = visibility.outward(contentDocument.documentElement, 1, 1)
 
-        root = from && to ? contentDocument : null
+        root = flat && from && to ? contentDocument : null
         x = from && to ? (x - from.x) / (to.x - from.x) : x
         y = from && to ? (y - from.y) / (to.y - from.y) : y
       } else {
@@ -658,12 +668,6 @@ function annotateInPageCore(
     return false
   }
 
-  const opening = (el: Element): string => {
-    const text = (el.textContent || '').replace(/\s+/g, ' ').trim()
-
-    return text.length > 80 ? `${text.slice(0, 79)}…` : text
-  }
-
   const says = (el: Element, text: string | undefined): boolean => {
     const now = (el.textContent || '').replace(/\s+/g, ' ').trim()
 
@@ -715,7 +719,7 @@ function annotateInPageCore(
     const born = livePins.length ? births() : undefined
 
     born?.note(born.watch.takeRecords())
-    inOneGo(() => livePins.forEach(pin => pin.away || settle(pin)))
+    inOneGo(() => livePins.forEach(settle))
 
     if (born) {
       born.pass++
@@ -935,13 +939,13 @@ function annotateInPageCore(
       const at = el && box(el)
 
       liveDraft = {
-        anchor: el ? inOneGo(() => ({ inside: insideOf(el), selector: cssPath(el), text: opening(el) })) : undefined,
         el,
         off: at ? { x: rect.x - at.x, y: rect.y - at.y } : undefined,
         page: toPage(rect)
       }
       lastDraftKey = ''
-      emit({ page: liveDraft.page, rect, type: 'pick-area' })
+      const { inside, selector, text } = el ? identityOf(el) : ({} as Trail)
+      emit({ anchor: { inside, off: liveDraft.off, selector, text }, page: liveDraft.page, rect, type: 'pick-area' })
 
       return
     }
@@ -1042,46 +1046,62 @@ function annotateInPageCore(
     }
   }
 
-  const showPins = (pins: AnnotatePinChrome[], keepDraft = false) => {
+  /** Leave with the page what finds the marks again, for a later session. */
+  const shelve = () => {
+    if (!shelf) {
+      return
+    }
+
+    shelf.__hermesAnnotatePins = [...livePins, ...parked].map(
+      ({ cut, el, number, off, page, rect, seen }): KeptPin => ({ cut, el, number, off, page, rect, seen })
+    )
+
+    if (!shelf.__hermesAnnotatePins.length) {
+      shelf.__hermesAnnotateBirths?.watch.disconnect()
+      delete shelf.__hermesAnnotateBirths
+      delete shelf.__hermesAnnotatePins
+    }
+  }
+
+  const showPins = (pins: AnnotatePinChrome[], keepDraft = false, others = false) => {
     ensure()
 
     if (!pinsLayer) {
       return
     }
 
-    const previous = livePins
+    // Numbers start over with a new chat, so the number alone is not the pin.
+    const same = (one: { number: number; rect: AnnotatePageRect }, other: typeof one): boolean =>
+      one.number === other.number && one.rect.x === other.rect.x && one.rect.y === other.rect.y
+
+    const previous = [...livePins, ...parked]
+    parked = others ? previous.filter(item => !pins.some(pin => same(item, pin))) : []
     pinsLayer.replaceChildren()
     livePins = []
 
     for (const pin of pins) {
-      // Numbers start over with a new chat, so the number alone is not the pin.
-      const old = previous.find(
-        item => item.number === pin.number && item.rect.x === pin.rect.x && item.rect.y === pin.rect.y
-      )
+      const old = previous.find(item => same(item, pin))
       // Only the comment just saved, the last one, is what the draft was on.
       const known: null | Track = (!keepDraft && pin === pins[pins.length - 1] && liveDraft) || old || null
       const wrap = doc.createElement('div')
 
       const live: LivePin = {
         ...known,
-        away: pin.away,
         el: known?.el ?? null,
         looked: undefined,
         number: pin.number,
+        off: known?.off ?? pin.off,
         page: known?.page || pin.page || toPage(pin.rect),
         rect: pin.rect,
-        trail: known?.anchor ?? { inside: pin.inside, selector: pin.selector, text: pin.text },
+        trail: { inside: pin.inside, selector: pin.selector, text: pin.text },
         wrap
       }
 
       wrap.setAttribute('data-annotate-pin', String(pin.number))
       paintOutline(wrap, true)
       wrap.appendChild(makeMarker(pin.number))
+      pinsLayer.appendChild(wrap)
       livePins.push(live)
-
-      if (!live.away) {
-        pinsLayer.appendChild(wrap)
-      }
 
       if (live.el) {
         follow(live.el)
@@ -1089,15 +1109,7 @@ function annotateInPageCore(
     }
 
     settleAll()
-
-    if (shelf) {
-      shelf.__hermesAnnotatePins = livePins
-
-      if (!livePins.length) {
-        shelf.__hermesAnnotateBirths?.watch.disconnect()
-        shelf.__hermesAnnotateBirths = undefined
-      }
-    }
+    shelve()
 
     if (!keepDraft) {
       liveDraft = null
@@ -1283,6 +1295,7 @@ function annotateInPageCore(
     covered = null
     drag = null
     liveDraft = null
+    shelve()
     livePins = []
     waiting = null
     queued.length = 0

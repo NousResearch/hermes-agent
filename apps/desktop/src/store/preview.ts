@@ -1494,7 +1494,8 @@ export function openPreview(
     id,
     pinned: pin || Boolean(existing?.pinned),
     ...(who.room && { room: who.room }),
-    openedInRoom: roomOfOpen(agentRuntimeId == null, existing),
+    // Showing a tab again, with the page it has, opens nothing new.
+    openedInRoom: roomOfOpen(agentRuntimeId == null && existing?.target !== target, existing),
     // An artifact is one tab per artifact; opening it from another session
     // re-owns it, or the session that just asked for it would not see it.
     sessionId: (existing?.pinned ? existing.sessionId : owner) ?? undefined,

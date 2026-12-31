@@ -34,6 +34,7 @@ import { textFromUnknown } from './text-coerce'
 import {
   applyStoredToolResult,
   applyStoredToolResultToParts,
+  isTurnPrompt,
   storedToolMessagePart,
   toolPartFromStoredCall,
   withUniqueToolCallIds
@@ -45,6 +46,8 @@ import type { ChatMessage, ChatMessagePart } from './types'
 const CONTEXT_FOOTER_RE =
   /(?:^|\n)--- (?:Attached Context ---\s*\n(?:📄|🧾|📎|📁|🌐|📌) (\S.*?)(?: \(| — )|Context Warnings ---\s*\n- (\S.*?): )/gu
 const ATTACHED_CONTEXT_HEADER_RE = /(?:^|\n)--- Attached Context ---[ \t]*\r?\n/
+// How a stored compaction summary opens (session_rules/turns.py::SUMMARY_PREFIX and its older forms).
+const COMPACTION_SUMMARY_RE = /^\s*\[(?:PRIOR )?CONTEXT\b/
 // A background-process heartbeat wake persisted by a backend older than the
 // one that types those rows `display_kind=hidden`. It is model scaffolding,
 // not something the user wrote, so it never paints as a bubble.
@@ -554,6 +557,9 @@ function messageInterrupted(metadata: SessionMessage['display_metadata']): boole
   return parseDisplayMetadata(metadata)?.interrupted === true
 }
 
+const resumesTurnField = (message: SessionMessage): Pick<ChatMessage, 'resumesTurn'> =>
+  message.display_kind === 'auto_continue' ? { resumesTurn: true } : {}
+
 function pluginCardField(message: SessionMessage): Pick<ChatMessage, 'pluginCard'> {
   if (message.display_kind !== 'plugin_card') {
     return {}
@@ -790,6 +796,8 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
   // row (the user writing next, the "resumed interrupted turn" notice) keeps it.
   let stoppedBubble: ChatMessage | null = null
   let hiddenTurn = false
+  // Whether that hidden prompt is a compaction summary, which can also sit in the middle of a turn.
+  let onlySummary = false
 
   /** `bubble` takes output that continues the reply, so a stopped bubble before it did not end there. */
   const wentOn = (bubble: ChatMessage) => {
@@ -799,6 +807,10 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
 
     if (hiddenTurn) {
       bubble.afterHiddenPrompt = true
+
+      if (onlySummary) {
+        bubble.afterSummary = true
+      }
     }
 
     stoppedBubble = bubble.interrupted ? bubble : null
@@ -811,8 +823,14 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       wentOn(bubble)
     } else {
       stoppedBubble = null
-      hiddenTurn = false
+      // A notice between a hidden prompt and its reply (a model switch) does not make it the turn before.
+      hiddenTurn &&= !isTurnPrompt(bubble) && !bubble.contentRefused && !bubble.resumesTurn
     }
+  }
+
+  const undrawnPrompt = (shown: null | string, content: unknown) => {
+    onlySummary = (onlySummary || !hiddenTurn) && COMPACTION_SUMMARY_RE.test(String(content ?? ''))
+    hiddenTurn = startsHiddenTurn(shown, content, stoppedBubble, hiddenTurn)
   }
 
   /** A row that draws nothing stands between only when the reader would have seen it. */
@@ -1028,7 +1046,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       } else {
         flushPendingTools(index)
         activeAssistantIndex = null
-        hiddenTurn = startsHiddenTurn(rawDisplayContent, content, stoppedBubble, hiddenTurn)
+        undrawnPrompt(rawDisplayContent, content)
         emptyRow(message)
       }
 
@@ -1104,6 +1122,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       ...legacyNoticeField(message, content),
       ...scheduledReportField(message),
       ...pluginCardField(message),
+      ...resumesTurnField(message),
       timestamp: earliestTimestamp(message.timestamp, ...parts.map(part => part.timestamp)),
       ...(rowId !== undefined ? { rowId } : {}),
       ...messageUidField(message),

@@ -17,7 +17,8 @@ const REASONING_BLOCK_RE = new RegExp(`(?:<(${REASONING_TAGS})>[\\s\\S]*?<\\/\\1
 const REASONING_OR_LISTING_RE = new RegExp(
   `(<(${REASONING_TAGS})>[\\s\\S]*?<\\/\\2>)|` +
     '^[ \\t]*(?:>[ \\t]*)*(?:(?:[-+*]|\\d+[.)])[ \\t]+)?(([`~])\\4{2,})(?!\\4)(?!(?<=`)[^\\n]*`)[^\\n]*' +
-    '(?:\\n(?:[\\s\\S]*?\\n)??[ \\t]*(?:>[ \\t]*)*\\3\\4*[ \\t]*\\r?(?=\\n|(?![\\s\\S]))|[\\s\\S]*)',
+    '(?:\\n(?:[\\s\\S]*?\\n)??[ \\t]*(?:>[ \\t]*)*\\3\\4*[ \\t]*\\r?(?=\\n|(?![\\s\\S]))|[\\s\\S]*)|' +
+    '(?<!`)(`+)(?!`)[^\\n]*?(?<!`)\\5(?!`)',
   'gim'
 )
 // An open tag that starts its own block with no close tag yet. The block-boundary
@@ -537,13 +538,11 @@ export function stripReasoningBlocks(text: string): string {
     return text
   }
 
-  // Hide tag starts at equal offsets so both the closed and streaming-tail
-  // checks skip literal tags without changing the text returned to the reader.
-  const masked = hasFenceMarker(text)
-    ? text.replace(REASONING_OR_LISTING_RE, (span: string, reasoning?: string) =>
-        reasoning ? span : span.replace(/</g, ' ')
-      )
-    : text
+  // Mask tag starts at the same offsets, so a tag written inside a visible
+  // listing or inline code is not read as reasoning.
+  const masked = text.replace(REASONING_OR_LISTING_RE, (span: string, reasoning?: string) =>
+    reasoning ? span : span.replace(/</g, ' ')
+  )
   let cursor = 0
   let visible = ''
   let visibleMask = ''

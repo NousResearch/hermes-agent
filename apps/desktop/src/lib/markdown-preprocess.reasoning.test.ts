@@ -26,6 +26,13 @@ describe('reasoning blocks in streamed markdown', () => {
     expect(visible).not.toContain('private')
   })
 
+  it('keeps tags quoted in inline code, and still hides reasoning after a stray backtick', () => {
+    const quoted = 'A listing with `<think>` breaks.\n- one\n- two\n\nA literal `</think>` ends it.'
+    expect(preprocessMarkdown(quoted)).toBe(quoted)
+    expect(preprocessMarkdown('a ` b <think>private</think> answer')).not.toContain('private')
+    expect(preprocessMarkdown('<think>uses `x</think>Answer `y`')).toBe('Answer `y`')
+  })
+
   it('does not fuse the words a stripped block separated', () => {
     expect(preprocessMarkdown('no<thinking>hmm</thinking> Hermes Desktop')).toBe('no Hermes Desktop')
     expect(preprocessMarkdown('backend e o <thinking>x</thinking>useSmoothReveal')).toBe('backend e o useSmoothReveal')

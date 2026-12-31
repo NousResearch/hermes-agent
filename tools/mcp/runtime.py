@@ -185,6 +185,7 @@ def _wake_if_disconnected(server: Any) -> bool:
             return
         if not _can_proactively_wake(server):
             return
+        server._woken_by_call = True
         event.set()
 
     loop = _store.loop

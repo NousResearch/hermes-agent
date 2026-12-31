@@ -3043,10 +3043,9 @@ def apply_pending_steer_to_tool_results(agent, messages: list, num_tool_msgs: in
         _requeue_pending_steer(agent, steer_text)
         return
     messages.append(spoken_steer_row(agent, steer_text))
-    run_agent_logger.info(
-        "Delivered /steer to agent after tool batch (%d chars) as new user message: %s", len(steer_text),
-        steer_text[:120] + ("..." if len(steer_text) > 120 else ""),
-    )
+    run_agent_logger.info("Delivered /steer to agent after tool batch (%d chars) as new user message", len(steer_text))
+    # INFO+ lines reach `hermes debug share` uploads: the message text stays at DEBUG.
+    run_agent_logger.debug("Delivered /steer text: %s", steer_text[:120])
     from agent.interrupt_control import notify_steer_drained
     notify_steer_drained(agent, steer_text, "after_tools")
 

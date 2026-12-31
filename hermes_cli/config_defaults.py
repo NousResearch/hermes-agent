@@ -413,8 +413,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Chromium binary for local sessions. "" = pm's chromium (`hermes pm install chromium`), the
         # Docker image's build, else a system chromium where pm builds none (Termux).
         "executable_path": "",
-        # Persistent Chromium profile directory shared by local sessions; "" = a fresh throwaway
-        # profile per session.
+        "chromium_sandbox": "auto",  # required = never --no-sandbox: root, Docker and hosts without user namespaces get an error, not a browser
+        # Persistent Chromium profile directory shared by local sessions; "" = a fresh throwaway profile per session.
         "user_data_dir": "",
         "chromium_args": [],  # extra Chromium flags for local sessions, e.g. ["--lang=de"]
         # Cloud provider: LAN/localhost URLs open in a local Chromium (ignores allow_private_urls; False refuses)
@@ -960,10 +960,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # IPs / bounded CIDRs of reverse proxies trusted to supply X-Forwarded-Proto/-For. Loopback
         # always trusted; wildcards and /0 rejected (spoofing guard).
         "trusted_proxies": [],
+        "hsts": False,  # opt-in Strict-Transport-Security; a browser applies it to the host NAME on every port
         # WS keepalive (s), NON-loopback binds only (loopback never pings); fail after TWO missed pongs
         # under the ~100 s tunnel cap (web_server_keepalive). Remote: 60/40. null or 0 = pings off.
-        "ws_ping_interval": 20.0,
-        "ws_ping_timeout": 20.0,
+        "ws_ping_interval": 20.0, "ws_ping_timeout": 20.0,
         "replay_coalesce_deltas": True,  # reconnect replay: one entry per streamed block; False = per token
         # Grace (seconds) before a WS-orphaned gateway session is interrupted/reaped after its
         # client disconnects. 0 = park forever. Env: HERMES_TUI_WS_ORPHAN_REAP_GRACE_S.
@@ -1483,8 +1483,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "channel_prompts": {},
         # Opt-in DM role auth: DISCORD_ALLOWED_ROLES normally authorizes guild messages only (DMs
         # need DISCORD_ALLOWED_USERS). A guild ID here also authorizes DMs from that guild's members
-        # holding the allowed role. Unset / "" / 0 = off.
-        # See #12136.
+        # holding the allowed role. Unset / "" / 0 = off. See #12136.
         "dm_role_auth_guild": "",
         # discord / discord_admin tools: allowed actions (comma string or YAML list; empty = all,
         # subject to bot intents; unknown names dropped with a warning): list_guilds, server_info,
@@ -1497,6 +1496,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Max bytes per cached attachment (held in memory while written); 0 = no cap. Env:
         # DISCORD_MAX_ATTACHMENT_BYTES.
         "max_attachment_bytes": 33554432,
+        "allow_all_mentions_in_direct_sends": False,  # true: `hermes send`/send_message/cron REST sends skip allow_mentions
         # Mention allowed users on approval prompts so owners notice them in shared channels. Env:
         # DISCORD_APPROVAL_MENTIONS.
         "approval_mentions": False,
@@ -1656,18 +1656,18 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # "tone", "style"}}.
     "personalities": {},
     "auth": {  # Login policy (credentials themselves live in auth.json / .env).
-        # Borrow and refresh the Codex CLI (~/.codex/auth.json) and Claude Code (~/.claude/.credentials.json)
-        # logins automatically when Hermes has no usable login of its own. Their refresh tokens are single-use
-        # and rotate, so two programs on one login can log each other out; set false to make Hermes use only
-        # its own logins (`hermes auth add <provider>`). `hermes auth add openai-codex` still offers the import
-        # interactively.
+        # Borrow and refresh the Codex CLI (~/.codex/auth.json) and Claude Code (~/.claude/.credentials.json) logins
+        # automatically when Hermes has no usable login of its own. Their refresh tokens are single-use and rotate, so
+        # two programs on one login can log each other out; set false to make Hermes use only its own logins (`hermes
+        # auth add <provider>`). `hermes auth add openai-codex` still offers the import interactively.
         "adopt_external_logins": True,
-        # How `hermes auth add openai-codex` / `hermes model` sign in to OpenAI Codex.
-        # "device_code" (default): open a URL, enter a code. "browser": authorization-code + PKCE on
-        # the loopback listener http://localhost:1455/auth/callback (the redirect OpenAI registered
-        # for the Codex client) — for organizations that disable the device-code grant. Falls back
-        # to device code when that port is busy. `hermes auth add openai-codex --browser` opts in
-        # for one login without changing this key.
+        # False in a named profile: use only its own logins, never the default profile's for a provider it has none for.
+        "inherit_default_logins": True,
+        # How `hermes auth add openai-codex` / `hermes model` sign in to OpenAI Codex. "device_code" (default): open a
+        # URL, enter a code. "browser": authorization-code + PKCE on the loopback listener
+        # http://localhost:1455/auth/callback (the redirect OpenAI registered for the Codex client) — for organizations
+        # that disable the device-code grant. Falls back to device code when that port is busy. `hermes auth add
+        # openai-codex --browser` opts in for one login without changing this key.
         "codex_login_flow": "device_code",
     },
     "security": {  # Security: URL/private-network guards, redaction and approval presentation.

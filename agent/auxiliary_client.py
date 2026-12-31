@@ -642,11 +642,11 @@ def _is_codex_spark(model: Optional[str], provider: Optional[str] = None) -> boo
 
 
 def _is_openai_default_temperature_only(model: Optional[str]) -> bool:
-    """True for OpenAI reasoning families that 400 (``unsupported_value``) on any non-default
-    ``temperature``: gpt-5.x (incl. dated snapshots, ``-pro``, ``-codex``), o1/o3/o4. The
-    ``gpt-5-chat`` non-reasoning line still accepts it (#51083)."""
+    """True for OpenAI reasoning families that 400 (``unsupported_value``) on any non-default ``temperature``: gpt-5.x,
+    gpt-6.x (dated snapshots, ``-pro``, ``-codex`` too), o1/o3/o4. Non-reasoning ``gpt-5-chat`` still accepts it (#51083)."""
+    from agent.reasoning_effort import is_gpt6_family
     bare = _bare_model(model)
-    return bare.startswith(("gpt-5", "o1", "o3", "o4")) and not bare.startswith("gpt-5-chat")
+    return (bare.startswith(("gpt-5", "o1", "o3", "o4")) and not bare.startswith("gpt-5-chat")) or is_gpt6_family(bare)
 
 
 # Routes (host + model) that rejected ``temperature`` at runtime; the next call omits it up front
@@ -2301,9 +2301,9 @@ def _try_nous(vision: bool = False, model: Optional[str] = None) -> tuple[Option
             )
             _mark_provider_unhealthy("nous", ttl=60, reason="no usable Nous inference JWT", level=logging.DEBUG)
             return None, None
-        base_url = str(
-            (nous or {}).get("inference_base_url") or _scoped_key_env("NOUS_INFERENCE_BASE_URL") or _NOUS_DEFAULT_BASE_URL
-        ).rstrip("/")
+        from hermes_cli.nous_auth.stored_url import usable_inference_url
+        base_url = str(usable_inference_url(nous or {}) or _scoped_key_env("NOUS_INFERENCE_BASE_URL")
+                       or _NOUS_DEFAULT_BASE_URL).rstrip("/")
     with contextlib.suppress(Exception):
         from agent.nous_rate_guard import nous_rate_limit_remaining, on_chatgpt_plan
         from hermes_cli.anon_auth import is_anonymous_request

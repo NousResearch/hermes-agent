@@ -1256,9 +1256,13 @@ def _submit_dispatch(record: dict[str, Any], runner: Callable[[], dict[str, Any]
     with _records_lock:
         record["_approval_lease"] = lease
 
+    from terminal_backends.process_owner import conversation_home, pin_conversation_home  # health: allow PLC0415 -- as the terminal_backends imports below: the package loads the tool environments
+    home = conversation_home()  # now: the profile's name can go to another directory before the worker starts
+
     def _worker() -> None:
         result: dict[str, Any] = {}
         status = "error"
+        pin_conversation_home(home)  # this thread's own context: the unit may outlive a rename of its profile
         with _records_lock:
             rec = _records.get(delegation_id)
             if rec is not None:

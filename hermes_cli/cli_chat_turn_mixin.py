@@ -369,12 +369,14 @@ class CLIChatTurnMixin:
             _img_provider = (_split_model_config_default(self.provider)[1]
                              if isinstance(self.provider, dict) else str(self.provider or ""))
             cfg, requested = load_config(), (self.requested_provider or "").strip()
+            live_base_url = (getattr(self, "base_url", "") or "").strip() or None
             modes["image"] = decide_image_input_mode(
-                _img_provider.strip(), _img_model.strip(), cfg, requested_provider=requested)
+                _img_provider.strip(), _img_model.strip(), cfg, requested_provider=requested, base_url=live_base_url)
             api_mode = str(getattr(getattr(self, "agent", None), "api_mode", "") or "")
             for kind in ("audio", "video") if (audio or video) else ():
                 modes[kind] = decide_media_input_mode(
-                    kind, _img_provider.strip(), _img_model.strip(), cfg, requested_provider=requested, api_mode=api_mode)
+                    kind, _img_provider.strip(), _img_model.strip(), cfg, requested_provider=requested,
+                    api_mode=api_mode, base_url=live_base_url)
         except Exception as _img_exc:
             logging.debug("image_routing decision failed, defaulting to text: %s", _img_exc)
         native_audio = audio if modes["audio"] == "native" else []

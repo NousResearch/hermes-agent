@@ -21,6 +21,14 @@ def outcome(status: str, reason: str = "", backup: str = "") -> dict[str, str]:
 
 
 @dataclass(frozen=True)
+class SkillPreview:
+    """A skill a dry run has accepted: the digest of each file, and each SKILL.md by its path in the skills folder."""
+
+    files: dict[str, str]
+    manifests: dict[Path, bytes]
+
+
+@dataclass(frozen=True)
 class Target:
     """*home* is the profile's own folder. A profile not created yet is previewed on *source*, the profile
     it would be cloned from, and never written."""
@@ -32,6 +40,8 @@ class Target:
     dry_run: bool
     previewed: dict[str, list[str]] = field(default_factory=dict, compare=False)
     """The memories a dry run has accepted so far, by store: what a real run would have saved by now."""
+    previewed_skills: dict[Path, SkillPreview] = field(default_factory=dict, compare=False)
+    """The skills a dry run has accepted so far, by their folder's path in the skills folder."""
 
     def bound(self) -> AbstractContextManager[None]:
         from hermes_cli.plugin_sdk.policy import owner_profile_scope

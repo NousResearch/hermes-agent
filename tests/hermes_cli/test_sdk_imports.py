@@ -331,6 +331,66 @@ def test_a_skill_whose_name_is_taken_is_a_conflict(world, path, text):
     assert not (home / "skills" / "demo").exists() and taken.read_text() == text
 
 
+@pytest.mark.parametrize("name", ["[skill-name]", "{skill: tidy}"])
+def test_a_declared_name_that_is_not_text_is_ignored(world, name):
+    world.open(_record())
+    world.profile("beta")
+    install = _call("install_skill", "demo", "tidy", str(world.stage(**{"SKILL.md": _skill(name)})))
+    answers = [world.run(install, name="beta", dry_run=dry)["answers"][0] for dry in (True, False)]
+    assert [a.get("status", a.get("error")) for a in answers] == ["added", "added"]
+
+
+def test_skill_previews_remember_the_skills_before_them(world):
+    world.open(_record())
+    home = world.profile("beta")
+    staged = world.stage()
+    (staged / "__pycache__").mkdir()
+    (staged / "__pycache__" / "x.pyc").write_bytes(b"\0\1")
+    first, second, inside, above = (_call("install_skill", *place, str(staged)) for place in (
+        ("demo", "tidy"), ("fresh", "tidy"), ("demo/tidy", "deeper"), ("", "demo")))
+    preview = world.run(first, second, first, inside, above, name="beta", dry_run=True)["answers"]
+    assert not (home / "skills").exists()
+    assert world.run(second, name="beta", dry_run=True)["answers"][0]["status"] == "added"  # a new target starts over
+    real = world.run(first, second, first, inside, above, name="beta")["answers"]
+    assert [a["status"] for a in real] == ["added", "conflict", "unchanged", "refused", "refused"]
+    assert [a["status"] for a in preview] == [a["status"] for a in real] and preview[:3] == real[:3]
+
+
+def test_a_previewed_replacement_frees_the_names_it_drops(world):
+    world.open(_record())
+    skills = world.profile("beta") / "skills"
+    for path, text in {"demo/tidy/SKILL.md": SKILL, "demo/tidy/extra/SKILL.md": _skill("sweep")}.items():
+        (skills / path).parent.mkdir(parents=True, exist_ok=True)
+        (skills / path).write_text(text)
+    (skills / "linked").symlink_to(skills / "demo")  # the lookup sees the same skills here too
+    sweep = _call("install_skill", "other", "sweep", str(world.stage("sweep", **{"SKILL.md": _skill("sweep") + "New.\n"})))
+    replace = _call("install_skill", "demo", "tidy", str(world.stage(**{"SKILL.md": SKILL + "New.\n"})), replace=True)
+    for dry_run in (True, False):
+        answers = world.run(sweep, replace, sweep, replace, name="beta", dry_run=dry_run)["answers"]
+        assert [a["status"] for a in answers] == ["conflict", "replaced", "added", "unchanged"]
+
+
+@pytest.mark.parametrize("installed", [False, True])
+def test_a_skill_that_makes_its_own_name_ambiguous_is_a_conflict(world, installed):
+    world.open(_record())
+    skills = world.profile("beta") / "skills"
+    if installed:  # replacing a skill that already had the problem is no way around it
+        for path in ("demo/tidy", "demo/tidy/extra"):
+            (skills / path).mkdir(parents=True)
+            (skills / path / "SKILL.md").write_text(SKILL + path)
+    staged = world.stage(**{"extra/SKILL.md": SKILL + "Differently.\n"})
+    install = _call("install_skill", "demo", "tidy", str(staged), replace=True)
+    before = _tree(skills)
+    for dry_run in (True, False):
+        answer, = world.run(install, name="beta", dry_run=dry_run)["answers"]
+        assert answer["status"] == "conflict"
+        assert "itself" in answer["reason"] and "demo/tidy, demo/tidy/extra" in answer["reason"]
+    after = _tree(skills)
+    assert {path: after[path] for path in before} == before and (skills / "demo").exists() == installed
+    (staged / "extra" / "SKILL.md").write_text(SKILL)  # an identical deeper copy still resolves
+    assert world.run(install, name="beta")["answers"][0]["status"] == ("replaced" if installed else "added")
+
+
 def test_a_name_the_lookup_still_resolves_is_no_conflict(world):
     """Another tier, a file the lookup skips, an identical deeper copy, and a name that was contested before."""
     world.open(_record())

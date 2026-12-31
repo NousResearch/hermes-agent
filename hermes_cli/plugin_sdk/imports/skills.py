@@ -11,7 +11,7 @@ from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .target import Target, outcome
+from .target import SkillPreview, Target, outcome
 
 if TYPE_CHECKING:
     from tools.skills_hub import HubLockFile
@@ -154,10 +154,16 @@ def _install(target: Target, bundle: "SkillBundle", category: str, replace: bool
 
     destination = _destination(category, bundle.name)
     bundle.files = _without_catalog_markers(bundle.files)
-    present = destination.exists()
+    place = destination.relative_to(_skills_dir().resolve())
+    if any(place in earlier.parents or earlier in place.parents for earlier in target.previewed_skills):
+        raise _Refused("A skill folder cannot also be a category")  # `_destination` sees only what is on disk
+    files = {name: _sha256(data) for name, data in bundle.files.items()}
+    previewed = target.previewed_skills.get(place)
+    present = previewed is not None or destination.exists()
     if present:
-        installed = {name: digest for name, digest in _digests(destination).items() if not _is_bytecode_path(name)}
-        if installed == {name: _sha256(data) for name, data in bundle.files.items()}:
+        installed = previewed.files if previewed else {
+            name: digest for name, digest in _digests(destination).items() if not _is_bytecode_path(name)}
+        if installed == files:
             return outcome("unchanged")
         lock = HubLockFile()
         if damage := lock.damage():
@@ -169,11 +175,14 @@ def _install(target: Target, bundle: "SkillBundle", category: str, replace: bool
     if not target.dry_run:
         skill_revocation.refresh()
     skill_revocation.refuse_install(bundle.identifier, bundle.source, bundle.metadata, bundle_content_hash(bundle))
-    with _unpacked(bundle, destination.relative_to(_skills_dir().resolve())) as (staged_root, folder):
-        if taken := _taken_name(staged_root, destination):
+    with _unpacked(bundle, place) as (staged_root, folder):
+        if taken := _taken_name(target, staged_root, destination):
             return outcome("conflict", taken)
         if target.dry_run:
-            return outcome("replaced" if present else "added", _scan(folder)[1])
+            caution = _scan(folder)[1]
+            target.previewed_skills[place] = SkillPreview(files, {
+                md.relative_to(staged_root): md.read_bytes() for md in folder.rglob("SKILL.md") if md.is_file()})
+            return outcome("replaced" if present else "added", caution)
     backup, caution = _put(target, bundle, destination, present)
     _describe(destination.parent, _skills_dir().resolve(), note)
     return outcome("replaced" if present else "added", caution, backup)
@@ -197,9 +206,10 @@ def _unpacked(bundle: "SkillBundle", place: Path) -> Iterator[tuple[Path, Path]]
         yield Path(scratch), folder
 
 
-def _taken_name(staged_root: Path, destination: Path) -> str:
-    """Why a skill in *staged_root* would share a name with another one of the profile, or ``""``. A name is
-    whatever `skill_view` finds the skill by, and only a tie it would refuse counts."""
+def _taken_name(target: Target, staged_root: Path, destination: Path) -> str:
+    """Why a name of a skill in *staged_root* would be ambiguous in the profile, or ``""``. A name is whatever
+    `skill_view` finds the skill by, and only a tie it would refuse counts. A dry run counts the skills it has
+    accepted, in place of what is on disk in their folders."""
     from agent.skill_utils import TIER_LOCAL, iter_skill_index_files, pick_skill_candidate, skill_candidate_rank
     from tools.skill_revocation import load_refusal
     from tools.skills_tool import (
@@ -207,23 +217,44 @@ def _taken_name(staged_root: Path, destination: Path) -> str:
     )
 
     def tied(found: list[tuple[Path, Path]]) -> bool:
-        return pick_skill_candidate([(TIER_LOCAL, "", skill_candidate_rank(md, base), md) for base, md in found])[0] is None
+        return len(found) > 1 and pick_skill_candidate(
+            [(TIER_LOCAL, "", skill_candidate_rank(md, base), md) for base, md in found])[0] is None
+
+    def within(md: Path, folders: list[Path]) -> bool:
+        return any(_same_folder(parent, folder) for parent in md.resolve().parents for folder in folders)
+
+    def where(base: Path, md: Path) -> str:
+        return md.relative_to(base).as_posix().removesuffix("/SKILL.md")
 
     root = _skills_dir()
+    place = destination.relative_to(root.resolve())
+    replaced = [root.resolve() / earlier for earlier in target.previewed_skills]
     names = dict.fromkeys(name for md in iter_skill_index_files(staged_root, "SKILL.md") for name in (
-        md.parent.name, _declared_skill_name(md), md.parent.relative_to(staged_root).as_posix()))
-    for name in names if root.is_dir() else ():
-        if not name or skill_lookup_path_error(name):  # nothing the lookup accepts
-            continue
-        now = [(root, md) for folder, md in _collect_skill_candidates(name, None, [root])
-               if not load_refusal(md, folder, root.parent)]
-        others = [(base, md) for base, md in now
-                  if not any(_same_folder(parent, destination) for parent in md.resolve().parents)]
-        if not others or (len(others) < len(now) and tied(now)):  # the skill being replaced shares it already
-            continue
-        if tied([*others, *((staged_root, md) for _, md in _collect_skill_candidates(name, None, [staged_root]))]):
-            where = others[0][1].relative_to(root).as_posix().removesuffix("/SKILL.md")
-            return f"Another skill already uses the name {name!r}: {where}"
+        md.parent.name, _declared_skill_name(md), md.parent.relative_to(staged_root).as_posix())
+        if isinstance(name, str))
+    with tempfile.TemporaryDirectory(prefix="hermes-import-") as scratch:
+        accepted = Path(scratch)
+        for preview in target.previewed_skills.values():
+            for path, content in preview.manifests.items():
+                (accepted / path).parent.mkdir(parents=True, exist_ok=True)
+                (accepted / path).write_bytes(content)
+        for name in names:
+            if not name or skill_lookup_path_error(name):  # nothing the lookup accepts
+                continue
+            incoming = [(staged_root, md) for _, md in _collect_skill_candidates(name, None, [staged_root])]
+            if tied(incoming):
+                return f"The skill itself uses the name {name!r} more than once: " + ", ".join(
+                    sorted(where(*found) for found in incoming))
+            on_disk = _collect_skill_candidates(name, None, [root]) if root.is_dir() else ()
+            now = [(root, md) for folder, md in on_disk
+                   if not within(md, replaced) and not load_refusal(md, folder, root.parent)]
+            now += [(accepted, md) for _, md in _collect_skill_candidates(name, None, [accepted])]
+            others = [(base, md) for base, md in now if not (
+                md.is_relative_to(accepted / place) if base == accepted else within(md, [destination]))]
+            if not others or (len(others) < len(now) and tied(now)):  # the skill being replaced shares it already
+                continue
+            if tied([*others, *incoming]):
+                return f"Another skill already uses the name {name!r}: {where(*others[0])}"
     return ""
 
 

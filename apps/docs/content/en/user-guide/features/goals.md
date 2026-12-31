@@ -53,6 +53,11 @@ What you'll see:
 4. **Loop fires if needed** — if `continue`, you'll see `↻ Continuing toward goal (1/250): <judge's reason>` and Hermes takes the next step automatically.
 5. **Terminates** — eventually you see either `✓ Goal achieved: <reason>` or `⏸ Goal paused — N/250 turns used`.
 
+After four consecutive automatic turns that only claim completion without new evidence,
+Hermes pauses rather than accepting the claim or spending the rest of the budget. If the
+judge omits this classification, only identical nonempty reports count. Check `/goal status`
+and use `/goal resume` to try again.
+
 ## Commands
 
 | Command | What it does |

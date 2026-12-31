@@ -33,8 +33,59 @@ def hermes_home(tmp_path, monkeypatch):
 
 
 # ──────────────────────────────────────────────────────────────────────
-# _parse_judge_response
+# Repeated completion reports
 # ──────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("paraphrase", [False, True])
+def test_rejected_completion_loop_pauses_and_can_resume(hermes_home, paraphrase):
+    from hermes_cli.goals.manager import GoalManager
+
+    mgr = GoalManager("completion-loop")
+    mgr.set("Check the build", max_turns=20)
+    mgr.add_subgoal("Provide validation results")
+    reply = {"verdict": "continue", "reason": "Untrusted judge prose"}
+    if paraphrase:
+        reply["completion_only"] = True
+    with patch("hermes_cli.goals.manager._call_goal_judge_llm", return_value=json.dumps(reply)):
+        for turn in range(4):
+            mgr = GoalManager("completion-loop")  # a fresh manager on each delivery
+            text = f"All done (report {turn})" if paraphrase else "All phases complete."
+            decision = mgr.evaluate_after_turn(text, user_initiated=False)
+            if turn < 3:
+                assert decision["should_continue"]
+                assert "Untrusted judge prose" not in decision["continuation_prompt"]
+                if turn == 1:
+                    assert "concrete results" in decision["continuation_prompt"]
+        assert decision["status"] == "paused" and not decision["should_continue"]
+        assert "/goal resume" in decision["message"]
+        assert GoalManager("completion-loop").state.status == "paused"
+        mgr.resume()
+        assert mgr.evaluate_after_turn(text, user_initiated=False)["should_continue"]
+
+
+def test_new_evidence_and_human_input_break_completion_streak(hermes_home):
+    from hermes_cli.goals.manager import GoalManager
+
+    mgr = GoalManager("completion-progress")
+    mgr.set("Check the build", max_turns=30)
+    mgr.add_subgoal("Provide validation results")
+    reply = {"verdict": "continue", "reason": "More checks needed", "completion_only": True}
+    with patch("hermes_cli.goals.manager._call_goal_judge_llm") as judge:
+        for i in range(12):
+            judge.return_value = json.dumps(dict(reply, updates=[[1, "open", 1]] if i == 3 else []))
+            assert mgr.evaluate_after_turn(f"Checked {i}", user_initiated=i == 7)["should_continue"]
+            if i == 10:
+                mgr.wait_for_seconds(30)
+                assert mgr.stop_waiting()
+        for _ in range(2):
+            assert mgr.evaluate_after_turn("Done", user_initiated=False)["should_continue"]
+        hold = mgr.evaluate_after_turn("Done", active_delegations=1, user_initiated=False)
+        assert hold["verdict"] == "subagents"
+        assert mgr.evaluate_after_turn("Done", user_initiated=False)["should_continue"]
+        judge.return_value = json.dumps(dict(reply, completion_only=False))
+        for _ in range(5):
+            assert mgr.evaluate_after_turn("Still running", user_initiated=False)["should_continue"]
 
 
 class TestParseJudgeResponse:

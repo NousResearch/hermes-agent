@@ -14,6 +14,7 @@ import re
 
 from gateway.config import Platform
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway.relay.inbound_admission import mark_configured_bot
 from gateway.session import SessionSource
 
 logger = logging.getLogger(__name__)
@@ -26,6 +27,15 @@ class RelayDiscordInteractionMixin:
     """Decode connector-forwarded Discord interactions into normalized inbound events."""
 
     _DISCORD_LABELS_MAX = 2048
+
+    def _admit_ingress_sender(self, event) -> bool:
+        """Check bots before either relay path can record admission or resolve a prompt."""
+        mark_configured_bot(self, event.source)
+        runner = getattr(self, "gateway_runner", None)
+        if event.source.is_bot and runner is not None and runner._bot_sender_denied(event.source):
+            return False
+        self._capture_ingress_scope(event)
+        return True
 
     def _capture_ingress_scope(self, event) -> None:
         """``_capture_scope`` for a connector-delivered event, on every Relay ingress path. A
@@ -103,7 +113,8 @@ class RelayDiscordInteractionMixin:
             if platform == "discord":
                 event = self._discord_interaction_to_event(forward)
                 if event is not None:
-                    self._capture_ingress_scope(event)
+                    if not self._admit_ingress_sender(event):
+                        return
                     # A prompt-token component press is consumed (same gate as _on_inbound).
                     if await self._consume_prompt_response(event):
                         return

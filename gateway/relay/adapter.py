@@ -38,7 +38,7 @@ from gateway.relay.egress import (
     is_egress_decline,
     log_decline,
 )
-from gateway.relay.inbound_admission import admit_relay_delivery, mark_configured_bot
+from gateway.relay.inbound_admission import admit_relay_delivery
 from gateway.relay.media import RelayMediaClient
 from gateway.relay.transport import RelayCredentialsMissing, RelayTransport
 from datetime import UTC, datetime
@@ -883,8 +883,8 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
             self._seen_inbound[dedupe_key] = None
             self._evict_oldest(self._seen_inbound, self._SEEN_INBOUND_MAX)
         try:
-            mark_configured_bot(self, event.source)
-            self._capture_ingress_scope(event)
+            if not self._admit_ingress_sender(event):
+                return
             note_delivered(event.source)  # a delivered Discord message: its author is admitted here
             await self._remember_discord_labels(event.source)
             self._stamp_slack_session_thread(event)

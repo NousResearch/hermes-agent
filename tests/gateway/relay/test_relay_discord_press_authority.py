@@ -201,3 +201,28 @@ async def test_discord_press_from_a_member_whose_messages_arrive_here_still_answ
 
     assert answered() is True
 
+
+
+@pytest.mark.asyncio
+async def test_revoked_discord_peer_cannot_answer_a_pending_relay_prompt(relay, monkeypatch):
+    from gateway.relay.ws_transport import _event_from_wire
+    from gateway.run import GatewayRunner
+
+    adapter, stub = relay
+    _no_admin_list(monkeypatch)
+    discord = PlatformConfig(extra={"bot_allow_from": ["42"]})
+    runner = object.__new__(GatewayRunner)
+    runner.config = GatewayConfig(platforms={Platform.DISCORD: discord})
+    runner.adapters = {Platform.RELAY: adapter}
+    adapter.gateway_runner = runner
+    adapter.config.extra["discord"] = {"bot_users": ["42"]}
+    adapter.handle_message = AsyncMock()
+    await adapter._on_inbound(_event_from_wire({"text": "hi", "source": {
+        "platform": "discord", "user_id": "42", "chat_id": "c1", "chat_type": "group"}}))
+    adapter.handle_message.assert_awaited_once()
+    prompt_id, option, answered = await _raise_as_alice(adapter, stub, "clarify")
+    discord.extra["bot_allow_from"] = ["43"]
+    await _discord_press(adapter, "42", prompt_id, option)
+    assert not answered()
+    await _discord_press(adapter, "alice", prompt_id, option)
+    assert answered()

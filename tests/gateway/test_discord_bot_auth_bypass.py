@@ -225,3 +225,47 @@ def test_relay_only_gateway_checks_the_underlying_discord_bot_list():
         }})
         mark_configured_bot(relay, event.source)
         assert runner._is_user_authorized(event.source) is expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reconcile_first", [False, True])
+async def test_relay_only_bot_revocation_precedes_prompt_handling(tmp_path, monkeypatch, reconcile_first):
+    from unittest.mock import AsyncMock
+
+    from gateway.config import load_gateway_config
+    from gateway.relay.adapter import RelayAdapter
+    from gateway.relay.descriptor import CapabilityDescriptor
+    from gateway.relay.ws_transport import _event_from_wire
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    path = tmp_path / "config.yaml"
+    relay_yaml = "platforms:\n  relay:\n    enabled: true\n    extra:\n      discord:\n        bot_users: ['42', '43']\n"
+    path.write_text("platforms: {relay: {enabled: true}}" if reconcile_first else relay_yaml)
+    runner = _make_bare_runner()
+    runner.config = load_gateway_config()
+    descriptor = CapabilityDescriptor(1, "discord", "Discord", 2000, False, True, True, "plain", "chars")
+    relay = RelayAdapter(runner.config.platforms[Platform.RELAY], descriptor)
+    runner.adapters = {Platform.RELAY: relay}
+    relay.gateway_runner = runner
+    relay._consume_prompt_response = AsyncMock(return_value=True)
+
+    async def deliver(sender, expected):
+        event = _event_from_wire({"text": "hello", "source": {
+            "platform": "discord", "chat_id": "123", "user_id": sender, "profile": "routed",
+        }})
+        relay._consume_prompt_response.reset_mock()
+        await relay._on_inbound(event)
+        assert runner._is_user_authorized(event.source) is expected
+        assert relay._consume_prompt_response.await_count == int(expected)
+
+    if not reconcile_first:
+        await deliver("42", True)
+    path.write_text(relay_yaml + "discord:\n  bot_allow_from: ['43']\n")
+    if reconcile_first:
+        # Hot start publishes the new relay config only. Discord is still inactive.
+        relay.config = runner.config.platforms[Platform.RELAY] = load_gateway_config().platforms[Platform.RELAY]
+    await deliver("42", False)
+    await deliver("43", True)
+    path.write_text(relay_yaml + "discord:\n  bot_allow_from: ['42', '44']\n")
+    await deliver("43", False)
+    await deliver("42", True)

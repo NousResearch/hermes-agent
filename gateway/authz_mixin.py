@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from gateway.bot_loop_guard import BotLoopGuard
-from gateway.config import Platform
+from gateway.config import Platform, PlatformConfig
 from gateway.session import SessionSource
 from gateway.session_identity import receiving_bridge_home
 from gateway.whatsapp_identity import (
@@ -39,6 +39,7 @@ _GROUP_USER_ENV = {Platform.TELEGRAM: "TELEGRAM_GROUP_ALLOWED_USERS"}
 # Gate reads use the shared per-profile isolated reader (allowlist leak under multiplex, #72348).
 from gateway.platforms._shared import decode_json_list_literal as _decode_json_list_literal
 from gateway.platforms._shared import extra_or_secret as _extra_or_secret
+from gateway.platforms._shared import mark_live_gate_baseline, refresh_live_gate_extra
 from gateway.platforms._shared import platform_gate_env as _auth_env
 
 
@@ -201,6 +202,26 @@ def _principal_matches_allowlist(source, user_id: str, allowed_ids: set) -> bool
         if hex_user:
             check_ids.add(hex_user)
     return bool(check_ids & allowed_ids)
+
+
+class _RelayedDiscordGate:
+    """Keep the Discord list live when only the relay connects, even if added after startup."""
+    platform = Platform.DISCORD
+
+    def __init__(self, platforms):
+        discord = platforms.get(self.platform)
+        if discord is not None:
+            self.config = PlatformConfig(extra=dict(discord.extra), loaded_version=discord.loaded_version)
+        else:
+            # Hot reload can replace just the relay. Its version identifies the owning home,
+            # but cannot certify an absent Discord list. Force a first read from that home.
+            version = getattr(platforms.get(Platform.RELAY), "loaded_version", None)
+            self.config = PlatformConfig(loaded_version=version[:1] if version else None)
+        mark_live_gate_baseline(self)
+
+    def sender_ids(self) -> set[str]:
+        refresh_live_gate_extra(self, ("bot_allow_from",))
+        return _coerce_allow_set(self.config.extra.get("bot_allow_from"))
 
 
 class GatewayAuthorizationMixin:
@@ -804,17 +825,24 @@ class GatewayAuthorizationMixin:
         """A sender restriction is a veto, including for chat-wide and delegated grants."""
         if source.platform != Platform.DISCORD or not getattr(source, "is_bot", False):
             return False
-        # A relayed source's delivery adapter is the Relay. The Discord sender policy
-        # belongs to the receiving profile even when delivery is delegated.
-        profile = self._adapter_profile_for_source(source)
+        # The process-level relay receives on the primary. On the wire source.profile
+        # is the routed runtime, even before ingress has pinned the transport identity.
+        config = getattr(self, "config", None)
+        relayed = source.delivered_via_upstream_relay is True
+        profile = None if relayed else self._adapter_profile_for_source(source)
         adapter = self._authorization_adapter(source.platform, profile)
         reader = getattr(adapter, "bot_sender_ids", None)
         if callable(reader):
             allowed = reader()
+        elif adapter is not None:
+            allowed = _coerce_allow_set(_adapter_config_extra(adapter).get("bot_allow_from"))
+        elif relayed and config is not None and getattr(config, "loaded_from_home", False) is True:
+            gate = getattr(self, "_relayed_discord_gate", None)
+            if gate is None:
+                gate = self._relayed_discord_gate = _RelayedDiscordGate(config.platforms)
+            allowed = gate.sender_ids()
         else:
-            extra = _adapter_config_extra(adapter)
-            if adapter is None and profile in (None, "default"):
-                extra = self._config_extra(source.platform)
+            extra = self._config_extra(source.platform) if profile in (None, "default") else {}
             allowed = _coerce_allow_set(extra.get("bot_allow_from"))
         return bool(allowed) and (not source.user_id or str(source.user_id) not in allowed)
 

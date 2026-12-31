@@ -51,7 +51,6 @@ import {
   setPreviewRenderMode
 } from '@/store/preview'
 import { currentSessionId, previewTabComposerTarget } from '@/store/preview-ownership'
-import { movePage } from '@/store/preview-page-close'
 import { $selectedStoredSessionId, knownSessionProfile, ownerLookupSessionRows } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
 import { canOpenBrowserWindow, isBrowserWindow } from '@/store/windows'
@@ -229,10 +228,6 @@ const asUser = (tabId: string | undefined, run: () => unknown) => () => {
 
   run()
 }
-
-/** Closing a popped-out window docks its page again. */
-const popInOf = (tabId: string | undefined) =>
-  isBrowserWindow() && tabId ? () => movePage(tabId, () => window.close()) : undefined
 
 /** Escape is the universal "leave where I am" key, and a preview webview that
  *  navigated away from the original page (a report's in-page links) is a
@@ -1586,7 +1581,7 @@ export function PreviewPane({
             onNavigate={navigateTo}
             onOpenExternal={externalOpenerFor(currentUrl)}
             onPageKey={onAddressKey}
-            onPopIn={popInOf(tabId)}
+            onPopIn={isBrowserWindow() ? () => window.close() : undefined}
             onPopOut={
               target.kind !== 'url' || isBrowserWindow() || !tabId || !canOpenBrowserWindow()
                 ? undefined

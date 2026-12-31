@@ -247,18 +247,21 @@ it('asks before a page with unsaved text pops out, and pops it out once after Le
   act(() => markBrowserTabPopped(tab.id, false))
 })
 
-it('closes its window after Leave when main held that close for the page', async () => {
-  const close = vi.spyOn(window, 'close').mockImplementation(() => undefined)
-  const { press, refuse } = await openForm()
+it('tells main how its question about closing the window ended, also when it only went away', async () => {
+  const { page, press, refuse } = await openForm()
+  const end = (kind: string) => [7, { kind, question: questions }]
 
   await refuse({ command: 'move' })
   await press('Stay')
-  expect(close).not.toHaveBeenCalled()
+  expect(announce).toHaveBeenLastCalledWith(...end('none'))
+
+  await refuse({ command: 'move' })
+  act(() => void page.dispatchEvent(Object.assign(new Event('did-navigate'), { url: PAGE })))
+  expect(announce).toHaveBeenLastCalledWith(...end('none'))
+
   await refuse({ command: 'move' })
   await press('Leave')
-  expect(announce).toHaveBeenLastCalledWith(7, { kind: 'move', question: questions })
-  expect(close).toHaveBeenCalledOnce()
-  close.mockRestore()
+  expect(announce).toHaveBeenCalledWith(...end('move'))
 })
 
 describe('a close that ends later', () => {

@@ -10881,13 +10881,15 @@ function installPreviewGuestPreload() {
 // builder live in session-windows.ts so they stay unit-testable.
 const sessionWindows = createSessionWindowRegistry()
 
+const showMainWindow = () =>
+  ensureMainWindow(mainWindow, { isReady: app.isReady(), createWindow, focusWindow: activateWindow })
+
 const minimizeToTray = createMinimizeToTray({
   preferencesPath: path.join(app.getPath('userData'), 'minimize-to-tray.json'),
   getIconPath: getAppIconPath,
   // A tray click is an explicit relaunch gesture (#130810): restore with
   // activation (show + focus), not the ambient showInactive path.
-  restoreMainWindow: () =>
-    ensureMainWindow(mainWindow, { isReady: app.isReady(), createWindow, focusWindow: activateWindow }),
+  restoreMainWindow: showMainWindow,
   isQuittingForHandoff: () => isQuittingForHandoff,
   log: rememberLog
 })
@@ -16273,7 +16275,8 @@ app.whenReady().then(async () => {
   onSessionEnd({
     app,
     powerMonitor,
-    quit: () => app.quit(),
+    // Ctrl-C can arrive twice.
+    quit: () => quitHold.quitOnce('interrupt'),
     settle: reason => {
       settleExit()
       rememberLog(`[quit] the desktop session is ending (${reason})`)
@@ -16541,20 +16544,21 @@ function quitStopsBackendWork(): boolean {
 
 // Ask before a quit kills a turn in flight, or takes a page with unsaved text (quit-hold.ts).
 const quitHold = createQuitHold({
+  hiddenWindow: () => unsavedEditsWindow() ?? [...chatWindows][0],
   mustGo: () => SKIP_QUIT_CONFIRM || isQuittingForHandoff || quitInProgress,
   ownsBackend: quitStopsBackendWork,
-  parent: () => {
+  prompts: dialog,
+  quit: () => app.quit(),
+  showMainWindow,
+  unhide: () => {
     // A tray quit with live work still needs the ordinary visible confirmation.
     if (minimizeToTray.status().available) {
       minimizeToTray.restore()
     }
 
-    // A hidden aux window must never parent the quit prompt: the dialog would
-    // be invisible and the held quit unanswerable (#116376 §E).
-    return focusedAppWindow() ?? BrowserWindow.getAllWindows().find(window => window.isVisible()) ?? unsavedEditsWindow()
+    app.show?.()
   },
-  prompts: dialog,
-  quit: () => app.quit(),
+  windows: () => [focusedAppWindow(), ...BrowserWindow.getAllWindows()].filter(window => window !== null),
   // The per-webContents map can read empty at quit time even though a turn
   // is live (a stream can reload its webContents mid-turn, dropping the entry
   // before the guard runs), so merge in the cache across every window.
@@ -16608,7 +16612,8 @@ function quitIfNoSurfaceLeft() {
       quitInProgress
     })
   ) {
-    app.quit()
+    // `window-all-closed` tells the same.
+    quitHold.quitOnce('no window left')
   }
 }
 
@@ -16749,6 +16754,6 @@ app.on('window-all-closed', () => {
   // full timeout and the user is left with an invisible app (or an uninstall
   // that appears to do nothing).
   if (process.platform !== 'darwin' || isQuittingForHandoff) {
-    app.quit()
+    quitHold.quitOnce('no window left')
   }
 })

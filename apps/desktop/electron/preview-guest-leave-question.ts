@@ -37,7 +37,7 @@ export interface PreviewLeaveEvent {
 }
 
 export interface PreviewNavigationNotice {
-  /** Nothing starts: it only ends a Leave that is still open. */
+  /** Nothing starts: it only ends a Leave that is still open. With a `question`: that one went away unanswered or with Stay. */
   kind: 'none' | LeaveKind
   /** The question the user answered with Leave. */
   question?: number
@@ -68,6 +68,8 @@ interface Leaving {
 }
 
 const leavingByGuest = new WeakMap<WebContents, Leaving>()
+/** Closes on hold, by question. */
+const moves = new Map<number, (leaves: boolean) => void>()
 let nextQuestion = 0
 
 export function watchPreviewGuestLeave(guest: WebContents): void {
@@ -215,25 +217,24 @@ export function announcePreviewNavigation(
 ): void {
   const leaving = leavingFor(sender, guest)
 
-  if (guest && leaving) {
+  const settle = leaving && moves.get(notice.question ?? 0)
+
+  if (settle) {
+    moves.delete(notice.question ?? 0)
+    settle(notice.kind === 'move')
+  } else if (guest && leaving) {
     announce(guest, leaving, notice)
   }
 }
 
-/** Ask in `guest`'s own window whether it may close. */
-export function askToMove(guest: WebContents): void {
-  const { hostWebContents: owner, id: webContentsId } = guest
+/** Asks in `guest`'s own window whether it may close. */
+export function askToMove({ hostWebContents: owner, id: webContentsId }: WebContents): Promise<boolean> {
+  const question = ++nextQuestion
+  const { promise, resolve } = Promise.withResolvers<boolean>()
+  moves.set(question, resolve)
+  owner?.send(PREVIEW_LEAVE_CHANNEL, { command: 'move', question, webContentsId } satisfies PreviewLeaveEvent)
 
-  if (owner && !owner.isDestroyed()) {
-    owner.send(PREVIEW_LEAVE_CHANNEL, { command: 'move', question: ++nextQuestion, webContentsId } satisfies PreviewLeaveEvent)
-  }
-}
-
-/** The user said Leave to that a moment ago. */
-export function mayMove(guest: WebContents): boolean {
-  const leaving = leavingByGuest.get(guest)
-
-  return leaving?.command === 'move' && Date.now() < leaving.allowedUntil
+  return promise
 }
 
 /** Leave, on a Back or Forward: to the entry it was for, wherever the page has moved since. False when

@@ -172,17 +172,11 @@ export function usePreviewLeave(options: PreviewLeaveOptions) {
           }
         })
 
-        // Main has this window's close on hold, which docks the page back.
-        const closeWindow = (answered: number) => {
-          announce({ kind: 'move', question: answered })
-          window.close()
-        }
-
         // Gestures that main ran in the page itself, and the close it has on hold.
         const byMain: Partial<Record<LeaveKind, LeaveAction>> = {
           back: repeatStep('back'),
           forward: repeatStep('forward'),
-          move: { kind: 'move', run: closeWindow },
+          move: { kind: 'move', run: answered => announce({ kind: 'move', question: answered }) },
           reload: { kind: 'reload', run: reload }
         }
 
@@ -216,6 +210,15 @@ export function usePreviewLeave(options: PreviewLeaveOptions) {
         setAsked(current => (current && !command ? current : action && { ...action, byAgent, question }))
       }),
     [announce, open, reload, tabId, webviewRef]
+  )
+
+  // Main has this window's close on hold for the question: whatever ends it without Leave ends that too.
+  useEffect(
+    () =>
+      asked?.kind === 'move' && asked.question
+        ? () => announce({ kind: 'none', question: asked.question })
+        : undefined,
+    [announce, asked]
   )
 
   // The page stayed, but the tab's target is already the refused address: opening it again changes nothing there.

@@ -9,13 +9,13 @@
 
 import { type BrowserWindow, type WebContents, webContents } from 'electron'
 
-import { askToMove, mayMove } from './preview-guest-leave-question'
+import { createAskOnce } from './ask-once'
+import { askToMove } from './preview-guest-leave-question'
 import { isPreviewGuestSession } from './preview-guest-throttle'
+import { revealWindow } from './unsaved-edits-guard'
 
 /** A page that does not answer is let go: it must not be able to hold a window or the app. */
 export const UNSAVED_ANSWER_MS = 1_000
-/** A second quit this long after the question came up is meant, and not the same key press again. */
-export const INSIST_MS = 1_000
 
 // A page the user never touched may not object, as in any browser.
 const ASK_FRAME = `(() => {
@@ -59,71 +59,31 @@ export function guardBrowserWindowClose(
   isLeaving: () => boolean,
   guestsOf = (owner: WebContents) => allPreviewGuests().filter(guest => guest.hostWebContents === owner)
 ): void {
-  let mayClose = false
+  const askPage = async (guests: WebContents[]): Promise<boolean> => {
+    const [guest] = await unsavedAmong(guests)
 
-  win.on('close', event => {
-    const guests = event.defaultPrevented || mayClose || isLeaving() ? [] : guestsOf(win.webContents)
-
-    if (!guests.length || guests.every(mayMove)) {
-      return
+    if (!guest || win.isDestroyed()) {
+      return true
     }
 
-    event.preventDefault()
-    void unsavedAmong(guests).then(([guest]) => {
-      if (guest) {
-        askToMove(guest)
-      } else if (!win.isDestroyed()) {
-        mayClose = true
-        win.close()
-      }
-    })
-  })
-}
+    revealWindow(win)
 
-/**
- * The pages' part in a quit: asked once for all of them, before the quit's own question, which then names
- * them (quit-guard.ts). `guests` is every page there is.
- */
-export function createQuitPages(guests: () => WebContents[] = allPreviewGuests) {
-  let answer: null | string[] = null
-  let asking = false
-  let shownAt = 0
-
-  return {
-    any: (): boolean => guests().length > 0,
-
-    /** True while the pages are being asked; `again` repeats the quit once they have answered. */
-    hold(again: () => void): boolean {
-      if (answer || asking) {
-        return asking
-      }
-
-      const pages = guests()
-
-      if (!pages.length) {
-        return false
-      }
-
-      asking = true
-      void unsavedAmong(pages).then(unsaved => {
-        asking = false
-        answer = unsaved.map(page => page.getTitle() || page.getURL())
-        again()
-      })
-
-      return true
-    },
-
-    /** Titles of the pages with something unsaved. Good for one question: the next quit asks them again. */
-    take(): string[] {
-      const titles = answer ?? []
-      answer = null
-      shownAt = titles.length ? Date.now() : 0
-
-      return titles
-    },
-
-    /** The user quits again while the question about pages is still open. */
-    insists: (): boolean => shownAt > 0 && Date.now() - shownAt >= INSIST_MS
+    return askToMove(guest)
   }
+
+  const { hold } = createAskOnce({
+    ask: () => {
+      const guests = guestsOf(win.webContents)
+
+      return guests.length > 0 ? askPage(guests) : null
+    },
+    go: () => !win.isDestroyed() && win.close(),
+    mustGo: isLeaving
+  })
+
+  win.on('close', event => {
+    if (!event.defaultPrevented) {
+      hold(event)
+    }
+  })
 }

@@ -1597,6 +1597,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         self._running = False
         wake_sleeping_watchers(self)
         self._clear_plugin_message_injector()
+        self._clear_plugin_session_control()  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         self._draining = True
         from gateway.run_runtime import drain_gateway_runtime
         await drain_gateway_runtime(self)

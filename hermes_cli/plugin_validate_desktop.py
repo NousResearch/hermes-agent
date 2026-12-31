@@ -210,10 +210,14 @@ def _check_desktop_entry(report, plugin_dir: Path) -> None:
     from hermes_constants import find_node_executable
 
     entry = plugin_dir / _ROOT_ENTRY if _has_root_entry(plugin_dir) else plugin_dir / _DESKTOP_DIR / _ROOT_ENTRY
-    if not entry.is_file():
-        return
     rel = entry.relative_to(plugin_dir).as_posix()
-    node = find_node_executable("node")
+    try:
+        if not entry.is_file():
+            return
+        node = find_node_executable("node")
+    except (ImportError, OSError, RuntimeError, TypeError, ValueError):  # e.g. no Node is made for this machine
+        report.warn(f"desktop syntax skipped for {rel}: could not look up Hermes Node")
+        return
     if not node:
         report.warn(f"desktop syntax skipped for {rel}: Hermes Node is not installed")
         return

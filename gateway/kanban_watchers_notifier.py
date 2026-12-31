@@ -899,15 +899,42 @@ class _KanbanNotification:
                 return False
         return True
 
-    async def deliver(self) -> None:
+    async def _refresh_or_rewind(self, label: str) -> bool:
         try:
             self.task, self.d["events"] = await _to_thread_process_service(_refresh_delivery, self.d)
+            return True
         except Exception as exc:  # health: allow BLE001 -- freshness re-read boundary must rewind claimed cursor on any transient error
             # Claim already advanced the cursor; a failed freshness re-read must
             # rewind so the envelope can retry instead of vanishing forever.
-            logger.warning("kanban notifier: freshness re-read failed for %s on board %s: %s; rewinding claim",
-                           self.task_id, self.board_slug, exc, exc_info=True)
+            logger.warning("kanban notifier: %s failed for %s on board %s: %s; rewinding claim",
+                           label, self.task_id, self.board_slug, exc, exc_info=True)
             await self.rewind()
+            return False
+
+    def _collect_wake_payloads(self) -> list[tuple[Any, Any, Any]]:
+        original_events = self.d["events"]
+        from gateway.warning_notifications import warning_notifications_enabled
+        split = not warning_notifications_enabled(self.platform_str)
+        wake_groups = ([original_events] if not split else [
+            [ev for ev in original_events if diagnostic_event(ev)],
+            [ev for ev in original_events if not diagnostic_event(ev)],
+        ])
+        wake_payloads = []
+        for events in wake_groups:
+            if not events:
+                continue
+            self.d = {**self.d, "events": events}
+            self.wake_handoff = self.wake_review_detail = ""
+            for ev in events:
+                self.format_event(ev)
+            self.build_wake_text()
+            if self.wake_kinds:
+                wake_payloads.append((self.synth, self.wake_diagnostic, self.wake_kinds))
+        self.d = {**self.d, "events": original_events}
+        return wake_payloads
+
+    async def deliver(self) -> None:
+        if not await self._refresh_or_rewind("freshness re-read"):
             return
         if not self.d["events"]:
             await self.advance()
@@ -953,33 +980,10 @@ class _KanbanNotification:
                 return
             # Transport awaits can overlap a human resolving an approval or a
             # dispatcher claiming the retry. Never wake from the older snapshot.
-            try:
-                self.task, self.d["events"] = await _to_thread_process_service(_refresh_delivery, self.d)
-            except Exception as exc:  # health: allow BLE001 -- post-send freshness re-read boundary must rewind claimed cursor on any error
-                logger.warning("kanban notifier: post-send freshness re-read failed for %s on board %s: %s; rewinding claim",
-                               self.task_id, self.board_slug, exc, exc_info=True)
-                await self.rewind()
+            if not await self._refresh_or_rewind("post-send freshness re-read"):
                 return
             # All text pings delivered (or skipped for non-push / wake-only).
-            original_events = self.d["events"]
-            from gateway.warning_notifications import warning_notifications_enabled
-            split = not warning_notifications_enabled(self.platform_str)
-            wake_groups = ([original_events] if not split else [
-                [ev for ev in original_events if diagnostic_event(ev)],
-                [ev for ev in original_events if not diagnostic_event(ev)],
-            ])
-            wake_payloads = []
-            for events in wake_groups:
-                if not events:
-                    continue
-                self.d = {**self.d, "events": events}
-                self.wake_handoff = self.wake_review_detail = ""
-                for ev in events:
-                    self.format_event(ev)
-                self.build_wake_text()
-                if self.wake_kinds:
-                    wake_payloads.append((self.synth, self.wake_diagnostic, self.wake_kinds))
-            self.d = {**self.d, "events": original_events}
+            wake_payloads = self._collect_wake_payloads()
         is_push = self.is_push_adapter
         from gateway.wake import WakeNotAccepted
 

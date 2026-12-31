@@ -32,6 +32,7 @@ import { requestDesktopOnboarding } from '@/store/onboarding'
 import { flashPetActivity, setPetActivity } from '@/store/pet'
 import { clearAllPrompts } from '@/store/prompts'
 import { setTurnStartedAt } from '@/store/session'
+import { knownOwnerForSession } from '@/store/session-states'
 import { clearActiveSessionTodos } from '@/store/todos'
 
 import type { GatewayEventContext, GatewayEventDeps } from './types'
@@ -493,7 +494,7 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
     })
 
     if (looksLikeProviderSetup) {
-      requestDesktopOnboarding(errorMessage)
+      requestDesktopOnboarding(errorMessage, knownOwnerForSession(sessionId))
     } else {
       toastGatewayError(errorMessage, surface, toastMessage, isActiveEvent, toastId, noticeOwner(ctx).agent)
     }

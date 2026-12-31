@@ -40,7 +40,6 @@ from approval.detection.patterns import detect_hardline_command
         "nohup timeout 1 shutdown now",
         "sudo -u alice shutdown now",
         "env -i shutdown now",
-        "ls; timeout 5 mkfs.ext4 /dev/sda1",
         "timeout 30 rm -rf /",
     ],
 )

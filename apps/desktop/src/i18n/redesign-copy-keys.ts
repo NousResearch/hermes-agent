@@ -30,9 +30,11 @@ import { firstTimeCopy } from '@/app/discovery/first-time-copy'
 import { usageStatsCopy } from '@/app/discovery/usage-stats-copy'
 import { libraryCopy } from '@/app/library/library-copy'
 import { libraryHistoryCopy } from '@/app/library/library-history-copy'
+import { libraryKeepCopy } from '@/app/library/library-keep-copy'
 import { libraryPreviewCopy } from '@/app/library/library-preview-copy'
 import { librarySelectionCopy } from '@/app/library/library-selection-copy'
 import { librarySourceCopy } from '@/app/library/library-source-copy'
+import { libraryTextCopy } from '@/app/library/library-text-copy'
 import { pageFrameCopy } from '@/app/overlays/page-frame-copy'
 import { designSystemCopy } from '@/app/redesign/design-system/design-system-copy'
 import { portalStatusBarCopy } from '@/app/redesign/portal-status-bar-copy'
@@ -74,9 +76,11 @@ export const REDESIGN_COPY_MODULES: readonly RedesignCopy<unknown>[] = [
   hiddenAgentCopy,
   libraryCopy,
   libraryHistoryCopy,
+  libraryKeepCopy,
   libraryPreviewCopy,
   librarySelectionCopy,
   librarySourceCopy,
+  libraryTextCopy,
   lightRipgrepCopy,
   lightSetupCopy,
   lightToolsCopy,

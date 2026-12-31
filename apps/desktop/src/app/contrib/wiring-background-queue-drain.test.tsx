@@ -9,6 +9,7 @@ import {
   enqueueQueuedPrompt,
   getQueuedPrompts
 } from '@/store/composer-queue'
+import { _resetConnectionSocketsForTests, reportConnectionSocket } from '@/store/connection-sockets'
 import { $activeConnectionId } from '@/store/connections'
 import { $pinnedSessionIds } from '@/store/layout'
 import {
@@ -189,6 +190,7 @@ afterEach(() => {
   setSessions([])
   setSessionsLoading(true)
   clearAllSessionStates()
+  _resetConnectionSocketsForTests()
   $activeSessionId.set(null)
   $selectedStoredSessionId.set(null)
   $connection.set(null)
@@ -201,6 +203,8 @@ afterEach(() => {
 describe('ContribWiring background queue: independent remote owner', () => {
   it.each(['open', 'closed'] as const)('submits healthy remote queue with foreground %s', async foregroundState => {
     $gatewayState.set(foregroundState)
+    // Healthy: the window holds its kept socket to the machine open.
+    reportConnectionSocket({}, 'remote-healthy', 'open')
     render(
       <MemoryRouter>
         <QueryClientProvider client={queryClient}>
@@ -231,6 +235,9 @@ describe('ContribWiring background queue: independent remote owner', () => {
     expect($activeConnectionId.get()).toBe('local')
     expect.soft(fixture.submitText).toHaveBeenCalledExactlyOnceWith('continue remotely', {
       attachments: [],
+      automatic: true,
+      onNotTaken: expect.any(Function),
+      onResendUnsafe: expect.any(Function),
       fromQueue: true,
       sessionId: 'rt-remote',
       storedSessionId: 'stored-remote',

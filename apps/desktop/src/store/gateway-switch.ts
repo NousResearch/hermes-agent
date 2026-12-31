@@ -8,6 +8,7 @@ import { resetSidebarBatchCapability } from '@/hermes'
 import { resetGithubPrPreviews } from '@/lib/github-pr-links'
 import { resetLinearIssuePreviews } from '@/lib/linear-issue-links'
 import { invalidateProfileScopedQueries } from '@/lib/query-client'
+import { resetAgentChatPages } from '@/store/agent-chat-pages'
 import { resetArchiveUndoHistory } from '@/store/archive-undo'
 import { clearArtifactRegistry } from '@/store/artifacts'
 import { invalidateCronJobsRequests, setCronJobs } from '@/store/cron'
@@ -296,6 +297,7 @@ export function wipeSessionListsForGatewaySwitch(): void {
   setSessionsLoading(true)
   setSessionsLoadError(false)
   resetSessionsLimit()
+  resetAgentChatPages()
 
   setActiveSessionId(null)
   setSelectedStoredSessionId(null)

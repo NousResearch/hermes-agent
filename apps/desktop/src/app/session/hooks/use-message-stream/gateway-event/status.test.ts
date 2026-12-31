@@ -14,6 +14,7 @@ import {
   resetProviderAuthHealthForGatewaySwitch,
   resetProviderAuthHealthForTests
 } from '@/store/provider-auth-health'
+import { _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
 
 import { handleStatusEvent } from './status'
 import type { GatewayEventContext } from './types'
@@ -168,6 +169,17 @@ describe('gateway `error` event → error card + toast', () => {
     handleStatusEvent(ctx)
 
     expect(requestDesktopOnboarding).toHaveBeenCalledTimes(1)
+  })
+
+  it('sets up the agent whose chat failed', () => {
+    const { ctx } = errorContext('No provider.', 'provider_not_configured')
+    const owner = { connectionId: 'studio', profile: 'research' }
+
+    setSessionOwnerHint(ctx.sessionId!, owner)
+    handleStatusEvent(ctx)
+    _resetSessionOwnerHintsForTests({ storage: true })
+
+    expect(requestDesktopOnboarding).toHaveBeenCalledWith(expect.any(String), expect.objectContaining(owner))
   })
 
   it('does not route an unrelated failure to onboarding', () => {

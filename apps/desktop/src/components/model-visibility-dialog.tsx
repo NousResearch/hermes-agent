@@ -64,6 +64,8 @@ interface ModelVisibilityDialogProps {
   open: boolean
   ownerConnectionId?: string
   profile?: string
+  /** Sends `model.options` to the listed owner when that is not the window's own. */
+  request?: <T>(method: string, params?: Record<string, unknown>) => Promise<T>
   sessionId?: string | null
 }
 
@@ -74,6 +76,7 @@ export function ModelVisibilityDialog({
   open,
   ownerConnectionId,
   profile = 'default',
+  request,
   sessionId
 }: ModelVisibilityDialogProps) {
   const { t } = useI18n()
@@ -90,7 +93,7 @@ export function ModelVisibilityDialog({
         catalog,
         gateway: gw,
         profile,
-        request: ownerModelOptionsRequest(gw, sessionId),
+        request: request ?? ownerModelOptionsRequest(gw, sessionId),
         sessionId
       }),
     enabled: open

@@ -456,3 +456,13 @@ def test_relay_tts_reports_the_host_in_available_only(voice_home, monkeypatch):
 
     assert (tts["mode"], tts["available"]) == ("relay", False)
     assert "relay_available" not in tts
+
+
+def test_the_nous_gateway_still_gets_a_model_openai_serves(voice_home):
+    """It passes speech on to OpenAI, so a Groq-only name would fail every clip."""
+    from speech.transcription.settings import served_stt_model
+    from tools.managed_tool_gateway import build_vendor_gateway_url
+
+    voice_home({})
+    managed = build_vendor_gateway_url("openai-audio") + "/v1"
+    assert served_stt_model("openai", "whisper-large-v3", managed) == "whisper-1"

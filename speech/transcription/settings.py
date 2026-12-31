@@ -179,13 +179,22 @@ def xai_request_fields(cfg: dict[str, Any], language: Optional[str]) -> dict[str
     return {flag: "true" for flag, default in flags if is_truthy_value(cfg.get(flag, default))}
 
 
+def is_managed_audio_gateway(base_url: Any) -> bool:
+    """Is *base_url* the Nous gateway, which passes speech on to OpenAI?"""
+    from tools.managed_tool_gateway import build_vendor_gateway_url
+    return str(base_url or "").rstrip("/").startswith(build_vendor_gateway_url("openai-audio").rstrip("/"))
+
+
 def served_stt_model(provider: str, model: str, base_url: Optional[str]) -> str:
     """*model*, or the provider's default when *model* belongs to the other vendor or was shut down.
-    Only on the vendor's own host: any other endpoint may serve the configured name."""
+    Only on the vendor's own host or the Nous gateway to it: any other endpoint may serve the configured name."""
     host, foreign, default = {
         "groq": ("api.groq.com", OPENAI_MODELS, DEFAULT_GROQ_STT_MODEL),
         "openai": ("api.openai.com", GROQ_MODELS, DEFAULT_STT_MODEL)}.get(provider, ("", frozenset(), model))
-    if model not in foreign | RETIRED_GROQ_MODELS or not base_url_host_matches(base_url or OPENAI_BASE_URL, host):
+    if model not in foreign | RETIRED_GROQ_MODELS:
+        return model
+    if not (base_url_host_matches(base_url or OPENAI_BASE_URL, host)
+            or (provider == "openai" and is_managed_audio_gateway(base_url))):
         return model
     logger.info("Model %s not available on %s, using %s", model, stt_provider_label(provider), default)
     return default

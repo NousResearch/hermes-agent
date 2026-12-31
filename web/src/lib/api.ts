@@ -435,11 +435,11 @@ export const api = {
       ),
     );
   },
-  /** The latest page, or the one before `beforeCursor`; turns a compaction archived are included. */
+  /** The latest page, or the one before `beforeCursor`, with archived turns; `content` is always text. */
   getSessionMessages: (id: string, profile = getManagementProfile(), beforeCursor?: string) =>
     fetchJSON<SessionMessagesResponse>(
       appendProfileParam(
-        `/api/sessions/${encodeURIComponent(id)}/messages?limit=500&order=latest&include_compacted=true` +
+        `/api/sessions/${encodeURIComponent(id)}/messages?limit=500&order=latest&include_compacted=true&inline_images=false` +
           (beforeCursor ? `&before_cursor=${encodeURIComponent(beforeCursor)}` : ""),
         profile,
       ),

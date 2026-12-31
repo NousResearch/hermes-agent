@@ -505,9 +505,9 @@ def _worker_copy(compressor: Any) -> Any:
     return worker
 
 
-_LOCAL_SINGLE_GPU_PROVIDERS = frozenset({"ollama", "ollama-launch", "llama.cpp", "lmstudio"})
+_LOCAL_SINGLE_GPU_PROVIDERS = frozenset({"ollama", "ollama-launch", "lmstudio", "lm-studio", "lm_studio"})
 _LOCAL_SINGLE_GPU_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
-_LOCAL_SINGLE_GPU_PORTS = frozenset({11434, 1234, 8080})
+_LOCAL_SINGLE_GPU_PORTS = frozenset({11434, 1234, 8080, 9931, 18434})
 
 
 @runtime_checkable
@@ -516,104 +516,59 @@ class _ProviderHost(Protocol):
 
 
 @runtime_checkable
+class _RequestedProviderHost(Protocol):
+    requested_provider: Any
+
+
+@runtime_checkable
 class _BaseUrlHost(Protocol):
     base_url: Any
 
 
-@runtime_checkable
-class _PrunablePreparedEngine(Protocol):
-    prune_needs_session_store: bool
-    _session_db: Any
-    _session_id: str
-    protect_last_n: int
-    context_length: int
-    last_prompt_tokens: int
-    proactive_prune_tokens: int
-    proactive_prune_min_result_chars: int
-    proactive_prune_min_reclaim_tokens: int
+def _endpoint_is_local_single_gpu(provider: str, base_url: str = "", requested_provider: str = "") -> bool:
+    """True when ``(provider, requested_provider, base_url)`` targets a local single-GPU backend."""
+    from hermes_cli.local_runtime.capabilities import is_managed_provider
+    from hermes_cli.local_runtime.endpoint import LLAMACPP_ALIASES
 
-    def _prune_old_tool_results(
-        self,
-        messages: list[dict[str, Any]],
-        protect_tail_count: int,
-        protect_tail_tokens: int | None = None,
-        min_prune_chars: int = 8000,
-    ) -> tuple[list[dict[str, Any]], int]: ...
+    p = (provider or "").strip().lower()
+    rp = (requested_provider or "").strip().lower()
+    url = (base_url or "").strip()
+    local_aliases = _LOCAL_SINGLE_GPU_PROVIDERS | LLAMACPP_ALIASES
+    if p in local_aliases or rp in local_aliases:
+        return True
+    if is_managed_provider(p, url):
+        return True
+    if url:
+        from urllib.parse import urlsplit
 
-
-def _is_local_single_gpu_route(agent: Any) -> bool:
-    """True for local single-GPU backends where a concurrent background summary contends with the foreground turn."""
-    if isinstance(agent, _ProviderHost):
-        provider = str(agent.provider or "").strip().lower()
-        if provider in _LOCAL_SINGLE_GPU_PROVIDERS:
+        parsed = urlsplit(url)
+        host = (parsed.hostname or "").lower()
+        try:
+            port = parsed.port
+        except ValueError:
+            port = None
+        if port == 11434 or (host in _LOCAL_SINGLE_GPU_HOSTS and port in _LOCAL_SINGLE_GPU_PORTS):
             return True
-    if isinstance(agent, _BaseUrlHost):
-        base_url = str(agent.base_url or "").strip()
-        if base_url:
-            from urllib.parse import urlsplit
-
-            parsed = urlsplit(base_url)
-            host = (parsed.hostname or "").lower()
-            try:
-                port = parsed.port
-            except ValueError:
-                port = None
-            if port == 11434 or (host in _LOCAL_SINGLE_GPU_HOSTS and port in _LOCAL_SINGLE_GPU_PORTS):
-                return True
     return False
 
 
-def _running_turn_start(messages: list[dict[str, Any]]) -> int:
-    """Index of the newest user message (the running turn that ``prune_tool_results_only`` spares)."""
-    for idx in range(len(messages) - 1, -1, -1):
-        if isinstance(messages[idx], dict) and messages[idx].get("role") == "user":
-            return idx
-    return 0
+def _is_local_single_gpu_route(agent: Any) -> bool:
+    """True when the effective background compression route targets a local single-GPU backend."""
+    from agent.auxiliary_client import _get_auxiliary_task_config
 
+    aux_cfg = _get_auxiliary_task_config("compression")
+    if isinstance(aux_cfg, dict):
+        aux_provider = str(aux_cfg.get("provider") or "").strip().lower()
+        aux_base_url = str(aux_cfg.get("base_url") or "").strip()
+        if aux_provider and aux_provider not in ("auto", "main"):
+            return _endpoint_is_local_single_gpu(aux_provider, aux_base_url)
 
-def _prune_absorbs_prepare_band(
-    agent: Any, compressor: Any, messages: list[dict[str, Any]], threshold: int, *, origin: str,
-) -> bool:
-    """True when deterministic tool-result pruning of *prior* turns alone drops the overhead-preserving
-    projected prompt below the prepare band floor during a ``tool-batch`` pass.
-
-    Skipped on ``turn-end`` (where the user may invoke manual ``/compress``, which does not run
-    pre-summary projection) and spares the running turn to match ``prune_tool_results_only``.
-    """
-    if origin != "tool-batch" or threshold <= 0 or not messages or not isinstance(compressor, _PrunablePreparedEngine):
-        return False
-    if int(compressor.proactive_prune_tokens or 0) <= 0:
-        return False
-    from agent.compaction.turn.admission import compaction_config
-
-    if compaction_config(agent).compression_checkpoint_required:
-        return False
-    if compressor.prune_needs_session_store and not (compressor._session_db is not None and compressor._session_id):
-        return False
-    turn_start = _running_turn_start(messages)
-    if turn_start <= 0:
-        return False
-    from agent.compaction.policy import compute_tail_budget
-    from agent.model_metadata import estimate_messages_tokens_rough
-
-    before = estimate_messages_tokens_rough(messages)
-    # Match prune_tool_results_only: protect BOTH protect_last_n AND the entire running turn.
-    protect_count = max(max(0, int(compressor.protect_last_n or 0)), len(messages) - turn_start)
-    pruned_msgs, pruned_n = compressor._prune_old_tool_results(
-        messages,
-        protect_tail_count=protect_count,
-        protect_tail_tokens=compute_tail_budget(int(compressor.context_length or 0), threshold),
-        min_prune_chars=max(1, int(compressor.proactive_prune_min_result_chars or 8000)),
+    provider = str(agent.provider or "").strip() if isinstance(agent, _ProviderHost) else ""
+    requested_provider = (
+        str(agent.requested_provider or "").strip() if isinstance(agent, _RequestedProviderHost) else ""
     )
-    if not pruned_n:
-        return False
-    after = estimate_messages_tokens_rough(pruned_msgs)
-    reclaimed = before - after
-    min_reclaim = max(1, int(compressor.proactive_prune_min_reclaim_tokens or 0))
-    if reclaimed < min_reclaim:
-        return False
-    projected = max(after, int(compressor.last_prompt_tokens or 0) - reclaimed)
-    return projected < int(threshold * (1.0 - PREPARE_BAND_RATIO))
+    base_url = str(agent.base_url or "").strip() if isinstance(agent, _BaseUrlHost) else ""
+    return _endpoint_is_local_single_gpu(provider, base_url, requested_provider)
 
 
 def _blocked_for_platform(agent: Any, origin: str) -> bool:
@@ -1048,14 +1003,6 @@ class PreparedCompaction:
                 thread = spawn_context_thread(
                     self._run_checkpoint_pass, name="compaction-prepare", args=(request, token, origin))
             else:
-                from agent.compaction.route_plan import route_plan_for_agent
-
-                if _prune_absorbs_prepare_band(
-                    agent, compressor, messages,
-                    route_plan_for_agent(agent, compressor=compressor).threshold_tokens,
-                    origin=origin,
-                ):
-                    return None
                 plan = self._plan_summary(compressor, messages)
                 token = self._claim(plan[0], origin) if plan is not None else None
                 if plan is None or token is None:

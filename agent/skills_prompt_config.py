@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import logging
 import re
+import unicodedata
+from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
@@ -19,6 +21,8 @@ from agent.skill_utils import (
     iter_skill_index_files,
     parse_frontmatter,
 )
+from approval.threat_patterns import scan_for_threats as _scan_for_threats
+from utils.text import strip_tool_metadata_text
 
 logger = logging.getLogger(__name__)
 
@@ -378,3 +382,181 @@ def parse_project_skill_config(cwd: str | None = None, text: str | None = None) 
             _parse_context_skill_lines(lines, result)
     _merge_config_project(result)
     return result
+
+
+def _fallback_path(entry: dict, roots: list[tuple[int, Path]]) -> Optional[str]:
+    """The path that lists *entry* when its name cannot be shown, or None when the path reads back as
+    another name (agent.skills_index_delta) or skill_view would load something else by it."""
+    path = entry["path_name"]
+    # skill_view reads any ":" as plugin:skill, before it looks at the disk.
+    if not path or "," in path or ":" in path or path != path.strip():
+        return None
+    # The catalog has neither flat <path>.md files nor quarantined project skills, and both can win the path.
+    from tools.skills_tool import locate_skill  # health: allow PLC0415 -- skills_tool registers tools at import; needed only for a flagged name
+    _error, _skill_dir, found = locate_skill(path, None, roots)
+    return path if found is not None and found.resolve() == entry["path"].resolve() else None
+
+
+def _label_visible_entries(visible_entries: list[dict], skills_by_category: dict[str, list[tuple[str, str]]],
+                           roots: list[tuple[int, Path]]) -> bool:
+    """Index rows under each entry's ``load_name`` (what skill_view accepts), with org labeling +
+    FAIL-LOUD org/personal collisions (neither silently wins). True when a row depended on flat
+    ``<name>.md`` files, which the prompt cache key does not track."""
+    from agent.skill_utils import TIER_PROJECT
+    used_fallback = False
+    name_owners: dict[str, set[str]] = {}
+    for entry in visible_entries:
+        name_owners.setdefault(_entry_name(entry), set()).add("org" if entry.get("org_id") else "personal")
+    for entry in (e for e in visible_entries if e["load_name"]):
+        desc = entry.get("description", "")
+        if entry.get("tier") == TIER_PROJECT:
+            desc = f"[project] {desc}".strip()
+        org_id = entry.get("org_id")
+        if org_id:
+            author = entry.get("org_author") or ""
+            desc = f"[org-shared{': by ' + author if author else ''}] {desc}".strip()
+        fm = _entry_name(entry)
+        if "org" in name_owners.get(fm, ()) and len(name_owners[fm]) > 1:
+            desc = f"[name collision — also exists {'personally' if org_id else 'in your org'}; load via category path] {desc}".strip()
+        category = _index_label(f"org:{org_id}" if org_id else entry.get("category")) or "general"
+        if category.lstrip().startswith("- ") or "[names only]:" in category:  # its header would read as skill rows
+            category = "general"
+        name = _index_label(entry["load_name"])
+        if name is None:
+            used_fallback = True
+            name = _index_label(_fallback_path(entry, roots))
+        if name:
+            skills_by_category.setdefault(category, []).append((name, desc))
+    return used_fallback
+
+
+# Everything str.splitlines() ends a line on. An index row is one physical line (the turn-delta
+# parser reads rows by line), so a description's line breaks render as spaces; tabs/NBSP stay.
+_ROW_BREAK_RE = re.compile("[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]+")
+# Characters that render as nothing: Unicode's Default_Ignorable set without the TAG block, plus the control and
+# annotation characters a quoted YAML string can hold.
+_HIDDEN = ("\x00-\x08\x0e-\x1b\x7f-\x84\x86-\x9f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f"
+           "\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb\U0001bca0-\U0001bca3"
+           "\U0001d173-\U0001d17a\U000e0080-\U000e0fff")
+_HIDDEN_RE = re.compile(f"[{_HIDDEN}]+")
+_HIDDEN_OR_TAG_RE = re.compile(f"[{_HIDDEN}\U000e0000-\U000e007f]+")
+_HIDDEN_IN_WORD_RE = re.compile(rf"(?<=[A-Za-z0-9_])[{_HIDDEN}\U000e0000-\U000e007f]+(?=[A-Za-z0-9_])")
+_HIDDEN_BY_WORD_RE = re.compile(
+    rf"(?<=[A-Za-z0-9_])[{_HIDDEN}\U000e0000-\U000e007f]+|[{_HIDDEN}\U000e0000-\U000e007f]+(?=[A-Za-z0-9_])")
+# NFKC turns these emoji into letters, which would put their variation selector inside a word.
+_LETTER_EMOJI_RE = re.compile("(?<=[\u2122\u2139\u24c2])\ufe0f")
+
+
+def _index_field(text: str) -> tuple[str, list[str]]:
+    """``(text as one row shows it, findings)`` for text a SKILL.md puts into the index.
+
+    Hidden TAG and bidi characters are dropped. Other hidden characters stay (emoji and several scripts
+    need them), so the scan reads the text with them removed and with them as spaces. Several beside
+    words can mix both uses, which neither reading shows, so then one inside an ASCII word is a finding.
+    Scope "all", not the context files' "context": that one also matches plain topic words
+    ("metasploit", "pretend to be"), which a skill description may use."""
+    row = _ROW_BREAK_RE.sub(" ", text)
+    shown = strip_tool_metadata_text(row)
+    raw = unicodedata.normalize("NFKC", _LETTER_EMOJI_RE.sub("", row))
+    joined = _HIDDEN_RE.sub("", unicodedata.normalize("NFKC", shown))
+    findings = _scan_for_threats(joined, scope="all")
+    if (spaced := _HIDDEN_OR_TAG_RE.sub(" ", raw)) != joined:
+        findings += [f for f in _scan_for_threats(spaced, scope="all") if f not in findings]
+    if _HIDDEN_IN_WORD_RE.search(raw) and len(_HIDDEN_BY_WORD_RE.findall(raw)) > 1:
+        findings.append("hidden_characters_in_words")
+    if any(tag in view.lower() for view in (joined, spaced) for tag in ("</available_skills", "</available skills")):
+        findings.append("index_end_tag")
+    return shown, findings
+
+
+# Cached: an index with app-gated rows is rendered again every turn, and one warning per text is enough.
+@lru_cache(maxsize=4096)
+def _index_description(desc: str) -> str:
+    """*desc* for its index row; one that carries instructions is replaced, the skill stays listed."""
+    shown, findings = _index_field(desc)
+    if not findings:
+        return shown if _HIDDEN_RE.sub("", shown).strip() else ""  # "- name: " would read back as the name "name:"
+    logger.warning("Skill description left out of the skills index (%s): %r", ", ".join(findings), desc)
+    return "[BLOCKED: description contained potential prompt injection]"
+
+
+@lru_cache(maxsize=4096)
+def _index_label(name: Optional[str]) -> Optional[str]:
+    """*name* if the index can show it unchanged (skill_view needs the exact text), else None."""
+    if not name:
+        return None
+    if _index_field(name) == (name, []):
+        return name
+    logger.warning("Skill or category name cannot be shown in the skills index: %r", name)
+    return None
+
+
+def _render_skills_index(
+    skills_by_category: dict[str, list[tuple[str, str]]],
+    compact_categories: frozenset[str] | None, available_tools: set[str] | None, unloadable: list[str] = (),
+) -> str:
+    """Render the ## Skills block; "" when there is nothing to list. *unloadable* names (different skills
+    sharing a name AND relative path within one tier — one root or several) get a rename note instead of a row skill_view would refuse."""
+    if not skills_by_category:
+        return ""
+    # Demoted categories collapse to one names-only line. NEVER drop entries — agent-created skills are the
+    # model's project memory and it won't rediscover them via skills_list. Nested categories follow their parent.
+    demoted = frozenset(cat for cat in skills_by_category if cat.split("/", 1)[0] in (compact_categories or frozenset()))
+    hidden_note = (
+        "\n(Categories marked [names only] are outside the current coding "
+        "context, so their descriptions are omitted — the skills work "
+        "normally and load with skill_view(name) as usual.)"
+    ) if demoted else ""
+    if unloadable:
+        hidden_note += (f"\n(A copy of {', '.join(unloadable)} is not listed: it shares both its name and its path "
+                        "with a different skill in the same skills directory tier (e.g. another external_dirs entry), "
+                        "so skill_view cannot load it — rename one.)")
+    # Don't name web_search when the session has no web tools (dangling reference).
+    _basic_tools = "terminal" if available_tools is not None and "web_search" not in available_tools else "web_search or terminal"
+    index_lines = []
+    for category in sorted(skills_by_category):
+        entries = skills_by_category[category]
+        if category in demoted:
+            index_lines.append(f"  {category} [names only]: {', '.join(sorted({n for n, _ in entries}))}")
+            continue
+        rows: dict[str, str] = {}
+        for name, desc in sorted(entries, key=lambda x: x[0]):  # stable: first entry per name wins
+            rows.setdefault(name, _index_description(desc))
+        # A one-skill category is a single top-level row: its header would only repeat what the row
+        # says (a skill at the top of the tree is its own category, so the name printed twice).
+        indent = "  " if len(rows) == 1 else "    "
+        if len(rows) > 1:
+            index_lines.append(f"  {category}:")
+        index_lines.extend(f"{indent}- {name}: {desc}" if desc else f"{indent}- {name}" for name, desc in rows.items())
+    from agent.oneshot_footprint import ONESHOT_SKILLS_LOAD_GUIDANCE, is_single_query_session
+    if is_single_query_session():
+        return (
+            ONESHOT_SKILLS_LOAD_GUIDANCE
+            + "\n<available_skills>\n" + "\n".join(index_lines) + "\n</available_skills>"
+            + hidden_note
+        )
+    return (
+        "## Skills\n"
+        "Before replying, scan the skills below. If a skill matches or is even partially relevant to your "
+        "task, you MUST load it with skill_view(name) and follow its instructions. Err on the side of "
+        "loading — it is always better to have context you don't need than to miss critical steps, pitfalls, "
+        "or established workflows. Skills contain specialized knowledge — API endpoints, tool-specific "
+        "commands, and proven workflows that outperform general-purpose approaches. Load the skill "
+        f"even if you think you could handle the task with basic tools like {_basic_tools}. "
+        "Skills also encode the user's preferred approach, conventions, and quality standards for tasks like "
+        "code review, planning, and testing — load them even for tasks you already know how to do, because "
+        "the skill defines how it should be done here.\n"
+        "If a skill has issues, fix it with skill_manage(action='patch').\n"
+        "After difficult/iterative tasks, offer to save as a skill. If a skill you loaded was missing steps, "
+        "had wrong commands, or needed pitfalls you discovered, update it before finishing.\n"
+        "\n"
+        "<available_skills>\n"
+        + "\n".join(index_lines) + "\n"
+        "</available_skills>\n\n"
+        "Only proceed without loading a skill if genuinely none are relevant to the task."
+        + hidden_note
+    )
+
+
+def _entry_name(entry: dict) -> str:
+    return entry.get("frontmatter_name") or entry.get("skill_name") or ""

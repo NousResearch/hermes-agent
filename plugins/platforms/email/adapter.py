@@ -2,39 +2,34 @@
 receives, SMTP sends. Configured via EMAIL_* env vars or ``platforms.email`` in config.yaml (see website docs).
 
 Behavioral toggles live in config.yaml under ``platforms.email`` (not env):
+    done_folder         — IMAP folder where mail is moved once the agent turn
+                          for it has finished.  Unset (default) disables all
+                          folder moves: processed mail stays in INBOX with
+                          ``\\Seen``.  Setting it enables the lifecycle below.
     working_folder      — IMAP folder where mail is parked while the agent
-                          processes it (default: ``Hermes_Working``). Set to
-                          ``""`` to skip the intermediate stage and move directly
-                          INBOX → Done.
+                          processes it (default: ``Hermes_Working``; ``""``
+                          moves directly INBOX → Done).
     failed_folder       — IMAP folder for mail the agent turn failed on or that
                           could not be processed (default: ``Hermes_Failed``;
                           ``""`` falls back to ``done_folder``).
     rejected_folder     — IMAP folder for mail from senders the adapter rejects
                           (default: ``Hermes_Rejected``; ``""`` falls back to
                           ``done_folder``).
-    done_folder         — IMAP folder where mail is moved once the agent turn
-                          for it has finished (default: ``Hermes_Done``).
-                          Set to ``""`` to disable all folder moves; processed
-                          mail stays in INBOX with ``\\Seen`` (upstream
-                          behaviour). When empty, the Working stage is skipped
-                          too — there are no moves at all.
 
-The Done move waits for ``on_processing_complete`` (SUCCESS or FAILURE) and covers
-every mail merged into that turn; a CANCELLED turn leaves them in Working. Mail
-that never reaches background processing (rejected sender, dispatch error, event
-not accepted) moves at once: rejected senders to ``rejected_folder``, errors to
-``failed_folder``, inline commands to Done. A FAILURE outcome also lands in
-``failed_folder``. Empty ``failed_folder`` / ``rejected_folder`` fall back to Done.
-Mail refused for capacity (session busy or queue full) stays in Working and is
-re-dispatched from the poll loop once the session is idle (5 attempts / 2 h, then
-it moves to Failed, or stays in Working without one). A slow backstop sweep
-finalizes mail whose completion hook never fired once its session is idle.
+The Done move waits for ``on_processing_complete`` SUCCESS and covers every mail merged
+into that turn; FAILURE goes to ``failed_folder``. A CANCELLED turn, a cancelled dispatch
+or a completion that never arrives leaves the mail where it is. Mail that never reaches
+background processing moves at once: rejected senders to ``rejected_folder``, errors to
+``failed_folder``, inline commands to Done. Mail dropped without a reply while the session
+is busy is re-dispatched from the poll loop once it is idle (5 attempts / 2 h, then
+``failed_folder``, or it stays in Working without one).
 """
 
 import asyncio
 import email as email_lib
 from contextlib import contextmanager, suppress
 import imaplib
+import itertools
 import logging
 import os
 import re
@@ -46,6 +41,7 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
+from dataclasses import dataclass
 from email.header import decode_header
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -55,7 +51,7 @@ from email.utils import formatdate, getaddresses, parseaddr
 from html import unescape as _html_unescape
 from email import encoders
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from agent.async_utils import safe_schedule_threadsafe
 from agent.i18n import t
@@ -64,7 +60,6 @@ from gateway.platforms.base import (
     cache_document_from_bytes, cache_image_from_bytes,
 )
 from gateway.platforms.helpers import cancel_task, hash_for_log
-from gateway.session_ingress import QUEUE_FULL_REPLY
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 from gateway.config import Platform, PlatformConfig
 from utils import is_truthy_value
@@ -79,13 +74,33 @@ _RETRY_MAX_ATTEMPTS = 5
 _RETRY_MAX_AGE_SECONDS = 7200.0
 
 
+@dataclass
 class _EmailMessageEvent(MessageEvent):
-    """MessageEvent that remembers the Message-IDs merged into it while queued."""
+    """MessageEvent that remembers which fetched mails its turn answers (a field, so copies keep it)."""
+
+    deliveries: frozenset = frozenset()
 
     def absorb_reply_expected(self, other: MessageEvent) -> None:
         super().absorb_reply_expected(other)
-        ids: set[str] = self.__dict__.setdefault("_turn_message_ids", set())
-        ids.update(i for i in (self.message_id, other.message_id, *getattr(other, "_turn_message_ids", ())) if i)
+        self.deliveries = self.deliveries | getattr(other, "deliveries", frozenset())
+
+
+class _Move(NamedTuple):
+    state: str  # "moved", "partial" (copied, but the source copy is still there) or "failed"
+    dest: Optional[tuple[bytes, bytes]] = None  # (UIDVALIDITY, UID) in the destination, from COPYUID
+
+
+def _imap_response(imap: imaplib.IMAP4, code: str) -> bytes:
+    """Pop the last *code* response the server sent, or b""."""
+    data = imap.response(code)[1]
+    value = data[-1] if isinstance(data, list) and data else None
+    return value if isinstance(value, bytes) else b""
+
+
+def _copy_destination(imap: imaplib.IMAP4) -> Optional[tuple[bytes, bytes]]:
+    """Destination locator of a single-message MOVE/COPY (RFC 4315 ``COPYUID validity source destination``)."""
+    parts = _imap_response(imap, "COPYUID").split()
+    return (parts[0], parts[2]) if len(parts) == 3 and parts[2].isdigit() else None
 
 _SECURITY_ALIASES = {"tls": "tls", "ssl": "tls", "implicit": "tls", "starttls": "starttls", "plain": "plain", "none": "plain"}
 # Automated senders (address substrings / bulk-mail headers) are silently ignored.
@@ -588,8 +603,8 @@ class EmailAdapter(BasePlatformAdapter):
         #   platforms:
         #     email:
         #       skip_attachments: true
+        #       done_folder: "Hermes_Done"         # enables folder moves (unset = none)
         #       working_folder: "Hermes_Working"   # "" to skip the Working stage
-        #       done_folder: "Hermes_Done"         # "" to disable all folder moves
         self._skip_attachments = extra.get("skip_attachments", False)
 
         # Require the sender's From: domain to be authenticated (SPF/DKIM/DMARC)
@@ -617,12 +632,12 @@ class EmailAdapter(BasePlatformAdapter):
         # Folder lifecycle. An explicit empty string is the deliberate opt-out
         # signal (skip Working stage / disable moves) — keep it as "", never
         # collapse with `or`. Semantics:
-        #   done_folder="" .................. no moves at all (INBOX, \Seen)
+        #   done_folder="" (default) ........ no moves at all (INBOX, \Seen)
         #   working_folder="", done set ..... INBOX -> Done directly
         #   both set ........................ INBOX -> Working -> Done
         #   failed_folder / rejected_folder "" fall back to done_folder
         self._working_folder = extra.get("working_folder", "Hermes_Working")
-        self._done_folder = extra.get("done_folder", "Hermes_Done")
+        self._done_folder = extra.get("done_folder", "")
         self._failed_folder = extra.get("failed_folder", "Hermes_Failed")
         self._rejected_folder = extra.get("rejected_folder", "Hermes_Rejected")
 
@@ -631,11 +646,14 @@ class EmailAdapter(BasePlatformAdapter):
         # lock because it is touched from executor threads.
         self._finalize_conn: Optional[imaplib.IMAP4] = None
         self._finalize_lock = threading.Lock()
-        # message_id -> (source_folder, event, tracked_at) for mails whose Done move waits for the turn to end.
-        # message_id -> [msg_data, event, first_ts, attempts] for mails the gateway refused while busy; they stay in their folder.
-        self._retry: "OrderedDict[str, list[Any]]" = OrderedDict()
-        self._queue_full_chats: set = set()
-        self._open_mails: "OrderedDict[str, Tuple[str, MessageEvent, float]]" = OrderedDict()
+        # Keyed by a per-fetch delivery number: two deliveries may share a Message-ID.
+        self._deliveries = itertools.count(1)
+        # delivery -> (message_id, source_folder, locator, event, tracked_at) until its turn ends.
+        self._open_mails: OrderedDict[int, tuple] = OrderedDict()
+        # delivery -> [msg_data, event, first_ts, attempts] for mails refused without a reply while busy.
+        self._retry: OrderedDict[int, list[Any]] = OrderedDict()
+        # Message-IDs being dispatched that nothing has replied to yet.
+        self._unanswered: set = set()
         # Folders whose CREATE already produced a warning — one signal per
         # folder, not one per reconnect.
         self._folder_create_warned: set = set()
@@ -786,23 +804,23 @@ class EmailAdapter(BasePlatformAdapter):
     @staticmethod
     def _imap_move(
         imap: imaplib.IMAP4,
-        uid: bytes,
+        uid: Any,
         dst_folder: str,
-    ) -> bool:
+    ) -> _Move:
         """MOVE *uid* (in the currently SELECTed folder) to *dst_folder*.
 
         Tries RFC 6851 ``UID MOVE`` first; falls back to
         ``UID COPY`` + ``UID STORE +FLAGS \\Deleted`` + ``UID EXPUNGE`` on
         servers that don't advertise MOVE.  The fallback requires RFC 4315
         UIDPLUS so that only the moved message is expunged — a server with
-        neither MOVE nor UIDPLUS is left alone entirely.  Returns ``True``
-        on apparent success.
+        neither MOVE nor UIDPLUS is left alone entirely.
         """
+        imap.response("COPYUID")  # discard a stale one
         # Try native MOVE first.
         try:
             status, data = imap.uid("MOVE", uid, dst_folder)
             if status == "OK":
-                return True
+                return _Move("moved", _copy_destination(imap))
             logger.debug("[Email] UID MOVE %s → %r: %s %s", uid, dst_folder, status, data)
         except (imaplib.IMAP4.error, OSError) as e:
             logger.debug("[Email] UID MOVE %s → %r raised: %s", uid, dst_folder, e)
@@ -824,31 +842,29 @@ class EmailAdapter(BasePlatformAdapter):
                 uid,
                 dst_folder,
             )
-            return False
+            return _Move("failed")
         try:
             status, _ = imap.uid("COPY", uid, dst_folder)
-            if status != "OK":
-                logger.warning("[Email] UID COPY %s → %r failed", uid, dst_folder)
-                return False
-            imap.uid("STORE", uid, "+FLAGS", "(\\Deleted)")
-            try:
-                imap.uid("EXPUNGE", uid)
-            except (imaplib.IMAP4.error, OSError) as e:
-                # The copy did reach dst_folder, so the move itself succeeded;
-                # the source copy just stays behind flagged \Deleted until the
-                # server or another client expunges it.
-                logger.warning(
-                    "[Email] UID EXPUNGE %s in source folder failed (%s) — the "
-                    "message was copied to %r and flagged \\Deleted, but the "
-                    "source copy remains until the next expunge.",
-                    uid,
-                    e,
-                    dst_folder,
-                )
-            return True
         except (imaplib.IMAP4.error, OSError) as e:
-            logger.error("[Email] COPY+EXPUNGE move %s → %r failed: %s", uid, dst_folder, e)
-            return False
+            status = str(e)
+        if status != "OK":
+            logger.warning("[Email] UID COPY %s → %r failed: %s", uid, dst_folder, status)
+            return _Move("failed")
+        dest = _copy_destination(imap)
+        try:
+            for command, args in (("STORE", (uid, "+FLAGS", "(\\Deleted)")), ("EXPUNGE", (uid,))):
+                status, data = imap.uid(command, *args)
+                if status != "OK":
+                    raise imaplib.IMAP4.error(f"{command} returned {status} {data}")
+        except (imaplib.IMAP4.error, OSError) as e:
+            logger.warning(
+                "[Email] UID %s was copied to %r but the source copy could not be removed: %s",
+                uid,
+                dst_folder,
+                e,
+            )
+            return _Move("partial", dest)
+        return _Move("moved", dest)
 
     @staticmethod
     def _search_message_id(
@@ -877,7 +893,7 @@ class EmailAdapter(BasePlatformAdapter):
             return []
         try:
             status, data = imap.uid(
-                "SEARCH", None, "HEADER", "Message-ID", _imap_quote(message_id)
+                "SEARCH", "HEADER", "Message-ID", _imap_quote(message_id)
             )
             if status != "OK" or not data or not data[0]:
                 return []
@@ -886,7 +902,8 @@ class EmailAdapter(BasePlatformAdapter):
             logger.debug("[Email] SEARCH Message-ID %r failed: %s", message_id, e)
             return []
 
-    def _finalize_message(self, message_id: str, source_folder: str, target_folder: Optional[str] = None) -> None:
+    def _finalize_message(self, message_id: str, source_folder: str, target_folder: Optional[str] = None,
+                          locator: Optional[tuple[bytes, bytes]] = None) -> None:
         """Move a handled mail from *source_folder* to *target_folder* (default ``self._done_folder``).
 
         Runs in an executor thread (synchronous IMAP).  No-op when:
@@ -894,7 +911,8 @@ class EmailAdapter(BasePlatformAdapter):
         - the target is empty or already equals *source_folder*.
         - *message_id* is empty (cannot re-locate the mail after a MOVE).
 
-        Best-effort: failures are logged but never re-raised.
+        *locator* is the delivery's ``(UIDVALIDITY, UID)`` in *source_folder*; without a usable one the
+        Message-ID must match exactly one mail.  Best-effort: failures are logged but never re-raised.
         """
         target = self._done_folder if target_folder is None else target_folder
         if not self._done_folder or not target:
@@ -917,23 +935,25 @@ class EmailAdapter(BasePlatformAdapter):
                 try:
                     imap = self._finalize_imap()
                     imap.select(source_folder)
+                    validity = _imap_response(imap, "UIDVALIDITY")
                     uids = self._search_message_id(imap, message_id)
-                    if not uids:
+                    if locator and locator[0] == validity:
+                        uids = [uid for uid in uids if uid == locator[1]]
+                    if len(uids) != 1:
                         logger.warning(
-                            "[Email] Cannot find Message-ID %s in %r — skipping MOVE → %r",
+                            "[Email] %d matches for Message-ID %s in %r — leaving it there, not moving to %r",
+                            len(uids),
                             message_id,
                             source_folder,
                             target,
                         )
                         return
-                    for uid in uids:
-                        self._imap_move(imap, uid, target)
-                    logger.info(
-                        "[Email] Finalized %s: %r → %r",
-                        message_id,
-                        source_folder,
-                        target,
-                    )
+                    state = self._imap_move(imap, uids[0], target).state
+                    if state == "moved":
+                        logger.info("[Email] Finalized %s: %r → %r", message_id, source_folder, target)
+                    else:
+                        logger.warning("[Email] Move of %s from %r to %r %s", message_id, source_folder, target,
+                                       "is incomplete" if state == "partial" else "failed")
                     return
                 except (imaplib.IMAP4.error, OSError) as e:
                     self._drop_finalize_conn()
@@ -1118,7 +1138,7 @@ class EmailAdapter(BasePlatformAdapter):
         # like a processed mail does; done_folder="" keeps upstream behaviour
         # (INBOX + \Seen).
         target = self._rejected_target()
-        if target and not self._imap_move(imap, uid, target):
+        if target and self._imap_move(imap, uid, target).state == "failed":
             logger.warning("[Email] Rejected-folder MOVE to %r failed for UID %s — mail remains in INBOX", target, uid)
 
     def _fetch_new_messages(self, preauthorize: Callable[[dict[str, Any]], bool]) -> list[dict[str, Any]]:
@@ -1126,6 +1146,7 @@ class EmailAdapter(BasePlatformAdapter):
         results = []
         try:
             with self._inbox() as imap:
+                validity = _imap_response(imap, "UIDVALIDITY")
                 status, data = imap.uid("search", None, "UNSEEN")
                 for uid in (data[0].split() if status == "OK" and data and data[0] else []):
                     if uid in self._seen_uids:
@@ -1190,9 +1211,11 @@ class EmailAdapter(BasePlatformAdapter):
                         # same as pre-lifecycle behaviour.
                         message_id = parsed.get("message_id", "")
                         source_folder = "INBOX"
+                        locator = (validity, uid) if validity else None
                         if self._done_folder and self._working_folder and message_id:
-                            if self._imap_move(imap, uid, self._working_folder):
-                                source_folder = self._working_folder
+                            move = self._imap_move(imap, uid, self._working_folder)
+                            if move.state != "failed":
+                                source_folder, locator = self._working_folder, move.dest
                             else:
                                 logger.warning(
                                     "[Email] Working-folder MOVE failed for UID %s "
@@ -1202,7 +1225,7 @@ class EmailAdapter(BasePlatformAdapter):
                         # Carries the folder where the mail now lives so
                         # _dispatch_message → _finalize_message knows where to
                         # find it for the final MOVE → Done.
-                        parsed["source_folder"] = source_folder
+                        parsed["source_folder"], parsed["locator"] = source_folder, locator
                         results.append(parsed)
         except Exception as e:
             # _close_imap guarantees the socket dies even when logout() raises IMAP4.abort on a broken
@@ -1312,24 +1335,26 @@ class EmailAdapter(BasePlatformAdapter):
     def _rejected_target(self) -> str:
         return (self._rejected_folder or self._done_folder) if self._done_folder else ""
 
-    async def _finalize_in_executor(self, message_id: str, source_folder: str, target_folder: Optional[str] = None) -> None:
+    async def _finalize_in_executor(self, message_id: str, source_folder: str, target_folder: Optional[str] = None,
+                                    locator: Optional[tuple[bytes, bytes]] = None) -> None:
         try:
             await asyncio.get_running_loop().run_in_executor(
-                None, self._finalize_message, message_id, source_folder, target_folder)
+                None, self._finalize_message, message_id, source_folder, target_folder, locator)
         except Exception:
             logger.error("[Email] Finalize of %s failed unexpectedly", message_id, exc_info=True)
 
-    def _track_open_mail(self, message_id: str, source_folder: str, event: MessageEvent) -> None:
-        self._open_mails[message_id] = (source_folder, event, time.monotonic())
+    def _track_open_mail(self, msg_data: dict[str, Any], event: MessageEvent) -> None:
+        self._open_mails[msg_data["delivery"]] = (
+            msg_data["message_id"], msg_data["source_folder"], msg_data.get("locator"), event, time.monotonic())
         while len(self._open_mails) > _OPEN_MAILS_MAX:
-            evicted, _ = self._open_mails.popitem(last=False)
-            logger.warning("[Email] Open-mail tracking full; %s stays in its folder", evicted)
+            _, evicted = self._open_mails.popitem(last=False)
+            logger.warning("[Email] Open-mail tracking full; %s stays in its folder", evicted[0])
 
-    async def _finalize_open_mail(self, message_id: str, target_folder: Optional[str] = None) -> None:
-        """Pop *message_id* from the open map and move it to *target_folder* (default Done); a no-op when untracked (exactly-once)."""
-        entry = self._open_mails.pop(message_id, None)
+    async def _finalize_open_mail(self, delivery: int, target_folder: Optional[str] = None) -> None:
+        """Pop *delivery* from the open map and move it to *target_folder* (default Done); a no-op when untracked (exactly-once)."""
+        entry = self._open_mails.pop(delivery, None)
         if entry is not None:
-            await self._finalize_in_executor(message_id, entry[0], target_folder)
+            await self._finalize_in_executor(entry[0], entry[1], target_folder, entry[2])
 
     async def on_processing_start(self, event: MessageEvent) -> None:
         """Overridden so the runner also fires the hooks for queued follow-up turns."""
@@ -1342,14 +1367,17 @@ class EmailAdapter(BasePlatformAdapter):
         except Exception:
             logger.warning("[Email] Base on_processing_complete failed", exc_info=True)
         try:
-            ids = sorted(i for i in {event.message_id, *getattr(event, "_turn_message_ids", ())} if i)
-            for message_id in ids:
+            deliveries = sorted(getattr(event, "deliveries", ()))
+            if not deliveries:  # a runtime-restored copy: only an unambiguous Message-ID identifies the mail
+                matches = [key for key, entry in self._open_mails.items() if entry[0] == event.message_id]
+                deliveries = matches if len(matches) == 1 else []
+            for delivery in deliveries:
                 if outcome == ProcessingOutcome.CANCELLED:
-                    self._open_mails.pop(message_id, None)
+                    self._open_mails.pop(delivery, None)
                 elif outcome == ProcessingOutcome.FAILURE:
-                    await self._finalize_open_mail(message_id, self._failed_target())
+                    await self._finalize_open_mail(delivery, self._failed_target())
                 else:
-                    await self._finalize_open_mail(message_id)
+                    await self._finalize_open_mail(delivery)
         except Exception:
             logger.warning("[Email] Finalize on processing complete failed", exc_info=True)
 
@@ -1367,19 +1395,19 @@ class EmailAdapter(BasePlatformAdapter):
         return not (state is not None and state.conversation.queued_events)
 
     async def _reap_orphaned_mails(self) -> None:
-        """Backstop: finalize mails whose completion hook never fired (event replaced or dropped) once their session is idle."""
+        """Stop tracking mails whose completion hook never fired; outcome unknown, so they stay where they are."""
         now = time.monotonic()
-        for message_id, (_, event, ts) in list(self._open_mails.items()):
+        for delivery, (message_id, folder, _, event, ts) in list(self._open_mails.items()):
             if now - ts < _ORPHAN_GRACE_SECONDS:
                 continue
             try:
                 idle = self._session_idle(event)
             except Exception as e:
-                logger.debug("[Email] Idle check failed for %s: %s", message_id, e)
+                logger.debug("[Email] Idle check failed for %s: %s", message_id, e, exc_info=True)
                 continue
             if idle:
-                logger.warning("[Email] No completion hook for %s; session idle, outcome unknown, moving to Done", message_id)
-                await self._finalize_open_mail(message_id)
+                self._open_mails.pop(delivery, None)
+                logger.warning("[Email] No completion hook for %s; outcome unknown, leaving it in %r", message_id, folder)
 
     async def _dispatch_message(self, msg_data: dict[str, Any]) -> None:
         """Convert a fetched email into a MessageEvent and dispatch it."""
@@ -1388,7 +1416,8 @@ class EmailAdapter(BasePlatformAdapter):
         # Folder the mail lives in, set by _fetch_new_messages for every mail it hands over.
         # Mail dispatched without it was never moved, so there is nothing to finalize.
         source_folder = msg_data.get("source_folder")
-        tracked = deferred = defer = False
+        delivery = msg_data.setdefault("delivery", next(self._deliveries))  # a re-dispatch keeps its number
+        tracked = deferred = defer = cancelled = False
         target = self._failed_target()
         event: Optional[MessageEvent] = None
         try:
@@ -1408,31 +1437,40 @@ class EmailAdapter(BasePlatformAdapter):
                 source=self.build_source(chat_id=sender_addr, chat_name=name, chat_type="dm", user_id=sender_addr, user_name=name,
                                          message_id=message_id),
                 media_urls=[att["path"] for att in attachments], media_types=[att["media_type"] for att in attachments],
-                reply_to_message_id=msg_data["in_reply_to"] or None)
+                reply_to_message_id=msg_data["in_reply_to"] or None, deliveries=frozenset({delivery}))
             logger.info("[Email] New message from %s (%d chars, %d attachments)", hash_for_log(sender_addr), len(body), len(attachments))
             logger.debug("[Email] Message from %s, subject: %s", sender_addr, subject)
             # Tracked before handle_message: the turn may complete before it returns.
             if self._done_folder and source_folder and message_id:
-                self._track_open_mail(message_id, source_folder, event)
+                self._track_open_mail(msg_data, event)
                 tracked = True
+            self._unanswered.add(message_id)
             await self.handle_message(event)
             deferred = event._gateway_accepted is True or self._queued_by_base(event)
-            defer = not deferred and self._deferrable(event, msg_data, source_folder)
+            # A refusal the sender was told about is final; only a silent one is retried.
+            defer = not deferred and message_id in self._unanswered and self._deferrable(event, msg_data, source_folder)
             if event.get_command():
                 target = self._done_folder
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
         finally:
+            self._unanswered.discard(message_id)
             # Accepted events finalize from on_processing_complete (or the reaper); everything else never will.
             if deferred:
-                self._retry.pop(message_id, None)
+                self._retry.pop(delivery, None)
+            elif cancelled:  # outcome unknown: the mail stays where it is
+                self._open_mails.pop(delivery, None)
+                self._retry.pop(delivery, None)
             elif defer:
-                self._open_mails.pop(message_id, None)
+                self._open_mails.pop(delivery, None)
                 await self._retry_note(msg_data, event)
             elif source_folder:
-                self._retry.pop(message_id, None)
+                self._retry.pop(delivery, None)
                 if tracked:
-                    await self._finalize_open_mail(message_id, target)
+                    await self._finalize_open_mail(delivery, target)
                 else:
-                    await self._finalize_in_executor(message_id, source_folder, target)
+                    await self._finalize_in_executor(message_id, source_folder, target, msg_data.get("locator"))
 
     def _queued_by_base(self, event: MessageEvent) -> bool:
         """The busy text debounce and the pending slot never set _gateway_accepted; the shared runtime does."""
@@ -1442,46 +1480,44 @@ class EmailAdapter(BasePlatformAdapter):
         return key in self._text_debounce_store() or key in self._pending_messages
 
     def _deferrable(self, event: MessageEvent, msg_data: dict[str, Any], source_folder: Optional[str]) -> bool:
-        """Refused because the sender's session was busy or its queue full, not a deliberate drop."""
+        """Refused because the sender's session was busy, not a deliberate drop."""
         if not (self._done_folder and source_folder and msg_data["message_id"]) or event.get_command():
             return False
-        if msg_data["sender_addr"] in self._queue_full_chats:
-            self._queue_full_chats.discard(msg_data["sender_addr"])
-            return True
         try:
             return not self._session_idle(event)
         except Exception as e:
-            logger.debug("[Email] Busy check failed for %s: %s", msg_data["message_id"], e)
+            logger.debug("[Email] Busy check failed for %s: %s", msg_data["message_id"], e, exc_info=True)
             return False
 
     async def _give_up_retry(self, msg_data: dict[str, Any], reason: str) -> None:
         """Stop retrying: the mail moves to the Failed folder, or stays in its folder when that is unset."""
         mid = msg_data["message_id"]
-        self._retry.pop(mid, None)
+        self._retry.pop(msg_data["delivery"], None)
         failed = self._failed_folder
         logger.warning("[Email] %s for %s; %s", reason, mid,
                        f"moving it to {failed!r}" if failed else "leaving it in its folder")
         if failed:
-            await self._finalize_in_executor(mid, msg_data["source_folder"], failed)
+            await self._finalize_in_executor(mid, msg_data["source_folder"], failed, msg_data.get("locator"))
 
     async def _retry_note(self, msg_data: dict[str, Any], event: MessageEvent) -> None:
         """Keep a refused mail in its folder for re-dispatch; at the bound it is given up."""
-        mid = msg_data["message_id"]
-        entry = self._retry.get(mid)
+        mid, delivery = msg_data["message_id"], msg_data["delivery"]
+        entry = self._retry.get(delivery)
         now = time.monotonic()
         attempts, first = (entry[3], entry[2]) if entry else (0, now)
         if attempts >= _RETRY_MAX_ATTEMPTS or now - first > _RETRY_MAX_AGE_SECONDS:
             await self._give_up_retry(msg_data, f"Giving up re-dispatch after {attempts} attempts")
             return
-        self._retry[mid] = [msg_data, event, first, attempts]
+        self._retry[delivery] = [msg_data, event, first, attempts]
         while len(self._retry) > _OPEN_MAILS_MAX:
-            dropped, _ = self._retry.popitem(last=False)
-            logger.warning("[Email] Retry map full; leaving %s in its folder", dropped)
+            _, dropped = self._retry.popitem(last=False)
+            logger.warning("[Email] Retry map full; leaving %s in its folder", dropped[0]["message_id"])
         logger.info("[Email] %s refused while the session is busy; will re-dispatch (attempt %d)", mid, attempts + 1)
 
     async def _retry_deferred(self) -> None:
         """Re-dispatch refused mails whose session is idle now."""
-        for mid, (msg_data, event, first, attempts) in list(self._retry.items()):
+        for delivery, (msg_data, event, first, attempts) in list(self._retry.items()):
+            mid = msg_data["message_id"]
             if time.monotonic() - first > _RETRY_MAX_AGE_SECONDS:
                 await self._give_up_retry(msg_data, "Re-dispatch timed out")
                 continue
@@ -1489,13 +1525,13 @@ class EmailAdapter(BasePlatformAdapter):
                 if not self._session_idle(event):
                     continue
             except Exception as e:
-                logger.debug("[Email] Idle check failed for %s: %s", mid, e)
+                logger.debug("[Email] Idle check failed for %s: %s", mid, e, exc_info=True)
                 continue
-            missing = [a["path"] for a in msg_data["attachments"] if not os.path.exists(a["path"])]
+            missing = [a["path"] for a in msg_data["attachments"] if not await asyncio.to_thread(os.path.exists, a["path"])]
             if missing:
                 await self._give_up_retry(msg_data, f"Attachments are gone ({missing})")
                 continue
-            self._retry[mid][3] = attempts + 1
+            self._retry[delivery][3] = attempts + 1
             await self._dispatch_message(msg_data)
 
     async def _run_send(self, fn, args: tuple, log_fmt: str, *log_args) -> SendResult:
@@ -1507,10 +1543,8 @@ class EmailAdapter(BasePlatformAdapter):
             return SendResult(success=False, error=str(e))
 
     async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None) -> SendResult:
-        """Send an email reply to the given address; the gateway's queue-full notice is retried by the adapter instead."""
-        if content == QUEUE_FULL_REPLY:
-            self._queue_full_chats.add(chat_id)
-            return SendResult(success=True)
+        """Send an email reply to the given address."""
+        self._unanswered.discard(reply_to)
         return await self._run_send(self._send_email, (chat_id, content, reply_to), "[Email] Send failed to %s: %s", chat_id)
 
     def _message_id_domain(self) -> str:

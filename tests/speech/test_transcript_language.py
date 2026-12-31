@@ -89,6 +89,7 @@ def test_every_provider_code_becomes_one_short_form():
     assert {iso_language(code) for code in ("eng", "en-US", "EN", "en_GB")} == {"en"}
     assert {iso_language(code) for code in ("zh-Hant", "cmn-Hans-CN", "zho", "zh")} == {"zh"}
     assert {iso_language(code) for code in ("no-Bokm\u00e5l", "nb-NO", "nor")} == {"no"}
+    assert [iso_language(code) for code in ("bak", "eus", "ger", "fre")] == ["ba", "eu", "de", "fr"]
     assert iso_language("yue") == "yue"
     assert [iso_language(value) for value in ("auto", "english", "und", "", None, 7)] == [None] * 6
     assert all(iso_language(code) for code in PACK_OF)

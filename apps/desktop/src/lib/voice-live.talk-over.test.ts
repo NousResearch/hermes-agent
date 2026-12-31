@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { $bargeInEnabled } from '@/store/voice-prefs'
+
 import { type VoiceLiveHandlers, VoiceLiveSession } from './voice-live'
 
 // GPT-Live's reply plays from a WebRTC track: the vendor's VAD stops it ~0.8 s into a barge-in.
@@ -141,6 +143,7 @@ async function playingCall(echo: number) {
 }
 
 afterEach(() => {
+  $bargeInEnabled.set(true)
   vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
@@ -149,6 +152,34 @@ afterEach(() => {
 })
 
 describe('GPT-Live talk-over', () => {
+  it('ignores local talk-over while barge-in is disabled and starts counting fresh when re-enabled', async () => {
+    const { session, step } = await playingCall(0)
+
+    // A quiet start qualified the twin. Now only the uncancelled mic hears loud playback.
+    $bargeInEnabled.set(false)
+    step(0, 0.2)
+    step(0, 0.2)
+    expect(session.audio.muted).toBe(false)
+
+    $bargeInEnabled.set(true)
+    step(0, 0.2)
+    expect(session.audio.muted).toBe(false)
+    step(0, 0.2)
+    expect(session.audio.muted).toBe(true)
+    session.close()
+  })
+
+  it('releases a pending local mute on opt-out without waiting for the timeout', async () => {
+    const { session, step } = await playingCall(0)
+
+    step(0, 0.2)
+    step(0, 0.2)
+    expect(session.audio.muted).toBe(true)
+    $bargeInEnabled.set(false)
+    expect(session.audio.muted).toBe(false)
+    session.close()
+  })
+
   it('over headphones the reply is muted ~200 ms into talk-over and heard again after a cough', async () => {
     const { session, step } = await playingCall(0)
 
@@ -175,6 +206,7 @@ describe('GPT-Live talk-over', () => {
     step(0, 0.2)
     step(0, 0.2)
     userSaid('Actually')
+    $bargeInEnabled.set(false) // A provider-confirmed interruption is no longer a local guess.
 
     for (let frame = 0; frame < 20; frame += 1) {
       step(0, 0.2)
@@ -208,6 +240,58 @@ describe('GPT-Live talk-over', () => {
     step(0, 0)
     step(0, 0)
     expect(session.audio.muted).toBe(false)
+    session.close()
+  })
+
+  it('over speakers a softly spoken opening does not make the louder reply mute itself (#171504)', async () => {
+    // The greeting's echo reads 65 RMS: quiet, but the room without it reads nothing.
+    const { session, step } = await playingCall(0.002)
+
+    for (let frame = 0; frame < 20; frame += 1) {
+      step(0, 0.2)
+      expect(session.audio.muted).toBe(false)
+    }
+
+    session.close()
+  })
+
+  it('a reply that did mute itself is not cut out over and over (#171504)', async () => {
+    const { session, step } = await playingCall(0)
+    let mutes = 0
+    let muted = false
+
+    // One minute of a reply whose echo reaches the twin only while it is heard.
+    for (let frame = 0; frame < 600; frame += 1) {
+      step(0, session.audio.muted ? 0 : frame % 10 < 7 ? 0.2 : 0)
+      mutes += session.audio.muted && !muted ? 1 : 0
+      muted = session.audio.muted
+    }
+
+    expect(mutes).toBe(1)
+    session.close()
+  })
+
+  it('talking over the reply still mutes it every time the user goes on talking', async () => {
+    const { session, step, userSaid } = await playingCall(0)
+
+    for (let turn = 0; turn < 4; turn += 1) {
+      step(0, 0.2)
+      step(0, 0.2)
+      expect(session.audio.muted).toBe(true)
+      userSaid('Actually')
+
+      // With the voice silenced the canceller lets the user through on both captures.
+      for (let frame = 0; frame < 20; frame += 1) {
+        step(0.2, 0.2)
+      }
+
+      for (let frame = 0; frame < 30; frame += 1) {
+        step(0, 0)
+      }
+
+      expect(session.audio.muted).toBe(false)
+    }
+
     session.close()
   })
 

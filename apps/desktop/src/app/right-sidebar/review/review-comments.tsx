@@ -14,7 +14,8 @@ import { isSubmitEnter } from '@/lib/ime'
 import { formatCombo } from '@/lib/keybinds/combo'
 import { cn } from '@/lib/utils'
 import { notifyError } from '@/store/notifications'
-import { $reviewDiff, reviewCommentReader } from '@/store/review'
+import { $reviewDiff } from '@/store/review'
+import { reviewCommentReader } from '@/store/review-comment-owner'
 import {
   $reviewCommentDraft,
   $reviewCommentDraftText,

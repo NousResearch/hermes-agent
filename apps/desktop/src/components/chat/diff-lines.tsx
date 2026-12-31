@@ -20,6 +20,8 @@ import { cn } from '@/lib/utils'
  * Both drop git file-headers + `@@` hunk noise and the `+/-` gutter so changes
  * read by color + a 2px gutter accent, the way Cursor does.
  */
+/** Re-exported so existing importers keep working; the logic lives in the pure helper. */
+export { stripDiffFileHeaders } from '@/lib/diff-headers'
 
 /** Review-pane row interaction. Keys come from `diffLineKey`. A click with
  *  `extend` (Shift held) grows the open selection instead of starting one. */
@@ -116,8 +118,7 @@ function PreviewDiffRows({
   afterLines?: number
   beforeLines?: number
   chunks: Array<LineChunk<DiffLine>>
-  /** Review-pane line interaction: rows become clickable and lines with a
-   *  comment get a marker in the gutter accent. Off everywhere else. */
+  /** Review-pane line comments: clickable rows, a marker on commented ones. */
   interactive?: InteractiveDiffLines
   tokens?: ThemedToken[][] | null
 }) {
@@ -129,9 +130,8 @@ function PreviewDiffRows({
           {chunk.lines.map((line, offset) => {
             const index = chunk.start + offset
             const rowTokens = tokens?.[index] ?? []
-            const lineKey = diffLineKey(line)
-            const clickable = Boolean(interactive && lineKey)
-            const commented = Boolean(lineKey && interactive?.commented.has(lineKey))
+            const lineKey = interactive ? diffLineKey(line) : null
+            const startComment = lineKey ? (extend: boolean) => interactive?.onLineClick(line, extend) : undefined
 
             return (
               <span
@@ -139,27 +139,27 @@ function PreviewDiffRows({
                   PREVIEW_DIFF_LINE_BASE,
                   DIFF_KIND_TINT[line.kind],
                   interactive && 'border-l-2',
-                  clickable &&
+                  lineKey &&
                     'cursor-pointer hover:bg-(--ui-control-hover-background) focus-visible:ring-1 focus-visible:ring-(--ui-accent) focus-visible:outline-hidden focus-visible:ring-inset',
                   lineKey && interactive?.selectedKeys.has(lineKey) && 'ring-1 ring-(--ui-accent) ring-inset',
-                  commented && 'shadow-[inset_0.375rem_0_0_var(--ui-accent)]'
+                  lineKey && interactive?.commented.has(lineKey) && 'shadow-[inset_0.375rem_0_0_var(--ui-accent)]'
                 )}
                 data-find-row={index}
-                data-review-line={interactive ? (lineKey ?? undefined) : undefined}
+                data-review-line={lineKey ?? undefined}
+                data-source-line={line.newNo}
                 key={`${index}-${line.text}`}
-                onClick={clickable ? event => interactive?.onLineClick(line, event.shiftKey) : undefined}
+                onClick={startComment && (event => startComment(event.shiftKey))}
                 onKeyDown={
-                  clickable
-                    ? event => {
-                        if (event.key === 'Enter' || event.key === ' ') {
-                          event.preventDefault()
-                          interactive?.onLineClick(line, event.shiftKey)
-                        }
-                      }
-                    : undefined
+                  startComment &&
+                  (event => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault()
+                      startComment(event.shiftKey)
+                    }
+                  })
                 }
-                role={clickable ? 'button' : undefined}
-                tabIndex={clickable ? 0 : undefined}
+                role={lineKey ? 'button' : undefined}
+                tabIndex={lineKey ? 0 : undefined}
               >
                 {rowTokens.length > 0
                   ? rowTokens.map((token, tokenIndex) => (
@@ -391,8 +391,7 @@ interface FileDiffPanelProps {
   /** Current file text. When provided, the panel expands hunked diffs into a
    *  full-file view so unchanged lines are preserved between hunks. */
   fullText?: string
-  /** Review-pane line comments: makes windowed rows clickable and marks
-   *  commented lines. Keys come from `diffLineKey`. Windowed panels only. */
+  /** Review-pane line comments. Windowed panels only. */
   interactiveLines?: InteractiveDiffLines
   path?: string
   /** Render an old/new line-number gutter (the full preview diff). The compact
@@ -426,9 +425,15 @@ export function FileDiffPanel({
     [lines, showLineNumbers]
   )
 
+  const rowOfLine = React.useCallback(
+    (line: number) => lines.findLastIndex(({ newNo }) => newNo !== undefined && newNo <= line),
+    [lines]
+  )
+
   const { afterRows, beforeRows, endChunk, onScroll, scrollerRef, startChunk } = useFixedRowWindow({
     findRows,
     overscanRows: PREVIEW_OVERSCAN_LINES,
+    rowOfLine,
     rowPx: PREVIEW_LINE_PX,
     rowsPerChunk: PREVIEW_CHUNK_LINES,
     totalRows: lines.length
@@ -470,14 +475,13 @@ export function FileDiffPanel({
     />
   )
 
-  const compactBody =
-    !canHighlight || !seen ? (
-      <DiffBody lines={lines} />
-    ) : fullText != null ? (
-      <TokenizedDiffBody language={language} lines={lines} />
-    ) : (
-      <SyntaxDiff language={language} lines={lines} />
-    )
+  const compactBody = !canHighlight || !seen ? (
+    <DiffBody lines={lines} />
+  ) : fullText != null ? (
+    <TokenizedDiffBody language={language} lines={lines} />
+  ) : (
+    <SyntaxDiff language={language} lines={lines} />
+  )
 
   if (!windowed) {
     return (
@@ -500,9 +504,11 @@ export function FileDiffPanel({
         ref={scrollerRef}
       >
         {showLineNumbers ? (
-          <div className="grid min-w-max grid-cols-[auto_minmax(0,1fr)]">
+          // The space below lets the last line scroll clear of a scrollbar drawn over it.
+          <div className="grid min-w-max grid-cols-[auto_minmax(0,1fr)] pb-3">
             <div
-              className="sticky left-0 z-1 select-none bg-(--ui-editor-surface-background) py-3 text-muted-foreground/55"
+              // No vertical padding: the code column has none, so any here moves every number off its row.
+              className="sticky left-0 z-1 select-none bg-(--ui-editor-surface-background) text-muted-foreground/55"
               // Masks the code scrolling horizontally beneath it, so it has to
               // stay opaque when window glass thins the field. See
               // `[data-glass-opaque]` in styles.css.

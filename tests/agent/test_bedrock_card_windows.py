@@ -66,7 +66,7 @@ class TestCardSizedOpenAIModels:
 
     def test_terra_compression_trigger_uses_the_card_window(self):
         """Through the real resolver and compressor with no live probe: main compressed at 96,000."""
-        from agent.context_compressor import ContextCompressor
+        from agent.compaction.context_compressor import ContextCompressor
         compressor = ContextCompressor(
             model="us.openai.gpt-6.1-terra", provider="bedrock", threshold_percent=0.5,
             base_url=RUNTIME_URL, api_key="aws-sdk", quiet_mode=True,

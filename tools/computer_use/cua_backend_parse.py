@@ -64,6 +64,12 @@ def _action_result_from(name: str, ok: bool, message: str, meta: dict[str, Any],
         code=_typed(_raw("code") or _raw("reason_code"), str),
     )
 
+def _target_refused(result: ActionResult) -> bool:
+    """True when cua-driver refused before any input because the captured control is gone or its token was replaced."""
+    refusal = result.meta.get("refusal")
+    code = result.code or (refusal.get("code") if isinstance(refusal, dict) else None)
+    return not result.ok and code == "stale_element_token"
+
 def _z_index_uninformative(windows: list[dict[str, Any]]) -> bool:
     """True when every window shares the same z_index (common on Linux/X11)."""
     return len({w.get("z_index", 0) for w in windows}) <= 1
@@ -120,6 +126,8 @@ def _parse_elements_from_structured(raw_elements: list[dict[str, Any]]) -> list[
             bounds=bounds,
             attributes={
                 **({"screenshot_frame": local} if isinstance(local, dict) else {}),
+                **({"enabled": False} if raw.get("enabled") is False else {}),
+                **{key: raw[key] for key in ("selected", "in_web_content") if type(raw.get(key)) is bool},
                 **({"label_is_value": True} if isinstance(value, str) and value == label else {}),
                 **{key: raw[key] for key in ("parent_index", "depth")
                    if type(raw.get(key)) is int and raw[key] >= 0},
@@ -140,7 +148,9 @@ def _split_tree_text(full_text: str) -> tuple[str, str]:
     return summary, tree
 
 _MODIFIER_NAMES = frozenset({"cmd", "command", "shift", "option", "alt", "ctrl", "control", "fn"})
-_KEY_ALIASES = {"command": "cmd", "alt": "option", "control": "ctrl"}
+# Send Alt as "alt": every driver accepts it. The Linux and Windows ones do not know "option" as a hotkey modifier;
+# they drop it, press the bare key and report success. (tool.py's block list has its own canonical names.)
+_KEY_ALIASES = {"command": "cmd", "option": "alt", "control": "ctrl"}
 
 def _parse_key_combo(keys: str) -> tuple[Optional[str], list[str]]:
     """Parse 'cmd+s' / 'ctrl-alt-t' into (key, modifiers); last non-modifier wins."""

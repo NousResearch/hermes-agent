@@ -7,11 +7,20 @@ import { composerFocusBlockedBySurface, isActivateOnEnterTarget } from './compos
 
 let heldStack: HTMLElement | null = null
 
+export const approvalKeyHeld = (): boolean => heldStack !== null
+
 export function releaseApprovalKey(): void {
   heldStack = null
 }
 
-function activeApprovalStack(): HTMLElement | undefined {
+function activeApprovalStack(focused: HTMLElement | null): HTMLElement | undefined {
+  // A key pressed on a card answers that card's chat, whichever chat holds the message box.
+  const own = focused?.closest<HTMLElement>('[data-approval-stack]')
+
+  if (own?.querySelector('[data-stack-active="true"]')) {
+    return own
+  }
+
   const target = getActiveComposer('approval')
 
   return queryAllVisible<HTMLElement>('[data-approval-stack]').find(stack => {
@@ -60,8 +69,8 @@ export function handleApprovalKey(event: KeyboardEvent): boolean {
     return false
   }
 
-  const stack = activeApprovalStack()
   const target = event.target instanceof HTMLElement ? event.target : null
+  const stack = activeApprovalStack(target)
   const runTarget = target?.closest<HTMLElement>('[data-approval-run]')
   const emptyComposer = target?.closest(`[data-slot="${RICH_INPUT_SLOT}"]`) && !target.textContent?.trim()
 

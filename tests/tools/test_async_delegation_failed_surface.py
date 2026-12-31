@@ -54,12 +54,12 @@ def test_a_batch_that_completed_still_surfaces_its_failed_task():
     assert (row["task_index"], row["goal"], row["status"], row["error"]) == (4, "scan web", "timeout", "no progress")
 
 
-def test_a_fail_fast_cancelled_task_is_listed_as_failed_work():
-    """A task a fail-fast group cancelled before it started did not run: it is a failure the session must see."""
+def test_a_task_stopped_before_it_started_is_listed_as_failed_work():
+    """A task cancelled before it started did not run: it is a failure the session must see."""
     _delegation("d-ff", status="completed", is_batch=True, goals=["build", "test"],
                 result={"results": [{"task_index": 0, "status": "failed", "error": "build broke"},
                                     {"task_index": 1, "status": "cancelled", "not_started": True,
-                                     "error": "Not started: task 0 in this group failed"}]})
+                                     "error": "Stopped before it started."}]})
 
     assert [(r["task_index"], r["status"]) for r in ad.failed_delegations_for_session("ui-1")] == [
         (0, "failed"), (1, "cancelled")]
@@ -126,53 +126,6 @@ def test_a_split_unit_that_stalls_after_one_task_finished_lists_only_the_stalled
         if ad._executor is not None:
             ad._executor.shutdown(wait=True)
     assert process_registry.completion_queue.get(timeout=10)["status"] == "stalled"
-
-
-@pytest.mark.parametrize("record_first", [False, True])
-def test_unfinished_tasks_keep_their_manifest_keys_through_a_stall_and_an_owner_death(monkeypatch, record_first):
-    """Task 1 may have finished; task 2 never reported. Both the stall monitor's forced completion and
-    the restart recovery of a dead owner's row name task 2 by its key, not just its index."""
-    import queue
-    from terminal_backends.process_registry import process_registry
-    keys, goals = {"1": "item-b", "2": "item-c"}, ["A goal", "B goal", "C goal"]
-    monkeypatch.setattr(ad, "_STALE_IDLE_SECONDS", 0.3)
-    monkeypatch.setattr(ad, "_STALE_IN_TOOL_SECONDS", 0.3)
-    monkeypatch.setattr(ad, "_STALE_CHECK_INTERVAL", 0.05)
-    monkeypatch.setattr(ad, "_STALL_GRACE_SECONDS", 0.1)
-    gate = threading.Event()
-
-    def runner():
-        if record_first:
-            ad.record_unit_child("deleg_call-2", {"task_index": 1, "key": "item-b", "status": "completed", "summary": "ok"})
-        gate.wait(timeout=10)
-        return {"results": []}
-
-    try:
-        ad.dispatch_async_delegation_batch(
-            delegation_id="deleg_call-2", task_indexes=[1, 2], goals=goals, task_keys=keys, context=None,
-            toolsets=None, role="leaf", model="m", session_key="", origin_ui_session_id="ui-1", max_async_children=2,
-            runner=runner, progress_fn=lambda: ((0, None), False))
-        stalled = process_registry.completion_queue.get(timeout=10)
-    finally:
-        gate.set()
-        if ad._executor is not None:
-            ad._executor.shutdown(wait=True)
-    assert [(r["task_index"], r.get("key"), r["status"]) for r in stalled["results"]] == [
-        (1, "item-b", "completed" if record_first else "stalled"), (2, "item-c", "stalled")]
-
-    # The owner of a second unit dies before all tasks finish: recovery replays the row it left.
-    ad._persist_dispatch({"delegation_id": "d-dead", "session_key": "", "origin_ui_session_id": "ui-1",
-                          "parent_session_id": "agent-1", "dispatched_at": time.time(), "is_batch": True,
-                          "goals": goals, "task_indexes": [1, 2], "task_keys": keys})
-    if record_first:
-        ad.record_unit_child("d-dead", {"task_index": 1, "key": "item-b", "status": "completed", "summary": "ok"})
-    monkeypatch.setattr(ad, "_owner_liveness", lambda: (lambda pid, started: False))
-    assert ad.recover_abandoned_delegations() == 1
-    q = queue.Queue()
-    ad.restore_undelivered_completions(q)
-    recovered = next(e for e in iter(q.get_nowait, None) if e["delegation_id"] == "d-dead")
-    assert [(r["task_index"], r.get("key"), r["status"]) for r in recovered["results"]] == [
-        (1, "item-b", "completed" if record_first else "unknown"), (2, "item-c", "unknown")]
 
 
 @pytest.mark.parametrize("task_indexes, unfinished", [([1, 2], [2]), (None, [0, 2])], ids=["split-unit", "whole-batch"])

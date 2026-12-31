@@ -12,9 +12,9 @@ import {
   $reviewScopeCwd,
   $reviewSelectedPath,
   refreshReview,
-  reviewCommentReader,
   selectReviewFile
 } from './review'
+import { reviewCommentReader } from './review-comment-owner'
 import {
   $reviewCommentDraft,
   $reviewComments,
@@ -214,5 +214,25 @@ describe('review comments are bound to the diff revision they were written on', 
 
     expect(prompt).toContain('math.ts:2-3 (new lines)')
     expect(prompt).toContain('     return a + b\n     }')
+  })
+
+  it('formats the agent prompt with file/line anchors and diff snippets', () => {
+    addReviewComment({ body: 'rename this', kind: 'add', line: 3, path: 'a.ts', side: 'new', snippet: 'const x = 1' })
+    addReviewComment({
+      body: 'why removed?',
+      kind: 'remove',
+      line: 2,
+      path: 'a.ts',
+      side: 'old',
+      snippet: 'const y = 2'
+    })
+
+    const prompt = formatReviewCommentsPrompt($reviewComments.get())
+
+    expect(prompt).toContain('- a.ts:3 (new line)')
+    expect(prompt).toContain('diff: +const x = 1')
+    expect(prompt).toContain('comment: rename this')
+    expect(prompt).toContain('- a.ts:2 (old line)')
+    expect(prompt).toContain('diff: -const y = 2')
   })
 })

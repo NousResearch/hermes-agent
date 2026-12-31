@@ -344,11 +344,22 @@ _CACHE_DIRS: list[tuple[str, str]] = [
 ]
 
 
-def _cache_dir_roots(container_base: str, *, create_missing: bool) -> Iterator[tuple[Path, str]]:
-    """Yield ``(host_dir, container_root)`` per cache dir; always maps to the *new* container layout."""
+def _cache_dir_roots(container_base: str, *, create_missing: bool, holding: Path | None = None) -> Iterator[tuple[Path, str]]:
+    """Yield ``(host_dir, container_root)`` per cache dir; always maps to the *new* container layout.
+
+    *holding* skips the dirs whose name rules that host path out, before any of them is looked up on disk:
+    a caller translating one path needs one dir, not the whole table."""
     base = container_base.rstrip("/")
+    home = get_hermes_home()
+    if holding is not None:
+        try:
+            under_home = os.path.normcase(holding.relative_to(home)).replace("\\", "/") + "/"
+        except ValueError:
+            return  # every cache dir is spelled under the home
     for new_subpath, old_name in _CACHE_DIRS:
-        host_dir = get_hermes_dir(new_subpath, old_name)
+        if holding is not None and not under_home.startswith((f"{new_subpath}/", f"{old_name}/")):
+            continue
+        host_dir = get_hermes_dir(new_subpath, old_name, home=home)
         if not host_dir.is_dir():
             if not create_missing:
                 continue
@@ -402,9 +413,10 @@ def map_cache_path_to_container(host_path: str, container_base: str = "/root/.he
     def join(root: str, rel: Path) -> str:
         return posixpath.join(root, rel.as_posix())
 
-    mapped = _remap_cache_path(host_path, container_base, "host_path", "container_path", join)
-    if mapped is not None:
-        return mapped
+    path = Path(host_path)
+    for host_dir, container_root in _cache_dir_roots(container_base, create_missing=True, holding=path):
+        if path.is_relative_to(host_dir):
+            return join(container_root, path.relative_to(host_dir))
     try:
         real = Path(host_path).resolve()
         for mount in get_cache_directory_mounts(container_base=container_base):

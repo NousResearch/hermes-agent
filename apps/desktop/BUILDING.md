@@ -34,7 +34,8 @@ Windows desktop packaging uses MSIX, not NSIS or MSI.
 
 `bundled` carries the local runtime. `store` carries the same runtime under
 Partner Center's package identity. `light` is a remote-only client without
-Python or a local agent. Light has build/feed support but no release matrix leg.
+Python or a local agent. Every canary builds and smoke-tests it for macOS,
+Windows and Linux (`desktop-release-light.yml`); stable releases do not build it yet.
 
 ## Testing Hermes Light
 
@@ -57,35 +58,39 @@ home and app data directory. Test these paths separately:
   agents, open Portal and refresh the list manually. Signing in must not create
   an agent. With more than ten agents, filter the list and check that earlier
   selections survive. Connect and resume the first selected agent after restart.
-- Before signing in, expand **Other ways to use Hermes** and choose **Connect
-  to a self-hosted agent**. Test an unreachable gateway URL, correct it, then
-  connect. Disconnect the last saved connection. Setup should return without
-  starting a local gateway.
-- Under **Other ways to use Hermes**, **Run Hermes on this computer** opens the
-  full Desktop download page. It does not install a runtime, change the Light
-  build, or start an existing CLI.
+- The welcome screen shows all three choices without expanding anything. Before
+  signing in, choose **Connect to a self-hosted agent**. Test an unreachable
+  gateway URL, correct it, then connect. Disconnect the last saved connection.
+  Setup should return without starting a local gateway.
+- **Run Hermes on this computer** opens the full Desktop download page. It does
+  not install a runtime, change the Light build, or start an existing CLI.
 - **Side by side:** launch Light and full Desktop in both orders under the same
   test user, without a user-data override. Both windows should stay responsive.
   Stable Light uses `HermesLight` for Electron state and the single-instance
   lock. It does not copy full Desktop's `Hermes` directory. This separation
   does not change the shared Hermes home or connection registry.
 
-In Light, local commands start **off**. Enable them in Safety separately for
-one saved connection and agent profile. This needs a gateway advertising
-`device_bridge_allowlist`; an older gateway cannot use the Light device.
+Light asks before an agent runs anything on this computer, as full Desktop
+does: the first time an agent reaches for it, a card in the chat asks.
+**Allow** is saved for that agent on that exact gateway; if the saved
+connection later points somewhere else, Light asks again; **Don't allow**
+stays. On a gateway with no saved connection nothing is saved: **Allow**
+covers that chat. Released Light canaries up to `1.1.2` start **off** instead
+and send `on_profiles`, so gateways must keep `device_bridge_allowlist`.
 Installing the optional, checksum-verified ripgrep utility does not grant
 command access. It can be cancelled, retried and removed independently.
 Windows ARM64 does not offer the utility because its PM build needs a runtime
 DLL that Light does not ship.
 
-Light uses Git Bash and `cua-driver` from the computer when it finds them. When
-it does not, Safety offers `cua-driver` as a download once access is on, at the
-version and hash PM pins. The Windows build carries PM's Git, still packed, and
-unpacks it (374 MB, under `%LOCALAPPDATA%`) when access is turned on or a plugin
-cannot be read without Git. Having them grants no access. They can be removed
-with access off, or with it on once nothing is missing; until then Safety offers
-the missing tool instead. On macOS and Linux, private and uncatalogued desktop
-plugins still need the computer's own Git.
+Light uses Git Bash and `cua-driver` from the computer when it finds them.
+When it does not, Safety offers `cua-driver` as a download once access is on,
+at the version and hash PM pins. The Windows build carries PM's Git, still
+packed, and unpacks it (374 MB, under `%LOCALAPPDATA%`) when access is allowed
+or a plugin cannot be read without Git. The first command waits for that, and
+is refused if unpacking fails or is cancelled. Having them grants no access.
+They can be removed with access off, or with it on once nothing is missing;
+until then Safety offers the missing tool instead. On macOS and Linux, private
+and uncatalogued desktop plugins still need the computer's own Git.
 
 To exercise the Linux unpacked build above, run this in `apps/desktop` with
 an isolated test interpreter that can run the checkout's gateway:
@@ -397,9 +402,11 @@ The build stamp declares `updateMechanism`: `app-installer` for sideload bundles
 `microsoft-store` for Store builds, `electron-updater` for macOS packages, and
 `self` for source-built apps. Settings shows Microsoft Store for a Store build.
 The runtime does not infer Store ownership from Electron flags or carry a
-second Store boolean. Windows Light declares `external` because it has no
-bundled Python checker. Its OS-registered App Installer source still owns
-automatic updates.
+second Store boolean. A Light canary declares the same mechanism as full Desktop
+on each platform. Light has no Python, so on Windows it asks PowerShell for the
+registered source and reads that feed itself
+(`electron/updater/light-app-installer.ts`). Any other Light build
+declares `external`, because only canaries publish a Light feed to check.
 
 Store builds use `Windows.Services.Store.StoreContext` to check, download,
 and request installation inside Hermes. The native consent UI attaches to the

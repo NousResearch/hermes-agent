@@ -3,7 +3,7 @@
 A suggestion is a ready-to-run cron job spec the user accepts (creates the real job) or dismisses
 (latched by ``dedup_key`` so it is never re-offered). Every proposal flows through here regardless
 of source: ``catalog`` (curated starters), ``blueprint`` (skill ``blueprint:`` blocks, see
-``cron/skill_blueprints.py``), ``usage`` (self-improvement review), ``integration`` (connected account).
+``cron/skill_blueprints.py``), ``usage`` (a finished task, ``cron/routine_offer.py``), ``integration`` (connected account).
 Accepting calls ``cron.jobs.create_job`` with the stored ``job_spec`` — no second job engine;
 nothing auto-creates (consent-first). Storage mirrors ``cron/jobs.py`` (atomic replace, 0600).
 """
@@ -159,6 +159,19 @@ def add_suggestion(
         return record
 
 
+def record_answer(*, title: str, description: str, source: str, dedup_key: str, accepted: bool) -> None:
+    """Latch an offer that was shown and answered elsewhere (a card at the end of a turn): it never waits in
+    the pending list, and its ``dedup_key`` is spent like any accepted or dismissed one."""
+    with _suggestions_lock:
+        now = _hermes_now().isoformat()
+        suggestions = [s for s in _load_raw().get("suggestions", []) if s.get("dedup_key") != dedup_key]
+        suggestions.append({
+            "id": uuid.uuid4().hex[:12], "title": title.strip(), "description": description.strip(),
+            "source": source, "job_spec": {}, "dedup_key": dedup_key,
+            "status": _STATUS_ACCEPTED if accepted else _STATUS_DISMISSED, "created_at": now, "resolved_at": now})
+        _save_raw(suggestions)
+
+
 def get_suggestion(ref: str) -> Optional[dict[str, Any]]:
     """Resolve a suggestion by id, 1-based pending index, or exact (case-insensitive) title."""
     suggestions = load_suggestions()
@@ -194,14 +207,21 @@ def dismiss_suggestion(ref: str) -> bool:
     return bool(s) and _set_status(s["id"], _STATUS_DISMISSED)
 
 
+class SuggestionPromptRefused(ValueError):
+    """The run-time prompt scan would refuse every run of this suggestion's job; nothing was created."""
+
+
 def accept_suggestion(ref: str, *, origin: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
     """Accept a suggestion: create the real cron job from its ``job_spec``. Returns the job dict, or
     None if not found / not pending. ``origin`` (platform/chat) is merged so "origin" delivery
-    routes back to the chat where the user accepted."""
+    routes back to the chat where the user accepted. Raises SuggestionPromptRefused, leaving
+    the suggestion pending, when every run of the job would be refused for its prompt."""
     s = get_suggestion(ref)
     if not s or s.get("status") != _STATUS_PENDING:
         return None
 
+    from cron.jobs import _normalize_skill_list
+    from cron.prompt_scan import _scan_cron_prompt, _strip_invisible_unicode
     from cron.scheduler import (
         CronSchedulerRegistrationError, create_job_with_scheduler_registration,
     )
@@ -209,6 +229,15 @@ def accept_suggestion(ref: str, *, origin: Optional[dict[str, Any]] = None) -> O
     spec = dict(s.get("job_spec") or {})
     if origin is not None and "origin" not in spec:
         spec["origin"] = origin
+
+    # The rule a run applies (scheduler_prompt._scan_assembled_cron_prompt): with a skill attached,
+    # invisible characters are stripped, not refused. A no_agent job never sends its prompt.
+    prompt = str(spec.get("prompt") or "")
+    if _normalize_skill_list(spec.get("skill"), spec.get("skills")):
+        prompt = _strip_invisible_unicode(prompt)[0]
+    scan_error = "" if spec.get("no_agent") else _scan_cron_prompt(prompt)
+    if scan_error:
+        raise SuggestionPromptRefused(scan_error)
 
     try:
         job = create_job_with_scheduler_registration(**spec)

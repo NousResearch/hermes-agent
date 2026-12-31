@@ -16,6 +16,7 @@ from typing import Optional
 from agent.i18n import t
 from agent.redact_phone_policy import redact_for_chat_egress
 from gateway.platforms.base import _thread_metadata_for_source
+from gateway.session_context import scoped_session_platform
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +56,9 @@ async def _attempt(adapter, text_content: str, output_path_for) -> tuple[list[st
             logger.debug("[%s] Auto-TTS skipped: nothing speakable after markdown cleanup", adapter.name)
             return [], None, None
         requested_path = output_path_for(adapter.platform)
-        paths, error = await asyncio.to_thread(_synthesize, adapter, speech_text, requested_path)
+        # The finished turn cleared the session's platform, which the tool needs to insist on Opus.
+        with scoped_session_platform(adapter.platform.value):
+            paths, error = await asyncio.to_thread(_synthesize, adapter, speech_text, requested_path)
         return paths, requested_path, error
     except Exception as tts_err:  # an auto voice reply never fails the text reply it accompanies
         logger.warning("[%s] Auto-TTS failed: %s", adapter.name, tts_err, exc_info=True)

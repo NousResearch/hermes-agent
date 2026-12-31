@@ -12,7 +12,8 @@ discriminator here and the unfurl skip stays as it was.
 import re
 from typing import Any, Callable, Collection
 
-from agent.compression_marker import ELISION_MARKER_MAX_LEN, elide
+from agent.compaction.stubs import ELISION_MARKER_MAX_LEN, elide
+from agent.context_references import inert_references
 
 #: One ceiling for every forward in a message: a long ("Show more") original arrives whole, and
 #: several forwards share the budget like the unfurl path's nested blocks do.
@@ -174,6 +175,6 @@ def shared_message_sections(attachments: Any, render_blocks: RenderBlocks, own_i
 
 def append_forwards(text: str, attachments: Any, render_blocks: RenderBlocks, own_ids: Collection[str] = ()) -> str:
     """Append every forward and linked message in ``attachments`` to ``text`` (the user's own
-    words stay first)."""
+    words stay first). Someone else wrote those, so their ``@`` references stay literal."""
     sections = shared_message_sections(attachments, render_blocks, own_ids, text)
-    return (text.strip() + "\n\n" + "\n\n".join(sections)).strip() if sections else text
+    return (text.strip() + "\n\n" + inert_references("\n\n".join(sections))).strip() if sections else text

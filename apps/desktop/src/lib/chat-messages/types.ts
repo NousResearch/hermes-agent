@@ -32,11 +32,17 @@ export interface TimelinePartMetadata {
   storedResultToolName?: string
   /** Durable source occurrence, even when several backend rows share a bubble. */
   sourceRowId?: number
+  /** Logical assistant row retained when compaction reissues the physical row. */
+  sourceMessageUid?: string
   /** The source row is compaction-archived: shown from display history, but no longer in the
    *  active transcript, so nothing can be branched through it. */
   sourceRowArchived?: true
   /** Physical session the source row belongs to; a rotated compression lineage spans several. */
   sourceSessionId?: string
+  /** Physical result identity even for full responses. Never a lazy-load address. */
+  storedResultRowId?: number
+  /** This unpaired result is the very first row returned by the history read. */
+  startsResultPage?: true
   /** Durable `messages.id` of the stored tool-result row when hydrated as a truncated preview. */
   resultRowId?: number
   /** True when the backend truncated this tool result to a bounded preview (`tool_preview_chars`). */
@@ -84,6 +90,8 @@ export type ChatMessage = {
   asyncResultKind?: 'delegation' | 'log' | 'process'
   /** A process notice stored as a plain user row before producers declared presentation. */
   legacyProcessNotice?: true
+  /** One live line drawn like a finished process, but no turn's prompt: a `/bg` task that ended silently. */
+  processNotice?: true
   /** A plugin's card (`ctx.post_card`): the directive its Desktop half renders. */
   pluginCard?: PluginCard
   timestamp?: number
@@ -161,6 +169,9 @@ export type ChatMessage = {
   contentRefused?: { notice?: string }
   /** The original prompt behind a failed-turn notice, offered for inline resend. */
   failedTurnRetry?: FailedTurnRetry
+  /** `display.runtime_footer` of this reply (`display_metadata.runtime_footer`): drawn under it, never
+   *  part of its text, so copying, quoting and reading aloud leave it out. */
+  runtimeFooter?: string
 }
 
 export type GatewayEventPayload = {
@@ -190,6 +201,10 @@ export type GatewayEventPayload = {
   // "provider_not_configured" from a failed agent init). Absent on older
   // gateways; consumers must fall back to string heuristics.
   code?: string
+  /** message.complete: the reply's `display.runtime_footer`, which `text` also ends with. */
+  runtime_footer?: string | null
+  /** message.complete: a background wake that ended without a reply; its stored rows are hidden. */
+  silent?: boolean | null
   // message.complete with status "error" — structured {layer, code, retryable}
   // descriptor naming which stack layer failed (agent/error_surface.py).
   // Absent on older gateways; consumers must fall back to string heuristics.
@@ -282,6 +297,9 @@ export type GatewayEventPayload = {
   count?: number
   // status.update (kind=process → background process completion/watch-match)
   kind?: string
+  /** status.update closing a compaction (`kind: 'compacted'`): what the attempt left behind. Absent from an
+   *  older backend, which then reads as a success. */
+  outcome?: 'compacted' | 'deferred' | 'failed' | 'skipped'
   // pane.reveal (agent focusing a desktop pane via the focus_pane tool)
   pane?: string
   // tour.request (tour tool — agent-guided driver.js walkthrough). `action`
@@ -336,6 +354,8 @@ export type GatewayEventPayload = {
   // message.complete — an interrupted turn its interrupter continues by itself (store/paused-replies.ts).
   paused?: MessageCompletePayload['paused']
   persisted_turn?: PersistedTurn | null
+  // message.complete — the new chat a reply typed into a scheduled job's chat runs in.
+  continued_session_id?: MessageCompletePayload['continued_session_id']
   // message.complete — history-commit note the gateway surfaced instead of dropping.
   warning?: string
   // message.complete with status "error" — `text` is streamed partial output

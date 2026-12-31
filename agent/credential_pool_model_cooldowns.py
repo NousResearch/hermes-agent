@@ -69,10 +69,12 @@ def first_429_rotates(
     error_context: Optional[dict[str, Any]], pool: Any, failed: Any, model: Optional[str], base_url: Optional[str],
 ) -> bool:
     """Rotate on the first 429 instead of retrying the same credential: the allowance is spent, or the
-    provider's reset outlasts a live wait AND an idle sibling can take over. A sole credential keeps its
-    one retry for the long wait: benching it first would leave the next selection with nothing (#147070)."""
+    provider's reset outlasts a live wait (or its credit is held, however briefly) AND an idle sibling can
+    take over. A sole credential keeps its one retry for the wait: benching it first would leave the next
+    selection with nothing (#147070)."""
     return usage_allowance_spent(error_context) or (
-        _reset_outlasts_live_wait(error_context) and _idle_sibling(pool, failed, model, base_url))
+        (bool((error_context or {}).get("credit_hold")) or _reset_outlasts_live_wait(error_context))
+        and _idle_sibling(pool, failed, model, base_url))
 
 
 def _idle_sibling(pool: Any, failed: Any, model: Optional[str], base_url: Optional[str]) -> bool:
@@ -115,9 +117,11 @@ FAILURE_REASON_USAGE_WINDOW = "usage_window"
 
 def pool_failure_reason(reason: Any, error_context: Optional[dict[str, Any]], billing_unverified: bool) -> str:
     """The pool's failure reason for a rotation (*reason* is a ``FailoverReason``). A usage-window 402
-    benches only the refused model; an ambiguous billing body is sized as transient, not a 1-hour bench."""
+    benches only the refused model, and so does a model that needs paid credits: buying them brings it back, so it
+    must not get the year-long entitlement bench. An ambiguous billing body is sized as transient, not 1 hour."""
     from agent.error_classifier import FailoverReason
-    if reason == FailoverReason.billing and (error_context or {}).get("usage_window"):
+    if (error_context or {}).get("model_credits") or (
+            reason == FailoverReason.billing and (error_context or {}).get("usage_window")):
         return FAILURE_REASON_USAGE_WINDOW
     if reason == FailoverReason.billing and billing_unverified:
         from agent.credential_pool import FAILURE_REASON_BILLING_UNVERIFIED

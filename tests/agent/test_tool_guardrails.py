@@ -561,3 +561,60 @@ def test_rate_limited_retry_is_not_a_replay_but_stays_bounded(result, throttled,
             break
     else:
         raise AssertionError("a permanently failing endpoint must still halt or block")
+
+
+
+@pytest.mark.parametrize("pad", [0, 60, 75, 80, 90])
+def test_repeated_result_note_hides_secrets_in_the_arguments(monkeypatch, pad):
+    """#168092: the note repeats the call's arguments, so a secret in them is hidden, also at the length limit."""
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", True)
+    token = "ghp_" + "Qz7" * 12
+    controller = ToolCallGuardrailController(ToolCallGuardrailConfig())
+    args = {"command": f"echo {'x' * pad} {token}"}
+    large_output = json.dumps({"output": "ok " * 300, "exit_code": 0})
+
+    controller.observe_call("terminal", args, large_output, failed=False, tool_call_id="call_1")
+    note = controller.observe_call("terminal", args, large_output, failed=False, tool_call_id="call_2").stub
+
+    assert note is not None and f'Args: {{"command":"echo {"x" * pad}' in note
+    assert token[:9] not in note
+
+
+@pytest.mark.parametrize("before", ["\n", "\t", "\x1b[32m", "\\"])
+@pytest.mark.parametrize("wrap", [lambda text: text, lambda text: [{"text": text}], lambda text: {text: 1}])
+def test_repeated_result_note_hides_a_secret_behind_an_escaped_character(monkeypatch, before, wrap):
+    """JSON writes a line break as a backslash and a letter; the token behind it is still a token."""
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", True)
+    token = "ghp_" + "Qz7" * 12
+    controller = ToolCallGuardrailController(ToolCallGuardrailConfig())
+    args = {"command": wrap(f"echo {before}{token}"), "zlong": "z" * 5000}
+    large_output = json.dumps({"output": "ok " * 300, "exit_code": 0})
+
+    controller.observe_call("terminal", args, large_output, failed=False, tool_call_id="call_1")
+    note = controller.observe_call("terminal", args, large_output, failed=False, tool_call_id="call_2").stub
+
+    assert note is not None and "echo" in note and "zzz…]" in note
+    assert token[:9] not in note
+
+
+def test_repeated_result_note_hides_a_value_its_name_makes_secret_and_marks_a_cut_string(monkeypatch):
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", True)
+    controller = ToolCallGuardrailController(ToolCallGuardrailConfig())
+    args = {"command": f"echo {'ghp_' + 'Qz7' * 12} " + "z" * 5000, "password": "correct-horse-battery"}
+    large_output = json.dumps({"output": "ok " * 300, "exit_code": 0})
+    for call_args in (args, {"password": args["password"]}):
+        controller.observe_call("terminal", call_args, large_output, failed=False, tool_call_id="call_1")
+        note = controller.observe_call("terminal", call_args, large_output, failed=False, tool_call_id="call_2").stub
+        assert note is not None and "correct-horse" not in note
+        assert ('z…"' in note) == (call_args is args)
+
+
+def test_repeated_result_note_shows_arguments_without_a_secret_as_they_are():
+    controller = ToolCallGuardrailController(ToolCallGuardrailConfig())
+    args = {"command": "a\nb " * 100, "n": 3, "paths": ["x", None]}
+    large_output = json.dumps({"output": "ok " * 300, "exit_code": 0})
+
+    controller.observe_call("terminal", args, large_output, failed=False, tool_call_id="call_1")
+    note = controller.observe_call("terminal", args, large_output, failed=False, tool_call_id="call_2").stub
+
+    assert note is not None and note.endswith(f"Args: {canonical_tool_args(args)[:120]}…]")

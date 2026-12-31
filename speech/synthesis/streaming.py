@@ -22,6 +22,7 @@ from agent.think_scrubber import THINK_TAG_NAMES
 from speech.elevenlabs_error import elevenlabs_api_failure
 from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER, read_selection, resolve_openai_audio_api_key
 from tools.tts_tool import _get_provider, _load_tts_config
+from speech.synthesis import nous_speech, openai_realtime
 from speech.synthesis.openai_compatible import (
     DEFAULT_OPENAI_MODEL, MANAGED_OPENAI_TTS_MODELS, _has_openai_audio_backend, _openai_extra_body,
     _resolve_openai_audio_client_config, default_openai_voice, openai_tts_instructions)
@@ -125,6 +126,9 @@ class SentenceChunker:
 class StreamingTTSProvider(ABC):
     """Yields raw int16, little-endian, mono PCM chunks at ``sample_rate`` (built-ins: 24 kHz).
 
+    ``previous_text`` is what the listener heard just before, set by the caller before ``stream()``: a hint for
+    continuous tone, never spoken. Providers without an equivalent ignore it.
+
     ``sample_rate`` is provisional until ``stream()`` has yielded its first chunk: a provider may
     update the instance attribute once the endpoint's real format is known (OpenAI-compatible
     servers advertise it in the response headers), so consumers open their output device or WAV
@@ -134,6 +138,7 @@ class StreamingTTSProvider(ABC):
     sample_rate: int = 24000
     channels: int = 1
     sample_width: int = 2  # bytes/sample (int16)
+    previous_text: Optional[str] = None
 
     def __init__(self, tts_config: dict, section: dict):
         self.tts_config = tts_config
@@ -243,16 +248,16 @@ class ElevenLabsStreamer(StreamingTTSProvider):
         from tools.tts_tool import _import_elevenlabs
         from speech.synthesis.providers import (
             DEFAULT_ELEVENLABS_STREAMING_MODEL_ID, DEFAULT_ELEVENLABS_VOICE_ID, _elevenlabs_environment_kwargs,
-        )
+            elevenlabs_context)
         client = _import_elevenlabs()(
             api_key=_resolve_key("ELEVENLABS_API_KEY", "elevenlabs"), **_elevenlabs_environment_kwargs(self.section),
         )
+        model_id = self.section.get("streaming_model_id",
+                                    self.section.get("model_id", DEFAULT_ELEVENLABS_STREAMING_MODEL_ID))
         try:
             yield from client.text_to_speech.convert(
                 text=text, voice_id=self.section.get("voice_id", DEFAULT_ELEVENLABS_VOICE_ID),
-                model_id=self.section.get("streaming_model_id",
-                                          self.section.get("model_id", DEFAULT_ELEVENLABS_STREAMING_MODEL_ID)),
-                output_format="pcm_24000")
+                model_id=model_id, **elevenlabs_context(model_id, self.previous_text), output_format="pcm_24000")
         except Exception as exc:
             raise elevenlabs_api_failure("ElevenLabs TTS", exc) from exc
 
@@ -318,7 +323,36 @@ class OpenAIStreamer(StreamingTTSProvider):
             managed = False
             api_key = self.section.get("api_key") or resolve_openai_audio_api_key()
             base_url = self.section.get("base_url") or get_env_value("OPENAI_BASE_URL") or None
-        client = OpenAI(api_key=api_key, base_url=base_url)
+        if managed and nous_speech.has_moved(model):
+            yield from self._nous_speech(text, model, base_url)
+            return
+        realtime_model = openai_realtime.realtime_model_for(model, api_key, base_url)
+        if realtime_model is None:
+            try:
+                yield from self._speech_api(OpenAI(api_key=api_key, base_url=base_url), text, model, base_url, managed)
+                return
+            except Exception as exc:  # a refusal arrives before the first chunk, so nothing is spoken twice
+                if managed and nous_speech.note_refused(exc, model):
+                    yield from self._nous_speech(text, model, base_url)
+                    return
+                if not openai_realtime.note_retired(exc, model, api_key, base_url):
+                    raise
+                realtime_model = openai_realtime.REALTIME_SPEECH_MODEL
+        self.sample_rate = openai_realtime.REALTIME_SAMPLE_RATE
+        yield from _capped(openai_realtime.stream_realtime_pcm(
+            text, api_key=api_key, base_url=base_url, model=realtime_model,
+            voice=self.section.get("voice") or default_openai_voice(model, base_url, is_managed=managed),
+            speed=float(self.section.get("speed", self.tts_config.get("speed", 1.0))),
+            instructions=str(self.section.get("instructions") or "").strip()), "OpenAI realtime TTS")
+
+    def _nous_speech(self, text: str, model: str, base_url: Optional[str]) -> Iterator[bytes]:
+        voice = self.section.get("voice") or default_openai_voice(model, base_url, is_managed=True)
+        self.sample_rate, pcm = nous_speech.speak_pcm(text, voice)
+        step = self.sample_rate // 5  # 100 ms of int16: playback checks for an interruption between chunks
+        step += step % 2
+        yield from _capped((pcm[i:i + step] for i in range(0, len(pcm), step)), "Nous speech")
+
+    def _speech_api(self, client: Any, text: str, model: str, base_url: Optional[str], managed: bool) -> Iterator[bytes]:
         extra: dict = {"extra_body": body} if (body := _openai_extra_body(self.section)) else {}
         if managed:
             extra["extra_headers"] = {"x-idempotency-key": str(uuid.uuid4())}

@@ -12,12 +12,15 @@ from collections.abc import Callable
 
 # After the opening quote, up to the closing one, on one line: JSON has no raw line break in a string. The second branch
 # is for text that is no JSON or breaks off inside an escape pair (``"C:\dir\"``): it ends at the first quote, whatever
-# stands before it. Possessive: ``re`` otherwise keeps a frame per character.
-JSON_VALUE = r'((?:[^"\\\r\n]++|\\[^\r\n])++(?=")|[^"]++(?="))'
-# The same for a field under any key. Its second branch ends at a line feed as well.
+# stands before it. So does a value whose closing quote has a word behind it (``"C:\", "token"``): that quote opens the
+# next string. Possessive: ``re`` otherwise keeps a frame per character.
+JSON_VALUE = r'((?:[^"\\\r\n]++|\\[^\r\n])++(?="(?!\w))|[^"]++(?="))'
+# For a field under any key: the second branch ends at a line feed as well. The first takes any closing quote, because the
+# second would leave the end of a value with an escaped quote visible.
 JSON_VALUE_ONE_LINE = r'((?:[^"\\\r\n]++|\\[^\r\n])++(?=")|[^"\n]++(?="))'
 
 _ESCAPES_RE = re.compile(r'[\\"]+')
+_LINE_BREAK_RE = re.compile(r'[\r\n]|\\[nr]')
 
 
 def escaped_json_value(*, one_line: bool = False) -> str:
@@ -28,13 +31,18 @@ def escaped_json_value(*, one_line: bool = False) -> str:
     or belongs to an outer string. An odd run before ``n`` or ``r`` is a raw line break of the inner text: a text that
     was encoded more than once has even runs only.
 
-    The second branch is the one of ``JSON_VALUE``. It leaves the backslashes before the quote in the text: they can be
-    an escape pair of the inner text or of an outer string, and the outer JSON parses only with all of them.
+    The second branch reads over an encoded line break when a JSON delimiter follows the closing quote: the text is JSON
+    in shell quotes. The third is a value without a backslash, which may hold raw line breaks. The last is a value that
+    was cut off: it ends at the line break, raw or encoded once, or inside an escape pair, and leaves the backslashes
+    there in the text. They can belong to an outer string, and the outer JSON parses only with all of them.
     """
     char = r'[^"\\\r\n]'
-    broken = r'[^"\\\n]' if one_line else r'[^"\\]'
-    return (rf'((?:{char}++|\2\\(?:\2\\|\2"|{char})|(?!(?:\\\\)*+\\[nr])\\++(?!["\r\n]))++(?=\2")'
-            rf'|(?:{broken}++|\\++(?!"|\Z))++(?=\\++(?:"|\Z)))')
+    plain = r'[^"\\\n]' if one_line else r'[^"\\]'
+    run = r'(?!(?:\\\\)*+\\[nr])\\++'
+    pair = rf'\2\\(?:\2\\|\2"|{char})'
+    return (rf'((?:{char}++|{pair}|{run}(?!["\r\n]))++(?=\2")'
+            rf'|(?:{char}++|{pair}|\\++(?!["\r\n]))++(?=\2"\s*[,}}\]])|{plain}++(?=\2")'
+            rf'|(?:{char}++|{run}(?!["\r\n]|\Z))++(?=[\r\n]|\\++(?:["nr\r\n]|\Z)))')
 
 
 def without_escapes(value: str) -> str:
@@ -51,7 +59,8 @@ def mask_escaped_fields(text: str, pattern: "re.Pattern[str]", mask: Callable[[s
     def sub(m: "re.Match[str]") -> str:
         value = m[m.re.groups]
         if is_secret(m[1].strip('\\"'), value):
-            return f'{m[1]}: {m[2]}"{mask(without_escapes(value))}'
+            # Behind a line break there may be other text, which a head and tail would show with a short value.
+            return f'{m[1]}: {m[2]}"{mask("" if _LINE_BREAK_RE.search(value) else without_escapes(value))}'
         # The match covers the whole value, which can be JSON with secret fields of its own.
         start, end = (i - m.start() for i in m.span(m.re.groups))
         return m[0][:start] + mask_escaped_fields(value, pattern, mask, is_secret) + m[0][end:]

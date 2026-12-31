@@ -524,8 +524,7 @@ def _should_redact_assignment(key: str, value: str, *, check_keyword: bool) -> b
             or _looks_like_opaque_credential(value))
 
 
-# JSON field patterns: "apiKey": "value", "token": "value", etc. An escaped quote belongs to the value
-# when a JSON delimiter follows the real closing quote; ``"C:\"`` (not JSON) still ends at its first quote.
+# JSON field patterns: "apiKey": "value", "token": "value", etc.
 # ``key``-suffixed credential names (``aws_secret_access_key``, ``SECRET_KEY``,
 # ``privateKey``, ``signing_key``) and kubeconfig's ``client-key-data`` (a base64 PEM).
 # The bare word ``key`` stays out: it names cache keys and model limits. A qualifier

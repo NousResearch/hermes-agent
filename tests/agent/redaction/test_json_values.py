@@ -79,3 +79,26 @@ def test_a_value_that_ends_in_a_raw_backslash_does_not_take_the_next_lines(key, 
     assert "Zqdir" not in out and out.endswith(lines.replace('"', '\\"'))
     out = redact_sensitive_text(json.dumps({"output": field + lines}))
     assert "Zqdir" not in out and json.loads(out)["output"].endswith(lines)
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r", "\\n", "\\r\\n"])
+@pytest.mark.parametrize("key", ["password", "api_key", "DB_PASSWORD"])
+def test_an_encoded_value_cut_off_before_its_quote_keeps_the_next_lines(key, newline):
+    lines = newline.join(["", "build ok", "C:\\tmp\\x failed", 'see \\"log\\"'])
+    assert redact_sensitive_text(f'{{\\"{key}\\": \\"{SECRET}{lines}') == f'{{\\"{key}\\": \\"***{lines}'
+
+
+@pytest.mark.parametrize("key", ["password", "DB_PASSWORD"])
+def test_a_value_with_a_line_break_is_masked_whole_in_shell_quotes(key):
+    text = json.dumps({key: "pre\nhunt3r", "n": 1}).replace('"', '\\"')
+    assert redact_sensitive_text(f'curl -d "{text}"') == f'curl -d "{{\\"{key}\\": \\"***\\", \\"n\\": 1}}"'
+
+
+def test_an_encoded_value_with_raw_line_breaks_is_masked_to_its_quote():
+    assert redact_sensitive_text('\\"password\\": \\"pre\nhunt3r\\" sent') == '\\"password\\": \\"***\\" sent'
+
+
+def test_a_cut_off_value_in_text_encoded_twice_shows_no_end_of_what_is_behind_it():
+    inner = json.dumps('{"password": "hunt3r\nbuild ok: see "log"')[1:-1]
+    out = redact_sensitive_text(json.dumps({"output": inner}))
+    assert "hunt3r" not in out and redact_sensitive_text(out) == out

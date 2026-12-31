@@ -150,4 +150,34 @@ describe('useVoiceRecorder', () => {
     // stop-and-send path sends the draft itself, so no transcript is inserted here either.
     expect(onTranscript).not.toHaveBeenCalledWith(expect.stringMatching(/\S/))
   })
+
+  it('stop-and-send sends through the composer as it is when the words arrive', async () => {
+    mic.handle.stop.mockImplementation(async () => {
+      mic.recording.value = false
+
+      return { audio: new Blob(['a']), durationMs: 900, heardSpeech: true }
+    })
+    let finish = (_text: string) => {}
+    const atClick = vi.fn()
+    const atArrival = vi.fn()
+    const handlers = {
+      onTranscribeAudio: () => new Promise<string>(resolve => (finish = resolve)),
+      onTranscriptAndSend: atClick
+    }
+    const view = mount(handlers)
+
+    act(() => view.result.current.dictate())
+    await waitFor(() => expect(view.result.current.voiceStatus).toBe('recording'))
+    act(() => view.result.current.stopAndSend())
+    await waitFor(() => expect(view.result.current.voiceStatus).toBe('transcribing'))
+
+    // The reply ended meanwhile: the composer rendered again with a new send.
+    handlers.onTranscriptAndSend = atArrival
+    view.rerender()
+    await waitFor(() => {
+      finish('spoken words')
+      expect(atArrival).toHaveBeenCalledWith('spoken words')
+    })
+    expect(atClick).not.toHaveBeenCalled()
+  })
 })

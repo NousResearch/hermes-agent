@@ -430,6 +430,88 @@ describe('annotateInPage overlay', () => {
     api.teardown()
   })
 
+  it("keeps the agent's pointer and labels out of the picture", async () => {
+    const marks = document.createElement('hermes-watch')
+    document.body.appendChild(marks)
+    const api = annotateInPage(document)
+    api.install()
+    api.showDraft({ height: 24, width: 80, x: 10, y: 10 }, 1)
+
+    await api.beginCapture()
+    expect(marks.style.display).toBe('none')
+    api.endCapture()
+    expect(marks.style.display).toBe('block')
+
+    marks.remove()
+    api.teardown()
+  })
+
+  it('draws where the element is on a page that zooms itself', () => {
+    Object.defineProperty(document.documentElement, 'currentCSSZoom', { configurable: true, value: 0.8 })
+    const api = annotateInPage(document)
+    api.install()
+    const host = document.querySelector('hermes-annotate') as HTMLElement
+
+    expect(host.style.getPropertyValue('zoom')).toBe('1.25')
+    Reflect.deleteProperty(document.documentElement, 'currentCSSZoom')
+    api.relocate()
+    expect(host.style.getPropertyValue('zoom')).toBe('1')
+    api.teardown()
+  })
+
+  it("opens a saved comment from its mark, and gives its element to no other comment", async () => {
+    const [first, last] = ['first', 'last'].map(id => {
+      const el = document.createElement('p')
+      el.id = id
+      document.body.appendChild(el)
+
+      return el
+    })
+
+    const pin = (number: number, selector: string) =>
+      ({ kind: 'element', number, rect: { height: 20, width: 80, x: 10, y: number * 40 }, selector }) as const
+
+    const api = annotateInPage(document)
+    api.install()
+    api.showPins([pin(1, '#first'), pin(3, '#last')])
+    const shadow = document.querySelector('hermes-annotate')!.shadowRoot!
+    const mark = shadow.querySelector('[data-annotate-pin="1"] button') as HTMLElement
+    const down = new MouseEvent('mousedown', { bubbles: true, button: 0, cancelable: true, composed: true })
+    mark.focus()
+    mark.dispatchEvent(down)
+    mark.click()
+
+    // The press is the mark's own: it starts no new comment under it.
+    expect(down.defaultPrevented).toBe(false)
+    expect(await api.wait()).toMatchObject({ number: 1, type: 'open-pin' })
+
+    api.showDraft({ height: 20, width: 80, x: 10, y: 40 }, 1)
+    api.showPins([pin(1, '#first'), pin(3, '#last')])
+    expect(shadow.activeElement?.textContent).toBe('1')
+    first.remove()
+    api.relocate()
+    expect((shadow.querySelector('[data-annotate-pin="3"]') as HTMLElement).style.display).toBe('block')
+    expect(api.getMarkerNumbers()).toEqual([1, 3])
+    last.remove()
+    api.teardown()
+  })
+
+  it('finds the element of two comments on it again after a reload', () => {
+    const word = document.createElement('p')
+    word.id = 'both'
+    document.body.appendChild(word)
+    const api = annotateInPage(document)
+    api.install()
+    api.showPins(
+      [1, 2].map(number => ({ kind: 'element', number, rect: { height: 1, width: 1, x: 1, y: 1 }, selector: '#both' }))
+    )
+
+    const marks = document.querySelector('hermes-annotate')!.shadowRoot!.querySelectorAll<HTMLElement>('[data-annotate-pin]')
+    expect([...marks].map(mark => mark.style.display)).toEqual(['block', 'block'])
+    word.remove()
+    api.teardown()
+  })
+
   it('refuses to dress a capture when the overlay is gone', async () => {
     const api = annotateInPage(document)
 

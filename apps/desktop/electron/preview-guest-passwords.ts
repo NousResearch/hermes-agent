@@ -44,13 +44,19 @@ const isPasswordBox = (node: Node): node is HTMLInputElement =>
 
 const isTextField = (field: Field) => /^(email|number|search|tel|text|textarea|url)$/.test(field.type)
 
-/** Whether `field` is `box`, that left the page, drawn anew as plain text. */
-function takesOver(field: Field, box: Field, before: Before): boolean {
-  if ((box.id && field.id === box.id) || (box.name && field.name === box.name)) {
+/** Whether `field` is `box`, that left the page, drawn anew as plain text. `tree` is what `box` was in. */
+function takesOver(field: Field, box: Field, before: Before, tree: Node | undefined): boolean {
+  const isOld = before.fields.has(field)
+
+  // A field that was already there, in another component, has its own names.
+  if (
+    ((box.id && field.id === box.id) || (box.name && field.name === box.name)) &&
+    !(isOld && field.getRootNode() !== tree)
+  ) {
     return true
   }
 
-  if (before.fields.has(field)) {
+  if (isOld) {
     return false
   }
 
@@ -70,6 +76,7 @@ export function installGuestPasswords(top: Window): void {
   // What password boxes held, for a text field that shows the same.
   const held = new Set<string>()
   const known = new WeakSet<Tree>()
+  const treeOf = new WeakMap<Field, Node>()
   let trees: WeakRef<Tree>[] = []
   // The boxes in the page, and those that left it a moment ago.
   let present: WeakRef<Field>[] = []
@@ -89,6 +96,10 @@ export function installGuestPasswords(top: Window): void {
   /** From here on, whatever is typed into it next. */
   const mark = (field: Field) => {
     boxes.add(field)
+
+    if (field.isConnected) {
+      treeOf.set(field, field.getRootNode())
+    }
 
     if (!present.some(ref => ref.deref() === field)) {
       present.push(new WeakRef(field))
@@ -183,7 +194,7 @@ export function installGuestPasswords(top: Window): void {
     for (const field of fieldsIn('input, textarea')) {
       if (left.has(field) || isPasswordBox(field)) {
         mark(field)
-      } else if (!boxes.has(field) && isTextField(field) && [...left].some(box => takesOver(field, box, before))) {
+      } else if (!boxes.has(field) && isTextField(field) && [...left].some(box => takesOver(field, box, before, treeOf.get(box)))) {
         mark(field)
       }
     }
@@ -265,6 +276,14 @@ export function installGuestPasswords(top: Window): void {
       queueMicrotask(() => (fresh = false))
       attendAll()
       look()
+      // Typed while it was shown, and copied elsewhere since.
+      present.forEach(ref => {
+        const box = ref.deref()
+
+        if (box) {
+          note(box)
+        }
+      })
     }
 
     if (isKnown(event.composedPath()[0] as Field)) {

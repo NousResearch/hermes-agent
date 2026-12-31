@@ -676,7 +676,11 @@ def disabled_function_names() -> frozenset[str]:
     from agent.skill_utils import parse_config_string_list
     from hermes_cli.config import load_config_readonly
     from session_rules.tool_call_entries import LEGACY_TOOL_ALIASES
-    section = load_config_readonly().get("tools")
+    try:
+        section = load_config_readonly().get("tools")
+    except Exception as exc:  # health: allow BLE001 -- a config fault must not break tool loading; approvals.tools refuses calls
+        logger.warning("tools.disabled_functions could not be read: %s", exc)
+        return frozenset()
     names = parse_config_string_list(section.get("disabled_functions")) if isinstance(section, dict) else []
     # An old name (``todo`` for ``todo_list``) disables the tool it now resolves to.
     return frozenset(LEGACY_TOOL_ALIASES.get(name.strip(), name.strip()) for name in names if name.strip())

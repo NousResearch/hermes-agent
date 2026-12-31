@@ -57,6 +57,8 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
   const r = t.settings.model.subagents.routing
   const { providers, refreshModels } = useOwnerCatalog(scope)
   const [draft, setDraft] = useState<ModelRouteDraft>(() => (route ? draftFromRoute(route) : emptyRouteDraft()))
+  // A route opened with Daybreak on keeps the control for the whole edit, so turning it off can be undone.
+  const [storedDaybreak] = useState(draft.daybreak)
   const [submitted, setSubmitted] = useState(false)
   const [touched, setTouched] = useState<Partial<Record<RouteField, boolean>>>({})
   const [busy, setBusy] = useState(false)
@@ -76,7 +78,7 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
     daybreakSupported && resolveProvider(provider)?.capabilities?.[model]?.daybreak === true
 
   // An alias route shows no model to look up, so a stored opt-in stands; Hermes checks it when a subagent starts.
-  const daybreakOffered = alias ? daybreakSupported && draft.daybreak : daybreakFor(draft.provider, draft.model)
+  const daybreakOffered = alias ? daybreakSupported && storedDaybreak : daybreakFor(draft.provider, draft.model)
 
   const daybreakHint = !daybreakSupported
     ? r.daybreakNeedsPlugin
@@ -289,6 +291,7 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
               onChange: on => setDraft(current => ({ ...current, daybreak: on }))
             }}
             onChooseModel={chooseModel}
+            storedDaybreak={storedDaybreak}
           />
 
           <RouteFallbacks
@@ -337,13 +340,15 @@ interface DaybreakFieldProps {
 function RouteExtrasRow({
   choice,
   daybreak,
-  onChooseModel
+  onChooseModel,
+  storedDaybreak
 }: {
   choice: RouteModelChoice
   daybreak: DaybreakFieldProps
   onChooseModel: (model: string) => void
+  storedDaybreak: boolean
 }) {
-  const showDaybreak = daybreak.listed || daybreak.on
+  const showDaybreak = daybreak.listed || daybreak.on || storedDaybreak
 
   if (!showDaybreak && !choice.contextId) {
     return null

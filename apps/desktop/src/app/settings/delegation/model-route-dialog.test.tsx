@@ -128,6 +128,25 @@ describe('model route dialog: Daybreak', () => {
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
     expect('daybreak' in onSave.mock.calls[0][0]).toBe(false)
   })
+
+  it.each([
+    ['a route that follows an alias', { model_alias: 'lab' }],
+    ['a route whose model is not listed', { provider: 'openai-codex', model: 'gpt-6.1-sol' }]
+  ])('keeps the control of a stored opt-in after it is turned off, on %s', async (_label, target) => {
+    const onSave = mount({ name: 'old', description: 'Sol', daybreak: true, ...target })
+
+    await waitFor(() => expect(daybreakField()).not.toBeNull())
+    fireEvent.click(daybreakField()!)
+    fireEvent.click(await screen.findByRole('option', { name: 'Off' }))
+    await waitFor(() => expect(daybreakField()?.textContent).toBe('Off'))
+
+    fireEvent.click(daybreakField()!)
+    fireEvent.click(await screen.findByRole('option', { name: 'On' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save route' }))
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
+    expect(onSave.mock.calls[0][0]).toMatchObject({ daybreak: true })
+  })
 })
 
 describe('model route dialog: model alias', () => {

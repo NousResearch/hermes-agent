@@ -2021,7 +2021,7 @@ Subcommands:
 | `rename <session-id> <title>` | Set or change a session title. |
 | `fork <id> [--after-turn N \| --through-row ID] [--title TEXT] [--label TEXT] [--summary TEXT]` | Fork a session through a completed turn into a new branch child (the parent stays open); `--label` / `--summary` set the child's branch metadata (an empty value is skipped, a text over the cap is refused with the child kept). |
 | `label <id> <text>` / `summary <id> <text>` | Set the branch label (at most 100 characters) or branch summary (at most 500) of a session; an empty text clears it, a text over the cap is refused with nothing written. |
-| `tree [id]` | Print a session's tree (root, children, grandchildren, archived members included and marked ` (archived)`) with each session's title, label, timestamp and message count, and its summary when set; the root is found from any session in the tree. Default: the most recent session. |
+| `tree [id]` | Print a session's tree (root, children, grandchildren, archived members included and marked ` (archived)`) with each session's title, label, timestamp and message count, and its summary when set; the root is found from any session in the tree. Default: the most recent session. The listing behind the tree is read in one snapshot and read once more if another writer changes it meanwhile. |
 | `optimize` | Reclaim disk space: merge FTS5 index segments + VACUUM. Non-destructive — no session data changes. |
 | `optimize-storage` | Migrate the full-text search index to the compact v23 external-content layout; on large databases this reclaims a large fraction of `state.db`. |
 | `repair` | Repair a malformed `state.db` schema (e.g. `table messages_fts already exists`) so hidden sessions reappear; a backup is made first. |

@@ -1097,6 +1097,29 @@ def _cmd_branch_metadata(args, name, write, *, persistence=None):
     return 0
 
 
+def _list_tree_sessions(persistence):
+    """Every session record the tree needs (children and archived members included), paged through
+    ``SessionWindow`` inside one read generation (``messages.read_snapshot()``): the listing's order key is mutable,
+    so a page read after another writer moved a session could repeat one row and skip another. When the snapshot's
+    check (called) reports the read inconsistent (a write landed inside the block), the enumeration runs ONCE more."""
+    from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
+    entries = []
+    for _attempt in range(2):
+        with persistence.messages.read_snapshot() as check:
+            entries, offset = [], 0
+            while True:                                   # paged: no single window sized to the whole store
+                page = persistence.sessions.list_sessions(
+                    SessionQuery(order=SessionOrder.LAST_ACTIVE, include_children=True, include_archived=True),
+                    SessionWindow(limit=_TREE_PAGE_SIZE, offset=offset))
+                entries.extend(page)
+                if len(page) < _TREE_PAGE_SIZE:
+                    break
+                offset += _TREE_PAGE_SIZE
+            if check():                                   # ReadCheck is callable: True when the read stayed consistent
+                break
+    return entries
+
+
 def _cmd_tree(args, *, persistence=None):
     """``hermes sessions tree [id]``: the whole tree of a session through the read verbs only: the root by walking
     ``parent_session_id`` up through the record read verb, children enumerated through ``list_sessions`` with
@@ -1121,22 +1144,15 @@ def _cmd_tree(args, *, persistence=None):
     while record is not None and record.parent_session_id is not None:      # up through the record read verb
         root = record.parent_session_id
         record = persistence.sessions.get(root)
+    entries = _list_tree_sessions(persistence)
     children: dict = {}
     archived = set()
-    limit, offset = _TREE_PAGE_SIZE, 0
-    while True:                                   # paged: no single window sized to the whole store
-        page = persistence.sessions.list_sessions(
-            SessionQuery(order=SessionOrder.LAST_ACTIVE, include_children=True, include_archived=True),
-            SessionWindow(limit=limit, offset=offset))
-        for entry in page:
-            if entry.session.archived:
-                archived.add(entry.session.session_id)
-            parent = entry.session.parent_session_id
-            if parent is not None:
-                children.setdefault(parent, []).append(entry.session.session_id)
-        if len(page) < limit:
-            break
-        offset += limit
+    for entry in entries:
+        if entry.session.archived:
+            archived.add(entry.session.session_id)
+        parent = entry.session.parent_session_id
+        if parent is not None:
+            children.setdefault(parent, []).append(entry.session.session_id)
 
     def show(session_id, depth, seen):
         if session_id in seen:

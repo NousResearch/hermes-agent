@@ -9,7 +9,7 @@ import pytest
 
 from persistence import SessionId
 from persistence.conversation.messages import NewMessage
-from persistence.conversation.sessions import NewSession
+from persistence.conversation.sessions import NewSession, SessionOrder, SessionQuery, SessionWindow
 from persistence_assembly import open_persistence, profile_scope
 
 ROOT, LONE = "root-session", "lone-session"
@@ -124,3 +124,76 @@ def test_a_target_less_tree_on_a_fresh_profile_prints_the_empty_store(tmp_path, 
     monkeypatch.chdir(tmp_path)
     assert _run() == 0                                              # no target: the empty store, exit 0
     capsys.readouterr()
+
+
+def _seed_seven(home):
+    """The root plus six children (seven sessions in the listing); the positions come from the listing itself."""
+    _seed(home)
+    db = open_persistence(profile_scope(home=home))
+    for n in range(6):
+        db.sessions.create(NewSession(session_id=SessionId(f"paged-{n}"), source="cli", model="m", system_prompt="p",
+                                      parent_session_id=SessionId(ROOT)))
+    db.close()
+    db = open_persistence(profile_scope(home=home))
+    rows = db.sessions.list_sessions(SessionQuery(order=SessionOrder.LAST_ACTIVE, include_children=True), SessionWindow(limit=50))
+    db.close()
+    return [str(e.session.session_id) for e in rows]
+
+
+def _keys_and_id_column(home):
+    import sqlite3
+    conn = sqlite3.connect(next(home.glob("*.db")), timeout=30)
+    id_column = next(r[1] for r in conn.execute("PRAGMA table_info(sessions)") if r[1] == "id")
+    keys = [r[0] for r in conn.execute("SELECT COALESCE(last_activity_at, started_at) FROM sessions")]
+    conn.close()
+    return id_column, min(keys), max(keys)
+
+
+def _rendered_ids(run):
+    return [line.split()[0] for line in run.splitlines() if line.strip() and not line.strip().startswith("summary:")]
+
+
+@pytest.mark.parametrize("path", ["cli", "writer"])
+@pytest.mark.parametrize("shape", ["read-session-to-tail", "unread-session-to-top"])
+def test_tree_renders_every_session_once_when_the_order_moves_between_pages(home, monkeypatch, capsys, path, shape):
+    """F05 (d0025): with a two-row page, a second connection moving a session's activity key between page 1 and
+    page 2, in the two skipping shapes (an already-read session to the tail; the first unread session to the top),
+    on both the CLI path and the writer-handle path: every one of the seven ids renders exactly once."""
+    import sqlite3
+    import hermes_cli.sessions_cmd as cmd
+    listed = _seed_seven(home)                                   # the lone session from _seed is the eighth row
+    assert len(listed) == 8 and ROOT in listed and LONE in listed
+    ids = [i for i in listed if i != LONE]                       # the root's tree: the root and its six children
+    assert len(ids) == 7
+    id_column, low, high = _keys_and_id_column(home)
+    victim = listed[1] if shape == "read-session-to-tail" else listed[2]
+    value = low - 1000 if shape == "read-session-to-tail" else high + 1000
+    assert victim != ROOT
+    monkeypatch.setattr(cmd, "_TREE_PAGE_SIZE", 2)
+    repo_type = type(open_persistence(profile_scope(home=home)).sessions)
+    original = repo_type.list_sessions
+    pages = []
+
+    def bumping(self, query, window):
+        rows = original(self, query, window)
+        pages.append([str(e.session.session_id) for e in rows])
+        if len(pages) == 1:                                       # after page 1 (offset 0) returned
+            other = sqlite3.connect(next(home.glob("*.db")), timeout=30)
+            other.execute(f"UPDATE sessions SET last_activity_at=? WHERE {id_column}=?", (value, victim))
+            other.commit()
+            other.close()
+        return rows
+    monkeypatch.setattr(repo_type, "list_sessions", bumping)
+    if path == "cli":
+        rc = _run(ROOT)
+    else:
+        from argparse import Namespace
+        db = open_persistence(profile_scope(home=home))
+        with __import__("contextlib").redirect_stdout(__import__("io").StringIO()) as buffer:
+            rc = cmd._cmd_tree(Namespace(sessions_action="tree", session_id=ROOT), persistence=db) or 0
+        db.close()
+        print(buffer.getvalue())
+    out = capsys.readouterr().out
+    rendered = _rendered_ids(out)
+    assert rc == 0, out
+    assert sorted(rendered) == sorted(ids), {"path": path, "shape": shape, "victim": victim, "pages": pages}

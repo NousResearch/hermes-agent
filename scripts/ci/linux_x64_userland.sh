@@ -48,7 +48,7 @@ case "$phase" in
     docker run --rm -i "${args[@]}" "$X64_BUILDER_IMAGE" bash -eo pipefail -s < "$1" ;;
   stage-gpu)
     docker run --rm --user "$(id -u):$(id -g)" --env HOME=/build-home --env PYTHONDONTWRITEBYTECODE=1 \
-      --env HERMES_HOME=/build-home/state --env HERMES_RUNTIME_DIR=/build-home/tools \
+      --env HERMES_HOME=/build-home/state --env HERMES_RUNTIME_DIR=/build-home/tools --env HERMES_DESKTOP_VARIANT \
       --volume "$GITHUB_ENV:/commands/GITHUB_ENV" --env GITHUB_ENV=/commands/GITHUB_ENV \
       --volume "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" --workdir "$GITHUB_WORKSPACE" \
       "$X64_GPU_IMAGE" python3 -B -m scripts.bundles.stage_x64_gpu ;;

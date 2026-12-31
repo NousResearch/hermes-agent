@@ -4,11 +4,13 @@ import { MemoryRouter, useNavigate } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { connectionsCopy } from '@/app/capabilities/connectors/redesign/connections-copy'
+import { NotificationBell } from '@/app/discovery/notification-tray'
 import { group, split } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import type { CronJob } from '@/hermes'
 import { en } from '@/i18n/en'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $cronJobs } from '@/store/cron'
 import {
   $globalNavCollapsed,
@@ -21,6 +23,7 @@ import {
 } from '@/store/global-nav'
 import { $inboxAvailable, $inboxUnreadCount } from '@/store/inbox'
 import { $sidebarOpen, setSidebarOpen } from '@/store/layout'
+import { $machineVersions, machineVersionFrom } from '@/store/machine-versions'
 import { $selectedStoredSessionId } from '@/store/session'
 import {
   $updateApply,
@@ -90,7 +93,7 @@ it.each([
 })
 
 it('lands Routines on its list, even when a routine is open on Routines already', () => {
-  selectRoutine({ id: 'job-brief', profile: 'default' })
+  selectRoutine({ connectionId: null, id: 'job-brief', profile: 'default' })
   const navigate = mount('/cron')
 
   fireEvent.click(screen.getByRole('button', { name: en.cron.title }))
@@ -747,6 +750,52 @@ describe('the rail signals a waiting update (HADESK-329)', () => {
 
     expect($updateOverlayOpen.get()).toBe(true)
     expect($updateOverlayTarget.get()).toBe('client')
+  })
+
+  it('distinguishes other saved machines once this window is current', ({ onTestFinished }) => {
+    const registry = $connectionsRegistry.get()
+    const versions = $machineVersions.get()
+    const url = window.location.href
+    onTestFinished(() => {
+      $connectionsRegistry.set(registry)
+      $machineVersions.set(versions)
+      window.history.replaceState(null, '', url)
+    })
+
+    const machine = { kind: 'remote', tokenPreview: null, tokenSet: true } as const
+    $connectionsRegistry.set({
+      connections: [
+        { ...machine, id: 'lab', label: 'Lab' },
+        { ...machine, id: 'work', label: 'Work' }
+      ],
+      primary: 'local',
+      secureTokenStorage: true,
+      version: 2
+    })
+    const behind = machineVersionFrom({ behind: 1, supported: true }, false)
+    $machineVersions.set({ lab: behind })
+    $updateStatus.set({ behind: 1, supported: true })
+    mount('/', <NotificationBell />)
+    fireEvent.click(screen.getByRole('button', { name: 'Notifications' }))
+    const tray = within(screen.getByRole('dialog', { name: 'Notifications' }))
+    expect(updateRow()?.textContent).toBe('Update available')
+    expect(tray.getByRole('button', { name: 'Update' })).toBeTruthy()
+
+    act(() => $updateStatus.set({ behind: 0, supported: true }))
+    expect(updateRow()?.textContent).toBe('Machine updates')
+    expect(updateRow()?.getAttribute('aria-label')).toBe('Lab: update available')
+    expect(tray.getByText('Machine updates')).toBeTruthy()
+    expect(tray.getByText('Lab: update available')).toBeTruthy()
+
+    act(() => $machineVersions.setKey('work', behind))
+    expect(updateRow()?.getAttribute('aria-label')).toBe('Updates for 2 machines')
+    expect(tray.getByText('Updates for 2 machines')).toBeTruthy()
+    fireEvent.click(tray.getByRole('button', { name: en.profiles.connectGateway }))
+    expect(window.location.hash).toBe('#/settings?tab=gateway')
+    expect($updateOverlayOpen.get()).toBe(false)
+
+    act(() => $machineVersions.set({}))
+    expect(updateRow()).toBeNull()
   })
 
   it('names a staged update "Restart to update" and an install in progress by its stage', () => {

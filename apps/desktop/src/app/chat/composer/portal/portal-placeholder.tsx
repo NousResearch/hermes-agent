@@ -1,9 +1,16 @@
+import { useStore } from '@nanostores/react'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 
+import { useDelayedLoading } from '@/components/assistant-ui/thread/use-delayed-loading'
 import { useI18n } from '@/i18n'
 import { en } from '@/i18n/en'
+import { $hermesStarting } from '@/store/boot'
 import { DEFAULT_AGENT_DISPLAY_NAME } from '@/store/profile'
+import { $remoteLaunchActive } from '@/store/remote-launch'
+import { $gatewayState } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
+
+import { useStartingText } from '../hooks/use-starting-text'
 
 /** True when motion is off for this window: the OS preference OR the renderer's own pause switch. */
 export function animationsDisabled(): boolean {
@@ -63,6 +70,8 @@ export interface CyclingPlaceholderState {
 
 const HOLD_MS = 9_600
 const EXIT_MS = 300
+// A gateway already running answers sooner than this, and its launch keeps the starter line.
+export const SLOW_START_MS = 1_000
 
 /** One starter line, from the bundled catalog (a renderer) or a language pack that can only carry
  *  text (`{0}`/`{agent}` templates, or a plain line). Anything else is skipped, never thrown on. */
@@ -225,7 +234,25 @@ export const PortalCyclingPlaceholder = memo(function PortalCyclingPlaceholder({
   stopped,
   visible
 }: PortalCyclingPlaceholderProps) {
+  const { t } = useI18n()
   const placeholder = useCyclingPlaceholder({ agent, scopeKey, stopped })
+  const startingText = useStartingText()
+  const remoteActive = useStore($remoteLaunchActive)
+  const gatewayState = useStore($gatewayState)
+  const remoteLaunchActive = remoteActive && gatewayState !== 'open'
+  const slowStart = useDelayedLoading(useStore($hermesStarting), SLOW_START_MS)
 
-  return visible ? <PortalPlaceholder {...placeholder} /> : null
+  if (!visible) {
+    return null
+  }
+
+  return slowStart || remoteLaunchActive ? (
+    <PortalPlaceholder
+      animated={false}
+      leaving={null}
+      phrase={remoteLaunchActive ? t.shell.gatewayMenu.connecting : startingText}
+    />
+  ) : (
+    <PortalPlaceholder {...placeholder} />
+  )
 })

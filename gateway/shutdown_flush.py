@@ -524,13 +524,16 @@ def recover_gateway_pending(runner) -> int:
         # The store's own key for the queued event's source, whatever the adapter keyed it by.
         return store._generate_session_key(SessionSource.from_dict(source))
 
-    recovered, held_back = recover_pending_spool(session_resolver=resolve, source_key=source_key)
-    store.mark_spooled_drop_sessions(held_back)
+    recovered, launch_held_back = recover_pending_spool(session_resolver=resolve, source_key=source_key)
+    store.mark_spooled_drop_sessions(launch_held_back)
     if not getattr(runner.config, "multiplex_profiles", False):
         return recovered
     launch_home = Path(get_hermes_home()).resolve()
     for name, home in _multiplex_profile_homes(runner.config):
-        if Path(home).resolve() == launch_home or not (Path(home) / "pending_messages").is_dir():
+        if Path(home).resolve() == launch_home:
+            store.mark_spooled_drop_sessions(launch_held_back, name)  # a named launch profile's own keys
+            continue
+        if not (Path(home) / "pending_messages").is_dir():
             continue
         token = set_hermes_home_override(str(home))
         try:
@@ -541,7 +544,7 @@ def recover_gateway_pending(runner) -> int:
         finally:
             reset_hermes_home_override(token)
         recovered += count
-        store.mark_spooled_drop_sessions(held_back)
+        store.mark_spooled_drop_sessions(held_back, name)
     return recovered
 
 

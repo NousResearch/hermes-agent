@@ -230,3 +230,23 @@ def expiry_window(pid_file: Path, idle_s: float) -> Iterator[bool]:
             with contextlib.suppress(OSError):
                 unlock_fd(gate_fd)
         _close(gate_fd)
+
+
+@contextlib.contextmanager
+def replace_window(pid_file: Path) -> Iterator[bool]:
+    """Yield True while no call in any process can start on the daemon behind ``pid_file``, whether or not one is
+    running: for a daemon that has to be replaced, not one that is idle. False when the gate can't be had in time."""
+    gate_fd = None
+    held = False
+    try:
+        try:
+            gate_fd = _open_lock(Path(f"{pid_file}.expiry"))
+            held = lock_fd(gate_fd, wait=True, timeout=_GATE_WAIT_S)
+        except OSError as exc:
+            logger.debug("harness lease gate unusable for %s: %s", pid_file, exc)
+        yield held
+    finally:
+        if held and gate_fd is not None:
+            with contextlib.suppress(OSError):
+                unlock_fd(gate_fd)
+        _close(gate_fd)

@@ -99,8 +99,8 @@ from hermes_cli.backup import (
     _is_link_path,
     _iter_backup_files,
     _prune_prefixed_zips,
-    _write_zip_file,
 )
+from hermes_cli.backup_members import _write_zip_file, remove_sandbox_file, sandbox_location
 from hermes_cli.backup_restore import (
     _apply_restored_file_metadata,
     _auth_restore_target,
@@ -154,7 +154,7 @@ _HOST_ROOT_DIRS = frozenset({"webapp"})
 # Written by the host's running services, so a replace leaves them.
 _RUNTIME_ENTRIES = frozenset({
     "logs", "state", "runtime", ".local", "spawn-ledger.json", "channel_directory.json",
-    "gateway-starts.log", "plugin-update-checks",
+    "gateway-starts.log", "plugin-update-checks", "cache",  # Stored tool results can belong to retained databases.
 })
 _RUNTIME_FILES = frozenset({("cron", "ticker_last_success"), ("cron", "ticker_heartbeat")})
 # A skill's or plugin's own *.lock is content; every other lock file is a kernel-lock inode that
@@ -707,10 +707,13 @@ class KeepHostImport:
         """Remove what the archive does not carry. The walk is the backup's own: it never enters a
         linked folder and yields regular files only, so nothing behind a link is touched."""
         homes = {self.root, self.root / "profiles", *(self.root / "profiles" / n for n in self.profiles)}
-        stale = [path for path, rel in _iter_backup_files(self.root, self.root / "backups" / "none.zip")
-                 if rel.as_posix() not in self.rels and self._replaceable(rel.parts)]
-        for path in stale:
-            path.unlink()
+        stale = {path: rel for path, rel in _iter_backup_files(self.root, self.root / "backups" / "none.zip")
+                 if rel.as_posix() not in self.rels and self._replaceable(rel.parts)}
+        for path, rel in stale.items():
+            if sandbox := sandbox_location(path, rel.parts):
+                remove_sandbox_file(sandbox)
+            else:
+                path.unlink()
         for folder in sorted({p.parent for p in stale}, key=lambda p: len(p.parts), reverse=True):
             while folder not in homes and folder.is_dir() and not any(folder.iterdir()):
                 folder.rmdir()

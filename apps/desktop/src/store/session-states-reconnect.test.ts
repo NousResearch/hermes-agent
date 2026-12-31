@@ -20,6 +20,7 @@ import {
   $workingSessionIds,
   clearAllSessionStates,
   liveSessionScopes,
+  parkedReconnects,
   publishSessionState,
   reconcileBusyStatesOnReconnect,
   recordSessionEventScope,
@@ -255,11 +256,20 @@ describe('reconcileBusyStatesOnReconnect', () => {
     expect($unreadFinishedSessionIds.get()).toContain('s1')
   })
 
-  // The only confirm producer for a parked completion is the ACTIVE profile's
-  // session.active_list poll, which never lists a background socket's
-  // runtimes. Parking a scoped downgrade would therefore lose the dot for a
-  // turn that ended while that socket was down; it lights at once instead.
-  it('a scoped reconcile lights the unread dot immediately — no poll can confirm it', () => {
+  it('parks a turn without its transcript, which the cache limit could not reach here', () => {
+    const messages = [{ id: 'm1', role: 'user' as const, parts: [{ type: 'text' as const, text: 'long history' }] }]
+    publishSessionState('rt1', state({ busy: true, messages }))
+
+    reconcileBusyStatesOnReconnect()
+
+    expect([...parkedReconnects.keys()]).toEqual(['s1'])
+    expect(JSON.stringify([...parkedReconnects.values()])).not.toContain('long history')
+  })
+
+  // Only a PRIMARY downgrade parks its completion for a session.active_list
+  // answer. The window's poll never lists a background socket's runtimes, so a
+  // scoped downgrade lights at once.
+  it('a scoped reconcile lights the unread dot immediately — it parks nothing', () => {
     publishSessionState('rtA', state({ busy: true, sawAssistantPayload: true, storedSessionId: 'sA' }))
     recordSessionEventScope({ connectionId: 'connA', profile: 'default', session_id: 'rtA' })
 

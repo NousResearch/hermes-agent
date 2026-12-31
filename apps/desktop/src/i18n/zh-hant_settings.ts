@@ -21,6 +21,7 @@ export const zhHantSettings = {
     connections: {
       updateAllConfirmTitle: '要在所有地方更新 Hermes 嗎？',
       updateAllConfirmDesc: 'Hermes 會在以下每一項上更新並重新啟動。正在執行的回合會停止，直到它恢復。',
+      updateSkippedRunningWork: '尚未更新：這裡仍有任務在執行',
       updateSkippedTargetChanged: '未更新：它現在指向的位址與你確認的不同',
       updateUpToDate: '已是最新',
       updateAvailableShort: '有可用更新',
@@ -748,7 +749,9 @@ export const zhHantSettings = {
       },
       memory: {
         memoryEnabled: '儲存有助於未來工作階段的持久記憶。',
-        userProfileEnabled: '維護一份精簡的使用者偏好設定檔。'
+        userProfileEnabled: '維護一份精簡的使用者偏好設定檔。',
+        memoryCharLimit: 'Hermes 對其工作和你的環境所做的筆記。以字元計算。',
+        userCharLimit: 'Hermes 對你的了解。以字元計算。'
       },
       context: {
         engine: '長對話接近上下文上限時的管理策略。'
@@ -1031,6 +1034,8 @@ export const zhHantSettings = {
       webappHostTitle: 'Hermes 主機',
       webappHostDesc:
         'Webapp 一律在提供它的 Hermes 主機上執行。下方已儲存的連線是這台機器的清單，與 Hermes Desktop 應用程式共用；其他閘道透過此主機連線。',
+      useTokenInstead: '改用工作階段 Token',
+      signInInstead: '改為登入',
       webappOauthPaste: {
         title: '完成登入',
         description: '如果登入分頁停在無法開啟的位址（此瀏覽器不在閘道所在的機器上），請將該位址貼到這裡。',
@@ -1180,6 +1185,9 @@ export const zhHantSettings = {
         modeLanDetail: url => `你的 Wi-Fi 中的裝置可開啟 ${url}。僅在你信任的網路中使用。`,
         lanUnencrypted: '連線未加密：同一網路中的其他人可能讀取你傳送和接收的內容。',
         noLan: '這台電腦沒有其他裝置可以連到的網路位址。',
+        lanMovedTitle: '位址已變更',
+        lanMoved: origin =>
+          `登入仍註冊在 ${origin}，而這台電腦已不再使用該位址，因此其他裝置無法登入。請先選擇「停止」，再選擇「啟動」，以註冊新位址。`,
         modePublic: '我自己的網址',
         modePublicDetail: port =>
           `你已有的 HTTPS 網址（例如 Tailscale Serve 或通道），並轉送到 http://127.0.0.1:${port}。`,
@@ -1255,6 +1263,9 @@ export const zhHantSettings = {
       authenticatedTitle: '已驗證',
       authenticatedMessage: (server, count) => `${server}：${count} 個工具`,
       authenticate: '驗證',
+      signInKept: server => `仍在使用先前登入 ${server} 的帳戶。`,
+      keepSignIn: '保留',
+      signedOut: server => `已登出 ${server}。`,
       noOutput: '尚無輸出。',
       deepLinkTitle: '新增 MCP 伺服器？',
       deepLinkDescription: '一個連結要求將此 MCP 伺服器加入 Hermes。請檢查下方的完整設定——它來自該連結，而非 Hermes。',
@@ -1705,6 +1716,7 @@ export const zhHantSettings = {
     },
     providers: {
       connectAccount: '連結帳號',
+      signInCheckFailed: '無法檢查此登入狀態',
       haveApiKey: '改用 API 金鑰？',
       intro: '使用訂閱登入，無需複製 API 金鑰。Hermes 會在應用程式中為您完成瀏覽器登入。',
       connected: '已連線',
@@ -1873,20 +1885,39 @@ export const zhHantSettings = {
           '尚無法使用：執行 Hermes 的機器上的預設瀏覽器從未開啟過，因此沒有可複製的設定檔。請先開啟一次以建立設定檔，再回來。',
         label: '使用我的真實瀏覽器設定檔',
         description:
-          '將預設瀏覽器的登入資訊與 Cookie 複製到受管理的快照中，代理使用該快照進行瀏覽，應用程式內瀏覽器也會用它們登入。絕不會直接開啟你的真實設定檔。將套用於新工作階段。',
+          '將你瀏覽器的登入資訊與 Cookie 複製到受管理的快照中，代理使用該快照進行瀏覽，應用程式內瀏覽器也會用它們登入。絕不會直接開啟你的真實設定檔。將套用於新工作階段。',
         enabledTitle: '真實設定檔瀏覽：已開啟',
-        enabledMessage: '新工作階段將使用預設瀏覽器設定檔的快照進行瀏覽。',
+        enabledMessage: '新工作階段將使用你的瀏覽器設定檔的快照進行瀏覽。',
         disabledTitle: '真實設定檔瀏覽：已關閉',
         disabledMessage: '設定檔快照將被刪除，應用程式內瀏覽器也會登出這些登入；新工作階段使用乾淨的瀏覽器。',
         failedSave: '無法儲存真實設定檔設定',
         reimportSignins: '重新匯入登入資訊',
+        importingSignins: '正在匯入登入資訊…',
         signinsImportedTitle: '應用程式內瀏覽器登入',
         signinsImported: count => `已使用瀏覽器設定檔中的 ${count} 個 Cookie 登入應用程式內瀏覽器。`,
         signinsRemote: '此後端在另一台機器上執行，因此不會將其瀏覽器設定檔匯入應用程式內瀏覽器。',
         signinsFailed: '無法將登入資訊匯入應用程式內瀏覽器',
+        picker: {
+          browserLabel: '瀏覽器',
+          browserDescription: '代理要使用哪個已安裝瀏覽器的登入資訊。',
+          profileLabel: '瀏覽器設定檔',
+          profileDescription: '該瀏覽器中的設定檔。其 Cookie 決定代理以哪些帳號登入。',
+          systemDefault: '系統預設',
+          systemDefaultNamed: (browser: string) => `系統預設（${browser}）`,
+          lastUsed: '上次使用',
+          lastUsedNamed: (profile: string) => `上次使用（${profile}）`,
+          notInstalled: '未安裝',
+          noProfile: '從未開啟',
+          noAccess: '無存取權限',
+          noAccessHelp: (browser: string) =>
+            `Hermes 無法讀取 ${browser} 的檔案。請修正其權限，或選擇其他瀏覽器。`,
+          failedLoad: '無法列出這台電腦上的瀏覽器',
+          browsingAs: (target: string) => `以 ${target} 身分瀏覽`
+        },
         prompt: {
+          bulletTarget: (target: string) => `使用 ${target}。可隨時在設定中變更。`,
           title: '讓網站保持登入狀態',
-          body: '讓 Hermes 使用預設瀏覽器設定檔的快照進行瀏覽，無論是代理還是應用程式內瀏覽器，網站開啟時即已登入。',
+          body: '讓 Hermes 使用你的瀏覽器設定檔的快照進行瀏覽，無論是代理還是應用程式內瀏覽器，網站開啟時即已登入。',
           bulletSnapshot: 'Cookie 與登入資訊會複製到受管理的快照中。',
           bulletLiveProfile: '絕不會直接開啟你的真實瀏覽器設定檔。',
           bulletLocal: '所有資料都不會離開這台電腦。',

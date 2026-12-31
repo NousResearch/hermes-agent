@@ -357,7 +357,7 @@ hermes profile import <archive> [options]
 
 Imports an agent from a tar.gz archive, as a new agent. Refuses to overwrite an existing agent, and cannot import as `default` (the built-in root agent) — pass `--name` in either case. A shell wrapper is created when the name doesn't collide with an existing command.
 
-Also available in chat as [`/backup import`](./slash-commands.md), and in the desktop app via **⌘K → Import agent…** or the import button beside the agent rail's **+**. A desktop import also applies any bundled `desktop.json` overlay (theme, layout) and switches you into the new agent.
+Also available in chat as [`/backup import`](./slash-commands.md), and in the desktop app via **⌘K → Import agent…** or the import button beside the agent rail's **+**. A desktop import also applies any bundled `desktop.json` overlay (theme, layout) and switches you into the new agent. It leaves out sign-ins (`auth.json`, MCP sign-ins) that an archive made by an older release may hold, because a copied sign-in stops working in one of the two agents; an archive's `.env` is kept.
 
 | Argument / Option | Description |
 |-------------------|-------------|

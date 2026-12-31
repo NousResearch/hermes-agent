@@ -17,7 +17,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it('keeps an explanation before a sign-in call visible when work folds, live and on reload', async () => {
+it('folds the text before each call and keeps the final message, live and on reload', async () => {
   stubThreadEnvironment()
   stubThreadViewportSize()
   const stream = renderMessageStream(SID)
@@ -62,22 +62,26 @@ it('keeps an explanation before a sign-in call visible when work folds, live and
         <Thread />
       </ThreadRuntime>
     )
-    const toggle = await waitFor(() => view.getByRole('button', { name: /worked/i, expanded: false }))
-    expect(view.container.textContent).toContain(notice)
-    expect(view.container.textContent).toContain(detail)
-    expect(view.getAllByText('Checking.')).toHaveLength(1)
-    const explanation = view.getByText('Your queued message was saved.')
-    expect(
-      explanation
-        .closest('[data-slot="aui_assistant-message-root"]')
-        ?.querySelector('[data-slot="aui_work-folded-message"]')
-    ).toBeNull()
-    fireEvent.click(toggle)
-    expect(view.container.textContent).toContain('Checking.')
-    expect(view.getAllByText('Your queued message was saved.')).toHaveLength(1)
-    fireEvent.click(toggle)
-    expect(view.getAllByText('Checking.')).toHaveLength(1)
-    expect(view.container.textContent).toContain('Your queued message was saved.')
+    // One line holds every call and the text before it; the final message follows.
+    const toggle = await waitFor(() => {
+      const found = view.container.querySelectorAll<HTMLElement>('[data-slot="aui_turn-work-summary"] [aria-expanded]')
+      expect(found).toHaveLength(1)
+
+      return found[0]!
+    })
+
+    // Closed, opened, and closed again by the last click.
+    for (const open of [false, true]) {
+      expect(toggle.getAttribute('aria-expanded')).toBe(String(open))
+
+      for (const note of ['Checking.', detail, 'Your queued message was saved.']) {
+        expect(view.queryAllByText(note), note.slice(0, 20)).toHaveLength(open ? 1 : 0)
+      }
+
+      expect(view.getAllByText(notice)).toHaveLength(1)
+      fireEvent.click(toggle)
+    }
+
     view.unmount()
   }
 })

@@ -2,12 +2,13 @@ import { randomUuid } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 
-import { useI18n } from '@/i18n'
+import { type Translations, useI18n } from '@/i18n'
 import { isSlashCommandText } from '@/lib/chat-runtime'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { rejectsSlashAttachments } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
 import { useSessionSlice } from '@/lib/use-session-slice'
+import type { BusyInputMode } from '@/store/busy-input-mode'
 import { type ComposerAttachment, freezeComposerTransportPayload, isFreshDraftScope } from '@/store/composer'
 import { resetBrowseState } from '@/store/composer-input-history'
 import {
@@ -33,18 +34,36 @@ import {
   withQueueDrainClaim
 } from '@/store/composer-queue'
 import { activeGateway } from '@/store/gateway'
-import { notify } from '@/store/notifications'
+import { notify, notifyError } from '@/store/notifications'
 import { isReplyPaused, useReplyPaused } from '@/store/paused-replies'
 import { clearReplyTarget, type ReplyTarget, replyTargetFor } from '@/store/reply-target'
 import { $sessionsLoading } from '@/store/session'
 
 import { cloneAttachments, type QueueEditState } from '../composer-utils'
-import { replaceQueuedPrompt } from '../discard-lost-prompt'
+import { replaceQueuedPrompt, sendQueuedPromptNext } from '../discard-lost-prompt'
 import { composerPlainText } from '../rich-editor'
 import { useComposerScope } from '../scope'
+import { steerServerQueued } from '../steer-server-queued'
 import type { ChatBarProps } from '../types'
 
+import { refuseLibraryChipsInQueue } from './library-chip-queue'
 import { returnSlashFiles } from './return-slash-files'
+
+// A control that cannot consume files would block the queue. Library revisions must be checked at
+// send time, not when an editable queue row is saved.
+function refuseQueueAttachments(text: string, chips: ComposerAttachment[], desktop: Translations['desktop']) {
+  if (chips.length && rejectsSlashAttachments(text)) {
+    notify({
+      kind: 'warning',
+      title: desktop.slashCommandIgnoredTitle,
+      message: desktop.slashCommandIgnoredBody
+    })
+
+    return true
+  }
+
+  return refuseLibraryChipsInQueue(chips)
+}
 
 /** Freeze terminal chips for queue persistence. Persists the chip/display
  *  form; fenced selection CONTENTS stay in the runtime map. Returns null when
@@ -94,6 +113,8 @@ interface UseComposerQueueArgs {
   /** The profile's backend is starting, stopping or restarting (store/backend-transition.ts): the queue holds until it is done. */
   backendSwitching?: boolean
   busy: boolean
+  /** The backend's `display.busy_input_mode`; null while unread. */
+  busyInputMode?: BusyInputMode | null
   clearDraft: () => void
   composingRef?: RefObject<boolean>
   editorRevisionRef?: RefObject<number>
@@ -150,6 +171,7 @@ export function useComposerQueue({
   attachments,
   backendSwitching = false,
   busy,
+  busyInputMode = null,
   clearDraft,
   composingRef,
   editorRevisionRef,
@@ -288,6 +310,11 @@ export function useComposerQueue({
       return index >= 0 // at the oldest: swallow; missing entry: let it fall through
     }
 
+    // A Library chip cannot be saved into a queued row: the edit stays open, chip and all.
+    if (refuseLibraryChipsInQueue(attachments)) {
+      return true
+    }
+
     const frozen = draftRef.current.trim()
       ? freezeQueuedDraftText(draftRef.current, t.composer)
       : { text: draftRef.current }
@@ -332,14 +359,7 @@ export function useComposerQueue({
         return false
       }
 
-      // Reject controls that cannot consume files before they can block the queue.
-      if (next.length && rejectsSlashAttachments(text)) {
-        notify({
-          kind: 'warning',
-          title: t.desktop.slashCommandIgnoredTitle,
-          message: t.desktop.slashCommandIgnoredBody
-        })
-
+      if (refuseQueueAttachments(text, next, t.desktop)) {
         return false
       }
 
@@ -465,14 +485,7 @@ export function useComposerQueue({
       return false
     }
 
-    // A control without a prompt cannot drain with files.
-    if (isSlashCommandText(text) && attachments.length && rejectsSlashAttachments(text)) {
-      notify({
-        kind: 'warning',
-        title: t.desktop.slashCommandIgnoredTitle,
-        message: t.desktop.slashCommandIgnoredBody
-      })
-
+    if (refuseQueueAttachments(text, attachments, t.desktop)) {
       return false
     }
 
@@ -719,6 +732,26 @@ export function useComposerQueue({
         return false
       }
 
+      // A row the gateway holds: its owner reorders its own FIFO and stops the running turn.
+      if (getQueuedPrompts(activeQueueSessionKey).find(e => e.id === id)?.serverControls?.includes('send_next')) {
+        const gateway = activeGateway()
+
+        if (!gateway) {
+          return false
+        }
+
+        triggerHaptic('submit')
+
+        return sendQueuedPromptNext(sessionId, activeQueueSessionKey, id, gateway.request.bind(gateway)).then(
+          () => true,
+          (error: unknown) => {
+            notifyError(error, t.composer.queueStuckTitle)
+
+            return false
+          }
+        )
+      }
+
       if (busy) {
         // Promote to the head, then interrupt. The gateway always emits a
         // settle (message.complete + session.info running:false) when the
@@ -743,7 +776,7 @@ export function useComposerQueue({
 
       return runDrain(entries => entries.find(e => e.id === id))
     },
-    [activeQueueSessionKey, backendSwitching, busy, onCancel, queueEdit, runDrain, sessionLoading]
+    [activeQueueSessionKey, backendSwitching, busy, onCancel, queueEdit, runDrain, sessionId, sessionLoading, t]
   )
 
   // Deliver a queued entry as a mid-turn redirect — the queue-panel sibling of
@@ -786,7 +819,9 @@ export function useComposerQueue({
 
       triggerHaptic('submit')
 
-      const accepted = await Promise.resolve(onSteer(resolved.transportText))
+      // Only `interrupt` may cut the reply being written; under the other modes it joins the turn.
+      const mode = busyInputMode === 'steer' || busyInputMode === 'queue' ? 'steer' : 'interrupt'
+      const accepted = await Promise.resolve(onSteer(resolved.transportText, mode))
 
       // Rejected (turn already settling, gateway said no): leave the entry
       // queued exactly where it was — the settle drain picks it up, so the
@@ -803,7 +838,7 @@ export function useComposerQueue({
 
       return true
     },
-    [activeQueueSessionKey, backendSwitching, busy, onSteer, queueEditRef, sessionLoading, t.composer]
+    [activeQueueSessionKey, backendSwitching, busy, busyInputMode, onSteer, queueEditRef, sessionLoading, t.composer]
   )
 
   // A message held for a paused reply's continuation (store/paused-replies.ts) stays queued until that has
@@ -824,7 +859,8 @@ export function useComposerQueue({
   // first Enter's steer didn't land, so retry that: the words join the live
   // turn as a bubble, with no interrupt and no settle wait. A payload a steer
   // can't carry (attachments, hidden notes, expanded skills) or a refused
-  // steer falls back to send-now's interrupt.
+  // steer falls back to send-now's interrupt. A row the gateway holds goes through
+  // the gateway's own steer, like its Steer button: refused, it stays queued.
   const busyRef = useRef(busy)
   busyRef.current = busy
   const steeringIdsRef = useRef(new Set<string>())
@@ -835,14 +871,30 @@ export function useComposerQueue({
         return false
       }
 
-      const entry = activeQueueSessionKey ? getQueuedPrompts(activeQueueSessionKey).find(e => e.id === id) : undefined
-      if (!busy || !entry || entry.displayKind || entry.displayText || !isSteerableEntry(entry)) {
-        return sendQueuedUnlessPaused(id)
-      }
-
       // A repeat Enter mid-steer must not interrupt the turn about to take it.
       if (steeringIdsRef.current.has(id)) {
         return true
+      }
+
+      const entry = activeQueueSessionKey ? getQueuedPrompts(activeQueueSessionKey).find(e => e.id === id) : undefined
+
+      if (busy && activeQueueSessionKey && entry?.serverControls?.includes('steer')) {
+        const gateway = activeGateway()
+
+        if (!gateway || backendSwitching || id === queueEdit?.entryId || isReplyPaused(activeQueueSessionKey, sessionId)) {
+          return false
+        }
+
+        triggerHaptic('submit')
+        steeringIdsRef.current.add(id)
+
+        return steerServerQueued(sessionId, activeQueueSessionKey, id, gateway.request.bind(gateway), t).finally(() =>
+          steeringIdsRef.current.delete(id)
+        )
+      }
+
+      if (!busy || !entry || entry.displayKind || entry.displayText || !isSteerableEntry(entry)) {
+        return sendQueuedUnlessPaused(id)
       }
 
       steeringIdsRef.current.add(id)
@@ -856,7 +908,7 @@ export function useComposerQueue({
           sendQueuedUnlessPaused(id))
       )
     },
-    [activeQueueSessionKey, busy, sendQueuedUnlessPaused, sessionLoading, steerQueuedUnlessPaused]
+    [activeQueueSessionKey, backendSwitching, busy, queueEdit, sendQueuedUnlessPaused, sessionId, sessionLoading, steerQueuedUnlessPaused, t]
   )
 
   // Edge-independent auto-drain: send the head (and everything queued behind it,

@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import IO, Literal, Protocol
 
 from agent.provider_base import ProviderBase
+from hermes_sdk.commands import CliUI  # at runtime: the plugin host rebuilds the argument from this annotation
 
 
 class ProcessHandle(Protocol):
@@ -94,7 +95,17 @@ class ShellPolicy:
 
 
 class HostSandbox(ShellPolicy, abc.ABC):
-    """Wrap host processes without taking ownership of the shell or its secret channel."""
+    """Wrap host processes without taking ownership of the shell or its secret channel.
+
+    When a vanished working directory leaves only one :meth:`accept_cwd` refuses, Hermes starts the shell in
+    the initial directory instead, or in ``scratch`` when that is gone too.
+    """
+
+    supports_background: bool = True
+    """`False` when a process cannot outlive the command that started it. Background launches are then refused."""
+
+    background_refusal: str = "This sandbox ends with each command, so it cannot run background processes."
+    """What the agent reads when `supports_background` is `False`."""
 
     @abc.abstractmethod
     def prefix(self, launch: HostLaunch) -> tuple[str, ...]:
@@ -135,6 +146,30 @@ class ScriptBackend(ShellPolicy, abc.ABC):
         return open_transport(self, cwd, timeout, scratch, persistent)
 
 
+class ShellBackend(ShellPolicy, abc.ABC):
+    """Run Bash in a sandbox reached through a local command, such as a container's ``exec``.
+
+    Hermes starts ``[*exec_prefix(), "bash", "-c", script]`` itself, with its terminal environment (credentials
+    removed). The client must pass those words through unchanged and the sandbox needs ``bash``.
+    """
+
+    passwordless_sudo_probe: bool = False
+    """Whether Hermes may run ``sudo -n true`` in the sandbox to learn if sudo needs a password."""
+
+    @abc.abstractmethod
+    def exec_prefix(self, *, user: str | None = None, interactive: bool = True) -> tuple[str, ...] | None:
+        """Local argv that runs its remainder in the sandbox, or `None` while the sandbox is not running.
+        `interactive` keeps stdin open. Ignore `user` if the backend cannot switch accounts."""
+        ...
+
+    def open(self, *, cwd: str, timeout: int, scratch: str, persistent: bool = True) -> TerminalEnvironment:
+        """`scratch` is a writable directory inside the sandbox. Works in both plugin isolation modes: Hermes
+        runs the shell and asks this backend for the argv."""
+        from terminal_backends.plugin import open_shell
+
+        return open_shell(self, cwd, timeout, scratch, persistent)
+
+
 class TerminalEnvironmentProvider(ProviderBase):
     """Abstract base class for a pluggable terminal execution backend.
 
@@ -171,10 +206,9 @@ class TerminalEnvironmentProvider(ProviderBase):
       (terminal, code execution, background processes, file tools) runs in its environment, and a
       hosted scope refuses any backend without it (built-ins included). See below.
 
-    ``default_cwd`` home resolution and ``exec_prefix`` need the environment object itself, so they
-    work for in-process plugins only. Under ``plugins.isolation: host`` only an environment from
-    :meth:`HostSandbox.open` reaches Hermes, which runs its shell here; any other is cleaned up in the
-    host and refused, and Bot Desktop placement refuses a ``supports_streams`` backend.
+    Under ``plugins.isolation: host`` only an environment from :meth:`HostSandbox.open` or
+    :meth:`ShellBackend.open` reaches Hermes, which runs its shell here; any other is cleaned up in the
+    host and refused. Bot Desktop placement still refuses a ``supports_streams`` backend there.
 
     **Hosted scopes** (``terminal_backends/hosted_scope.py``). With a hosted
     :class:`hermes_scope.Scope` bound, the sandbox is the agent's: its identity is
@@ -254,7 +288,19 @@ class TerminalEnvironmentProvider(ProviderBase):
         return []
 
     def post_setup(self) -> None:
-        """Optional interactive hook run by ``hermes setup`` after selection (prompt for tokens, install SDKs)."""
+        """Optional interactive hook run by ``hermes setup`` after selection (prompt for tokens, install SDKs).
+
+        An override that declares a ``ui`` parameter receives this terminal's pickers, a ``hermes_sdk.CliUI``."""
+
+    def post_setup_with_ui(self, ui: CliUI) -> None:
+        """What ``hermes setup`` calls. Runs :meth:`post_setup`, with *ui* when the override declares it."""
+        from hermes_sdk.tools import declaration
+
+        hook: Callable[..., None] = self.post_setup
+        if "ui" in declaration(hook).parameters:
+            hook(ui=ui)
+        else:
+            hook()
 
     def doctor_checks(self) -> list[tuple[bool, str, str]]:
         """``hermes doctor`` rows ``(ok, label, detail)``; default reflects :meth:`is_available`."""

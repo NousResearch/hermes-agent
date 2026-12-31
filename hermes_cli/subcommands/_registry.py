@@ -582,3 +582,6 @@ SUBCOMMAND_ENTRIES: tuple[SubcommandEntry, ...] = (
 SUBCOMMAND_BY_NAME: dict[str, SubcommandEntry] = {
     name: entry for entry in SUBCOMMAND_ENTRIES for name in entry.names
 }
+
+# Every top-level name Hermes' own parser takes; ``main`` registers the last two itself.
+BUILTIN_SUBCOMMANDS = frozenset(SUBCOMMAND_BY_NAME) | {"chat", "help"}

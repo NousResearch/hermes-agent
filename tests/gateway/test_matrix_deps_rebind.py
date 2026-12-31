@@ -47,7 +47,8 @@ def fresh_dependency_boundary(monkeypatch):
         yield fake_types
 
 
-def test_fresh_install_rebinds_type_globals_without_nameerror(fresh_dependency_boundary):
+def test_fresh_install_rebinds_type_globals_without_nameerror(fresh_dependency_boundary, monkeypatch):
+    monkeypatch.setattr(pm_extras, "missing", lambda extra: ("mautrix",))  # CI has [matrix] installed
     assert matrix_adapter.ensure_matrix_deps() is True
     # The rebind actually landed on the adapter module globals.
     assert matrix_adapter.EventType is fresh_dependency_boundary.EventType
@@ -56,8 +57,9 @@ def test_fresh_install_rebinds_type_globals_without_nameerror(fresh_dependency_b
 
 
 def test_failed_install_returns_false_with_hint_and_never_raises(
-    fresh_dependency_boundary, caplog
+    fresh_dependency_boundary, caplog, monkeypatch
 ):
+    monkeypatch.setattr(pm_extras, "missing", lambda extra: ("mautrix",))
     # Same fresh state but the post-install import genuinely fails (no mautrix):
     # must return False with the install hint — and, per the bug class, must not
     # leak anything other than ImportError out of ensure_and_bind.
@@ -67,13 +69,36 @@ def test_failed_install_returns_false_with_hint_and_never_raises(
     assert any("required packages not installed" in r.message for r in caplog.records)
 
 
-def test_interactive_setup_explicitly_syncs_matrix(tmp_path, monkeypatch):
+def test_required_e2ee_without_python_olm_still_reaches_the_adapter(monkeypatch):
+    """A cold install with MATRIX_E2EE_MODE=required must not be refused by the installer.
+
+    ``platform_registry.ensure_deps`` skips ``create_adapter()`` when ``ensure_deps_fn`` returns
+    False, and the adapter is the only thing that installs ``[matrix-e2ee]`` (at connect) or, where
+    python-olm can never install, parks Matrix with the remedy. Judging the E2EE mode here instead
+    would stop every required-mode install before the adapter exists (#139398).
+    """
+    monkeypatch.setenv("MATRIX_E2EE_MODE", "required")
+    monkeypatch.setattr(pm_extras, "missing", lambda extra: ())  # [matrix] itself is installed
+    monkeypatch.setattr(matrix_adapter, "_check_e2ee_deps", lambda: False)  # python-olm is not
+    assert matrix_adapter.ensure_matrix_deps() is True
+    # Setup/status still report the missing closure, so the wizard offers to install it.
+    monkeypatch.setenv("MATRIX_HOMESERVER", "https://matrix.example.test")
+    monkeypatch.setenv("MATRIX_ACCESS_TOKEN", "test-token")
+    assert matrix_adapter.check_matrix_requirements() is False
+
+
+@pytest.mark.parametrize(("backend", "extras"), [
+    (None, ["matrix"]), ("auto", ["matrix", "matrix-e2ee"]), ("libolm", ["matrix", "matrix-libolm"])])
+def test_interactive_setup_explicitly_syncs_matrix(tmp_path, monkeypatch, backend, extras):
+    """Setup installs the encryption library the gateway will use (``backend`` None: E2EE declined)."""
     import pm
     from hermes_cli import cli_output, config
 
     answers = iter(["https://matrix.example.test", "test-token", "@bot:example.test", "@owner:example.test", "!home:example.test"])
     monkeypatch.setattr(cli_output, "prompt", lambda *args, **kwargs: next(answers))
-    monkeypatch.setattr(cli_output, "prompt_yes_no", lambda *args, **kwargs: False)
+    monkeypatch.setattr(cli_output, "prompt_yes_no", lambda *args, **kwargs: backend is not None)
+    monkeypatch.setenv("MATRIX_E2EE_BACKEND", backend or "")
+    monkeypatch.setattr(pm_extras, "_PLATFORM_GATES", {})
     patch_setup_env_reader(monkeypatch, {})
     monkeypatch.setattr(config, "save_env_value", lambda *args: None)
     calls = []
@@ -81,36 +106,22 @@ def test_interactive_setup_explicitly_syncs_matrix(tmp_path, monkeypatch):
     monkeypatch.setattr(pm, "ensure_import", lambda *args: pytest.fail("setup used implicit installation"))
     monkeypatch.setattr(pm_extras, "missing", lambda extra: ("asyncpg",))
     matrix_adapter.interactive_setup()
-    assert calls == [(["matrix"], {"explicit": True})]
+    assert calls == [(extras, {"explicit": True})]
 
 
 def test_extra_names_track_the_platform_configs_e2ee_mode(monkeypatch):
     """The updater must ask for [matrix-e2ee] only when the config the adapter connects with turns E2EE on."""
     from gateway.config import PlatformConfig
 
+    monkeypatch.setattr(pm_extras, "_PLATFORM_GATES", {})
     monkeypatch.setenv("MATRIX_E2EE_MODE", "required")  # the platform config's explicit mode wins
     assert matrix_adapter._extra_names(PlatformConfig(extra={"e2ee_mode": "off"})) == ["matrix"]
     for mode in ("optional", "required"):
         monkeypatch.setenv("MATRIX_E2EE_MODE", "off")
         assert matrix_adapter._extra_names(PlatformConfig(extra={"e2ee_mode": mode})) == ["matrix", "matrix-e2ee"]
-
-
-def test_setup_enabling_e2ee_prepares_the_e2ee_extra(tmp_path, monkeypatch):
-    """Saying yes to E2EE in setup must install the closure, not just the plain SDK."""
-    import pm
-    from hermes_cli import cli_output, config
-
-    answers = iter(["https://matrix.example.test", "test-token", "@bot:example.test",
-                    "@owner:example.test", "!home:example.test"])
-    monkeypatch.setattr(cli_output, "prompt", lambda *args, **kwargs: next(answers))
-    monkeypatch.setattr(cli_output, "prompt_yes_no", lambda *args, **kwargs: True)
-    patch_setup_env_reader(monkeypatch, {})
-    monkeypatch.setattr(config, "save_env_value", lambda *args: None)
-    calls = []
-    monkeypatch.setattr(pm, "sync_venv", lambda extras, **kwargs: calls.append((extras, kwargs)))
-    monkeypatch.setattr(pm_extras, "missing", lambda extra: ())
-    matrix_adapter.interactive_setup()
-    assert calls == [(["matrix", "matrix-e2ee"], {"explicit": True})]
+    # Where pm refuses [matrix-e2ee], an update must not recommend installing it.
+    monkeypatch.setattr(pm_extras, "_PLATFORM_GATES", {"matrix-e2ee": "sys_platform == 'never'"})
+    assert matrix_adapter._extra_names(PlatformConfig(extra={"e2ee_mode": "optional"})) == ["matrix"]
 
 
 def _locked_closure(extras) -> set[str]:
@@ -129,8 +140,8 @@ def _locked_closure(extras) -> set[str]:
     return {name for name, _ in seen}
 
 
-def test_e2ee_off_first_start_installs_a_closure_without_python_olm(fresh_dependency_boundary, monkeypatch):
-    """#139398: an E2EE-off first start syncs only what plain Matrix needs; libolm stays with E2EE."""
+def test_e2ee_off_first_start_installs_a_closure_without_crypto(fresh_dependency_boundary, monkeypatch):
+    """#139398: an E2EE-off first start syncs only what plain Matrix needs; the crypto library stays with E2EE."""
     present = {"markdown"}
     requested: list[str] = []
     monkeypatch.setattr(pm_extras, "_importable", lambda anchor: anchor in present)
@@ -138,8 +149,11 @@ def test_e2ee_off_first_start_installs_a_closure_without_python_olm(fresh_depend
                         lambda extra: (requested.append(extra), present.update(pm_extras._anchors(extra))))
     assert matrix_adapter.ensure_matrix_deps() is True
     assert requested == ["matrix"]
-    assert "mautrix" in _locked_closure(requested) and "python-olm" not in _locked_closure(requested)
-    assert "python-olm" in _locked_closure(["matrix-e2ee"])
+    crypto = {"vodozemac", "python-olm"}
+    assert "mautrix" in _locked_closure(requested) and not crypto & _locked_closure(requested)
+    # E2EE installs from wheels: python-olm, which compiles libolm, is the opt-in fallback's alone.
+    assert crypto & _locked_closure(["matrix-e2ee"]) == {"vodozemac"}
+    assert "python-olm" in _locked_closure(["matrix-libolm"])
 
 
 @pytest.mark.parametrize(("mode", "connects"), [("optional", True), ("required", False)])

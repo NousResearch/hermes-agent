@@ -37,7 +37,7 @@ def build(services):
             env = services.process_env(("ANTHROPIC_BASE_URL",))
             assert "PRIVATE_LABEL" not in env
             assert refusal(lambda: services.process_env(("PRIVATE_LABEL",))) != "accepted"
-            return {"pid": os.getpid(), "login_dir": str(services.login_dir),
+            return {"pid": os.getpid(), "login_dir": str(services.login_dir), "cli": services.cli_prefix,
                     "owner": list(services.owner_setting("isolate")),
                     "env": {name: env.get(name) for name in ("ANTHROPIC_BASE_URL", "OPENAI_API_KEY", "GITHUB_TOKEN")},
                     "undeclared": refusal(lambda: services.process_env(("OPENAI_API_KEY",))),
@@ -102,6 +102,7 @@ def test_model_package_reads_owner_facts_and_starts_clis_without_hermes_secrets(
                 reply = facts.build_extra_body()
             assert (reply["pid"] != os.getpid()) == (mode == "host")
             assert Path(reply["login_dir"]) == home / "cli-logins" / "sample-facts"
+            assert reply["cli"] == "hermes"
             assert reply["owner"] == [True]
             assert reply["env"] == {"ANTHROPIC_BASE_URL": "https://own.invalid", "OPENAI_API_KEY": None, "GITHUB_TOKEN": None}
             assert "declare OPENAI_API_KEY" in reply["undeclared"]
@@ -121,10 +122,15 @@ def test_model_package_reads_owner_facts_and_starts_clis_without_hermes_secrets(
                 with bind_state(scope_for_profile(served), secrets={}, terminal=False):
                     other = facts.build_extra_body()
                 assert Path(other["login_dir"]) == served / "cli-logins" / "sample-facts"
+                assert other["cli"] == "hermes -p work"
                 assert other["owner"] == [True]
                 assert other["env"]["ANTHROPIC_BASE_URL"] is None
             else:
                 assert cli is None
+
+            (home / "active_profile").write_text("work")
+            with bind_state(scope_for_profile(home), secrets=own, terminal=False):
+                assert facts.build_extra_body()["cli"] == "hermes -p default"
 
             (home / "config.yaml").write_text("plugins: [unclosed\n")
             with bind_state(scope_for_profile(home), secrets=own, terminal=False):

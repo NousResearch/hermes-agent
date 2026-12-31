@@ -51,7 +51,23 @@ class TestParseJudgeResponse:
             assert wait is None
             assert reason.startswith("CI running")
 
+    def test_prose_wrapped_reply_with_nested_object_still_parses(self):
+        """Judges wrap the verdict in prose; the old non-greedy ``{.*?}`` stopped at the first ``}``
+        and dropped every reply whose wait directive was a nested object → silent fail-open."""
+        from hermes_cli.goals.manager import _parse_judge_response
 
+        v, _reason, pf, _wait = _parse_judge_response(
+            'Assessment:\n{"verdict": "wait", "wait_on_pid": 7, "reason": "x", "meta": {"k": 1}}\nTrailing note: {unbalanced'
+        )
+        assert (v, pf) == ("continue", False)
+
+    def test_step_inside_a_broken_verdict_does_not_finish_the_goal(self):
+        from hermes_cli.goals.manager import _parse_judge_response
+
+        for reply in ('{verdict: "continue", "steps": [{"done": true}, {"done": false}]}',
+                      'Steps: [{"done": true}, {"done": false}]'):
+            v, _reason, parse_failed, _wait = _parse_judge_response(reply)
+            assert (v, parse_failed) == ("continue", True), reply
 
 
 # ──────────────────────────────────────────────────────────────────────

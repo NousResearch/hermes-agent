@@ -487,7 +487,7 @@ class TestConcurrentToolExecution:
         assert starts == []
         assert len(messages) == 1
         assert messages[0]["role"] == "tool"
-        assert json.loads(messages[0]["content"]) == {"error": "Blocked by policy"}
+        assert json.loads(messages[0]["content"]) == {"error": "Blocked by policy", "executed": False}
 
 
     @pytest.mark.parametrize("concurrent", [False, True])
@@ -510,10 +510,8 @@ class TestConcurrentToolExecution:
         def execution_middleware(**kwargs):
             return '{"intercepted":true}'
 
-        manager = SimpleNamespace(_middleware={
-            "tool_request": [],
-            "tool_execution": [execution_middleware],
-        })
+        manager = SimpleNamespace(
+            middleware_callbacks=lambda kind: (execution_middleware,) if kind == "tool_execution" else ())
         monkeypatch.setattr("hermes_cli.plugins.get_plugin_manager", lambda: manager)
         monkeypatch.setattr(
             "hermes_cli.lifecycle.invoke_hook",
@@ -546,12 +544,15 @@ class TestConcurrentToolExecution:
             "hermes_cli.plugins._dispatch_pre_tool_call_hooks",
             lambda *args, **kwargs: ("Blocked", None),
         )
+        messages = []
+        tool_call = _mock_tool_call(
+            name="memory", arguments=json.dumps({"action": "add", "target": "memory", "content": "x"}),
+            call_id="memory-1",
+        )
         with patch("tools.memory_tool.memory_tool", side_effect=AssertionError("should not run")):
-            result = agent._invoke_tool(
-                "memory", {"action": "add", "target": "memory", "content": "x"}, "task-1",
-            )
+            agent._execute_tool_calls_concurrent(_mock_assistant_msg(content="", tool_calls=[tool_call]), messages, "task-1")
 
-        assert json.loads(result) == {"error": "Blocked"}
+        assert json.loads(messages[-1]["content"])["error"] == "Blocked"
         assert agent._turns_since_memory == 5
 
 
@@ -752,11 +753,11 @@ class TestAgentRuntimePostHookOwnershipSync:
             "tools.calls.handle_function_call",
             side_effect=AssertionError("agent-runtime tools must stay inline"),
         ):
-            agent._invoke_tool(
-                tool_name,
-                dict(tool_args),
+            agent._execute_tool_calls_concurrent(
+                _mock_assistant_msg(content="", tool_calls=[_mock_tool_call(
+                    name=tool_name, arguments=json.dumps(tool_args), call_id=f"{tool_name}-concurrent")]),
+                [],
                 "task-concurrent",
-                tool_call_id=f"{tool_name}-concurrent",
             )
             tool_call = _mock_tool_call(
                 name=tool_name,
@@ -951,7 +952,7 @@ class TestHandleMaxIterations:
             worker.join(12)
 
     def test_interrupted_summary_ends_turn_interrupted_and_keeps_pending_message(self, agent, monkeypatch):
-        from agent.context_compressor import MAX_ITERATIONS_SUMMARY_REQUEST
+        from agent.compaction.context_compressor import MAX_ITERATIONS_SUMMARY_REQUEST
         from agent.conversation_loop import INTERRUPT_WAITING_FOR_MODEL_PREFIX
 
         agent._cached_system_prompt = "You are helpful."
@@ -1198,7 +1199,7 @@ class TestHandleMaxIterations:
         scaffolding. Strict gateways (Fireworks-backed OpenCode Go, Mistral,
         Kimi) reject these with 'Extra inputs are not permitted, field:
         messages[N].tool_name'. The transport's convert_messages() strips
-        them on the main loop; this hand-built summary path must mirror it."""
+        them for the loop and the summary alike (one wire projection)."""
         agent.client.chat.completions.create.return_value = _mock_response(content="Summary")
         agent._cached_system_prompt = "You are helpful."
         messages = [
@@ -1458,3 +1459,42 @@ class TestHandleMaxIterations:
         # and both tool results survive — this is what prevents the 400.
         tool_ids = [m.get("tool_call_id") for m in sanitized if m.get("role") == "tool"]
         assert tool_ids == ["call_good", "call_bad"]
+
+
+def test_four_parallel_bridged_creates_share_one_card_and_an_unticked_job_never_returns(agent, tmp_path, monkeypatch):
+    """Live repro (1 of 4 runs): four parallel ``tool_call`` creates in one message listed one job twice
+    on a five-row card, then each job left unticked got a card of its own. The turn's one end card lists
+    each carrying call once, and only the kept jobs are saved."""
+    from cron import jobs
+    from tools import terminal_tool
+    from tests.tools.test_cronjob_create_approval import _Kept
+    for name in ("HERMES_GATEWAY_SESSION", "HERMES_EXEC_ASK", "HERMES_CRON_SESSION", "HERMES_SESSION_PLATFORM",
+                 "HERMES_SINGLE_QUERY_SESSION", "HERMES_YOLO_MODE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    names = ["Check-in", "Leave for airport", "Tax return", "Pack"]
+    cards = []
+
+    def callback(command, description, *, kind="command", jobs=None, **_):
+        cards.append([job["name"] for job in jobs or []] or [description])
+        return _Kept("once", [1, 3])
+    terminal_tool.set_approval_callback(callback)
+
+    def bridged(call_id, name):
+        create = {"action": "create", "name": name, "schedule": "in 3h", "repeat": "1",  # a string the schema coerces
+                  "prompt": f"Remind the user: {name}."}
+        return _mock_tool_call(name="tool_call", call_id=call_id, arguments=json.dumps(
+            {"calls": [{"name": "cronjob_manage", "arguments": json.dumps(create)}]}))
+    agent.valid_tool_names = set(agent.valid_tool_names) | {"tool_call"}
+    msg = _mock_assistant_msg(content="", tool_calls=[bridged(f"c{i}", n) for i, n in enumerate(names)])
+    try:
+        from tools.cronjob_turn_proposals import turn_job_proposals
+        with jobs.use_cron_store(tmp_path):
+            with turn_job_proposals(agent) as turn:
+                agent._execute_tool_calls(msg, [], "task-1")
+                turn.result = {"completed": True}
+            saved = sorted(job["name"] for job in jobs.load_jobs())
+    finally:
+        terminal_tool.set_approval_callback(None)
+    assert len(cards) == 1 and sorted(cards[0]) == sorted(names) and len(cards[0]) == 4, cards
+    assert saved == sorted([cards[0][0], cards[0][2]]), saved

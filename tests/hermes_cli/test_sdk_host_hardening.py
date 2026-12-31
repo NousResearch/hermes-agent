@@ -321,12 +321,15 @@ def test_services_disposal_fence_covers_all_facades_and_state_adapter(tmp_path: 
         lambda: backends.list("delegation"),
         lambda: backends.selected("delegation"),
         lambda: backends.section("delegation"),
+        lambda: backends.task_choices(),
         lambda: backends.config("x"),
         lambda: http.request("GET", "https://example.com"),
         lambda: models.providers(),
         lambda: models.models("p"),
         lambda: models.efforts("p", "m"),
         lambda: models.known("p"),
+        lambda: models.normalize_provider("p"),
+        lambda: models.service_tier("p", "m", "fast"),
         lambda: models.route(),
         lambda: models.account_usage("p"),
         lambda: media.settings(),
@@ -699,6 +702,8 @@ def test_publish_profiles_n2_gates_factory_and_uses_sdk_data_dir(tmp_path: Path,
             _ = services.login_dir
         except RuntimeError:
             seen_in_factory["host_blocked"] = True
+        with pytest.raises(RuntimeError, match="only inside a provider call"):
+            _ = services.cli_prefix
 
         class Prof(ProviderProfile):
             def build_extra_body(self, **_kw: Any) -> dict[str, object]:

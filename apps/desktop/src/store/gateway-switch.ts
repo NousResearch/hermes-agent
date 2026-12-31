@@ -1,5 +1,6 @@
 import { atom } from 'nanostores'
 
+import { resetLibraryItemsCapability } from '@/api/library-items'
 import { clearLatestSessionMessagesPrefetch } from '@/api/sessions'
 import { resetPromptHistoryCache } from '@/app/chat/composer/prompt-history'
 import { resetLiveRuntimeTracking } from '@/app/contrib/hooks/use-background-sync'
@@ -12,6 +13,7 @@ import { clearArtifactRegistry } from '@/store/artifacts'
 import { invalidateCronJobsRequests, setCronJobs } from '@/store/cron'
 import { resetDeadSessionPrune } from '@/store/dead-session-prune'
 import { bumpPrimaryGatewayGeneration } from '@/store/gateway-primary-route'
+import { resetItemHistory } from '@/store/item-history-reset'
 import { resetSessionsLimit } from '@/store/layout'
 import { resetLiveSync } from '@/store/live-sync'
 import { clearNotifications } from '@/store/notifications'
@@ -20,6 +22,7 @@ import { invalidateProfileListFetches } from '@/store/profile'
 import { exitProjectScope } from '@/store/project-scope'
 import { resetProviderAuthHealthForGatewaySwitch } from '@/store/provider-auth-health'
 import { clearLiveReactionOverlays } from '@/store/reactions-local'
+import { clearRemoteLaunchPicture } from '@/store/remote-launch'
 import { $seenGroupRooms } from '@/store/seen-group-rooms'
 import {
   $unreadFinishedSessionIds,
@@ -27,7 +30,6 @@ import {
   setCronSessions,
   setCurrentBranch,
   setCurrentCwdTransient,
-  setFreshDraftReady,
   setMessages,
   setMessagingListServer,
   setMessagingPlatformTotals,
@@ -226,6 +228,10 @@ export function wipeSessionListsForGatewaySwitch(): void {
   // The next backend is a different runtime — don't carry the old one's
   // "batched sidebar endpoint missing" capability verdict across the switch.
   resetSidebarBatchCapability()
+  resetLibraryItemsCapability()
+  // Older-chat lists were read from the outgoing backend, under owner ids the next one can reuse. The history
+  // store registers its wipe here rather than being imported, so this graph stays free of @/store/session.
+  resetItemHistory()
   resetPromptHistoryCache()
   // Strand any in-flight /api/profiles fetch from the PREVIOUS backend. The
   // rail's $profiles cache is deliberately NOT wiped (an empty list flickers
@@ -294,7 +300,10 @@ export function wipeSessionListsForGatewaySwitch(): void {
   setActiveSessionId(null)
   setSelectedStoredSessionId(null)
   setMessages([])
-  setFreshDraftReady(true)
+  // Whether the pane is a ready blank draft is the lifecycle's call
+  // (beforeConnectionSwitch): a chat the address still names stays un-bound
+  // so route resume reopens it. Forcing a draft here left that address on a
+  // spinner nothing resolves (#174092).
 
   // The draft workspace belongs to the outgoing backend. Nothing downstream
   // clears it: ensureDefaultWorkspaceCwd only seeds a NON-empty remembered
@@ -324,6 +333,7 @@ export function wipeSessionListsForGatewaySwitch(): void {
   // owner, so a survivor from the old backend would sit beside the new one and
   // fail the unique-match lookup that shows "Show earlier".
   clearTranscriptTails()
+  clearRemoteLaunchPicture()
   clearLatestSessionMessagesPrefetch()
   clearTranscriptTailPaging()
   clearToolOutputExpansions()

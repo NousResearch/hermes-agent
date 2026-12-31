@@ -71,6 +71,8 @@ def _sync_bound_row(pool: Any, entry: PooledCredential, claude_code_creds: Optio
                 return None
             stored_failure = False
         synced = pool._sync_anthropic_entry_from_credentials_file(entry, creds=claude_code_creds)
+        if synced is None:
+            return None
         # Saving a new login can observe a concurrent removal yet still return the replacement.
         if row and entry.id not in pool._persisted_token_pairs:
             _forget_removed_row(pool, entry)

@@ -272,8 +272,22 @@ def _is_unattended_platform_approval_context() -> bool:
     do, but there is no human who can resolve a pending approval. Treating them as gateway approval contexts
     blocks the session for the full approval timeout (60-300s) and then fails closed anyway — the deadlock
     in #37284/#87509.
+
+    Exception: an api_server session whose ``HERMES_SESSION_SOURCE`` names an interactive viewer
+    (``desktop``, ``dashboard``, ``hermes_browser``, ``gui``) DOES have a human who can answer — the
+    Desktop app renders approval buttons via its SSE stream and ``POST /v1/runs/{id}/approval``.
+    Those sessions are NOT unattended. (``browser`` is absent: api_server normalizes it to
+    ``hermes_browser`` before it can reach this env.)
     """
-    return _get_session_platform() in _UNATTENDED_APPROVAL_PLATFORMS
+    platform = _get_session_platform()
+    if platform not in _UNATTENDED_APPROVAL_PLATFORMS:
+        return False
+    # api_server with an interactive viewer source is NOT unattended
+    if platform == "api_server":
+        source = _session_env("HERMES_SESSION_SOURCE").lower()
+        if source in {"desktop", "dashboard", "hermes_browser", "gui"}:
+            return False
+    return True
 
 
 # Platforms where a *registered* gateway notify callback still does not mean a human can answer:

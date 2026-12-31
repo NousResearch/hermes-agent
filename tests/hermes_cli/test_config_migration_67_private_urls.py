@@ -40,8 +40,10 @@ def _global_allow_private(home):
 
 @pytest.mark.parametrize(
     "security",
-    [None, {}, {"redact_secrets": False}, {"allow_private_urls": None}],
-    ids=["security-null", "security-empty", "security-key-unset", "security-key-null"],
+    [None, {}, {"redact_secrets": False}, {"allow_private_urls": None}, {"allow_private_urls": ""},
+     {"allow_private_urls": "  "}],
+    ids=["security-null", "security-empty", "security-key-unset", "security-key-null", "security-key-blank",
+         "security-key-whitespace"],
 )
 def test_browser_opt_out_becomes_an_explicit_security_opt_out(tmp_path, monkeypatch, security):
     monkeypatch.delenv("HERMES_ALLOW_PRIVATE_URLS", raising=False)

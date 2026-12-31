@@ -1187,12 +1187,15 @@ def _migrate_to_66(config: dict[str, Any], results: dict[str, Any], quiet: bool)
 
 
 def owes_private_urls_key(doc: dict[str, Any]) -> bool:
-    """Whether the v67 step has work: the browser key opts in and no security key says otherwise."""
+    """Whether the v67 step has work: the browser key opts in and no security key says otherwise (a blank one,
+    ``allow_private_urls: ""``, says nothing)."""
     from utils.env import is_truthy_value
 
     security = doc.get("security")
+    value = security.get("allow_private_urls") if isinstance(security, dict) else None
+    unset = value is None or (isinstance(value, str) and not value.strip())
     return (is_truthy_value(_dict_at(doc, "browser").get("allow_private_urls"), default=False)
-            and (security is None or (isinstance(security, dict) and security.get("allow_private_urls") is None)))
+            and unset and (security is None or isinstance(security, dict)))
 
 
 def _migrate_to_67(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:

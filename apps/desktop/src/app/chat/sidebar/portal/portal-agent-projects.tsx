@@ -525,21 +525,23 @@ function ProjectRowHeader({
       ) : (
         labelSpan
       )}
-      {sharedLabel ? (
-        <Tip label={sharedLabel} placement="row" side="top">
-          <span aria-label={sharedLabel} className="portal-project-shared" data-slot="portal-project-shared" role="img">
-            <Codicon aria-hidden name="organization" size="0.75rem" />
-            <span aria-hidden>{project.agents?.length}</span>
-          </span>
-        </Tip>
-      ) : null}
-      <PortalCollapsedRollup
-        align="end"
-        className="portal-collapsed-rollup--project"
-        slotKey={`project:${project.id}`}
-        summary={collapsedLive.summary}
-      />
-      <span className="portal-project-count">{count}</span>
+      <span className="portal-project-meta">
+        {sharedLabel ? (
+          <Tip label={sharedLabel} placement="row" side="top">
+            <span aria-label={sharedLabel} className="portal-project-shared" data-slot="portal-project-shared" role="img">
+              <Codicon aria-hidden name="organization" size="0.75rem" />
+              <span aria-hidden>{project.agents?.length}</span>
+            </span>
+          </Tip>
+        ) : null}
+        <PortalCollapsedRollup
+          align="end"
+          className="portal-collapsed-rollup--project"
+          slotKey={`project:${project.id}`}
+          summary={collapsedLive.summary}
+        />
+        <span className="portal-project-count">{count}</span>
+      </span>
       <ChevronRight aria-hidden className="portal-project-chevron" />
     </button>
   )

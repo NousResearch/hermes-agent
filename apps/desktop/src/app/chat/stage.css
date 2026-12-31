@@ -73,17 +73,18 @@
    --thread-viewport-height), so the fade sits where the floor's does. The mask belongs to the still
    scroller, not to the turns moving in it. Beside the dock's column it stays open for the scrollbar.
    The height is published in 8px steps (use-composer-metrics.ts), so the fade starts half a step early
-   and is over by the dock's content whichever way it was rounded. */
+   and is over by the dock's content whichever way it was rounded. Only where a composer is docked
+   (data-composer-docked, surface-vars.ts): anywhere else it would erase the last lines for good. */
 :root[data-shell='portal']:is(
     [data-hermes-glass],
     [data-custom-skin][data-theme-css],
     .dark[data-artwork-dark]:not([data-custom-skin], [data-artwork-dark='none']),
     [data-artwork-light]:not(.dark, [data-custom-skin], [data-artwork-light='none'])
   )
-  [data-chat-surface]:not([data-chat-empty]:not([data-chat-empty-owned]))
+  [data-composer-docked]:not([data-chat-empty]:not([data-chat-empty-owned]))
   [data-slot='aui_thread-viewport']:not([data-hud-shell] *),
 :root[data-shell='portal']
-  [data-chat-backdrop]:not([data-chat-empty]:not([data-chat-empty-owned]))
+  [data-composer-docked][data-chat-backdrop]:not([data-chat-empty]:not([data-chat-empty-owned]))
   [data-slot='aui_thread-viewport']:not([data-hud-shell] *) {
   --dock-side: calc((100% - var(--portal-conversation-column) - 10px) / 2);
   --dock-top: calc(100% - var(--composer-surface-measured-height) - 4px);

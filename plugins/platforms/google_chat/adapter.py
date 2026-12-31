@@ -33,6 +33,7 @@ from gateway.platforms._shared import (
 
 from .attachment_notes import undelivered_attachment_note
 from .cards import card_spec_to_cards_v2, format_message as _format_message
+from .inbound_links import inbound_text
 
 
 def _adc_would_borrow_foreign_credentials() -> bool:
@@ -1063,7 +1064,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
         if sender_email and space_name:
             self._last_sender_by_chat[space_name] = _sender_token_key(msg)
         chat_type = "dm" if space_type in {"DIRECT_MESSAGE", "DM"} else "group"
-        text = (msg.get("argumentText") or msg.get("text") or "").strip()
+        text = inbound_text(msg)
         # Slash command: emit MessageType.COMMAND with normalized text.
         slash = msg.get("slashCommand") or {}
         if slash:

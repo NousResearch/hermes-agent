@@ -1026,10 +1026,10 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 
 | Token | Dark | Light | Note |
 |---|---|---|---|
-| `--portal-font-display` | `var(--dt-font-chosen, 'Oswald'), var(--dt-font-sans)` | ″ | H1, panel, dialog and drawer titles, the wordmark. |
-| `--portal-font-body` | `var(--dt-font-chosen, 'Mona Sans'), var(--dt-font-sans)` | ″ | Every other line of UI. |
+| `--portal-font-display` | `var(--dt-font-chosen, 'Oswald'), var(--portal-font-cjk,) var(--dt-font-sans)` | ″ | H1, panel, dialog and drawer titles, the wordmark. |
+| `--portal-font-body` | `var(--dt-font-chosen, 'Mona Sans'), var(--portal-font-cjk,) var(--dt-font-sans)` | ″ | Every other line of UI. |
 | `--portal-font-mono` | `var(--dt-font-mono)` | ″ | Raw data only: code, paths, ids, slugs and backend output, where columns and glyph shapes carry meaning. The theme's mono, the bundled JetBrains Mono standing in for Aeonik Fono. |
-| `--portal-font-signal` | `var(--dt-font-chosen, var(--dt-font-mono)), var(--dt-font-mono)` | ″ | Signal text drawn in the mono face (Figma's Nous/Uppercase and Nous/Metadata: tags, statuses, eyebrows, keycaps, captions, status-bar chips, an agent's own words). It is read, not parsed, so a chosen font leads it too; without one it is the mono face Figma draws. |
+| `--portal-font-signal` | `var(--dt-font-chosen, var(--dt-font-mono)), var(--portal-font-cjk,) var(--dt-font-mono)` | ″ | Signal text drawn in the mono face (Figma's Nous/Uppercase and Nous/Metadata: tags, statuses, eyebrows, keycaps, captions, status-bar chips, an agent's own words). It is read, not parsed, so a chosen font leads it too; without one it is the mono face Figma draws. |
 | `--portal-type-loading-headline-size` | `clamp(30px, 3.2vw, 34px)` | ″ | The loading screen's headline (HADESK-464): Oswald Regular, 34px at a wide window, down to 30 at a narrow one, on the display tracking step. |
 | `--portal-tracking-loading-headline` | `-1px` | ″ |  |
 | `--portal-type-display-xl-size` | `2.5rem` | ″ | Page H1, agent name (1036:7378). |
@@ -2115,13 +2115,15 @@ ink beside the brand pixel.
   persists per conversation and owner, not globally. Hidden sections stay
   mounted but inert so their disclosure choices survive; reduced motion is instant.
 - Popping out a composer makes it the window's only visible composer. It keeps
-  its viewport placement while hover or keyboard focus selects a chat pane;
-  moving back into the editor retains that recipient. Drafts, attachments and
+  its viewport placement while a click or keyboard focus selects a chat pane;
+  moving the pointer never does. Drafts, attachments and
   queues stay session-owned. Docking restores the individual pane composers.
-  In either placement, moving into a chat pane gives its editor typing focus
-  immediately and preserves its caret. Layout-only hover events and delayed
-  focus callbacks cannot replace that choice, and a live transcript selection
-  is never cleared by focus-follow. Movement within the same pane
+  In either placement, the pointer over another chat leaves typing focus where it
+  is: a held key, Enter above all, must never reach a chat the pointer merely
+  crossed. Moving within the chat already in use hands typing focus back to its
+  editor with its caret, unless a key is held down. Delayed focus callbacks
+  cannot replace the chosen chat, and a live transcript selection is never
+  cleared. Movement within the same pane
   must not flush React; deliberate Tab navigation and clicked controls still work.
   An inline message edit is a typing target of its own: opening one keeps focus
   in the edit editor, and neither its mount-time focus nor mouse movement while

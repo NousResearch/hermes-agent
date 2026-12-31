@@ -20,7 +20,6 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { useI18n } from '@/i18n'
-import { gatewayFailureText } from '@/store/notifications'
 import {
   runSessionControlAction,
   type SessionControlAction,
@@ -30,6 +29,7 @@ import {
 
 import {
   type ConfirmState,
+  controlFailureMessage,
   formatCountdown,
   formatHeartbeatInterval,
   useCountdownClock
@@ -67,8 +67,7 @@ export const SessionControlHeartbeatSection = memo(function SessionControlHeartb
 
         return true
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
-        onFeedback(gatewayFailureText(err) ?? ctrl.actionFailed(msg), null)
+        onFeedback(controlFailureMessage(ctrl, err), null)
 
         return false
       }

@@ -28,6 +28,7 @@ from gateway.relay.obligation_replay import (
     resolve_obligation_adapter, send_relay_obligation,
 )
 from gateway.session import SessionSource, build_session_key
+from gateway.telegram_identity import conversation_key
 from gateway.restart import (
     DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT, GATEWAY_FATAL_CONFIG_EXIT_CODE,
     is_foreign_startup_conflict, is_global_startup_conflict,
@@ -1024,11 +1025,15 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
                 if e.source == "plugin"]
             allowed_vars += [e.allowed_users_env for e in entries if e.allowed_users_env]
             allow_all_vars += [e.allow_all_env for e in entries if e.allow_all_env]
-        # An API-server/webhook/local-only gateway has no messaging sender to gate, so the
-        # reminder would be unactionable monitoring noise (#115439).
-        non_messaging = {Platform.LOCAL, Platform.API_SERVER, Platform.WEBHOOK}
+        # Surfaces that need no local env allowlist: an API-server/webhook/local-only gateway has
+        # no messaging sender to gate (#115439), and relay-delivered chats are authorized by the
+        # connector before delivery (``RelayAdapter.authorization_is_upstream``), so a relay-only
+        # gateway has no sender this reminder could gate. Any enabled direct messaging platform
+        # alongside them still counts and still warns.
+        not_locally_gated = {Platform.LOCAL, Platform.API_SERVER, Platform.WEBHOOK, Platform.RELAY}
         has_messaging = any(
-            cfg.enabled and platform not in non_messaging for platform, cfg in self.config.platforms.items()
+            cfg.enabled and platform not in not_locally_gated
+            for platform, cfg in self.config.platforms.items()
         )
         if has_messaging and not any(os.getenv(v) for v in allowed_vars) and not any(
             os.getenv(v, "").lower() in {"true", "1", "yes"} for v in allow_all_vars
@@ -1889,12 +1894,11 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
                 logger.debug("Handoff: could not resolve profile namespace", exc_info=True)
         from gateway.session_dm_threads import dm_thread_key_source, session_db_for_source
         store = getattr(self.async_session_store, "_store", self.async_session_store)
-        return build_session_key(
-            dm_thread_key_source(dest.source, extra, lambda: session_db_for_source(store, dest.source)),
-            # Match SessionStore's gateway policy, not a secondary's freshly loaded platform extras.
-            group_sessions_per_user=self.config.group_sessions_per_user,
-            thread_sessions_per_user=self.config.thread_sessions_per_user, profile=handoff_profile,
-        )
+        keyed = dm_thread_key_source(dest.source, extra, lambda: session_db_for_source(store, dest.source))
+        # Match SessionStore's gateway policy, not a secondary's freshly loaded platform extras.
+        return conversation_key(keyed, getattr(store, "_entries", ()), lambda src: build_session_key(
+            src, group_sessions_per_user=self.config.group_sessions_per_user,
+            thread_sessions_per_user=self.config.thread_sessions_per_user, profile=handoff_profile))
 
     async def _handoff_repoint(self, dest, session_key: str, cli_session_id: str):
         """Point the destination route at the handed-off conversation; ``switch_session`` ends the

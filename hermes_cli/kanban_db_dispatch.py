@@ -100,6 +100,11 @@ class DispatchResult:
     """Task ids whose workers bailed on a provider rate-limit / quota wall
     (EX_TEMPFAIL sentinel exit) and were released to ``ready`` WITHOUT counting
     a failure — a long quota window must never trip the circuit breaker."""
+    supervisor_restarts: list[str] = field(default_factory=list)
+    """Task ids reclaimed as gateway-restart collateral: dead pre-boot claim
+    (``unknown`` exit, claim predating this dispatcher process). Released to
+    ``ready`` WITHOUT counting a failure — the worker died with a previous
+    dispatcher/gateway life, not with this task."""
     skipped_locked: bool = False
     """True when another process held the board's dispatch lock: this tick did
     no DB writes; the lock holder is making progress on the same board."""
@@ -916,7 +921,12 @@ def _protocol_violation_streak(conn: sqlite3.Connection, task_id: str) -> int:
     ).fetchall()
     for row in rows:
         outcome = row["outcome"] or ""
-        if outcome == "rate_limited":
+        if outcome in ("rate_limited", "supervisor_restart"):
+            # Neutral outcomes say nothing about the task: a quota wall, and a
+            # release that died with the previous gateway life. A neutral run
+            # neither consumes nor replenishes this budget — skipping it keeps
+            # the streak intact across an interleaved neutral release
+            # (violation, violation, supervisor_restart, violation -> 3).
             continue
         head = (row["error"] or "").partition(WORKER_OUTPUT_SEP)[0]  # never the worker's own words
         if outcome == "crashed" and (
@@ -1007,17 +1017,61 @@ class _DeadWorker:
     terminal_provider: bool = False
     """``KANBAN_TERMINAL_PROVIDER_EXIT_CODE``: the provider rejected the worker's
     credential/model — trips the breaker on this first occurrence."""
+    supervisor_restart: bool = False
 
     @property
     def run_outcome(self) -> str:
         # A rate-limited requeue is recorded as ``rate_limited`` so board history
-        # doesn't show a phantom crash for a quota wall.
-        return "rate_limited" if self.rate_limited else "crashed"
+        # doesn't show a phantom crash for a quota wall; a supervisor-restart
+        # casualty as ``supervisor_restart`` so a gateway restart (OOM kill,
+        # operator restart, crash) doesn't masquerade as task crashes.
+        if self.rate_limited:
+            return "rate_limited"
+        if self.supervisor_restart:
+            return "supervisor_restart"
+        return "crashed"
+
+
+def _supervisor_restart_boot_ts() -> Optional[float]:
+    """Create time of THIS dispatcher process, or ``None`` when unknowable.
+
+    Uses the same psutil helper as ``process_identity`` (portable across
+    Linux/macOS/Windows); ``None`` makes callers fail safe to legacy
+    crash classification.
+    """
+    try:
+        import psutil  # type: ignore
+
+        return psutil.Process().create_time()
+    except Exception:
+        return None
+
+
+def _supervisor_restart_collateral(claim_started_at: Optional[float]) -> bool:
+    """True when a dead pre-boot claim was spawned by a previous dispatcher life.
+
+    Provable from durable state: a task claimed before this process was
+    created cannot have been served by a child of this process, so its exit
+    went unobserved by every live dispatcher. In the dominant deployment
+    (dispatcher runs inside the long-lived gateway, ``kanban.dispatch_in_gateway``),
+    ticks run every few seconds, so an exit stays unobserved only when the
+    worker died together with its owning dispatcher/gateway life — supervisor
+    restart collateral (OOM kill, operator restart, crash). Residual
+    ambiguity: a one-shot/standalone dispatcher that exits while its workers
+    keep running leaves the same signature (see discussion on this PR and
+    #83066/#103961). Fails safe (False → legacy crash accounting) whenever
+    either timestamp is missing.
+    """
+    boot_ts = _supervisor_restart_boot_ts()
+    if claim_started_at is None or boot_ts is None:
+        return False
+    return claim_started_at < boot_ts
 
 
 def _classify_dead_worker(
     pid: int, claimer: Optional[str], exit_code=None, *, task_id: Optional[str] = None,
     board: Optional[str] = None, conn: Optional[sqlite3.Connection] = None,
+    claim_started_at: Optional[float] = None,
 ) -> _DeadWorker:
     """Map a dead worker's reaped exit status to its reclaim bookkeeping.
 
@@ -1026,7 +1080,9 @@ def _classify_dead_worker(
     worker see WHY instead of a bare label; a rate-limited requeue attaches only
     ``quota_resets_at`` so the respawn guard can hold until the window reopens.
     """
-    dead = _classify_dead_worker_exit(pid, claimer, exit_code, task_id=task_id, board=board)
+    dead = _classify_dead_worker_exit(
+        pid, claimer, exit_code, task_id=task_id, board=board, claim_started_at=claim_started_at,
+    )
     if task_id and not dead.rate_limited:
         worker_output = _worker_final_output(task_id, board=board)
         if worker_output:
@@ -1044,6 +1100,7 @@ def _classify_dead_worker_exit(
     *,
     task_id: Optional[str] = None,
     board: Optional[str] = None,
+    claim_started_at: Optional[float] = None,
 ) -> _DeadWorker:
     """Exit status -> reclaim bookkeeping, before the worker's own words are folded in.
 
@@ -1099,6 +1156,28 @@ def _classify_dead_worker_exit(
         error_text = f"pid {pid} exited with code {code}"
     elif kind == "signaled":
         error_text = f"pid {pid} killed by signal {code}"
+    elif kind == "unknown" and _supervisor_restart_collateral(claim_started_at):
+        # The claim predates this dispatcher process: the dead PID cannot
+        # have been our child. A previous gateway/dispatcher life (OOM kill,
+        # operator restart, crash) took its in-flight workers with it via
+        # supervisor cgroup cleanup, and this process never observed those
+        # exits — so the reap registry says ``unknown``. Supervisor-restart
+        # collateral, not a task failure: neutral release, no failure tick
+        # (same accounting as the rate-limited quota wall).
+        return _DeadWorker(
+            "supervisor_restart", code,
+            f"pid {pid} died with the previous gateway "
+            f"(supervisor restart collateral — not a task failure)",
+            "gateway_restart_collateral",
+            {
+                "pid": pid,
+                "claimer": claimer,
+                "exit_kind": "supervisor_restart",
+                "gateway_boot_ts": _supervisor_restart_boot_ts(),
+                "claim_started_at": claim_started_at,
+            },
+            supervisor_restart=True,
+        )
     else:
         error_text = f"pid {pid} not alive"
     event_payload = {"pid": pid, "claimer": claimer}
@@ -1114,6 +1193,9 @@ class _CrashSweep:
 
     crashed: list[str] = field(default_factory=list)
     rate_limited: list[str] = field(default_factory=list)
+    # Gateway-restart collateral: neutral releases (no failure counted, not
+    # crashes) — surfaced via ``detect_crashed_workers._last_supervisor_restart``.
+    supervisor_restarts: list[str] = field(default_factory=list)
     # ``(task_id, pid, claimer, dead_worker)``: accounted after the txn via
     # ``_record_task_failure`` (needs its own write_txn).
     crash_details: list[tuple[str, int, str, _DeadWorker]] = field(default_factory=list)
@@ -1152,7 +1234,10 @@ def _reclaim_dead_workers(conn: sqlite3.Connection, board: Optional[str] = None)
             pid = int(row["worker_pid"])
             # A managed run's authority-recorded exit (its bound interpreter's, under this claim).
             exit_code = managed_run_exit_code(conn, row["id"], pid, row["claim_lock"])
-            dead = _classify_dead_worker(pid, row["claim_lock"], exit_code, task_id=row["id"], board=board, conn=conn)
+            dead = _classify_dead_worker(
+                pid, row["claim_lock"], exit_code,
+                task_id=row["id"], board=board, conn=conn, claim_started_at=started_at,
+            )
             apply_attempt_note(conn, row["id"], pid, dead)
             retry_status = _kb._retry_status_for_run(conn, row["id"])
             dead.event_payload["retry_status"] = retry_status
@@ -1182,18 +1267,22 @@ def _reclaim_dead_workers(conn: sqlite3.Connection, board: Optional[str] = None)
                 "outcome": dead.run_outcome,
                 "retry_status": retry_status,
             })
-            if dead.rate_limited or dead.protocol_violation:
+            if dead.rate_limited or dead.protocol_violation or dead.supervisor_restart:
                 # Stamp last_failure_error WITHOUT touching ``consecutive_failures``
                 # for the board UI and the retry worker (``check_respawn_guard``
                 # judges a rate-limited run by its outcome, not this text); a
                 # below-budget protocol violation never reaches
-                # ``_record_task_failure``, which stamps this column otherwise.
+                # ``_record_task_failure``, which stamps this column otherwise; a
+                # supervisor-restart casualty is not a task failure at all but
+                # the board/retry context should still say what happened.
                 conn.execute(
                     "UPDATE tasks SET last_failure_error = ? WHERE id = ?",
                     (dead.error_text[:500], row["id"]),
                 )
             if dead.rate_limited:
                 sweep.rate_limited.append(row["id"])
+            elif dead.supervisor_restart:
+                sweep.supervisor_restarts.append(row["id"])
             else:
                 sweep.crashed.append(row["id"])
                 sweep.crash_details.append((row["id"], pid, row["claim_lock"], dead))
@@ -1298,6 +1387,8 @@ def detect_crashed_workers(conn: sqlite3.Connection, board: Optional[str] = None
     # requeues did NOT count a failure and are NOT crashes.
     detect_crashed_workers._last_auto_blocked = auto_blocked  # type: ignore[attr-defined]
     detect_crashed_workers._last_rate_limited = sweep.rate_limited  # type: ignore[attr-defined]
+    # Gateway-restart collateral: neutral releases, neither crash nor quota wall.
+    detect_crashed_workers._last_supervisor_restart = sweep.supervisor_restarts  # type: ignore[attr-defined]
     # Fired only now, after the reclaim txn AND breaker accounting have
     # committed, so subscribers always observe fully durable board state.
     if sweep.exited_hook_payloads and _kb._kanban_observer_consumed("on_kanban_worker_exited"):
@@ -2015,6 +2106,8 @@ def _run_reclaim_phase(
     # went back to ``ready`` and the respawn guard defers them until quota clears.
     result.auto_blocked.extend(getattr(detect_crashed_workers, "_last_auto_blocked", []))
     result.rate_limited.extend(getattr(detect_crashed_workers, "_last_rate_limited", []))
+    result.supervisor_restarts.extend(
+        getattr(detect_crashed_workers, "_last_supervisor_restart", []))
     result.timed_out = enforce_max_runtime(conn)
     result.promoted = _kb.recompute_ready(conn, failure_limit=failure_limit)
 

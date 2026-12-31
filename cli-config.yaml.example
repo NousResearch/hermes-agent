@@ -476,6 +476,9 @@ terminal:
   # …KEY, …SECRET, …PASSWORD, …AUTH, …DSN, …WEBHOOK, …CREDS, …BEARER, …COOKIE) and HERMES_* names
   # are never sent: pass secrets with `env_passthrough` instead.
   client_env_passthrough: []  # e.g. ["GEM_HOME", "POETRY_HOME"]
+  # Local commands get your own secrets (MY_SERVICE_TOKEN, NPM_TOKEN) unless this is strict: then names that
+  # look like a credential are withheld, and `env_passthrough` allows the ones your commands need.
+  # env_filter: strict  # default | strict
   # Sudo password belongs in ~/.hermes/.env (SUDO_PASSWORD=...), not config.yaml.
   # Interactive CLI/TUI sessions prompt out-of-band when sudo needs a password.
   # Legacy `sudo_password:` here still works as a fallback when SUDO_PASSWORD is unset,

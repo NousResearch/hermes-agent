@@ -22,6 +22,7 @@ from pathlib import Path
 from agent.runtime_cwd import process_cwd
 from agent.runtime_scope import bind_state, scope_for_profile
 from agent.secret_scope import current_secret_scope, current_secret_scope_home
+from agent.session_client_env import tool_env
 from agent.terminal_env_provider import HostLaunch
 from agent.turn_lineage import mark_turn_child_env
 from hermes_constants import get_hermes_home_override, get_process_hermes_home
@@ -45,7 +46,8 @@ from terminal_backends.local_env_policy import (
     DASHBOARD_LAUNCH_LOGIN_ENV, DEPLOYMENT_STAMP_ENV, strip_git_repo_location_env, strip_profile_gate_env,
     strip_supervised_process_identity)
 from terminal_backends.plugin_secret_env import plugin_secret_env
-from terminal_backends.command_env import drop_foreign_sign_in, drop_withheld_from_commands, withheld_from_commands
+from terminal_backends.command_env import (
+    command_base_env, drop_foreign_sign_in, drop_withheld_from_commands, withheld_from_commands)
 from terminal_backends.local_pythonpath import (
     _build_hermes_repo_root_aliases, _strip_hermes_owned_pythonpath_and_runtime_markers)
 from terminal_backends.environment_session_env import (
@@ -1023,10 +1025,8 @@ def _make_run_env(env: dict) -> dict:
     :func:`routed_terminal_base` so the backend's own ``env`` and the served profile's own names
     are what the child sees. A local session's client toolchain (PATH, venv, nvm/pyenv/conda:
     ``agent.session_client_env``) replaces the daemon's beneath the backend's own ``env``."""
-    from agent.session_client_env import toolchain_environ
-    base = routed_terminal_base()
     run_env = _scrubbed_env(
-        [(strip_git_repo_location_env(dict(toolchain_environ(base))) | env, True)],
+        [(strip_git_repo_location_env(command_base_env(routed_terminal_base())) | env, True)],
         _plugin_terminal_env_strip_keys(),
         _terminal_path,
     )
@@ -1588,8 +1588,9 @@ class HostEnvShell(BaseEnvironment):
         numbered suffix matches too."""
         numbered = _home_declared_key_env() | _bootstrap_token_env_now()
         withheld = _plugin_terminal_env_strip_folded() | numbered
-        # A sandbox's commands may set these names themselves: only this host's values are kept from them (_make_run_env).
-        from_commands = withheld_from_commands() if self.uses_host_filesystem else frozenset()
+        # A sandbox's commands may set the sign-in themselves: only this host's values are kept from them (_make_run_env).
+        from_commands = withheld_from_commands(
+            {**os.environ, **(current_secret_scope() or {}), **tool_env()}, sign_in=self.uses_host_filesystem)
         # The profile-suffixed spelling of a withheld name is withheld with it (``_filter_secret_env``).
         return withheld | _profile_suffixed(withheld) | from_commands | plugin_secret_env(), numbered
 

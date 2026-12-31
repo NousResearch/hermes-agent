@@ -668,8 +668,12 @@ class InboxItem(Result):
 
 
 class InboxListResult(Result):
+    """``archive``: a run archived by the user leaves this list, so a client may offer Archive on it. A
+    gateway that does not say so keeps listing archived runs."""
+
     items: list[InboxItem]
     unread_count: int
+    archive: bool = False
 
 
 canonical_method("inbox.list", params=InboxListParams, result=InboxListResult,

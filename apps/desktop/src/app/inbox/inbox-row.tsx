@@ -17,16 +17,23 @@ interface InboxRowCardProps {
   agentLabel?: string
   /** How long ago it arrived, in words. The words, not the clock: most rows sit out a minute tick. */
   age: string
+  onArchive: (item: InboxRow) => Promise<void>
   onOpen: (item: InboxRow, intent: OpenSessionIntent) => void
 }
 
 /** One result in the Inbox list. */
-export const InboxRowCard = memo(function InboxRowCard({ age, agentLabel, item, onOpen }: InboxRowCardProps) {
+export const InboxRowCard = memo(function InboxRowCard({
+  age,
+  agentLabel,
+  item,
+  onArchive,
+  onOpen
+}: InboxRowCardProps) {
   const { t } = useI18n()
   const copy = t.inbox
 
   return (
-    <InboxRowActions item={item} onOpen={onOpen}>
+    <InboxRowActions item={item} onArchive={onArchive} onOpen={onOpen}>
       <RowButton
         className="flex w-full items-start gap-2.5 rounded-(--portal-radius-settings-card,var(--radius-xl)) bg-(--ui-bg-card) px-4 py-3 text-left group-hover/row:bg-[image:linear-gradient(var(--portal-surface-row-hover,var(--chrome-action-hover)),var(--portal-surface-row-hover,var(--chrome-action-hover)))] focus-visible:bg-[image:linear-gradient(var(--portal-surface-row-hover,var(--chrome-action-hover)),var(--portal-surface-row-hover,var(--chrome-action-hover)))] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40"
         onClick={event => onOpen(item, openSessionIntentFromModifiers(event))}

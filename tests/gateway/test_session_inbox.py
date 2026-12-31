@@ -659,3 +659,52 @@ async def test_a_compressed_failed_run_keeps_its_mark(owner, tmp_path):
         [NewMessage(role='user', content='summary', timestamp=4e9)], require_compression_lease=False)
     items = (await list_items(_connection(owner), None, {}))['items']
     assert [(item['session_id'], item['failed']) for item in items] == [(f'{sid}-tip', True)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('compressed', [False, True])
+async def test_an_archived_run_leaves_the_inbox_until_it_is_restored(owner, tmp_path, monkeypatch, compressed):
+    """The user's own archive takes a run out of the list, the unread count and the bounded window; the
+    idle sweep's does not, or a result nobody saw would vanish. A compressed run is archived by its tip."""
+    from cron.inbox import INBOX_MARKER
+    from gateway import session_inbox
+    from persistence import SessionId
+    from persistence.conversation.lineage import CompressionChild
+    from persistence.conversation.messages import NewMessage
+    from persistence.conversation.sessions import NewSession
+    store, sid, newer = owner.persistence, _filed_run(owner, tmp_path), 'newer'
+    store.sessions.create(NewSession(session_id=SessionId(newer), source='cron', model_config={
+        INBOX_MARKER: {'job_id': 'job-1', 'job_name': 'standup', 'delivered_at': 2.0, 'preview': 'Newer'}}))
+    if compressed:
+        store.lineage.publish_compression_child(
+            SessionId(newer), CompressionChild(session_id=SessionId('newer-2'), source='cron'),
+            [NewMessage.from_live({'role': 'user', 'content': 'standup'})], require_compression_lease=False)
+        newer = 'newer-2'
+    store.sessions.set_read(SessionId(newer), False)
+    monkeypatch.setattr(session_inbox, 'LIST_MAX', 1)  # the window: an archived run must not fill it
+
+    async def listed():
+        reply = await session_inbox.list_items(_connection(owner), None, {'limit': 1})
+        assert reply['archive'] is True
+        return [item['session_id'] for item in reply['items']], reply['unread_count']
+
+    store.maintenance.auto_archive_lineage(SessionId(newer))
+    assert await listed() == ([newer], 1)
+    store.sessions.set_archived(SessionId(newer), True)
+    assert await listed() == ([sid], 1)
+    store.sessions.set_archived(SessionId(newer), False)
+    assert await listed() == ([newer], 1)
+
+
+def test_leaving_out_archived_runs_keeps_the_marker_index(owner):
+    from cron.inbox import INBOX_MARKER
+    from tests.fixtures.storage_holder import raw_holder
+    queries = []
+    with raw_holder(owner.persistence)._read_ctx() as conn:
+        conn.set_trace_callback(queries.append)
+        try:
+            owner.persistence.sessions.recent_model_config_key_ids(INBOX_MARKER, 200)
+        finally:
+            conn.set_trace_callback(None)
+        plan = [row[3] for row in conn.execute(f'EXPLAIN QUERY PLAN {queries[-1]}')]
+    assert plan == ['SCAN sessions USING INDEX idx_sessions_model_config_key_live']

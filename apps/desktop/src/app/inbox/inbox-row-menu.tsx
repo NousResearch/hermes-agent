@@ -1,4 +1,4 @@
-import type { ReactElement } from 'react'
+import { type ReactElement, useRef } from 'react'
 import { useNavigate } from 'react-router'
 
 import { ActionsContextMenu, ActionsMenu, type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
@@ -37,16 +37,30 @@ interface InboxRowActionsProps {
   /** The row's own button. The menu button sits beside it, never inside. */
   children: ReactElement
   item: InboxRow
+  onArchive: (item: InboxRow) => Promise<void>
   onOpen: (item: InboxRow, intent: OpenSessionIntent) => void
 }
 
 /** A result's actions: right-click anywhere on the row, or its ellipsis button (the redesign only). */
-export function InboxRowActions({ children, item, onOpen }: InboxRowActionsProps) {
+export function InboxRowActions({ children, item, onArchive, onOpen }: InboxRowActionsProps) {
   const { t } = useI18n()
   const navigate = useNavigate()
   const portal = usePortalShell()
   const routineCopy = useRoutineAskCopy()
+  const row = useRef<HTMLDivElement>(null)
   const label = t.inbox.rowActions(item.job_name)
+
+  const archive = async () => {
+    const place = row.current?.closest('li')
+    const neighbour = place?.nextElementSibling ?? place?.previousElementSibling
+
+    await onArchive(item)
+
+    // The row left with the keyboard on it: carry on from the next one.
+    if (document.activeElement === document.body) {
+      neighbour?.querySelector<HTMLElement>('[data-slot=row-button]')?.focus()
+    }
+  }
 
   // Built when a menu opens, so it reads the routines of that moment.
   const items = (kit: MenuKit) => {
@@ -76,13 +90,19 @@ export function InboxRowActions({ children, item, onOpen }: InboxRowActionsProps
               void navigate(CRON_ROUTE)
             }
           })}
+        {item.archivable &&
+          renderActionItem(kit, {
+            icon: 'archive',
+            label: t.sidebar.row.archive,
+            onSelect: () => void archive()
+          })}
       </>
     )
   }
 
   return (
     <ActionsContextMenu ariaLabel={label} items={items}>
-      <div className="inbox-row group/row relative">
+      <div className="inbox-row group/row relative" ref={row}>
         {children}
         {portal && (
           <ActionsMenu ariaLabel={label} items={items}>

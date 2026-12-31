@@ -137,6 +137,16 @@ def test_set_theme_applies_and_picks(window):
     assert window.agent.theme_callback({"picker": "accent"}) == {"success": True, "picked": {"accent": "violet"}}
 
 
+@pytest.mark.parametrize(("answer", "expected"), [
+    ("{bad", {"success": True, "text": "{bad"}),
+    ("[]", {"success": False, "error": "Hermes Desktop returned an invalid theme response."}),
+])
+def test_set_theme_handles_non_object_answers(window, monkeypatch, answer, expected):
+    monkeypatch.setitem(_ANSWERS, "theme.apply", {"value": answer})
+    local_viewer_events.wire(window.turn, window.agent)
+    assert window.agent.theme_callback({"accent": "violet"}) == expected
+
+
 def test_tour_fails_fast_once_no_window_answered(window, monkeypatch):
     monkeypatch.setattr(local_desktop_ui, "_TOUR_PROBE_TIMEOUT_S", 0.3)
     window.silent.add("tour")

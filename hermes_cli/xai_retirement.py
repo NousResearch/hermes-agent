@@ -264,8 +264,8 @@ def apply_migration(
             notes.append(f"{issue.config_path} reads {raw} (= {issue.current_model}): "
                          f"set {_env_var_name(raw)}={_written_model(issue)}")
             continue
-        if _is_main_slot(issue.config_path) and raw != issue.current_model:
-            continue  # the scanned main model is not this file's (a managed overlay supplies it)
+        if raw != issue.current_model:
+            continue  # the scanned model is not this file's (a managed overlay supplies it)
         parent[leaf] = _written_model(issue)
         if issue.reasoning_effort and not _is_main_slot(issue.config_path):
             parent["reasoning_effort"] = issue.reasoning_effort

@@ -81,3 +81,9 @@ def test_an_old_preview_cut_anywhere_shows_no_open_mark():
         shown = plain_preview(STORED[:end], collapsed=True, cut=True)
         assert not any(mark in shown for mark in ("**", "`", "](", "[", "http", "##", "--", "| |")), (end, shown)
         assert shown.startswith("Overnight summary"[:end - 3].strip()), (end, shown)
+
+
+def test_a_card_directive_is_not_shown_as_text():
+    assert plain_preview('Your chart:\n\n::preview{file="/home/me/chart.html"}\n\nAll good.') == 'Your chart: All good.'
+    assert plain_preview('Your chart: ::preview{file="/home/me/ch', collapsed=True, cut=True) == 'Your chart:'
+    assert plain_preview('Use std::vector{1} here') == 'Use std::vector{1} here'

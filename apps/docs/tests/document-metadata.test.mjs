@@ -16,7 +16,7 @@ function pageMetadata(page) {
 
 test('the official home-page SEO title survives the content schema and overrides the site template', () => {
   const home = new URL('../content/en/index.mdx', import.meta.url);
-  const frontmatter = parse(readFileSync(home, 'utf8').match(/^---\n([\s\S]*?)\n---/)[1]);
+  const frontmatter = parse(readFileSync(home, 'utf8').match(/^---\r?\n([\s\S]*?)\r?\n---/)[1]);
   const data = docs.docs.schema({ path: fileURLToPath(home) }).parse(frontmatter);
   const metadata = pageMetadata({ url: '/', data });
   const officialTitle = 'Hermes Agent Docs (Official) | Nous Research';

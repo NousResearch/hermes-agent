@@ -230,7 +230,7 @@ export function voiceFieldVisible(
     return false
   }
 
-  const picked = normalize(asText(getNested(config, `${domain}.provider`)))
+  const picked = normalize(asText(configFieldValue(config, `${domain}.provider`)))
 
   // Unset speech-to-text tries the local engine first (its model decides whether it can run), then
   // what the backend says serves it instead.
@@ -329,8 +329,21 @@ export function setNested(obj: HermesConfigRecord, path: string, value: unknown)
 // shows the local value, and a change writes both.
 const LOCAL_SHOW_REASONING = 'display.platforms.cli.show_reasoning'
 
-/** The value a Settings field shows. A quoted Reasoning Blocks value reads as the gateway's `_norm_bool`. */
+// `tts.use_gateway: true` from an older version sends speech through the Nous subscription whatever
+// `tts.provider` names (`tools/tts_tool.py:_get_provider`).
+const LEGACY_SPEECH_GATEWAY = 'tts.use_gateway'
+const CONFIG_TRUTHY = new Set(['true', '1', 'yes', 'on'])
+
+const speaksThroughNous = (config: HermesConfigRecord) =>
+  CONFIG_TRUTHY.has(String(getNested(config, LEGACY_SPEECH_GATEWAY) ?? '').trim().toLowerCase())
+
+/** The value a Settings field shows. A quoted Reasoning Blocks value reads as the gateway's `_norm_bool`;
+ *  the speech engine is the one that speaks. The config itself keeps what is stored. */
 export function configFieldValue(config: HermesConfigRecord, key: string): unknown {
+  if (key === 'tts.provider' && speaksThroughNous(config)) {
+    return 'nous'
+  }
+
   if (key !== 'display.show_reasoning') {
     return getNested(config, key)
   }
@@ -345,6 +358,11 @@ const GATEWAY_TRUTHY = new Set(['true', '1', 'yes', 'on', 'raw', 'verbose'])
 /** The config after a Settings field edit. */
 export function setConfigField(config: HermesConfigRecord, key: string, value: unknown): HermesConfigRecord {
   const next = setNested(config, key, value)
+
+  // Switched off with the pick, or picking the engine `tts.provider` already names would change nothing.
+  if (key === 'tts.provider' && speaksThroughNous(config)) {
+    return setNested(next, LEGACY_SPEECH_GATEWAY, false)
+  }
 
   return key === 'display.show_reasoning' ? setNested(next, LOCAL_SHOW_REASONING, value) : next
 }

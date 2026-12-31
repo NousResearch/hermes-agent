@@ -286,18 +286,6 @@ def drop_overriding_gateway_flag(section_config: object) -> bool:
     return overriding
 
 
-def show_running_selection(config: dict[str, Any]) -> dict[str, Any]:
-    """*config* as a settings form shows it: a section whose true ``use_gateway`` decides reads as the
-    managed ``nous`` pick that runs, without the flag, so any other engine chosen there is a change."""
-    shown = dict(config)
-    for section, name_keys in _SELECTION_NAME_KEYS.items():
-        block = config.get(section)
-        if isinstance(block, dict) and is_truthy_value(block.get("use_gateway")):
-            shown[section] = {**{k: v for k, v in block.items() if k != "use_gateway"},
-                              name_keys[0]: NOUS_MANAGED_PROVIDER}
-    return shown
-
-
 def drop_gateway_flag_for_set(config: dict, parts: list[str]) -> list[str]:
     """``hermes config set <section>.<name key> <vendor>`` is a provider pick: drop the section's true
     ``use_gateway`` (drop_overriding_gateway_flag), with the note the CLI prints for it."""

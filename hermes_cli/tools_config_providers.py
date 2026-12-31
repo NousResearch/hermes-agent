@@ -557,9 +557,8 @@ def _is_provider_active(provider: dict, config: dict, *, force_fresh: bool = Fal
 
     for marker, check in _ACTIVE_CHECKS:
         if _has_marker(provider, marker):
-            # A true legacy flag runs the managed row whatever engine the section names.
-            section = {"tts_provider": "tts", "stt_provider": "stt", "browser_provider": "browser"}.get(marker)
-            if section and is_truthy_value(cfg_get(config, section, "use_gateway")):
+            # Speech with a true legacy flag runs the managed row whatever engine tts.provider names.
+            if marker == "tts_provider" and is_truthy_value(cfg_get(config, "tts", "use_gateway")):
                 return False
             return check(provider, config)
     return False

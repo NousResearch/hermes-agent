@@ -123,31 +123,60 @@ def _shown(dashboard):
     return r.json()
 
 
-class TestSettingsShowsWhatRuns:
-    @pytest.mark.parametrize("section, key, vendor", PICKS)
-    def test_picking_the_engine_the_file_already_names_runs_it(self, home, dashboard, section, key, vendor):
-        # The reported file: the flag beside the engine the user wants.
-        _write(home, {section: {"use_gateway": True, key: vendor}})
-        assert _shown(dashboard)[section][key] == "nous"
-        _save(dashboard, {section: {key: vendor}})
-        assert read_selection(section) == vendor
-        assert _shown(dashboard)[section][key] == vendor
+# Every name key a section reads, and a vendor for each.
+VENDORS = {
+    "tts": {"provider": "edge", "backend": "elevenlabs", "cloud_provider": "openai"},
+    "stt": {"provider": "groq", "backend": "local", "cloud_provider": "openai"},
+    "image_gen": {"provider": "fal", "backend": "fal", "cloud_provider": "krea"},
+    "video_gen": {"provider": "fal", "backend": "fal", "cloud_provider": "kling"},
+}
+STORED = [
+    pytest.param(section, {**flag, **{key: vendors[key] for key in keys}}, id=f"{section}-{flag}-{keys}")
+    for section, vendors in VENDORS.items()
+    for flag in ({}, {"use_gateway": True}, {"use_gateway": "yes"}, {"use_gateway": False})
+    for keys in ((), ("provider",), ("backend",), ("cloud_provider",), ("provider", "backend"),
+                 ("provider", "cloud_provider"))
+]
 
-    @pytest.mark.parametrize("section, key, vendor", PICKS)
-    @pytest.mark.parametrize("named", [True, False])
-    def test_saving_the_whole_form_back_changes_nothing(self, home, dashboard, section, key, vendor, named):
-        stored = {"use_gateway": True, **({key: vendor} if named else {})}
-        _write(home, {section: stored})
+
+class TestSettingsKeepsWhatIsStored:
+    @pytest.mark.parametrize("section, stored", STORED)
+    def test_reading_and_saving_back_changes_nothing(self, home, dashboard, section, stored):
+        _write(home, {"model": {"default": "m"}, **({section: stored} if stored else {})})
+        _save(dashboard, {})  # what any save adds to a file (its version) is not this section's
+        before, picked = _read(home), read_selection(section)
+        shown = _shown(dashboard)
+        assert {k: shown.get(section, {}).get(k) for k in stored} == stored
+        _save(dashboard, shown)
+        assert (_read(home), read_selection(section)) == (before, picked)
+
+    def test_an_expanded_name_sent_back_is_no_pick(self, home, dashboard, monkeypatch):
+        monkeypatch.setenv("SPEECH_ENGINE", "edge")
+        _write(home, {"tts": {"use_gateway": True, "provider": "${SPEECH_ENGINE}"}})
         _save(dashboard, _shown(dashboard))
-        after = _read(home)[section]
-        assert {k: after.get(k) for k in ("use_gateway", key)} == {"use_gateway": True, key: stored.get(key)}
-        assert read_selection(section) == "nous"
+        assert read_selection("tts") == "nous"
 
-    def test_the_tools_picker_marks_only_the_managed_row(self, home):
+    @pytest.mark.parametrize("sent", [{"provider": "edge"}, {"use_gateway": False}])
+    def test_picking_the_engine_the_file_already_names_runs_it(self, home, dashboard, sent):
+        # The reported file: the flag beside the engine the user wants. Desktop sends what changed.
+        _write(home, {"tts": {"use_gateway": True, "provider": "edge"}})
+        _save(dashboard, {"tts": sent})
+        assert _read(home)["tts"] == {"provider": "edge"}
+        assert _get_provider(_read(home)["tts"]) == "edge"
+
+    def test_the_dashboard_offers_the_engine_it_shows(self, home, dashboard):
+        _write(home, {"tts": {"use_gateway": True, "provider": "edge"}, "stt": {"use_gateway": True, "provider": "local"}})
+        fields = dashboard.get("/api/config/schema").json()["fields"]
+        for section in ("tts", "stt"):
+            assert _shown(dashboard)[section]["provider"] in fields[f"{section}.provider"]["options"]
+
+    def test_the_tools_picker_marks_the_engine_that_runs(self, home):
         from hermes_cli.tools_config_providers import _is_provider_active
 
-        config = {"tts": {"use_gateway": True, "provider": "edge"}}
+        config = {"tts": {"use_gateway": True, "provider": "edge"}, "stt": {"use_gateway": True, "provider": "groq"}}
         assert not _is_provider_active({"name": "Microsoft Edge TTS", "tts_provider": "edge"}, config)
+        # The transcriber reads stt.provider and never the flag.
+        assert _is_provider_active({"name": "Groq", "stt_provider": "groq"}, config)
 
 
 def _pick_in_setup(dashboard, monkeypatch, engine):

@@ -241,7 +241,9 @@ def _tts_xai_step(config: dict) -> str:
 def _setup_tts_provider(config: dict):
     """Interactive TTS provider selection with install flow for local engines."""
     from hermes_cli import nous_subscription
-    current_provider = tool_backend_helpers.show_running_selection(config).get("tts", {}).get("provider", "edge")
+    current_provider = config.get("tts", {}).get("provider", "edge")
+    if nous_subscription._uses_gateway(config.get("tts")):  # a true legacy flag runs the managed voice
+        current_provider = tool_backend_helpers.NOUS_MANAGED_PROVIDER
     current_label = _TTS_PROVIDER_LABELS.get(current_provider, current_provider)
     print()
     _setup.print_header("Text-to-Speech Provider (optional)")

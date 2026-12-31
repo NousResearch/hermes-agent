@@ -50,7 +50,7 @@ import { CRON_ROUTE, PROFILES_ROUTE, SETTINGS_ROUTE } from '../routes'
 import { useMarkedRoutines } from '../routines/routine-dismissal'
 import { routineIssue } from '../routines/routine-model'
 import { refOf, selectRoutine } from '../routines/routines-store'
-import { getNested, toolsetDisplayLabel } from '../settings/helpers'
+import { configFieldValue, toolsetDisplayLabel } from '../settings/helpers'
 import { settingsScopeLabel } from '../settings/profile-scope'
 
 import { useAgentChatOpening, useMachineOffline } from './agent-chat'
@@ -105,7 +105,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
   const messaging = useQuery(agentOverviewQueries.messaging(owner))
 
   const configValue = (path: string) => {
-    const value = getNested(config.data ?? {}, path)
+    const value = configFieldValue(config.data ?? {}, path)
 
     return typeof value === 'string' ? value.trim() : ''
   }

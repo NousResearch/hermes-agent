@@ -98,8 +98,7 @@ async def get_config(profile: Optional[str] = None, include_defaults: bool = Tru
             refresh_installed_secret_scope(get_hermes_home())
             # Opt in to saved values so clients can distinguish user choices from defaults.
             config = load_config() if include_defaults else read_raw_config()
-        from tools.tool_backend_helpers import show_running_selection
-        return _normalize_config_for_web(show_running_selection(config))
+        return _normalize_config_for_web(config)
 
     config = await config_scoped_to_thread(profile, _read)
     # Strip internal keys that the frontend shouldn't see or send back
@@ -177,33 +176,29 @@ def _drop_carried_route_state(existing: dict, merged: dict) -> None:
 
 
 def _drop_gateway_flag_under_new_pick(existing: dict, incoming: dict, merged: dict) -> None:
-    """A stored ``<section>.use_gateway: true`` overrides the section's provider pick (#171208). The form
-    shows such a section as ``nous`` (``show_running_selection``): any other provider it sends is a pick
-    and drops the flag, ``nous`` sent back is no change and keeps what is stored. A page opened before
-    that sends the flag along with the stored name, else the default: only a different name is a pick."""
-    from tools.tool_backend_helpers import (
-        NOUS_MANAGED_PROVIDER, drop_overriding_gateway_flag, selection_name_keys)
+    """A stored ``<section>.use_gateway: true`` overrides the section's provider pick (#171208), so a
+    pick drops it. A form that sends the flag back sends the record it read: only a provider other than
+    the one stored (or shown for it: the default, an expanded ``${VAR}``) is a pick. Without the flag the
+    body holds just what the user changed, and a flag sent as false is Desktop's pick of the engine
+    already stored."""
+    from tools.tool_backend_helpers import drop_overriding_gateway_flag, selection_name_keys
     from utils import is_truthy_value
 
-    def _name(value) -> str:
-        return str(value or "").strip().lower()
+    def _name(section, key) -> str:
+        return str((section.get(key) if isinstance(section, dict) else None) or "").strip().lower()
 
     for section, sent in incoming.items():
-        stored, default = existing.get(section), DEFAULT_CONFIG.get(section)
-        stored, default = (v if isinstance(v, dict) else {} for v in (stored, default))
-        if not isinstance(sent, dict) or not is_truthy_value(stored.get("use_gateway")):
+        stored = existing.get(section)
+        if not (isinstance(sent, dict) and isinstance(stored, dict) and is_truthy_value(stored.get("use_gateway"))):
             continue
-        for key in selection_name_keys(section):
-            name = _name(sent.get(key))
-            if sent.get("use_gateway"):
-                picked = name and name != _name(stored.get(key, default.get(key)))
-            else:
-                picked = name and name != NOUS_MANAGED_PROVIDER
-            if picked:
-                drop_overriding_gateway_flag(merged[section])
-            elif name == NOUS_MANAGED_PROVIDER:
-                merged[section].pop(key)
-                merged[section].update({key: stored[key]} if key in stored else {})
+        named = [key for key in selection_name_keys(section) if _name(sent, key)]
+        if is_truthy_value(sent.get("use_gateway")):
+            shown = load_config().get(section)
+            picked = any(_name(sent, key) not in (_name(stored, key), _name(shown, key)) for key in named)
+        else:
+            picked = bool(named) or "use_gateway" in sent
+        if picked:
+            drop_overriding_gateway_flag(merged[section])
 
 
 def _without_paths(config: dict, paths: list[list[str]]) -> dict:

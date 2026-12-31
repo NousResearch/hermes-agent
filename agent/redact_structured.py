@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 from collections.abc import Iterable
@@ -12,14 +13,15 @@ from agent.redact_vault_values import redact_registered_vault_values
 
 _MASK = "***"
 _SENTINEL = "[redaction-unverified]"
-_CREDENTIAL_NAMES = frozenset({"jwt", "agent_key"})  # beside the names agent.redact and agent.redact_headers know
+_CREDENTIAL_NAMES = frozenset({"jwt", "agent_key", "subscription_key"})  # beside the names agent.redact and agent.redact_headers know
 # ``access_tokens`` holds credentials, ``stop_tokens`` and ``max_tokens`` are settings: the word before decides.
-_TOKENS_QUALIFIERS = frozenset({"access", "refresh", "auth", "api", "bearer", "session"})
+_TOKENS_QUALIFIERS = frozenset({"access", "refresh", "auth", "oauth", "id", "api", "bearer", "session"})
 _SCHEMA_NAME_LISTS = frozenset({"dependentRequired", "dependencies"})  # JSON Schema: field name -> list of field names
+_AUTH_SCHEMES = frozenset({"bearer", "basic", "token", "apikey", "api-key"})
 _MIN_ECHO_LENGTH = 8  # a shorter value (``error``, ``"``) is also ordinary text, replacing it would garble the message
 _BASE64_RUN_RE = re.compile(r"[A-Za-z0-9+/]{1024,}={0,2}")
 
-__all__ = ["mask_credential_fields", "mask_error_fields", "omit_base64", "redact_structured", "sent_headers"]
+__all__ = ["mask_credential_fields", "mask_error_fields", "omit_base64", "redact_structured", "sent_credentials"]
 
 
 def _redact(text: str) -> str:
@@ -52,8 +54,10 @@ def _names_a_credential(key: Any) -> bool:
         return last == "tokens" and (not before or before[-1] in _TOKENS_QUALIFIERS)
     if name.endswith("s"):  # ``api_keys``
         key, name = key[:-1], name[:-1]
-    return (name.endswith(("authorization", "cookie")) or (name.startswith("x-") and name.endswith("-key"))
-            or name in _CREDENTIAL_NAMES or name in SECRET_HEADER_NAME_LIST or is_secret_field_name(key))
+    # A header spells ``openai_api_key`` with hyphens, and puts a vendor in front of ``subscription-key``.
+    return (name.endswith(("authorization", "cookie", "subscription-key")) or (name.startswith("x-") and name.endswith("-key"))
+            or name in _CREDENTIAL_NAMES or name in SECRET_HEADER_NAME_LIST or is_secret_field_name(key)
+            or is_secret_field_name(name.replace("-", "_")))
 
 
 def mask_credential_fields(payload: Any, found: set[str] | None = None) -> Any:
@@ -91,12 +95,14 @@ def mask_error_fields(info: dict[str, Any], *, request: Any) -> dict[str, Any]:
     """:func:`mask_credential_fields` for a provider error. The same reply is there up to three times: parsed, as JSON
     text and as the ``repr`` in the message, and it can repeat values of *request* in a sentence. A value masked in
     one place is masked in all of them."""
+    sent: set[str] = set()
+    mask_credential_fields(request, sent)
     found: set[str] = set()
-    mask_credential_fields(request, found)
     parsed = {k: data for k, v in info.items() if (data := _json_container(v)) is not None}
     structured = {**{k: v for k, v in info.items() if isinstance(v, (dict, list, tuple))}, **parsed}
     masked = mask_credential_fields(structured, found)
-    echo = _echo_pattern(found)
+    echo = _echo_pattern({text for value in sent for text in _bare_credentials(value, sent=True)}
+                         | {text for value in found for text in _bare_credentials(value, sent=False)})
     # Leaf by leaf, so the text form of a masked reply stays valid JSON.
     clean = {k: _mask_echoes(v, echo) for k, v in masked.items()}
     # The whole reply inside the message: exact for every value, however short or escaped. Outermost first.
@@ -116,13 +122,22 @@ def mask_error_fields(info: dict[str, Any], *, request: Any) -> dict[str, Any]:
     return result
 
 
-def sent_headers(error: Exception) -> dict[str, str]:
-    """The headers of the request that failed. The key is not always on the client: a bearer hook or the entry's
-    ``extra_headers`` can add it."""
-    try:
-        return dict(error.request.headers)  # ty: ignore[unresolved-attribute]
-    except (AttributeError, RuntimeError, TypeError, ValueError):  # no HTTP error, or httpx has no request for it
-        return {}
+def sent_credentials(error: Any, client: Any, agent_key: Any) -> list[dict[str, Any]]:
+    """Every place a credential of the failed call can be in: the client's key and default headers (Anthropic's hold its
+    ``auth_token``), and the headers of the request that was sent, which a bearer hook or a MoA preset's own client can
+    have filled in. An error from inside a stream has that request on its ``response``."""
+    sources: list[dict[str, Any]] = [{"api_key": agent_key}]
+    for read in (lambda: [{"api_key": client.api_key}], lambda: [dict(client.default_headers)],
+                 lambda: _each_header(error.request), lambda: _each_header(error.response.request)):
+        with contextlib.suppress(Exception):  # most errors and clients lack some of these, and the dump must be written
+            sources += read()
+    return sources
+
+
+def _each_header(request: Any) -> list[dict[str, Any]]:
+    # One by one: a dict joins the values of a repeated header with a comma.
+    headers = request.headers
+    return [{name: value} for name, value in getattr(headers, "multi_items", headers.items)()]
 
 
 def _json_container(text: Any) -> Any:
@@ -134,14 +149,22 @@ def _json_container(text: Any) -> Any:
         return None
 
 
-def _echo_pattern(values: set[str]) -> re.Pattern[str] | None:
-    """Matches each of *values* as it is and as JSON and ``repr`` escape it, longest first."""
+def _bare_credentials(value: str, *, sent: bool) -> set[str]:
+    """*value* and what a reply names of it: the key without its scheme (``Bearer <key>``), and the value of each cookie
+    or auth parameter (``a=<key>; b="<key>"``, ``Token token=<key>``). Any first word is a scheme in what was *sent*;
+    in the reply the text under a credential name can be prose (``"api_key": "missing credentials"``)."""
+    scheme, _, bare = value.strip().partition(" ")
+    # By one separator at a time: a cookie's value can hold a comma, an auth parameter's a semicolon.
+    params = [part.partition("=")[2] for separator in ";," for part in value.split(separator)]
+    return {value, *(text.strip().strip("\"'") for text in (value, bare if sent or scheme.casefold() in _AUTH_SCHEMES else "", *params))}
+
+
+def _echo_pattern(texts: set[str]) -> re.Pattern[str] | None:
+    """Matches each of *texts* as it is and as JSON and ``repr`` escape it, longest first."""
     forms: set[str] = set()
-    for value in values:
-        scheme, _, bare = value.partition(" ")  # a reply names the key of ``Bearer <key>`` without the scheme
-        for text in (value, bare) if scheme.casefold() in {"bearer", "basic", "token"} else (value,):
-            if len(text) >= _MIN_ECHO_LENGTH:
-                forms |= {text, repr(text)[1:-1], json.dumps(text)[1:-1], json.dumps(text, ensure_ascii=False)[1:-1]}
+    for text in texts:
+        if len(text) >= _MIN_ECHO_LENGTH:
+            forms |= {text, repr(text)[1:-1], json.dumps(text)[1:-1], json.dumps(text, ensure_ascii=False)[1:-1]}
     return re.compile("|".join(map(re.escape, sorted(forms, key=len, reverse=True)))) if forms else None
 
 

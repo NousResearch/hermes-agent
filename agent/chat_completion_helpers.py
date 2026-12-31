@@ -3616,7 +3616,7 @@ class _StreamingCall(StreamingWaitMonitor):
                     return
                 except Exception as e:
                     self._close_managed_stream()
-                    if not self._handle_stream_error(e, _stream_attempt, _max_stream_retries):
+                    if not self._handle_stream_error(self._with_sent_request(e), _stream_attempt, _max_stream_retries):
                         return
                     if self._route_switched_under_request():
                         self.result["error"] = e

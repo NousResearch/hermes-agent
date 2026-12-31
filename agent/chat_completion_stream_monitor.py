@@ -470,6 +470,14 @@ class StreamingWaitMonitor:
         # detector may be off): same give-up as a stale kill, without its reconnect notice.
         self._note_attempt_kill(elapsed, "stream_max_lifetime")
 
+    def _with_sent_request(self, e: Exception) -> Exception:
+        """An error built from stream content keeps the request, so the debug dump can mask the key it was sent with.
+        The stream's response headers stay out: they would change what the retry and billing checks decide."""
+        if isinstance(e, _cch().ProviderStreamError):
+            with contextlib.suppress(AttributeError, RuntimeError):  # no response, or httpx has no request for it
+                e.response.request = self._attempt_stream_response.request
+        return e
+
     def _as_lifetime_error(self, e: Exception) -> Exception:
         """The worker's transport error for an attempt the cap killed, replaced by one that names
         ``agent.stream_max_lifetime`` (the retry, exhausted and partial-delivery lines show it)."""

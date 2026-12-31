@@ -1069,10 +1069,10 @@ def dump_api_request_debug(
     agent, api_kwargs: dict[str, Any], *, reason: str, error: Optional[Exception] = None
 ) -> Optional[Path]:
     """Dump the request body from api_kwargs (minus transport keys) for debugging provider 4xx failures."""
-    from agent.redact_structured import mask_credential_fields, mask_error_fields, omit_base64, redact_structured, sent_headers
+    from agent.redact_structured import mask_credential_fields, mask_error_fields, omit_base64, redact_structured, sent_credentials
     try:
         body = {k: v for k, v in api_kwargs.items() if v is not None and k != "timeout"}  # omit_base64 below copies
-        api_key = None
+        live = api_key = None
         # anthropic_messages keeps its SDK client on ``_anthropic_client`` (``client`` is None):
         # read the key from there so the dump does not say "Bearer None" (#24293).
         anthropic = agent.api_mode == "anthropic_messages"
@@ -1096,7 +1096,7 @@ def dump_api_request_debug(
             },
         }
         if error is not None:
-            dump_payload["error"] = mask_error_fields(_api_error_debug_info(error), request=[body, {"api_key": api_key}, sent_headers(error)])
+            dump_payload["error"] = mask_error_fields(_api_error_debug_info(error), request=[body, *sent_credentials(error, live, getattr(agent, "api_key", None))])
         # Sanitize the session ID (may come from an untrusted X-Hermes-Session-Id header) so a
         # "../"-shaped ID cannot write outside logs_dir.
         safe_sid = safe_session_filename_component(agent.session_id)

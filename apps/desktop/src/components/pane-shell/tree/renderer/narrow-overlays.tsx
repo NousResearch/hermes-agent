@@ -392,7 +392,7 @@ export function NarrowOverlays() {
   const revealed = reveal ? collapsibles.find(p => p.id === reveal.id) : undefined
   const sides = [...new Set(collapsibles.map(sideOf))]
   const closeReveal = useCallback(() => setReveal(null), [])
-  useCloseOnBack(narrow && Boolean(revealed), closeReveal)
+  useCloseOnBack(revealed !== undefined, closeReveal)
 
   // Size the overlay the way the pane's zone is sized while docked: declared
   // width refined by the user's drag override (fixedTrackSize), so a pane the

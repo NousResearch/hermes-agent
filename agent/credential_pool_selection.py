@@ -171,6 +171,12 @@ class CredentialPoolSelectionMixin:
         with self._lock:  # ty: ignore[unresolved-attribute]
             return list(self._candidates())
 
+    def _borrows_api_keys(self) -> bool:
+        """Whether this pool holds keys of the default profile: their order is its owner's, so this profile's own
+        round-robin turns stay in memory. Single-use logins still take turns through the default profile's store."""
+        from hermes_cli.auth_oauth_grants import uses_single_use_refresh_grants
+        return bool(self._lent_ids) and not uses_single_use_refresh_grants(self.provider)  # ty: ignore[unresolved-attribute]
+
     def _savable_rows(self) -> list[PooledCredential]:
         """The rows a save writes. Once this profile stopped inheriting, none of the default profile's, nor an own
         login seeded over one of its single-use rows: that carries the row's id, so it would later pass for a copy
@@ -478,7 +484,7 @@ class CredentialPoolSelectionMixin:
 
     def _adopt_written_rows(self, written: list[dict[str, Any]]) -> None:
         """After a write: take the rows the store overrode with a peer's newer token pair, and the written order."""
-        from agent.credential_pool import PooledCredential
+        from agent.credential_pool import STRATEGY_ROUND_ROBIN, PooledCredential
         from hermes_cli import auth as auth_mod
         rows = auth_mod._entry_ids(written)
         read_fingerprints = getattr(self._persisted_token_pairs, "fingerprints", {})
@@ -504,6 +510,8 @@ class CredentialPoolSelectionMixin:
             if pair != (entry.access_token, entry.refresh_token):
                 self._replace_entry(entry, PooledCredential.from_dict(self.provider, row))
         # A write may have kept a newer order on disk: select in that order from now on, not the stale one.
+        if self._borrows_api_keys() and self._strategy == STRATEGY_ROUND_ROBIN:  # ty: ignore[unresolved-attribute]
+            return
         priorities = {row_id: row.get("priority") for row_id, row in rows.items()}
         self._entries = sorted((
             replace(e, priority=priorities[e.id])
@@ -671,7 +679,7 @@ class CredentialPoolSelectionMixin:
             rotated = [candidate for candidate in self._entries if candidate.id != entry.id]
             rotated.append(replace(entry, priority=len(self._entries) - 1))
             self._entries = [replace(candidate, priority=idx) for idx, candidate in enumerate(rotated)]
-        if rotate or (count and self._store_seen is not None):
+        if (rotate and not self._borrows_api_keys()) or (count and self._store_seen is not None):
             # A round-robin rotation is a deliberate reorder; a counted pick keeps the order on disk.
             self._persist(preserve_disk_order=not rotate)
             entry = self._find(lambda candidate: candidate.id == entry.id) or entry

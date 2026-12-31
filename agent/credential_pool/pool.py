@@ -246,7 +246,8 @@ def _update_root_pool_rows(
             if preserve_disk_order and "priority" in disk_entry:  # a runtime write keeps the root's newer order
                 updated = {**updated, "priority": disk_entry["priority"]}
             if incoming.get("auth_type") == AUTH_TYPE_API_KEY:  # the host a key is sent to is the root's setting
-                updated = {**updated, "base_url": disk_entry.get("base_url")}
+                updated = {**updated, "base_url": disk_entry.get("base_url"), "request_count": max(
+                    int(updated.get("request_count") or 0), int(disk_entry.get("request_count") or 0))}
             if updated != disk_entry:
                 changed = True
             merged.append(updated)
@@ -566,6 +567,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         # last look (removals, benches) are taken first, and its order unless this write is a deliberate reorder.
         with self._lock, self._store_synced(counters=preserve_disk_order):
             rows = self._savable_rows()
+            if self._lent_ids and not own_list:  # the default's env key this profile has no value for: only a reference
+                rows = [e for e in rows if e.access_token or not e.source.startswith("env:")]
             if self._entries and not rows and not removed_ids:
                 return
             written = persist_pool_entries(

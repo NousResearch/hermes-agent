@@ -75,3 +75,39 @@ def test_a_write_from_a_borrower_changes_only_what_is_the_owners(homes, monkeypa
     load_pool(PROVIDER).mark_exhausted_and_rotate(status_code=429, credential_id=own.id)
     assert next(r for r in _rows(work) if r["source"].startswith("env:"))["last_status"] == "exhausted"
     assert [r.get("last_status") for r in _rows(root)] == [None]
+
+
+def test_a_borrowers_round_robin_never_reorders_the_defaults_keys(homes):
+    """Its turns stay in memory, across a rate limit too; the default keeps its own order and its higher use count."""
+    from agent.credential_pool import load_pool
+    root, work = homes
+    _save(root, _key("a", request_count=9), _key("b", 1), _key("c", 2))
+    (work / "config.yaml").write_text(json.dumps({"credential_pool_strategies": {PROVIDER: "round_robin"}}))
+    pool = load_pool(PROVIDER)
+    _save(root, _key("a", request_count=20), _key("b", 1), _key("c", 2))  # the default used its key meanwhile
+
+    assert [pool.select().id, pool.select().id] == ["a", "b"]
+    assert pool.mark_exhausted_and_rotate(status_code=429, credential_id="b").id == "c"
+    assert pool.select().id == "a"
+
+    assert [(r["id"], r["priority"]) for r in _rows(root)] == [("a", 0), ("b", 1), ("c", 2)]
+    assert _rows(root)[0]["request_count"] == 20
+    assert _rows(work) == []
+
+
+@pytest.mark.parametrize("now_in_default", [None, "sha256:fedcba9876543210"], ids=["removed", "replaced"])
+def test_a_changed_env_key_of_the_default_does_not_make_a_borrower_copy_its_pasted_keys(homes, now_in_default):
+    from agent.credential_pool import load_pool
+    root, work = homes
+    env_row = {"id": "e", "label": "e", "auth_type": "api_key", "priority": 2, "source": "env:OPENROUTER_API_KEY",
+               "secret_fingerprint": "sha256:0123456789abcdef"}
+    _save(root, _key("a"), _key("b", 1), env_row)
+    pool = load_pool(PROVIDER)
+    changed = [{**env_row, "secret_fingerprint": now_in_default}] if now_in_default else []
+    _save(root, _key("a"), _key("b", 1), *changed)
+
+    assert pool.mark_exhausted_and_rotate(status_code=429, credential_id="a").id == "b"
+
+    assert _rows(work) == []
+    assert _rows(root)[0]["last_status"] == "exhausted"
+    assert _rows(root)[2:] == changed

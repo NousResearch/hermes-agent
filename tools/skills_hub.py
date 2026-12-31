@@ -353,16 +353,22 @@ class _JsonStateFile:
             return None
         return {**empty, **data}
 
-    def _read(self) -> dict:
+    def _read(self, *, strict: bool = False) -> dict:
+        """Listings can fall back to empty state. A snapshot must be complete."""
         data = self._load()
         if data is None:
-            logger.warning("%s", self.damage())
+            if strict:
+                raise ValueError(self._damage_message())
+            logger.warning("%s", self._damage_message())
             return json.loads(json.dumps(self.EMPTY))
         return data
 
     def damage(self) -> str:
         """Why this file must not be written over, or ``""``."""
-        return "" if self._load() is not None else (
+        return "" if self._load() is not None else self._damage_message()
+
+    def _damage_message(self) -> str:
+        return (
             f"{self.path} is damaged or unreadable, so nothing was changed. "
             "Repair it, or move it away to start with an empty one.")
 
@@ -458,8 +464,12 @@ class HubLockFile(_JsonStateFile):
         entry = self.load()["installed"].get(name)
         return entry if isinstance(entry, dict) else None
 
-    def list_installed(self) -> list[dict]:
-        return [{"name": name, **entry} for name, entry in self.load()["installed"].items() if isinstance(entry, dict)]
+    def list_installed(self, *, strict: bool = False) -> list[dict]:
+        installed = self._read(strict=strict)["installed"]
+        rows = [{"name": name, **entry} for name, entry in installed.items() if isinstance(entry, dict)]
+        if strict and len(rows) != len(installed):
+            raise ValueError(self._damage_message())
+        return rows
 
     def by_identifier(self) -> dict[str, dict]:
         """Installed entries keyed by identifier. A ClawHub row is also keyed by the
@@ -499,9 +509,13 @@ class TapsManager(_JsonStateFile):
     DEFAULT_PATH = staticmethod(_taps_file)
     _LOCK_HOLDER = threading.local()
 
-    def list_taps(self) -> list[dict]:
-        return [t for t in self._read()["taps"] if isinstance(t, dict) and isinstance(t.get("repo"), str)
+    def list_taps(self, *, strict: bool = False) -> list[dict]:
+        taps = self._read(strict=strict)["taps"]
+        rows = [t for t in taps if isinstance(t, dict) and isinstance(t.get("repo"), str)
                 and all(isinstance(t.get(key, ""), str) for key in ("path", "bucket"))]
+        if strict and len(rows) != len(taps):
+            raise ValueError(self._damage_message())
+        return rows
 
     def save(self, taps: list[dict]) -> None:
         self._write({"taps": taps})

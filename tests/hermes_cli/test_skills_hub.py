@@ -37,6 +37,31 @@ def hub_env(monkeypatch, tmp_path):
     return hub_dir
 
 
+@pytest.mark.parametrize("filename, contents", [
+    ("lock.json", '{"installed":'),
+    ("taps.json", '{"taps": {}}'),
+    ("lock.json", '{"installed": {"one": {}, "two": null}}'),
+    ("taps.json", '{"taps": [{"repo": "owner/repo"}, null]}'),
+])
+def test_snapshot_export_preserves_previous_backup_on_damaged_state(hub_env, tmp_path, capsys, filename, contents):
+    from hermes_cli.skills_hub import skills_command
+
+    hub_env.mkdir(parents=True)
+    (hub_env / filename).write_text(contents, encoding="utf-8")
+    output = tmp_path / "backup.json"
+    output.write_bytes(b'{"skills": [{"identifier": "owner/repo/demo"}]}')
+    previous = output.read_bytes()
+    args = Namespace(skills_action="snapshot", snapshot_action="export", output=str(output))
+    assert skills_command(args) == 1
+    assert output.read_bytes() == previous
+
+    args.output = "-"
+    assert skills_command(args) == 1
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert filename in captured.err
+
+
 # ---------------------------------------------------------------------------
 # Fixtures for common skill setups
 # ---------------------------------------------------------------------------

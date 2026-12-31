@@ -198,11 +198,14 @@ def _owing(window: _Window, routes: set, ids: set[str]) -> set[tuple[str, str]]:
 async def _run_held(window: _Window, key: tuple[str, str], *, late: bool) -> None:
     from agent.i18n import t
     from gateway.session_authorities import owner_scope
+    from gateway.session_queue_hold import restore
     from gateway.session_runtime_workers import tracked_write
     authority, ref = window.held[key]
     with owner_scope(authority):
         try:
             await tracked_write(authority, lambda: _results_first(authority, ref), ordered=True)
+            if (live := authority.sessions.get(ref.session_id)) is not None:
+                await restore(authority, ref, live)
         except Exception:  # health: allow BLE001 -- the chat runs in the order it has; the others still get their turn
             logger.warning("Could not put the results of %s in front", ref.session_id, exc_info=True)
         window.let_go.add(key)
@@ -218,9 +221,16 @@ def _results_first(authority, ref) -> None:
     store = authority_persistence(authority).admissions
     rows = [row for row in store.list(session_id=ref.session_id) if row.status == "queued"]
     owed = [row for row in rows if row.principal_id.startswith("automation:") or row.owner_epoch != authority.epoch]
-    if rows[:len(owed)] != owed and not store.queue_hold(session_id=ref.session_id):  # a Stop holds them all
+    if rows[:len(owed)] == owed:
+        return
+    stopped = store.queue_hold(session_id=ref.session_id)
+    try:
         for row in reversed(owed):
-            store.send_next(epoch=authority.epoch, admission_id=row.admission_id)
+            store.send_next(epoch=authority.epoch, admission_id=row.admission_id)  # also lifts a stored Stop
+    finally:
+        if stopped:  # put it back in this same ordered write, over the moved rows too: they lead the queue now
+            store.hold_queue(epoch=authority.epoch, session_id=ref.session_id,
+                             request_ids=stopped | {row.request_id for row in owed})
 
 
 def answers_first(runner, session_id: str) -> bool:

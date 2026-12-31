@@ -263,6 +263,33 @@ async def test_a_background_result_runs_before_the_message_that_waited_for_it(mo
 
 
 @pytest.mark.asyncio
+async def test_a_stop_holds_the_result_too_and_a_resume_runs_it_first(monkeypatch):
+    from gateway.session_persistence import authority_persistence
+    async with _starting(monkeypatch) as (runner, start, turns):
+        await _attachable(runner)
+        async with _client(runner) as client:
+            sid = await _chat(client)
+            authority = runner.session_authority
+            store, live = authority_persistence(authority).admissions, authority.sessions[sid]
+            await client.rpc("prompt.submit", session_id=sid, text="before", submission_id="before")
+            await async_wait_until(lambda: turns == ["before"] and live.task.done())
+            _finished_delegation(live.route)
+            await _reread(runner)
+            await client.rpc("prompt.submit", session_id=sid, text="mine", submission_id="mine")
+            generation = store.list(session_id=sid, pending_only=False)[0].generation
+            await client.rpc("session.interrupt", session_id=sid, execution_generation=generation, hold_queue=True)
+            assert store.queue_hold(session_id=sid) == {"mine"}
+            _SlowLogin.login.set()
+            assert await start is True
+            await async_wait_until(lambda: (authority.profile_id, sid) in runner.early_attach.let_go, timeout=30)
+            await asyncio.sleep(0.5)  # time in which a lifted Stop would run something
+            assert turns == ["before"] and "mine" in store.queue_hold(session_id=sid)
+            await client.rpc("prompt.resume_queue", session_id=sid)
+            await async_wait_until(lambda: not store.list(session_id=sid), timeout=30)
+            assert len(turns) == 3 and "RESULT" in turns[1] and turns[2] == "mine"
+
+
+@pytest.mark.asyncio
 async def test_the_previous_runs_queue_then_its_result_then_the_new_message(monkeypatch):
     async with _starting(monkeypatch) as (runner, start, turns):
         await _attachable(runner)

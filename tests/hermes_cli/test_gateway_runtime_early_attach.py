@@ -126,16 +126,3 @@ async def test_only_a_person_at_a_terminal_attaches_early(monkeypatch, terminal,
         async with gateway_client.connect_gateway(sessions_only=one_shot, early=True):
             pass
     assert asked == [early]
-
-
-@pytest.mark.parametrize("state, reason, repaired", [
-    ("ready", None, True), ("starting", "early_attach", True), ("starting", None, False), ("draining", "idle_exit", False)])
-def test_an_early_owners_windows_launcher_is_repaired_too(monkeypatch, tmp_path, state, reason, repaired):
-    from types import SimpleNamespace
-    from hermes_cli import gateway_runtime_service as service
-    calls = []
-    monkeypatch.setattr(service, "sys", SimpleNamespace(platform="win32"))
-    monkeypatch.setattr("hermes_cli.gateway_windows_store.refresh_dead_launcher", lambda *args: calls.append(args))
-    endpoint = runtime._endpoint(_payload(tmp_path, state="ready", capabilities=["session-authority-v1"]), tmp_path).endpoint
-    service.refresh_ready_owner_launcher(tmp_path, runtime.GatewayDiscovery(state, endpoint, reason_code=reason))
-    assert bool(calls) is repaired

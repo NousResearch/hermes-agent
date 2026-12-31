@@ -98,7 +98,7 @@ import { useSettingsPagesCopy } from './settings-pages-copy'
 import type { SettingsSearchEntry } from './settings-search'
 import { SettingsSubviewTabs } from './settings-subview-tabs'
 import { SharedMetricsSettings } from './shared-metrics-settings'
-import { SttProviderField } from './stt-provider-field'
+import { SttProviderField, useSttAutoProvider } from './stt-provider-field'
 import { settingsSubpages } from './subpages'
 import { useDeepLinkHighlight } from './use-deep-link-highlight'
 import { useSettingDeepLink } from './use-setting-deep-link'
@@ -351,9 +351,11 @@ function filterConfigVisibleFields(
   fields: [string, ConfigFieldSchema][],
   config: HermesConfigRecord,
   agentModel: boolean | undefined,
-  unifiedGlobalModel: boolean
+  unifiedGlobalModel: boolean,
+  voice: Parameters<typeof voiceFieldVisible>[2]
 ): [string, ConfigFieldSchema][] {
-  const voiceFiltered = activeSectionId === 'voice' ? fields.filter(([key]) => voiceFieldVisible(key, config)) : fields
+  const voiceFiltered =
+    activeSectionId === 'voice' ? fields.filter(([key]) => voiceFieldVisible(key, config, voice)) : fields
 
   return voiceFiltered.filter(
     ([key]) =>
@@ -859,6 +861,9 @@ function ConfigSettingsInner({
   })
 
   const fields = rare.visible
+  // The agent whose backend answers what a row can do (host probes, removals).
+  const hostScope = () => writeScope ?? requestScope
+  const sttAuto = useSttAutoProvider(hostScope(), config, fields)
 
   // Deep-link target from the command palette (?field=<key>): the row can be
   // inside a folded disclosure, on another sub-page the route is switching to,
@@ -983,7 +988,9 @@ function ConfigSettingsInner({
     )
   }
 
-  const visibleFields = filterConfigVisibleFields(activeSectionId, fields, config, agentModel, unifiedGlobalModel)
+  const visibleFields = filterConfigVisibleFields(activeSectionId, fields, config, agentModel, unifiedGlobalModel, {
+    sttAuto
+  })
   if (portalSafety) {
     return renderPage(
       <PortalSafetySettings
@@ -1000,9 +1007,6 @@ function ConfigSettingsInner({
     (subpage === undefined
       ? activeSectionId !== 'chat'
       : !showModelSettings && !showDesktopSettings && !showAttachments && !showSharedMetrics)
-
-  // The agent whose backend answers what a row can do (host probes, removals).
-  const hostScope = () => writeScope ?? requestScope
 
   // An agent page names its primary rows the way its design draws them.
   const agentRowCopy = (key: string) =>

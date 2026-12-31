@@ -215,6 +215,30 @@ describe('ConfigSettings voice providers', () => {
     expect(screen.getByText(/one-time install \(Local transcription\)/)).toBeTruthy()
   })
 
+  it('shows the options of the provider autodetect runs beside the local ones that decide it', async () => {
+    getHermesConfigRecord.mockResolvedValue({
+      stt: {
+        enabled: true,
+        groq: { model: 'whisper-large-v3' },
+        local: { model: 'base' },
+        openai: { model: 'whisper-1' }
+      }
+    })
+    getToolsetConfig.mockResolvedValue({
+      name: 'stt',
+      has_category: true,
+      stt_auto_provider: 'nous',
+      providers: [sttRow('Nous Subscription', 'openai', 'ready', { managed_nous_feature: 'stt' })]
+    })
+
+    renderVoiceSettings()
+    const field = (key: string) => globalThis.document.getElementById(`setting-field-${key}`)
+    await waitFor(() => expect(field('stt.openai.model')).toBeTruthy())
+    expect(field('stt.local.model')).toBeTruthy()
+    expect(field('stt.groq.model')).toBeNull()
+    expect(saveHermesConfig).not.toHaveBeenCalled()
+  })
+
   it('names the credential autodetect bills, an off state when STT is disabled, and an unentitled plan', async () => {
     const rows = [
       sttRow('Nous Subscription', 'openai', 'ready', { managed_nous_feature: 'stt' }),

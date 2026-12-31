@@ -197,7 +197,22 @@ export function clearsEnabledToolsets(prev: HermesConfigRecord, next: HermesConf
 // page share this rule so every indexed field can actually mount when opened.
 const LIVE_AUTH_KEYS = new Set(Object.values(LIVE_ENGINE_SIGN_IN).map(signIn => signIn.authKey))
 
-export function voiceFieldVisible(key: string, config: HermesConfigRecord): boolean {
+interface VoiceFieldOptions {
+  /** What an unset `stt.provider` runs now, as the backend names it (`stt_auto_provider`). */
+  sttAuto?: null | string
+}
+
+// A local command reads the same `stt.local` section as the built-in local engine; Nous serves OpenAI's.
+const VOICE_SECTION_OF = new Map([
+  ['local_command', 'local'],
+  ['nous', 'openai']
+])
+
+export function voiceFieldVisible(
+  key: string,
+  config: HermesConfigRecord,
+  { sttAuto }: VoiceFieldOptions = {}
+): boolean {
   // `voice.<engine>.auth` is drawn by the live voice accounts panel under the engine picker.
   if (LIVE_AUTH_KEYS.has(key)) {
     return false
@@ -215,9 +230,15 @@ export function voiceFieldVisible(key: string, config: HermesConfigRecord): bool
     return false
   }
 
-  const selected = String(getNested(config, `${domain}.provider`) ?? '')
-    .trim()
-    .toLowerCase()
+  const picked = normalize(asText(getNested(config, `${domain}.provider`)))
+
+  // Unset speech-to-text tries the local engine first (its model decides whether it can run), then
+  // what the backend says serves it instead.
+  if (domain === 'stt' && !picked && provider === 'local') {
+    return true
+  }
+
+  const selected = picked || (domain === 'stt' && sttAuto) || ''
   // Backend defaults when the key is unset: TTS → edge, STT → local.
   // An empty string used to hide every nested model field.
   const fallback = domain === 'tts' ? 'edge' : 'local'
@@ -232,7 +253,7 @@ export function voiceFieldVisible(key: string, config: HermesConfigRecord): bool
     return false
   }
 
-  const effective = selected === 'nous' ? 'openai' : selected || fallback
+  const effective = VOICE_SECTION_OF.get(selected) ?? (selected || fallback)
 
   return provider === effective
 }

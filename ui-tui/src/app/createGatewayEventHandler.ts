@@ -3,7 +3,7 @@ import { execFile } from 'child_process'
 import { forceRedraw, onTerminalBackground, onTerminalBackgroundChange, onTerminalForeground } from '@hermes/ink'
 import { stripAnsi } from '@hermes/shared/ansi'
 import { relativeLuminance } from '@hermes/shared/color'
-import type { MessageDeltaPayload, SubagentStatus, Usage } from '@hermes/shared/gateway-events'
+import type { GatewayEvent, MessageDeltaPayload, SubagentStatus, Usage } from '@hermes/shared/gateway-events'
 import type {
   AnyGatewayEvent,
   ConfigFullResponse,
@@ -45,8 +45,7 @@ import { reportGatewayStartTimeout } from './gatewayStartTimeout.js'
 import type { GatewayEventHandlerContext, NoticeLevel } from './interfaces.js'
 import { applyControlSnapshot } from './loopStatus.js'
 import { getOverlayState, patchOverlayState, SENSITIVE_PROMPTS } from './overlayStore.js'
-import { takePastes } from './pasteStore.js'
-import { markBubbleShown, newlyStartedRows } from './pendingBubbles.js'
+import { paintStartedBubbles, paintStartNotice } from './pendingBubbles.js'
 import { flashGoodVibes, flashPet } from './petFlashStore.js'
 import { notePromptSuggestionFrame } from './promptSuggestionStore.js'
 import { createProviderAuthHealthHandler } from './providerAuthHealth.js'
@@ -710,12 +709,7 @@ function applySessionInfo(payload: unknown, { appendMessage, setHistoryItems, se
 
   // A busy-time admission painted no bubble at submit; paint it when the
   // authority starts it, so it lands after the previous assistant reply.
-  for (const started of newlyStartedRows(current?.pending_submissions, incoming.pending_submissions)) {
-    markBubbleShown(started.input_id)
-    // Submitted here: show it as it was typed, chips and their sections.
-    const pastes = started.user ? takePastes(started.user) : undefined
-    appendMessage({ role: 'user', text: pastes?.display ?? started.user, ...(pastes && { pastes: pastes.pastes }) })
-  }
+  paintStartedBubbles(current?.pending_submissions, incoming.pending_submissions, appendMessage)
 
   // A replayed snapshot can be the only terminal signal after reconnect.
   // Missing running on older gateways must not clear a live turn.
@@ -1018,8 +1012,11 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
     turnController.pushActivity(t('gatewayMsg.agents.workingNudge'), 'info')
   }
 
-  const resetAgentsNudgeTurnState = () => {
+  const startTurn = (ev: GatewayEvent<'message.start'>) => {
     agentsNudgedThisTurn = false
+    writeHeldOutcomes(sys) // the last turn ended without its message.complete
+    turnController.startMessage()
+    paintStartNotice(ev, appendMessage)
   }
 
   const refreshDelegationStatus = (force = false) => {
@@ -1443,9 +1440,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
         return
 
       case 'message.start':
-        resetAgentsNudgeTurnState()
-        writeHeldOutcomes(sys) // the last turn ended without its message.complete
-        turnController.startMessage()
+        startTurn(ev)
 
         return
       case 'status.update':

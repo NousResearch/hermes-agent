@@ -306,6 +306,7 @@ import {
   performFindAfterIndexingStarted,
   stopFind
 } from './find-in-page'
+import { createFirstPaintRecovery } from './first-paint-recovery'
 import { createFirstRunSetupGate, type LocalSetupKind, reachesEveryWindow } from './first-run-setup-gate'
 import { registerFsIpc } from './fs-ipc'
 import { directoryExists, fileExists, isGitCheckout, resolveVersionRoot } from './fs-probes'
@@ -1967,6 +1968,7 @@ let backendOrphanReapPromise: Promise<unknown> | null = null
 // pinning CPU and spamming logs. Allow a few reloads per rolling window, then
 // stop and leave the dead window so the user can read the error / quit.
 const rendererReloadTimesRef: { current: number[] } = { current: [] }
+const firstPaintRecovery = createFirstPaintRecovery({ isIntentionalTeardown: rendererTeardownInProgress, log: rememberLog })
 // Latched bootstrap failure: when the first-launch install fails, we hold
 // onto the error so subsequent startHermes() calls (e.g. the renderer's
 // ensureGatewayOpen retrying after the WS won't open) return the same error
@@ -12400,6 +12402,7 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
   // policy this window used before it moved into the shared helper, so a
   // crashed peer renderer now logs and recovers exactly like the primary one.
   const mainContentsId = mainWindow.webContents.id
+  if (IS_WINDOWS) { firstPaintRecovery.watch(mainWindow) }
   installWindowRendererLifecycle(mainWindow, {
     kind: 'main',
     callbacks: {
@@ -12544,6 +12547,8 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
     recentReloadTimesRef: rendererReloadTimesRef,
     reloadOnFailedLoad: true,
     onRendererGone: reason => {
+      if (firstPaintRecovery.takeOwnRestart()) { return }
+
       desktopMetrics.recordRendererGone(mainContentsId, reason)
 
       if (!isQuittingForHandoff && !backendShutdown.hasStarted()) {

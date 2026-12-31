@@ -198,6 +198,23 @@ Session IDs are shown when you exit a CLI session, and can be found with `hermes
 `latest` is a reserved keyword for `--resume`. A session literally titled "latest" is still reachable by its ID or via `-c latest` (title match).
 :::
 
+### Resume by Pull Request
+
+`--resume` (and `/resume` inside a session) also takes the pull request a conversation worked on. Hermes finds it in this profile's own session history, archived chats included; it makes no network call and checks nothing out.
+
+```bash
+# The full URL names one repository's PR exactly
+hermes --resume https://github.com/acme/widgets/pull/42
+
+# owner/repo#N works too (GitLab merge request URLs as well)
+hermes --resume acme/widgets#42
+
+# A bare number works when only one repository has a chat about that PR
+hermes --resume 42
+```
+
+When the same number belongs to chats in several repositories, Hermes does not guess: on a terminal it shows a picker of the matching PR URLs, and off a terminal (or in `/resume`) it lists them and asks you to repeat the command with the full URL. A session ID or title always wins over a PR match, and a bare number no chat names as a PR falls through to the normal "Session not found" message.
+
 ### Resume in a Specific Directory
 
 Pass `--in <dir>` to change into a directory before starting or resuming. Combined with `--resume latest` (or `-c`), the most recent session for that directory's workspace is picked — no need to `cd` first or remember session IDs:

@@ -56,4 +56,15 @@ describe('readDesktopSshBudgets (#132508)', () => {
       expect(warned).toEqual([])
     }
   })
+
+  it('reads desktop.ssh_share_master as a boolean and warns on anything else', () => {
+    expect(read(['desktop:', '  ssh_share_master: true']).budgets).toEqual({ shareControlMaster: true })
+    expect(read(['desktop:', '  ssh_share_master: false']).budgets).toEqual({})
+    expect(read(['other:', '  ssh_share_master: true']).budgets).toEqual({})
+
+    const bad = read(['desktop:', '  ssh_share_master: sometimes'])
+
+    expect(bad.budgets).toEqual({})
+    expect(bad.warned[0]).toContain('desktop.ssh_share_master was ignored')
+  })
 })

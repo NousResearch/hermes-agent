@@ -984,6 +984,18 @@ export const arSettings = {
       searchAll: 'البحث في جميع الإعدادات',
       agentPrefix: 'الوكيل'
     },
+    localModels: {
+      hardwareTitleOn: machine => `عتاد ${machine}`,
+      installDetailOn: machine =>
+        `ينزّل محرك الاستدلال llama.cpp (بضع مئات من الميغابايت) على ${machine}. تعمل النماذج التي تنزّلها بالكامل على ${machine} ودون حساب.`,
+      quickstartDetailOn: (model, size, machine) =>
+        `نقرة واحدة تُعِدّ كل شيء على ${machine}: المحرك المحلي و${model} (تنزيل ${size}) والنموذج الافتراضي للمحادثات الجديدة.`,
+      quickstartDetailReadyOn: (model, machine) =>
+        `نقرة واحدة تجعل ${model} النموذج الافتراضي للمحادثات الجديدة. يعمل كل شيء على ${machine}.`
+    },
+    customEndpoints: {
+      emptyDescription: 'لكل وكيل نقاط نهايته المخصصة. أضف أدناه نقطة نهاية متوافقة مع OpenAI.'
+    },
     profileScope: {
       appliesTo: 'ينطبق على',
       editsProfile: profile => `تنطبق التغييرات في هذه الصفحة على الملف الشخصي «${profile}».`

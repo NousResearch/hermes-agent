@@ -6,6 +6,7 @@ loads ``handlers`` from the new files, so a name added to them would fail its ne
 """
 
 import time
+from contextvars import ContextVar
 from typing import Any, Optional
 
 from tools.context import is_interrupted
@@ -15,10 +16,28 @@ RPC_NOT_SENT = 0
 
 # How long a call may wait for a parked server: enough for one that is back up.
 KNOWN_DOWN_WAIT_SEC = 1.0
-# How long an unsent call may wait for a server that is restarting.
-RESTART_WAIT_SEC = 5.0
-_RESTART_WAKE_INTERVAL_SEC = 0.5
+# How long a call may wait for a server that is down: enough for a local one that restarts quickly.
+RESTART_WAIT_SEC = 1.0
 _REFUSED_WAKE_INTERVAL_SEC = 5.0
+
+# How long a call may take to open its connection; the answer keeps the tool's own limit. Two lost packets still fit
+# (the system retries after 1 and 3 s). None while no call is running: first connects and sign-in keep their time.
+_CALL_CONNECT_LIMIT_SEC = 5.0
+_call_connect_limit: ContextVar[Optional[float]] = ContextVar("mcp_call_connect_limit", default=None)
+
+
+def limit_call_connect(config: Any) -> None:
+    """For the call this context makes: a host that swallows connections is unreachable after a few seconds. A
+    ``connect_timeout`` the user configured wins."""
+    _call_connect_limit.set(None if "connect_timeout" in (config or {}) else _CALL_CONNECT_LIMIT_SEC)
+
+
+def apply_connect_limit(request: Any) -> None:
+    """Shorten the connect phase of an httpx request that carries a call's RPC."""
+    limit = _call_connect_limit.get()
+    timeout = request.extensions.get("timeout")
+    if limit is not None and isinstance(timeout, dict) and (timeout.get("connect") or float("inf")) > limit:
+        request.extensions = {**request.extensions, "timeout": {**timeout, "connect": limit}}
 
 UNREACHABLE_MSG = (
     "Failed: MCP server '{s}' is unreachable. The call was not sent and nothing ran there. Hermes is reconnecting "
@@ -30,9 +49,17 @@ def never_sent(statuses: dict) -> bool:
     return bool(statuses) and set(statuses.values()) == {RPC_NOT_SENT}
 
 
+def wake_unattended(server: Any) -> None:
+    """Have *server*'s task reconnect for a call that does not wait for it: a silent token refresh is fine, a sign-in
+    that opens after the call has failed is not. A reconnect the user has just asked for keeps its sign-in."""
+    if not server._reconnect_event.is_set():
+        server._reconnect_unattended = True
+    server._reconnect_event.set()
+
+
 def request_reconnect(server: Any, failed_session: Any) -> None:
     """Ask *server*'s task to reconnect, without waiting. Another call may already have rebuilt the session that
-    failed (*failed_session*): that one stays."""
+    failed (*failed_session*, None when the call found none): that one stays."""
     from tools.mcp import runtime as _loop  # health: allow PLC0415 -- runtime imports errors, which imports this
 
     def reconnect() -> None:
@@ -42,7 +69,9 @@ def request_reconnect(server: Any, failed_session: Any) -> None:
         if not rebuilt and server._in_connect_attempt is not True:
             server._ready.clear()
             server._woken_by_call = True
-            server._reconnect_event.set()
+            if failed_session is not None:
+                server._down = True
+            wake_unattended(server)
 
     loop = _loop._store.loop
     if loop is not None and loop.is_running():
@@ -53,37 +82,21 @@ def is_parked(server: Any) -> bool:
     return bool(getattr(server, "_parked_tool_names", None))
 
 
-def outage_wait_left(server: Any) -> float:
-    """Seconds the calls to a remote *server* may still wait in this outage. The first one that waits starts the
-    clock, calls made beside it share it, and later ones find it run out; a new session resets it."""
-    now = time.monotonic()
-    until = getattr(server, "_outage_wait_until", None)
-    if until is None:
-        until = server._outage_wait_until = now + RESTART_WAIT_SEC
-    return max(0.0, until - now)
-
-
-def wait_until_back(server: Any, seconds: float, *, failed_session: Any = None, failures: Optional[int] = None) -> bool:
-    """Whether *server* has a session other than *failed_session* within *seconds*. With *failures* (its count of failed
-    attempts so far) the first new failure ends the wait; without, the server is tried again every half second, as one
-    that is restarting refuses until it is up. Raises ``InterruptedError`` on Stop."""
+def wait_until_back(server: Any, seconds: float, *, failures: int, failed_session: Any = None) -> bool:
+    """Whether *server* has a session other than *failed_session* within *seconds*. The first failed attempt after the
+    *failures* so far ends the wait. Raises ``InterruptedError`` on Stop."""
     from tools.mcp import runtime as _loop  # health: allow PLC0415 -- runtime imports errors, which imports this
 
-    now = time.monotonic()
-    deadline, next_wake, was_parked = now + seconds, now + _RESTART_WAKE_INTERVAL_SEC, is_parked(server)
+    deadline, was_parked = time.monotonic() + seconds, is_parked(server)
     while True:
         session = server.session
         if session is not None and session is not failed_session and _loop._server_is_ready(server):
             return True
         if is_interrupted():
             raise InterruptedError("User sent a new message")
-        now = time.monotonic()
-        if (now >= deadline or server._shutdown_event.is_set() or (is_parked(server) and not was_parked)
-                or (failures is not None and _loop._failure_seq(server) > failures)):
+        if (time.monotonic() >= deadline or server._shutdown_event.is_set() or _loop._failure_seq(server) > failures
+                or (is_parked(server) and not was_parked)):
             return False
-        if failures is None and now >= next_wake:
-            _loop._wake_if_disconnected(server)
-            next_wake = now + _RESTART_WAKE_INTERVAL_SEC
         time.sleep(0.05)
 
 

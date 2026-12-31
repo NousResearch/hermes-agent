@@ -489,3 +489,53 @@ it('still offers older chats after a reload that paints a list checked moments a
   await waitFor(() => expect(listAllProfileSessions).toHaveBeenCalled())
   expect(await screen.findByText('Showing items from 30 chats')).toBeTruthy()
 })
+
+it('searches inside only the files the source filters keep', async () => {
+  const chat = (id: string, title: string, connection_id: string, last_active: number) => ({
+    id,
+    title,
+    profile: 'design',
+    connection_id,
+    last_active,
+    message_count: 1
+  })
+  listAllProfileSessions.mockResolvedValue({
+    sessions: [chat('art', 'Here', 'local', 20), { ...chat('bx', 'Elsewhere', 'studio', 10), profile: 'other' }]
+  })
+  getSessionMessages.mockImplementation(async (id: string) => ({
+    session_id: id,
+    messages: [{ role: 'assistant', timestamp: 1000, content: `MEDIA:/out/${id}.md` }]
+  }))
+  const readFileText = vi.fn(async (path: string) => ({ path, text: 'Cobalt orchard' }))
+  vi.stubGlobal('hermesDesktop', {
+    api: vi.fn(async (request: { path: string }) =>
+      request.path.includes('/api/fs/read-text')
+        ? { path: '/out/bx.md', text: 'Cobalt orchard' }
+        : 'data:image/png;base64,AA=='
+    ),
+    readFileText
+  })
+  Element.prototype.scrollIntoView ??= () => undefined
+
+  mount('/?tab=file')
+  await screen.findByRole('button', { name: 'art.md' })
+  fireEvent.change(screen.getByPlaceholderText('Search files'), { target: { value: 'cobalt' } })
+
+  // Both files hold the phrase, so both are offered...
+  fireEvent.click(await screen.findByRole('button', { name: 'Search inside 2 text files' }))
+  await screen.findByText('Searched 2 text files.')
+  expect(window.document.querySelectorAll('.library-text-hit')).toHaveLength(2)
+
+  // ...until a source filter leaves one of them out: the search for the old list ends with it.
+  fireEvent.click(screen.getByRole('button', { name: 'Filters' }))
+  fireEvent.keyDown(screen.getByRole('combobox', { name: 'All agents' }), { key: 'ArrowDown' })
+  fireEvent.click(await screen.findByRole('option', { name: 'other' }))
+  expect(await screen.findByRole('button', { name: 'Search inside 1 text file' })).toBeTruthy()
+  expect(screen.queryByText('Inside files')).toBeNull()
+
+  readFileText.mockClear()
+  fireEvent.click(screen.getByRole('button', { name: 'Search inside 1 text file' }))
+  await screen.findByText('Searched 1 text file.')
+  expect(readFileText).not.toHaveBeenCalled()
+  expect(window.document.querySelectorAll('.library-text-hit')).toHaveLength(1)
+})

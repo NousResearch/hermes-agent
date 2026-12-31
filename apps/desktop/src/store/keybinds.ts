@@ -153,7 +153,7 @@ export function bindingsFor(id: string, bindings: KeybindBindings = $bindings.ge
 /** Whether the user put `actionId` on `combo`. A default the action ships with never counts, also when a
  *  saved binding still lists it or a window change kept it there (`keepOffUserChords`): among defaults the
  *  shipped order holds, which layered actions (New agent over New chat) rely on. */
-function isUserChord(actionId: string, combo: string): boolean {
+export function isUserChord(actionId: string, combo: string): boolean {
   const action = keybindAction(actionId)
   const key = canonicalizeCombo(combo)
 

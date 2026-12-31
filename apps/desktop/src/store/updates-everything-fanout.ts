@@ -10,7 +10,7 @@
 
 import { isAgentToolsOnlyConnection } from '@hermes/shared'
 
-import { blockedMachineNotice, machinePlanCopy } from '@/app/settings/machine-version-copy'
+import { blockedMachineNotice, machinePlanCopy, uncheckedMachineLine } from '@/app/settings/machine-version-copy'
 import type { DesktopConnectionUpdateResult, DesktopRegistryConnection } from '@/global'
 import { translateNow } from '@/i18n'
 import { currentShellWording, resolveTranslations } from '@/i18n/registry'
@@ -73,7 +73,7 @@ async function fanOutOne(
     )
 
     for (const machine of unchecked) {
-      notify({ title: machine.label, message: copy.updateAllUnknown })
+      notify({ title: machine.connection.label, message: uncheckedMachineLine(machine.version, copy) })
     }
 
     for (const machine of blocked) {

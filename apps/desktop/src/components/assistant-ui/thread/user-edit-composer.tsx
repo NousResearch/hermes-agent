@@ -543,13 +543,13 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
             refs.push(ref)
           }
         } catch (err) {
-          notifyError(err, t.desktop.dropFiles)
+          notifyError(err, t.desktop.dropFiles, { durationMs: 0 })
         }
       }
 
       // A warning, as in the main composer, so the same drop looks the same wherever it lands.
       if (failures.length) {
-        notify({ kind: 'warning', title: t.desktop.dropFiles, ...dropWarning(failures, t.desktop.dropFilesMore) })
+        notify({ kind: 'warning', durationMs: 0, title: t.desktop.dropFiles, ...dropWarning(failures, t.desktop.dropFilesMore) })
       }
 
       return refs

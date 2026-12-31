@@ -80,6 +80,8 @@ function showStaleNotification(entry: ProviderAuthHealthEntry, refreshing = fals
   const label = entry.provider_label || entry.provider
   const profile = entry.profile ?? undefined
   const connectionId = entry.connectionId ?? null
+  // The title names this machine, so its button must not follow the window to another one.
+  const machine = connectionId || ($connection.get()?.connectionId ?? null)
   const detail = entry.detail?.trim()
   const unreachable = entry.reason === 'probe_unreachable'
   const message =
@@ -95,7 +97,7 @@ function showStaleNotification(entry: ProviderAuthHealthEntry, refreshing = fals
       onClick: () => {
         programmaticWithdrawals.add(id)
         queueMicrotask(() => programmaticWithdrawals.delete(id))
-        const targetScope = connectionId ? { connectionId, profile: profile ?? 'default' } : profile
+        const targetScope = machine ? { connectionId: machine, profile: profile ?? 'default' } : profile
         void import('@/store/onboarding').then(({ startManualProviderOAuth }) =>
           startManualProviderOAuth(entry.provider, targetScope)
         )

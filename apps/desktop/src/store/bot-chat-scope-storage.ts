@@ -140,12 +140,12 @@ export function withBotChatScope(
 }
 
 /** The profile-keyed lifecycle, run beside the Bot tiles' own: a deleted
- *  profile's chats are forgotten (`keep` false), a renamed one's routes move
+ *  profile's chats are forgotten (`keep` false), a renamed one's owners move
  *  (`rename`). Null when nothing changed. */
 export function reownBotChatScopes(
   { ids, scopes }: BotChatScopeState,
   keep: (owner: SessionOwnerRoute | undefined) => boolean,
-  rename: (owner: SessionOwnerRoute | undefined) => SessionOwnerRoute | undefined = owner => owner
+  rename: (scope: SessionTileWorkspaceScope) => SessionTileWorkspaceScope = scope => scope
 ): BotChatScopeState | null {
   const nextIds = new Set(ids)
   const nextScopes: Record<string, SessionTileWorkspaceScope> = {}
@@ -159,9 +159,8 @@ export function reownBotChatScopes(
       continue
     }
 
-    const ownerRoute = rename(scope.ownerRoute)
-    changed ||= ownerRoute !== scope.ownerRoute
-    nextScopes[id] = ownerRoute === scope.ownerRoute ? scope : { ...scope, ownerRoute }
+    nextScopes[id] = rename(scope)
+    changed ||= nextScopes[id] !== scope
   }
 
   return changed ? { ids: nextIds, scopes: nextScopes } : null

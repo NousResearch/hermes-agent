@@ -1024,11 +1024,15 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
                 if e.source == "plugin"]
             allowed_vars += [e.allowed_users_env for e in entries if e.allowed_users_env]
             allow_all_vars += [e.allow_all_env for e in entries if e.allow_all_env]
-        # An API-server/webhook/local-only gateway has no messaging sender to gate, so the
-        # reminder would be unactionable monitoring noise (#115439).
-        non_messaging = {Platform.LOCAL, Platform.API_SERVER, Platform.WEBHOOK}
+        # Surfaces that need no local env allowlist: an API-server/webhook/local-only gateway has
+        # no messaging sender to gate (#115439), and relay-delivered chats are authorized by the
+        # connector before delivery (``RelayAdapter.authorization_is_upstream``), so a relay-only
+        # gateway has no sender this reminder could gate. Any enabled direct messaging platform
+        # alongside them still counts and still warns.
+        not_locally_gated = {Platform.LOCAL, Platform.API_SERVER, Platform.WEBHOOK, Platform.RELAY}
         has_messaging = any(
-            cfg.enabled and platform not in non_messaging for platform, cfg in self.config.platforms.items()
+            cfg.enabled and platform not in not_locally_gated
+            for platform, cfg in self.config.platforms.items()
         )
         if has_messaging and not any(os.getenv(v) for v in allowed_vars) and not any(
             os.getenv(v, "").lower() in {"true", "1", "yes"} for v in allow_all_vars

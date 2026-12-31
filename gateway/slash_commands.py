@@ -664,13 +664,13 @@ class GatewaySlashCommandsMixin(
         chat's session started are killed too (never another chat's: ``gateway/stop_processes.py``)."""
         event.accept_interrupt()  # past admission and slash access: the adapter may cancel the turn
         from gateway.run import _AGENT_PENDING_SENTINEL, _INTERRUPT_REASON_STOP
-        from gateway.stop_processes import chat_process_ids, stop_chat_processes, stopped_reply
+        from gateway.stop_processes import chat_process_ids, runs_a_stop_may_end, stop_chat_processes, stopped_reply
         source = event.source
         initial_key = self._session_key_for_source(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         initial_run_key = chat_running_key(self, initial_key)
         pre_keys = [initial_key, initial_run_key]
         deferred_fallback_ids: dict[str, str] = {}
-        pre_fallback = self._chat_scoped_run_keys(source, self._same_chat_runs(source, initial_key))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        pre_fallback = self._chat_scoped_run_keys(source, runs_a_stop_may_end(self, event, self._same_chat_runs(source, initial_key)))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         # Snapshot answerable confirmation IDs, pre-existing idle resume targets, and live fallback
         # run identities before the first await so a later replacement or shutdown mark is never hit.
         pre_confirm_ids = self._snapshot_slash_confirm_ids(event, *pre_keys, *pre_fallback)
@@ -718,7 +718,7 @@ class GatewaySlashCommandsMixin(
         # it is the set to act on — acting on the sibling subset alone would reply "Stopped" while a
         # same-thread run under a differently shaped key kept going. See `_chat_scoped_run_keys` for
         # the shapes and isolation bounds; both tiers are authorization-gated.
-        runs = self._same_chat_runs(source, session_key)
+        runs = runs_a_stop_may_end(self, event, self._same_chat_runs(source, session_key))
         sibling_keys = self._sibling_thread_run_keys(source, runs)
         fallback_keys = self._chat_scoped_run_keys(source, runs)
         # Reason is per-stop, not per-key: a stop that only ever had thread siblings keeps its own
@@ -1369,6 +1369,7 @@ class GatewaySlashCommandsMixin(
         persisted on the routing entry so it survives a gateway restart."""
         from approval.gate import is_session_yolo_enabled
         from approval.yolo import toggle_session_yolo
+        from gateway.session_approval_mode import publish_session_yolo
         from gateway.slash_access import policy_for_runner_source
         session_key = self._session_key_for_source(event.source)
         persisted, persist = False, None
@@ -1394,6 +1395,7 @@ class GatewaySlashCommandsMixin(
                 return EphemeralReply(t("gateway.yolo.shared_refused"))
         # Off the loop: the persist is a routing-store write (thread-safe, like AsyncSessionStore's calls).
         await asyncio.to_thread(toggle_session_yolo, session_key, enabled=enable, persist=persist)
+        await asyncio.to_thread(publish_session_yolo, self, session_key)
         return EphemeralReply(t("gateway.yolo.enabled" if enable else "gateway.yolo.disabled"))
 
     async def _handle_verbose_command(self, event: MessageEvent) -> str:

@@ -66,6 +66,7 @@ from agent.bedrock_adapter import convert_messages_to_converse
 from agent.codex_responses_adapter import _chat_messages_to_responses_input
 from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
 from agent.context_engine import ContextEngine
+from hermes_logging import release_profile_log_handlers
 from persistence.conversation.messages import ConversationRequest
 from persistence_assembly import open_persistence, profile_scope
 from session_rules.turns import SUMMARY_PREFIX, _SUMMARY_END_MARKER
@@ -122,6 +123,7 @@ def _fresh_home(llm: FakeLLMServer, backend: str = "local") -> Iterator[Path]:
         try:
             yield home
         finally:
+            release_profile_log_handlers(home)  # queued log lines land before the directory is removed
             for key, value in saved.items():
                 if value is None:
                     os.environ.pop(key, None)

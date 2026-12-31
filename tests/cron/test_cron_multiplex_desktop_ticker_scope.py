@@ -27,7 +27,8 @@ def test_standalone_fallback_pool_keeps_profile_scope(tmp_path, monkeypatch):
     )
     from hermes_constants import get_hermes_home, set_hermes_home_override
     import cron.scheduler as sched
-    import tools.send_message_tool as smt
+    import gateway.outbound.send as smt
+    from gateway.session_context import get_session_env, scoped_current_session_id
 
     default_home = tmp_path / "default"
     sec_home = tmp_path / "profiles" / "ops"
@@ -41,6 +42,7 @@ def test_standalone_fallback_pool_keeps_profile_scope(tmp_path, monkeypatch):
     seen = {}
 
     async def fake_send(platform, pconfig, chat_id, message, **kwargs):
+        seen["session"] = get_session_env("HERMES_SESSION_ID")
         seen["home"] = str(get_hermes_home())
         seen["token"] = get_secret("TELEGRAM_BOT_TOKEN", None)
         return {"success": True, "message_id": "1"}
@@ -51,7 +53,8 @@ def test_standalone_fallback_pool_keeps_profile_scope(tmp_path, monkeypatch):
         # Emulate the multiplex ticker's per-profile scope on the caller.
         set_hermes_home_override(str(sec_home))
         set_secret_scope({"TELEGRAM_BOT_TOKEN": "OPS-TOKEN"})
-        return sched._deliver_result(job, "hello", adapters={}, loop=None)
+        with scoped_current_session_id("asking"):
+            return sched._deliver_result(job, "hello", adapters={}, loop=None)
 
     try:
         with patch.object(smt, "_send_to_platform", fake_send):
@@ -60,6 +63,7 @@ def test_standalone_fallback_pool_keeps_profile_scope(tmp_path, monkeypatch):
         set_multiplex_active(False)
 
     assert err is None, err
+    assert seen["session"] == ""
     assert seen["home"] == str(sec_home.resolve())
     assert seen["token"] == "OPS-TOKEN"
 
@@ -164,7 +168,7 @@ def test_a_routed_profile_fire_runs_under_multiplex_semantics_for_exactly_its_sc
     the parent process env is byte-identical after the tick (#107692)."""
     import os
 
-    import cron.scheduler as scheduler
+    from cron import scheduler
     from agent import secret_scope
     from cron.scheduler_provider import _profile_cron_scope, routed_profile_fire
     from hermes_cli.env_loader import load_hermes_dotenv
@@ -215,7 +219,7 @@ def test_routed_fire_scope_carries_managed_env_authority(tmp_path, monkeypatch, 
     scope itself must carry the administrator-managed .env with the precedence _apply_managed_env
     gives it in the launch process: a managed-only key is present and a managed value beats the
     routed profile's own (#111187 review)."""
-    import cron.scheduler as scheduler
+    from cron import scheduler
     from agent import secret_scope
     from cron.scheduler_provider import _profile_cron_scope
     from hermes_cli import managed_scope
@@ -249,8 +253,8 @@ def test_dashboard_run_now_isolates_a_sibling_profile_fire_like_the_ticker(tmp_p
     launch profile's own fire afterwards (A -> B -> A) keeps single-profile semantics."""
     import os
 
-    import cron.scheduler as scheduler
-    import hermes_cli.web_server_cron as web_server_cron
+    from cron import scheduler
+    from hermes_cli import web_server_cron
     from agent import secret_scope
     from cron.jobs import create_job
     from cron.scheduler_provider import InProcessCronScheduler

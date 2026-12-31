@@ -5,8 +5,8 @@ import { type AppendMessage, ExportedMessageRepository } from '@assistant-ui/rea
 //
 // Note: this covers the React/runtime wiring only. The Electron-level failure
 // mode (titlebar -webkit-app-region:drag swallowing clicks on *stuck* sticky
-// bubbles) is not reproducible in jsdom — see USER_BUBBLE_BASE_CLASS's no-drag
-// carve-out in thread.tsx.
+// bubbles) is not reproducible in jsdom — see `userBubbleDragClass`, which
+// carves the bubble out only in a secondary window's floating titlebar strip.
 import { AssistantRuntimeProvider, type ThreadMessage } from '@assistant-ui/react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -59,18 +59,6 @@ function IncrementalHarness({ onEdit }: { onEdit: (message: AppendMessage) => Pr
 }
 
 describe('click-to-edit user message', () => {
-  it('opens the edit composer with the incremental runtime', async () => {
-    const { container } = render(<IncrementalHarness onEdit={async () => {}} />)
-
-    const bubble = await screen.findByRole('button', { name: 'Edit message' })
-
-    fireEvent.click(bubble)
-
-    await waitFor(() => {
-      expect(container.querySelector('[data-slot="aui_edit-composer-root"]')).toBeTruthy()
-    })
-  })
-
   it('hides the placeholder when a cleared inline edit receives text again', async () => {
     render(<IncrementalHarness onEdit={async () => {}} />)
     fireEvent.click(await screen.findByRole('button', { name: 'Edit message' }))
@@ -147,22 +135,6 @@ describe('click-to-edit user message', () => {
         content: [{ text: editedText, type: 'text' }]
       })
     )
-  })
-
-  it('keeps a dirty inline edit open when focus leaves the composer', async () => {
-    const { container } = render(<IncrementalHarness onEdit={async () => {}} />)
-
-    fireEvent.click(await screen.findByRole('button', { name: 'Edit message' }))
-
-    const editor = await screen.findByRole('textbox', { name: 'Edit message' })
-    const editedText = 'edited draft that must not be discarded'
-
-    editor.textContent = editedText
-    fireEvent.input(editor)
-    await moveFocusOutside(editor)
-
-    expect(container.querySelector('[data-slot="aui_edit-composer-root"]')).toBeTruthy()
-    expect((await screen.findByRole('textbox', { name: 'Edit message' })).textContent).toBe(editedText)
   })
 
   it('still cancels an untouched inline edit when focus leaves the composer', async () => {

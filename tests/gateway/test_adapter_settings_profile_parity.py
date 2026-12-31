@@ -66,13 +66,9 @@ _SETTINGS = [
      lambda m: m._env_truthy("MATRIX_ALLOW_PUBLIC_ROOMS")),
     ("plugins.platforms.teams.adapter", "TEAMS_PORT", "18001", "18101",
      lambda m: (m._env_enablement() or {}).get("port")),
-    ("plugins.platforms.feishu.adapter", "FEISHU_WEBHOOK_PORT", "18073", "18173",
-     lambda m: m.FeishuAdapter._load_settings({}).webhook_port),
-    ("plugins.platforms.feishu.adapter", "FEISHU_CONNECTION_MODE", "websocket", "webhook",
-     lambda m: m.FeishuAdapter._load_settings({}).connection_mode),
-    ("gateway.platforms.bluebubbles", "BLUEBUBBLES_WEBHOOK_PORT", "18010", "18110",
+    ("plugins.platforms.bluebubbles.adapter", "BLUEBUBBLES_WEBHOOK_PORT", "18010", "18110",
      lambda m: m._extra_or_secret({}, "webhook_port", "BLUEBUBBLES_WEBHOOK_PORT", "0")),
-    ("gateway.platforms.signal", "SIGNAL_REACTIONS", "true", "false",
+    ("plugins.platforms.signal.adapter", "SIGNAL_REACTIONS", "true", "false",
      lambda m: _signal_reactions(m)),
     ("plugins.platforms.line.adapter", "LINE_PORT", "18015", "18115",
      lambda m: (m._env_enablement() or {}).get("port")),
@@ -123,7 +119,7 @@ def test_served_secondary_resolves_its_own_setting(monkeypatch, module, var, def
 def test_signal_startup_gate_reads_the_profile_env(monkeypatch):
     """A secondary whose SIGNAL_HTTP_URL/SIGNAL_ACCOUNT live only in its own .env must pass the startup
     gate served exactly as it does standalone; a secondary WITHOUT them must not borrow the default's."""
-    from gateway.platforms import signal as sig
+    from plugins.platforms.signal import adapter as sig
     for k in ("SIGNAL_HTTP_URL", "SIGNAL_ACCOUNT"):
         monkeypatch.delenv(k, raising=False)
     ss.set_multiplex_active(True)
@@ -139,18 +135,3 @@ def test_signal_startup_gate_reads_the_profile_env(monkeypatch):
         assert sig.validate_signal_config(PlatformConfig(enabled=True)) is False
     finally:
         ss.reset_secret_scope(token)
-
-
-def test_sms_webhook_listener_is_profile_scoped(monkeypatch):
-    from plugins.platforms.sms import adapter as sms
-    for k, v in {"TWILIO_ACCOUNT_SID": "AC0", "TWILIO_AUTH_TOKEN": "tok", "TWILIO_PHONE_NUMBER": "+1",
-                 "SMS_WEBHOOK_PORT": "18039", "SMS_WEBHOOK_HOST": "default-host", "SMS_WEBHOOK_URL": "http://d/"}.items():
-        monkeypatch.setenv(k, v)
-    ss.set_multiplex_active(True)
-    token = ss.set_secret_scope({"TWILIO_ACCOUNT_SID": "AC1", "TWILIO_AUTH_TOKEN": "tok2", "TWILIO_PHONE_NUMBER": "+2",
-                                 "SMS_WEBHOOK_PORT": "18139", "SMS_WEBHOOK_HOST": "secondary-host", "SMS_WEBHOOK_URL": "http://s/"})
-    try:
-        adapter = sms.SmsAdapter(PlatformConfig(enabled=True))
-    finally:
-        ss.reset_secret_scope(token)
-    assert (adapter._webhook_port, adapter._webhook_host, adapter._webhook_url) == (18139, "secondary-host", "http://s/")

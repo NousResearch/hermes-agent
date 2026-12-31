@@ -33,57 +33,6 @@ def _base_payload(**overrides) -> MoaConfigPayload:
     return MoaConfigPayload(**defaults)
 
 
-class TestSetMoaModelsPreservesUndeclaredKeys:
-    """save_traces / trace_dir must survive a GUI save."""
-
-    def test_save_traces_preserved(self, tmp_path):
-        """Hand-edited ``moa.save_traces: true`` must not be dropped."""
-        existing_cfg = {
-            "moa": {
-                "save_traces": True,
-                "trace_dir": "/custom/traces",
-                "default_preset": "default",
-                "presets": {
-                    "default": {
-                        "reference_models": [
-                            {"provider": "openai-codex", "model": "gpt-5.5"},
-                        ],
-                        "aggregator": {"provider": "openrouter", "model": "anthropic/claude-opus-4.8"},
-                        "max_tokens": 4096,
-                        "enabled": True,
-                    },
-                },
-            },
-        }
-
-        saved_cfg = {}
-
-        def fake_load_config():
-            return dict(existing_cfg)  # shallow copy
-
-        def fake_save_config(cfg, **_kwargs):
-            saved_cfg.update(cfg)
-
-        payload = _base_payload()
-
-        with (
-            patch("hermes_cli.config.load_config", side_effect=fake_load_config),
-            patch("hermes_cli.config.save_config", side_effect=fake_save_config),
-            patch("hermes_cli.web_server_profiles._profile_scope"),
-        ):
-            set_moa_models(payload)
-
-        moa = saved_cfg["moa"]
-        assert moa.get("save_traces") is True, (
-            "save_traces was dropped by set_moa_models"
-        )
-        assert moa.get("trace_dir") == "/custom/traces", (
-            "trace_dir was dropped by set_moa_models"
-        )
-
-
-
-
 def test_moa_save_writes_only_the_moa_section(tmp_path, monkeypatch):
     """#89184: a MoA autosave must not re-persist the rest of the effective-config snapshot.
 

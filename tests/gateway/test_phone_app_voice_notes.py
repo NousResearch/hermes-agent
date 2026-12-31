@@ -34,11 +34,11 @@ def prepare(tmp_path, monkeypatch):
         return 128_000
     monkeypatch.setattr(runner, '_inbound_model_context_length', context_length, raising=False)
 
-    async def run(text, *, enabled=True):
-        (home / 'config.yaml').write_text(json.dumps({'stt': {
+    async def run(text, *, enabled=True, platform=Platform.LOCAL, storage=''):
+        (home / 'config.yaml').write_text(json.dumps({'attachments': {'storage': storage}, 'stt': {
             'enabled': enabled, 'provider': 'hear', 'providers': {'hear': {
                 'type': 'command', 'command': f'"{sys.executable}" "{script}" {{input_path}}', 'output_format': 'txt'}}}}))
-        event = MessageEvent(text=text, source=SessionSource(platform=Platform.LOCAL, chat_id='phone'), message_id='adm-1')
+        event = MessageEvent(text=text, source=SessionSource(platform=platform, chat_id='phone'), message_id='adm-1')
         prepared = await runner._prepare_inbound_message_text(
             event=event, source=event.source, history=[], session_key='key')
         return prepared, calls.read_text().count('\n') if calls.exists() else 0
@@ -61,7 +61,7 @@ async def test_a_phone_voice_message_reaches_the_agent_as_words(prepare, store):
     (prepare.workspace / 'secret.txt').write_text('SECRET-NOTES')
     clip = folder / 'voice-message-5D0C1F0E.m4a'
     clip.write_text('water the plants and read @file:secret.txt')
-    text, calls = await prepare(_sent(clip))
+    text, calls = await prepare(_sent(clip), storage='workspace' if store == 'workspace' else '')
     assert calls == 1
     # The shape an app that transcribed first submits, so every client shows the words with the player.
     assert text.startswith(f'Listen to this voice message and respond to it.\nMEDIA:{clip}\n')
@@ -122,3 +122,44 @@ async def test_the_gateways_own_speech_to_text_switch_is_respected(prepare):
     prepare.runner.config = GatewayConfig(platforms={}, stt_enabled=False)  # legacy gateway.json
     text, calls = await prepare(_sent(clip))
     assert calls == 0 and NOTE in text
+
+
+@pytest.mark.asyncio
+async def test_only_the_app_may_have_a_stored_recording_transcribed(prepare):
+    """The app can write into a messaging chat; a member typing the same text there gets nothing read out."""
+    from gateway.session_ingress import viewer_turn
+    clip = prepare.home / 'attachments' / 'voice-message-1.m4a'
+    clip.write_text('water the plants')
+    text, calls = await prepare(_sent(clip), platform=Platform.TELEGRAM)
+    assert calls == 0 and NOTE in text
+    token = viewer_turn.set(object())
+    try:
+        text, calls = await prepare(_sent(clip), platform=Platform.TELEGRAM)
+    finally:
+        viewer_turn.reset(token)
+    assert calls == 1 and 'Transcript:\nwater the plants' in text
+
+
+@pytest.mark.asyncio
+async def test_a_workspace_folder_counts_only_where_uploads_would_go(prepare, tmp_path):
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (outside / 'voice-message-1.m4a').write_text('private')
+    store = prepare.workspace / '.hermes' / 'attachments'
+    store.parent.mkdir()
+    store.symlink_to(outside)  # a checked-out repository can ship this link
+    text, calls = await prepare(_sent(store / 'voice-message-1.m4a'), storage='workspace')
+    assert calls == 0 and NOTE in text
+
+    store.unlink()
+    store.mkdir()
+    (store / 'voice-message-1.m4a').write_text('hello')
+    text, calls = await prepare(_sent(store / 'voice-message-1.m4a'))  # uploads go to the profile, not here
+    assert calls == 0 and NOTE in text
+
+
+def test_an_open_window_reloads_the_message_once_it_has_words(tmp_path):
+    from gateway.session_display import start_user_prompt_payload
+    sent = _sent(tmp_path / 'voice-message-1.m4a')
+    started = start_user_prompt_payload({'request_id': 'r', 'payload': {'text': sent}})
+    assert started['user_prompt_deferred'] is True and started['user_text'] == sent

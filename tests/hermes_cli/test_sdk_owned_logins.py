@@ -17,6 +17,7 @@ from agent import credential_pool_plugin
 from agent.credential_pool import PooledCredential, load_pool
 from agent.runtime_scope import bind_state, scope_for_profile
 from hermes_cli import plugins
+from hermes_cli.auth import _merge_disk_cooldown_state
 from hermes_cli.auth_constants import AuthError
 from hermes_cli.auth_plugin_providers import plugin_auth_handler
 from hermes_cli.plugin_host_wire import PluginHostError
@@ -398,6 +399,41 @@ def test_the_signed_in_check_brings_back_only_a_login_that_failed(
             load_pool("acme-cli").mark_exhausted_and_rotate(
                 status_code=401, credential_id=login["id"], error_context={"reason": "invalid_token"})
         assert credential_pool_plugin.external_process_login("acme-cli", mode="select").api_key == "dir:/x"
+
+
+def test_a_late_limit_does_not_turn_a_signed_out_login_into_a_cooldown(homes: Homes) -> None:
+    login = homes.call("add", "at-1", kwargs={"label": "a"})
+    with bind_state(scope_for_profile(homes.root), secrets={}, terminal=False):
+        chat = load_pool("acme-plan")
+        assert chat.select().id == login["id"]
+        assert homes.call("sign_out", login["id"], "paused")
+        chat.mark_exhausted_and_rotate(status_code=429, credential_id=login["id"])
+        [row] = homes.rows(homes.root)
+        assert (row["last_status"], row["failure_reason"], row["last_error_code"]) == ("dead", "explicit_sign_out", 401)
+        assert [entry.last_status for entry in chat.entries()] == ["dead"]
+        assert homes.call("reinstate", login["id"])
+        assert chat.select().id == login["id"]
+        chat.mark_exhausted_and_rotate(status_code=429, credential_id=login["id"])
+    assert homes.call("logins")[0]["state"] == "rate_limited"
+
+
+@pytest.mark.parametrize("signed_out", ["memory", "store"])
+def test_a_sign_out_outranks_a_newer_cooldown_in_either_copy(signed_out: str) -> None:
+    out = {"id": "a", "access_token": "at", "last_status": "dead", "last_status_at": 100.0, "failure_reason": "explicit_sign_out"}
+    cooling = {"id": "a", "access_token": "at", "last_status": "exhausted", "last_status_at": time.time(), "last_error_code": 429}
+    failed = {**out, "last_status_at": time.time(), "failure_reason": None}
+    reset = {"id": "a", "access_token": "at", "status_cleared_at": time.time()}
+
+    def merged(other: dict[str, Any]) -> tuple[Any, Any]:
+        row = _merge_disk_cooldown_state(*((out, other) if signed_out == "memory" else (other, out)), "acme-plan")
+        return row.get("last_status"), row.get("failure_reason")
+
+    assert merged(cooling) == ("dead", "explicit_sign_out")
+    assert merged(failed) == ("dead", None)
+    if signed_out == "memory":
+        assert merged(reset) == (None, None)
+    else:
+        assert merged({**cooling, "access_token": "new sign-in"}) == ("exhausted", None)
 
 
 def test_a_package_reaches_no_provider_it_did_not_publish(homes: Homes) -> None:

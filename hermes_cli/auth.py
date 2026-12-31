@@ -1029,6 +1029,7 @@ def _merge_disk_cooldown_state(
         from agent.credential_pool import (
             PooledCredential, STATUS_DEAD, STATUS_EXHAUSTED, _exhausted_until, _parse_absolute_timestamp,
         )
+        from agent.credential_pool.entries import _signed_out_on_request
         # Per model, the latest cooldown wins; a newer reset wins for the cooldowns (and kinds) it cleared, and a
         # re-authed entry cleared its status on purpose: no old cooldown is resurrected onto the fresh credential.
         from agent.credential_pool_model_cooldowns import merge_row_model_cooldowns
@@ -1047,6 +1048,12 @@ def _merge_disk_cooldown_state(
             return merged
         if reauthed:
             return entry
+        # A cooldown never ends a sign-out made on request, whichever was seen last.
+        if disk_status == STATUS_EXHAUSTED and _signed_out_on_request(PooledCredential.from_dict(provider_id, entry)):
+            return merged
+        if entry.get("last_status") == STATUS_EXHAUSTED and (
+                _signed_out_on_request(PooledCredential.from_dict(provider_id, disk_entry))):
+            return with_disk_status(merged, disk_entry)
         disk_ts = _parse_absolute_timestamp(disk_entry.get("last_status_at")) or 0.0
         if disk_ts <= mem_ts:
             return merged

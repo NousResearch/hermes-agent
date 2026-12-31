@@ -1223,6 +1223,13 @@ class _ChildRun:
             # spawn read (the flush stamps every history dict durable and writes none). The brief stays its user row.
             _seed = getattr(child, "_delegate_fork_seed", None)
             if isinstance(_seed, list) and _seed:
+                # The canonical store-read projection the parent's own replay runs, on the seed before the child's
+                # first request: a side-effecting call without a result gets its orphan-recovery notice here, so no
+                # unanswered call reaches the model and no prompt merges into the goal.
+                from session_rules.turns import _DB_PERSISTED_MARKER, repair_message_sequence
+                for message in _seed:
+                    message.setdefault(_DB_PERSISTED_MARKER, True)
+                repair_message_sequence(None, _seed, store_read=True)
                 resume = {"conversation_history": _seed}
         from agent.subagents.progress import child_task_message
         _brief = child_task_message(self.goal, getattr(child, "_delegate_context", None))

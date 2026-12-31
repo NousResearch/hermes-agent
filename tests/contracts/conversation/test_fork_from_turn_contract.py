@@ -134,6 +134,7 @@ def test_missing_parent_and_taken_child_id_are_typed_refusals(backend, scope_a):
         store.sessions.fork_from_turn(SessionId("fork-missing"), child_session_id=SessionId("fork-orphan"))
     assert store.sessions.get(SessionId("fork-orphan")) is None
     parent = _parent(store)
+    before = (_shape(store, parent), store.sessions.get(parent))          # captured BEFORE the refused fork
     with pytest.raises(AuthorityRefusal):
         store.sessions.fork_from_turn(parent, child_session_id=parent)
-    assert _shape(store, parent) == _shape(store, parent)  # the parent is its own unchanged self
+    assert (_shape(store, parent), store.sessions.get(parent)) == before  # the parent is its own unchanged self

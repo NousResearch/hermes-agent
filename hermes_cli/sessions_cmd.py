@@ -956,7 +956,10 @@ def _turn_boundary_row(persistence, session_id, turn: int):
         return None
     start = user_rows[turn - 1]
     end = user_rows[turn] if turn < len(user_rows) else None
-    return max(row.id for row in rows if row.id >= start and (end is None or row.id < end))
+    turn_rows = [row for row in rows if row.id >= start and (end is None or row.id < end)]
+    if not any(row.role == "assistant" for row in turn_rows):   # a completed turn has an assistant response
+        return None
+    return max(row.id for row in turn_rows)
 
 
 def _fork_closure_rows(persistence, session_id, through_row_id):
@@ -967,6 +970,8 @@ def _fork_closure_rows(persistence, session_id, through_row_id):
     from agent.message_sanitization import close_forked_prefix
     from persistence.conversation.messages import NewMessage, TranscriptRead, TranscriptView
     full = list(persistence.messages.read_transcript(session_id, TranscriptRead(view=TranscriptView.ACTIVE)))
+    if not full or (through_row_id is not None and not any(row.id <= through_row_id for row in full)):
+        raise ValueError(f"--through-row {through_row_id} is not a row of session '{session_id}' (it has {len(full)} active rows)")
     rows = full
     if through_row_id is not None:
         cut = max(index for index, row in enumerate(full) if row.id <= through_row_id)
@@ -1010,6 +1015,9 @@ def _cmd_fork(args, *, persistence=None):
         return _not_found(args.session_id)
     except AuthorityRefusal as exc:
         print(f"Error: could not fork '{resolved_session_id}': {exc.reason}" + (f" ({exc.detail})" if exc.detail else ""))
+        return 1
+    except ValueError as exc:   # a duplicate or overlong title surfaces as a refusal, never a traceback
+        print(f"Error: could not fork '{resolved_session_id}': {exc}")
         return 1
     print(f"Forked '{resolved_session_id}' into '{result.child_session_id}' ({result.copied_rows} messages copied).")
     # --label / --summary land on the new child through the branch metadata verbs; a refusal keeps the child.
@@ -1622,7 +1630,7 @@ _PRE_DB_HANDLERS = {
     "discard": _cmd_discard,  # a gateway control (prompt.resolve_unknown), never a direct store write
     "adopt": _cmd_adopt,  # native resumes on the owner; reads its own store read-only
 }
-_OBSERVATIONAL_DB_ACTIONS = frozenset({"list", "stats", "pinned"})
+_OBSERVATIONAL_DB_ACTIONS = frozenset({"list", "stats", "pinned", "tree"})   # tree reads records only
 _DB_HANDLERS = {
     "list": _cmd_list, "export": _cmd_export, "delete": _cmd_delete, "rename": _cmd_rename, "fork": _cmd_fork,
     "label": partial(_cmd_branch_metadata, name="label", write=_write_label),

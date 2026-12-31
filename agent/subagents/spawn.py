@@ -645,11 +645,12 @@ def _build_children(
                 # Built, not hoped for: the parent's system bytes are pinned on the child for its first turn only when
                 # the parent's text is non-empty and the tool definitions are byte-identical on the wire (the gate's
                 # own rule, evaluated on the parent's text for both sides).
-                if _parent_text and warm_fork_gate(_parent_text, child.tools, _parent_text, parent_agent.tools):
+                if _parent_text and child._delegate_fork_seed and warm_fork_gate(_parent_text, child.tools, _parent_text, parent_agent.tools):
+                    # Built, not hoped for (a warm child needs a nonempty seed: an empty one would send no history).
                     child._cached_system_prompt = _parent_text
                     child.ephemeral_system_prompt = None
                 child._warm_fork_gate = {
-                    "warm": warm_fork_gate(effective_system_prompt(child, getattr(child, "_cached_system_prompt", None)),
+                    "warm": bool(child._delegate_fork_seed) and warm_fork_gate(effective_system_prompt(child, getattr(child, "_cached_system_prompt", None)),
                                            child.tools, _parent_text, parent_agent.tools),
                     "after_turn": _fork.get("after_turn"), "through_row_id": _fork.get("through_row_id"),
                 }

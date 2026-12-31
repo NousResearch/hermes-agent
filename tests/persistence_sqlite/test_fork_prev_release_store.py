@@ -109,6 +109,7 @@ else:
                         left, right = (new_item[1], base_item[1]) if isinstance(new_item, tuple) else (new_item, base_item)
                         detail = {k: (left.get(k), right.get(k)) for k in set(left) | set(right) if left.get(k) != right.get(k)} if isinstance(left, dict) else (left, right)
                         raise AssertionError(f"base projections differ in {key}[{name!r}]: {detail!r}")
+    assert again == prior, "the base code's projections changed after the new code wrote a label"
     print("base_reopen=ok")
 '''
 

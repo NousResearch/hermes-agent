@@ -114,9 +114,9 @@ def _web_capabilities(key: str) -> tuple[str, ...]:
     return tuple(name for name in ("search", "extract") if getattr(provider, f"supports_{name}")())
 
 
-def _shadowed_by(family: str, key: str, section: dict[str, Any], capabilities: tuple[str, ...]) -> str:
-    """What Hermes would run instead of the registered provider *key* with *section* in effect, by the family's
-    own dispatch rules; empty when it runs the provider."""
+def _name_taken_by(family: str, key: str, section: dict[str, Any]) -> str:
+    """What Hermes takes the name *key* for instead of the registered provider, with *section* in effect; empty
+    when the name is the provider's. Whether it can run, or another setting outranks it, does not matter here."""
     from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER, normalize_browser_cloud_provider
 
     if key.lower() == NOUS_MANAGED_PROVIDER:
@@ -133,11 +133,22 @@ def _shadowed_by(family: str, key: str, section: dict[str, Any], capabilities: t
     if key != key.lower():
         return "nothing, because it looks names up in lower case"
     if family == "browser":
-        from browser.session_cdp import get_cdp_override_raw
         from browser.session_cloud import UNREGISTERED_CHOICES
 
         if normalize_browser_cloud_provider(key) in UNREGISTERED_CHOICES:
             return "its own browser of that name"
+    return ""
+
+
+def _shadowed_by(family: str, key: str, section: dict[str, Any], capabilities: tuple[str, ...]) -> str:
+    """What Hermes would run instead of the registered provider *key* with *section* in effect, by the family's
+    own dispatch rules; empty when it runs the provider."""
+    other = _name_taken_by(family, key, section)
+    if other or family not in ("browser", "web"):
+        return other
+    if family == "browser":
+        from browser.session_cdp import get_cdp_override_raw
+
         return "the configured CDP endpoint" if get_cdp_override_raw() else ""
     pins = [str(section.get(f"{name}_backend") or "").strip().lower() for name in capabilities]
     return "" if any(pin in ("", key) for pin in pins) else "the providers web.search_backend and web.extract_backend name"
@@ -243,7 +254,7 @@ def _release(user_config: dict[str, Any], family: str, key: str, *, mask: bool =
     choices = (spec.selection, *(("search_backend", "extract_backend") if family == "web" else ()))
     effective = _effective_section(spec.section, before)
     named = [choice for choice in choices if _names(effective.get(choice), key)]
-    if not named:
+    if not named or (family != "delegation" and _name_taken_by(family, key, dict(effective))):
         return False
     after = {name: value for name, value in before.items() if name not in named}
     if mask:

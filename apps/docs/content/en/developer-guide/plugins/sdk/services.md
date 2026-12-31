@@ -106,11 +106,15 @@ See [`CommandContext`](./commands.md#command-context), [`WebCapability`](./servi
 
 Clear the family's choice where it names *name*, a backend this plugin registered.
 
-Returns `False`, with nothing written, when the choice names something else or is unset. For
+Returns `False`, with nothing written, when the choice names something else or is unset. A
+name Hermes takes for another provider, such as its own local browser or a configured speech
+command, counts as something else. For
 `web` this covers `web.backend` and both per-capability choices: each one that names the
 backend is cleared and the others stay. The backend need not be able to run, and its settings
 stay. `delegation` returns to `default`; elsewhere Hermes picks a provider itself, as on a new
 install, which for `web` can be any available one, this plugin's included.
+One exception: releasing a `browser` choice inherited from Remote Config leaves a `null` in the
+profile, which means the local browser.
 
 Who may call it follows `select`, and a choice the administrator pins raises `PermissionError`.
 Hermes releases without this call also lack `select`'s `capabilities`: check

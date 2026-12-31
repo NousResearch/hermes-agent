@@ -1021,8 +1021,25 @@ def test_release_reaches_every_web_key_that_names_the_backend(kit, monkeypatch: 
     assert _stored(home)["web"] == {"backend": "exa"}
 
 
+@pytest.mark.parametrize(("family", "name", "section", "choice"), [
+    ("browser", "local", "browser", {"cloud_provider": "local"}),
+    ("tts", "voice-kit", "tts", {"provider": "voice-kit", "providers": {"voice-kit": {"command": "say"}}}),
+    ("transcription", "voice-kit", "stt", {"provider": "voice-kit", "providers": {"voice-kit": {"command": "hear"}}}),
+])
+def test_release_preserves_a_different_provider_with_the_same_name(kit, family, name, section, choice) -> None:
+    home, call = kit
+    _edit_config(home, lambda config: config.update({section: choice}))
+    before = (home / "config.yaml").read_bytes()
+    assert call(("backends.select", [family, name], {})) == ["ValueError"]
+    assert call(("backends.release", [family, name], {})) == [False]
+    assert (home / "config.yaml").read_bytes() == before
+
+
 def test_a_backend_that_stopped_working_can_still_be_released(kit) -> None:
     home, call = kit
+    # Settings that outrank the choice do not make it another provider's.
+    _edit_config(home, lambda config: (config["browser"].update(cdp_url="http://127.0.0.1:9222"),
+                                       config["web"].update(search_backend="exa", extract_backend="exa")))
     for family, (section, key) in _SELECTIONS.items():
         _edit_config(home, lambda config, section=section, key=key: config[section].update({key: "offline"}))
         assert call(("backends.release", [family, "offline"], {})) == [True], family
@@ -1054,9 +1071,10 @@ def test_release_of_a_choice_remote_config_supplies(kit, monkeypatch: pytest.Mon
     home, call = kit
     with StubPlane() as plane:
         plane.home = home
-        plane.upper = {"tts": {"provider": "voice-kit"}}
+        plane.upper = {"tts": {"provider": "voice-kit"}, "browser": {"cloud_provider": "voice-kit"}}
         plane.upper_locks = locks
-        plane.profile("default").update(values={key: value for key, value in _stored(home).items() if key != "tts"}, version=1)
+        values = {key: value for key, value in _stored(home).items() if key not in ("tts", "browser")}
+        plane.profile("default").update(values=values, version=1)
         for key, value in remote_env(plane).items():
             monkeypatch.setenv(key, value)
 
@@ -1068,6 +1086,10 @@ def test_release_of_a_choice_remote_config_supplies(kit, monkeypatch: pytest.Mon
         try:
             answers = call(("backends.release", ["tts", "voice-kit"], {}), ("backends.selected", ["tts"], {}))
             assert answers == (["PermissionError", "voice-kit"] if locks else [True, ""])
+            assert call(("backends.release", ["browser", "voice-kit"], {})) == [True]
+            assert session_cloud.browser_section()["cloud_provider"] is None
+            monkeypatch.setattr(session_cloud, "_autodetect_provider", lambda: pytest.fail("null selects local"))
+            assert session_cloud.get_cloud_provider() is None
         finally:
             for key in remote_env(plane):
                 monkeypatch.delenv(key)

@@ -83,7 +83,11 @@ def _summary_slots(
 def _result_matches(
     messages: Sequence[Any], *, mode: Literal["archive", "summary", "position"],
 ) -> Iterator[tuple[int, int, list[int]]]:
-    """Yield each result index, its owning assistant row and the possible call slots in that row."""
+    """Yield each result index, its owning assistant row and the possible call slots in that row.
+
+    Archive labels follow stored IDs across turns. Within a turn a late reply can still need
+    its filtered summary text, even after ID reuse has retired its slot in the typed transcript.
+    """
     from session_rules.turns import TOOL_CALL_UIDS, ordered_tool_call_uids, tool_call_id_variants, tool_result_id_variants
 
     @lru_cache(maxsize=1)

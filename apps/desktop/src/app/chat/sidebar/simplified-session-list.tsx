@@ -39,6 +39,7 @@ import { type Translations, useI18n } from '@/i18n'
 import { sessionTitle } from '@/lib/chat-runtime'
 import { displayPath } from '@/lib/display-path'
 import { CornerDownRight, MoreHorizontal } from '@/lib/icons'
+import { proseLanguage } from '@/lib/prose-language'
 import { SESSION_ROW_AREAS } from '@/lib/session-row-slots'
 import { messagingSessionSource, sessionSourceLabel } from '@/lib/session-source'
 import { coarseElapsed } from '@/lib/time'
@@ -887,6 +888,7 @@ function StoredSessionRow({
     <span
       className={revealing ? 'portal-session-title portal-title-reveal' : 'portal-session-title'}
       data-slot="session-title"
+      lang={proseLanguage(title)}
       ref={titleRef}
       style={titleStyle}
     >

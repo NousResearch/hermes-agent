@@ -79,7 +79,7 @@ describe('a selector whose control has left the page', () => {
   })
 
   it('is not remembered without limit', () => {
-    const holder = page('<main></main>' + '<button>Other</button>'.repeat(300))
+    const holder = page('<main></main>')
 
     for (let n = 0; n < 230; n++) {
       document.querySelector('main')!.innerHTML = `<button id="n${n}">Row ${n}</button>`

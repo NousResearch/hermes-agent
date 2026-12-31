@@ -4,7 +4,8 @@ import { reachablePreviewUrl } from '@/lib/preview-reach'
 import { closeAgentPreview, closeRightRailTab, openAgentPreview, previewTabsFor, renderedHtmlTarget } from '@/store/preview'
 import { closingForAgent } from '@/store/preview-page-close'
 import { roomMemberIsInFront } from '@/store/room-views'
-import { previewScopeForRuntime } from '@/store/session-states'
+import { $sessionStates, previewScopeForRuntime } from '@/store/session-states'
+import { previewOwnerForRuntime } from '@/store/session-states/preview-owner'
 
 import { type Handler, str } from './server-request-context'
 
@@ -15,7 +16,7 @@ async function openTab(sessionId: string, target: string, cwd: string, label: st
     return { error: `Nothing to preview at ${target}.`, success: false }
   }
 
-  const url = resolved.kind === 'url' ? await reachablePreviewUrl(resolved.url) : resolved.url
+  const url = resolved.kind === 'url' ? await reachablePreviewUrl(resolved.url, sessionId) : resolved.url
   const named = label || (url === resolved.url ? '' : resolved.label || target)
 
   openAgentPreview(
@@ -35,22 +36,29 @@ async function openTab(sessionId: string, target: string, cwd: string, label: st
 
 const closeResult = (closed: boolean) => (closed ? { success: true } : { error: PAGE_STAYED, success: false })
 
-async function closeTabs(sessionId: string, target: string, cwd: string) {
-  if (!target) {
+async function closeTabs(sessionId: string, target: string, cwd: string, isRoom: boolean) {
+  const owner = isRoom ? sessionId : previewOwnerForRuntime(sessionId)
+
+  if (!target && isRoom) {
     // Its pages are pinned (openTab), and the plain agent close leaves every pin to the user.
     return closeResult(
       await closingForAgent(() => previewTabsFor(sessionId).forEach(tab => closeRightRailTab(tab.id)))
     )
   }
 
-  const resolved = await normalizeOrLocalPreviewTarget(target, cwd || undefined, { sessionId })
+  if (!target) {
+    return closeResult(await closeAgentPreview(owner, []))
+  }
+
+  const folder = cwd || $sessionStates.get()[sessionId]?.cwd || undefined
+  const resolved = await normalizeOrLocalPreviewTarget(target, folder, { sessionId })
   const candidates = [target, ...(resolved ? [resolved.source, resolved.url] : [])]
 
   if (resolved?.kind === 'url') {
-    candidates.push(await reachablePreviewUrl(resolved.url))
+    candidates.push(await reachablePreviewUrl(resolved.url, sessionId))
   }
 
-  return closeResult(await closeAgentPreview(sessionId, candidates))
+  return closeResult(await closeAgentPreview(owner, candidates))
 }
 
 const CLAIM_STEP_MS = 40
@@ -65,20 +73,22 @@ function claimDelay(sessionId: string): number {
   return (behind + unfocused + withoutPage) * CLAIM_STEP_MS
 }
 
-/** A group-chat member's open_preview / close_preview, answered so the bot knows whether it happened. */
+/** An agent's preview open or close, answered so that it knows whether it happened: both for a group-chat
+ *  member. An ordinary chat (no `room_id`) opens by its own event, once a claim said that it is on screen. */
 export const previewTab: Handler = ({ request, sessionId }) => {
-  const { action, cwd, label, url } = request.params
+  const { action, cwd, label, room_id: room, url } = request.params
   const target = str(url).trim()
 
   if (action === 'claim') {
-    setTimeout(() => request.respond({ value: 'claimed' }), claimDelay(sessionId))
+    // `reports`: this app also answers an ordinary chat's close.
+    setTimeout(() => request.respond({ value: 'reports' }), room ? claimDelay(sessionId) : 0)
 
     return
   }
 
   const work =
     action === 'close'
-      ? closeTabs(sessionId, target, str(cwd))
+      ? closeTabs(sessionId, target, str(cwd), Boolean(room))
       : openTab(sessionId, target, str(cwd), str(label).trim())
 
   void work.then(

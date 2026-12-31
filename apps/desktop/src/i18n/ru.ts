@@ -110,6 +110,7 @@ export const ruOverrides = {
     send: 'Отправить',
     set: 'Установить',
     skip: 'Пропустить',
+    suggestions: 'Подсказки',
     update: 'Обновить',
     tryHint: term => `Попробуйте «${term}»`,
     on: 'Вкл',
@@ -222,6 +223,7 @@ export const ruOverrides = {
       microphoneStartFailed: 'Не удалось начать запись с микрофона.',
       microphoneUnsupported: 'Это окружение не поддерживает запись с микрофона.',
       noMicrophone: 'Микрофон не найден.',
+      chosenMicrophoneMissing: name => `Микрофон «${name}» не подключён. Используется микрофон по умолчанию.`,
       noSpeechDetected: 'Речь не обнаружена',
       playbackFailed: 'Не удалось воспроизвести голос',
       ackCode: 'Уже работаю.',
@@ -230,6 +232,7 @@ export const ruOverrides = {
       ackWeb: 'Сейчас проверю.',
       promptApproval: what => `Hermes хочет ${what}. Продолжить? Скажите да или нет.`,
       promptChoices: list => `Варианты: ${list}.`,
+      promptNotChosen: 'Я ничего не выбрал.',
       fullAnswerInChat: 'Полный ответ — в чате.',
       progressCode: 'Всё ещё работаю, разбираюсь в деталях.',
       progressCodeLater: 'Всё ещё работаю, собираю всё вместе.',
@@ -432,6 +435,10 @@ export const ruOverrides = {
       'composer.help': 'Быстрая справка',
       'composer.history': 'Переключить поповер / историю',
       'composer.cancel': 'Закрыть поповер · отменить запуск',
+      'browser.reload': 'Страница браузера: обновить',
+      'browser.hardReload': 'Страница браузера: обновить без кэша',
+      'browser.address': 'Страница браузера: перейти к адресу',
+      'browser.print': 'Страница браузера: печать в PDF',
       'editor.save': 'Сохранить файл',
       'editor.comment': 'Закомментировать / раскомментировать строки',
       'editor.indent': 'Увеличить отступ',
@@ -624,6 +631,9 @@ export const ruOverrides = {
       reasoningCollapsedTitle: 'Сворачивать «мышление» по умолчанию',
       reasoningCollapsedDesc:
         'Стриминговое рассуждение остаётся доступным, но не разворачивается, пока вы его не откроете.',
+      turnWorkFoldTitle: 'Сворачивать завершённые ходы в одну строку',
+      turnWorkFoldDesc:
+        'Когда ход завершается, его строки инструментов и заметки между ними сворачиваются в одну строку «Работал». Отключите, чтобы история работы оставалась в диалоге.',
       uiScaleTitle: 'Масштаб интерфейса',
       uiScaleDesc: percent =>
         `Масштабирует текст и элементы управления во всём приложении. Также работает Cmd/Ctrl с +, − и 0. Сейчас: ${percent}%.`,
@@ -1873,6 +1883,12 @@ export const ruOverrides = {
       noFindings: 'Находок безопасности нет.',
       installStarted: name => `Установка ${name}...`,
       uninstallStarted: name => `Удаление ${name}...`,
+      uninstallConfirmTitle: name => `Удалить ${name}?`,
+      uninstallConfirmBody: name =>
+        `${name} будет удалён у этого агента. Позже его можно снова установить из хаба навыков.`,
+      updateOneUnsupported:
+        'Hermes, на котором работает этот агент, слишком старый, чтобы обновить один навык. Используйте «Обновить установленные» или обновите этот Hermes.',
+      updateSkillStarted: name => `Обновление ${name}...`,
       updateStarted: 'Обновление установленных навыков...',
       actionFailed: 'Действие с навыком не удалось',
       actionLog: 'Журнал действий',
@@ -3180,6 +3196,9 @@ export const ruOverrides = {
     attach: 'Прикрепить',
     queued: count => `${count} в очереди`,
     queuedPaused: count => `${count} в очереди — пауза`,
+    queuedOffline: count => `${count} в очереди — ждёт подключения`,
+    queueUnconfirmedNote: 'Возможно, уже выполнено. Проверьте чат, прежде чем отправлять снова.',
+    queueNotSentNote: 'Не удалось отправить. Отправьте снова.',
     queuedAutomatic: count => `автоматических: ${count}`,
     queueAutomaticNote: 'Автоматически, не от вас',
     attachmentOnly: 'Ход только с вложениями',
@@ -3238,6 +3257,7 @@ export const ruOverrides = {
     removeAttachment: label => `Удалить ${label}`,
     dictating: 'Диктовка',
     preparingAudio: 'Подготовка аудио',
+    tapToHearReply: 'Нажмите, чтобы услышать ответ',
     speakingResponse: 'Зачитывает ответ',
     readingAloud: 'Читает вслух',
     themeSuggestions: 'Предложения тем desktop',
@@ -3392,6 +3412,8 @@ export const ruOverrides = {
       continuationBusy:
         'Цель возобновлена — сессия занята; сначала остановите текущий ответ (кнопка Stop или Esc), чтобы продолжить',
       controlUnavailable: msg => `Управление сессией недоступно: ${msg}`,
+      mustUsePlatform: platform => `Это чат ${platform}. Сделайте это в ${platform}.`,
+      cannotControl: 'Этим чатом нельзя управлять отсюда.',
       dismissError: 'Скрыть ошибку',
       add: 'Добавить'
     },
@@ -3985,8 +4007,12 @@ export const ruOverrides = {
       'У этого шлюза нет доступа к оболочке, поэтому терминал нельзя открыть снова. Закройте эту вкладку.',
     terminalGatewayTooOldBody: 'Hermes на этом шлюзе слишком старый для удалённых терминалов. Обновите там Hermes и откройте новый терминал.',
     terminalGatewayUnresolvedBody: 'Desktop не смог загрузить сохранённые шлюзы, поэтому этот терминал пока не может открыться. Он откроется, как только они загрузятся.',
+    terminalPasteRefused:
+      'Браузер заблокировал вставку. Нажмите Shift+Insert или разрешите вставку в настройках браузера и попробуйте снова.',
     terminalDisconnectedBody:
       'Терминал отключён. Нажмите Enter, чтобы запустить новую оболочку; история прокрутки сохранена.',
+    terminalExitedBody: (code: null | number, signal: null | string) =>
+      `Оболочка завершилась (${code ? `код выхода ${code}` : `сигнал ${signal}`}). Нажмите Enter, чтобы запустить новую оболочку; история прокрутки сохранена.`,
     addToChat: 'Добавить в чат'
   },
   preview: {
@@ -4146,6 +4172,8 @@ export const ruOverrides = {
     },
     page: {
       copyPageUrl: 'Копировать URL страницы',
+      print: 'Печать в PDF…',
+      saveAs: 'Сохранить страницу как…',
       inspectElement: 'Исследовать элемент'
     }
   },
@@ -4185,6 +4213,8 @@ export const ruOverrides = {
       loadingResponse: 'Hermes загружает ответ',
       waitingForModel: model => `Ожидание ${model}`,
       waitingForResponse: 'Ожидание ответа',
+      waitingForNetwork: host =>
+        `Ожидание сети: нет связи с ${host}. Hermes продолжит сам, когда связь вернётся. Чтобы прервать, нажмите «Стоп».`,
       waitingSlowModel: model => `Ожидание ${model} · дольше обычного`,
       waitingSlowResponse: 'Дольше обычного',
       stillThinking: 'Всё ещё думает',
@@ -4277,6 +4307,10 @@ export const ruOverrides = {
       credentialsHeading: 'Учётные данные'
     },
     mcpSetup: {
+      signInGatewayOld: 'Hermes на другом компьютере слишком старый, чтобы завершить этот вход отсюда. Обновите его и попробуйте снова.',
+      signInNoAddress: 'У компьютера, на котором работает Hermes, нет публичного веб-адреса, поэтому страница входа не может вернуться в этот браузер. Задайте на нём webapp.public_url или войдите через Hermes Desktop.',
+      signInDeclined: 'Вход был отклонён в браузере.',
+      signInTimedOut: 'Вход не был завершён вовремя.',
       installTitle: 'Добавить MCP-серверы',
       enableTitle: 'Включить MCP-серверы',
       authorizeTitle: 'Авторизовать MCP-серверы',

@@ -416,8 +416,9 @@ def test_g3_durable_cooldown_row_and_restore_are_one_unit_against_claims(error, 
             restored.set()), daemon=True)
         restorer.start()
         assert not restored.wait(hold / 2), "the durable cooldown write did not wait for the store's write lock"
+        # Record what the claimant sees once it owns the compressor, not when the wrapper's notification ran.
         claimer = threading.Thread(target=lambda: claimed.append(
-            (_claim_compressor_attempt(compressor), restored.is_set())), daemon=True)
+            (_claim_compressor_attempt(compressor), compressor._previous_summary == "primary-era")), daemon=True)
         claimer.start()
         other_thread = threading.Thread(target=lambda: other_claimed.append(
             (_claim_compressor_attempt(other), restored.is_set())), daemon=True)

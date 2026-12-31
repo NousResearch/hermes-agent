@@ -232,7 +232,8 @@ def test_protected_skills_follow_the_recent_or_tail_rule(evts: list[Event], data
 
 @given(name=_SKILL_NAMES, filler=st.integers(min_value=_SKILL_PRUNE_RECENT_WINDOW, max_value=30))
 def test_old_unmentioned_skill_is_not_protected_but_a_tail_mention_protects_it(name: str, filler: int) -> None:
-    chat = [Event("chat_user", text="go on"), Event("chat_assistant", text="done")] * filler
+    # Even a one-letter skill name must be absent from the user's filler.
+    chat = [Event("chat_user", text="..."), Event("chat_assistant", text="done")] * filler
     old = build([Event("load", name), *chat])
     boundary = len(old.messages) - 2
     assert _collect_protected_skill_names(old.messages, boundary) == set()

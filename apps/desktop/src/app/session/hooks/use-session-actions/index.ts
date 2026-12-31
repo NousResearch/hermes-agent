@@ -1,7 +1,7 @@
 // health: allow FILE_LINES -- #174420: replay-gap resume/recovery lives in this shared session-actions hook; splitting resumeSession's phases out is separate work
 import { mergeUsage, randomUuid } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 
 import { clearColdResumePreview, createColdResumePreview } from '@/app/chat/session-view'
 import { graftRefreshedTailOntoBackfill, olderPageReader } from '@/app/chat/transcript-backfill'
@@ -31,9 +31,10 @@ import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { recoverInFlightTurnJournal } from '@/lib/inflight-turn-journal'
 import { setSessionYolo } from '@/lib/yolo-session'
 import { $clarifyRequests, clearClarifyRequest } from '@/store/clarify'
-import { migrateSessionDraft } from '@/store/composer'
+import { freshDraftScope, migrateSessionDraft } from '@/store/composer'
 import { migrateQueuedPrompts } from '@/store/composer-queue'
 import { $connectionRequests } from '@/store/connection-request'
+import { draftedSession, recordDraftedSession } from '@/store/drafted-sessions'
 import { noteDraftTabFolder } from '@/store/fresh-draft-cwd'
 import { frontNewTab, watchOpen } from '@/store/fronted-chat'
 import { pendingSessionReplay, requestGatewayForAgent, retainGatewayForAgent } from '@/store/gateway'
@@ -41,6 +42,7 @@ import { noteDesktopChatSession } from '@/store/native-notifications'
 import { setNewSessionTitle } from '@/store/new-session-title'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
 import { flushPresenceForSubmit } from '@/store/presence'
+import { askingPages } from '@/store/preview-chat-delete'
 import {
   $newChatProfile,
   $profiles,
@@ -89,6 +91,7 @@ import {
   setWorkspaceCwdOwner,
   setYoloActive
 } from '@/store/session'
+import { noteSnapshotShown } from '@/store/session-catch-up'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { isSessionOwnerResolutionError } from '@/store/session-owner-resolution'
 import { endSessionMutation, isSessionRemovalPending } from '@/store/session-removal'
@@ -120,7 +123,13 @@ import { dropTranscriptTail, saveTranscriptTail } from '@/store/transcript-tail-
 import { isWatchWindow } from '@/store/windows'
 import type { SessionCreateResponse, SessionMessagesResponse, SessionResumeResult, UsageStats } from '@/types/hermes'
 
-import { navigateToWorkspacePage, NEW_CHAT_ROUTE, routeSessionOwnerFromHash, sessionRoute, SETTINGS_ROUTE } from '../../../routes'
+import {
+  navigateToWorkspacePage,
+  NEW_CHAT_ROUTE,
+  routeSessionOwnerFromHash,
+  sessionRoute,
+  SETTINGS_ROUTE
+} from '../../../routes'
 import type { ClientSessionState, SidebarNavItem } from '../../../types'
 import {
   pinStoredSessionForOwner,
@@ -132,7 +141,16 @@ import { singleFlightSessionResume } from '../use-prompt-actions/single-flight-r
 
 import { useArchiveActions } from './archive-actions'
 import { noBranchText } from './branch-boundary'
-import { hydrateBranchAuthoritativeMessages, isMissingBranchTarget, patchForkTileIfSeeded, resolveBranchCount, resolveBranchMessages, resolveDirectCanonicalBranch, resolveForkSeed, resolveThroughRowId } from './branch-canonical'
+import {
+  hydrateBranchAuthoritativeMessages,
+  isMissingBranchTarget,
+  patchForkTileIfSeeded,
+  resolveBranchCount,
+  resolveBranchMessages,
+  resolveDirectCanonicalBranch,
+  resolveForkSeed,
+  resolveThroughRowId
+} from './branch-canonical'
 import { branchCreateKey } from './branch-create-key'
 import type { SessionCreateOverrides } from './create-overrides'
 import { markSessionCreatedThisRun } from './created-this-run'
@@ -141,6 +159,7 @@ import { captureDisplayHydration } from './display-hydration'
 import { paintFallbackRecovery, recoverFallbackInFlightTurn, shouldPaintSnapshot } from './fallback-journal-recovery'
 import { type FreshSessionDraftOptions, revealWorkspaceOnFreshDraft } from './fresh-draft-options'
 import { applyFreshDraftWorkspace, settledFreshDraftCwd } from './fresh-draft-workspace'
+import { findListedSession } from './listed-rows'
 import { applyNewSessionTitle } from './new-session-title'
 import type { BranchLoadedSessionOptions, BranchTarget, SessionActionsOptions } from './options'
 import {
@@ -208,7 +227,6 @@ import {
   cachedSessionRow,
   chatMessageArraysEquivalent,
   dedupeInflightUserAgainstTranscript,
-  findListedSession,
   isSessionGoneError,
   overlayConcurrentMessageChanges,
   patchSessionWorkspace,
@@ -459,7 +477,7 @@ export function useSessionActions({
       createIntentRef.current = null
       const replaceRoute = draftOptions.replaceRoute ?? false
 
-      if (draftOptions.rotateFreshDraftKey !== false) {
+      if (draftOptions.rotateFreshDraftKey !== false || draftedSession(freshDraftScope())) {
         rotateFreshDraftKey()
       }
 
@@ -529,6 +547,7 @@ export function useSessionActions({
     async (preview: string | null = null, createOverrides?: SessionCreateOverrides): Promise<string | null> => {
       const startingStoredSessionId = selectedStoredSessionIdRef.current
       const startingRouteToken = getRouteToken()
+      const startingDraftKey = freshDraftScope()
       const createIntent = (createIntentRef.current ??= randomUuid())
 
       creatingSessionRef.current = true
@@ -643,6 +662,11 @@ export function useSessionActions({
 
         if (stored) {
           markSessionCreatedThisRun(stored)
+
+          if (!startingStoredSessionId) {
+            recordDraftedSession(startingDraftKey, stored)
+          }
+
           // Seed the sidebar preview with the user's first message so the row reads
           // meaningfully while the turn is in flight; the server's preview/title supersedes it.
           // The row carries the create route's exact owner (backend profile + connection), never
@@ -1164,7 +1188,7 @@ export function useSessionActions({
 
       // Only the REMEMBERED hint is validated (remembered-owner.ts); an explicitly captured owner
       // (requestSessionResume with a row route, a plugin open) is authoritative as given.
-      const rememberedOwner = capturedOwner ? undefined : rememberedOwnerForResume(storedSessionId)
+      const rememberedOwner = rememberedOwnerForResume(storedSessionId, capturedOwner)
 
       // An explicit capture outranks the remembered hint; the hint only
       // fills in when the caller had no route to give.
@@ -1341,11 +1365,11 @@ export function useSessionActions({
             const connectionOpIdAtActivateStart = $connectionRequests.get()[cachedRuntimeId]?.opId
 
             try {
-              activated = await requestForSession<SessionResumeResult>('session.activate', {
+              activated = noteSnapshotShown(await requestForSession<SessionResumeResult>('session.activate', {
                 session_id: cachedRuntimeId,
                 cols: 96,
                 omit_messages: true
-              })
+              }))
             } catch (error) {
               // Compatibility for older backends. Modern backends require
               // session.activate here because it rebinds the live session's
@@ -1844,7 +1868,7 @@ export function useSessionActions({
             requestForSession<SessionResumeResult>(
               'session.resume',
               primaryResumeParams(storedSessionId, watchWindow, sessionProfile)
-            ),
+            ).then(noteSnapshotShown),
           { fresh: options?.fresh, requiresMessages: options?.authoritativeSnapshot, scope: sessionOwner }
         )
         const settleWatermark = flightPromise.settleWatermark
@@ -2937,7 +2961,7 @@ export function useSessionActions({
     ]
   )
 
-  const { archiveSession, unarchiveSession } = useArchiveActions({
+  const archiveActions = useArchiveActions({
     runtimeIdByStoredSessionIdRef,
     selectedStoredSessionIdRef,
     sessionStateByRuntimeIdRef,
@@ -2945,7 +2969,7 @@ export function useSessionActions({
   })
 
   return {
-    archiveSession,
+    ...archiveActions,
     branchCurrentSession,
     branchLoadedSession,
     branchStoredSession,
@@ -2953,11 +2977,10 @@ export function useSessionActions({
     createBackendSessionForSend,
     openNewSessionTile,
     openSettings,
-    removeSession,
+    removeSession: useMemo(() => askingPages(removeSession), [removeSession]),
     resumeSession,
     selectSidebarItem,
     startFreshSessionDraft,
-    submitTextToNewSession,
-    unarchiveSession
+    submitTextToNewSession
   }
 }

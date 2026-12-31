@@ -75,7 +75,7 @@ export function PluginFolderAccess({ plugin, name }: PluginFolderAccessProps) {
       await door!.revoke(pluginId, folderId)
       notify({ kind: 'success', message: copy.revoked(name, folderPath) })
     } catch (error) {
-      notifyError(error, copy.revokeFailed(name))
+      notifyError(error, copy.revokeFailed(name), { durationMs: 0 })
     } finally {
       void queryClient.invalidateQueries({ queryKey: PLUGIN_FOLDER_GRANTS_KEY })
     }

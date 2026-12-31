@@ -314,7 +314,7 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
       }
     } catch (err) {
       if (ownsSheet()) {
-        notifyError(err, attempt ? copy.pauseUnconfirmed : t.cron.failedSave)
+        notifyError(err, attempt ? copy.pauseUnconfirmed : t.cron.failedSave, { durationMs: 0 })
       }
     } finally {
       if (ownsSheet()) {

@@ -1332,3 +1332,34 @@ def test_graph_details_failure_names_the_board(kb_env):
     assert resp == {"ok": False,
                     "error": "graph query requires every selected board readable",
                     "errors": [{"board": "alpha", "error": "board read failed"}]}, resp
+
+
+@pytest.mark.parametrize("board_env", [True, False], ids=["board-env", "db-path-only"])
+def test_inherited_db_pin_in_delegated_descendant_keeps_board_attribution(
+        kb_env, monkeypatch, board_env):
+    """N2: an inherited HERMES_KANBAN_DB pin is scoped, not mislabeled."""
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_query as kq
+    _only_board("alpha", ["t_000000a1"])
+    _only_board("beta", ["t_000000b1"])
+    beta_db = kb.kanban_db_path("beta")
+    monkeypatch.setenv("HERMES_DELEGATED_CHILD_CONTEXT", "1")
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(beta_db))
+    if board_env:
+        monkeypatch.setenv("HERMES_KANBAN_BOARD", "beta")
+    refused = {"ok": False,
+               "error": "boards is restricted to the worker's pinned board (beta)",
+               "errors": []}
+    assert kq.query_kanban({"boards": "alpha"}) == refused
+    assert kq.query_kanban({"boards": ["alpha", "beta"]}) == refused
+    assert kq.query_kanban({"boards": "alpha", "seed": "t_000000a1"}) == refused
+    assert kq.query_kanban({"boards": ["alpha", "beta"], "seed": "t_000000b1"}) == refused
+    default = kq.query_kanban()
+    assert default["ok"] is True, default
+    assert [node["id"] for node in default["nodes"]] == ["t_000000b1"], default["nodes"]
+    assert {node["board"] for node in default["nodes"]} == {"beta"}, default["nodes"]
+    assert list(default["boards"]) == ["beta"], default["boards"]
+    graph = kq.query_kanban({"seed": "t_000000b1"})
+    assert graph["ok"] is True, graph
+    assert graph["board"] == "beta", graph["board"]
+    assert [node["id"] for node in graph["nodes"]] == ["t_000000b1"], graph["nodes"]

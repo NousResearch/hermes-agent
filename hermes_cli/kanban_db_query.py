@@ -257,10 +257,44 @@ def _validate_search_params(args: Mapping[str, Any]) -> tuple[dict[str, Any], st
 
 # --- Worker scope guard and board resolution ---------------------------------
 
-def _worker_pinned_board(boards: Any) -> tuple[str | None, dict[str, Any] | None]:
-    """Pinned board for a dispatcher worker, or the refusal (D-18)."""
+def _expected_db_path(slug: str) -> Path:
+    """Physical DB path of ``slug``, ignoring ``HERMES_KANBAN_DB``-style pins."""
     from hermes_cli import kanban_db as kb
 
+    return kb._board_path(None, slug, ("kanban.db",), "kanban.db")
+
+
+def _pinned_board_for_db_path() -> str | None:
+    """Board slug owning the inherited ``HERMES_KANBAN_DB`` pin, if any."""
+    from hermes_cli import kanban_db as kb
+
+    raw = os.environ.get("HERMES_KANBAN_DB", "").strip()
+    if not raw:
+        return None
+    try:
+        target = Path(raw).expanduser().resolve()
+    except OSError:
+        return None
+    for meta in kb.list_boards(include_archived=True):
+        slug = meta["slug"]
+        try:
+            if _expected_db_path(slug).expanduser().resolve() == target:
+                return slug
+        except OSError:
+            continue
+    return None
+
+
+def _worker_pinned_board(boards: Any) -> tuple[str | None, dict[str, Any] | None]:
+    """Pinned board for a dispatcher worker or a pinned delegated descendant."""
+    from hermes_cli import kanban_db as kb
+
+    delegated_pin = False
+    if not os.environ.get("HERMES_KANBAN_TASK", "").strip():
+        pin = os.environ.get("HERMES_KANBAN_DB", "").strip()
+        if not pin or not kb._explicit_board_intent_pinned():
+            return None, None
+        delegated_pin = True
     raw = os.environ.get("HERMES_KANBAN_BOARD", "").strip()
     if raw:
         try:
@@ -269,6 +303,8 @@ def _worker_pinned_board(boards: Any) -> tuple[str | None, dict[str, Any] | None
             pinned = None
         if not pinned:
             return None, _fail(f"worker board pin is invalid: {raw}")
+    elif delegated_pin:
+        pinned = _pinned_board_for_db_path() or kb.get_current_board()
     else:
         pinned = kb.get_current_board()
     allowed = {"current", pinned}
@@ -295,8 +331,16 @@ def _resolve_token(token: Any) -> tuple[str, dict[str, Any] | None]:
         return "", {"board": slug, "error": "board is archived"}
     if not kb.board_exists(slug):
         return "", {"board": slug, "error": "board not found"}
-    if not kb.kanban_db_path(slug).is_file():
+    path = kb.kanban_db_path(slug)
+    if not path.is_file():
         return "", {"board": slug, "error": "board database not found"}
+    try:
+        expected = _expected_db_path(slug).expanduser().resolve()
+        actual = path.expanduser().resolve()
+    except OSError:
+        expected = actual = None
+    if expected is not None and actual != expected:
+        return "", {"board": slug, "error": "board database path mismatch"}
     return slug, None
 
 
@@ -682,11 +726,9 @@ def query_kanban(args: Mapping[str, Any] | None = None) -> dict[str, Any]:
         if error:
             return _fail(error)
 
-        pinned = None
-        if os.environ.get("HERMES_KANBAN_TASK", ""):
-            pinned, refusal = _worker_pinned_board(params["boards"])
-            if refusal is not None:
-                return refusal
+        pinned, refusal = _worker_pinned_board(params["boards"])
+        if refusal is not None:
+            return refusal
 
         slugs, errors = _resolve_boards(params["boards"], pinned=pinned)
         if not slugs:

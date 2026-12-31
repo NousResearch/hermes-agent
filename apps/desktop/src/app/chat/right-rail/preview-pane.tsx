@@ -73,12 +73,7 @@ import { externalOpenerFor, PreviewBrowserToolbar } from './preview-browser-bar'
 import { mountBrowserPreviewFrame, type PreviewNavigationSurface } from './preview-browser-frame'
 import { PreviewBrowserFrameHint } from './preview-browser-frame-hint'
 import { noteCommentsAdded } from './preview-comments-added'
-import {
-  compactUrl,
-  formatLogLine,
-  isNearConsoleBottom,
-  PreviewConsolePanel
-} from './preview-console'
+import { compactUrl, formatLogLine, isNearConsoleBottom, PreviewConsolePanel } from './preview-console'
 import { usePreviewConsoleResize } from './preview-console-resize'
 import { type ConsoleEntry, type PreviewConsoleState } from './preview-console-state'
 import { previewConsoleState } from './preview-console-store'
@@ -570,7 +565,7 @@ export function PreviewPane({
   // or send it back to the address its tab was opened with.
   const copyRef = useRef(copy)
   copyRef.current = copy
-  const ownerSessionIdRef = useRef(sessionId)  // tab owner, read by the guest effect to resolve its partition
+  const ownerSessionIdRef = useRef(sessionId) // tab owner, read by the guest effect to resolve its partition
   ownerSessionIdRef.current = sessionId
   const [devtoolsOpen, setDevtoolsOpen] = useState(false)
   const [history, setHistory] = useState({ back: false, forward: false })
@@ -612,7 +607,16 @@ export function PreviewPane({
   const usesWebview = webSurface === 'webview'
 
   const remoteHtml = useRemoteHtmlPreviewData(target, isRemoteHtml, sessionId)
-  const reloads = usePreviewReloads(setLoadError, isRemoteHtml, isRemoteHtmlTarget, isWebPreview, navigationRef, remoteHtml.reload, target.url, webviewRef)
+  const reloads = usePreviewReloads(
+    setLoadError,
+    isRemoteHtml,
+    isRemoteHtmlTarget,
+    isWebPreview,
+    navigationRef,
+    remoteHtml.reload,
+    target.url,
+    webviewRef
+  )
   const reloadPreview = reloads.reloadPreview
 
   /** Nothing is on its way any more: the address of the page really there. */
@@ -625,7 +629,11 @@ export function PreviewPane({
   const leave = usePreviewLeave({ onClose, onStay: showRealPage, reload: reloadPreview, step, tabId, webviewRef })
   const { goBack, goForward, open: openPage, reload: reloadByUser, targetRetries, watch: watchLeave } = leave
   const pagePrompts = usePreviewPagePrompts(webviewRef, tabId, leave)
-  const { menuFor, onAddressKey, watch: watchCommands } = usePreviewPageCommands({ ...leave, onClose, tabId, webviewRef })
+  const {
+    menuFor,
+    onAddressKey,
+    watch: watchCommands
+  } = usePreviewPageCommands({ ...leave, onClose, tabId, webviewRef })
 
   // Nothing loaded: no address yet, or the blank page itself. A webview on
   // `about:blank` paints a white void that reads as broken next to the app's
@@ -651,15 +659,18 @@ export function PreviewPane({
   // Not an atom mirror: the ref records the last conversation the annotate
   // stack was reset for, so the reset runs once per switch. Extracted into a
   // callback so the effect body carries no `.current` writes (lint contract).
-  const resetAnnotateForConversation = useCallback((sessionId: typeof selectedStoredSessionId) => {
-    annotateConversationRef.current = sessionId
-    annotateLoopRef.current?.abort()
-    setDraftNote('')
-    setAnnotate(emptyAnnotateSession())
-    const guest = annotateGuest()
+  const resetAnnotateForConversation = useCallback(
+    (sessionId: typeof selectedStoredSessionId) => {
+      annotateConversationRef.current = sessionId
+      annotateLoopRef.current?.abort()
+      setDraftNote('')
+      setAnnotate(emptyAnnotateSession())
+      const guest = annotateGuest()
 
-    void (guest && syncAnnotatePins(guest, [], '').catch(() => undefined))
-  }, [annotateGuest])
+      void (guest && syncAnnotatePins(guest, [], '').catch(() => undefined))
+    },
+    [annotateGuest]
+  )
 
   useEffect(() => {
     if (annotateConversationRef.current !== selectedStoredSessionId) {
@@ -939,7 +950,12 @@ export function PreviewPane({
 
         // Replaced by another load, or stopped (-3, or a generic -2): `did-stop-loading` ends it. A
         // real -2 failure has its own `did-fail-load`.
-        if (steer.signal.aborted || navigationRef.current !== navigation || failure.code === -3 || failure.code === -2) {
+        if (
+          steer.signal.aborted ||
+          navigationRef.current !== navigation ||
+          failure.code === -3 ||
+          failure.code === -2
+        ) {
           return
         }
 
@@ -995,7 +1011,12 @@ export function PreviewPane({
       return
     }
 
-    return registerPreviewNav(tabId, { back: goBack, forward: goForward, reload: reloadByUser, reloadCached: leave.reloadCached })
+    return registerPreviewNav(tabId, {
+      back: goBack,
+      forward: goForward,
+      reload: reloadByUser,
+      reloadCached: leave.reloadCached
+    })
   }, [goBack, goForward, leave.reloadCached, reloadByUser, tabId, usesWebview])
 
   // Publish the PAGE reader for this tab (the read_preview tool): extract the
@@ -1018,10 +1039,7 @@ export function PreviewPane({
 
       const started = Date.now()
 
-      const text = await withPreviewDeadline(
-        signal => readPreviewPageText(webview, signal),
-        lifetime.signal
-      )
+      const text = await withPreviewDeadline(signal => readPreviewPageText(webview, signal), lifetime.signal)
 
       const page = { text, ...guestPage(webview) }
 
@@ -1192,7 +1210,12 @@ export function PreviewPane({
     // Per-profile cookie jar so one profile's in-app sign-ins never land in another's jar (#150283 P1-3).
     webview.setAttribute('partition', previewPartitionForTab(ownerSessionIdRef.current, tabId))
     firstLoadRef.current = new AbortController()
-    startGuestAt(webview, initialUrl, tabAddressSource($previewTabs.get().find(tab => tab.id === tabId)), firstLoadRef.current.signal)
+    startGuestAt(
+      webview,
+      initialUrl,
+      tabAddressSource($previewTabs.get().find(tab => tab.id === tabId)),
+      firstLoadRef.current.signal
+    )
     webview.setAttribute('webpreferences', 'contextIsolation=yes,nodeIntegration=no,sandbox=yes')
     // Without it `window.open` is null before anyone is asked. What actually opens is decided in the
     // main process, per real click (electron/preview-guest-popups.ts).
@@ -1472,7 +1495,19 @@ export function PreviewPane({
       webview.remove()
       setAnnotate(session => (session.mode ? { ...endAnnotateMode(session), stack: emptyAnnotateStack() } : session))
     }
-  }, [appendConsoleEntry, consoleState, isRemoteHtml, isWebPreview, menuFor, noteGuestReady, noteOffscreen, tabId, target.kind, watchCommands, watchLeave])
+  }, [
+    appendConsoleEntry,
+    consoleState,
+    isRemoteHtml,
+    isWebPreview,
+    menuFor,
+    noteGuestReady,
+    noteOffscreen,
+    tabId,
+    target.kind,
+    watchCommands,
+    watchLeave
+  ])
 
   // Steers the LIVE guest when the session opens a new URL (#120265): loadURL
   // keeps the webview instance (JS state, cookies, form data, scroll, refs,
@@ -1741,11 +1776,7 @@ function PreviewAnnotateAndConsoleOverlays({
         />
       ) : null}
       {portal && annotate.mode && isWebPreview && !loadError ? (
-        <PortalAnnotatePill
-          commentCount={annotate.stack.pins.length}
-          onAdd={onFlushComments}
-          onStop={onStopAnnotate}
-        />
+        <PortalAnnotatePill commentCount={annotate.stack.pins.length} onAdd={onFlushComments} onStop={onStopAnnotate} />
       ) : null}
       {usesWebview && consoleOpen && (!portal || advanced) && (
         <div

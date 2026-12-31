@@ -136,8 +136,11 @@ interface VoiceLiveConversationOptions {
 }
 
 /** Call `fn` for `admission` on the route its request carries (none known: as the caller has it). */
-const onRoute = <R>(fn: (admissionId: string, route?: AdmissionRoute) => R, admission: string, route?: AdmissionRoute) =>
-  route ? fn(admission, route) : fn(admission)
+const onRoute = <R>(
+  fn: (admissionId: string, route?: AdmissionRoute) => R,
+  admission: string,
+  route?: AdmissionRoute
+) => (route ? fn(admission, route) : fn(admission))
 
 /** A request waiting for its own admission's turn (busy_input_mode steer/queue). */
 interface QueuedDelegation {
@@ -185,7 +188,6 @@ export function liveEndedMessage(
 
   return usageSeconds != null ? `${text} (${Math.round(usageSeconds)}s)` : text
 }
-
 
 /** cancel_hermes with a question card open waits this long for the words it is for. */
 const CANCEL_WORDS_WAIT_MS = 2_000
@@ -491,7 +493,10 @@ export function useVoiceLiveConversation({
     }
 
     const outstanding = [activeEntryRef.current, ...queuedRef.current].filter(entry => entry !== null)
-    pruneTurnStarts(starts, outstanding.map(entry => neededFrom(starts, entry.admission, entry.after)))
+    pruneTurnStarts(
+      starts,
+      outstanding.map(entry => neededFrom(starts, entry.admission, entry.after))
+    )
   }, [])
 
   const promoteStarted = useCallback(() => {
@@ -1244,34 +1249,37 @@ export function useVoiceLiveConversation({
           resultFlowingRef.current = false
           latest.current.consumePendingResponse()
           refreshStatus()
-          void Promise.resolve(latest.current.onSubmit(prompt, turnContext)).then(admitted => {
-            own.route = admitted ? admitted.route : undefined
+          void Promise.resolve(latest.current.onSubmit(prompt, turnContext)).then(
+            admitted => {
+              own.route = admitted ? admitted.route : undefined
 
-            if (own.cancelled && admitted && admitted.admissionId) {
-              // A spoken cancel came before the ack: retire what it names.
-              retireWaiting(own, admitted.admissionId)
-            } else if (!stillOwns(session, own)) {
-              // A late ack of an ended call (or a request since replaced) acts on nothing current.
-              return
-            } else if (admitted === false) {
-              // Refused (middleware, the session lock): no turn of its own, so it holds the call no more.
-              setDelegation(null)
-              promoteStarted()
-              refreshStatus()
-            } else {
-              // An ack naming no admission (or a caller that returns none) is a legacy gateway's.
-              activeAdmissionRef.current = admitted ? admitted.admissionId : null
-              own.admission = activeAdmissionRef.current ?? undefined
-            }
-          }, error => {
-            notifyError(error, voiceCopy.liveDelegationFailed, { durationMs: 0 })
+              if (own.cancelled && admitted && admitted.admissionId) {
+                // A spoken cancel came before the ack: retire what it names.
+                retireWaiting(own, admitted.admissionId)
+              } else if (!stillOwns(session, own)) {
+                // A late ack of an ended call (or a request since replaced) acts on nothing current.
+                return
+              } else if (admitted === false) {
+                // Refused (middleware, the session lock): no turn of its own, so it holds the call no more.
+                setDelegation(null)
+                promoteStarted()
+                refreshStatus()
+              } else {
+                // An ack naming no admission (or a caller that returns none) is a legacy gateway's.
+                activeAdmissionRef.current = admitted ? admitted.admissionId : null
+                own.admission = activeAdmissionRef.current ?? undefined
+              }
+            },
+            error => {
+              notifyError(error, voiceCopy.liveDelegationFailed, { durationMs: 0 })
 
-            if (stillOwns(session, own)) {
-              session.speak(delegationId, 'Sorry, I could not reach Hermes for that request.')
-              setDelegation(null)
-              refreshStatus()
+              if (stillOwns(session, own)) {
+                session.speak(delegationId, 'Sorry, I could not reach Hermes for that request.')
+                setDelegation(null)
+                refreshStatus()
+              }
             }
-          })
+          )
         }
 
         return joinRunningTurn(options?.action, prompt, generation, submit, request)
@@ -1334,7 +1342,11 @@ export function useVoiceLiveConversation({
             handOffs.stopRetry()
             handOffs.userSpoke = false
             const content = waiting.map(record => record.content).join(' ')
-            handOffs.handed(session.speak(delegationId, content), content, waiting.flatMap(record => record.sentences))
+            handOffs.handed(
+              session.speak(delegationId, content),
+              content,
+              waiting.flatMap(record => record.sentences)
+            )
           }
         }, 200)
       })
@@ -1475,7 +1487,12 @@ export function useVoiceLiveConversation({
 
       const note = progressNoteRef.current
 
-      if (!hasReply && !prompt && ledger.empty && progressCadenceRef.current.due(now, floorRef.current.quietFor(now), note)) {
+      if (
+        !hasReply &&
+        !prompt &&
+        ledger.empty &&
+        progressCadenceRef.current.due(now, floorRef.current.quietFor(now), note)
+      ) {
         progressCadenceRef.current.said(now, note)
         session.progress(delegationId, note)
       }
@@ -1579,7 +1596,9 @@ export function useVoiceLiveConversation({
 
           // Still this call, this request and this admission: a late receipt never clears a newer one.
           const current =
-            stillOwns(session, own) && delegationRef.current === delegationId && activeAdmissionRef.current === admission
+            stillOwns(session, own) &&
+            delegationRef.current === delegationId &&
+            activeAdmissionRef.current === admission
 
           if ((state === 'terminal' || state === 'unknown') && unstarted && current) {
             handOver()

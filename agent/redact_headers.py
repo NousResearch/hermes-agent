@@ -7,6 +7,7 @@ mid-line log text and JSON-serialized request dumps.
 
 import re
 
+from agent.redaction.around_values import is_masked
 from agent.redaction.gates import COOKIE_LITERALS, CURL_HEADER_LITERALS, SECRET_HEADER_LITERALS, FoldedText
 from agent.redaction.quoted_authorization import redact_quoted_authorization
 
@@ -343,7 +344,7 @@ def cookie_value_is_credential(value: str, *, qualified: bool = False) -> bool:
     ``chocolate`` are code or prose, while an opaque token is masked. A qualified
     ``SESSION_COOKIE`` is as strong as ``SESSION_TOKEN`` and masks any literal value."""
     from agent.redact import _should_redact_assignment
-    if value.startswith("«redacted"):
+    if is_masked(value):
         return False
     key = "session_token" if qualified else "cookie"
     return ("=" in value and not value.startswith("$")) or _should_redact_assignment(key, value, check_keyword=False)
@@ -357,7 +358,7 @@ def json_header_value_is_credential(key: str, value: str) -> bool:
     if "cookie" in key.lower():
         return cookie_value_is_credential(value)
     # An earlier pass's marker keeps its vendor label (``«redacted:ghp_…»``), as main's field pass does.
-    return not (value == "***" or value.startswith("«redacted") or _ENV_LOOKUP_VALUE_RE.match(value)
+    return not (value == "***" or is_masked(value) or _ENV_LOOKUP_VALUE_RE.match(value)
                 or re.fullmatch(_SHELL_VAR_REF, value))
 
 

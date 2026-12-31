@@ -13,29 +13,46 @@ export function connectionFileStamp(stat: fs.Stats): string {
 // host/user/keyPath. Electron-free so the file's permissions can be tested on
 // real files. Main supplies the path and owns one cache for all its readers.
 
+const localConfig = () => ({ mode: 'local', remote: {}, profiles: {} })
+
 export function createConnectionConfigStore(file: string) {
   type Config = ReturnType<typeof readConnectionConfigFile>
   let cache: Config | null = null
   let cacheStamp: string | null = null
 
   function read(strict = false) {
-    let stamp: string
+    let stamp: string | null
 
     try {
       stamp = connectionFileStamp(fs.statSync(file))
     } catch (error) {
-      if (strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      const missing = (error as NodeJS.ErrnoException).code === 'ENOENT'
+      if (!missing && strict) {
+        cacheStamp = null
         throw error
       }
-      stamp = 'missing'
+      stamp = missing ? 'missing' : null
     }
 
-    if (strict || !cache || cacheStamp !== stamp) {
-      cache = readConnectionConfigFile(file, strict)
+    if (!strict && stamp !== null && cache && cacheStamp === stamp) {
+      return cache
+    }
+
+    // Only cache a real read, including the documented missing/malformed
+    // fallback. A transient I/O failure must not satisfy a later strict lookup.
+    cacheStamp = null
+    try {
+      cache = readConnectionConfigFile(file, true)
       cacheStamp = stamp
-    }
 
-    return cache
+      return cache
+    } catch (error) {
+      if (strict) {
+        throw error
+      }
+
+      return localConfig()
+    }
   }
 
   return {
@@ -51,7 +68,7 @@ export function createConnectionConfigStore(file: string) {
 }
 
 export function readConnectionConfigFile(filePath: string, strict = false) {
-  let config = { mode: 'local', remote: {}, profiles: {} }
+  let config = localConfig()
 
   try {
     const raw = fs.readFileSync(filePath, 'utf8')
@@ -97,7 +114,7 @@ export function readConnectionConfigFile(filePath: string, strict = false) {
       }
     }
   } catch (error) {
-    if (strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') {
+    if (strict && !(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== 'ENOENT') {
       throw error
     }
     // Missing or malformed connection settings should fall back to local.

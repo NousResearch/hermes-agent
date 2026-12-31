@@ -1,7 +1,5 @@
-import fs from 'node:fs'
-
 import { remoteRequestMatchesBaseUrl } from './connection-config'
-import { connectionFileStamp } from './connection-config-file'
+import { createConnectionFileObserver } from './connection-file-observer'
 import { registryGatewayWsUrl } from './plugin-profile-routes'
 
 export interface RegistryGatewayWsConnection {
@@ -126,26 +124,12 @@ interface HeaderFile<T> {
   readObserved: (stamp: string | null) => T
 }
 
-async function metadata(file: string) {
-  try {
-    return connectionFileStamp(await fs.promises.stat(file))
-  } catch (error) {
-    // Local-only installs can have no connection.json. Other failures must
-    // not forward a request with credentials from an unverified route.
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return 'missing'
-    }
-
-    throw error
-  }
-}
-
 export function createBrowserHeaderLookup<C, R>(
   config: HeaderFile<C>,
   registry: HeaderFile<R>,
   resolve: (url: string, config: C, registry: R) => Record<string, string>
 ) {
-  const observe = () => Promise.all([metadata(config.file), metadata(registry.file)])
+  const observe = createConnectionFileObserver(config.file, registry.file)
 
   return async (url: string) => {
     // An external writer can replace either file while the other stat waits.
@@ -201,7 +185,13 @@ export function createRemoteWsHeaderStore(limit = 100) {
   const headersByUrl = new Map<string, Record<string, string>>()
 
   const remember = (wsUrl: string, headers: Record<string, string> = {}) => {
-    if (!wsUrl || Object.keys(headers).length === 0) {
+    if (!wsUrl) {
+      return
+    }
+    if (Object.keys(headers).length === 0) {
+      // A token-based redial can reuse the exact URL after removing its headers.
+      headersByUrl.delete(String(wsUrl))
+
       return
     }
 

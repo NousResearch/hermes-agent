@@ -7498,6 +7498,12 @@ function headersForRemoteRequest(
   })
 }
 
+const browserHeaderLookup = createBrowserHeaderLookup(
+  connectionConfigStore,
+  gatewayConnectionsStore,
+  headersForRemoteRequest
+)
+
 function installRemoteHeaderRulesOnSession(sess) {
   if (!sess || remoteHeaderSessions.has(sess)) {
     return
@@ -7506,11 +7512,8 @@ function installRemoteHeaderRulesOnSession(sess) {
   remoteHeaderSessions.add(sess)
 
   // Only the default session may consume a native one-use gateway dial.
-  attachRemoteRequestHeaderListener(
-    sess,
-    createBrowserHeaderLookup(connectionConfigStore, gatewayConnectionsStore, headersForRemoteRequest),
-    sess === session.defaultSession ? localGatewayDials.headers : undefined
-  )
+  const nativeDial = sess === session.defaultSession ? localGatewayDials.headers : undefined
+  attachRemoteRequestHeaderListener(sess, browserHeaderLookup, nativeDial)
 }
 
 function installRemoteHeaderRules() {

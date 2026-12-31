@@ -159,6 +159,28 @@ function expectNoHeadersForNearbyUrls(store: ReturnType<typeof createRemoteWsHea
 }
 
 describe('registry gateway WebSocket headers', () => {
+  it('clears the exact headers when the same token URL is redialed without them', async () => {
+    const connection: RegistryGatewayWsConnection = {
+      authMode: 'token',
+      baseUrl: 'https://gateway.example',
+      wsUrl: 'wss://gateway.example/api/ws?token=example',
+      headers: accessHeaders,
+      profile: 'research',
+      sharedRemote: true
+    }
+    const { ensureBackend, handler, store } = createHarness(connection)
+    const payload = { connectionId: 'remote-one', profile: 'research' }
+    const url = await handler(payload)
+    expectRequestHeaders(store, url, accessHeaders)
+
+    ensureBackend.mockResolvedValueOnce({ ...connection, headers: {} })
+    expect(await handler(payload)).toBe(url)
+    expectRequestHeaders(store, url, undefined)
+
+    expect(await handler(payload)).toBe(url)
+    expectRequestHeaders(store, url, accessHeaders)
+  })
+
   it('evicts the least recently accessed exact URL', () => {
     const store = createRemoteWsHeaderStore(2)
     const firstUrl = 'wss://gateway.example/api/ws?token=first&profile=research'

@@ -400,7 +400,11 @@ export function MarkdownImage(props: ComponentProps<'img'>) {
   // a click. Keep the explicit-open affordance while retaining automatic
   // previews for local and tool-produced media.
   if (/^https?:\/\//i.test(rawSrc)) {
-    return <PrettyLink fallbackLabel={String(props.alt || 'Open media')} href={normalizeExternalUrl(rawSrc)} />
+    // PrettyLink trims the label and fetches the page title when it comes up
+    // empty, so a whitespace-only alt would still make the renderer contact
+    // the remote host. Trim here and fall back to a fixed label.
+    const label = String(props.alt ?? '').trim() || 'Open media'
+    return <PrettyLink fallbackLabel={label} href={normalizeExternalUrl(rawSrc)} />
   }
 
   if (kind === 'video' || kind === 'audio') {

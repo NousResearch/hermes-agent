@@ -723,3 +723,12 @@ def transcribe_audio_local_fallback(file_path: str, model: Optional[str] = None)
     if _has_local_command():
         return _transcribe_local_command(file_path, _whisper_model(local_model))
     return _error_result("No installed local STT backend is available.", provider="local")
+
+
+def second_opinion(file_path: str, first: dict[str, Any]) -> Optional[str]:
+    """What an already installed TinyASR hears in a clip the configured engine found no words in, or None.
+    Only TinyASR: it writes nothing for noise, where Whisper invents sentences. Never downloads or uses a cloud."""
+    stt_config = _load_stt_config()
+    if first.get("model") == TINYASR_MODEL or not tinyasr.covers(stt_config) or tinyasr.engine_path() is None:
+        return None
+    return tinyasr.transcribe(file_path, stt_config, download=False)["transcript"].strip() or None

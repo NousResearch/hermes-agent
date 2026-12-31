@@ -159,6 +159,12 @@ describe('findBarKeyAction', () => {
     expect(findBarKeyAction({ key: 'g', ctrlKey: true, shiftKey: true })).toBe('previous')
   })
 
+  it('steps through matches on a layout whose letters are not Latin', () => {
+    // Russian: the G key types 'п'.
+    expect(findBarKeyAction({ code: 'KeyG', ctrlKey: true, key: 'п' })).toBe('next')
+    expect(findBarKeyAction({ code: 'KeyG', ctrlKey: true, key: 'П', shiftKey: true })).toBe('previous')
+  })
+
   it('steps with Enter / Shift+Enter only while focus is in the input', () => {
     expect(findBarKeyAction({ key: 'Enter' }, { inInput: true })).toBe('next')
     expect(findBarKeyAction({ key: 'Enter', shiftKey: true }, { inInput: true })).toBe('previous')

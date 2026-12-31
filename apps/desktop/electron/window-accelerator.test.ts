@@ -32,6 +32,22 @@ test('claims Reload on a Windows Ctrl+R keyDown', () => {
   assert.equal(windowAcceleratorAction(chord({ key: 'r', control: true }), false), 'reload')
 })
 
+test('claims Close Tab and Reload on a layout whose letters are not Latin', () => {
+  // Russian: the W and R keys type 'ц' and 'к'.
+  const closeTab = chord({ code: 'KeyW', key: 'ц', control: true })
+
+  assert.equal(windowAcceleratorAction(closeTab, false), 'close-tab')
+  assert.equal(windowAcceleratorAction({ ...closeTab, isAutoRepeat: true }, false), 'swallow')
+  assert.equal(windowAcceleratorAction(closeTab, false, FOCUS_GRACE_MS - 1), 'swallow')
+  assert.equal(windowAcceleratorAction(chord({ code: 'KeyR', key: 'к', control: true }), false), 'reload')
+})
+
+test('keeps Close Tab on the typed character of a Latin layout', () => {
+  // AZERTY's KeyW types 'z'; Dvorak types 'w' on the comma key.
+  assert.equal(windowAcceleratorAction(chord({ code: 'KeyW', key: 'z', control: true }), false), 'ignore')
+  assert.equal(windowAcceleratorAction(chord({ code: 'Comma', key: 'w', control: true }), false), 'close-tab')
+})
+
 test('claims zoom reset on Ctrl+0 keyDown', () => {
   assert.equal(windowAcceleratorAction(chord({ key: '0', control: true }), false), 'zoom-reset')
 })

@@ -14,6 +14,9 @@
  * is unit-testable without a live guest.
  */
 
+// Relative, not `@hermes/shared`: esbuild bundles electron/ without tsconfig paths.
+import { isLetterKey } from '../../shared/src/letter-key'
+
 import { f11FullscreenAction, FOCUS_GRACE_MS } from './window-accelerator'
 
 /** The parts of Electron's guest `WebContents` and its window used here. */
@@ -232,25 +235,6 @@ export function previewGuestInputAction(
   }
 
   return null
-}
-
-/**
- * Whether the key is `letter`, with the same layout rule as the renderer's
- * `comboFromEvent` (src/lib/keybinds/combo.ts): a Latin letter in `key` is
- * the user's layout and wins (Dvorak / AZERTY follow the typed character);
- * anything else — a non-Latin script such as Russian `ц` — falls back to the
- * physical `code`. Keys typed in a guest never reach that renderer fallback,
- * so it has to be mirrored here. IME composition keystrokes are never chords.
- */
-export function isLetterKey(
-  { code, isComposing, key }: Pick<PreviewGuestInput, 'code' | 'isComposing' | 'key'>,
-  letter: string
-): boolean {
-  if (/^[a-z]$/i.test(key)) {
-    return key.toLowerCase() === letter
-  }
-
-  return !isComposing && /^\p{L}$/u.test(key) && code === `Key${letter.toUpperCase()}`
 }
 
 /** Exactly Cmd+Shift+R, the key of the macOS View menu's Force Reload. */

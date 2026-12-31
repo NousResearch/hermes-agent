@@ -1,3 +1,6 @@
+// Relative, not `@hermes/shared`: esbuild bundles electron/ without tsconfig paths.
+import { isLetterKey } from '../../shared/src/letter-key'
+
 export type WindowAcceleratorAction =
   'close-tab' | 'reload' | 'zoom-in' | 'zoom-out' | 'zoom-reset' | 'toggle-fullscreen' | 'swallow' | 'ignore'
 
@@ -9,8 +12,10 @@ export const FOCUS_GRACE_MS = 200
 
 export interface WindowAcceleratorInput {
   alt?: boolean
+  code?: string
   control?: boolean
   isAutoRepeat?: boolean
+  isComposing?: boolean
   key?: string
   meta?: boolean
   shift?: boolean
@@ -96,19 +101,19 @@ export function windowAcceleratorAction(
   }
 
   const key = String(input.key || '')
-  const folded = key.toLowerCase()
+  const closeTab = isLetterKey(input, 'w')
   const accel = Boolean((isMac ? input.meta : input.control) && !input.alt)
 
   if (!accel) {
     return 'ignore'
   }
 
-  if ((folded === 'w' || folded === 'r') && !input.shift) {
+  if ((closeTab || isLetterKey(input, 'r')) && !input.shift) {
     if (input.isAutoRepeat || msSinceFocus < FOCUS_GRACE_MS) {
       return 'swallow'
     }
 
-    return folded === 'w' ? 'close-tab' : 'reload'
+    return closeTab ? 'close-tab' : 'reload'
   }
 
   if (key === '0') {

@@ -1,3 +1,5 @@
+import { isLetterKey } from '@hermes/shared/letter-key'
+
 import { isMacPlatform } from '@/lib/platform'
 
 /**
@@ -9,5 +11,5 @@ import { isMacPlatform } from '@/lib/platform'
 export function isComposerChord(event: KeyboardEvent): boolean {
   const mod = isMacPlatform() ? event.metaKey : event.ctrlKey
 
-  return mod && !event.shiftKey && event.key.toLowerCase() === 'l'
+  return mod && !event.shiftKey && isLetterKey(event, 'l')
 }

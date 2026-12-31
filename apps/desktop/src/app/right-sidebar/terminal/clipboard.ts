@@ -12,6 +12,8 @@
 // selected — the "intelligent Ctrl-C" of Windows Terminal and Tabby. With no
 // selection Ctrl+C stays SIGINT, so interrupting a process never breaks.
 
+import { isLetterKey } from '@hermes/shared/letter-key'
+
 export type TerminalClipboardIntent = 'copy' | 'paste' | null
 
 export function terminalClipboardIntent(
@@ -22,7 +24,8 @@ export function terminalClipboardIntent(
     return null
   }
 
-  const key = event.key.toLowerCase()
+  const isCopyKey = isLetterKey(event, 'c')
+  const isPasteKey = isLetterKey(event, 'v')
 
   if (isMac) {
     if (!event.metaKey || event.ctrlKey || event.shiftKey) {
@@ -31,7 +34,7 @@ export function terminalClipboardIntent(
 
     // ⌘C with nothing selected falls through to the shell (⌘ isn't a terminal
     // modifier, so it's a no-op there rather than a lost keystroke).
-    return key === 'c' ? (hasSelection ? 'copy' : null) : key === 'v' ? 'paste' : null
+    return isCopyKey ? (hasSelection ? 'copy' : null) : isPasteKey ? 'paste' : null
   }
 
   if (!event.ctrlKey || event.metaKey) {
@@ -39,11 +42,11 @@ export function terminalClipboardIntent(
   }
 
   if (event.shiftKey) {
-    return key === 'c' ? (hasSelection ? 'copy' : null) : key === 'v' ? 'paste' : null
+    return isCopyKey ? (hasSelection ? 'copy' : null) : isPasteKey ? 'paste' : null
   }
 
   // Bare Ctrl+C: copy only when there's a selection to copy, else SIGINT.
-  return key === 'c' && hasSelection ? 'copy' : null
+  return isCopyKey && hasSelection ? 'copy' : null
 }
 
 // Hand the terminal's selection to the OS by mirroring it into xterm's hidden

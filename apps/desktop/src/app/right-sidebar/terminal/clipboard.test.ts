@@ -27,6 +27,24 @@ describe('terminalClipboardIntent', () => {
     expect(terminalClipboardIntent(key({ key: 'c', metaKey: true }), { hasSelection: true, isMac: true })).toBe('copy')
   })
 
+  // On a Russian layout the C key arrives as key 'с' (Cyrillic), code 'KeyC'. Unclaimed, xterm
+  // sends ^C instead: the copy is lost and the running program is interrupted.
+  it('copies and pastes on a layout whose letters are not Latin', () => {
+    const copy = { code: 'KeyC', ctrlKey: true }
+
+    expect(terminalClipboardIntent(key({ ...copy, key: 'с' }), { hasSelection: true, isMac: false })).toBe('copy')
+    expect(terminalClipboardIntent(key({ ...copy, key: 'с' }), { hasSelection: false, isMac: false })).toBeNull()
+    expect(
+      terminalClipboardIntent(key({ ...copy, key: 'С', shiftKey: true }), { hasSelection: true, isMac: false })
+    ).toBe('copy')
+    expect(
+      terminalClipboardIntent(key({ code: 'KeyV', ctrlKey: true, key: 'М', shiftKey: true }), {
+        hasSelection: false,
+        isMac: false
+      })
+    ).toBe('paste')
+  })
+
   it('only claims copy when there is something to copy', () => {
     expect(terminalClipboardIntent(key({ key: 'c', metaKey: true }), { hasSelection: false, isMac: true })).toBeNull()
     expect(

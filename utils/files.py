@@ -713,7 +713,8 @@ def _rt_assign(container, key, value) -> None:
     they move onto the new tail instead of being dropped or stranded inside an expanded
     collection. (Lines above an emptied value's entries are placed by the dump itself:
     ``hermes_yaml._move_comments_above_empty_values``.)"""
-    if key in container or isinstance(container, list):
+    # A list key is an index. Testing membership would scan the values for every edit.
+    if isinstance(container, list) or key in container:
         rest = _take_following(container, key)
     elif container:
         rest = _take_following(container, next(reversed(container)))

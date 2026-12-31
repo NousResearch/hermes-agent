@@ -209,6 +209,30 @@ class TestAtomicRoundtripYamlSave:
         result = yaml.safe_load(config_path.read_text(encoding="utf-8"))
         assert result["toolsets"] == ["three"]
 
+    def test_replacing_list_items_does_not_search_for_their_indices(self, config_path):
+        from ruamel.yaml.comments import CommentedSeq
+        from utils import atomic_roundtrip_yaml_save
+
+        config_path.write_text(
+            "toolsets:\n  - one\n  - two\n# Next section\nenabled: true\n",
+            encoding="utf-8",
+        )
+        state = {"toolsets": ["three", "four"], "enabled": True}
+
+        # A membership check for each changed index makes a full list rewrite quadratic.
+        with patch.object(
+            CommentedSeq,
+            "__contains__",
+            autospec=True,
+            side_effect=CommentedSeq.__contains__,
+        ) as contains:
+            atomic_roundtrip_yaml_save(config_path, state)
+        contains.assert_not_called()
+
+        text = config_path.read_text(encoding="utf-8")
+        assert yaml.safe_load(text) == state
+        assert "# Next section\nenabled: true" in text
+
     def test_emptying_commented_list_keeps_comment_on_key_line(self, config_path):
         """#148524: ``config set kanban.dispatch_profiles '[]'`` wrote the comment, a newline and
         ``[]`` at column 0, then joined the next two keys — the file no longer parsed."""

@@ -20,9 +20,6 @@ trim_trailing_whitespace = false
 [Makefile]
 indent_style = tab
 
-[*.ps1]
-end_of_line = crlf
-
 [*.bat]
 end_of_line = crlf
 indent_size = 2

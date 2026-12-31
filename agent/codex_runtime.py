@@ -1531,9 +1531,9 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
             agent._fire_stream_delta(visible)
 
     def _note_wire_bytes() -> None:
-        if _request_is_current():  # a retired worker's bytes must not refresh a newer request
-            with watchdog_state.lock:
-                watchdog_state.last_event_ts = time.time()
+        # A retired worker's bytes must not refresh a newer request.
+        if watchdog_state is not None and _request_is_current():
+            watchdog_state.last_wire_ts = time.time()  # never ``last_event_ts``: a ping is not an event
 
     def _on_event(event: Any) -> None:  # TTFB/activity touch — once per SSE event.
         now = time.time()

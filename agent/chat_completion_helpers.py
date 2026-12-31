@@ -2837,7 +2837,7 @@ class _StreamingCall(StreamingWaitMonitor):
         # #93650: as above — the streaming path carries the same bulk messages/tools payload.
         stream_kwargs = bypass_chat_sdk_request_transform(stream_kwargs, request_client)
         self._check_retry_dispatch_allowed(stream_attempt_id)
-        return api_timed_open(self.agent, request_client.chat.completions.create, **stream_kwargs)
+        return self._watch_wire(api_timed_open(self.agent, request_client.chat.completions.create, **stream_kwargs))
 
     def _chat_stream_created(self, raw_stream: Any) -> None:
         response = self._attempt_stream_response = getattr(raw_stream, "response", None)
@@ -3278,7 +3278,7 @@ class _StreamingCall(StreamingWaitMonitor):
             final_kwargs = {**stream_timeout_kwargs(self.agent, self._stream_stale_timeout), **next_api_kwargs}
             sanitize_anthropic_kwargs(final_kwargs, log_prefix=getattr(self.agent, "log_prefix", ""))
             manager = _stream_context["manager"] = request_client.messages.stream(**bypass_anthropic_sdk_request_transform(final_kwargs, request_client))
-            return normalize_stream_usage(api_timed_open(self.agent, manager.__enter__))  # sends on __enter__
+            return self._watch_wire(normalize_stream_usage(api_timed_open(self.agent, manager.__enter__)))  # sends on __enter__
 
         def _anthropic_stream_created(raw_stream: Any) -> None:
             _stream_context["stream"] = raw_stream

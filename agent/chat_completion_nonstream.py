@@ -1,7 +1,10 @@
 """Request-local worker lifecycle, watchdog polling, and wait status."""
 
+import os
+
 from agent import chat_completion_helpers as h
 from agent import chat_completion_wait_notice as wn
+from agent.stream_wire_activity import KEEPALIVE_PATIENCE_FACTOR
 
 
 class _NonStreamRequest:
@@ -147,6 +150,17 @@ class _NonStreamRequest:
             return (state.last_event_ts, state.last_progress_ts, retry_started_ts,
                     retry_started_ts if retry_started_ts is not None else self.call_start)
 
+    def _cutoffs(self, now: float) -> tuple[float, float]:
+        """(first-event, idle) cutoffs: stretched while keepalive bytes arrive, unless the user set them."""
+        # Set by the worker with the first raw bytes, SSE keepalive comments included (#151280).
+        last_wire_ts = vars(self.codex_watchdog_state).get("last_wire_ts", 0.0) if self.codex_watchdog_state else 0.0
+
+        def stretched(timeout: float, *settings: str) -> float:
+            alive = now - last_wire_ts < timeout and not any(name in os.environ for name in settings)
+            return timeout * KEEPALIVE_PATIENCE_FACTOR if alive else timeout
+        return (stretched(self.wd.ttfb_timeout, "HERMES_CODEX_TTFB_TIMEOUT_SECONDS", "HERMES_CODEX_TTFB_MAX_SECONDS"),
+                stretched(self.wd.idle_timeout, "HERMES_CODEX_EVENT_STALE_TIMEOUT_SECONDS"))
+
     def _pre_progress(self, last_event_ts, last_progress_ts) -> bool:
         """Stream open on this attempt, but no substantive model progress yet."""
         return self.wd.progress_timeout > 0 and last_event_ts is not None and last_progress_ts is None
@@ -181,11 +195,12 @@ class _NonStreamRequest:
                 phase = "reconnect"
             elif last_event_ts is not None:
                 phase = "post_event"
+            ttfb_timeout, idle_timeout = self._cutoffs(self.call_start + elapsed)
             watchdog = wn.codex_watchdog_deadline(stale_timeout=wd.stale_timeout,
-                ttfb_enabled=wd.ttfb_enabled, ttfb_timeout=wd.ttfb_timeout,
+                ttfb_enabled=wd.ttfb_enabled, ttfb_timeout=ttfb_timeout,
                 last_event_ts=last_event_ts, last_progress_ts=last_progress_ts,
                 retry_started_ts=retry_started_ts,
-                call_start=self.call_start, idle_enabled=wd.idle_enabled, idle_timeout=wd.idle_timeout,
+                call_start=self.call_start, idle_enabled=wd.idle_enabled, idle_timeout=idle_timeout,
                 idle_requires_progress=wd.idle_requires_progress, progress_timeout=wd.progress_timeout,
                 elapsed=elapsed)
             # One neutral notice per silence; repeating it every heartbeat made
@@ -309,7 +324,8 @@ class _NonStreamRequest:
             self._emit_wait_notice(elapsed, heartbeat=poll_count % 100 == 0)
             last_event_ts, last_progress_ts, retry_started_ts, attempt_started_ts = self._codex_watchdog_snapshot()
             attempt_elapsed = now - attempt_started_ts
-            if (wd.ttfb_enabled and last_event_ts is None and attempt_elapsed > wd.ttfb_timeout):
+            ttfb_timeout, idle_timeout = self._cutoffs(now)
+            if (wd.ttfb_enabled and last_event_ts is None and attempt_elapsed > ttfb_timeout):
                 self._ttfb_kill(attempt_elapsed)
                 break
             if (self._pre_progress(last_event_ts, last_progress_ts)
@@ -319,7 +335,7 @@ class _NonStreamRequest:
             idle_elapsed = now - last_event_ts if last_event_ts is not None else None
             if (retry_started_ts is None and wd.idle_enabled and idle_elapsed is not None
                     and (not wd.idle_requires_progress or last_progress_ts is not None)
-                    and idle_elapsed > wd.idle_timeout):
+                    and idle_elapsed > idle_timeout):
                 self._idle_kill(idle_elapsed)
                 break
             if elapsed > wd.stale_timeout:

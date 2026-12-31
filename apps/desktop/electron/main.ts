@@ -499,7 +499,7 @@ import { registerPreviewGuestIpc } from './preview-guest-ipc'
 import { commandFocusedGuest } from './preview-guest-offscreen'
 import { focusedAppWindow, installPreviewGuestPopups } from './preview-guest-popups'
 import { applyPreviewGuestAttachPrefs } from './preview-guest-throttle'
-import { allPreviewGuests, guardBrowserWindowClose } from './preview-guest-unsaved'
+import { allPreviewGuests, guardBrowserWindowClose, guardDockedPages } from './preview-guest-unsaved'
 import { installPreviewPageZoom, reassertPageZooms } from './preview-page-zoom'
 import { PreviewReachPool } from './preview-reach'
 import { registerPreviewSignins, runSigninExport } from './preview-signins'
@@ -16568,6 +16568,7 @@ function registerChatWindow(window: BrowserWindow) {
 
     quitHold.hold(event)
   })
+  guardDockedPages(window, () => quitInProgress || quitHold.isSettled(), appPrompts)
   window.once('closed', () => {
     chatWindows.delete(window)
     quitIfNoSurfaceLeft()

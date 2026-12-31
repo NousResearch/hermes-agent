@@ -215,41 +215,65 @@ test('closing one of two windows asks about its own edit and leaves the other op
   })
 })
 
+const PAGE = `<title>Timetable</title><input id="from"><script>
+  addEventListener('beforeunload', event => { if (document.querySelector('#from').value) event.preventDefault() })
+</script>`
+
+/** A chat that is still answering, with a page it opened in the in-app Browser beside it. */
+async function withPage(
+  label: string,
+  body: (ctx: { app: ElectronApplication; one: Journey; page: Page; site: Page }) => Promise<void>
+) {
+  const server = http.createServer((_request, response) => response.end(PAGE))
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`
+  const hold = gate()
+
+  try {
+    await journey(label, async one => {
+      const marker = `U1-${Math.random().toString(36).slice(2, 8).padEnd(6, 'q')}`
+      // The scripted model calls the preview tool directly instead of searching for it first.
+      fs.appendFileSync(path.join(one.sandbox.hermesHome, 'config.yaml'), '\ntools:\n  tool_search:\n    defer: []\n')
+      one.provider.script(marker, [
+        { toolCalls: [{ args: { action: 'open', url }, name: 'desktop_preview' }] },
+        { holdAfterFirstChunk: hold, text: ['The first half', ' and the second half.'] }
+      ])
+      const { app, page } = await one.open()
+      await send(page, `${marker} show me the trains`, 'Enter', recordWebSockets(page))
+      await one.provider.streamStarted(marker, 1)
+      // A page in the Browser is a window to Playwright too.
+      const site = await findWindow(app, url)
+      await body({ app, one, page, site })
+      hold.open()
+    })
+  } finally {
+    server.close()
+  }
+}
+
+async function findWindow(app: ElectronApplication, address: string): Promise<Page> {
+  const find = () => app.windows().find(window => window.url().includes(address))
+  await expect.poll(() => Boolean(find()), { message: `a window at ${address}` }).toBe(true)
+
+  return find()!
+}
+
+const openPages = (app: ElectronApplication) =>
+  app.evaluate(
+    ({ webContents }) =>
+      webContents.getAllWebContents().filter(one => one.getType() === 'webview' && one.getTitle() === 'Timetable')
+        .length
+  )
+
 test('closing the last chat window mid-reply leaves a popped-out Browser page open', async () => {
   test.skip(process.platform === 'darwin', 'on macOS the app outlives its windows')
-  const site = http.createServer((_request, response) => response.end('<title>Timetable</title><p>Trains</p>'))
-  await new Promise<void>(resolve => site.listen(0, '127.0.0.1', resolve))
-  const url = `http://127.0.0.1:${(site.address() as AddressInfo).port}/`
-
-  await journey('close-popout', async one => {
-    const marker = `U1-${Math.random().toString(36).slice(2, 8).padEnd(6, 'q')}`
-    const hold = gate()
-    // The scripted model calls the preview tool directly instead of searching for it first.
-    fs.appendFileSync(path.join(one.sandbox.hermesHome, 'config.yaml'), '\ntools:\n  tool_search:\n    defer: []\n')
-    one.provider.script(marker, [
-      { toolCalls: [{ args: { action: 'open', url }, name: 'desktop_preview' }] },
-      { holdAfterFirstChunk: hold, text: ['The first half', ' and the second half.'] }
-    ])
-    const { app, page } = await one.open()
-    await send(page, `${marker} show me the trains`, 'Enter', recordWebSockets(page))
-    await one.provider.streamStarted(marker, 1)
-
-    const pages = () =>
-      app.evaluate(
-        ({ webContents }) =>
-          webContents.getAllWebContents().filter(one => one.getType() === 'webview' && one.getTitle() === 'Timetable')
-            .length
-      )
-
+  await withPage('close-popout', async ({ app, one, page }) => {
     const tab = page.locator('[data-tree-tab]').filter({ hasText: 'Timetable' }).filter({ visible: true })
     await tab.click({ button: 'right' })
     await page.getByRole('menuitem', { name: 'Pop out' }).click()
-    // The page itself is a window to Playwright too.
-    const findPopout = () => app.windows().find(one => one.url().includes('win=browser'))
-    await expect.poll(() => Boolean(findPopout())).toBe(true)
-    const popout = findPopout()!
+    const popout = await findWindow(app, 'win=browser')
     await expect(popout.locator('webview')).toHaveCount(1)
-    await expect.poll(pages).toBe(1)
+    await expect.poll(() => openPages(app)).toBe(1)
 
     const closed = page.waitForEvent('close')
     await closeWindow(app, page)
@@ -257,10 +281,36 @@ test('closing the last chat window mid-reply leaves a popped-out Browser page op
     // Long enough for a quit to follow the window.
     await popout.waitForTimeout(3_000)
     expect(popout.isClosed()).toBe(false)
-    expect(await pages()).toBe(1)
+    expect(await openPages(app)).toBe(1)
     expect(one.nativeQuestions()).toEqual([])
-    hold.open()
-  }).finally(() => site.close())
+  })
+})
+
+test('closing one of two windows asks about text in the page docked in it', async () => {
+  await withPage('close-docked', async ({ app, one, page, site }) => {
+    await site.locator('#from').click()
+    await site.keyboard.type('Utrecht')
+    await page.evaluate(
+      () => void (window as unknown as { hermesDesktop: { openWindow: () => void } }).hermesDesktop.openWindow()
+    )
+    await expect
+      .poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter(w => w.isVisible()).length))
+      .toBe(2)
+
+    const question = page.getByRole('dialog').filter({ hasText: 'Leave this page?' })
+    await closeWindow(app, page)
+    await expect(question).toContainText('Timetable')
+    await question.getByRole('button', { name: 'Stay' }).click()
+    await expect(question).toHaveCount(0)
+    expect(await site.locator('#from').inputValue()).toBe('Utrecht')
+
+    await closeWindow(app, page)
+    const closed = page.waitForEvent('close')
+    await question.getByRole('button', { name: 'Leave' }).click()
+    await closed
+    expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().some(w => w.isVisible()))).toBe(true)
+    expect(one.nativeQuestions()).toEqual([])
+  })
 })
 
 test('a window too busy to show the question leaves it to the native box', async () => {

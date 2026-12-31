@@ -142,16 +142,23 @@ function unsavedQuitPrompt(work: ActiveWork, files: readonly string[], backendOw
   }
 }
 
-const pagesLine = (pages: readonly string[]) =>
+const pagesLine = (pages: readonly string[], leaving = 'Quitting') =>
   pages.length === 1
-    ? `Quitting can lose what you entered on this page: ${pages[0]}`
-    : `Quitting can lose what you entered on these pages: ${pages.slice(0, MAX_LISTED).join(', ')}${pages.length > MAX_LISTED ? ', …' : ''}`
+    ? `${leaving} can lose what you entered on this page: ${pages[0]}`
+    : `${leaving} can lose what you entered on these pages: ${pages.slice(0, MAX_LISTED).join(', ')}${pages.length > MAX_LISTED ? ', …' : ''}`
 
 /** The Browser's own question, once for all pages of the quit. */
 const pagesQuitPrompt = (pages: readonly string[]): QuitPrompt => ({
   buttons: ['Stay', 'Quit'],
   detail: pagesLine(pages),
   message: pages.length === 1 ? 'Leave this page?' : `Leave these ${pages.length} pages?`
+})
+
+/** The same for one window, while the app goes on. */
+export const pagesClosePrompt = (pages: readonly string[]): QuitPrompt => ({
+  ...pagesQuitPrompt(pages),
+  buttons: ['Stay', 'Leave'],
+  detail: pagesLine(pages, 'Closing this window')
 })
 
 export interface QuitPrompt {

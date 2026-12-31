@@ -3,8 +3,12 @@ import { EventEmitter } from 'node:events'
 import type { BrowserWindow, WebContents } from 'electron'
 import { expect, it, vi } from 'vitest'
 
-import { announcePreviewNavigation, PREVIEW_LEAVE_CHANNEL, watchPreviewGuestLeave } from './preview-guest-leave-question'
-import { guardBrowserWindowClose, UNSAVED_ANSWER_MS, unsavedAmong } from './preview-guest-unsaved'
+import {
+  announcePreviewNavigation,
+  PREVIEW_LEAVE_CHANNEL,
+  watchPreviewGuestLeave
+} from './preview-guest-leave-question'
+import { guardBrowserWindowClose, guardDockedPages, UNSAVED_ANSWER_MS, unsavedAmong } from './preview-guest-unsaved'
 
 vi.mock('electron', () => ({ webContents: { getAllWebContents: () => [] } }))
 vi.mock('./preview-guest-throttle', () => ({ isPreviewGuestSession: () => true }))
@@ -68,9 +72,13 @@ function browserWindow(answer: () => Promise<unknown>) {
   })
 
   const leaving = { app: false }
-  guardBrowserWindowClose(win as unknown as BrowserWindow, () => leaving.app, () => [guest])
+  guardBrowserWindowClose(
+    win as unknown as BrowserWindow,
+    () => leaving.app,
+    () => [guest]
+  )
 
-    /** The window's part: the user answered, or the question went away. */
+  /** The window's part: the user answered, or the question went away. */
   const reply = async (kind: 'move' | 'none') => {
     const { question } = owner.send.mock.lastCall![1]
     announcePreviewNavigation(owner as unknown as WebContents, guest, { kind, question })
@@ -132,3 +140,43 @@ it('closes it without a word when nothing is unsaved, or when the whole app goes
   win.close()
   expect(isClosed()).toBe(true)
 })
+
+it.each([
+  ['Stay', 0, false],
+  ['Leave', 1, true]
+])(
+  'asks once about every unsaved page docked in a chat window, and does as told: %s',
+  async (_name, response, closes) => {
+    const guests = [page('Report', yes), page('Plain', no), page('Form', yes)].map(({ guest }) => guest)
+    const showMessageBox = vi.fn(async (..._args: unknown[]) => ({ response }))
+    let closed = false
+
+    const win = Object.assign(new EventEmitter(), {
+      close: () => {
+        const event = { defaultPrevented: false, preventDefault: () => (event.defaultPrevented = true) }
+        win.emit('close', event)
+        closed ||= !event.defaultPrevented
+      },
+      isDestroyed: () => closed,
+      isMinimized: () => false,
+      isVisible: () => true,
+      webContents: {}
+    })
+
+    guardDockedPages(
+      win as unknown as BrowserWindow,
+      () => false,
+      { showMessageBox } as never,
+      () => guests
+    )
+    win.close()
+    expect(closed).toBe(false)
+    await new Promise(resolve => setTimeout(resolve))
+    expect(showMessageBox).toHaveBeenCalledOnce()
+    expect(showMessageBox.mock.lastCall?.[1]).toMatchObject({
+      buttons: ['Stay', 'Leave'],
+      detail: 'Closing this window can lose what you entered on these pages: Report, Form'
+    })
+    expect(closed).toBe(closes)
+  }
+)

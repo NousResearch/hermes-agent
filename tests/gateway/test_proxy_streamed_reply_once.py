@@ -69,3 +69,9 @@ async def test_no_pieces_are_sent_to_a_chat_that_cannot_edit(monkeypatch):
 
 def test_an_a2a_caller_gets_its_one_answer_whole():
     assert not streams_reply_text(A2AAdapter)
+
+
+@pytest.mark.asyncio
+async def test_a_streamed_reply_is_not_sent_again(monkeypatch):
+    shown, already_sent = await _proxied_turn(monkeypatch, _Chat)
+    assert (shown, already_sent) == ([ANSWER], True)

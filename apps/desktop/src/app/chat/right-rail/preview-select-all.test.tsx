@@ -236,7 +236,13 @@ describe('file preview ⌘A / Ctrl+A', () => {
 })
 
 describe('Library Markdown preview ⌘A / Ctrl+A', () => {
-  const item = { kind: 'file', sessionId: 's1', value: '/notes/library.md', label: 'library.md', timestamp: 0 } as ArtifactRecord
+  const item = {
+    kind: 'file',
+    sessionId: 's1',
+    value: '/notes/library.md',
+    label: 'library.md',
+    timestamp: 0
+  } as ArtifactRecord
 
   async function renderLibrary() {
     render(

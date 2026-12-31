@@ -423,30 +423,33 @@ describe('item index', () => {
     })
     const page = ARTIFACT_MESSAGE_PAGE_SIZE
     const total = page * 2 + 50
-    getSessionMessages.mockImplementation(async (id: string, _scope: string | object, opts: { offset?: number; limit?: number }) => {
-      if (opts?.offset === page) {
-        await gate
+    getSessionMessages.mockImplementation(
+      async (id: string, _scope: string | object, opts: { offset?: number; limit?: number }) => {
+        if (opts?.offset === page) {
+          await gate
+        }
+
+        const start = opts?.offset ?? 0
+        const count = start === 0 ? page : start === page ? page : 50
+        const messages = Array.from({ length: count }, (_, idx) => ({
+          id: start + idx + 1,
+          role: 'assistant',
+          timestamp: 500 + start + idx,
+          content: start + idx === 0 ? `MEDIA:/work/${id}-first.md` : 'ok'
+        }))
+
+        return {
+          messages,
+          pagination: { limit: page, offset: start, order: 'oldest', returned: count },
+          session_id: id
+        }
       }
-
-      const start = opts?.offset ?? 0
-      const count = start === 0 ? page : start === page ? page : 50
-      const messages = Array.from({ length: count }, (_, idx) => ({
-        id: start + idx + 1,
-        role: 'assistant',
-        timestamp: 500 + start + idx,
-        content: start + idx === 0 ? `MEDIA:/work/${id}-first.md` : 'ok'
-      }))
-
-      return { messages, pagination: { limit: page, offset: start, order: 'oldest', returned: count }, session_id: id }
-    })
+    )
 
     const target = row('big', 100, { message_count: total })
     serveList([target])
 
-    const calls = [
-      ...Array.from({ length: 10 }, () => ensureChatIndexed(target, 'local')),
-      refreshItemIndex()
-    ]
+    const calls = [...Array.from({ length: 10 }, () => ensureChatIndexed(target, 'local')), refreshItemIndex()]
     release()
     await Promise.all(calls)
 
@@ -465,13 +468,19 @@ describe('item index', () => {
       content: idx === 10 ? 'MEDIA:/work/initial.md' : 'text'
     }))
 
-    getSessionMessages.mockImplementation(async (id: string, _scope: string | object, opts: { offset?: number; limit?: number }) => {
-      const start = opts?.offset ?? 0
-      const limit = opts?.limit ?? page
-      const slice = transcript.slice(start, start + limit)
+    getSessionMessages.mockImplementation(
+      async (id: string, _scope: string | object, opts: { offset?: number; limit?: number }) => {
+        const start = opts?.offset ?? 0
+        const limit = opts?.limit ?? page
+        const slice = transcript.slice(start, start + limit)
 
-      return { messages: slice, pagination: { limit, offset: start, order: 'oldest', returned: slice.length }, session_id: id }
-    })
+        return {
+          messages: slice,
+          pagination: { limit, offset: start, order: 'oldest', returned: slice.length },
+          session_id: id
+        }
+      }
+    )
 
     // Initial full index: 3 pages [0, page, 2*page].
     await ensureChatIndexed(row('inc', 100, { message_count: total }), 'local')
@@ -507,7 +516,10 @@ describe('item index', () => {
     getSessionMessages.mockImplementationOnce(async (id: string) => {
       await gate
 
-      return { messages: [{ id: 1, role: 'assistant', timestamp: 500, content: `MEDIA:/work/${id}.md` }], session_id: id }
+      return {
+        messages: [{ id: 1, role: 'assistant', timestamp: 500, content: `MEDIA:/work/${id}.md` }],
+        session_id: id
+      }
     })
 
     const pending = ensureChatIndexed(row('doomed', 100), 'local')
@@ -531,7 +543,11 @@ describe('item index', () => {
     transcript.push({ id: page + 2, role: 'assistant', timestamp: 250, content: 'MEDIA:/work/after-big.md' })
 
     getSessionMessages.mockImplementation(
-      async (id: string, _scope: string | { connectionId: string; profile: string }, opts?: { limit?: number; offset?: number }) => {
+      async (
+        id: string,
+        _scope: string | { connectionId: string; profile: string },
+        opts?: { limit?: number; offset?: number }
+      ) => {
         const offset = opts?.offset ?? 0
         const limit = opts?.limit ?? page
         const slice = transcript.slice(offset, offset + limit)
@@ -591,10 +607,9 @@ describe('item index', () => {
     })
     await ensureChatIndexed(row('live-reconcile', 100, { message_count: 1 }), 'local')
 
-    recordChatMessages(
-      { connectionId: 'local', profile: 'default', sessionId: 'live-reconcile' },
-      [{ role: 'assistant', timestamp: 999_999, content: 'MEDIA:/work/second.md' }]
-    )
+    recordChatMessages({ connectionId: 'local', profile: 'default', sessionId: 'live-reconcile' }, [
+      { role: 'assistant', timestamp: 999_999, content: 'MEDIA:/work/second.md' }
+    ])
     getSessionMessages.mockClear()
     getSessionMessages.mockResolvedValueOnce({
       messages: [
@@ -616,13 +631,22 @@ describe('item index', () => {
       { id: 2, role: 'assistant', timestamp: 101, content: 'ok' }
     ]
     getSessionMessages.mockImplementation(
-      async (id: string, _scope: string | { connectionId: string; profile: string }, opts?: { limit?: number; offset?: number }) => {
+      async (
+        id: string,
+        _scope: string | { connectionId: string; profile: string },
+        opts?: { limit?: number; offset?: number }
+      ) => {
         const offset = opts?.offset ?? 0
         const limit = opts?.limit ?? 100
         const slice = shortTranscript.slice(offset, offset + limit)
         return {
           messages: slice,
-          pagination: { total: shortTranscript.length, limit, offset, has_more: offset + slice.length < shortTranscript.length },
+          pagination: {
+            total: shortTranscript.length,
+            limit,
+            offset,
+            has_more: offset + slice.length < shortTranscript.length
+          },
           session_id: id
         }
       }
@@ -652,7 +676,11 @@ describe('item index', () => {
       content: idx === 0 ? 'MEDIA:/work/history.md' : `msg-${idx}`
     }))
     getSessionMessages.mockImplementation(
-      async (id: string, _scope: string | { connectionId: string; profile: string }, opts?: { limit?: number; offset?: number }) => {
+      async (
+        id: string,
+        _scope: string | { connectionId: string; profile: string },
+        opts?: { limit?: number; offset?: number }
+      ) => {
         const offset = opts?.offset ?? 0
         const limit = opts?.limit ?? page
         const slice = transcript.slice(offset, offset + limit)
@@ -677,10 +705,9 @@ describe('item index', () => {
 
     // 2) Record a provisional live item that never lands in the transcript, persist, cold-reopen, then append:
     // cursor was invalidated on storage so reopen reconciles from offset 0 and drops rewound.md.
-    recordChatMessages(
-      { connectionId: 'local', profile: 'default', sessionId: 'reopen-chat' },
-      [{ role: 'assistant', timestamp: 400, content: 'MEDIA:/work/rewound.md' }]
-    )
+    recordChatMessages({ connectionId: 'local', profile: 'default', sessionId: 'reopen-chat' }, [
+      { role: 'assistant', timestamp: 400, content: 'MEDIA:/work/rewound.md' }
+    ])
     persistOwner('local')
     _resetItemIndexForTests()
 
@@ -714,10 +741,9 @@ describe('item index', () => {
     )
 
     await ensureChatIndexed(row('live-inc', 100, { message_count: total }), 'local')
-    recordChatMessages(
-      { connectionId: 'local', profile: 'default', sessionId: 'live-inc' },
-      [{ role: 'assistant', timestamp: 250, content: 'MEDIA:/work/unconfirmed-live.md' }]
-    )
+    recordChatMessages({ connectionId: 'local', profile: 'default', sessionId: 'live-inc' }, [
+      { role: 'assistant', timestamp: 250, content: 'MEDIA:/work/unconfirmed-live.md' }
+    ])
     expect(values()).toContain('/work/unconfirmed-live.md')
 
     transcript.push({ id: total + 1, role: 'assistant', timestamp: 300, content: 'MEDIA:/work/committed.md' })
@@ -759,12 +785,23 @@ describe('item index', () => {
     )
     // Under the cap an appended artifact is picked up from one overlapping tail page.
     await ensureChatIndexed(row('under-cap', 100, { message_count: total }), 'local')
-    expect(Object.values(ownerIndex('local').snapshot.chats).find(chat => chat.sessionId === 'under-cap')!.items).toHaveLength(390)
-    transcripts['under-cap']!.push({ content: 'MEDIA:/work/small-new.md', id: total + 1, role: 'assistant', timestamp: 900 })
+    expect(
+      Object.values(ownerIndex('local').snapshot.chats).find(chat => chat.sessionId === 'under-cap')!.items
+    ).toHaveLength(390)
+    transcripts['under-cap']!.push({
+      content: 'MEDIA:/work/small-new.md',
+      id: total + 1,
+      role: 'assistant',
+      timestamp: 900
+    })
     getSessionMessages.mockClear()
     await ensureChatIndexed(row('under-cap', 200, { message_count: total + 1 }), 'local')
     expect(getSessionMessages.mock.calls.map(call => call[2]?.offset)).toEqual([total - 1])
-    expect(Object.values(ownerIndex('local').snapshot.chats).find(chat => chat.sessionId === 'under-cap')!.items.map(item => item.value)).toContain('/work/small-new.md')
+    expect(
+      Object.values(ownerIndex('local').snapshot.chats)
+        .find(chat => chat.sessionId === 'under-cap')!
+        .items.map(item => item.value)
+    ).toContain('/work/small-new.md')
 
     // At the cap a tail merge would take a repeated, already discarded path as new and evict one
     // the full scan keeps, so the chat is read from offset 0 and matches the full scan exactly.
@@ -777,7 +814,12 @@ describe('item index', () => {
     getSessionMessages.mockClear()
     await ensureChatIndexed(row('at-cap', 200, { message_count: total + 1 }), 'local')
     expect(getSessionMessages.mock.calls.map(call => call[2]?.offset)).toEqual([0, page])
-    expect(Object.values(ownerIndex('local').snapshot.chats).find(chat => chat.sessionId === 'at-cap')!.items.map(item => item.value).sort()).toEqual(before)
+    expect(
+      Object.values(ownerIndex('local').snapshot.chats)
+        .find(chat => chat.sessionId === 'at-cap')!
+        .items.map(item => item.value)
+        .sort()
+    ).toEqual(before)
   })
 
   it('reconciles a quiet long chat from offset 0 on Library refresh after an earlier edit and single append across reopen (#173596)', async () => {
@@ -790,7 +832,11 @@ describe('item index', () => {
       content: idx === 0 ? 'MEDIA:/work/old.md' : `msg-${idx}`
     }))
     getSessionMessages.mockImplementation(
-      async (id: string, _scope: string | { connectionId: string; profile: string }, opts?: { limit?: number; offset?: number }) => {
+      async (
+        id: string,
+        _scope: string | { connectionId: string; profile: string },
+        opts?: { limit?: number; offset?: number }
+      ) => {
         const offset = opts?.offset ?? 0
         const limit = opts?.limit ?? page
         const slice = transcript.slice(offset, offset + limit)
@@ -854,10 +900,9 @@ describe('item index', () => {
           invalidateDuringRead.current = false
           // A streamed turn lands while the tail read is in flight: its provisional item is not in
           // the pages that read returns, and the entry loses the row position it read from.
-          recordChatMessages(
-            { connectionId: 'local', profile: 'default', sessionId: 'live-during-read' },
-            [{ content: 'MEDIA:/work/provisional.md', role: 'assistant', timestamp: 900 }]
-          )
+          recordChatMessages({ connectionId: 'local', profile: 'default', sessionId: 'live-during-read' }, [
+            { content: 'MEDIA:/work/provisional.md', role: 'assistant', timestamp: 900 }
+          ])
         }
 
         return {

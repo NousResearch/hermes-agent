@@ -14,7 +14,9 @@ import {
 } from '@/lib/chat-messages'
 import { embeddedImageUrls, textWithoutEmbeddedImages } from '@/lib/embedded-images'
 import { parseErrorSurface } from '@/lib/error-surface'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import { isLiveTailReplyId } from '@/lib/spoken-reply'
+import { ownerOnAnotherMachine } from '@/store/locate-chats'
 import { requestDesktopOnboardingForCredentialWarning } from '@/store/onboarding'
 import { reconcileRuntimeInfoPending } from '@/store/pending-submissions'
 import { $activeGatewayProfile, $profiles, normalizeProfileKey } from '@/store/profile'
@@ -94,6 +96,7 @@ import {
   unstoredLiveRows,
   withoutStoredOptimisticPrompts
 } from './optimistic-user-dedup'
+import { findOwnerlessChat } from './ownerless-chat'
 import {
   acknowledgedTranscriptBoundary,
   conflictingTranscriptIdentity,
@@ -1858,6 +1861,16 @@ export async function probeStoredSession(
 
   if (cached && (cached.profile?.trim() || !multiProfile)) {
     return { status: 'found', session: cached }
+  }
+
+  if (isBrowserHostedDesktop()) {
+    const elsewhere = ownerOnAnotherMachine(storedSessionId)
+
+    return elsewhere
+      ? probeStoredSession(storedSessionId, elsewhere)
+      : findOwnerlessChat(storedSessionId, session =>
+          upsertResolvedSession(session, storedSessionId, tombstoneGenerationsAtRequestStart)
+        )
   }
 
   // Direct by-id on the active profile — one row lookup, no list scan. Electron

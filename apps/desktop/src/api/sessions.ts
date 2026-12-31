@@ -39,6 +39,7 @@ import {
   sessionReadOwnerPin
 } from './client'
 import { requireHistoryReads } from './history-reads'
+import { forgetLocateSupport } from './locate-sessions'
 
 const SESSION_LIST_REQUEST_TIMEOUT_MS = 60_000
 // The sidebar waits for this read: another machine gets the budget the merged list gives it.
@@ -317,6 +318,7 @@ const sidebarBatchEndpointMissing = new Set<string>()
 // A Settings apply can re-point a connection id at a different backend, so it
 // forgets every remembered capability and re-probes.
 export function resetSidebarBatchCapability() {
+  forgetLocateSupport()
   sidebarBatchEndpointMissing.clear()
 }
 

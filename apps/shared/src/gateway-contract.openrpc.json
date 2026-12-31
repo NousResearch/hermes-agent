@@ -1699,6 +1699,42 @@
       }
     },
     {
+      "name": "hermes_mail.control",
+      "summary": "Run a human-initiated Hermes Mail action (claim, settings, approve/discard, release/block, compose, calendar, trust codes).",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/HermesMailControlParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/HermesMailControlResult"
+        }
+      }
+    },
+    {
+      "name": "hermes_mail.status",
+      "summary": "Read the signed-in user's Hermes Mail status, inboxes, approvals, held mail, and claimability.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/HermesMailStatusParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/HermesMailControlResult"
+        }
+      }
+    },
+    {
       "name": "i18n.catalog",
       "summary": "Pack + overlay messages for one language and surface; the renderer merges them over its bundled catalog.",
       "params": [
@@ -25014,6 +25050,145 @@
           "fire_count"
         ],
         "title": "HeartbeatSnapshot",
+        "type": "object"
+      },
+      "HermesMailControlParams": {
+        "additionalProperties": false,
+        "description": "Dispatch a typed Hermes Mail control action on behalf of the signed-in user.",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "action": {
+            "additionalProperties": true,
+            "description": "HermesMailAction payload (must include 'kind').",
+            "title": "Action",
+            "type": "object"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "HermesMailControlParams",
+        "type": "object"
+      },
+      "HermesMailControlResult": {
+        "additionalProperties": false,
+        "description": "Response from ``hermes_mail.status`` or ``hermes_mail.control``.",
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "view": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "View"
+          },
+          "links": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Links"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expires At"
+          },
+          "sync_state": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sync State"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Error Code"
+          },
+          "error_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Error Message"
+          }
+        },
+        "required": [
+          "available"
+        ],
+        "title": "HermesMailControlResult",
+        "type": "object"
+      },
+      "HermesMailStatusParams": {
+        "additionalProperties": false,
+        "description": "Fetch the current Hermes Mail workspace view for the signed-in user.",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          }
+        },
+        "title": "HermesMailStatusParams",
         "type": "object"
       },
       "I18nCatalogParams": {

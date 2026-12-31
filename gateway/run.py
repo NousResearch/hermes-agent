@@ -2085,8 +2085,8 @@ def _resolve_runtime_agent_kwargs(target_model: Optional[str] = None) -> dict:
 
 
 def _runtime_agent_kwargs(runtime: dict) -> dict:
-    """AIAgent constructor kwargs shared by every runtime-provider resolution.
-    ``request_overrides`` passes through as resolved so the provider's request body reaches each turn."""
+    """AIAgent constructor kwargs shared by every runtime-provider resolution (``request_overrides`` as resolved)."""
+    from hermes_cli.runtime_provider_custom import runtime_credential_source
     return {
         "api_key": runtime.get("api_key"),
         "base_url": runtime.get("base_url"),
@@ -2095,7 +2095,7 @@ def _runtime_agent_kwargs(runtime: dict) -> dict:
         "api_mode": runtime.get("api_mode"),
         "command": runtime.get("command"),
         "args": list(runtime.get("args") or []),
-        "credential_pool": runtime.get("credential_pool"),
+        "credential_pool": runtime.get("credential_pool"), "credential_source": runtime_credential_source(runtime),
         "request_overrides": runtime.get("request_overrides")}
 
 

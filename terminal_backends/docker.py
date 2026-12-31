@@ -34,7 +34,8 @@ from terminal_backends.docker_egress import (
     _egress_reuse_fingerprint, check_docker_env_collisions, check_extra_args_collisions,
     check_forward_env_collisions, merge_egress_env,
 )
-from terminal_backends.docker_mount_guard import cwd_bind_refusal, host_cwd_mount_refusal, is_within_host_dir
+from terminal_backends.docker_mount_guard import (
+    MountEntry, _host_spellings, cwd_bind_refusal, host_cwd_mount_refusal, is_within_host_dir, parse_mounts)
 from terminal_backends.docker_ownership import (
     hand_back_sandbox_files, reclaim_sandbox_files, strip_sandbox_privileges)
 from terminal_backends.path_utils import sanitize_task_id_for_path
@@ -756,6 +757,8 @@ class DockerEnvironment(BaseEnvironment):
         self._home_dir: Optional[str] = None
         # (host_dir, container_path) of the Hermes-created sandbox bind mounts; owner handback targets.
         self._sandbox_mounts: list[tuple[str, str]] = []
+        # The last existing container whose mounts were read, and those mounts.
+        self._inspected_mounts: tuple[str, tuple[MountEntry, ...] | None] = ("", None)
         logger.info("DockerEnvironment volumes: %s", volumes)
         if volumes is not None and not isinstance(volumes, list):
             logger.warning("docker_volumes config is not a list: %r", volumes)
@@ -1343,6 +1346,7 @@ class DockerEnvironment(BaseEnvironment):
         result = _docker_query(
             [self._docker_exe, "inspect", "--format", "{{json .Mounts}}", container_id], timeout=10,
             fail="docker inspect Mounts failed: %s", nonzero="docker inspect Mounts returned %d: %s")
+        self._inspected_mounts = (container_id, parse_mounts(result.stdout if result is not None else None))
         requested: dict[tuple[str, str], bool] = {}
         # The automatic cwd bind is no user request: judge it like any bind, so a path swapped for a
         # link into a home since the env was built is refused on recovery too.
@@ -1354,6 +1358,24 @@ class DockerEnvironment(BaseEnvironment):
                 requested[(_host_path_key(match.group("host")), match.group("container").rstrip("/"))] = writable
         return cwd_bind_refusal(
             result.stdout if result is not None else None, ("/workspace", *_HOST_CWD_FALLBACK_MOUNTS), requested)
+
+    def container_mounts(self) -> list[tuple[Optional[str], str]]:
+        """``(host, container)`` for what the running container mounts, whatever the settings say by now. A named
+        volume has host None. A container started here has its ``-v`` arguments. One attached to can be another
+        process's, started with other volumes (``docker_shared_container_key``), so there the daemon's answer counts."""
+        started = (_split_volume_spec(value) for flag, value in pairwise(self._all_run_args) if flag == "-v")
+        requested = [(host if os.path.isabs(host) or _is_windows_drive_path(host) else None, container)
+                     for host, container in filter(None, started)]
+        container_id, inspected = self._inspected_mounts
+        if inspected is None or container_id != self._container_id:
+            return requested
+        mounts: list[tuple[Optional[str], str]] = []
+        for mount in inspected:
+            hosts: list[Optional[str]] = [*(_host_spellings(mount.source) or ())] if mount.type == "bind" else [None]
+            if len(hosts) != 1:  # Docker Desktop's own spelling: the path asked for at that place may be the plain one
+                hosts += [host for host, container in requested if container.rstrip("/") == mount.destination]
+            mounts += [(host, mount.destination) for host in hosts or [None]]
+        return mounts
 
     def _container_network_mode(self, container_id: str) -> Optional[str]:
         """``HostConfig.NetworkMode`` of a container, or ``None`` when inspection fails (callers

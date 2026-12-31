@@ -19,7 +19,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from terminal_backends.terminal_scope import bound_terminal_task
+from terminal_backends.terminal_scope import TerminalPolicyUnavailable, bound_terminal_task
 
 logger = logging.getLogger(__name__)
 
@@ -154,19 +154,22 @@ def _shared_cwd_mount_guess(workspace_key: str) -> list[Path]:
     return _mounted_workspace_cwd()
 
 
+def _docker_volume_specs() -> list[str]:
+    tenv, _persistent = _scope()
+    try:
+        volumes = json.loads(tenv("TERMINAL_DOCKER_VOLUMES", "") or "[]")
+    except ValueError:
+        return []
+    return [v for v in volumes if isinstance(v, str)] if isinstance(volumes, list) else []
+
+
 def _workspace_volume_taken() -> bool:
     """True when a ``docker_volumes`` entry owns ``/workspace``, judged by the terminal's own
     destination parser. A named volume there has no host path, so nothing on the host stands in
     for that ``/workspace``: neither the cwd nor a sandbox directory the container never mounted."""
     from terminal_backends.docker import _container_mount_taken
 
-    tenv, _persistent = _scope()
-    try:
-        volumes = json.loads(tenv("TERMINAL_DOCKER_VOLUMES", "") or "[]")
-    except ValueError:
-        return False
-    specs = [v for v in volumes if isinstance(v, str)] if isinstance(volumes, list) else []
-    return _container_mount_taken(specs, "/workspace")
+    return _container_mount_taken(_docker_volume_specs(), "/workspace")
 
 
 def _task_workspace_roots(task_id: str) -> list[Path]:
@@ -232,18 +235,48 @@ def _default_docker_workspace_host_roots(
     return roots
 
 
+def _configured_volume_mounts() -> list[tuple[Path, Path]]:
+    """``docker_volumes`` as (host, container). None once another backend is chosen: entries left in the config
+    mount nothing there, and a sandbox path of the same name is another file."""
+    from gateway.platforms.base import _parse_docker_volume_mounts
+
+    tenv, _persistent = _scope()
+    return _parse_docker_volume_mounts() if tenv("TERMINAL_ENV").strip().lower() in ("", "docker") else []
+
+
+def live_container_mounts(env) -> list[tuple[Path | None, Path]]:
+    """``(host, container)`` for the mounts of the running container ``env``, from what it was started with: the settings
+    of this turn can name other volumes or another project. A named volume has no host path (None), but it hides
+    whatever a shallower mount has at that place."""
+    recorded = getattr(env, "container_mounts", None)  # only the Docker backend mounts host folders
+    return [(Path(host) if host else None, Path(container)) for host, container in (recorded() if recorded else ())]
+
+
+def _running_container_mounts() -> list[tuple[Path, Path]]:
+    """Host folders mounted into the containers this process runs now. All of them: a reply is checked after its turn has
+    let go of the session, so there is no telling which container was the turn's own."""
+    from gateway.platforms.base import _docker_env_active
+    from tools.terminal_tool import _active_environments, _env_lock
+
+    if not _docker_env_active():
+        return []
+    with _env_lock:
+        envs = list(_active_environments.values())
+    return [(host, container) for env in envs for host, container in live_container_mounts(env) if host is not None]
+
+
 def docker_media_mounts(
     candidate: Path, session_key: str, workspace_key: str, workspace_cwd: str, terminal_task_id: str | None,
 ) -> list[tuple[Path, Path]]:
     """Explicit and inferred host-to-container mounts, in lookup order."""
-    from gateway.platforms.base import _cache_dir_container_mounts, _parse_docker_volume_mounts
+    from gateway.platforms.base import _cache_dir_container_mounts
 
     # In-process gateways (Desktop, `hermes serve`) may not have bridged terminal.* config into
     # TERMINAL_* env yet; the bridge is idempotent.
     with contextlib.suppress(Exception):
         from tools.terminal_tool import _ensure_terminal_env_bridged
         _ensure_terminal_env_bridged()
-    mounts = [*_parse_docker_volume_mounts(), *_cache_dir_container_mounts()]
+    mounts = [*_configured_volume_mounts(), *_cache_dir_container_mounts()]
     mounted = {c.as_posix() for _, c in mounts}
     # Synthetic /workspace mounts: in-turn MEDIA uses the terminal's own workspace.
     # Explicit file routes can also try the shared profile layout and the legacy per-session dir.
@@ -260,6 +293,37 @@ def docker_media_mounts(
             (root, Path("/root"))
             for root in _docker_persistent_sandbox_roots(session_key, "home", workspace_key))
     return mounts
+
+
+def _mounted_profile_homes(mounts: list[tuple[Path, Path]]) -> set[Path]:
+    """``/root/.hermes/profiles/<name>`` for every named profile ``mounts`` (host, container) bring in."""
+    profiles = Path("/root/.hermes/profiles")
+    homes: set[Path] = set()
+    for host, container in mounts:
+        if profiles in container.parents:
+            homes.add(profiles / container.relative_to(profiles).parts[0])
+        elif container == profiles or container in profiles.parents:
+            with contextlib.suppress(OSError):
+                homes.update(profiles / p.name for p in (host / profiles.relative_to(container)).iterdir())
+    return homes
+
+
+def docker_volume_credential_paths() -> list[Path]:
+    """Host side of the container home's credential stores that a mount brings in: ``docker_volumes`` as configured now,
+    and what a running container was started with, which stays readable there after the setting is edited."""
+    from gateway.platforms.base import _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS, _ROOT_CREDENTIAL_PATHS
+
+    try:
+        mounts = list(dict.fromkeys([*_configured_volume_mounts(), *_running_container_mounts()]))
+    except TerminalPolicyUnavailable:  # no container runs under a refused policy
+        return []
+    hermes_homes = [Path("/root/.hermes"), *_mounted_profile_homes(mounts)]
+    stores = [home / rel for home in (Path("/root"), *(h / "home" for h in hermes_homes))
+              for rel in _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS]
+    stores += [home / rel for home in hermes_homes for rel in _ROOT_CREDENTIAL_PATHS]
+    # One path holds the other when the shorter one's parts lead the longer one's.
+    return [host.joinpath(*store.parts[len(container.parts):]) for host, container in mounts for store in stores
+            if all(a == b for a, b in zip(container.parts, store.parts))]
 
 
 async def stage_docker_media(

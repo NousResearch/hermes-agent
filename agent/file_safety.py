@@ -352,6 +352,19 @@ HOME_CREDENTIAL_DIRS = (
     # On Windows gcloud, the GitHub CLI and Gpg4win keep theirs under %APPDATA%, not ~/.config or ~/.gnupg.
     "AppData/Roaming/gcloud", "AppData/Roaming/GitHub CLI", "AppData/Roaming/gnupg")
 
+# Login files of the CLIs Hermes can borrow a login from, by the variable that moves their config folder.
+_RELOCATED_CLI_LOGINS = {
+    "CLAUDE_CONFIG_DIR": (".credentials.json", ".claude.json", "settings.json"),
+    "CODEX_HOME": ("auth.json",),
+}
+
+
+def relocated_cli_login_files() -> list[Path]:
+    """Claude Code's and Codex's login files where ``CLAUDE_CONFIG_DIR`` / ``CODEX_HOME`` put them (blank = unset,
+    as in their readers). Files, not the folder: the variable may name one that holds the user's own work."""
+    return [Path(folder) / name for env, names in _RELOCATED_CLI_LOGINS.items()
+            if (folder := os.environ.get(env, "").strip()) for name in names]
+
 
 # Basename globs (matched case-folded) that name credential material wherever it sits. Outbound uploads
 # refuse or skip them under every root, including operator-allowed ones (agent.outbound_files).

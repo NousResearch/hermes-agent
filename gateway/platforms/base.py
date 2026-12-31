@@ -20,6 +20,7 @@ import weakref
 from abc import ABC, abstractmethod
 from contextvars import ContextVar, copy_context
 from hermes_dir_acl import make_user_dir, unusable_dir_remedy
+from gateway.platforms.docker_media_paths import docker_media_mounts, docker_volume_credential_paths
 from gateway.platforms.base_log_safety import _log_safe_path, describe_proxy_error, env_proxy_for_redaction, safe_proxy_url_for_log, safe_url_for_log
 from gateway.platforms.base_image_sniff import _looks_like_image
 from gateway.platforms.base_media_flags import delete_spans, media_link_spans, pad_inline_flags
@@ -444,7 +445,7 @@ from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 from gateway.warning_notifications import diagnostic_wake_muted
 from hermes_cli.observability.shared_metrics_gateway import records_delivery, stop_reply_clock
 from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, PROXY_TOKEN_FILE, SECRET_CACHE_STORES
-from agent.file_safety import HOME_CREDENTIAL_FILES, deny_path_under
+from agent.file_safety import HOME_CREDENTIAL_FILES, deny_path_under, relocated_cli_login_files
 from terminal_backends.environment import get_sandbox_dir
 from gateway.session import SessionSource, build_session_key
 from gateway.session_dm_threads import dm_thread_batch_suffix, dm_thread_key_source, session_db_for_source
@@ -779,11 +780,11 @@ def _sqlite_files(name: str) -> tuple[str, ...]:
 # Credential stores at the HERMES_HOME root, denied per-file so skills/, logs/ and agent-written
 # files stay deliverable (cache subdirs are allowlisted BEFORE this). A superset of the
 # agent/file_safety.py read+write denies so exfil never trails the read guard. google_token.json's mtime bumps every turn (defeats the
-# recency window); CREDENTIAL_STORE_DIRS and webapp/ (the Webapp's credential) are whole trees.
+# recency window); CREDENTIAL_STORE_DIRS, webapp/ (the Webapp's credential) and cli-logins/ (added CLI accounts) are whole trees.
 _ROOT_CREDENTIAL_PATHS = (
     *HOME_ENV_FILES, "auth.json", "auth.lock", "credentials", "config.yaml", ".anthropic_oauth.json",
     "google_token.json", "google_client_secret.json", "google_oauth_pending.json", os.path.join("auth", "google_oauth.json"),
-    "webhook_subscriptions.json", *SECRET_CACHE_STORES, PROXY_TOKEN_FILE, *CREDENTIAL_STORE_DIRS, "webapp",
+    "webhook_subscriptions.json", *SECRET_CACHE_STORES, PROXY_TOKEN_FILE, *CREDENTIAL_STORE_DIRS, "webapp", "cli-logins",
     # Whole conversation history (every secret ever pasted into a chat) and the copied browser
     # cookie/login store; sessions/ is the legacy transcript dir. SQLite sidecars are listed
     # too: WAL mode touches state.db-wal on every write, so recency trust alone would leak them.
@@ -839,17 +840,20 @@ def _media_delivery_recency_seconds() -> float:
 
 
 def _media_delivery_denied_paths() -> list[Path]:
-    """Paths never delivered; homes are ~, $HOME, HERMES_REAL_HOME, {home}/home and all profiles' Docker homes."""
+    """Paths never delivered; homes are ~, $HOME, HERMES_REAL_HOME, {home}/home and all profiles' Docker homes.
+    A system prefix that IS the running user's own home is left out: ``/root`` is listed so a non-root gateway can't
+    deliver another user's home, but a root-run gateway's own deliverables live under ``$HOME=/root``."""
+    own_home = _resolve_path(Path(os.path.expanduser("~")))
     real_home = _or_default(get_real_home, "", exc=(OSError, RuntimeError, ValueError))
     homes = dict.fromkeys(Path(h) for h in (os.path.expanduser("~"), os.environ.get("HOME"), real_home) if h)
     active = _or_default(lambda: [get_sandbox_dir()], [], exc=(OSError,))
     homes.update(dict.fromkeys([*(r / "home" for r in _credential_home_roots()), *(
         h for d in (*active, *(r / "sandboxes" for r in _credential_home_roots()))
         for h in _or_default(lambda d=d: list(d.glob("docker/*/home")), [], exc=(OSError,)))]))
-    return [*map(Path, _MEDIA_DELIVERY_DENIED_PREFIXES),
+    return [*(p for p in map(Path, _MEDIA_DELIVERY_DENIED_PREFIXES) if _resolve_path(p) != own_home),
             *(home / sub for home in homes for sub in _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS),
             *(r / rel for r in _credential_home_roots() for rel in _ROOT_CREDENTIAL_PATHS),
-            *_kanban_board_db_paths()]
+            *docker_volume_credential_paths(), *relocated_cli_login_files(), *_kanban_board_db_paths()]
 
 
 def _resolve_path(path: Path, *, strict: bool = False, expand: bool = False) -> Optional[Path]:
@@ -862,16 +866,11 @@ def _resolve_path(path: Path, *, strict: bool = False, expand: bool = False) -> 
 
 
 def _path_under_denied_prefix(resolved: Path) -> bool:
-    """True if ``resolved`` lives under a deny-listed system path — except a denied prefix that
-    IS the running user's own home: ``/root`` is listed so a non-root gateway can't deliver
-    another user's home, but a root-run gateway's own deliverables live under ``$HOME=/root``.
-    Credential sub-dirs (``~/.ssh``, ``~/.hermes/.env``) stay blocked (more-specific entries)."""
-    home = _resolve_path(Path(os.path.expanduser("~")))
+    """True if ``resolved`` lives under a deny-listed path. Under ``$HOME`` the credential sub-dirs
+    (``~/.ssh``, ``~/.hermes/.env``) are entries of their own."""
     for denied in _media_delivery_denied_paths():
         resolved_denied = _resolve_path(denied, expand=True)
-        if resolved_denied is None:
-            continue
-        if deny_path_under(resolved, resolved_denied) and resolved_denied != home:
+        if resolved_denied is not None and deny_path_under(resolved, resolved_denied):
             return True
     return False
 
@@ -983,7 +982,6 @@ def _translate_docker_container_media_path(
     """
     if not candidate.as_posix().startswith("/"):  # POSIX even on Windows gateways (not is_absolute)
         return None
-    from gateway.platforms.docker_media_paths import docker_media_mounts
 
     mounts = docker_media_mounts(candidate, session_key, workspace_key, workspace_cwd, terminal_task_id)
     if not mounts:

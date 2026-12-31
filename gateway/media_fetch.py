@@ -25,10 +25,12 @@ import uuid
 from pathlib import Path, PurePosixPath
 from typing import Optional
 
-from agent.file_safety import is_project_env_basename
+from agent.file_safety import deny_path_under, is_project_env_basename, relocated_cli_login_files
 from gateway.platforms.event import fit_name_component
 from gateway.platforms.base import (
-    _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS, _MEDIA_DELIVERY_DENIED_PREFIXES, _ROOT_CREDENTIAL_PATHS)
+    _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS, _MEDIA_DELIVERY_DENIED_PREFIXES, _ROOT_CREDENTIAL_PATHS,
+    _credential_home_roots, _delivery_verdict, _docker_env_active, _resolve_path)
+from gateway.platforms.docker_media_paths import docker_volume_credential_paths, live_container_mounts
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +79,34 @@ def _is_denied(target: PurePosixPath, remote_home: Optional[str]) -> bool:
                for rel in _DENIED_HOME_RELATIVE for i in range(len(parts) - len(rel.parts) + 1))
 
 
+def _is_moved_credential(resolved: str, env) -> bool:
+    """True when sandbox path ``resolved`` is a credential file the setup put outside its usual folder. A moved
+    or added CLI login is refused under the gateway's own path on every backend: an ssh host can be this machine
+    or share its home. A Docker mount can show a store under any name, so there the path is mapped back to the
+    host. Only those stores count: other files from a mounted private or system folder (``~/.config/app``,
+    ``/var/lib/app``) deliver through the container."""
+    target = Path(resolved)
+    logins = [*relocated_cli_login_files(), *(home / "cli-logins" for home in _credential_home_roots())]
+    if _is_store_file(target, logins):
+        return True
+    if not _docker_env_active():
+        return False
+    holding = [(host, container) for host, container in live_container_mounts(env)
+               if target == container or container in target.parents]
+    deepest = max((len(container.parts) for _, container in holding), default=0)
+    stores = [*docker_volume_credential_paths(), *logins]
+    return any(_is_store_file(host / target.relative_to(container), stores) for host, container in holding
+               if host is not None and len(container.parts) == deepest)
+
+
+def _is_store_file(path: Path, stores: list[Path]) -> bool:
+    """True when host ``path`` is in one of ``stores`` and no operator setting allows its folder."""
+    # Not strict: the sandbox may read a folder that is closed to this process.
+    real = _resolve_path(path)
+    return real is not None and not _delivery_verdict(real) and any(
+        (store := _resolve_path(p, expand=True)) is not None and deny_path_under(real, store) for p in stores)
+
+
 def _active_remote_env():
     """The live remote BaseEnvironment for the current session, or None (local backend / no env yet).
     Keyed by the session id the turn registered its sandbox under (falls back to the session key)."""
@@ -116,7 +146,7 @@ def fetch_remote_media(path: str) -> Optional[str]:
         # an unresolvable path fails closed rather than trusting the unresolved name.
         resolved = env.fetch_realpath(candidate)
         # The copy is renamed below, so the validator's basename rule can't see a sandbox .env.
-        if (resolved is None or remote_path_is_denied(resolved, remote_home)
+        if (resolved is None or remote_path_is_denied(resolved, remote_home) or _is_moved_credential(resolved, env)
                 or is_project_env_basename(posixpath.basename(resolved))):
             return None
         basename = re.sub(r"[^\w.\-]", "_", posixpath.basename(resolved)) or "file"

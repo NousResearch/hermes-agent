@@ -15,6 +15,7 @@ from rich.console import Console
 from rich.markup import escape, render
 from rich.panel import Panel
 from rich.table import Table
+from rich.text import Text
 
 from agent.redaction.url_display import mask_url_credentials, reusable_source
 # tools.skills_hub / tools.skills_guard are imported inside functions (cycles + startup cost).
@@ -199,10 +200,10 @@ def _literal_console(console: Optional[Console]) -> Console:
     return wrapper
 
 
-def _display_value(value: object, *, before_tag: bool = False) -> str:
-    """Quote a single field for Rich markup."""
+def _display_value(value: object, *, before_tag: bool = False, path: bool = False) -> str:
+    """Quote a single field for Rich markup. ``path``: a path, or a message naming one, keeps its backslashes single."""
     # Escape backslashes too, so a literal backslash-n differs from a newline.
-    text = "".join(ch if ch.isprintable() and ch != "\\" else ch.encode("unicode_escape").decode("ascii")
+    text = "".join(ch if ch.isprintable() and (path or ch != "\\") else ch.encode("unicode_escape").decode("ascii")
                    for ch in str(value))
     if before_tag:
         text += text[len(text.rstrip("\\")):]
@@ -266,7 +267,7 @@ def _resolve_short_name(name: str, sources, console: Console, attempt: Optional[
     attempt = attempt if attempt is not None else {}
     from tools.skills_hub_search import short_name_refusal, unsearched_short_name_refusal, unified_search
     c = console or _console
-    c.print(f"[dim]Resolving '{name}'...[/]")
+    c.print(f"[dim]Resolving '{_display_value(name)}'...[/]")
     results = unified_search(name, sources, source_filter="all", limit=20)
     exact = _exact_name_hits(results, name)
 
@@ -284,7 +285,7 @@ def _resolve_short_name(name: str, sources, console: Console, attempt: Optional[
             c.print(f"[dim]Resolved to: {_display_value(official[0].identifier)} (official catalog)[/]", emoji=False)
             attempt["registry"] = "official"
             return official[0].identifier
-        c.print(f"\n[yellow]Multiple skills named '{name}' found:[/]")
+        c.print(f"\n[yellow]Multiple skills named '{_display_value(name)}' found:[/]")
         table = _table("Source", "Trust", _ident_col("bold cyan"))
         for r in exact:
             table.add_row(r.source, _trust_cell(r.trust_level, r.source), _display_value(r.identifier))
@@ -293,7 +294,7 @@ def _resolve_short_name(name: str, sources, console: Console, attempt: Optional[
         attempt["failure_class"] = "ambiguous"
         return ""
     if results:
-        c.print(f"[yellow]No exact match for '{name}'. Did you mean one of these?[/]")
+        c.print(f"[yellow]No exact match for '{_display_value(name)}'. Did you mean one of these?[/]")
         for r in results[:5]:
             c.print(f"  [cyan]{_display_value(r.name, before_tag=True)}[/] — {_display_value(r.identifier)}", emoji=False)
         c.print()
@@ -302,7 +303,7 @@ def _resolve_short_name(name: str, sources, console: Console, attempt: Optional[
     if notice := unsearched_short_name_refusal(name, sources):
         _print_error(c, notice)
     else:
-        _print_error(c, f"No skill named '{name}' found in any source.")
+        _print_error(c, f"No skill named '{_display_value(name)}' found in any source.")
     attempt["failure_class"] = "not_found"
     return ""
 
@@ -390,7 +391,7 @@ def _prompt_for_skill_name(c: Console, url: str, default: str = "") -> Optional[
         return None
     answer = answer or default
     if not _is_valid_installed_skill_name(answer):
-        c.print(f"[bold red]Invalid name:[/] {answer!r}. Aborting install.\n")
+        c.print(f"[bold red]Invalid name:[/] {_display_value(repr(answer), path=True)}. Aborting install.\n")
         return None
     return answer
 
@@ -401,13 +402,13 @@ def _prompt_for_category(c: Console, existing: list[str]) -> str:
     if existing:
         c.print("[bold]Pick a category[/] "
                 "[dim](reuse an existing bucket, type a new one, or press Enter to install flat)[/]")
-        c.print(f"[dim]Existing: {', '.join(existing)}[/]")
+        c.print(f"[dim]Existing: {', '.join(map(_display_value, existing))}[/]")
     else:
         c.print("[bold]Category[/] "
-                f"[dim](optional — press Enter to install flat at {display_hermes_home()}/skills/<name>/)[/]")
+                f"[dim](optional — press Enter to install flat at {_display_value(display_hermes_home(), path=True)}/skills/<name>/)[/]")
     answer = _line_input("Category: ")
     if answer and not _VALID_CATEGORY_RE.match(answer):
-        c.print(f"[dim]Invalid category {answer!r} — installing flat.[/]")
+        c.print(f"[dim]Invalid category {_display_value(repr(answer), path=True)} — installing flat.[/]")
         return ""
     return answer or ""
 
@@ -674,7 +675,7 @@ def _scan_block_message(result, identifier: str) -> str:
 
 
 def _invalid_path(c: Console, bundle, exc: ValueError, q_path: Optional[Path] = None) -> None:
-    _install_blocked(c, bundle, f"{exc}\n", "invalid_path", str(exc), q_path=q_path)
+    _install_blocked(c, bundle, f"{_display_value(exc, path=True)}\n", "invalid_path", str(exc), q_path=q_path)
 
 
 def _resolve_url_bundle_name(c: Console, bundle, meta, identifier: str,
@@ -689,7 +690,7 @@ def _resolve_url_bundle_name(c: Console, bundle, meta, identifier: str,
     if name_override and _is_valid_installed_skill_name(name_override):
         bundle.name = name_override.strip()
     elif name_override:
-        c.print(f"[bold red]Invalid --name:[/] {name_override!r}. Must be a lowercase identifier "
+        c.print(f"[bold red]Invalid --name:[/] {_display_value(repr(name_override), path=True)}. Must be a lowercase identifier "
                 "(letters, digits, hyphens, underscores; starts with a letter).\n")
         return False
     elif skip_confirm:
@@ -725,12 +726,12 @@ def _announce_blueprint(c: Console, skill_name: str) -> None:
         try:
             spec = blueprint_spec_for_installed(skill_name)
         except BlueprintError as _rec_err:
-            c.print(f"[yellow]Blueprint block present but invalid:[/] {_rec_err}\n")
+            c.print(f"[yellow]Blueprint block present but invalid:[/] {_display_value(_rec_err)}\n")
             return
         if spec is None:
             return
         lead = (f"[bold cyan]Blueprint:[/] '{skill_name}' is an automation "
-                f"(schedule [bold]{spec.schedule}[/])")
+                f"(schedule [bold]{_display_value(spec.schedule, before_tag=True)}[/])")
         if register_blueprint_suggestion(spec) is not None:
             c.print(f"{lead}.")
             c.print("[dim]Added to your suggestions — run[/] [bold]/suggestions[/] "
@@ -755,7 +756,7 @@ def _pinned_sources(c: Console, sources, source_id: Optional[str], identifier: s
     pinned = [src for src in sources if _source_matches(src, source_id)]
     if pinned:
         return pinned
-    _print_error(c, f"no source adapter for '{source_id}'. "
+    _print_error(c, f"no source adapter for '{_display_value(source_id)}'. "
                     f"Refusing to resolve '{_shown_url(identifier)}' against other registries "
                     f"(that would change the skill's provenance).")
     return None
@@ -791,7 +792,7 @@ def _print_fetch_failure(c: Console, sources, identifier: str, meta=None, source
     c.print(f"[bold red]Error:[/] Could not download '{_shown_url(identifier)}'.", emoji=False)
     if rejected:
         c.print(f"[yellow]Hint:[/] GitHub rejected {' and '.join(rejected)} (401 Bad credentials). "
-                f"Replace or remove the token in {display_hermes_home()}/.env, or re-run [bold]gh auth login[/].")
+                f"Replace or remove the token in {_display_value(display_hermes_home(), path=True)}/.env, or re-run [bold]gh auth login[/].")
     if rate_limited:
         c.print("[yellow]Hint:[/] GitHub API rate limit exhausted "
                 "(unauthenticated: 60 requests/hour).\n"
@@ -884,7 +885,7 @@ def _upstream_repo(bundle) -> Optional[str]:
 def _confirm_install(c: Console, bundle, category: str, official: bool) -> bool:
     """Source-appropriate disclaimer panel + `Install '<name>'?` prompt."""
     c = _literal_console(c)
-    files_at = f"Files will be at: [cyan]{display_hermes_home()}/skills/{_display_value(category) + '/' if category else ''}{_display_value(bundle.name)}/[/]"
+    files_at = f"Files will be at: [cyan]{_display_value(display_hermes_home(), path=True)}/skills/{_display_value(category) + '/' if category else ''}{_display_value(bundle.name)}/[/]"
     upstream_repo = _upstream_repo(bundle) if official else None
     kind = "upstream" if upstream_repo else "official" if official else "external"
     body, title, style = _INSTALL_PANELS[kind]
@@ -906,16 +907,16 @@ def _install_bundled(c: Console, name: str, invalidate_cache: bool) -> tuple:
     from tools.skills_sync_bundled_ops import ensure_bundled_skill
     result = ensure_bundled_skill(name)
     if not result["ok"]:
-        _print_error(c, result["message"])
+        _print_error(c, _display_value(result["message"], path=True))
         return None, "failed", False
     if result["action"] == "hub_shadowed":  # not the built-in, so exit 1; the hub install stays (no install event)
         _print_error(c, result["message"])
         return None, None, False
     if result["action"] == "present":
-        where = f" at {result['path']}" if result["path"] else ""
+        where = f" at {_display_value(result['path'], path=True)}" if result["path"] else ""
         c.print(f"[green]'{name}' is a built-in skill and is already available{where}.[/]\n")
         return None, None, None
-    c.print(f"[bold green]Restored built-in skill:[/] {name} [dim]({result['path']})[/]\n")
+    c.print(f"[bold green]Restored built-in skill:[/] {name} [dim]({_display_value(result['path'], path=True)})[/]\n")
     _finish_change(c, invalidate_cache, "Skill will be available", "activate")
     return SimpleNamespace(name=name, source="bundled"), "success", True
 
@@ -980,7 +981,7 @@ def do_install(identifier: str, category: str = "", force: bool = False,
         try:
             stack.enter_context(hub_install_lock())
         except TimeoutError as exc:
-            _literal_console(console).print(f"[bold red]Not installed:[/] {exc}\n")
+            _literal_console(console).print(f"[bold red]Not installed:[/] {_display_value(exc, path=True)}\n")
             return False
         except OSError:
             logging.getLogger(__name__).warning("Installing %s without the hub install lock", identifier,
@@ -1169,9 +1170,9 @@ def _print_tier1_advisory(skill_dir, console) -> None:
             return
         text = format_tier1_report(report)
         if not report.findings:
-            console.print(f"[dim]{text}[/]")
+            console.print(Text(text, style="dim"))
             return
-        console.print(Panel(text, title="SkillEvaluator Tier 1 (advisory)",
+        console.print(Panel(Text(text), title="SkillEvaluator Tier 1 (advisory)",
                             border_style="red" if report.secrets_findings else "yellow"))
         if report.secrets_findings:
             console.print("[bold red]Possible credentials detected above.[/] "

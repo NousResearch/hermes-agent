@@ -15,6 +15,41 @@ export const dePreviewWeb: TranslationOverride<Translations['preview']['web']> =
   siteSignInPassword: 'Passwort',
   siteSignInRetry: 'Die Website hat Benutzername und Passwort nicht akzeptiert. Versuche es erneut.',
   siteSignInSubmit: 'Anmelden',
+  siteSignInPopup: 'Die Anfrage kommt aus dem Fenster, das diese Seite geöffnet hat.',
+  leaveTitle: 'Diese Seite verlassen?',
+  leaveAsk: {
+    back: 'Wenn du zurückgehst, können deine Eingaben auf dieser Seite verloren gehen.',
+    close: 'Wenn du diesen Tab schließt, können deine Eingaben auf dieser Seite verloren gehen.',
+    forward: 'Wenn du vorwärts gehst, können deine Eingaben auf dieser Seite verloren gehen.',
+    open: address => `Wenn du ${address} öffnest, können deine Eingaben auf dieser Seite verloren gehen.`,
+    reload: 'Wenn du neu lädst, können deine Eingaben auf dieser Seite verloren gehen.'
+  },
+  leaveConfirm: 'Verlassen',
+  leaveGone: 'Die Seite, zu der du wolltest, ist nicht mehr im Verlauf dieses Tabs. Du bist noch auf derselben Seite.',
+  leaveStay: 'Bleiben',
+  permissionAsk: {
+    camera: 'Diese Website möchte deine Kamera verwenden.',
+    microphone: 'Diese Website möchte dein Mikrofon verwenden.',
+    both: 'Diese Website möchte deine Kamera und dein Mikrofon verwenden.'
+  },
+  permissionAllow: 'Zulassen',
+  permissionBlock: 'Blockieren',
+  permissionLasts: 'Die Erlaubnis gilt für diese Website, bis du die App beendest.',
+  permissionSystemRefused:
+    'Dieser Computer lässt Hermes die Kamera oder das Mikrofon nicht verwenden. Erlaube es in den Datenschutzeinstellungen des Systems und lade die Seite neu.',
+  captureAway: {
+    camera: (site: string) => `${site} kann deine Kamera verwenden`,
+    microphone: (site: string) => `${site} kann dein Mikrofon verwenden`,
+    both: (site: string) => `${site} kann deine Kamera und dein Mikrofon verwenden`
+  },
+  captureShow: 'Seite anzeigen',
+  captureEnd: 'Beenden',
+  captureStop: {
+    camera: 'Diese Seite kann deine Kamera verwenden. Klicke, um das zu beenden und die Seite neu zu laden.',
+    microphone: 'Diese Seite kann dein Mikrofon verwenden. Klicke, um das zu beenden und die Seite neu zu laden.',
+    both:
+      'Diese Seite kann deine Kamera und dein Mikrofon verwenden. Klicke, um das zu beenden und die Seite neu zu laden.'
+  },
   certificateTitle: 'Dem Zertifikat dieser Website wird nicht vertraut',
   certificateBody:
     'Nichts auf diesem Computer bestätigt die Identität dieser Website, daher wurde die Seite nicht geöffnet.',
@@ -74,6 +109,8 @@ export const dePreviewWeb: TranslationOverride<Translations['preview']['web']> =
   annotateOn: 'Annotation beenden',
   annotateNeedPage: 'Öffnen Sie zuerst eine Seite im In-App-Browser.',
   annotateFailed: 'Annotationsmodus konnte nicht gestartet werden',
+  annotateLost:
+    'Die Seite hat nicht verraten, wo das liegt, daher wurde kein Kommentar erstellt. Versuchen Sie es mit etwas daneben.',
   commenting: 'Kommentieren',
   addComments: count => (count === 1 ? '1 Kommentar hinzufügen' : `${count} Kommentare hinzufügen`),
   commentPlaceholder: 'Kommentar hinzufügen …',

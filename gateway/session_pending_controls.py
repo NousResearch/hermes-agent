@@ -108,6 +108,20 @@ class PendingControls:
             self.events.publish(session_id, prompt, event_type="clarify.request")
             return deepcopy(prompt)
 
+    def renew_clarify(self, prompt_id):
+        """Someone is filling in a card for *prompt_id*: its wait starts over (``clarify_gateway.renew``).
+        Returns the new deadline, or None when nothing moved. A managed worker's question waits in its own
+        process and keeps its deadline."""
+        from approval.clarify_gateway import renew
+        with self.events.lock:
+            entry, prompt = self.pending.get(prompt_id, (None, None))
+            if prompt is None or prompt['kind'] != 'clarify' or prompt_id in self.remote_responders:
+                return None
+            deadline_at = renew(entry)
+            if deadline_at is not None and 'deadline_at' in prompt:
+                prompt['deadline_at'] = deadline_at
+            return deadline_at
+
     def waiting_kinds(self):
         """Kinds of the prompts still parked on the user, without pruning or publishing (the
         teammate-wait strip polls this from another bot's chat; ``snapshot`` stays the viewer's)."""

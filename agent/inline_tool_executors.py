@@ -190,6 +190,7 @@ def _review_seen_memory(agent, ctx: InlineToolContext) -> Optional[dict[str, lis
 def _memory(agent, args: dict, ctx: InlineToolContext) -> Any:
     from tools.memory_tool_store import (
         consume_last_committed_scope_version,
+        mask_memory_reply,
         reset_last_committed_scope_version,
     )
 
@@ -221,7 +222,7 @@ def _memory(agent, args: dict, ctx: InlineToolContext) -> Any:
             ),
             scope_version=scope_version,
         )
-    return result
+    return mask_memory_reply(result)
 
 
 _read_preview = _callback_tool(
@@ -411,6 +412,7 @@ _RAW_INLINE_TOOL_EXECUTORS: dict[str, InlineToolExecutor] = {
         "tools.drive_preview_tool", "drive_preview_tool", "drive_preview_callback",
         ("action", "action", ""), ("ref", "ref"), ("selector", "selector"), ("text", "text"),
         ("key", "key"), ("submit", "submit"), ("amount", "amount"), ("to", "to"), ("limit", "max"),
+        ("full", "full"), ("allow_shortcut", "allow_shortcut"),
     ),
     "annotate_preview": _callback_tool(
         "tools.annotate_preview_tool", "annotate_preview_tool", "drive_preview_callback",

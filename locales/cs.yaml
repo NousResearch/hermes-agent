@@ -806,6 +806,7 @@ gateway:
     stopped_before_finishing: '⚠️ Musel jsem se zastavit před dokončením{reason}. Použijte /retry pro nový pokus nebo /compress, pokud je tato konverzace už velmi dlouhá.'
     no_response: '⚠️ Zpracování bylo dokončeno, ale nebyla vygenerována žádná odpověď. Může jít o přechodnou chybu — zkuste zprávu poslat znovu.'
     previous_turn_cleanup: '⚠️ Vaše zpráva nebyla zpracována (předchozí tah se stále uklízel). Pošlete ji prosím znovu.'
+    public_run_failed: '⚠️ Automatická úloha selhala ještě před dokončením. Správce bota najde příčinu v protokolu brány.'
     unexpected_silence: '⚠️ Model vrátil pouze značku mlčení u zprávy, která vyžadovala odpověď. Zkuste to znovu nebo zprávu přeformulujte.'
     empty_response_model_label: 'Model'
     hint_auth: ' Vaše přihlášení ke službě modelu AI vypršelo nebo je klíč API nesprávný. Použijte zde /login nebo na hostiteli spusťte `{relogin}`.'
@@ -2184,8 +2185,9 @@ cli:
     approval_view: 'Zobrazit celý příkaz'
     approval_title: '⚠️  Nebezpečný příkaz'
     approval_choose_full: '… (zvolte {label})'
-    approval_command_truncated: '… (příkaz zkrácen — pro úplný text použijte /logs nebo /debug)'
+    approval_command_truncated: '… (příkaz zkrácen — celý text je uveden výše)'
     approval_description_truncated: '… (popis zkrácen)'
+    approval_description_printed_above: '… (popis zkrácen — celý text je uveden výše)'
     confirm_title: 'Potvrdit akci'
     confirm_footer: 'Napište 1/2/3 nebo použijte ↑/↓ a poté Enter. ESC/Ctrl+C zruší.'
     detail_truncated: '… (detail zkrácen)'
@@ -2968,6 +2970,7 @@ cli:
     import:
       usage: 'Použití: /backup import <archive.tar.gz> [--name <name>]'
       imported: "✓ Profil '{name}' importován do {path}"
+      left_out: 'Ze sdíleného souboru config.yaml se nezkopírovala tato nastavení (v případě potřeby je nastavte sami): {settings}'
       wrapper_created: 'Vytvořen wrapper: {path}'
       use_it: 'Použijte jej: hermes -p {name}'
     stop:
@@ -3893,7 +3896,7 @@ tips:
   t149: 'Pokud odpověď cronu začíná na [SILENT], doručení se potlačí — užitečné pro úlohy jen na monitorování.'
   t150: 'Cron podporuje relativní zpoždění (30m), intervaly (každé 2h), cron výrazy a ISO časová razítka.'
   t151: 'Cron úlohy běží ve zcela nových relacích agenta — prompty musí být soběstačné.'
-  t152: 'Hlasový režim funguje bez jediného API klíče, pokud je nainstalován faster-whisper (bezplatný lokální přepis řeči).'
+  t152: 'Hlasový režim funguje i bez klíčů API. Přepis řeči na text probíhá zdarma přímo na tomto počítači.'
   t153: 'K dispozici je pět poskytovatelů TTS: Edge TTS (zdarma), ElevenLabs, OpenAI, NeuTTS (lokální zdarma), MiniMax.'
   t154: '/voice on zapne hlasový režim v CLI. Ctrl+B přepíná nahrávání push-to-talk.'
   t155: 'Streamovací TTS přehrává věty, jak vznikají — nečekáte na celou odpověď.'

@@ -17,7 +17,7 @@
  * imported binding named here would be renamed to something the injected
  * prelude never declared — and it would break in packaged builds only, staying
  * green in dev and in tests. So the core names nothing it does not receive:
- * `kit` carries the naming, visibility, and identity helpers, and
+ * `kit` carries the naming, visibility, identity and aiming helpers, and
  * `actEngineSource` is what assembles them into one injectable string.
  *
  * `actInPage` below is the ordinary in-process entry point. It is NOT
@@ -26,6 +26,8 @@
 
 import { secretKit } from '../preview-secret'
 
+import { aimKit } from './aim'
+import type { AimKit } from './aim'
 import { clickOnlyKit } from './click-only'
 import { dropdownKit } from './dropdown'
 import type { DropdownKit } from './dropdown'
@@ -35,6 +37,7 @@ import { namingKit } from './naming'
 import type { NamingKit } from './naming'
 import { sightKit } from './sight'
 import type { SightKit } from './sight'
+import { spotsKit } from './spots'
 import { targetsKit } from './targets'
 import type { TargetsKit } from './targets'
 import type {
@@ -61,6 +64,7 @@ export type {
 
 /** Everything the core needs that it cannot define for itself. */
 export interface ActKit {
+  aim: AimKit
   dropdown: DropdownKit
   identity: IdentityKit
   naming: NamingKit
@@ -74,12 +78,13 @@ export interface ActKit {
 export function buildActKit(doc: Document): ActKit {
   const secrets = secretKit()
   const naming = namingKit(doc, secrets)
-  const visibility = visibilityKit(doc, doc.defaultView, secrets)
+  const visibility = visibilityKit(doc, doc.defaultView, secrets, spotsKit)
 
   const dropdown = dropdownKit(doc, secrets)
   const targets = targetsKit(doc, secrets, visibility)
 
   return {
+    aim: aimKit(doc, secrets, naming, visibility, targets),
     dropdown,
     identity: identityKit(naming),
     naming,
@@ -104,7 +109,7 @@ export function actInPageCore(
 ): PreviewActResult {
   const { anchorOf, labelOf, stableOf } = kit.naming
   const { affinity, coin, shifted } = kit.identity
-  const { bring, live, place, rectOf, visible } = kit.visibility
+  const { bring, live, place, visible } = kit.visibility
 
   holder.live = live
   holder.place = place
@@ -112,6 +117,8 @@ export function actInPageCore(
   // Declared inside, not at module scope: this body is stringified and eval'd
   // in the guest page, where a module-level constant is simply not defined.
   const maxElements = 120
+  // A page that keeps making and dropping controls must not grow this for ever.
+  const maxGone = 200
   // How alike a remembered element and a fresh one have to be before the
   // handle moves across. Below it we mint a new handle instead: a re-render
   // costing the agent a re-read is a cheap mistake, and a handle silently
@@ -134,11 +141,30 @@ export function actInPageCore(
     bound.name = entry.label || entry.value || ''
     bound.off = !!entry.disabled
     bound.options = kit.dropdown.keyOf(entry.options)
-    // One it was told and that now fits a twin as well is still what it goes by.
-    bound.selector = entry.selector || bound.selector
     bound.value = entry.value || ''
 
     return moved
+  }
+
+  /** Note which selectors this answer tells the agent, and which it was told
+   *  for controls of `book` that are no longer among the `kept`. */
+  const tell = (book: PreviewActBinding[], kept: PreviewActBinding[], entries: PreviewElement[]) => {
+    const told = new Map(entries.map(entry => [entry.ref, entry.selector]))
+    const current = Array.from(told.values())
+
+    const left = book
+      .filter(bound => bound.selector && bound.home && kept.indexOf(bound) === -1)
+      .map(bound => ({ home: new WeakRef(bound.home!), selector: bound.selector! }))
+
+    // One that now fits a twin as well is still what its control goes by.
+    for (const bound of kept) {
+      bound.selector = told.get(bound.ref) || bound.selector
+    }
+
+    holder.gone = (holder.gone || [])
+      .concat(left)
+      .filter(one => current.indexOf(one.selector) === -1)
+      .slice(-maxGone)
   }
 
   /** Look at the page and say what is there — or, once there is something to
@@ -156,6 +182,7 @@ export function actInPageCore(
     if (fresh) {
       holder.book = []
       holder.coined = {}
+      holder.gone = []
     }
 
     const book = holder.book || (holder.book = [])
@@ -225,7 +252,6 @@ export function actInPageCore(
         path: anchorOf(el),
         ref: '',
         role: entry.role,
-        selector: entry.selector,
         stable: stableOf(el),
         value: entry.value || ''
       }
@@ -306,8 +332,12 @@ export function actInPageCore(
     const churn = added.length + changed.length
 
     if (fresh || action.full || churn * 2 >= seen.elements.length) {
+      tell(book, kept, seen.elements)
+
       return { elements: seen.elements, success: true }
     }
+
+    tell(book, kept, added)
 
     const delta: PreviewActDelta = { same }
 
@@ -378,11 +408,12 @@ export function actInPageCore(
 
   const fail = (error: string) => answer({ error, success: false })
 
-  /** Center of `el` in viewport coords, for pointer events that read position. */
+  /** Where to point at `el`, for pointer events that read position: in its own
+   *  document's viewport, as they are dispatched there. */
   const pointAt = (el: Element) => {
-    const rect = rectOf(el)
+    const { own } = kit.aim.aimAt(el)
 
-    return { clientX: Math.round(rect.left + rect.width / 2), clientY: Math.round(rect.top + rect.height / 2) }
+    return { clientX: own.x, clientY: own.y }
   }
 
   /** Press Enter in a control and submit the form it belongs to. */
@@ -469,12 +500,14 @@ export function actInPageCore(
       el.focus()
     }
 
-    const spot = place(el)
+    const spot = kit.aim.aimAt(el)
     const tag = el.tagName
 
     return answer({
       acted: 'looking at ' + describe(el),
-      point: { x: Math.round(spot.left + spot.width / 2), y: Math.round(spot.top + spot.height / 2) },
+      // Reported, not refused: a key press needs no pointer.
+      blocked: spot.blocked,
+      point: { x: spot.x, y: spot.y },
       success: true,
       tag,
       // Real typing starts with a select-all to clear the field. On anything
@@ -549,7 +582,7 @@ export function actInPageCore(
       // real editing pipeline the frameworks subscribe to (#98048).
       // ExecCommand is still supported in Chromium webviews (Electron ≥ 33).
       try {
-        el.ownerDocument.execCommand('insertText', false, text)
+        el.ownerDocument.execCommand('insertText', false, text.replace(/\r\n?/g, '\n'))
       } catch {
         // Fallback: direct textContent write + explicit InputEvent for
         // environments where execCommand fails (about:blank, some sandboxed
@@ -644,11 +677,12 @@ export function actEngineSource(): string {
   return `(function (doc, holder, action) {
   var secrets = (${secretKit.toString()})();
   var naming = (${namingKit.toString()})(doc, secrets);
-  var visibility = (${visibilityKit.toString()})(doc, doc.defaultView, secrets);
+  var visibility = (${visibilityKit.toString()})(doc, doc.defaultView, secrets, ${spotsKit.toString()});
   var dropdown = (${dropdownKit.toString()})(doc, secrets);
   var clickOnly = (${clickOnlyKit.toString()})(naming, secrets, visibility);
   var targets = (${targetsKit.toString()})(doc, secrets, visibility);
   var kit = {
+    aim: (${aimKit.toString()})(doc, secrets, naming, visibility, targets),
     dropdown: dropdown,
     naming: naming,
     identity: (${identityKit.toString()})(naming),

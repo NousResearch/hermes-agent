@@ -15,6 +15,40 @@ export const esPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   siteSignInPassword: 'Contraseña',
   siteSignInRetry: 'El sitio no aceptó ese nombre de usuario y contraseña. Inténtalo de nuevo.',
   siteSignInSubmit: 'Iniciar sesión',
+  siteSignInPopup: 'Lo pide la ventana que abrió esta página.',
+  leaveTitle: '¿Salir de esta página?',
+  leaveAsk: {
+    back: 'Si vuelves atrás, puedes perder lo que escribiste en esta página.',
+    close: 'Si cierras esta pestaña, puedes perder lo que escribiste en esta página.',
+    forward: 'Si avanzas, puedes perder lo que escribiste en esta página.',
+    open: address => `Si abres ${address}, puedes perder lo que escribiste en esta página.`,
+    reload: 'Si recargas, puedes perder lo que escribiste en esta página.'
+  },
+  leaveConfirm: 'Salir',
+  leaveGone: 'La página a la que ibas ya no está en el historial de esta pestaña. Sigues en la misma página.',
+  leaveStay: 'Quedarse',
+  permissionAsk: {
+    camera: 'Este sitio quiere usar tu cámara.',
+    microphone: 'Este sitio quiere usar tu micrófono.',
+    both: 'Este sitio quiere usar tu cámara y tu micrófono.'
+  },
+  permissionAllow: 'Permitir',
+  permissionBlock: 'Bloquear',
+  permissionLasts: 'El permiso vale para este sitio hasta que cierres la aplicación.',
+  permissionSystemRefused:
+    'Este equipo no deja que Hermes use la cámara o el micrófono. Permítelo en los ajustes de privacidad del sistema y vuelve a cargar la página.',
+  captureAway: {
+    camera: (site: string) => `${site} puede usar tu cámara`,
+    microphone: (site: string) => `${site} puede usar tu micrófono`,
+    both: (site: string) => `${site} puede usar tu cámara y tu micrófono`
+  },
+  captureShow: 'Mostrar página',
+  captureEnd: 'Detener',
+  captureStop: {
+    camera: 'Esta página puede usar tu cámara. Haz clic para detenerlo y volver a cargar la página.',
+    microphone: 'Esta página puede usar tu micrófono. Haz clic para detenerlo y volver a cargar la página.',
+    both: 'Esta página puede usar tu cámara y tu micrófono. Haz clic para detenerlo y volver a cargar la página.'
+  },
   certificateTitle: 'El certificado de este sitio no es de confianza',
   certificateBody: 'Nada en este equipo avala la identidad de este sitio, así que la página no se abrió.',
   certificateLocalBody:
@@ -74,6 +108,8 @@ export const esPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   annotateOn: 'Dejar de anotar',
   annotateNeedPage: 'Primero abre una página en el navegador integrado.',
   annotateFailed: 'No se pudo iniciar el modo de anotación',
+  annotateLost:
+    'La página no indicó dónde está eso, así que no se creó ningún comentario. Prueba con algo que esté al lado.',
   commenting: 'Comentando',
   addComments: (count: number) => (count === 1 ? 'Añadir 1 comentario' : `Añadir ${count} comentarios`),
   commentPlaceholder: 'Añade un comentario...',

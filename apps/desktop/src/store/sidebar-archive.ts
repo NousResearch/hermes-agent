@@ -7,6 +7,7 @@ import type { SessionInfo } from '@/types/hermes'
 
 import { nextDeltaFenceTick, recordDeltaRefreshCommit } from './delta-refresh-watermarks'
 import { $sidebarShowArchived } from './layout'
+import { ownerLookupSessionRows, sessionMatchesStoredId } from './session'
 
 // The backend's `/api/profiles/sessions` page cap (`le=500`). The Electron
 // merge path (remote profiles, registry gateways) answers every page by
@@ -256,3 +257,18 @@ $apiRequestScope.listen(() => {
     void loadArchivedSessions()
   }
 })
+
+/** Whether a menu's archive verb restores this chat. The clicked row's flag is what the menu showed,
+ *  so it decides; the caches are only a fallback for callers that pass no row. */
+export function chatIsArchived(storedSessionId: string, row?: SessionInfo): boolean {
+  if (row) {
+    return row.archived === true
+  }
+
+  const matches = (candidate: SessionInfo) => sessionMatchesStoredId(candidate, storedSessionId)
+
+  return (
+    ownerLookupSessionRows().some(candidate => candidate.archived === true && matches(candidate)) ||
+    $archivedSessions.get().some(matches)
+  )
+}

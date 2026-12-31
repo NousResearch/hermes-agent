@@ -1,6 +1,8 @@
 import { pathToFileUrl, randomUuid } from '@hermes/shared'
 import { atom, computed } from 'nanostores'
 
+import { togglePaneReveal, withoutPaneOverlays } from '@/components/pane-shell'
+import { $shownOverlayPane } from '@/components/pane-shell/narrow-overlay-state'
 import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
 import {
   $hiddenTreePanes,
@@ -30,6 +32,7 @@ import { normalize } from '@/lib/text'
 import { $browserPages, addressToSave, forgetBrowserPage, forgetReplacedPage, noteBrowserPage } from './browser-pages'
 import { recordFeatureUse } from './desktop-metrics'
 import { $rightRailActiveTabId, fileBrowserSide, type RightRailTabId, selectRightRailTab } from './layout'
+import { previewCommentOwner, roomInFront, roomOfOpen } from './preview-comment-owner'
 import { $dirtyPreviewUrls, holdDraftedTabs, prunePreviewDrafts, setPreviewDraft } from './preview-edit'
 import { clearExplicitPreviewOpen, noteExplicitPreviewOpen, PREVIEW_TILE_PREFIX } from './preview-explicit'
 import {
@@ -50,6 +53,7 @@ import {
   setPendingRuntime,
   tabsOnSameMachine
 } from './preview-ownership'
+import { closingForAgent, holdPagesToAsk } from './preview-page-close'
 import { parseTabList, persistableTabs, savePageAddress, savePoppedTab, TABS_STORAGE_KEY, watchPageAddresses } from './preview-persistence'
 import { normalizeProfileKey } from './profile'
 import {
@@ -135,6 +139,8 @@ export interface PreviewTab {
   pinned?: boolean
   /** The group chat whose bot opened the tab (`roomPageOwner`): no other chat's agent may use it. */
   room?: string
+  /** The group room the user was in when opening it, by its composer's key. */
+  openedInRoom?: string
 }
 
 /** Superseded by the tab list above; cleared so it can't leak forever. */
@@ -828,7 +834,7 @@ export function popOutBrowserTab(tabId: string) {
   const anchor =
     typeof document !== 'undefined' && document.activeElement instanceof Element ? document.activeElement : null
 
-  rememberPreviewAnnotateDestination(tabId, capturePreviewAnnotateDestination(anchor))
+  rememberPreviewAnnotateDestination(tabId, capturePreviewAnnotateDestination(anchor, previewCommentOwner(tab)))
   markBrowserTabPopped(tabId, true)
   commitBrowserTabLocation(tabId, page?.url || tab.target.url, page?.title)
   savePoppedTab(viewKey, tab)
@@ -1488,6 +1494,8 @@ export function openPreview(
     id,
     pinned: pin || Boolean(existing?.pinned),
     ...(who.room && { room: who.room }),
+    // Showing a tab again, with the page it has, opens nothing new.
+    openedInRoom: roomOfOpen(agentRuntimeId == null && existing?.target !== target, existing),
     // An artifact is one tab per artifact; opening it from another session
     // re-owns it, or the session that just asked for it would not see it.
     sessionId: (existing?.pinned ? existing.sessionId : owner) ?? undefined,
@@ -1530,6 +1538,9 @@ export function openPreview(
     $previewReveal.set({ id, seq: ($previewReveal.get()?.seq ?? 0) + 1 })
   }, () => $layoutTree.get())
 }
+
+/** The same for an agent, which slides no narrow sheet over the message box. */
+export const openAgentPreview: typeof openPreview = (...open) => withoutPaneOverlays(() => openPreview(...open))
 
 /** Signaled by an `openPreview` for a chat that is not on screen, so
  *  `preview-tile.tsx` can start the page without showing it: the agent's next
@@ -1584,8 +1595,16 @@ export function openBrowserTab() {
 export function toggleBrowserTab() {
   const id = browserTabFor($visiblePreviewTabs.get(), $rightRailActiveTabId.get())?.id ?? mintBrowserTabId()
 
-  if (isPaneVisible(`${PREVIEW_TILE_PREFIX}:${id}`)) {
-    dismissTreePane(`${PREVIEW_TILE_PREFIX}:${id}`)
+  const paneId = `${PREVIEW_TILE_PREFIX}:${id}`
+  const inSheet = $portalShell.get() && $narrowViewport.get()
+
+  if (inSheet ? $shownOverlayPane.get() === paneId : isPaneVisible(paneId)) {
+    // Below wide only the sheet goes: the page keeps its place in the layout.
+    if (inSheet) {
+      togglePaneReveal(paneId, 'close')
+    } else {
+      dismissTreePane(paneId)
+    }
 
     return
   }
@@ -1602,7 +1621,7 @@ export function newBrowserTab() {
   recordFeatureUse('browser_pane')
   $previewTabs.set([
     ...$previewTabs.get(),
-    { ...(connectionId ? { connectionId } : {}), id, pinned: false, sessionId, target: blankPage() }
+    { ...(connectionId ? { connectionId } : {}), id, openedInRoom: roomInFront(), pinned: false, sessionId, target: blankPage() }
   ])
   noteExplicitPreviewOpen(id)
   selectRightRailTab(id)
@@ -1675,13 +1694,29 @@ export function discardDraftAndCloseTab(tabId: string) {
   closeRightRailTabs(new Set([tabId]), { discardDrafts: true })
 }
 
+/** Take a Browser tab out of a profile that has left the view since its close was asked for. */
+function closeBackgroundTab(tabId: string) {
+  const found = backgroundBrowserTab(tabId)
+
+  if (found) {
+    forgetBrowserPage(tabId)
+    tabsByProfile.set(found.profile, found.tabs.filter(tab => tab.id !== tabId))
+    // A new list: the page kept for that profile ends when it is read again.
+    updateTabs(true, () => $previewTabs.set([...$previewTabs.get()]))
+  }
+}
+
 /** Close the `requested` tabs in one write, then re-home the selection once. A
  *  tab with an unsaved spot-editor draft never closes silently, whoever asks
  *  (the tab ✕, ⌘W, Close others/all, an agent's close_preview): it stays open
  *  and joins the discard confirmation queue. */
 function closeRightRailTabs(requested: ReadonlySet<string>, { discardDrafts = false } = {}) {
   const current = $previewTabs.get()
-  const tabIds = discardDrafts ? requested : holdDraftedTabs(requested)
+  // A page answers later: by then another chat or profile may be in front.
+  const silent = silentPreviewTabUpdate
+  const finish = (tabId: string) => updateTabs(silent, () => closeRightRailTabs(new Set([tabId])))
+  const tabIds = discardDrafts ? requested : holdPagesToAsk(holdDraftedTabs(requested), finish)
+  tabIds.forEach(closeBackgroundTab)
 
   if (!current.some(tab => tabIds.has(tab.id))) {
     return
@@ -1846,18 +1881,20 @@ function dockedTabs(tabs: readonly PreviewTab[]): PreviewTab[] {
  *  that session owns. Never another session's tabs (another runtime's pending
  *  ones included), never another profile's pin, never a pin the agent did not
  *  name. */
-export function closeAgentPreview(owner: PreviewOwner, candidates: string[]): void {
+export function closeAgentPreview(owner: PreviewOwner, candidates: string[]): Promise<boolean> {
   const who = ownerIdentity(owner)
   const { offscreen, ownOnly } = agentReach(who.sessionId, who.runtimeId)
   const visible = bucketTabsFor($previewTabs.get(), { ...who, ownOnly }, viewKey, viewKey)
 
-  updateTabs(offscreen, () => {
-    if (candidates.length === 0) {
-      closeRightRailTabs(new Set(visible.filter(tab => !tab.pinned).map(tab => tab.id)))
-    } else if (!closeBrowserMatchingLiveUrlIn(visible, candidates)) {
-      closePreviewMatchingTabs(dockedTabs(visible), candidates)
-    }
-  })
+  return closingForAgent(() =>
+    updateTabs(offscreen, () => {
+      if (candidates.length === 0) {
+        closeRightRailTabs(new Set(visible.filter(tab => !tab.pinned).map(tab => tab.id)))
+      } else if (!closeBrowserMatchingLiveUrlIn(visible, candidates)) {
+        closePreviewMatchingTabs(dockedTabs(visible), candidates)
+      }
+    })
+  )
 }
 
 /** Artifact tabs can't outlive the registry they read from, so clearing it

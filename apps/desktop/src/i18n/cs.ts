@@ -1093,6 +1093,7 @@ export const csOverrides = {
       microphoneStartFailed: 'Nahrávání z mikrofonu se nepodařilo spustit.',
       microphoneUnsupported: 'Toto prostředí nepodporuje nahrávání z mikrofonu.',
       noMicrophone: 'Nebyl nalezen žádný mikrofon.',
+      chosenMicrophoneMissing: name => `Mikrofon „${name}“ není připojený. Používá se výchozí mikrofon.`,
       noSpeechDetected: 'Nebyla rozpoznána žádná řeč',
       playbackFailed: 'Přehrávání hlasu se nezdařilo',
       ackCode: 'Už na tom pracuji.',
@@ -1101,6 +1102,7 @@ export const csOverrides = {
       ackWeb: 'Právě to kontroluji.',
       promptApproval: what => `Hermes chce ${what}. Má pokračovat? Řekněte ano, nebo ne.`,
       promptChoices: list => `Možnosti: ${list}.`,
+      promptNotChosen: 'Nic jsem nevybral.',
       fullAnswerInChat: 'Celá odpověď je v chatu.',
       progressCode: 'Stále na tom pracuji, teď procházím podrobnosti.',
       progressCodeLater: 'Stále pracuji, dávám to dohromady.',
@@ -1425,6 +1427,7 @@ export const csOverrides = {
       'view.findInPage': 'Najít na stránce',
       'view.findNext': 'Najít další shodu',
       'view.findPrevious': 'Najít předchozí shodu',
+      'view.editPreview': 'Upravit soubor v náhledu',
       'view.tabSlot.1': 'Přepnout na kartu 1',
       'view.tabSlot.2': 'Přepnout na kartu 2',
       'view.tabSlot.3': 'Přepnout na kartu 3',
@@ -2525,7 +2528,7 @@ export const csOverrides = {
       deleteFailed: 'Odstranění se nezdařilo',
       title: 'Vlastní koncové body',
       deleteEndpoint: 'Odstranit koncový bod',
-      emptyDescription: 'Níže přidejte koncový bod kompatibilní s OpenAI.',
+      emptyDescription: 'Každý agent má své vlastní koncové body. Níže přidejte koncový bod kompatibilní s OpenAI.',
       emptyTitle: 'Žádné vlastní koncové body',
       namePlaceholder: 'Axet Proxy',
       contextPlaceholder: 'Automaticky'
@@ -3324,6 +3327,13 @@ export const csOverrides = {
       installing: 'Instalace runtime...',
       installFailed: 'Instalace runtime selhala',
       hardwareTitle: 'Tento stroj',
+      hardwareTitleOn: machine => `Hardware počítače ${machine}`,
+      installDetailOn: machine =>
+        `Do počítače ${machine} se stáhne inferenční engine llama.cpp (několik stovek MB). Stažené modely poběží výhradně na počítači ${machine} a nebudou vyžadovat účet.`,
+      quickstartDetailOn: (model, size, machine) =>
+        `Jediným kliknutím na počítači ${machine} nainstalujete místní engine, stáhnete model ${model} (${size}) a nastavíte ho jako výchozí pro nové chaty.`,
+      quickstartDetailReadyOn: (model, machine) =>
+        `Jediným kliknutím nastavíte ${model} jako výchozí model pro nové chaty. Vše běží na počítači ${machine}.`,
       hardwareLoading: 'Kontrola hardwaru…',
       vram: label => `${label} — paměť GPU`,
       ram: label => `${label} — RAM`,
@@ -4958,6 +4968,8 @@ export const csOverrides = {
     importProfile: 'Importovat profil...',
     exportProfile: 'Exportovat profil...',
     imported: 'Profil importován',
+    importLeftOut:
+      'Ze sdíleného souboru config.yaml se nezkopírovala tato nastavení (v případě potřeby je nastavte sami)',
     exported: 'Profil exportován',
     failedImport: 'Nepodařilo se importovat profil',
     failedExport: 'Nepodařilo se exportovat profil.',
@@ -5820,6 +5832,9 @@ export const csOverrides = {
     attach: 'Připojit',
     queued: count => `Ve frontě: ${count}`,
     queuedPaused: count => `Ve frontě: ${count} — pozastaveno`,
+    queuedOffline: count => `${count} ve frontě – čeká se na obnovení připojení`,
+    queueUnconfirmedNote: 'Požadavek už možná proběhl. Než ho odešlete znovu, zkontrolujte chat.',
+    queueNotSentNote: 'Zprávu se nepodařilo odeslat. Pošlete ji znovu.',
     queuedAutomatic: count => `Automaticky: ${count}`,
     queueAutomaticNote: 'Automatické, ne od vás',
     attachmentOnly: 'Tah obsahující pouze přílohu',
@@ -5926,7 +5941,7 @@ export const csOverrides = {
     hermesTalking: agent => `${agent} mluví…`,
     announceListening: agent => `${agent} poslouchá`,
     announceTalking: agent => `${agent} mluví`,
-    hermesMuted: agent => `${agent} je ztlumen`,
+    micMuted: 'Váš mikrofon je ztlumený',
     voiceConversationEnded: 'Hlasová konverzace skončila',
     fileAdded: name => `${name} přidáno`,
     voiceOptions: 'Možnosti hlasu',
@@ -6848,7 +6863,15 @@ export const csOverrides = {
       off: 'Vypnuto',
       offDescription: 'Spouštět bez výzev ke schválení',
       unread: 'Neznámé',
-      unreadDescription: 'Tento agent teď není připojený, takže jeho režim schvalování zatím nelze zjistit.'
+      unreadDescription: 'Tento agent teď není připojený, takže jeho režim schvalování zatím nelze zjistit.',
+      managedDescription:
+        'Režim nastavil správce nebo správce balíčků, který nainstaloval Hermes. Tady ho proto nelze změnit.',
+      notSaved: 'Nový režim se nepodařilo uložit do nastavení tohoto agenta.',
+      yoloDescription:
+        'V tomto chatu je zapnutý režim YOLO, takže se nevyžaduje schválení. Vypnete ho příkazem /yolo v chatu. Níže uvedený režim platí pro ostatní chaty tohoto agenta.',
+      unchangedTitle: 'Režim schvalování se nezměnil',
+      unchangedMessage: mode => `Požadovaná změna se neprojevila. Režim schvalování zůstává nastavený na „${mode}“.`,
+      updateFailed: mode => `Režim schvalování zůstává nastavený na „${mode}“`
     },
     statusbar: {
       unknown: 'neznámý',
@@ -7200,6 +7223,8 @@ export const csOverrides = {
       annotateOn: 'Ukončit přidávání poznámek',
       annotateNeedPage: 'Nejprve otevřete stránku v prohlížeči v aplikaci.',
       annotateFailed: 'Nelze spustit anotace',
+      annotateLost:
+        'Na stránce se nepodařilo určit polohu vybraného prvku, proto se komentář nepřidal. Zkuste vybrat něco vedle něj.',
       commenting: 'Komentář',
       addComments: count =>
         count === 1 ? 'Přidat 1 komentář' : `Přidat ${count} ${count >= 2 && count <= 4 ? 'komentáře' : 'komentářů'}`,
@@ -7231,6 +7256,40 @@ export const csOverrides = {
       siteSignInPassword: 'Heslo',
       siteSignInRetry: 'Web zadané uživatelské jméno a heslo nepřijal. Zkuste to znovu.',
       siteSignInSubmit: 'Přihlásit se',
+      siteSignInPopup: 'Žádost pochází z okna, které otevřela tato stránka.',
+      leaveTitle: 'Opustit tuto stránku?',
+      leaveAsk: {
+        back: 'Při návratu na předchozí stránku můžete přijít o údaje zadané na této stránce.',
+        close: 'Při zavření této karty můžete přijít o údaje zadané na této stránce.',
+        forward: 'Při přechodu vpřed můžete přijít o údaje zadané na této stránce.',
+        open: address => `Při otevření adresy ${address} můžete přijít o údaje zadané na této stránce.`,
+        reload: 'Při opětovném načtení této stránky můžete přijít o údaje, které jste na ní zadali.'
+      },
+      leaveConfirm: 'Opustit stránku',
+      leaveGone: 'Cílová stránka už není v historii této karty, proto zůstáváte na původní stránce.',
+      leaveStay: 'Zůstat',
+      permissionAsk: {
+        camera: 'Tento web chce používat vaši kameru.',
+        microphone: 'Tento web chce používat váš mikrofon.',
+        both: 'Tento web chce používat vaši kameru a mikrofon.'
+      },
+      permissionAllow: 'Povolit',
+      permissionBlock: 'Blokovat',
+      permissionLasts: 'Povolení pro tento web platí do ukončení aplikace.',
+      permissionSystemRefused:
+        'Tento počítač nedovoluje Hermesu používat kameru nebo mikrofon. Povolte přístup v systémovém nastavení soukromí a pak stránku načtěte znovu.',
+      captureAway: {
+        camera: site => `${site} může používat vaši kameru`,
+        microphone: site => `${site} může používat váš mikrofon`,
+        both: site => `${site} může používat vaši kameru a mikrofon`
+      },
+      captureShow: 'Zobrazit stránku',
+      captureEnd: 'Zastavit',
+      captureStop: {
+        camera: 'Tato stránka může používat vaši kameru. Kliknutím přístup ukončíte a stránku znovu načtete.',
+        microphone: 'Tato stránka může používat váš mikrofon. Kliknutím přístup ukončíte a stránku znovu načtete.',
+        both: 'Tato stránka může používat vaši kameru a mikrofon. Kliknutím přístup ukončíte a stránku znovu načtete.'
+      },
       siteSignInTitle: 'Přihlášení k tomuto webu',
       siteSignInUser: 'Uživatelské jméno',
       stopLoading: 'Zastavit načítání',
@@ -7277,6 +7336,9 @@ export const csOverrides = {
       emptyBody:
         'Hermes před úpravou souboru ukládá jeho aktuální verzi. Tento soubor zatím není v žádném kontrolním bodě.',
       unsaved: 'V náhledu souboru máte neuložené změny. Před obnovením verze je uložte nebo zrušte.',
+      saveCopy: 'Uložit kopii',
+      copySaved: when => `Kopie byla uložena. Datum původní verze: ${when}.`,
+      copyFailed: reason => `Kopii se nepodařilo uložit. ${reason}`,
       loadFailed: reason => `Verze se nepodařilo načíst: ${reason}`,
       loading: 'Načítám verze…',
       restoreFailed: reason => `Soubor se nepodařilo obnovit. ${reason}`,
@@ -7422,6 +7484,8 @@ export const csOverrides = {
       processingPrompt: 'Zpracování zadání',
       waitingForModel: model => `Čeká se na ${model}`,
       waitingForResponse: 'Čeká se na odpověď',
+      waitingForNetwork: host =>
+        `Čeká se na síť: k serveru ${host} se nelze připojit. Po obnovení spojení bude Hermes automaticky pokračovat. Pro ukončení stiskněte „Zastavit“.`,
       waitingSlowModel: model => `Čeká se na ${model} · trvá to déle než obvykle`,
       waitingSlowResponse: 'Trvá to déle než obvykle',
       stillThinking: 'Stále přemýšlí',
@@ -7513,6 +7577,11 @@ export const csOverrides = {
         streaming: 'Připojení se přerušilo před dokončením odpovědi. Odešlete požadavek znovu.'
       },
       errorCodes: {
+        compression_deferred: {
+          title: 'Nejdřív je potřeba shrnout tento chat',
+          body: 'Než může Hermes odpovědět, musí dlouhý chat zkrátit. Nic se neztratí. Za chvíli zprávu pošlete znovu.',
+          bodyNoRetry: 'Některé nástroje už se mohly spustit. Než budete pokračovat, zkontrolujte jejich výsledky.'
+        },
         auth: {
           title: provider => `${provider} odmítl váš API klíč`,
           body: () => 'Uložený klíč API je neplatný nebo byl zrušen. Aktualizujte ho a zprávu odešlete znovu.'
@@ -7992,6 +8061,12 @@ export const csOverrides = {
       alreadyInstalled: 'Už je nainstalováno; ponecháno beze změny'
     },
     mcpSetup: {
+      signInGatewayOld:
+        'Na druhém počítači běží příliš stará verze Hermesu, takže odtud nelze přihlášení dokončit. Aktualizujte ji a zkuste to znovu.',
+      signInNoAddress:
+        'Počítač, na kterém běží Hermes, nemá veřejnou webovou adresu. Přihlašovací stránka vás proto nemůže přesměrovat zpět do tohoto prohlížeče. Nastavte na daném počítači webapp.public_url nebo se přihlaste v aplikaci Hermes Desktop.',
+      signInDeclined: 'Přihlášení bylo v prohlížeči zamítnuto.',
+      signInTimedOut: 'Čas na dokončení přihlášení vypršel.',
       installTitle: 'Přidat servery MCP',
       updateTitle: 'Aktualizace MCP serverů',
       enableTitle: 'Povolit servery MCP',
@@ -8177,6 +8252,7 @@ export const csOverrides = {
         },
         image_generate: {
           done: 'Generovaný obrázek',
+          failed: 'Obrázek se nepodařilo vygenerovat',
           pending: 'Generování obrazu',
           pendingAction: 'Generování'
         },
@@ -8564,7 +8640,7 @@ export const csOverrides = {
   pageDescriptions: {
     library: 'Obrázky, soubory a odkazy, které vaši agenti vytvořili nebo uložili, na jednom místě.',
     agent: 'Co tento agent umí, co zná a kdy pracuje sám.',
-    providers: 'Služby AI, na kterých vaši agenti běží. Přihlaste se účtem nebo přidejte klíč.',
+    providers: 'Služby AI, které tento agent používá. Přihlaste se ke svému účtu nebo přidejte klíč.',
     toolsKeys: 'Klíče, které vašim agentům umožňují používat externí nástroje, jako je webové hledání nebo hlas.',
     mainModel: 'Model, se kterým začínají nové chaty, záložní modely při selhání a jak důkladně přemýšlí.',
     behavior: 'Jak s vámi vaši agenti mluví a co ukazují v chatu.',

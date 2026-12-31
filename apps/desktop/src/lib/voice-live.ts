@@ -9,6 +9,7 @@ import {
   resolveOwnerNow
 } from '@/api/client'
 import { hermesApi } from '@/hermes'
+import { openVoiceMicrophone } from '@/lib/voice-input-device'
 import { LiveCommentaryQueue } from '@/lib/voice-live-commentary'
 import { LiveUtteranceHold } from '@/lib/voice-live-utterance-hold'
 import { decodeServerEvent, encodeClientEvent, type LiveWireProtocol, parseWireProtocol } from '@/lib/voice-live-wire'
@@ -55,7 +56,7 @@ export const LIVE_ENGINE_SIGN_IN: Partial<
 
 /** The env key each live engine reads; a missing-key row opens Providers → API keys on that
  *  vendor's card (GPT-Live's Nous-credits route needs no key of the user's). */
-const ENGINE_KEY: Record<LiveEngineMode, string> = {
+export const ENGINE_KEY: Record<LiveEngineMode, string> = {
   'elevenlabs-live': 'ELEVENLABS_API_KEY',
   'gemini-live': 'GEMINI_API_KEY',
   'gpt-live': 'OPENAI_API_KEY',
@@ -698,8 +699,10 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       }
     })
 
-    const microphone = await navigator.mediaDevices.getUserMedia({
-      audio: { autoGainControl: true, echoCancellation: true, noiseSuppression: true }
+    const microphone = await openVoiceMicrophone({
+      autoGainControl: true,
+      echoCancellation: true,
+      noiseSuppression: true
     })
 
     // A hangup during any await below already ran finish(): stop what arrived late, go no further.

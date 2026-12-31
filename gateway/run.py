@@ -563,17 +563,17 @@ def _redact_gateway_user_facing_secrets(text: str) -> str:
     return redact_for_chat_egress(text)
 
 
-def _redact_approval_command(cmd: str | None) -> str:
+def _redact_approval_command(cmd: str | None, *, is_command: bool = False) -> str:
     """Redact credentials and surface hidden characters in a command before it goes into an approval prompt.
 
     The gateway approval prompt is built from the raw command string, so a credential-shaped value would
     otherwise be echoed verbatim to the chat platform (#48456). Uses ``redact_approval_display(force=True)`` so
-    the prompt honors redaction even when ``security.redact_secrets`` is off. Module-level so the wiring is
-    unit-testable (the call site is a deeply nested gateway closure that cannot be driven directly).
+    the prompt honors redaction even when ``security.redact_secrets`` is off. Every text of a card passes
+    here, so only what the gate tagged as a shell command, or *is_command*, is read as one.
     """
     from agent.redact import redact_approval_display
 
-    return redact_approval_display(cmd, force=True)
+    return redact_approval_display(cmd, force=True, is_command=is_command)
 
 
 def _format_exec_approval_fallback(
@@ -2373,8 +2373,8 @@ _INTERRUPT_REASON_GATEWAY_RESTART = "Gateway restarting"
 
 def _reap_gateway_turn_processes(
     task_id: str, process_baseline, *, source: str,
-    is_still_current: Optional[Callable[[], bool]] = None) -> int:
-    """Reap only background processes created by one abandoned turn.
+    is_still_current: Optional[Callable[[], bool]] = None, home: str = "") -> int:
+    """Reap only background processes created by one abandoned turn (``home``: the ``process_owner`` record of its profile).
     ``task_id`` is session-scoped, so a *replacement* turn can spawn its own process mid-reap;
     ``is_still_current`` lets the caller bail instead of killing it (that turn owns its own baseline)."""
     if not task_id:
@@ -2394,7 +2394,7 @@ def _reap_gateway_turn_processes(
 
     from terminal_backends.process_registry import process_registry
     try:
-        killed = process_registry.kill_started_since(task_id, process_baseline, source=source)
+        killed = process_registry.kill_started_since(task_id, process_baseline, source=source, home=home)
     except Exception:
         # Detached daemon thread: an uncaught exception would only reach threading.excepthook.
         logger.warning(
@@ -2444,7 +2444,7 @@ def _dump_wedged_turn_stacks(task_id: str) -> None:
 
 
 def _abandon_timed_out_gateway_turn(
-    *, agent_holder, task_id: str, process_baseline, worker_done: threading.Event,
+    *, agent_holder, task_id: str, process_baseline, worker_done: threading.Event, home: str = "",
     timeout_fired: threading.Event, cleanup_lock: threading.Lock,
     is_still_current: Optional[Callable[[], bool]] = None) -> bool:
     """Interrupt one timed-out turn and reap only processes it created."""
@@ -2466,9 +2466,8 @@ def _abandon_timed_out_gateway_turn(
         record_watchdog_turn_abort(agent)
 
     try:
-        _reap_gateway_turn_processes(
-            task_id, process_baseline, source="gateway_turn_timeout",
-            is_still_current=is_still_current)
+        _reap_gateway_turn_processes(task_id, process_baseline, source="gateway_turn_timeout",
+                                     is_still_current=is_still_current, home=home)
     except Exception:
         logger.warning(
             "Failed to reap background processes for timed-out turn %s", task_id, exc_info=True)
@@ -2476,7 +2475,7 @@ def _abandon_timed_out_gateway_turn(
 
 
 def _watch_gateway_turn_inactivity(
-    *, agent_holder, task_id: str, process_baseline, timeout: float, worker_done: threading.Event,
+    *, agent_holder, task_id: str, process_baseline, timeout: float, worker_done: threading.Event, home: str = "",
     timeout_fired: threading.Event, cleanup_lock: threading.Lock, poll_interval: float = 5.0,
     is_still_current: Optional[Callable[[], bool]] = None) -> None:
     """Thread watchdog that remains runnable when gateway asyncio is starved.
@@ -2506,7 +2505,7 @@ def _watch_gateway_turn_inactivity(
         _abandon_timed_out_gateway_turn(
             agent_holder=agent_holder, task_id=task_id, process_baseline=process_baseline,
             worker_done=worker_done, timeout_fired=timeout_fired, cleanup_lock=cleanup_lock,
-            is_still_current=is_still_current)
+            is_still_current=is_still_current, home=home)
         return
 
 
@@ -3830,6 +3829,7 @@ class GatewayRunner(
         agent_warning: Optional[float] = None
         task_id: str = ""
         process_baseline: Any = None
+        home: str = ""  # process_owner record of the turn's profile
         worker_done: Any = None
         timeout_fired: Any = None
         cleanup_lock: Any = None
@@ -4516,12 +4516,12 @@ def _owner_is_standalone() -> bool:
     is treated as a multiplexer, which keeps the second-gateway refusal as the default.
     """
     try:
-        from gateway.host_attach import host_gateway, profile_name_for_home, request_serve_profile
+        from gateway import host_attach
 
-        owner = host_gateway()
+        owner = host_attach.host_gateway(wait_for_channel=host_attach.ATTACH_CHANNEL_WAIT_S)
         if owner is None or owner.pid == os.getpid():
             return False
-        answered = request_serve_profile(profile_name_for_home(get_hermes_home()), owner=owner)
+        answered = host_attach.request_serve_profile(host_attach.profile_name_for_home(get_hermes_home()), owner=owner)
         return bool(answered is not None and answered.standalone)
     except Exception:
         logger.debug("standalone-owner probe failed; keeping the second-gateway refusal",

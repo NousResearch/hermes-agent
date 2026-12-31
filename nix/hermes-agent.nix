@@ -57,7 +57,15 @@ let
   pythonLock = callPackage ./pythonLock.nix { };
   python = pythonLock.interpreter;
 
-  packageDependencyGroups = defaultDependencyGroups ++ extraDependencyGroups;
+  # A Nix package cannot install Whisper on first use, so `voice` keeps shipping it for a chosen
+  # stt.local.model; `stt-whisper` is its former name.
+  whisperGroups = {
+    voice = [ "voice" "whisper" ];
+    stt-whisper = [ "whisper" ];
+  };
+  packageDependencyGroups = lib.concatMap (group: whisperGroups.${group} or [ group ]) (
+    defaultDependencyGroups ++ extraDependencyGroups
+  );
 
   # Install stamp values — written to install-stamp.json so the Python
   # runtime (CLI, TUI) reads one file instead of env vars or .git probes.
@@ -171,6 +179,7 @@ let
     hermesNpmLib.nodejs
     pmPackages.ripgrep
     pmPackages.ffmpeg
+    pmPackages.hermes-asr
     git
     openssh
   ]

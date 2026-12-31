@@ -20,6 +20,8 @@
 
 import type { SecretKit } from '../preview-secret'
 
+import type { SpotsKit, spotsKit } from './spots'
+
 /** Where an element is on the page. One that is `display: contents` has no box
  *  of its own and stands where the first thing on show inside it does. */
 interface Stand {
@@ -35,11 +37,16 @@ export interface VisibilityKit {
   /** Drawn where a scroll can show it, however small or covered. Only a tick
    *  box, radio or file input may be see-through. */
   drawn(el: Element): boolean
+  /** `outer.contains(node)` that also follows slots and shadow hosts. */
+  holds(outer: Element, node: Element): boolean
   /** Still on the page: attached, and so is every frame around it, each still
    *  showing the document the element belongs to. */
   live(el: Element): boolean
   /** In the viewport right now, and not a page-sized wrapper. */
   onScreen(el: Element): boolean
+  /** The frame `el`'s document is shown in, and a point of that document in the
+   *  viewport the frame sits in; null in the top document. */
+  outward(el: Element, x: number, y: number): null | { frame: Element; x: number; y: number }
   /** The element's box in its own document's viewport. */
   rectOf(el: Element): DOMRect
   /** The element's box in the TOP document's viewport, which is where real
@@ -50,12 +57,19 @@ export interface VisibilityKit {
   /** Painted, big enough to aim at, not buried: and there `now`, or once the
    *  page or a box in it is scrolled back. Empty when no scroll shows it. */
   reach(el: Element): '' | 'now' | 'scroll'
+  /** Where a press reaches an element. */
+  spots: SpotsKit
   /** `reach` in any way. Scrolling alone never changes the answer. */
   visible(el: Element): boolean
 }
 
 /** Build the visibility tests against one document and its view. */
-export function visibilityKit(doc: Document, win: null | Window, secrets: SecretKit): VisibilityKit {
+export function visibilityKit(
+  doc: Document,
+  win: null | Window,
+  secrets: SecretKit,
+  makeSpots: typeof spotsKit
+): VisibilityKit {
   // Frames already judged. A kit lives for one trip into the page, and an
   // embedded form asks about the same frame once per control.
   const frames = new Map<Element, '' | 'now' | 'scroll'>()
@@ -130,21 +144,26 @@ export function visibilityKit(doc: Document, win: null | Window, secrets: Secret
     }
 
     // Bare text has no element that scrolls just it into view.
-    const off = (top: number, height: number) => {
-      const { bottom, top: from } = rectOf(el)
+    const off = (at: { left: number; top: number }, width: number, height: number) => {
+      const { bottom, left, right, top } = rectOf(el)
+      const aside = left < at.left || right > at.left + width
 
-      return { behavior: 'instant', top: (from + bottom) / 2 - top - height / 2 } as const
+      return {
+        behavior: 'instant',
+        left: aside ? (left + right) / 2 - at.left - width / 2 : 0,
+        top: (top + bottom) / 2 - at.top - height / 2
+      } as const
     }
 
     for (const box of scrollers(el).boxes) {
-      box.scrollBy(off(box.getBoundingClientRect().top, box.clientHeight))
+      box.scrollBy(off(box.getBoundingClientRect(), box.clientWidth, box.clientHeight))
     }
 
     const view = viewOf(el)
     const frame = frameOf(el)
 
     if (view) {
-      view.scrollBy(off(0, view.innerHeight))
+      view.scrollBy(off({ left: 0, top: 0 }, view.innerWidth, view.innerHeight))
     }
 
     if (frame) {
@@ -189,6 +208,13 @@ export function visibilityKit(doc: Document, win: null | Window, secrets: Secret
     const top = frame.clientTop + ((style && parseFloat(style.paddingTop)) || 0)
 
     return { left: box.left + left * wide, tall, top: box.top + top * tall, wide }
+  }
+
+  const outward = (el: Element, x: number, y: number) => {
+    const frame = frameOf(el)
+    const up = frame && lift(frame)
+
+    return up ? { frame: frame!, x: up.left + x * up.wide, y: up.top + y * up.tall } : null
   }
 
   const place = (el: Element) => {
@@ -536,6 +562,8 @@ export function visibilityKit(doc: Document, win: null | Window, secrets: Secret
     return rect.right > 0 && rect.bottom > 0 ? 'now' : parked(el) ? '' : 'scroll'
   }
 
+  const spots = makeSpots(secrets, { holds, outward, rectOf })
+
   const reach = (el: Element): '' | 'now' | 'scroll' => {
     const at = stand(el)
     const own = at && placed(at)
@@ -547,19 +575,20 @@ export function visibilityKit(doc: Document, win: null | Window, secrets: Secret
 
     // Occlusion, and the last filter for a reason: everything above is cheap
     // and this one forces layout. If the middle of the element is on screen,
-    // whatever the browser reports at that point has to BE this element — its
-    // own descendant (an icon inside a link) or the box it paints inside are
-    // fine, anything else means it is buried under a cookie wall, or a
-    // transparent layer the page put on top. Those are exactly the targets the
-    // agent aims at and then misses. Elements out of view cannot be hit-tested
-    // from here, so they are taken on trust and land back in this function
-    // after the scroll.
-    const under = buried(at.el, at.rect)
+    // whatever the browser reports at that point has to BE this element, its
+    // own descendant (an icon inside a link) included. If not, some other part
+    // of it may still take a click; see `spots.ts`. One with no such part is
+    // buried under a cookie wall, or a transparent layer the page put on top:
+    // exactly the targets the agent aims at and then misses. Elements out of
+    // view cannot be hit-tested from here, so they are taken on trust and land
+    // back in this function after the scroll.
+    const middle = buried(at.el, at.rect)
+    const under = middle === true ? !spots.find(at.el).at : middle
 
     return under === true ? '' : under || own === 'scroll' || around === 'scroll' ? 'scroll' : 'now'
   }
 
   const visible = (el: Element): boolean => reach(el) !== ''
 
-  return { bring, drawn, live, onScreen, place, reach, rectOf, shown, visible }
+  return { bring, drawn, holds, live, onScreen, outward, place, reach, rectOf, shown, spots, visible }
 }

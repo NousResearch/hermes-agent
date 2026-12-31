@@ -325,6 +325,8 @@ def _print_run_result(result: dict[str, Any]) -> None:
             text = (result.get(stream) or "").strip()
             if text:
                 print(f"      {stream}: {_truncate(_shown(text), 400)}")
+        if result.get("failure"):
+            print(f"      ✗ the hook {result['failure']}")
     # run_once always sets ``parsed`` (agent/shell_hooks/runner.py::_evaluate_result), so it is available even
     # when the hook errored or timed out. A failing hook's decision is the one thing `hooks test` exists
     # to show — failed-open and failed-closed must not render identically (#115968).
@@ -418,7 +420,8 @@ def _doctor_one(spec, shell_hooks) -> int:
         print(f"      ℹ skipped smoke test: async_rewake hook (runs in the background, up to {spec.timeout}s). "
               f"Fire it with `hermes hooks test {spec.event}` to see the wake it would deliver.")
     elif shell_hooks.script_is_executable(spec.command):
-        result = shell_hooks.run_once(spec, _DEFAULT_PAYLOADS.get(spec.event, {"extra": {}}))
+        payload = _DEFAULT_PAYLOADS.get(spec.event, {"extra": {}})
+        result = shell_hooks.run_once(spec, payload)
         if result.get("timed_out"):
             problems += 1
             print(f"      ✗ timed out after {result['elapsed_seconds']}s "
@@ -430,7 +433,15 @@ def _doctor_one(spec, shell_hooks) -> int:
             rc = result.get("returncode")
             elapsed = result.get("elapsed_seconds", 0)
             stdout = (result.get("stdout") or "").strip()
-            if not stdout:
+            stderr = _shown((result.get("stderr") or "").strip()).splitlines()
+            if result.get("failure"):
+                problems += 1
+                print(f"      ✗ the hook {result['failure']} on synthetic payload ({elapsed}s)"
+                      + (f": {_truncate(stderr[-1], 200)}" if stderr else ""))
+            elif rc and not stdout and "tool_name" in payload and not spec.matches_tool(payload["tool_name"]):
+                print(f"      ℹ exit={rc} on a {payload['tool_name']} call, which its matcher leaves out. Try a real one: "
+                      f"`hermes hooks test {spec.event} --for-tool <tool> --payload-file <file>`")
+            elif not stdout:
                 print(f"      ✓ ran clean with empty stdout "
                       f"(exit={rc}, {elapsed}s) — hook is observer-only")
             else:

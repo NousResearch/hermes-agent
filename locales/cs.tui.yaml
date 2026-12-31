@@ -1152,7 +1152,6 @@ slashCmd.session.pet.noOutput: '/pet: žádný výstup'
 slashCmd.session.pet.warning: "varování: {0}\n{1}"
 slashCmd.session.reasoning.current: 'uvažování: {0}'
 slashCmd.session.reasoning.currentWithDisplay: 'uvažování: {0} · zobrazení {1}'
-slashCmd.session.sessions.busyGuardAction: 'přepnout relace'
 slashCmd.session.skin.current: 'vzhled: {0}'
 slashCmd.session.skin.defaultValue: 'výchozí'
 slashCmd.session.skin.switched: 'vzhled → {0}'

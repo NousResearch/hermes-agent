@@ -302,15 +302,17 @@ def _pin_before_build(session: dict, agent, override: dict) -> None:
 def _apply_model_switch(
     sid: str, session: dict, raw_input: str, *, confirm_expensive_model: bool = False,
     pin_session_override: bool = True, parsed_flags: Any | None = None,
-    persist_override: bool | None = None, count_switch: bool = True) -> dict:
-    """``count_switch=False``: an internal swap (config adoption, MoA one-shot and its restore), not a
-    user's /model pick, so it stays out of the shared-metrics switch count."""
+    persist_override: bool | None = None, count_switch: bool = True, queued: dict | None = None) -> dict:
+    """*queued*: the pick from the queue this switch carries out. ``count_switch=False``: an internal swap (config
+    adoption, MoA one-shot and its restore), not a user's /model pick, so it stays out of the shared-metrics switch
+    count."""
     from hermes_cli.model_switch import parse_model_switch_args, switch_model
     from hermes_cli.runtime_provider_custom import local_pick_error, route_origin
     if parsed_flags is None:
         parsed_flags = parse_model_switch_args(raw_input)
+    replaced = queued or session.get("pending_model_switch")  # else a pick kept from a refused turn
     if getattr(parsed_flags, "is_reset", False):
-        return _reset_session_model_override(sid, session)
+        return _reset_session_model_override(sid, session, replaced)
     model_input, explicit_provider, one_turn, persist_global, reasoning_effort = _switch_request(
         raw_input, parsed_flags, persist_override)
     if persist_global:  # refused before switch_model() touches the live session
@@ -382,7 +384,7 @@ def _apply_model_switch(
     if reasoning_effort:
         _apply_switch_reasoning(sid, session, agent, reasoning_effort, persist_global=persist_global, one_turn=one_turn)
     if count_switch:
-        session.pop("pending_model_switch", None)  # a pick kept from a refused turn: this one replaces it
+        _drop_replaced_pick(session, replaced)
         from hermes_cli.observability.shared_metrics_events import record_model_switch
 
         record_model_switch(
@@ -410,7 +412,14 @@ def _moves_to_local(session: dict, raw: str) -> bool:
         return True
 
 
-def _reset_session_model_override(sid: str, session: dict) -> dict:
+def _drop_replaced_pick(session: dict, replaced: dict | None) -> None:
+    """Take *replaced* out of the queue, never a newer pick accepted while its successor was being resolved."""
+    with _history_lock(session):  # ty: ignore[unresolved-reference]  # server globals
+        if session.get("pending_model_switch") is replaced:
+            session.pop("pending_model_switch", None)
+
+
+def _reset_session_model_override(sid: str, session: dict, replaced: dict | None = None) -> dict:
     """``/model reset`` (typed, ``config.set model``, Desktop's slash mirror, or a pick queued
     mid-turn): drop this session's pin and any armed ``--once`` restore, adopt config.yaml's model
     through the config-sync switch (no new pin, never written back), and persist the row so
@@ -421,7 +430,7 @@ def _reset_session_model_override(sid: str, session: dict) -> dict:
         had_override = bool(session.get("model_override"))
         session.pop("model_override", None)
         session.pop("one_turn_model_restore", None)
-        session.pop("pending_model_switch", None)
+        _drop_replaced_pick(session, replaced)
         session.pop("config_model_seen", None)  # the pinned sync recorded the target without adopting it
         if "composer_override_profile" in session:
             session["composer_override_profile"] = None  # persisted as a removal

@@ -413,3 +413,69 @@ def test_a_message_sent_as_the_refusal_of_the_last_one_appears_is_refused_too(ri
         refused = app.turn(sid, text)
         assert refused["status"] == "error" and "local model server" in refused["text"], refused
     assert "PRIVATE" not in servers.custom_text()
+
+
+# The app itself: the switch queued first is held where it can lose a newer pick, until that one was accepted.
+_NEWER_PICK_FIRST = """
+import sys, threading
+from hermes_cli import model_switch
+from tui_gateway import server
+older, stash, stashed, newer = sys.argv.pop(), server._stash_pending_model_switch, [], threading.Event()
+
+def stash_pick(*args):
+    answer = stash(*args)
+    stashed.append(answer)
+    if len(stashed) == 2:
+        newer.set()
+    return answer
+
+def after_the_newer_pick(fn):
+    def held(*args, **kw):
+        if len(stashed) == 1:
+            server._emit("test.applying", next(iter(server._sessions)), {})
+            assert newer.wait(60)
+        return fn(*args, **kw)
+    return held
+
+server._stash_pending_model_switch = stash_pick
+if older == "reset":
+    server._reset_session_model_override = after_the_newer_pick(server._reset_session_model_override)
+else:
+    model_switch.switch_model = after_the_newer_pick(model_switch.switch_model)
+from tui_gateway.entry import main
+main()
+"""
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("older", ["switch", "reset"])
+def test_a_queued_switch_that_finishes_keeps_the_local_pick_accepted_meanwhile(rig, older):
+    servers, start = rig
+    own = OwnServer()
+    try:
+        servers.config("custom:custom")
+        path = servers.home / "config.yaml"
+        config = json.loads(path.read_text())
+        config["providers"]["other"] = {"base_url": own.url, "api_key": "own-key", "models": ["m1", "m2"]}
+        path.write_text(json.dumps(config))
+        servers.start_local()
+        app = start("-c", _NEWER_PICK_FIRST, older)
+        sid = app.call("session.create", cols=80)["result"]["session_id"]
+
+        def pick(value):
+            return app.call("config.set", session_id=sid, key="model", value=value)["result"]
+        pick("m1 --provider custom:other --session")
+        app.send(sid, HOLD)
+        assert own.held.wait(60)
+        assert pick("reset" if older == "reset" else "m2 --provider custom:other --session")["deferred"]
+        own.release.set()
+        assert app.reply()["text"] == "answered by own"
+
+        app.send(sid, "for the older pick")
+        app.event("test.applying")
+        assert pick(f"{SPARK} --provider llamacpp --session")["deferred"]
+        assert app.reply()["text"] == f"answered by {'custom' if older == 'reset' else 'own'}"
+        assert app.turn(sid, "PRIVATE one")["text"] == "answered by local"
+        assert "PRIVATE" not in servers.custom_text() + "".join(own.bodies)
+    finally:
+        own.close()

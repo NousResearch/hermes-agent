@@ -287,7 +287,8 @@ def _apply_pending_model_switch(sid: str, session: dict) -> None:
     local = _moves_to_local(session, pending["raw"])  # ty: ignore[unresolved-reference]  # server globals
     reason = ""
     try:
-        result = _apply_model_switch(sid, session, pending["raw"], confirm_expensive_model=bool(pending.get("confirm_expensive_model")))
+        result = _apply_model_switch(sid, session, pending["raw"], confirm_expensive_model=bool(pending.get("confirm_expensive_model")),
+                                     queued=pending)
         # Honour the expensive-model confirm: drop the switch rather than spend on a model the user
         # never confirmed.
         if not result.get("confirm_required"):

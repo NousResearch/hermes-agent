@@ -63,6 +63,7 @@ class OwnServer:
     def __init__(self):
         self.bodies = []
         self._http = _server("own", ["m1", "m2"], self.bodies.append)
+        self.held, self.release = self._http.held, self._http.release
         self.url = f"http://127.0.0.1:{self._http.server_port}/v1"
         threading.Thread(target=self._http.serve_forever, daemon=True).start()
 
@@ -75,6 +76,7 @@ class OwnServer:
         return self._http.last_key.removeprefix("Bearer ")
 
     def close(self) -> None:
+        self.release.set()
         self._http.shutdown()
         self._http.server_close()
 
@@ -92,14 +94,16 @@ class StandIns:
         for model in (SPARK, QWEN):
             (hermes_home / "models" / f"{model}.gguf").write_bytes(b"GGUF" + bytes(64))
 
-    def config(self, main: str, *, confirm_tokens: int = 0) -> None:
+    def config(self, main: str, *, confirm_tokens: int = 0, managed: bool = False) -> None:
         """Main model *main*, beside a ``providers.custom`` entry on the outside endpoint and an endpoint-free
-        alias ``desk`` for a local model. *confirm_tokens*: the context size above which a switch asks first."""
+        alias ``desk`` for a local model. *confirm_tokens*: the context size above which a switch asks first.
+        *managed*: turns of a chat launched on a typed address run in a worker process."""
         model = {"llamacpp": {"provider": "llamacpp", "default": SPARK},
                  "custom": {"provider": "custom", "default": REMOTE_MODEL, "base_url": self.custom_url, "api_key": "remote-key"},
                  "custom by environment": {"provider": "custom", "default": REMOTE_MODEL},
                  "custom:custom": {"provider": "custom:custom", "default": REMOTE_MODEL}}[main]
         (self.home / "config.yaml").write_text(json.dumps({
+            **({"gateway": {"multiplex_profiles": False, "managed_workers": True}} if managed else {}),
             "model": {**model, "context_length": 131072,
                       **({"switch_context_confirm_tokens": confirm_tokens} if confirm_tokens else {})},
             "model_aliases": {"desk": {"model": SPARK, "provider": "llamacpp"}},

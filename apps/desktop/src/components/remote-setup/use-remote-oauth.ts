@@ -1,8 +1,10 @@
 import { type RefObject, useRef, useState } from 'react'
 
-import type { DesktopConnectionConfigInput } from '@/global'
+import type { DesktopConnectionConfigInput, DesktopOauthLoginOptions } from '@/global'
 import { useI18n } from '@/i18n'
 import type { NotificationInput } from '@/store/notifications'
+import { clearRemoteLaunchPicture } from '@/store/remote-launch'
+import { clearAllSidebarSnapshots } from '@/store/sidebar-snapshot'
 
 import type { RemoteSetupHost } from './use-remote-setup'
 
@@ -16,6 +18,19 @@ interface RemoteOAuthOptions {
   invalidateTest: () => void
   reportError: (err: unknown, title?: string, kind?: 'error' | 'warning') => void
   notify: (notice: NotificationInput) => void
+  /**
+   * Registry-draft identity for a sign-in that runs BEFORE the draft is
+   * saved. The main process derives the login window's cookie partition from
+   * the settled connection id, gated on the draft's kind/authMode — only a
+   * cookie-auth remote draft gets its own jar; cloud and token drafts sign in
+   * on the legacy shared jar the saved entry reads. Without the identity an
+   * unsaved draft's session lands in the legacy shared jar the saved
+   * connection never reads. Absent on the first-run/settings hosts, which
+   * have no draft identity.
+   */
+  oauthLoginIdentity?: () => DesktopOauthLoginOptions | undefined
+  /** Reports the settled id a pre-save sign-in wrote the session for. */
+  onOAuthLoginSettled?: (connectionId: string) => void
 }
 
 export interface RemoteOAuth {
@@ -41,7 +56,9 @@ export function useRemoteOAuth(options: RemoteOAuthOptions): RemoteOAuth {
     setOAuthConnected,
     invalidateTest,
     reportError,
-    notify
+    notify,
+    oauthLoginIdentity,
+    onOAuthLoginSettled
   } = options
 
   const [signingIn, setSigningIn] = useState<boolean>(false)
@@ -74,17 +91,31 @@ export function useRemoteOAuth(options: RemoteOAuthOptions): RemoteOAuth {
         return
       }
 
-      const result = await window.hermesDesktop.oauthLoginConnectionConfig(url)
+      // Absent identity (first-run/settings hosts) keeps the legacy single-arg
+      // call; the registry host always supplies one for its draft.
+      const identity = oauthLoginIdentity?.()
+
+      const result = identity
+        ? await window.hermesDesktop.oauthLoginConnectionConfig(url, identity)
+        : await window.hermesDesktop.oauthLoginConnectionConfig(url)
 
       if (!current()) {
         return
       }
 
+      // A pre-save sign-in settles the id the later save will reuse; the
+      // registry host pins it into the draft so both agree on the jar.
+      if (result.connectionId) {
+        onOAuthLoginSettled?.(result.connectionId)
+      }
+
       setOAuthConnected(Boolean(result.connected))
 
       if (result.connected) {
+        clearRemoteLaunchPicture(true)
         notify({ kind: 'success', title: g.signedIn, message: g.connectedTo(providerLabel) })
-      } else {
+      } else if (!result.cancelled) {
+        // A Deny in the browser is the user's choice: no error.
         const message = host === 'first-run' ? t.install.signInIncomplete : t.boot.failure.signInIncompleteMessage
         reportError(
           result.error ? `${message}: ${result.error}` : message,
@@ -104,6 +135,10 @@ export function useRemoteOAuth(options: RemoteOAuthOptions): RemoteOAuth {
   }
 
   const signOut = async (): Promise<void> => {
+    if (!url) {
+      return
+    }
+
     const target: number = targetSeq.current
     const seq: number = ++loginSeq.current
     const current = (): boolean => target === targetSeq.current && seq === loginSeq.current
@@ -111,11 +146,20 @@ export function useRemoteOAuth(options: RemoteOAuthOptions): RemoteOAuth {
     setSigningIn(true)
 
     try {
-      await window.hermesDesktop.oauthLogoutConnectionConfig(url)
+      const result = await window.hermesDesktop.oauthLogoutConnectionConfig(url)
+      // The signed-out account's chats must not paint on the next launch.
+      clearAllSidebarSnapshots()
+      clearRemoteLaunchPicture(true)
 
       if (current()) {
-        setOAuthConnected(false)
-        notify({ kind: 'success', title: g.signedOutTitle, message: g.signedOutMessage })
+        setOAuthConnected(result.connected)
+        if (result.connected && !result.replaced) {
+          notify({ kind: 'warning', message: g.signOutFailed })
+        } else if (result.remoteConfirmed === false) {
+          notify({ kind: 'warning', title: g.signedOutTitle, message: g.signOutUnconfirmed })
+        } else if (!result.replaced) {
+          notify({ kind: 'success', title: g.signedOutTitle, message: g.signedOutMessage })
+        }
       }
     } catch (err) {
       if (current()) {

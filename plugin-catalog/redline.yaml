@@ -1,0 +1,22 @@
+name: redline
+repo: https://github.com/silentpr0/hermes-redline
+sha: 3cc1beed2760738c8d098937f7421e44b9d4f27e
+subdir: ""
+description: "Guided Markdown and source-code review in Hermes Desktop. The pane follows the focused chat, keeps unsaved drafts in memory across chat switches, and sends annotation batches only to the opening chat. The transform_llm_output hook appends a ::redline directive to qualifying final responses. Disclosure — the backend reads supported gateway-local Markdown and source-code paths up to 1 MB, including supported configuration files, and writes adjacent <file><ext>.redline.json sidecars. Backend access is not scoped to a workspace; use with a trusted local Hermes gateway. Redline is not a filesystem sandbox. The pane polls the gateway every 3 s while open; no telemetry or external service dependency."
+maintainer: silentpr0
+tier: community
+category: desktop
+requires_hermes: ">=0.22.6"
+version: "0.3.2"
+image: "https://raw.githubusercontent.com/silentpr0/hermes-redline/3cc1beed2760738c8d098937f7421e44b9d4f27e/docs/banner.png"
+screenshots:
+  - "https://raw.githubusercontent.com/silentpr0/hermes-redline/3cc1beed2760738c8d098937f7421e44b9d4f27e/docs/screenshot.png"
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - post_tool_call
+    - transform_llm_output
+    - on_session_end
+  provides_middleware: []
+  requires_env: []

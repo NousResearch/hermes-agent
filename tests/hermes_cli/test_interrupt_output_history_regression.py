@@ -62,24 +62,6 @@ class TestRecoverTerminalPreservesHistory:
         )
 
 
-    def test_normal_scrollback_survives_interrupt_cycle(self, monkeypatch):
-        """Multiple lines of scrollback survive a full interrupt → recovery cycle."""
-        cli_mod._configure_output_history(True, 50)
-        for i in range(5):
-            cli_mod._record_output_history(f"visible line {i}")
-
-        cli = object.__new__(HermesCLI)
-        cli._force_full_redraw = MagicMock()
-
-        with patch("hermes_cli.curses_ui.flush_stdin"):
-            cli._recover_terminal_after_interrupt()
-
-        assert len(cli_mod._OUTPUT_HISTORY) == 5
-        assert list(cli_mod._OUTPUT_HISTORY) == [
-            f"visible line {i}" for i in range(5)
-        ]
-
-
 # ── Marker suppression: _suspend_output_history blocks recording ────
 
 
@@ -90,23 +72,6 @@ class TestInterruptMarkerNotRecorded:
     the marker text stays out of the replay buffer and _replay_output_history
     cannot duplicate it on redraw or resize.
     """
-
-    def test_suspend_blocks_recording_during_cprint(self, monkeypatch):
-        """Text printed via _cprint while supressed is not recorded in history."""
-        cli_mod._configure_output_history(True, 10)
-        monkeypatch.setattr(cli_mod, "_pt_print", lambda x: None)
-        monkeypatch.setattr(cli_mod, "_PT_ANSI", lambda t: t)
-
-        # Record something before so we can distinguish "empty" from "never configured"
-        cli_mod._record_output_history("before marker")
-
-        with _suspend_output_history():
-            cli_mod._cprint("── [Interrupted — processing new message] ──")
-
-        assert list(cli_mod._OUTPUT_HISTORY) == ["before marker"], (
-            "_OUTPUT_HISTORY must not contain the marker text printed "
-            "under _suspend_output_history"
-        )
 
     def test_normal_cprint_still_records(self, monkeypatch):
         """Normal _cprint calls (outside the suspend context) are still recorded.

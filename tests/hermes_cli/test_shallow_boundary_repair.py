@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-import hermes_cli.gitlock as gitlock
+from hermes_cli import gitlock
 
 
 def git(repo, *args, check=True):
@@ -32,6 +32,9 @@ def fixture(tmp_path):
     git(origin, "commit", "--allow-empty", "-qm", "c0")
     clone = tmp_path / "clone"
     subprocess.run(["git", "clone", "-q", "--depth", "1", origin.as_uri(), str(clone)], check=True)
+    # The tests unlink loose objects by path; git 2.54+ auto-maintenance (geometric) packs them away
+    # in the background after a commit or fetch.
+    git(clone, "config", "maintenance.auto", "false"); git(clone, "config", "gc.auto", "0")
     git(origin, "commit", "--allow-empty", "-qm", "c1")
     git(origin, "commit", "--allow-empty", "-qm", "c2")
     git(clone, "fetch", "-q", "--depth", "1", "origin", "main")
@@ -177,6 +180,17 @@ def test_failed_shallow_maintenance_restores_original_bytes(tmp_path, caplog, op
 def test_bom_shallow_prune_rolls_back_without_losing_bytes(tmp_path, caplog, bom):
     clone = fixture(tmp_path)
     shallow = clone / ".git/shallow"
+    # Pin the droppable graft in HEAD's reflog while the file still parses:
+    # user reflogs are never expired (#124645 only expires fetch reflogs), so
+    # the fail-safe must roll back. (Before #124645 the CRLF-only case rolled
+    # back only because the fetch reflog pinned the graft — the very
+    # accumulation that issue fixes.)
+    head_sha = git(clone, "rev-parse", "HEAD").stdout.strip()
+    tip_sha = git(clone, "rev-parse", "origin/main").stdout.strip()
+    middle_sha = next(line for line in shallow.read_text().splitlines()
+                      if line and line not in (head_sha, tip_sha))
+    git(clone, "checkout", "-q", middle_sha)
+    git(clone, "checkout", "-q", "main")
     original = bom + shallow.read_bytes().replace(b"\n", b"\r\n")
     shallow.write_bytes(original)
     with caplog.at_level("DEBUG", logger="hermes_cli.gitlock"):

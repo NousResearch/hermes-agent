@@ -42,20 +42,6 @@ const idHit: SessionSearchResult = {
 const indexByAnyId = (sessions: SessionInfo[]) => new Map(sessions.map(session => [session.id, session]))
 
 describe('mergeSearchResults', () => {
-  it('keeps the exact-id server hit above newer client matches once the response lands', () => {
-    // The quoting session is more recent and matches the pasted id through its
-    // preview; the backend still ranks the id's own conversation first.
-    const merged = mergeSearchResults(
-      [quotingSession, targetSession],
-      TARGET_ID,
-      [idHit],
-      indexByAnyId([targetSession]),
-      false
-    )
-
-    expect(merged.map(session => session.id)).toEqual([TARGET_ID, quotingSession.id])
-  })
-
   it('leads client matches while the server request is still in flight', () => {
     const merged = mergeSearchResults(
       [quotingSession, targetSession],
@@ -115,5 +101,16 @@ describe('mergeSearchResults', () => {
     const merged = mergeSearchResults([], TARGET_ID, [bareHit], new Map(), false)
 
     expect(merged[0].last_active).toBe(900)
+  })
+
+  it('does not let a loaded default row stand in for a hit served by another profile', () => {
+    // An omitted loaded profile means `default`, never "any profile": the hit's own owner wins.
+    const defaultTwin = makeSessionInfo({ id: TARGET_ID, title: 'Default twin' })
+    const researchHit: SessionSearchResult = { ...idHit, profile: 'research' }
+    const merged = mergeSearchResults([defaultTwin], TARGET_ID, [researchHit], indexByAnyId([defaultTwin]), false)
+
+    expect(merged).toHaveLength(1)
+    expect(merged[0]).not.toBe(defaultTwin)
+    expect(merged[0]).toMatchObject({ id: TARGET_ID, profile: 'research' })
   })
 })

@@ -1,3 +1,4 @@
+import { isAgentToolsOnlyConnection } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
@@ -30,6 +31,7 @@ import { closeFindBar } from '@/store/find-in-page'
 import { notifyError } from '@/store/notifications'
 
 import { ConnectionGlyph } from './connection-glyph'
+import { useLocalDeviceSwitch } from './local-device-switch'
 
 export function ConnectionSwitcher({ compact = false, onConnect }: { compact?: boolean; onConnect: () => void }) {
   const { t } = useI18n()
@@ -40,8 +42,12 @@ export function ConnectionSwitcher({ compact = false, onConnect }: { compact?: b
   const [menuOpen, setMenuOpen] = useState(false)
   const connectionListRef = useRef<HTMLDivElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
+  const { request: requestLocalDevice } = useLocalDeviceSwitch()
 
-  const connections = useMemo(() => sortConnectionsForDisplay(registry?.connections ?? []), [registry?.connections])
+  const connections = useMemo(
+    () => sortConnectionsForDisplay(registry?.connections ?? []).filter(connection => !isAgentToolsOnlyConnection(connection)),
+    [registry?.connections]
+  )
 
   const activeConnection = connections.find(connection => connection.id === activeConnectionId)
   const searchable = connections.length >= CONNECTION_SEARCH_THRESHOLD
@@ -94,9 +100,19 @@ export function ConnectionSwitcher({ compact = false, onConnect }: { compact?: b
     triggerHaptic('selection')
     const connection = connections.find(candidate => candidate.id === connectionId)
 
-    void selectConnection(connectionId).catch(error =>
-      notifyError(error, t.profiles.switchConnectionFailed(connection?.label ?? connectionId))
-    )
+    void (async () => {
+      if (connection?.kind === 'local' && connectionId !== activeConnectionId) {
+        const accepted = await requestLocalDevice({ connectionId, label: connection.label })
+
+        if (!accepted) {
+          return
+        }
+      }
+
+      await selectConnection(connectionId).catch(error =>
+        notifyError(error, t.profiles.switchConnectionFailed(connection?.label ?? connectionId))
+      )
+    })()
   }
 
   return (

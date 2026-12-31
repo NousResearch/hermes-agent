@@ -4,7 +4,6 @@ five outbound client tools of the ``a2a`` toolset through the public PluginConte
 from __future__ import annotations
 
 import logging
-import os
 
 logger = logging.getLogger(__name__)
 
@@ -34,14 +33,25 @@ def validate_config(config) -> bool:
 
 
 def is_connected(config) -> bool:
-    """'Connected' when explicitly enabled (the gateway only instantiates enabled platforms)."""
+    """'Connected' when explicitly enabled or the profile's OWN scope carries ``A2A_PORT``.
+
+    Scoped read, never ``os.getenv``: under multiplexing os.environ is the launch profile's, so a raw
+    read enabled an inbound server in every secondary; all fell back to the default port and N-1 died
+    ``bind_failed`` (#122126).
+    """
     extra = getattr(config, "extra", {}) or {}
-    return bool(extra.get("enabled")) or bool(os.getenv("A2A_PORT"))
+    if extra.get("enabled"):
+        return True
+    from gateway.platforms._shared import env_is_connected
+
+    return env_is_connected("A2A_PORT")(config)
 
 
 def interactive_setup() -> None:
     """`hermes gateway setup` flow for A2A."""
+    from hermes_cli.config import config_exists, get_config_path, load_config_readonly
     from hermes_cli.setup import prompt, prompt_yes_no, save_env_value, get_env_value, print_header, print_info, print_warning
+    from .security import _parse_peer_tokens, unchecked_local_callers_note
     print_header("A2A (Agent-to-Agent)")
     print_info("Expose Hermes as an A2A-discoverable agent and call other A2A agents.")
     print_info("Uses Python stdlib — no extra packages needed.")
@@ -52,6 +62,19 @@ def interactive_setup() -> None:
         if value:
             save_env_value(env, value.strip())
         return value
+
+    def token_configured() -> bool:
+        """Whether the gateway will find a token: it copies a top-level config.yaml scalar into a name the
+        environment and .env leave unset (an empty value there counts as set), and none, managed ones
+        included, when the profile has no config.yaml."""
+        config = load_config_readonly() if config_exists(get_config_path()) else {}
+        for env in ("A2A_PEER_TOKENS", "A2A_BEARER_TOKEN"):
+            value = get_env_value(env)
+            if value is None:
+                value = config.get(env)
+            if isinstance(value, (str, int, float)) and str(value):
+                return True
+        return False
 
     port = prompt("Inbound A2A port (default 9900)", default=get_env_value("A2A_PORT") or "")
     if port:
@@ -66,14 +89,26 @@ def interactive_setup() -> None:
                  "remote agent has its own authenticated identity."):
         print_info(line)
     if prompt_yes_no("Configure tokens to allow REMOTE A2A peers?", False):
-        peer_tokens = ask("Per-peer tokens (name:token, comma-separated; blank to skip)", "A2A_PEER_TOKENS")
+        peer_tokens = prompt("Per-peer tokens (name:token, comma-separated; blank to skip)",
+                             default=get_env_value("A2A_PEER_TOKENS") or "").strip()
+        if peer_tokens and not _parse_peer_tokens(peer_tokens):
+            # The runtime refuses every caller for this value; catch it here instead of at 401.
+            print_warning("A2A_PEER_TOKENS needs name:token pairs (e.g. alice:tok1) — not saved.")
+            peer_tokens = ""
+        if peer_tokens:
+            save_env_value("A2A_PEER_TOKENS", peer_tokens)
         token = prompt("Shared bearer token (blank to skip)", password=True)
         if token:
             save_env_value("A2A_BEARER_TOKEN", token)
         if peer_tokens or token:
             ask("Bind host for remote access (e.g. 0.0.0.0)", "A2A_HOST")
+        elif token_configured():
+            print_warning("No new tokens saved — the A2A tokens already configured stay in effect.")
         else:
             print_warning("No tokens entered — staying localhost-only.")
+    # Either exit above can leave no token (the default answer is No).
+    if not token_configured() and (note := unchecked_local_callers_note()):
+        print_warning(note[0].upper() + note[1:])
 
 
 def register(ctx) -> None:
@@ -91,7 +126,9 @@ def register(ctx) -> None:
             check_fn=check_requirements, validate_config=validate_config, is_connected=is_connected,
             required_env=[], install_hint="No extra packages needed (stdlib only)", setup_fn=interactive_setup,
             emoji="\U0001f9e9",  # puzzle piece
-            allowed_users_env="A2A_ALLOWED_USERS", allow_all_env="A2A_ALLOW_ALL_USERS",
+            # No allowed_users_env: callers are never checked against a gateway allowlist, and naming one here
+            # makes the Channels check report access from it.
+            allow_all_env="A2A_ALLOW_ALL_USERS",
             cron_deliver_env_var="A2A_HOME_CHANNEL", allow_update_command=False, platform_hint=_PLATFORM_HINT,
         )
     except Exception:

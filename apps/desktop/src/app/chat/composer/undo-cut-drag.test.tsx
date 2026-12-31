@@ -9,12 +9,18 @@ import { AssistantRuntimeProvider, useExternalStoreRuntime } from '@assistant-ui
 import type { ThreadMessageLike } from '@assistant-ui/react'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 import { mainComposerScope } from '@/store/composer'
 
-import { RICH_INPUT_SLOT } from './rich-editor'
+import {
+  caretOffsetInEditor,
+  composerPlainText,
+  placeCaretAtOffset,
+  renderComposerContents,
+  RICH_INPUT_SLOT
+} from './rich-editor'
 import type { ChatBarState } from './types'
 
 import { ChatBar } from './index'
@@ -136,5 +142,86 @@ describe('main composer undo — cut and drag coverage', () => {
 
     await undo(editor)
     expect(editor.textContent).toBe('one two three four')
+  })
+})
+
+/** Repaint the focused editor with `text` (refs become chips) and put the caret at `caret`. */
+async function draftWithCaret(editor: HTMLElement, text: string, caret: number) {
+  await act(async () => {
+    editor.focus()
+    renderComposerContents(editor, text)
+    placeCaretAtOffset(editor, caret)
+    fireEvent.input(editor)
+  })
+}
+
+async function press(editor: HTMLElement, init: KeyboardEventInit) {
+  let allowed = true
+
+  await act(async () => {
+    allowed = fireEvent.keyDown(editor, init)
+  })
+
+  return allowed
+}
+
+const draftState = (editor: HTMLElement) => ({
+  caret: caretOffsetInEditor(editor),
+  chips: [...editor.querySelectorAll<HTMLElement>('[data-ref-text]')].map(chip => chip.dataset.refText),
+  text: composerPlainText(editor)
+})
+
+describe('main composer undo — keys the composer edits itself', () => {
+  const CHIP = '@file:`a/b.ts`'
+
+  it.each([
+    ['Backspace after a chip', `see ${CHIP} now`, 4 + CHIP.length, { key: 'Backspace' }, 'see now'],
+    ['Space after a typed link', 'go https://a.dev', 16, { key: ' ' }, 'go @url:`https://a.dev` '],
+    ['Space after a typed path', 'go @src/x', 9, { key: ' ' }, 'go @file:`src/x` ']
+  ])('%s is one undo step that restores text, chips and caret', async (_name, text, caret, key, edited) => {
+    const editor = await openComposer()
+
+    await draftWithCaret(editor, text, caret)
+    const before = draftState(editor)
+
+    expect(await press(editor, key)).toBe(false)
+    const after = draftState(editor)
+    expect(after.text).toBe(edited)
+
+    await undo(editor)
+    expect(draftState(editor)).toEqual(before)
+
+    await press(editor, { key: 'z', metaKey: true, shiftKey: true })
+    expect(draftState(editor)).toEqual(after)
+  })
+
+  it.each(['Backspace', 'Delete'])('%s over a selection holding a chip and a line break undoes whole', async key => {
+    const editor = await openComposer()
+    const text = `one\n${CHIP} two`
+
+    await draftWithCaret(editor, text, 0)
+    const range = window.document.createRange()
+    range.setStart(editor.firstChild!, 1)
+    range.setEnd(editor.lastChild!, 2)
+    window.getSelection()!.removeAllRanges()
+    window.getSelection()!.addRange(range)
+
+    expect(await press(editor, { key })).toBe(false)
+    expect(composerPlainText(editor)).toBe('owo')
+
+    await undo(editor)
+    expect(draftState(editor)).toEqual({ caret: 1, chips: [CHIP], text })
+  })
+
+  it.each(['Backspace', 'Delete', ' '])('a plain %j never copies the draft', async key => {
+    const editor = await openComposer()
+
+    await draftWithCaret(editor, `one ${CHIP}\ntwo`, 4 + CHIP.length + 3)
+    const clone = vi.spyOn(Range.prototype, 'cloneContents')
+    onTestFinished(() => clone.mockRestore())
+
+    // Left to the browser, as before.
+    expect(await press(editor, { key })).toBe(true)
+    expect(clone).not.toHaveBeenCalled()
   })
 })

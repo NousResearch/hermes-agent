@@ -1,0 +1,21 @@
+name: spork
+repo: https://github.com/spork-run/spork-plugin
+sha: be3d53b39defea3acc73d9c8b2ba44620243ac3b
+subdir: hermes-plugin
+description: "More tools than you can shake a fork or spoon at. Run 8 everyday web and media utility tools (website screenshots, URL to Markdown, URL to JSON, HTML to PDF, background removal, image transforms, zero-retention audio transcription, and image generation) through Spork's hosted MCP server. Disclosure — Spork (spork.run, Family Media LLC) is a paid third-party service. The web addresses, HTML, images, audio and prompts you use with it are sent to mcp.spork.run, and results come back as links that expire after 24 hours unless storage is turned off for that call. Tool calls spend prepaid credits from your Spork account; checking your balance, estimating a cost and looking up jobs are free. Hermes asks before calls that can spend credits and refuses them in unattended runs, unless you have turned approvals off or allowed the tool. The server's tool list can change without a plugin update."
+maintainer: spork-run
+tier: community
+category: tools
+docs_url: https://github.com/spork-run/spork-plugin/tree/main/hermes-plugin#readme
+version: "1.0.0"
+title: Spork
+image: https://raw.githubusercontent.com/spork-run/spork-plugin/be3d53b39defea3acc73d9c8b2ba44620243ac3b/assets/spork-icon-512.png
+readme: true
+known_issues:
+  - "Requires a Spork account. Authenticate via `hermes mcp add spork --url https://mcp.spork.run/mcp --auth oauth` then `hermes mcp login spork`, keeping `trust: untrusted` on the server entry. Paid tool calls spend credits from that account."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+requires_hermes: ">=1.0.0"

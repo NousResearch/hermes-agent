@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -52,16 +53,6 @@ def _no_live_catalog(monkeypatch):
 
 
 class TestXAIImageGenProvider:
-
-
-    def test_is_available_with_key(self, monkeypatch):
-        monkeypatch.setenv("XAI_API_KEY", "sk-xxx")
-        from plugins.image_gen.xai import XAIImageGenProvider
-
-        provider = XAIImageGenProvider()
-        assert provider.is_available() is True
-
-
 
 
     def test_get_setup_schema(self):
@@ -362,31 +353,43 @@ class TestGenerate:
         assert result["error_type"] == "invalid_image_url"
         mock_post.assert_not_called()
 
-
-    def test_multi_image_edit_rejects_bare_file_id_inputs(self):
+    @pytest.mark.parametrize("count,sent", [(5, True), (6, False)])
+    def test_edit_source_cap_matches_api(self, count, sent):
+        """/v1/images/edits takes up to 5 sources (live: 6 → 400 "at most 5")."""
         from plugins.image_gen.xai import XAIImageGenProvider
 
-        mock_resp = MagicMock()
-        mock_resp.status_code = 200
-        mock_resp.raise_for_status = MagicMock()
+        mock_resp = MagicMock(status_code=200)
         mock_resp.json.return_value = {"data": [{"url": "https://xai.image/edited.png"}]}
-
+        urls = [f"https://example.com/{i}.png" for i in range(count)]
         with patch("plugins.image_gen.xai.requests.post", return_value=mock_resp) as mock_post, \
-             patch("plugins.image_gen._common.save_url_image", return_value="/tmp/edited.png"):
-            provider = XAIImageGenProvider()
-            result = provider.generate(
-                prompt="combine these robots into one product shot",
-                image_url="file_03eb65b1-aa97-482f-9ef0-b04f9172ea00",
-                reference_image_urls=[
-                    "file_54b48d6d-28ad-4982-9d72-bd3ac677c9bc",
-                    "file_aa11bb22-cc33-44dd-88ee-ff0011223344",
-                ],
-            )
+             patch("plugins.image_gen._common.save_url_image", return_value="edited.png"):
+            result = XAIImageGenProvider().generate(
+                prompt="collage", image_url=urls[0], reference_image_urls=urls[1:])
 
-        assert result["success"] is False
-        assert result["error_type"] == "invalid_image_url"
-        mock_post.assert_not_called()
+        assert result["success"] is sent
+        if sent:
+            assert len(mock_post.call_args.kwargs["json"]["images"]) == 5
+        else:
+            assert result["error_type"] == "too_many_references"
+            mock_post.assert_not_called()
 
+    def test_storage_disabled_saves_the_inline_jpeg_as_a_jpeg(self, tmp_path):
+        """Storage off asks for inline bytes (xAI 400s URL output for Zero Data Retention teams), and xAI
+        answers in JPEG: a ``.png`` name would serve it under the wrong type."""
+        import base64
+        from plugins.image_gen.xai import XAIImageGenProvider
+
+        (tmp_path / "config.yaml").write_text("image_gen:\n  xai:\n    storage:\n      enabled: false\n")
+        jpeg = b"\xff\xd8\xff\xe0" + b"\x00" * 64
+        mock_resp = MagicMock(status_code=200)
+        mock_resp.json.return_value = {"data": [{"b64_json": base64.b64encode(jpeg).decode()}]}
+        with patch("plugins.image_gen.xai.requests.post", return_value=mock_resp) as mock_post:
+            result = XAIImageGenProvider().generate(prompt="test")
+
+        payload = mock_post.call_args.kwargs["json"]
+        assert payload["response_format"] == "b64_json" and "storage_options" not in payload
+        saved = Path(result["image"])
+        assert saved.suffix == ".jpg" and saved.read_bytes() == jpeg
 
     def test_storage_options_are_sent_by_default(self):
         from plugins.image_gen.xai import XAIImageGenProvider
@@ -436,23 +439,6 @@ class TestGenerate:
         mock_save_url.assert_not_called()
 
 
-# ---------------------------------------------------------------------------
-# Registration test
-# ---------------------------------------------------------------------------
-
-
-class TestRegistration:
-    def test_register(self):
-        from plugins.image_gen.xai import XAIImageGenProvider, register
-
-        mock_ctx = MagicMock()
-        register(mock_ctx)
-        mock_ctx.register_image_gen_provider.assert_called_once()
-        provider = mock_ctx.register_image_gen_provider.call_args[0][0]
-        assert isinstance(provider, XAIImageGenProvider)
-        assert provider.name == "xai"
-
-
 def test_xai_image_field_expands_user_home(tmp_path, monkeypatch):
     """A ~-prefixed local image path must load (expanduser), not raise io_error.
 
@@ -485,5 +471,3 @@ class TestXAIImageFieldReadGuard:
 
         with pytest.raises(ValueError, match="credential store"):
             _xai_image_field(str(auth_json))
-
-

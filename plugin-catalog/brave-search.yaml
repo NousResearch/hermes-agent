@@ -12,4 +12,4 @@ capabilities:
   provides_hooks: []
   provides_middleware: []
   requires_env:
-  - name
+  - BRAVE_API_KEY

@@ -40,7 +40,6 @@ import { applyGoalStatusText } from '@/store/goals'
 import { dismissNotification, notify, notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
 import { openPendingMemoryDialog } from '@/store/pending-memory'
 import { setPetScale } from '@/store/pet-gallery'
-import { $petGenInput, openPetGenerate } from '@/store/pet-generate'
 import {
   $activeGatewayProfile,
   captureNewChatSource,
@@ -94,7 +93,13 @@ import { remoteBrowserManageRefusal } from './browser-manage-refusal'
 import { adoptPreparedSubmission, preparedSubmissionKey } from './prepared-submissions'
 import { queueKickoffIfSessionBusy } from './queue-if-busy'
 import { resolveTargetSessionId } from './resolve-target-session'
-import { desktopReadCommandHandlers } from './slash-desktop-commands'
+import {
+  desktopReadCommandHandlers,
+  openPetGenerator,
+  runPetOffCommand,
+  runPetSlugCommand,
+  runPetToggleCommand
+} from './slash-desktop-commands'
 import { createSlashMessage, type SlashAttachmentSync } from './slash-message'
 import { sessionCommandHandlers } from './slash-session-commands'
 import { stopInterruptParams } from './stop-turn'
@@ -214,18 +219,6 @@ const OLDER_BACKEND_ACTIONS: ReadonlySet<string> = new Set(['hatch'])
 
 /** The /slash command dispatcher, extracted from usePromptActions. */
 type CommandDispatch = NonNullable<ReturnType<typeof parseCommandDispatch>>
-
-/** `/pet hatch`: open the pet generator overlay, a typed description seeding its prompt. */
-function openPetGenerator(arg: string): void {
-  const concept = arg.trim()
-
-  // Open first: opening on a clean slate resets the generator, which would wipe a seeded prompt.
-  openPetGenerate()
-
-  if (concept) {
-    $petGenInput.set(concept)
-  }
-}
 
 function dispatchDisplayText(dispatch: CommandDispatch, message: string): string | undefined {
   const projected = 'display' in dispatch ? dispatch.display?.trim() : ''
@@ -1708,13 +1701,19 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         // An older backend's /hatch (a current one retires it before this table): `/pet hatch`.
         hatch: async ({ arg }) => openPetGenerator(arg),
         pet: async ctx => {
-          const [sub = '', rawValue = ''] = ctx.arg.trim().split(/\s+/)
+          const trimmed = ctx.arg.trim()
+          const [sub = '', rawValue = ''] = trimmed.split(/\s+/)
           const lower = sub.toLowerCase()
+          const renderNotice = async (text: string) => {
+            const resolved = await withSlashOutput(ctx)
+
+            resolved?.render(text)
+          }
 
           // `/pet hatch <description>` opens the pet generator overlay (the desktop's multi-step
           // generate→pick→hatch→adopt flow); `/pet hatch a cyber fox` lands on the composer step prefilled.
           if (lower === 'hatch') {
-            return openPetGenerator(ctx.arg.trim().slice(sub.length))
+            return openPetGenerator(trimmed.slice(sub.length))
           }
 
           if (lower === 'list' || lower === 'gallery' || lower === 'browse' || lower === 'all') {
@@ -1729,8 +1728,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             const value = Number(rawValue)
 
             if (!rawValue || Number.isNaN(value)) {
-              const resolved = await withSlashOutput(ctx)
-              resolved?.render('usage: /pet scale <factor>  (e.g. /pet scale 0.5)')
+              await renderNotice('usage: /pet scale <factor>  (e.g. /pet scale 0.5)')
 
               return
             }
@@ -1740,7 +1738,15 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             return
           }
 
-          await runExec(ctx)
+          if (lower === 'off') {
+            return runPetOffCommand(requestGateway, renderNotice)
+          }
+
+          if (!lower || lower === 'toggle') {
+            return runPetToggleCommand(requestGateway, renderNotice)
+          }
+
+          return runPetSlugCommand(requestGateway, sub, renderNotice)
         },
         // /browser connect|disconnect manages the live CDP connection on the
         // gateway host, mirroring the TUI's browser.manage RPC. It mutates

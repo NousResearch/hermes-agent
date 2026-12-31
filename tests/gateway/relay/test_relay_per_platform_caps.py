@@ -274,6 +274,84 @@ async def test_an_unreadable_frame_after_the_handshake_is_dropped_not_fatal(line
     assert t.descriptor_for_platform("discord") == DISCORD
 
 
+class _HangingSocket:
+    """A close() that blocks until the test's timeout cancels it."""
+
+    def __init__(self) -> None:
+        self.close_started = asyncio.Event()
+
+    async def close(self) -> None:
+        self.close_started.set()
+        await asyncio.Event().wait()  # never set: the abort's timeout must end it
+
+
+class _CancellingSocket:
+    """A close() interrupted by task cancellation."""
+
+    async def close(self) -> None:
+        raise asyncio.CancelledError
+
+
+@pytest.mark.asyncio
+async def test_abort_pre_handshake_bounds_a_hung_close(monkeypatch):
+    """Teardown must not stall the re-dial: the close is cut off at the timeout."""
+    import gateway.relay.ws_transport as wst
+
+    monkeypatch.setattr(wst, "_TEARDOWN_AWAIT_TIMEOUT_S", 0.05)
+    t = _make_transport()
+    t._ws = _HangingSocket()
+
+    started = asyncio.get_running_loop().time()
+    with pytest.raises(ConnectionError, match="relay descriptor names no platform"):
+        await t._abort_pre_handshake("relay descriptor names no platform")
+    assert asyncio.get_running_loop().time() - started < 1
+
+
+@pytest.mark.asyncio
+async def test_abort_pre_handshake_propagates_cancellation():
+    """CancelledError is BaseException: a cancelled reader must stay cancelled
+    instead of being converted into a 'connection is broken' signal."""
+    t = _make_transport()
+    t._ws = _CancellingSocket()
+
+    with pytest.raises(asyncio.CancelledError):
+        await t._abort_pre_handshake("relay descriptor names no platform")
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_frame_still_aborts_a_redial():
+    """_handshake_succeeded is sticky across dials; only the reset _descriptor says
+    whether THIS dial has negotiated. A redial's first unreadable frame must abort."""
+    t = _make_transport()
+    t._handshake_succeeded = True  # a previous dial handshook
+    t._descriptor = None  # what _dial_and_start resets on the redial
+    spy = _SpySocket()
+    t._ws = spy
+
+    with pytest.raises(ConnectionError, match="relay frame unreadable before handshake"):
+        await t._handle_frame("not json")
+    assert spy.closed
+
+
+@pytest.mark.asyncio
+async def test_a_nameless_descriptor_after_the_handshake_is_ignored(caplog):
+    """A later malformed descriptor frame is not a revocation: warn and keep the
+    negotiated per-platform surface (never close a serving connection)."""
+    t = _make_transport()
+    t._descriptor_ready = asyncio.get_running_loop().create_future()
+    await t._handle_frame(json.dumps({"type": "descriptor", "descriptor": DISCORD.__dict__}))
+    spy = _SpySocket()
+    t._ws = spy
+
+    await t._handle_frame(json.dumps({"type": "descriptor", "descriptor": None}))
+
+    assert spy.closed is False
+    assert t._descriptor == DISCORD
+    assert t._descriptor_ready.result() == DISCORD
+    assert t.descriptor_for_platform("discord") == DISCORD
+    assert "descriptor names no platform" in caplog.text
+
+
 # ───────────────────── stream consumer integration ─────────────────────
 
 

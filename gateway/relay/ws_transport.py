@@ -1195,7 +1195,12 @@ class WebSocketRelayTransport:
         loop re-dial, and the next named handshake replays the unacked buffer.
         """
         if self._ws is not None:
-            await _await_bounded(self._ws.close())
+            try:
+                await asyncio.wait_for(self._ws.close(), timeout=_TEARDOWN_AWAIT_TIMEOUT_S)
+            except Exception:
+                # A hung or failing close must not delay the re-dial; CancelledError
+                # is not an Exception, so task cancellation still propagates.
+                logger.debug("relay: ws.close() failed during pre-handshake abort", exc_info=True)
         raise ConnectionError(reason)
 
     async def _handle_frame(self, line: str) -> None:
@@ -1203,16 +1208,17 @@ class WebSocketRelayTransport:
             frame = json.loads(line)
         except (ValueError, RecursionError):
             # ValueError covers JSONDecodeError and a 4300+ digit int; RecursionError
-            # a pathologically nested frame. After the handshake this frame is only
-            # dropped; before it the dial must die (see _abort_pre_handshake).
-            if not self._handshake_succeeded:
+            # a pathologically nested frame. Without a descriptor for THIS dial the
+            # remaining frames would be refused and acked away, so the dial must
+            # die; once one negotiated, the frame is only dropped.
+            if self._descriptor is None:
                 await self._abort_pre_handshake("relay frame unreadable before handshake")
             logger.warning("relay: skipping malformed frame")
             return
         # A frame that is not an object, or whose type is not a string, names no
         # handler: dropping it keeps the read loop alive on a malformed peer.
         if not isinstance(frame, dict) or not isinstance(frame.get("type"), str):
-            if not self._handshake_succeeded:
+            if self._descriptor is None:
                 await self._abort_pre_handshake("relay frame unreadable before handshake")
             logger.warning("relay: skipping malformed frame")
             return
@@ -1225,8 +1231,13 @@ class WebSocketRelayTransport:
         descriptor = CapabilityDescriptor.from_json(json.dumps(frame.get("descriptor", {})))
         platform = descriptor.platform
         if not platform:
-            # A descriptor naming no platform registers nothing: see _abort_pre_handshake.
-            await self._abort_pre_handshake("relay descriptor names no platform")
+            if self._descriptor is None:
+                # Nothing negotiated on this dial: see _abort_pre_handshake.
+                await self._abort_pre_handshake("relay descriptor names no platform")
+            # A live connection keeps serving: one malformed descriptor is not a
+            # revocation signal, and the per-platform surface stays as negotiated.
+            logger.warning("relay: descriptor names no platform; ignoring it")
+            return
         newly_ready = self._bot_id_for(platform) is not None and platform not in self._descriptors_by_platform
         # One descriptor per hello'd identity, keyed by platform for per-chat caps.
         self._descriptors_by_platform[platform] = descriptor

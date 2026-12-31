@@ -37,6 +37,7 @@ export const HELD_GROUP_ROOM: DurableGroupChat = {
   externalCursors: { beta: 3 },
   members: [{ name: 'alpha' }, { name: 'beta' }],
   roomId: 'room-held',
+  sharedName: undefined,
   engine: 'desktop',
   image: 'data:image/png;base64,AA',
   rosterOrder: 2,

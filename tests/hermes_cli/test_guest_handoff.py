@@ -189,7 +189,9 @@ def test_corrupt_handoff_preserves_account_save_and_recovers(portal, caplog, cap
     assert path.read_bytes() == broken
     assert "handoff" in caplog.text and "corrupt" in caplog.text
     guest_handoff.note_replacement(previous, account)
-    assert guest_handoff.drain() == [] and not portal.claims
+    failure, = guest_handoff.drain()
+    assert failure["state"] == "failed" and failure["error"] == "corrupt_records"
+    assert not portal.claims
     assert guest_handoff.record_status(anon)["state"] == "failed"
     auth_commands.auth_status_command(SimpleNamespace(provider="nous"))
     out = capsys.readouterr().out
@@ -202,6 +204,27 @@ def test_corrupt_handoff_preserves_account_save_and_recovers(portal, caplog, cap
     assert guest_handoff.drain()[0]["state"] == "claimed"
     guest_handoff.note_replacement(previous, account)
     assert guest_handoff.drain() == [] and len(portal.claims) == 1
+
+
+@pytest.mark.parametrize("login,success", [
+    (_login_nous, "Login successful!"),
+    (_subscription_login, "Nous Portal login successful."),
+    (None, "Saved nous OAuth"),
+])
+def test_login_reports_corrupt_handoff_alongside_success(portal, monkeypatch, capsys, login, success):
+    from hermes_cli import auth, auth_commands, guest_handoff
+
+    _mint_guest()
+    path = guest_handoff._records_path()
+    path.write_bytes(b"{")
+    if login is None:
+        monkeypatch.setattr(auth, "_nous_device_code_login", lambda **_kw: _account())
+        auth_commands._add_nous_oauth_credential(SimpleNamespace(no_browser=True), "nous")
+    else:
+        login(_account(), monkeypatch)
+    out = capsys.readouterr().out
+    assert success in out and "handoff file is corrupt" in out
+    assert not portal.claims and path.read_bytes() == b"{"
 
 
 def test_an_account_replacing_an_account_is_not_a_handoff(portal):

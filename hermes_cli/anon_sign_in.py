@@ -119,8 +119,8 @@ class Waiting(SignInState):
 
 @dataclass(frozen=True)
 class Completed(SignInState):
-    """``handoff`` holds the guest handoff's result lines (what moved, what to reconnect), empty
-    when the sign-in replaced no free tier. ``handoff_status`` is the latest handoff record it ran,
+    """``handoff`` holds the handoff's result lines or a warning if the shared file is corrupt.
+    ``handoff_status`` is the latest result or warning,
     in ``guest_handoff.wire_status`` form, for a surface that renders the result itself."""
 
     email: str = ""

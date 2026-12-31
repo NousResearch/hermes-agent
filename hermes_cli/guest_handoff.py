@@ -47,7 +47,6 @@ _FORCE_REFRESH_SKEW = 10**9
 _CLAIMED, _GONE, _RETRY, _FAIL = "claimed", "gone", "retry", "fail"
 # A plain reason per final code; any other code shows only the generic sentence, never the code.
 _FAILURE_COPY = {
-    "corrupt_records": "The free-tier handoff file is corrupt and has been left unchanged.",
     "client_not_allowed": "This sign-in can't receive them. Sign in again with `hermes auth add nous`.",
     "account_locked": "This Nous account is locked.",
 }
@@ -189,10 +188,12 @@ def _due(record: dict[str, Any], now: float) -> bool:
 
 
 def drain() -> list[dict[str, Any]]:
-    """One attempt for each of this profile's due records; returns their public views. Call it only
+    """Return public views of due attempts or a failure view for an unreadable store. Call it only
     outside the auth-store locks: it sends a request."""
     home, now = _home_key(), _now()
-    records = _records() or {}
+    records = _records()
+    if records is None:
+        return [public_view({"state": FAILED, "error": "corrupt_records"})]
     due = [key for key, record in records.items() if home in record.get("profiles", ()) and _due(record, now)]
     return [view for key in due if (view := _run_one(_records_path(), key)) is not None]
 
@@ -414,6 +415,9 @@ def result_lines(status: dict[str, Any]) -> list[str]:
     if state in _ACTIVE:
         return ["Moving your free-tier apps to this account; Hermes keeps trying in the background."]
     if state == FAILED:
+        if status.get("error") == "corrupt_records":
+            return ["Free-tier apps could not be moved because the shared handoff file is corrupt. "
+                    "The file was left unchanged."]
         reason = _FAILURE_COPY.get(str(status.get("error") or ""))
         return ["Your free-tier apps could not be moved." + (f" {reason}" if reason else "")]
     if state == GONE:

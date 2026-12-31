@@ -131,6 +131,23 @@ def _args():
 
 
 class TestUpgrade:
+    @pytest.mark.parametrize("surface", ["terminal", "chat"])
+    def test_sign_in_reports_corrupt_handoff(self, portal, capsys, surface):
+        from hermes_cli import guest_handoff
+
+        anon_auth.ensure_portal_identity(explicit=True)
+        path = guest_handoff._records_path()
+        path.write_bytes(b"{")
+        if surface == "terminal":
+            assert anon_auth.upgrade_guest(_args()) == 0
+            out = capsys.readouterr().out
+        else:
+            completed = list(anon_auth.run_sign_in())[-1]
+            assert completed.kind == "completed"
+            out = completed.copy
+        assert f"Signed in as {EMAIL}." in out and "handoff file is corrupt" in out
+        assert not portal.claims and path.read_bytes() == b"{"
+
     def test_the_plain_device_login_runs_then_one_claim_moves_the_apps(self, portal):
         guest = anon_auth.ensure_portal_identity(explicit=True)
         assert anon_auth.upgrade_guest(_args()) == 0

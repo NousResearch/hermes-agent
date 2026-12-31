@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { DropdownMenu, DropdownMenuContent } from '@/components/ui/dropdown-menu'
+import { getComposerReasoningEffort, setComposerReasoningEffort } from '@/store/composer-reasoning-effort'
 import { composerSpeed } from '@/store/composer-speed'
 import { $customModels } from '@/store/custom-models'
 import { $modelPresets } from '@/store/model-presets'
@@ -368,6 +369,7 @@ describe('ModelMenuPanel search', () => {
 
     const high = await screen.findByRole('menuitemradio', { name: 'High' })
     const presets = $modelPresets.get()
+    const previousPick = getComposerReasoningEffort()
     requestGateway.mockResolvedValueOnce({ ok: true })
 
     try {
@@ -382,6 +384,7 @@ describe('ModelMenuPanel search', () => {
       expect(high.getAttribute('aria-checked')).toBe('true')
       expect(onSelectModel).not.toHaveBeenCalled()
     } finally {
+      setComposerReasoningEffort(previousPick)
       $modelPresets.set(presets)
       $currentReasoningEffort.set('')
       setCurrentModelSource('')

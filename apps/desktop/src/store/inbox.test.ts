@@ -534,6 +534,25 @@ describe('inbox store', () => {
     expect(notify).toHaveBeenCalledTimes(1)
   })
 
+  it('publishes nothing for an unchanged answer, and keeps the other rows when one changes', async () => {
+    serveList([item('a'), item('b')])
+    await refreshInbox()
+    const [a, b] = $inboxItems.get()
+    const published = vi.fn()
+    const stop = $inboxItems.listen(published)
+
+    serveList([item('a'), item('b')])
+    await refreshInbox()
+    expect(published).not.toHaveBeenCalled()
+
+    serveList([item('a'), item('b', { unread: false })])
+    await refreshInbox()
+    stop()
+    expect(published).toHaveBeenCalledTimes(1)
+    expect($inboxItems.get()[0]).toBe(a)
+    expect($inboxItems.get()[1]).toEqual({ ...b, unread: false })
+  })
+
   it('rolls an optimistic read back when inbox.read fails, and keeps it through a stale page', async () => {
     serveList([item('a'), item('b')])
     await refreshInbox()

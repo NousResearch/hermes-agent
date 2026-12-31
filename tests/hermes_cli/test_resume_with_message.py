@@ -32,6 +32,7 @@ def _launch(argv):
     (["-r", SID, "what", "changed?"], (SID, "what changed?")),
     (["-c", *TITLE, "add", "tests"], (" ".join(TITLE), "add tests")),
     (["-r", "latest", "go", "on"], ("latest", "go on")),
+    (["-r", "@claude", "update", "the", "tests"], ("@claude", "update the tests")),
     # Command names are ordinary words in a message, with and without ``chat``.
     (["chat", "-r", SID, "update", "the", "tests"], (SID, "update the tests")),
     (["-r", SID, "update", "the", "tests"], (SID, "update the tests")),
@@ -50,3 +51,14 @@ def test_words_after_a_session_are_the_first_message(sessions, argv, expected):
 ])
 def test_a_session_name_is_not_mistaken_for_a_message(sessions, argv, expected):
     assert _launch(argv) == expected
+
+
+def test_startup_does_not_read_a_message_as_a_command():
+    """The gateway's startup watchdog hard-exits after 300s, so a chat must never arm it."""
+    from hermes_cli._parser import command_argv
+    from hermes_cli.main import _argv_is_gateway_run
+    message = ["-r", SID, "gateway", "run", "fails"]
+    assert command_argv(message) == [] and not _argv_is_gateway_run(message)
+    assert not _argv_is_gateway_run(["chat", *message])
+    launch = ["-p", "work", "gateway", "run"]
+    assert command_argv(launch) == ["gateway", "run"] and _argv_is_gateway_run(launch)

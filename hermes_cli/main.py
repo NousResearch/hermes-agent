@@ -62,7 +62,9 @@ _startup_fast.normalize_hermes_home_env()
 # too — a pre-loop wedge is just as dead without a supervisor; GatewayRunner
 # disarms once the event loop is live.
 def _argv_is_gateway_run(argv: list) -> bool:
-    return any(a == "gateway" and b == "run" for a, b in itertools.pairwise(argv))
+    # Words after a resumed session are its message (``-r <id> gateway run fails``), not a gateway launch.
+    head = itertools.takewhile(lambda a: a not in ("-r", "--resume", "-c", "--continue"), argv)
+    return any(a == "gateway" and b == "run" for a, b in itertools.pairwise(head))
 
 
 if _argv_is_gateway_run(sys.argv[1:]):

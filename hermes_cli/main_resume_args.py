@@ -25,7 +25,7 @@ def coalesce_session_name_args(argv: list) -> list:
         "desktop", "gui", "claw", "plugins", "security", "acp", "webhook", "peer",
         "memory", "dump", "debug", "backup", "import", "completion", "logs", "usage",
     }
-    session_flags = {"-c", "--continue", "-r", "--resume"}
+    from hermes_cli._parser import SESSION_FLAGS as session_flags
     if session_flags.intersection(argv):  # the active memory provider registers ``hermes <name>``
         from plugins.memory import active_memory_provider_commands
         subcommands |= active_memory_provider_commands()
@@ -60,15 +60,16 @@ def coalesce_session_name_args(argv: list) -> list:
 
 
 def split_session_words(words, *, latest: bool) -> Optional[tuple[str, str]]:
-    """``(target, message)`` at the longest leading run of *words* that names a session (*latest*: or is the
-    ``latest`` keyword); the message is empty when all of them do. None when no run does."""
+    """``(target, message)`` at the longest leading run of *words* that names a session (*latest*: or is a
+    ``--resume`` keyword); the message is empty when all of them do. None when no run does."""
     from hermes_cli.main import _session_db, session_id_in
     if not words:
         return None
     with _session_db() as db:
         for end in range(len(words), 0, -1):
             target = " ".join(words[:end])
-            if (latest and target.lower() == "latest") or session_id_in(db.persistence, target):
+            if (latest and target.lower() in ("latest", "@claude", "@codex")) or (
+                    db is not None and session_id_in(db.persistence, target)):
                 return target, " ".join(words[end:])
     return None
 

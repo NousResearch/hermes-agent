@@ -24,6 +24,8 @@ SPELLINGS = {
     "plain": "{t}", "coloured": "\x1b[31m{t}\x1b[0m", "split": "{a}\x1b[0m\x1b[1m{b}",
     "charset": "{a}\x1b(B\x1b[m{b}", "csi-8bit": "{a}\x9b0m{b}", "osc-8bit": "{a}\x9d0;title\x9c{b}",
     "dcs": "{a}\x1bP1$r0m\x1b\\{b}", "dcs-8bit": "{a}\x901$r0m\x9c{b}",
+    "double-esc": "{a}\x1b\x1b[31m{b}", "osc-in-dcs": "{a}\x1bPfoo\x1b]bar\x1b\\{b}",
+    "csi-in-osc": "{a}\x1b]0;foo\x1b[31mbar\x1b\\{b}",
 }
 
 pytestmark = pytest.mark.platforms("linux", "macos")  # the stand-in CLI is a shebang script
@@ -99,6 +101,24 @@ def test_op_errors_drop_an_unterminated_title_sequence_inside_a_token(monkeypatc
     _, warnings = op.fetch_onepassword_secrets(references={"FOO_KEY": "op://v/i/f"}, binary=binary, use_cache=False)
     for shown in (warnings[0], op_cli._probe_whoami(binary, "").detail):
         assert OP_TOKEN[:9] in shown and OP_TOKEN[9:] not in shown
+
+
+# A lone sequence start, or the tail of a character encoded twice (a closing quote, a sharp s).
+@pytest.mark.parametrize("stray", ["\x9d\n", "\x1b]\n", "\x90\n", "\x1bP\n", "\u00e2\x80\x9d\n", "\u00e2\x80\x9d ", "\u00c3\x9f "])
+def test_a_stray_control_keeps_the_cause_after_it(monkeypatch, tmp_path, stray):
+    monkeypatch.setenv("BWS_ACCESS_TOKEN", BWS_TOKEN)
+    monkeypatch.setenv("OP_SERVICE_ACCOUNT_TOKEN", OP_TOKEN)
+    after = stray + "[401 Unauthorized] invalid_client\x1b\\"  # a later terminator must not claim the cause
+    bws = _cli(tmp_path, "bws", ["BWS_ACCESS_TOKEN"], "plain", before="Error:\n   0: bad body ", after=after)
+    monkeypatch.setattr(bw, "find_bws", lambda **_: bws)
+    result = bw.BitwardenSource().fetch({"enabled": True, "project_id": PROJECT}, tmp_path)
+    assert result.error_kind is ErrorKind.AUTH_FAILED
+    console = Console(width=300, record=True)
+    assert bw_cli._list_projects(bws, BWS_TOKEN, console) is None
+    binary = _cli(tmp_path, "op", ["OP_SERVICE_ACCOUNT_TOKEN"], "plain", after=after)
+    _, warnings = op.fetch_onepassword_secrets(references={"FOO_KEY": "op://v/i/f"}, binary=binary, use_cache=False)
+    for shown in (result.error, console.export_text(), warnings[0], op_cli._probe_whoami(binary, "").detail):
+        assert "***" in shown and "[401 Unauthorized]" in shown
 
 
 def test_only_credentials_are_masked():

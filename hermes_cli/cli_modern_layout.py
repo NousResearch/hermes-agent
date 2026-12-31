@@ -424,26 +424,34 @@ def _fit(cli, frags: list, width: int) -> list:
     return [(rule_style(), cli._trim_status_bar_text(plain, width))]
 
 
+def _activity_running(cli) -> bool:
+    return getattr(cli, "_agent_running", False) or getattr(cli, "_command_running", False)
+
+
 def top_rule_fragments(cli) -> list:
-    """``── ⠹ Running tests · 14s ─────────── calc helpers ─``: live status left, session title right."""
-    width = max(10, cli._get_tui_terminal_width())
+    """Live status and session title on the divider or on a separate row above it."""
+    separate = getattr(cli, "_cli_separate_status", False)
+    prefix, fill, gap, suffix = ("", " ", "", "") if separate else ("── ", "─", " ", " ─")
+    width = cli._get_tui_terminal_width()
+    width = max(1, width - 1) if separate else max(10, width)
     rule, accent = rule_style(), f"fg:{_skin_hex('ui_accent', '#FFBF00')} bold"
-    busy = getattr(cli, "_agent_running", False) or getattr(cli, "_command_running", False)
     left: list = []
-    if busy:
+    if _activity_running(cli):
         frame = _SPIN[int(time.monotonic() * 10) % len(_SPIN)]
-        left = [(rule, "── "), (accent, frame + " "), ("", activity_text(cli))]
+        left = [(rule, prefix), (accent, frame + " "), ("", activity_text(cli))]
         # Classic's spinner suffix: turn time and the streamed-token count (``↓ 547 tok``).
         for extra in (_turn_elapsed(cli), cli._spinner_token_flow()):
             if extra:
                 left.append(("class:status-bar-dim bg:default", f" · {extra}"))
         left.append((rule, " "))
     title = cli._get_status_bar_session_title()
-    right = [(rule, " "), (f"fg:{_skin_hex('ui_label', '#DAA520')}", title), (rule, " ─")] if title else []
+    if separate and title and not left:
+        title = cli._trim_status_bar_text(title, width)
+    right = [(rule, gap), (f"fg:{_skin_hex('ui_label', '#DAA520')}", title), (rule, suffix)] if title else []
     used = sum(cli._status_bar_display_width(text) for _, text in left + right)
-    if used >= width:
+    if used >= width and (left or not separate):
         right, used = [], sum(cli._status_bar_display_width(text) for _, text in left)
-    return _fit(cli, left + [(rule, "─" * max(0, width - used))] + right, width)
+    return _fit(cli, left + [(rule, fill * max(0, width - used))] + right, width)
 
 
 def hint_pairs(cli) -> list[tuple[str, str]]:
@@ -522,12 +530,24 @@ def _status_line_fragments(cli) -> list:
 
 
 def modern_input_rules(cli, kb):
-    """The composer's rules for this layout (the top one carries live status), plus Tab-to-queue."""
+    """The composer's rules, live activity row, and Tab-to-queue binding."""
     from prompt_toolkit.filters import Condition
     from prompt_toolkit.layout import FormattedTextControl, Window
 
+    from hermes_cli.cli_footer_split import FooterSplit
+
+    separate = getattr(cli, "_cli_separate_status", False)
+
+    def activity_height() -> int:
+        if not separate or _activity_running(cli) or cli._get_status_bar_session_title():
+            return cli._tui_input_rule_height("top")
+        return 0
+
     top = Window(FormattedTextControl(lambda: _render_safely(top_rule_fragments, cli)),
-                 height=lambda: cli._tui_input_rule_height("top"), wrap_lines=False)
+                 height=activity_height, wrap_lines=False)
+    if separate:
+        divider = Window(char="─", height=lambda: cli._tui_input_rule_height("top"), style=rule_style)
+        top = FooterSplit([top, divider])
     bottom = Window(char="─", height=lambda: cli._tui_input_rule_height("bottom"), style=rule_style)
 
     def _can_queue() -> bool:

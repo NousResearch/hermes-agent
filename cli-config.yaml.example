@@ -2052,6 +2052,8 @@ display:
   #   false: Full ASCII banner with tool/skill summary (default)
   compact: false
 
+  cli_separate_status: false  # Modern CLI: move live status above a solid composer divider.
+
   # Tool progress display level (CLI, gateway, and the TUI/Desktop tool feed)
   #   off:     Silent — no tool activity shown, just the final response
   #   new:     Show a tool indicator only when the tool changes (skip repeats)

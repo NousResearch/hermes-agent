@@ -32,14 +32,17 @@ def list_task_history_page(
         raise ValueError("before_id must be a positive integer")
     if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 1):
         raise ValueError("limit must be a positive integer")
-    where = "task_id = ?" + (" AND id < ?" if before_id is not None else "")
-    params: list[Any] = [task_id] + ([before_id] if before_id is not None else [])
-    count = int(conn.execute(f"SELECT COUNT(*) FROM {table} WHERE {where}", params).fetchone()[0])
-    query = f"SELECT * FROM {table} WHERE {where} ORDER BY id DESC"
+    where = "task_id = :task_id" + (" AND id < :before_id" if before_id is not None else "")
+    # Keep the count and the page in one SQLite snapshot. The uncorrelated
+    # count can use the index without loading every comment body or run payload.
+    query = (
+        f"SELECT *, (SELECT COUNT(*) FROM {table} WHERE {where}) AS page_total "
+        f"FROM {table} WHERE {where} ORDER BY id DESC"
+    )
     if limit is not None:
-        query += " LIMIT ?"
-        params.append(limit)
-    rows = conn.execute(query, params).fetchall()
+        query += " LIMIT :limit"
+    rows = conn.execute(query, {"task_id": task_id, "before_id": before_id, "limit": limit}).fetchall()
+    count = rows[0]["page_total"] if rows else 0
     items = [factory(row) for row in reversed(rows)]
     return items, {
         "returned": len(items), "total": count,

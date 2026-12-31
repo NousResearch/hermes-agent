@@ -14,12 +14,20 @@ def _with_steer(result, steer):
 
 
 def test_plain_card_turn_delivers_the_handed_back_steer(tmp_path, monkeypatch):
-    path, context, frame = _claimed_frame(tmp_path, monkeypatch)
+    import json
+    from tools.calls import handle_function_call
+
+    path, context, frame = _claimed_frame(tmp_path, monkeypatch, max_iterations=3)
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(path))
+    shown = json.loads(handle_function_call("kanban_show", {"task_id": context["task_id"]}))
     agent = _Agent([_with_steer(DONE, "/help"), dict(DONE, final_response="steered")])
 
     result = session_kanban.run_worker_turns(agent, frame, [])
 
     assert [call[0] for call in agent.calls][1:] == ["/help"]
+    # The same claim spans two turns, each with its own iteration budget.
+    assert shown["execution_budget"]["max_iterations_per_turn"] == 3
+    assert "max_api_calls_per_run" not in shown["execution_budget"]
     assert agent.calls[1][1] == DONE["messages"]  # continues the same conversation
     assert result["final_response"] == "steered" and "pending_steer" not in result
     assert agent.authors[1] is None  # the person's turn, not the dispatcher's

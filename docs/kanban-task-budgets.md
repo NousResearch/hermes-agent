@@ -17,12 +17,14 @@ During a run, `kanban_show` uses the snapshot for `execution_budget`
 and shows the next claim’s setting in `task.max_iterations`.
 
 The dispatcher checks the card's retry limit when it records a failure.
-A limit of one blocks on the first counted failure.
+Changing or clearing this limit applies immediately, including to the
+active run. A limit of one blocks on the first counted failure.
 
-In goal mode each goal turn has its own iteration budget. With a task cap,
-`kanban_show` reports `max_api_calls_per_run` as the cap multiplied by the
-effective goal turn limit. This counts native loop iterations. Provider
-retries, goal judgments and wrap-up calls can add requests.
+`kanban_show` reports `max_iterations_per_turn` and `goal_turns` separately.
+Each goal turn, recovery turn and follow-up turn started by `/steer` gets a
+fresh iteration budget. These settings cannot bound API calls across the
+whole run. Provider retries, goal judgments and wrap-up calls can also add
+requests.
 
 `kanban_show` returns the full task body and recent comments, runs and
 events. For older records pass the corresponding `next_before_id` as

@@ -1,12 +1,17 @@
 """Retry decisions and evidence across consecutive Kanban claims."""
 
 import json
+import os
+import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
 from hermes_cli import kanban, kanban_db as kb, kanban_db_connect as kbc
 from hermes_cli import kanban_db_dispatch as dispatch
+from hermes_cli import kanban_db_workspace as workspace
+from hermes_cli.profiles import create_profile
 
 
 @pytest.fixture
@@ -54,3 +59,67 @@ def test_infrastructure_failure_preserves_the_retry_and_iteration_limits(board):
     assert second.current_run_id != first.current_run_id
     assert second.consecutive_failures == 0
     assert kb.get_run(board, second.current_run_id).max_iterations == 4
+
+
+@pytest.mark.parametrize("failure_stage", ["workspace", "spawn"])
+def test_delayed_dispatch_failure_keeps_replacement_claim(board, monkeypatch, failure_stage):
+    create_profile("worker", no_alias=True, no_skills=True, seed_model=False)
+    tid = kb.create_task(board, title="replaceable", assignee="worker", max_retries=1)
+    claims = []
+
+    def fail_after_replacement(task, *args, **kwargs):
+        with kbc.connect_closing() as operator:
+            assert kb.reclaim_task(operator, task.id)
+            replacement = kb.claim_task(operator, task.id)
+        claims.append((task, replacement))
+        raise OSError("delayed failure")
+
+    if failure_stage == "workspace":
+        monkeypatch.setattr(workspace, "resolve_workspace", fail_after_replacement)
+        result = dispatch.dispatch_once(board)
+    else:
+        result = dispatch.dispatch_once(board, spawn_fn=fail_after_replacement)
+
+    [(original, replacement)] = claims
+    assert replacement.current_run_id != original.current_run_id
+    task = kb.get_task(board, tid)
+    assert (task.status, task.current_run_id) == ("running", replacement.current_run_id)
+    assert task.claim_lock == replacement.claim_lock
+    assert task.consecutive_failures == 0
+    assert task.last_failure_error is None
+    assert kb.get_run(board, original.current_run_id).outcome == "reclaimed"
+    assert kb.get_run(board, replacement.current_run_id).ended_at is None
+    assert result.auto_blocked == []
+
+
+def test_timeout_blocks_before_a_competing_claim_can_open(board, monkeypatch):
+    tid = kb.create_task(board, title="time limit", max_runtime_seconds=1, max_retries=1)
+    original = kb.claim_task(board, tid)
+    run_id = original.current_run_id
+    dispatch._set_worker_pid(board, tid, os.getpid())
+    with kb.write_txn(board):
+        board.execute("UPDATE task_runs SET started_at = ? WHERE id = ?", (int(time.time()) - 30, run_id))
+    monkeypatch.setattr(kb, "_pid_alive", lambda pid: False)
+
+    real_write_txn = kb.write_txn
+    competing_claims = []
+
+    @contextmanager
+    def claim_after_reclaim_commit(conn, **kwargs):
+        with real_write_txn(conn, **kwargs):
+            yield conn
+        if conn is board and not conn.in_transaction and not competing_claims:
+            if kb.get_run(conn, run_id).outcome == "timed_out":
+                with kbc.connect_closing() as contender:
+                    competing_claims.append(kb.claim_task(contender, tid))
+
+    monkeypatch.setattr(kb, "write_txn", claim_after_reclaim_commit)
+    assert dispatch.enforce_max_runtime(board, signal_fn=lambda *_: None) == [tid]
+
+    assert competing_claims == [None]
+    task = kb.get_task(board, tid)
+    assert (task.status, task.current_run_id, task.consecutive_failures) == ("blocked", None, 1)
+    assert [(run.id, run.outcome) for run in kb.list_runs(board, tid)] == [(run_id, "timed_out")]
+    assert [event.kind for event in kb.list_events(board, tid) if event.kind in {"timed_out", "gave_up"}] == [
+        "timed_out", "gave_up",
+    ]

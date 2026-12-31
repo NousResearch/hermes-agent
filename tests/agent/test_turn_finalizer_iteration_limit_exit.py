@@ -170,6 +170,7 @@ def test_pending_response_does_not_mask_later_terminal_exit(
 def test_pending_response_records_kanban_timeout(monkeypatch):
     monkeypatch.setattr("hermes_cli.plugins.invoke_hook", lambda *_a, **_kw: [])
     monkeypatch.setenv("HERMES_KANBAN_TASK", "task-123")
+    monkeypatch.setenv("HERMES_KANBAN_RUN_ID", "17")
     record = MagicMock(name="record_task_failure")
     conn = SimpleNamespace(close=lambda: None)
     monkeypatch.setattr("hermes_cli.kanban_db_connect.connect", lambda: conn)
@@ -189,15 +190,15 @@ def test_pending_response_records_kanban_timeout(monkeypatch):
         "task-123",
         error=ANY,
         outcome="timed_out",
-        expected_run_id=None,
+        expected_run_id=17,
         release_claim=True,
         end_run=True,
         event_payload_extra={"budget_used": 60, "budget_max": 60},
     )
 
 
-@pytest.mark.parametrize("review_claimed", [False, True])
-def test_last_iteration_handoff_survives_worker_finalization(tmp_path, monkeypatch, review_claimed):
+@pytest.mark.parametrize(("review_claimed", "has_run_id"), [(False, True), (True, True), (True, False)])
+def test_last_iteration_handoff_survives_worker_finalization(tmp_path, monkeypatch, review_claimed, has_run_id):
     from hermes_cli import kanban_db as kb
     from hermes_cli import kanban_db_connect as kbc
 
@@ -211,12 +212,41 @@ def test_last_iteration_handoff_survives_worker_finalization(tmp_path, monkeypat
             assert kb.claim_review_task(conn, task_id)
         handoff = kb.get_task(conn, task_id)
         monkeypatch.setenv("HERMES_KANBAN_TASK", task_id)
-        monkeypatch.setenv("HERMES_KANBAN_RUN_ID", str(run_id))
+        if has_run_id:
+            monkeypatch.setenv("HERMES_KANBAN_RUN_ID", str(run_id))
+        else:
+            monkeypatch.delenv("HERMES_KANBAN_RUN_ID", raising=False)
         _finalize(_LimitAgent(max_iterations=1), final_response="submitted", exit_reason="unknown", api_call_count=1)
         task = kb.get_task(conn, task_id)
         assert task.status == handoff.status
         assert task.current_run_id == handoff.current_run_id
         assert task.consecutive_failures == 0
+
+
+@pytest.mark.parametrize(("override", "status"), [(None, "blocked"), (2, "ready")])
+def test_iteration_timeout_uses_config_unless_task_overrides_it(tmp_path, monkeypatch, override, status):
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "board.db"))
+    (tmp_path / "config.yaml").write_text("kanban:\n  failure_limit: 1\n", encoding="utf-8")
+    with kbc.connect_closing() as conn:
+        task_id = kb.create_task(conn, title="bounded", assignee="worker", max_retries=override)
+        run_id = kb.claim_task(conn, task_id).current_run_id
+        monkeypatch.setenv("HERMES_KANBAN_TASK", task_id)
+        monkeypatch.setenv("HERMES_KANBAN_RUN_ID", str(run_id))
+
+        _finalize(_LimitAgent(max_iterations=1), final_response="incomplete", exit_reason="unknown", api_call_count=1)
+
+        task = kb.get_task(conn, task_id)
+        assert task.consecutive_failures == 1
+        assert task.status == status
+        assert task.current_run_id is None
+        assert kb.get_run(conn, run_id).outcome == ("gave_up" if status == "blocked" else "timed_out")
+        # An unrelated board edit can recompute readiness before the next tick.
+        assert kb.recompute_ready(conn) == 0
+        assert kb.get_task(conn, task_id).status == status
 
 
 def test_published_pending_candidate_is_not_duplicated_by_finalizer(monkeypatch):
@@ -265,6 +295,7 @@ def test_bounded_fallback_records_kanban_failure_when_interrupted(monkeypatch):
     """
     monkeypatch.setattr("hermes_cli.plugins.invoke_hook", lambda *_a, **_kw: [])
     monkeypatch.setenv("HERMES_KANBAN_TASK", "task-456")
+    monkeypatch.setenv("HERMES_KANBAN_RUN_ID", "17")
     record = MagicMock(name="record_task_failure")
     conn = SimpleNamespace(close=lambda: None)
     monkeypatch.setattr("hermes_cli.kanban_db_connect.connect", lambda: conn)
@@ -306,6 +337,7 @@ def test_bounded_fallback_records_kanban_failure_when_failed(monkeypatch):
     """
     monkeypatch.setattr("hermes_cli.plugins.invoke_hook", lambda *_a, **_kw: [])
     monkeypatch.setenv("HERMES_KANBAN_TASK", "task-789")
+    monkeypatch.setenv("HERMES_KANBAN_RUN_ID", "17")
     record = MagicMock(name="record_task_failure")
     conn = SimpleNamespace(close=lambda: None)
     monkeypatch.setattr("hermes_cli.kanban_db_connect.connect", lambda: conn)
@@ -370,6 +402,7 @@ def test_bounded_fallback_does_not_fire_when_budget_not_exhausted(monkeypatch):
     """
     monkeypatch.setattr("hermes_cli.plugins.invoke_hook", lambda *_a, **_kw: [])
     monkeypatch.setenv("HERMES_KANBAN_TASK", "task-999")
+    monkeypatch.setenv("HERMES_KANBAN_RUN_ID", "17")
     record = MagicMock(name="record_task_failure")
     conn = SimpleNamespace(close=lambda: None)
     monkeypatch.setattr("hermes_cli.kanban_db_connect.connect", lambda: conn)
@@ -405,6 +438,7 @@ def test_budget_exhausted_child_does_not_record_parent_kanban_timeout(monkeypatc
 
     monkeypatch.setattr("hermes_cli.plugins.invoke_hook", lambda *_a, **_kw: [])
     monkeypatch.setenv("HERMES_KANBAN_TASK", "t_parent")
+    monkeypatch.setenv("HERMES_KANBAN_RUN_ID", "17")
     record = MagicMock(name="record_task_failure")
     conn = SimpleNamespace(close=lambda: None)
     monkeypatch.setattr("hermes_cli.kanban_db_connect.connect", lambda: conn)

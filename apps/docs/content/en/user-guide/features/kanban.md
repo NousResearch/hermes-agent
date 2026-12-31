@@ -1058,9 +1058,9 @@ All commands are also available as a slash command in the interactive CLI and in
 
 `--max-retries` is a per-task circuit-breaker override for the dispatcher. `--max-retries 1` blocks the task on the first non-successful attempt, while `--max-retries 3` allows two retries and blocks on the third failure. Omit it to use `kanban.failure_limit` from `config.yaml`, then the built-in default.
 
-`--max-iterations` sets the worker’s iteration cap for each turn, including each turn of a goal loop. The dispatcher records this cap when it claims the card. Omit it to use the worker profile’s limit.
+`--max-iterations` sets the worker’s iteration cap for each turn, including each goal turn, recovery turn and follow-up turn started by `/steer`. Each turn gets a fresh budget, so `kanban_show` reports the per-turn cap and goal turn limit separately. The dispatcher records this cap when it claims the card. Omit it to use the worker profile’s limit.
 
-For example, `hermes kanban set-limits t_abcd --max-iterations 5 --max-retries none` sets the next run’s iteration cap to five and restores the dispatcher’s retry threshold. Omit either option to leave it unchanged. The `kanban_create` and `kanban_set_limits` tools take positive integers for `max_iterations` and `max_retries`. Pass `null` to `kanban_set_limits` to clear an override.
+For example, `hermes kanban set-limits t_abcd --max-iterations 5 --max-retries none` sets the next run’s iteration cap to five and restores the dispatcher’s retry threshold immediately, including for failures of the active run. Omit either option to leave it unchanged. The `kanban_create` and `kanban_set_limits` tools take positive integers for `max_iterations` and `max_retries`. Pass `null` to `kanban_set_limits` to clear an override.
 
 ### Concurrency, scheduling, and child promotion config
 

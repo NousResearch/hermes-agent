@@ -56,8 +56,11 @@ def _record_kanban_budget_exhausted(
     The final tool call may already have handed the card to a reviewer. Pin
     the timeout to the worker's run before counting it against the retry limit.
     """
+    run_id = os.environ.get("HERMES_KANBAN_RUN_ID")
+    if not run_id:
+        logger.warning("Ignoring Kanban timeout for task %s without a worker run ID", kanban_task)
+        return
     try:
-        run_id = os.environ.get("HERMES_KANBAN_RUN_ID")
         from hermes_cli import kanban_db_connect as _kbc
         from hermes_cli import kanban_db_dispatch as _kbd
         _conn = _kbc.connect()
@@ -70,7 +73,7 @@ def _record_kanban_budget_exhausted(
                     "task could not complete within the allowed iterations"
                 ),
                 outcome="timed_out",
-                expected_run_id=int(run_id) if run_id else None,
+                expected_run_id=int(run_id),
                 release_claim=True,
                 end_run=True,
                 event_payload_extra={"budget_used": api_call_count, "budget_max": max_iterations},

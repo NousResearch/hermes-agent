@@ -51,6 +51,7 @@ KANBAN_SHOW_SCHEMA = _schema(
     "kanban_show",
     (
         "Read a task's complete body, current state, and recent comments, runs, and events. "
+        "The iteration cap applies per turn. A /steer follow-up starts a fresh turn. "
         "For older records, pass the history section's next_before_id as the matching "
         "before_*_id. Use detail='full' for the complete audit history and worker_context. "
         "Outside a dispatcher-spawned worker there is no default task: a bare call returns a pointer to "
@@ -76,7 +77,8 @@ KANBAN_SHOW_SCHEMA = _schema(
 KANBAN_SET_LIMITS_SCHEMA = _schema(
     "kanban_set_limits",
     (
-        "Edit a task's retry or iteration limit for future dispatches. Orchestrator-only. "
+        "Edit task limits (orchestrator only). The retry limit applies to failures of the active run. "
+        "The per-turn iteration cap takes effect on the next claim. "
         "Supply at least one limit and pass null to clear that override."
     ),
     {

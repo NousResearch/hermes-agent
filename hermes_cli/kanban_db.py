@@ -2033,13 +2033,12 @@ def recompute_ready(conn: sqlite3.Connection, failure_limit: int | None = None) 
     ``blocked`` is skipped when sticky (explicit ``kanban_block``) or when
     ``consecutive_failures`` reached the limit (else the breaker could never
     trip). Limit order matches ``_record_task_failure``: ``max_retries`` >
-    ``failure_limit`` > ``DEFAULT_FAILURE_LIMIT``.
+    explicit ``failure_limit`` > ``kanban.failure_limit`` > ``DEFAULT_FAILURE_LIMIT``.
 
     1. The most recent block event was a worker-initiated ``kanban_block`` — those stay blocked until an
     explicit ``kanban_unblock`` (#28712).
     """
-    if failure_limit is None:
-        failure_limit = DEFAULT_FAILURE_LIMIT
+    failure_limit = resolve_failure_limit(failure_limit)
     promoted = 0
     with write_txn(conn):
         # Before the todo scan so a wake landing in ``todo`` is promoted this call.
@@ -4021,6 +4020,7 @@ from hermes_cli.kanban_db_dispatch import (
     _worker_alive,
     _worker_survived_termination,
     _worker_terminal_timeout_env,
+    resolve_failure_limit,
 )
 from hermes_cli.kanban_db_history import (
     current_run_started_ats,

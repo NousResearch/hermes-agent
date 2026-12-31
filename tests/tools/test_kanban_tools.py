@@ -850,7 +850,6 @@ def test_only_orchestrator_can_edit_and_clear_task_budgets(monkeypatch, worker_e
     assert shown["task"]["max_iterations"] == 6
     assert shown["runs"][-1]["max_iterations"] is None
     assert shown["execution_budget"]["max_iterations_per_turn"] is None
-    assert shown["execution_budget"]["max_api_calls_per_run"] is None
     first_run_id = shown["runs"][-1]["id"]
 
     with kbc.connect_closing() as conn:
@@ -871,7 +870,7 @@ def test_only_orchestrator_can_edit_and_clear_task_budgets(monkeypatch, worker_e
     assert older["task"]["max_iterations"] is None
     assert [run["id"] for run in older["runs"]] == [first_run_id]
     assert older["execution_budget"]["max_iterations_per_turn"] == 6
-    assert older["execution_budget"]["max_api_calls_per_run"] == 6
+    assert "max_api_calls_per_run" not in older["execution_budget"]
 
 
 @pytest.mark.parametrize("explicit", [{"workspace_kind": "scratch"}, {"project": ""}])

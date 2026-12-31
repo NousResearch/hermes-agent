@@ -777,11 +777,6 @@ def _execution_budget(kb, conn, task) -> dict[str, Optional[int]]:
     return {
         "max_iterations_per_turn": max_iterations,
         "goal_turns": goal_turns,
-        "max_api_calls_per_run": (
-            max_iterations * goal_turns
-            if max_iterations is not None and goal_turns is not None
-            else max_iterations
-        ),
     }
 
 

@@ -35,6 +35,47 @@ def test_relative_symlinks_resolve_from_their_own_directory(tmp_path):
     assert link.resolve() == (dest / "python/share/terminfo/a/adm1178").resolve()
 
 
+# python-build-standalone's Linux terminfo names one entry twice, in two cases (#179521).
+_SELF_LINK = ("python/share/terminfo/N/NCR260VT300WPP", "../n/ncr260vt300wpp")
+_SELF_TARGET = ("python/share/terminfo/n/ncr260vt300wpp", None)
+
+
+@pytest.mark.parametrize("members", [[_SELF_LINK, _SELF_TARGET], [_SELF_TARGET, _SELF_LINK]], ids=["link-first", "file-first"])
+def test_a_link_to_its_own_name_in_another_case_is_skipped_where_case_folds(tmp_path, monkeypatch, members):
+    from pm import store
+
+    # Linux CI disks keep case apart: there the folding disk is simulated.
+    monkeypatch.setattr(store, "_folds_case", lambda _directory: True, raising=False)
+    dest = tmp_path / "out"
+    extract(_tar(tmp_path, members), dest)
+    target = dest / _SELF_TARGET[0]
+    assert not target.is_symlink() and target.read_bytes() == b"x"
+    assert not any(path.is_symlink() for path in dest.rglob("*"))
+
+
+def test_the_case_probe_reads_the_disk_and_leaves_nothing_behind(tmp_path):
+    from pm import store
+
+    disk = tmp_path / "disk"
+    disk.mkdir()
+    (disk / "probe").touch()
+    folds = (disk / "PROBE").exists()
+    (disk / "probe").unlink()
+    assert store._folds_case(str(disk)) is folds
+    assert not list(disk.iterdir())
+
+
+def test_a_case_sensitive_disk_keeps_that_link(tmp_path):
+    from pm import store
+
+    if store._folds_case(str(tmp_path)):
+        pytest.skip("this disk folds case")
+    dest = tmp_path / "out"
+    extract(_tar(tmp_path, [_SELF_TARGET, _SELF_LINK]), dest)
+    assert os.readlink(dest / _SELF_LINK[0]) == _SELF_LINK[1]
+    assert (dest / _SELF_TARGET[0]).read_bytes() == b"x"
+
+
 @pytest.mark.parametrize("linkname", ["../../../etc/passwd", "/etc/passwd"])
 def test_symlinks_escaping_the_destination_are_rejected(tmp_path, linkname):
     archive = _tar(tmp_path, [("python/bin/evil", linkname)])

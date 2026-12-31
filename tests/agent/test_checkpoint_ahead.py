@@ -209,6 +209,89 @@ def test_overflow_recovery_drops_the_ready_checkpoint_for_a_summary(tmp_path, mo
     assert len(compacted) < len(rows) and not _checkpoints(compacted) and len(server.asked) == 1
 
 
+@pytest.mark.parametrize("path, window", [("prepared", 90), ("inline", 90), ("prepared", None), ("prepared", "bad")])
+def test_checkpoint_uses_the_chat_progress_window(tmp_path, monkeypatch, path, window):
+    from agent import auxiliary_client as aux
+    from agent.compaction.modes.native import checkpoint_ahead, try_native_manual_compaction
+    from agent.runtime_scope import bind_profile_scope
+
+    server = _Server()
+    agent, rows = _agent(tmp_path, monkeypatch, server), _rows()
+    monkeypatch.setattr(agent, "_resolved_api_call_timeout", lambda: 300.0)
+    owner = tmp_path / "owner"
+    owner.mkdir()
+    if window is not None:
+        (owner / "config.yaml").write_text(
+            f"auxiliary:\n  compression:\n    no_progress_timeout: {window}\n", encoding="utf-8")
+    now = 0.0
+    events = _Stream.__iter__
+
+    def slow_stream(stream):
+        nonlocal now
+        # Neither gap is 60s, but lifecycle frames must not re-arm the window.
+        for gap in (30, 31):
+            now += gap
+            yield SimpleNamespace(type="response.in_progress")
+        yield from events(stream)
+
+    monkeypatch.setattr(aux, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(_Stream, "__iter__", slow_stream)
+    with bind_profile_scope(owner, hydrate_secrets=False):
+        if path == "inline":
+            result = try_native_manual_compaction(agent, rows, system_message="Sys", force=True, focus_topic=None)
+            assert result is not None and _checkpoints(result) == {len(rows) - 1: "sealed-1"}
+            return
+        request = checkpoint_ahead(agent, rows, ({"model": agent.model, "input": rows[:-1]}, len(rows) - 1))
+    # The sender need not have the chat's profile bound.
+    assert request is not None
+    if window == 90:
+        items = request.send()
+        assert items and items[0]["encrypted_content"] == "sealed-1"
+    else:
+        with pytest.raises(TimeoutError, match=r"produced no output within 60\.0s"):
+            request.send()
+
+
+@pytest.mark.parametrize("outcome", ["timeout", "eof", "cancel", "read_error"])
+def test_checkpoint_stream_close_reason(tmp_path, monkeypatch, outcome):
+    import httpx
+
+    from agent import auxiliary_client as aux
+    from agent.compaction.modes.native import checkpoint_ahead
+
+    server = _Server()
+    agent, rows = _agent(tmp_path, monkeypatch, server), _rows()
+    request = checkpoint_ahead(agent, rows, ({"model": agent.model, "input": rows[:-1]}, len(rows) - 1))
+    assert request is not None
+    cancel = threading.Event()
+    error = httpx.ReadError("Broken pipe")
+
+    def stalled(stream):
+        yield SimpleNamespace(type="response.in_progress")
+        if outcome != "read_error":
+            assert stream.stop.wait(5), "watchdog did not close the stalled stream"
+            if outcome == "cancel":
+                cancel.set()  # Both signals are present when the read unwinds.
+            if outcome == "eof":
+                return
+        raise error
+
+    monkeypatch.setattr(_Stream, "__iter__", stalled)
+    monkeypatch.setattr(aux, "_AUX_STREAM_NO_PROGRESS_TIMEOUT_SECONDS", 0.5)
+    with aux.aux_interrupt_protection(cancel_event=cancel):
+        if outcome == "read_error":
+            with pytest.raises(httpx.ReadError) as caught:
+                request.send()
+            assert caught.value is error
+        elif outcome == "cancel":
+            with pytest.raises(aux.AuxiliaryExplicitCancellation):
+                request.send()
+        else:
+            with pytest.raises(TimeoutError, match=r"produced no output within 0\.5s \(no-progress timeout"):
+                request.send()
+    assert server.closed == 1
+
+
 def test_one_request_per_approach_to_the_trigger(tmp_path, monkeypatch):
     server = _Server(fail=True)
     agent, rows = _agent(tmp_path, monkeypatch, server), _rows()

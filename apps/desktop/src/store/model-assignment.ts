@@ -1,6 +1,8 @@
-import { setModelAssignment } from '@/hermes'
+import { resolveOwnerNow } from '@/api/client'
+import { type ProfileScope, setModelAssignment } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { dismissNotification, notify } from '@/store/notifications'
+import { composerScopeForOwner, saveComposerSelection } from '@/store/session'
 import type { ModelAssignmentRequest, ModelAssignmentResponse } from '@/types/hermes'
 
 /**
@@ -39,9 +41,21 @@ function confirmModelWarning(message: string): Promise<boolean> {
   })
 }
 
+/** A main model was applied for an agent this window is not on: its new chats follow it, so the pick saved for
+ *  that agent goes. The window's own agent takes the same step through `applySavedMainModel`. */
+export function followNewMainModel(scope: ProfileScope, provider: string, model: string): void {
+  const named = typeof scope === 'string' ? { profile: scope } : (scope ?? {})
+  const owner = resolveOwnerNow({ connectionId: named.connectionId ?? undefined, profile: named.profile ?? undefined })
+
+  saveComposerSelection(
+    { model, provider, source: 'default' },
+    composerScopeForOwner(owner.connectionId || 'local', owner.profile || 'default')
+  )
+}
+
 export async function setMainModelAssignment(
   request: Omit<ModelAssignmentRequest, 'scope'>,
-  scopeProfile?: null | string,
+  scopeProfile?: ProfileScope,
   options?: { skipConfirmPrompt?: boolean }
 ): Promise<ModelAssignmentResponse> {
   // Only pass the extra arg when a scope override exists, so unscoped callers

@@ -10,6 +10,8 @@
 import { atom } from '@hermes/plugin-sdk'
 
 import { $groupChats, groupSpeakerLabel } from './group-chat'
+import { groupReasonText } from './group-reason-text'
+import { botsText, type BotsText } from './i18n'
 import type { GroupActivityEvent, GroupActivityKind } from './types'
 
 // ── group activity feed ─────────────────────────────────────────────────────
@@ -76,9 +78,9 @@ export function currentGroupActivity(group: string) {
  *  must keep classifying it as transient (never a roster badge). */
 export const GROUP_SLOT_WAIT_REASON = 'slot_wait_timeout'
 
-/** Stable coordinator phrase (`pool-spawn-coordinator.ts`), the
- *  cross-process discriminator — same shape as `isLocalBackendSlotWaitTimeout`
- *  in `store/pool-limits.ts`, kept local because the plugin fence cannot
+/** Stable phrase older Desktop hosts' local backend pool raised on a slot-wait
+ *  timeout (a renderer can still be served by one across an upgrade); same
+ *  shape as the store's classifier, kept local because the plugin fence cannot
  *  import the store. Match narrowly so other backend failures keep their path. */
 export function isGroupSlotWaitTimeoutText(text: unknown): boolean {
   return typeof text === 'string' && text.includes('timed out while waiting for a free slot')
@@ -92,9 +94,10 @@ export function isGroupSlotWaitTimeoutText(text: unknown): boolean {
  *  nothing to act on (a stopped backend, a dead IPC bridge and a provider
  *  refusal all read the same), so an unclassified failure keeps its message. */
 export function groupFailureReason(error: unknown): string {
-  const typed = typeof (error as { data?: { reason?: unknown } })?.data?.reason === 'string'
-    ? String((error as { data: { reason: string } }).data.reason).trim()
-    : ''
+  const typed =
+    typeof (error as { data?: { reason?: unknown } })?.data?.reason === 'string'
+      ? String((error as { data: { reason: string } }).data.reason).trim()
+      : ''
 
   if (typed) {
     return typed
@@ -113,21 +116,24 @@ const GROUP_FAILURE_DETAIL_LIMIT = 200
 const GROUP_FAILURE_REDACTIONS: Array<[RegExp, string]> = [
   [/(authorization["']?\s*[:=]\s*["']?bearer\s+)(\S+)/gi, '$1<redacted>'],
   [/([?&](?:token|ticket|api_?key|key|access_token|secret)=)([^\s&"']+)/gi, '$1<redacted>'],
-  [/\b(sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,}|xox[abprs]-[A-Za-z0-9-]{8,})\b/g, '<redacted>'],
+  [/\b(sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,}|xoxd-[A-Za-z0-9%+/=-]{8,}|xox[a-eprs]-[A-Za-z0-9-]{8,})\b/g, '<redacted>'],
   [/(\S+@[^\s:/]+):(?!\d+\b)[^\s:/]+/g, '$1:<redacted>']
 ]
 
 /** The first non-empty line of a raw error message, trimmed, secret spans
  *  redacted, capped — the room row is a summary, the log keeps the rest. */
 export function groupFailureDetail(message: unknown): string {
-  const line = String(message || '')
-    .split(/\r?\n/)
-    .map(part => part.trim())
-    .find(Boolean) || ''
+  const line =
+    String(message || '')
+      .split(/\r?\n/)
+      .map(part => part.trim())
+      .find(Boolean) || ''
 
   const redacted = GROUP_FAILURE_REDACTIONS.reduce((text, [re, repl]) => text.replace(re, repl), line)
 
-  return redacted.length > GROUP_FAILURE_DETAIL_LIMIT ? `${redacted.slice(0, GROUP_FAILURE_DETAIL_LIMIT - 1)}…` : redacted
+  return redacted.length > GROUP_FAILURE_DETAIL_LIMIT
+    ? `${redacted.slice(0, GROUP_FAILURE_DETAIL_LIMIT - 1)}…`
+    : redacted
 }
 
 /** Human label for one activity event, used by the collapsed summary and
@@ -136,36 +142,44 @@ export function groupFailureDetail(message: unknown): string {
  *  pool saturation is not misread as a broken bot. */
 export function groupActivityLabel(event: GroupActivityEntry, group?: null | string) {
   const kind = event?.kind
-  const base = GROUP_ACTIVITY_LABELS[kind] || kind || 'did something'
+  const labels = botsText().group
+
+  if (event?.member === 'You' && (kind === 'queued' || kind === 'stopped')) {
+    return kind === 'queued' ? labels.activityUserQueued : labels.activityUserStopped
+  }
+
+  const base = labels[GROUP_ACTIVITY_LABELS[kind]] || kind || labels.activityUnknown
 
   if (kind === 'cancelled' || kind === 'settled' || kind === 'capped') {
     return base
   }
 
-  const who = event?.member === 'You' ? 'You' : groupSpeakerLabel(event?.member || 'A bot', group)
+  const who = event?.member === 'You' ? labels.you : groupSpeakerLabel(event?.member || labels.activityBot, group)
   const reason = kind === 'failed' ? String(event?.reason || '').trim() : ''
 
   if (kind === 'failed' && reason === GROUP_SLOT_WAIT_REASON) {
-    return `${who} couldn't start — too many bots running`
+    return `${who} ${labels.activitySlotWait}`
   }
 
-  return `${who} ${base}${reason ? ` — ${reason}` : ''}`
+  const detail = groupReasonText(reason, botsText().canonical)
+
+  return `${who} ${base}${detail ? ` — ${detail}` : ''}`
 }
 
-const GROUP_ACTIVITY_LABELS: Record<GroupActivityKind, string> = {
-  queued: 'sent a message',
-  working: 'is working…',
-  replied: 'replied',
-  passed: 'passed',
-  'timed-out': 'took too long',
-  failed: 'hit an error',
-  cancelled: 'turn interrupted by a newer message',
-  settled: 'turn settled',
-  capped: 'turn stopped at the round/message cap',
-  delivered: 'delivered a late reply',
-  held: 'is held (stopped by you) — @mention it or say resume to release',
-  stopped: 'stopped the room — remaining turns are held until resumed'
-}
+const GROUP_ACTIVITY_LABELS = {
+  'queued': 'activityQueued',
+  'working': 'activityWorking',
+  'replied': 'activityReplied',
+  'passed': 'activityPassed',
+  'timed-out': 'activityTimedOut',
+  'failed': 'activityFailed',
+  'cancelled': 'activityCancelled',
+  'settled': 'activitySettled',
+  'capped': 'activityCapped',
+  'delivered': 'activityDelivered',
+  'held': 'activityHeld',
+  'stopped': 'activityStopped'
+} satisfies Record<GroupActivityKind, keyof BotsText['group']>
 
 export const GROUP_ACTIVITY_GLYPHS: Record<GroupActivityKind, string> = {
   queued: 'comment',

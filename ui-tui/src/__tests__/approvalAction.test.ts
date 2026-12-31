@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { approvalAction, approvalOptions } from '../components/prompts.js'
+import { APPROVAL_KEY_GRACE_MS, approvalAction, approvalOptions, batchApprovalAction } from '../components/prompts.js'
 
 describe('approvalAction — pure key dispatch for ApprovalPrompt', () => {
   it('maps Esc to deny — parity with global Ctrl+C cancellation', () => {
@@ -49,8 +49,7 @@ describe('approvalAction — pure key dispatch for ApprovalPrompt', () => {
   })
 
   it('respects a reduced option set when permanent allow is disabled', () => {
-    // tirith content-security warning present → no "always"; the 3-item set is
-    // once/session/deny, so 3 maps to deny and 4 is out of range.
+    // No "always": the 3-item set is once/session/deny, so 3 maps to deny and 4 is out of range.
     const opts = ['once', 'session', 'deny'] as const
 
     expect(approvalAction('3', {}, 0, opts)).toEqual({ kind: 'choose', choice: 'deny' })
@@ -64,6 +63,7 @@ describe('approvalAction — pure key dispatch for ApprovalPrompt', () => {
       allowPermanent: true,
       command: 'rm -rf /',
       description: 'blocked',
+      requestId: 'req-1',
       smartDenied: true
     })
 
@@ -78,8 +78,42 @@ describe('approvalAction — pure key dispatch for ApprovalPrompt', () => {
         allowPermanent: true,
         choices: ['once', 'deny'],
         command: 'rm -rf /',
-        description: 'blocked'
+        description: 'blocked',
+        requestId: 'req-2'
       })
     ).toEqual(['once', 'deny'])
+    // Canonical owners send ['once', 'deny', 'session', 'always']: allowed set, not numbering.
+    expect(
+      approvalOptions({
+        choices: ['once', 'deny', 'session', 'always'],
+        command: 'rm -rf /',
+        description: 'blocked',
+        requestId: 'req-3'
+      })
+    ).toEqual(['once', 'session', 'always', 'deny'])
+  })
+
+  it('drops approving keys that land the instant the prompt appears, never deny', () => {
+    const opts = ['once', 'session', 'always', 'deny'] as const
+    const early = APPROVAL_KEY_GRACE_MS - 1
+
+    // A composer Enter or digit arriving with the paint must not approve (or move the highlight).
+    expect(approvalAction('', { return: true }, 0, opts, early)).toEqual({ kind: 'noop' })
+    expect(approvalAction('1', {}, 0, opts, early)).toEqual({ kind: 'noop' })
+    expect(approvalAction('3', {}, 0, opts, early)).toEqual({ kind: 'noop' })
+    // Deny is always live; once the prompt has been seen, the same keys act.
+    expect(approvalAction('4', {}, 0, opts, early)).toEqual({ kind: 'choose', choice: 'deny' })
+    expect(approvalAction('', { escape: true }, 0, opts, 0)).toEqual({ kind: 'choose', choice: 'deny' })
+    expect(approvalAction('', { return: true }, 0, opts, APPROVAL_KEY_GRACE_MS)).toEqual({
+      kind: 'choose',
+      choice: 'once'
+    })
+    // A batched card opens on its first choice too, so its Enter waits as well; toggling a job approves nothing.
+    expect(batchApprovalAction('', { return: true }, 2, 2, opts, early)).toEqual({ kind: 'noop' })
+    expect(batchApprovalAction('1', {}, 2, 2, opts, early)).toEqual({ kind: 'toggle', job: 0 })
+    expect(batchApprovalAction('', { return: true }, 2, 2, opts, APPROVAL_KEY_GRACE_MS)).toEqual({
+      kind: 'choose',
+      choice: 'once'
+    })
   })
 })

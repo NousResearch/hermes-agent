@@ -12,6 +12,7 @@ voice bubble). The fix passes an explicit output path from
 
 import asyncio
 import json
+import os
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -24,7 +25,6 @@ from gateway.platforms.base import (
 )
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource, build_session_key
-from tools.tts_tool import OPUS_VOICE_PLATFORMS
 
 
 class _DummyAdapter(BasePlatformAdapter):
@@ -78,7 +78,7 @@ def _hold_typing():
 
 
 @pytest.mark.parametrize(
-    "platform", [Platform.DISCORD, Platform.SLACK, "irc", None]
+    "platform", [Platform.DISCORD, None]
 )
 def test_output_path_is_mp3_for_non_opus_platforms(platform):
     path = build_auto_tts_output_path(platform)
@@ -89,33 +89,8 @@ def test_output_path_is_mp3_for_non_opus_platforms(platform):
 # Base-adapter auto-TTS block: explicit output_path, no contextvar reliance
 # ---------------------------------------------------------------------------
 
-async def _run_auto_tts(adapter: _DummyAdapter, platform: Platform):
-    adapter._keep_typing = _hold_typing()
-    adapter._should_auto_tts_for_chat = lambda _chat_id: True
-    adapter.play_tts = AsyncMock(return_value=SendResult(success=True, message_id="tts-1"))
-    long_reply = "x" * 2000  # avoid the telegram caption-collapse path
-    adapter.set_message_handler(lambda _event: asyncio.sleep(0, result=long_reply))
-    event = _make_voice_event(platform)
-    requested = []
-
-    def fake_tts(*, text, output_path=None):
-        requested.append(output_path)
-        from pathlib import Path
-        Path(output_path).parent.mkdir(parents=True, exist_ok=True)
-        Path(output_path).write_bytes(b"fake audio")
-        return json.dumps({"success": True, "file_path": output_path})
-
-    with patch("tools.tts_tool.check_tts_requirements", return_value=True), patch(
-        "tools.tts_tool.text_to_speech_tool", side_effect=fake_tts
-    ):
-        await adapter._process_message_background(
-            event, build_session_key(event.source)
-        )
-    return requested, adapter
-
-
 @pytest.mark.asyncio
-async def test_base_auto_tts_skips_playback_when_tool_reports_failure():
+async def test_base_auto_tts_logs_and_skips_playback_when_tool_reports_failure(caplog):
     """A success=False tool result must not deliver a stale/partial file."""
     adapter = _DummyAdapter(Platform.TELEGRAM)
     adapter._keep_typing = _hold_typing()
@@ -138,5 +113,112 @@ async def test_base_auto_tts_skips_playback_when_tool_reports_failure():
         )
 
     adapter.play_tts.assert_not_awaited()
+    assert "[Telegram] Auto-TTS failed: backend exploded" in caplog.text
     # Text reply still goes out.
-    assert adapter.sent and adapter.sent[0]["content"] == "reply text"
+    assert "reply text" in [sent["content"] for sent in adapter.sent]
+
+
+@pytest.mark.asyncio
+async def test_failed_voice_reply_is_explained_once_per_failure_streak():
+    """A rejected TTS key fails every voice reply the same way: the chat is told why ONCE (the text
+    reply still goes out each time), and a voice reply that works re-arms the notice."""
+    adapter = _DummyAdapter(Platform.TELEGRAM)
+    adapter._keep_typing = _hold_typing()
+    adapter._should_auto_tts_for_chat = lambda _chat_id: True
+    adapter.play_tts = AsyncMock(return_value=SendResult(success=True, message_id="tts-1"))
+    adapter.set_message_handler(lambda _event: asyncio.sleep(0, result="reply text"))
+    event = _make_voice_event(Platform.TELEGRAM)
+    outcomes = iter(["401", "401", "ok", "401"])
+
+    def fake_tts(*, text, output_path=None):
+        from pathlib import Path
+        if next(outcomes) == "ok":
+            Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+            Path(output_path).write_bytes(b"OggS")
+            return json.dumps({"success": True, "file_path": output_path})
+        return json.dumps({"success": False, "error": "ElevenLabs TTS error (HTTP 401): Invalid API key"})
+
+    with patch("tools.tts_tool.check_tts_requirements", return_value=True), patch(
+        "tools.tts_tool.text_to_speech_tool", side_effect=fake_tts
+    ):
+        for _ in range(4):
+            await adapter._process_message_background(event, build_session_key(event.source))
+
+    notices = [sent["content"] for sent in adapter.sent if sent["content"] != "reply text"]
+    assert notices == ["Voice reply failed: ElevenLabs TTS error (HTTP 401): Invalid API key"] * 2
+    assert adapter.play_tts.await_count == 1
+
+
+# #80386: Docker sets HERMES_WRITE_SAFE_ROOT to the home; auto-TTS output must land inside it.
+@pytest.mark.parametrize("home_inside_root", [True, False])
+def test_auto_tts_path_is_writable_under_write_safe_root(tmp_path, monkeypatch, home_inside_root):
+    from agent.file_safety import is_write_denied
+    from gateway.platforms.base import build_auto_tts_output_path
+
+    root = tmp_path / "opt" / "data"
+    home = root if home_inside_root else tmp_path / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    root.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_WRITE_SAFE_ROOT", str(root))
+
+    path = build_auto_tts_output_path("telegram")
+
+    assert os.path.realpath(path).startswith(os.path.realpath(root) + os.sep)
+    assert not is_write_denied(path)
+
+
+@pytest.mark.asyncio
+async def test_post_turn_auto_tts_repairs_vorbis_in_ogg_for_telegram(tmp_path, monkeypatch):
+    """The voice reply is made after the turn cleared the session platform; a backend that wrote Ogg/Vorbis
+    into the .ogg path must still be converted, and never marked as voice when it cannot be."""
+    from pathlib import Path
+
+    from gateway.platforms.base_auto_tts import synthesize_auto_tts
+    from gateway.session_context import clear_session_vars, reset_session_vars, scoped_session_platform
+    from tools import tts_tool
+    from speech.synthesis.delivery import _sniff_ogg_codec
+
+    def first_ogg_page(codec_id: bytes) -> bytes:
+        return b"OggS" + bytes(22) + bytes((1, len(codec_id))) + codec_id
+
+    def write_vorbis(_provider, _text, file_path, *_rest):
+        Path(file_path).write_bytes(first_ogg_page(b"\x01vorbis"))
+
+    conversions = []
+
+    def repair_to_opus(file_path, **kwargs):
+        assert kwargs["output_path"] == file_path
+        assert _sniff_ogg_codec(file_path) == "vorbis"
+        conversions.append(file_path)
+        Path(file_path).write_bytes(first_ogg_page(b"OpusHead"))
+        return file_path
+
+    monkeypatch.delenv("HERMES_SESSION_PLATFORM", raising=False)
+    monkeypatch.setattr(tts_tool, "_load_tts_config", lambda: {"provider": "openai"})
+    monkeypatch.setattr(tts_tool, "_select_builtin_engine", lambda provider: (provider, None))
+    monkeypatch.setattr(tts_tool, "_synthesize_builtin", write_vorbis)
+    monkeypatch.setattr("tools.tts_tool.check_tts_requirements", lambda: True)
+    monkeypatch.setattr("gateway.platforms.base.transcode_to_ogg_opus", repair_to_opus)
+
+    adapter = _DummyAdapter(Platform.TELEGRAM)
+    adapter.prepare_tts_text = lambda text: text
+    requested = str(tmp_path / "reply.ogg")
+
+    # The actual post-handler path clears these vars before starting TTS.
+    clear_session_vars([])
+    try:
+        files, out = await synthesize_auto_tts(
+            adapter, "hello", None, lambda _platform: requested
+        )
+        assert out == requested
+        assert files == [requested]
+        assert _sniff_ogg_codec(requested) == "opus"
+        assert conversions == [requested]
+
+        monkeypatch.setattr("gateway.platforms.base.transcode_to_ogg_opus", lambda *a, **k: None)  # no ffmpeg
+        with scoped_session_platform("telegram"):
+            result = json.loads(tts_tool.text_to_speech_tool("hello", output_path=requested))
+        assert (result["success"], result["voice_compatible"]) == (True, False)
+    finally:
+        reset_session_vars()

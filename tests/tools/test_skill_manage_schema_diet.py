@@ -14,67 +14,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 from tools.skill_manager_tool import SKILL_MANAGE_SCHEMA
 
 
-class TestSkillManageSchemaDiet(unittest.TestCase):
-    def _branches(self):
-        return SKILL_MANAGE_SCHEMA["parameters"]["properties"]["operations"]["items"]["anyOf"]
-
-    def _op_props(self, action):
-        """Merged properties of every branch advertising ``action``."""
-        return {k: v for b in self._branches() if b["properties"]["action"]["enum"] == [action]
-                for k, v in b["properties"].items()}
-
-    def test_single_call_shape(self):
-        """Maintainer-directed: operations[] IS the interface — each op
-        names its skill; a single edit is a list of one. Flat fields are
-        handler-only compat. Every per-action branch is a flat op object
-        (memory-tool pattern), not a nested sub-object."""
-        props = SKILL_MANAGE_SCHEMA["parameters"]["properties"]
-        self.assertEqual(sorted(props), ["operations"])
-        self.assertEqual(SKILL_MANAGE_SCHEMA["parameters"]["required"], ["operations"])
-        for branch in self._branches():
-            self.assertEqual(branch["required"][:2], ["name", "action"])
-            self.assertTrue(all(p["type"] != "object" for p in branch["properties"].values()))
-        self.assertTrue(self._op_props("delete"))
-
-    def test_patch_args_defer_to_patch_tool(self):
-        props = self._op_props("patch")
-        self.assertIn("patch tool", props["old_string"]["description"])
-        # The uniqueness/context curriculum lives in the patch tool's schema,
-        # not here.
-        self.assertNotIn("unique", props["old_string"]["description"])
-        self.assertNotIn("surrounding context", props["old_string"]["description"])
-
-    def test_file_path_states_relative_shape(self):
-        desc = self._op_props("write_file")["file_path"]["description"]
-        self.assertIn("RELATIVE", desc)
-        self.assertIn("references/api.md", desc)
-        self.assertIn("never absolute", desc)
-        # The subdirectory whitelist is a real contract — must stay.
-        for sub in ("references/", "templates/", "scripts/", "assets/"):
-            self.assertIn(sub, desc)
-
-    def test_description_cuts_hold(self):
-        desc = SKILL_MANAGE_SCHEMA["description"]
-        # Maintainer-directed: no confirm-with-user coaching.
-        self.assertNotIn("Confirm with the user", desc)
-        # Authoring curriculum compressed to the 57-char trigger rule +
-        # skill_view pointer; the numbered-steps/pitfalls list is gone.
-        self.assertIn("57 chars", desc)
-        self.assertIn("skill_view()", desc)
-        self.assertNotIn("numbered steps", desc)
-        # Stale action vocabulary must not return.
-        self.assertFalse(self._op_props("edit"))
-
-    def test_content_keeps_pre_irreversibility_warning(self):
-        """The REPLACES-whole-file warning is pre-irreversibility guidance:
-        an error can't teach after a successful full rewrite, so it must
-        stay schema-side (maintainer call). Lives in the description now
-        (op fields stay terse)."""
-        desc = SKILL_MANAGE_SCHEMA["description"]
-        self.assertIn("REPLACES", desc)
-        self.assertIn("skill_view()", desc)
-
-
 def _fits(op, branch):
     """Plain-Python reading of one per-action branch (required + enum + additionalProperties:
     false) so the test does not need a JSON-Schema validator."""

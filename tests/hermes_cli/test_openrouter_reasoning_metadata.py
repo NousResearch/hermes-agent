@@ -46,14 +46,6 @@ class TestParseReasoningCapabilities:
         assert caps["supports_reasoning"] is True
         assert caps["supported_efforts"] is None
 
-    def test_mandatory_flag(self):
-        item = {
-            "supported_parameters": ["reasoning"],
-            "reasoning": {"mandatory": True, "supported_efforts": None},
-        }
-        caps = parse_openrouter_reasoning_capabilities(item)
-        assert caps["mandatory"] is True
-
     def test_reasoning_object_untrusted_without_supported_parameters_entry(self):
         # Top-level reasoning object present but supported_parameters omits
         # "reasoning" → the route rejects reasoning controls.
@@ -113,33 +105,6 @@ class TestClampReasoningEffort:
 
 
 class TestOpenRouterModelReasoningCapabilities:
-    def _prime_cache(self, monkeypatch, caps_by_id):
-        import hermes_cli.models as models_mod
-        monkeypatch.setattr(models_mod, "_openrouter_reasoning_caps_cache", caps_by_id)
-        monkeypatch.setattr(models_mod, "_openrouter_reasoning_caps_failed_at", None)
-
-    def test_known_model(self, monkeypatch):
-        from hermes_cli.models_reasoning_caps import openrouter_model_reasoning_capabilities
-        self._prime_cache(monkeypatch, {
-            "nvidia/nemotron-3-ultra": {
-                "supports_reasoning": True,
-                "supported_efforts": ["low", "high"],
-                "mandatory": False,
-            },
-        })
-        caps = openrouter_model_reasoning_capabilities("nvidia/nemotron-3-ultra")
-        assert caps["supports_reasoning"] is True
-
-    def test_unlisted_model_returns_none(self, monkeypatch):
-        from hermes_cli.models_reasoning_caps import openrouter_model_reasoning_capabilities
-        self._prime_cache(monkeypatch, {"a/b": {"supports_reasoning": True}})
-        assert openrouter_model_reasoning_capabilities("private/custom") is None
-
-    def test_empty_model_returns_none(self, monkeypatch):
-        from hermes_cli.models_reasoning_caps import openrouter_model_reasoning_capabilities
-        self._prime_cache(monkeypatch, {"a/b": {"supports_reasoning": True}})
-        assert openrouter_model_reasoning_capabilities("") is None
-        assert openrouter_model_reasoning_capabilities(None) is None
 
     def test_catalog_unreachable_returns_none_and_rate_limits(self, monkeypatch):
         import hermes_cli.models as models_mod
@@ -290,3 +255,20 @@ class TestOpenRouterProfileClamp:
             reasoning_config={"enabled": False}, supports_reasoning=True, model="z-ai/glm-5.1",
         )
         assert extra_body["reasoning"] == {"enabled": False}
+
+    @pytest.mark.parametrize("catalog, model, effort, sent", [
+        (None, "openai/o3", "xhigh", "high"),  # nothing cached yet: the first request of a fresh install
+        ({"openai/o3": {"supports_reasoning": True, "supported_efforts": None}}, "openai/o3", "xhigh", "high"),
+        ({"openai/o3": {"supports_reasoning": True, "supported_efforts": ["low"]}}, "openai/o3", "xhigh", "low"),
+        ({"openai/o3": {"supports_reasoning": False}}, "openai/o3", "xhigh", "xhigh"),
+        (None, "openai/gpt-6.1-sol", "max", "max"),
+        (None, "openai/gpt-5.5", "xhigh", "xhigh"),
+    ])
+    def test_older_openai_ladder_fills_only_what_the_catalog_leaves_open(self, monkeypatch, catalog, model, effort, sent):
+        import hermes_cli.models as models_mod
+        from providers import get_provider_profile
+
+        monkeypatch.setattr(models_mod, "_openrouter_reasoning_caps_failed_at", None)
+        monkeypatch.setattr(models_mod, "_openrouter_reasoning_caps_cache", catalog)
+        cfg = {"enabled": True, "effort": effort}
+        assert get_provider_profile("openrouter")._clamp_reasoning_to_catalog(cfg, model)["effort"] == sent

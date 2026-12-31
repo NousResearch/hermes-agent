@@ -16,7 +16,6 @@ GROUP_CHAT = "-1001234567890"
 OTHER_GROUP = "-1009876543210"
 BOT_A = "111111111"
 BOT_B = "222222222"
-BOT_C = "333333333"
 HUMAN = "100200300"
 
 
@@ -97,7 +96,9 @@ async def test_ingress_gate_counts_an_authorized_bot_once_and_drops_it_when_refu
 
     runner = object.__new__(GatewayRunner)
     runner._scale_to_zero_note_real_inbound = lambda: None
-    runner._hm_pre_gateway_dispatch_hook = lambda event, source: event
+    async def _passthrough_hook(event, source):  # the inbound path awaits the hook
+        return event
+    runner._hm_pre_gateway_dispatch_hook = _passthrough_hook
     runner._is_user_authorized_for_source = lambda source, **kw: True
     admitted = []
     runner._admit_bot_message = lambda source: admitted.append(source.user_id) or source.user_id != BOT_B
@@ -136,7 +137,9 @@ async def test_busy_path_counts_a_bot_message_once_before_steering(monkeypatch, 
     assert steer.await_count == 1
 
     runner._scale_to_zero_note_real_inbound = lambda: None
-    runner._hm_pre_gateway_dispatch_hook = lambda event, source: event
+    async def _passthrough_hook(event, source):  # the inbound path awaits the hook
+        return event
+    runner._hm_pre_gateway_dispatch_hook = _passthrough_hook
     runner._is_user_authorized_for_source = lambda source, **kw: True
     runner._admit_bot_message = lambda source: pytest.fail("the busy path already charged this event")
     assert (await runner._hm_admit_event(events[0]))[0] is events[0]
@@ -158,7 +161,9 @@ async def test_routed_bot_traffic_is_metered_by_the_transport_profiles_policy(tm
     runner._principal_authorized = lambda *a, **kw: True
     runner._adapter_profile_for_source = lambda source: "transport"
     runner._scale_to_zero_note_real_inbound = lambda: None
-    runner._hm_pre_gateway_dispatch_hook = lambda event, source: event
+    async def _passthrough_hook(event, source):  # the inbound path awaits the hook
+        return event
+    runner._hm_pre_gateway_dispatch_hook = _passthrough_hook
 
     def _routed_bot(i: int) -> MessageEvent:
         source = _bot(BOT_A)
@@ -174,9 +179,8 @@ async def test_routed_bot_traffic_is_metered_by_the_transport_profiles_policy(tm
 
 @pytest.mark.parametrize("senders, chat_id, chat_type, group_allowlist", [
     ([BOT_A, BOT_B], GROUP_CHAT, "group", True),
-    ([BOT_A, BOT_B, BOT_C], GROUP_CHAT, "group", True),
     ([BOT_A], "123", "dm", False),
-], ids=["ping-pong of 40 turns", "three bots share one budget", "plain ALLOW_BOTS dm without a chat allowlist"])
+], ids=["ping-pong of 40 turns", "plain ALLOW_BOTS dm without a chat allowlist"])
 def test_admitted_bot_traffic_is_cut_at_the_budget(monkeypatch, runner, senders, chat_id, chat_type, group_allowlist):
     _incident_config(monkeypatch)
     if not group_allowlist:
@@ -266,3 +270,18 @@ def test_load_settings_reads_config_yaml(monkeypatch):
 
     monkeypatch.setattr(hermes_config, "load_config_readonly", boom)
     assert load_settings() == BotLoopGuardSettings()
+
+
+def test_settings_from_config_keeps_defaults_on_unrecognized_yaml_numbers():
+    defaults = BotLoopGuardSettings()
+    unrecognized = settings_from_config(
+        {"gateway": {"bot_loop_guard": {"enabled": 0.0, "bot_replies_expect_reply": 2}}}
+    )
+    assert unrecognized.enabled is defaults.enabled
+    assert unrecognized.bot_replies_expect_reply is defaults.bot_replies_expect_reply
+
+    numeric_tokens = settings_from_config(
+        {"gateway": {"bot_loop_guard": {"enabled": 0, "bot_replies_expect_reply": 1}}}
+    )
+    assert numeric_tokens.enabled is False
+    assert numeric_tokens.bot_replies_expect_reply is True

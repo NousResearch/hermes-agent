@@ -54,12 +54,11 @@ describe('drafting-tool label lifecycle', () => {
   // retry drops a partial call, a guardrail-blocked tool skips the lifecycle
   // callbacks — and the name then sat on screen for the rest of the turn.
   it.each([
-    ['message.delta', { text: 'never mind' }],
     ['reasoning.delta', { text: 'reconsidering' }],
-    ['thinking.delta', { text: 'reconsidering' }],
+    ['thinking.delta', { text: 'pondering...' }],
+    ['message.delta', { text: 'moving on' }],
+    ['message.complete', { text: 'All done.' }],
     ['tool.start', { name: 'terminal', tool_id: 'tool-1' }],
-    ['tool.complete', { name: 'terminal', tool_id: 'tool-1' }],
-    ['message.complete', { text: 'done' }],
     ['error', { message: 'boom' }]
   ] as const)('retires the label when %s proves the model moved on', (type, payload) => {
     mountStream()
@@ -67,6 +66,19 @@ describe('drafting-tool label lifecycle', () => {
 
     emit(type, payload)
 
+    expect(draftedTool()).toBeUndefined()
+  })
+
+  it('holds the label from the end of the arguments until the tool starts', () => {
+    mountStream()
+    emit('tool.generating', { name: 'terminal' })
+
+    // When the reply ends, before the tool starts, the gateway clears its spinner and closes the text above the call.
+    emit('thinking.delta', { text: '' })
+    emit('message.delta', { text: null })
+    expect(draftedTool()).toBe('terminal')
+
+    emit('tool.start', { name: 'terminal', tool_id: 'tool-1' })
     expect(draftedTool()).toBeUndefined()
   })
 

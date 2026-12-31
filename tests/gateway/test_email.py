@@ -1375,11 +1375,9 @@ class TestSentFolderAppend(unittest.TestCase):
             result = asyncio.run(adapter.send("user@test.com", "Hello!"))
 
         self.assertTrue(result.success)
-        # APPEND must have been called once
         mock_imap.append.assert_called_once()
         folder_arg = mock_imap.append.call_args[0][0]
         self.assertEqual(folder_arg, '"Sent"')
-        # The payload (4th positional arg) must be bytes
         payload_arg = mock_imap.append.call_args[0][3]
         self.assertIsInstance(payload_arg, bytes)
 
@@ -1395,7 +1393,6 @@ class TestSentFolderAppend(unittest.TestCase):
             result = asyncio.run(adapter.send("user@test.com", "Hello!"))
 
         self.assertTrue(result.success)
-        # No IMAP connection should have been opened for APPEND
         mock_imap_cls.assert_not_called()
 
     def test_append_is_opt_in(self):
@@ -1444,10 +1441,8 @@ class TestSentFolderAppend(unittest.TestCase):
 
             result = asyncio.run(adapter.send("user@test.com", "Hello!"))
 
-        # SMTP send still succeeded — the Sent mirror is best-effort.
         self.assertTrue(result.success)
         mock_imap.append.assert_called_once()
-        # The non-OK status must have produced a warning.
         self.assertTrue(mock_logger.warning.called)
         warned = " ".join(str(c.args) for c in mock_logger.warning.call_args_list)
         self.assertIn("NO", warned)
@@ -1482,10 +1477,6 @@ class TestSentFolderAppend(unittest.TestCase):
         payload_arg = mock_imap.append.call_args[0][3]
         self.assertIsInstance(payload_arg, bytes)
 
-    # ------------------------------------------------------------------
-    # CREATE is issued once, not per outbound mail
-    # ------------------------------------------------------------------
-
     def test_sent_folder_created_once_across_sends(self):
         """CREATE runs on the first send only; later sends just APPEND."""
         import asyncio
@@ -1519,7 +1510,6 @@ class TestSentFolderAppend(unittest.TestCase):
 
         create_warnings = [line for line in logs.output if "CREATE Sent folder" in line]
         self.assertEqual(len(create_warnings), 1, logs.output)
-        # The sends themselves are unaffected — APPEND is still attempted
         self.assertEqual(mock_imap.append.call_count, 3)
 
     def _send_with_create_response(self, status_typ):
@@ -1561,10 +1551,6 @@ class TestSentFolderAppend(unittest.TestCase):
                     asyncio.run(adapter.send("user@test.com", "Hello!"))
                 mock_imap.create.assert_called_once_with(wire)
                 self.assertEqual(mock_imap.append.call_args[0][0], wire)
-
-    # ------------------------------------------------------------------
-    # A message that was never sent must never be archived
-    # ------------------------------------------------------------------
 
     def test_no_append_when_smtp_send_fails(self):
         """A failed SMTP send must not leave a copy in Sent.
@@ -1730,14 +1716,42 @@ class TestStandaloneSentFolderAppend(unittest.TestCase):
         "EMAIL_SMTP_PORT": "587",
     }, clear=True)
     def test_standalone_append_skipped_without_imap_host(self):
-        """No IMAP host configured (SMTP-only standalone) — APPEND no-ops."""
-        with patch("smtplib.SMTP") as mock_smtp, \
-             patch("imaplib.IMAP4_SSL") as mock_imap_cls:
-            mock_smtp.return_value = MagicMock()
-            result = self._send({"sent_folder": "Sent"})
+        """Without an IMAP host nothing is archived; that is warned once, only if opted in."""
+        from gateway.config import PlatformConfig
+        from plugins.platforms.email import adapter as adapter_mod
+        adapter_mod._SENT_FOLDER_NO_HOST_WARNED.clear()
+        with patch("smtplib.SMTP"), patch("imaplib.IMAP4_SSL") as mock_imap_cls:
+            with self.assertNoLogs("plugins.platforms.email.adapter", level="WARNING"):
+                self._send({"sent_folder": ""})
+            with self.assertLogs("plugins.platforms.email.adapter", level="WARNING") as logs:
+                results = [self._send({"sent_folder": "Sent"}) for _ in range(2)]
+                live = adapter_mod.EmailAdapter(PlatformConfig(enabled=True, extra={"sent_folder": "Sent"}))
+                live._append_to_sent(b"x")
 
+        self.assertTrue(all(r["success"] for r in results))
+        self.assertEqual(len(logs.output), 1, logs.output)
+        self.assertIn("no IMAP host", logs.output[0])
+        self.assertNotIn("hermes@test.com", logs.output[0])
+        mock_imap_cls.assert_not_called()
+
+    @patch.dict(os.environ, _BASE_ENV, clear=False)
+    def test_non_string_sent_folder_is_rejected_on_both_paths(self):
+        from gateway.config import PlatformConfig
+        from plugins.platforms.email.adapter import EmailAdapter
+        extra = {"sent_folder": ["Private"]}
+        with patch("smtplib.SMTP"), patch("imaplib.IMAP4_SSL") as mock_imap_cls, \
+             self.assertLogs("plugins.platforms.email.adapter", level="WARNING") as logs:
+            live = EmailAdapter(PlatformConfig(enabled=True, extra=extra))
+            result = self._send(extra)
+
+        self.assertEqual(live._sent_folder, "")
         self.assertTrue(result["success"])
         mock_imap_cls.assert_not_called()
+        self.assertEqual(len(logs.output), 2, logs.output)
+        for line in logs.output:
+            self.assertIn("sent_folder must be a string, got list", line)
+            self.assertNotIn("Private", line)
+        self.assertEqual(EmailAdapter(PlatformConfig(enabled=True, extra={"sent_folder": " Sent "}))._sent_folder, "Sent")
 
     @patch.dict(os.environ, _BASE_ENV, clear=False)
     def test_standalone_append_failure_does_not_break_send(self):

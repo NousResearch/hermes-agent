@@ -238,14 +238,21 @@ def _open_imap_conn(host: str, port: int, security: str, tls_verify: bool) -> im
     return imap
 
 
-# Sent folders a CREATE has already been attempted for, keyed by
-# (host, account, folder). The APPEND runs once per outbound mail, so
-# without this every single send re-issued CREATE — and a rejection (e.g. a
-# read-only account) was swallowed silently, leaving the operator with no
-# signal beyond a per-send APPEND warning. Process-scoped on purpose: the
-# helper is shared with the one-shot standalone sender, which has no adapter
-# instance to hang the state off.
+# (host, account, folder) keys already handled, so CREATE and each warning happen once per
+# process, not per mail. Module-level: the standalone sender has no adapter to hold them.
 _SENT_FOLDER_CREATE_ATTEMPTED: set = set()
+_SENT_FOLDER_NO_HOST_WARNED: set = set()
+
+
+def _sent_folder_setting(extra: dict) -> str:
+    """``platforms.email.sent_folder``; unset, empty or not a string disables archival."""
+    value = extra.get("sent_folder")
+    if isinstance(value, str):
+        return value.strip()
+    if value is not None:
+        logger.warning("[Email] platforms.email.sent_folder must be a string, got %s; not archiving sent mail.",
+                       type(value).__name__)
+    return ""
 
 
 def _quote_mailbox(name: str) -> str:
@@ -255,12 +262,10 @@ def _quote_mailbox(name: str) -> str:
 
 
 def _imap_detail(data: list) -> str:
-    """Server text of a ``NO``/``BAD`` response."""
     return b" ".join(p for p in data if isinstance(p, bytes)).decode("utf-8", "replace")
 
 
 def _ensure_sent_folder(imap: "imaplib.IMAP4", key: tuple, sent_folder: str) -> None:
-    """CREATE *sent_folder* once per process, warning once if that fails."""
     if key in _SENT_FOLDER_CREATE_ATTEMPTED:
         return
     _SENT_FOLDER_CREATE_ATTEMPTED.add(key)
@@ -292,17 +297,15 @@ def _imap_append_to_sent(
     sent_folder: str,
     raw_bytes: bytes,
 ) -> None:
-    """IMAP-APPEND a freshly-sent outbound mail to ``sent_folder``.
-
-    No-op when the folder is unset (empty string) or no IMAP host is
-    configured. Best-effort: failures are logged as warnings and never
-    re-raised — losing the Sent-folder copy must NOT roll back an SMTP send
-    that already succeeded.
-
-    Shared by the live ``EmailAdapter._append_to_sent`` and the
-    out-of-process ``_standalone_send`` so both SMTP paths archive identically.
-    """
-    if not sent_folder or not imap_host:
+    """Never raises: the SMTP send already succeeded and must not be reported as failed."""
+    if not sent_folder:
+        return
+    if not imap_host:
+        key = (imap_host, address, sent_folder)
+        if key not in _SENT_FOLDER_NO_HOST_WARNED:
+            _SENT_FOLDER_NO_HOST_WARNED.add(key)
+            logger.warning("[Email] platforms.email.sent_folder is set but no IMAP host is configured; "
+                           "sent mail is not archived.")
         return
     try:
         imap = _open_imap_conn(imap_host, imap_port, imap_security, imap_tls_verify)
@@ -310,9 +313,7 @@ def _imap_append_to_sent(
             imap.login(address, password)
             _send_imap_id(imap)
             _ensure_sent_folder(imap, (imap_host, address, sent_folder), sent_folder)
-            # imaplib returns ("NO"/"BAD", ...) on a rejected APPEND WITHOUT
-            # raising — inspect the status tuple explicitly so a silent failure
-            # isn't logged as success.
+            # imaplib returns NO/BAD for a rejected APPEND without raising.
             typ, data = imap.append(
                 _quote_mailbox(sent_folder),
                 "(\\Seen)",
@@ -331,7 +332,6 @@ def _imap_append_to_sent(
     except (imaplib.IMAP4.error, OSError) as e:
         logger.warning("[Email] APPEND to %r failed: %s", sent_folder, e)
     except Exception:
-        # The SMTP send already succeeded, so no archive failure may propagate into it.
         logger.warning("[Email] APPEND to %r failed unexpectedly", sent_folder, exc_info=True)
 
 
@@ -636,9 +636,7 @@ class EmailAdapter(BasePlatformAdapter):
         self._smtp_tls_verify = tls_verify("EMAIL_SMTP_TLS_VERIFY", "smtp_tls_verify")
         self._poll_interval = _esecret_int("EMAIL_POLL_INTERVAL", 15)
         self._skip_attachments = extra.get("skip_attachments", False)  # platforms.email.skip_attachments
-        # Sent-folder archival: platforms.email.sent_folder (config.yaml only, not env).
-        # Opt-in: unset or empty means no archival.
-        self._sent_folder = extra.get("sent_folder", "")
+        self._sent_folder = _sent_folder_setting(extra)
         # Require an authenticated From: domain (SPF/DKIM/DMARC) before trusting it for authorization
         # (GHSA-rxqh-5572-8m77). Default ON; opt out via require_authenticated_sender: false / EMAIL_TRUST_FROM_HEADER=true.
         if "require_authenticated_sender" in extra:
@@ -703,12 +701,6 @@ class EmailAdapter(BasePlatformAdapter):
             return _open_smtp(host, port, security, ctx, _IPv4SMTP, _IPv4SMTP_SSL, timeout=SMTP_CONNECT_TIMEOUT)
 
     def _append_to_sent(self, raw_bytes: bytes) -> None:
-        """IMAP-APPEND a freshly-sent outbound mail to ``self._sent_folder``.
-
-        Thin wrapper over the shared :func:`_imap_append_to_sent` helper so the
-        live adapter and the out-of-process ``_standalone_send`` archive
-        identically. Best-effort — see the helper for failure semantics.
-        """
         _imap_append_to_sent(
             imap_host=self._imap_host,
             imap_port=self._imap_port,
@@ -1063,12 +1055,7 @@ class EmailAdapter(BasePlatformAdapter):
         return msg, msg_id, subject
 
     def _smtp_send(self, msg: MIMEMultipart) -> None:
-        """Login, send, and always release the SMTP connection (quit, else close).
-
-        Archives to the Sent folder AFTER the finally block, so a send failure
-        (which propagates out of the try) never reaches the archival call —
-        a message that was never sent must never be archived.
-        """
+        """Login, send, and always release the SMTP connection (quit, else close)."""
         smtp = self._connect_smtp()
         try:
             smtp.login(self._address, self._password)
@@ -1078,6 +1065,7 @@ class EmailAdapter(BasePlatformAdapter):
                 smtp.quit()
             except Exception:
                 smtp.close()
+        # Stays after the finally: a failed send raises past it, so unsent mail is never archived.
         self._append_to_sent(msg.as_bytes())
 
     def _send_email(self, to_addr: str, body: str, reply_to_msg_id: Optional[str] = None) -> str:
@@ -1164,9 +1152,8 @@ async def _standalone_send(pconfig, chat_id, message, *, thread_id=None, media_f
     smtp_host, smtp_port = extra.get("smtp_host") or _get_secret("EMAIL_SMTP_HOST", ""), _esecret_int("EMAIL_SMTP_PORT", 587)
     smtp_security = _normalize_security(_get_secret("EMAIL_SMTP_SECURITY", "") or extra.get("smtp_security"), default="tls" if smtp_port == 465 else "starttls")
     smtp_tls_verify = _esecret_bool("EMAIL_SMTP_TLS_VERIFY", is_truthy_value(extra.get("smtp_tls_verify"), default=True))
-    # Sent-folder archival: the standalone path only requires SMTP, so the helper no-ops without an IMAP host.
     imap_host, imap_port, imap_security, imap_tls_verify = _imap_settings(extra)
-    sent_folder = extra.get("sent_folder", "")
+    sent_folder = _sent_folder_setting(extra)
     if not all([address, password, smtp_host]):
         return send_error("Email not configured (EMAIL_ADDRESS, EMAIL_PASSWORD, EMAIL_SMTP_HOST required)")
     try:
@@ -1175,8 +1162,7 @@ async def _standalone_send(pconfig, chat_id, message, *, thread_id=None, media_f
             msg[key] = value
 
         def _blocking_send() -> None:
-            """SMTP send + Sent-folder mirror. Both are synchronous sockets."""
-            server = _open_smtp(smtp_host, smtp_port, smtp_security, _tls_context(smtp_tls_verify, smtp_host), smtplib.SMTP, smtplib.SMTP_SSL)
+            server = _open_smtp(smtp_host, smtp_port, smtp_security, _tls_context(smtp_tls_verify, smtp_host), smtplib.SMTP, smtplib.SMTP_SSL, timeout=SMTP_CONNECT_TIMEOUT)
             try:
                 server.login(address, password)
                 server.send_message(msg)
@@ -1185,8 +1171,6 @@ async def _standalone_send(pconfig, chat_id, message, *, thread_id=None, media_f
                     server.quit()
                 except (smtplib.SMTPException, OSError):
                     server.close()
-            # Best-effort Sent-folder mirror — never fails the (already-completed)
-            # SMTP send. Shares the archival helper with EmailAdapter.
             _imap_append_to_sent(
                 imap_host=imap_host,
                 imap_port=imap_port,
@@ -1198,10 +1182,7 @@ async def _standalone_send(pconfig, chat_id, message, *, thread_id=None, media_f
                 raw_bytes=msg.as_bytes(),
             )
 
-        # Off the event loop: this coroutine drives blocking sockets with a
-        # default timeout, so an unreachable SMTP or IMAP server would stall
-        # every other task in the process for the duration. The adapter's own
-        # send paths already run their synchronous senders in an executor.
+        # Off the event loop: an unreachable server would stall every task until the socket timeout.
         await asyncio.get_running_loop().run_in_executor(None, _blocking_send)
         return {"success": True, "platform": "email", "chat_id": chat_id}
     except Exception as e:

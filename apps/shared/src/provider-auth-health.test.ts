@@ -38,6 +38,44 @@ function assertGlobalInvariants(
 }
 
 describe('provider-auth-health reducer', () => {
+  it('keeps a shared warning until its last reporting profile drops it, without forgetting freshness', () => {
+    const first = hydrateProviderAuthState(EMPTY_PROVIDER_AUTH_HEALTH_STATE, [STALE_CODEX], 'work')
+    const both = hydrateProviderAuthState(first, [STALE_CODEX], 'research')
+    expect(visibleStaleProviders(both)).toHaveLength(1)
+    const one = hydrateProviderAuthState(both, [], 'work')
+    expect(visibleStaleProviders(one)).toHaveLength(1)
+    const dismissed = dismissProviderAuthBanner(one, STALE_CODEX)
+    const none = hydrateProviderAuthState(dismissed, [], 'research')
+    expect(Object.keys(none.entries)).toHaveLength(0)
+    expect(none.dismissedKeys.size).toBe(0)
+    expect(applyProviderAuthEvent(none, { ...STALE_CODEX, checked_at: 99 }).changed).toBe(false)
+  })
+
+  it('does not let borrower omissions erase independent root reports or a newer live failure', () => {
+    const work = hydrateProviderAuthState(EMPTY_PROVIDER_AUTH_HEALTH_STATE, [STALE_CODEX], 'work')
+    const root = hydrateProviderAuthState(work, [STALE_CODEX])
+    expect(visibleStaleProviders(hydrateProviderAuthState(root, [], 'work'))).toHaveLength(1)
+    expect(visibleStaleProviders(hydrateProviderAuthState(work, [], 'unrelated'))).toHaveLength(1)
+    const live = applyProviderAuthEvent(work, { ...STALE_CODEX, checked_at: 101 }).state
+    const late = hydrateProviderAuthState(live, [], 'work', null, work.lastCheckedAt)
+    expect(visibleStaleProviders(late)).toHaveLength(1)
+    expect(visibleStaleProviders(hydrateProviderAuthState(late, [], 'work'))).toHaveLength(0)
+    expect(visibleStaleProviders(hydrateProviderAuthState(work, []))).toHaveLength(0)
+  })
+
+  it('tracks only observed borrowers, including when a profile takes over its own login', () => {
+    const reported = { ...STALE_CODEX, snapshotProfiles: ['unrelated'] }
+    const root = hydrateProviderAuthState(EMPTY_PROVIDER_AUTH_HEALTH_STATE, [reported])
+    const work = hydrateProviderAuthState(root, [reported], 'work')
+    const again = hydrateProviderAuthState(work, [reported], 'work')
+    expect(visibleStaleProviders(again)[0]?.snapshotProfiles).toEqual(['', 'work'])
+    const own = { ...STALE_CODEX, profile: 'work', status: 'healthy' }
+    const separate = hydrateProviderAuthState(again, [own], 'work')
+    expect(visibleStaleProviders(separate)[0]?.snapshotProfiles).not.toContain('work')
+    expect(Object.values(separate.entries)).toHaveLength(2)
+    expect(clearProviderAuthConnection(separate, null).entries).toEqual({})
+  })
+
   it('tracks stale transitions, session-scoped dismissals, and auto-restores on healthy', () => {
     const s1 = applyProviderAuthEvent(EMPTY_PROVIDER_AUTH_HEALTH_STATE, STALE_CODEX)
     expect(s1.changed).toBe(true)

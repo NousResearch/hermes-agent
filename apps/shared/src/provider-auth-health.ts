@@ -14,6 +14,8 @@ export type ProviderAuthStatus = ProviderAuthChangedPayload['status']
 export interface ProviderAuthHealthEntry extends ProviderAuthChangedPayload {
   /** Local transport-derived connection identifier (never read from the wire). */
   connectionId?: null | string
+  /** Profiles whose status snapshots reported this shared login. Empty string is the owner. */
+  snapshotProfiles?: readonly string[]
 }
 
 export interface ProviderAuthHealthState {
@@ -141,6 +143,10 @@ export function applyProviderAuthEvent(
   }
 
   const restored = prev?.status === 'stale' && entry.status === 'healthy' ? entry : null
+  // A live status change updates the login, not which profiles use it.
+  if (prev?.snapshotProfiles) {
+    entry.snapshotProfiles = prev.snapshotProfiles
+  }
   const dismissedKeys =
     entry.status === 'healthy' ? filterDismissals(state.dismissedKeys, entryPrefix) : state.dismissedKeys
 
@@ -154,6 +160,35 @@ export function applyProviderAuthEvent(
       lastCheckedAt
     }
   }
+}
+
+/** A named snapshot can report the default login. Track who saw it without
+ * duplicating the owner's entry, notification or dismissal key. */
+function reconcileSnapshotProfile(
+  entry: ProviderAuthHealthEntry,
+  scope: string,
+  seen: boolean,
+  previouslyKnown: boolean
+): null | ProviderAuthHealthEntry {
+  if (seen) {
+    if (entry.profile || (!scope && !entry.snapshotProfiles)) {
+      return entry
+    }
+    // An existing entry without borrower metadata was reported directly.
+    const profiles = entry.snapshotProfiles ?? (previouslyKnown ? [''] : [])
+
+    return profiles.includes(scope) ? entry : { ...entry, snapshotProfiles: [...profiles, scope] }
+  }
+  if ((entry.profile?.trim() ?? '') === scope) {
+    return null
+  }
+  if (!entry.snapshotProfiles?.includes(scope)) {
+    return entry
+  }
+  // An empty borrower snapshot cannot withdraw another profile's observation.
+  const remaining = entry.snapshotProfiles.filter(name => name !== scope)
+
+  return remaining.length ? { ...entry, snapshotProfiles: remaining } : null
 }
 
 /**
@@ -183,17 +218,20 @@ export function hydrateProviderAuthState(
   let dismissedKeys = next.dismissedKeys
 
   for (const [key, entry] of Object.entries(entries)) {
+    if ((entry.connectionId ?? '') !== conn) {
+      continue
+    }
     const advancedSinceRequest =
       baselineCheckedAt !== undefined && (next.lastCheckedAt[key] ?? 0) > (baselineCheckedAt[key] ?? 0)
-    if (
-      (entry.connectionId?.trim() ?? '') === conn &&
-      (entry.profile?.trim() ?? '') === scope &&
-      !seenKeys.has(key) &&
-      !advancedSinceRequest
-    ) {
+    if (!seenKeys.has(key) && advancedSinceRequest) {
+      continue
+    }
+    const retained = reconcileSnapshotProfile(entry, scope, seenKeys.has(key), !!state.entries[key])
+    if (retained) {
+      entries[key] = retained
+    } else {
       delete entries[key]
-      const entryPrefix = `${conn}\u0000${entry.profile?.trim() ?? ''}\u0000${entry.provider}\u0000`
-      dismissedKeys = filterDismissals(dismissedKeys, entryPrefix)
+      dismissedKeys = filterDismissals(dismissedKeys, `${key}\u0000`)
     }
   }
 

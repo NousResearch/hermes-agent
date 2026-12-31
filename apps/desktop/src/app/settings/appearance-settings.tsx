@@ -519,8 +519,10 @@ function AppearanceThemeSettings({
 
   return (
     <ListRow
-      action={
+      action={({ titleId, descriptionId }) => (
         <SegmentedControl
+          ariaDescribedBy={descriptionId}
+          ariaLabelledBy={titleId}
           onChange={id => {
             triggerHaptic('crisp')
             setMode(id)
@@ -532,7 +534,7 @@ function AppearanceThemeSettings({
           options={modeOptions}
           value={mode}
         />
-      }
+      )}
       below={
         <>
           {/* One search box: filters your installed themes (the grid)
@@ -662,8 +664,10 @@ function UiScaleRow({ copy }: RowProps) {
 
   return (
     <ListRow
-      action={
+      action={({ titleId, descriptionId }) => (
         <SegmentedControl
+          ariaDescribedBy={descriptionId}
+          ariaLabelledBy={titleId}
           className="appearance-text-size-control"
           onChange={id => {
             triggerHaptic('selection')
@@ -672,7 +676,7 @@ function UiScaleRow({ copy }: RowProps) {
           options={uiScaleOptions}
           value={matchedScalePreset ?? ('' as UiScalePreset)}
         />
-      }
+      )}
       className="appearance-text-size-row"
       description={copy?.[1] ?? a.uiScaleDesc(zoomPercent)}
       id={settingElementId(ids.uiScale)}
@@ -689,8 +693,10 @@ function ChatTextScaleRow() {
 
   return (
     <ListRow
-      action={
+      action={({ titleId, descriptionId }) => (
         <SegmentedControl
+          ariaDescribedBy={descriptionId}
+          ariaLabelledBy={titleId}
           onChange={value => {
             triggerHaptic('selection')
             setChatTextScale(Number(value))
@@ -698,7 +704,7 @@ function ChatTextScaleRow() {
           options={CHAT_TEXT_SCALE_PRESETS.map(value => ({ id: String(value), label: `${value}%` }))}
           value={String(chatTextScale)}
         />
-      }
+      )}
       description={a.chatTextScaleDesc}
       id={settingElementId(ids.chatTextScale)}
       title={a.chatTextScaleTitle}
@@ -731,8 +737,10 @@ function SpacingRow() {
 
   return (
     <ListRow
-      action={
+      action={({ titleId, descriptionId }) => (
         <SegmentedControl
+          ariaDescribedBy={descriptionId}
+          ariaLabelledBy={titleId}
           onChange={id => {
             triggerHaptic('selection')
             setPortalDensity(id)
@@ -740,7 +748,7 @@ function SpacingRow() {
           options={PORTAL_DENSITIES.map(id => ({ id, label: labels[id] }))}
           value={density}
         />
-      }
+      )}
       description={description}
       id={settingElementId(ids.sessionDensity)}
       title={title}
@@ -757,8 +765,10 @@ function ReadingWidthRow() {
 
   return (
     <ListRow
-      action={
+      action={({ titleId, descriptionId }) => (
         <SegmentedControl
+          ariaDescribedBy={descriptionId}
+          ariaLabelledBy={titleId}
           onChange={id => {
             triggerHaptic('selection')
             setPortalReadingWidth(id)
@@ -766,7 +776,7 @@ function ReadingWidthRow() {
           options={PORTAL_READING_WIDTHS.map(id => ({ id, label: labels[id] }))}
           value={width}
         />
-      }
+      )}
       description={description}
       id={settingElementId(ids.readingWidth)}
       title={title}
@@ -787,8 +797,10 @@ function SessionDensityRow() {
 
   return (
     <ListRow
-      action={
+      action={({ titleId, descriptionId }) => (
         <SegmentedControl
+          ariaDescribedBy={descriptionId}
+          ariaLabelledBy={titleId}
           onChange={id => {
             triggerHaptic('selection')
             setSessionListDensity(id)
@@ -796,7 +808,7 @@ function SessionDensityRow() {
           options={options}
           value={sessionListDensity}
         />
-      }
+      )}
       description={a.sessionDensityDesc}
       id={settingElementId(ids.sessionDensity)}
       title={a.sessionDensityTitle}
@@ -817,8 +829,10 @@ function TabStripRow() {
 
   return (
     <ListRow
-      action={
+      action={({ titleId, descriptionId }) => (
         <SegmentedControl
+          ariaDescribedBy={descriptionId}
+          ariaLabelledBy={titleId}
           onChange={id => {
             triggerHaptic('selection')
             setTabStripDefault(id)
@@ -826,7 +840,7 @@ function TabStripRow() {
           options={options}
           value={tabStripDefault}
         />
-      }
+      )}
       description={a.tabStripDesc}
       id={settingElementId(ids.tabStrip)}
       title={a.tabStripTitle}
@@ -846,8 +860,10 @@ function AppActionsRow() {
 
   return (
     <ListRow
-      action={
+      action={({ titleId, descriptionId }) => (
         <SegmentedControl
+          ariaDescribedBy={descriptionId}
+          ariaLabelledBy={titleId}
           onChange={id => {
             triggerHaptic('selection')
             setTitlebarAppActionsSide(id)
@@ -855,7 +871,7 @@ function AppActionsRow() {
           options={options}
           value={titlebarAppActionsSide}
         />
-      }
+      )}
       description={a.appActionsDesc}
       id={settingElementId(ids.appActions)}
       title={a.appActionsTitle}
@@ -1037,8 +1053,10 @@ function TextDirectionRow({ copy }: RowProps) {
 
   return (
     <ListRow
-      action={
+      action={({ titleId, descriptionId }) => (
         <SegmentedControl
+          ariaDescribedBy={descriptionId}
+          ariaLabelledBy={titleId}
           onChange={id => {
             triggerHaptic('selection')
             setTextDirection(id)
@@ -1046,7 +1064,7 @@ function TextDirectionRow({ copy }: RowProps) {
           options={options}
           value={textDirection}
         />
-      }
+      )}
       description={copy?.[1] ?? a.textDirectionDesc}
       id={settingElementId(ids.textDirection)}
       title={copy?.[0] ?? a.textDirectionTitle}
@@ -1094,8 +1112,10 @@ function ToolCallsRow({ copy }: RowProps) {
 
   return (
     <ListRow
-      action={
+      action={({ titleId, descriptionId }) => (
         <SegmentedControl
+          ariaDescribedBy={descriptionId}
+          ariaLabelledBy={titleId}
           onChange={id => {
             triggerHaptic('selection')
             setToolViewMode(id)
@@ -1103,7 +1123,7 @@ function ToolCallsRow({ copy }: RowProps) {
           options={options}
           value={toolViewMode}
         />
-      }
+      )}
       description={withModeNote(copy?.[1] ?? labels.toolViewDesc, shadowed)}
       id={settingElementId(ids.toolView)}
       title={copy?.[0] ?? labels.toolViewTitle}
@@ -1162,8 +1182,10 @@ function LinkPreviewsRow({ copy }: RowProps) {
 
   return (
     <ListRow
-      action={
+      action={({ titleId, descriptionId }) => (
         <SegmentedControl
+          ariaDescribedBy={descriptionId}
+          ariaLabelledBy={titleId}
           onChange={id => {
             triggerHaptic('selection')
             setEmbedMode(id)
@@ -1171,7 +1193,7 @@ function LinkPreviewsRow({ copy }: RowProps) {
           options={options}
           value={embedMode}
         />
-      }
+      )}
       below={
         embedAllowed.length > 0 && (
           <RowFootnoteAction onClick={clearEmbedAllowed}>{a.embedsReset(embedAllowed.length)}</RowFootnoteAction>

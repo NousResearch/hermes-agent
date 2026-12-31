@@ -43,13 +43,11 @@ describe('ConfirmDialog secondary action', () => {
   it('still opens focused on Confirm, so Enter confirms rather than picking the secondary', async () => {
     const { onConfirm, onSecondary } = renderWithSecondary()
 
-    const dialog = await screen.findByRole('dialog')
-
-    // eslint-disable-next-line no-restricted-globals -- asserting real focus requires the live document
-    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true))
-    // eslint-disable-next-line no-restricted-globals -- asserting real focus requires the live document
-    fireEvent.keyDown(document.activeElement!, { key: 'Enter' })
-
+    const confirm = await screen.findByRole('button', { name: 'Confirm' })
+    await waitFor(() => expect(window.document.activeElement).toBe(confirm))
+    expect(fireEvent.keyDown(confirm, { key: 'Enter' })).toBe(true)
+    expect(onConfirm).not.toHaveBeenCalled()
+    fireEvent.click(confirm)
     await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1))
     expect(onSecondary).not.toHaveBeenCalled()
   })
@@ -92,9 +90,73 @@ describe('ConfirmDialog destructive confirm', () => {
 
     // eslint-disable-next-line no-restricted-globals -- asserting real focus requires the live document
     await waitFor(() => expect(document.activeElement).toBe(confirm))
-    fireEvent.keyDown(confirm, { key: 'Enter' })
+    expect(fireEvent.keyDown(confirm, { key: 'Enter' })).toBe(true)
+    expect(onConfirm).not.toHaveBeenCalled()
+    fireEvent.click(confirm)
 
     await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1))
     expect(screen.getAllByRole('button', { name: 'Close' }).length).toBeGreaterThan(0)
+  })
+})
+
+describe('ConfirmDialog keyboard ownership', () => {
+  it.each([true, false])('isolates portal keys without swallowing native activation (redesign: %s)', async portal => {
+    act(() => $shellChoice.set(portal))
+    const outer = vi.fn()
+    const confirm = vi.fn()
+    const close = vi.fn()
+    render(
+      <div onKeyDown={outer} role="presentation">
+        <ConfirmDialog destructive onClose={close} onConfirm={confirm} open title="Delete?" />
+      </div>
+    )
+    const cancel = await screen.findByRole('button', { name: 'Cancel' })
+    cancel.focus()
+    for (const key of ['Enter', ' ']) {
+      expect(fireEvent.keyDown(cancel, { key })).toBe(true)
+    }
+    expect(outer).not.toHaveBeenCalled()
+    expect(confirm).not.toHaveBeenCalled()
+    fireEvent.click(cancel)
+    expect(close).toHaveBeenCalledTimes(1)
+  })
+
+  it('honors explicit safeDefault even for a non-destructive classic dialog', async () => {
+    act(() => $shellChoice.set(false))
+    render(<ConfirmDialog onClose={vi.fn()} onConfirm={vi.fn()} open safeDefault title="Continue?" />)
+    const cancel = await screen.findByRole('button', { name: 'Cancel' })
+    await waitFor(() => expect(window.document.activeElement).toBe(cancel))
+  })
+
+  it('does not confirm from an input or from a focused Confirm keydown before native click', async () => {
+    const onConfirm = vi.fn()
+    render(
+      <ConfirmDialog onClose={vi.fn()} onConfirm={onConfirm} open title="Confirm?">
+        <input aria-label="Reason" />
+      </ConfirmDialog>
+    )
+
+    const input = await screen.findByRole('textbox', { name: 'Reason' })
+    input.focus()
+    fireEvent.keyDown(input, { key: 'Enter' })
+    fireEvent.keyDown(input, { key: ' ' })
+    expect(onConfirm).not.toHaveBeenCalled()
+
+    const confirm = screen.getByRole('button', { name: 'Confirm' })
+    confirm.focus()
+    fireEvent.keyDown(confirm, { key: 'Enter' })
+    expect(onConfirm).not.toHaveBeenCalled()
+    fireEvent.click(confirm)
+    await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1))
+  })
+
+  it('announces an async failure once and allows a retry', async () => {
+    const onConfirm = vi.fn().mockRejectedValueOnce(new Error('Could not delete')).mockResolvedValueOnce(undefined)
+    render(<ConfirmDialog onClose={vi.fn()} onConfirm={onConfirm} open title="Delete worktree?" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm' }))
+    expect((await screen.findByRole('alert')).textContent).toContain('Could not delete')
+    expect(screen.getAllByRole('alert')).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+    await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(2))
   })
 })

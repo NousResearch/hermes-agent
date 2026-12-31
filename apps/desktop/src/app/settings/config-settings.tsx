@@ -1274,8 +1274,10 @@ function DesktopDeviceSettings() {
     <>
       {NATIVE_CONTROL_OFFERED.keepAwake(redesign) && (
         <ListRow
-          action={
+          action={({ titleId, descriptionId }) => (
             <SegmentedControl
+              ariaDescribedBy={descriptionId}
+              ariaLabelledBy={titleId}
               onChange={mode => {
                 triggerHaptic('selection')
                 setKeepAwakeMode(mode)
@@ -1283,7 +1285,7 @@ function DesktopDeviceSettings() {
               options={keepAwakeOptions}
               value={keepAwakeMode}
             />
-          }
+          )}
           description={c.keepAwakeDesc}
           id={settingElementId(SETTING_IDS.advanced.keepAwake)}
           title={c.keepAwakeTitle}

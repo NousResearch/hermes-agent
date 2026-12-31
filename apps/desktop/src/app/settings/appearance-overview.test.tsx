@@ -122,6 +122,24 @@ describe('Appearance overview flattened settings', () => {
 })
 
 describe('Appearance overview text size', () => {
+  it('names the text size and interface mode groups from their current setting rows', () => {
+    const { container } = renderOverview()
+    const copy = appearanceOverviewCopy('en')
+    const row = (id: string) => within(container.ownerDocument.getElementById(settingElementId(id))!)
+    expect(
+      row(SETTING_IDS.appearance.chatTextScale).getByRole('group', {
+        name: copy.size,
+        description: copy.sizeDescription
+      })
+    ).toBeTruthy()
+    expect(
+      row(SETTING_IDS.appearance.interfaceMode).getByRole('group', {
+        name: en.interfaceMode.title,
+        description: en.interfaceMode.hint
+      })
+    ).toBeTruthy()
+  })
+
   it('renders every Classic preset and applies each through the shared store', () => {
     const { container } = renderOverview()
     const row = container.ownerDocument.getElementById(settingElementId(SETTING_IDS.appearance.chatTextScale))!

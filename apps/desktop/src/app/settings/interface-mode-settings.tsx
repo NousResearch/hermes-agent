@@ -52,8 +52,10 @@ export function InterfaceModeSettings({ includeShellToggle = true }: { includeSh
     <>
       {includeShellToggle && <RedesignedInterfaceToggle />}
       <ListRow
-        action={
+        action={({ titleId, descriptionId }) => (
           <SegmentedControl
+            ariaDescribedBy={descriptionId}
+            ariaLabelledBy={titleId}
             onChange={id => {
               triggerHaptic('selection')
               selectInterfaceMode(id)
@@ -61,7 +63,7 @@ export function InterfaceModeSettings({ includeShellToggle = true }: { includeSh
             options={INTERFACE_MODES.map(id => ({ id, label: t.interfaceMode[id].label }))}
             value={mode}
           />
-        }
+        )}
         description={t.interfaceMode.hint}
         id={settingElementId(ids.interfaceMode)}
         title={t.interfaceMode.title}

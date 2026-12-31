@@ -117,8 +117,10 @@ export function AppearanceOverview({ advanced, search }: AppearanceOverviewProps
               onChange={setComposerAutopredict}
             />
             <ListRow
-              action={
+              action={({ titleId, descriptionId }) => (
                 <SegmentedControl
+                  ariaDescribedBy={descriptionId}
+                  ariaLabelledBy={titleId}
                   className="appearance-text-size-control"
                   onChange={value => {
                     triggerHaptic('selection')
@@ -127,7 +129,7 @@ export function AppearanceOverview({ advanced, search }: AppearanceOverviewProps
                   options={CHAT_TEXT_SCALE_PRESETS.map(value => ({ id: String(value), label: `${value}%` }))}
                   value={String(chatTextScale)}
                 />
-              }
+              )}
               className="appearance-text-size-row"
               description={copy.sizeDescription}
               id={settingElementId(ids.chatTextScale)}

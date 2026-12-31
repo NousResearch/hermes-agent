@@ -145,6 +145,8 @@ def _write(home: Path, platform: str, text: str, title: Optional[str], scheduled
         store.sessions.create(NewSession(session_id=session_id, source="cron" if scheduled else platform))
         try:
             store.messages.append(session_id, NewMessage(role="assistant", content=text))
+            # Nothing else ends it, and retention prunes only ended sessions. A reply in it reopens it.
+            store.sessions.end(session_id, "delivery_complete")
         except BaseException:
             store.sessions.discard_unadmitted(session_id, media_root=str(native_inputs_root()))
             raise

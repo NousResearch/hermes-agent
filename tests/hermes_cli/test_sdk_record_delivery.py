@@ -13,16 +13,21 @@ import pytest
 
 import hermes_yaml as yaml
 from gateway import run as gateway_run
-from gateway.config import Platform, PlatformConfig
+from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.delivery_record import INLINE_TEXT_BYTES, MAX_TEXT_BYTES, record_delivery, staged_text
 from gateway.outbound.send import _send_to_platform
 from gateway.run_bootstrap import _start_gateway_start_control_socket
+from gateway.session import SessionStore
+from gateway.session_authority import initialize_session_authority
+from gateway.session_controls import AuthorityConnection
 from hermes_cli import plugins
 from hermes_sdk.services import SessionStoreError
 from hermes_sdk.testing import FakeServices
 from persistence.conversation.sessions import SessionQuery
 from persistence.core.errors import StoreUnavailable
+from persistence.housekeeping.maintenance import PruneCriteria
 from persistence.sqlite.conversation.messages import SQLiteMessageRepository
+from persistence.sqlite.conversation.sessions import SQLiteSessionRepository
 from persistence_assembly import open_persistence_reader
 from tests.hermes_cli.plugin_host_support import _home_with_plugins
 from tools.registry import registry
@@ -274,6 +279,64 @@ def test_a_failed_save_leaves_no_empty_session(tmp_path: Path, monkeypatch: pyte
     answer = record_delivery(_runner(tmp_path), _params(tmp_path))
     assert answer == {"error": "the profile's session store is unavailable"}
     assert _stored(tmp_path) == {}
+
+
+def test_a_failed_end_leaves_no_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise StoreUnavailable("/secret/state.db is locked")
+
+    monkeypatch.setattr(SQLiteSessionRepository, "end", broken)
+    assert set(record_delivery(_runner(tmp_path), _params(tmp_path))) == {"error"}
+    assert _stored(tmp_path) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_saved_delivery_is_ended_yet_opens_lists_and_continues(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Retention prunes only ended sessions. A client still finds the delivery, opens it and replies in it."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(gateway_run, "_load_gateway_config", lambda: {
+        "model": {"default": "m1", "provider": "openrouter"}, "platform_toolsets": {"cli": []}})
+    store = SessionStore(tmp_path / "sessions", GatewayConfig())
+    db = store.persistence
+    runner = SimpleNamespace(
+        session_store=store, _session_db=db, adapters={}, _draining=False, _cached_agent_for=lambda route: None,
+        _adapter_for_source=lambda source: None, _primary_platform_home=lambda: tmp_path, _served_profile_homes={})
+    replied, unread = (record_delivery(runner, _params(tmp_path))["session"] for _ in range(2))
+    assert isinstance(replied, dict) and isinstance(unread, dict)
+    sid = replied["session_id"]
+    assert replied["ended_at"] is not None and set(_stored(tmp_path)) == {sid, unread["session_id"]}
+
+    authority = await initialize_session_authority(runner, profile_id=str(tmp_path), instance_id="i")
+    client = AuthorityConnection(authority, object(), {
+        "user_id": "owner", "provider": "local", "profile_id": str(tmp_path), "instance_id": "i"})
+    turns = []
+
+    async def execute(_authority: object, ref: object, _row: object) -> str:
+        routed = store.get_or_create_session(authority.sessions[sid].source).session_id
+        turns.append((routed, db.sessions.get(sid).ended_at))
+        return "ok"
+
+    monkeypatch.setattr("gateway.session_finite.execute_finite_admission", execute)
+
+    async def ask(method: str, **params: object) -> dict:
+        reply = await client.dispatch({"id": 1, "method": method, "params": params})
+        assert "result" in reply, reply
+        return reply["result"]
+
+    try:
+        listed = await ask("session.list", scope="stored")
+        assert {sid, unread["session_id"]} <= {row["id"] for row in listed["sessions"]}
+        opened = await ask("session.resume", session_id=sid)
+        assert opened["session_id"] == sid and [row["content"] for row in opened["messages"]] == ["hi"]
+        await ask("prompt.submit", session_id=sid, text="and then?", submission_id="s1")
+        await authority.sessions[sid].task
+        assert turns == [(sid, None)]  # the turn ran in this session, reopened
+        due = db.maintenance.list_prune_candidates(older_than_days=0, criteria=PruneCriteria())
+        assert [str(row.session_id) for row in due] == [unread["session_id"]]
+    finally:
+        await client.close()
 
 
 def test_the_fake_asks_for_an_implementation() -> None:

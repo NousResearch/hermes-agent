@@ -3376,6 +3376,58 @@ def _prune_job_output(job_output_dir: Path, keep: int) -> int:
     return deleted
 
 
+# Residue the count-limited ``*.md`` prune cannot see (#179581): temp files an interrupted atomic
+# write left in a job's dir (``.output_*``) and the full-output copies DeliveryRouter._save_full_output
+# writes directly into ``cron/output/`` (``<job_id>_<YYYYMMDD>_<HHMMSS>.txt``). Age-gated so a live
+# writer's temp file or a recent file is never collected; a live job keeps its newest *keep*
+# full-output copies (a delivered message may still point at them), like its ``*.md`` run outputs.
+_CRON_OUTPUT_TMP_MAX_AGE_SECONDS = 24 * 60 * 60
+_CRON_OUTPUT_STRAY_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
+_FULL_OUTPUT_NAME = re.compile(r"(.+)_\d{8}_\d{6}\.txt")  # DeliveryRouter._save_full_output
+
+
+def _prune_cron_output_residue(job_output_dir: Path, keep: int = 0) -> int:
+    """Remove old atomic-write temps from *job_output_dir* and old full-output copies directly
+    under its parent (``cron/output/``); returns count deleted. The newest *keep* full-output files
+    of every job that still has its dir stay; "newest" is write order (mtime, the filename label
+    only breaks ties), the same contract as #168311's output history, so a repeated-hour label
+    cannot outrank a later write. The rest go once past the age gate. Per-job ``*.md`` run
+    outputs stay with ``_prune_job_output``, subdirectories are never touched, and failures are
+    swallowed so they can never break output saving."""
+    now = time.time()
+    deleted = 0
+    for directory, prefix, max_age in (
+        (job_output_dir, ".output_", _CRON_OUTPUT_TMP_MAX_AGE_SECONDS),
+        (job_output_dir.parent, "", _CRON_OUTPUT_STRAY_MAX_AGE_SECONDS),
+    ):
+        entries = []
+        try:
+            for path in directory.iterdir():
+                try:
+                    if path.name.startswith(prefix) and path.is_file():
+                        entries.append((path.stat().st_mtime, path.name, path))
+                except OSError as exc:
+                    logger.debug("Failed to inspect cron output residue %s: %s", path.name, exc)
+        except OSError:
+            continue
+        entries.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        seen: dict[str, int] = {}
+        for mtime, name, path in entries:
+            try:
+                full = _FULL_OUTPUT_NAME.fullmatch(name)
+                if full and (directory / full[1]).is_dir():
+                    seen[full[1]] = seen.get(full[1], 0) + 1
+                    if seen[full[1]] <= keep:
+                        continue
+                if now - mtime < max_age:
+                    continue
+                path.unlink()
+                deleted += 1
+            except OSError as exc:
+                logger.debug("Failed to prune cron output residue %s: %s", name, exc)
+    return deleted
+
+
 def save_job_output(job_id: str, output: str):
     """Save job output to file."""
     ensure_dirs()
@@ -3385,8 +3437,12 @@ def save_job_output(job_id: str, output: str):
     output_file = job_output_dir / f"{_hermes_now().strftime('%Y-%m-%d_%H-%M-%S')}.md"
     atomic_write_text(output_file, output, tmp_prefix=".output_", mode=0o600)
     _secure_file(output_file)
-    # Bound per-job output growth so long-running deploys don't fill the disk (#52383).
-    _prune_job_output(job_output_dir, _cron_output_keep())
+    # Bound per-job output growth so long-running deploys don't fill the disk (#52383), then sweep
+    # the residue that count-limited prune cannot reach (#179581); both stay off when opted out.
+    keep = _cron_output_keep()
+    _prune_job_output(job_output_dir, keep)
+    if keep > 0:
+        _prune_cron_output_residue(job_output_dir, keep)
     return output_file
 
 

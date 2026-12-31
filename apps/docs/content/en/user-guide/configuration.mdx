@@ -2508,6 +2508,15 @@ The block is chosen once at session start from the model name, so the system pro
 
 `agent.execution_guidance` used to control a second, separate "execution discipline" block. The one above replaced both. Existing configs keep working: `true`, or a list that matches the model, still turns the guidance on, while `"auto"` and `false` have no effect. To turn the guidance off, use `tool_use_enforcement: false`.
 
+### `cost_awareness`
+
+`agent.cost_awareness` appends a short guidance block that asks for concise responses and outcome-first reporting. It defaults to `false`.
+
+```yaml
+agent:
+  cost_awareness: true
+```
+
 ## Tool-Loop Guardrails
 
 Hermes detects when the agent is stuck in an unproductive tool-calling loop — the same tool call failing repeatedly, the same tool failing over and over, or an idempotent call returning the same result with no progress. It first injects a **warning** into the tool result so the model self-corrects.

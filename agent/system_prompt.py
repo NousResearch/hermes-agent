@@ -717,8 +717,8 @@ def _guidance_parts(agent: Any) -> list[str]:
             ) if getattr(agent, flag, True)
         ]
     parts.append(_tool_guidance_block(agent))  # None/empty entries are dropped by _join_tier
-    # Cost awareness — injected for all sessions since output tokens dominate cost.
-    parts.append(COST_AWARENESS_GUIDANCE)
+    if getattr(agent, "_cost_awareness", False):
+        parts.append(COST_AWARENESS_GUIDANCE)
     if not agent.valid_tool_names:
         return parts
     # Steering only lands inside tool results, so only reachable with tools. A one-shot has nobody to

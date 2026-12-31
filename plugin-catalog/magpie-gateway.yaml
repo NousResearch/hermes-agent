@@ -1,0 +1,24 @@
+name: magpie-gateway
+title: Magpie Gateway
+repo: https://github.com/jingcjie/hermes-magpie-provider
+sha: "683d85abab3f66a9d701ec136ebb312c9de7bf95"
+version: "0.1.0"
+description: >-
+  Discover tool-capable chat models on a local or remote Magpie gateway.
+  Use published context limits, image input support, reasoning levels and
+  token rates in Hermes. Configure MAGPIE_BASE_URL and MAGPIE_API_KEY for Chat.
+maintainer: jingcjie
+tier: community
+category: models
+requires_hermes: ">=1.1.2"
+docs_url: https://github.com/jingcjie/hermes-magpie-provider/blob/683d85abab3f66a9d701ec136ebb312c9de7bf95/README.md
+known_issues:
+  - "The public magpie placeholder alone can send Chat to default loopback. To stop use, clear it or disable the plugin."
+  - "Chat needs a matching credential pool entry. Tasks using single-credential resolution can fail."
+  - "After a context window change, start a new chat or switch models and back. Check the window with /usage."
+  - "In host isolation, live capability flags may be missing and images can trigger extra billable requests."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

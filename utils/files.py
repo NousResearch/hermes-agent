@@ -542,7 +542,7 @@ def _dump_json(data: Any, f, *, indent: int | None, ensure_ascii: bool, dump_kwa
 
 def atomic_json_write(
     path: str | Path, data: Any, *, indent: int | None = 2, mode: int | None = None,
-    ensure_ascii: bool = False, fsync_dir: bool = False, **dump_kwargs: Any,
+    ensure_ascii: bool = False, fsync_dir: bool = False, fsync: bool = True, **dump_kwargs: Any,
 ) -> None:
     """Write JSON to *path* atomically (temp file + fsync + replace).
 
@@ -554,7 +554,7 @@ def atomic_json_write(
     path = Path(path)
     _atomic_write(path, lambda f: _dump_json(data, f, indent=indent, ensure_ascii=ensure_ascii, dump_kwargs=dump_kwargs),
                   prefix=f".{path.stem}_", mode=mode if mode is not None else preserve_file_mode(path),
-                  fsync_dir=fsync_dir)
+                  fsync_dir=fsync_dir, fsync=fsync)
 
 
 def read_json_or_empty(path: str | Path) -> dict:

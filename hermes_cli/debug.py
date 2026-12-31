@@ -768,8 +768,6 @@ Options (verbose):
 # Verbose output for --verbose flag
 # ---------------------------------------------------------------------------
 
-VERBOSE_SECTIONS = {"config", "providers", "tools", "memory", "session"}
-
 _MISSING = object()
 
 
@@ -778,7 +776,7 @@ def run_debug_verbose(args):
     sections_str = getattr(args, "sections", None)
     if sections_str:
         sections = [s.strip() for s in sections_str.split(",") if s.strip()]
-        invalid = [s for s in sections if s not in VERBOSE_SECTIONS]
+        invalid = [s for s in sections if s not in _VERBOSE_SECTION_RENDERERS]
         if invalid:
             print(f"Unknown sections: {', '.join(invalid)}")
             print(f"Valid sections: {', '.join(_VERBOSE_SECTION_RENDERERS)}")
@@ -908,7 +906,8 @@ def _verbose_session() -> list[str]:
     return lines
 
 
-# Ordered renderer mapping: default output and --sections validation follow this order.
+# Ordered renderer mapping: single source of truth for default output, --sections validation,
+# and the derived VERBOSE_SECTIONS compatibility set.
 _VERBOSE_SECTION_RENDERERS: dict[str, Callable[[], list[str]]] = {
     "config": _verbose_config,
     "providers": _verbose_providers,
@@ -916,3 +915,5 @@ _VERBOSE_SECTION_RENDERERS: dict[str, Callable[[], list[str]]] = {
     "memory": _verbose_memory,
     "session": _verbose_session,
 }
+
+VERBOSE_SECTIONS = frozenset(_VERBOSE_SECTION_RENDERERS)

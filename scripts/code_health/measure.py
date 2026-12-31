@@ -196,9 +196,8 @@ class Measurer:
                     contents[path] = text
         if tree is not None:
             return self._measure_copies(contents, applies)
-        # Ruff reads UTF-8 only, so a file in another declared encoding gets a decoded copy. One that did not
-        # decode (it holds replacement characters) stays: Python cannot read it either, and ruff says so.
-        recoded = {path: text for path, text in contents.items() if "\ufffd" not in text and _declares_encoding(text)}
+        # Ruff reads UTF-8 only, so a file in another declared encoding gets a decoded copy.
+        recoded = {path: text for path, text in contents.items() if _declares_encoding(text)}
         in_place = {path: text for path, text in contents.items() if path not in recoded}
         return {**self._measure_in(self.repo, in_place, applies), **self._measure_copies(recoded, applies)}
 
@@ -229,6 +228,9 @@ class Measurer:
         fm.lines = _physical_lines(text)
         fm.metrics["FILE_LINES"] = len(fm.lines)
         fm.comments = _python_comments(text)
+        if "\ufffd" in text and _declares_encoding(text):
+            fm.error = "is not in the encoding it declares"
+            return
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", SyntaxWarning)

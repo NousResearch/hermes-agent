@@ -277,9 +277,12 @@ def test_a_file_in_a_declared_encoding_is_measured(repo):
     assert _report(repo, "--base", base) == (0, [])
     path.write_bytes(path.read_bytes() + b"D = {1: 1, 1: 2}\n")
     assert [(f["rule"], f["line"]) for f in _report(repo, "--base", base)[1]] == [("F601", 5)]
+    # These bytes are UTF-8 for one of the keys, but the declaration decides: Python sees two.
+    path.write_bytes(b"# coding: latin-1\nD = {'\xc3\xa9': 1, '\\u00e9': 2}\n")
+    assert _report(repo, "--base", base) == (0, [])
     # Declared, but not what the bytes are: Python rejects these, so they are not clean.
-    for declared in ("utf-8", "ascii", "no-such-codec"):
-        path.write_bytes(f"# coding: {declared}\nX = 'caf\xe9'\n".encode("latin-1"))
+    for declared, text in (("utf-8", b"\xe9"), ("ascii", b"\xe9"), ("ascii", b"\xc3\xa9"), ("no-such-codec", b"\xe9")):
+        path.write_bytes(b"# coding: " + declared.encode() + b"\nX = '" + text + b"'\n")
         assert _pkg_rules(_report(repo, "--base", base)[1]) == {("pkg/latin.py", "MEASURE")}, declared
 
 

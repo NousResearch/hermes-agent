@@ -188,14 +188,12 @@ def changed_files(repo: Path, base: str, head: str | None, *diff_args: str) -> l
 
 
 def _decode(raw: bytes) -> str:
-    """As Python reads source: UTF-8, else the encoding the file declares. What neither can read is replaced."""
+    """As Python reads source: in the encoding the file declares, else UTF-8. What that cannot read is replaced."""
     try:
-        return raw.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        try:
-            return raw.decode(tokenize.detect_encoding(io.BytesIO(raw).readline)[0])
-        except (SyntaxError, UnicodeDecodeError):
-            return raw.decode("utf-8-sig", errors="replace")
+        encoding = tokenize.detect_encoding(io.BytesIO(raw).readline)[0]
+    except SyntaxError:  # an unknown encoding, or not UTF-8 with none declared
+        encoding = "utf-8-sig"
+    return raw.decode(encoding, errors="replace")
 
 
 def read_file(repo: Path, tree: str | None, path: str) -> str | None:

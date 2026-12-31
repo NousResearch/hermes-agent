@@ -13,8 +13,10 @@
  *     immediately followed by a digit.
  *
  * plus one clause for prefixed currencies (`R$ 12.345`, `US$ 1,200`): a closer
- * written like one, a letter then `$` then a space and a digit, does not
- * close, so `R$800 mil, dos quais R$ 9.876` stays text.
+ * written like one, an uppercase code letter then `$` then a space and a
+ * digit, does not close, so `R$800 mil, dos quais R$ 9.876` stays text. A
+ * lowercase variable — `Repeat $x$ 2 times` — still closes, because a math
+ * body is not a currency code.
  *
  * When the first candidate closer fails, the whole span fails and the opening
  * `$` is literal text; scanning does not try a later closer, so in
@@ -77,8 +79,6 @@ const isLineEnding = (code: Code) => code !== null && code < -2
 const isWhitespace = (code: Code) => code === null || code < 0 || /\s/u.test(String.fromCodePoint(code))
 
 const isDigit = (code: Code) => code !== null && code >= 48 && code <= 57
-
-const isLetter = (code: Code) => code !== null && code > 0 && /\p{L}/u.test(String.fromCodePoint(code))
 
 // Lookahead used only through `effects.check`: one space (any width) and a digit.
 const spaceThenDigit: { tokenize: Tokenizer } = {
@@ -193,7 +193,9 @@ function createTokenizer(single: boolean): Tokenizer {
           return nok(code)
         }
 
-        if (sizeOpen === 1 && isLetter(beforeClose)) {
+        // Currency prefixes are uppercase codes (`R$`, `US$`, `AU$`); a
+        // lowercase letter is the end of a formula (`$x$ 2 times`).
+        if (sizeOpen === 1 && beforeClose !== null && beforeClose >= 65 && beforeClose <= 90) {
           return effects.check(spaceThenDigit, nok, close)(code)
         }
 

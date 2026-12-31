@@ -605,6 +605,30 @@ describe('preprocessMarkdown', () => {
     expect(preprocessMarkdown('$0, 1, \\dots, n-1$')).toBe('$0, 1, \\dots, n-1$')
   })
 
+  it('keeps dollars inside URLs, link destinations and Windows paths', () => {
+    expect(preprocessMarkdown('See https://graph.example.com/v1.0/users?$filter=enabled (seat costs $5)')).toBe(
+      'See <https://graph.example.com/v1.0/users?$filter=enabled> (seat costs \\$5)'
+    )
+    expect(preprocessMarkdown('[a](/repo/$dir/a.txt) costs $5')).toBe(
+      '[a](#preview/%2Frepo%2F%24dir%2Fa.txt) costs \\$5'
+    )
+    expect(preprocessMarkdown('$env:LOCALAPPDATA\\.hermes costs $5')).toBe(
+      '$env:LOCALAPPDATA\\\\.hermes costs \\$5'
+    )
+  })
+
+  it('keeps bare dollars out of indented code lines', () => {
+    const select = preprocessMarkdown('    SELECT $__interval, US$____')
+
+    expect(select).toContain('    SELECT $__interval,')
+    expect(select).not.toContain('\\$__interval')
+  })
+
+  it('renders a formula before a count as math, not a currency prefix', () => {
+    expect(preprocessMarkdown('Repeat $x$ 2 times')).toBe('Repeat $x$ 2 times')
+    expect(preprocessMarkdown('Repeat $a + x$ 2 times')).toBe('Repeat $a + x$ 2 times')
+  })
+
   it('leaves Grafana-style identifiers alone', () => {
     const url = preprocessMarkdown('https://example.com/?q=$__interval')
 
@@ -670,6 +694,12 @@ describe('preprocessMarkdown', () => {
     ['https://example.com/?q=$__interval', []],
     ['    WHERE $__timeFilter(t)', []],
     ['$HOME and $PATH', []],
+    ['Repeat $x$ 2 times', ['x']],
+    ['Repeat $a + x$ 2 times', ['a + x']],
+    ['See https://graph.example.com/v1.0/users?$filter=enabled (seat costs $5)', []],
+    ['[a](/repo/$dir/a.txt) costs $5', []],
+    ['$env:LOCALAPPDATA\\.hermes costs $5', []],
+    ['    SELECT $__interval, US$____', []],
     ['between 5$ and 10$ each', []],
     ['Price is $5 per seat, or $ 4 per seat billed yearly', []],
     ['- $5\n- **$x$2**', []],

@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -21,5 +21,9 @@ describe('/save never replaces an existing file unless asked', () => {
       path: join(dir, 'notes.md')
     })
     expect(readFileSync(join(dir, 'notes.md'), 'utf8')).toBe('NEW')
+
+    mkdirSync(join(dir, 'docs'))
+    expect(() => writeSessionExport({ content: 'EXPORT', format: 'md' }, 'docs', dir)).toThrow(/EISDIR/)
+    expect(existsSync(join(dir, 'docs-2'))).toBe(false)
   })
 })

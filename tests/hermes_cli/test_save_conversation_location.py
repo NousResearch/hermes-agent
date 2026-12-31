@@ -129,6 +129,12 @@ def test_save_named_file_never_replaces_an_existing_one_unless_overwrite(hermes_
     assert "hello" in (work / "notes.md").read_text(encoding="utf-8")
     assert not (work / "notes-3.md").exists() and not (work / "overwrite").exists()
 
+    (work / "docs").mkdir()
+    capsys.readouterr()
+    cli.HermesCLI.save_conversation(stub, "/save md docs")
+    assert "Failed to save" in capsys.readouterr().out
+    assert not (work / "docs-2").exists()
+
 
 def test_save_keeps_a_file_another_process_creates_while_the_export_renders(hermes_home, tmp_path):
     """The name is claimed by the write itself, so two saves racing for notes.md both survive."""

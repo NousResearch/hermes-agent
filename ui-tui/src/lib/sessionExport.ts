@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs'
+import { statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path'
 
@@ -33,6 +33,13 @@ function writeNewFile(path: string, content: string): string {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
         throw error
+      }
+
+      // A folder (an error), pipe or device holds nothing to keep: open the name as typed.
+      if (statSync(path, { throwIfNoEntry: false })?.isFile() === false) {
+        writeFileSync(path, content, 'utf8')
+
+        return path
       }
     }
   }

@@ -363,6 +363,9 @@ def write_new_file(path: Path, content: str) -> Path:
                 f.write(content)
             return candidate
         except FileExistsError:
+            if path.exists() and not path.is_file():  # a folder (an error), pipe or device: nothing to keep
+                path.write_text(content, encoding="utf-8")
+                return path
             candidate, n = path.with_name(f"{path.stem}-{n}{path.suffix}"), n + 1
 
 

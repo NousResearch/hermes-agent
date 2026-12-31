@@ -743,8 +743,18 @@ class ChatCompletionsTransport(ProviderTransport):
         # LM Studio's probed allowed_options ride only when present, so plugin hooks written
         # against the older keyword set (no ``**context``) keep working.
         _lm_options = params.get("lmstudio_reasoning_options")
+        overrides = params.get("request_overrides") or {}
+        override_body = overrides.get("extra_body")
+        template = override_body.get("chat_template_kwargs") if isinstance(override_body, dict) else None
+        # An explicit thinking control in a custom provider template owns its wire shape.
+        # Keep unrelated generic controls and old plugin keyword signatures unchanged.
+        profile_reasoning = reasoning_config
+        if profile.name == "custom" and isinstance(template, dict) and {
+            "thinking", "enable_thinking", "clear_thinking", "reasoning_effort", "medium_effort",
+        }.intersection(template):
+            profile_reasoning = None
         extra_body_from_profile, top_level_from_profile = profile.build_api_kwargs_extras(
-            reasoning_config=reasoning_config, supports_reasoning=params.get("supports_reasoning", False),
+            reasoning_config=profile_reasoning, supports_reasoning=params.get("supports_reasoning", False),
             qwen_session_metadata=params.get("qwen_session_metadata"), model=model,
             base_url=params.get("base_url"), ollama_num_ctx=params.get("ollama_num_ctx"),
             session_id=params.get("session_id"), cache_scope_id=params.get("cache_scope_id"),
@@ -758,12 +768,21 @@ class ChatCompletionsTransport(ProviderTransport):
             base_url=params.get("base_url"), reasoning_config=reasoning_config,
             openrouter_min_coding_score=params.get("openrouter_min_coding_score"), data_use=params.get("data_use"),
         )
+        def merge_body(part):
+            # Template kwargs are independent siblings; later explicit keys win.
+            # Other body fields keep their longstanding replacement semantics.
+            prior_template = extra_body.get("chat_template_kwargs")
+            next_template = part.get("chat_template_kwargs")
+            extra_body.update(part)
+            if isinstance(prior_template, dict) and isinstance(next_template, dict):
+                extra_body["chat_template_kwargs"] = {**prior_template, **next_template}
+
         for part in (profile_body, extra_body_from_profile, params.get("extra_body_additions")):
             if part:
-                extra_body.update(part)
-        for k, v in (params.get("request_overrides") or {}).items():
+                merge_body(part)
+        for k, v in overrides.items():
             if k == "extra_body" and isinstance(v, dict):
-                extra_body.update(v)
+                merge_body(v)
             else:
                 api_kwargs[k] = v
 

@@ -171,6 +171,51 @@ class TestCustomReasoningWireShape:
         assert "think" not in kwargs.get("extra_body", {}) and "reasoning" not in kwargs.get("extra_body", {})
 
 
+class TestCustomReasoningWithProviderEnvelope:
+    """Configured provider envelopes own reasoning wire-shape end to end."""
+
+    @pytest.mark.parametrize(
+        "reasoning_config",
+        [
+            {"enabled": True, "effort": "xhigh"},
+            {"enabled": False},
+        ],
+    )
+    def test_chat_template_kwargs_suppress_generic_reasoning(
+        self, custom_profile, reasoning_config
+    ):
+        from agent.transports.chat_completions import ChatCompletionsTransport
+
+        kwargs = ChatCompletionsTransport().build_kwargs(
+            model="MiniMax-M3",
+            messages=[{"role": "user", "content": "hello"}],
+            tools=None,
+            provider_profile=custom_profile,
+            reasoning_config=reasoning_config,
+            request_overrides={
+                "extra_body": {"chat_template_kwargs": {"thinking": True}}
+            },
+        )
+
+        assert kwargs["extra_body"] == {
+            "chat_template_kwargs": {"thinking": True}
+        }
+        assert "reasoning_effort" not in kwargs
+        assert "think" not in kwargs["extra_body"]
+
+
+def test_unrelated_template_kwargs_preserve_generic_reasoning(custom_profile):
+    from agent.transports.chat_completions import ChatCompletionsTransport
+    kwargs = ChatCompletionsTransport().build_kwargs(
+        model="glm-5.2", messages=[{"role": "user", "content": "hello"}],
+        tools=None, provider_profile=custom_profile,
+        reasoning_config={"enabled": True, "effort": "high"},
+        request_overrides={"extra_body": {"chat_template_kwargs": {"custom_flag": True}}},
+    )
+    assert kwargs["reasoning_effort"] == "high"
+    assert kwargs["extra_body"]["chat_template_kwargs"] == {"custom_flag": True}
+
+
 class TestCustomReasoningWithNumCtx:
     """Ollama num_ctx and reasoning are independent and compose."""
 

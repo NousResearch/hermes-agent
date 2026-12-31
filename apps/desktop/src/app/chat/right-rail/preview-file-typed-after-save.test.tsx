@@ -70,7 +70,7 @@ const save = () => void fireEvent.click(screen.getByRole('button', { name: /Save
 
 const ways: [string, (view: EditorView) => Promise<void> | void][] = [
   ['the button', save],
-  ['Ctrl+S', view => void fireEvent.keyDown(view.contentDOM, { ctrlKey: true, key: 's' })],
+  ['Ctrl+Enter', view => void fireEvent.keyDown(view.contentDOM, { ctrlKey: true, key: 'Enter' })],
   [
     'Overwrite',
     async () => {

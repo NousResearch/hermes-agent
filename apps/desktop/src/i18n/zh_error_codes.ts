@@ -4,6 +4,11 @@ type ThreadCopy = Translations['assistant']['thread']
 
 // The error card's per-code title and body (lib/error-surface-copy.ts), keyed by error_surface.code.
 export const zhErrorCodes: Partial<ThreadCopy['errorCodes']> = {
+  compression_deferred: {
+    title: '需要先为此对话生成摘要',
+    body: '对话较长时，Hermes 需要先缩短内容才能回复。内容不会丢失。请稍后再发送一次消息。',
+    bodyNoRetry: '部分工具可能已执行。请先检查执行结果，再继续。'
+  },
   auth: {
     title: provider => `${provider} 拒绝了你的 API 密钥`,
     body: () => '已保存的密钥无效或已被撤销。请更新密钥，然后重新发送消息。'

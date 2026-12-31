@@ -326,6 +326,10 @@ def persist_usage_anchor(agent: Any, anchor: Optional[dict[str, Any]], *, readin
     if measured and all(isinstance(value, str) for value in route.values()) and route["model"]:
         if window := _known_window(agent):
             route["context_length"] = window
+        # Named providers and local servers run as a bare ``custom``: keep the name the turn asked for beside it.
+        requested = agent.requested_provider if isinstance(agent, host_views.RequestedProviderBound) else None
+        if isinstance(requested, str) and requested and requested != route["provider"]:
+            route["requested_provider"] = requested
         patch[CONTEXT_ROUTE_MODEL_CONFIG_KEY] = route
     try:
         patcher(session_id, patch)

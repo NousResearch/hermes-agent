@@ -25,7 +25,7 @@ def test_core_and_optional_speech_dependencies():
     assert "packaging" in core  # Runtime code imports it directly, not transitively.
     assert "faster-whisper" not in core
     assert "faster-whisper" in {
-        Requirement(dep).name for dep in project["optional-dependencies"]["stt-whisper"]
+        Requirement(dep).name for dep in project["optional-dependencies"]["whisper"]
     }
 
 

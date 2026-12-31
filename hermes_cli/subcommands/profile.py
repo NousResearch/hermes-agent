@@ -52,6 +52,13 @@ def build_profile_parser(subparsers, *, cmd_profile: Callable) -> None:
              "not with --clone*, which copies the source's keys). "
              "The default profile's logins stay readable for any provider the new profile has not signed in to.")
     profile_create.add_argument(
+        "--provider", default=None,
+        help="With --model: the provider the new profile uses instead of the launch profile's")
+    profile_create.add_argument(
+        "--model", default=None,
+        help="With --provider: the model the new profile uses instead of the launch profile's. It is set "
+             "before the profile exists under its name; a model the provider rejects creates nothing.")
+    profile_create.add_argument(
         "--no-skills", action="store_true",
         help="Create an empty profile with no bundled skills (opts out of `hermes update` skill sync)",
     )

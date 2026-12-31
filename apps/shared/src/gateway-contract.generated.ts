@@ -2488,6 +2488,7 @@ export interface ProfilesCreateParams {
   clone_config?: boolean | string | null
   sync_imports?: boolean | string | null
   report?: boolean | string | null
+  require_model?: boolean | string | null
 }
 export interface ProfilesCreateResult {
   ok?: boolean

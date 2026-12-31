@@ -167,6 +167,26 @@ def test_typed_refusals_and_fallbacks(root, monkeypatch):
         create_through_gateway(request)
 
 
+def test_a_required_model_travels_only_when_asked_for(root, monkeypatch):
+    """A plain create still works with a gateway that predates ``require_model``; with it, that gateway
+    refuses the unknown field before making anything, and the caller creates here instead."""
+    from hermes_cli.gateway_client import GatewayRPCError
+    from hermes_cli.model_switch import ModelSwitchResult
+    from hermes_cli.profile_provision_gateway import create_through_gateway
+    from tui_gateway import server
+    sent = _gateway(monkeypatch, {"receipt": _receipt()})
+    create_through_gateway(ProfileCreateRequest(name="x", alias=False))
+    assert not {"model", "provider", "require_model"} & set(sent[0])
+    picked = ProfileCreateRequest(name="x", alias=False, provider="nope", model="m", require_model=True)
+    sent = _gateway(monkeypatch, GatewayRPCError("unknown param", 4000))
+    assert create_through_gateway(picked) is None
+    monkeypatch.setattr("hermes_cli.model_switch.switch_model",
+                        lambda **_kw: ModelSwitchResult(success=False, error_message="Unknown provider 'nope'."))
+    error = server._methods["profiles.create"](1, sent[0])["error"]
+    assert (error["code"], error["message"]) == (4062, "Unknown provider 'nope'.")
+    assert not (root / "profiles" / "x").exists()
+
+
 def test_creates_of_one_name_share_a_lock_others_do_not(root, monkeypatch):
     """``create_profile`` stages in ``.<name>.staging-<pid>``: two in-process creates of one name
     (two terminals through one gateway) shared it and the loser died with a raw OSError. The core

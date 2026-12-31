@@ -974,6 +974,31 @@ def test_projects_tree_marks_the_folder_of_an_archived_project(monkeypatch, tmp_
         assert groups() == {str(folders["retired"]): (False, False), **loose}
 
 
+def test_projects_tree_marks_an_archived_folder_declared_through_a_symlink(monkeypatch, tmp_path):
+    """Git names the resolved root, so the declared symlink has to be compared by its real path. Archiving a
+    linked worktree or a subfolder never marks the repository they share with other chats."""
+    launch_home = _profile_dir(tmp_path, "launch")
+    _bind_profiles(monkeypatch, tmp_path, {"default": launch_home})
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C"]
+    declared = {}
+    for name in ("linked", "worktree", "subfolder"):
+        repo = tmp_path / name
+        (repo / "src").mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        subprocess.run([*git, str(repo), "commit", "-q", "--allow-empty", "-m", "start"], check=True)
+        _create_session(launch_home, f"{name}-chat", repo)
+        declared[name] = repo / "src" if name == "subfolder" else tmp_path / f"{name}-declared"
+    declared["linked"].symlink_to(tmp_path / "linked", target_is_directory=True)
+    subprocess.run([*git, str(tmp_path / "worktree"), "worktree", "add", "-q", str(declared["worktree"])], check=True)
+
+    with _serving_launch_profile(launch_home):
+        for name, folder in declared.items():
+            _call("projects.archive", {"id": _create_project(launch_home, name, folder)["id"]})
+        marked = {p["label"]: bool(p.get("inArchivedProject")) for p in _call("projects.tree")["projects"]}
+
+    assert marked == {"linked": True, "worktree": False, "subfolder": False}
+
+
 def test_project_tree_rows_name_every_lineage_segment():
     """A row names its segments in ``_lineage_ids`` whether or not it has a compression root: a compression tip
     carries its chain, a local conversation reset once carries both segments with no root, a plain row None."""

@@ -441,6 +441,12 @@ def _project_tree_inputs(
                 conn, policy_key, preserve_unversioned=_repo_discovery_policy_is_default(policy))
         # Archived rows own no sessions; build_tree only marks the auto groups of their folders.
         projects = [p.to_dict() for p in pdb.list_projects(conn, include_archived=True)]
+        # Auto groups go by git's resolved root, so a folder declared through a symlink needs its real path too.
+        # A linked worktree keeps its own path here: its main repo is not the archived folder.
+        for project in projects:
+            if project.get("archived"):
+                project["folders"] = [
+                    *project["folders"], *({"path": os.path.realpath(f["path"])} for f in project["folders"])]
         active_id = pdb.get_active_id(conn)
         # backfill stays off the hot tree path — grouping uses the live resolver.
         discovered = []

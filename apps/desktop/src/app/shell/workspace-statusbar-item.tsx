@@ -11,6 +11,7 @@ import { FolderOpen } from '@/lib/icons'
 import { isSamePath } from '@/lib/path-compare'
 import { copyFilePath, revealFile } from '@/store/file-actions'
 import { revealFileInTree } from '@/store/layout'
+import { projectForCwd } from '@/store/project-cwd-match'
 import {
   $projectTree,
   getProjectTreeConnectionId,
@@ -97,20 +98,23 @@ export function useWorkspaceStatusbarItem({
     room
   })
 
-  const pickableProjects = useMemo(
-    () =>
-      projectTree
-        .filter(project => !project.isNoProject)
-        .map(project => ({ cwd: projectRootCwd(project), project }))
-        .filter(
-          ({ cwd, project }) =>
-            cwd &&
-            // An archived project's folder goes, except the one the chat in front (group chat too) is in.
-            (!project.inArchivedProject ||
-              (groupChatInFront ? isSamePath(cwd, currentCwd) : project.id === activeProjectId))
-        ),
-    [activeProjectId, currentCwd, groupChatInFront, projectTree]
-  )
+  const pickableProjects = useMemo(() => {
+    // A group chat can pick from its own machine's and agent's projects only.
+    const offered = projectTree.filter(
+      project =>
+        !project.isNoProject &&
+        (!room ||
+          ((project.connectionId || getProjectTreeConnectionId() || 'local') === room.connectionId &&
+            (!project.profile || project.profile === room.profile)))
+    )
+    // An archived project's folder goes, except the one the chat in front (group chat too) works in.
+    const own = groupChatInFront ? projectForCwd(offered, currentCwd)?.id : activeProjectId
+
+    return offered
+      .filter(project => !project.inArchivedProject || project.id === own)
+      .map(project => ({ cwd: projectRootCwd(project), project }))
+      .filter(entry => Boolean(entry.cwd))
+  }, [activeProjectId, currentCwd, groupChatInFront, projectTree, room])
 
   const handleMenuOpenChange = useCallback((open: boolean) => {
     if (open && $gatewayState.get() === 'open' && $projectTree.get().length === 0) {
@@ -167,20 +171,12 @@ export function useWorkspaceStatusbarItem({
     }
 
     // The chat's own project is always listed, with its checkmark, even past the first eight.
-    const available = room
-      ? pickableProjects.filter(
-          ({ project }) =>
-            (project.connectionId || getProjectTreeConnectionId() || 'local') === room.connectionId &&
-            (!project.profile || project.profile === room.profile)
-        )
-      : pickableProjects
-
-    const listed = available.filter(
+    const listed = pickableProjects.filter(
       ({ cwd, project }, i) =>
         i < MAX_LISTED_PROJECTS || (!isHome && (room ? isSamePath(cwd, currentCwd) : project.id === activeProjectId))
     )
 
-    const more = available.filter(entry => !listed.includes(entry))
+    const more = pickableProjects.filter(entry => !listed.includes(entry))
 
     const projectItems: StatusbarMenuItem[] = canChangeWorkspace
       ? [

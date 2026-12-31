@@ -182,6 +182,37 @@ describe('useWorkspaceStatusbarItem', () => {
     expect(await screen.findByRole('menuitem', { current: true, name: 'game' })).toBeTruthy()
     fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
 
+    // Also from a subfolder or a linked worktree; another agent's archived folder is not its own.
+    const worktree = { groups: [{ id: '/work/game-fix', label: 'fix', path: '/work/game-fix', sessions: [] }], id: '/work/game', label: 'game', path: '/work/game', sessionCount: 1 }
+    act(() =>
+      $projectTree.set([
+        { ...retired, repos: [worktree] },
+        { ...retired, id: '/work/other', label: 'other', path: '/work/other', profile: 'work' }
+      ])
+    )
+    const workIn = (cwd: string) =>
+      act(() =>
+        publishOverviewContribution({
+          key: 'local:default:room-1',
+          paneId: room,
+          render: () => null,
+          workspace: { busy: false, change, connectionId: 'local', cwd, profile: 'default' }
+        })
+      )
+
+    for (const [cwd, own] of [
+      ['/work/game/src', true],
+      ['/work/game-fix', true],
+      ['/work/other/src', false]
+    ] as const) {
+      workIn(cwd)
+      pressAndRelease(screen.getByRole('button', { name: cwd.split('/').pop() }))
+      await screen.findByRole('menu')
+      expect(Boolean(screen.queryByRole('menuitem', { name: 'game' }))).toBe(own)
+      expect(screen.queryByRole('menuitem', { name: 'other' })).toBeNull()
+      fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+    }
+
     act(() => front('workspace'))
     expect(screen.getByRole('button', { name: 'private' })).toBeTruthy()
 

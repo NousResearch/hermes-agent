@@ -145,6 +145,7 @@ export const jaOverrides = {
     send: '送信',
     set: '設定',
     skip: 'スキップ',
+    suggestions: '候補',
     update: '更新',
     tryHint: term => `「${term}」を試す`,
     on: 'オン',
@@ -1713,7 +1714,13 @@ export const jaOverrides = {
       searching: '検索中…',
       noResults: '一致するスキルがハブにありません。',
       installed: 'インストール済み',
-      installStarted: name => `「${name}」をインストール中…`
+      installStarted: name => `「${name}」をインストール中…`,
+      uninstallConfirmTitle: name => `「${name}」を削除しますか？`,
+      uninstallConfirmBody: name => `「${name}」をこのエージェントからアンインストールします。後でスキルハブから再インストールできます。`,
+      uninstallStarted: name => `「${name}」を削除中…`,
+      updateOneUnsupported:
+        'このエージェントが動作している Hermes は古いため、スキルを 1 つだけ更新することはできません。「Update installed」を使うか、その Hermes を更新してください。',
+      updateSkillStarted: name => `「${name}」を更新中…`
     },
     tabSkills: 'スキル',
     tabToolsets: 'ツールセット',
@@ -3184,6 +3191,8 @@ export const jaOverrides = {
       continuationBusy:
         'ゴールを再開しました — セッションが実行中です。続行するには、まず現在の応答を停止してください（Stop ボタンまたは Esc）',
       controlUnavailable: msg => `セッション制御を利用できません: ${msg}`,
+      mustUsePlatform: platform => `これは ${platform} のチャットです。この操作は ${platform} で行ってください。`,
+      cannotControl: 'ここからこのチャットを操作することはできません。',
       dismissError: 'エラーを閉じる',
       add: '追加'
     },
@@ -3774,6 +3783,7 @@ export const jaOverrides = {
       'このゲートウェイにはシェルアクセスがないため、このターミナルは再度開けません。このタブを閉じてください。',
     terminalGatewayTooOldBody: 'このゲートウェイの Hermes はリモートターミナルに対応していない古いバージョンです。そちらの Hermes を更新してから、新しいターミナルを開いてください。',
     terminalGatewayUnresolvedBody: 'Desktop が保存済みのゲートウェイを読み込めなかったため、このターミナルはまだ開けません。読み込まれると開きます。',
+    terminalPasteRefused: 'ブラウザーが貼り付けをブロックしました。Shift+Insert を押すか、ブラウザーの設定で貼り付けを許可してからもう一度お試しください。',
     terminalDisconnectedBody:
       'ターミナルが切断されました。Enter キーで新しいシェルを開始します。スクロールバックは保持されます。',
     terminalExitedBody: (code: null | number, signal: null | string) =>

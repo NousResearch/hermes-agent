@@ -1,7 +1,7 @@
 import { JsonRpcGatewayError } from '@hermes/shared'
 import { describe, expect, it } from 'vitest'
 
-import { isMissingPendingPromptRequest, isMissingRpcMethod, isOfflineMaintenance } from './gateway-rpc'
+import { chatControlRefusal, isMissingPendingPromptRequest, isMissingRpcMethod, isOfflineMaintenance } from './gateway-rpc'
 
 describe('isMissingRpcMethod', () => {
   it('trusts the JSON-RPC code over the message when the frame survived', () => {
@@ -45,5 +45,15 @@ describe('isMissingPendingPromptRequest', () => {
   it('ignores unrelated gateway failures', () => {
     expect(isMissingPendingPromptRequest(new Error('gateway not connected'), 'password')).toBe(false)
     expect(isMissingPendingPromptRequest(new Error('no pending value request'), 'password')).toBe(false)
+  })
+})
+
+describe('chatControlRefusal', () => {
+  it('names the app only when the refusal is about which app owns the chat', () => {
+    const refusal = (field: string) =>
+      chatControlRefusal(new JsonRpcGatewayError('unsupported_command', { code: 4001, data: { detail: 'why', field, platform: 'telegram' } }))
+
+    expect(refusal('session_source')).toEqual({ platform: 'telegram' })
+    expect(refusal('text')).toBeNull()
   })
 })

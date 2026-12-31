@@ -399,6 +399,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
     # Live history before replay cleanup, for the restart-resume note; None = read the transcript instead.
     _live_resume_history: list[dict] | None = None
 
+    # This turn's must-deliver notes, as staged while it was prepared.
+    _turn_notes: list[str] | tuple = ()
+
     def __init__(self, runner: GatewayRunner, ctx: TurnContext) -> None:
         note_agent_building()  # the agent's callbacks will close a cycle through this turn and *ctx*
         self._runner = runner
@@ -753,7 +756,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         from gateway.session_surface import arm_surface_turn
         # auxiliary.voice_chat route (a voice note, or an admission committed as a voice turn) and
         # this turn's must-deliver notes; a managed worker arms its agent through the same helper.
-        arm_surface_turn(agent, runner._consume_pending_turn_sidecar_notes(ctx.session_key), voice_turn=ctx.voice_turn,
+        self._turn_notes = runner._consume_pending_turn_sidecar_notes(ctx.session_key)
+        arm_surface_turn(agent, self._turn_notes, voice_turn=ctx.voice_turn,
                          spoken_reply=runner._reply_will_be_spoken(ctx.source, "voice" if ctx.voice_turn else "text"))
         agent.background_review_callback, bg_release = self._make_bg_review_callbacks()
         # Register the release hook on the adapter so base.py's finally block fires it after the
@@ -1792,7 +1796,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             from gateway.session_secret_prompt import secret_prompt_scope
             from gateway.session_sudo_prompt import sudo_prompt_scope
             from gateway.session_vault_prompt import vault_prompt_scope
-            with sudo_prompt_scope(self, agent), secret_prompt_scope(self, agent), vault_prompt_scope(self, agent):
+            from gateway.reaction_notes import marking_seen
+            with (sudo_prompt_scope(self, agent), secret_prompt_scope(self, agent), vault_prompt_scope(self, agent),
+                  marking_seen(self._runner, ctx.session_key, ctx.session_id, agent, self._turn_notes)):
                 result = run_classic_cli_turn(self, lambda: self._run_conversation_with_approval(
                     agent, agent_history, observed_group_context, persist_msg, persist_ts))
         finally:

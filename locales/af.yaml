@@ -1592,9 +1592,6 @@ platform:
   email:
     image_line: "Beeld: {url}"
     standalone_subject: "Hermes Agent"
-  irc:
-    quit_message: "Hermes Agent skakel af"
-    standalone_quit: "afgelewer"
   relay:
     confirm_approve_once: "Eenmalig goedkeur"
     confirm_always_approve: "Altyd goedkeur"

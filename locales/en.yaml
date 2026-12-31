@@ -1658,10 +1658,6 @@ platform:
     image_line: "Image: {url}"
     standalone_subject: "Hermes Agent"
 
-  irc:
-    quit_message: "Hermes Agent shutting down"
-    standalone_quit: "delivered"
-
   relay:
     confirm_approve_once: "Approve Once"
     confirm_always_approve: "Always Approve"

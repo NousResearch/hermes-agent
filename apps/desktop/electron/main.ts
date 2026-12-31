@@ -758,6 +758,7 @@ import { type WindowChromeKind } from './window-chrome'
 import { createWindowChromeBands } from './window-chrome-bands'
 import { bindWindowChromeEvents } from './window-chrome-events'
 import { appliedPrimaryWindowRoute, moveRenamedWindows, WindowConnectionRouteRegistry } from './window-connection-route'
+import { installContextMenuBridge, installDragAreaMenu, lastContextMenuPoint } from './window-context-menu'
 import { registerWindowControlIpc, windowControlState } from './window-controls'
 import { revealAction, shouldFocusToTakeKeyboard } from './window-focus-policy'
 import { isAppSized, registerWindowSizing } from './window-growth'
@@ -6137,33 +6138,6 @@ function changeWindowZoom(window: BrowserWindow, action: ZoomAction) {
   setAndPersistZoomLevel(window, action === 'zoom-reset' ? DEFAULT_ZOOM_LEVEL : window.webContents.getZoomLevel() + step)
 }
 
-/**
- * The custom (renderer) context menu's main-process half.
- *
- * The app popups no native menus: the renderer owns the menu UI so labels
- * are translated with the rest of the app. Main keeps only what Chromium
- * reports here and the renderer cannot see:
- *  - spell-check facts (misspelled word + suggestions) — forwarded so the
- *    renderer appends them to its already-open menu,
- *  - the gesture coordinates — kept for copyImageAt, which needs them.
- */
-const lastContextMenuPoint = new Map<number, { x: number; y: number }>()
-
-function installContextMenuBridge(window: BrowserWindow) {
-  window.webContents.on('context-menu', (_event, params) => {
-    lastContextMenuPoint.set(window.webContents.id, { x: params.x, y: params.y })
-
-    const suggestions = Array.isArray(params.dictionarySuggestions) ? params.dictionarySuggestions : []
-
-    if (params.isEditable && params.misspelledWord) {
-      window.webContents.send('hermes:context-menu-spellcheck', {
-        misspelledWord: params.misspelledWord,
-        suggestions
-      })
-    }
-  })
-}
-
 // Chromium-initiated downloads (renderer anchor/blob downloads, drag-outs, a
 // media player's ⋮ Download) land here. Without a handler the OS save dialog
 // opens in the process cwd (win-unpacked in packaged installs) with whatever name
@@ -10738,7 +10712,7 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false, m
 // sprite in unzoomed CSS px (overlayWindowSize -> setBounds) and has its own
 // Alt+wheel scale, so inheriting the global UI zoom would render the mascot
 // larger than its window and crop it. Chat windows keep zoom on.
-function wireCommonWindowHandlers(win, { zoom = true }: { zoom?: boolean } = {}) {
+function wireCommonWindowHandlers(win, { zoom = true, appMenu = zoom }: { appMenu?: boolean; zoom?: boolean } = {}) {
   installPreviewShortcut(win)
   installDevToolsShortcut(win)
   installBrowserNavGestures(win, {
@@ -10774,6 +10748,7 @@ function wireCommonWindowHandlers(win, { zoom = true }: { zoom?: boolean } = {})
   }
 
   installContextMenuBridge(win)
+  if (appMenu) { installDragAreaMenu(win) } // only where the page has a menu of its own to open instead
   const unsavedFiles = () => activeWorkByWebContents.get(win.webContents.id)?.unsavedFiles ?? []
   installUnsavedEditsUnloadGuard(win, { allowUnload: () => SKIP_QUIT_CONFIRM || quitInProgress || isQuittingForHandoff, host: dialog, onStay: () => { appQuitting = false }, unsavedFiles })
   // Always deny, never open as a side effect: GHSA-9f4c-93c8-jc8g. Trusted
@@ -11056,7 +11031,7 @@ function spawnBrowserWindow(tabId) {
   bindWindowChromeEvents(win, sendWindowStateChanged)
 
   streamThrottle.register(win)
-  wireCommonWindowHandlers(win, zoomWiringForWindowKind('chat'))
+  wireCommonWindowHandlers(win, { ...zoomWiringForWindowKind('chat'), appMenu: false })
   attachRendererConsoleCapture(win, 'browser-window', rememberLog)
 
   installWindowRendererLifecycle(win, {

@@ -1,3 +1,5 @@
+import '../chat/composer/held-key'
+
 import { useEffect, useRef } from 'react'
 import { flushSync } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router'

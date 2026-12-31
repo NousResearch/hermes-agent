@@ -2159,11 +2159,18 @@ Each time the event fires, Hermes spawns a subprocess for every matching hook (m
   "tool_name":       "terminal",
   "tool_input":      {"command": "rm -rf /"},
   "session_id":      "sess_abc123",
-  "cwd":             "/home/user/project",
+  "cwd":             "/home/user",
   "profile":         "default",
-  "extra":           {"task_id": "...", "tool_call_id": "..."}
+  "extra":           {"task_id": "...", "tool_call_id": "...", "terminal_cwd": "/home/user/project"}
 }
 ```
+
+`cwd` is the folder the hook itself runs in: the one the Hermes process was started from, the same for
+every chat of a gateway. `extra.terminal_cwd` is the session's folder: where its terminal last `cd`'d, else the
+configured workspace, and `null` while neither is known. Use it to find the project (`git -C`), and read a
+`terminal` call's own `workdir` from `tool_input`. With a container, SSH or remote-device terminal it is a
+path on that machine. Hermes never starts a hook there, because the folder may be a repo whose files you
+have not approved.
 
 `profile` names the Hermes agent that fired the hook (`"default"` outside named agents), so one
 script can serve every agent behind a multiplexed gateway; the subprocess also runs with that
@@ -2268,6 +2275,14 @@ hooks:
 ```
 
 A per-entry `fail_closed` (either spelling) overrides the default; a value that is present but not a boolean is a typo, not an opt-out — the entry warns and falls back to the policy. `fail_closed_default: true` never turns a non-blocking event into a blocker: entries on other events inherit the value, still warn that it is ignored there, and fail open exactly as a per-entry `fail_closed: true` on that event would.
+
+### Background helpers
+
+A hook finishes when **its own process** exits. A helper it leaves running in the background (`some-daemon &`) keeps running, even when it still holds the hook's stdout/stderr; the hook's verdict is read from what it printed before exiting, and only the timeout and Ctrl+C paths kill the hook's whole process tree. Redirect a helper's output (`> /dev/null 2>&1`) when you don't want its later writes to land in the hook's pipes, and to keep the event from waiting up to 2 seconds for them.
+
+### Hooks that print a lot
+
+A hook may print as much as it likes: it runs to its own end or its timeout. Hermes keeps the first **16 MiB** of stdout and of stderr and drops the rest, so a runaway hook cannot fill memory. If a `pre_tool_call` or `pre_llm_call` hook's JSON answer itself is larger than that, Hermes cannot read it and blocks, because the answer may have been a veto. An `async_rewake` hook keeps only its newest output.
 
 ### Async rewake: wake an idle session [#async-rewake]
 
@@ -2515,7 +2530,7 @@ Secrets: prefer `secret_env` (the name of an environment variable, typically set
 
 ### Wire format
 
-Each firing POSTs a JSON body with the same top-level shape as shell hooks' stdin, plus delivery metadata. `profile` names the Hermes agent that emitted the event (`"default"` outside named agents), so receivers behind a multiplexed gateway can tell agents apart:
+Each firing POSTs a JSON body with the same top-level shape as shell hooks' stdin (without `extra.terminal_cwd`), plus delivery metadata. `profile` names the Hermes agent that emitted the event (`"default"` outside named agents), so receivers behind a multiplexed gateway can tell agents apart:
 
 ```json
 {

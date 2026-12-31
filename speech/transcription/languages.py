@@ -80,8 +80,19 @@ def _text(value: object) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+def language_codes(hint: object) -> list[str]:
+    """The languages a setting names, as written: ``"en, ko"`` is two, for someone who speaks both."""
+    return list(dict.fromkeys(code for part in _text(hint).split(",") if (code := part.strip())))
+
+
+def single_language(hint: object) -> Optional[str]:
+    """The one language to force, for an engine that takes one. None, so it detects, when none or several are named."""
+    codes = language_codes(hint)
+    return codes[0] if len(codes) == 1 else None
+
+
 def pinned_language(stt_config: dict[str, Any], env_language: str = "") -> Optional[str]:
-    """The language the user set, as written, or None when TinyASR should detect it.
+    """The language the user set, as written (several with commas), or None when TinyASR should detect any.
 
     ``stt.language: en`` is the shipped default (and seeded into config.yaml by the installers), there
     because Whisper guesses short clips badly; it says nothing about what the user speaks."""
@@ -101,5 +112,4 @@ def needs_whisper(config: dict[str, Any]) -> bool:
     model = _text(local.get("model") if isinstance(local, dict) else None)
     version = config.get("_config_version")
     chosen = {"", "tinyasr"} | ({"base"} if not isinstance(version, int) or version < TINYASR_SINCE_CONFIG else set())
-    pinned = pinned_language(stt)
-    return model not in chosen or (pinned is not None and language_code(pinned) is None)
+    return model not in chosen or not all(map(language_code, language_codes(pinned_language(stt))))

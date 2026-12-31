@@ -135,14 +135,14 @@ _SECRET_HEADER_INLINE_RE = re.compile(
 )
 _SECRET_HEADER_DOUBLE_QUOTED_RE = re.compile(
     rf'((?:^|[ \t])(?:-H(?:(?:[ \t]|\\\r?\n)*|=)'
-    rf'|--header(?:(?:[ \t]|\\\r?\n)+|=))")'
+    rf'|--header(?:(?:[ \t]|\\\r?\n)+|=))"|(?<!\\)"(?:-H[ \t]*|--header(?:[ \t]+|=)))'  # the quote may open before the flag
     rf'({_SECRET_HEADER_NAMES}:[ \t]*)'
     r'((?:\\\r?\n|\\.|[^"\\\r\n])++)(")',
     re.IGNORECASE,
 )
 _SECRET_HEADER_SINGLE_QUOTED_RE = re.compile(
     rf"((?:^|[ \t])(?:-H(?:(?:[ \t]|\\\r?\n)*|=)"
-    rf"|--header(?:(?:[ \t]|\\\r?\n)+|=))')"
+    rf"|--header(?:(?:[ \t]|\\\r?\n)+|=))'|'(?:-H[ \t]*|--header(?:[ \t]+|=)))"
     rf"({_SECRET_HEADER_NAMES}:[ \t]*)([^'\r\n]+)(')",
     re.IGNORECASE,
 )
@@ -285,7 +285,7 @@ def _redact_header_line_value(m: re.Match) -> str:
 
 
 def _mask_quoted_header_value(m: re.Match) -> str:
-    if is_reference_value(m.group(3)):
+    if not m.group(3).strip() or is_reference_value(m.group(3)):
         return m.group(0)
     return m.group(1) + m.group(2) + "***" + m.group(4)
 

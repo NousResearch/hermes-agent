@@ -225,3 +225,17 @@ def test_a_quote_before_the_curl_flag_keeps_the_header_masked(name, flag, line):
 ])
 def test_an_empty_curl_header_and_other_names_stay(text):
     assert redact_sensitive_text(text, force=True) == text
+
+
+@pytest.mark.parametrize("name", ["x-acme-key", "x-api-key"])
+@pytest.mark.parametrize("flag", ["-H", "-H ", "--header=", "--header "])
+@pytest.mark.parametrize("value", ["Bearer abc-def-ghi", "abc(def-ghi)", "abc;def ghi"])
+def test_a_quote_before_the_curl_flag_masks_the_value_to_the_closing_quote(name, flag, value):
+    from hermes_cli.debug_redaction import redact_debug_support_text
+
+    for line in ('curl "{}: {}" https://example.com', "curl '{}:{}' https://example.com", "['curl', '{}:{}', 'https://example.com']"):
+        text = line.format(flag + name, value)
+        assert redact_sensitive_text(text, force=True) == text.replace(value, "***")
+        assert "def" not in redact_debug_support_text(text)
+    encoded = json.dumps({"cmd": f'curl "{flag}{name}: abc-def-ghi" https://example.com'})
+    assert redact_sensitive_text(encoded, force=True) == encoded.replace("abc-def-ghi", "***")

@@ -467,6 +467,23 @@ def test_worktree_low_disk_refusal_comes_before_git_init(client, tmp_path):
     assert not (folder / ".git").exists()
 
 
+def test_worktree_create_keeps_gits_real_error_instead_of_asking_to_init(client, tmp_path, monkeypatch):
+    missing = client.post("/api/git/worktree/create", json={"path": str(tmp_path / "deleted"), "name": "wt"})
+    assert missing.status_code != 409
+
+    repo = tmp_path / "someone-elses"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True, stdin=subprocess.DEVNULL)
+    # Git's own switch for a foreign owner; a machine config that trusts every folder
+    # (safe.directory=*) would turn it off.
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "no-such-config"))
+    refused = client.post("/api/git/worktree/create", json={"path": str(repo), "name": "wt"})
+    assert refused.status_code == 400
+    assert "dubious ownership" in refused.json()["detail"]
+
+
 def test_worktree_add_initializes_plain_folder(client, tmp_path):
     folder = tmp_path / "plain-project"
     folder.mkdir()

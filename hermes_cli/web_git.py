@@ -862,8 +862,13 @@ def _ensure_repo(cwd: str, options: dict) -> None:
     cancelling either prompt leaves the folder exactly as it was.
 
     Both probes decide a mutation (``init``, a root commit), so they run as ``_git_write``."""
-    fresh = _git_line(cwd, ["rev-parse", "--is-inside-work-tree"], run=_git_write) != "true"
-    if fresh and options.get("initGit") is not True and (not os.path.isdir(cwd) or os.listdir(cwd)):
+    code, inside, err = _git_write(cwd, ["rev-parse", "--is-inside-work-tree"])
+    # Only git's own "not a git repository" is that answer: a missing folder, or a
+    # repository git refuses to open (another owner), keeps its real error.
+    if code != 0 and "not a git repository" not in err.lower():
+        raise RuntimeError(err.strip() or "git rev-parse failed")
+    fresh = inside.strip() != "true"
+    if fresh and options.get("initGit") is not True and os.listdir(cwd):
         raise WorktreeNeedsGitInit(cwd)
     needs_root = fresh or not _ref_exists(cwd, "HEAD", run=_git_write)
     if needs_root:

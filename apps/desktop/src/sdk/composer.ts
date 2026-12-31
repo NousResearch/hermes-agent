@@ -1,12 +1,21 @@
 import {
+  type ComposerFeature,
   type ComposerInsertMode,
   type ComposerTarget,
+  getActiveComposer,
   requestComposerFocus,
   requestComposerGetDraft,
   requestComposerInsertAcked,
   requestComposerSetDraft,
   requestComposerSubmit
 } from '@/app/chat/composer/focus'
+import { type DictationRecipient, startComposerDictation } from '@/lib/composer-dictation'
+import {
+  captureResponseSelection,
+  formatResponseAnnotations,
+  onResponseAnnotationsOpen,
+  parseResponseAnnotations
+} from '@/lib/response-annotations'
 import { freshDraftScope, takeSessionDraft } from '@/store/composer'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 import { $sessionStates } from '@/store/session-states'
@@ -26,7 +35,8 @@ import { $sessionStates } from '@/store/session-states'
  * that session); a runtime id is mapped to its stored id first.
  */
 const resolveComposerAddress = (
-  sessionId: null | string | undefined
+  sessionId: null | string | undefined,
+  feature: ComposerFeature = 'focus'
 ): { ids: string[]; stored: string; target: 'active' | ComposerTarget | null } => {
   const id = typeof sessionId === 'string' ? sessionId.trim() : ''
 
@@ -48,8 +58,14 @@ const resolveComposerAddress = (
   // drops the request (fail-closed) rather than leaking it into whatever
   // session the primary is displaying.
   const shownInPrimary = ids.includes($selectedStoredSessionId.get() ?? '')
+  const tileTarget = `tile:${stored}` as ComposerTarget
+  // A selected primary can remain mounted behind another route while this
+  // same session is visible in a tile. Honor that exact active tile; routing
+  // to the hidden primary would silently drop focus restoration. The shared
+  // bus already heals hidden active targets to the visible chat surface.
+  const target = !shownInPrimary || getActiveComposer(feature) === tileTarget ? tileTarget : 'main'
 
-  return { ids, stored, target: shownInPrimary ? 'main' : (`tile:${stored}` as ComposerTarget) }
+  return { ids, stored, target }
 }
 
 /** THE composer draft surface (#116305 item 1): read, write, insert, and
@@ -63,6 +79,33 @@ const resolveComposerAddress = (
  *  resolves to no live surface returns `null`/`false` (or is dropped, for
  *  `focus`) — it never broadcasts and never throws. */
 export const composerHost = {
+  /** Imperative user-initiated dictation into a non-React plugin field using the addressed
+   *  composer's recorder, STT settings, and voice-ownership lifecycle. React plugin surfaces
+   *  should prefer `useSurfaceDictation` + `DictationStrip` from `@/sdk`.
+   *  Stop transcribes; cancel discards audio. The caller must cancel when its field closes.
+   *  Returns null if the surface is absent, disabled, or already owns a dictation (including
+   *  pending microphone acquisition). Latches `allowSend: false` so stop-and-send never submits
+   *  speech or an existing composer draft. */
+  dictation: {
+    version: 1,
+    start: (sessionId: null | string, recipient: DictationRecipient) => {
+      const { target } = resolveComposerAddress(sessionId, 'dictation')
+
+      return target === null
+        ? null
+        : startComposerDictation(target === 'active' ? getActiveComposer('dictation') : target, recipient)
+    }
+  },
+  /** Self-contained versioned annotation chips (`apps/desktop/docs/response-annotations.md`);
+   *  feature-detect `version === 1` on older desktops. Unclaimed open requests fall back to
+   *  Desktop's built-in read-only preview so saved messages stay readable if the plugin is disabled. */
+  annotations: {
+    version: 1,
+    captureSelection: captureResponseSelection,
+    format: formatResponseAnnotations,
+    parse: parseResponseAnnotations,
+    onOpen: onResponseAnnotationsOpen
+  },
   /** The live draft text of one composer, or null when nothing holds it.
    *  Mounted surfaces answer with their in-DOM text (current, incl.
    *  unsaved keystrokes); an unmounted session falls back to its debounced

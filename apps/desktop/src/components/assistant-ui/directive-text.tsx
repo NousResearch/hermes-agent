@@ -1,17 +1,20 @@
 'use client'
 
 import type { Unstable_DirectiveFormatter, Unstable_DirectiveSegment, Unstable_TriggerItem } from '@assistant-ui/core'
-import type { FC, MouseEvent } from 'react'
+import { type FC, type MouseEvent, useCallback, useRef, useState } from 'react'
 
 import { isPastedContentPath } from '@/app/chat/composer/large-paste'
 import { type I18nContextValue, useI18n } from '@/i18n'
 import { markBidiIsolated } from '@/lib/bidi'
+import { layoutRect } from '@/lib/browser-zoom'
 import { ExternalLink, openLink } from '@/lib/external-link'
 import { triggerHaptic } from '@/lib/haptics'
+import { openResponseAnnotations, parseResponseAnnotations } from '@/lib/response-annotations'
 import { useSessionLinkTitle } from '@/lib/session-link-title'
 import { parseSessionRefValue, sessionRefFallbackLabel } from '@/lib/session-refs'
 import { cn } from '@/lib/utils'
 
+import { AnnotationFallbackPopover } from './annotation-fallback-popover'
 import {
   referenceKind,
   referenceRe,
@@ -302,6 +305,8 @@ function parseDirectiveText(text: string): Unstable_DirectiveSegment[] {
  *  handed a chip reading `desktop` throws away the context you navigated for.
  *  The chip's `truncate` cuts the overflow. */
 export function refChipLabel(type: string, id: string): string {
+  if (type === 'annotation') {return parseResponseAnnotations(id)?.label || id}
+
   if (type === 'terminal') {
     return id || 'terminal'
   }
@@ -359,10 +364,23 @@ export interface DirectiveAction {
   href?: (value: string) => string
   icon: string
   label: (t: I18nContextValue['t']) => string
-  run: (value: string, options?: { native?: boolean }) => void
+  run: (
+    value: string,
+    options?: {
+      native?: boolean
+      editable?: boolean
+      anchor?: { left: number; top: number; bottom: number; width: number }
+    }
+  ) => void
 }
 
 export const DIRECTIVE_ACTIONS: Record<string, DirectiveAction> = {
+  annotation: {
+    icon: 'comment-discussion',
+    label: t => t.composer.openDirective,
+    run: (value, options) =>
+      openResponseAnnotations({ value, editable: options?.editable ?? false, anchor: options?.anchor })
+  },
   session: {
     icon: 'link-external',
     label: t => t.composer.openDirective,
@@ -424,6 +442,14 @@ export const SlashChip: FC<{ kind: SlashChipKind; label: string; value: string }
   </span>
 )
 
+function directiveChipText(type: string, id: string, label: string, pastedContent: string) {
+  if (type === 'file' && isPastedContentPath(id)) {
+    return pastedContent
+  }
+
+  return type === 'annotation' ? <span data-annotation-label="">{label}</span> : label
+}
+
 /** A directive reference in a sent message. A kind whose action declares an
  *  `href` (url) renders as a real anchor — every transcript link's gestures
  *  come from `ExternalLink` and the context-menu coordinator. An action
@@ -437,16 +463,53 @@ export const DirectiveChip: FC<{
   onClick?: () => void
 }> = ({ type, label, id, nested, onClick }) => {
   const { t } = useI18n()
+  const [fallback, setFallback] = useState<{
+    anchor: { bottom: number; left: number; top: number }
+    opener: HTMLElement | null
+  } | null>(null)
+  const fallbackRef = useRef(fallback)
+  fallbackRef.current = fallback
+  const parsedAnnotation = type === 'annotation' ? parseResponseAnnotations(id) : null
+  const closeFallback = useCallback((restoreFocus = false) => {
+    const opener = fallbackRef.current?.opener
+    setFallback(null)
+
+    if (restoreFocus && opener?.isConnected) {
+      opener.focus({ preventScroll: true })
+    }
+  }, [])
   // An `onClick` override is a bespoke activation, not the kind's link action —
   // an override must not turn its carrier into a link.
-  const action = onClick ? undefined : DIRECTIVE_ACTIONS[type]
-  const activate = onClick ?? (action ? () => action.run(id) : undefined)
+  const action = onClick || (type === 'annotation' && !parsedAnnotation) ? undefined : DIRECTIVE_ACTIONS[type]
+  const activate =
+    onClick ??
+    (type === 'annotation' && parsedAnnotation
+      ? (opener?: HTMLElement | null) => {
+          const anchor = opener ? layoutRect(opener) : { bottom: 0, left: 0, top: 0 }
+          const wasOpen = fallbackRef.current !== null
+          const claimed = openResponseAnnotations({
+            anchor: opener ? opener.getBoundingClientRect() : undefined,
+            editable: false,
+            value: id
+          })
+
+          if (claimed || wasOpen) {
+            setFallback(null)
+
+            return
+          }
+
+          setFallback({ anchor, opener: opener ?? null })
+        }
+      : action
+        ? () => action.run(id)
+        : undefined)
   const href = action?.href?.(id)
 
   const body = (
     <>
       <DirectiveIcon type={type} />
-      {type === 'file' && isPastedContentPath(id) ? t.desktop.pastedContent : label}
+      {directiveChipText(type, id, label, t.desktop.pastedContent)}
     </>
   )
 
@@ -455,7 +518,7 @@ export const DirectiveChip: FC<{
     'data-directive-id': id,
     'data-slot': 'aui_directive-chip',
     dir: 'auto',
-    title: id
+    title: type === 'annotation' ? undefined : id
   }
 
   if (href) {
@@ -473,22 +536,56 @@ export const DirectiveChip: FC<{
   }
 
   // Stopping the event keeps a chip click from also opening the bubble's edit composer.
-  const onClickChip = (event: MouseEvent) => {
+  const onClickChip = (event: MouseEvent<HTMLElement>) => {
     event.stopPropagation()
-    activate()
+    activate(event.currentTarget)
   }
+
+  // Annotation chips (sent-message rendering) open their popover on hover/focus
+  // and close it on leave/blur; other kinds keep the plain click activation.
+  const annotationHandlers =
+    type === 'annotation'
+      ? {
+          'aria-expanded': fallback ? true : undefined,
+          'aria-haspopup': 'dialog' as const,
+          onBlur: () => openResponseAnnotations({ value: id, editable: false, interaction: 'leave' }),
+          onPointerDown: (event: MouseEvent) => event.stopPropagation(),
+          onPointerLeave: () => openResponseAnnotations({ value: id, editable: false, interaction: 'leave' })
+        }
+      : {}
 
   // `nested`: a file-only turn renders its chips inside the bubble's own edit button, where a
   // <button> is invalid markup, so the chip is a focusable span with button semantics.
-  return nested ? (
+  const chip = nested ? (
     <span
       {...props}
+      {...annotationHandlers}
       onClick={onClickChip}
+      onFocus={event => {
+        if (type === 'annotation') {
+          openResponseAnnotations({
+            value: id,
+            editable: false,
+            anchor: event.currentTarget.getBoundingClientRect(),
+            interaction: 'focus'
+          })
+        }
+      }}
       onKeyDown={event => {
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault()
           event.stopPropagation()
-          activate()
+          activate(event.currentTarget)
+        }
+      }}
+      onPointerEnter={event => {
+        if (type === 'annotation') {
+          openResponseAnnotations({
+            value: id,
+            editable: false,
+            anchor: event.currentTarget.getBoundingClientRect(),
+            interaction: 'hover'
+          })
         }
       }}
       role="button"
@@ -497,9 +594,48 @@ export const DirectiveChip: FC<{
       {body}
     </span>
   ) : (
-    <button {...props} onClick={onClickChip} type="button">
+    <button
+      {...props}
+      {...annotationHandlers}
+      onClick={onClickChip}
+      onFocus={event => {
+        if (type === 'annotation') {
+          openResponseAnnotations({
+            value: id,
+            editable: false,
+            anchor: event.currentTarget.getBoundingClientRect(),
+            interaction: 'focus'
+          })
+        }
+      }}
+      onPointerEnter={event => {
+        if (type === 'annotation') {
+          openResponseAnnotations({
+            value: id,
+            editable: false,
+            anchor: event.currentTarget.getBoundingClientRect(),
+            interaction: 'hover'
+          })
+        }
+      }}
+      type="button"
+    >
       {body}
     </button>
+  )
+
+  return (
+    <>
+      {chip}
+      {fallback && parsedAnnotation ? (
+        <AnnotationFallbackPopover
+          anchor={fallback.anchor}
+          data={parsedAnnotation}
+          onClose={closeFallback}
+          opener={fallback.opener}
+        />
+      ) : null}
+    </>
   )
 }
 

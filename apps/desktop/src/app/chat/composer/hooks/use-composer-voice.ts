@@ -65,6 +65,7 @@ import type { ChatBarProps } from '../types'
 
 import { type LiveAdmission, useLiveVoiceAdmissions, voiceReplyReaders } from './live-voice-admissions'
 import { useAutoSpeakReplies } from './use-auto-speak-replies'
+import { usePluginDictation } from './use-plugin-dictation'
 import { useVoiceConversation } from './use-voice-conversation'
 import { useVoiceLiveConversation } from './use-voice-live-conversation'
 import { chatLiveHistory } from './use-voice-live-prewarm'
@@ -206,15 +207,7 @@ export function useComposerVoice({
   }, [sessionId])
 
   const [voiceToken] = useState(mintVoiceToken)
-  const {
-    cancel: discardTake,
-    dictate,
-    finishDictation,
-    hasDictation,
-    stopAndSend,
-    voiceActivityState,
-    voiceStatus
-  } = useVoiceRecorder({
+  const recorder = useVoiceRecorder({
     focusInput,
     // Claim on the click, not when permission resolves. A later click cancels
     // this pending mic generation through the same listener as a call.
@@ -228,6 +221,24 @@ export function useComposerVoice({
     onTranscript: insertText,
     onTranscriptAndSend,
     onTranscribeAudio
+  })
+
+  const {
+    cancel: discardTake,
+    dictate,
+    finishDictation,
+    hasDictation,
+    stopAndSend,
+    voiceActivityState,
+    voiceStatus
+  } = recorder
+  usePluginDictation({
+    canTranscribe: Boolean(onTranscribeAudio),
+    disabled,
+    recorder,
+    sessionId,
+    target,
+    voiceConversationActive
   })
 
   const surfaceId = useComposerSurfaceId()

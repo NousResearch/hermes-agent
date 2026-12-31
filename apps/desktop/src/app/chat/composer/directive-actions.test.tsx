@@ -3,10 +3,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 import { IS_MAC } from '@/lib/keybinds/combo'
+import { onResponseAnnotationsOpen } from '@/lib/response-annotations'
 import { $previewTabs, closeRightRail } from '@/store/preview'
 
 import { ComposerDirectiveActions } from './directive-actions'
-import { refChipElement } from './rich-editor'
+import { refChipElement, refChipHtml } from './rich-editor'
 
 const desktopWindow = window as unknown as { hermesDesktop?: Window['hermesDesktop'] }
 
@@ -213,5 +214,110 @@ describe('ComposerDirectiveActions', () => {
     } finally {
       window.document.documentElement.style.removeProperty('--browser-ui-scale')
     }
+  })
+})
+
+
+describe('annotation preview intent', () => {
+  it.each(['element', 'html'])('keeps open and remove as separate keyboard controls in %s chips', factory => {
+    const value = JSON.stringify({ type: 'response-annotations', version: 1, label: '1 annotation', annotations: [{ id: 'a', text: 'Selected words', comment: '' }] })
+    const editor = mountEditor([{ kind: 'annotation', value }])
+
+    if (factory === 'html') {
+      editor.innerHTML = refChipHtml('annotation', `\`${value}\``)
+    }
+
+    const chip = chips(editor, 'annotation')[0]!
+    const controls = chip.querySelectorAll<HTMLElement>('[role="button"]')
+    expect(chip.getAttribute('role')).toBe('group')
+    expect(chip.querySelector('[data-annotation-label]')?.textContent).toBe('1 annotation')
+    expect(controls).toHaveLength(2)
+    expect(chip.querySelector('[role="button"] [role="button"]')).toBeNull()
+    const received = vi.fn()
+    const off = onResponseAnnotationsOpen(received)
+
+    try {
+      for (const [index, control] of [...controls].entries()) {
+        expect(control.tabIndex).toBe(0)
+        control.focus()
+        fireEvent.keyDown(control, { key: 'Enter' })
+        expect(received.mock.calls.at(-1)?.[0]).toMatchObject({ value, editable: true, remove: index === 1 })
+      }
+    } finally {
+      off()
+    }
+  })
+  it('exposes hover and keyboard previews without activating or removing the attachment', () => {
+    const value = JSON.stringify({ type: 'response-annotations', version: 1, label: '1 annotation', annotations: [{ id: 'a', text: 'Selected words', comment: '' }] })
+    const editor = mountEditor([{ kind: 'annotation', value }])
+    const chip = chips(editor, 'annotation')[0]!
+    const received = vi.fn()
+    const off = onResponseAnnotationsOpen(received)
+
+    try {
+      hover(chip)
+      expect(received.mock.calls.at(-1)?.[0]).toMatchObject({ value, editable: true, interaction: 'hover' })
+      expect(pillValue()).toBeNull()
+      // eslint-disable-next-line no-restricted-globals -- asserting real focus requires the live document
+      fireEvent.pointerOut(chip, { relatedTarget: document.body })
+      expect(received.mock.calls.at(-1)?.[0].interaction).toBe('leave')
+      fireEvent.focusIn(chip)
+      expect(received.mock.calls.at(-1)?.[0].interaction).toBe('focus')
+      fireEvent.focusOut(chip)
+      expect(received.mock.calls.at(-1)?.[0].interaction).toBe('leave')
+      expect(editor.contains(chip)).toBe(true)
+      expect(received.mock.calls.every(([request]) => !request.remove)).toBe(true)
+    } finally { off() }
+  })
+
+  it('opens a readable fallback preview and still removes draft chips when the plugin is absent', async () => {
+    const value = JSON.stringify({
+      type: 'response-annotations',
+      version: 1,
+      label: '1 annotation',
+      annotations: [{ id: 'a', text: 'Selected words', comment: 'Plugin-off comment' }]
+    })
+    const editor = mountEditor([{ kind: 'annotation', value }])
+    const chip = chips(editor, 'annotation')[0]!
+    const openControl = chip.querySelector<HTMLElement>('[data-annotation-open]')!
+    const onInput = vi.fn()
+    editor.addEventListener('input', onInput)
+
+    // With no plugin listener registered, opening the draft chip shows the built-in readable preview.
+    openControl.focus()
+    fireEvent.keyDown(openControl, { key: 'Enter' })
+    const dialog = screen.getByRole('dialog', { name: '1 annotation' })
+    expect(dialog.textContent).toContain('Selected words')
+    expect(dialog.textContent).toContain('Plugin-off comment')
+
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+
+    // Reopen and verify clicking the outer chip padding toggles closed (no bounce reopen).
+    fireEvent.click(openControl)
+    expect(screen.getByRole('dialog', { name: '1 annotation' })).toBeTruthy()
+    fireEvent.pointerDown(chip)
+    fireEvent.click(chip)
+    expect(screen.queryByRole('dialog')).toBeNull()
+
+    // Reopen and verify detaching the chip (e.g. keyboard chat switch) closes the fallback.
+    fireEvent.click(openControl)
+    expect(screen.getByRole('dialog', { name: '1 annotation' })).toBeTruthy()
+    const replacementChip = refChipElement('annotation', `\`${value}\``)
+    await act(async () => {
+      editor.replaceChildren(replacementChip)
+      await Promise.resolve()
+    })
+    expect(screen.queryByRole('dialog')).toBeNull()
+
+    // With no plugin listener registered, the remove control still removes the chip,
+    // signals input, and restores focus to the editor.
+    const nextRemoveControl = replacementChip.querySelector<HTMLElement>('[data-annotation-remove]')!
+    editor.tabIndex = 0
+    nextRemoveControl.focus()
+    fireEvent.click(nextRemoveControl)
+    expect(editor.contains(replacementChip)).toBe(false)
+    expect(onInput).toHaveBeenCalledOnce()
+    expect(editor.ownerDocument.activeElement).toBe(editor)
   })
 })

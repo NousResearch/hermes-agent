@@ -4755,3 +4755,180 @@ html[data-hermes-desktop-host='browser'] [data-remote-screen-cursor] {
   background: none;
   color: var(--err-ink);
 }
+
+/* Response annotations are attachments inside the composer, with one shared preview. */
+.ref[data-ref='annotation'] {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  margin-block: 0.25rem 0.5rem;
+  padding: 0.35rem 0.55rem;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: 0.65rem;
+  color: var(--ui-text-primary);
+  background: var(--ui-bg-elevated);
+  font: inherit;
+  line-height: 1.35;
+  vertical-align: middle;
+  white-space: nowrap;
+  user-select: none;
+  text-decoration: none;
+}
+:is(button, [role='button'], [role='group']).ref[data-ref='annotation'] {
+  cursor: pointer;
+}
+:is(button, [role='button'], [role='group']).ref[data-ref='annotation']:hover {
+  background: var(--chrome-action-hover);
+  text-decoration: none;
+}
+.ref[data-ref='annotation']:focus-visible {
+  outline: 2px solid var(--ui-accent);
+  outline-offset: 2px;
+}
+[data-annotation-open]:focus-visible,
+[data-annotation-remove]:focus-visible {
+  outline: 2px solid var(--ui-accent);
+  outline-offset: 1px;
+}
+.ref[data-ref='annotation'] > svg {
+  flex-shrink: 0;
+  margin: 0;
+}
+[data-annotation-open] {
+  display: inline-flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: inherit;
+  border-radius: 0.35rem;
+}
+[data-annotation-open] > svg {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 0.875em;
+  height: 0.875em;
+  opacity: 0.8;
+}
+[data-annotation-label] {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-annotation-remove] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 1.25rem;
+  height: 1.25rem;
+  margin-inline-start: 0.15rem;
+  border-radius: 50%;
+  color: var(--ui-text-secondary);
+  cursor: pointer;
+}
+[data-annotation-remove]:hover {
+  background: var(--ui-stroke-secondary);
+  color: var(--ui-text-primary);
+}
+[data-annotation-remove] svg {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+/* Built-in read-only fallback preview when no annotation plugin claims the open event. */
+.annotation-fallback-popover {
+  position: fixed;
+  z-index: var(--z-over-modal, 1000);
+  width: min(21rem, calc(100vw - 1.5rem));
+  max-height: min(30rem, 62vh);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--portal-stroke-floating-menu, var(--ui-stroke-secondary));
+  border-radius: var(--portal-radius-floating, 0.875rem);
+  background: var(--portal-surface-floating, var(--ui-bg-elevated));
+  color: var(--ui-text-primary);
+  box-shadow: var(--portal-shadow-floating, var(--shadow-md));
+  outline: none;
+}
+.annotation-fallback-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-shrink: 0;
+  gap: 0.5rem;
+  padding: 0.55rem 0.65rem 0.55rem 0.85rem;
+  border-bottom: 1px solid var(--portal-stroke-divider, var(--ui-stroke-tertiary));
+}
+.annotation-fallback-title {
+  min-width: 0;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.annotation-fallback-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 1.75rem;
+  height: 1.75rem;
+  border: 0;
+  border-radius: 0.45rem;
+  background: transparent;
+  color: var(--ui-text-secondary);
+  cursor: pointer;
+}
+.annotation-fallback-close:hover {
+  background: var(--chrome-action-hover);
+  color: var(--ui-text-primary);
+}
+.annotation-fallback-close:focus-visible {
+  outline: 2px solid var(--ui-accent);
+  outline-offset: 2px;
+}
+.annotation-fallback-close svg {
+  width: 0.9rem;
+  height: 0.9rem;
+}
+.annotation-fallback-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  list-style: none;
+  margin: 0;
+  padding: 0.15rem 0.85rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.annotation-fallback-item {
+  padding: 0.65rem 0;
+  border-top: 1px solid var(--portal-stroke-divider, var(--ui-stroke-tertiary));
+}
+.annotation-fallback-item:first-child {
+  border-top: 0;
+}
+.annotation-fallback-quote {
+  margin: 0;
+  padding: 0.3rem 0.6rem;
+  border-left: 2px solid var(--ui-stroke-secondary);
+  color: var(--ui-text-secondary);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.annotation-fallback-comment {
+  margin: 0.4rem 0 0;
+  color: var(--ui-text-primary);
+  font-size: 0.84375rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}

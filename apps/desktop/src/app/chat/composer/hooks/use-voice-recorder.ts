@@ -38,7 +38,18 @@ interface VoiceRecorderOptions {
  * the release, so a gateway/profile switch mid-recording cannot split them
  * across backends. `warmup` settles when that mic-open warm-up settled.
  */
+export interface DictationDestination {
+  /** Whether stop-and-send may submit this take. Custom destinations default to
+   *  `false` (fail-closed) so plugin takes never submit speech or an existing draft. */
+  allowSend?: boolean
+  onTranscript: (text: string) => void
+  onTranscriptAndSend?: (text: string) => void
+  focusInput: () => void
+  onState?: (status: VoiceStatus) => void
+}
+
 interface Dictation {
+  destination: DictationDestination
   opening?: Promise<void>
   stopping?: Promise<void>
   owner: ResolvedOwner
@@ -67,9 +78,11 @@ export function useVoiceRecorder({
   const { connectionId: ownerConnectionId, profile: ownerProfile } = owner ?? scope
   const ownerRef = useRef({ connectionId: ownerConnectionId, profile: ownerProfile })
   ownerRef.current = { connectionId: ownerConnectionId, profile: ownerProfile }
-  // Transcribing takes a while: the send runs on the composer as it is by then (reply ended, file added).
-  const sendRef = useRef(onTranscriptAndSend)
-  sendRef.current = onTranscriptAndSend
+  // Transcribing takes a while and ordinary composer takes survive mid-recording re-renders
+  // (reply ended, file added, fresh-draft handoff), so the default destination reads the
+  // current render's callbacks while custom plugin destinations stay latched.
+  const defaultCallbacksRef = useRef({ focusInput, onTranscript, onTranscriptAndSend })
+  defaultCallbacksRef.current = { focusInput, onTranscript, onTranscriptAndSend }
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatus>('idle')
   const [elapsedSeconds, setElapsedSeconds] = useState(0)
   const [partial, setPartial] = useState('')
@@ -127,6 +140,7 @@ export function useVoiceRecorder({
       if (dictation) {
         void syncSttLease(VOICE_INPUT_LEASE, false, dictation.owner)
         void dictation.live?.().then(session => session?.cancel())
+        dictation.destination.onState?.('idle')
       }
     },
     []
@@ -159,16 +173,26 @@ export function useVoiceRecorder({
     const result = await handle.stop()
     // An empty take never reaches the draft: `insertText('')` appends a stray newline in BOTH
     // composers. Stop-and-send is the one path that still acts on an empty transcript (it sends
-    // whatever the person already typed); plain stop just closes silently.
+    // whatever the person already typed) — only when the latched destination explicitly permits
+    // submission. A non-submitting destination (e.g. a plugin field) keeps non-empty speech for
+    // itself and ignores empty speech so an existing composer draft is never submitted.
     const settle = (text: string) => {
       if (andSend) {
-        sendRef.current?.(text)
+        if (dictation.destination.allowSend) {
+          dictation.destination.onTranscriptAndSend?.(text)
+
+          return
+        }
+
+        if (text.trim()) {
+          dictation.destination.onTranscript(text)
+        }
 
         return
       }
 
       if (text.trim()) {
-        onTranscript(text)
+        dictation.destination.onTranscript(text)
       }
     }
 
@@ -185,6 +209,7 @@ export function useVoiceRecorder({
     }
 
     setVoiceStatus('transcribing')
+    dictation.destination.onState?.('transcribing')
 
     try {
       // Readiness first: let the mic-open warm-up settle before handing the
@@ -217,7 +242,7 @@ export function useVoiceRecorder({
       if (live()) {
         finish(dictation)
         setVoiceStatus('idle')
-        focusInput()
+        dictation.destination.focusInput()
       }
     }
   }
@@ -248,23 +273,34 @@ export function useVoiceRecorder({
     setPartial('')
     void dictation.live?.().then(session => session?.cancel())
     void syncSttLease(VOICE_INPUT_LEASE, false, dictation.owner)
+    dictation.destination.onState?.('idle')
   }
 
-  const start = async () => {
+  const start = async (
+    destination: DictationDestination = {
+      allowSend: true,
+      focusInput: () => defaultCallbacksRef.current.focusInput(),
+      onTranscript: text => defaultCallbacksRef.current.onTranscript(text),
+      onTranscriptAndSend: text => defaultCallbacksRef.current.onTranscriptAndSend?.(text)
+    }
+  ) => {
     if (!onTranscribeAudio) {
       notify({ kind: 'warning', title: voiceCopy.unavailable, message: voiceCopy.transcriptionUnavailable })
+      destination.onState?.('idle')
 
       return
     }
 
     if (dictationRef.current) {
+      destination.onState?.('idle')
+
       return
     }
 
     const owner = resolveOwnerNow(ownerRef.current)
     let dictation: Dictation
     const stream = liveStream(owner, () => dictationRef.current === dictation)
-    dictation = { live: stream.session, liveComplete: stream.complete, owner, warmup: Promise.resolve() }
+    dictation = { destination, live: stream.session, liveComplete: stream.complete, owner, warmup: Promise.resolve() }
     dictationRef.current = dictation
     countDictation(1)
     onDictationChange?.(true)
@@ -312,6 +348,7 @@ export function useVoiceRecorder({
       setPartial('')
       setElapsedSeconds(0)
       setVoiceStatus('recording')
+      destination.onState?.('recording')
       recordFeatureUse('voice_dictation')
 
       // `0` = no cap: the take runs until the user stops it, as in the CLI and TUI.
@@ -447,7 +484,7 @@ export function useVoiceRecorder({
     status: voiceStatus
   }
 
-  return { cancel, dictate, finishDictation, hasDictation, stopAndSend, voiceActivityState, voiceStatus }
+  return { cancel, dictate, finishDictation, hasDictation, start, stop, stopAndSend, voiceActivityState, voiceStatus }
 }
 
 /** The dictation owner's cap. Bot tiles can outlive foreground profile changes, so it comes from

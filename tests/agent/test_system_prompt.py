@@ -982,13 +982,15 @@ class TestUserLayerPriority:
         return build_system_prompt_parts(agent)
 
     @pytest.mark.parametrize(("ownership", "eligible"), [
-        ("customized", True), ("seeded", False), ("distribution", False),
+        ("customized", True), ("seeded", False), ("edited-seed", True), ("distribution", False),
         ("legacy-distribution", False), ("local-in-distribution", True), ("invalid-manifest", False),
     ])
     def test_only_customized_identity_gets_precedence(self, profile_home, ownership, eligible):
         from hermes_cli.profile_distribution import DistributionManifest, write_manifest
 
-        identity = DEFAULT_SOUL_MD if ownership == "seeded" else self._SOUL
+        identity = {"seeded": DEFAULT_SOUL_MD, "edited-seed": f"{DEFAULT_SOUL_MD}\n\n{self._SOUL}"}.get(
+            ownership, self._SOUL,
+        )
         if ownership != "seeded":  # Otherwise exercise first-run seeding through the loader.
             (profile_home / "SOUL.md").write_text(identity, encoding="utf-8")
         owned_files = {"distribution": ["SOUL.md"], "legacy-distribution": [], "local-in-distribution": ["skills"]}

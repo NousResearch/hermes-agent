@@ -1723,10 +1723,7 @@ def load_soul_md(context_length: Optional[int] = None, home_override: Path | Non
 
 
 def load_soul_identity(context_length: Optional[int] = None, home_override: Path | None = None) -> SoulIdentity | None:
-    """Render SOUL.md and classify that same content before truncation.
-
-    ``home_override`` pins the owning profile on threads without its ContextVar (#50233).
-    """
+    """Render and classify SOUL.md from the pinned profile before truncation (#50233)."""
     from agent.safe_worker_policy import safe_worker_enabled
     from tools.context import host_feature_enabled
 

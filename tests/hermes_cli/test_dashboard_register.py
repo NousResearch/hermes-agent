@@ -343,6 +343,15 @@ class TestPortalResolution:
 
 
 class TestPortalErrors:
+    @pytest.mark.parametrize("body", [b"{bad", b"", b"\xff"], ids=["invalid-json", "empty", "invalid-utf8"])
+    def test_malformed_success_body(self, body):
+        with patch.object(dr, "open_credentialed_url", return_value=BytesIO(body)):
+            with pytest.raises(RuntimeError, match="Portal returned an unexpected response"):
+                dr._register_self_hosted_client(
+                    access_token="tok", portal_base_url="https://portal.example",
+                    name="box", custom_redirect_uri=None,
+                )
+
     def _run_http_error(self, code, body):
         err = urllib.error.HTTPError(
             url="https://portal.nousresearch.com/api/oauth/self-hosted-client",

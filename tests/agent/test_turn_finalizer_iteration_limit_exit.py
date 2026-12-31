@@ -189,10 +189,34 @@ def test_pending_response_records_kanban_timeout(monkeypatch):
         "task-123",
         error=ANY,
         outcome="timed_out",
+        expected_run_id=None,
         release_claim=True,
         end_run=True,
         event_payload_extra={"budget_used": 60, "budget_max": 60},
     )
+
+
+@pytest.mark.parametrize("review_claimed", [False, True])
+def test_last_iteration_handoff_survives_worker_finalization(tmp_path, monkeypatch, review_claimed):
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "board.db"))
+    with kbc.connect_closing() as conn:
+        task_id = kb.create_task(conn, title="handoff", assignee="worker", max_retries=1, max_iterations=1)
+        run_id = kb.claim_task(conn, task_id).current_run_id
+        assert kb.request_review(conn, task_id, summary="done", reviewer="r", expected_run_id=run_id)
+        if review_claimed:
+            assert kb.claim_review_task(conn, task_id)
+        handoff = kb.get_task(conn, task_id)
+        monkeypatch.setenv("HERMES_KANBAN_TASK", task_id)
+        monkeypatch.setenv("HERMES_KANBAN_RUN_ID", str(run_id))
+        _finalize(_LimitAgent(max_iterations=1), final_response="submitted", exit_reason="unknown", api_call_count=1)
+        task = kb.get_task(conn, task_id)
+        assert task.status == handoff.status
+        assert task.current_run_id == handoff.current_run_id
+        assert task.consecutive_failures == 0
 
 
 def test_published_pending_candidate_is_not_duplicated_by_finalizer(monkeypatch):

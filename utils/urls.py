@@ -1,6 +1,14 @@
-"""Base URLs: hostname, path and origin of a provider base URL, and domain matching."""
+"""Base URLs: hostname, path and origin of a provider base URL, and domain matching; web addresses in prose."""
 
+import re
+from typing import Callable
 from urllib.parse import urlparse
+
+# An address in running text, without ``*``, and never ending on a marker or closing punctuation: the
+# end of ``**https://x.y/z**`` or ``_see https://x.y/z_.`` belongs to the sentence. Group 2 is a ``__`` that
+# closes one the address opened itself (``#object.__init__``).
+_PROSE_URL_RE = re.compile(r"(https?://[a-z0-9_.~:/?#@!$&'+,;=%-]*[a-z0-9/#@$&+=%-])(__)?", re.IGNORECASE | re.ASCII)
+_OPEN_DUNDER_RE = re.compile(r"(?<![a-z0-9_])__[a-z0-9]+(?:_[a-z0-9]+)*$", re.IGNORECASE | re.ASCII)
 
 
 def _parse_base_url(base_url: str):
@@ -68,3 +76,25 @@ def base_url_host_matches(base_url: str, domain: str) -> bool:
     hostname = base_url_hostname(base_url)
     domain = (domain or "").strip().lower().rstrip(".")
     return bool(hostname and domain) and (hostname == domain or hostname.endswith("." + domain))
+
+
+def mask_urls(text: str) -> tuple[str, Callable[[str], str]]:
+    """Swap each http(s) address in *text* for a token no Markdown rule matches; the callable puts them back.
+
+    ``_`` and ``~`` are ordinary characters of an address: a rule that reads ``/__init__.py`` as bold breaks
+    the link. The token ends with a letter, as most addresses do, for the rules that look at what a marker follows.
+    """
+    tag = "\x00URL"
+    while tag in text:
+        tag += "L"
+    urls: list[str] = []
+
+    def mask(match: re.Match[str]) -> str:
+        url, dunder = match[1], match[2] or ""
+        if dunder and _OPEN_DUNDER_RE.search(url):
+            url, dunder = url + dunder, ""
+        urls.append(url)
+        return f"{tag}{len(urls) - 1}\x00L{dunder}"
+
+    masked = _PROSE_URL_RE.sub(mask, text)
+    return masked, lambda out: re.sub(f"{tag}(\\d+)\x00L", lambda m: urls[int(m[1])], out)

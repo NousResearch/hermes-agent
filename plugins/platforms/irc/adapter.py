@@ -22,7 +22,7 @@ from gateway.platforms._shared import (
 from agent.i18n import t
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.helpers import (
-    EMPHASIS_RULES, MD_LINK_LABEL, cancel_task, link_label_and_url, strip_prose_markdown)
+    EMPHASIS_RULES, MD_LINK_LABEL, apply_markdown_rules, cancel_task, link_label_and_url, strip_prose_markdown)
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.config import Platform
 
@@ -240,13 +240,7 @@ class IRCAdapter(BasePlatformAdapter):
     @staticmethod
     def _strip_markdown(text: str) -> str:
         """Convert basic markdown to plain text for IRC; code stays as written."""
-
-        def strip(prose: str) -> str:
-            for pattern, repl in _MARKDOWN_RULES:
-                prose = re.sub(pattern, repl, prose)
-            return prose
-
-        return strip_prose_markdown(text, strip)
+        return strip_prose_markdown(text, lambda prose: apply_markdown_rules(prose, _MARKDOWN_RULES))
 
     async def _send_raw(self, line: str) -> None:
         """Send a raw IRC protocol line."""

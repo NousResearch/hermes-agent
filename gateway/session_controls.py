@@ -1086,6 +1086,8 @@ class AuthorityConnection:
         return {'session_id': ref.session_id, 'stored_session_id': ref.session_id, **transcript, **display,
                 'running': snapshot.handle.execution_state == 'running',
                 'turn_started_at': snapshot.turn_started_at,
+                'wait_notice': (live.event_stream.wait_for(snapshot.handle.execution_generation)
+                                if snapshot.handle.execution_state == 'running' else None),
                 'authority_epoch': snapshot.handle.authority_epoch,
                 'replay_epoch': snapshot.replay_epoch, 'last_sequence': snapshot.last_sequence,
                 'subscription_id': snapshot.subscription_id, 'revision': snapshot.handle.revision,

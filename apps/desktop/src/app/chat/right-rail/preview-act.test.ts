@@ -4,6 +4,7 @@ import { types } from 'node:util'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { isMacPlatform } from '@/lib/platform'
+import { noteHeldByPage, PAGE_STAYED } from '@/lib/preview-leave'
 import { $rightRailActiveTabId } from '@/store/layout'
 import {
   $previewTabs,
@@ -61,6 +62,32 @@ describe('actOnActivePreview (drive_preview tool)', () => {
 
     expect(result.success).toBe(false)
     expect(result.error).toContain('desktop_preview')
+  })
+
+  it('reports a refusal to leave only to the action that caused it, and never to a look at the page', async () => {
+    const tabId = openBrowserTab()
+    let refuses = false
+
+    const runner = Object.assign(
+      async () => {
+        if (refuses) {
+          noteHeldByPage(tabId)
+        }
+
+        return JSON.stringify({ elements: [], note: 'No controls yet.', success: true })
+      },
+      { withActivity: <T>(work: () => Promise<T>) => work() }
+    )
+
+    cleanups.push(registerPreviewScriptRunner(tabId, runner))
+    const noteOf = async (kind: string) => (await actOnActivePreview({ kind })).note
+
+    // Left over from a page that tried to go by itself.
+    noteHeldByPage(tabId)
+    expect(await noteOf('elements')).toBe('No controls yet.')
+    expect(await noteOf('scroll')).toBe('No controls yet.')
+    refuses = true
+    expect(await noteOf('scroll')).toBe(PAGE_STAYED)
   })
 
   it('awaits page-owned thenables for inventories and settled actions before crossing Electron IPC', async () => {

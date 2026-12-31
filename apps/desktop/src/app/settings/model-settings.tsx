@@ -45,7 +45,7 @@ import { composerServiceTier } from '@/lib/model-status-label'
 import { offeredEfforts } from '@/lib/reasoning-effort'
 import { cn } from '@/lib/utils'
 import { $customModels, withCustomModels } from '@/store/custom-models'
-import { setMainModelAssignment } from '@/store/model-assignment'
+import { followNewMainModel, setMainModelAssignment } from '@/store/model-assignment'
 import { notify, notifyError, readableError } from '@/store/notifications'
 import { startManualLocalEndpoint, startManualOnboarding, startManualProviderOAuth } from '@/store/onboarding'
 import { usePortalShell } from '@/store/shell-variant'
@@ -1359,6 +1359,8 @@ export function ModelSettings({
       // profile or machine must not repaint them.
       if (editsActiveAgent) {
         onMainModelChanged?.(provider, model)
+      } else {
+        followNewMainModel(scopeProfile, provider, model)
       }
 
       await refresh()

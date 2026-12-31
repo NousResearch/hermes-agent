@@ -59,7 +59,6 @@ function composerView(state: {
   composing: boolean
   dictating: boolean
   hasTypedChar: boolean
-  queued: boolean
 }) {
   return {
     // Dictation keeps the whole card: chips, the queued line and every control stay put.
@@ -69,8 +68,7 @@ function composerView(state: {
     // emptied draft, keep it. An IME keeps its preedit in the editor before committing it to
     // composer state, so the text stays empty the whole time; the cycling headline must not
     // paint over that text either (#164399).
-    showPlaceholder: !state.hasTypedChar && !state.dictating && !state.composing,
-    showQueued: state.queued
+    showPlaceholder: !state.hasTypedChar && !state.dictating && !state.composing
   }
 }
 
@@ -199,8 +197,10 @@ export function PortalComposer(props: PortalComposerProps) {
     voiceStatus: dictation.status
   })
 
-  const queued = queuedPrompts[0]
-  const view = composerView({ attachments: attachments.length, composing, dictating, hasTypedChar, queued: Boolean(queued) })
+  // Automatic wake-ups (a blocked Kanban card, a background result) are the queue panel's to
+  // label; the card's line previews only what the user queued themselves (HADESK-1478).
+  const queued = queuedPrompts.find(entry => !entry.automatic)
+  const view = composerView({ attachments: attachments.length, composing, dictating, hasTypedChar })
 
   if (conversation.active) {
     return (
@@ -226,7 +226,7 @@ export function PortalComposer(props: PortalComposerProps) {
       data-expanded={grown || dictating ? '' : undefined}
       data-slot="portal-composer-body"
     >
-      {view.showQueued && !queuedOverlapsDrawer && (
+      {queued && !queuedOverlapsDrawer && (
         <div className="portal-composer-queued" data-slot="portal-composer-queued">
           <span className="portal-composer-queued-label">{c.queuedForRun}</span>
           <span className="truncate">{queued.displayText || queued.text}</span>

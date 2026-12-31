@@ -1265,7 +1265,6 @@
   "settings.customEndpoints.deleteEndpoint": ["ar","ja"],
   "settings.customEndpoints.deleteFailed": ["ar","ja"],
   "settings.customEndpoints.editTitle": ["ar","ja"],
-  "settings.customEndpoints.emptyDescription": ["ar","ja"],
   "settings.customEndpoints.emptyTitle": ["ar","ja"],
   "settings.customEndpoints.endpointReachable": ["ar","ja"],
   "settings.customEndpoints.endpointReachableModels": ["ar","ja"],

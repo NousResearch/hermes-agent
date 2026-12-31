@@ -46,8 +46,8 @@ export function reuseHoistedTranscriptPrefetch(
   if (hoisted && sameTranscriptScope(hoisted.scope, resolvedScope)) {
     return hoisted.promise.then(
       page =>
-        // A pre-dial failure (no owner yet) must not leave the chat blank: retry
-        // once on the RESOLVED owner with a fresh read.
+        // A pre-dial failure (no owner yet, or a sign-in the dial renewed) must not leave
+        // the chat blank: retry once on the RESOLVED owner with a fresh read.
         page ?? getLatestSessionMessages(storedSessionId, resolvedScope)
     )
   }

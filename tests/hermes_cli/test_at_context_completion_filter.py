@@ -65,3 +65,47 @@ def test_at_file_bare_without_colon_lists_files(tmp_path, monkeypatch):
 
     assert any(t == "@file:readme.md" for t in texts), texts
     assert not any(t == "@file:src/" for t in texts)
+
+
+def test_file_completion_quotes_a_path_with_a_space(tmp_path, monkeypatch):
+    """A chosen completion must stay one reference. Unquoted, `@file:report (final).txt` ended at
+    the space, so the wrong file ("report") was attached and the tail stranded as text."""
+    from agent.context_references import parse_context_references
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "report (final).txt").write_text("x")
+    (tmp_path / "report").write_text("x")
+    completer = SlashCommandCompleter()
+
+    texts = [c.text for c in completer._context_completions("@file:re")]
+
+    assert "@file:`report (final).txt`" in texts, texts
+    assert "@file:report" in texts, texts
+    refs = parse_context_references("@file:`report (final).txt`")
+    assert [(r.kind, r.target) for r in refs] == [("file", "report (final).txt")]
+
+
+def test_folder_completion_quotes_with_the_trailing_slash_inside(tmp_path, monkeypatch):
+    """`/` belongs inside the quotes: outside, the parser ends the value at the closing quote and
+    leaves a stray `/` in the message."""
+    from agent.context_references import parse_context_references
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "my docs").mkdir()
+    completer = SlashCommandCompleter()
+
+    texts = [c.text for c in completer._context_completions("@folder:my")]
+
+    assert "@folder:`my docs/`" in texts, texts
+    refs = parse_context_references("@folder:`my docs/`")
+    assert [(r.kind, r.target) for r in refs] == [("folder", "my docs/")]
+
+
+def test_fuzzy_at_completion_quotes_a_path_with_a_space(monkeypatch):
+    """The bare `@query` branch (fuzzy project files) inserts the same `@file:` shape."""
+    completer = SlashCommandCompleter()
+    monkeypatch.setattr(completer, "_get_project_files", lambda: ["report (final).txt"])
+
+    texts = [c.text for c in completer._context_completions("@report")]
+
+    assert texts == ["@file:`report (final).txt`"], texts

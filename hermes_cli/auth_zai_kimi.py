@@ -140,6 +140,26 @@ def detect_zai_endpoint(api_key: str, timeout: float = 8.0) -> Optional[dict[str
         pool.shutdown(wait=False)
 
 
+def zai_saved_address(api_key: str, address: str, saved: str) -> tuple[str, str | None]:
+    """For an *address* resolved for the key and the one *saved* for it before (or ""): what to use now, and
+    what the login row keeps on disk, None when that is the address itself.
+
+    Only a detected address is saved. A fallback, taken while a check is pending or after it failed, is used
+    for this read and leaves the saved one in place; a pending check uses the saved one meanwhile."""
+    from hermes_cli.auth import _load_auth_store, _load_provider_state
+
+    key_hash = zai_key_hash(api_key)
+    outcome = _zai_probe_outcomes.get(f"{get_hermes_home()}\0{key_hash}", (0.0, None))[1]
+    if address in (outcome, _zai_unpersisted_endpoints.get(key_hash)):
+        return address, None
+    cached = (_load_provider_state(_load_auth_store(), "zai") or {}).get("detected_endpoint")
+    if isinstance(cached, dict) and (cached.get("key_hash"), cached.get("base_url")) == (key_hash, address):
+        return address, None
+    pending = getattr(_zai_probe_deferred, "active", False)
+    # Any other saved address came from a GLM_BASE_URL that is gone: never use it for the key.
+    return (saved if pending and saved in {endpoint[1] for endpoint in ZAI_ENDPOINTS} else address), saved
+
+
 def _zai_cached_endpoint(key_hash: str, default_url: str) -> tuple[str | None, str]:
     """The endpoint to use without probing (or None), and the fallback if a probe fails."""
     from hermes_cli.auth import _load_auth_store, _load_provider_state

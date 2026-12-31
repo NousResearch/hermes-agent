@@ -227,11 +227,30 @@ def test_a_rejected_carrier_leaves_both_estimates(hosted):
     assert charges(msgs) == after
 
 
+class _RouteOwner:
+    """A route owner no other code holds a strong reference to, so the reader's
+    weakref really dies when the test drops it."""
+
+    def __init__(self):
+        self.api_mode = "chat_completions"
+        self.provider = "fireworks"
+        self.model = "test/model"
+        self.base_url = "https://api.fireworks.ai/inference/v1"
+        self.session_id = None
+
+
 def test_a_stock_compressor_charges_in_full_once_its_agent_is_gone():
-    agent, compressor = _agent_and_stock_compressor()
-    record_reasoning_field_rejection(agent, _REJECTION, _reasoning_heavy_session())
+    from agent.context_engine.host import stale_thinking_reader
+
+    owner = _RouteOwner()
+    compressor = ContextCompressor(
+        model="m", provider="fireworks", api_mode="chat_completions",
+        quiet_mode=True, config_context_length=200_000)
+    compressor.bind_stale_thinking_reader(stale_thinking_reader(owner))
+    assert compressor._stale_thinking_on_wire() is True
+    record_reasoning_field_rejection(owner, _REJECTION, _reasoning_heavy_session())
     assert compressor._stale_thinking_on_wire() is False
-    del agent
+    del owner
     gc.collect()
     assert compressor._stale_thinking_on_wire() is True
 

@@ -1,6 +1,7 @@
 import type { CanonicalClientIdentity } from './gateway-contract.generated.js'
 import type { GatewayEvent, GatewayEventName } from './gateway-events.js'
 import { GatewayTransportError } from './gateway-failure.js'
+import { type FreshAnswer, probeGatewayLiveness } from './gateway-liveness-policy.js'
 import {
   DEFAULT_HEARTBEAT_DEADLINE_MS,
   DEFAULT_HEARTBEAT_INTERVAL_MS,
@@ -65,6 +66,13 @@ export interface GatewayClientOptions {
    * drops on the first failure. The Desktop passes `$workingSessionIds`.
    */
   workingSessionCount?: () => number
+  /**
+   * Ask the dialed gateway something on a new connection (`FreshAnswer`; `dialedUrl` carries no credential).
+   * With it, silence closes this client's socket only when the gateway answers there and not here.
+   */
+  freshAnswer?: (step: 'reachable' | 'session', signal: AbortSignal, dialedUrl: string) => Promise<boolean>
+  /** The gateway behind the open socket stopped answering anyone (true) / that check ended (false). */
+  onSilence?: (silent: boolean) => void
   socketFactory?: (url: string) => WebSocketLike
   notConnectedErrorMessage?: string
 }
@@ -285,9 +293,15 @@ export class JsonRpcGatewayClient {
   private readonly stateHandlers = new Set<(state: ConnectionState) => void>()
   private readonly capabilityHandlers = new Set<() => void>()
   private readonly options: Required<
-    Omit<GatewayClientOptions, 'onRequestHandlerError' | 'onUncorrelatedError' | 'onUnhandledRequest' | 'socketFactory'>
+    Omit<
+      GatewayClientOptions,
+      'freshAnswer' | 'onRequestHandlerError' | 'onSilence' | 'onUncorrelatedError' | 'onUnhandledRequest' | 'socketFactory'
+    >
   > &
     Pick<GatewayClientOptions, 'onRequestHandlerError' | 'onUncorrelatedError' | 'onUnhandledRequest' | 'socketFactory'>
+  /** What `probeGatewayLiveness` reads off this client (`LivenessTarget`). */
+  readonly freshAnswer?: FreshAnswer
+  readonly onSilence?: (silent: boolean) => void
 
   /**
    * This client is the Desktop app on the backend's own machine, read at each socket open
@@ -359,6 +373,13 @@ export class JsonRpcGatewayClient {
       workingSessionCount: options.workingSessionCount ?? (() => 0),
       socketFactory: options.socketFactory
     }
+    this.onSilence = options.onSilence
+
+    if (options.freshAnswer) {
+      const ask = options.freshAnswer
+      this.freshAnswer = (step, signal) => ask(step, signal, this.dialedUrl ?? '')
+    }
+
     this.channel = new JsonRpcRequestChannel({
       clientIdentity: () => this.clientIdentity(),
       replySurface: this.options.replySurface,
@@ -386,6 +407,7 @@ export class JsonRpcGatewayClient {
       onRequestHandlerError: this.options.onRequestHandlerError,
       onUncorrelatedError: this.options.onUncorrelatedError,
       onUnhandledRequest: this.options.onUnhandledRequest,
+      ...(this.freshAnswer && { probeLiveness: () => probeGatewayLiveness(this) }),
       requestTimeoutMs: this.options.requestTimeoutMs,
       userDevice: () => this.userDevice(),
       workingSessionCount: this.options.workingSessionCount

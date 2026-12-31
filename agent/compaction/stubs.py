@@ -618,6 +618,7 @@ def prune_short_transcript(
             candidate = [dict(row) for row in pruned]
             cc._strip_persistence_markers(candidate)
             _raise_if_stale_attempt(compressor)
+            compressor._last_feasibility_skip = True  # No summary call to judge the model by.
             compressor._last_compression_made_progress = True
             compressor._last_compression_savings_pct = 100 * (before - after) / before
             telemetry.update(method="deterministic_prune", tool_results_pruned=count)

@@ -606,20 +606,7 @@ def _salvage_reduce_todo_snapshot(out: list[dict[str, Any]]) -> None:
         return
 
 
-def salvage_grown_transcript(
-    original: list[dict[str, Any]],
-    candidate: list[dict[str, Any]],
-    budget: Optional[int] = None,
-) -> Optional[list[dict[str, Any]]]:
-    """Mechanically shrink a compression candidate (copies, cheapest loss first); ``None`` unless strictly smaller."""
-    if not candidate or not original:
-        return None
-    if budget is None:
-        budget = estimate_messages_tokens_rough(original)
-    if budget <= 0:
-        return None
-
-    out = [dict(msg) if isinstance(msg, dict) else msg for msg in candidate]
+def _salvage_summary_rows(out: list[dict[str, Any]]) -> None:
     tool_indices = [i for i, msg in enumerate(out) if isinstance(msg, dict) and msg.get("role") == "tool"]
     keep_tools = set(tool_indices[-_SALVAGE_KEEP_RECENT_TOOLS:])
     calls = tool_calls_by_result_index(out)
@@ -640,6 +627,26 @@ def salvage_grown_transcript(
                 elide_keeping_skill_safety_rule(content, _SALVAGE_SUMMARY_MAX_CHARS) + "\n\n" + _SUMMARY_END_MARKER
             )
     _prune_stale_reasoning_replay(out)
+
+
+def salvage_grown_transcript(
+    original: list[dict[str, Any]],
+    candidate: list[dict[str, Any]],
+    budget: Optional[int] = None,
+    *, prune_only: bool = False,
+) -> Optional[list[dict[str, Any]]]:
+    """Mechanically shrink a compression candidate (copies, cheapest loss first); ``None`` unless strictly smaller."""
+    if not candidate or not original:
+        return None
+    if budget is None:
+        budget = estimate_messages_tokens_rough(original)
+    if budget <= 0:
+        return None
+
+    out = [dict(msg) if isinstance(msg, dict) else msg for msg in candidate]
+    # A summary-free prune has already archived every result it can safely shorten.
+    if not prune_only:
+        _salvage_summary_rows(out)
     if estimate_messages_tokens_rough(out) >= budget:
         _salvage_reduce_todo_snapshot(out)
     has_user = any(isinstance(message, dict) and message.get("role") == "user" for message in out)

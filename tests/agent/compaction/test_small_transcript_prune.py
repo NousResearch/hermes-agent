@@ -85,3 +85,54 @@ def test_short_chat_requires_recoverable_net_savings(monkeypatch, hermes_home, f
     assert compressor.compress(messages, current_tokens=90_000) is messages
     assert not compressor._last_compression_made_progress
     assert not list((Path(hermes_home) / "cache/pruned").glob("*"))
+
+
+@pytest.fixture
+def agent(hermes_home):
+    from run_agent import AIAgent
+
+    host = AIAgent(
+        model="test/model", provider="custom", api_key="offline", base_url="http://127.0.0.1:9/v1",
+        quiet_mode=True, skip_memory=True, skip_context_files=True, enabled_toolsets=[],
+    )
+    host._compression_feasibility_checked = True
+    return host
+
+
+def test_todo_refresh_preserves_protected_head_when_it_erases_prune_savings(agent):
+    agent.context_compressor = _compressor(protect_first_n=3, protect_last_n=4)
+    head = "head " * 70_000
+    duplicate = "same " * 60
+    reads = [_read(str(i), body) for i, body in enumerate((head, duplicate, duplicate))]
+    messages = [
+        {"role": "user", "content": "compare"},
+        {"role": "assistant", "content": "", "tool_calls": [call["tool_calls"][0] for call, _ in reads]},
+        *(result for _, result in reads),
+        {"role": "assistant", "content": "done"},
+    ]
+    # The duplicate saves less than the injected snapshot costs.
+    agent._todo_store.write([
+        {"id": str(i), "content": "Verify file contents and report any discrepancies before shipping."}
+        for i in range(4)
+    ])
+
+    committed, _ = agent._compress_context(messages, "sys", approx_tokens=90_000)
+
+    assert committed[2]["content"] == head
+    assert results.has_archive_pointer(committed[3]["content"])
+    assert committed[4]["content"] == duplicate
+
+
+def test_short_prune_commit_preserves_summarizer_backoff(agent):
+    compressor = agent.context_compressor = _compressor()
+    compressor.record_completed_compaction(used_fallback=True)
+    compressor.record_completed_compaction(used_fallback=True)
+    assert compressor._fallback_compression_streak == 2
+    assert compressor._fallback_streak_skip({})
+    deadline = compressor._fallback_probe_at
+
+    committed, _ = agent._compress_context(_short_chat(), "sys", approx_tokens=90_000)
+
+    assert results.has_archive_pointer(committed[3]["content"])
+    assert compressor._fallback_compression_streak == 2
+    assert compressor._fallback_probe_at == deadline

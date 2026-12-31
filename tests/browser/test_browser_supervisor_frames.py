@@ -18,7 +18,8 @@ _TWO_TABS = [
 _TREES = {
     "S-tab-1": {"frame": {"id": "tab-1-top", "url": "https://first.test/"}},
     "S-tab-2": {"frame": {"id": "tab-2-top", "url": "https://second.test/"},
-                "childFrames": [{"frame": {"id": "same-origin-2", "url": "https://second.test/inner"}}]},
+                "childFrames": [{"frame": {"id": "same-origin-2", "url": "https://second.test/inner"}},
+                                {"frame": {"id": "oopif-2", "url": "https://frame.test/"}}]},
 }
 
 
@@ -134,7 +135,7 @@ def test_same_origin_frame_in_a_second_tab_is_found_without_a_session(loop):
     frame = supervisor.attach_frame("same-origin-2")
 
     assert frame == {"frame_id": "same-origin-2", "url": "https://second.test/inner", "origin": "",
-                     "is_oopif": False}
+                     "is_oopif": False, "page_target_id": "tab-2"}
     assert supervisor._page_session_id is None
     assert supervisor._frames == {}
     # Both probes are released again, the matching one included: no page session moves.

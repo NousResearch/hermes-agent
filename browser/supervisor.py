@@ -164,6 +164,8 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         self._pending_calls: dict[int, asyncio.Future] = {}
         self._ws: Optional[ClientConnection] = None
         self._page_session_id: Optional[str] = None
+        # The page target the initial attach bound (the tab a ``frame_id`` call belongs to, when known).
+        self._page_target_id: Optional[str] = None
         # Per page session: how many top-level documents it has committed (``Page.frameNavigated``).
         # ``evaluate_runtime`` reports the count its script was sent under; ``insert_text`` refuses
         # once it moved, so a keystroke checked on one document never lands in the next one.
@@ -475,6 +477,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         socket they were attached on is gone. Frame metadata (parent, origin, url, name) stays, so
         ``frame_tree.children`` survives the reconnect and routing re-attaches on demand."""
         self._page_session_id = None
+        self._page_target_id = None
         with self._state_lock:
             for fid, info in self._frames.items():
                 self._frames[fid] = replace(info, cdp_session_id=None)
@@ -491,6 +494,22 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
 
         async def _lookup() -> Optional[dict[str, Any]]:
             targets = (await self._cdp("Target.getTargets", timeout=timeout)).get("result", {}).get("targetInfos", [])
+
+            async def _owning_page_target() -> Optional[str]:
+                """The page target whose frame tree holds ``frame_id`` (probe only: every attach is released)."""
+                for page in (t for t in targets if t.get("type") == "page"):
+                    attach = await self._cdp("Target.attachToTarget", {"targetId": page["targetId"], "flatten": True},
+                                             timeout=timeout)
+                    sid = attach["result"]["sessionId"]
+                    try:
+                        tree = (await self._cdp("Page.getFrameTree", session_id=sid, timeout=timeout)).get(
+                            "result", {}).get("frameTree") or {}
+                        if _frame_in_tree(tree, frame_id) is not None:
+                            return page["targetId"]
+                    finally:
+                        await self._cdp("Target.detachFromTarget", {"sessionId": sid}, timeout=timeout)
+                return None
+
             if (iframe := next((t for t in targets if t.get("targetId") == frame_id and t.get("type") == "iframe"),
                                None)) is not None:
                 # Chrome emits Target.attachedToTarget for this target BEFORE the call's reply, and that
@@ -519,7 +538,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                     name=getattr(old, "name", "") or getattr(fresh, "name", ""),
                 )
                 self._set_frame(frame)
-                return frame.to_dict()
+                return {**frame.to_dict(), "page_target_id": await _owning_page_target()}
             for target in (t for t in targets if t.get("type") == "page"):
                 attach = await self._cdp("Target.attachToTarget", {"targetId": target["targetId"], "flatten": True},
                                          timeout=timeout)
@@ -533,7 +552,8 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                 if frame is None:
                     continue
                 return {"frame_id": frame_id, "url": str(frame.get("url") or ""),
-                        "origin": str(frame.get("securityOrigin") or frame.get("origin") or ""), "is_oopif": False}
+                        "origin": str(frame.get("securityOrigin") or frame.get("origin") or ""), "is_oopif": False,
+                        "page_target_id": target["targetId"]}
             return None
 
         try:
@@ -675,6 +695,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
             page_target = (await self._cdp("Target.createTarget", {"url": "about:blank"}))["result"]
         attach = await self._cdp("Target.attachToTarget", {"targetId": page_target["targetId"], "flatten": True})
         self._page_session_id = sid = attach["result"]["sessionId"]
+        self._page_target_id = page_target["targetId"]
         await self._enable_page_domains(sid, timeout=10.0)
         await self._install_dialog_bridge(sid)
 

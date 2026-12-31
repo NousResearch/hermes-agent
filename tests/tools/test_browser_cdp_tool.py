@@ -208,6 +208,10 @@ class _FakeSupervisor:
         self._state_lock = threading.Lock()
         self._frames: dict = {}
         self._response = response
+        self.has_driven_page = False
+
+    def set_driven_target(self, target_id):
+        self.has_driven_page = True
 
     def snapshot(self):
         return type("Snap", (), {"frame_tree": {"top": {"frame_id": "oopif-1", "session_id": "child-sid"}}})()

@@ -376,6 +376,12 @@ def _browser_cdp_via_supervisor(task_id: str, frame_id: str, method: str, params
     except Exception as exc:
         return tool_error(f"CDP call via supervisor failed: {type(exc).__name__}: {redact_cdp_url(exc)}", cdp_docs=CDP_DOCS_URL)
 
+    owning_page = frame_info.get("page_target_id")
+    if owning_page:
+        supervisor.set_driven_target(owning_page)  # the tab that owns this frame is the task's page
+    elif not supervisor.has_driven_page:
+        # Frame found, owning page unknown: still a page this task drove, never one to overwrite later.
+        supervisor.set_driven_target(None)
     return json.dumps({"success": True, "method": method, "frame_id": frame_id, "session_id": child_sid,
                        "result": _redact_cdp_method_result(method, result_msg.get("result", {}))}, ensure_ascii=False)
 

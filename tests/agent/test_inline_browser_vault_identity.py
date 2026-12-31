@@ -43,6 +43,77 @@ def test_override_handler_sees_session_and_approval_identity(monkeypatch):
     assert approval_context._approval_turn_id.get() == ""
 
 
+def test_a_successful_frame_call_records_the_owning_page(monkeypatch):
+    """A successful browser_cdp(frame_id=...) proves the task drives the tab that OWNS that frame: record
+    it (Desktop preview stops being the vault default). A failed probe still records nothing."""
+    import asyncio
+    import json
+    import threading
+
+    from agent import inline_tool_executors as executors
+    from browser import session_cdp
+    from browser.supervisor import CDPSupervisor, SUPERVISOR_REGISTRY
+    from tools import browser_cdp_tool
+
+    agent = SimpleNamespace(valid_tool_names=("drive_preview",))
+    monkeypatch.setattr("browser.session.session_for_task", lambda task_id: {})
+    monkeypatch.setattr("agent.browser_page_registry.backend_for_task", lambda task_id: None)
+    monkeypatch.setattr("browser.session_lifecycle.update_session_activity", lambda task_id: None)
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "_home_by_task", {})
+    monkeypatch.setattr(session_cdp, "ensure_cdp_supervisor", lambda task_id: None)
+    monkeypatch.setattr(browser_cdp_tool, "_browser_cdp_private_guard", lambda **kw: None)
+
+    tabs = [{"targetId": "tab-1", "type": "page", "url": "https://first.test/"},
+            {"targetId": "tab-2", "type": "page", "url": "https://second.test/"},
+            {"targetId": "oopif-tab2", "type": "iframe", "url": "https://frame.test/"}]
+    trees = {
+        "S-tab-1": {"frame": {"id": "tab-1-top", "url": "https://first.test/"}},
+        "S-tab-2": {"frame": {"id": "tab-2-top", "url": "https://second.test/"},
+                    "childFrames": [{"frame": {"id": "oopif-tab2", "url": "https://frame.test/"}}]},
+    }
+    loop = asyncio.new_event_loop()
+    ready = threading.Event()
+    loop.call_soon(ready.set)
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    assert ready.wait(5)
+
+    async def cdp(method, params=None, *, session_id=None, timeout=None):
+        if method == "Target.getTargets":
+            return {"result": {"targetInfos": tabs}}
+        if method == "Target.attachToTarget":
+            return {"result": {"sessionId": f"S-{params['targetId']}"}}
+        if method == "Page.getFrameTree":
+            return {"result": {"frameTree": trees[session_id]}}
+        if method == "Runtime.evaluate":
+            return {"result": {"result": {"type": "string", "value": "ok"}}}
+        return {"result": {}}
+
+    async def quiet(*_args, **_kwargs):
+        return None
+
+    sup = CDPSupervisor(task_id="t", cdp_url="http://127.0.0.1:1")
+    sup._loop, sup._cdp = loop, cdp
+    sup._enable_page_domains = quiet
+    sup._install_dialog_bridge = quiet
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "_by_task", {"t": sup})
+    try:
+        failed = json.loads(browser_cdp_tool.browser_cdp(method="Runtime.evaluate", frame_id="missing", task_id="t"))
+        assert failed.get("success") is not True
+        assert sup.has_driven_page is False
+        assert executors._preview_is_default_vault_target(agent, "t") is True
+
+        ok = json.loads(browser_cdp_tool.browser_cdp(method="Runtime.evaluate", params={"expression": "1"},
+                                                     frame_id="oopif-tab2", task_id="t"))
+        assert ok["success"] is True, ok
+        assert (sup._driven_target_id, sup.has_driven_page) == ("tab-2", True)
+        assert executors._preview_is_default_vault_target(agent, "t") is False
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=5)
+        loop.close()
+
+
 def test_a_probe_attached_supervisor_does_not_steal_the_preview_default(monkeypatch):
     """A failed browser_cdp(frame_id=...) only ATTACHES a supervisor on demand; it drove no page, so the
     Desktop preview stays the default vault target. Once browser_exec records the tab it drove (even with

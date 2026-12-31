@@ -4235,6 +4235,15 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       siteSignInPassword: string
       siteSignInRetry: string
       siteSignInSubmit: string
+      permissionAsk: Record<'both' | 'camera' | 'microphone', string>
+      permissionAllow: string
+      permissionBlock: string
+      permissionLasts: string
+      permissionSystemRefused: string
+      captureAway: Record<'both' | 'camera' | 'microphone', (site: string) => string>
+      captureShow: string
+      captureEnd: string
+      captureStop: Record<'both' | 'camera' | 'microphone', string>
       certificateTitle: string
       certificateBody: string
       certificateLocalBody: string

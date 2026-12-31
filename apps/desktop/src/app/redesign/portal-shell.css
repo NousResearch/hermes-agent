@@ -1480,8 +1480,9 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   opacity: 1;
 }
 
-/* Keep workspace tab sizing tied to the strip when the active pane changes. */
-:root[data-shell='portal'] [data-tree-group] > [data-panel-header] [data-workspace-tabs] [role='tab'] {
+/* Chat tabs beside the main chat: one width, shrinking to 80px when the strip fills (Figma E3/N1). Keyed
+   on the zone holding it, not on `data-zone-pane`: that names the tab in front, so a click resized every tab. */
+:root[data-shell='portal'] [data-tree-group][data-workspace-tabs] > [data-panel-header] [role='tab'] {
   flex: 0 1 11rem;
   min-inline-size: 5rem;
   max-inline-size: 11rem;

@@ -49,7 +49,7 @@ def _restrict(rows: list, after_turn: Optional[int], through_row_id: Optional[An
         index = next((i for i, row in enumerate(rows) if through_row_id in (row.get("_row_ids") or ())), None)
         if index is None:
             raise ValueError("through_row_id must name an assistant row of the parent")
-        group = rows[index].get("_row_ids") or ()
+        group = tuple(rows[index].get("_row_ids") or (rows[index].get("_row_id"),))   # the group's physical rows
         if rows[index].get("role") != "assistant" or through_row_id != group[-1]:
             raise ValueError(f"through_row_id={through_row_id} lies inside a merged assistant group (rows {', '.join(map(str, group))}); "
                              f"name the group's last row ({group[-1]}) or use after_turn")

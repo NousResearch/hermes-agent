@@ -50,9 +50,9 @@ class TestBuildToolTitle:
         assert "..." in title
 
 
-    def test_unknown_tool_uses_name(self):
-        title = build_tool_title("some_new_tool", {"foo": "bar"})
-        assert title == "some_new_tool"
+    def test_unknown_tool_names_its_arguments(self):
+        assert build_tool_title("some_new_tool", {"foo": "bar"}) == "some_new_tool: foo: bar"
+        assert build_tool_title("some_new_tool", {}) == "some_new_tool"
 
     @pytest.mark.parametrize(
         "tool_name, args",

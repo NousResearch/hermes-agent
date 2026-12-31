@@ -5,7 +5,7 @@ import logging
 import threading
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -211,9 +211,10 @@ async def test_failed_turn_with_text_never_drives_goal_or_until_judge(loop_env, 
     ({"completed": False, "partial": True, "error": "Response remained truncated"}, False),
     ({"completed": False, "partial": True, "error": None, "interrupted": False}, False),
     ({"completed": False, "partial": False, "failed": False, "turn_exit_reason": "max_iterations_reached(3/3)"}, True),
-    ({"completed": True, "partial": False, "failed": False}, True),
+    ({"completed": True, "failed": False, "api_calls": 0, "turn_exit_reason": "blocked_by_plugin_pre_llm_call"}, False),
+    ({"completed": True, "partial": False, "failed": False, "api_calls": 0}, True),
     (None, True),
-], ids=["cut-off", "server-ended", "iteration-summary", "reply", "outside-an-owner"])
+], ids=["cut-off", "server-ended", "iteration-summary", "plugin-veto", "zero-call-reply", "outside-an-owner"])
 async def test_only_a_real_reply_drives_goal_and_until_judge(loop_env, monkeypatch, flags, evidence):
     """A cut-off turn carries no ``failed`` key until it settles, after these hooks: its text was judged
     as an answer. The iteration limit's summary, and a turn nobody captured, are still judged."""
@@ -240,6 +241,43 @@ async def test_only_a_real_reply_drives_goal_and_until_judge(loop_env, monkeypat
     assert runner._post_turn_goal_continuation.await_count == len(judged) == int(evidence)
     reloaded = loops.load_loop("sid-gateway-loop")
     assert reloaded.awaiting_response is False and reloaded.status == "active"
+
+
+@pytest.mark.asyncio
+async def test_plugin_veto_preserves_goal_gate_for_next_reply(loop_env, monkeypatch):
+    from gateway.session_results import execution_result
+
+    runner = _make_runner()
+    runner._queue_goal_continuation = AsyncMock()
+    sid = _FakeSessionEntry.session_id
+    mgr = goals.GoalManager(sid)
+    mgr.set("Get CI green")
+    mgr.add_gate("check-ci")
+    gate = Mock(return_value=(False, 1, "CI failed"))
+    judge = Mock(return_value=("done", "green", False, None, False))
+    monkeypatch.setattr(goals, "run_gate", gate)
+    monkeypatch.setattr(goals, "judge_goal", judge)
+
+    async def post_turn(text, reason):
+        token = execution_result.set({"result": {"final_response": text, "completed": True, "turn_exit_reason": reason}})
+        try:
+            await runner._run_post_turn_hooks(agent_result=text, source=_make_event("start").source, is_internal=False)
+        finally:
+            execution_result.reset(token)
+
+    await post_turn("Quota exceeded", "blocked_by_plugin_pre_llm_call")
+    state = goals.GoalManager(sid).state
+    assert state.turns_used == state.gates[0].attempts == 0
+    gate.assert_not_called()
+    runner._queue_goal_continuation.assert_not_awaited()
+    judge.assert_not_called()
+
+    gate.return_value = (True, 0, "CI passed")
+    await post_turn("CI passed", "text_response(finish_reason=stop)")
+    gate.assert_called_once()
+    judge.assert_called_once()
+    assert judge.call_args.args[1] == "CI passed"
+    assert goals.GoalManager(sid).state.turns_used == 1
 
 
 @pytest.mark.asyncio

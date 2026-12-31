@@ -21,7 +21,7 @@ from rich.panel import Panel
 from typing import Optional
 
 from agent.i18n import t
-from agent.turn_failure_copy import classify_turn_outcome, kept_answer_text
+from agent.turn_failure_copy import classify_turn_outcome, is_goal_evidence_turn, kept_answer_text
 
 from hermes_cli.cli_abandoned_turn import (
     AbandonedTurn, adopt_turn_state, defer_message, deliver_leftover_steer, stamp_settled_session,
@@ -910,12 +910,11 @@ class CLIChatTurnMixin:
         """
         pending_message = None
         _show_interrupt_marker = False
-        outcome = classify_turn_outcome(turn.result)
-        _interrupted_this_turn = outcome == "interrupted"
+        _interrupted_this_turn = classify_turn_outcome(turn.result) == "interrupted"
         # Post-turn hooks (e.g. goal continuation) skip themselves on a user-cancelled turn.
         self._last_turn_interrupted = _interrupted_this_turn
-        # ... and on a failed or cut-off one (a refused turn, a provider error, no result): nothing to judge.
-        self._last_turn_failed = outcome == "unfinished"
+        # A plugin veto also leaves nothing to judge, but unlike a user stop it must not pause the goal.
+        self._last_turn_failed = not _interrupted_this_turn and not is_goal_evidence_turn(turn.result)
         if _interrupted_this_turn:
             pending_message = turn.result.get("interrupt_message") or interrupt_msg
             _show_interrupt_marker = bool(response and pending_message)

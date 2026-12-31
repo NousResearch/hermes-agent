@@ -181,6 +181,7 @@ def _max_iterations_fallback(final_response="fallback summary"):
     ("result", "status", "raw", "expected"),
     [
         (_max_iterations_fallback(), "complete", "fallback summary", True),
+        ({"completed": True, "turn_exit_reason": "blocked_by_plugin_pre_llm_call"}, "complete", "Quota exceeded", False),
         (
             {
                 "completed": True,

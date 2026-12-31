@@ -211,7 +211,7 @@ class HostSettings(Protocol):
         """One setting as config.yaml has it, or Hermes' default. `None` when unset or not a scalar.
 
         - `display.language`
-        - `terminal`: `backend`, `cwd`, `home_mode`
+        - `terminal`: `backend`, `cwd`, `home_mode`, `sandbox_dir`
         - `browser`: `cloud_provider`, `engine`, `headed`, `command_timeout`, `inactivity_timeout`,
           `allow_private_urls`, `auto_local_for_private_urls`, `use_real_profile`, `dialog_policy`,
           `dialog_timeout_s`, `restrict_evaluate`, `allow_unsafe_evaluate`, `snapshot_threshold`
@@ -225,6 +225,12 @@ class HostSettings(Protocol):
         A plugin also reads the keys named after itself: `terminal.<plugin>_*` (dashes become
         underscores) and `browser.<plugin>.*`, except names that hold a credential and keys that
         belong to another installed plugin. Any other key raises `ValueError`.
+
+        The four listed `terminal` keys are the ones in effect for the calling session, always as
+        text: the folder a person picked for a chat is that chat's `terminal.cwd`. Outside a session,
+        as on a thread the plugin started, they are the profile's. Read them when you use them,
+        because two sessions can differ. `RuntimeError` means Hermes cannot read the profile's
+        terminal settings and will not run commands in it either.
         """
         ...
 

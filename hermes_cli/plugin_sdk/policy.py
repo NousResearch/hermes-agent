@@ -9,6 +9,7 @@ from urllib.parse import unquote, urlsplit
 
 from .adapters import _public_url, _rebuilt
 from .backends import host_start_secrets, reserved_names
+from .terminal_settings import TERMINAL_SETTINGS, terminal_setting
 
 if TYPE_CHECKING:
     from gateway.platform_adapter import PlatformSettings
@@ -24,7 +25,7 @@ _INVALID_URL = "Blocked: invalid URL"
 # Named one by one, so a credential added to a section later stays unreadable. `browser.cdp_url` is left
 # out on purpose: hosted browsers put their API key in it.
 HOST_SETTINGS = (
-    "display.language", "terminal.backend", "terminal.cwd", "terminal.home_mode",
+    "display.language", *TERMINAL_SETTINGS,
     *(f"browser.{key}" for key in (
         "cloud_provider", "engine", "headed", "command_timeout", "inactivity_timeout", "allow_private_urls",
         "auto_local_for_private_urls", "use_real_profile", "dialog_policy", "dialog_timeout_s",
@@ -337,7 +338,8 @@ class HostPolicy:
 
     def host_setting(self, key: str) -> "HostSetting":
         """One `HOST_SETTINGS` value, or a setting named after this plugin, from this profile's config;
-        Hermes' default when unset. ``HERMES_LANGUAGE`` wins over ``display.language``, as in `agent.i18n`."""
+        Hermes' default when unset. ``HERMES_LANGUAGE`` wins over ``display.language``, as in `agent.i18n`, and
+        the `TERMINAL_SETTINGS` are the calling session's."""
         from agent.secret_scope import get_secret
         from hermes_cli.config_store import ConfigLayer, ConfigStore
 
@@ -351,7 +353,8 @@ class HostPolicy:
             value = value.get(part) if isinstance(value, Mapping) else None
         if key == "auxiliary.vision.base_url":
             return _public_url(value)
-        return value if isinstance(value, (str, int, float, bool)) else None
+        scalar = value if isinstance(value, (str, int, float, bool)) else None
+        return terminal_setting(key, scalar, self._home(), owner_profile_scope) if key in TERMINAL_SETTINGS else scalar
 
     def _own_setting(self, key: object, config: Mapping[str, object]) -> bool:
         """Whether *key* is a non-secret `terminal.<plugin>_*` or `browser.<plugin>.*` setting of this plugin alone."""

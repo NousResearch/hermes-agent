@@ -225,7 +225,9 @@ def kit(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.Monk
                          *_DENYLISTED, "LAB_NEEDED", "LAB_EXTRA"]}))
     _install(home, "voice-kit-lab", requires_env=[{"name": "LAB_NEEDED"}], optional_env=["LAB_EXTRA", "KIT_NEEDED"])
     (home / "config.yaml").write_text(yaml.safe_dump({**_CONFIG, "plugins": _settings(mode)}))
-    for name in ("KIT_NEEDED", "KIT_KEY", "KIT_EXTRA", "LAB_EXTRA", "BROWSER_CDP_URL"):
+    # The terminal names: importing the gateway put the defaults of the home the test process started with there.
+    for name in ("KIT_NEEDED", "KIT_KEY", "KIT_EXTRA", "LAB_EXTRA", "BROWSER_CDP_URL", "TERMINAL_CWD",
+                 "TERMINAL_HOME_MODE"):
         monkeypatch.delenv(name, raising=False)
     plugins.discover_plugins(force=True)
     manager = plugins.get_plugin_manager()
@@ -293,7 +295,7 @@ def _context(home: Path, name: str, **manifest) -> PluginContext:
 
 
 @pytest.mark.parametrize(("name", "key"), [
-    ("docker", "terminal.docker_image"), ("ssh", "terminal.ssh_host"), ("sandbox", "terminal.sandbox_dir"),
+    ("docker", "terminal.docker_image"), ("ssh", "terminal.ssh_host"), ("container", "terminal.container_cpu"),
     ("camofox", "browser.cdp_url"), ("dialog", "terminal.dialog.x"),
 ])
 def test_a_plugin_named_after_a_core_prefix_reads_no_core_setting(

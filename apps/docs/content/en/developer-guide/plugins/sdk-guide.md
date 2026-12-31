@@ -151,7 +151,8 @@ describes the parent process even when your code runs in a plugin host.
 | Store plugin state | `services.state` ([`StateService`](./sdk/services.md#state-service)) | JSON key-value store separate from `data_dir` files. |
 
 For `services.state` and `services.settings`, pass `None` or another JSON value as a `get()` default — `object()` sentinel identity is not preserved in host mode. Use `services.skills()` for installed skill folders and `services.host_settings.get(key)` for
-`display.language` or `terminal.backend`. `services.secrets.set` accepts only required names
+`display.language` or `terminal.backend`. The listed `terminal` settings are the calling session's, so a terminal
+backend that reads `terminal.cwd` inside `create_environment` gets the folder picked for that chat. `services.secrets.set` accepts only required names
 and respects administrator pins. A plugin cannot use it to write another plugin's settings.
 
 Declare templates with `plugin.blueprint` and `BlueprintSlot` from `hermes_sdk.services`.

@@ -305,13 +305,12 @@ class TestNewTurnGate:
         assert "draining" in result.lower()
 
 
-@pytest.mark.asyncio
-async def test_marker_present_at_startup_gates_restore_and_first_published_state(home, monkeypatch):
+async def _start_with_marker(home, monkeypatch):
+    """Run ``start()`` and return what was set when startup restore (``_start_finish_wiring``) began."""
     from unittest.mock import AsyncMock, MagicMock
 
     from gateway.config import GatewayConfig
 
-    dc.write_drain_request()
     runner = GatewayRunner(GatewayConfig(sessions_dir=home / "sessions"))
     monkeypatch.setattr(runner, "_start_secondary_profile_adapters", AsyncMock(return_value=0))
     monkeypatch.setattr(runner, "_start_spawn_background_watchers", MagicMock())
@@ -320,9 +319,20 @@ async def test_marker_present_at_startup_gates_restore_and_first_published_state
     at_restore = []
 
     async def finish_wiring(_count):
-        # Startup restore drains the inbound queued while adapters connected here.
         at_restore.append((runner._external_drain_active, list(statuses)))
 
     monkeypatch.setattr(runner, "_start_finish_wiring", finish_wiring)
     assert await runner.start() is True
-    assert at_restore == [(True, ["draining"])]
+    return at_restore
+
+
+@pytest.mark.asyncio
+async def test_marker_present_at_startup_sets_drain_before_restore_and_first_published_state(home, monkeypatch):
+    dc.write_drain_request()
+    assert await _start_with_marker(home, monkeypatch) == [(True, ["draining"])]
+
+
+@pytest.mark.asyncio
+async def test_undecodable_marker_at_startup_reads_as_malformed_and_does_not_abort_boot(home, monkeypatch):
+    dc.drain_request_path().write_bytes(b"\xff\xfe\x00not utf-8")
+    assert await _start_with_marker(home, monkeypatch) == [(True, ["draining"])]

@@ -5,8 +5,7 @@ The drain-control watcher (``GatewayShutdownMixin._drain_control_watcher``) poll
 very end of ``start()``. This lane reads the marker once before readiness, so a gateway started
 under an active drain publishes ``draining`` instead of its serving state.
 
-Split out of ``gateway/run_startup.py`` (its size ratchet is at its target); bound onto
-``GatewayRunner`` through ``GatewayStartupMixin``.
+Bound onto ``GatewayRunner`` through ``GatewayStartupMixin``.
 """
 
 from __future__ import annotations
@@ -25,8 +24,8 @@ class GatewayStartupDrainMixin:
 
     @staticmethod
     async def _read_startup_drain_marker() -> bool:
-        """The drain watcher only starts after startup restore has admitted the queued inbound, so
-        a marker already present must gate those turns and the first published state itself."""
+        """The drain watcher only starts after startup restore, so a marker already present must set
+        the drain flag before restore and decide the first published state itself."""
         from gateway.drain_control import drain_requested
         return await asyncio.to_thread(drain_requested)
 

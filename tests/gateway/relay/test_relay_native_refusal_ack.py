@@ -220,3 +220,87 @@ async def test_a_pre_handshake_frame_never_acks_a_buffered_inbound(retry, first_
         finally:
             await adapter.disconnect()
             close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+async def test_a_corrupted_second_descriptor_never_acks_its_platforms_traffic(tmp_path, monkeypatch):
+    """Two platforms dial together: Telegram's descriptor lands, Discord's arrives
+    nameless. With only Telegram registered, Discord chats are unroutable, so their
+    buffered inbound would be refused and ACKed away. The dial must die so the
+    reconnect's complete handshake replays that message exactly once."""
+    websockets = pytest.importorskip('websockets')
+    from gateway.relay.adapter import RelayAdapter
+    from gateway.relay.descriptor import CapabilityDescriptor
+    from gateway.relay.ws_transport import WebSocketRelayTransport
+
+    telegram = CapabilityDescriptor(1, 'telegram', 'Telegram', 4096, False, True, False, 'plain', 'utf16')
+    discord = CapabilityDescriptor(1, 'discord', 'Discord', 2000, False, True, False, 'plain', 'chars')
+    buffered = {'text': 'discord hello', 'message_id': 'd1',
+                'source': {'platform': 'discord', 'chat_id': 'dc-1', 'chat_type': 'dm', 'user_id': 'dc-user'}}
+    buffered_line = json.dumps({'type': 'inbound', 'event': buffered, 'bufferId': 'buf-dc'})
+    received: dict[int, list[dict]] = {}
+    dials = 0
+
+    async def connector(ws):
+        nonlocal dials
+        dials += 1
+        dial = dials
+        received[dial] = []
+        await ws.recv()  # telegram hello
+        await ws.recv()  # discord hello
+        if dial == 1:
+            # One chunk: Telegram negotiates, Discord's descriptor is nameless, and
+            # Discord's buffered inbound must not be reached (nor acked).
+            await ws.send('\n'.join([
+                json.dumps({'type': 'descriptor', 'descriptor': json.loads(telegram.to_json())}),
+                json.dumps({'type': 'descriptor', 'descriptor': None}),
+                buffered_line,
+            ]) + '\n')
+        else:
+            for descriptor in (telegram, discord):
+                await ws.send(json.dumps({'type': 'descriptor',
+                                          'descriptor': json.loads(descriptor.to_json())}) + '\n')
+            await ws.send(buffered_line + '\n')
+        try:
+            async for line in ws:
+                frame = json.loads(line)
+                received[dial].append(frame)
+                if frame['type'] == 'outbound':
+                    await ws.send(json.dumps({'type': 'outbound_result', 'requestId': frame['requestId'],
+                                              'result': {'success': True, 'message_id': 'sent'}}) + '\n')
+        except websockets.exceptions.ConnectionClosed:
+            pass
+
+    turns = []
+
+    async def turn(event, *_args, **_kwargs):
+        turns.append((event.source.platform.value, event.text))
+        execution_result.get()['result'] = {'final_response': 'ok', 'messages': []}
+        return 'ok'
+
+    async with websockets.serve(connector, '127.0.0.1', 0) as relay:
+        transport = WebSocketRelayTransport(
+            f'ws://127.0.0.1:{relay.sockets[0].getsockname()[1]}/relay', 'telegram', 'fixture-bot',
+            identities=[('telegram', 'fixture-bot'), ('discord', 'fixture-app')],
+            gateway_id='fixture-gateway', upgrade_secret='fixture-secret', reconnect=True, reconnect_backoff_s=.05)
+        runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / 'sessions'))
+        monkeypatch.setattr(runner, '_handle_message_with_agent', turn)
+        authority = await initialize_session_authority(runner, profile_id='default', instance_id='relay-2plat')
+        adapter = RelayAdapter(PlatformConfig(enabled=True), telegram, transport)
+        adapter.gateway_runner = runner
+        runner.adapters[Platform.RELAY] = adapter
+        runner._wire_adapter_handlers(adapter)
+
+        def acks(dial: int) -> list[str]:
+            return [frame['bufferId'] for frame in received.get(dial, ()) if frame.get('type') == 'inbound_ack']
+
+        try:
+            assert await adapter.connect()
+            await async_wait_until(lambda: turns == [('discord', 'discord hello')] and acks(2) == ['buf-dc'],
+                                   timeout=20, what='the discord buffer replayed once on the complete handshake')
+            assert dials == 2, 'the corrupted second descriptor did not end the first dial'
+            assert acks(1) == [], 'the half-described dial ACKed discord traffic (lost message)'
+            assert turns == [('discord', 'discord hello')], 'the discord frame was delivered twice'
+        finally:
+            await adapter.disconnect()
+            close_stores_under(authority.persistence.scope.profile_dir)

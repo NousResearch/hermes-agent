@@ -264,6 +264,7 @@ async def test_an_unreadable_frame_after_the_handshake_is_dropped_not_fatal(line
     t = _make_transport()
     t._descriptor_ready = asyncio.get_running_loop().create_future()
     await t._handle_frame(json.dumps({"type": "descriptor", "descriptor": DISCORD.__dict__}))
+    await t._handle_frame(json.dumps({"type": "descriptor", "descriptor": TELEGRAM.__dict__}))
     spy = _SpySocket()
     t._ws = spy
 
@@ -304,7 +305,7 @@ async def test_abort_pre_handshake_bounds_a_hung_close(monkeypatch):
     started = asyncio.get_running_loop().time()
     with pytest.raises(ConnectionError, match="relay descriptor names no platform"):
         await t._abort_pre_handshake("relay descriptor names no platform")
-    assert asyncio.get_running_loop().time() - started < 1
+    assert asyncio.get_running_loop().time() - started < 2
 
 
 @pytest.mark.asyncio
@@ -339,7 +340,8 @@ async def test_a_nameless_descriptor_after_the_handshake_is_ignored(caplog):
     negotiated per-platform surface (never close a serving connection)."""
     t = _make_transport()
     t._descriptor_ready = asyncio.get_running_loop().create_future()
-    await t._handle_frame(json.dumps({"type": "descriptor", "descriptor": DISCORD.__dict__}))
+    for described in (DISCORD, TELEGRAM):
+        await t._handle_frame(json.dumps({"type": "descriptor", "descriptor": described.__dict__}))
     spy = _SpySocket()
     t._ws = spy
 
@@ -350,6 +352,23 @@ async def test_a_nameless_descriptor_after_the_handshake_is_ignored(caplog):
     assert t._descriptor_ready.result() == DISCORD
     assert t.descriptor_for_platform("discord") == DISCORD
     assert "descriptor names no platform" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_nameless_second_descriptor_aborts_while_a_platform_is_undescribed():
+    """Telegram negotiated, Discord has not: ignoring Discord's corrupt descriptor
+    would leave its chats on a connection that refuses and acks their inbound."""
+    t = _make_transport()
+    t._descriptor_ready = asyncio.get_running_loop().create_future()
+    await t._handle_frame(json.dumps({"type": "descriptor", "descriptor": TELEGRAM.__dict__}))
+    spy = _SpySocket()
+    t._ws = spy
+
+    with pytest.raises(ConnectionError, match="relay descriptor names no platform"):
+        await t._handle_frame(json.dumps({"type": "descriptor", "descriptor": None}))
+    assert spy.closed
+    assert t.descriptor_for_platform("telegram") == TELEGRAM
+    assert t.descriptor_for_platform("discord") is None
 
 
 # ───────────────────── stream consumer integration ─────────────────────

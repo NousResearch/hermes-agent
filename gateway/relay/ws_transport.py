@@ -1203,22 +1203,33 @@ class WebSocketRelayTransport:
                 logger.debug("relay: ws.close() failed during pre-handshake abort", exc_info=True)
         raise ConnectionError(reason)
 
+    def _undescribed_platform(self) -> bool:
+        """An expected hello'd platform has no descriptor on THIS dial yet.
+
+        Each hello'd platform negotiates its own descriptor, so until every one is
+        registered a dropped frame could be the descriptor that would have covered
+        it — and that platform's buffered inbound would then be refused and acked
+        away. Once all are described, only stray garbage is left to drop.
+        """
+        described = self._descriptors_by_platform
+        return any(platform not in described for platform, _ in self._identities)
+
     async def _handle_frame(self, line: str) -> None:
         try:
             frame = json.loads(line)
         except (ValueError, RecursionError):
             # ValueError covers JSONDecodeError and a 4300+ digit int; RecursionError
-            # a pathologically nested frame. Without a descriptor for THIS dial the
-            # remaining frames would be refused and acked away, so the dial must
-            # die; once one negotiated, the frame is only dropped.
-            if self._descriptor is None:
+            # a pathologically nested frame. While an expected platform is still
+            # undescribed the remaining frames would be refused and acked away, so
+            # the dial must die; once all negotiated, the frame is only dropped.
+            if self._undescribed_platform():
                 await self._abort_pre_handshake("relay frame unreadable before handshake")
             logger.warning("relay: skipping malformed frame")
             return
         # A frame that is not an object, or whose type is not a string, names no
         # handler: dropping it keeps the read loop alive on a malformed peer.
         if not isinstance(frame, dict) or not isinstance(frame.get("type"), str):
-            if self._descriptor is None:
+            if self._undescribed_platform():
                 await self._abort_pre_handshake("relay frame unreadable before handshake")
             logger.warning("relay: skipping malformed frame")
             return
@@ -1231,11 +1242,12 @@ class WebSocketRelayTransport:
         descriptor = CapabilityDescriptor.from_json(json.dumps(frame.get("descriptor", {})))
         platform = descriptor.platform
         if not platform:
-            if self._descriptor is None:
-                # Nothing negotiated on this dial: see _abort_pre_handshake.
+            if self._undescribed_platform():
+                # Some expected platform is still unnamed here: tear the dial down
+                # (see _abort_pre_handshake) so its buffered traffic is not acked away.
                 await self._abort_pre_handshake("relay descriptor names no platform")
-            # A live connection keeps serving: one malformed descriptor is not a
-            # revocation signal, and the per-platform surface stays as negotiated.
+            # Every expected platform negotiated: a stray malformed descriptor is
+            # not a revocation signal, so the live connection keeps serving.
             logger.warning("relay: descriptor names no platform; ignoring it")
             return
         newly_ready = self._bot_id_for(platform) is not None and platform not in self._descriptors_by_platform

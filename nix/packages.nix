@@ -21,6 +21,11 @@
         pkgs.callPackage ./pm-packages.nix { }
       );
 
+      # nix/hermes-agent.nix defaults `version` to "0.0.0", which lands
+      # in install-stamp.json as baseVersion. Take the real version from
+      # pyproject.toml so it tracks releases.
+      version = (builtins.fromTOML (builtins.readFile ../pyproject.toml)).project.version;
+
       dirtyRevision = inputs.self.dirtyRev or null;
       # inputs.self.sourceInfo is a string (store path) in current Nix, not a
       # record. The metadata fields are available as top-level attributes on
@@ -40,6 +45,7 @@
         # `prev.extraDependencyGroups` worked before the shipped groups moved to
         # defaultDependencyGroups, and an argument default never lands in `prev`.
         extraDependencyGroups = [ ];
+        inherit version;
         inherit pmPackages;
         inherit
           rev

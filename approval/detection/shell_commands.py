@@ -20,6 +20,7 @@ from approval.detection.quoted_newlines import _HEREDOC_OPENER_RE, _heredoc_bodi
 # Depth of `bash -c` / `eval` / `su -c` / ssh strings followed inside one another.
 _MAX_CARRIED = 3
 _CASE_RE, _ESAC_RE = re.compile(r"\bcase\s.*?\sin\b", re.DOTALL), re.compile(r"\besac\b")
+_STRAY_PAREN_RE = re.compile(r"\$\{(?:[^{}()]|\$\([^()]*\))*(?<!\$)[()]")  # `${x%)}`, not `${x:-$(date)}`
 _EXPANSION_RE = re.compile(r"\\.|\$\(|`", re.DOTALL)
 _ASSIGNMENT_RE = re.compile(r"([A-Za-z_]\w*=)(.*)", re.DOTALL)
 _LOGIN_SHELLS = frozenset({"sudo", "doas"})  # left bare once wrappers are peeled: `sudo -i`
@@ -153,7 +154,7 @@ def _closing_paren(body: str, start: int) -> tuple[int, int]:
 def _first_closing_paren(body: str, start: int) -> tuple[int, int]:
     depth, plain = 1, []  # *plain*: what stands outside quotes, with a `_` for the rest
     closing: list[int] = []
-    bare_end = start
+    bare_end, unclear = start, False
     for kind, i, _, quote in _scan_shell(body, start, subst="q", comments=True):
         bare = kind == "char" and quote is None
         plain.append(body[i] if bare else "_")
@@ -164,9 +165,10 @@ def _first_closing_paren(body: str, start: int) -> tuple[int, int]:
             depth += 1 if body[i] == "(" else -1
             if body[i] == ")":
                 closing.append(i)
-            if not depth:
+            if not depth and not unclear:
                 text = "".join(plain)
-                if "${" not in text and not (_CASE_RE.search(text) and _ESAC_RE.search(body, start)):
+                unclear = bool(_STRAY_PAREN_RE.search(text) or _CASE_RE.search(text) and _ESAC_RE.search(body, start))
+                if not unclear:
                     return i, i + 1
     # Both ends stand outside quotes, so that nothing this text leaves open hides what is read after it.
     return (closing[-1], closing[0]) if closing else (bare_end, start)

@@ -56,4 +56,21 @@ describe('canonical approval.settled', () => {
     expect(next.messages[0].parts[0].text).toMatch(/timed out/i)
     expect($notifications.get()).toHaveLength(1)
   })
+
+  it('clears the chat’s needs-input mark with the last request, not while another one waits', () => {
+    for (const id of ['p-1', 'p-2']) {
+      setApprovalRequest({ sessionId: 's1', command: id, description: '', requestId: id, serverRequestId: id })
+    }
+
+    const marks: unknown[] = []
+
+    const update = vi.fn((_: string, change: (s: object) => { needsInput?: boolean }) =>
+      marks.push(change({ messages: [], needsInput: true }).needsInput)
+    )
+
+    handleInputRequestEvent(settled('p-1', 'resolved', update))
+    expect(marks).toEqual([])
+    handleInputRequestEvent(settled('p-2', 'resolved', update))
+    expect(marks).toEqual([false])
+  })
 })

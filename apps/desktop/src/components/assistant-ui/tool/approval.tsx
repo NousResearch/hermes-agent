@@ -37,7 +37,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { ChevronDown, Loader2 } from '@/lib/icons'
-import { releaseApprovalKey } from '@/lib/keybinds/approval-keys'
+import { releaseApprovalKey, spendHeldApprovalKey } from '@/lib/keybinds/approval-keys'
 import { cn } from '@/lib/utils'
 import { $gateway } from '@/store/gateway'
 import { reconnectAction } from '@/store/gateway-reconnect'
@@ -229,6 +229,8 @@ async function sendApproval(request: ApprovalRequest, choice: ApprovalChoice, re
   void replayPendingApproval(gateway, request.sessionId).catch(() => undefined)
 }
 
+const approvalKey = (request: ApprovalRequest) => request.requestId ?? request.serverRequestId ?? 'legacy'
+
 export function ApprovalQueue({
   requests,
   total,
@@ -239,34 +241,47 @@ export function ApprovalQueue({
   floating?: boolean
 }) {
   const { t } = useI18n()
+  const [replacedBy, setReplacedBy] = useState<string>()
+  const announced = replacedBy === undefined ? undefined : requests.find(request => approvalKey(request) === replacedBy)
+
+  const onReplaced = useCallback((key: string | undefined) => {
+    spendHeldApprovalKey()
+    setReplacedBy(key)
+  }, [])
 
   return (
-    <CardStack
-      getKey={request => request.requestId ?? 'legacy'}
-      items={requests}
-      onSwipe={(request, _side, action) => {
-        void action
-          .depart(() => sendApproval(request, 'deny'))
-          .catch(error => {
-            releaseApprovalKey()
-            notifyError(error, t.assistant.approval.sendFailed)
-          })
-      }}
-      surfaceClassName={cn(
-        'rounded-xl border bg-(--ui-chat-surface-background)',
-        floating ? 'border-(--stroke-nous) shadow-nous' : 'border-(--ui-stroke-secondary)'
-      )}
-      swipeDirections={['left']}
-    >
-      {(request, action) => (
-        <ApprovalCard
-          position={total - requests.length + requests.indexOf(request) + 1}
-          request={request}
-          stack={action}
-          total={total}
-        />
-      )}
-    </CardStack>
+    <>
+      <span aria-live="polite" className="sr-only" data-slot="tool-approval-announcement">
+        {announced && `${t.assistant.approval.jumpToApproval}: ${announced.command.trim() || announced.description.trim()}`}
+      </span>
+      <CardStack
+        getKey={approvalKey}
+        items={requests}
+        onReplaced={onReplaced}
+        onSwipe={(request, _side, action) => {
+          void action
+            .depart(() => sendApproval(request, 'deny'))
+            .catch(error => {
+              releaseApprovalKey()
+              notifyError(error, t.assistant.approval.sendFailed)
+            })
+        }}
+        surfaceClassName={cn(
+          'rounded-xl border bg-(--ui-chat-surface-background)',
+          floating ? 'border-(--stroke-nous) shadow-nous' : 'border-(--ui-stroke-secondary)'
+        )}
+        swipeDirections={['left']}
+      >
+        {(request, action) => (
+          <ApprovalCard
+            position={total - requests.length + requests.indexOf(request) + 1}
+            request={request}
+            stack={action}
+            total={total}
+          />
+        )}
+      </CardStack>
+    </>
   )
 }
 

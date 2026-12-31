@@ -21,7 +21,15 @@ interface CardStackProps<T> {
   expanded?: boolean
   swipeDirections?: readonly CardStackDirection[]
   onSwipe?: (item: T, direction: CardStackDirection, action: CardStackAction) => void
+  /** Set for cards that ask for consent. When the front card leaves without this window's answer, its
+   *  replacement takes no input until it alone has been in view for `REPLACED_PAUSE_MS`, so a press
+   *  meant for the old card never lands on the new one. Called with the new front key, if any. */
+  onReplaced?: (key: string | undefined) => void
 }
+
+const REPLACED_PAUSE_MS = 500
+// A stalled or hidden window paints nothing: one long frame is not time spent looking at the card.
+const LONGEST_FRAME_MS = 100
 
 // Measured from Cursor's shipped AgentTranscriptApprovalStack: one silhouette,
 // 7px/96% promotion and a 14px upward clearance. Shared by every consumer.
@@ -40,8 +48,10 @@ export function CardStack<T>({
   surfaceClassName,
   expanded = false,
   swipeDirections = NO_SWIPES,
-  onSwipe
+  onSwipe,
+  onReplaced
 }: CardStackProps<T>) {
+  const host = useRef<HTMLDivElement>(null)
   const [height, setHeight] = useState(0)
   const [frontKey, setFrontKey] = useState<string | undefined>(() => items[0] && getKey(items[0]))
   // Keep the item being read when newer items arrive. Cursor's live projection
@@ -52,6 +62,45 @@ export function CardStack<T>({
     setFrontKey(currentKey)
   }, [currentKey])
 
+  // The front card that last took input, and the one this window is answering.
+  const [liveKey, setLiveKey] = useState(currentKey)
+  const [answeredKey, setAnsweredKey] = useState<string>()
+
+  const waiting = Boolean(onReplaced) && liveKey !== undefined && liveKey !== currentKey && liveKey !== answeredKey
+
+  useLayoutEffect(() => {
+    if (!waiting) {
+      setLiveKey(currentKey)
+      setAnsweredKey(undefined)
+
+      return
+    }
+
+    onReplaced?.(currentKey)
+    let seen = 0
+    let last = performance.now()
+
+    let frame = requestAnimationFrame(function look(now) {
+      const cards = host.current?.querySelectorAll<HTMLElement>('[data-slot="card-stack-front"]') ?? []
+
+      const alone =
+        currentKey === undefined
+          ? cards.length === 0
+          : cards.length === 1 && Number(getComputedStyle(cards[0]).opacity || 1) > 0.99
+
+      seen = alone ? seen + Math.min(now - last, LONGEST_FRAME_MS) : 0
+      last = now
+
+      if (seen >= REPLACED_PAUSE_MS) {
+        setLiveKey(currentKey)
+      } else {
+        frame = requestAnimationFrame(look)
+      }
+    })
+
+    return () => cancelAnimationFrame(frame)
+  }, [currentKey, onReplaced, waiting])
+
   const shown = expanded ? items : front ? [front] : []
   const reduced = useReducedMotion()
 
@@ -61,6 +110,8 @@ export function CardStack<T>({
       data-expanded={expanded}
       data-slot="card-stack"
       data-stack-count={items.length}
+      data-stack-waiting={waiting || undefined}
+      ref={host}
       style={{
         paddingTop: !expanded && items.length ? 8 : 0,
         // An exiting card stays painted by AnimatePresence, but its footprint
@@ -94,10 +145,12 @@ export function CardStack<T>({
             index={index}
             itemKey={getKey(item)}
             key={getKey(item)}
+            onAnswering={setAnsweredKey}
             onMeasure={setHeight}
             onSwipe={onSwipe ? (side, action) => onSwipe(item, side, action) : undefined}
             surfaceClassName={surfaceClassName}
             swipeDirections={swipeDirections}
+            waiting={waiting}
           >
             {action => children(item, action)}
           </StackCard>
@@ -111,24 +164,28 @@ function StackCard({
   children,
   itemKey,
   index,
+  onAnswering,
   onMeasure,
   expanded,
   surfaceClassName,
   swipeDirections,
-  onSwipe
+  onSwipe,
+  waiting
 }: {
   children: (action: CardStackAction) => ReactNode
   itemKey: string
   index: number
+  onAnswering: (key: string | undefined) => void
   onMeasure: (height: number) => void
   expanded: boolean
   surfaceClassName: string
   swipeDirections: readonly CardStackDirection[]
   onSwipe?: (direction: CardStackDirection, action: CardStackAction) => void
+  waiting: boolean
 }) {
   const present = useIsPresent()
   const reduced = useReducedMotion()
-  const active = present && (expanded || index === 0)
+  const active = present && !waiting && (expanded || index === 0)
   const [busy, setBusy] = useState(false)
   const [dragging, setDragging] = useState(false)
   const locked = useRef(false)
@@ -179,6 +236,7 @@ function StackCard({
       }
 
       locked.current = true
+      onAnswering(itemKey)
       setBusy(true)
       setDragging(false)
 
@@ -189,6 +247,7 @@ function StackCard({
         await commit()
       } catch (error) {
         locked.current = false
+        onAnswering(undefined)
         setBusy(false)
         animate(x, 0, reduced ? { duration: 0 } : RETURN)
         animate(y, 0, { duration: reduced ? 0 : 0.12 })

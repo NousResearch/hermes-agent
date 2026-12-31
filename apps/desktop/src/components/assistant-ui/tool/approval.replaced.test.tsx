@@ -1,0 +1,215 @@
+import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import type * as MotionReact from 'motion/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { HermesGateway } from '@/api/client'
+import { RICH_INPUT_SLOT } from '@/app/chat/composer/rich-editor'
+import { handleInputRequestEvent } from '@/app/session/hooks/use-message-stream/gateway-event/input-requests'
+import type { GatewayEventContext } from '@/app/session/hooks/use-message-stream/gateway-event/types'
+import { handleApprovalKey, releaseApprovalKey } from '@/lib/keybinds/approval-keys'
+import { $gateway } from '@/store/gateway'
+import { clearNotifications } from '@/store/notifications'
+import { clearAllPrompts, setApprovalRequest } from '@/store/prompts'
+import { rememberServerRequest, resetServerRequestsForTests } from '@/store/server-requests'
+import { $activeSessionId } from '@/store/session'
+import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
+
+import { ApprovalPlacementContext, PendingApprovalStack } from './approval'
+
+const motionPreference = vi.hoisted(() => ({ reduced: false }))
+
+vi.mock('motion/react', async original => ({
+  ...(await original<typeof MotionReact>()),
+  useReducedMotion: () => motionPreference.reduced
+}))
+
+let answers: [string, unknown][] = []
+
+function park(id: string) {
+  rememberServerRequest({
+    fail: vi.fn(),
+    id,
+    method: 'approval',
+    params: {},
+    respond: answer => void answers.push([id, answer])
+  })
+  setApprovalRequest({ command: `command ${id}`, description: '', requestId: id, serverRequestId: id, sessionId: 's' })
+}
+
+/** The gateway closes a card this window did not answer: it timed out, or another window answered it. */
+function settle(id: string, reason = 'timeout') {
+  const payload = { execution_generation: 1, prompt_id: id, reason }
+
+  act(() => {
+    handleInputRequestEvent({
+      deps: { flushQueuedDeltas: vi.fn(), updateSessionState: vi.fn() },
+      event: { payload, session_id: 's', type: 'approval.settled' },
+      fromActiveSource: () => true,
+      occurredAt: 1,
+      payload,
+      sessionId: 's'
+    } as unknown as GatewayEventContext)
+  })
+}
+
+function Panel({ placement }: { placement: 'floating' | 'inline' }) {
+  const runtime = useExternalStoreRuntime<ThreadMessage>({ isRunning: false, messages: [], onNew: async () => {} })
+
+  return (
+    <AssistantRuntimeProvider runtime={runtime}>
+      <ApprovalPlacementContext.Provider value={placement}>
+        <PendingApprovalStack />
+      </ApprovalPlacementContext.Provider>
+    </AssistantRuntimeProvider>
+  )
+}
+
+/** True when the approval shortcuts took the key, so nothing behind them saw it. */
+function press(key: 'Enter' | 'Escape', repeat = false): boolean {
+  const event = new KeyboardEvent('keydown', { cancelable: true, key, repeat })
+  act(() => void handleApprovalKey(event))
+
+  return event.defaultPrevented
+}
+
+const card = (id: string) => window.document.querySelector<HTMLElement>(`[data-stack-key="${id}"]`)
+const run = (id: string) => card(id)!.querySelector<HTMLButtonElement>('[data-approval-run]')!
+const live = (id: string) => waitFor(() => expect(run(id).disabled).toBe(false), { timeout: 4000 })
+
+beforeEach(() => {
+  stubMenuDomApis()
+  stubResizeObserver()
+  answers = []
+  $activeSessionId.set('s')
+  $gateway.set({ request: vi.fn().mockResolvedValue({}) } as unknown as HermesGateway)
+})
+
+afterEach(() => {
+  cleanup()
+  releaseApprovalKey()
+  clearAllPrompts()
+  clearNotifications()
+  resetServerRequestsForTests()
+  $activeSessionId.set(null)
+  $gateway.set(null)
+  motionPreference.reduced = false
+})
+
+describe.each([
+  ['inline', false],
+  ['floating', false],
+  ['inline', true]
+] as const)('a request that replaces one this window did not answer (%s stack, reduced motion %s)', (placement, reduced) => {
+  beforeEach(() => {
+    motionPreference.reduced = reduced
+    park('A')
+    park('B')
+    render(<Panel placement={placement} />)
+  })
+
+  it('takes no Enter, Escape or click until it alone has been in view, then takes a fresh one', async () => {
+    settle('A')
+    expect([press('Enter'), press('Escape')], 'the shortcuts reached the chat behind the card').toEqual([true, true])
+    releaseApprovalKey()
+    fireEvent.click(run('B'))
+    expect(answers).toEqual([])
+    expect(card('B')!.hasAttribute('inert')).toBe(true)
+    expect(window.document.querySelector('[aria-live="polite"]')?.textContent).toContain('command B')
+
+    await waitFor(() => expect(card('A')).toBeNull())
+    const alone = performance.now()
+    press('Enter')
+    releaseApprovalKey()
+    fireEvent.click(run('B'))
+    expect(answers, 'B answered as soon as A was gone, before anyone could read it').toEqual([])
+
+    await live('B')
+    expect(performance.now() - alone).toBeGreaterThan(400)
+    press('Enter')
+    await waitFor(() => expect(answers).toEqual([['B', { choice: 'once' }]]))
+  })
+
+  it('takes a key held through the change only after it is released and pressed again', async () => {
+    settle('A')
+    press('Enter')
+    await live('B')
+    expect(press('Enter', true)).toBe(true)
+    expect(answers).toEqual([])
+
+    releaseApprovalKey()
+    press('Enter')
+    await waitFor(() => expect(answers).toEqual([['B', { choice: 'once' }]]))
+  })
+})
+
+describe('what the pause covers', () => {
+  it('a card another window answered', () => {
+    park('A')
+    park('B')
+    render(<Panel placement="inline" />)
+    settle('A', 'resolved')
+    press('Enter')
+    fireEvent.click(run('B'))
+    expect(answers).toEqual([])
+  })
+
+  it('a held key that answered A, when B then expires in front of C', async () => {
+    for (const id of ['A', 'B', 'C']) {
+      park(id)
+    }
+
+    render(<Panel placement="inline" />)
+    press('Enter')
+    await live('B')
+    settle('B')
+    await live('C')
+    press('Enter', true)
+    expect(answers).toEqual([['A', { choice: 'once' }]])
+  })
+
+  it('no next request yet: the keys meant for the expired card stay off the chat, and one that arrives then waits', async () => {
+    park('A')
+    render(<Panel placement="inline" />)
+    settle('A')
+    expect([press('Enter'), press('Escape')]).toEqual([true, true])
+    releaseApprovalKey()
+    act(() => park('B'))
+    press('Enter')
+    fireEvent.click(run('B'))
+    expect(answers).toEqual([])
+    await live('B')
+  })
+
+  it('Escape over a draft, which would stop the turn; Enter there still belongs to the draft', () => {
+    park('A')
+    render(<Panel placement="inline" />)
+    settle('A')
+    const draft = window.document.createElement('div')
+    draft.dataset.slot = RICH_INPUT_SLOT
+    draft.setAttribute('contenteditable', 'true')
+    draft.textContent = 'keep this'
+    window.document.body.append(draft)
+
+    const pressIn = (key: string) => {
+      const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key })
+      draft.addEventListener('keydown', () => void handleApprovalKey(event), { once: true })
+      draft.dispatchEvent(event)
+
+      return event.defaultPrevented
+    }
+
+    expect([pressIn('Escape'), pressIn('Enter')]).toEqual([true, false])
+    draft.remove()
+  })
+
+  it('not the user’s own answer: the next request is live at once', async () => {
+    park('A')
+    park('B')
+    render(<Panel placement="inline" />)
+    fireEvent.click(run('A'))
+    await waitFor(() => expect(card('B')).not.toBeNull())
+    expect(card('A'), 'A is still leaving').not.toBeNull()
+    expect(run('B').disabled).toBe(false)
+  })
+})

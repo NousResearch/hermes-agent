@@ -362,6 +362,8 @@ export const zhHantAssistant = {
       sendFailed: '無法傳送核准回應',
       alreadyAnswered: '此要求已有回覆，無法確認這次的選擇是否生效。',
       permanentUnconfirmed: '此要求已有回覆，無法確認永久授權是否生效。',
+      timedOutSystemLine:
+        '審核已逾時 — 指令未執行。請讓 Hermes 再試一次，或在 設定 → 安全 → 審核逾時 中提高上限。',
       run: '執行',
       command: '指令',
       moreOptions: '更多核准選項',

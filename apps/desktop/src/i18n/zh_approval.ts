@@ -5,6 +5,8 @@ export const zhApproval: Partial<ApprovalCopy> = {
   sendFailed: '无法发送审批响应',
   alreadyAnswered: '此请求已有答复，无法确认本次选择是否生效。',
   permanentUnconfirmed: '此请求已有答复，无法确认永久授权是否生效。',
+  timedOutSystemLine:
+    '审批已超时 — 命令未运行。请让 Hermes 重试，或在 设置 → 安全 → 审批超时 中提高上限。',
   run: '运行',
   command: '命令',
   moreOptions: '更多审批选项',

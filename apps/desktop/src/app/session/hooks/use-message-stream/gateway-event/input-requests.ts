@@ -30,6 +30,7 @@ import {
   clearVaultCodeRequest,
   clearVaultSaveLoginRequest,
   clearVaultUnlockRequest,
+  hasBlockingPromptRequest,
   networkTarget,
   networkTargetName,
   sessionApprovalRequests,
@@ -141,21 +142,28 @@ function withdrawApproval(ctx: GatewayEventContext, approval: ApprovalRequest, i
 
   clearApprovalRequest(sessionId, approval.requestId)
 
-  if ((payload as { reason?: unknown } | undefined)?.reason !== 'timeout' || !sessionId) {
+  if (!sessionId) {
     return
   }
 
-  const { action, line } = approvalTimeoutNotice(approval)
+  if ((payload as { reason?: unknown } | undefined)?.reason === 'timeout') {
+    const { action, line } = approvalTimeoutNotice(approval)
 
-  deps.flushQueuedDeltas(sessionId)
-  deps.updateSessionState(sessionId, state => ({
-    ...state,
-    messages: [
-      ...state.messages,
-      { id: `approval-timeout-${id}`, role: 'system', parts: [textPart(line, occurredAt)], timestamp: occurredAt }
-    ]
-  }))
-  notify({ kind: 'warning', message: line, action })
+    deps.flushQueuedDeltas(sessionId)
+    deps.updateSessionState(sessionId, state => ({
+      ...state,
+      messages: [
+        ...state.messages,
+        { id: `approval-timeout-${id}`, role: 'system', parts: [textPart(line, occurredAt)], timestamp: occurredAt }
+      ]
+    }))
+    notify({ kind: 'warning', message: line, action })
+  }
+
+  // Another request in this chat still needs the user: its mark stays.
+  if (!hasBlockingPromptRequest(sessionId) && !$clarifyRequests.get()[sessionId]) {
+    deps.updateSessionState(sessionId, state => ({ ...state, needsInput: false }))
+  }
 }
 
 /** The blocking-input family arrives as server→client REQUESTS (see

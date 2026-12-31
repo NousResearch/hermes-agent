@@ -1,0 +1,19 @@
+name: awp
+repo: https://github.com/agenticworkflowprotocol/hermes-plugin-awp
+sha: 780e503111394cfff31d5e7017e0757e9237fb21
+description: "Runs workflow files written in the Agentic Workflow Protocol (AWP v1, a stated subset) step by step: tool steps call a Hermes tool with the arguments in the file and no model, agent steps are one model call whose answer is checked against a schema (one more call when an output declares onInvalid retry), approval and input steps wait for a person, and every run has a journal so a failed run can be resumed. Manifests that use anything outside the subset are refused before a step runs. Disclosure — the awp_run and awp_resume tools call the Hermes tools a workflow file names (including terminal when the file says so) through the calling session's tool selection and approvals; reads the workflow file the caller names after Hermes's path policy check; agent steps call the configured model through Hermes; stores run journals (inputs, rendered tool arguments, step outputs and people's answers, after Hermes's redaction) and an unredacted copy of the workflow file under the profile's plugin-data directory; `hermes awp validate --official` starts npx, which downloads @agenticworkflowprotocol/validator@1.0.1 from the npm registry and runs it on the file, and nothing else uses a subprocess or the network; approving and answering are CLI commands that refuse without an interactive terminal; ships no telemetry and no self-update."
+maintainer: weisser-dev
+tier: community
+category: automation
+requires_hermes: ">=1.1.0"
+version: "0.1.0"
+readme: true
+platforms: [linux]
+capabilities:
+  provides_tools:
+    - awp_resume
+    - awp_run
+    - awp_status
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

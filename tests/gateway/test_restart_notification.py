@@ -634,3 +634,237 @@ async def test_reconnect_replay_drops_requester_removed_from_secondary_allowlist
     assert side.sent == []
     assert rig.primary.sent == []
     assert not rig.notify.exists()
+
+
+def _capture_authorized_source(runner):
+    """Wrap the real authorization check, returning the mock that records each checked source."""
+    real_authorize = gateway_run.GatewayRunner._is_user_authorized.__get__(
+        runner, gateway_run.GatewayRunner
+    )
+    runner._is_user_authorized = MagicMock(wraps=real_authorize)
+    return runner._is_user_authorized
+
+
+@pytest.fixture
+def shared_bot_satellite_profile(tmp_path, monkeypatch):
+    """Primary bot allows user 777; profile ``ops`` is a shared-bot satellite routed from it
+    (empty allowlist, no bot of its own) — the ``test_multiplex_routing_authz`` mux shape."""
+    from agent import secret_scope
+    from gateway.pairing import PairingStore
+    from gateway.profile_routing import parse_profile_routes
+
+    home = tmp_path / "hh"
+    (home / "profiles" / "ops").mkdir(parents=True)
+    (home / ".env").write_text("TELEGRAM_ALLOWED_USERS=777\n", encoding="utf-8")
+    (home / "profiles" / "ops" / ".env").write_text("", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(gateway_run, "_hermes_home", home)
+    for key in (*_CROSS_PROFILE_ENV, "GATEWAY_ALLOWED_USERS"):
+        monkeypatch.delenv(key, raising=False)
+    prev = secret_scope.is_multiplex_active()
+    secret_scope.set_multiplex_active(True)
+
+    runner = object.__new__(gateway_run.GatewayRunner)
+    runner.config = GatewayConfig(
+        multiplex_profiles=True,
+        platforms={Platform.TELEGRAM: PlatformConfig(enabled=True, token="***")},
+    )
+    runner.config.profile_routes = parse_profile_routes(
+        [{"name": "admin-dm", "platform": "telegram", "profile": "ops", "chat_id": "777"}])
+    runner._primary_profile_name = "default"
+    primary = RestartTestAdapter()
+    runner.adapters = {Platform.TELEGRAM: primary}
+    runner._profile_adapters = {"ops": {}}
+    runner.pairing_store = PairingStore(profile="default")
+    runner.pairing_stores = {}
+
+    def _profile_dir(name):
+        if name == "ops":
+            return home / "profiles" / "ops"
+        return home
+
+    served = [("default", home), ("ops", home / "profiles" / "ops")]
+    try:
+        with patch("hermes_cli.profiles.get_profile_dir", side_effect=_profile_dir), \
+                patch("hermes_cli.profiles.profiles_to_serve", return_value=served), \
+                patch("hermes_cli.profiles.profile_exists", return_value=True):
+            yield SimpleNamespace(
+                runner=runner, home=home, primary=primary,
+                notify=home / ".restart_notify.json",
+            )
+    finally:
+        secret_scope.set_multiplex_active(prev)
+
+
+@pytest.mark.asyncio
+async def test_old_marker_shared_bot_satellite_reauthorizes_via_primary_bot(
+    shared_bot_satellite_profile,
+):
+    """An OLD marker (runtime ``profile=ops`` only, no ``transport_profile``) for a chat the
+    primary bot routed to the bot-less satellite ``ops``: user 777 is in the PRIMARY bot's
+    allowlist, ``ops`` has none. Delivery borrows the primary adapter as before, and
+    re-authorization follows that adapter's owner (the primary), so the notice still sends."""
+    rig = shared_bot_satellite_profile
+    authorize = _capture_authorized_source(rig.runner)
+    rig.notify.write_text(json.dumps({
+        "platform": "telegram",
+        "chat_id": "777",
+        "chat_type": "dm",
+        "user_id": "777",
+        "profile": "ops",
+    }), encoding="utf-8")
+
+    assert await rig.runner._send_restart_notification() == ("telegram", "777", None)
+    assert [chat_id for chat_id, _c, _m in rig.primary.sent_calls] == ["777"]
+    assert not rig.notify.exists()
+    checked_source = authorize.call_args.args[0]
+    assert checked_source.profile == "ops"  # runtime retained
+    from gateway.session_identity import identity_of
+    identity = identity_of(checked_source)
+    assert identity is None or identity.transport_profile == "default"
+
+
+@pytest.mark.asyncio
+async def test_named_bot_routes_runtime_to_default_only_named_bot_online(
+    secondary_restart_profile,
+):
+    """The marker ROUTED to runtime ``default`` but RECEIVED by the named ``side`` bot:
+    delivery and re-authorization go through ``side`` (its allowlist admits user 42, the
+    default profile's does not), while ``source.profile`` keeps the runtime ``default``."""
+    rig = secondary_restart_profile
+    side = _register_side_adapter(rig.runner)
+    rig.runner.adapters = {}  # only the named bot is online; the primary bot is down
+    rig.runner._resolve_profile_home_for_source = lambda source: rig.home
+    authorize = _capture_authorized_source(rig.runner)
+    rig.notify.write_text(json.dumps({
+        "platform": "telegram",
+        "chat_id": "42",
+        "chat_type": "dm",
+        "user_id": "42",
+        "profile": "default",
+        "transport_profile": "side",
+    }), encoding="utf-8")
+
+    assert await rig.runner._send_restart_notification() == ("telegram", "42", None)
+    assert [chat_id for chat_id, _c, _m in side.sent_calls] == ["42"]
+    assert rig.primary.sent == []
+    assert not rig.notify.exists()
+    checked_source = authorize.call_args.args[0]
+    assert checked_source.profile == "default"  # the runtime the turn ran under, retained
+    assert checked_source.user_id == "42"
+
+
+@pytest.mark.asyncio
+async def test_old_marker_without_transport_profile_falls_back_to_profile_bot(
+    secondary_restart_profile,
+):
+    """A marker written before ``transport_profile`` existed still answers through the
+    ``profile`` bot named on it, never the default profile's."""
+    rig = secondary_restart_profile
+    side = _register_side_adapter(rig.runner)
+    rig.runner._resolve_profile_home_for_source = lambda source: rig.home
+    _capture_authorized_source(rig.runner)
+    _write_side_marker(rig.notify)  # profile="side", no transport_profile
+
+    assert await rig.runner._send_restart_notification() == ("telegram", "42", None)
+    assert [chat_id for chat_id, _c, _m in side.sent_calls] == ["42"]
+    assert rig.primary.sent == []
+    assert not rig.notify.exists()
+
+
+def _relay_now_native_runner(tmp_path, monkeypatch, *, slack_allowed: bool):
+    """A Relay-delivered /restart marker whose logical platform now resolves to a native adapter."""
+    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
+    monkeypatch.delenv("GATEWAY_ALLOW_ALL_USERS", raising=False)
+    if slack_allowed:
+        monkeypatch.setenv("SLACK_ALLOWED_USERS", "U123")
+    else:
+        monkeypatch.delenv("SLACK_ALLOWED_USERS", raising=False)
+    notify_path = tmp_path / ".restart_notify.json"
+    notify_path.write_text(json.dumps({
+        "platform": "slack",
+        "chat_id": "D123",
+        "chat_type": "dm",
+        "user_id": "U123",
+        "scope_id": "T123",
+        "delivered_via_upstream_relay": True,
+    }), encoding="utf-8")
+
+    runner, _unused = make_restart_runner()
+    from gateway.pairing import PairingStore
+    runner.pairing_store = PairingStore(profile="default")  # empty store really denies
+    native = RestartTestAdapter()
+    relay = MagicMock()
+    relay.fronts_platform.side_effect = lambda platform: platform == Platform.SLACK
+    relay.send_for_platform = AsyncMock(return_value=SendResult(success=True, message_id="r"))
+    runner.adapters = {Platform.SLACK: native, Platform.RELAY: relay}
+    runner.config.platforms = {
+        Platform.RELAY: PlatformConfig(enabled=True),
+        Platform.SLACK: PlatformConfig(enabled=True),
+    }
+    return runner, native, relay, notify_path, _capture_authorized_source(runner)
+
+
+@pytest.mark.asyncio
+async def test_relay_marker_to_native_reauthorizes_locally_and_sends(tmp_path, monkeypatch):
+    """Native Slack now allows U123: the marker sends through the native adapter, actual local
+    authorization ran with no relay delegation, and no user_id/scope_id metadata crosses."""
+    runner, native, relay, notify_path, authorize = _relay_now_native_runner(
+        tmp_path, monkeypatch, slack_allowed=True)
+
+    assert await runner._send_restart_notification() == ("slack", "D123", None)
+    authorize.assert_called_once()
+    checked_source = authorize.call_args.args[0]
+    assert checked_source.delivered_via_upstream_relay is False
+    assert checked_source.user_id == "U123"
+    relay.send_for_platform.assert_not_awaited()
+    assert [chat_id for chat_id, _c, _m in native.sent_calls] == ["D123"]
+    sent_metadata = native.sent_calls[0][2] or {}
+    assert "user_id" not in sent_metadata
+    assert "scope_id" not in sent_metadata
+    assert not notify_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_relay_marker_to_native_reauthorizes_locally_and_consumes(tmp_path, monkeypatch):
+    """Native Slack does NOT allow U123: the local check refuses, nothing sends on either
+    transport, and the marker is consumed (the upstream Relay grant does not carry over)."""
+    runner, native, relay, notify_path, authorize = _relay_now_native_runner(
+        tmp_path, monkeypatch, slack_allowed=False)
+
+    assert await runner._send_restart_notification() is None
+    authorize.assert_called_once()
+    relay.send_for_platform.assert_not_awaited()
+    assert native.sent == []
+    assert not notify_path.exists()
+
+
+def test_restart_notify_payload_persists_transport_profile(tmp_path):
+    """The /restart writer persists the RECEIVING bot (``transport_profile_of``) next to the
+    runtime ``profile``, so the next process answers through the bot that received the chat."""
+    from gateway.session_identity import restore_identity
+    from gateway.slash_commands import _restart_notify_payload
+
+    runner, _adapter = make_restart_runner()
+    runner.config.multiplex_profiles = True
+    runner._primary_profile_name = "default"
+    runner._resolve_profile_home_for_source = lambda source: tmp_path
+    source = make_restart_source(chat_id="42")
+    source.profile = "default"
+    restore_identity(source, runner=runner, transport_profile="side")
+    event = MessageEvent(text="/restart", message_type=MessageType.TEXT, source=source, message_id="m9")
+
+    payload = _restart_notify_payload(event)
+
+    assert payload["transport_profile"] == "side"
+    assert payload["profile"] == "default"
+
+
+def test_restart_notify_payload_omits_transport_profile_without_identity():
+    """No resolved identity (standalone gateway) → no ``transport_profile`` key, as before."""
+    from gateway.slash_commands import _restart_notify_payload
+
+    source = make_restart_source(chat_id="42")
+    event = MessageEvent(text="/restart", message_type=MessageType.TEXT, source=source, message_id="m9")
+
+    assert "transport_profile" not in _restart_notify_payload(event)

@@ -113,31 +113,47 @@ class GatewayRestartNoticeMixin:
         if platform_cfg is not None and not platform_cfg.gateway_restart_notification:
             logger.info("Restart notification suppressed: %s has gateway_restart_notification=false", platform_str)
             return None, False
-        # Relay-aware transport over the REQUESTER'S profile adapter map; ``self.adapters`` is the
-        # default profile's, so a secondary's "restarted" notice would leave through the wrong bot.
+        # Relay-aware transport over the RECEIVING bot's adapter map (``_marker_bot_profile``:
+        # ``transport_profile`` when the writer knew it, else the owning ``profile``); ``self.adapters``
+        # is the default profile's, so a named bot's "restarted" notice would leave through the wrong
+        # bot. The runtime ``profile`` stays on the source; only the transport and the authorization
+        # home follow the receiving bot (a routed turn authorizes under the bot that admitted it).
         # Authorize only after a live transport exists. A disconnected secondary has no
         # authorization home, so checking first falls back to the launch profile and deletes a
         # structurally valid marker the reconnect replay still owes.
         profile = self._marker_profile(data)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        bot_profile = self._marker_bot_profile(data)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         transport = resolve_delivery_transport(
-            platform, self.config, self._adapters_for_profile(profile))
+            platform, self.config, self._adapters_for_profile(bot_profile))
         if transport is None:
             logger.info("Restart notification pending: no live transport for %s yet", platform_str)
             return None, True
+        # Upstream Relay authorization crosses a restart only onto the same Relay transport;
+        # a now-native transport re-authorizes locally below, with no relay scope metadata.
+        via_relay = data.get("delivered_via_upstream_relay") is True and transport.is_relay
         source = SessionSource(
             platform=platform, chat_id=str(chat_id), chat_type=str(chat_type),
             user_id=str(user_id) if user_id else None,
             thread_id=str(thread_id) if thread_id else None, profile=profile,
-            delivered_via_upstream_relay=data.get("delivered_via_upstream_relay") is True,
+            delivered_via_upstream_relay=via_relay,
             scope_id=str(data["scope_id"]) if data.get("scope_id") else None,
         )
+        # Pin the receiving bot only when the marker explicitly recorded it, so re-authorization
+        # reads ITS allowlist. An old marker names only the runtime profile: pinning that would
+        # read the runtime's (possibly empty) allowlist instead of the delivering bot's owner
+        # (a shared-bot satellite borrows the primary adapter), losing the notice — leave those
+        # to the adapter-owner fallback in _authorization_home_for_source.
+        recorded_transport = str(data.get("transport_profile") or "").strip()
+        if recorded_transport:
+            from gateway.session_identity import restore_identity
+            restore_identity(source, runner=self, transport_profile=recorded_transport)
         # A requester who is no longer authorized is consumed. An authorization exception
         # leaves this function; the boot pass consumes the marker and does not send.
         if not self._is_user_authorized_for_source(source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             logger.info("Restart notification skipped: %s:%s is not authorized", platform_str, chat_id)
             return None, False
         metadata = self._pending_marker_metadata(platform, chat_id, data, transport.adapter)
-        if data.get("delivered_via_upstream_relay") is True:
+        if via_relay:
             metadata = dict(metadata or {})
             for field in ("user_id", "scope_id"):
                 if data.get(field):

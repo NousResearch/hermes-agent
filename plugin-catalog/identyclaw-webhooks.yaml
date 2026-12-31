@@ -1,9 +1,9 @@
 name: identyclaw-webhooks
 title: IdentyClaw Webhooks + Passport A2A
 repo: https://github.com/discernible-io/hermes-identyclaw
-sha: a038bc61f229c7cdf62398ec6b2726a3a2d07cca
+sha: b9f698c20681852434ea81bcc995b592b67c3aa1
 subdir: packages/webhooks
-version: "0.3.9"
+version: "0.3.11"
 description: >-
   Consolidated IdentyClaw peer platform for Hermes: RODiT-signed /hooks/wake and
   /hooks/agent (Ed25519 via the identyclaw-auth sidecar) plus Passport A2A beside
@@ -17,7 +17,7 @@ description: >-
   allowlist; cancel/push-config/subscribe stay trusted-only. Outbound
   identyclaw_a2a_call retries once on read timeout (same A2A messageId) and on
   HTTP 401 (clear JWT cache → remint → same messageId); peer timeout remains
-  config-bound (default 120s). Requires identyclaw-auth (>=0.4.27) with sidecar
+  config-bound (default 120s). Requires identyclaw-auth (>=0.4.29) with sidecar
   on :9910 (bearer token). Since rodit-auth-be
   11.0.0 the login nonce is compulsory: both peers of a Passport
   login need an 11.0.0+ sidecar (GET /api/login/timestamp issues a single-use
@@ -34,9 +34,12 @@ description: >-
   loopback (:9900) unless A2A_HOST opts in; Passport mint is human checkout at
   purchase.identyclaw.com (this plugin does not openly issue Passports);
   stranger-tier inbound requests never start agent turns (discovery +
-  peer-scoped reads only); trusted peers' turns run under Hermes tool/approval
-  policy; mint only for peers under a2a_agents
-  (raw URLs refused); no telemetry. Monorepo discernible-io/hermes-identyclaw
+  peer-scoped reads only); ERR_UNTRUSTED_PEER refusals log the peer identity
+  and method; the Agent Card publishes extensions.identyclaw.passport_token_id
+  from the sidecar own_passport; trusted peers' turns run under Hermes
+  tool/approval policy; mint only for peers under a2a_agents
+  (raw URLs refused; each entry must be a nested object with a url field);
+  no telemetry. Monorepo discernible-io/hermes-identyclaw
   subdir packages/webhooks (A2A vendored under packages/webhooks/a2a). Do not
   also install a separate identyclaw-a2a catalog entry.
 maintainer: discernible-io

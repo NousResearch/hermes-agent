@@ -1,9 +1,9 @@
 name: identyclaw-auth
 title: IdentyClaw Auth
 repo: https://github.com/discernible-io/hermes-identyclaw
-sha: a038bc61f229c7cdf62398ec6b2726a3a2d07cca
+sha: b9f698c20681852434ea81bcc995b592b67c3aa1
 subdir: packages/auth
-version: "0.4.27"
+version: "0.4.29"
 description: >-
   Passport identity for Hermes: enroll a NEAR account, host-login JWT sessions,
   HOLA peer handshake, thin QR/MFSK encode-decode channel tools (@rodit/hola-*),
@@ -26,7 +26,10 @@ description: >-
   sidecar HTTP client refuses redirects; non-loopback IDENTYCLAW_AUTH_HOST needs
   IDENTYCLAW_AUTH_HOST_ALLOW_NON_LOOPBACK=true; setup scripts do not rewrite
   Hermes .env/config.yaml (NEAR path in plugin-state.json); verify tool `base`
-  is allowlisted (IDENTYCLAW_BASE_URL / IDENTYCLAW_ALLOWED_BASE_URLS); login
+  is allowlisted (IDENTYCLAW_BASE_URL / IDENTYCLAW_ALLOWED_BASE_URLS);
+  BASE_URL_NOT_ALLOWED tells the caller to add the base in $HERMES_HOME/.env
+  and restart the auth sidecar (`hermes identyclaw sidecar stop` then
+  `hermes identyclaw sidecar start`); login
   challenges carry a single-use nonce (rodit-auth-be 13.0.0 — POST /api/login
   rejects no-nonce bodies 400 LOGIN_NONCE_REQUIRED); credentials (sidecar
   token, NEAR credentials-file) resolve via the active profile secret scope —

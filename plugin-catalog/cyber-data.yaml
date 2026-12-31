@@ -1,0 +1,28 @@
+name: cyber-data
+title: Cyber Data
+repo: https://github.com/cyber-co-org/cyber-hermes-plugins
+sha: aa0189b90e6d00e8cb571bf16dae3fddec6d2c3e
+subdir: cyber-data
+description: >-
+  Four read-only tools: Polymarket and Kalshi odds side by side, what a public wallet holds, the
+  open positions of any Hyperliquid account, and crypto news. Disclosure: the search words,
+  addresses, market IDs and dates the agent passes in, plus CYBER_API_KEY, go to
+  prediction.cyber.co, market.cyber.co or news.cyber.co. Each call spends 1 to 8 Cyber credits
+  ($0.006 each) with no separate Hermes approval prompt. The tools can't trade or sign and never
+  ask for a private key. No hooks, background processes, telemetry or file access.
+maintainer: cyber-co-org
+tier: community
+category: tools
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/cyber-co-org/cyber-hermes-plugins/tree/main/cyber-data#readme
+version: "1.0.0"
+capabilities:
+  provides_tools:
+    - crypto_news
+    - crypto_wallet
+    - hyperliquid_positions
+    - prediction_odds
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - CYBER_API_KEY

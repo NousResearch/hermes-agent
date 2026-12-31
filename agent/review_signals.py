@@ -2,7 +2,8 @@
 
 Hermes runs its background memory/skill review on two counters: user turns since the last
 memory review (``memory.nudge_interval``) and tool-calling iterations since the last skill review
-(``skills.creation_nudge_interval``). A plugin that does its own after-turn work (a review-style
+(``skills.creation_nudge_interval``), the second read together with what the turn did
+(:func:`skill_review_due`). A plugin that does its own after-turn work (a review-style
 :meth:`PluginContext.fork_session`, say) can follow the same cadence instead of counting tool calls
 itself. ``post_llm_call`` fires before the review decision, so the due flags here are the exact
 values that decision uses: :func:`skill_review_due` is evaluated once per turn by the finalizer
@@ -18,6 +19,8 @@ from __future__ import annotations
 
 import logging
 from typing import Any, NoReturn
+
+from agent.review_evidence import learnable_evidence, user_wrote
 
 logger = logging.getLogger(__name__)
 
@@ -52,14 +55,62 @@ def memory_review_due(agent: Any) -> bool:
     )
 
 
-def skill_review_due(agent: Any) -> bool:
-    """The skill-review trigger: enough tool-calling iterations since the last skill review (or
-    ``skill_manage`` call) and the agent can manage skills at all."""
-    return (
-        agent._skill_nudge_interval > 0
-        and agent._iters_since_skill >= agent._skill_nudge_interval
-        and "skill_manage" in agent.valid_tool_names
+# In a long conversation without a sign of something to learn, a review waits for this many intervals.
+_QUIET_INTERVAL_FACTOR = 4
+# A review rereads the conversation, so its cost grows with it. Up to this many messages one is cheap: there it
+# runs at the first sign, and sooner than the interval once the user has answered the work.
+_SHORT_CONVERSATION_MESSAGES = 80
+_ANSWERED_SHARE = 0.5  # of the interval
+
+
+def before_memory_trigger(agent: Any) -> bool:
+    """The conversation has fewer user turns than memory's own review waits for, so that one cannot have run."""
+    return agent._user_turn_count < agent._memory_nudge_interval
+
+
+def memory_joins_skill_review(agent: Any, messages: list[dict[str, Any]]) -> bool:
+    """A short conversation often ends before the memory trigger, which counts user turns. What it taught can be a
+    plain fact, which has no place in a skill, so the skill review of a short conversation looks at both.
+    Not for a session started without memory (``--ignore-rules`` still builds the store) or without reviews, nor
+    after a compaction: a resumed chat then counts only the user turns that are left."""
+    from agent.compaction.row_kinds import is_summary_carrier  # health: allow PLC0415 -- import cycle
+
+    return bool(
+        len(messages) <= _SHORT_CONVERSATION_MESSAGES
+        and not agent._skip_memory
+        and not agent.skip_background_review
+        and before_memory_trigger(agent)
+        and "memory" in agent.valid_tool_names
+        and agent._memory_store
+        and agent._memory_enabled  # with MEMORY.md off, a fact would land in the user profile
+        and not any(is_summary_carrier(message) for message in messages)
     )
+
+
+def reviews_due(agent: Any, messages: list[dict[str, Any]], memory_due: bool) -> tuple[bool, bool]:
+    """(memory, skills) to review at the end of this turn; ``memory_due`` is the memory trigger's own verdict."""
+    skills = skill_review_due(agent, messages)
+    return memory_due or (skills and memory_joins_skill_review(agent, messages)), skills
+
+
+def _user_followed_up(messages: list[dict[str, Any]]) -> bool:
+    return sum(1 for message in messages if user_wrote(message)) > 1
+
+
+def skill_review_due(agent: Any, messages: list[dict[str, Any]]) -> bool:
+    """The skill-review trigger. A short conversation is reviewed as soon as a turn shows something worth
+    learning (``learnable_evidence``), after half an interval once the user has followed up (a correction to an
+    answer or a commit leaves no sign), or after the interval. A long one is reviewed once per interval, and
+    only at a sign; without one it waits for several intervals."""
+    interval, iterations = agent._skill_nudge_interval, agent._iters_since_skill
+    if interval <= 0 or iterations <= 0 or "skill_manage" not in agent.valid_tool_names:
+        return False
+    short = len(messages) <= _SHORT_CONVERSATION_MESSAGES
+    if iterations >= interval * (1 if short else _QUIET_INTERVAL_FACTOR):
+        return True
+    if short and iterations >= interval * _ANSWERED_SHARE and _user_followed_up(messages):
+        return True
+    return (short or iterations >= interval) and bool(learnable_evidence(messages, code_writes=short))
 
 
 def background_review_enabled(agent: Any) -> bool:

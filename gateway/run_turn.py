@@ -24,7 +24,7 @@ from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND, FAILED_TURN_NOTICE
 from contextlib import nullcontext, suppress
 from contextvars import Context, copy_context
 from agent.async_utils import consume_detached_task_result
-from gateway.bot_peer_notices import automatic_notices_allowed, present_reply, reply_for_author
+from gateway.bot_peer_notices import ProxyStreamEnding, automatic_notices_allowed, present_reply, public_error_reply, reply_for_author, turn_replies_on_github
 from gateway.config import Platform
 from gateway.platform_registry import registered_trait
 from gateway.platforms.base import BasePlatformAdapter, ProcessingOutcome, describe_proxy_error, safe_proxy_url_for_log
@@ -47,7 +47,7 @@ from gateway.run_turn_bubble_cleanup import register_bubble_cleanup, settle_turn
 from gateway.turn_context import TurnContext
 from gateway.turn_setup_io import read_display_settings
 from gateway.turn_lease import DEFAULT_LEASE_WAIT, TurnLeaseTimeoutError
-from gateway.run_turn_runner import run_turn_stream_consumer
+from gateway.run_turn_runner import run_turn_stream_consumer, streams_reply_text
 from hermes_constants import get_hermes_home_override
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -245,7 +245,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             )
 
         except Exception as e:
-            return await self._hmwa_agent_error_reply(e, event, source, session_entry, session_key, prepared)
+            return await public_error_reply(self._hmwa_agent_error_reply(e, event, source, session_entry, session_key, prepared))
         finally:
             # Restore session context variables to their pre-handler state
             self._clear_session_env(_session_env_tokens)
@@ -492,23 +492,17 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         return url.rstrip("/") if url else None
 
     def _build_stream_consumer_config(
-        self, source: SessionSource, scfg: Any, adapter: Any, *, on_missing_cursor: str,
+        self, source: SessionSource, scfg: Any, adapter: Any,
     ) -> tuple[Any, Optional[Callable[[], None]]]:
         """Build the shared ``StreamConsumerConfig`` and optional Telegram pause-typing closure.
-        For non-editing adapters ``on_missing_cursor="fallback"`` streams with an empty cursor;
-        ``"raise"`` raises ``RuntimeError`` so the caller skips streaming entirely."""
+        Whether reply text is streamed at all is the caller's question (``streams_reply_text``)."""
         from gateway.stream_consumer import StreamConsumerConfig
         _pause_typing_before_finalize = None
         if source.platform == Platform.TELEGRAM and hasattr(adapter, "pause_typing_for_chat"):
             def _pause_typing_before_finalize(_adapter=adapter, _chat_id=source.chat_id) -> None:
                 _adapter.pause_typing_for_chat(_chat_id)
-        # Non-editing platforms (QQ, WeChat) skip streaming — the partial first message could never
-        # be updated — unless they have a native-streaming transport (WeCom msgtype "stream").
-        _adapter_supports_edit = getattr(adapter, "SUPPORTS_MESSAGE_EDITING", True)
-        _adapter_supports_native_stream = bool(getattr(adapter, "SUPPORTS_NATIVE_STREAMING", False))
-        if not _adapter_supports_edit and not _adapter_supports_native_stream and on_missing_cursor == "raise":
-            raise RuntimeError("skip streaming for non-editable platform")
-        _effective_cursor = scfg.cursor if _adapter_supports_edit else ""
+        # A cursor that no edit can remove would stay in the chat (native streams, commentary).
+        _effective_cursor = scfg.cursor if getattr(adapter, "SUPPORTS_MESSAGE_EDITING", True) else ""
         # Some Matrix clients render the cursor as tofu: stream text, no cursor.
         if source.platform == Platform.MATRIX:
             _effective_cursor = ""
@@ -541,7 +535,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         # launches.  run_sync only reads it via ``streaming_tts_consumer_holder[0]`` for delta callback
         # wiring.
         # Global master switch first: skips the config.yaml re-read on the default (off) path.
-        if not _scfg.globally_enabled:
+        if not _scfg.globally_enabled or turn_replies_on_github():  # a PR comment cannot be edited
             return None
         from gateway.display_config import resolve_display_setting
         _plat_streaming = resolve_display_setting(_load_gateway_config(), _platform_config_key(source.platform), "streaming")
@@ -550,11 +544,9 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         try:
             from gateway.stream_consumer import GatewayStreamConsumer
             _adapter = self._delivery_adapter_for(source)
-            if not _adapter:
+            if not _adapter or not streams_reply_text(_adapter):
                 return None
-            _consumer_cfg, _pause_typing_before_finalize = self._build_stream_consumer_config(
-                source, _scfg, _adapter, on_missing_cursor="fallback",
-            )
+            _consumer_cfg, _pause_typing_before_finalize = self._build_stream_consumer_config(source, _scfg, _adapter)
             return GatewayStreamConsumer(
                 adapter=_adapter, chat_id=source.chat_id, config=_consumer_cfg,
                 metadata=_thread_metadata, on_before_finalize=_pause_typing_before_finalize,
@@ -634,7 +626,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 await _adapter.send_typing(source.chat_id, metadata=typing_metadata_for_turn(
                     _adapter, source.chat_id, event_message_id, _thread_metadata))
 
-        full_response = ""
+        full_response, ending = "", ProxyStreamEnding()
         _start = time.time()
         saw_done, cut_off = False, ""  # cut_off: notice when the stream ends before [DONE] after text; a close error after [DONE] (the completion receipt) cuts nothing off
 
@@ -651,8 +643,9 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             if data.strip() == "[DONE]":
                 return True
             try:
-                choices = json.loads(data).get("choices") or []
+                choices = (frame := json.loads(data)).get("choices") or []
                 content = choices[0].get("delta", {}).get("content", "") if choices else ""
+                ending.note(frame, content)
             except (json.JSONDecodeError, TypeError, AttributeError, IndexError):
                 return False
             if content:
@@ -722,19 +715,22 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             "proxy response: url=%s session=%s time=%.1fs response=%d chars",
             safe_proxy_url_for_log(proxy_url), (session_id or "")[:20], _elapsed, len(full_response),
         )
-        return {
+        result = {
             "final_response": full_response or t("gateway.proxy.no_response"),
             "messages": [
                 {"role": "user", "content": message},
                 {"role": "assistant", "content": full_response},
             ],
-            "api_calls": 1,
-            "tools": [],
+            "api_calls": 1, "tools": [], **ending.settle(full_response, cut_off, safe_proxy_url_for_log(proxy_url)),
             "history_offset": len(history),
             "session_id": session_id,
             "response_previewed": _stream_consumer is not None and bool(full_response),
             **({"completed": False, "partial": True, "error": cut_off, "answer_kept": True} if cut_off else {}),
         }
+        # Same check as a local turn: a reply the stream already showed is not sent again.
+        await self._run_agent_mark_streamed_delivery(result, TurnContext(
+            source=source, session_key=session_key, stream_consumer_holder=[_stream_consumer]))
+        return result
 
     async def _run_agent(
         self, message: str, context_prompt: str, history: list[dict[str, Any]],
@@ -1175,6 +1171,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         not wall-clock. The daemon watchdog is independent of asyncio: cgroup memory reclaim can
         starve the loop that runs the normal timeout poll."""
         from gateway.run import _float_env, _watch_gateway_turn_inactivity
+        from terminal_backends.process_owner import conversation_home
         from terminal_backends.process_registry import process_registry
         agent_holder, session_key, run_generation = turn_ctx.agent_holder, turn_ctx.session_key, turn_ctx.run_generation
         _agent_timeout, _agent_warning = (
@@ -1188,13 +1185,12 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         # that runs the normal timeout poll, but it need not also postpone cleanup until the loop recovers
         # (#76115).
         _turn_process_baseline = process_registry.snapshot_running_ids(_turn_task_id)
-        turn_ctx.process_task_id = _turn_task_id
-        turn_ctx.process_baseline = _turn_process_baseline
+        turn_ctx.process_task_id, turn_ctx.process_baseline, turn_ctx.process_home = _turn_task_id, _turn_process_baseline, conversation_home()
         # task_id is session-scoped: gate the reap on this claim still being current so a replacement
         # turn's fresh process isn't killed by this turn's stale baseline.
         worker = self._RunAgentWorker(
             agent_timeout=_agent_timeout, agent_warning=_agent_warning, task_id=_turn_task_id,
-            process_baseline=_turn_process_baseline, worker_done=threading.Event(),
+            process_baseline=_turn_process_baseline, home=turn_ctx.process_home, worker_done=threading.Event(),
             timeout_fired=threading.Event(), cleanup_lock=threading.Lock(),
             is_current=(
                 (lambda: self._is_session_run_current(session_key, run_generation))
@@ -1239,7 +1235,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
     def _reaper_kwargs(worker: GatewayRunner._RunAgentWorker) -> dict:
         """Shared kwargs of the watchdog + timeout-reaper threads."""
         return {
-            **{k: getattr(worker, k) for k in ("task_id", "process_baseline", "worker_done", "timeout_fired", "cleanup_lock")},
+            **{k: getattr(worker, k) for k in ("task_id", "process_baseline", "home", "worker_done", "timeout_fired", "cleanup_lock")},
             "is_still_current": worker.is_current,
         }
 

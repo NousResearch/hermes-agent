@@ -17,6 +17,7 @@ import os
 import urllib.parse
 import urllib.request
 from fastapi import APIRouter
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.dashboard_auth.native_http import grant_home_scope
 from hermes_cli.web_routers._common import client_error, http_failure
 from hermes_cli.web_deps import late
@@ -173,7 +174,7 @@ async def get_client_voice_config(request: Request, profile: Optional[str] = Non
         result = await _run_config_scoped(profile, lambda: resolve_client_voice_config(client_direct))
     except HTTPException:
         raise  # an unknown ?profile= is the scope's 404, not a reason to fall back to relay
-    except Exception:
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- relay is the floor (the outage is a SystemExit)
         _log.exception("Client voice-config resolution failed")
         fallback = {"mode": "relay", "reason": "resolution error"}
         return {"ok": True, "stt": fallback, "tts": dict(fallback)}

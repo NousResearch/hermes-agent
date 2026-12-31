@@ -153,7 +153,7 @@ def test_a_prebuilt_job_cannot_reach_a_route_served_before_the_registry(forks, p
 
     monkeypatch.setattr(fork, "run_conversation", _turn)
     monkeypatch.setattr(background_review, "build_cache_parity_fork",
-                        lambda parent, task_cfg, *, max_iterations, write_origin: (fork, {}, False))
+                        lambda parent, task_cfg, **_: (fork, {}, False))
     parent = _session()
     job = _job_holding(parent, ("cw_offer", *ROUTED), _ctx(probe.manager)._own_tool_names)
     plugin_session_fork._launch(job)

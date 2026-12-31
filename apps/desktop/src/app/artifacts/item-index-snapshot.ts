@@ -11,8 +11,12 @@ import { artifactIdentity, type ArtifactKind, type ArtifactRecord } from './arti
 
 /** v2: only what the agent made is indexed (#164214); a v1 snapshot holds read paths, so it is
  *  discarded once and rebuilt.
- *  v3: an item records whether it is on the user's computer (`d`); a v2 snapshot never looked. */
-export const ITEM_INDEX_VERSION = 3
+ *  v3: an item records whether it is on the user's computer (`d`); a v2 snapshot never looked.
+ *  v4: a producer tool's paths are read from its decoded report (#175973); a v3 snapshot can hold
+ *  a Windows path with every backslash doubled, so it is discarded once and rebuilt.
+ *  v5: a compaction summary's quoted files are not the chat's (#177442); a v4 snapshot can hold
+ *  them, so it is discarded once and rebuilt. */
+export const ITEM_INDEX_VERSION = 5
 
 /** Most chats one owner's snapshot keeps: the Library's 30-chat window plus chats the items panel
  *  indexed on demand or that streamed in this window. */

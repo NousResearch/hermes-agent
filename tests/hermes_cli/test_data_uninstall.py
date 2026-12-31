@@ -225,6 +225,32 @@ def test_data_only_never_recreates_a_home_that_disappears(retired, monkeypatch, 
     assert not retired.exists()
 
 
+@pytest.mark.parametrize("kind", ["marked", "unmarked", "root"])
+def test_data_only_never_recreates_a_home_gone_right_before_its_first_lock(retired, layout, monkeypatch, kind):
+    """The rename lands after every check of the home, as the checkpoint lock is taken."""
+    from agent.checkpoints import pruning
+    from hermes_cli.data_cleanup_holders import quiescent_home
+    from hermes_constants import clear_named_profile_deleted
+
+    if kind != "marked":
+        clear_named_profile_deleted(retired)
+    home = layout[0] if kind == "root" else retired
+    moved, take = home.with_name("elsewhere"), pruning.store_lock
+
+    def renamed_first(*args, **kwargs):
+        home.rename(moved)
+        return take(*args, **kwargs)
+    monkeypatch.setattr(pruning, "store_lock", renamed_first)
+    with pytest.raises(FileNotFoundError), quiescent_home(home):
+        pytest.fail("the home is gone")
+    assert moved.is_dir() and not home.exists()
+    if kind != "root":  # nor is a named home that is already gone at the start
+        monkeypatch.setattr(pruning, "store_lock", take)
+        with pytest.raises(FileNotFoundError), quiescent_home(home):
+            pytest.fail("the home is gone")
+        assert not home.exists()
+
+
 def test_directory_replaced_with_a_link_does_not_expand_removal(layout, tmp_path):
     from hermes_cli.data_cleanup import plan_data_removal, remove_data
 

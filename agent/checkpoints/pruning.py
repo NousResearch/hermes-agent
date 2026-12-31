@@ -21,12 +21,14 @@ def store_lock_path(base: Path) -> Path:
 
 
 @contextmanager
-def store_lock(base: Path, *, timeout: float = 0):
+def store_lock(base: Path, *, timeout: float = 0, existing_dir: bool = False):
     """Serialize whole operations, including GC and clear, across processes. Waits up to ``timeout``
-    seconds for the current holder; by default it refuses at once."""
+    seconds for the current holder; by default it refuses at once. ``existing_dir``: the
+    explicit cleanup of a home, which raises FileNotFoundError for a missing one instead of making it."""
     from hermes_cli.runtime_state import _lock
 
-    base.parent.mkdir(parents=True, exist_ok=True)
+    if not existing_dir:
+        base.parent.mkdir(parents=True, exist_ok=True)
     # Outside base so clear_all and legacy migration cannot replace its inode.
     fd = os.open(store_lock_path(base), os.O_CREAT | os.O_RDWR, 0o600)
     try:

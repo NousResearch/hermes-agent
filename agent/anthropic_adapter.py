@@ -556,6 +556,11 @@ def _new_sdk_client(sdk, kwargs: dict[str, Any], headers: dict[str, str], route:
     # /model switch, rebuild, auxiliary) — the OpenAI-wire clients already do this (#24293, #9721).
     extra = merge_headers_ci(_custom_provider_extra_headers(
         route or kwargs.get("base_url"), *identity, kwargs.get("api_key") or kwargs.get("auth_token")))
+    for name in [n for n in extra if n.lower() == "anthropic-beta" and n != "anthropic-beta"]:
+        # Another spelling has always added to the built-in betas; only ``anthropic-beta`` itself replaces them.
+        # It keeps its spelling, so fast mode's own per-request list goes out beside it instead of over it.
+        betas = f"{merged.get('anthropic-beta', '')},{extra[name]}".split(",")
+        extra[name] = ",".join(dict.fromkeys(beta.strip() for beta in betas if beta.strip()))
     replaced = {name.lower() for name in extra}  # case-insensitive; ``Omit()`` values above must survive as objects
     merged = {**{k: v for k, v in merged.items() if k.lower() not in replaced}, **extra}
     if merged:

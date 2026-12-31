@@ -1376,9 +1376,10 @@ class PhotonAdapter(BasePlatformAdapter):
 
     async def _probe_once(self) -> str:
         """One ``/probe`` round-trip → ``"alive"`` (HTTP 200, the only proof of liveness),
-        ``"hung"`` (the HTTP call timed out; counts toward respawn) or ``"inconclusive"``
-        (503/refused/transport error: never counts — the network may just be down and a
-        dead process is the supervisor's job)."""
+        ``"hung"`` (the HTTP call timed out, or the sidecar answered 503 with
+        ``outcome: "hung"`` — its own probe timed out; counts toward respawn) or
+        ``"inconclusive"`` (any other 503 body/refused/transport error: never counts —
+        the network may just be down and a dead process is the supervisor's job)."""
         client = self._http_client
         if client is None:
             return "inconclusive"
@@ -1393,7 +1394,20 @@ class PhotonAdapter(BasePlatformAdapter):
                 return "hung"
             logger.debug("[photon] probe transport error (inconclusive): %s", e)
             return "inconclusive"
-        return "alive" if resp.status_code == 200 else "inconclusive"
+        if resp.status_code == 200:
+            return "alive"
+        if resp.status_code == 503:
+            # The sidecar's /probe reports its verdict in the 503 body
+            # (sidecar/index.mjs): {"alive": false, "outcome": "hung"} when its own
+            # upstream probe timed out. Without reading it, a hung sidecar only
+            # counted when the adapter's HTTP timeout won the race.
+            try:
+                body = resp.json()
+            except Exception:
+                body = None
+            if isinstance(body, dict) and body.get("outcome") == "hung":
+                return "hung"
+        return "inconclusive"
 
     async def _respawn_sidecar(self, reason: str) -> None:
         """Restart the sidecar to recover a dead gRPC stream (a fresh ``Spectrum()``

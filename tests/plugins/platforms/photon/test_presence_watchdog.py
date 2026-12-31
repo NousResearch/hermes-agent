@@ -87,3 +87,53 @@ async def test_watchdog_decisions(monkeypatch, sequence, respawns, failures):
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+class _FakeProbeResp:
+    def __init__(self, status_code: int, body: Any = None, raises: bool = False) -> None:
+        self.status_code = status_code
+        self._body = body
+        self._raises = raises
+
+    def json(self) -> Any:
+        if self._raises:
+            raise ValueError("not json")
+        return self._body
+
+
+def _adapter_with_probe_response(monkeypatch: pytest.MonkeyPatch, resp: Any) -> PhotonAdapter:
+    adapter = _make_adapter(monkeypatch)
+
+    async def _post(*_args: Any, **_kwargs: Any) -> Any:
+        if isinstance(resp, BaseException):
+            raise resp
+        return resp
+
+    adapter._http_client = SimpleNamespace(post=_post)
+    return adapter
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resp,expected", [
+    # The sidecar reports its own verdict in the 503 body: a hung upstream answers
+    # {"alive": false, "outcome": "hung"} and must count toward the respawn budget.
+    (_FakeProbeResp(503, {"ok": False, "alive": False, "outcome": "hung", "reason": "probe timed out"}), "hung"),
+    (_FakeProbeResp(503, {"ok": False, "alive": False, "outcome": "inconclusive"}), "inconclusive"),
+    (_FakeProbeResp(503, None), "inconclusive"),
+    (_FakeProbeResp(503, {"alive": False}, raises=True), "inconclusive"),
+    (_FakeProbeResp(503, ["hung"]), "inconclusive"),
+    (_FakeProbeResp(502, {"outcome": "hung"}), "inconclusive"),
+    (_FakeProbeResp(200, {"alive": True, "outcome": "alive"}), "alive"),
+    (TimeoutError("probe timed out"), "hung"),
+    (ConnectionError("refused"), "inconclusive"),
+])
+async def test_probe_once_maps_sidecar_verdict(monkeypatch: pytest.MonkeyPatch, resp: Any, expected: str) -> None:
+    adapter = _adapter_with_probe_response(monkeypatch, resp)
+    assert await adapter._probe_once() == expected
+
+
+@pytest.mark.asyncio
+async def test_probe_once_without_client_is_inconclusive(monkeypatch: pytest.MonkeyPatch) -> None:
+    adapter = _make_adapter(monkeypatch)
+    adapter._http_client = None
+    assert await adapter._probe_once() == "inconclusive"

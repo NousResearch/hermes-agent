@@ -158,4 +158,3 @@ def test_carried_result_pruned_by_compaction_before_request_stays_undelivered():
 
     assert take_delivered(agent) == []
     assert take_outcome(agent) == ([], [("deleg_compacted", _RESULT_TEXT)])
-

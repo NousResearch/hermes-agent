@@ -17,6 +17,9 @@ import dataclasses
 import logging
 from typing import Any, Optional
 
+from gateway import run_notifications_ledger as _ledger
+from hermes_scope import carry
+
 logger = logging.getLogger("gateway.run")
 
 BUSY_RESULT_MODE_KEYS = {
@@ -35,6 +38,7 @@ class CarriedCompletion:
     claim_id: str
     identity: Any
     siblings: tuple
+    settle: Optional[_ledger.Settle] = dataclasses.field(repr=False, compare=False)
     waiter: Optional[asyncio.Future] = None  # a process completion's carry outcome
 
 
@@ -88,7 +92,9 @@ def carry_completion_into_running_turn(mixin: Any, synth_text: str, evt: dict, c
     if busy_result_mode(evt["type"]) != "steer":
         return False
     from agent.background_results import offer
-    carried = CarriedCompletion(evt, claim.delegation_id, claim.claim_id, identity, tuple(sibling_claims))
+    # Bind the profile that claimed the delegation, not the later watcher or turn scope.
+    settle = carry(mixin._settle_durable_claim) if evt["type"] == "async_delegation" else None
+    carried = CarriedCompletion(evt, claim.delegation_id, claim.claim_id, identity, tuple(sibling_claims), settle)
     mixin.__dict__.setdefault("_carrying_agents", {})[id(agent)] = agent
     if evt["type"] == "completion":
         return offer_process_completion(agent, carried, synth_text)
@@ -112,37 +118,56 @@ async def _settle_carried_completions_unguarded(mixin: Any, agent: Any, *, final
     agents = mixin.__dict__.get("_carrying_agents") or {}
     if agent is not None and id(agent) not in agents:
         return
+    cancelled = None
     for current in [agent] if agent is not None else list(agents.values()):
-        if final:
-            agents.pop(id(current), None)
         # Settling an outcome can register a new carry: run_turn settles while the agent slot is
         # still held, so a delivery landing now sees that agent and re-registers. Drain until
         # quiet, bounded so a hot queue still ends.
         for _ in range(64):
             if final:
+                agents.pop(id(current), None)
                 delivered, undelivered = take_outcome(current)
             else:
                 delivered, undelivered = take_delivered(current), []
             if not delivered and not undelivered:
                 break
-            for carried in delivered:
-                await _settle_carried_completion(mixin, carried, "complete")
-            for carried, _text in undelivered:
-                await _settle_carried_completion(mixin, carried, "defer")
+            try:
+                await _settle_carried_batch(mixin, delivered, undelivered)
+            except asyncio.CancelledError as exc:
+                if not final:
+                    raise
+                # A result may have arrived while the ledger worker was running.
+                cancelled = exc
+    if cancelled is not None:
+        raise cancelled
 
 
-async def _settle_carried_completion(mixin: Any, carried: CarriedCompletion, operation: str) -> None:
+def _claim_ops(claim: Any, siblings, operation: str):
+    return [(operation, claim.delegation_id, claim.claim_id),
+            *((operation, str(event.get("delegation_id") or ""), claim_id) for event, claim_id in siblings)]
+
+
+async def _settle_carried_batch(mixin: Any, delivered, undelivered) -> None:
+    outcomes = [(item, "complete") for item in delivered]
+    outcomes.extend((item, "defer") for item, _text in undelivered)
+    calls = []
+    for item, operation in outcomes:
+        if item.waiter is not None:  # the waiting process delivery settles its own claim
+            if not item.waiter.done():
+                item.waiter.set_result(operation == "complete")
+        else:
+            calls.extend((item.settle, op) for op in _claim_ops(item, item.siblings, operation))
+    try:
+        await _ledger.settle_bound_claims(calls)
+    finally:
+        # The batch is no longer on the agent, even if shutdown cancelled the await.
+        for item, operation in outcomes:
+            if item.waiter is None:
+                _finish_carried_completion(mixin, item, operation)
+
+
+def _finish_carried_completion(mixin: Any, carried: CarriedCompletion, operation: str) -> None:
     from terminal_backends.process_registry import process_registry as _pr
-    if carried.waiter is not None:  # a process completion: its waiting delivery call settles it
-        if not carried.waiter.done():
-            carried.waiter.set_result(operation == "complete")
-        return
-    async with mixin._completion_event_scope(carried.evt):
-        if carried.claim_id:
-            mixin._settle_durable_claim(operation, carried.delegation_id, carried.claim_id)
-        for sibling, claim_id in carried.siblings:
-            if claim_id:
-                mixin._settle_durable_claim(operation, sibling["delegation_id"], claim_id)
     if operation == "complete":
         if carried.identity is not None:
             with mixin._completion_delivery_lock:
@@ -165,17 +190,13 @@ def record_coalesced_completion_siblings(mixin: Any, events: list[dict]) -> None
         mixin._mark_completions_delivered_locked(identities)
 
 
-def settle_completion_claims(mixin: Any, claim: Any, sibling_claims, identity: Any, identity_claimed: bool,
-                             accepted: bool, refused: bool) -> None:
+async def settle_completion_claims(mixin: Any, claim: Any, sibling_claims, identity: Any, identity_claimed: bool,
+                                   accepted: bool, refused: bool) -> None:
     """Settle a delivery's durable claims on the way out when no running turn is carrying it."""
     if identity_claimed and not accepted:
         with mixin._completion_delivery_lock:
             mixin._completion_deliveries_inflight.discard(identity)
     operation = "complete" if accepted else "defer" if refused or claim.defer else "release"
-    if claim.claim_id:
-        mixin._settle_durable_claim(operation, claim.delegation_id, claim.claim_id)
-    for sibling, claim_id in sibling_claims:
-        if claim_id:
-            mixin._settle_durable_claim(operation, sibling["delegation_id"], claim_id)
+    await _ledger.settle_claims(mixin._settle_durable_claim, _claim_ops(claim, sibling_claims, operation))
     if accepted and sibling_claims:
         record_coalesced_completion_siblings(mixin, [event for event, _claim_id in sibling_claims])

@@ -1678,6 +1678,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         if abandoned_context is not None:  # Keep the slot until the loop interrupts and evicts the running agent.
             abandoned_context.run(_cancel_abandoned_tasks, tracking_task, (*tasks, stream_task, tracking_task), turn_ctx, self)
             return
+        owner = asyncio.current_task()
+        entry_cancelling = owner.cancelling() if owner is not None else 0
         for task in filter(None, tasks):
             task.cancel()
         if stream_task:  # No stream consumer was created: nothing to flush, cancel instead of waiting out 5s.
@@ -1688,26 +1690,24 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             else:
                 with suppress(Exception):  # a consumer that died must not skip the settle below
                     await self._await_stream_task(stream_task)
-
         # Abort + bounded wait for streaming TTS: covers paths where normal finalisation was skipped.
         if (_stts_finally := turn_ctx.streaming_tts_consumer_holder[0]) is not None and not _stts_finally.done:  # #60671
             _stts_finally.abort("cleanup")
             with suppress(Exception):
                 await _stts_finally.wait_complete(timeout=2.0)
         tracking_task.cancel()
-        await self._settle_carried_completions(turn_ctx.agent_holder[0], final=True)  # ty: ignore[missing-attribute]  # GatewayRunner mixin  # uncarried -> next turn
-        if session_key:  # Release the slot only if this run's generation still owns it (/stop or /new may own it now).
-            self._release_running_agent_state(session_key, run_generation=turn_ctx.run_generation)
-        if self._draining:
-            self._update_runtime_status("draining")
-
-        for task in filter(None, (progress_task, log_task, interrupt_monitor, tracking_task, _notify_task)):
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
-            except Exception:  # a task that died of a real error must not abort the cleanup path
-                logger.debug("background turn task failed during cleanup", exc_info=True)
+        try:
+            await self._settle_carried_completions(turn_ctx.agent_holder[0], final=True)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        finally:
+            if session_key:  # /stop or /new may own a later generation.
+                self._release_running_agent_state(session_key, run_generation=turn_ctx.run_generation)
+            if self._draining:
+                self._update_runtime_status("draining")
+            for result in await asyncio.gather(*filter(None, (*tasks, tracking_task)), return_exceptions=True):
+                if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
+                    logger.debug("background turn task failed during cleanup", exc_info=result)
+        if owner is not None and owner.cancelling() > entry_cancelling:  # stream/TTS flush may swallow a turn cancel
+            raise asyncio.CancelledError
 
     async def _run_agent_mark_streamed_delivery(self, response: Any, turn_ctx: TurnContext) -> None:
         """Set ``response["already_sent"]`` when streaming already delivered the final reply.

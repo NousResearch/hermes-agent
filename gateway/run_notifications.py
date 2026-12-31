@@ -1339,7 +1339,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             return False
         finally:
             if carry is not True:
-                settle_completion_claims(self, claim, sibling_claims, identity, identity_claimed, accepted, refused)
+                await settle_completion_claims(self, claim, sibling_claims, identity, identity_claimed, accepted, refused)
 
     async def _settle_carried_completions(self, agent: Any = None, *, final: bool = False) -> None:
         """Acknowledge completions a tool result carried (see ``run_notifications_busy_result``)."""

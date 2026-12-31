@@ -65,6 +65,15 @@ function pinnedBounds(section: HTMLElement): PinnedBounds {
 
 const clampTo = ({ max, min }: PinnedBounds, height: number) => Math.round(Math.min(max, Math.max(min, height)))
 
+/** Puts the section under the resized rules at the height it has now. The stock split can hold
+ *  Pinned below its cap to keep Agents' floor; without this the edge would jump down at the press. */
+function holdHeight(section: HTMLElement) {
+  const height = section.offsetHeight
+
+  section.setAttribute('data-resizing', '')
+  section.style.maxHeight = `${height}px`
+}
+
 /** Bounds as they are once Pinned has been sized by hand: Agents' resized floor applies, so the
  *  first End from the stock split reaches the same stop a drag does. */
 function resizedBounds(section: HTMLElement): PinnedBounds {
@@ -72,12 +81,14 @@ function resizedBounds(section: HTMLElement): PinnedBounds {
     return pinnedBounds(section)
   }
 
-  section.setAttribute('data-resizing', '')
+  const cap = section.style.maxHeight
+  holdHeight(section)
 
   try {
     return pinnedBounds(section)
   } finally {
     section.removeAttribute('data-resizing')
+    section.style.maxHeight = cap
   }
 }
 
@@ -164,7 +175,7 @@ function PinnedResizeHandle({ label, sectionId, sectionRef }: ResizeHandleProps)
       const startY = event.clientY
       const startCap = section.style.maxHeight
       // Agents' resized floor applies from the press, so the stop is measured against it.
-      section.setAttribute('data-resizing', '')
+      holdHeight(section)
       const range = pinnedBounds(section)
       // Pointer travel is in screen pixels; under the Webapp's UI scale the CSS height is not.
       const scale = browserUiScale(section) || 1

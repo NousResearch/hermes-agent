@@ -33,6 +33,7 @@ from gateway.platforms.base import _AUDIO_EXTS, BasePlatformAdapter
 from gateway.platforms.base_exec_approval import (
     approval_kind_scope, card_reason_with_why, ea_default_reason_text, with_approval_kind)
 from gateway.run_resume_evidence import ResumeEvidence, resume_evidence_history
+from gateway.runtime_footer import FooterTokens
 from gateway.session_results import settled_outcome
 from gateway.turn_context import TurnAbandoned, TurnContext, turn_abandoned
 from hermes_cli.config import cfg_get
@@ -1790,9 +1791,11 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             from gateway.session_secret_prompt import secret_prompt_scope
             from gateway.session_sudo_prompt import sudo_prompt_scope
             from gateway.session_vault_prompt import vault_prompt_scope
+            footer_start = FooterTokens.start(agent, ctx.user_config, platform_key)
             with sudo_prompt_scope(self, agent), secret_prompt_scope(self, agent), vault_prompt_scope(self, agent):
                 result = run_classic_cli_turn(self, lambda: self._run_conversation_with_approval(
                     agent, agent_history, observed_group_context, persist_msg, persist_ts))
+            footer_usage = footer_start.result(agent) if footer_start else {}
         finally:
             user_device_bridge.release_turn(device_token)
             from gateway.session_usage import publish_usage
@@ -1866,6 +1869,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             # stored receipt cuts there instead of re-guessing from text (multimodal or rewritten input + a nudge).
             **{key: result[key] for key in ("current_turn_user_idx", "current_turn_message_uid", "current_turn_message_uids") if key in result},
             **usage,
+            **footer_usage,
             **({"persisted_turn": persisted_turn} if persisted_turn else {}),
         }
         previewed = result.get("response_previewed", False)

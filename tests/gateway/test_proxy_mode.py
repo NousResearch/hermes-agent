@@ -288,6 +288,11 @@ class TestRunAgentViaProxy:
         # Verify response was assembled
         assert result["final_response"] == "Hello world"
 
+        # A proxy stream carries no local usage. Other configured fields still render.
+        footer = {"enabled": True, "fields": ["tokens", "latency"]}
+        with patch("gateway.run._load_gateway_config", return_value={"display": {"runtime_footer": footer}}):
+            assert runner._hmwa_runtime_footer_line(result, source, 2.0) == "2s"
+
     @pytest.mark.asyncio
     async def test_handles_connection_error(self, monkeypatch):
         monkeypatch.setenv("GATEWAY_PROXY_URL", "http://unreachable:8642")

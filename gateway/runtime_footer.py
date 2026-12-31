@@ -2,8 +2,8 @@
 minimal. Config: ``display.runtime_footer: {enabled: bool, fields: [model, context_pct, cwd]}``
 (order shown; drop any to hide), per-platform override ``display.platforms.<p>.runtime_footer``,
 toggled by ``/footer on|off``. Fields: ``model`` (vendor prefix dropped), ``context_pct`` (last-call
-occupancy), ``latency`` (turn wall-clock, opt-in — NOT in the default set so an unset ``fields``
-renders exactly as before), ``served_model`` (opt-in, ``alias → served``: the deployment a routing
+occupancy), ``tokens`` (opt-in, local usage booked during the turn), ``latency`` (opt-in, turn wall-clock),
+``served_model`` (opt-in, ``alias → served``: the deployment a routing
 proxy reported via ``x-litellm-model-id`` / ``x-litellm-model-api-base``, or Hermes' own fallback
 route; skipped when the served model is the requested one), ``cwd`` (home-relative). ``gateway/run.py`` appends the footer to the
 final response only (never to tool-progress or streaming partials); when streaming already
@@ -22,6 +22,8 @@ import os
 from pathlib import Path
 from typing import Any, Iterable, Optional
 from urllib.parse import quote
+
+from agent.prompt_cache_lifecycle.warmer import session_totals_lock
 
 _DEFAULT_FIELDS: tuple[str, ...] = ("model", "context_pct", "cwd")
 _SEP = " · "
@@ -71,6 +73,41 @@ def resolve_footer_config(user_config: dict[str, Any] | None, platform_key: str 
     return resolved
 
 
+@dataclasses.dataclass(frozen=True)
+class FooterTokens:
+    """Local usage booked between the two snapshots includes any cache keep-alives in that window."""
+
+    prompt: int
+    output: int
+    cached: int
+    reasoning: int
+
+    @classmethod
+    def capture(cls, agent: Any) -> FooterTokens:
+        # Cache keep-alives and advisor callbacks update the same counters.
+        with session_totals_lock(agent):
+            return cls(getattr(agent, "session_prompt_tokens", 0) or 0,
+                       getattr(agent, "session_completion_tokens", 0) or 0,
+                       getattr(agent, "session_cache_read_tokens", 0) or 0,
+                       getattr(agent, "session_reasoning_tokens", 0) or 0)
+
+    @classmethod
+    def start(cls, agent: Any, user_config: dict, platform_key: str) -> FooterTokens | None:
+        cfg = resolve_footer_config(user_config, platform_key)
+        return cls.capture(agent) if cfg["enabled"] and "tokens" in cfg["fields"] else None
+
+    def result(self, agent: Any) -> dict[str, str]:
+        after = self.capture(agent)
+        prompt, output = after.prompt - self.prompt, after.output - self.output
+        cached, reasoning = after.cached - self.cached, after.reasoning - self.reasoning
+        # A session reset makes the delta unknowable. Never fall back to session totals.
+        if min(prompt, output, cached, reasoning) < 0 or not (prompt or output):
+            return {}
+        inputs = f"i={prompt:,}" + (f" ({cached:,} cached)" if cached else "")
+        outputs = f"o={output:,}" + (f" ({reasoning:,} reasoning)" if reasoning else "")
+        return {"footer_tokens": f"usage:t={prompt + output:,} {inputs} {outputs}"}
+
+
 def _format_latency(seconds: float) -> str:
     """Humanize a turn duration: ``<1s``, ``22s``, ``1m05s``."""
     if seconds < 1:
@@ -86,7 +123,7 @@ def format_runtime_footer(*, model: Optional[str], context_tokens: int,
                           context_length: Optional[int], cwd: Optional[str] = None,
                           turn_seconds: Optional[float] = None,
                           requested_model: Optional[str] = None, served_model: Optional[str] = None,
-                          fields: Iterable[str] = _DEFAULT_FIELDS) -> str:
+                          footer_tokens: str = "", fields: Iterable[str] = _DEFAULT_FIELDS) -> str:
     """Render the footer line, or "" if no fields have data. Fields whose data is missing (and
     unknown field names) are skipped silently — a partial footer beats ``?%`` or empty slots."""
     def context_pct() -> str:
@@ -105,6 +142,7 @@ def format_runtime_footer(*, model: Optional[str], context_tokens: int,
         "model": lambda: _model_short(model),
         "served_model": served,
         "context_pct": context_pct,
+        "tokens": lambda: footer_tokens,
         # Skipped when the caller did not measure (None) or the value is negative.
         "latency": lambda: _format_latency(turn_seconds) if turn_seconds is not None and turn_seconds >= 0 else "",
         "cwd": lambda: _home_relative_cwd(cwd or _env_cwd()),
@@ -115,7 +153,8 @@ def format_runtime_footer(*, model: Optional[str], context_tokens: int,
 def build_footer_line(*, user_config: dict[str, Any] | None, platform_key: str | None,
                       model: Optional[str], context_tokens: int, context_length: Optional[int],
                       cwd: Optional[str] = None, turn_seconds: Optional[float] = None,
-                      requested_model: Optional[str] = None, served_model: Optional[str] = None) -> str:
+                      requested_model: Optional[str] = None, served_model: Optional[str] = None,
+                      footer_tokens: str = "") -> str:
     """Entry point for gateway/run.py: footer text, or "" when disabled / no data. Callers append it
     to the final response themselves, preserving a single blank line of separation.
     ``turn_seconds`` is the caller-measured (``time.monotonic()``) run duration; ``None`` skips the
@@ -126,7 +165,7 @@ def build_footer_line(*, user_config: dict[str, Any] | None, platform_key: str |
     return format_runtime_footer(model=model, context_tokens=context_tokens,
                                  context_length=context_length, cwd=cwd, turn_seconds=turn_seconds,
                                  requested_model=requested_model, served_model=served_model,
-                                 fields=cfg.get("fields") or _DEFAULT_FIELDS)
+                                 footer_tokens=footer_tokens, fields=cfg.get("fields") or _DEFAULT_FIELDS)
 
 
 class FooteredReply(str):

@@ -913,7 +913,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Per-platform: display.platforms.<platform>.runtime_footer.
         "runtime_footer": {
             "enabled": False,
-            # order shown; drop any to hide. Opt-in extras: latency, served_model (alias → the
+            # order shown; drop any to hide. Opt-in extras: tokens, latency, served_model (alias → the
             # deployment a routing proxy reported / Hermes' fallback route).
             "fields": ["model", "context_pct", "cwd"],
         },

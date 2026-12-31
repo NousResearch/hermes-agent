@@ -74,3 +74,33 @@ def test_substitution_whose_arguments_are_the_value_stays_masked():
     # A template body that is a quoted literal, not a variable name, is the value.
     for text in (f"x-api-key: {{{{ '{short}' }}}}", f"x-api-key: {{{{ {short} }}}}"):
         assert short not in redact_terminal_output(text, "cat run.sh", force=True), text
+
+
+def test_scheme_only_authorization_literals_survive():
+    # Only a scheme word (and format placeholders) in the literal; the
+    # credential comes from a variable, so there is nothing to mask (#180445).
+    for text in (
+        "headers={'Authorization': 'token ' + tok}",
+        "headers={'Authorization': 'token %s' % tok}",
+        "headers={'Authorization': 'token {}'.format(tok)}",
+        "auth = {'Authorization': 'Basic ' + base64.b64encode(b).decode()}",
+        'headers={\'Authorization\': "Bearer " + tok}',
+        "headers={'AUTHORIZATION': 'Token ' + tok}",
+    ):
+        assert redact_sensitive_text(text, force=True) == text, text
+
+
+def test_authorization_values_with_credential_bytes_stay_masked():
+    for text in (
+        "headers={'Authorization': 'token abc123secretvalue'}",
+        "headers={'Authorization': 'Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9'}",
+        "headers={'Authorization': 'token %sabc123' % tok}",
+    ):
+        redacted = redact_sensitive_text(text, force=True)
+        assert "'***'" in redacted, text
+        assert "abc123" not in redacted, text
+        assert "eyJhbGciOiJIUzI1NiI" not in redacted, text
+
+
+def test_scheme_only_value_under_other_secret_keys_stays_masked():
+    assert redact_sensitive_text("{'api_key': 'token '}", force=True) == "{'api_key': '***'}"

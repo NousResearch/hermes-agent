@@ -319,6 +319,10 @@ _CFG_SECRET_WORD_RE = re.compile(_SECRET_CFG_NAMES, re.IGNORECASE)
 # Programmatic env lookups (``os.getenv(...)``, ``process.env.X``, ``$ENV{X}``)
 # as the VALUE of a KEY=... match name a variable; they are not a leaked secret.
 _ENV_LOOKUP_VALUE_RE = re.compile(r"^(?:os\.(?:getenv|environ)|process\.env|\$ENV\{)")
+# Scheme-only Authorization literals (``'token '``, ``'token %s'``) hold no
+# credential bytes — masking them persists broken code into compaction (#180445).
+_AUTH_SCHEME_ONLY_VALUE_RE = re.compile(
+    r"(?:bearer|token|basic|digest|negotiate)\s*(?:%s|%\([^)]+\)s|\{[^{}]*\})?\s*", re.IGNORECASE)
 # Namespaced key: the secret word may sit anywhere in a dotted path.
 # NOTE(perf): possessive quantifiers (nested ``(?:[...]+\.)+`` backtracked
 # exponentially); the ``*`` runs bordering {_SECRET_CFG_NAMES} must stay
@@ -1091,6 +1095,10 @@ def _redact_python_repr_fields(text: str) -> str:
         # Mapping repr can contain code-shaped fixture values too. Preserve
         # programmatic env lookups just like the ENV/JSON/YAML passes do.
         if _ENV_LOOKUP_VALUE_RE.match(value):
+            return match.group(0)
+        # A scheme-only Authorization literal (``'token ' + tok``) holds no
+        # credential bytes; the secret comes from a variable at runtime.
+        if key.casefold() == "authorization" and _AUTH_SCHEME_ONLY_VALUE_RE.fullmatch(value):
             return match.group(0)
         # An upstream pass (MCP probe header scrub, _mask_token) already masked this
         # value; re-masking would erase the scheme word it deliberately kept

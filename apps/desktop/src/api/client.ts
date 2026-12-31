@@ -1394,7 +1394,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     focusedRuntimeId = () => null,
     role = 'primary',
     ...options
-  }: Pick<GatewayClientOptions, 'workingSessionCount'> & {
+  }: Pick<GatewayClientOptions, 'freshAnswer' | 'onSilence' | 'workingSessionCount'> & {
     closeLogTarget?: () => GatewayDialTarget | null
     dialTarget?: () => GatewayDialTarget | null
     focusedRuntimeId?: () => string | null | undefined

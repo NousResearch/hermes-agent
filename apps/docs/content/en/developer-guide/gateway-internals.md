@@ -191,7 +191,8 @@ session.
 Supported read commands are `/help` (including `/help <page>`), `/status`, `/context`, `/version`,
 and `/whoami` (`session:read`). `/title` requires `session:control`, even for a query,
 and retains the existing busy rejection. Registry aliases work. Handler results use
-`{type: "exec", output}`.
+`{type: "exec", output, markdown: true}`: `output` is chat Markdown, as a messaging chat would get it.
+Output written for a terminal, such as `/toolsets`, has no `markdown` field.
 
 Skill names and configured quick-command aliases to supported commands or skills
 are resolved in the owner's agent. Skill resolution requires `session:submit` and

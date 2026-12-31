@@ -66,7 +66,8 @@ def migrating_request_cls(request_cls: Any) -> Any:
                 return await super().do_request(*args, **kwargs)
             chat_id = request_data.parameters.get("chat_id")
             movable = str(args[0] if args else kwargs.get("url")).rpartition("/")[2] in _MOVABLE
-            if movable and (moved := migrated_chats()):
+            # Only a group has a negative id: a private chat never reads the file.
+            if movable and str(chat_id).startswith("-") and (moved := migrated_chats()):
                 request_data = _retarget(request_data, moved)
             code, payload = await super().do_request(*args, request_data=request_data, **kwargs)
             if code == 400 and chat_id is not None and (new := _new_chat_id(payload)):
@@ -93,7 +94,8 @@ def sent_message_id(msg: Any) -> str:
         message_id, chat_id = msg.get("message_id"), (msg.get("chat") or {}).get("id")
     else:
         message_id, chat_id = msg.message_id, getattr(msg, "chat_id", None)
-    return MovedMessageId(message_id, chat_id) if chat_id in migrated_chats().values() else str(message_id)
+    moved = str(chat_id).startswith("-") and chat_id in migrated_chats().values()
+    return MovedMessageId(message_id, chat_id) if moved else str(message_id)
 
 
 def edit_refusal(exc: Exception) -> dict:

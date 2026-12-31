@@ -78,7 +78,7 @@ function fakeSession() {
   } as unknown as Session
 
   /** True when the request is cancelled. A URL outside the filter never reaches the listener. */
-  const cancels = (url: string, webContentsId: number): boolean => {
+  const cancels = (url: string, type = 'webview'): boolean => {
     const scheme = url.slice(0, url.indexOf(':') + 1)
 
     if (!filter.some(pattern => pattern.startsWith(scheme))) {
@@ -86,7 +86,9 @@ function fakeSession() {
     }
 
     const callback = vi.fn()
-    listener?.({ resourceType: 'image', url, webContentsId }, callback)
+    // A file request here has no tab behind it, which the file gate refuses.
+    const owner = scheme === 'file:' ? {} : { webContents: { getType: () => type }, webContentsId: 12 }
+    listener?.({ resourceType: 'image', url, ...owner }, callback)
 
     return callback.mock.calls[0][0].cancel === true
   }
@@ -114,19 +116,18 @@ const AD = 'https://ads.example/banner.png'
 const UNOWNED_FILE = 'file:///etc/hosts'
 
 describe('preview uBlock request blocker on a session', () => {
-  it('blocks in registered Preview guests only, and stops when disabled', () => {
+  it('blocks a webview from its first request, never an app window, and stops when disabled', () => {
     const { cancels, session } = fakeSession()
     const blocker = createPreviewUblockRequestBlocker({ session })
-    blocker.registerGuest(12, 99)
     expect(blocker.loadRules(rulesetFixture())).toBe(true)
 
-    expect(cancels(AD, 12)).toBe(false)
+    expect(cancels(AD)).toBe(false)
     blocker.setActive(true)
-    expect(cancels(AD, 12)).toBe(true)
-    expect(cancels(AD, 13)).toBe(false)
-    expect(cancels('https://example.com/logo.png', 12)).toBe(false)
+    expect(cancels(AD)).toBe(true)
+    expect(cancels(AD, 'window')).toBe(false)
+    expect(cancels('https://example.com/logo.png')).toBe(false)
     blocker.setActive(false)
-    expect(cancels(AD, 12)).toBe(false)
+    expect(cancels(AD)).toBe(false)
     expect(blocker.getBlockedRequestCount()).toBe(1)
   })
 
@@ -138,21 +139,20 @@ describe('preview uBlock request blocker on a session', () => {
     }
 
     const blocker = createPreviewUblockRequestBlocker({ session })
-    blocker.registerGuest(12, 99)
     blocker.loadRules(rulesetFixture())
     blocker.setActive(true)
     installPreviewFileScope(session)
 
-    expect(cancels(UNOWNED_FILE, 12)).toBe(true)
-    expect(cancels(AD, 12)).toBe(true)
+    expect(cancels(UNOWNED_FILE)).toBe(true)
+    expect(cancels(AD)).toBe(true)
 
     blocker.setActive(false)
-    expect(cancels(UNOWNED_FILE, 12)).toBe(true)
+    expect(cancels(UNOWNED_FILE)).toBe(true)
     expect(filter()).toEqual(['file://*/*'])
 
     blocker.setActive(true)
     blocker.dispose()
-    expect(cancels(UNOWNED_FILE, 12)).toBe(true)
-    expect(cancels(AD, 12)).toBe(false)
+    expect(cancels(UNOWNED_FILE)).toBe(true)
+    expect(cancels(AD)).toBe(false)
   })
 })

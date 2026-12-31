@@ -854,8 +854,6 @@ declare global {
       previewUblock?: {
         getState: () => Promise<PreviewUblockState>
         onState?: (callback: (state: PreviewUblockState) => void) => () => void
-        registerGuest?: (webContentsId: number) => Promise<{ ok: boolean }>
-        unregisterGuest?: (webContentsId: number) => Promise<{ ok: boolean }>
         onBlockedRequestCount?: (
           callback: (update: { blockedRequestCount: number; webContentsId: number }) => void
         ) => () => void

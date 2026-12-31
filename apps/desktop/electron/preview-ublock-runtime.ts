@@ -281,17 +281,11 @@ export function createPreviewUblockRuntime({
       blockCounter?.recordBlockedRequest(webContentsId, requestId)
     },
     registerGuest(webContentsId, ownerWebContentsId, guest) {
-      if (!blockCounter || !requestBlocker) {
+      if (!blockCounter) {
         return false
       }
 
-      const registered = blockCounter.registerGuest(webContentsId, ownerWebContentsId, guest)
-
-      if (registered) {
-        requestBlocker.registerGuest(webContentsId, ownerWebContentsId)
-      }
-
-      return registered
+      return blockCounter.registerGuest(webContentsId, ownerWebContentsId, guest)
     },
     async setEnabled(enabled) {
       const requestedEnabled = enabled === true
@@ -309,7 +303,6 @@ export function createPreviewUblockRuntime({
     },
     unregisterGuest(webContentsId) {
       blockCounter?.unregisterGuest(webContentsId)
-      requestBlocker?.unregisterGuest(webContentsId)
     }
   }
 }

@@ -11,6 +11,7 @@ export interface PreviewUblockRequestDetails {
   referrer?: string
   resourceType?: string
   url: string
+  webContents?: { getType(): string }
   webContentsId?: number
 }
 
@@ -359,9 +360,7 @@ export interface PreviewUblockRequestBlocker {
   dispose(): void
   getBlockedRequestCount(): number
   loadRules(extensionPath: string): boolean
-  registerGuest(webContentsId: number, ownerWebContentsId: number): void
   setActive(active: boolean): void
-  unregisterGuest(webContentsId: number): void
 }
 
 export function createPreviewUblockRequestBlocker({
@@ -375,18 +374,16 @@ export function createPreviewUblockRequestBlocker({
   let blockedRequestCount = 0
   let disposed = false
   let rules: PreviewUblockRuleIndex | null = null
-  const guestsByRequestWebContentsId = new Map<number, number>()
 
+  // The policy sits on a preview-family session, so every webview request there is Preview's, its
+  // very first included. The extension's own windows and service workers are not webviews.
   const policy = (details: PreviewUblockRequestDetails): boolean => {
-    const previewGuestId =
-      typeof details.webContentsId === 'number' ? guestsByRequestWebContentsId.get(details.webContentsId) : undefined
-
-    if (typeof previewGuestId !== 'number' || !rules || !shouldBlockPreviewUblockRequest(rules, details)) {
+    if (details.webContents?.getType() !== 'webview' || !rules || !shouldBlockPreviewUblockRequest(rules, details)) {
       return false
     }
 
     blockedRequestCount += 1
-    onBlocked?.({ id: details.id, webContentsId: previewGuestId })
+    onBlocked?.({ id: details.id, webContentsId: details.webContentsId })
 
     return true
   }
@@ -404,7 +401,6 @@ export function createPreviewUblockRequestBlocker({
       active = false
       blockedRequestCount = 0
       rules = null
-      guestsByRequestWebContentsId.clear()
       apply()
     },
     getBlockedRequestCount() {
@@ -422,10 +418,6 @@ export function createPreviewUblockRequestBlocker({
 
       return true
     },
-    registerGuest(webContentsId, ownerWebContentsId) {
-      guestsByRequestWebContentsId.set(webContentsId, webContentsId)
-      guestsByRequestWebContentsId.set(ownerWebContentsId, webContentsId)
-    },
     setActive(nextActive) {
       if (disposed || active === nextActive) {
         return
@@ -433,13 +425,6 @@ export function createPreviewUblockRequestBlocker({
 
       active = nextActive
       apply()
-    },
-    unregisterGuest(webContentsId) {
-      for (const [requestWebContentsId, guestId] of guestsByRequestWebContentsId) {
-        if (guestId === webContentsId) {
-          guestsByRequestWebContentsId.delete(requestWebContentsId)
-        }
-      }
     }
   }
 }

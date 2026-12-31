@@ -1,0 +1,113 @@
+// Electron wiring for Preview's optional uBlock Origin Lite: its windows, IPC and guest hookup.
+// Kept out of main.ts; the behaviour lives in preview-ublock-runtime.ts.
+
+import path from 'node:path'
+
+import { app, BrowserWindow, webContents as electronWebContents, ipcMain, screen, session, type WebContents } from 'electron'
+
+import { isPreviewGuestSession, PREVIEW_GUEST_PARTITION } from './preview-guest-throttle'
+import { type PreviewUblockBrowserWindow, registerPreviewUblockIpc } from './preview-ublock-ipc'
+import { createPreviewUblockRuntime, type PreviewUblockRuntime } from './preview-ublock-runtime'
+import { runPreviewUblockSmoke } from './preview-ublock-smoke'
+
+export interface PreviewUblockHost {
+  /** Call at `did-attach-webview`: counts a Preview guest's blocked requests from its first one. */
+  attachGuest(guest: WebContents, owner: WebContents): void
+  dispose(): void
+  /** Loads a cached release before any window exists. Resolves false when the smoke run exits the app. */
+  start(): Promise<boolean>
+}
+
+export function createPreviewUblockHost({
+  log,
+  openExternal
+}: {
+  log: (message: string) => void
+  openExternal: (url: string) => unknown
+}): PreviewUblockHost {
+  let runtime: PreviewUblockRuntime | null = null
+
+  registerPreviewUblockIpc({
+    browserWindowFromWebContents: sender =>
+      BrowserWindow.fromWebContents(sender as Electron.WebContents) as unknown as PreviewUblockBrowserWindow,
+    getRuntime: () => runtime,
+    ipcMain
+  })
+
+  const smoke = async (active: PreviewUblockRuntime, previewSession: Electron.Session): Promise<void> => {
+    try {
+      await runPreviewUblockSmoke(active, {
+        createOwnerWindow: () => new BrowserWindow({ show: false, webPreferences: { webviewTag: true } }),
+        findPopupWindow: ownerWindow =>
+          BrowserWindow.getAllWindows().find(
+            window => window !== ownerWindow && window.webContents.session === previewSession
+          ) ?? null,
+        getGuest: webContentsId => electronWebContents.fromId(webContentsId) ?? null,
+        previewSession
+      })
+      console.log('uBlock Origin Lite smoke test passed')
+      app.exit(0)
+    } catch (error) {
+      console.error(error)
+      app.exit(1)
+    }
+  }
+
+  return {
+    attachGuest(guest, owner) {
+      if (isPreviewGuestSession(guest.session)) {
+        runtime?.registerGuest(guest.id, owner.id, guest)
+      }
+    },
+    dispose() {
+      void runtime?.dispose()
+    },
+    async start() {
+      // Startup only reuses a verified local cache; an explicit Settings action is required for
+      // network access.
+      const previewSession = session.fromPartition(PREVIEW_GUEST_PARTITION)
+
+      runtime = createPreviewUblockRuntime({
+        createBootstrapWindow: () => {
+          const window = new BrowserWindow({ show: false, webPreferences: { session: previewSession } })
+
+          return {
+            destroy: () => window.destroy(),
+            executeJavaScript: code => window.webContents.executeJavaScript(code),
+            loadURL: url => window.loadURL(url)
+          }
+        },
+        createPopupWindow: options =>
+          new BrowserWindow({
+            backgroundColor: '#ffffff',
+            height: options.height,
+            parent: options.parent as unknown as BrowserWindow,
+            resizable: false,
+            show: false,
+            title: 'uBlock Origin Lite',
+            webPreferences: { session: options.session as Electron.Session },
+            width: options.width,
+            x: options.x,
+            y: options.y
+          }),
+        getOwnerWebContents: ownerWebContentsId => electronWebContents.fromId(ownerWebContentsId) ?? null,
+        getPopupWorkArea: bounds => screen.getDisplayNearestPoint({ x: bounds.x, y: bounds.y }).workArea,
+        getStateWindows: () => BrowserWindow.getAllWindows(),
+        log,
+        openExternal,
+        previewSession,
+        settingsPath: path.join(app.getPath('userData'), 'preview-ublock.json'),
+        userDataPath: app.getPath('userData')
+      })
+      await runtime.initialize()
+
+      if (process.env.HERMES_UBOL_SMOKE === '1') {
+        await smoke(runtime, previewSession)
+
+        return false
+      }
+
+      return true
+    }
+  }
+}

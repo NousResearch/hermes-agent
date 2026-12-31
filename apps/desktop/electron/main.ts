@@ -500,13 +500,7 @@ import { applyPreviewGuestAttachPrefs } from './preview-guest-throttle'
 import { installPreviewPageZoom, reassertPageZooms } from './preview-page-zoom'
 import { PreviewReachPool } from './preview-reach'
 import { registerPreviewSignins, runSigninExport } from './preview-signins'
-import {
-  type PreviewUblockBrowserWindow,
-  type PreviewUblockGuestWebContents,
-  registerPreviewUblockIpc
-} from './preview-ublock-ipc'
-import { createPreviewUblockRuntime, type PreviewUblockRuntime } from './preview-ublock-runtime'
-import { runPreviewUblockSmoke } from './preview-ublock-smoke'
+import { createPreviewUblockHost } from './preview-ublock-host'
 import { previewHttpUrlTarget } from './preview-url-target'
 import { FirstRunSetupResetError, runPrimaryBackendStartup } from './primary-backend-startup'
 import { joinPrimaryBoot, primaryBootRequest, primaryDialClaimKey, primaryProfileRestorable } from './primary-boot-join'
@@ -847,9 +841,6 @@ const GLASS_SUPPORTED = glassSupportedOn(process.platform, os.release())
 // Settings drops the row on Linux, so nativeOpacityFor keeps the fade off there.
 const TRANSLUCENCY_SUPPORTED = translucencySupportedOn(process.platform)
 const APP_ROOT = app.getAppPath()
-
-const previewUblockSettingsPath = path.join(app.getPath('userData'), 'preview-ublock.json')
-let previewUblockRuntime: PreviewUblockRuntime | null = null
 
 // Device-local preference: block F12 from opening DevTools.
 // Set dynamically via IPC from the renderer Settings → Advanced.
@@ -10874,6 +10865,7 @@ function installPreviewGuestPreload() {
     })
     contents.on('did-attach-webview', (_attachEvent, guest) => {
       installPreviewGuestPopups(guest, contents, { log: rememberLog, openExternal: openExternalUrl })
+      previewUblockHost.attachGuest(guest, contents)
       trackGuestFullscreen(guest, BrowserWindow.fromWebContents(contents))
     })
   })
@@ -15144,7 +15136,7 @@ app.on('will-quit', () => {
   closeGatewayTicketBridges()
   killTimedGitChildren()
   sshIsolatedKeepalives.stopAll()
-  void previewUblockRuntime?.dispose()
+  previewUblockHost.dispose()
   destroyKeepaliveAgents()
   nativeNotifications.dispose()
   quitFinalization.arm()
@@ -15374,14 +15366,7 @@ ipcMain.on('hermes:devtools:disable-f12', (_event, on) => {
   }
 })
 
-registerPreviewUblockIpc({
-  browserWindowFromWebContents: sender =>
-    BrowserWindow.fromWebContents(sender as Electron.WebContents) as unknown as PreviewUblockBrowserWindow,
-  getRuntime: () => previewUblockRuntime,
-  ipcMain,
-  webContentsFromId: webContentsId =>
-    electronWebContents.fromId(webContentsId) as unknown as PreviewUblockGuestWebContents
-})
+const previewUblockHost = createPreviewUblockHost({ log: rememberLog, openExternal: openExternalUrl })
 
 // Free-tier browser challenge: a hidden portal window (electron/challenge-window.ts).
 registerChallengeWindowIpc({
@@ -16338,71 +16323,6 @@ app.whenReady().then(async () => {
     rememberLog(`[updates] post-update relaunch detected (from ${relaunchInfo.fromVersion})`)
   }
 
-  // Load optional uBlock Origin Lite into Preview's exact persistent session
-  // before any Preview webview is created. Startup only reuses a verified
-  // local cache; an explicit Settings action is required for network access.
-  const previewSession = session.fromPartition('persist:hermes-preview')
-  previewUblockRuntime = createPreviewUblockRuntime({
-    createBootstrapWindow: () => {
-      const window = new BrowserWindow({ show: false, webPreferences: { session: previewSession } })
-
-      return {
-        destroy: () => window.destroy(),
-        executeJavaScript: code => window.webContents.executeJavaScript(code),
-        loadURL: url => window.loadURL(url)
-      }
-    },
-    createPopupWindow: options =>
-      new BrowserWindow({
-        backgroundColor: '#ffffff',
-        height: options.height,
-        parent: options.parent as unknown as BrowserWindow,
-        resizable: false,
-        show: false,
-        title: 'uBlock Origin Lite',
-        webPreferences: { session: options.session as Electron.Session },
-        width: options.width,
-        x: options.x,
-        y: options.y
-      }),
-    getOwnerWebContents: ownerWebContentsId => electronWebContents.fromId(ownerWebContentsId) ?? null,
-    getPopupWorkArea: bounds => screen.getDisplayNearestPoint({ x: bounds.x, y: bounds.y }).workArea,
-    getStateWindows: () => BrowserWindow.getAllWindows(),
-    log: rememberLog,
-    openExternal: openExternalUrl,
-    previewSession,
-    settingsPath: previewUblockSettingsPath,
-    userDataPath: app.getPath('userData')
-  })
-  await previewUblockRuntime.initialize()
-
-  if (process.env.HERMES_UBOL_SMOKE === '1') {
-    try {
-      await runPreviewUblockSmoke(previewUblockRuntime, {
-        createOwnerWindow: () =>
-          new BrowserWindow({
-            show: false,
-            webPreferences: { session: previewSession, webviewTag: true }
-          }),
-        findPopupWindow: ownerWindow =>
-          BrowserWindow.getAllWindows().find(
-            window => window !== ownerWindow && window.webContents.session === previewSession
-          ) ?? null,
-        getGuest: webContentsId => electronWebContents.fromId(webContentsId) ?? null,
-        previewSession
-      })
-      console.log('uBlock Origin Lite smoke test passed')
-      app.exit(0)
-
-      return
-    } catch (error) {
-      console.error(error)
-      app.exit(1)
-
-      return
-    }
-  }
-
   // Warm the login-shell PATH resolution immediately so it usually completes
   // before the backend start path awaits the same single-flight promise.
   void ensureLoginShellPath()
@@ -16461,6 +16381,13 @@ app.whenReady().then(async () => {
 
   installPreviewGuestEscapeHatch()
   installPreviewGuestPreload()
+
+  // Before any window exists, so no Preview page loads unfiltered. After the line above: the smoke
+  // run attaches its own webviews.
+  if (!(await previewUblockHost.start())) {
+    return
+  }
+
   installPreviewPageZoom()
 
   ensureWslWindowsFonts()

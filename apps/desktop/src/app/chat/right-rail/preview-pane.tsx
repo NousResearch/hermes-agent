@@ -1384,25 +1384,6 @@ export function PreviewPane({
     const onDevToolsOpened = () => setDevtoolsOpen(true)
     const onDevToolsClosed = () => setDevtoolsOpen(false)
 
-    let registeredGuestId: number | null = null
-    let registrationActive = true
-    const registerGuest = () => {
-      const webContentsId = webview.getWebContentsId?.()
-
-      if (!registrationActive || typeof webContentsId !== 'number' || registeredGuestId === webContentsId) {
-        return
-      }
-
-      registeredGuestId = webContentsId
-      void Promise.resolve(window.hermesDesktop?.previewUblock?.registerGuest?.(webContentsId))
-        .then(result => {
-          if (registrationActive && result?.ok) {
-            setGuestWebContentsId(webContentsId)
-          }
-        })
-        .catch(() => undefined)
-    }
-
     // Right-clicks INSIDE the guest page. The tag surfaces Chromium's full
     // context-menu params (link, image, editable, selection, spellcheck), so
     // the app coordinator renders the same translated menu it shows
@@ -1488,7 +1469,9 @@ export function PreviewPane({
     webview.addEventListener('did-navigate-in-page', onNavigate)
     webview.addEventListener('did-start-loading', onStart)
     webview.addEventListener('did-stop-loading', onStop)
-    webview.addEventListener('dom-ready', registerGuest)
+    // Only picks this tab's badge count; the main process counts from the guest's first request.
+    const noteGuestId = () => setGuestWebContentsId(webview.getWebContentsId?.() ?? null)
+    webview.addEventListener('dom-ready', noteGuestId)
     // SPAs title themselves long after the load settles, and a route change
     // renames the page without navigating at all.
     webview.addEventListener('page-title-updated', notePage)
@@ -1508,12 +1491,6 @@ export function PreviewPane({
         navigationRef.current = null
       }
 
-      registrationActive = false
-      if (registeredGuestId !== null) {
-        void Promise.resolve(window.hermesDesktop?.previewUblock?.unregisterGuest?.(registeredGuestId)).catch(
-          () => undefined
-        )
-      }
       setGuestWebContentsId(null)
 
       if (webviewRef.current === webview) {
@@ -1534,7 +1511,7 @@ export function PreviewPane({
       webview.removeEventListener('did-navigate-in-page', onNavigate)
       webview.removeEventListener('did-start-loading', onStart)
       webview.removeEventListener('did-stop-loading', onStop)
-      webview.removeEventListener('dom-ready', registerGuest)
+      webview.removeEventListener('dom-ready', noteGuestId)
       webview.removeEventListener('page-title-updated', notePage)
       webview.removeEventListener('dom-ready', armPrintGuard)
       webview.removeEventListener('dom-ready', noteGuestReady)

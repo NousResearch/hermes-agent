@@ -660,9 +660,6 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
 
       return () => ipcRenderer.removeListener('hermes:preview-ublock:state', listener)
     },
-    registerGuest: (webContentsId: number) => ipcRenderer.invoke('hermes:preview-ublock:guest-register', webContentsId),
-    unregisterGuest: (webContentsId: number) =>
-      ipcRenderer.invoke('hermes:preview-ublock:guest-unregister', webContentsId),
     onBlockedRequestCount: (callback: (update: unknown) => void) => {
       const listener = (_event: Electron.IpcRendererEvent, update: unknown) => callback(update)
       ipcRenderer.on('hermes:preview-ublock:blocked-request-count', listener)

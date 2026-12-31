@@ -117,19 +117,24 @@ export async function runPreviewUblockSmoke(
     const clearDocument = `http://127.0.0.1:${ownerServerAddress.port}/clear`
     const runtimeProbeDocument = `http://127.0.0.1:${ownerServerAddress.port}/runtime-probe-document`
     const runtimeProbeUrl = `http://127.0.0.1:${ownerServerAddress.port}/runtime-probe.png`
+    // The webview's first navigation is the blocked page itself: nothing is registered by hand, so
+    // this passes only if main.ts filters and counts from the first request.
     const hostDocument = `data:text/html,${encodeURIComponent(
-      '<!doctype html><webview id="preview-guest" partition="persist:hermes-preview" src="about:blank" style="width:1px;height:1px"></webview>'
+      `<!doctype html><webview id="preview-guest" partition="persist:hermes-preview" src="${blockedDocument}" style="width:1px;height:1px"></webview>`
     )}`
     await ownerWindow.loadURL(hostDocument)
 
     for (let attempt = 0; attempt < 100; attempt += 1) {
       const guestId = await ownerWindow.webContents.executeJavaScript(
-        `document.querySelector('#preview-guest')?.getWebContentsId?.() ?? null`
+        `(() => { try { return document.querySelector('#preview-guest').getWebContentsId() } catch { return null } })()`
       )
 
       if (typeof guestId === 'number') {
         previewGuestId = guestId
-        break
+
+        if (runtime.getBlockedRequestCount(guestId) > 0) {
+          break
+        }
       }
 
       await new Promise(resolve => setTimeout(resolve, 50))
@@ -137,11 +142,10 @@ export async function runPreviewUblockSmoke(
 
     const guest = previewGuestId === null ? null : getGuest(previewGuestId)
 
-    if (!guest || guest.isDestroyed() || !runtime.registerGuest(guest.id, ownerWindow.webContents.id, guest)) {
-      throw new Error('uBlock Origin Lite verification guest could not be registered')
+    if (!guest || guest.isDestroyed() || runtime.getBlockedRequestCount(guest.id) === 0) {
+      throw new Error("the Preview guest's first navigation was not filtered and counted")
     }
 
-    await guest.loadURL(blockedDocument)
     await guest.loadURL(clearDocument)
 
     await runtime.openPopup(ownerWindow)
@@ -231,9 +235,6 @@ export async function runPreviewUblockSmoke(
       throw new Error('the known blocked URL did not match a uBlock ruleset')
     }
   } finally {
-    if (previewGuestId !== null) {
-      runtime.unregisterGuest(previewGuestId)
-    }
     if (ownerServer) {
       await new Promise<void>(resolve => ownerServer!.close(() => resolve()))
     }

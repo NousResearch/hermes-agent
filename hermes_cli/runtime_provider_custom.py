@@ -973,9 +973,11 @@ def _custom_pool_pick(rp, base_url: str, provider_name: Any, *, probe: bool = Fa
     candidates = list(dict.fromkeys(k for k in (str(key or "").strip().lower() for key in raw_keys) if k))
     for pool_key in candidates:
         try:
-            if (pool := entry_scoped_pool(rp.load_pool(pool_key), pool_key, owner, base_url)) is None:
+            stored_only = rp._STORED_LOGINS_ONLY.get()
+            loaded = rp.stored_pool(pool_key) if stored_only else rp.load_pool(pool_key)
+            if (pool := entry_scoped_pool(loaded, pool_key, owner, base_url)) is None:
                 continue
-            entry = (pool.choose() if probe else pool.select()) if pool.has_credentials() else None
+            entry = (pool.choose() if probe or stored_only else pool.select()) if pool.has_credentials() else None
             pool_api_key = rp._pool_entry_api_key(entry) if entry is not None else ""
             if pool_api_key:
                 return pool_key, pool, pool_api_key

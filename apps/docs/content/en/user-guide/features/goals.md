@@ -195,7 +195,7 @@ While subagents from this session are working, Hermes lets them finish instead o
 
 After every turn, Hermes calls an auxiliary model with:
 
-- The standing goal text
+- The standing goal text, the completion contract and any criteria you added, in full. If that is too long for the judge model, Hermes asks once more with the beginning and end of each and the middle cut out
 - The latest final response (the beginning and end for reports over 4,000 characters)
 - Earlier results for checklist items, including short quotes from the reports that established them
 - A system prompt telling the judge to reply with strict one-line JSON: `{"verdict": "done" | "blocked" | "needs_user" | "needs_external" | "continue" | "wait", "reason": "<one-sentence rationale>"}` (wait verdicts add `wait_on_session` / `wait_on_pid` / `wait_for_seconds`; the legacy `{"done": <bool>, "reason": "..."}` shape is still accepted)
@@ -213,6 +213,8 @@ Pausing with `/goal pause` (or Ctrl+C) also holds until `/goal resume`. In Deskt
 ### Fail-open semantics
 
 If the judge errors (network blip, malformed response, unavailable aux client), Hermes treats the verdict as `continue` — a broken judge never wedges progress. The **turn budget** is the real backstop.
+
+The exception is a goal that is too long for the judge model even with its middle cut out. More turns would not change that, so the goal (or a `/loop --until`) pauses at once. Shorten it, or set a model with a larger context under `auxiliary.goal_judge`.
 
 ### Turn budget
 

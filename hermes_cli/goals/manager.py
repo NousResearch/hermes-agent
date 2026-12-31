@@ -28,7 +28,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from home_retirement import per_home
 from hermes_cli._subprocess_compat import noninteractive_git_env
 from hermes_cli.goals import rotation
-from hermes_cli.goals.progress import PROGRESS_RULES, _truncate, numbered_report, objective_changed_only, progress_prompt, reconcile, report_excerpt
+from hermes_cli.goals.progress import PROGRESS_RULES, TOO_LONG_REASON, _truncate, ask_whole_then_cut, numbered_report, objective_changed_only, progress_prompt, reconcile, report_excerpt, too_long_for_judge
 from hermes_time import safe_strftime
 from session_rules.automation import DEFAULT_MAX_TURNS, goal_round_key
 
@@ -983,7 +983,7 @@ def judge_goal(
 
     Returns ``(verdict, reason, parse_failed, wait_directive, transport_failed)``; verdict is done /
     blocked / needs_user / needs_external / continue / wait / skipped. ``parse_failed`` means unusable output; transport
-    errors set ``transport_failed`` instead and fail-open to ``continue``.
+    errors set ``transport_failed`` instead and fail-open to ``continue``, or to ``blocked`` when the goal can never fit.
     """
     if not goal.strip():
         return "skipped", "empty goal", False, None, False
@@ -999,39 +999,38 @@ def judge_goal(
         logger.debug("goal judge: auxiliary client import failed: %s", exc)
         return "continue", "auxiliary client unavailable", False, None, False
 
-    # Prompt priority: contract > subgoals > plain. With both, subgoals fold into the contract
-    # block as extra criteria so the judge sees a single source of truth.
+    # Prompt priority: contract > subgoals > plain; with both, subgoals fold into the contract block. All
+    # criteria go in whole, unlike the excerpted report: one dropped here would never be judged.
     clean_subgoals = [s.strip() for s in (subgoals or []) if s and s.strip()]
     common = dict(
-        goal=_truncate(goal, 2000),
         response=report_excerpt(last_response, _JUDGE_RESPONSE_SNIPPET_CHARS),
         current_time=safe_strftime(datetime.now(tz=UTC).astimezone(), "%Y-%m-%d %H:%M:%S %Z"),
     )
+    system, progress = JUDGE_SYSTEM_PROMPT, ""
     if progress_state is not None:
         common["response"] = numbered_report(common["response"])
-    if contract is not None and not contract.is_empty():
-        contract_block = contract.render_block()
+        system, progress = _JUDGE_POLICY + PROGRESS_RULES, progress_prompt(progress_state)
+
+    def build(clip: Callable[[str, int], str]) -> str:
+        texts = {**common, "goal": clip(goal, 2000)}
+        if contract is not None and not contract.is_empty():
+            contract_block = contract.render_block() + (f"\n{_render_extra_criteria(clean_subgoals)}" if clean_subgoals else "")
+            return JUDGE_USER_PROMPT_WITH_CONTRACT_TEMPLATE.format(contract_block=clip(contract_block, 2500), **texts) + progress
         if clean_subgoals:
-            contract_block = f"{contract_block}\n{_render_extra_criteria(clean_subgoals)}"
-        prompt = JUDGE_USER_PROMPT_WITH_CONTRACT_TEMPLATE.format(contract_block=_truncate(contract_block, 2500), **common)
-    elif clean_subgoals:
-        subgoals_block = "\n".join(f"- {i}. {text}" for i, text in enumerate(clean_subgoals, start=1))
-        prompt = JUDGE_USER_PROMPT_WITH_SUBGOALS_TEMPLATE.format(subgoals_block=_truncate(subgoals_block, 2000), **common)
-    else:
-        prompt = JUDGE_USER_PROMPT_TEMPLATE.format(**common)
+            subgoals_block = clip("\n".join(f"- {i}. {text}" for i, text in enumerate(clean_subgoals, start=1)), 2000)
+            return JUDGE_USER_PROMPT_WITH_SUBGOALS_TEMPLATE.format(subgoals_block=subgoals_block, **texts) + progress
+        return JUDGE_USER_PROMPT_TEMPLATE.format(**texts) + progress
 
     try:
-        system = JUDGE_SYSTEM_PROMPT
-        if progress_state is not None:
-            system = _JUDGE_POLICY + PROGRESS_RULES
-            prompt += progress_prompt(progress_state)
-        raw = _call_goal_judge_llm(call_llm, system, prompt, timeout)
+        raw = ask_whole_then_cut(lambda prompt: _call_goal_judge_llm(call_llm, system, prompt, timeout), build)
     except AuxiliaryClientUnavailable as exc:
         # No client at all (e.g. a dead Nous refresh token): name the cause so the user is sent to
         # re-authenticate, not to context-length / model debugging (#42177). Still fails open.
         logger.info("goal judge: auxiliary client unavailable (%s) — falling through to continue", exc)
         return "continue", f"goal_judge auxiliary client unavailable: {exc}", False, None, True
     except Exception as exc:
+        if too_long_for_judge(exc):
+            return "blocked", TOO_LONG_REASON, False, None, True
         logger.info("goal judge: API call failed (%s) — falling through to continue", exc)
         return "continue", f"judge error: {type(exc).__name__}", False, None, True
 
@@ -1138,10 +1137,7 @@ def draft_contract(objective: str, *, timeout: Optional[float] = None) -> Option
     if not objective:
         return None
     if timeout is None:
-        # The declared default for this path is the config key, not the module constant — see
-        # _goal_judge_timeout (#91022).
-        # Same config-backed default as judge_goal (#91022).
-        timeout = _goal_judge_timeout()
+        timeout = _goal_judge_timeout()   # same config-backed default as judge_goal (#91022)
 
     try:
         from agent.auxiliary_client import call_llm
@@ -1150,7 +1146,8 @@ def draft_contract(objective: str, *, timeout: Optional[float] = None) -> Option
         return None
 
     try:
-        raw = _call_goal_judge_llm(call_llm, DRAFT_CONTRACT_SYSTEM_PROMPT, f"Objective:\n{_truncate(objective, 4000)}", timeout)
+        raw = ask_whole_then_cut(lambda prompt: _call_goal_judge_llm(call_llm, DRAFT_CONTRACT_SYSTEM_PROMPT, prompt, timeout),
+                                 lambda clip: f"Objective:\n{clip(objective, 4000)}")
     except Exception as exc:
         logger.info("goal draft: API call failed (%s)", exc)
         return None
@@ -1899,6 +1896,9 @@ class GoalManager:
                 f"⏸ Goal waiting on you — paused: {reason} Reply once it's done and I'll check and resume, "
                 "or /goal resume.",
             )
+        if verdict == "blocked" and transport_failed:
+            return self._pause_decision(f"not checked: {reason}", "blocked", reason,
+                                        f"⏸ Goal paused, it can't be checked: {reason}. Then /goal resume.")
         if verdict == "blocked":
             return self._pause_decision(
                 f"{UNACHIEVABLE_PAUSE_PREFIX}{reason}", "blocked", reason,

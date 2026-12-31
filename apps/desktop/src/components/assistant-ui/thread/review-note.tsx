@@ -163,12 +163,13 @@ export const ReviewNote: FC<ReviewNoteProps> = ({ label, detail }) => {
       {/* One run of text: a long detail goes on under its title, not in a column beside it. */}
       <span className={cn(SCAFFOLD_LABEL_CLASS, 'min-w-0 wrap-anywhere')}>
         <span
-          className="tool-memory-legendary-title review-entrance-title me-1.5 inline-block max-w-full text-transparent"
+          className="tool-memory-legendary-title review-entrance-title me-0.5 inline-block max-w-full text-transparent"
           ref={titleRef}
         >
           {label}
         </span>
-        {detail && <span className="tool-memory-legendary-meta review-entrance-detail">{detail}</span>}
+        {/* A real space, so that a copied note keeps the two apart. */}
+        {detail && <> <span className="tool-memory-legendary-meta review-entrance-detail">{detail}</span></>}
       </span>
       {memoryReview && (
         <Button

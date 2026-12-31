@@ -56,10 +56,8 @@ export function registerPreviewGuestIpc(holdWindow: (owner: BrowserWindow) => ()
       throw new Error('Preview owner window is unavailable')
     }
 
-    return beginPreviewGuestActivity(
-      event.sender,
-      webContents.fromId(webContentsId as number) ?? undefined,
-      () => holdWindow(owner)
+    return beginPreviewGuestActivity(event.sender, webContents.fromId(webContentsId as number) ?? undefined, () =>
+      holdWindow(owner)
     )
   })
 
@@ -91,7 +89,9 @@ export function registerPreviewGuestIpc(holdWindow: (owner: BrowserWindow) => ()
       event.sender,
       webContents.fromId(Number(webContentsId)) ?? undefined,
       id,
-      reply && reply !== 'unseen' ? { password: String(reply.password), username: String(reply.username) } : reply || null
+      reply && reply !== 'unseen'
+        ? { password: String(reply.password), username: String(reply.username) }
+        : reply || null
     )
   )
 

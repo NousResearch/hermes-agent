@@ -52,4 +52,6 @@ def test_a_hosted_guard_blocks_while_its_crashed_host_restarts(manager, monkeypa
 
     wait_until(lambda: len(during) == 2 and _verdict() == "guard says no", timeout=60)
     assert all(verdict and "PluginHostUnavailable" in verdict for verdict in during), during
+    # The second call ran with the new host up: it must not wait on, or blame, that healthy process.
+    assert "belonged to a plugin host process that has exited" in during[1]
     assert _verdict() == "guard says no", "the reloaded guard must answer again"

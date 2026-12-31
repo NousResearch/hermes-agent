@@ -552,13 +552,24 @@ def _copy_item_destination(args: list[str]) -> str | None:
     return next((group[0] for group in positional[0 if source_named else 1:]), None)
 
 
+def _cmd_copy_operands(args: list[str]) -> list[str]:
+    return [a for a in _operands(args) if a != _BLOCK and not _CMD_SWITCH.match(a)]
+
+
+def _robocopy_deletes(args: list[str]) -> list[str]:
+    """The folders robocopy takes files away from: the source it moves, the destination it mirrors into."""
+    switches = {a.lower().lstrip("/") for a in args if a.startswith("/")}
+    folders = _cmd_copy_operands(args)
+    return folders[:1] * bool(switches & {"mov", "move"}) + folders[1:2] * bool(switches & {"mir", "purge"})
+
+
 def _destination(verb: str, args: list[str], powershell: bool) -> tuple[str | None, list[str]]:
     """The written operand of a copy-like verb, plus the args that carry its flags."""
     if verb == "copy-item" or (powershell and verb == "copy"):
         return _copy_item_destination(args if powershell else _mark_commas(args)), args
     args = [a for a in args if a != _BLOCK]
     if verb in _CMD_COPIES:
-        ops = [a for a in _operands(args) if not _CMD_SWITCH.match(a)]
+        ops = _cmd_copy_operands(args)
         if verb == "robocopy":  # robocopy SOURCE DEST [FILE...]
             return (ops[1] if len(ops) > 1 else None), args
     else:
@@ -578,6 +589,8 @@ def _check_file_verbs(verb: str, args: list[str], scope: _Scope) -> str | None:
         return scope.first_hit(_written_operands(verb, args, scope.powershell), ancestor="any" if deep else "")
     if verb not in _WRITES_LAST_OPERAND:
         return None
+    if verb == "robocopy" and (reason := scope.first_hit(_robocopy_deletes(args), ancestor="any")):
+        return reason
     dest, rest = _destination(verb, args, scope.powershell)
     if dest is None:
         return None

@@ -261,6 +261,14 @@ def test_windows_write_verbs_refused(locked_home, command):
     'powershell -Command "\\$null = Remove-Item {target}"',
     'powershell -Command \\$null = Remove-Item {target}',
     'powershell -Command \\$null=Remove-Item {target}',
+    # robocopy deletes what it moved, and what a mirrored destination has too much
+    'robocopy {skill} outside /E /MOVE',
+    'robocopy /mov {skill} outside',
+    'robocopy {skills} outside //MOVE',
+    'cmd /c "robocopy {skill} outside /MOV"',
+    "powershell -Command '$null = robocopy {skill} outside /MOVE'",
+    'robocopy outside {skills} /MIR',
+    'robocopy outside {skills} /E /purge',
 ])
 def test_windows_write_forms_refused(locked_home, command):
     assert _refusal(command, locked_home)
@@ -328,6 +336,8 @@ def test_windows_write_forms_refused(locked_home, command):
     'cp {target} outside >&$LOG_FD',
     'copy {target} outside /-Y',
     'robocopy /LOG+:out.log {skill} outside',
+    'robocopy {skill} outside /MIR',
+    'robocopy outside elsewhere {target} /MOVE',
     "powershell -Command '$null = Get-Content {target}'",
     "powershell -Command '$x = \"hello\"; Get-Content {target}'",
     "powershell -Command '$p = \"{target}\"'",

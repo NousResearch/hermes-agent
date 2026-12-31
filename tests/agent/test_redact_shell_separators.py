@@ -381,10 +381,11 @@ def test_spaced_value_keeps_the_next_quoted_argument_in_context():
     f'mytool API_KEY= {V}',
     f'echo "(prod)" API_KEY= {V}',
     f'echo "a;b" API_KEY= {V}',
-    # `env -S` is an ordinary flag for this purpose: the word after it is the command that runs, so the
-    # assignment after that command is an argument and its value is masked.
+    # `env -S` splits its argument into env's own words: a command the string starts is the program, so
+    # the assignment after it is an argument and its value is masked.
     f"env -S echo API_KEY= {V} >> sample.env",
     f"env --split-string echo API_KEY= {V} >> sample.env",
+    f"env -S '-u OLD_VAR echo' API_KEY= {V} >> sample.env",
 ])
 def test_assignment_argument_keeps_the_plain_text_mask(command):
     assert V not in redact_approval_display(command, force=True, is_command=True)
@@ -399,4 +400,16 @@ def test_assignment_argument_keeps_the_plain_text_mask(command):
 ])
 def test_wrapper_or_separator_keeps_the_program_visible(prefix):
     command = f"{prefix}API_KEY= rm -rf build"
+    assert redact_approval_display(command, force=True, is_command=True) == command
+
+
+@pytest.mark.parametrize("command", [
+    # ``env -S``'s argument is env's own words, so an option or an assignment in it does not become the
+    # program: the word after the assignment is still the command that runs.
+    "env -S '-i' DB_PASSWORD= rm -rf build",
+    "env -S '-u OLD_VAR FOO=bar' API_KEY= rm -rf build",
+    "env --split-string='-i' DB_PASSWORD= rm -rf build",
+    "env --split-string='-u OLD_VAR FOO=bar' API_KEY= rm -rf build",
+])
+def test_an_env_split_string_is_read_as_env_options(command):
     assert redact_approval_display(command, force=True, is_command=True) == command

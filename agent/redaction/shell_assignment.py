@@ -11,6 +11,7 @@ and is data too.
 """
 
 import re
+import shlex
 
 # The value on the line below the assignment, and nothing else on that line: the pasted-key shape. Base64
 # padding and its quotes are part of that value, not a second assignment.
@@ -86,10 +87,45 @@ _WRAPPER_VALUE_OPTS = {
     "sudo": frozenset({"-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-r", "--role",
                        "-t", "--type", "-U", "--other-user", "-C", "--close-from", "-T", "--command-timeout",
                        "-D", "--chdir", "-R", "--chroot", "-a", "--auth-type"}),
-    # ``-S``/``--split-string`` is left out though it takes a value: ``env -S echo API_KEY= x`` runs
-    # ``echo``, so the command word after it is the program, not the option's value.
     "env": frozenset({"-u", "--unset", "-C", "--chdir", "-P"}),
 }
+# ``env -S``/``--split-string`` takes a value, but env splits it into its own words first, so it is read
+# as a whole prefix again: ``env -S '-u OLD_VAR echo' KEY= x`` runs ``echo`` with ``KEY= x`` as data.
+_ENV_SPLIT = frozenset({"-S", "--split-string"})
+_ENV_SPLIT_INLINE = "--split-string="
+
+
+def _prefix_step(token: str, wrapper: str, at_start: bool, skip_value: bool,
+                 options_end: bool) -> tuple[str, bool, bool, bool]:
+    """The reading in front of the program after one word: the value a wrapper's option takes, an option,
+    ``--``, an assignment the command receives, a chained wrapper, or the program itself. Returns
+    ``(wrapper, at_start, skip_value, options_end)``."""
+    if not at_start or skip_value:  # past the program, or the value of the option before: nothing to read
+        return wrapper, at_start, False, options_end
+    if wrapper and not options_end and token == "--":
+        return wrapper, at_start, skip_value, True
+    if not options_end and token in _WRAPPERS:
+        return token, at_start, False, False
+    if wrapper and not options_end and token.startswith("-"):
+        return wrapper, at_start, token in _WRAPPER_VALUE_OPTS.get(wrapper, ()), options_end
+    if "=" in token:  # ``NAME=value`` in front of the program: the command's own assignment
+        return wrapper, at_start, skip_value, options_end
+    return "", False, skip_value, options_end
+
+
+def _env_arg(word: str, at_start: bool, skip_value: bool, options_end: bool) -> tuple[bool, bool, bool]:
+    """The value of ``env -S`` read as env reads it: its own options and assignments, then the program. So
+    ``-S '-i' DB_PASSWORD= cmd`` keeps the assignment, and ``-S 'echo' KEY= x`` starts the program."""
+    try:
+        # The shell's quoting comes off the word first: env reads the string it was given, then splits it.
+        tokens = shlex.split(" ".join(shlex.split(word)))
+    except ValueError:  # unbalanced quoting: read it plainly rather than not at all
+        tokens = word.strip("'\" \t").split()
+    wrapper = "env"
+    for token in tokens:
+        wrapper, at_start, skip_value, options_end = _prefix_step(
+            token, wrapper, at_start, skip_value, options_end)
+    return at_start, skip_value, options_end
 
 
 def _mark_data_arguments(text: str, mask: list[str]) -> None:
@@ -98,7 +134,8 @@ def _mark_data_arguments(text: str, mask: list[str]) -> None:
     value``). Those words are data the command writes out or passes on, not variables set for the program
     it runs, so their value reads as text. Only the source decides where words end: an unquoted space or
     ``\\n;&|()``, never a character of a quoted string (``MSG="a; echo b"`` is one word) or a comment."""
-    at_start, wrapper, skip_value, options_end, start, eq, n = True, "", False, False, -1, -1, len(text)
+    at_start, wrapper, skip_value, options_end, split_arg = True, "", False, False, False
+    start, eq, n = -1, -1, len(text)
     i = 0
     while i <= n:
         if i == n:  # the last word ends with the text
@@ -111,27 +148,30 @@ def _mark_data_arguments(text: str, mask: list[str]) -> None:
         if start < 0:
             if code and c in _WORD_END:
                 if c in _SEPARATORS:
-                    at_start, wrapper, skip_value, options_end = True, "", False, False
+                    at_start, wrapper, skip_value, options_end, split_arg = True, "", False, False, False
             else:
                 start = i
         elif code and c in _WORD_END:
             word = text[start:i]
-            if skip_value:  # the value of a wrapper's option: neither an assignment nor the program
+            if split_arg:  # the value of ``env -S``: env's own words, not the command's
+                split_arg = False
+                at_start, skip_value, options_end = _env_arg(word, at_start, skip_value, options_end)
+            elif skip_value:  # the value of a wrapper's option: neither an assignment nor the program
                 skip_value = False
             elif not at_start:
                 if eq > start:
                     mask[eq] = "argument"
-            elif eq < 0:  # the program word, or a wrapper and the words it takes before it
-                if wrapper and not options_end and word == "--":
-                    options_end = True
-                elif word in _WRAPPERS:
-                    wrapper, options_end = word, False
-                elif wrapper and not options_end and word in _WRAPPER_VALUE_OPTS.get(wrapper, ()):
-                    skip_value = True
-                elif not (wrapper and not options_end and word.startswith("-")):
-                    at_start, wrapper, options_end = False, "", False
+            elif eq < 0:  # the program word, or the wrapper and the words it takes before it
+                if wrapper == "env" and not options_end and word in _ENV_SPLIT:
+                    split_arg = True
+                elif wrapper == "env" and not options_end and word.startswith(_ENV_SPLIT_INLINE):
+                    at_start, skip_value, options_end = _env_arg(
+                        word[len(_ENV_SPLIT_INLINE):], at_start, skip_value, options_end)
+                else:
+                    wrapper, at_start, skip_value, options_end = _prefix_step(
+                        word, wrapper, at_start, skip_value, options_end)
             if c in _SEPARATORS:
-                at_start, wrapper, skip_value, options_end = True, "", False, False
+                at_start, wrapper, skip_value, options_end, split_arg = True, "", False, False, False
             start, eq = -1, -1
         elif code and c == "=" and eq < 0 and i > start:
             eq = i

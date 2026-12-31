@@ -633,18 +633,22 @@ def cmd_gc(args) -> int:
     facts = _facts() if store.root == _store().root else Facts(store.root / "facts.json")
     from pm.environments import installs_root
     from pm.install_states import collect_orphan_install_states
-    # Orphans first: a deleted checkout's tool pins are released in this same pass.
-    orphans = collect_orphan_install_states(installs_root())
+    installs = installs_root()
+    # Orphans first: a deleted checkout's tool pins and test-environment selections are released in this pass.
+    orphans = collect_orphan_install_states(installs)
     removed, kept = _gc_store(store, facts)
     from hermes_cli.runtime_state import collect_generations
     from pm.environments import install_state_dir
     from pm.paths import repo_root
     from pm.runtime import collect_runtime_generations
+    from pm.testenv import collect_testenv_generations
     leased: list[Path] = []
     generations = collect_generations(repo_root(), leased_generations=leased)
     runtimes = collect_runtime_generations(install_state_dir(repo_root()) / "pm-runtime")
+    testenvs = collect_testenv_generations(installs)
     print(f"gc: removed {removed}, kept {kept}; removed {len(generations)} dependency generations, "
-          f"{len(runtimes)} PM runtime generations, {len(orphans)} install state dir(s) of deleted checkouts")
+          f"{len(runtimes)} PM runtime generations, {len(orphans)} install state dir(s) of deleted checkouts, "
+          f"{len(testenvs)} test-environment generations")
     if leased:
         # A live lease means a process still boots from that generation (a dashboard service
         # started before the last rebuild, a TUI gateway it spawned, ...). Name the culprits:

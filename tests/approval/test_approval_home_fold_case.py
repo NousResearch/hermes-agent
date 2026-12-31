@@ -18,7 +18,7 @@ _PROFILE = r"C:\Users\CaseFoldProbe"
 @pytest.mark.platforms("windows")
 class TestHomePrefixCaseFold:
     def test_prefix_regex_matches_the_same_path_in_another_case(self):
-        pattern = approval_home_fold._home_prefix_fold_regex(_PROFILE)
+        pattern = approval_home_fold._home_prefix_fold_regex(_PROFILE, approval_home_fold._path_case_flags())
         assert pattern is not None
         assert pattern.search(r"c:\users\casefoldprobe\.bashrc") is not None
 

@@ -92,7 +92,7 @@ def _fold_matches(pattern, command: str, replace) -> str:
 
 
 @functools.lru_cache(maxsize=64)
-def _home_prefix_fold_regex(path: str, flags: int | None = None):
+def _home_prefix_fold_regex(path: str, flags: int):
     """Compile a regex matching *path* as an absolute directory prefix.
     Components match with either separator so native Windows, forward-slash, and mixed forms all
     fold; the caller normalizes the tail's backslashes to ``/``. A non-empty tail is required, so a
@@ -106,7 +106,7 @@ def _home_prefix_fold_regex(path: str, flags: int | None = None):
     home must therefore match a mandatory leading separator, so a relative same-named path
     (``root/file``) is still left alone.
 
-    On Windows the prefix matches case-insensitively, because the filesystem does. Elsewhere it
+    *flags* comes from :func:`_path_case_flags`: Windows ignores case in a path. Elsewhere the prefix
     stays case-sensitive, so a different-cased sibling is not treated as the same directory."""
     components = [c for c in re.split(r"[/\\]+", path) if c] if path else []
     if not components or (len(components) == 1 and re.fullmatch(r"[A-Za-z]:", components[0])):
@@ -117,8 +117,7 @@ def _home_prefix_fold_regex(path: str, flags: int | None = None):
     sep = r"(?:\\?/)" if len(components) == 1 and facts.os_family() != "win32" and path.startswith("/") else r"[/\\]"
     lead = r"(?<![\w.~$}/\\-])" + sep + "+" if len(components) == 1 else sep + "*"
     tail = _PATH_TAIL if sep == r"[/\\]" else r"(?P<tail>(?:\\?/[^/\\" + _PATH_TOKEN_STOP + r"]*)+)"
-    return re.compile(lead + (sep + "+").join(_spell_component(c) for c in components) + tail,
-                      _path_case_flags() if flags is None else flags)
+    return re.compile(lead + (sep + "+").join(_spell_component(c) for c in components) + tail, flags)
 
 
 def _fold_home_prefixes(command: str, paths, replacement: str) -> str:

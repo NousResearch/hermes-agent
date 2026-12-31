@@ -12,9 +12,12 @@ import type { MachineProfile } from '../electron/machine-profile'
 import type { HermesNotification } from '../electron/notification-types'
 import type { KeepAwakeMode } from '../electron/power-save'
 import type { PresenceSnapshot } from '../electron/presence'
+import type { PageKeyEvent } from '../electron/preview-guest-keys'
 import type { PreviewLeaveEvent, PreviewNavigationNotice } from '../electron/preview-guest-leave-question'
 import type { PreviewPermissionEvent } from '../electron/preview-guest-permissions'
+import type { PreviewPrintNotice, PrintAsker } from '../electron/preview-guest-print'
 import type { PreviewSignInAnswer, PreviewSignInEvent } from '../electron/preview-guest-sign-in'
+import type { PageIconEvent } from '../electron/preview-page-icon'
 import type { QuickEntryWindowCaptureResult, QuickEntryWindowList } from '../electron/quick-entry-window-picker'
 import type { UpdateHoldWire } from '../electron/update-hold-types'
 import type { UpdateRunReport } from '../electron/updater/update-metrics'
@@ -594,10 +597,20 @@ declare global {
       ) => Promise<void>
       /** A page in this window's in-app Browser has unsaved changes and stayed where it was. */
       onPreviewLeave?: (callback: (event: PreviewLeaveEvent) => void) => () => void
+      /** Before a page of this window's in-app Browser is saved as a PDF: false while another save of it is open. */
+      startPreviewPrint?: (webContentsId: number, by: PrintAsker) => Promise<boolean>
+      /** How that save goes on (electron/preview-guest-print.ts). */
+      notePreviewPrint?: (webContentsId: number, notice: PreviewPrintNotice) => void
+      /** The user pressed a shortcut in a page of this window's in-app Browser, and the page left it alone. */
+      onPreviewPageKey?: (callback: (event: PageKeyEvent) => void) => () => void
+      /** The site icon of a page in this window's in-app Browser. */
+      onPreviewPageIcon?: (callback: (event: PageIconEvent) => void) => () => void
       /** This window is about to send a page somewhere; naming a question the user answered lets it go. */
       announcePreviewNavigation?: (webContentsId: number, notice: PreviewNavigationNotice) => void
       /** Leave, on a Back or Forward. False when that page is no longer in the tab's history. */
       repeatPreviewStep?: (webContentsId: number, question: number) => Promise<boolean>
+      /** Whether one of these Browser pages would ask to stay. Asking does not send them anywhere. */
+      previewPagesUnsaved?: (webContentsIds: number[], poppedTabIds: string[]) => Promise<boolean>
       /** A page in this window's in-app Browser asks for the camera or microphone, was given it, or is done. */
       onPreviewPermission?: (callback: (event: PreviewPermissionEvent) => void) => () => void
       /** The user's own answer; null when the prompt could not be shown. */
@@ -825,7 +838,7 @@ declare global {
         }) => Promise<HermesTerminalSession>
         write: (id: string, data: string) => Promise<boolean>
       }
-      reachPreviewUrl?: (url: string) => Promise<string>
+      reachPreviewUrl?: (url: string, owner?: { connectionId: string; profile?: string }) => Promise<string>
       // Real-profile sign-ins for the in-app browser: main reads them from the backend host's real-profile
       // browser and sets them on the preview partition. Counts only, never a cookie.
       syncPreviewSignins?: (request: {
@@ -854,7 +867,7 @@ declare global {
       onPreviewGuestOpenTab?: (callback: (request: { guestId: number; url: string }) => void) => () => void
       /** A page opened a popup; answering true brings it to the front. */
       onPreviewGuestPopup?: (inFront: (guestId: number) => boolean) => () => void
-      onPreviewNav?: (callback: (command: 'back' | 'forward' | 'reload') => boolean | void) => () => void
+      onPreviewNav?: (callback: (command: 'back' | 'forward' | 'hard-reload' | 'reload') => boolean | void) => () => void
       onOpenFolderRequested?: (callback: () => void) => () => void
       onOpenUpdatesRequested?: (callback: () => void) => () => void
       onDeepLink?: (

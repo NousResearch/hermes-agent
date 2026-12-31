@@ -476,10 +476,8 @@ def discover_profile_mcp(policy):
     """The owner's MCP registry never crosses into this fresh interpreter; connect the profile's
     configured servers here, filtered to the frozen toolset selection, before tool discovery snapshots
     agent.tools. Safe mode keeps its deliberate no-MCP policy (discover_mcp_tools returns [])."""
-    from tools.mcp.auth import suppress_interactive_oauth
-    from tools.mcp.manager import discover_mcp_tools
-    with suppress_interactive_oauth():
-        discover_mcp_tools(allowed_mcp_names=list(policy.toolsets))
+    from hermes_cli.mcp_startup import connect_for_one_turn_process
+    connect_for_one_turn_process(list(policy.toolsets), logger=logger)
 
 
 def retire_agent(agent):

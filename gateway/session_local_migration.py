@@ -457,6 +457,9 @@ def adopt_legacy_session(authority, actor, row):
             # the policy, where every turn retries it until the cycle gives up.
             params.pop('provider', None)
             params.pop('base_url', None)
+            from hermes_cli.model_switch_providers import is_default_alias_model
+            if is_default_alias_model(config, params.get('model')):
+                params.pop('model')  # stamped by the profile's default alias: no pick
         else:
             # Another route than the profile's: its endpoint, wire mode, context pin and credential
             # (inline key, key_env pointer, api_key_from) stay with the profile, never paired with the
@@ -466,6 +469,10 @@ def adopt_legacy_session(authority, actor, row):
             config['model'] = {k: v for k, v in model_cfg.items() if k not in dropped}
             if saved['base_url']:
                 params['provider'] = _endpoint_owner(saved, config)
+    if not {'provider', 'base_url'} & set(params) and params.get('model') == _profile_default(model_cfg):
+        from hermes_cli.model_switch_providers import expand_default_alias
+        if expand_default_alias(config) is not config:
+            params.pop('model')  # the bare alias of the profile's default is no pick: the policy expands it
     policy = build_policy(params, config, private_secrets=private)
     if api_mode:
         config = json.loads(policy.config_json)

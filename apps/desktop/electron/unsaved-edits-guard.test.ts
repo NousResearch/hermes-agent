@@ -33,7 +33,7 @@ test('leaving or updating with unsaved edits asks first; a confirmed quit lets t
   let quitting = false
 
   const host = {
-    showMessageBox: async (_parent: BrowserWindow, options: { message?: string }) => {
+    showMessageBox: async (_parent: unknown, options: { message?: string } = {}) => {
       asked.push(options.message ?? '')
 
       return { response: answer }

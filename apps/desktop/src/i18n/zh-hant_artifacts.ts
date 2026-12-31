@@ -132,15 +132,21 @@ export const zhHantArtifacts = {
       siteSignInSubmit: '登入',
       siteSignInPopup: '請求來自此頁面開啟的視窗。',
       leaveTitle: '離開此頁面？',
+      commentsAdded: (count, chat) =>
+        `已將 ${count} 則批註新增到「${chat}」`,
       leaveAsk: {
         back: '返回可能會遺失你在此頁面上輸入的內容。',
+        chat: '刪除此對話會關閉其頁面，可能會遺失你輸入的內容。',
         close: '關閉此分頁可能會遺失你在此頁面上輸入的內容。',
         forward: '前進可能會遺失你在此頁面上輸入的內容。',
+        move: '頁面會在另一個視窗中重新載入，可能會遺失你輸入的內容。',
         open: address => `開啟 ${address} 可能會遺失你在此頁面上輸入的內容。`,
         reload: '重新載入可能會遺失你在此頁面上輸入的內容。'
       },
       leaveConfirm: '離開',
       leaveGone: '你要前往的頁面已不在此分頁的歷程記錄中。你仍在原頁面。',
+      printPart: '此頁面只列印其中一部分，Hermes 無法做到。請在瀏覽器中開啟後列印。',
+      printFailed: '無法列印此頁面',
       leaveStay: '留下',
       permissionAsk: {
         camera: '此網站想使用你的攝影機。',
@@ -189,6 +195,8 @@ export const zhHantArtifacts = {
       resetZoom: (percent: number) => `重設縮放 (${percent}%)`,
       goBack: '上一頁',
       goForward: '下一頁',
+      expand: '填滿工作區',
+      restoreSize: '還原大小',
       reload: '重新載入頁面',
       address: '網址',
       addressPlaceholder: '搜尋或輸入網址',

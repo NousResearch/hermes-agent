@@ -782,6 +782,10 @@ export const deOverrides = {
       'composer.help': 'Schnellhilfe',
       'composer.history': 'Popover / Verlauf durchblättern',
       'composer.cancel': 'Popover schließen · Lauf abbrechen',
+      'browser.reload': 'Browser-Seite: neu laden',
+      'browser.hardReload': 'Browser-Seite: ohne Cache neu laden',
+      'browser.address': 'Browser-Seite: zum Adressfeld',
+      'browser.print': 'Browser-Seite: als PDF drucken',
       'editor.save': 'Datei speichern',
       'editor.comment': 'Zeilen ein-/auskommentieren',
       'editor.indent': 'Zeilen einrücken',
@@ -5312,6 +5316,8 @@ export const deOverrides = {
     terminalGatewayUnresolvedBody: 'Desktop konnte seine gespeicherten Gateways nicht laden, daher kann dieses Terminal noch nicht öffnen. Es öffnet sich, sobald sie geladen sind.',
     terminalDisconnectedBody:
       'Terminal getrennt. Drücke Enter, um eine neue Shell zu starten; der Verlauf bleibt erhalten.',
+    terminalExitedBody: (code: null | number, signal: null | string) =>
+      `Shell beendet (${code ? `Exit-Code ${code}` : `Signal ${signal}`}). Drücke Enter, um eine neue Shell zu starten; der Verlauf bleibt erhalten.`,
     addToChat: 'Zum Chat hinzufügen'
   },
   preview: {
@@ -5474,6 +5480,8 @@ export const deOverrides = {
     },
     page: {
       copyPageUrl: 'Seiten-URL kopieren',
+      print: 'Als PDF drucken…',
+      saveAs: 'Seite speichern unter…',
       inspectElement: 'Element untersuchen'
     }
   },

@@ -562,6 +562,10 @@ export const zhOverrides = {
       'composer.help': '快速帮助',
       'composer.history': '切换弹窗/历史',
       'composer.cancel': '关闭弹窗·取消运行',
+      'browser.reload': '浏览器页面：重新加载',
+      'browser.hardReload': '浏览器页面：忽略缓存重新加载',
+      'browser.address': '浏览器页面：转到地址栏',
+      'browser.print': '浏览器页面：打印为 PDF',
       'editor.save': '保存文件',
       'editor.comment': '注释或取消注释行',
       'editor.indent': '增加缩进',
@@ -4711,6 +4715,8 @@ export const zhOverrides = {
     terminalGatewayTooOldBody: '此网关上的 Hermes 版本太旧，不支持远程终端。请在那里更新 Hermes，然后打开新终端。',
     terminalGatewayUnresolvedBody: 'Desktop 未能加载已保存的网关，此终端暂时无法打开。加载完成后会自动打开。',
     terminalDisconnectedBody: '终端已断开。按 Enter 启动新的 shell；滚动记录会保留。',
+    terminalExitedBody: (code: null | number, signal: null | string) =>
+      `Shell 已结束（${code ? `退出码 ${code}` : `信号 ${signal}`}）。按 Enter 启动新的 shell；滚动记录会保留。`,
     addToChat: '添加到对话'
   },
 
@@ -4873,6 +4879,8 @@ export const zhOverrides = {
     },
     page: {
       copyPageUrl: '复制页面 URL',
+      print: '打印为 PDF…',
+      saveAs: '页面另存为…',
       inspectElement: '检查元素'
     }
   },

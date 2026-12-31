@@ -69,6 +69,10 @@ export const jaOverrides = {
       editor: 'ファイルエディター（固定キー）'
     },
     actions: {
+      'browser.reload': 'ブラウザーのページ: 再読み込み',
+      'browser.hardReload': 'ブラウザーのページ: キャッシュを使わず再読み込み',
+      'browser.address': 'ブラウザーのページ: アドレス欄へ移動',
+      'browser.print': 'ブラウザーのページ: PDF に印刷',
       'editor.save': 'ファイルを保存',
       'editor.comment': '行のコメントを切り替え',
       'editor.indent': 'インデントを増やす',
@@ -3769,6 +3773,8 @@ export const jaOverrides = {
     terminalGatewayUnresolvedBody: 'Desktop が保存済みのゲートウェイを読み込めなかったため、このターミナルはまだ開けません。読み込まれると開きます。',
     terminalDisconnectedBody:
       'ターミナルが切断されました。Enter キーで新しいシェルを開始します。スクロールバックは保持されます。',
+    terminalExitedBody: (code: null | number, signal: null | string) =>
+      `シェルが終了しました (${code ? `終了コード ${code}` : `シグナル ${signal}`})。Enter キーで新しいシェルを開始します。スクロールバックは保持されます。`,
     addToChat: 'チャットに追加'
   },
 
@@ -3932,6 +3938,8 @@ export const jaOverrides = {
     },
     page: {
       copyPageUrl: 'ページの URL をコピー',
+      print: 'PDF に印刷…',
+      saveAs: 'ページを保存…',
       inspectElement: '要素を調査'
     }
   },

@@ -842,9 +842,9 @@ def my_callback(session_id: str, user_message: str, assistant_response: str,
 | Key | Type | Meaning |
 |-----|------|---------|
 | `tool_iterations_since_skill_review` | `int` | Agent-loop iterations since the last skill review or `skill_manage` call (the value the trigger compared; it resets after the hook when `skill_review_due`). Leaving a chat and resuming it keeps the count |
-| `user_turns_since_memory_review` | `int` | User turns since the last memory review or `memory` call (already reset to `0` on a turn where `memory_review_due`) |
-| `skill_review_due` | `bool` | The skill trigger fired this turn (`skills.creation_nudge_interval` reached and `skill_manage` available) |
-| `memory_review_due` | `bool` | The memory trigger fired this turn (`memory.nudge_interval` reached, built-in memory available) |
+| `user_turns_since_memory_review` | `int` | User turns since the last memory review or `memory` call (already reset to `0` on a turn where the interval was reached) |
+| `skill_review_due` | `bool` | A skill review is due after this turn: it showed something worth learning, or enough iterations passed (see [when the background review runs](./skills.md#when-the-background-review-runs)), and `skill_manage` is available |
+| `memory_review_due` | `bool` | The memory trigger fired this turn (`memory.nudge_interval` reached, or a skill review is due in a short chat before that; built-in memory available) |
 | `background_review_enabled` | `bool` | A due trigger actually forks the review: `auxiliary.background_review.enabled`, not a cron run, not a subagent |
 | `skill_nudge_interval` | `int` | `skills.creation_nudge_interval` (0 = off) |
 | `memory_nudge_interval` | `int` | `memory.nudge_interval` (0 = off) |
@@ -2462,7 +2462,7 @@ The command string must match the configured hook command exactly. A path-keyed 
 | `hermes hooks list` | Dump configured hooks with matcher, timeout, and consent status |
 | `hermes hooks test <event> [--for-tool X] [--payload-file F]` | Fire every matching hook against a synthetic payload and print the parsed response |
 | `hermes hooks revoke <command>` | Remove every allowlist entry matching `<command>` (a running gateway stops running it within about 30 seconds) |
-| `hermes hooks doctor` | For every configured hook: check exec bit, allowlist status, whether the script changed since approval, JSON output validity, and rough execution time |
+| `hermes hooks doctor` | Name entries Hermes could not read (unknown event, missing command, bad matcher), then for every configured hook check exec bit, allowlist status, whether the script changed since approval, JSON output validity, and rough execution time |
 
 These commands mask credentials in hook commands, matchers, webhook URLs and hook output, unless `security.redact_secrets: false` is set. `hermes hooks revoke` needs the exact command: if `hermes hooks list` shows it masked, copy it from `config.yaml`.
 

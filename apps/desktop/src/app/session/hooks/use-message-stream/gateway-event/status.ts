@@ -93,6 +93,7 @@ function toastGatewayError(
     // A new chat runs into the same provider, sign-in, credit or connection problem.
     askHermes: surface && surface.layer !== 'runtime' ? false : undefined,
     detail: surface ? errorMessage : undefined,
+    durationMs: surface?.layer === 'auth' || surface?.layer === 'billing' ? 0 : undefined,
     id: `gateway-error:${errorMessage}`,
     kind: 'error',
     message: toastMessage,
@@ -243,7 +244,7 @@ export function compressToastKind(outcome: GatewayEventPayload['outcome']): 'err
 function notifyDeferredCompress(sessionId: string, outcome: GatewayEventPayload['outcome'], message: string): void {
   const kind = compressToastKind(outcome)
 
-  notify({ ...(kind === 'error' ? {} : { durationMs: 5_000 }), id: `session-compress:${sessionId}`, kind, message })
+  notify({ durationMs: kind === 'error' ? 0 : 5_000, id: `session-compress:${sessionId}`, kind, message })
 }
 
 function showNotice(ctx: GatewayEventContext): void {

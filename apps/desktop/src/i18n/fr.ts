@@ -782,6 +782,10 @@ export const frOverrides = {
       'composer.help': 'Aide rapide',
       'composer.history': 'Parcourir le popover / historique',
       'composer.cancel': "Fermer le popover · annuler l'exécution",
+      'browser.reload': 'Page du navigateur : recharger',
+      'browser.hardReload': 'Page du navigateur : recharger sans le cache',
+      'browser.address': 'Page du navigateur : aller à l’adresse',
+      'browser.print': 'Page du navigateur : imprimer en PDF',
       'editor.save': 'Enregistrer le fichier',
       'editor.comment': 'Commenter ou décommenter les lignes',
       'editor.indent': 'Augmenter le retrait',
@@ -5321,6 +5325,8 @@ export const frOverrides = {
     terminalGatewayUnresolvedBody: 'Desktop n’a pas pu charger ses gateways enregistrées ; ce terminal ne peut pas encore s’ouvrir. Il s’ouvrira dès leur chargement.',
     terminalDisconnectedBody:
       'Terminal déconnecté. Appuyez sur Entrée pour démarrer un nouveau shell ; l’historique est conservé.',
+    terminalExitedBody: (code: null | number, signal: null | string) =>
+      `Le shell s’est arrêté (${code ? `code de sortie ${code}` : `signal ${signal}`}). Appuyez sur Entrée pour démarrer un nouveau shell ; l’historique est conservé.`,
     addToChat: 'Ajouter à la conversation'
   },
   preview: {
@@ -5485,6 +5491,8 @@ export const frOverrides = {
     },
     page: {
       copyPageUrl: "Copier l'URL de la page",
+      print: 'Imprimer en PDF…',
+      saveAs: 'Enregistrer la page sous…',
       inspectElement: "Inspecter l'élément"
     }
   },

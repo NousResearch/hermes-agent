@@ -1080,12 +1080,15 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         if not self._should_process_message({"chatId": chat_id, "senderId": sender_id, "isGroup": False, "body": body}):
             return None
         media_urls, media_types, media_text_inlined = [], [], []
+        typed_text = body
         if msg_type_str in _INBOUND_MEDIA_KINDS:
             media_urls, media_types, body = await self._collect_inbound_media(msg_type_str, raw_message, body)
             if msg_type_str == "document" and media_urls and not caption_is_command(body):
                 body, media_text_inlined = self._inject_document_text(media_urls, body)
         context = raw_message.get("context") or {}
+        media_origin: dict[str, str] = {}
         if context.get("forwarded") or context.get("frequently_forwarded"):
+            media_origin = dict.fromkeys(media_urls, "forwarded")
             body = inert_references(body)  # somebody else's words (and file): ``@`` references stay literal
         # Meta's ``context`` gives only the quoted message's id (+ author), never its text or
         # bytes; resolve both from rich_sent_store so run.py can build "[Replying to: ...]" and
@@ -1109,6 +1112,7 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                 if path not in media_urls:
                     media_urls.append(path)
                     media_types.append(mime)
+                    media_origin[path] = "quoted"
         message_type = _MESSAGE_TYPE_BY_KIND.get(msg_type_str, MessageType.TEXT)
         if msg_type_str == "audio" and (raw_message.get("audio") or {}).get("voice") is False:
             message_type = MessageType.AUDIO  # an attached audio file, not a recorded voice message
@@ -1121,6 +1125,7 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             raw_message=raw_message, message_id=wamid, reply_to_message_id=reply_to_id,
             reply_to_text=reply_to_text, reply_to_is_own_message=reply_to_is_own,
             media_urls=media_urls, media_types=media_types, media_text_inlined=media_text_inlined,
+            typed_text=typed_text, media_origin=media_origin,
         )
 
 

@@ -1036,7 +1036,7 @@ def transcribe_recording(wav_path: str, model: Optional[str] = None) -> dict[str
     # hallucination blocklist, and swallowing them would make "bye" fail to end the chat.
     if result.get("success"):
         raw_transcript = result.get("transcript", "")
-        if is_whisper_hallucination(raw_transcript) and not is_voice_stop_phrase(raw_transcript):
+        if is_whisper_hallucination(raw_transcript, result.get("model")) and not is_voice_stop_phrase(raw_transcript):
             logger.info("Filtered Whisper hallucination: %r", result["transcript"])
             return {"success": True, "transcript": "", "filtered": True}
     # no_speech = heard no words, not a failure: re-listen quietly instead of

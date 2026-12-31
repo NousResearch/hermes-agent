@@ -65,6 +65,24 @@ describe('preview uBlock request blocker', () => {
     expect(blocks({ excludedResourceTypes: ['image'] })).toBe(true)
   })
 
+  it('tells first from third party by the requesting frame when no referrer is sent', () => {
+    const blocks = (resourceType: string, url: string, origin: string) =>
+      shouldBlockPreviewUblockRequest(
+        compilePreviewUblockRules([
+          {
+            action: { type: 'block' },
+            condition: { domainType: 'thirdParty', resourceTypes: ['image', 'main_frame'], urlFilter: '/pixel' }
+          }
+        ]),
+        { frame: { origin }, referrer: '', resourceType, url }
+      )
+
+    expect(blocks('image', 'https://site.example/pixel', 'https://site.example')).toBe(false)
+    expect(blocks('image', 'https://tracker.test/pixel', 'https://site.example')).toBe(true)
+    // A page load's frame still shows the page being left, so it does not count.
+    expect(blocks('mainFrame', 'https://site.example/pixel', 'https://site.example')).toBe(true)
+  })
+
 })
 
 interface FakeRequest {

@@ -6,6 +6,7 @@ import type { Session } from 'electron'
 import { setPreviewRequestBlockPolicy } from './preview-file-scope'
 
 export interface PreviewUblockRequestDetails {
+  frame?: null | { origin: string }
   id?: number
   method?: string
   referrer?: string
@@ -130,11 +131,19 @@ function resourceType(details: PreviewUblockRequestDetails): string {
   return RESOURCE_TYPE_ALIASES[raw] ?? raw
 }
 
+// The requesting document, which a referrer policy cannot hide. A page load has none of its own: its
+// frame still shows the page being left.
+function requesterHost(details: PreviewUblockRequestDetails, type: string): string | null {
+  const origin = type === 'main_frame' ? undefined : details.frame?.origin
+
+  return normalizeHost(origin) ?? normalizeHost(details.referrer)
+}
+
 function ruleMatches(rule: CompiledRule, details: PreviewUblockRequestDetails): boolean {
   const condition = rule.condition
   const requestHost = normalizeHost(details.url)
-  const initiatorHost = normalizeHost(details.referrer)
   const type = resourceType(details)
+  const initiatorHost = requesterHost(details, type)
 
   if (condition.requestDomains && !domainMatches(requestHost, condition.requestDomains)) {
     return false

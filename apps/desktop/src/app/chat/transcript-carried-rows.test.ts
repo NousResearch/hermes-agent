@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { graftRefreshedTailOntoBackfill } from '@/app/chat/transcript-backfill'
+import { graftRefreshedTailOntoBackfill, mergeOlderTranscriptPage } from '@/app/chat/transcript-backfill'
 import { preserveLocalPendingTurnMessages } from '@/app/session/hooks/use-session-actions/utils'
 import { type ChatMessage, toChatMessages } from '@/lib/chat-messages'
 import type { SessionMessage } from '@/types/hermes'
@@ -126,6 +126,94 @@ describe('a long reply the page opens inside', () => {
       .find(part => part.type === 'tool-call' && part.toolCallId === 'call-two')
 
     expect(card).not.toHaveProperty('resultTruncated')
+  })
+})
+
+describe('the older versions of a regenerated answer', () => {
+  const branchGroupId = 'branch:ask'
+
+  it.each([
+    [2, 0],
+    [2, 1],
+    [3, 0],
+    [3, 1],
+    [3, 2]
+  ])('stay after a compaction: %i versions, number %i open', (count, open) => {
+    const rows = [user(7, 'ask'), reply(8, 'version 0'), reply(9, 'version 1'), reply(10, 'version 2')].slice(
+      0,
+      count + 1
+    )
+
+    const held = toChatMessages([user(1, 'old ask'), reply(2, 'old'), ...rows]).map((message, index) =>
+      index > 2 ? { ...message, branchGroupId, hidden: index - 3 !== open } : message
+    )
+
+    const newest = rows.at(-1)!
+    const page = toChatMessages([
+      user(1, 'old ask'),
+      reply(2, 'old'),
+      { ...rows[0], id: 20 },
+      { ...newest, id: 21 },
+      user(22, 'next')
+    ] as SessionMessage[])
+    let shown = held
+
+    for (let refresh = 0; refresh < 2; refresh += 1) {
+      shown = preserveLocalPendingTurnMessages(graftRefreshedTailOntoBackfill(page, shown), shown)
+      expect(lines(shown)).toEqual(['old ask', 'old', 'ask', ...rows.slice(1).map(row => row.content), 'next'])
+      expect(lines(shown.filter(message => message.branchGroupId && !message.hidden))).toEqual([`version ${open}`])
+    }
+  })
+
+  it('go with a live newest version the page holds under a new row', () => {
+    const held = [
+      ...toChatMessages([user(1, 'old ask'), ...step(2, 'one'), reply(4, 'old'), user(7, 'ask')]),
+      { ...toChatMessages([reply(8, 'version 0')])[0], branchGroupId, hidden: true },
+      { ...toChatMessages([reply(9, 'version 1')])[0], messageUid: undefined, branchGroupId },
+      ...toChatMessages([user(10, 'next')])
+    ].map(message => ({
+      ...message,
+      parts: message.parts.map(part => (message.rowId === 9 ? { ...part, sourceMessageUid: undefined } : part))
+    })) as ChatMessage[]
+
+    const page = toChatMessages([
+      reply(4, 'old'),
+      { ...user(7, 'ask'), id: 20 },
+      reply(21, 'version 1'),
+      { ...user(10, 'next'), id: 22 }
+    ] as SessionMessage[])
+
+    expect(lines(graftRefreshedTailOntoBackfill(page, held))).not.toContain('version 0')
+  })
+})
+
+describe('a joined reply that is released', () => {
+  const rows = [
+    user(1, 'ask'),
+    ...step(2, 'one'),
+    ...step(4, ''),
+    ...step(6, 'two'),
+    ...step(8, 'three'),
+    reply(10, 'end'),
+    user(11, 'next'),
+    reply(12, 'new')
+  ]
+
+  it.each([
+    [7, 9],
+    [9, 7],
+    [9, 10]
+  ])('is read back whole: a window of %i rows, a page of %i', (held, size) => {
+    const page = toChatMessages(rows.slice(-size))
+    const window = graftRefreshedTailOntoBackfill(page, toChatMessages(rows.slice(0, held)))
+    const covered = window.slice(0, 2).reduce((sum, message) => sum + (message.serverRowSpan ?? 1), 0)
+
+    expect(lines(window)).toEqual(['ask', 'one', 'two', 'three', 'end', 'next', 'new'])
+    expect(covered).toBe(10)
+
+    const readBack = mergeOlderTranscriptPage(window.slice(2), toChatMessages(rows.slice(0, covered)))
+
+    expect(readBack).toEqual(toChatMessages(rows))
   })
 })
 

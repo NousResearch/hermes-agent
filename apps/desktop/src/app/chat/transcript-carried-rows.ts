@@ -36,6 +36,7 @@ function movedReceipt(receipt: PersistedTurn, moved: Map<number, number>): Persi
  * more, and a merge by row id would draw both copies. An id the page still holds is left alone. A receipt
  * names the same rows, so its ids move along, also on a live bubble that has no uid of its own. A row below
  * a moved one, and past the last the page holds under its old id, was saved again or dropped with it: it goes.
+ * An older version of a regenerated answer stays with its newest: storage keeps no other, so no page holds it.
  */
 export function withCurrentRowIds(previous: ChatMessage[], page: ChatMessage[]): ChatMessage[] {
   const rows = storedRows(page)
@@ -61,10 +62,15 @@ export function withCurrentRowIds(previous: ChatMessage[], page: ChatMessage[]):
   const newestKept = Math.max(...previous.flatMap(transcriptRowIds).filter(id => pageRows.has(id)))
 
   const firstMoved = previous.findIndex(message => transcriptRowIds(message).some(id => moved.has(id)))
+  const newestVersion = new Map(previous.map(message => [message.branchGroupId, message]))
   let gone = false
 
   const kept = previous.toReversed().filter((message, fromEnd) => {
     const ids = transcriptRowIds(message)
+
+    if (message.branchGroupId && newestVersion.get(message.branchGroupId) !== message) {
+      return !gone
+    }
 
     // The narration a live turn drew has no row of its own: it goes with its answer.
     if (ids.length || message.role !== 'assistant' || message.pending) {
@@ -109,6 +115,27 @@ function contentKey(part: ChatMessage['parts'][number]): string | undefined {
   }
 
   return part.type === 'text' ? `text ${part.sourceRowId ?? part.text}` : undefined
+}
+
+/** How many of `reply`'s stored rows `held` covers too. The parts of one row share its timestamp. */
+function sharedRowCount(reply: ChatMessage, held: ChatMessage): number {
+  const own = new Map(held.parts.map(part => [contentKey(part), part]))
+  const rows = new Set<number | string | undefined>()
+
+  for (const part of reply.parts) {
+    const key = contentKey(part)
+    const copy = key === undefined ? undefined : own.get(key)
+
+    if (copy && !(part.type === 'tool-call' && part.unpairedStoredToolResult)) {
+      rows.add(part.timestamp)
+    }
+
+    if (part.type === 'tool-call' && copy?.type === 'tool-call' && part.storedResultRowId && copy.storedResultRowId) {
+      rows.add(`result ${part.toolCallId}`)
+    }
+  }
+
+  return rows.size
 }
 
 /**
@@ -162,7 +189,8 @@ export function withOpeningReplyJoined(page: ChatMessage[], window: ChatMessage[
       return page
     }
 
-    const joined = { ...opening, id, rowId, messageUid, afterHiddenPrompt, afterSummary, parts }
+    const serverRowSpan = (held.serverRowSpan ?? 1) + (opening.serverRowSpan ?? 1) - sharedRowCount(opening, held)
+    const joined = { ...opening, id, rowId, messageUid, afterHiddenPrompt, afterSummary, parts, serverRowSpan }
 
     return page.map((message, index) => (index === at ? joined : message))
   }

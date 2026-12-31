@@ -128,7 +128,7 @@ def _analyze_diff_details(diff_output: str) -> list[dict[str, str]]:
     files = []
     current_file = None
     current_changes = {"additions": 0, "deletions": 0}
-    
+
     for line in diff_output.split("\n"):
         if line.startswith("diff --git"):
             if current_file:
@@ -145,14 +145,14 @@ def _analyze_diff_details(diff_output: str) -> list[dict[str, str]]:
             current_changes["additions"] += 1
         elif line.startswith("-") and not line.startswith("---"):
             current_changes["deletions"] += 1
-    
+
     if current_file:
         files.append({
             "file": current_file,
             "additions": current_changes["additions"],
             "deletions": current_changes["deletions"],
         })
-    
+
     return files
 
 
@@ -193,7 +193,7 @@ def diff_analyze(
                 "success": False,
                 "error": f"Working directory not readable: {cwd}",
             })
-    
+
     repo_root = cwd or os.getcwd()
     revision_spec, resolved_base, resolved_target = _resolve_diff_comparison(base, target)
     pathspec_args = ["--", *_git_pathspecs(file_filter)]
@@ -229,14 +229,14 @@ def diff_analyze(
     numstat_output = numstat_result.get("stdout", "")
 
     stats = _parse_numstat(numstat_output) if numstat_output else {"files_changed": 0, "insertions": 0, "deletions": 0}
-    
+
     file_changes_all = _analyze_diff_details(diff_output) if diff_output else []
-    
+
     file_types: dict[str, int] = {}
     for fc in file_changes_all:
         ext = os.path.splitext(fc["file"])[1] if "." in fc["file"] else "no_ext"
         file_types[ext] = file_types.get(ext, 0) + 1
-    
+
     response = {
         "success": True,
         "base": resolved_base,
@@ -244,13 +244,13 @@ def diff_analyze(
         "stats": stats,
         "file_types": file_types,
     }
-    
+
     if summary:
         response["summary"] = f"{stats['files_changed']} files changed, {stats['insertions']} insertions, {stats['deletions']} deletions"
     else:
         response["diff"] = diff_output[:50000] if len(diff_output) > 50000 else diff_output
         response["file_changes"] = file_changes_all[:100]
-    
+
     return json.dumps(response, ensure_ascii=False)
 
 

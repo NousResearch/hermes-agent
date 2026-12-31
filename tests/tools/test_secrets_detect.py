@@ -88,7 +88,7 @@ class TestSecretsDetect:
             py_file = os.path.join(tmpdir, "test.py")
             with open(py_file, "w") as f:
                 f.write("API_KEY = 'test_key_12345678901234567890'\n")
-            
+
             from tools.secrets_detect import secrets_detect
             output = secrets_detect(tmpdir)
             data = json.loads(output)
@@ -100,11 +100,11 @@ class TestSecretsDetect:
             test_file = os.path.join(tmpdir, "test_config.py")
             with open(test_file, "w") as f:
                 f.write("PASSWORD = 'secret123'\n")
-            
+
             from tools.secrets_detect import secrets_detect
             output = secrets_detect(tmpdir)
             data = json.loads(output)
-            
+
             excluded = any("test_config.py" in f["file"] for f in data["findings"])
             assert excluded or data["total_findings"] == 0
 
@@ -274,6 +274,25 @@ class TestCredentialMaskingNoLeak:
         blob = json.dumps(data)
         assert secret not in blob
         assert secret[:6] not in blob
+
+    def test_runtime_constructed_stripe_fixture_detected_masked_without_literal(self, tmp_path):
+        """Stripe-shaped fixture is built at runtime so no literal secret appears in source."""
+        from tools.secrets_detect import secrets_detect
+        secret = "".join(("sk_", "live_", "AbCdEfGhIjKlMnOpQrStUvWx1234567890"))
+        p = tmp_path / "billing.py"
+        p.write_text("stripe_secret_key = '" + secret + "'\n")
+        data = json.loads(secrets_detect(str(p)))
+        assert data["success"] is True
+        stripe = [f for f in data["findings"] if f["type"] == "Stripe Key"]
+        assert stripe, data
+        assert stripe[0]["severity"] == "critical"
+        blob = json.dumps(data)
+        assert secret not in blob
+        assert secret[:12] not in blob
+        assert secret[-10:] not in blob
+        assert "*" in stripe[0]["context"]
+        crit = json.loads(secrets_detect(str(p), severity="critical"))
+        assert any(f["type"] == "Stripe Key" for f in crit["findings"])
 
 
 class TestExcludePatterns:

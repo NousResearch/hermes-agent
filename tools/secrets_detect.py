@@ -224,26 +224,26 @@ def _scan_directory(dir_path: str, max_depth: int = 5, custom_patterns: Optional
         exclude_compiled = list(exclude_custom)
     else:
         exclude_compiled = _compile_exclude_patterns(exclude_custom)
-    
+
     for root, dirs, files in os.walk(dir_path):
         depth = root[len(dir_path):].count(os.sep)
         if depth > max_depth:
             continue
-        
+
         if files_scanned >= MAX_FILES_LIMIT:
             break
-        
+
         dirs[:] = [d for d in dirs if not _should_exclude(os.path.join(root, d))]
-        
+
         for file in files:
             if files_scanned >= MAX_FILES_LIMIT:
                 break
-                
+
             file_path = os.path.join(root, file)
-            
+
             if _is_excluded_by_custom(file_path, exclude_compiled):
                 continue
-            
+
             if not _should_exclude(file_path):
                 outcome = _scan_file(file_path, custom_patterns=custom_patterns)
                 if outcome.status == "scanned":
@@ -253,7 +253,7 @@ def _scan_directory(dir_path: str, max_depth: int = 5, custom_patterns: Optional
                     skipped.append({"file": file_path, "reason": outcome.reason})
                 else:
                     errors.append({"file": file_path, "error": outcome.error or outcome.reason})
-    
+
     return findings, files_scanned, skipped, errors
 
 
@@ -286,27 +286,27 @@ def secrets_detect(
             "success": False,
             "error": f"Path not found: {path}",
         })
-    
+
     if not os.path.isfile(path) and not os.path.isdir(path):
         return json.dumps({
             "success": False,
             "error": f"Invalid path: {path}",
         })
-    
+
     abs_path = os.path.abspath(path)
     if not abs_path:
         return json.dumps({
             "success": False,
             "error": "Invalid path resolution",
         })
-    
+
     if not os.path.isfile(path) and os.path.isdir(path):
         if not os.access(path, os.R_OK):
             return json.dumps({
                 "success": False,
                 "error": f"Directory not readable: {path}",
             })
-    
+
     custom_patterns = []
     if patterns:
         for p in patterns:
@@ -319,12 +319,12 @@ def secrets_detect(
     # Compile/validate exclude patterns once: regex first, fnmatch glob fallback so the
     # documented example '*.test.py' works and malformed regexes never crash the scan.
     exclude_compiled = _compile_exclude_patterns(exclude_patterns)
-    
+
     all_findings = []
     files_scanned = 0
     skipped: list[dict[str, str]] = []
     errors: list[dict[str, str]] = []
-    
+
     if os.path.isfile(path):
         excluded = _is_excluded_by_custom(path, exclude_compiled)
         if not excluded and not _should_exclude(path):
@@ -340,11 +340,11 @@ def secrets_detect(
         all_findings, files_scanned, skipped, errors = _scan_directory(
             path, custom_patterns=custom_patterns, exclude_custom=exclude_compiled
         )
-    
+
     severity_filter = severity.upper() if severity != "all" else "ALL"
     if severity_filter != "ALL":
         all_findings = [f for f in all_findings if f["severity"].upper() == severity_filter]
-    
+
     critical = [f for f in all_findings if f["severity"] == "critical"]
     high = [f for f in all_findings if f["severity"] == "high"]
     medium = [f for f in all_findings if f["severity"] == "medium"]
@@ -356,7 +356,7 @@ def secrets_detect(
         recommendation = "No secrets detected in scanned files, but some files could not be scanned; coverage is incomplete."
     else:
         recommendation = "No secrets detected."
-    
+
     result = {
         "success": True,
         "path": path,
@@ -376,7 +376,7 @@ def secrets_detect(
         },
         "recommendation": recommendation,
     }
-    
+
     return json.dumps(result, ensure_ascii=False)
 
 

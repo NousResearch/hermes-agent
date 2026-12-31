@@ -9,6 +9,7 @@ import time
 from collections.abc import Collection
 from typing import Any, Optional
 from persistence.sqlite._state.common import _BOUNDARY_END_REASONS, _ended_by_compression, is_automatic_end_reason
+from persistence.sqlite._state.packed_rows import fetch_rows
 from persistence.sqlite._schema_ddl import _RESET_CHILD_SQL, _non_continuation_child_sql, _sql_json_extract
 from persistence.sqlite.conversation._store.compaction_display import carried_text
 from persistence.sqlite.conversation._store.core import _session_row_dict
@@ -17,10 +18,11 @@ from persistence.sqlite.conversation._store.messages_sql import _min_timestamp, 
 from persistence.sqlite.conversation._store.uid_carry import _carry_parent_timestamps
 from persistence.sqlite.conversation._store.sql_common import (
     _COMPRESSION_LOCK_ROW_SQL as _LOCK_ROW_SQL, _ENDED_ROW_SQL, _PUBLISHED_CONTINUATION_SQL,
-    _SUBAGENT_CHILD_CLAUSE, _placeholders, _sql_session_last_active,
+    _SUBAGENT_CHILD_CLAUSE, _placeholders, _sql_session_last_active, absent_optional_columns,
 )
 from persistence.sqlite.conversation._store.turn_clock import _running_claim_started_at, restore_turn_clock
 from persistence.sqlite._holder import ReadHolder, StoreHolder
+from persistence.workers.vocabulary import ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY
 
 
 logger = logging.getLogger("hermes_state")
@@ -93,6 +95,22 @@ _CONVERSATION_MODEL_CONFIG_KEYS = ("onboarding_run", "prompt_refresh_epoch", "_c
                                    # The checkouts the conversation's lanes worked in (agent/session_worktrees.py):
                                    # without it a rotation empties the composer's branch list.
                                    "_worktrees")
+
+# What a branch (``_branched_from``) starts with from its parent: the parent's retired and rejected signed-thinking
+# fingerprints (agent/anthropic_thinking_replay.py). The branch copies the parent's transcript, so the blocks a
+# committed compaction or a signature 400 retired would otherwise go out again on its first request and draw the
+# same 400 (#139791). A copy: what the branch learns later never reaches the parent. Reset and delegate children copy
+# no transcript and start with none.
+_BRANCH_MODEL_CONFIG_KEYS = (ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY,)
+
+
+def branch_model_config(parent_model_config: Any, model_config: dict[str, Any]) -> dict[str, Any]:
+    """*model_config* for a branch child of a parent whose stored ``model_config`` is *parent_model_config*: the
+    parent's ``_BRANCH_MODEL_CONFIG_KEYS`` under the child's own keys. Every branch writer inserts through here, in
+    the transaction that creates the child row."""
+    from persistence.sqlite.conversation._store.sessions import _parse_model_config
+    parent = _parse_model_config(parent_model_config)
+    return {**{key: parent[key] for key in _BRANCH_MODEL_CONFIG_KEYS if key in parent}, **model_config}
 
 
 def _walk_compression_chain(session_id: str, step) -> list[str]:
@@ -324,6 +342,8 @@ def _publish_child_session_row(holder: StoreHolder, conn, parent, *, parent_sess
     carried = {key: value for key, value in _parse_model_config(parent["model_config"]).items()
                if continuation and key in _CONVERSATION_MODEL_CONFIG_KEYS}
     model_config = {**carried, **(model_config or {})}
+    if "_branched_from" in model_config:
+        model_config = branch_model_config(parent["model_config"], model_config)
     system_prompt_hash = holder._store_system_prompt(conn, system_prompt)
     # Copy a real creating surface. Automatic compression passes the parent's live
     # label (``local`` after the peer refresh); reset, branch and the compress
@@ -502,22 +522,14 @@ def _publish_compression_child_on_conn(
         _unarchive_auto_archived_lineage(conn, child_session_id)
 
 
-def _write_sql_logged(holder: StoreHolder, op: str, session_id: str, sql: str, params) -> None:
-    """``_write_sql`` that logs (never raises) on ``sqlite3.Error``."""
-    try:
-        holder._write_sql(sql, params)
-    except sqlite3.Error as exc:
-        logger.warning("%s(%s) failed: %s", op, session_id, exc)
-
-
 def record_compression_failure_cooldown(
     holder: StoreHolder, session_id: str, cooldown_until: float, error: Optional[str] = None) -> None:
     """Persist the active compression-failure cooldown. Merge-max with any longer live deadline so a
-    later shorter write can't reopen the thrash window; error always takes the latest diagnostic."""
+    later shorter write can't reopen the thrash window; error always takes the latest diagnostic.
+    A store failure raises: the compressor keeps a local cooldown only when it learns the row was not written."""
     if not session_id:
         return
-    _write_sql_logged(holder,
-        "record_compression_failure_cooldown", session_id,
+    holder._write_sql(
         # Merge-max with any longer live deadline so a later shorter write cannot reopen the thrash
         # window (#96775). The error column always takes the latest diagnostic.
         "UPDATE sessions SET compression_failure_cooldown_until = CASE "
@@ -543,8 +555,8 @@ def get_compression_failure_cooldown_row(holder: StoreHolder, session_id: str) -
 
 
 def restore_compression_failure_cooldown_row(holder: StoreHolder, session_id: str, snapshot: dict[str, Any]) -> None:
-    """Restore and verify an exact cooldown-row snapshot. Unlike record/clear this
-    rollback API propagates write and verification failures: cancellation must not be
+    """Restore and verify an exact cooldown-row snapshot. Like record/clear this
+    rollback API propagates write failures, and verification failures too: cancellation must not be
     reported mutation-free when compensation failed. The tolerated exception is a
     session row that vanished mid-attempt — before or after the compensating write —
     since its cooldown died with it and there is nothing left to restore (#106271)."""
@@ -573,22 +585,22 @@ def restore_compression_failure_cooldown_row(holder: StoreHolder, session_id: st
 
 
 def clear_compression_failure_cooldown(holder: StoreHolder, session_id: str) -> None:
-    """Clear any persisted compression-failure cooldown for a session."""
+    """Clear any persisted compression-failure cooldown for a session. A store failure raises."""
     if not session_id:
         return
-    _write_sql_logged(holder,
-        "clear_compression_failure_cooldown", session_id,
+    holder._write_sql(
         "UPDATE sessions SET compression_failure_cooldown_until = NULL, "
         "compression_failure_error = NULL WHERE id = ?", (session_id,))
 
 
 def _read_session_number(holder: StoreHolder, column: str, session_id: str, cast: type, zero: Any) -> Any:
     """Read one numeric ``sessions`` column clamped at ``zero``; a missing session,
-    NULL, or unparsable value also reads as ``zero``."""
+    NULL, or unparsable value also reads as ``zero``, and so does an infinite one on an integer column
+    (SQLite keeps ``1e999`` as ``Inf``), which ``int()`` refuses with ``OverflowError``."""
     row = holder._read_one(f"SELECT {column} FROM sessions WHERE id = ?", (session_id,)) if session_id else None
     try:
         return zero if row is None else max(zero, cast(row[0] or zero))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return zero
 
 
@@ -651,6 +663,21 @@ def set_compression_overload_streak(holder: StoreHolder, session_id: str, streak
     """Persist the sustained-overload abort streak for one session."""
     if session_id:
         _write_session_column(holder, "compression_overload_streak", session_id, max(0, int(streak)))
+
+
+def get_compression_count(holder: StoreHolder, session_id: str) -> int:
+    """Persisted count of committed compactions (#146153), so a compressor bound to a resumed session continues
+    its count instead of restarting at 0. A read-only store its gateway has not reconciled yet lacks the column
+    (``READER_OPTIONAL_COLUMNS``) and reads 0."""
+    if session_id and "compression_count" in absent_optional_columns(holder, "sessions"):
+        return 0
+    return _read_session_number(holder, "compression_count", session_id, int, 0)
+
+
+def set_compression_count(holder: StoreHolder, session_id: str, count: int) -> None:
+    """Persist the committed-compaction count for one session, clamped at 0."""
+    if session_id:
+        _write_session_column(holder, "compression_count", session_id, max(0, int(count)))
 
 
 def increment_compression_overload_streak(holder: StoreHolder, session_id: str) -> Optional[int]:
@@ -755,11 +782,11 @@ def get_compression_chains(holder: ReadHolder, session_ids: Collection[str]) -> 
     ids = (json.dumps(list(session_ids)),)
     with holder._read_ctx() as conn:
         try:
-            steps = conn.execute(_CHAIN_STEPS_SQL, ids).fetchall()
+            steps = fetch_rows(conn, _CHAIN_STEPS_SQL, ids)
         except sqlite3.OperationalError as exc:
             if "created_source" not in str(exc):
                 raise
-            steps = conn.execute(_CHAIN_STEPS_SQL_WITHOUT_CREATED, ids).fetchall()
+            steps = fetch_rows(conn, _CHAIN_STEPS_SQL_WITHOUT_CREATED, ids)
     step_from = {row["parent"]: row for row in steps}
     return {session_id: _walk_compression_chain(session_id, step_from.get) for session_id in session_ids}
 

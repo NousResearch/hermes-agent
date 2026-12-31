@@ -14,15 +14,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.conversation_compression import (
+from agent.compaction.conversation_compression import (
     _direct_messages_for_pre_compress_memory,
     _pre_compress_memory_context,
 )
-from agent.compaction.conversation_compression_checkpoint import (
+from agent.compaction.persistence.store import (
     CompressionCheckpointUnavailable,
     _warn_checkpoint_required_without_capable_provider,
 )
-from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
+from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
 from agent.memory_manager import MemoryManager
 from agent.memory_provider import (
     PRE_COMPRESS_CHECKPOINT_API_VERSION,
@@ -370,13 +370,17 @@ def test_native_responses_compaction_is_suppressed_when_checkpoint_required():
     """
     from types import SimpleNamespace
 
-    from agent.compaction.native_compaction import native_compaction_context_management
+    from agent.compaction.modes.native import native_compaction_context_management
 
     def agent(checkpoint_required):
         return SimpleNamespace(
             model="gpt-5.6",
+            provider=None,
             base_url="https://api.openai.com/v1",
+            runtime_capabilities=None,
+            capabilities={},
             codex_responses_native_compaction=True,
+            _native_compaction_rejected=False,
             compression_enabled=True,
             compression_checkpoint_required=checkpoint_required,
             codex_responses_compact_threshold=0.8,
@@ -430,7 +434,7 @@ def test_agent_init_refuses_checkpoint_required_on_codex_app_server():
     compaction, so the compress_context() guard alone cannot cover native
     turns — init_agent has to refuse before a turn exists.
     """
-    from agent.compaction.conversation_compression_checkpoint import (
+    from agent.compaction.persistence.store import (
         _refuse_checkpoint_required_on_codex_app_server,
     )
 
@@ -467,7 +471,7 @@ def test_startup_warns_when_checkpoint_required_cannot_pass(caplog, manager, exp
     """Regression for #106870: the fail-closed gate is right, but with the flag armed and
     no checkpoint-capable provider every compression will block, and that is knowable at
     init. The warning must name the config key, the active provider and the way out."""
-    with caplog.at_level(logging.WARNING, logger="agent.conversation_compression"):
+    with caplog.at_level(logging.WARNING, logger="agent.compaction.conversation_compression"):
         _warn_checkpoint_required_without_capable_provider(_armed_agent(manager))
 
     text = _warn_text(caplog)
@@ -481,7 +485,7 @@ def test_startup_is_silent_when_gate_off_or_provider_capable(caplog):
     capable.add_provider(_CheckpointProvider("archiver"))
     off = SimpleNamespace(compression_checkpoint_required=False, _memory_manager=_legacy_manager())
 
-    with caplog.at_level(logging.WARNING, logger="agent.conversation_compression"):
+    with caplog.at_level(logging.WARNING, logger="agent.compaction.conversation_compression"):
         _warn_checkpoint_required_without_capable_provider(_armed_agent(capable))
         _warn_checkpoint_required_without_capable_provider(off)
 
@@ -492,7 +496,7 @@ def test_capability_refusal_names_the_config_key_to_change():
     """The compress-time block must point at the flag that armed it, not only the missing API."""
     with pytest.raises(CompressionCheckpointUnavailable) as excinfo:
         _pre_compress_memory_context(
-            SimpleNamespace(_memory_manager=_legacy_manager()), [{"role": "user", "content": "evidence"}], True
+            SimpleNamespace(_memory_manager=_legacy_manager(), _persist_disabled=False), [{"role": "user", "content": "evidence"}], True
         )
 
     msg = str(excinfo.value)

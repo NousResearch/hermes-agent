@@ -33,17 +33,27 @@ TTS_WIRE_ELEVENLABS = "elevenlabs-tts"
 def _client_direct_enabled() -> bool:
     try:
         from hermes_cli.config import load_config
-        voice_cfg = load_config().get("voice") or {}
+        from hermes_cli.config_read_errors import FailedConfigRead
+        config = load_config()
+        # A file that could not be read is served from an older copy or the defaults: what it
+        # says about the switch is unknown, and relay always works.
+        if isinstance(config, FailedConfigRead):
+            return False
+        voice_cfg = config.get("voice")
+        if voice_cfg is None:
+            voice_cfg = {}
         if not isinstance(voice_cfg, dict):
-            return True
+            return False
         value = voice_cfg.get("client_direct", True)
     except Exception:
+        return False
+    if value is None:  # ``client_direct:`` with nothing after it is an unset key: the default
         return True
-    if isinstance(value, bool):
-        return value
+    if isinstance(value, (bool, int)):  # YAML ``1`` / ``0`` are the switch written as a number
+        return bool(value)
     if isinstance(value, str):
         return value.strip().lower() not in {"0", "false", "no", "off"}
-    return True
+    return False
 
 
 # The Nous managed audio gateway answers no CORS preflight (a renderer fetch is blocked) and its
@@ -77,14 +87,9 @@ def stt_hallucination_filter() -> dict[str, Any]:
     (``transcribe_recording`` → ``is_whisper_hallucination``), shipped to the
     client so a client-direct transcription agrees with a relayed one instead
     of submitting "thank you" on silence as a real turn."""
-    from speech.voice_mode_transcript import WHISPER_HALLUCINATIONS
+    from speech.voice_mode_transcript import _HALLUCINATION_REPEAT_RE, WHISPER_HALLUCINATIONS
 
-    return {
-        "phrases": sorted(WHISPER_HALLUCINATIONS),
-        # Python's _HALLUCINATION_REPEAT_RE (IGNORECASE) for repetitive filler
-        # like "OK. OK. OK." — a JS regex source, so a single backslash.
-        "repeat_regex": "^(?:thank you|thanks|bye|you|ok|okay|the end|[.,!\\s])+$",
-    }
+    return {"phrases": sorted(WHISPER_HALLUCINATIONS), "repeat_regex": _HALLUCINATION_REPEAT_RE.pattern}
 
 
 def _deepinfra_model(section: dict[str, Any], kind: str) -> Optional[str]:
@@ -126,8 +131,10 @@ def _resolve_stt_client_config() -> dict[str, Any]:
     timeout_s = tc._config_number(_section(stt_config, "openai"), "timeout", 60.0)
 
     def direct(wire: str, base_url: Any, api_key: str, model: Any) -> dict[str, Any]:
+        # Only these models take several languages; the desktop sends any other hint as one code.
+        hint = language if model in tc.OPENAI_LANGUAGE_LIST_MODELS else tc.single_language(language)
         # ``label``: the name the desktop's own STT errors give the provider (one source with the relay's).
-        return _direct(wire, provider, base_url, api_key, model, language=language, timeout_s=timeout_s,
+        return _direct(wire, provider, base_url, api_key, model, language=hint, timeout_s=timeout_s,
                        hallucination_filter=stt_hallucination_filter(), label=tc.stt_provider_label(provider))
 
     def env_base_url(env_var: str, default: str) -> str:
@@ -182,7 +189,7 @@ def _resolve_stt_client_config() -> dict[str, Any]:
 # ── TTS ──
 def _resolve_tts_client_config() -> dict[str, Any]:
     from tools import tts_tool as tts
-    from speech.synthesis import openai_compatible as tts_tool_openai, providers as tts_tool_providers
+    from speech.synthesis import openai_compatible as tts_tool_openai, openai_realtime, providers as tts_tool_providers
 
     tts_config = tts._load_tts_config()
     provider = tts._get_provider(tts_config)
@@ -209,6 +216,8 @@ def _resolve_tts_client_config() -> dict[str, Any]:
         # coercion text_to_speech applies server-side.
         if is_managed and not config_base and model not in tts_tool_openai.MANAGED_OPENAI_TTS_MODELS:
             model = tts_tool_openai.DEFAULT_OPENAI_MODEL
+        if openai_realtime.realtime_model_for(model, api_key, base_url):
+            return _relay("realtime speech is synthesized on the host")
         speed_default = tts_config.get("speed", 1.0) if isinstance(tts_config, dict) else 1.0
         try:
             speed = float(oai.get("speed", speed_default))
@@ -279,10 +288,15 @@ def resolve_client_voice_config(client_direct: bool = True) -> dict[str, Any]:
     # display-only live words (speech/transcription/preview.py).
     from speech.transcription.preview import preview_available
     from speech.transcription.streaming import streaming_available
-    # Direct speech uses renderer HTTP, so only a relay needs the host's TTS dependencies.
+    # Direct speech uses renderer HTTP, so only a relay needs the host's TTS dependencies. A client
+    # that relays a direct entry after all reads `relay_available`: whether this host can synthesize.
     from tools.tts_tool import check_tts_requirements
+    host_field = "available"
+    if out["tts"]["mode"] == "direct":
+        out["tts"]["available"] = True
+        host_field = "relay_available"
     try:
-        out["tts"]["available"] = out["tts"]["mode"] == "direct" or bool(check_tts_requirements())
+        out["tts"][host_field] = bool(check_tts_requirements())
     except Exception:
         logger.debug("TTS availability probe failed", exc_info=True)
     try:

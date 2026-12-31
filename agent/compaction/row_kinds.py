@@ -1,7 +1,7 @@
 """Closed transcript row-kind classifier for ``agent/compaction/``.
 
 Delegates to the existing authoritative predicates in ``session_rules.turns`` and
-``agent.compaction.conversation_compression_scaffolding`` so compaction callers parse each row's
+``agent.compaction._scaffolding`` so compaction callers parse each row's
 semantic kind once into a closed ``RowKind`` enum instead of re-checking role/metadata/content
 combinations ad hoc.
 """
@@ -9,13 +9,10 @@ combinations ad hoc.
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Any
+from typing import Any, Optional
 
 from agent.agent_runtime_helpers import strip_think_blocks
-from agent.compaction.conversation_compression_scaffolding import (
-    _message_text,
-    is_user_role_scaffolding,
-)
+from agent.compaction._scaffolding import _message_text, is_user_role_scaffolding
 from session_rules import turns as _turns
 
 
@@ -72,6 +69,17 @@ def is_real_user_message(message: Any) -> bool:
 def is_summary_carrier(message: Any) -> bool:
     """True when *message* carries a compaction summary (single authoritative owner in ``agent/compaction/``)."""
     return isinstance(message, dict) and bool(_turns._is_context_summary_message(message))
+
+
+def request_behind_summary(message: Any) -> Optional[dict[str, Any]]:
+    """The human's row, without the summary a compaction put in front of it (summary, end marker, request); else None.
+
+    With nothing kept ahead of it, the summary shares one user row with the first kept request. A summary put BEHIND
+    a row's old text does not count: that text is history."""
+    if not is_summary_carrier(message) or _turns.classify_summary_content(message.get("content")) == "merged":
+        return None
+    row = _turns._strip_context_summary_handoff_message(message)
+    return row if is_real_user_message(row) else None
 
 
 def classify_row(message: Any) -> RowKind:

@@ -1,18 +1,20 @@
 """Rich session rows, cron runs, skill-scaffolded sessions and working directories."""
 
 
+import json
 from typing import Any, Optional
 from persistence.sqlite._state.keys import (
     CRON_PRINCIPAL_ID, CRON_REQUEST_PREFIX, cron_request_range, cron_run_from_request, legacy_cron_run_job,
     prefix_range,
 )
 from persistence.sqlite._state.common import _shape_preview
+from persistence.sqlite._state.packed_rows import fetch_rows
 from persistence.sqlite._holder import StoreHolder
-from persistence.sqlite._schema import _parse_schema_columns
-from persistence.sqlite._schema_ddl import SCHEMA_SQL
+from persistence.sqlite._schema_ddl import declared_columns
 from persistence.sqlite.conversation._store.core import _session_row_dict
 from persistence.sqlite.conversation._store.sql_common import (
-    _PREVIEW_ELIGIBLE_SQL, _PREVIEW_RAW_SELECT, _sql_preview_raw, _sql_session_last_active, absent_optional_columns,
+    _PREVIEW_ELIGIBLE_SQL, _PREVIEW_RAW_SELECT, _sql_last_message_at, _sql_preview_raw, _sql_session_last_active,
+    absent_optional_columns,
 )
 from persistence.sqlite.conversation._store.local import POLICY_PREFIX
 from persistence.sqlite.conversation._store.rules import (
@@ -32,6 +34,7 @@ def _rich_select(
     return f"""
             SELECT {select_cols}{prompt_select or ""},
                 {preview_expr},
+                {_sql_last_message_at()} AS _last_message_at,
                 {_sql_session_last_active("s")} AS last_active
             FROM sessions s
             {prompt_join}
@@ -73,8 +76,8 @@ def _compact_session_cols(holder) -> str:
     from persistence.sqlite.conversation._store.sessions import _SESSION_COMPACT_EXCLUDED
     global _session_compact_col_names
     if _session_compact_col_names is None:
-        declared = _parse_schema_columns(SCHEMA_SQL, holder.db_path.parent)["sessions"]
-        _session_compact_col_names = tuple(name for name in declared if name not in _SESSION_COMPACT_EXCLUDED)
+        _session_compact_col_names = tuple(
+            name for name in declared_columns()["sessions"] if name not in _SESSION_COMPACT_EXCLUDED)
     missing = absent_optional_columns(holder, "sessions")
     return ", ".join(f"NULL AS {name}" if name in missing else f"s.{name}" for name in _session_compact_col_names)
 
@@ -86,37 +89,37 @@ def _rich_row(row) -> dict[str, Any]:
     return s
 
 
+_BRANCH_MESSAGE_SQL = (f"SELECT {_PREVIEW_RAW_SELECT} FROM messages m WHERE m.session_id = json_extract(f.value, '$[0]')"
+                       f" AND m.role = 'user' AND m.content IS NOT NULL AND {_PREVIEW_ELIGIBLE_SQL}")
+# One row per ``[session id, fork row id or null, fork time]`` of the bound JSON array, in its order.
+_FIRST_BRANCH_MESSAGES_SQL = (
+    "SELECT CASE WHEN json_extract(f.value, '$[1]') IS NOT NULL"
+    f" THEN ({_BRANCH_MESSAGE_SQL} AND m.id > json_extract(f.value, '$[1]') ORDER BY m.id LIMIT 1)"
+    f" ELSE ({_BRANCH_MESSAGE_SQL} AND m.timestamp >= json_extract(f.value, '$[2]') ORDER BY m.timestamp, m.id LIMIT 1)"
+    " END FROM json_each(?) f ORDER BY f.key")
+
+
 def hydrate_branch_first_messages(holder: StoreHolder, sessions: list[dict[str, Any]]) -> None:
     """Populate ``first_branch_message`` on branched rows (first user prompt after the fork boundary)."""
     targets = [s for s in sessions if s.get("_branched_from")]
     if not targets:
         return
-    with holder._read_ctx() as conn:
-        for s in targets:
-            target_id = s.get("_lineage_root_id") or s["id"]
-            fork_id = s.get("fork_after_row_id")
-            if isinstance(fork_id, int) and not isinstance(fork_id, bool):
-                row = conn.execute(
-                    f"SELECT {_PREVIEW_RAW_SELECT} AS _raw FROM messages m "
-                    f"WHERE m.session_id = ? AND m.role = 'user' AND m.content IS NOT NULL "
-                    f"AND {_PREVIEW_ELIGIBLE_SQL} AND m.id > ? ORDER BY m.id LIMIT 1",
-                    (target_id, fork_id),
-                ).fetchone()
-            else:
-                started = float(s.get("started_at") or 0)
-                row = conn.execute(
-                    f"SELECT {_PREVIEW_RAW_SELECT} AS _raw FROM messages m "
-                    f"WHERE m.session_id = ? AND m.role = 'user' AND m.content IS NOT NULL "
-                    f"AND {_PREVIEW_ELIGIBLE_SQL} AND m.timestamp >= ? ORDER BY m.timestamp, m.id LIMIT 1",
-                    (target_id, started - 0.001),
-                ).fetchone()
-            if row is not None and (msg := _shape_preview(row["_raw"])):
-                s["first_branch_message"] = msg
+    forks = []
+    for s in targets:
+        fork_id = s.get("fork_after_row_id")
+        by_row = isinstance(fork_id, int) and not isinstance(fork_id, bool)
+        started = None if by_row else float(s.get("started_at") or 0) - 0.001  # a damaged one must not break a fork by row
+        forks.append((s.get("_lineage_root_id") or s["id"], fork_id if by_row else None, started))
+    rows = _read_rows(holder, _FIRST_BRANCH_MESSAGES_SQL, (json.dumps(forks, default=lambda _blob: None),))  # an id damaged to a blob finds nothing
+    for s, (raw,) in zip(targets, rows, strict=True):
+        if raw is not None and (msg := _shape_preview(raw)):
+            s["first_branch_message"] = msg
+
 
 def _read_rows(holder: StoreHolder, sql: str, params=()) -> list:
     """Pure-read query via ``_read_ctx()`` (never the writer lock: turn persistence must not convoy)."""
     with holder._read_ctx() as conn:
-        return conn.execute(sql, params).fetchall()
+        return fetch_rows(conn, sql, params)
 
 
 def distinct_session_cwds(holder: StoreHolder, include_archived: bool = False) -> list[dict[str, Any]]:

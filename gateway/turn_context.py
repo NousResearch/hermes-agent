@@ -69,6 +69,7 @@ class TurnContext:
     run_generation: Optional[int] = None
     process_task_id: str = ""
     process_baseline: frozenset[str] = field(default_factory=frozenset)
+    process_home: str = ""  # the profile the baseline counts in (``process_owner`` record)
     _interrupt_depth: int = 0
     event_message_id: Optional[str] = None
     # Raw inbound platform id (not the event_message_id reply anchor); stamped on the user turn.

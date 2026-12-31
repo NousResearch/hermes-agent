@@ -103,6 +103,26 @@ describe('memory layers', () => {
     expect(within(layers).queryByText('byterover')).toBeNull()
   })
 
+  it('shows no readiness for a selected provider the backend has not loaded yet', async () => {
+    const listed = (readiness: MemoryProviderStatus): MemoryStatusResponse => {
+      const answer = status('', { retaindb: readiness })
+
+      return { ...answer, providers: answer.providers.map(entry => ({ ...entry, not_loaded: true })) }
+    }
+
+    vi.mocked(getMemoryStatus).mockResolvedValue(listed('needs_config'))
+    render(<MemoryLayersPanel provider="retaindb" />)
+
+    await screen.findByText('Active memory provider')
+    expect(within(row('Selected memory provider')).getByText('retaindb')).toBeTruthy()
+    expect(within(row('Selected memory provider')).queryByText('needs setup')).toBeNull()
+
+    vi.mocked(getMemoryStatus).mockResolvedValue(listed('unavailable'))
+    const { refreshMemoryStatus } = await import('@/store/memory-status')
+    act(() => refreshMemoryStatus())
+    expect(await within(row('Selected memory provider')).findByText('unavailable')).toBeTruthy()
+  })
+
   // Review on #145574: the unsaved Settings draft was labelled active even
   // when GET /api/memory named a different provider.
   it('calls an unsaved draft "selected", keeps the saved one active, and flips once the save refetches', async () => {

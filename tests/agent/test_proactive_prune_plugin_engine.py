@@ -5,7 +5,7 @@ it. Both real host routes are driven (after a tool round, and the cold-cache tur
 refactor of the dispatch gate cannot turn the prune on under a plugin engine without this test changing.
 """
 
-from agent.compaction.turn_compaction_guard import TurnCompactionGuard
+from agent.compaction.turn.preflight_flow import TurnCompactionGuard
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -13,8 +13,8 @@ from unittest.mock import patch
 import pytest
 
 from agent.context_engine import ContextEngine
-from agent.compaction.turn_context_compaction import CompactionOutcome
-from agent.compaction.turn_preflight import compress_after_tool_results
+from agent.compaction.turn.preflight_flow import CompactionOutcome
+from agent.compaction.turn.preflight_flow import compress_after_tool_results
 from agent.compaction.stubs import turn_start_cold_prune
 
 
@@ -38,6 +38,7 @@ def _drive_route(engine, route):
     agent = SimpleNamespace(
         context_compressor=engine, compression_enabled=True, compression_checkpoint_required=False,
         session_id="s1", tools=[], _compression_feasibility_checked=True,
+        _compression_feasibility_route=None, _last_compression_timed_out=None,
     )
     messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": "read them"}]
     for i in range(20):

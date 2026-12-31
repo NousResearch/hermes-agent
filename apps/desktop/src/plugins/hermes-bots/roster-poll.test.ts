@@ -122,14 +122,14 @@ describe('roster polling cadence and event/focus freshness', () => {
     await vi.advanceTimersByTimeAsync(ROSTER_SESSION_CHANGE_DEBOUNCE_MS)
     expect(hostMock.request).toHaveBeenCalledTimes(2)
 
-    // A burst of 15 events over the next 28s collapses into a single trailing read at the 30s gap.
-    for (let i = 0; i < 14; i++) {
+    // A burst of events over the next 8s collapses into a single trailing read at the 10s gap.
+    for (let i = 0; i < 4; i++) {
       await vi.advanceTimersByTimeAsync(2_000)
       emit('sessions.changed')
     }
     expect(hostMock.request).toHaveBeenCalledTimes(2)
 
-    await vi.advanceTimersByTimeAsync(ROSTER_SESSION_CHANGE_GAP_MS - 28_000)
+    await vi.advanceTimersByTimeAsync(ROSTER_SESSION_CHANGE_GAP_MS - 8_000)
     expect(hostMock.request).toHaveBeenCalledTimes(3)
   })
 

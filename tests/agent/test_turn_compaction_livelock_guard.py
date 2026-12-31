@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -20,9 +21,9 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from agent.compaction import turn_compaction_guard as guard_mod
-from agent.compaction.turn_compaction_guard import PAUSE_STRIKES, TurnCompactionGuard
-from agent.compaction.turn_preflight import PreflightGateVerdict, compress_after_tool_results, run_preflight_compression
+from agent.compaction.turn import preflight_flow as guard_mod
+from agent.compaction.turn.preflight_flow import PAUSE_STRIKES, TurnCompactionGuard
+from agent.compaction.turn.preflight_flow import PreflightGateVerdict, compress_after_tool_results, run_preflight_compression
 from tests.fakes.fake_llm_provider import MODEL_ID, Error, FakeLLMServer, Text, ToolCall
 
 
@@ -127,6 +128,7 @@ def test_pre_api_gate_pauses_elective_but_never_overflow_recovery(overflow):
         compression_enabled=True, model="m", context_compressor=compressor, _compress_context=_compress,
         _emit_status=lambda _m: None, _interrupt_requested=False, _last_compression_skipped_due_to_lock=False,
         _last_compression_blocked_transiently=False, _last_compression_timed_out=False, max_tokens=None,
+        _compression_feasibility_checked=False, _compression_feasibility_route=None,
         _persist_session=lambda *_a, **_k: None, iteration_budget=SimpleNamespace(refund=lambda: None),
     )
     msgs = [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]
@@ -166,6 +168,7 @@ def test_paused_pre_api_gate_skips_only_requests_that_fit_with_output_reserve(re
         compression_enabled=True, model="m", context_compressor=compressor, _compress_context=_compress,
         _emit_status=lambda _m: None, _interrupt_requested=False, _last_compression_skipped_due_to_lock=False,
         _last_compression_blocked_transiently=False, _last_compression_timed_out=False, max_tokens=max_tokens,
+        _compression_feasibility_checked=False, _compression_feasibility_route=None,
         _persist_session=lambda *_a, **_k: None, iteration_budget=SimpleNamespace(refund=lambda: None),
         _emit_warning=lambda _m: None,
     )
@@ -193,12 +196,13 @@ def test_paused_post_tool_gate_compacts_a_request_above_the_window(monkeypatch):
         should_compress=lambda _t: True, should_compress_info=lambda _t: (True, None),
     )
     agent = SimpleNamespace(
+        _compression_feasibility_checked=False, _compression_feasibility_route=None,
         context_compressor=compressor, compression_enabled=True, _safe_print=lambda *_a: None,
         _compress_context=lambda *_a, **_k: calls.append(1) or ([{"role": "user", "content": "s"}], "sys"),
         _warn_context_overflow_blocked=lambda *_a: None, _emit_warning=lambda _m: None,
         _current_turn_message_uid=None, max_tokens=None,
     )
-    monkeypatch.setattr("agent.compaction.turn_preflight._proactive_tool_result_prune", lambda _a, _c, msgs, *_x, **_k: msgs)
+    monkeypatch.setattr("agent.compaction.turn.preflight_flow._proactive_tool_result_prune", lambda _a, _c, msgs, *_x, **_k: msgs)
     compress_after_tool_results(
         agent, messages=[{"role": "user", "content": "ask"}], system_message="sys", user_message="ask",
         active_system_prompt="sys", conversation_history=[], compression_attempts=0, max_compression_attempts=3,
@@ -224,11 +228,12 @@ def test_post_tool_gate_pauses_elective_compaction(monkeypatch):
 
     warned: list[str] = []
     agent = SimpleNamespace(
+        _compression_feasibility_checked=False, _compression_feasibility_route=None,
         context_compressor=Compressor(), compression_enabled=True, _safe_print=lambda *_a: None,
         _compress_context=lambda *_a, **_k: calls.append(1) or ([], "sys"),
         _warn_context_overflow_blocked=lambda reason, *_a: warned.append(reason), max_tokens=None,
     )
-    monkeypatch.setattr("agent.compaction.turn_preflight._proactive_tool_result_prune", lambda _a, _c, msgs, *_x, **_k: msgs)
+    monkeypatch.setattr("agent.compaction.turn.preflight_flow._proactive_tool_result_prune", lambda _a, _c, msgs, *_x, **_k: msgs)
     msgs = [{"role": "user", "content": "ask"}]
     verdict = compress_after_tool_results(
         agent, messages=msgs, system_message="sys", user_message="ask", active_system_prompt="sys",
@@ -255,12 +260,13 @@ def test_unchanged_compaction_never_burns_a_strike(monkeypatch):
     guard = TurnCompactionGuard()
     warnings: list[str] = []
     agent = SimpleNamespace(
+        _compression_feasibility_checked=False, _compression_feasibility_route=None,
         context_compressor=Compressor(), compression_enabled=True, _safe_print=lambda *_a: None,
         _compress_context=lambda msgs, *_a, **_k: (msgs, "sys"),  # unchanged: no commit
         _emit_warning=warnings.append, _warn_context_overflow_blocked=lambda *_a: None,
-        _current_turn_message_uid=None,
+        _current_turn_message_uid=None, _compression_skipped_due_to_lock=None, _compression_blocked_transient=None,
     )
-    monkeypatch.setattr("agent.compaction.turn_preflight._proactive_tool_result_prune", lambda _a, _c, msgs, *_x, **_k: msgs)
+    monkeypatch.setattr("agent.compaction.turn.preflight_flow._proactive_tool_result_prune", lambda _a, _c, msgs, *_x, **_k: msgs)
     msgs = [{"role": "user", "content": "ask"}]
     for _ in range(PAUSE_STRIKES + 1):
         compress_after_tool_results(
@@ -276,7 +282,7 @@ def test_paused_turn_skips_prepared_compaction_before_tool_batch(monkeypatch):
     from agent.turn_tool_round import _maybe_prepare_tool_batch
 
     prepared: list[str] = []
-    monkeypatch.setattr("agent.compaction.prepared_compaction.maybe_prepare", lambda *_a, **k: prepared.append(k.get("origin", "")))
+    monkeypatch.setattr("agent.compaction.modes.prepared.maybe_prepare", lambda *_a, **k: prepared.append(k.get("origin", "")))
     _maybe_prepare_tool_batch(SimpleNamespace(), [{"role": "user", "content": "hi"}], _paused_guard())
     assert prepared == []
     _maybe_prepare_tool_batch(SimpleNamespace(), [{"role": "user", "content": "hi"}], TurnCompactionGuard())
@@ -464,6 +470,64 @@ def test_six_file_working_set_finishes_and_next_turn_starts_unpaused(tmp_path, v
     assert first["paused_warnings"] == 1
     # Fresh guard: turn 2 still compacts electively when its new reads cross the threshold.
     assert second["answer"] == "RESULT 2" and second["elective"] >= 1 and second["paused_warnings"] == 0, second
+
+
+def _finish_third_background_summary_late(monkeypatch) -> None:
+    """Fix the order that only a slow machine hit: each background summary finishes before the loop goes on,
+    except the third, which lands two tool rounds later (or once a compaction waits for it)."""
+    from agent import turn_tool_round
+    from agent.compaction.modes.prepared import PreparedCompaction as Prepared
+
+    run_pass, prepare, wait = Prepared._run_pass, Prepared.maybe_prepare, Prepared._await
+    after_tools = turn_tool_round.compress_after_tool_results
+    entered, passes = threading.Event(), []
+
+    def _run_pass(self, worker, turns, focus, token, origin):
+        late = len(passes) == 2
+        entry = SimpleNamespace(gate=threading.Event(), token=token, rounds=2 if late else 0)
+        if not late:
+            entry.gate.set()
+        passes.append(entry)
+        entered.set()
+        while not entry.gate.wait(0.01) and not token.cancelled.is_set():
+            pass
+        return run_pass(self, worker, turns, focus, token, origin)
+
+    def _prepare(self, *args, **kwargs):
+        entered.clear()
+        thread = prepare(self, *args, **kwargs)
+        if thread is not None:
+            assert entered.wait(20)
+            if passes[-1].gate.is_set():
+                thread.join(20)
+        return thread
+
+    def _wait(self, pending):
+        for entry in passes:
+            entry.gate.set()
+        return wait(self, pending)
+
+    def _after_tools(agent, **kwargs):
+        out = after_tools(agent, **kwargs)
+        for entry in passes:
+            entry.rounds -= 1
+            if entry.rounds == 0:
+                entry.gate.set()
+                assert entry.token.done.wait(20)
+        return out
+
+    monkeypatch.setattr(Prepared, "_run_pass", _run_pass)
+    monkeypatch.setattr(Prepared, "maybe_prepare", _prepare)
+    monkeypatch.setattr(Prepared, "_await", _wait)
+    monkeypatch.setattr(turn_tool_round, "compress_after_tool_results", _after_tools)
+
+
+def test_a_file_read_again_after_compaction_is_served_in_the_losing_summary_order(tmp_path, monkeypatch):
+    """#146217: compaction dropped the file five times in one turn; the sixth read was then refused as
+    "already above" although the text was gone, and the model asked for it until its budget ran out."""
+    _finish_third_background_summary_late(monkeypatch)
+    first, _second = _run_two_turns(tmp_path, _Run(tmp_path, [f"f{i}" for i in range(6)]))
+    assert first["answer"] == "RESULT 1" and first["calls"] <= 40, first
 
 
 def test_long_turn_reading_new_files_is_never_paused(tmp_path):

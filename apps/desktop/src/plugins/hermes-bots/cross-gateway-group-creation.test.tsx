@@ -139,7 +139,7 @@ it('a selection spanning two connections never becomes a Desktop-driven room: it
   const { onCreated } = await pick([alpha, beta, remote], ['alpha', 'remote'])
 
   // This gateway runs group chats but cannot seat bots from other computers yet.
-  expect(screen.getByRole('note').textContent).toBe(CROSS_GATEWAY_GROUP_LOCALES.en.ownerCannotSeatPeers('This device'))
+  await waitFor(() => expect(screen.getByRole('note').textContent).toBe(CROSS_GATEWAY_GROUP_LOCALES.en.ownerCannotSeatPeers('This device')))
   const submit = screen.getByRole('button', { name: 'Create group (2)' }) as HTMLButtonElement
   expect(submit.disabled).toBe(true)
   await act(async () => { fireEvent.click(submit) })
@@ -153,7 +153,7 @@ it('a selection spanning two connections never becomes a Desktop-driven room: it
 it('a selection on this connection alone still creates the gateway-owned room (control)', async () => {
   const { onCreated } = await pick([alpha, beta, remote], ['alpha', 'beta'])
 
-  expect(screen.queryByRole('note')).toBeNull()
+  expect(screen.getByRole('note').textContent).toBe(CROSS_GATEWAY_GROUP_LOCALES.en.runsOn('This device', true))
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Create group (2)' })) })
 
   expect(request.mock.calls.filter(call => call[1] === 'groups.create')).toHaveLength(1)
@@ -239,11 +239,19 @@ it.each(['reopened', 'edited'])('a late answer says nothing about the current dr
   expect(screen.queryByText(CANONICAL_GROUP_LOCALES.en.createUncertain)).toBeNull()
 })
 
-it('a selection wholly on another connection is not offered for creation from here', async () => {
-  await pick([alpha, remote, scout], ['remote', 'scout'])
+it('a selection wholly on another connection is created on that machine, from here', async () => {
+  const normal = request.getMockImplementation()!
+  request.mockImplementation(async (route, method, params) => method === 'groups.capabilities' && route?.connectionId === 'other-box'
+    ? { driver: true, persistent_process: true, seatable_profiles: ['remote', 'scout'] } : normal(route, method, params))
+  const { onCreated } = await pick([alpha, remote, scout], ['remote', 'scout'])
 
-  expect((screen.getByRole('button', { name: 'Create group (2)' }) as HTMLButtonElement).disabled).toBe(true)
-  expect(screen.getByRole('note').textContent).toBe(CROSS_GATEWAY_GROUP_LOCALES.en.selectionElsewhere('Other box'))
+  await waitFor(() => expect(screen.getByRole('note').textContent).toBe(CROSS_GATEWAY_GROUP_LOCALES.en.runsOn('Other box')))
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Create group (2)' })) })
+
+  const creates = request.mock.calls.filter(call => call[1] === 'groups.create')
+  expect(creates.map(call => call[0].connectionId)).toEqual(['other-box'])
+  expect(creates[0][2].members.map((member: { target: { kind: string } }) => member.target.kind)).toEqual(['local', 'local'])
+  expect(onCreated.mock.calls[0][0]).toMatch(/^canonical:other-box:/)
 })
 
 it('a room whose members span connections opens in the Desktop-driven view on a gateway-owned install', async () => {

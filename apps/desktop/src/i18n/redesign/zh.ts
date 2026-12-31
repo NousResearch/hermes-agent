@@ -3,7 +3,7 @@ import type { RedesignOverlay } from './types'
 // Simplified Chinese wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const zhRedesign: RedesignOverlay = {
   inbox: {
-    emptyDesc: '此收件箱显示此智能体的例行任务发送到这里的结果。可在“例行任务”中查看例行任务的投递设置和最近运行。',
+    emptyDesc: '此收件箱显示例行任务发送到这里的结果。可在“例行任务”中查看例行任务的投递设置和最近运行。',
     newResultsTitle: (count: number) => `${count} 条新的例行任务结果`
   },
   sharedMetrics: {
@@ -672,6 +672,8 @@ export const zhRedesign: RedesignOverlay = {
       showAllCount: count => `显示全部 ${count} 个对话`
     },
     row: {
+      pinFailed: '无法置顶对话',
+      unpinFailed: '无法取消置顶对话',
       ownedByProfile: profile => `智能体：${profile}`,
       copyIdFailed: '无法复制对话 ID',
       sessionActions: '对话操作',
@@ -892,6 +894,9 @@ export const zhRedesign: RedesignOverlay = {
       },
       gatewayDisconnected: '机器未连接',
       allowSession: '允许本对话',
+      spoken: {
+        allowedSession: target => `本对话已允许：${target}`
+      },
       alwaysDescription: pattern =>
         `这会将“${pattern}”模式加入永久允许列表 (~/.hermes/config.yaml)。智能体对类似命令将不再询问，包括当前对话和未来对话。`
     },

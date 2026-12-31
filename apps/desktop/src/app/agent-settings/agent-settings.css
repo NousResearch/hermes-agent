@@ -310,6 +310,10 @@
   inset-inline-end: 0;
 }
 
+.agent-overview-screen-stopped > .portal-row-bleed-hover::after {
+  inset-inline-end: 0;
+}
+
 /* A running screen in its own section: the plugin's tile, on the rows' own rhythm. */
 .agent-overview-screen {
   padding-block: var(--portal-settings-row-pad);

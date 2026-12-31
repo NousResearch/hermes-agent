@@ -118,6 +118,11 @@
   --row-bleed-end: 2.5rem;
 }
 
+/* Its focus band stops at the row's end, clear of that button. */
+.routines-row-item > .routines-row:not(:last-child)::after {
+  inset-inline-end: 0;
+}
+
 .routines-row + button {
   position: relative;
 }

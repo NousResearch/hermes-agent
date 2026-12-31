@@ -11,6 +11,7 @@
  * that block type-to-focus (dialogs, menus, terminal, full pages) block this.
  */
 
+import { keyboardPane } from '@/components/pane-shell/tree/keyboard-pane'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { DATA_IMAGE_URL_RE } from '@/lib/embedded-images'
 import { isEditableTarget } from '@/lib/keybinds/combo'
@@ -66,6 +67,7 @@ export function handleWindowPaste(event: ClipboardEvent) {
     event.defaultPrevented ||
     !event.clipboardData ||
     isEditableTarget(event.target) ||
+    keyboardPane() !== null ||
     composerFocusBlockedBySurface()
   ) {
     return

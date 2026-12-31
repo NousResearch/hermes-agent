@@ -86,6 +86,15 @@ export const jaOverrides = {
       'nav.back': '戻る',
       'nav.forward': '進む',
       'view.editPreview': 'プレビュー中のファイルを編集',
+      'view.focusPaneLeft': '左のペインにフォーカス',
+      'view.focusPaneRight': '右のペインにフォーカス',
+      'view.focusPaneUp': '上のペインにフォーカス',
+      'view.focusPaneDown': '下のペインにフォーカス',
+      'view.focusItemUp': 'ペイン内の前の項目',
+      'view.focusItemDown': 'ペイン内の次の項目',
+      'view.focusItemLeft': 'ペイン内の左の項目',
+      'view.focusItemRight': 'ペイン内の右の項目',
+      'view.openItemMenu': 'フォーカス中の項目のメニューを開く',
       'composer.voice': '音声会話を開始 / 停止',
       'composer.dictate': '音声入力を開始 / 停止'
     }

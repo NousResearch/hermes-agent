@@ -193,10 +193,18 @@ function useAgentScroll({ agents, allSessions, revealSession }: SimplifiedAgentL
     const takeControl = () => {
       restored.current = true
     }
+
+    // On the window: a shortcut that steps through the list stops its key before the scroller hears it.
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.target instanceof Node && scroller.contains(event.target)) {
+        takeControl()
+      }
+    }
+
     scroller.addEventListener('scroll', save, { passive: true })
     scroller.addEventListener('wheel', takeControl, { passive: true })
     scroller.addEventListener('touchstart', takeControl, { passive: true })
-    scroller.addEventListener('keydown', takeControl)
+    window.addEventListener('keydown', onKeyDown, true)
 
     return () => {
       if (restored.current && pending === null && scroller.scrollTop !== $sidebarAgentScroll.get()) {
@@ -206,7 +214,7 @@ function useAgentScroll({ agents, allSessions, revealSession }: SimplifiedAgentL
       scroller.removeEventListener('scroll', save)
       scroller.removeEventListener('wheel', takeControl)
       scroller.removeEventListener('touchstart', takeControl)
-      scroller.removeEventListener('keydown', takeControl)
+      window.removeEventListener('keydown', onKeyDown, true)
     }
   }, [])
 

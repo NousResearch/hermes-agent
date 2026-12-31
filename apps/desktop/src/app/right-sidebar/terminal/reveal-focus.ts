@@ -16,13 +16,13 @@ export const $terminalOnScreen = computed(
   (visible, grown) => visible && grown === null
 )
 
-const TERMINAL_FOCUS_SCOPE = '[data-terminal]'
+export const TERMINAL_FOCUS_SCOPE = '[data-terminal]'
 
 // Inactive tabs carry `invisible`. The on-screen instance does not, so this
 // never targets a keep-alive tab that is not the keyboard surface. xterm's
 // helper textarea is its real keyboard input — the same element the clipboard
 // helper writes a selection into.
-const FOCUS_TARGET = `${TERMINAL_FOCUS_SCOPE}:not(.invisible) .xterm-helper-textarea`
+export const TERMINAL_INPUT = `${TERMINAL_FOCUS_SCOPE}:not(.invisible) .xterm-helper-textarea`
 
 // The pane layout settles over a couple of frames (slot rect chase, theme
 // repaint), and the composer focus bus can steal the keyboard on the macrotask
@@ -50,7 +50,7 @@ function scheduleFocusAttempt(attempts: number): void {
       return
     }
 
-    document.querySelector<HTMLTextAreaElement>(FOCUS_TARGET)?.focus()
+    document.querySelector<HTMLTextAreaElement>(TERMINAL_INPUT)?.focus()
 
     if (attempts > 1) {
       scheduleFocusAttempt(attempts - 1)

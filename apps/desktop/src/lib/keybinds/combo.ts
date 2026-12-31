@@ -333,9 +333,15 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   )
 }
 
+/** A radio or checkbox: an input, but one that takes no text. */
+export function isChoiceInput(target: EventTarget | null): target is HTMLInputElement {
+  return target instanceof HTMLInputElement && (target.type === 'radio' || target.type === 'checkbox')
+}
+
 // Chords a focused CodeMirror editor keeps from the app-wide listener, which runs first. A chord
 // the editor then has no use for (a comment in a plain .txt) does nothing: it is not handed back.
-const CODE_EDITOR_COMBOS = new Set(['mod+/'])
+// Alt+Shift+Up/Down copies the line, and is the Linux default for moving between panes.
+const CODE_EDITOR_COMBOS = new Set(['mod+/', 'alt+shift+up', 'alt+shift+down'])
 
 export function codeEditorClaimsCombo(target: EventTarget | null, combo: string): boolean {
   return CODE_EDITOR_COMBOS.has(combo) && target instanceof Element && target.closest('.cm-editor') != null
@@ -386,11 +392,16 @@ export function actionAllowedInInput(actionId: string, combo: string, inMessageB
   // text navigation: a single primary modifier (⌘← line-start, Ctrl+PgUp,
   // ⌘⇧← selection) or bare Alt (⌥← word-jump). A chord that carries Alt on
   // top of a primary modifier (⌘⌥←, Ctrl+Alt+←) has no native text-editing
-  // meaning, so an explicitly rebound global action keeps firing while
+  // meaning, nor does Alt+Shift+arrow for an action that opts in, so such a
+  // global action keeps firing while
   // typing — the same shape as the shipped `mod+alt+t` tab-strip default.
   const hasPrimary = parts.includes('mod') || parts.includes('ctrl')
 
-  if (TEXT_NAVIGATION_KEYS.has(base) && !(hasPrimary && parts.includes('alt'))) {
+  const altChord =
+    parts.includes('alt') &&
+    (hasPrimary || (parts.includes('shift') && keybindActionAllowedInEditableTarget(actionId, combo)))
+
+  if (TEXT_NAVIGATION_KEYS.has(base) && !altChord) {
     return false
   }
 

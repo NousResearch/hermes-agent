@@ -10,7 +10,7 @@ import { atom, computed, onMount, type ReadableAtom } from 'nanostores'
 import { $registryVersion, registry } from '@/contrib/registry'
 import type { Contribution } from '@/contrib/types'
 import { hostHas } from '@/lib/host-capabilities'
-import { isMacPlatform } from '@/lib/platform'
+import { isLinuxPlatform, isMacPlatform } from '@/lib/platform'
 
 import { inChromiumAppWindow } from './app-window'
 
@@ -88,6 +88,19 @@ function hostAction(
   }
 }
 
+// Linux desktops take Ctrl+Alt+arrows for workspaces and window tiling, so pane focus ships on
+// Alt+Shift there. No Ctrl/⌘ in that chord, hence the editable-target opt-in to fire from the composer.
+// On macOS a browser tab uses ⌥⌘ + arrows itself (its tabs, and page to toolbar), so there they ship unbound.
+function paneFocusAction(side: 'left' | 'right' | 'up' | 'down'): KeybindActionMeta {
+  const id = `view.focusPane${side[0].toUpperCase()}${side.slice(1)}`
+  const defaults = [isLinuxPlatform() ? `alt+shift+${side}` : `mod+alt+${side}`]
+
+  // Assigned, not spread: `defaults` is a getter that must keep following the window.
+  return Object.assign(browserTabUnboundAction(id, 'view', defaults, { otherBrowserTabKeepsNative: true }), {
+    editableTargetPolicy: 'modified' as const
+  })
+}
+
 // The self-referential opener — bound + dispatched like any action, but shown in
 // the panel subtitle (not as its own row).
 export const KEYBIND_PANEL_ACTION = 'keybinds.openPanel'
@@ -143,10 +156,11 @@ function browserTabUnboundAction(
   id: string,
   category: KeybindCategory,
   native: readonly string[],
-  options: { macBrowserTabKeepsNative?: boolean; passthrough?: true } = {}
+  options: { macBrowserTabKeepsNative?: boolean; otherBrowserTabKeepsNative?: boolean; passthrough?: true } = {}
 ): KeybindActionMeta {
   const yieldsToBrowserTab =
-    hostHas('browserShortcutDefaults') && !(options.macBrowserTabKeepsNative && isMacPlatform())
+    hostHas('browserShortcutDefaults') &&
+    !(isMacPlatform() ? options.macBrowserTabKeepsNative : options.otherBrowserTabKeepsNative)
 
   return {
     id,
@@ -332,6 +346,20 @@ export const KEYBIND_ACTIONS: readonly KeybindActionMeta[] = [
   hostAction('view.closeTerminal', 'view', ['ctrl+shift+w'], { other: 'alt+shift+w' }),
   // ⌘\ — the backslash reads like a mirror line flipping the layout.
   { id: 'view.flipPanes', category: 'view', defaults: ['mod+\\'] },
+  // ⌥⌘ (Windows Ctrl+Alt, Linux Alt+Shift) + arrows move focus to the pane on that side. Not Control +
+  // H/J/K/L: off macOS those are the command palette (K), the right sidebar (J) and the composer (L),
+  // and on macOS they edit text.
+  paneFocusAction('left'),
+  paneFocusAction('right'),
+  paneFocusAction('up'),
+  paneFocusAction('down'),
+  // Bare keys, but only for a pane the keys above moved to, or a menu opened from it; anywhere else
+  // they decline, and the key types into the chat or does what the focused control does with it.
+  { id: 'view.focusItemUp', category: 'view', defaults: ['up', 'k'], passthrough: true },
+  { id: 'view.focusItemDown', category: 'view', defaults: ['down', 'j'], passthrough: true },
+  { id: 'view.focusItemLeft', category: 'view', defaults: ['left', 'h'], passthrough: true },
+  { id: 'view.focusItemRight', category: 'view', defaults: ['right', 'l'], passthrough: true },
+  { id: 'view.openItemMenu', category: 'view', defaults: ['m'], passthrough: true },
   // ⌘W closes the focused zone's active tab — its own tab strip (preview) or
   // the tree tab (session tiles, files, terminal). The uncloseable workspace
   // is a no-op. ⌘⇧T reopens the last closed tab where it was.

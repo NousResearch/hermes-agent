@@ -121,6 +121,7 @@ class MattermostAdapter(BasePlatformAdapter):
         self._bot_user_id = self._bot_username = ""
         self._session: Any = None  # aiohttp.ClientSession for the configured server, wherever it redirects
         self._media_session: Any = None  # links from messages: checks every address it dials; opened with _session
+        self._proxy_url: Optional[str] = None  # resolved in connect(); only for redacting proxy errors
         self._ws: Any = None  # aiohttp.ClientWebSocketResponse
         self._ws_task: Optional[asyncio.Task] = None
         self._reconnect_task: Optional[asyncio.Task] = None
@@ -193,9 +194,12 @@ class MattermostAdapter(BasePlatformAdapter):
                     return {}
                 return await resp.json()
         except aiohttp.ClientError as exc:
+            # A malformed proxy URL can put its password in the error text.
+            from gateway.platforms.base import describe_proxy_error
+            error = describe_proxy_error(exc, self._proxy_url) or exc
             if is_post:
-                self._last_post_error = str(exc)
-            logger.error("MM API %s %s network error: %s", method, path, exc)
+                self._last_post_error = str(error)
+            logger.error("MM API %s %s network error: %s", method, path, error)
             return {}
 
     async def _api_get(self, path: str) -> dict[str, Any]:
@@ -270,10 +274,26 @@ class MattermostAdapter(BasePlatformAdapter):
         if not self._base_url or not self._token:
             logger.error("Mattermost: URL or token not configured")
             return False
+        # Same proxy rules as the standalone send path: MATTERMOST_PROXY first, then the
+        # standard env proxies, unless NO_PROXY covers this server. Session-level so the
+        # initial users/me check, every REST call and the WebSocket all take the same
+        # route; with no proxy resolved, trust_env keeps the standard env handling.
+        from gateway.platforms.base import proxy_kwargs_for_aiohttp, resolve_proxy_url
         from utils.url_safety import create_ssrf_safe_aiohttp_session
-        options = {"timeout": aiohttp.ClientTimeout(total=30), "trust_env": gateway_trust_env()}
-        self._session = aiohttp.ClientSession(**options)
-        self._media_session = create_ssrf_safe_aiohttp_session(**options)
+        self._proxy_url = resolve_proxy_url(
+            platform_env_var="MATTERMOST_PROXY", target_hosts=self._base_url)
+
+        def _session_options() -> dict[str, Any]:
+            # Built per session: a SOCKS connector must not be shared between sessions.
+            session_kwargs, request_kwargs = proxy_kwargs_for_aiohttp(self._proxy_url)
+            if "proxy" in request_kwargs:  # HTTP without aiohttp-socks: lift to the session
+                session_kwargs = {**session_kwargs, "proxy": request_kwargs["proxy"]}
+            if not session_kwargs:
+                session_kwargs = {"trust_env": gateway_trust_env()}
+            return {"timeout": aiohttp.ClientTimeout(total=30), **session_kwargs}
+
+        self._session = aiohttp.ClientSession(**_session_options())
+        self._media_session = create_ssrf_safe_aiohttp_session(**_session_options())
         self._closing = False
         me = await self._api_get("users/me")
         if not me or "id" not in me:
@@ -531,7 +551,9 @@ class MattermostAdapter(BasePlatformAdapter):
                         "the System Console.", retryable=False)
                     await self._notify_fatal_error()
                     return
-                logger.warning("Mattermost WS error: %s — reconnecting in %.0fs", exc, delay)
+                from gateway.platforms.base import describe_proxy_error
+                logger.warning("Mattermost WS error: %s — reconnecting in %.0fs",
+                               describe_proxy_error(exc, self._proxy_url) or exc, delay)
             if self._closing:
                 return
             await asyncio.sleep(delay + delay * _RECONNECT_JITTER * random.random())

@@ -788,3 +788,112 @@ async def test_a_private_server_may_redirect_its_own_api_but_a_linked_image_may_
         await adapter.disconnect()
         await outer.cleanup()
         await inner.cleanup()
+
+
+class TestMattermostConnectProxy:
+    """#179820: connect() applies MATTERMOST_PROXY to its session, like standalone send."""
+
+    _PROXY_ENV = ("MATTERMOST_PROXY", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+                  "http_proxy", "https_proxy", "all_proxy", "NO_PROXY", "no_proxy")
+
+    async def _connect_capturing_sessions(self, monkeypatch):
+        import aiohttp
+
+        captured = []
+
+        class _FakeSession:
+            closed = False
+
+            def __init__(self, **kwargs):
+                captured.append(kwargs)
+
+            async def close(self):
+                self.closed = True
+
+        adapter = _make_adapter()
+        adapter._api_get = AsyncMock(return_value={"id": "bot1", "username": "bot"})
+        adapter._ws_loop = AsyncMock()
+        adapter._mark_connected = lambda: None
+        adapter._wire_plugin_handlers = lambda _handlers: None
+        monkeypatch.setattr(aiohttp, "ClientSession", _FakeSession)
+        monkeypatch.setattr(
+            "utils.url_safety.create_ssrf_safe_aiohttp_session",
+            lambda **kwargs: _FakeSession(**kwargs))
+
+        assert await adapter.connect() is True
+        await adapter._ws_task
+        return adapter, captured
+
+    def _clear_proxy_env(self, monkeypatch):
+        for name in self._PROXY_ENV:
+            monkeypatch.delenv(name, raising=False)
+
+    @pytest.mark.asyncio
+    async def test_connect_applies_mattermost_proxy(self, monkeypatch):
+        self._clear_proxy_env(monkeypatch)
+        monkeypatch.setenv("MATTERMOST_PROXY", "http://mm-proxy.example:8888")
+
+        adapter, captured = await self._connect_capturing_sessions(monkeypatch)
+
+        assert adapter._proxy_url == "http://mm-proxy.example:8888"
+        # Both sessions (server + media) get the same proxy route: session-level
+        # proxy=, or a connector when aiohttp-socks is installed; either way they
+        # must not fall back to trust_env alone.
+        assert len(captured) == 2
+        for kwargs in captured:
+            assert kwargs.get("proxy") == "http://mm-proxy.example:8888" or "connector" in kwargs
+            assert kwargs.get("trust_env") is not True
+
+    @pytest.mark.asyncio
+    async def test_connect_without_proxy_keeps_trust_env(self, monkeypatch):
+        from gateway.platforms.base import gateway_trust_env
+
+        self._clear_proxy_env(monkeypatch)
+
+        adapter, captured = await self._connect_capturing_sessions(monkeypatch)
+
+        assert adapter._proxy_url is None
+        assert len(captured) == 2
+        for kwargs in captured:
+            assert "proxy" not in kwargs
+            assert "connector" not in kwargs
+            assert kwargs.get("trust_env") == gateway_trust_env()
+
+    @pytest.mark.asyncio
+    async def test_connect_respects_no_proxy_for_mattermost_host(self, monkeypatch):
+        from gateway.platforms.base import gateway_trust_env
+
+        self._clear_proxy_env(monkeypatch)
+        monkeypatch.setenv("HTTP_PROXY", "http://egress.example:8888")
+        monkeypatch.setenv("HTTPS_PROXY", "http://egress.example:8888")
+        monkeypatch.setenv("NO_PROXY", "mm.example.com")
+
+        adapter, captured = await self._connect_capturing_sessions(monkeypatch)
+
+        # NO_PROXY covers the Mattermost host, so no explicit proxy is applied and
+        # the session keeps trust_env handling (which itself honors NO_PROXY).
+        assert adapter._proxy_url is None
+        assert len(captured) == 2
+        for kwargs in captured:
+            assert "proxy" not in kwargs
+            assert "connector" not in kwargs
+            assert kwargs.get("trust_env") == gateway_trust_env()
+
+    @pytest.mark.asyncio
+    async def test_api_network_error_redacts_proxy_password(self, monkeypatch, caplog):
+        import aiohttp
+        import logging
+
+        adapter = _make_adapter()
+        # Unescaped # in the password: aiohttp echoes the whole URL in InvalidURL.
+        adapter._proxy_url = "http://bob:S3cr#etPw9@127.0.0.1:1"
+        adapter._session = MagicMock()
+        adapter._session.post = MagicMock(
+            side_effect=aiohttp.InvalidURL("http://bob:S3cr#etPw9@127.0.0.1:1"))
+
+        with caplog.at_level(logging.ERROR):
+            assert await adapter._api_post("posts", {"message": "hi"}) == {}
+
+        assert "S3cr" not in caplog.text
+        assert "redacted" in caplog.text
+        assert "S3cr" not in adapter._last_post_error

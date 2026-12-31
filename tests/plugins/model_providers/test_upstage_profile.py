@@ -55,9 +55,8 @@ class TestUpstageReasoning:
         assert top_level == {"reasoning_effort": effort}
 
     def test_unknown_future_effort_collapses_to_high(self, upstage_profile):
-        # Guard against the #62650 recurrence: a future effort level Hermes
-        # adds above "high" must collapse to Solar's strongest, not silently
-        # downgrade to the medium default.
+        # Unrecognized names still fall back to high (#62650). The explicit
+        # xhigh and max cases above pass through unchanged.
         _, top_level = upstage_profile.build_api_kwargs_extras(
             reasoning_config={"enabled": True, "effort": "hyperthink"},
             model="solar-pro4",

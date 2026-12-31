@@ -46,6 +46,9 @@ async function launch() {
 
 beforeEach(() => {
   window.localStorage.clear()
+  // A launch here is the same window's next life. Without this the earlier ones still hear tab changes, and write
+  // their old tabs over the new ones.
+  vi.stubGlobal('BroadcastChannel', undefined)
 })
 
 describe('a bot chat restored into the main tab', () => {

@@ -31,7 +31,6 @@ import {
   $selectedStoredSessionId,
   $sessions,
   CRON_SECTION_LIMIT,
-  keepFailedProfileMeta,
   mergeSessionPage,
   MESSAGING_SECTION_LIMIT,
   type MessagingListServer,
@@ -50,6 +49,7 @@ import {
   setSessionsLoading,
   stampMessagingRowsWithListServer
 } from '@/store/session'
+import { keepFailedProfileMeta } from '@/store/session-failed-profiles'
 import { sessionIdsOutsideSource } from '@/store/session-live-source'
 import { distinctChatCount, messagingWindowEdge, reconcileMessagingRefresh } from '@/store/session-messaging-pages'
 import { captureSessionTombstoneGenerations } from '@/store/session-removal'

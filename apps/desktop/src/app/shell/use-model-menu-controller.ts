@@ -166,17 +166,25 @@ export function useModelMenuController({
   const patchPreset = (
     patch: ModelPreset,
     row: { model: string; provider: string },
-    { inheritEffort = false, inheritSpeed = false }: { inheritEffort?: boolean; inheritSpeed?: boolean } = {}
+    {
+      inheritEffort = false,
+      inheritSpeed = false,
+      speedInModelId = false
+    }: { inheritEffort?: boolean; inheritSpeed?: boolean; speedInModelId?: boolean } = {}
   ) => {
     const isNewest = {
       effort: chatOnly || patch.effort === undefined ? undefined : nextPresetEdit(row, 'effort'),
-      speed: chatOnly || modelPresetServiceTier(patch) === undefined ? undefined : nextPresetEdit(row, 'speed')
+      speed:
+        chatOnly || speedInModelId || modelPresetServiceTier(patch) === undefined
+          ? undefined
+          : nextPresetEdit(row, 'speed')
     }
 
     // Selecting a model's fallback must not turn that default into a remembered pick.
     if (!chatOnly) {
       setModelPreset(row.provider, row.model, {
-        ...patch,
+        // The chat still drops a speed tier it had on another model; the remembered Fast choice stays.
+        ...(speedInModelId ? { effort: patch.effort } : patch),
         ...(inheritEffort ? { effort: undefined } : {}),
         ...(inheritSpeed ? { fast: undefined, serviceTier: undefined } : {})
       })

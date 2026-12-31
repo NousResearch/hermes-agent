@@ -1159,8 +1159,9 @@ describe('row speed chip gating', () => {
     })
 
     const preset = { fast: true }
-    const applyPreset = vi.fn((patch: Partial<typeof preset>) => {
-      Object.assign(preset, patch)
+    // As the chat's controller does: a tier that comes with a `-fast` id is not the remembered choice.
+    const applyPreset = vi.fn<ModelMenuController['applyPreset']>((patch, _row, _token, options) => {
+      Object.assign(preset, options?.speedInModelId ? { effort: patch.effort } : patch)
     })
     const select = renderMenu({}, { applyPreset, presetFor: () => preset })
     const row = (await screen.findByText('Sonnet 5')).closest('[role="menuitem"]')!

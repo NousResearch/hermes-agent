@@ -472,12 +472,12 @@ class TestInitSessionFailure:
 
         assert calls[0]["login"] is False
 
-    def test_hung_login_bash_falls_back_to_nonlogin(self):
+    def test_hung_login_bash_falls_back_to_nonlogin(self, monkeypatch):
         """A login shell that uses up the whole startup limit is unusable, not retryable."""
         env = _TestableEnv()
-        env._run_bash = lambda cmd, *, login=False, **kwargs: login
-        env._wait_for_process = lambda login, **kwargs: (
-            {"output": "", "returncode": 124, "hermes_timed_out": True} if login else {"output": "", "returncode": 0})
+        monkeypatch.setattr(env, "_run_bash", lambda cmd, *, login=False, **kwargs: login)
+        monkeypatch.setattr(env, "_wait_for_process", lambda login, **kwargs: (
+            {"output": "", "returncode": 124, "hermes_timed_out": True} if login else {"output": "", "returncode": 0}))
 
         env.init_session()
 

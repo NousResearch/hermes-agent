@@ -99,7 +99,7 @@ import {
   resolveFastControl
 } from './model-edit-submenu'
 import { ModelMenuRowIcon, useModelMenuRowDecoration } from './model-menu-row-decorations'
-import { ModelPickerHeaderControls } from './model-picker/filter-controls'
+import { HiddenModelsRow, ModelPickerHeaderControls } from './model-picker/filter-controls'
 import { providerDisplayName } from './model-picker/filter-state'
 import { ModelCatalogFooter } from './model-picker/model-catalog-footer'
 import {
@@ -433,7 +433,7 @@ export function ModelCatalogMenu({
 
   // MoA presets arrive as the virtual `moa` provider row and list like any other provider.
   const pickerProviders = usePickerProviders({ customModels, includeMoa, localModelsShown, providers })
-  const { changeFilterState, filterState, pickerCopy, pickerOpenId, searchRef, trackSelection } = useModelPickerFilterState(portal, search, pickerProviders.length, Boolean(providers))
+  const { changeFilterState, filterState, pickerCopy, pickerOpenId, searchRef, trackSelection } = useModelPickerFilterState(portal, search, pickerProviders, Boolean(providers))
 
   const current = controller.current
 
@@ -802,7 +802,21 @@ export function ModelCatalogMenu({
         state={filterState}
       />
 
-      {!hideCatalog && <DropdownMenuSeparator className="mx-0" />}
+      {!hideCatalog && (
+        <>
+          <DropdownMenuSeparator className="mx-0" />
+          <HiddenModelsRow
+            copy={pickerCopy}
+            onFilterStateChange={next => {
+              changeFilterState(next)
+              searchRef.current?.focus()
+            }}
+            providers={pickerProviders}
+            shown={filteredProviders}
+            state={filterState}
+          />
+        </>
+      )}
 
       {hideCatalog ? null : loading ? (
         <DropdownMenuGroup className="py-1">

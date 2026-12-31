@@ -496,6 +496,49 @@ function renderMenu(current: Partial<ModelMenuController['current']> = {}, host:
   return select
 }
 
+describe('a remembered picker filter (#169504)', () => {
+  const remember = (providerId: string) =>
+    window.localStorage.setItem('hermes.desktop.modelPicker.filters.v1', JSON.stringify({ providerId }))
+
+  beforeEach(() => {
+    $shellChoice.set(true)
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        { models: ['gemini-3.1-pro'], name: 'Google', slug: 'google' },
+        { models: ['glm-5.3'], name: 'Newly Added', slug: 'newly-added' }
+      ]
+    })
+  })
+
+  it('says which filter hides models and shows them all in one click, for good', async () => {
+    remember('google')
+    renderMenu()
+
+    const row = await screen.findByRole('menuitem', { name: /Provider filter: Google.*Show all/ })
+
+    expect(screen.queryByText('GLM 5.3')).toBeNull()
+
+    fireEvent.click(row)
+
+    expect(screen.getByText('GLM 5.3')).toBeTruthy()
+    expect(screen.queryByText('Show all')).toBeNull()
+
+    cleanup()
+    renderMenu()
+
+    expect(await screen.findByText('GLM 5.3')).toBeTruthy()
+  })
+
+  it('shows every model when the remembered provider is gone', async () => {
+    remember('removed-provider')
+    renderMenu()
+
+    expect(await screen.findByText('GLM 5.3')).toBeTruthy()
+    expect(screen.getByText('Gemini 3.1 Pro')).toBeTruthy()
+    expect(screen.queryByText('Show all')).toBeNull()
+  })
+})
+
 it.each(['click', 'keyboard'])('replaces expired models and favorites with a sign-in action via %s', async input => {
   $favoriteModels.set([favoriteModelKey('google-ai-ultra', 'gemini-3.1-pro')])
   getGlobalModelOptions.mockResolvedValue({ providers: [{ models: ['gemini-3.1-pro'], name: 'Google AI Ultra plan',

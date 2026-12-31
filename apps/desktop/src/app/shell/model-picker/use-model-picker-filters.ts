@@ -16,7 +16,8 @@ import {
   initialModelPickerFilterState,
   type ModelPickerFilterState,
   recordRecentModel,
-  rememberModelPickerFilters
+  rememberModelPickerFilters,
+  withoutUnlistedProvider
 } from './filter-state'
 import {
   cancelModelPickerSearchCompleted,
@@ -50,14 +51,21 @@ export interface ModelPickerFilterController {
 export function useModelPickerFilterState(
   portal: boolean,
   search: string,
-  connectedProviderCount = 0,
-  ready = true
+  providers: readonly ModelOptionProvider[],
+  ready: boolean
 ): ModelPickerFilterController {
   const { locale } = useI18n()
   const [pickerOpenId] = useState(() => `model-picker-${randomUuid()}`)
   const searchRef = useRef<HTMLInputElement>(null)
   const hadSearchRef = useRef(false)
-  const [filterState, setFilterState] = useState<ModelPickerFilterState>(initialModelPickerFilterState)
+  const connectedProviderCount = providers.length
+  const [chosen, setFilterState] = useState<ModelPickerFilterState>(initialModelPickerFilterState)
+
+  const filterState = useMemo(
+    () => (ready ? withoutUnlistedProvider(chosen, providers) : chosen),
+    [chosen, providers, ready]
+  )
+
   const filterStateRef = useRef(filterState)
   const pickerOpenedAt = useRef(0)
   filterStateRef.current = filterState

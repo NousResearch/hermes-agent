@@ -13,14 +13,17 @@ import {
   useState
 } from 'react'
 
-import { DropdownMenuSearch } from '@/components/ui/dropdown-menu'
+import { DropdownMenuItem, dropdownMenuRow, DropdownMenuSearch } from '@/components/ui/dropdown-menu'
 import { Tip } from '@/components/ui/tooltip'
+import { useI18n } from '@/i18n'
 import { layoutRect, onBrowserZoomSettled } from '@/lib/browser-zoom'
 import { layoutQuery } from '@/lib/layout-scale'
+import { cn } from '@/lib/utils'
 
 import { BenchmarkHelpPopover } from './benchmark-help-popover'
 import type { ModelPickerCopy } from './copy'
 import {
+  describeHidingFilters,
   describeProviderFilter,
   describeTaskFilter,
   isProviderFilterApplied,
@@ -514,6 +517,33 @@ export function ModelPickerFilterBar({
       ) : null}
     </div>
   )
+}
+
+/** Names the filter that shortens the list, a remembered one included, and clears it in one click. */
+export function HiddenModelsRow({
+  copy,
+  onFilterStateChange,
+  providers,
+  shown,
+  state
+}: Pick<ModelPickerFilterBarProps, 'copy' | 'onFilterStateChange' | 'providers' | 'state'> & {
+  shown: readonly ModelOptionProvider[]
+}) {
+  const showAll = useI18n().t.assistant.tool.showAllOutput
+  const reason = describeHidingFilters(state, providers, shown, copy)
+
+  return reason ? (
+    <DropdownMenuItem
+      className={cn(dropdownMenuRow, 'justify-between gap-3 text-(--ui-text-tertiary)')}
+      onSelect={event => {
+        event.preventDefault()
+        onFilterStateChange({ ...state, favoritesOnly: false, providerId: null })
+      }}
+    >
+      <span className="min-w-0 truncate">{reason}</span>
+      <span className="shrink-0 underline underline-offset-2">{showAll}</span>
+    </DropdownMenuItem>
+  ) : null
 }
 
 function SortOption({

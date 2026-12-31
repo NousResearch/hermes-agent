@@ -58,6 +58,16 @@ export function initialModelPickerFilterState(): ModelPickerFilterState {
   }
 }
 
+/** A remembered provider this catalog does not list hides nothing. The saved choice stays: another agent may list it. */
+export function withoutUnlistedProvider(
+  state: ModelPickerFilterState,
+  providers: readonly Pick<ModelOptionProvider, 'slug'>[]
+): ModelPickerFilterState {
+  return state.providerId === null || providers.some(provider => provider.slug === state.providerId)
+    ? state
+    : { ...state, providerId: null }
+}
+
 export function rememberModelPickerFilters({ favoritesOnly, providerId, sort }: ModelPickerFilterState): void {
   persistString(SORT_STORAGE_KEY, sort)
   writeJson(FILTER_STORAGE_KEY, { favoritesOnly, providerId })
@@ -269,6 +279,27 @@ export function describeProviderFilter(
       providers.find(provider => provider.slug === state.providerId)?.name ?? state.providerId
     )
   })
+}
+
+/** Which filters leave models out of the list, '' when none does. */
+export function describeHidingFilters(
+  state: ModelPickerFilterState,
+  providers: readonly ModelOptionProvider[],
+  shown: readonly ModelOptionProvider[],
+  copy: ModelPickerCopy
+): string {
+  const count = (rows: readonly ModelOptionProvider[]) => rows.reduce((sum, row) => sum + (row.models?.length ?? 0), 0)
+
+  if (count(shown) >= count(providers)) {
+    return ''
+  }
+
+  return [
+    isProviderFilterApplied(state) ? describeProviderFilter(state, providers, copy) : '',
+    state.favoritesOnly ? copy.favoritesOnly : ''
+  ]
+    .filter(Boolean)
+    .join(' · ')
 }
 
 export function sortLabel(sort: ModelPickerSort, copy: ModelPickerCopy): string {

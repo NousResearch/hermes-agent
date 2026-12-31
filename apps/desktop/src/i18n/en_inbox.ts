@@ -6,7 +6,7 @@ export const enInbox: InboxCopy = {
   loading: 'Loading inbox…',
   loadFailed: "Couldn't load the inbox",
   unsupported:
-    'The Hermes this app is connected to is too old for the Inbox. Update Hermes where it runs, then try again.',
+    'The Hermes this app is connected to does not offer the Inbox. If it is an older version, update it, then try again.',
   emptyTitle: 'No results yet',
   emptyDesc:
     "This Inbox shows results that scheduled jobs send here. Check a job's delivery settings and recent runs in Scheduled jobs.",

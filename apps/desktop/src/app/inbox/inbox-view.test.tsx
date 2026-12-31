@@ -239,7 +239,7 @@ it.each([false, true])(
     }
 
     expect(screen.getByText("Couldn't load the inbox")).toBeTruthy()
-    expect(screen.getByText(/is too old for the Inbox. Update Hermes where it runs/)).toBeTruthy()
+    expect(screen.getByText(/does not offer the Inbox. If it is an older version, update it/)).toBeTruthy()
     expect(screen.queryByText('No results yet')).toBeNull()
 
     await act(async () => {

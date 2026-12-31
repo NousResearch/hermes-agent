@@ -6,7 +6,7 @@ export const frInbox: InboxCopy = {
   loading: 'Chargement de la boîte de réception…',
   loadFailed: 'Impossible de charger la boîte de réception',
   unsupported:
-    'Le Hermes auquel cette app est connectée est trop ancien pour la boîte de réception. Mettez Hermes à jour sur cette machine, puis réessayez.',
+    'Le Hermes auquel cette app est connectée ne propose pas la boîte de réception. S’il s’agit d’une ancienne version, mettez-le à jour, puis réessayez.',
   emptyTitle: 'Aucun résultat pour l’instant',
   emptyDesc:
     "Cette boîte de réception affiche les résultats que les tâches planifiées envoient ici. Consultez les paramètres de livraison et les exécutions récentes d'une tâche dans Tâches planifiées.",

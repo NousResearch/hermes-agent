@@ -6,7 +6,7 @@ export const esInbox: InboxCopy = {
   loading: 'Cargando la bandeja de entrada…',
   loadFailed: 'No se pudo cargar la bandeja de entrada',
   unsupported:
-    'El Hermes al que está conectada esta app es demasiado antiguo para la bandeja de entrada. Actualiza Hermes en esa máquina y vuelve a intentarlo.',
+    'El Hermes al que está conectada esta app no ofrece la bandeja de entrada. Si es una versión antigua, actualízalo y vuelve a intentarlo.',
   emptyTitle: 'Aún no hay resultados',
   emptyDesc:
     'Esta bandeja de entrada muestra los resultados que las tareas programadas envían aquí. Consulta la configuración de entrega y las ejecuciones recientes de una tarea en Tareas programadas.',

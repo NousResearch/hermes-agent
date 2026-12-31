@@ -31,6 +31,24 @@ _MARKER_TTL_SECONDS = 24 * 3600
 
 _DEFAULT_REASON = "cancelled on request (hermes cron cancel)"
 
+#: Cancellation source identities. Attribution follows the SOURCE (see ``cancel_source``),
+#: never display text: the operator's ``--reason`` is arbitrary free text, and a note that
+#: merely mentions the fire claim is not a claim loss.
+SOURCE_OPERATOR = "operator"
+SOURCE_CLAIM_LOST = "claim_lost"
+SOURCE_TRANSPORT = "transport"
+
+#: One row per source in ATTRIBUTION PRIORITY order: identity -> ``tool_reason`` slug.
+#: The operator marker wins (removing a job cancels AND drops its claim), then transport,
+#: then the fire-claim heartbeat. The slug map and priority derive from this single table.
+_SOURCE_SPECS = (
+    (SOURCE_OPERATOR, "cron operator cancelled"),
+    (SOURCE_TRANSPORT, "cron transport cancelled"),
+    (SOURCE_CLAIM_LOST, "cron fire claim lost"),
+)
+_SOURCE_TOOL_REASONS = dict(_SOURCE_SPECS)
+_SOURCE_PRIORITY = tuple(source for source, _slug in _SOURCE_SPECS)
+
 
 def _cancels_dir() -> Path:
     """Resolved per call so a multiplexed gateway never writes into another profile's home."""
@@ -144,6 +162,10 @@ class CancelRequest:
     process, so a local ``set()`` would claim a cancel nobody asked for.
     """
 
+    #: Identity of this cancellation source, read by ``cancel_source`` — attribution follows the
+    #: SOURCE, never the operator's free-text ``--reason`` note stored in the marker.
+    source = SOURCE_OPERATOR
+
     def __init__(self, execution_id: str) -> None:
         self.execution_id = str(execution_id or "")
         self._reason: Optional[str] = None
@@ -165,9 +187,79 @@ class CancelRequest:
         return self._reason
 
 
+class _SourcedCancelEvent:
+    """A cancel source wearing its role (``claim_lost`` / ``transport``), so ``cancel_source``
+    can attribute by identity without mutating a caller-shared event."""
+
+    def __init__(self, event: _CancelEventLike, source: str) -> None:
+        self._event = event
+        self.source = source
+
+    def is_set(self) -> bool:
+        return self._event.is_set()
+
+    def set(self) -> None:
+        self._event.set()
+
+    @property
+    def reason(self) -> Optional[str]:
+        return getattr(self._event, "reason", None)
+
+
+def tag_cancel_source(event: Optional[_CancelEventLike], source: str) -> Optional[_CancelEventLike]:
+    """Wrap a cancel event with its source identity unless it already carries one.
+
+    Tagging is per-run: a caller-shared transport event must never be mutated, and an event
+    that already names itself (``CancelRequest``) is returned unchanged.
+    """
+    if event is None or getattr(event, "source", None):
+        return event
+    return _SourcedCancelEvent(event, source)
+
+
 def cancel_reason(cancel_event: Any) -> str:
     """Human-facing cause for a cancelled run; the legacy wording when no source carries one."""
     return getattr(cancel_event, "reason", None) or "cron fire ownership was lost"
+
+
+def cancel_source(cancel_event: Any) -> Optional[str]:
+    """Identity (``SOURCE_OPERATOR`` / ``SOURCE_TRANSPORT`` / ``SOURCE_CLAIM_LOST``) of the
+    source that fired ``cancel_event``, or ``None`` when nothing fired.
+
+    Attribution follows each source's identity label (``source`` — tagged by role where the
+    three are known apart, ``CancelRequest`` carries its own), never display text. Priority
+    is ``_SOURCE_PRIORITY``. An untagged set event fired no labelled source; when the view
+    itself is set (a combined event with no labelled source among those set), the rollback
+    is the claim loss — the only remaining source that can fire it.
+    """
+    events = getattr(cancel_event, "_events", None)
+    if events is None:
+        events = (cancel_event,) if cancel_event is not None else ()
+    # One observation per event: the fired set and the fallback share this snapshot, so a
+    # source latching between the two checks cannot be attributed to the wrong producer.
+    states = [(getattr(event, "source", None), event.is_set()) for event in events]
+    fired = {source for source, is_set in states if is_set}
+    for source in _SOURCE_PRIORITY:
+        if source in fired:
+            return source
+    if any(is_set for _source, is_set in states):
+        return SOURCE_CLAIM_LOST
+    return None
+
+
+def cancel_tool_reason(source: Optional[str]) -> str:
+    """``tool_reason`` slug for a cancellation source identity (claim loss when unknown)."""
+    return _SOURCE_TOOL_REASONS.get(source or "", _SOURCE_TOOL_REASONS[SOURCE_CLAIM_LOST])
+
+
+def cancel_abort(cancel_event: Any) -> tuple[str, str]:
+    """``(interrupt message, tool_reason)`` for a fired cancel view, by source identity."""
+    source = cancel_source(cancel_event)
+    if source == SOURCE_OPERATOR:
+        return f"Cron run stopped: {cancel_reason(cancel_event)}", cancel_tool_reason(source)
+    if source == SOURCE_TRANSPORT:
+        return "Cron run stopped: transport cancelled", cancel_tool_reason(source)
+    return "Cron fire claim ownership was lost", cancel_tool_reason(source)
 
 
 def finish_cancelled_run(job: dict[str, Any], execution_id: str, fire_owner: Optional[str]) -> None:

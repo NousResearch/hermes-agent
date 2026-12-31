@@ -1241,22 +1241,22 @@ class CLIModalMixin:
                            *, allow_permanent: bool = True,
                            allow_session: bool = True,
                            smart_denied: bool = False, why: str | None = None,
-                           kind: str = "command",
-                           jobs: list | None = None, optional: bool = False, settled=None,
-                           title: str | None = None) -> str:
-        """Dangerous-command approval through the prompt_toolkit UI (agent thread); ``title`` replaces
-        the card header for other approvals (a full-scope tool-call prompt).
+                           kind: str = "command", title: str | None = None,
+                           jobs: list | None = None, optional: bool = False, settled=None) -> str:
+        """Dangerous-command approval through the prompt_toolkit UI (agent thread).
 
         ``why`` (which policy asked, what saved choices already cover) is shown under the
         description, the panel's truncatable tail, so it never pushes the command or choices off.
 
         Choices: once / session / always / deny (see ``_approval_choices``), plus 'view' for long
-        commands and any text the panel cuts; ``kind`` picks the card copy (``hermes_cli/cli_approval_kinds.py``). ``jobs`` (a
+        commands and any text the panel cuts; ``kind`` picks the card copy (``hermes_cli/cli_approval_kinds.py``) and
+        ``title`` replaces its header for a consent question that is not a shell command (MCP, card fill). ``jobs`` (a
         batched schedule card) adds per-job toggles; the answer then carries the kept jobs as
         ``include``. ``_approval_lock`` serializes concurrent requests (parallel delegation subtasks)
         so the shared ``_approval_state`` / ``_approval_deadline`` aren't clobbered. ``optional``: a job
         suggestion, which a typed message dismisses. ``settled`` (a gateway session) says the card was withdrawn or answered elsewhere: the panel closes, answering nothing.
         """
+        from agent.redact_approval_display import sanitize_command_for_display
         from cli import CLI_CONFIG, _DIM, _RST, _cprint
         from hermes_cli.cli_tui_mixin import _approval_panel_rows
 
@@ -1270,8 +1270,8 @@ class CLIModalMixin:
             state: dict[str, Any] = {
                 "command": command,
                 "description": f"{description}\n{why}" if why else description,
-                "title": title or "",
                 "kind": kind,
+                "title": sanitize_command_for_display(title or ""),
                 "optional": optional,
                 "choices": card.choices(self._approval_choices(
                     command,

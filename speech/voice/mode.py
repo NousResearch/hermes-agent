@@ -29,6 +29,7 @@ from agent.memory_provider import spawn_context_thread
 from hermes_constants import apply_secure_dir_policy, get_hermes_home, is_termux as _is_termux_environment
 from hermes_platform.host.runtime import is_wsl
 from hermes_platform.resolver import locate_command
+from speech.transcription import speech_check
 from speech.voice_mode_transcript import _voice_config, is_voice_stop_phrase, is_whisper_hallucination
 
 # ── Recording parameters ──
@@ -1007,7 +1008,7 @@ def create_audio_recorder() -> AudioRecorder | TermuxAudioRecorder:
 
 
 # ── STT dispatch ──
-def _live_result(wav_path: str) -> Optional[dict[str, Any]]:
+def _live_result(wav_path: str, hands_free: bool) -> Optional[dict[str, Any]]:
     """The live session's transcript for this take, or None to transcribe the WAV instead.
 
     A failed or empty live result falls back to the file: an empty live transcript over a take the
@@ -1015,6 +1016,9 @@ def _live_result(wav_path: str) -> Optional[dict[str, Any]]:
     session = _take_live_session(wav_path)
     if session is None:
         return None
+    if hands_free and speech_check.speech_in(wav_path) is False:
+        session.cancel()
+        return {"success": False, "transcript": "", "error": "No speech in the recording", "no_speech": True}
     result = session.finalize()
     if result.get("success") and (result.get("transcript") or "").strip():
         return result
@@ -1023,15 +1027,16 @@ def _live_result(wav_path: str) -> Optional[dict[str, Any]]:
     return None
 
 
-def transcribe_recording(wav_path: str, model: Optional[str] = None) -> dict[str, Any]:
+def transcribe_recording(
+    wav_path: str, model: Optional[str] = None, *, hands_free: bool = False) -> dict[str, Any]:
     """Transcribe a WAV via ``transcribe_audio()``, filtering Whisper hallucinations;
-    returns ``{success, transcript[, error]}``."""
+    returns ``{success, transcript[, error]}``. ``hands_free``: see ``transcribe_audio()``."""
     from speech.transcription.transcriber import transcribe_audio
 
-    result = _live_result(wav_path)
+    result = _live_result(wav_path, hands_free)
     if result is None:
         # transcribe_audio fits oversized recordings under the provider's upload cap itself.
-        result = transcribe_audio(wav_path, model=model, source="voice_mode")
+        result = transcribe_audio(wav_path, model=model, source="voice_mode", hands_free=hands_free)
     # A configured stop phrase always survives: "bye"/"okay" overlap the
     # hallucination blocklist, and swallowing them would make "bye" fail to end the chat.
     if result.get("success"):

@@ -898,6 +898,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       hideThreadTimelineDesc: string
       reasoningCollapsedTitle: string
       reasoningCollapsedDesc: string
+      turnWorkFoldTitle: string
+      turnWorkFoldDesc: string
       chatTextScaleTitle: string
       chatTextScaleDesc: string
       uiScaleTitle: string
@@ -3529,6 +3531,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       continuationQueued: string
       continuationBusy: string
       controlUnavailable: (msg: string) => string
+      mustUsePlatform: (platform: string) => string
+      cannotControl: string
       dismissError: string
       add: string
     }

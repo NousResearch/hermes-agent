@@ -783,6 +783,35 @@ package command. Restart Hermes after successful dependency preparation.
 
 ---
 
+### YantrikDB
+
+:::info[Community plugin]
+YantrikDB is a community plugin, maintained by [yantrikos](https://github.com/yantrikos/yantrikdb-hermes-plugin) and installed from the [plugin catalog](./plugins.md).
+:::
+
+Local memory that flags contradictions for review and says why each result was recalled.
+
+| | |
+|---|---|
+| **Best for** | Local memory with contradiction tracking and explained recall |
+| **Requires** | `hermes plugins install yantrikdb`. No server, API key or GPU |
+| **Data storage** | Local SQLite (`$HERMES_HOME/yantrikdb-memory.db`), or your own YantrikDB server |
+| **Cost** | Free |
+
+**Tools (default set):** `yantrikdb_remember`, `yantrikdb_recall`, `yantrikdb_forget`, `yantrikdb_reject_recalled`, `yantrikdb_links`, `yantrikdb_relate`, `yantrikdb_conflicts`, `yantrikdb_resolve_conflict`, `yantrikdb_tasks`. Set `YANTRIKDB_TOOL_PROFILE=full` for the others.
+
+**Setup:**
+```bash
+hermes plugins install yantrikdb     # from the plugin catalog
+hermes memory setup                  # select "yantrikdb"
+# Or manually:
+hermes config set memory.provider yantrikdb
+```
+
+See the [README](https://github.com/yantrikos/yantrikdb-hermes-plugin#readme) for all settings.
+
+---
+
 ## Provider Comparison
 
 | Provider | Storage | Cost | Tools | Dependencies | Unique Feature |
@@ -796,12 +825,13 @@ package command. Restart Hermes after successful dependency preparation.
 | **ByteRover** (Hermes Labs, unsupported) | Local/Cloud | Free/Paid | 3 | `hermes plugins install byterover` + `brv` CLI | Pre-compression extraction |
 | **RetainDB** (Hermes Labs, unsupported) | Cloud | Paid | 10 | `hermes plugins install retaindb` | Delta compression |
 | **Memori** | Cloud | Free/Paid | 5 | `hermes-memori` | Tool-aware memory + structured recall |
+| **YantrikDB** (community, plugin catalog) | Local/Self-hosted | Free | 9+ | `hermes plugins install yantrikdb` | Contradiction review + explained recall |
 
 ## Agent Isolation [#profile-isolation]
 
 Each provider's data is isolated per [agent](../profiles.md):
 
-- **Local storage providers** (Holographic, ByteRover) use `$HERMES_HOME/` paths which differ per agent
+- **Local storage providers** (Holographic, ByteRover, YantrikDB) use `$HERMES_HOME/` paths which differ per agent
 - **Config file providers** (Honcho, Mem0, Hindsight, Supermemory) store config in `$HERMES_HOME/` so each agent has its own credentials
 - **Cloud providers** (RetainDB) auto-derive agent-scoped project names
 - **Env var providers** (OpenViking) are configured via each agent's `.env` file

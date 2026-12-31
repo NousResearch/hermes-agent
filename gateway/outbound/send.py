@@ -24,6 +24,7 @@ from gateway.outbound.senders import (
 from gateway.platform_adapter import AdapterFactory
 from gateway.platforms._shared import PARTIAL, is_peer_wait
 from gateway.platforms.docker_media_paths import stage_docker_media
+from gateway.platforms.plugin import PluginAdapter
 from gateway.platforms.plugin_send import StandaloneSender
 from tools.context import run_async
 from tools.registry import tool_error
@@ -521,7 +522,8 @@ async def _send_via_adapter(platform, pconfig, chat_id, chunk, *, thread_id=None
     """Live in-process gateway adapter first, else the plugin's ``standalone_sender_fn`` (cron),
     else an error naming both; media uses the adapter's native media APIs under the same rules.
     ``live`` is a ``_live_adapter`` answer the caller already holds. ``notify``, ``job_id`` and
-    ``session_id`` (the cron run's own) reach only a standalone sender that takes them."""
+    ``session_id`` (the cron run's own) reach only an SDK platform's adapter or a standalone sender
+    that takes them."""
     platform_name = platform.value if hasattr(platform, "value") else str(platform)
     try:
         runner, adapter = live or _live_adapter(platform, chat_id, thread_id)
@@ -529,7 +531,11 @@ async def _send_via_adapter(platform, pconfig, chat_id, chunk, *, thread_id=None
         return {"error": str(e)}  # no standalone fallback: that would be the same refusal's bypass
     if adapter is not None:
         try:
-            metadata = {**({"thread_id": thread_id} if thread_id else {}),
+            # Cron's fallback may find a live adapter again: an SDK platform keeps its run link either way.
+            facts = {} if not isinstance(adapter, PluginAdapter) else {
+                key: value for key, value in (("notify", notify), ("job_id", job_id), ("session_id", session_id))
+                if value is not None}
+            metadata = {**facts, **({"thread_id": thread_id} if thread_id else {}),
                         **({"publish_topic": chat_id} if platform_name == "ntfy" and chat_id else {})} or None
             if media_files:  # always a dict result, returned as-is below
                 make_coro = lambda: _send_live_adapter_media(

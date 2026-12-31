@@ -781,7 +781,7 @@ async def execute_command(connection, ref, params, *, dispatch=False):
                 **({'goal_resume': sink.goal_resume} if sink.goal_resume else {}),
                 **({'notice': notice} if notice else {})}
     used = {'attachments_used': sink.attachments_used} if canonical in _ATTACHMENT_COMMANDS else {}
-    return {'type': 'exec', 'output': '\n'.join(filter(None, [*sink.notices, _text(output)])), **used}
+    return {'type': 'exec', 'markdown': True, 'output': '\n'.join(filter(None, [*sink.notices, _text(output)])), **used}
 
 
 def _text(output):

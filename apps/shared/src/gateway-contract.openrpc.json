@@ -14915,6 +14915,18 @@
             ],
             "default": null,
             "title": "Status"
+          },
+          "markdown": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Markdown"
           }
         },
         "required": [
@@ -51246,6 +51258,18 @@
             ],
             "default": null,
             "title": "Status"
+          },
+          "markdown": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Markdown"
           },
           "attachments_used": {
             "anyOf": [

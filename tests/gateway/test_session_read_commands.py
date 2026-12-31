@@ -48,7 +48,7 @@ def test_local_session_reads_report_this_session_and_refuse_their_write_forms(tm
     env = child_env()
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
                OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url, PYTHONUNBUFFERED='1')
-    out, hints = {}, {}
+    out, hints, marked = {}, {}, {}
 
     async def probe(desc):
         async with websocket(home, desc) as ws:
@@ -75,6 +75,7 @@ def test_local_session_reads_report_this_session_and_refuse_their_write_forms(tm
                     raise AssertionError(f'slash.exec {command!r} did not answer within the rpc bound') from None
                 error = reply.get('error') or {}
                 out[command] = reply.get('result', {}).get('output') or error.get('message')
+                marked[command] = reply.get('result', {}).get('markdown')
                 hints[command] = (error.get('data') or {}).get('detail')
             dispatched = await rpc(ws, 'command.dispatch', session_id=sid, name='profile', arg='')
             out['dispatch profile'] = dispatched['result']['output']
@@ -89,6 +90,8 @@ def test_local_session_reads_report_this_session_and_refuse_their_write_forms(tm
         thread.join(timeout=5)
     # Session/account reports: this session's live agent and this profile's store.
     assert 'reads-model' in out['usage'] and 'API calls: 1' in out['usage'], out['usage']
+    # The messaging handlers' replies say they are chat Markdown; terminal text (the CLI's own reports) does not.
+    assert marked['insights'] is True and marked['profile'] is True and marked['toolsets'] is None, marked
     assert '**Sessions:** 1' in out['insights'] and '**Messages:** 2' in out['insights'], out['insights']
     assert str(home) in out['profile'] and out['dispatch profile'] == out['profile'], out['profile']
     assert 'Nous' in out['billing topup'], out['billing topup']

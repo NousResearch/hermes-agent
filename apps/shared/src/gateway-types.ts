@@ -125,6 +125,8 @@ export interface CompletionResponse {
 }
 
 export interface SlashExecResponse {
+  /** `output` is a messaging handler's reply, written in chat Markdown. */
+  markdown?: boolean
   output?: string
   warning?: string
 }

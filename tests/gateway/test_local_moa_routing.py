@@ -168,7 +168,7 @@ async def test_a_safe_mode_session_refuses_slash_moa_instead_of_sending_it_to_it
 
     refused = await _call(connection, 'slash.exec', session_id=sid, command=f'/moa {PROMPT}')
 
-    assert refused == {'type': 'exec', 'output': t('gateway.moa.managed_session')}, refused
+    assert refused == {'type': 'exec', 'markdown': True, 'output': t('gateway.moa.managed_session')}, refused
     assert '/moa' in refused['output'], refused  # the sentence itself, not its missing key
     assert _rows(authority, sid) == []
 

@@ -183,7 +183,8 @@ caller-supplied source, routing, credentials, or platform fields are rejected.
 table is refused. After changing one run `scripts/dump_slash_exec_verdicts.py`. Registry aliases are
 accepted; busy policies apply, except that `/toolsets`, `/platforms` and `/cron` run mid-turn.
 `_refuse_unsupported` also refuses cron writes on a connection subscribed to the session. Results are
-`{type: "exec", output}`, or `{type: "send", message}` for a turn the client submits.
+`{type: "exec", output}`, plus `markdown: true` when `output` is a messaging handler's chat Markdown, or
+`{type: "send", message}` for a turn the client submits.
 
 Profile skills and configured quick-command aliases to these commands/skills are
 supported. Skill resolution requires `session:submit` and returns the existing

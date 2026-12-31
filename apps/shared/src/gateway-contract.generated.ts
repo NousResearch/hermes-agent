@@ -4502,6 +4502,7 @@ export interface CommandDispatchResult {
   display?: string | null
   name?: string | null
   status?: string | null
+  markdown?: boolean | null
 }
 /** ``apps/shared/src/slash.ts::parseCommandDispatch`` branches on this. */
 export type DispatchType = 'exec' | 'alias' | 'plugin' | 'send' | 'skill' | 'prefill'
@@ -4524,6 +4525,7 @@ export interface SlashExecResult {
   display?: string | null
   name?: string | null
   status?: string | null
+  markdown?: boolean | null
   attachments_used?: boolean | null
 }
 export interface InsightsGetParams {

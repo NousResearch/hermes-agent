@@ -2,6 +2,7 @@ import type { SlashExecResponse } from '@hermes/shared/gateway-types'
 import { lookupSlashName, parseCommandDispatch, parseSlashCommand } from '@hermes/shared/slash'
 
 import type { GatewayClient } from '../gatewayClient.js'
+import { slashReplyText } from '../lib/chatMarkup.js'
 import { rpcErrorMessage } from '../lib/rpc.js'
 import { launchWidget } from '../sdk/host.js'
 import { getWidgetApp } from '../sdk/registry.js'
@@ -179,7 +180,9 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
       if (d.type === 'exec' || d.type === 'plugin') {
         // The shared owner answers its slash.exec reads as `{type: 'exec'}`; they page like
         // main's bare `{output}` did. command.dispatch output keeps its system line.
-        return fromExec && d.output ? showOutput(d.output) : sys(d.output || '(no output)')
+        const output = slashReplyText(d)
+
+        return fromExec && output ? showOutput(output) : sys(output || '(no output)')
       }
 
       if (d.type === 'alias') {
@@ -241,7 +244,7 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
           return handleDispatch(r, true)
         }
 
-        const body = r?.output || `/${parsed.name}: no output`
+        const body = slashReplyText(r) || `/${parsed.name}: no output`
 
         showOutput(r?.warning ? `warning: ${r.warning}\n${body}` : body)
       })

@@ -307,6 +307,8 @@ class CommandDispatchResult(Result):
     display: str | None = None
     name: str | None = None
     status: str | None = None
+    # ``output`` is a messaging handler's reply, written in chat Markdown; absent for terminal text.
+    markdown: bool | None = None
 
 
 method("command.dispatch", params=CommandDispatchParams, result=CommandDispatchResult,
@@ -340,6 +342,8 @@ class SlashExecResult(Result):
     display: str | None = None
     name: str | None = None
     status: str | None = None
+    # ``output`` is a messaging handler's reply, written in chat Markdown; absent for terminal text.
+    markdown: bool | None = None
     # Present only when the request named ``attachments``: true once the command's agent took them.
     attachments_used: bool | None = None
 

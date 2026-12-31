@@ -15,6 +15,7 @@ import type {
 } from '@hermes/shared/gateway-types'
 
 import { t } from '../../../i18n/runtime.js'
+import { slashReplyText } from '../../../lib/chatMarkup.js'
 import { appendTranscriptMessage } from '../../../lib/messages.js'
 import type { PanelSection } from '../../../types.js'
 import { applyDelegationStatus, getDelegationState } from '../../delegationStore.js'
@@ -579,7 +580,7 @@ export const opsCommands: SlashCommand[] = [
               return
             }
 
-            const body = r?.output || t('slashCmd.ops.slashWorker.skillsNoOutput')
+            const body = slashReplyText(r) || t('slashCmd.ops.slashWorker.skillsNoOutput')
             const formatted = r?.warning ? `${t('slashCmd.ops.slashWorker.warning', r.warning)}\n${body}` : body
             const long = formatted.length > 180 || formatted.split('\n').filter(Boolean).length > 2
 
@@ -780,7 +781,7 @@ export const opsCommands: SlashCommand[] = [
             return
           }
 
-          const body = r?.output || t('slashCmd.ops.slashWorker.pluginsNoOutput')
+          const body = slashReplyText(r) || t('slashCmd.ops.slashWorker.pluginsNoOutput')
           const text = r?.warning ? `${t('slashCmd.ops.slashWorker.warning', r.warning)}\n${body}` : body
           const long = text.length > 180 || text.split('\n').filter(Boolean).length > 2
 
@@ -816,7 +817,7 @@ export const opsCommands: SlashCommand[] = [
               return
             }
 
-            const body = r?.output || t('slashCmd.ops.slashWorker.toolsNoOutput')
+            const body = slashReplyText(r) || t('slashCmd.ops.slashWorker.toolsNoOutput')
             const text = r?.warning ? `${t('slashCmd.ops.slashWorker.warning', r.warning)}\n${body}` : body
             const long = text.length > 180 || text.split('\n').filter(Boolean).length > 2
 

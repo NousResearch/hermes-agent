@@ -702,21 +702,40 @@ def test_run_child_reads_a_bom_acknowledgement_and_defaults_a_missing_one(monkey
 
 
 @pytest.mark.parametrize("ack", CORRUPT_ACKNOWLEDGEMENTS)
-def test_the_fresh_interpreter_hand_off_falls_back_on_an_unreadable_acknowledgement(
-        monkeypatch, tmp_path, capsys, ack):
-    """A torn acknowledgement after the swap must take the existing manual-finish path (None), never
-    a traceback: the pre-swap work is committed either way."""
+def test_the_fresh_interpreter_hand_off_fails_a_run_it_cannot_read(monkeypatch, tmp_path, capsys, ack):
+    """A child that ran and left a torn acknowledgement has already finished its part of the update:
+    reporting it as 1 is not a start failure (None exits 0 for ``sys.exit``, and the caller would
+    reclaim the pre-swap receipt). The manual finish line still tells the user what ran."""
     from hermes_cli import update_handoff
 
     monkeypatch.setattr(update_handoff, "write_handoff", lambda payload: tmp_path / "post_swap.json")
     _write_acknowledgement(monkeypatch, ack)
 
-    assert update_handoff.continue_update_in_fresh_interpreter({"receipt": {}}) is None
+    assert update_handoff.continue_update_in_fresh_interpreter({"receipt": {}}) == 1
 
     out = capsys.readouterr().out
     assert "invalid update takeover acknowledgement" in out
     assert "The code update is applied. Finish it with:" in out
     assert "hermes_cli.main update --post-swap" in out
+
+
+def test_the_fresh_interpreter_hand_off_still_hands_an_unstarted_child_to_the_caller(
+        monkeypatch, tmp_path, capsys):
+    """No child at all (a spawn/OSError) keeps the historical contract: None, caller settles it."""
+    from hermes_cli import _old_updater, update_handoff
+
+    monkeypatch.setattr(update_handoff, "write_handoff", lambda payload: tmp_path / "post_swap.json")
+
+    def refuse(*_args, **_kwargs):
+        raise OSError(12, "Cannot allocate memory")
+
+    monkeypatch.setattr(_old_updater, "_run_in_custody", refuse)
+
+    assert update_handoff.continue_update_in_fresh_interpreter({"receipt": {}}) is None
+
+    out = capsys.readouterr().out
+    assert "Cannot allocate memory" in out
+    assert "The code update is applied. Finish it with:" in out
 
 
 @pytest.mark.parametrize("ack", CORRUPT_ACKNOWLEDGEMENTS)

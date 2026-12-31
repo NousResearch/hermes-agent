@@ -141,7 +141,8 @@ def continue_update_in_fresh_interpreter(payload: dict[str, Any], *, argv_tail: 
     The old caller's payload carries the same fields the completion request
     needs (receipt, plan, windows_resume, gateway_mode, ...); ``argv_tail`` is
     accepted and ignored because the takeover tail does not re-parse update
-    flags. Returns the child's exit code, or ``None`` when no child could be
+    flags. Returns the child's exit code, ``1`` when the child ran but its
+    acknowledgement could not be read, or ``None`` when no child could be
     started (the caller then owns the failure bookkeeping). Ctrl-C semantics
     mirror the historical hand-off: wait for the child's cleanup instead of
     subprocess.run's kill-on-interrupt.
@@ -158,9 +159,10 @@ def continue_update_in_fresh_interpreter(payload: dict[str, Any], *, argv_tail: 
         code, _completed = _run_child(request)
         return int(code)
     except (OSError, ValueError) as exc:
-        # No child started (OSError) or it reported back an unreadable acknowledgement (ValueError,
-        # e.g. a torn result file): either way the swap is done and the caller settles the failure.
+        # No child could be started (OSError): the caller owns that failure, as before. A child that
+        # ran and left an unreadable acknowledgement (ValueError) already finalized receipts, so
+        # None would exit 0 or let a later generation reclaim the pre-swap row: report it as 1.
         print(f"  ⚠ The post-update hand-off did not report a result: {exc}")
         print("  The code update is applied. Finish it with:")
         print(f"    {subprocess.list2cmdline(cmd)}")
-        return None
+        return 1 if isinstance(exc, ValueError) else None

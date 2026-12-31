@@ -71,6 +71,11 @@ export class RealtimePlayback {
 
     this.player ??= new PcmPlayer(context, this.output, () => this.onSpeakingChange(false))
     const wasPlaying = this.player.active
+
+    if (itemId !== (this.scheduled.at(-1)?.id ?? '')) {
+      this.player.endReply()
+    }
+
     const played = this.player.play(pcm16ToFloat32(bytesFromBase64(b64)), OUTPUT_SAMPLE_RATE)
 
     if (!played) {
@@ -82,6 +87,11 @@ export class RealtimePlayback {
     if (!wasPlaying) {
       this.onSpeakingChange(true)
     }
+  }
+
+  /** The server finished a reply: audio after this belongs to the next one. */
+  endReply(): void {
+    this.player?.endReply()
   }
 
   private schedule(itemId: string, contentIndex: number, at: number, duration: number, now: number): void {

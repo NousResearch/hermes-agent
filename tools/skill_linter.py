@@ -167,6 +167,18 @@ def _check_body(body: str, skill_dir: Optional[Path]) -> Iterator[LintFinding]:
         rel = match.group(0)
         if rel in seen or "*" in rel or rel.endswith("/"):  # dupes, placeholders, globs
             continue
+        # A path may be SKILL-QUALIFIED - `other-skill/references/x.md`. The regex begins at the directory
+        # token, so that match is THAT skill's file, and resolving it against this skill_dir reports a valid
+        # cross-skill pointer as dangling. Skip a match whose immediately-preceding path segment is a skill
+        # NAME, while keeping `./references/x.md` and `../references/x.md`: those address this skill, or
+        # traverse out of it, and are ours to check.
+        i = match.start()
+        if i > 0 and body[i - 1] == "/":
+            left = body[: i - 1]
+            parts = left.split()
+            seg = parts[-1] if parts else ""
+            if seg not in (".", ".."):
+                continue
         seen.add(rel)
         if not (skill_dir / rel).exists():
             yield _warn("dangling-reference", f"body references '{rel}' but that file "

@@ -303,3 +303,37 @@ def test_an_earlier_turn_carried_under_new_ids_stays_when_a_later_turn_is_droppe
     visible = _compacted_visible_contents(holder, sid)
     assert "q1" in visible and "a1" in visible and {"tool output 1", "[old tool output cleared]"} & set(visible)
     assert "a2" not in visible
+
+
+def test_undo_reads_a_long_archived_chat_once_on_a_store_without_the_uid_index(holder):
+    """A store that had history before the uid index never gets it, so a lookup per archived row reads the chat
+    once per row: an undo that holds the write lock for minutes. Twice the rows may cost about twice the work."""
+    from persistence.sqlite.conversation._store.compaction_display import retire_pre_compaction_rows
+
+    def work(conn, rows: int) -> int:
+        sid = f"long-{rows}"
+        conn.execute("INSERT INTO sessions(id, source, started_at) VALUES (?, 'cli', 1)", (sid,))
+        add = ("INSERT INTO messages(session_id, role, content, timestamp, active, compacted, message_uid) "
+               "VALUES (?, ?, ?, 1, ?, ?, ?)")
+        conn.executemany(add, [(sid, "assistant" if i % 2 else "user", f"row {i}", 0, 1, f"{sid}-{i}") for i in range(rows)])
+        target = conn.execute(add, (sid, "user", "prompt", 1, 0, f"{sid}-{rows - 10}")).lastrowid
+        ticks = [0]
+
+        def tick() -> int:
+            ticks[0] += 1
+            return 0
+        conn.set_progress_handler(tick, 100)
+        try:
+            retire_pre_compaction_rows(conn, sid, target)
+        finally:
+            conn.set_progress_handler(None, 0)
+        assert conn.execute("SELECT COUNT(*) FROM messages WHERE session_id = ? AND active = 0 AND compacted = 0",
+                            (sid,)).fetchone()[0] == 10
+        return ticks[0]
+
+    def both(conn):
+        conn.execute("DROP INDEX IF EXISTS idx_messages_session_any_uid")
+        return work(conn, 400), work(conn, 800)
+
+    short, long = holder._execute_write(both)
+    assert long < 3 * short

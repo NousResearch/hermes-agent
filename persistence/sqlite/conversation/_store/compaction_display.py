@@ -227,9 +227,10 @@ def retire_pre_compaction_rows(conn, session_id: str, target_row_id: int) -> Non
         "FROM messages WHERE session_id = ? AND active = 0 AND compacted = 1 "
         "AND NOT EXISTS (SELECT 1 FROM messages kept WHERE kept.session_id = messages.session_id "
         "AND kept.active = 1 AND kept.id < ? AND kept.message_uid = messages.message_uid) "
-        "AND (SELECT MIN(first.id) FROM messages first WHERE first.session_id = messages.session_id "
-        "AND first.message_uid = messages.message_uid AND first.message_uid != '') >= ?",
-        (json.dumps(uids), session_id, began, session_id, began, session_id, target_row_id, began)).fetchall()
+        # One pass over the chat: a store with history has no index on (session_id, message_uid) (uid_rows).
+        "AND message_uid IN (SELECT message_uid FROM messages WHERE session_id = ? AND message_uid != '' "
+        "GROUP BY message_uid HAVING MIN(id) >= ?)",
+        (json.dumps(uids), session_id, began, session_id, began, session_id, target_row_id, session_id, began)).fetchall()
     if all(own for _id, own in rows):
         conn.executemany("UPDATE messages SET compacted = 0 WHERE id = ?", [(row_id,) for row_id, _own in rows])
 

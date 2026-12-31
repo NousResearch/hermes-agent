@@ -1036,13 +1036,24 @@ class AIAgent(
         session_messages = getattr(self, "_session_messages", None)
         _quietly(self.shutdown_memory_provider, session_messages if isinstance(session_messages, list) else None)
         from agent.prompt_cache_lifecycle import cancel_prompt_cache_warming
-        _quietly(cancel_prompt_cache_warming, self, "agent_close")
+        try:
+            warming_in_flight = bool(cancel_prompt_cache_warming(self, "agent_close"))
+        except Exception:
+            warming_in_flight = False
         self._close_task_resources(getattr(self, "session_id", None) or "")
         self._close_active_children(soft=False)
         from agent.compaction.modes.prepared import release_for_agent
         _quietly(release_for_agent, self)
         _quietly(self._drop_shared_client, lambda c: self._close_openai_client(c, reason="agent_close", shared=True))
-        _quietly(self._drop_shared_anthropic_client, lambda c: self._close_shared_anthropic_client(c, reason="agent_close"))
+        if warming_in_flight:
+            # The prompt-cache warmer's timer thread may still be inside a keep-alive send on this
+            # client: retire it (shut pooled sockets down, defer FDs to GC) instead of hard-closing
+            # under a live send, the same rule eviction follows.
+            _quietly(self._drop_shared_anthropic_client,
+                      lambda c: self._retire_shared_anthropic_client(c, reason="agent_close_in_flight"))
+        else:
+            _quietly(self._drop_shared_anthropic_client,
+                      lambda c: self._close_shared_anthropic_client(c, reason="agent_close"))
         self._close_request_clients("agent_close")
         _quietly(self._close_codex_session)
         # Free conversation history proactively: callers may still hold the closed agent. The DB-flush

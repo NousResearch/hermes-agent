@@ -228,13 +228,55 @@ def test_icacls_fallback_refuses_any_link_in_the_subtree(tmp_path, monkeypatch, 
     assert calls == []
 
 
+@pytest.mark.parametrize("kind", ["hardlink", "junction"])
+def test_icacls_fallback_stops_walking_once_it_knows_of_a_link(tmp_path, monkeypatch, kind):
+    """Once the walk reports a link, the fallback refuses it without asking for another entry."""
+    def walk(root, skipped):
+        yield root, True
+        if kind == "junction":
+            skipped.append(root / "junction")
+        yield root / "entry", False
+        pytest.fail("the walk continued past a known link")
+
+    monkeypatch.setattr(hermes_dir_acl, "iter_tree_without_reparse_points", walk)
+    monkeypatch.setattr(hermes_dir_acl, "_hard_linked_file", lambda path: kind == "hardlink")
+    monkeypatch.setattr(hermes_dir_acl.subprocess, "run", lambda *_a, **_k: pytest.fail("must not grant"))
+    with pytest.raises(hermes_dir_acl.ReparsePointRefused):
+        hermes_dir_acl._grant_with_icacls(tmp_path, True, str(tmp_path))
+
+
+def test_icacls_fallback_refuses_a_link_skipped_after_the_last_yield(tmp_path, monkeypatch):
+    """The walk appends a link it meets after its final yield; the fallback must still refuse."""
+    def walk(root, skipped):
+        yield root, True
+        skipped.append(root / "last")
+
+    monkeypatch.setattr(hermes_dir_acl, "iter_tree_without_reparse_points", walk)
+    monkeypatch.setattr(hermes_dir_acl.subprocess, "run", lambda *_a, **_k: pytest.fail("must not grant"))
+    with pytest.raises(hermes_dir_acl.ReparsePointRefused):
+        hermes_dir_acl._grant_with_icacls(tmp_path, True, str(tmp_path))
+
+
 def test_icacls_fallback_still_grants_a_plain_subtree(tmp_path, monkeypatch):
     root = tmp_path / "home"
     (root / "d").mkdir(parents=True)
     (root / "d" / "f").write_text("x")
     monkeypatch.setattr(hermes_dir_acl, "_whoami_sid", lambda: "S-1-5-21-1-2-3-1001")
+    real_walk = hermes_dir_acl.iter_tree_without_reparse_points
+    scanned = []
+
+    def walk(path, skipped):
+        yield from real_walk(path, skipped)
+        scanned.append(path)
+
     calls = []
-    monkeypatch.setattr(hermes_dir_acl.subprocess, "run", lambda argv, **_k: calls.append(argv))
+
+    def grant(argv, **_k):
+        assert scanned, "granted before the walk finished"
+        calls.append(argv)
+
+    monkeypatch.setattr(hermes_dir_acl, "iter_tree_without_reparse_points", walk)
+    monkeypatch.setattr(hermes_dir_acl.subprocess, "run", grant)
     hermes_dir_acl._grant_with_icacls(root, True, str(root))
     assert [c[0] for c in calls] == ["icacls"] and "/L" in calls[0]
 

@@ -205,6 +205,7 @@ name: my-skill
 description: Brief description of what this skill does
 version: 1.0.0
 platforms: [macos, linux]     # Optional — restrict to specific OS platforms
+schedule: "When the board is empty"   # Optional — prose trigger; context only, never dispatches
 metadata:
   hermes:
     tags: [python, automation]
@@ -233,6 +234,15 @@ Trigger conditions for this skill.
 ## Verification
 How to confirm it worked.
 ```
+
+### Optional `schedule` field
+
+`schedule` is an optional free-text string — a natural-language trigger such as
+`"When the board is empty"`. It is descriptive only: `hermes kanban specify` shows the triggers a
+profile's skills declare to the triage specifier as a labelled context block (capped at 20 skills,
+200 chars each, and gated per board by `kanban.schedule_hints_boards`), so the specifier can name a
+matching skill. Nothing in Hermes dispatches on it — cron jobs and the kanban dispatcher stay
+deterministic.
 
 ### Platform-Specific Skills
 

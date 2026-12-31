@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import queue
+import threading
 import time
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -328,3 +330,161 @@ def test_failed_synthesis_fallback_says_why(stream_client, monkeypatch):
 
     assert frame["type"] == "fallback"
     assert "invalid_api_key" in frame["error"] and "401" in frame["error"]
+
+
+class _IncrementalStreamer:
+    """Incremental provider fake for speak-stream: one PCM frame per fed delta."""
+
+    sample_rate = 24000
+    channels = 1
+    supports_streaming = True
+
+    def __init__(self, tts_config=None, section=None, *, chunk=b"\x01\x02", open_error=None):
+        self.calls: list = []
+        self.requests: list[str] = []
+        self._chunk = chunk
+        self._open_error = open_error
+        self._q: queue.Queue = queue.Queue()
+        self._session_done = threading.Event()
+
+    # Mirrors StreamingTTSProvider.session_done (the public end-of-stream signal).
+    session_done = property(lambda self: self._session_done)
+
+    @staticmethod
+    def available():
+        return True
+
+    def stream(self, text):
+        self.requests.append(text)
+        yield b"\x09\x08"
+
+    def open_session(self):
+        self.calls.append("open")
+        if self._open_error is not None:
+            raise self._open_error
+        self._session_done.clear()
+
+    def feed(self, text_delta):
+        self.calls.append(("feed", text_delta))
+        self._q.put(self._chunk)
+
+    def iter_audio(self, timeout=0.0):
+        if timeout:
+            try:
+                yield self._q.get(timeout=timeout)
+            except queue.Empty:
+                return
+        while True:
+            try:
+                yield self._q.get_nowait()
+            except queue.Empty:
+                return
+
+    def flush(self):
+        self.calls.append("flush")
+        self._session_done.set()
+
+    def close_session(self):
+        self.calls.append("close")
+
+
+def _receive_speak_frames(conn) -> tuple[dict, bytes, dict]:
+    start = conn.receive_json()
+    audio = b""
+    while True:
+        frame = conn.receive()
+        if frame.get("bytes") is not None:
+            audio += frame["bytes"]
+        else:
+            return start, audio, json.loads(frame["text"])
+
+
+def test_speak_stream_incremental_forwards_deltas_and_streams_pcm(stream_client, monkeypatch):
+    """supports_streaming providers get deltas forwarded and audio drained as it arrives,
+    not buffered until a sentence boundary."""
+    streamer = _IncrementalStreamer()
+    _patch_provider(monkeypatch, streamer)
+
+    with stream_client.websocket_connect(_url()) as conn:
+        conn.send_text(json.dumps({"text": "The compass ", "done": False}))
+        conn.send_text(json.dumps({"text": "holds steady.", "done": True}))
+        start, audio, end = _receive_speak_frames(conn)
+
+    assert start == {"type": "start", "sample_rate": 24000, "channels": 1}
+    assert end == {"type": "end"}
+    assert streamer.requests == [], "incremental provider must not use the sentence stream() path"
+    kinds = [c[0] if isinstance(c, tuple) else c for c in streamer.calls]
+    feeds = [c[1] for c in streamer.calls if isinstance(c, tuple)]
+    assert kinds == ["open", "feed", "feed", "feed", "flush", "close"], streamer.calls
+    assert "".join(feeds) == "The compass holds steady.", feeds
+    assert audio == b"\x01\x02" * len(feeds)
+
+
+def test_speak_stream_incremental_open_failure_falls_back_to_sentence_path(stream_client, monkeypatch):
+    streamer = _IncrementalStreamer(open_error=RuntimeError("ws handshake refused"))
+    _patch_provider(monkeypatch, streamer)
+
+    with stream_client.websocket_connect(_url()) as conn:
+        conn.send_text(json.dumps({"text": "Hello there.", "done": True}))
+        start, audio, end = _receive_speak_frames(conn)
+
+    assert start["type"] == "start" and end == {"type": "end"}
+    assert audio == b"\x09\x08", "reply went silent after open_session failed"
+    assert streamer.requests == ["Hello there."]
+    assert streamer.calls[0] == "open"
+
+
+def test_speak_stream_discovers_plugins_before_resolving_streamer(stream_client, monkeypatch):
+    """A plugin streamer registered into speech.synthesis.streaming._REGISTRY from the
+    plugin entry point must be found on the first speak-stream connect."""
+    from speech.synthesis import streaming as ts
+
+    class _PluginStreamer(_IncrementalStreamer):
+        pass
+
+    discovered: list[bool] = []
+
+    def _fake_discover(force=False):
+        discovered.append(force)
+        monkeypatch.setitem(ts._REGISTRY, "plugin-incr", _PluginStreamer)
+
+    monkeypatch.setattr("hermes_cli.plugins._ensure_plugins_discovered", _fake_discover)
+    monkeypatch.setattr("tools.tts_tool._load_tts_config", lambda: {"provider": "plugin-incr"})
+    monkeypatch.setattr("tools.tts_tool._get_provider", lambda cfg: "plugin-incr")
+    monkeypatch.setattr("tools.tts_tool._resolve_max_text_length", lambda provider, cfg: 4000)
+
+    with stream_client.websocket_connect(_url()) as conn:
+        conn.send_text(json.dumps({"text": "Hello there.", "done": True}))
+        start, audio, end = _receive_speak_frames(conn)
+
+    assert discovered == [False], "speak-stream resolved the streamer without plugin discovery"
+    assert start["type"] == "start" and end == {"type": "end"}
+    assert audio == b"\x01\x02"
+
+
+# The desktop speak-stream dispatcher must project deltas through the same
+# incremental text projection as the CLI pump: the joined feeds equal the
+# complete-text projection of the joined input.
+@pytest.mark.parametrize("chunks", [
+    ["Good morning."],
+    ["Good ", "morning."],
+    ["Good", " morning."],
+    ["Good", " ", "morning."],
+    ["Act", "ive."],
+    ["**Bright", " day**."],
+    ["12", "% today."],
+])
+def test_speak_stream_incremental_projection_matches_complete_text(chunks, stream_client, monkeypatch):
+    from speech.synthesis.text_normalize import prepare_spoken_text
+
+    streamer = _IncrementalStreamer()
+    _patch_provider(monkeypatch, streamer)
+
+    with stream_client.websocket_connect(_url()) as conn:
+        for i, chunk in enumerate(chunks):
+            conn.send_text(json.dumps({"text": chunk, "done": i == len(chunks) - 1}))
+        start, _audio, end = _receive_speak_frames(conn)
+
+    assert start["type"] == "start" and end == {"type": "end"}
+    feeds = [c[1] for c in streamer.calls if isinstance(c, tuple)]
+    assert "".join(feeds) == prepare_spoken_text("".join(chunks)), feeds

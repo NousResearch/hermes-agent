@@ -14,6 +14,7 @@ import threading
 import asyncio
 import json
 import os
+import time
 import urllib.parse
 import urllib.request
 from fastapi import APIRouter
@@ -720,6 +721,15 @@ async def speak_stream_ws(ws: WebSocket) -> None:
         from tools.tts_tool import _get_provider, _load_tts_config, _resolve_max_text_length
         with grant_home_scope(grant), _config_profile_scope(profile):
             cfg = _load_tts_config()
+            # Plugin streamers register into speech.synthesis.streaming._REGISTRY
+            # from their plugin entry point. The web-server process does not always
+            # run discovery before the first speak-stream connect, so force it here
+            # (idempotent, cheap after the first call).
+            try:
+                from hermes_cli.plugins import _ensure_plugins_discovered
+                _ensure_plugins_discovered()
+            except Exception:  # health: allow BLE001 -- a plugin load failure must not break voice resolution
+                _log.debug("speak-stream plugin discovery failed", exc_info=True)
             streamer = resolve_streaming_provider(cfg)
             cap = _resolve_max_text_length(_get_provider(cfg), cfg)
         return streamer, cap, cfg
@@ -767,7 +777,7 @@ async def speak_stream_ws(ws: WebSocket) -> None:
     def _synthesize():
         nonlocal produced_audio, synthesis_failed, synthesis_error
         from speech.synthesis.streaming import SentenceChunker
-        from speech.synthesis.text_normalize import _strip_markdown_for_tts
+        from speech.synthesis.text_normalize import IncrementalSpokenText, _strip_markdown_for_tts
 
         chunker = SentenceChunker.from_config(cfg)  # the requesting profile's tts.streaming.min_len
 
@@ -799,6 +809,101 @@ async def speak_stream_ws(ws: WebSocket) -> None:
                     return
                 yield from chunker.feed(delta)
 
+        def _stream_incrementally(inc: Any) -> None:
+            """Forward deltas to an open incremental session and drain its PCM."""
+            nonlocal produced_audio, synthesis_failed, synthesis_error
+            from agent.memory_provider import spawn_context_thread
+
+            projector = IncrementalSpokenText()  # the shared delta projection (see text_normalize)
+            drain_stop = threading.Event()
+
+            def _drain_available(timeout: float = 0.0) -> None:
+                nonlocal produced_audio, synthesis_failed, synthesis_error
+                try:
+                    for chunk in inc.iter_audio(timeout=timeout):
+                        if stop.is_set():
+                            return
+                        produced_audio = True
+                        loop.call_soon_threadsafe(chunks.put_nowait, chunk)
+                except Exception as exc:  # health: allow BLE001 -- provider iter_audio() is arbitrary plugin code
+                    _log.warning("speak-stream incremental drain failed: %s", exc)
+                    synthesis_failed = True
+                    synthesis_error = client_error(exc)
+                    drain_stop.set()
+
+            def _drain_loop() -> None:
+                while not drain_stop.is_set() and not stop.is_set():
+                    _drain_available(timeout=0.05)
+                    if inc.session_done.is_set():
+                        _drain_available(timeout=0.0)
+                        break
+
+            def _feed(text: str) -> bool:
+                nonlocal synthesis_failed, synthesis_error
+                if not text:
+                    return True
+                try:
+                    inc.feed(text)
+                    return True
+                except Exception as exc:  # health: allow BLE001 -- provider feed() is arbitrary plugin code
+                    _log.warning("speak-stream incremental feed failed: %s", exc)
+                    synthesis_failed = True
+                    synthesis_error = client_error(exc)
+                    return False
+
+            drain_thread = spawn_context_thread(_drain_loop, name="tts-speak-stream-drain")
+            drain_thread.start()
+            try:
+                while not stop.is_set():
+                    try:
+                        delta = text_q.get(timeout=0.5)
+                    except queue.Empty:
+                        continue
+                    if delta is None:
+                        break
+                    if not _feed(projector.feed(delta)):
+                        return
+                if stop.is_set():
+                    return
+                if _feed(projector.flush()) and not stop.is_set():
+                    try:
+                        inc.flush()
+                    except Exception as exc:  # health: allow BLE001 -- provider flush() is arbitrary plugin code
+                        _log.warning("speak-stream incremental flush failed: %s", exc)
+                    else:
+                        # Wait for the provider to finish synthesizing; a
+                        # stop/barge-in cuts the wait short.
+                        done = inc.session_done
+                        deadline = time.monotonic() + 30.0
+                        while not done.is_set() and time.monotonic() < deadline and not stop.is_set():
+                            done.wait(timeout=0.1)
+            finally:
+                if not stop.is_set() and inc.session_done.is_set():
+                    drain_thread.join(timeout=5.0)  # exits on session_done after its final drain
+                drain_stop.set()
+                drain_thread.join(timeout=5.0)
+                with contextlib.suppress(Exception):
+                    inc.close_session()
+                loop.call_soon_threadsafe(chunks.put_nowait, None)
+
+        # Incremental providers (supports_streaming = True) get LLM deltas
+        # forwarded in real time — no sentence chopping, no idle wait. The
+        # provider emits audio as soon as it has enough text.
+        if getattr(streamer, "supports_streaming", False):
+            inc_streamer: Any = streamer
+            try:
+                inc_streamer.open_session()
+            except Exception as exc:  # health: allow BLE001 -- provider open_session() is arbitrary plugin code
+                # A failed session open must not leave the reply silent: fall
+                # through to the per-sentence stream(text) path below.
+                _log.warning(
+                    "speak-stream open_session failed; falling back to per-sentence synthesis: %s", exc)
+                with contextlib.suppress(Exception):
+                    inc_streamer.close_session()
+            else:
+                _stream_incrementally(inc_streamer)
+                return
+
         try:
             for sentence in _sentences():
                 cleaned = _strip_markdown_for_tts(sentence)
@@ -810,7 +915,7 @@ async def speak_stream_ws(ws: WebSocket) -> None:
                             return
                         produced_audio = True
                         loop.call_soon_threadsafe(chunks.put_nowait, chunk)
-        except Exception as exc:
+        except Exception as exc:  # health: allow BLE001 -- synthesis thread boundary: report and end the stream
             _log.warning("speak-stream synthesis failed: %s", exc)
             synthesis_failed = True
             synthesis_error = client_error(exc)

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import time
 import uuid
 from abc import ABC, abstractmethod
@@ -135,6 +136,10 @@ class StreamingTTSProvider(ABC):
     sample_rate: int = 24000
     channels: int = 1
     sample_width: int = 2  # bytes/sample (int16)
+    # Opt-in: when True the dispatchers drive the provider incrementally through
+    # open_session()/feed()/iter_audio()/flush()/close_session() instead of buffering
+    # text until a sentence boundary and calling stream() per sentence.
+    supports_streaming: bool = False
 
     def __init__(self, tts_config: dict, section: dict):
         self.tts_config = tts_config
@@ -147,7 +152,79 @@ class StreamingTTSProvider(ABC):
 
     @abstractmethod
     def stream(self, text: str) -> Iterator[bytes]:
-        """Yield PCM chunks for ``text``. Raise on failure (caller logs)."""
+        """Yield PCM chunks for ``text``. Raise on failure (caller logs).
+
+        This is the one-shot sentence path. An incremental provider
+        (``supports_streaming = True``) may either keep it as a degenerate
+        single-call variant or raise NotImplementedError.
+        """
+
+    # --- Incremental protocol (only when ``supports_streaming`` is True) ----
+
+    @property
+    def session_done(self) -> threading.Event:
+        """Public end-of-stream signal for incremental sessions.
+
+        Set by the provider once ``flush()``d text has been fully synthesized and
+        every remaining PCM chunk has been yielded by ``iter_audio()``. Dispatchers
+        wait on it before ``close_session()`` and drain threads poll it to know when
+        to stop pulling; an incremental provider that never sets it stalls the drain
+        loop until its timeout, so providers call ``self.session_done.set()``.
+        """
+        done = self.__dict__.get("_session_done")
+        if done is None:
+            done = self._session_done = threading.Event()
+        return done
+
+    def open_session(self) -> None:
+        """Open the long-lived provider session.
+
+        Called once before any feed()/iter_audio() calls. Default raises
+        NotImplementedError, which the dispatchers treat as "not incremental"
+        and fall back to the per-sentence path.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} does not support incremental streaming"
+        )
+
+    def feed(self, text_delta: str) -> None:
+        """Push one cleaned LLM text delta into the open session.
+
+        Called zero or more times between open_session() and close_session().
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} does not support incremental feed()"
+        )
+
+    def iter_audio(self, timeout: float = 0.0) -> Iterator[bytes]:
+        """Yield any PCM chunks currently available in the open session.
+
+        Non-blocking when ``timeout`` is 0.0; may block up to ``timeout`` seconds
+        waiting for the next chunk otherwise. Stop yielding once ``session_done``
+        is set and the session's audio queue is empty.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} does not support incremental iter_audio()"
+        )
+
+    def flush(self) -> None:
+        """Signal end-of-utterance: finish synthesizing everything fed so far.
+
+        Called once at end-of-text before close_session(). The provider must emit
+        any remaining audio to iter_audio() and then set ``session_done``.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} does not support incremental flush()"
+        )
+
+    def close_session(self) -> None:
+        """Close the long-lived provider session.
+
+        Called once after flush() and ``session_done`` (or on barge-in).
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} does not support incremental close_session()"
+        )
 
 
 _REGISTRY: dict[str, type[StreamingTTSProvider]] = {}

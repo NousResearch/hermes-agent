@@ -19,11 +19,12 @@ import platform
 import queue
 import tempfile
 import threading
+import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Callable, Iterable, Iterator, List, Optional
 
 from agent.memory_provider import ctx_bound, spawn_context_thread
-from speech.synthesis.text_normalize import _strip_markdown_for_tts
+from speech.synthesis.text_normalize import IncrementalSpokenText, _strip_markdown_for_tts
 from speech.synthesis.delivery import _origin, _remove_quietly as _unlink_quietly
 
 logger = logging.getLogger("tools.tts_tool")
@@ -217,6 +218,7 @@ class _StreamerPlayback:
         self._audio_queue: queue.Queue[Optional[queue.Queue[Optional[bytes]]]] = queue.Queue()
         self._prefetch_threads: list[threading.Thread] = []
         self._prefetch_sem = threading.Semaphore(3)
+        self._incremental_closed = threading.Event()
         self._worker = spawn_context_thread(self._playback_worker, name="tts-stream-play")
         self._worker.start()
 
@@ -373,6 +375,128 @@ class _StreamerPlayback:
             t.join(timeout=10.0)
         self.close_output_stream()
 
+    # --- Incremental-provider support (supports_streaming = True) ----------
+    # The dispatcher forwards LLM deltas via feed() and a drain thread pulls PCM
+    # from iter_audio() into one per-turn queue so the existing playback worker
+    # plays it in order. No sentence chopping, no idle wait.
+
+    def open_incremental(self) -> None:
+        """Open the streamer's long-lived session; raises on failure."""
+        self._incremental_closed.clear()
+        self.streamer.open_session()
+
+    def feed(self, text_delta: str) -> None:
+        """Forward one cleaned LLM delta to the streamer."""
+        self.streamer.feed(text_delta)
+
+    def start_incremental_drain(self) -> None:
+        """Begin draining audio from the open session into a new queue."""
+        self._prefetch_sem.acquire()
+        chunk_queue: queue.Queue[Optional[bytes]] = queue.Queue(maxsize=self._CHUNK_QUEUE_MAX)
+        self._audio_queue.put(chunk_queue)
+        self._prefetch_threads.append(spawn_context_thread(
+            self._consume_incremental, name="tts-incremental-drain", args=(chunk_queue,)))
+        self._prefetch_threads[-1].start()
+
+    def _put_chunk_unless_stopped(self, chunk_queue: queue.Queue[Optional[bytes]], chunk: bytes) -> bool:
+        while not self.stop_event.is_set():
+            try:
+                chunk_queue.put(chunk, timeout=0.1)
+                return True
+            except queue.Full:
+                continue
+        return False
+
+    def _queue_sentinel(self, chunk_queue: queue.Queue[Optional[bytes]]) -> None:
+        """End the turn's queue; give up only when playback already stopped on a full queue."""
+        while True:
+            try:
+                chunk_queue.put(None, timeout=0.1)
+                return
+            except queue.Full:
+                if self.stop_event.is_set() or self._incremental_closed.is_set():
+                    return
+
+    def _consume_incremental(self, chunk_queue: queue.Queue[Optional[bytes]]) -> None:
+        """Drain iter_audio() into *chunk_queue* until the session signals completion."""
+        try:
+            while not self.stop_event.is_set():
+                for chunk in self.streamer.iter_audio(timeout=0.02):
+                    if self.stop_event.is_set():
+                        break
+                    if not self._put_chunk_unless_stopped(chunk_queue, chunk):
+                        break
+                if self.streamer.session_done.is_set():
+                    # Producer flushed and the provider finished: let playback drain
+                    # the queue before the sentinel so the last frames aren't cut off.
+                    while not chunk_queue.empty() and not self.stop_event.is_set():
+                        threading.Event().wait(0.01)
+                    break
+                if self._incremental_closed.is_set():
+                    break
+        except Exception as exc:  # health: allow BLE001 -- provider iter_audio() is arbitrary plugin code
+            logger.debug("Incremental TTS drain failed: %s", exc)
+        finally:
+            self._queue_sentinel(chunk_queue)
+            self._prefetch_sem.release()
+
+    def close_incremental(self) -> None:
+        """Signal end-of-utterance, wait for the provider to finish, then close the session."""
+        flushed = True
+        try:
+            self.streamer.flush()
+        except NotImplementedError:
+            flushed = False
+            logger.warning("Incremental TTS provider did not implement flush()")
+        except Exception as exc:  # health: allow BLE001 -- provider flush() is arbitrary plugin code
+            logger.warning("Incremental TTS flush failed: %s", exc)
+        if flushed:
+            done = self.streamer.session_done
+            deadline = time.monotonic() + 30.0
+            while not done.is_set() and time.monotonic() < deadline and not self.stop_event.is_set():
+                done.wait(timeout=0.1)
+            if not done.is_set() and not self.stop_event.is_set():
+                logger.warning("Incremental TTS: provider did not finish within 30s of flush(); closing")
+        try:
+            self.streamer.close_session()
+        except Exception as exc:  # health: allow BLE001 -- provider close_session() is arbitrary plugin code
+            logger.debug("Incremental TTS close_session failed: %s", exc)
+        finally:
+            self._incremental_closed.set()
+
+
+def _pump_incremental(text_queue: queue.Queue, stop_event: threading.Event,
+                      playback: _StreamerPlayback) -> None:
+    """Forward LLM deltas to the open incremental session until end-of-text or barge-in."""
+    projector = IncrementalSpokenText()  # the shared delta projection (see text_normalize)
+    playback.start_incremental_drain()
+
+    def _feed(text: str) -> bool:
+        if not text:
+            return True
+        try:
+            playback.feed(text)
+            return True
+        except Exception as exc:  # health: allow BLE001 -- provider feed() is arbitrary plugin code
+            logger.warning("Incremental TTS feed failed: %s", exc)
+            return False
+
+    try:
+        while not stop_event.is_set():
+            try:
+                delta = text_queue.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if delta is None:
+                break
+            if not _feed(projector.feed(delta)):
+                return
+        if stop_event.is_set():
+            return
+        _feed(projector.flush())
+    finally:
+        playback.close_incremental()
+
 
 def stream_tts_to_speaker(
     text_queue: queue.Queue, stop_event: threading.Event, tts_done_event: threading.Event,
@@ -407,6 +531,22 @@ def stream_tts_to_speaker(
             playback = _StreamerPlayback(streamer, stop_event, failed)
         chunker = SentenceChunker.from_config(tts_config)
         spoken_sentences: list[str] = []  # skip duplicate/near-duplicate sentences (LLM repetition)
+
+        # Incremental providers: forward LLM deltas in real time and drain the PCM
+        # as it arrives — no sentence chopping, no idle wait. Time-to-first-audio is
+        # bounded by the delta interval plus one provider round-trip. If the session
+        # cannot open, fall through to the per-sentence path so the reply isn't silent.
+        if playback is not None and streamer is not None and getattr(streamer, "supports_streaming", False):
+            try:
+                playback.open_incremental()
+            except Exception as exc:  # health: allow BLE001 -- provider open_session() is arbitrary plugin code
+                logger.warning(
+                    "Incremental TTS open_session failed; falling back to per-sentence streaming: %s", exc)
+                with contextlib.suppress(Exception):
+                    streamer.close_session()
+            else:
+                _pump_incremental(text_queue, stop_event, playback)
+                return
 
         def _speak_sentence(sentence: str) -> None:
             if stop_event.is_set():

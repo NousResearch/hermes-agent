@@ -1123,6 +1123,19 @@ describe('overlayLiveLanes', () => {
     expect(overlayLiveLanes(home, [makeCwdSession('/www/app', { id: 'fresh' })])).toBe(home)
   })
 
+  it('lists an explicitly detached chat in Home, not in the project whose folder it keeps', () => {
+    const detached = makeCwdSession('/www/app', { git_repo_root: '/www/app', id: 'detached', project_id: '' })
+    const lane = { groups: [], id: '/www/app', label: 'app', path: '/www/app', sessionCount: 0 }
+    const app = projectNode({ id: '/www/app', repos: [lane] })
+
+    expect(overlayLiveLanes(app, [detached])).toBe(app)
+    expect(overlayLiveLanes(homeNode([]), [detached]).repos[0].groups[0].sessions.map(s => s.id)).toEqual(['detached'])
+
+    // Detached since the tree was read: Home leaves it to the owner the tree names, so its lane keeps it.
+    const stale = overlayLiveLanes(app, [detached], new Set(), new Map([['detached', '/www/app']]))
+    expect(stale.repos[0].groups.flatMap(group => group.sessions).map(s => s.id)).toEqual(['detached'])
+  })
+
   it('lists a cwd-carrying chat the snapshot filed in Home (#139909)', () => {
     // A Desktop chat stamped with the bare home dir: the backend files it in
     // Home, but the unhydrated tree carries only its id (`sessionIds`), so the
@@ -1468,5 +1481,14 @@ describe('project filter row rule (#97762)', () => {
 
     expect(sessionBucketId(stamped, projects, owners)).toBe(NO_PROJECT_ID)
     expect(sessionMatchesProjectFilter(stamped, [NO_PROJECT_ID], projects, owners)).toBe(true)
+  })
+
+  // The backend's builder files `project_id === ''` in Home before it looks at the folder.
+  it('files an explicitly detached row under Home, whatever folder it keeps', () => {
+    const detached = makeCwdSession('/www/app/src', { git_repo_root: '/www/app', project_id: '' })
+
+    expect(sessionBucketId(detached, projects)).toBe(NO_PROJECT_ID)
+    expect(sessionMatchesProjectFilter(detached, [NO_PROJECT_ID], projects)).toBe(true)
+    expect(sessionMatchesProjectFilter(detached, ['p_app'], projects)).toBe(false)
   })
 })

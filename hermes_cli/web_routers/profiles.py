@@ -1100,6 +1100,8 @@ def _merge_profile_tree(
         for total_key in ("sessionCount", "totalTokens", "totalCostUsd"):
             existing[total_key] = (existing.get(total_key) or 0) + (project.get(total_key) or 0)
         existing["lastActive"] = max(existing.get("lastActive") or 0, project.get("lastActive") or 0)
+        # Desktop reads a chat's project off this list, so each profile's chats must stay on it.
+        existing["sessionIds"] = [*(existing.get("sessionIds") or []), *(project.get("sessionIds") or [])]
         previews = (existing.get("previewSessions") or []) + (project.get("previewSessions") or [])
         previews.sort(key=_recency, reverse=True)
         existing["previewSessions"] = previews[:preview_limit]
@@ -1135,9 +1137,11 @@ def _projects_tree_payload(preview_limit: int = 3, session_limit: int = 2000, pr
 
         def _read(store, name=name, home=home, cache_key=cache_key):
             with _hermes_home_scope(home):
+                # include_pinned: the sidebar lists a pin of any age, and only this builder can
+                # tell a bare home dir or a detached chat (Home) from a real folder's project.
                 tree, _active_id = gateway_server._build_project_tree(
                     None, preview_limit=preview_limit, hydrate=False, session_limit=session_limit,
-                    include_discovered=False, persistence=store)
+                    include_discovered=False, include_pinned=True, persistence=store)
                 if cache_key is not None:
                     _sidebar_profile_cache_put(cache_key, (tree["projects"], tree["scoped_session_ids"]), ttl=ttl)
                 _merge_profile_tree(merged, tree["projects"], name, preview_limit)

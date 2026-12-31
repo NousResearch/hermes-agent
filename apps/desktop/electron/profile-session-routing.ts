@@ -1665,7 +1665,8 @@ function mergeTreeById(into: Map<string, any>, entries: any[], childKey: string)
 }
 
 // One folder's group from a second profile folded into the first: repos/groups by id, totals added,
-// the newest activity and the newest previews across both.
+// every session id kept (the sidebar reads a chat's project off them), the newest activity and the
+// newest previews across both.
 function mergeProjectInto(existing: any, project: any, previewLimit: number) {
   const repos = new Map<string, any>((existing.repos ?? []).map((repo: any) => [repo.id, repo]))
   mergeTreeById(repos, project.repos ?? [], 'groups')
@@ -1675,6 +1676,7 @@ function mergeProjectInto(existing: any, project: any, previewLimit: number) {
     existing[total] = (existing[total] || 0) + (project[total] || 0)
   }
 
+  existing.sessionIds = [...(existing.sessionIds ?? []), ...(project.sessionIds ?? [])]
   existing.lastActive = Math.max(existing.lastActive || 0, project.lastActive || 0)
   existing.previewSessions = [...(existing.previewSessions ?? []), ...(project.previewSessions ?? [])]
     .sort((a, b) => recencyOf(b) - recencyOf(a))

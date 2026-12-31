@@ -1752,7 +1752,7 @@ test('all-profiles project tree merges one read per profile by folder', async ()
       projects: [
         {
           id: 'auto:/repo', mergeKey: '/repo', path: '/repo', label: 'repo', isAuto: true, sessionCount: 2,
-          totalTokens: 10, totalCostUsd: 1, lastActive: 5,
+          totalTokens: 10, totalCostUsd: 1, lastActive: 5, sessionIds: ['d1', 'd2'],
           previewSessions: [session('d1', 'default', 5), session('d2', 'default', 1)],
           repos: [{ id: 'r', sessionCount: 2, groups: [{ id: 'main', sessionCount: 2, sessions: [session('d1', 'default', 5)] }] }]
         },
@@ -1766,7 +1766,7 @@ test('all-profiles project tree merges one read per profile by folder', async ()
       projects: [
         {
           id: 'p_abc', mergeKey: '/repo', path: '/repo', label: 'Declared', isAuto: false, sessionCount: 1,
-          totalTokens: 5, totalCostUsd: 0.5, lastActive: 9,
+          totalTokens: 5, totalCostUsd: 0.5, lastActive: 9, sessionIds: ['w1'],
           previewSessions: [session('w1', 'work', 9)],
           repos: [{ id: 'r', sessionCount: 1, groups: [{ id: 'main', sessionCount: 1, sessions: [session('w1', 'work', 9)] }] }]
         }
@@ -1804,6 +1804,8 @@ test('all-profiles project tree merges one read per profile by folder', async ()
   assert.equal(repo.totalCostUsd, 1.5)
   assert.equal(repo.lastActive, 9)
   assert.deepEqual(repo.previewSessions.map((s: any) => s.id), ['w1', 'd1'])
+  // Every row the group counts keeps its owner, not only the first profile's (#159024).
+  assert.deepEqual([...repo.sessionIds].sort(), ['d1', 'd2', 'w1'])
   assert.equal(repo.repos.length, 1)
   assert.equal(repo.repos[0].sessionCount, 3)
   assert.deepEqual(repo.repos[0].groups[0].sessions.map((s: any) => s.id), ['w1', 'd1'])

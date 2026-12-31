@@ -996,8 +996,8 @@ export function ChatSidebar({
   }, [overviewEnteredProject, enteredProjectTree, orderRepos, isHiddenFromProjects])
 
   const enteredProjectOverlaySessions = useMemo(
-    () => enteredProjectLiveRows(overviewEnteredProject, agentSessions, owners),
-    [agentSessions, overviewEnteredProject, owners]
+    () => enteredProjectLiveRows(overviewEnteredProject, agentSessions, owners, projectOwners),
+    [agentSessions, overviewEnteredProject, owners, projectOwners]
   )
 
   // Overlay live `$sessions` onto the entered project so a just-created session

@@ -186,13 +186,14 @@ export function laneSwitchTarget(
 export const NO_PROJECT_ID = '__no_project__'
 
 /**
- * A session with nowhere to be placed: no cwd and no recorded repo root. These
- * are the rows the Home bucket owns on sight — a row WITH a cwd that the
- * backend couldn't place (junk root, deleted workspace) needs the backend's
- * probes, so Home takes it only once the snapshot's owner map files it there.
+ * A session in no project: explicitly detached (`project_id === ''`, whatever
+ * folder it keeps), or with no cwd and no recorded repo root. These are the rows
+ * the Home bucket owns on sight — any other row WITH a cwd that the backend
+ * couldn't place (junk root, deleted workspace) needs the backend's probes, so
+ * Home takes it only once the snapshot's owner map files it there.
  */
 export const isDetachedSession = (session: SessionInfo): boolean =>
-  !(session.cwd || '').trim() && !(session.git_repo_root || '').trim()
+  session.project_id === '' || (!(session.cwd || '').trim() && !(session.git_repo_root || '').trim())
 
 /** The one definition of a main-checkout lane id (must match the backend tree). */
 export const branchLaneId = (repoRoot: string, branch?: string): string =>
@@ -533,7 +534,7 @@ export function liveSessionProjectId(
 }
 
 /** The lane a row files under: Home when the backend filed it there or it is
- *  detached (cwd-less), else its live project. */
+ *  detached, else its live project. */
 export function sessionBucketId(
   session: SessionInfo,
   explicitProjects: ProjectInfo[],
@@ -663,6 +664,10 @@ function ownerOf(owners: ReadonlyMap<string, string>, session: SessionInfo): str
 
   return undefined
 }
+
+/** A detached row Home lists: not one the tree still files in a project (detached since it was read). */
+export const isDetachedToHome = (session: SessionInfo, owners: ReadonlyMap<string, string>): boolean =>
+  isDetachedSession(session) && (ownerOf(owners, session) ?? NO_PROJECT_ID) === NO_PROJECT_ID
 
 /** Rows minus any that repeat an earlier row's conversation (first wins). */
 export function uniqueConversations(rows: SessionInfo[], ownerKey?: SessionOwnerKey): SessionInfo[] {
@@ -1195,7 +1200,7 @@ export function overlayLiveLanes(
   const projectLive = combinedLive.filter(session => {
     const owner = ownerOf(authoritativeOwners, session)
 
-    return !owner || owner === project.id
+    return owner ? owner === project.id : !isDetachedSession(session)
   })
 
   const knownSnapshotIds = new Set(project.sessionIds ?? [])

@@ -210,7 +210,7 @@ def _place(
 
 def _place_session(session: dict, resolve: Optional[Resolve]) -> Optional[dict]:
     """``_place`` for a session row, anchored on its cwd or else its persisted repo root;
-    ``None`` only when it has neither (the renderer's ``isDetachedSession``)."""
+    ``None`` only when it has neither."""
     root = _field(session, "git_repo_root")
     anchor = _field(session, "cwd") or root
     if not anchor:

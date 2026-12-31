@@ -40,10 +40,12 @@ import { $archivedSessions } from '@/store/sidebar-archive'
 import { resetSidebarMessagingStateForTests } from '@/store/sidebar-messaging'
 import { SIDEBAR_NAV_PREFS_AREA } from '@/store/sidebar-nav'
 import { makeSessionInfo } from '@/test/session-info'
+import type { SessionInfo } from '@/types/hermes'
 
 import { type AppView, ROUTES_AREA, SIDEBAR_NAV_AREA } from '../../routes'
 
 import { $gatewayGroupCollapsed } from './gateway-group-preferences'
+import type { SidebarProjectTree } from './projects'
 
 import { ChatSidebar } from './index'
 
@@ -292,6 +294,164 @@ describe('ChatSidebar pinned empty state under filters', () => {
 
     expect(screen.queryByText('Shift-click a chat to pin')).toBeNull()
     expect(screen.getAllByText('No sessions match these filters')).toHaveLength(2)
+  })
+})
+
+// #159024: Pinned follows the project filter, and a pin files where the tree says it does. The
+// tree names every pin, so a home-dir pin and a real non-git folder's pin read apart.
+describe('ChatSidebar pinned rows under a project filter', () => {
+  const pin = (id: string, title: string, cwd: string, extra: Partial<SessionInfo> = {}) =>
+    makeSessionInfo({
+      cwd,
+      id,
+      last_active: 2,
+      message_count: 3,
+      pinned: true,
+      profile: 'work',
+      started_at: 1,
+      title,
+      ...extra
+    })
+
+  const rows = [
+    pin('home', 'Home pin', '/home/me'),
+    pin('notes', 'Notes pin', '/data/notes'),
+    // Detached after the tree was read, so no owner names it yet.
+    pin('detached', 'Detached pin', '/data/notes', { project_id: '' })
+  ]
+
+  const visible = () => ['Home pin', 'Notes pin', 'Detached pin'].filter(title => screen.queryByText(title))
+
+  beforeEach(() => {
+    $profiles.set([
+      { name: 'default', is_default: true },
+      { name: 'work', is_default: false }
+    ] as typeof $profiles.value)
+    setShowAllProfiles(true)
+    $projectTree.set([
+      {
+        id: '__no_project__',
+        isNoProject: true,
+        label: 'Home',
+        path: null,
+        repos: [],
+        sessionCount: 1,
+        sessionIds: ['home']
+      },
+      {
+        id: '/data/notes',
+        isAuto: true,
+        label: 'notes',
+        path: '/data/notes',
+        repos: [],
+        sessionCount: 1,
+        sessionIds: ['notes']
+      }
+    ])
+    $sessions.set(rows)
+    $pinnedSessionIds.set(rows.map(row => row.id))
+    $sessionsLoading.set(false)
+  })
+
+  afterEach(() => {
+    cleanup()
+    $sidebarProjectFilter.set([])
+    $pinnedSessionIds.set([])
+    $projectTree.set([])
+    $sessions.set([])
+    $sessionsLoading.set(true)
+    setShowAllProfiles(false)
+    $profiles.set([])
+  })
+
+  it.each([
+    ['Home', '__no_project__', ['Home pin', 'Detached pin']],
+    ['a non-git folder', '/data/notes', ['Notes pin']]
+  ])('narrowed to %s, shows its pins and no others', (_label, id, expected) => {
+    $sidebarProjectFilter.set([id])
+
+    renderSidebar('/', 'chat')
+
+    expect(visible()).toEqual(expected)
+  })
+})
+
+// A chat detached from its project keeps its folder. Opening that folder's project must not list it
+// beside Home. Until the tree is re-read, Home leaves it to the project the tree still names.
+describe('ChatSidebar opened project and a detached chat', () => {
+  const chat = (id: string, title: string, extra: Partial<SessionInfo> = {}) =>
+    makeSessionInfo({ cwd: '/data/notes', id, last_active: 2, message_count: 3, started_at: 1, title, ...extra })
+
+  const project = (id: string, label: string, sessionIds: string[], extra: Partial<SidebarProjectTree> = {}) => {
+    const path = id === '__no_project__' ? null : id
+    const repo = { groups: [], id, label, path, sessionCount: sessionIds.length }
+
+    return { id, label, path, repos: [repo], sessionCount: sessionIds.length, sessionIds, ...extra }
+  }
+
+  const listedIn = (scope: string) => {
+    $projectScope.set(scope)
+    renderSidebar('/', 'chat')
+    const titles = ['Notes chat', 'Detached chat', 'Moved chat'].filter(title => screen.queryByText(title))
+    cleanup()
+
+    return titles
+  }
+
+  beforeEach(() => {
+    $profiles.set([
+      { name: 'default', is_default: true },
+      { name: 'work', is_default: false }
+    ] as typeof $profiles.value)
+    setShowAllProfiles(true)
+    setSidebarAgentsGrouped(true)
+    // Compressed since the tree was read: `first` is the id the chat had then.
+    const detached = chat('detached', 'Detached chat', { _lineage_root_id: 'first', project_id: '' })
+    $sessions.set([chat('notes', 'Notes chat'), detached])
+    $sessionsLoading.set(false)
+  })
+
+  afterEach(() => {
+    cleanup()
+    $projectScope.set(ALL_PROJECTS)
+    $projectTree.set([])
+    $sessions.set([])
+    $sessionsLoading.set(true)
+    setSidebarAgentsGrouped(false)
+    setShowAllProfiles(false)
+    $profiles.set([])
+  })
+
+  it.each([
+    ['the tree files it in Home', ['detached'], ['notes'], ['Detached chat'], ['Notes chat']],
+    ['the tree does not name it yet', [], ['notes'], ['Detached chat'], ['Notes chat']],
+    ['the tree still names its old folder', [], ['notes', 'detached'], [], ['Notes chat', 'Detached chat']],
+    ['the tree names its old folder by an earlier id', [], ['notes', 'first'], [], ['Notes chat', 'Detached chat']]
+  ])('lists it in one place when %s', (_when, homeIds, folderIds, inHome, inFolder) => {
+    $projectTree.set([
+      project('__no_project__', 'Home', homeIds, { isNoProject: true }),
+      project('/data/notes', 'notes', folderIds, { isAuto: true })
+    ])
+
+    expect({ folder: listedIn('/data/notes'), home: listedIn('__no_project__') }).toEqual({
+      folder: inFolder,
+      home: inHome
+    })
+  })
+
+  // The tree files the chat in /data/old, whose lanes don't hold its folder, so only its own folder can list it.
+  it.each([
+    ['moved here from another project', 'Moved chat', {}],
+    ['detached from another project', 'Detached chat', { project_id: '' }]
+  ])('lists a chat %s under its folder until the tree is re-read', (_how, title, extra) => {
+    $sessions.set([chat('old', 'Old chat', { cwd: '/data/old' }), chat('notes', 'Notes chat'), chat('x', title, extra)])
+    $projectTree.set([
+      project('__no_project__', 'Home', [], { isNoProject: true }),
+      project('/data/old', 'old', ['old', 'x'], { isAuto: true }),
+      project('/data/notes', 'notes', ['notes'], { isAuto: true })
+    ])
+
+    expect(listedIn('/data/notes')).toEqual(['Notes chat', title])
   })
 })
 

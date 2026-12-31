@@ -589,6 +589,8 @@ export const zhHantChrome = {
     terminalGatewayTooOldBody: '此閘道上的 Hermes 版本太舊，不支援遠端終端機。請在那裡更新 Hermes，然後開啟新的終端機。',
     terminalGatewayUnresolvedBody: 'Desktop 無法載入已儲存的閘道，此終端機暫時無法開啟。載入完成後會自動開啟。',
     terminalDisconnectedBody: '終端機已中斷連線。按 Enter 啟動新的 shell；捲動記錄會保留。',
+    terminalExitedBody: (code: null | number, signal: null | string) =>
+      `Shell 已結束（${code ? `結束代碼 ${code}` : `訊號 ${signal}`}）。按 Enter 啟動新的 shell；捲動記錄會保留。`,
     addToChat: '新增至聊天'
   },
 

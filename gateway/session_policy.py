@@ -87,6 +87,19 @@ def _read_profile_config(authority):
     return {}
 
 
+def later_backups(authority, policy):
+    """The owning profile's current config when it has a fallback chain and *policy*'s snapshot declares none: a
+    chat opened before its owner set one up. Only its backups resolve there; the session's own route stays frozen.
+    None for a bypass or following session (the latter's config is already current), and for a snapshot that
+    declared a chain: an entry secret recovery dropped from it must not come back with the rotated key."""
+    from hermes_cli.fallback_config import get_fallback_chain
+    if (policy.ignore_user_config or policy.followed_sections
+            or get_fallback_chain(present_sections(json.loads(policy.config_json)))):
+        return None
+    live = _read_profile_config(authority)
+    return live if get_fallback_chain(live) else None
+
+
 def secret_skip(policy, live):
     """The sections whose frozen secrets a read of *live* replaces. With no readable profile (None) the frozen
     ``mcp_servers`` run as created, so their cached secrets are recovered; a valid ``{}`` drops them."""

@@ -127,8 +127,8 @@ export function PortalVoiceGlow({
   status: ConversationStatus
 }) {
   const level = useStore(levelStore)
-  const live = active && !muted
   const speaking = status === 'speaking'
+  const live = active && (speaking || !muted)
   // The meter follows the INPUT, so it rests at zero while Hermes speaks. Give the glow a gentle
   // floor then (the CSS pulse carries the motion) instead of pinning it at the minimum.
   const normalized = live ? Math.min(1, Math.max(speaking ? 0.3 : 0, level)) : 0
@@ -180,7 +180,9 @@ export function PortalVoiceStrip({ connectionId, conversation, disabled, profile
   const c = t.composer
   const agent = useAgentName(profile, connectionId)
   const speaking = conversation.status === 'speaking'
-  const label = conversation.muted ? c.hermesMuted(agent) : voiceStripLabel(conversation.status, agent, c)
+  // Mute is only the microphone: while Hermes works or talks, that is still what the strip says.
+  const waitsForVoice = conversation.status === 'idle' || conversation.status === 'listening'
+  const label = conversation.muted && waitsForVoice ? c.micMuted : voiceStripLabel(conversation.status, agent, c)
 
   return (
     <div

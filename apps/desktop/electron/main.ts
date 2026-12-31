@@ -492,7 +492,7 @@ import { attachPresenceSource, sendToEveryWindow } from './presence'
 import { capturePreviewContents } from './preview-capture'
 import { installPreviewFileScope } from './preview-file-scope'
 import { onPreviewWatchOwnerDestroyed, sendPreviewFileChangedToOwner } from './preview-file-watch'
-import { previewGuestInputAction } from './preview-guest-escape'
+import { guestHoldsScreen, handBackScreen, previewGuestInputAction, trackGuestFullscreen } from './preview-guest-escape'
 import { registerPreviewGuestIpc } from './preview-guest-ipc'
 import { commandFocusedGuest } from './preview-guest-offscreen'
 import { focusedAppWindow, installPreviewGuestPopups } from './preview-guest-popups'
@@ -10817,14 +10817,11 @@ function installPreviewGuestEscapeHatch() {
       const msSinceFocus = windowFocusClock.msSinceFocus(owner)
       const hostOwnsF11 = Boolean(owner && f11ShortcutActiveWindows.has(owner.webContents.id))
 
-      switch (previewGuestInputAction(input, Boolean(owner?.isFullScreen()), IS_MAC, msSinceFocus, hostOwnsF11)) {
-        case 'exit-fullscreen': {
+      switch (previewGuestInputAction(input, Boolean(owner?.isFullScreen()), IS_MAC, msSinceFocus, hostOwnsF11, guestHoldsScreen(owner))) {
+        case 'exit-fullscreen':
           event.preventDefault()
-          if (owner && !owner.isDestroyed()) {
-            owner.setFullScreen(false)
-          }
+          handBackScreen(owner)
           break
-        }
         case 'toggle-fullscreen':
           event.preventDefault()
           toggleWindowFullscreen(owner)
@@ -10878,9 +10875,10 @@ function installPreviewGuestPreload() {
         installPreviewFileScope(session.fromPartition(p))
       )
     })
-    contents.on('did-attach-webview', (_attachEvent, guest) =>
+    contents.on('did-attach-webview', (_attachEvent, guest) => {
       installPreviewGuestPopups(guest, contents, { log: rememberLog, openExternal: openExternalUrl })
-    )
+      trackGuestFullscreen(guest, BrowserWindow.fromWebContents(contents))
+    })
   })
 }
 

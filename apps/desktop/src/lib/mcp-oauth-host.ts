@@ -1,9 +1,10 @@
 import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 
 import { capabilityScoped } from '@/api/client'
-import { type McpOAuthFlow } from '@/api/mcp'
+import { type McpOAuthFlow, mcpOAuthRpc } from '@/api/mcp'
 
 import {
+  type CardSignIn,
   completeMcpDesktopOAuth,
   type CompleteOptions,
   isLoopbackCallbackUri,
@@ -29,9 +30,9 @@ type DesktopApi = Window['hermesDesktop']['api']
 type BrowserScope = ReturnType<typeof capabilityScoped>
 
 interface BrowserFlow {
-  api: DesktopApi
-  flowId: string
-  scope: BrowserScope
+  cancel: (flowId: string) => Promise<unknown>
+  poll: (flowId: string) => Promise<McpOAuthFlow>
+  start: () => Promise<McpOAuthFlow>
 }
 
 interface PollLimits {
@@ -242,14 +243,53 @@ async function validateBrowserAuthorizationUrl(
   return authUrl.toString()
 }
 
-/** Start the gateway-hosted flow. */
-function startBrowserFlow(api: DesktopApi, serverName: string, scope: BrowserScope) {
-  return api<McpOAuthFlow>({
-    ...scope,
-    path: `/api/mcp/servers/${encodeURIComponent(serverName)}/auth`,
-    method: 'POST',
-    timeoutMs: 60_000
-  })
+/** The gateway-hosted flow over REST. */
+function restFlow(api: DesktopApi, serverName: string, scope: BrowserScope): BrowserFlow {
+  return {
+    cancel: flowId => api({ ...scope, path: flowPath(flowId), method: 'DELETE' }),
+    poll: flowId => api<McpOAuthFlow>({ ...scope, path: flowPath(flowId) }),
+    start: () =>
+      api<McpOAuthFlow>({
+        ...scope,
+        path: `/api/mcp/servers/${encodeURIComponent(serverName)}/auth`,
+        method: 'POST',
+        timeoutMs: 60_000
+      })
+  }
+}
+
+/** The same flow on a chat card's open operation, which also ends it. */
+function cardFlow(card: CardSignIn, serverName: string, scope: BrowserScope): BrowserFlow {
+  const rpc = mcpOAuthRpc(scope)
+
+  return {
+    cancel: async () => {},
+    poll: async flowId => {
+      const reply = await rpc<{ error_message?: null | string; status: 'approved' | 'error' | 'pending' }>('poll', {
+        name: serverName,
+        session_id: flowId
+      })
+
+      return {
+        authorization_url: null,
+        error: reply.error_message ?? null,
+        flow_id: flowId,
+        server_name: serverName,
+        status: reply.status === 'pending' ? 'authorization_required' : reply.status
+      }
+    },
+    start: async () => {
+      const { authUrl, flowId } = await card.start()
+
+      return {
+        authorization_url: authUrl,
+        error: null,
+        flow_id: flowId,
+        server_name: serverName,
+        status: 'authorization_required'
+      }
+    }
+  }
 }
 
 function authorizationOf(started: McpOAuthFlow): { authUrl: string; flowId: string } {
@@ -265,7 +305,7 @@ function authorizationOf(started: McpOAuthFlow): { authUrl: string; flowId: stri
 }
 
 /** Poll until the gateway reports the flow approved; throws on a provider error, cancel or timeout. */
-async function awaitBrowserFlow({ api, flowId, scope }: BrowserFlow, limits: PollLimits): Promise<McpOAuthFlow> {
+async function awaitBrowserFlow(flow: BrowserFlow, flowId: string, limits: PollLimits): Promise<McpOAuthFlow> {
   let pollFailures = 0
 
   for (;;) {
@@ -278,7 +318,7 @@ async function awaitBrowserFlow({ api, flowId, scope }: BrowserFlow, limits: Pol
     let current: McpOAuthFlow | undefined
 
     try {
-      current = await api<McpOAuthFlow>({ ...scope, path: flowPath(flowId) })
+      current = await flow.poll(flowId)
       pollFailures = 0
     } catch (error) {
       if (++pollFailures >= limits.maxPollFailures) {
@@ -304,6 +344,7 @@ async function awaitBrowserFlow({ api, flowId, scope }: BrowserFlow, limits: Pol
 /** Browser-hosted Desktop: the gateway runs the flow and receives the provider's redirect on its
  *  public callback route; this tab only opens the authorization page and polls for the outcome. */
 async function completeMcpBrowserOAuth({
+  card,
   serverName,
   profile: requestedProfile,
   cancelled,
@@ -312,8 +353,10 @@ async function completeMcpBrowserOAuth({
   timeoutMs = 360_000
 }: CompleteOptions): Promise<McpOAuthFlow> {
   const deadline = Date.now() + timeoutMs
-  const api = window.hermesDesktop.api
   const scope = capabilityScoped(requestedProfile)
+  const flow = card
+    ? cardFlow(card, serverName, scope)
+    : restFlow(window.hermesDesktop.api, serverName, scope)
   // Opened now, while the click's user activation lasts; detach opener immediately so the blank
   // same-origin tab never exposes window.opener across the async start round-trip.
   const popup = window.open('', '_blank')
@@ -340,7 +383,7 @@ async function completeMcpBrowserOAuth({
   try {
     checkCancelled()
 
-    const started = await startBrowserFlow(api, serverName, scope)
+    const started = await flow.start()
 
     flowId = started.flow_id
     checkCancelled()
@@ -358,10 +401,7 @@ async function completeMcpBrowserOAuth({
 
     popup.location.href = safeAuthUrl
 
-    const current = await awaitBrowserFlow(
-      { api, flowId: startedFlowId, scope },
-      { checkCancelled, deadline, maxPollFailures, sleep }
-    )
+    const current = await awaitBrowserFlow(flow, startedFlowId, { checkCancelled, deadline, maxPollFailures, sleep })
 
     approved = true
 
@@ -373,7 +413,7 @@ async function completeMcpBrowserOAuth({
       }
 
       if (flowId) {
-        await api({ ...scope, path: flowPath(flowId), method: 'DELETE' }).catch(() => {})
+        await flow.cancel(flowId).catch(() => {})
       }
     }
   }

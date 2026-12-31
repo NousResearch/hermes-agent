@@ -178,6 +178,25 @@ def test_picking_whisper_base_survives_the_migration(tmp_path, monkeypatch, befo
     assert read_raw_config()["stt"]["local"]["model"] == "base"
 
 
+def test_using_only_what_is_installed_never_installs_ffmpeg(engine, tmp_path, monkeypatch):
+    import pm
+
+    voice_note, asked = tmp_path / "clip.ogg", []
+    voice_note.write_bytes(b"OggS")
+    monkeypatch.setattr(tinyasr, "engine_path", lambda: tmp_path / "hermes-asr")
+    monkeypatch.setattr(tinyasr, "_find_ffmpeg_binary", lambda: None)
+    monkeypatch.setattr(pm, "installed_package", lambda *_a, **_kw: None)
+    monkeypatch.setattr(pm, "ensure", lambda name, **_kw: asked.append(name))
+
+    assert "ffmpeg" in tinyasr.transcribe(str(voice_note), {}, download=False)["error"]
+    with tinyasr.downloads_off():
+        tinyasr.transcribe(str(voice_note), {})
+    assert asked == []
+
+    tinyasr.transcribe(str(voice_note), {})
+    assert asked == ["ffmpeg"]
+
+
 def test_an_empty_transcript_is_retried_in_the_users_language_unless_they_set_one(engine):
     engine["heard"], engine["texts"] = {"language": "ja", "p": 0.99, "speech": 8.0}, {"de": "guten Tag"}
     assert tinyasr.transcribe(engine["clip"], {"language": "en"})["transcript"] == "guten Tag"

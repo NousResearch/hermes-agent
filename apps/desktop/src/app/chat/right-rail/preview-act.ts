@@ -29,6 +29,8 @@
 
 import { actEngineSource, type PreviewActAction, type PreviewActResult } from '@/lib/preview-act/act-in-page'
 import { watchInPage } from '@/lib/preview-act/watch-in-page'
+import { PAGE_STAYED, takeHeldByPage } from '@/lib/preview-leave'
+import { noteAgentTouch } from '@/lib/preview-touch'
 import { isOffscreenRequest, previewAccess } from '@/store/preview'
 import type { PreviewOwner } from '@/store/preview-ownership'
 
@@ -114,6 +116,9 @@ const UNDONE = new Map([
 ])
 
 const NOTHING_OPEN = 'No page is open in the in-app browser. Open one with desktop_preview (action=open) first.'
+
+/** How long a page is given to say that it wants to stay. */
+const STAY_ANSWER_MS = 400
 
 const NAVIGATED =
   'The page stopped answering right after — it is probably navigating or still loading. Do not repeat the action; call elements to see where you landed.'
@@ -1156,7 +1161,18 @@ export async function actOnActivePreview(
       return { error: NOTHING_OPEN, success: false }
     }
 
+    const pageId = activePreviewTabFor(owner)?.id
+    const before = pageId ? previewDocumentOf(pageId)?.generation : undefined
+
+    if (pageId) {
+      takeHeldByPage(pageId)
+    }
+
     handle[nav]()
+
+    if (pageId && before !== undefined && (await heldByPage(pageId, before))) {
+      return { error: PAGE_STAYED, success: false }
+    }
 
     // Navigation is fire-and-forget through the webview; the new document has
     // its own refs, so the agent has to re-inventory either way.
@@ -1210,7 +1226,20 @@ export async function actOnActivePreview(
     }
   }
 
-  const perform = () => actWithChannels(action as PreviewActAction, run, input, takeFocus, documentNow, signal)
+  const perform = async () => {
+    const act = () => actWithChannels(action as PreviewActAction, run, input, takeFocus, documentNow, signal)
+
+    // Looking at the page or marking it cannot send it anywhere.
+    if (!tabId || action.kind === 'elements' || ANNOTATION_SCRIPTS.has(action.kind)) {
+      return act()
+    }
+
+    noteAgentTouch(tabId)
+    takeHeldByPage(tabId)
+    const result = await act()
+
+    return takeHeldByPage(tabId) ? { ...result, note: PAGE_STAYED } : result
+  }
 
   // The first script's deadline has not started while wake acquisition waits.
   // Bound that wait too, without imposing a deadline on long typing actions.
@@ -1223,7 +1252,7 @@ export async function actOnActivePreview(
       return await perform()
     }
 
-    return await runner.withActivity(async () => {
+    return await runner.withActivity<PreviewActResult>(async () => {
       clearTimeout(timeout)
 
       return mayStart() ? perform() : { error: CHAT_CLOSED, success: false }
@@ -1233,6 +1262,21 @@ export async function actOnActivePreview(
   } finally {
     clearTimeout(timeout)
   }
+}
+
+/** Whether the page refuses the navigation just asked of it, rather than starting it. */
+async function heldByPage(tabId: string, before: number): Promise<boolean> {
+  const until = Date.now() + STAY_ANSWER_MS
+
+  while (Date.now() < until && previewDocumentOf(tabId)?.generation === before) {
+    if (takeHeldByPage(tabId)) {
+      return true
+    }
+
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+
+  return takeHeldByPage(tabId)
 }
 
 async function actWithChannels(

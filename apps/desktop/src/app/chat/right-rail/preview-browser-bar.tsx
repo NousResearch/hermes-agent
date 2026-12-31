@@ -43,8 +43,6 @@ import { type BarCapture, PreviewCaptureButton } from './preview-capture-button'
 import { type PageZoom, PageZoomMenuRow } from './preview-page-zoom'
 import { PreviewVaultButton } from './preview-vault-picker'
 
-export { normalizePreviewAddress } from './preview-address'
-
 interface PreviewBrowserBarProps {
   nativeControls?: boolean
   annotateMode?: boolean

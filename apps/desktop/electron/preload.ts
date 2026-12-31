@@ -6,6 +6,7 @@ import type { DesktopDefaultProfileChange, DesktopProfileRoute } from './desktop
 import type { LaunchFacts, RemoteLaunchTarget } from './feature-flags'
 import type { GatewayServiceBridge, GatewayServiceStatus } from './gateway-service-types'
 import type { HudModifierApi, HudModifierStatus } from './hud-modifier-types'
+import type { PreviewLeaveEvent } from './preview-guest-leave-question'
 import type { PreviewPermissionEvent } from './preview-guest-permissions'
 import type { PreviewSignInEvent } from './preview-guest-sign-in'
 import type { UserDeviceBridge } from './user-device/bridge-types'
@@ -577,8 +578,18 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
 
     return () => ipcRenderer.removeListener('hermes:preview-sign-in', listener)
   },
-  answerPreviewSignIn: (webContentsId, id, credentials) =>
-    ipcRenderer.invoke('hermes:preview-sign-in:answer', webContentsId, id, credentials),
+  answerPreviewSignIn: (webContentsId, id, reply) =>
+    ipcRenderer.invoke('hermes:preview-sign-in:answer', webContentsId, id, reply),
+  onPreviewLeave: callback => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: PreviewLeaveEvent) => callback(payload)
+    ipcRenderer.on('hermes:preview-leave', listener)
+
+    return () => ipcRenderer.removeListener('hermes:preview-leave', listener)
+  },
+  announcePreviewNavigation: (webContentsId, notice) =>
+    ipcRenderer.send('hermes:preview-leave:navigation', webContentsId, notice),
+  repeatPreviewStep: (webContentsId, question) =>
+    ipcRenderer.invoke('hermes:preview-leave:step', webContentsId, question),
   onPreviewPermission: callback => {
     const listener = (_event: Electron.IpcRendererEvent, payload: PreviewPermissionEvent) => callback(payload)
     ipcRenderer.on('hermes:preview-permission', listener)

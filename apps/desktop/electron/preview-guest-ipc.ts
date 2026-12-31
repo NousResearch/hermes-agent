@@ -4,6 +4,12 @@ import { notePreviewNavClaim } from './browser-nav-gestures'
 import { askSystemForCapture } from './media-capture-permission'
 import { acceptPreviewCertificate, watchPreviewGuestCertificates } from './preview-guest-certificates'
 import { readPreviewGuestFrame } from './preview-guest-frames'
+import {
+  announcePreviewNavigation,
+  type PreviewNavigationNotice,
+  repeatPreviewStep,
+  watchPreviewGuestLeave
+} from './preview-guest-leave-question'
 import { notePreviewGuestHidden } from './preview-guest-offscreen'
 import {
   answerPreviewPermission,
@@ -75,17 +81,26 @@ export function registerPreviewGuestIpc(holdWindow: (owner: BrowserWindow) => ()
     if (contents.getType() === 'webview' && isPreviewGuestSession(contents.session)) {
       watchPreviewGuestSignIn(contents)
       watchPreviewGuestCertificates(contents)
+      watchPreviewGuestLeave(contents)
       watchPreviewGuestPermissions(contents, systemCaptureAccess)
     }
   })
 
-  ipcMain.handle('hermes:preview-sign-in:answer', (event, webContentsId: unknown, id: unknown, credentials) =>
+  ipcMain.handle('hermes:preview-sign-in:answer', (event, webContentsId: unknown, id: unknown, reply) =>
     answerPreviewSignIn(
       event.sender,
       webContents.fromId(Number(webContentsId)) ?? undefined,
       id,
-      credentials ? { password: String(credentials.password), username: String(credentials.username) } : null
+      reply && reply !== 'unseen' ? { password: String(reply.password), username: String(reply.username) } : reply || null
     )
+  )
+
+  ipcMain.on('hermes:preview-leave:navigation', (event, webContentsId: unknown, notice: PreviewNavigationNotice) =>
+    announcePreviewNavigation(event.sender, webContents.fromId(Number(webContentsId)) ?? undefined, notice)
+  )
+
+  ipcMain.handle('hermes:preview-leave:step', (event, webContentsId: unknown, question: unknown) =>
+    repeatPreviewStep(event.sender, webContents.fromId(Number(webContentsId)) ?? undefined, Number(question))
   )
 
   ipcMain.on('hermes:preview-guest-machine', (event, webContentsId: unknown, machine: unknown, tabId: unknown) =>

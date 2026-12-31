@@ -113,6 +113,51 @@ export function agentNameWithMachine(input: {
   return machineName ? `${name} (${machineName})` : name
 }
 
+/** Owner route fallback for tabs whose session row is not listed yet (e.g. drafts). */
+export interface ChatTabOwnerFallback {
+  connectionId?: null | string
+  profile: string
+  targetProfile?: string
+}
+
+/**
+ * Resolve the agent that owns a chat tab, checking listed rows first and falling
+ * back to the tab's owner route or draft target when no row is listed yet.
+ */
+export function resolveChatTabAgent(input: {
+  activeConnectionId?: null | string
+  fallbackOwner?: ChatTabOwnerFallback | null
+  profiles: readonly ProfileInfo[]
+  roster: DesktopAgentRoster | null | undefined
+  sessionId: null | string
+  sessions: readonly SessionInfo[]
+}): ChatAgentIdentity | null {
+  const { activeConnectionId = null, fallbackOwner, profiles, roster, sessionId, sessions } = input
+
+  if (sessionId) {
+    const listed = resolveChatAgent({ activeConnectionId, profiles, roster, sessionId, sessions })
+
+    if (listed) {
+      return listed
+    }
+  }
+
+  const rawProfile = fallbackOwner?.targetProfile || fallbackOwner?.profile || ''
+  const profile = rawProfile.trim()
+
+  if (!profile) {
+    return null
+  }
+
+  const connectionId = fallbackOwner?.connectionId || null
+
+  return {
+    connectionId,
+    profile,
+    title: profileTitle(profile, connectionId, profiles, roster, activeConnectionId)
+  }
+}
+
 /**
  * Resolve the agent that owns a listed chat. Canonical Bot Chats are `hidden`
  * and absent from `$sessions`, so this deliberately returns null when no row

@@ -1,15 +1,15 @@
 name: oam
 title: Open Agent Memory
 repo: https://github.com/rocke2020/open-agent-memory
-sha: 6f2144a1754de28406bf5e2f8badcdaa7ae14215
+sha: 0b527aac237efc29d59c7829206a3702f151dd2a
 subdir: integrations/hermes
-version: "0.2.0"
-description: "Recall cited evidence from earlier personal terminal chats, automatically or with oam_recall. Requires a separate Open Agent Memory server. Disclosure — needs a separate Open Agent Memory server that you run or choose. In personal CLI and TUI sessions it sends each question, and both sides of each completed turn, to that server automatically; the server stores them and may pass them to external models, which can cost money. Remote servers must use HTTPS. The optional user key is kept as a Hermes secret and sent only to that server. Messaging platforms, cron and background jobs are excluded. Stored memories stay on the server after you disable the plugin. Supported servers can now learn from eligible assistant replies too, with recalled document versions and passage IDs when available."
+version: "0.3.0"
+description: "Recall cited evidence from earlier personal terminal chats, automatically or with oam_recall. Requires a separate Open Agent Memory server. Disclosure — needs a separate Open Agent Memory server that you run or choose. In personal CLI and TUI sessions it sends each question, and both sides of each completed turn, to that server automatically; the server stores them and may pass them to external models, which can cost money. Remote servers must use HTTPS. The optional user key is kept as a Hermes secret and sent only to that server. Messaging platforms, cron and background jobs are excluded. Stored memories stay on the server after you disable the plugin. Supported servers can learn from eligible replies with document references. By default the plugin also sends the recall trace ID and cited fact or Insight IDs to the same server for future Profile refreshes. Set OAM_HERMES_REPORT_MEMORY_CITATIONS=false to opt out."
 maintainer: rocke2020
 tier: community
 category: memory
 requires_hermes: ">=1.0.8"
-docs_url: https://github.com/rocke2020/open-agent-memory/blob/6f2144a1754de28406bf5e2f8badcdaa7ae14215/integrations/hermes/README.md
+docs_url: https://github.com/rocke2020/open-agent-memory/blob/0b527aac237efc29d59c7829206a3702f151dd2a/integrations/hermes/README.md
 known_issues:
   - Supports personal CLI and TUI sessions only. Messaging platforms and scheduled jobs are excluded.
   - A prolonged outage or interrupted process can lose a turn. There is no persistent offline queue.

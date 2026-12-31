@@ -58,13 +58,13 @@ def provider_url():
     srv.shutdown()
 
 
-def _agent(provider_url, store):
+def _agent(provider_url, store, save_trajectories=False):
     from run_agent import AIAgent
 
     return AIAgent(
         api_key="test-key", base_url=provider_url, provider="openai-compat", model="test-model",
         max_iterations=4, enabled_toolsets=[], quiet_mode=True, skip_context_files=True,
-        skip_memory=True, save_trajectories=False, platform="cli", session_db=store, persistence=store,
+        skip_memory=True, save_trajectories=save_trajectories, platform="cli", session_db=store, persistence=store,
         session_id="s-block",
     )
 
@@ -261,9 +261,89 @@ def test_retry_and_undo_after_a_block_resubmit_the_typed_text(provider_url, tmp_
             store.close()
 
 
+def _vetoed_turn_copies(provider_url, tmp_path, monkeypatch, caplog, verdict):
+    """One vetoed turn with trajectories on: ``(stored user row, every file under tmp_path, DEBUG+ log text,
+    what post_llm_call was given, the text a rewind hands back)``."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)  # trajectory_samples.jsonl lands in the working directory
+    seen: dict = {}
+
+    def hooks(hook, **kw):
+        seen.setdefault(hook, kw)
+        return [verdict] if hook == "pre_llm_call" else []
+
+    store = open_persistence(profile_scope(home=tmp_path))
+    try:
+        with caplog.at_level("DEBUG"), patch("hermes_cli.plugins.invoke_hook", side_effect=hooks):
+            result = _agent(provider_url, store, save_trajectories=True).run_conversation(
+                f"look up {SECRET}", conversation_history=[], task_id="t",
+                persist_user_display_metadata={"title_preview": f"paste {SECRET}", "reply_to": "m1"})
+        assert result["turn_exit_reason"] == PRE_LLM_BLOCK_EXIT_REASON and _Provider.chat_requests == []
+        history = conversation(store, "s-block")
+        rewound = store.messages.rewind_user_turn("s-block", -1, warm_history=history, require_retryable=True)
+    finally:
+        store.close()
+    assert (tmp_path / "trajectory_samples.jsonl").is_file()
+    files = b"".join(f.read_bytes() for f in tmp_path.rglob("*") if f.is_file())
+    logs = "\n".join(r.getMessage() for r in caplog.records)
+    return history[0], files, logs, seen["post_llm_call"]["user_message"], rewound.live_text
+
+
+def test_store_prompt_false_veto_leaves_no_copy_of_the_typed_text(provider_url, tmp_path, monkeypatch, caplog):
+    """A veto that returns ``store_prompt: false`` (a login check that was handed a password): the row keeps
+    the placeholder, and the display metadata, the trajectory, the log, later hooks and /retry get a marker."""
+    from session_rules.turns import WITHHELD_PROMPT
+    from session_rules.withheld_prompts import UNSTORED_PROMPT
+
+    row, files, logs, later_hook, retried = _vetoed_turn_copies(
+        provider_url, tmp_path, monkeypatch, caplog, {"action": "block", "message": BLOCK_MSG, "store_prompt": False})
+    assert row["content"] == PRE_LLM_BLOCK_WITHHELD_PROMPT and later_hook == retried == UNSTORED_PROMPT
+    # The titler's preview of a large paste is a second copy of the typed text; what is not one stays.
+    assert row["display_metadata"] == {WITHHELD_PROMPT: UNSTORED_PROMPT, "reply_to": "m1", "presentation": "user"}
+    assert SECRET.encode() not in files and UNSTORED_PROMPT.encode() in files
+    assert SECRET not in logs
+
+
+@pytest.mark.parametrize("store_prompt", [None, True, "false", 0])
+def test_only_an_explicit_false_refuses_retention(provider_url, tmp_path, monkeypatch, caplog, store_prompt):
+    """Any other value keeps today's behaviour: transcript views and /retry still have the typed text."""
+    from session_rules.turns import withheld_prompt_text
+
+    verdict = {"action": "block", "message": BLOCK_MSG, "store_prompt": store_prompt}
+    if store_prompt is None:
+        del verdict["store_prompt"]
+    row, files, _, later_hook, retried = _vetoed_turn_copies(provider_url, tmp_path, monkeypatch, caplog, verdict)
+    assert withheld_prompt_text(row) == later_hook == retried == f"look up {SECRET}"
+    assert SECRET.encode() in files and "title_preview" not in row["display_metadata"]
+
+
+def test_the_first_veto_decides_retention(provider_url, tmp_path, monkeypatch):
+    """A later hook's ``store_prompt: false`` does not change what the winning veto keeps."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    from session_rules.turns import withheld_prompt_text
+
+    verdicts = [{"action": "block", "message": BLOCK_MSG}, {"action": "block", "message": "x", "store_prompt": False}]
+    store = open_persistence(profile_scope(home=tmp_path))
+    try:
+        with patch("hermes_cli.plugins.invoke_hook",
+                   side_effect=lambda hook, **kw: list(verdicts) if hook == "pre_llm_call" else []):
+            result = _agent(provider_url, store).run_conversation(f"look up {SECRET}", conversation_history=[], task_id="t")
+        assert result["final_response"] == BLOCK_MSG
+        assert withheld_prompt_text(conversation(store, "s-block")[0]) == f"look up {SECRET}"
+    finally:
+        store.close()
+
+
 @pytest.mark.parametrize(("stdout", "expected"), [
     ('{"action": "block", "message": "no"}', {"action": "block", "message": "no"}),
     ('{"decision": "block", "reason": "no"}', {"action": "block", "message": "no"}),
+    ('{"action": "block", "message": "no", "store_prompt": false}',
+     {"action": "block", "message": "no", "store_prompt": False}),
+    ('{"decision": "block", "reason": "no", "store_prompt": false}',
+     {"action": "block", "message": "no", "store_prompt": False}),
+    ('{"action": "block", "message": "no", "store_prompt": "false"}', {"action": "block", "message": "no"}),
+    ('{"action": "block", "message": "no", "store_prompt": 0}', {"action": "block", "message": "no"}),
+    ('{"context": "today is Friday", "store_prompt": false}', {"context": "today is Friday"}),
     ('{"context": "today is Friday"}', {"context": "today is Friday"}),
 ])
 def test_shell_hook_pre_llm_call_block_in_both_dialects(stdout, expected):

@@ -123,7 +123,9 @@ def _parse_pre_llm_call(data: dict[str, Any]) -> Optional[dict[str, Any]]:
     # A turn veto before any inference request, in either dialect (as for pre_tool_call); else context.
     for verb, primary, secondary, _ in _PRE_TOOL_DIALECTS:
         if data.get(verb) == "block":
-            return {"action": "block", "message": _block_message(data.get(primary), data.get(secondary))}
+            verdict = {"action": "block", "message": _block_message(data.get(primary), data.get(secondary))}
+            # Only an explicit false refuses retention of the typed text (agent/turn_context.py).
+            return {**verdict, "store_prompt": False} if data.get("store_prompt") is False else verdict
     return _parse_context(data)
 
 _RESPONSE_PARSERS: dict[str, Callable[[dict[str, Any]], Optional[dict[str, Any]]]] = {

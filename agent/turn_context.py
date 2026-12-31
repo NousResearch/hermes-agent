@@ -31,6 +31,7 @@ from session_rules.turns import (
     stamp_message_uid,
 )
 from session_rules.voice_transcripts import VOICE_TRANSCRIPT_METADATA_KEY
+from session_rules.withheld_prompts import DROPPED_COPIES, UNSTORED_PROMPT, vetoed_display_metadata
 from agent.lsp.deferred import forward_to_agent as forward_lsp_verdicts
 from agent.plugin_live_notes import pop_plugin_notices
 from agent.memory_delta import stage_memory_note, wire_content, without_memory_note
@@ -42,7 +43,7 @@ from agent.prompt_refresh import refresh_warm_prompt
 from agent.prompt_cache_lifecycle.tier import maybe_upgrade_cache_tier
 from agent.message_metadata import (
     PERSISTENCE_ONLY_MESSAGE_FIELDS, append_message, begin_turn_token, stamp_message_timestamp,
-    TYPED_ASK, stamp_typed_ask, typed_ask_fields, typed_ask_text, REQUEST_REASONING_TOKENS, stamped_reasoning_tokens,
+    stamp_typed_ask, typed_ask_fields, typed_ask_text, REQUEST_REASONING_TOKENS, stamped_reasoning_tokens,
     data_use_requirement, MERGED_TURN_PREFIX,
 )
 from agent.model_metadata import (
@@ -1043,7 +1044,6 @@ def _withhold_blocked_prompt(agent: Any, turn_user_msg: dict[str, Any], typed: A
     row keeps its text; only this turn's ask becomes the placeholder."""
     from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
     from session_rules.turns import _handoff_only_content, _durable_content
-    from agent.message_metadata import WITHHELD_PROMPT
     from agent.session_persistence import _content_with_turn_override, _persist_lock, _turn_override
     from session_rules.turns import MERGED_TURN_SPANS
 
@@ -1055,11 +1055,7 @@ def _withhold_blocked_prompt(agent: Any, turn_user_msg: dict[str, Any], typed: A
         turn_uid = agent._current_turn_message_uid
         typed = _content_with_turn_override(turn_user_msg, content, typed, turn_uid)
         withheld, spans = _turn_override(turn_user_msg, content, PRE_LLM_BLOCK_WITHHELD_PROMPT, turn_uid)
-    metadata = turn_user_msg.get("display_metadata")
-    metadata = {**(metadata if isinstance(metadata, dict) else {}), WITHHELD_PROMPT: str(_durable_content(typed) or "")}
-    # The vetoed text never reaches providers: the typed-ask stamp goes from the dict and (a null merges
-    # as a delete) from the row.
-    metadata.pop(TYPED_ASK, None)
+    metadata = vetoed_display_metadata(turn_user_msg.get("display_metadata"), str(_durable_content(typed) or ""))
     agent._persist_user_message_override = PRE_LLM_BLOCK_WITHHELD_PROMPT
     with _persist_lock(agent):
         turn_user_msg["content"] = withheld
@@ -1080,22 +1076,22 @@ def _withhold_blocked_prompt(agent: Any, turn_user_msg: dict[str, Any], typed: A
         try:
             if _store is not None:
                 _store.messages.set_user_message_content(_row_session_id, _row_id, withheld,
-                                                         display_metadata={**metadata, TYPED_ASK: None})
+                                                         display_metadata={**metadata, **DROPPED_COPIES})
             else:
-                _db.set_user_message_content(_row_session_id, _row_id, withheld, {**metadata, TYPED_ASK: None})
+                _db.set_user_message_content(_row_session_id, _row_id, withheld, {**metadata, **DROPPED_COPIES})
         except Exception:
             logger.warning("withheld-prompt rewrite failed for session=%s", agent.session_id or "none", exc_info=True)
 
 
 def _collect_pre_llm_call_context(
     agent: Any, *, effective_task_id: str, turn_id: str, original_user_message: Any,
-    messages: list[Any], conversation_history: Optional[list[Any]], blocks: Optional[list[str]] = None,
+    messages: list[Any], conversation_history: Optional[list[Any]], blocks: Optional[list[dict[str, Any]]] = None,
 ) -> str:
     """Run ``pre_llm_call`` plugins; their context is injected into the user message
     (never the system prompt). Oversized per-hook context is spilled to disk so a
     runaway plugin can't inflate every subsequent turn's prompt. Each
-    ``{"action": "block", "message": ...}`` veto is appended to ``blocks`` (#57364); one
-    without a message is ignored, as for ``pre_tool_call``."""
+    ``{"action": "block", "message": ...}`` veto is appended to ``blocks`` (#57364), with its
+    ``store_prompt``; one without a message is ignored, as for ``pre_tool_call``."""
     if getattr(agent, "_persist_disabled", False):
         return ""
     try:
@@ -1136,7 +1132,7 @@ def _collect_pre_llm_call_context(
             if isinstance(r, dict) and r.get("action") == "block":
                 _msg = r.get("message")
                 if blocks is not None and isinstance(_msg, str) and _msg.strip():
-                    blocks.append(_msg.strip())
+                    blocks.append({**r, "message": _msg.strip()})
                 continue
             if isinstance(r, dict) and r.get("context"):
                 _piece = str(r["context"])
@@ -1621,9 +1617,7 @@ def build_turn_context(
 
     _preview_text = summarize_user_message_for_log(user_message)
     _msg_preview = _preview_text[:80] + ("..." if len(_preview_text) > 80 else "")
-    _turn_fmt = (
-        "conversation turn: session=%s model=%s provider=%s platform=%s history=%d msg_len=%d"
-    )
+    _turn_fmt = "conversation turn: session=%s model=%s provider=%s platform=%s history=%d msg_len=%d"
     _turn_args = [
         agent.session_id or "none", agent.model, agent.provider or "unknown",
         agent.platform or "unknown", len(conversation_history or []),
@@ -1635,8 +1629,6 @@ def build_turn_context(
         _turn_fmt += " origin=%s"
         _turn_args.append(_turn_origin)
     logger.info(_turn_fmt, *_turn_args)
-    # INFO+ lines reach `hermes debug share` uploads, so what the user wrote stays at DEBUG.
-    logger.debug("conversation turn text: session=%s msg=%r", agent.session_id or "none", _msg_preview)
 
     # Before this turn's message is appended and compaction rebinds the history.
     previous_user_message = _previous_user_message_text(conversation_history) if agent._memory_manager else ""
@@ -1716,13 +1708,17 @@ def build_turn_context(
 
     # Before turn-start compaction: its summary request quotes recent user turns, this one included,
     # so a vetoed prompt skips it (the turn makes no model call at all).
-    _blocks: list[str] = []
+    _blocks: list[dict[str, Any]] = []
     plugin_user_context = _collect_pre_llm_call_context(
         agent, effective_task_id=effective_task_id, turn_id=turn_id,
         original_user_message=original_user_message, messages=messages,
         conversation_history=conversation_history, blocks=_blocks,
     )
-    plugin_block_message = _blocks[0] if _blocks else ""  # first veto wins
+    plugin_block_message = _blocks[0]["message"] if _blocks else ""  # first veto wins
+    if _blocks and _blocks[0].get("store_prompt") is False:  # nothing below may keep or log the typed text
+        user_message = original_user_message = _msg_preview = UNSTORED_PROMPT
+    # INFO+ lines reach `hermes debug share` uploads, so what the user wrote stays at DEBUG.
+    logger.debug("conversation turn text: session=%s msg=%r", agent.session_id or "none", _msg_preview)
     turn_start_session_id = _str_attr(agent, "session_id")  # compaction may rotate it
     try:
         compaction = CompactionOutcome(

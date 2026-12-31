@@ -163,7 +163,7 @@ def _start_turn(message, history=(), turn="turn"):
     _collect_pre_llm_call_context(
         agent, effective_task_id="t", turn_id=turn, original_user_message=message, messages=list(history),
         conversation_history=list(history), blocks=blocks)
-    return blocks
+    return [block["message"] for block in blocks]  # each veto arrives as its verdict
 
 
 def _history(calls):

@@ -16,6 +16,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from hermes_cli.plugin_sdk.outbound import CommandOutbound
     from hermes_sdk.commands import CliUI
 
 logger = logging.getLogger(__name__)
@@ -41,8 +42,9 @@ def literal_description(text: str) -> str:
 def _without_terminal(handler: Callable[..., CliOutcome]) -> Callable[..., CliOutcome]:
     """An action that does not declare ``terminal`` keeps the exact keywords it was written for."""
     def call(values: dict[str, Any], *, cli_interactive: bool, cli_read_input: Callable[..., str],
-             cli_open_browser: Callable[..., bool], **known: Any) -> CliOutcome:
-        del cli_interactive, cli_read_input, cli_open_browser
+             cli_open_browser: Callable[..., bool], cli_channels: object = None, cli_send: object = None,
+             **known: Any) -> CliOutcome:
+        del cli_interactive, cli_read_input, cli_open_browser, cli_channels, cli_send
         return handler(values, **known)
 
     return call
@@ -107,16 +109,21 @@ def _add_field(parser: argparse.ArgumentParser, field: Mapping[str, Any]) -> str
     return parser.add_argument(name, *field.get("aliases", ()), **options).dest
 
 
-def run_action(namespace: argparse.Namespace) -> int:
+def run_action(namespace: argparse.Namespace, outbound: "CommandOutbound | None" = None) -> int:
     """``func`` of ``hermes <name>``: run the selected handler, print its text, exit with its status."""
+    messaging = {} if outbound is None else {"cli_channels": outbound.channels, "cli_send": outbound.send}
     values = {
         key: tuple(value) if isinstance(value, list) else value
         for key in namespace._plugin_arguments
         for value in (vars(namespace)[key],)
     }
-    outcome = _run_interruptible(namespace._plugin_action, values, lambda interrupted: {
-        "cli_interactive": _interactive(), "cli_read_input": partial(_read_input, interrupted),
-        "cli_open_browser": _open_browser})
+    try:
+        outcome = _run_interruptible(namespace._plugin_action, values, lambda interrupted: {
+            "cli_interactive": _interactive(), "cli_read_input": partial(_read_input, interrupted),
+            "cli_open_browser": _open_browser, **messaging})
+    finally:
+        if outbound is not None:
+            outbound.close()
     if outcome is None:
         return 0
     text, status = outcome

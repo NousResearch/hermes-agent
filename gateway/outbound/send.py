@@ -50,7 +50,7 @@ def send_message_tool(args, **kw):
     if action != "send":
         return tool_error(f"Unknown action '{action}': send_message only sends. "
                           "List targets with `hermes send --list`.")
-    return _handle_send(args)
+    return _handle_send(args, mirror=_mirror_sent_message)
 
 
 def _resolve_tool_target(target: str, *, pass_unresolved_references: bool = False):
@@ -153,7 +153,8 @@ def _authorize_relay_target(platform_name: str, chat_id, thread_id=None, *,
         )
 
 
-def _handle_send(args):
+def _handle_send(args, *, mirror):
+    """``mirror(platform, chat_id, text, thread_id)`` copies a sent message into the target's transcript."""
     target, message = args.get("target", ""), args.get("message", "")
     if not target or not message:
         return tool_error("Both 'target' and 'message' are required")
@@ -233,7 +234,7 @@ def _handle_send(args):
         if isinstance(result, dict) and result.get("success"):
             if used_home_channel:
                 result["note"] = f"Sent to {platform_name} home channel (chat_id: {chat_id})"
-            if mirror_text and _mirror_sent_message(platform_name, chat_id, mirror_text, thread_id):
+            if mirror_text and mirror(platform_name, chat_id, mirror_text, thread_id):
                 result["mirrored"] = True
             if media_dropped:
                 # The text went out but an attachment the caller asked for did not: a script reading

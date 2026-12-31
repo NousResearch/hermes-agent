@@ -86,6 +86,7 @@ A `PluginAdapter` for transports that render approval and clarify buttons.
 
 ```python
 class CardAdapter(PluginAdapter):
+    check_outbound: Callable[[], None] | None = None
     opus_voice = False
 ```
 
@@ -206,6 +207,37 @@ A chat's display name and kind.
 ```python
 ChatInfo(name: str, kind: Literal['dm', 'group', 'channel', 'forum'])
 ```
+
+## ChatRouting [#chat-routing]
+
+Sends to other chats of the profile that owns this connection, on any platform it has connected.
+
+`from hermes_sdk.platform import ChatRouting`
+
+```python
+@dataclass(frozen=True, slots=True)
+class ChatRouting: ...
+```
+
+### ChatRouting.resolve [#chat-routing-resolve]
+
+Find where a message for `platform` would go. Without `chat_id`, that is the profile's home chat.
+
+```python
+ChatRouting.resolve(platform: str, *, chat_id: str | None = None, thread_id: str | None = None) -> HomeChat | None
+```
+
+See [`HomeChat`](./platform.md#home-chat).
+
+### ChatRouting.deliver [#chat-routing-deliver]
+
+Send `text` to `target` as written: a `MEDIA:` tag in it attaches nothing.
+
+```python
+ChatRouting.deliver(platform: str, target: HomeChat, text: str) -> Receipt
+```
+
+See [`HomeChat`](./platform.md#home-chat), [`Receipt`](./platform.md#receipt).
 
 ## ClarifyCard [#clarify-card]
 
@@ -723,6 +755,12 @@ PluginAdapter(config: PlatformConfig, platform: Platform, transport: PlatformAda
 ```
 
 See [`Platform`](./platform.md#platform), [`PlatformAdapter`](./platform.md#platform-adapter).
+
+### PluginAdapter.check_outbound [#plugin-adapter-check-outbound]
+
+```python
+PluginAdapter.check_outbound: Callable[[], None] | None = None
+```
 
 ### PluginAdapter.opus_voice [#plugin-adapter-opus-voice]
 

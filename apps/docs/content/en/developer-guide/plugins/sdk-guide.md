@@ -226,6 +226,11 @@ sends `Outbound` messages and returns a `Receipt`. Its `connect` method receives
 if the listener stops unexpectedly. Import the records from `hermes_sdk.platform`.
 Set `cards=True` only if the transport renders `ApprovalCard` and `ClarifyCard` payloads.
 
+A transport that forwards events, such as an alert for the user's home chat, can also declare `chats` in `connect`.
+`await chats.resolve("telegram")` finds the profile's home chat, and `await chats.deliver("telegram", chat, text)`
+sends to it through the connected platform. Fall back when `resolve` returns `None` or the receipt is not a success.
+Only bundled plugins and catalog plugins at tier verified or official can use it; others get a `PermissionError`.
+
 For Telegram, pair `button_data(prefix, value)` with `@plugin.button(prefix)`.
 `@plugin.http_route(method, path)` mounts under `/plugins/<id>` on the API server.
 The host checks access before calling either handler. Use `services.media.save_inbound`
@@ -335,6 +340,24 @@ def watch(ctx: CliContext, args):
 ```
 
 Call `echo` and `wait` on the handler thread. The first Ctrl-C wakes `wait` for cleanup. A second exits with status 130. A hosted handler cannot read the terminal's stdin.
+
+### Send to other chats from a command
+
+`ctx.outbound.channels()` lists the chats this profile can send to, and `ctx.outbound.send(target, text)` sends
+as `hermes send` does, without a running gateway where the platform allows that. Check the result's `ok` and
+`warnings`. Calls work from any thread until the command ends. A running gateway
+also adds the message to the target chat's history, and `mirrored` says whether it did. Only bundled plugins and catalog plugins at tier verified or official can use it.
+
+```python
+from hermes_sdk import CliArgument, CliContext, CliResult, Plugin
+
+plugin = Plugin()
+
+@plugin.cli_command("report share", arguments=(CliArgument("target"),))
+def share(ctx: CliContext, args):
+    outcome = ctx.outbound.send(args["target"], "Weekly report", attachments=[("report.txt", b"All good")])
+    return CliResult("Sent" if outcome.ok else outcome.error or "Not sent", 0 if outcome.ok else 1)
+```
 
 ## Use a declared OAuth client
 

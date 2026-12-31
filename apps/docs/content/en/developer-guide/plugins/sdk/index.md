@@ -21,8 +21,10 @@ Public imports from `hermes_sdk` and its submodules.
 
 [`CliArgument`](./commands.md#cli-argument), [`CliContext`](./commands.md#cli-context),
 [`CliResult`](./commands.md#cli-result), [`CliUI`](./commands.md#cli-ui),
-[`CommandContext`](./commands.md#command-context), [`CliStyle`](./commands.md#cli-style),
-[`CliValue`](./commands.md#cli-value), [`RpcContext`](./commands.md#rpc-context)
+[`CommandContext`](./commands.md#command-context), [`Channel`](./commands.md#channel),
+[`CliOutbound`](./commands.md#cli-outbound), [`CliStyle`](./commands.md#cli-style),
+[`CliValue`](./commands.md#cli-value), [`RpcContext`](./commands.md#rpc-context),
+[`SendOutcome`](./commands.md#send-outcome)
 
 ## [Profile services and media](./services.md)
 
@@ -253,11 +255,11 @@ Public imports from `hermes_sdk` and its submodules.
 [`ApprovalCard`](./platform.md#approval-card), [`Attachment`](./platform.md#attachment),
 [`Authorized`](./platform.md#authorized), [`ButtonHandler`](./platform.md#button-handler),
 [`ButtonPress`](./platform.md#button-press), [`CardAdapter`](./platform.md#card-adapter),
-[`ChatInfo`](./platform.md#chat-info), [`ClarifyCard`](./platform.md#clarify-card),
-[`DeleteTransport`](./platform.md#delete-transport), [`Dispatch`](./platform.md#dispatch),
-[`EditTransport`](./platform.md#edit-transport), [`HomeChat`](./platform.md#home-chat),
-[`HttpMethod`](./platform.md#http-method), [`Inbound`](./platform.md#inbound),
-[`IngressHandler`](./platform.md#ingress-handler),
+[`ChatInfo`](./platform.md#chat-info), [`ChatRouting`](./platform.md#chat-routing),
+[`ClarifyCard`](./platform.md#clarify-card), [`DeleteTransport`](./platform.md#delete-transport),
+[`Dispatch`](./platform.md#dispatch), [`EditTransport`](./platform.md#edit-transport),
+[`HomeChat`](./platform.md#home-chat), [`HttpMethod`](./platform.md#http-method),
+[`Inbound`](./platform.md#inbound), [`IngressHandler`](./platform.md#ingress-handler),
 [`IngressNotification`](./platform.md#ingress-notification),
 [`IngressSource`](./platform.md#ingress-source), [`IntakeAllowed`](./platform.md#intake-allowed),
 [`Media`](./platform.md#media), [`Outbound`](./platform.md#outbound),
@@ -326,8 +328,8 @@ Public imports from `hermes_sdk` and its submodules.
 ## [Testing a plugin offline](./testing.md)
 
 [`FakeEvents`](./testing.md#fake-events), [`FakeLlm`](./testing.md#fake-llm),
-[`FakeOAuth`](./testing.md#fake-oauth), [`FakePolicy`](./testing.md#fake-policy),
-[`FakeRedaction`](./testing.md#fake-redaction), [`FakeSecrets`](./testing.md#fake-secrets),
-[`FakeServices`](./testing.md#fake-services), [`FakeSession`](./testing.md#fake-session),
-[`FakeSettings`](./testing.md#fake-settings), [`FakeState`](./testing.md#fake-state),
-[`TestHost`](./testing.md#test-host)
+[`FakeOAuth`](./testing.md#fake-oauth), [`FakeOutbound`](./testing.md#fake-outbound),
+[`FakePolicy`](./testing.md#fake-policy), [`FakeRedaction`](./testing.md#fake-redaction),
+[`FakeSecrets`](./testing.md#fake-secrets), [`FakeServices`](./testing.md#fake-services),
+[`FakeSession`](./testing.md#fake-session), [`FakeSettings`](./testing.md#fake-settings),
+[`FakeState`](./testing.md#fake-state), [`TestHost`](./testing.md#test-host)

@@ -252,13 +252,49 @@ class IntakeAllowed(Protocol):
         ...
 
 
+@dataclass(frozen=True, slots=True)
+class ChatRouting:
+    """Sends to other chats of the profile that owns this connection, on any platform it has connected.
+
+    For a transport that forwards events elsewhere, such as an alert to the user's home chat. Only plugins
+    bundled with Hermes or installed from the plugin catalog at tier verified or official may use it; both
+    methods raise `PermissionError` for any other plugin. It works until the connection closes.
+    """
+
+    _resolve: Callable[..., Awaitable[HomeChat | None]] = field(repr=False)
+    _deliver: Callable[..., Awaitable[Receipt | None]] = field(repr=False)
+
+    async def resolve(
+        self, platform: str, *, chat_id: str | None = None, thread_id: str | None = None
+    ) -> HomeChat | None:
+        """Find where a message for `platform` would go. Without `chat_id`, that is the profile's home chat.
+
+        `chat_id` is the platform's own ID, not a name. `None` when the platform is not connected, has no
+        home chat, or the chat is not one this profile may reach.
+        """
+        from hermes_cli.plugin_host_wire import restore
+
+        return restore(await self._resolve(platform, chat_id, thread_id), HomeChat)
+
+    async def deliver(self, platform: str, target: HomeChat, text: str) -> Receipt:
+        """Send `text` to `target` as written: a `MEDIA:` tag in it attaches nothing.
+
+        Failures come back in the receipt. Do not repeat a send whose receipt is `uncertain` or names
+        `delivered_ids`. The target chat's agent does not see the message in its history.
+        """
+        from hermes_cli.plugin_host_wire import restore
+
+        receipt = restore(await self._deliver(platform, target, text), Receipt)
+        return receipt or Receipt(False, error="This platform connection has closed", never_sent=True)
+
+
 @runtime_checkable
 class PlatformAdapter(Protocol):
     """The transport a messaging platform plugin implements.
 
     `connect` can also declare the keyword arguments `report_status` (`ReportStatus`), `authorized`
-    (`Authorized`) and `intake_allowed` (`IntakeAllowed`). Hermes passes each one only to a transport
-    that names it.
+    (`Authorized`), `intake_allowed` (`IntakeAllowed`) and `chats` (`ChatRouting`). Hermes passes each one
+    only to a transport that names it.
     """
 
     async def connect(self, dispatch: Dispatch, *, report_failure: ReportFailure, is_reconnect: bool) -> bool:
@@ -447,6 +483,7 @@ class AdapterFactory:
     policy_env: PolicyEnv = PolicyEnv()
     traits: Mapping[str, object] = field(default_factory=_empty, hash=False)
     credential_digest: Callable[["PlatformConfig"], str | None] | None = None
+    check_outbound: Callable[[], None] | None = None  # raises when the plugin may not send to other chats
 
     def __call__(self, config: "PlatformConfig") -> "BasePlatformAdapter":
         from gateway.platforms.plugin import build_adapter

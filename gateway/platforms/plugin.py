@@ -17,8 +17,9 @@ from agent.i18n import t
 from approval.clarify_gateway import get_pending
 from gateway.config import Platform, PlatformConfig
 from gateway.dead_targets import refused_for_good
+from gateway.outbound.chats import chat_routing
 from gateway.platform_adapter import (
-    AdapterFactory, ApprovalCard, Authorized, ButtonPress, ClarifyCard, DeleteTransport, Dispatch, EditTransport,
+    AdapterFactory, ApprovalCard, Authorized, ButtonPress, ChatRouting, ClarifyCard, DeleteTransport, Dispatch, EditTransport,
     Inbound, IntakeAllowed, Media, Outbound, PlatformAdapter, PolicyEnv, ProcessingTransport, Receipt, ReportFailure,
     ReportStatus, ResumeTransport, RouteRequest, RouteResponse, TypingTransport, VoiceTransport, hold_transport,
     release_transport,
@@ -122,6 +123,7 @@ class PluginAdapter(BasePlatformAdapter):
     """The gateway's side of a plugin transport. Hermes builds it; plugins implement `PlatformAdapter`."""
 
     _token: str | None = None  # the declared account's digest, never the credential itself
+    check_outbound: Callable[[], None] | None = None  # ``AdapterFactory.check_outbound``
     opus_voice = False  # ``PlatformTraits.opus_voice``: voice notes are converted before the transport gets them
 
     def __init__(self, config: PlatformConfig, platform: Platform, transport: PlatformAdapter,
@@ -130,7 +132,7 @@ class PluginAdapter(BasePlatformAdapter):
         self.transport = transport
         self.policy_env = policy_env
         self._connection: object | None = None
-        self._callbacks: tuple[Dispatch, ReportFailure, ReportStatus, Authorized, IntakeAllowed] | None = None
+        self._callbacks: tuple[Dispatch, ReportFailure, ReportStatus, Authorized, IntakeAllowed, ChatRouting] | None = None
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
         """Connect the transport and mark the platform connected."""
@@ -191,9 +193,13 @@ class PluginAdapter(BasePlatformAdapter):
                 return self._connection is connection and self._admits(user_id, chat_type, chat_id or "")
 
         # A hosted transport reaches these through weak references; they live until the next connect.
-        self._callbacks = (dispatch, report_failure, report_status, authorized, intake_allowed)
+        chats = chat_routing(self, check=self._check_outbound, is_open=lambda: self._connection is connection,
+                             scope=owner_scope)
+        self._callbacks = (dispatch, report_failure, report_status, authorized, intake_allowed, chats)
         accepted = declaration(self.transport.connect).parameters
-        optional = {fn.__name__: fn for fn in (report_status, authorized, intake_allowed) if fn.__name__ in accepted}
+        offered = {"report_status": report_status, "authorized": authorized, "intake_allowed": intake_allowed,
+                   "chats": chats}
+        optional: dict[str, Any] = {name: value for name, value in offered.items() if name in accepted}
         connected = False
         try:
             connected = await self.transport.connect(
@@ -206,6 +212,11 @@ class PluginAdapter(BasePlatformAdapter):
             if not connected and self._connection is connection:
                 self._connection = None
                 self._mark_disconnected()
+
+    def _check_outbound(self) -> None:
+        if self.check_outbound is None:
+            raise PermissionError("This platform was not registered by a plugin that may send to other chats")
+        self.check_outbound()
 
     async def disconnect(self) -> None:
         """Disconnect the transport and stop accepting its messages."""
@@ -615,6 +626,7 @@ def build_adapter(factory: AdapterFactory, config: PlatformConfig) -> PluginAdap
     adapter = cls(config, Platform(factory.name), transport, factory.policy_env)
     for name, value in factory.traits.items():
         setattr(adapter, name, value)
+    adapter.check_outbound = factory.check_outbound
     if factory.credential_digest is not None:
         # ``_token`` is where a multiplexed gateway looks for the account it must not run twice.
         adapter._token = factory.credential_digest(config)

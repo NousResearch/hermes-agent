@@ -9,7 +9,7 @@ from functools import partial, wraps
 from inspect import isawaitable, iscoroutinefunction
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from .adapters import DISPOSED_ERROR, _rebuilt
 from .delivery import event_delivered
@@ -70,6 +70,19 @@ def _once(callback: Callable[[], None]) -> Callable[..., None]:
             done.wait()
 
     return release
+
+
+def _or_none(call: Callable[..., Any]) -> Callable[..., Any]:
+    """*call*, answering ``None`` once the plugin host has released it with the command it belonged to."""
+    from hermes_cli.plugin_host_wire import HostCallableReleased
+
+    def ask(*args: object) -> Any:
+        try:
+            return call(*args)
+        except HostCallableReleased:
+            return None
+
+    return ask
 
 
 class ProviderRefused(ValueError):
@@ -235,7 +248,7 @@ class Activation:
         self, command: "CliCommand"
     ) -> Callable[..., tuple[str, int] | None]:
         from hermes_sdk import CliContext, CliResult
-        from hermes_sdk.commands import CliScalar, CliUI, CliValue
+        from hermes_sdk.commands import CliOutbound, CliScalar, CliUI, CliValue
 
         def invoke(
             values: Mapping[str, "CliScalar | list[CliScalar] | None"],
@@ -250,6 +263,8 @@ class Activation:
             cli_interactive: bool = False,
             cli_read_input: Callable[[bool, int], str] | None = None,
             cli_open_browser: Callable[[str], bool] | None = None,
+            cli_channels: Callable[..., Any] | None = None,
+            cli_send: Callable[..., Any] | None = None,
         ) -> tuple[str, int] | None:
             frozen: dict[str, CliValue] = {
                 key: tuple(value) if isinstance(value, list) else value
@@ -259,6 +274,7 @@ class Activation:
                 self.ctx.plugin_id, self.services, _echo=cli_echo, _wait=cli_wait, _styled=cli_echo,
                 ui=CliUI(cli_choose, cli_checklist, cli_ask, cli_confirm, cli_model, interactive=cli_interactive,
                          _read_input=cli_read_input, _open_browser=cli_open_browser),
+                _outbound=CliOutbound(_or_none(cli_channels), _or_none(cli_send)) if cli_channels and cli_send else None,
             )
             result = command.callback(context, frozen)
             if result is None:

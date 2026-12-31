@@ -9,6 +9,7 @@ a patch on ``hermes_cli.plugins.<name>`` reaches ctx methods as it did when the 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import inspect
 import json
 from functools import cached_property
@@ -808,6 +809,10 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
 
         from hermes_cli.plugin_sdk.cli import add_actions, literal_description, literal_help, run_action
         from hermes_cli.plugin_sdk.cli_aliases import register_with_aliases
+        from hermes_cli.plugin_sdk.outbound import CommandOutbound
+
+        def run(namespace: argparse.Namespace) -> int:
+            return run_action(namespace, CommandOutbound(self.manifest, self._manager.owner_home))
 
         def setup(parser: argparse.ArgumentParser) -> None:
             add_actions(parser, actions)
@@ -816,7 +821,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         root = next((action for action in actions if not action["path"]), None)
         description = root["description"] if root is not None else self.manifest.description
         return register_with_aliases(self, name, root, lambda word: self.register_cli_command(
-            word, literal_help(description), setup, run_action, literal_description(description)))
+            word, literal_help(description), setup, run, literal_description(description)))
 
     @_serialized_replacement
     def register_cli_command(
@@ -985,11 +990,14 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         ``required_env`` names must be in the manifest. ``trusted_inbound`` needs a bundled or reviewed
         catalog plugin, unlike the ungated ``register_platform`` field. ``declared`` is the rest of the
         declaration (``hermes_cli.plugin_sdk.platform_entry``)."""
+        from hermes_cli.plugin_sdk.outbound import check_outbound
         from hermes_cli.plugin_sdk.platform_entry import platform_entry, required_env_names, trusted_inbound_refusal
 
         if trusted_inbound and (why := trusted_inbound_refusal(self.manifest, name, self._manager.owner_home)):
             raise self._refuse(f"platform '{name}': {why}")
         factory, fields = platform_entry(name, label, create, **declared)
+        factory = dataclasses.replace(factory, check_outbound=lambda: check_outbound(
+            self.manifest, self._manager.owner_home))
         fields["trusted_inbound"] = trusted_inbound
         fields["required_env"] = required_env_names(self.manifest, required_env)
         return self.register_platform(name, label, factory, available, **fields)

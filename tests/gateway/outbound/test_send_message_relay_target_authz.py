@@ -1244,6 +1244,6 @@ def test_tool_guard_forwards_thread_id(monkeypatch):
         ),
     )
 
-    smt._handle_send({"target": "discord:C1:T99", "message": "hi"})
+    smt.send_message_tool({"target": "discord:C1:T99", "message": "hi"})
 
     assert seen.get("thread_id") == "T99", "the tool dropped thread_id before the guard"

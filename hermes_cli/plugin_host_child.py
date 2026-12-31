@@ -697,6 +697,9 @@ class HostRuntime:
         if base is not None:  # the ABC's annotations say what Hermes passed (``home_path: Path``)
             args, kwargs = restore_arguments(declared_member(base, method), args, kwargs,
                                              declared_member(type(obj), method))
+            if method == "connect" and "chats" in kwargs:  # with its methods even when the plugin left it untyped
+                from gateway.platform_adapter import ChatRouting
+                kwargs["chats"] = restore(kwargs["chats"], ChatRouting)
         catalog = issubclass(type(obj), SkillCatalogProvider)
         if catalog and not _catalog_calls.acquire(blocking=False):
             return encode(CatalogError("busy", "Catalog providers are busy. Try again later.").payload)

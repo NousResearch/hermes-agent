@@ -416,6 +416,7 @@ export const frOverrides = {
     send: 'Envoyer',
     set: 'Définir',
     skip: 'Ignorer',
+    suggestions: 'Suggestions',
     update: 'Mettre à jour',
     tryHint: term => `Essayez « ${term} »`,
     on: 'Activé',
@@ -2936,6 +2937,12 @@ export const frOverrides = {
       noFindings: 'Aucun résultat de scan de sécurité.',
       installStarted: name => `Installation de ${name}...`,
       uninstallStarted: name => `Désinstallation de ${name}...`,
+      uninstallConfirmTitle: name => `Retirer ${name} ?`,
+      uninstallConfirmBody: name =>
+        `${name} sera retiré de cet agent. Vous pourrez le réinstaller depuis le hub de skills plus tard.`,
+      updateOneUnsupported:
+        'Le Hermes sur lequel tourne cet agent est trop ancien pour mettre à jour un seul skill. Utilisez « Mettre à jour les installés » ou mettez ce Hermes à jour.',
+      updateSkillStarted: name => `Mise à jour de ${name}...`,
       updateStarted: 'Mise à jour des skills installés...',
       actionFailed: "Échec de l'action du skill",
       installBlockedTitle: name => `Impossible d'installer ${name}`,

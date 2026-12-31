@@ -150,6 +150,7 @@ export const zhOverrides = {
     send: '发送',
     set: '设置',
     skip: '跳过',
+    suggestions: '建议',
     update: '更新',
     tryHint: term => `试试“${term}”`,
     on: '开',
@@ -2493,6 +2494,12 @@ export const zhOverrides = {
       noFindings: '无安全发现。',
       installStarted: name => `正在安装 ${name}…`,
       uninstallStarted: name => `正在卸载 ${name}…`,
+      uninstallConfirmTitle: name => `移除 ${name}？`,
+      uninstallConfirmBody: name =>
+        `${name} 将从此智能体中移除。之后可从技能中心重新安装。`,
+      updateOneUnsupported:
+        '此智能体所在的 Hermes 版本过旧，无法只更新一个技能。请使用“更新已安装”，或更新那个 Hermes。',
+      updateSkillStarted: name => `正在更新 ${name}…`,
       updateStarted: '正在更新已安装技能…',
       actionFailed: '技能操作失败',
       actionLog: '操作日志',

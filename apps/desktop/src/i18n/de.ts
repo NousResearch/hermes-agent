@@ -415,6 +415,7 @@ export const deOverrides = {
     send: 'Senden',
     set: 'Setzen',
     skip: 'Überspringen',
+    suggestions: 'Vorschläge',
     update: 'Aktualisieren',
     tryHint: term => `Versuchen Sie „${term}“`,
     on: 'An',
@@ -2928,6 +2929,12 @@ export const deOverrides = {
       noFindings: 'Keine Sicherheitsbefunde.',
       installStarted: name => `${name} wird installiert...`,
       uninstallStarted: name => `${name} wird deinstalliert...`,
+      uninstallConfirmTitle: name => `${name} entfernen?`,
+      uninstallConfirmBody: name =>
+        `${name} wird von diesem Agenten entfernt. Du kannst es später erneut aus dem Skill-Hub installieren.`,
+      updateOneUnsupported:
+        'Das Hermes, auf dem dieser Agent läuft, ist zu alt, um einen einzelnen Skill zu aktualisieren. Verwende „Installierte aktualisieren“ oder aktualisiere dieses Hermes.',
+      updateSkillStarted: name => `${name} wird aktualisiert...`,
       updateStarted: 'Installierte Skills werden aktualisiert...',
       actionFailed: 'Skill-Aktion fehlgeschlagen',
       installBlockedTitle: name => `${name} konnte nicht installiert werden`,

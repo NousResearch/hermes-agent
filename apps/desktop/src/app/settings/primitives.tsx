@@ -1,8 +1,9 @@
 import type { ComponentProps, ReactNode } from 'react'
-import { createContext, useContext, useLayoutEffect, useRef } from 'react'
+import { createContext, useContext, useId, useLayoutEffect, useRef } from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { FieldLabelProvider } from '@/components/ui/field-label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { triggerHaptic } from '@/lib/haptics'
@@ -192,6 +193,9 @@ export function ListRow({
   wide?: boolean
   className?: string
 }) {
+  const titleId = useId()
+  const control = action && <FieldLabelProvider value={titleId}>{action}</FieldLabelProvider>
+
   return (
     // Container-queried, not viewport-queried: the label/control split keys on
     // the row's own pane width, so a narrow detail column (messaging, split
@@ -208,8 +212,10 @@ export function ListRow({
       <div className={cn('grid gap-3 py-3', !wide && [LIST_ROW_COLUMNS, '@2xl:items-center'])}>
         <div className="min-w-0">
           <div className="flex items-center justify-between gap-3 text-[length:var(--conversation-text-font-size)] font-medium text-foreground">
-            <span className="min-w-0">{title}</span>
-            {wide && action && <div className="flex shrink-0 items-center gap-2">{action}</div>}
+            <span className="min-w-0" id={titleId}>
+              {title}
+            </span>
+            {wide && control && <div className="flex shrink-0 items-center gap-2">{control}</div>}
           </div>
           {description && (
             <div className="mt-1 text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) text-(--ui-text-tertiary)">
@@ -219,9 +225,9 @@ export function ListRow({
           {hint && <div className="mt-1 block font-mono text-xs text-muted-foreground">{hint}</div>}
           {below}
         </div>
-        {!wide && action && (
+        {!wide && control && (
           <div className="flex min-w-0 flex-wrap items-center gap-2 @2xl:justify-self-end @2xl:justify-end">
-            {action}
+            {control}
           </div>
         )}
       </div>

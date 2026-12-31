@@ -145,6 +145,7 @@ export const jaOverrides = {
     send: '送信',
     set: '設定',
     skip: 'スキップ',
+    suggestions: '候補',
     update: '更新',
     tryHint: term => `「${term}」を試す`,
     on: 'オン',
@@ -1713,7 +1714,13 @@ export const jaOverrides = {
       searching: '検索中…',
       noResults: '一致するスキルがハブにありません。',
       installed: 'インストール済み',
-      installStarted: name => `「${name}」をインストール中…`
+      installStarted: name => `「${name}」をインストール中…`,
+      uninstallConfirmTitle: name => `「${name}」を削除しますか？`,
+      uninstallConfirmBody: name => `「${name}」をこのエージェントからアンインストールします。後でスキルハブから再インストールできます。`,
+      uninstallStarted: name => `「${name}」を削除中…`,
+      updateOneUnsupported:
+        'このエージェントが動作している Hermes は古いため、スキルを 1 つだけ更新することはできません。「Update installed」を使うか、その Hermes を更新してください。',
+      updateSkillStarted: name => `「${name}」を更新中…`
     },
     tabSkills: 'スキル',
     tabToolsets: 'ツールセット',

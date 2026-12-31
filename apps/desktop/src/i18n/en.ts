@@ -371,6 +371,7 @@ export const en: Translations = {
     send: 'Send',
     set: 'Set',
     skip: 'Skip',
+    suggestions: 'Suggestions',
     update: 'Update',
     tryHint: term => `Try “${term}”`,
     on: 'On',
@@ -2454,7 +2455,13 @@ export const en: Translations = {
       findings: count => `${count} finding${count === 1 ? '' : 's'}`,
       noFindings: 'No security findings.',
       installStarted: name => `Installing ${name}...`,
-      uninstallStarted: name => `Uninstalling ${name}...`,
+      uninstallStarted: name => `Removing ${name}...`,
+      uninstallConfirmTitle: name => `Remove ${name}?`,
+      uninstallConfirmBody: name =>
+        `${name} will be removed from this agent. You can reinstall it from the skill hub later.`,
+      updateOneUnsupported:
+        'The Hermes this agent runs on is too old to update a single skill. Use “Update installed”, or update that Hermes.',
+      updateSkillStarted: name => `Updating ${name}...`,
       updateStarted: 'Updating installed skills...',
       actionFailed: 'Skill action failed',
       installBlockedTitle: name => `Couldn't install ${name}`,

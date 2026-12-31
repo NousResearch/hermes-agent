@@ -16,7 +16,7 @@ from pathlib import Path
 
 from hermes_cli.cli_output import print_truncated
 from hermes_cli.sessions_cmd_browse import _relative_time, _session_browse_picker
-from persistence.core.errors import PersistenceError, PermanentStoreError, AuthorityRefusal, SessionWriteGuarded
+from persistence.core.errors import CompressionInProgress, PersistenceError, PermanentStoreError, AuthorityRefusal, SessionWriteGuarded
 from persistence.housekeeping.maintenance import PruneCriteria
 from session_retention import prune_with_cleanup
 from session_rules.session_files import session_file_stem
@@ -1008,15 +1008,26 @@ def _cmd_fork(args, *, persistence=None):
             return 1
     try:
         closure_rows = _fork_closure_rows(persistence, resolved_session_id, through_row_id)
-        result = persistence.sessions.fork_from_turn(
-            resolved_session_id, child_session_id=new_session_id(datetime.now()),
-            through_row_id=through_row_id, title=getattr(args, "title", None), closure_rows=closure_rows)
+        fork_args = dict(child_session_id=new_session_id(datetime.now()), through_row_id=through_row_id,
+                         title=getattr(args, "title", None))
+        try:
+            result = persistence.sessions.fork_from_turn(resolved_session_id, closure_rows=closure_rows, **fork_args)
+        except AuthorityRefusal as refusal:
+            if not (closure_rows and refusal.field == "closure_rows" and "does not end on a tool row" in (refusal.detail or "")):
+                raise
+            # The store copied only to its pre-turn ceiling (a started turn holds the tail back), so the copied prefix
+            # is finished: ONE retry without closure rows, with a fresh child id (the refused call wrote nothing).
+            fork_args["child_session_id"] = new_session_id(datetime.now())
+            result = persistence.sessions.fork_from_turn(resolved_session_id, closure_rows=(), **fork_args)
     except NotFound:
         return _not_found(args.session_id)
     except AuthorityRefusal as exc:
         print(f"Error: could not fork '{resolved_session_id}': {exc.reason}" + (f" ({exc.detail})" if exc.detail else ""))
         return 1
     except ValueError as exc:   # a duplicate or overlong title surfaces as a refusal, never a traceback
+        print(f"Error: could not fork '{resolved_session_id}': {exc}")
+        return 1
+    except CompressionInProgress as exc:   # an active compression lock: the reason printed, nothing written
         print(f"Error: could not fork '{resolved_session_id}': {exc}")
         return 1
     print(f"Forked '{resolved_session_id}' into '{result.child_session_id}' ({result.copied_rows} messages copied).")
@@ -1090,11 +1101,21 @@ def _cmd_tree(args, *, persistence=None):
         root = record.parent_session_id
         record = persistence.sessions.get(root)
     children: dict = {}
-    for entry in persistence.sessions.list_sessions(
-            SessionQuery(order=SessionOrder.LAST_ACTIVE, include_children=True), SessionWindow(limit=100000)):
-        parent = entry.session.parent_session_id
-        if parent is not None:
-            children.setdefault(parent, []).append(entry.session.session_id)
+    archived = set()
+    limit, offset = 500, 0
+    while True:                                   # paged: no single window sized to the whole store
+        page = persistence.sessions.list_sessions(
+            SessionQuery(order=SessionOrder.LAST_ACTIVE, include_children=True, include_archived=True),
+            SessionWindow(limit=limit, offset=offset))
+        for entry in page:
+            if entry.session.archived:
+                archived.add(entry.session.session_id)
+            parent = entry.session.parent_session_id
+            if parent is not None:
+                children.setdefault(parent, []).append(entry.session.session_id)
+        if len(page) < limit:
+            break
+        offset += limit
 
     def show(session_id, depth, seen):
         if session_id in seen:
@@ -1105,7 +1126,8 @@ def _cmd_tree(args, *, persistence=None):
             return
         when = datetime.fromtimestamp(rec.started_at).strftime("%Y-%m-%d %H:%M") if rec.started_at else "-"
         label = f"  [{rec.label}]" if rec.label else ""
-        print(f"{'    ' * depth}{session_id}  {rec.title or '(untitled)'}{label}  {when}  ({rec.message_count} messages)")
+        mark = " (archived)" if session_id in archived else ""
+        print(f"{'    ' * depth}{session_id}  {rec.title or '(untitled)'}{label}  {when}  ({rec.message_count} messages){mark}")
         if rec.branch_summary:
             print(f"{'    ' * depth}    summary: {rec.branch_summary}")
         for child in sorted(children.get(session_id, ())):

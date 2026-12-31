@@ -89,3 +89,20 @@ def test_unknown_id_exits_1_with_the_reason(home, capsys):
     _seed(home)
     assert _run("missing-session") == 1
     assert "No session" in capsys.readouterr().out
+
+
+def test_an_archived_intermediate_child_appears_between_the_root_and_its_grandchild(home, capsys):
+    _seed(home)
+    _fork(home, ROOT, label="config audit")
+    child = _child_id(home, ROOT)
+    _fork(home, child, label="retry")
+    grandchild = _child_id(home, child)
+    db = open_persistence(profile_scope(home=home))
+    db.sessions.set_archived(SessionId(child), True, notify=False)
+    db.close()
+    capsys.readouterr()
+    assert _run(grandchild) == 0
+    lines = [line for line in capsys.readouterr().out.splitlines() if not line.strip().startswith("summary:")]
+    assert lines[0].startswith(ROOT)
+    assert lines[1].startswith("    " + child) and lines[1].endswith(" (archived)")   # the archived middle, in place
+    assert lines[2].startswith("        " + grandchild) and "(archived)" not in lines[2]

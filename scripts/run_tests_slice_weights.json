@@ -32,7 +32,6 @@
  "tests/agent/test_compression_attempt_effect.py": 8,
  "tests/agent/test_compression_attempt_lifecycle.py": 16,
  "tests/agent/test_compression_concurrent_fork.py": 16,
- "tests/agent/test_compression_rotation_state.py": 32,
  "tests/agent/test_compression_stall_deterministic_fallback.py": 8,
  "tests/agent/test_compression_stall_fallback.py": 16,
  "tests/agent/test_compression_worker_isolation.py": 8,

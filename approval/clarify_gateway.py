@@ -10,7 +10,7 @@ import json
 import logging
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -230,6 +230,16 @@ def _coerce_text_response_detailed(entry: _ClarifyEntry, response: str) -> tuple
     if entry.awaiting_text:
         return text, None
     return None, "invalid_selection" if selection_shaped else "prose"
+
+
+def is_selection(entry: _ClarifyEntry, response: str, *, with_file: bool) -> bool:
+    """True when *response* picks an offered choice (or skips), even on a numbered-text prompt that also
+    takes free text: it is then the whole answer. Sent with a file, "skip" and anything typed after an
+    "Other" tap are words about the file, not a pick."""
+    if with_file and entry.literal_text:
+        return False
+    value, _reason = _coerce_text_response_detailed(replace(entry, awaiting_text=False), response)
+    return not with_file if value == SKIPPED else bool(entry.choices and value is not None)
 
 
 def _coerce_multi_select_text(entry: _ClarifyEntry, text: str) -> Optional[str]:

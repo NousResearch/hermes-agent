@@ -150,6 +150,10 @@ export const arChrome = {
       'composer.help': 'مساعدة سريعة',
       'composer.history': 'التنقل في النافذة المنبثقة / السجل',
       'composer.cancel': 'إغلاق النافذة المنبثقة · إلغاء التشغيل',
+      'browser.reload': 'صفحة المتصفح: إعادة التحميل',
+      'browser.hardReload': 'صفحة المتصفح: إعادة التحميل دون ذاكرة التخزين المؤقت',
+      'browser.address': 'صفحة المتصفح: الانتقال إلى حقل العنوان',
+      'browser.print': 'صفحة المتصفح: طباعة إلى PDF',
       'editor.save': 'حفظ الملف',
       'editor.comment': 'تعليق الأسطر أو إلغاء تعليقها',
       'editor.indent': 'زيادة المسافة البادئة',
@@ -659,7 +663,10 @@ export const arChrome = {
       'لا توفر هذه البوابة وصولاً إلى الصدفة، لذا لا يمكن إعادة فتح هذه الطرفية. أغلق علامة التبويب هذه.',
     terminalGatewayTooOldBody: 'إصدار Hermes على هذه البوابة قديم جدًا ولا يدعم الطرفيات البعيدة. حدّث Hermes هناك، ثم افتح طرفية جديدة.',
     terminalGatewayUnresolvedBody: 'تعذّر على Desktop تحميل البوابات المحفوظة، لذا لا يمكن فتح هذه الطرفية بعد. ستُفتح بمجرد تحميلها.',
+    terminalPasteRefused: 'حظر المتصفح اللصق. اضغط Shift+Insert، أو اسمح باللصق في إعدادات المتصفح ثم حاول مرة أخرى.',
     terminalDisconnectedBody: 'انقطع اتصال الطرفية. اضغط Enter لبدء صدفة جديدة؛ يُحفظ سجل التمرير.',
+    terminalExitedBody: (code: null | number, signal: null | string) =>
+      `انتهت الصدفة (${code ? `رمز الخروج ${code}` : `الإشارة ${signal}`}). اضغط Enter لبدء صدفة جديدة؛ يُحفظ سجل التمرير.`,
     addToChat: 'إضافة للمحادثة'
   },
   zones: {
@@ -733,6 +740,8 @@ export const arChrome = {
     },
     page: {
       copyPageUrl: 'نسخ رابط الصفحة',
+      print: 'طباعة إلى PDF…',
+      saveAs: 'حفظ الصفحة باسم…',
       inspectElement: 'فحص العنصر'
     }
   }

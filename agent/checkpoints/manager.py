@@ -61,6 +61,7 @@ import tempfile
 import time
 from pathlib import Path, PurePosixPath
 from agent.checkpoints.candidates import count_candidates
+from agent.checkpoints.user_ignores import checkout_tree, config_ignored
 from hermes_constants import get_hermes_home
 from hermes_cli._subprocess_compat import selected_git_env, windows_hide_flags
 from hermes_platform.resolver.git import resolve_usable_git
@@ -1111,7 +1112,11 @@ class CheckpointManager:
                     "ledger_empty": True}
         restore: list[str] = []
         skipped: list[str] = []
-        for rel in filter(None, names_out.split("\x00")):
+        changed = [rel for rel in names_out.split("\x00") if rel]
+        ignored = config_ignored(abs_dir, changed)
+        for rel in changed:
+            if rel in ignored:  # left alone, but not reported as a hand-edit that --all would restore
+                continue
             abs_path = Path(abs_dir) / rel
             entry = ledger.get(str(abs_path))
             recorded = entry.get("sha256") if isinstance(entry, dict) else None
@@ -1575,13 +1580,7 @@ class CheckpointManager:
                     extra_env={"GIT_LITERAL_PATHSPECS": "1"},
                 )
         else:
-            # A checkpoint taken before the store was excluded holds a copy of it: never check
-            # that out over the live store (it would rewind refs to the captured ones).
-            store_excludes = _exclude_store_args(store.parent, abs_dir)[1:]
-            ok, _stdout, err = _run_git(
-                ["checkout", commit_hash, "--", git_spec or ".", *store_excludes],
-                store, abs_dir, timeout=_GIT_TIMEOUT * 2, index_file=index_file,
-            )
+            ok, err = checkout_tree(commit_hash, file_path, git_spec or ".", tree_out, store, abs_dir, index_file)
 
         if not ok:
             return {"success": False, "error": f"Restore failed: {err}",

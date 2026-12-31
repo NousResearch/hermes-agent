@@ -1980,7 +1980,7 @@ export async function confirmOnboardingModel(ctx: OnboardingContext): Promise<bo
 
       if (generation === flowGeneration && current.status === 'confirming_model') {
         setFlow({ ...current, saving: false })
-        notifyError(error, 'Could not save the selected model.')
+        notifyError(error, 'Could not save the selected model.', { durationMs: 0 })
       }
 
       return false

@@ -6923,9 +6923,9 @@ describe('routed fresh chat keeps its exact owner across turns', () => {
     render(<Harness onReady={h => (handle = h)} requestGateway={requestGateway} />)
     await waitFor(() => expect(handle).not.toBeNull())
 
-    const before = $freshDraftKey.get()
+    $freshDraftKey.set('__new__:not-sent')
     await handle!.startFreshSessionDraft({ replaceRoute: true, rotateFreshDraftKey: false })
-    expect($freshDraftKey.get()).toBe(before)
+    expect($freshDraftKey.get()).toBe('__new__:not-sent')
   })
 })
 

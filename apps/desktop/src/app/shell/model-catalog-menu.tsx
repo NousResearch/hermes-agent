@@ -210,8 +210,10 @@ export interface ModelMenuController {
     preset: { effort?: string; fast?: boolean; serviceTier?: string },
     row: { model: string; provider: string },
     pickToken?: number,
-    /** The effort or speed is a default, not one remembered for this model. */
-    options?: { inheritEffort: boolean; inheritSpeed: boolean }
+    /** `inherit…`: the effort or speed is a default, not one remembered for this model.
+     *  `speedInModelId`: a `…-fast` id carries the speed, so the tier here says nothing about the
+     *  remembered Fast choice and must not replace it. */
+    options?: { inheritEffort: boolean; inheritSpeed: boolean; speedInModelId?: boolean }
   ) => void
   /** Allocate an ownership token for a model pick so its trailing applyPreset
    *  can verify no newer pick started on the same surface while it was in flight. */
@@ -221,7 +223,12 @@ export interface ModelMenuController {
   chatOnly?: boolean
   presetFor: (provider: string, model: string) => { effort?: string; fast?: boolean; serviceTier?: string }
   /** Commit a model row. Return false to abort (a failed session switch). */
-  select: (model: string, provider: string, pickToken?: number) => Promise<boolean | void | DeferredModelPick> | void
+  select: (
+    model: string,
+    provider: string,
+    pickToken?: number,
+    awaitOutcome?: boolean
+  ) => Promise<boolean | void | DeferredModelPick> | void
   /** Edit ONE option on a row. `isActive` says whether it's the current model. */
   setOptions: (
     patch: { effort?: string; fast?: boolean; serviceTier?: string },
@@ -1132,10 +1139,11 @@ function ModelFamilyRow({
   const effFast = isCurrent ? current.fast : (preset.fast ?? false)
   const effTier = isCurrent ? current.serviceTier : preset.serviceTier
 
+  const previewId = activeId ?? (effFast && family.fastId ? family.fastId : family.id)
   const fastControl: FastControl =
     controller.allowSpeed === false
       ? { kind: 'none' }
-      : resolveFastControl(activeId ?? family.id, provider.models ?? [], caps?.fast ?? false, effFast)
+      : resolveFastControl(previewId, provider.models ?? [], caps?.fast ?? false, effFast)
 
   const daybreak = caps?.daybreak && !controller.chatOnly ? controller.daybreak : undefined
   const contextControl = resolveContextControl(family, activeId, provider.capabilities)
@@ -1305,9 +1313,15 @@ function ModelFamilyRow({
           fastControl={fastControl}
           isActive={isCurrent}
           model={family.id}
-          onSelectModel={nextModel => controller.select(nextModel, provider.slug)}
-          onSetOptions={patch =>
-            controller.setOptions(patch, { isActive: isCurrent, model: family.id, provider: provider.slug })
+          onSelectModel={(nextModel, awaitOutcome) =>
+            controller.select(nextModel, provider.slug, undefined, awaitOutcome)
+          }
+          onSetOptions={(patch, rememberOnly) =>
+            controller.setOptions(patch, {
+              isActive: isCurrent && !rememberOnly,
+              model: family.id,
+              provider: provider.slug
+            })
           }
           persistentSupported={persistentReasoningOffered(provider.capabilities, activeId || family.id)}
           profileEffort={defaultEffort}

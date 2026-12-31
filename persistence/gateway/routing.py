@@ -353,9 +353,9 @@ class RoutingRepository(Protocol):
         ...
 
     def session_for_origin(
-        self, *, platform: str, chat_id: str, thread_id: str | None = None, user_id: str | None = None
+        self, *, platform: str, chat_id: str | tuple[str, ...], thread_id: str | None = None, user_id: str | None = None
     ) -> str | None:
-        """The newest open keyed session whose ``source`` equals ``platform`` under ASCII case folding and whose ``chat_id`` equals ``chat_id`` (with ``thread_id``: its empty-string-equal thread too), or ``None``. With ``user_id`` the newest exact sender match wins and several rows without one read ``None``; without it, rows carrying more than one distinct non-empty (stripped) user read ``None``. An empty ``platform`` or ``chat_id`` reads ``None``."""
+        """The newest open keyed session whose ``source`` equals ``platform`` under ASCII case folding and whose ``chat_id`` equals ``chat_id``, or is one of them when it is a tuple (one chat known by several ids; the rules below then see all its rows) (with ``thread_id``: its empty-string-equal thread too), or ``None``. With ``user_id`` the newest exact sender match wins and several rows without one read ``None``; without it, rows carrying more than one distinct non-empty (stripped) user read ``None``. An empty ``platform`` or ``chat_id`` reads ``None``."""
         ...
 
     def orphaned_sessions(self, *, max_gap_s: float | None = None) -> tuple[OrphanReport, ...]:

@@ -1115,7 +1115,7 @@ export function ModelSettings({
             if (mounted.current) {
               setCaughtError(err, m.loadFailed)
             } else {
-              notifyError(err, t.settings.config.autosaveFailed)
+              notifyError(err, t.settings.config.autosaveFailed, { durationMs: 0 })
             }
           })
       }

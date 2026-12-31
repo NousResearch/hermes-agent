@@ -8,6 +8,7 @@ import {
   normalizeChangeConnectionId,
   normalizeChangeProfile
 } from '@/store/change-notice-keys'
+import { dropClosedChat } from '@/store/closed-tabs'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import {
   beginDeltaFenceRead,
@@ -753,6 +754,7 @@ export async function applySessionsChangeDelta(
 
       advanceDeltaWriteFence(owner, deletedId)
       const removed = removeSessionEverywhere(owner, deletedId, true)
+      dropClosedChat([deletedId], { ...owner, connectionId: owner.connectionId ?? '' })
       touchedArchived ||= removed.removedArchived
       needsProjectTreeRefresh ||= removed.needsProjectTreeRefresh
     }

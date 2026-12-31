@@ -22,6 +22,7 @@ import { desktopClientIdentity, desktopClientIdentitySync } from '@/lib/client-i
 import { errorKind, gatewayCloseLine } from '@/lib/identity-trace'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { adoptSnapshotWait } from '@/store/provider-wait'
 import { deviceDeclaration, registerDeviceDeclarer } from '@/store/user-device'
 
 import {
@@ -30,6 +31,7 @@ import {
   canonicalPromptParams,
   canonicalSessionKey,
   openGatewaySocket,
+  ownPluginRequest,
   recordCanonicalOwner,
   splitRewindSubmit
 } from './canonical-protocol'
@@ -175,7 +177,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     const off = super.onRequest(request => {
       this.questionSets.remember(request)
 
-      return handler(request)
+      return handler(ownPluginRequest(request, sid => this.frameProfiles(sid), this.displayProfiles))
     })
 
     return () => {
@@ -1342,6 +1344,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
       replay_epoch?: string
       info?: { profile_name?: string }
       prompts?: Array<Record<string, unknown>>
+      wait_notice?: unknown
     },
     profile?: unknown
   ): void {
@@ -1371,6 +1374,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
       }
 
       this.deliverPendingStop(sid, profile, settled)
+      adoptSnapshotWait(sid, settled.wait_notice)
     }
 
     for (const prompt of settled.prompts ?? []) {
@@ -1381,8 +1385,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
   }
 
-  /** Which of the window's sockets this is, for its close line: `secondary` sockets of a saved
-   *  connection other than this device's log as `saved-connection`. */
+  /** This socket's name in its close line; a saved connection's `secondary` logs as `saved-connection`. */
   private readonly role: GatewaySocketRole
 
   constructor({
@@ -1391,7 +1394,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     focusedRuntimeId = () => null,
     role = 'primary',
     ...options
-  }: Pick<GatewayClientOptions, 'workingSessionCount'> & {
+  }: Pick<GatewayClientOptions, 'freshAnswer' | 'onSilence' | 'workingSessionCount'> & {
     closeLogTarget?: () => GatewayDialTarget | null
     dialTarget?: () => GatewayDialTarget | null
     focusedRuntimeId?: () => string | null | undefined
@@ -1399,6 +1402,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
   } = {}) {
     super({
       ...options,
+      catchUpLiveGaps: true,
       replySurface: 'desktop',
       closedErrorMessage: 'Hermes gateway connection closed',
       connectErrorMessage: 'Could not connect to Hermes gateway',
@@ -1849,7 +1853,7 @@ export type SessionOwnerResolver = (sessionId: string) => SessionReadOwnerRoute 
 
 type LocalLineage = (id: string, profile: string) => string[]
 let localLineage: LocalLineage = id => [id]
-let _sessionOwnerResolver: SessionOwnerResolver | null = null
+export let _sessionOwnerResolver: SessionOwnerResolver | null = null
 
 export function setSessionOwnerResolver(resolver: SessionOwnerResolver | null, lineage?: LocalLineage): void {
   localLineage = lineage ?? (id => [id])

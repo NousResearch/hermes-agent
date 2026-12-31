@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from speech.transcription.audio import _find_whisper_binary, _prepare_local_audio, _run_quiet
+from speech.transcription.languages import language_codes, single_language
 from speech.transcription.settings import (
     DEFAULT_LOCAL_MODEL, DEFAULT_LOCAL_STT_LANGUAGE, DEFAULT_WHISPER_MODEL, GROQ_MODELS, LOCAL_STT_COMMAND_ENV, RETIRED_GROQ_MODELS,
     OPENAI_MODELS, STT_MODEL_CATALOG, TINYASR_MODEL, _config_number, _error_result, _log_prompt_unsupported, _ok_result,
@@ -312,7 +313,7 @@ def build_local_transcribe_kwargs(stt_config: Optional[dict[str, Any]] = None) -
     # threshold knobs were dead for that first gate (non-English speech decodes at
     # lower avg_logprob and was silently discarded). Same values feed both gates.
     kwargs["no_speech_threshold"], kwargs["log_prob_threshold"] = _confidence_thresholds(local_cfg)
-    forced_lang = _resolve_stt_language("local", stt_config)
+    forced_lang = single_language(_resolve_stt_language("local", stt_config))
     if forced_lang:
         kwargs["language"] = forced_lang
     initial_prompt = local_cfg.get("initial_prompt")
@@ -362,9 +363,10 @@ def _transcribe_local_command(
     command_template = _get_local_command_template()
     if not command_template:
         return _error_result(f"{LOCAL_STT_COMMAND_ENV} not configured and no local whisper binary was found")
-    # Language: hook override > stt.local.language > stt.language > env > "en".
+    # Language: hook override > stt.local.language > stt.language > env > "en". A whisper command cannot
+    # always detect, so of several languages it gets the first.
     configured_language = language or _resolve_stt_language("local")
-    language = _normalize_local_stt_language(configured_language) or DEFAULT_LOCAL_STT_LANGUAGE
+    language = _normalize_local_stt_language(next(iter(language_codes(configured_language)), None)) or DEFAULT_LOCAL_STT_LANGUAGE
     normalized_model = _whisper_model(model_name)
     try:
         if not os.getenv(LOCAL_STT_COMMAND_ENV, "").strip():

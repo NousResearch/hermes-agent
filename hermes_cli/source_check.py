@@ -51,6 +51,7 @@ def source_git_env() -> dict[str, str]:
                 "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"):
         env.pop(key, None)
     env["GIT_OPTIONAL_LOCKS"] = "0"
+    env["LANGUAGE"] = "C"  # callers match git's stderr by English phrases
     env.update(NO_LAZY_FETCH_ENV)
     return env
 

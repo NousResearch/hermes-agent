@@ -217,6 +217,14 @@ function isConfirmedRouteTimeout(confirmedSameRoute: boolean, err: unknown): boo
   return confirmedSameRoute && isRpcTimeoutError(err)
 }
 
+function pickOutcome<T extends boolean | DeferredModelPick>(
+  outcome: T,
+  awaitOutcome?: boolean,
+  superseded?: boolean
+): boolean | T {
+  return awaitOutcome && superseded ? false : outcome
+}
+
 function applyRollbackPolicyGlobals(policy: AuthoritativePolicySnapshot | undefined): void {
   if (!policy) {
     return
@@ -577,7 +585,8 @@ export function useModelControls({
   // confirmation (warning with Confirm action already shown, pill rolled back)
   // or a real failure (error toast). Callers must NOT treat `false` as a
   // generic failure: for `pending` the gateway intentionally returned
-  // `confirm_required` and no error should be surfaced.
+  // `confirm_required` and no error should be surfaced. With
+  // `selection.awaitOutcome` the answer waits for that dialog instead.
   // The composer model is plain UI state: with no live session it's just
   // stored (and shipped on the next session.create); with one it's scoped to
   // that session via config.set. It NEVER writes the profile default — that
@@ -742,7 +751,11 @@ export function useModelControls({
         })
       })
 
+      let superseded = false
+
       const handleApplied = (token: number, result?: ModelSwitchResponse) => {
+        // Read before settling: the ledger forgets a session's picks with its last pending one.
+        superseded = isPickSuperseded(pickKey, token)
         const receipt = receiptFromSwitchResult(selection, result)
 
         const settlement = settleModelPick(pickKey, token, true, {
@@ -962,8 +975,8 @@ export function useModelControls({
           // ONE shared applier for guarded switches (#95293): the same
           // confirm flow the Bots editor routes through — never fork this
           // logic per surface.
-          // Not awaited: `selectModel` answers "was the switch applied NOW",
-          // and that answer only exists once the user answers the dialog.
+          // Only awaited on request: `selectModel` answers "was the switch applied
+          // NOW", and that answer only exists once the user answers the dialog.
           void surfaceModelSwitchConfirm({
             confirmMessage: result.confirm_message,
             owner,
@@ -1030,6 +1043,7 @@ export function useModelControls({
 
               if (confirmedRoute) {
                 confirmation.resolve(confirmedRoute)
+
                 return 'confirmed'
               }
             }
@@ -1039,12 +1053,14 @@ export function useModelControls({
             }
           })
 
-          return false
+          return selection.awaitOutcome
+            ? confirmation.promise.then(route => Boolean(route) && !superseded)
+            : false
         }
 
         handleApplied(pickToken, result)
 
-        return finishSwitch(result, pickToken, pendingPick)
+        return pickOutcome(finishSwitch(result, pickToken, pendingPick), selection.awaitOutcome, superseded)
       } catch (err) {
         pendingPick.fail()
         // An OLDER gateway refuses a mid-turn switch outright (4009) instead of
@@ -1073,7 +1089,7 @@ export function useModelControls({
           notifyModelSwitchError(err, copy.modelSwitchFailed, owner)
         }
 
-        return false
+        return Boolean(selection.awaitOutcome) && Boolean(confirmedRoute)
       }
     },
     [

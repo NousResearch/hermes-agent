@@ -11,6 +11,7 @@ import { invalidateProfileScopedQueries } from '@/lib/query-client'
 import { resetAgentChatPages } from '@/store/agent-chat-pages'
 import { resetArchiveUndoHistory } from '@/store/archive-undo'
 import { clearArtifactRegistry } from '@/store/artifacts'
+import { clearClosedErrors } from '@/store/closed-errors'
 import { invalidateCronJobsRequests, setCronJobs } from '@/store/cron'
 import { resetDeadSessionPrune } from '@/store/dead-session-prune'
 import { bumpPrimaryGatewayGeneration } from '@/store/gateway-primary-route'
@@ -250,6 +251,8 @@ export function wipeSessionListsForGatewaySwitch(): void {
   resetArchiveUndoHistory()
   resetProviderAuthHealthForGatewaySwitch()
   clearNotifications()
+  // After the line above, which keeps what it clears.
+  clearClosedErrors()
   // Project ids belong to the outgoing backend's projects.db; a scope left
   // entered would root the next draft's cwd in the old source's project.
   exitProjectScope()

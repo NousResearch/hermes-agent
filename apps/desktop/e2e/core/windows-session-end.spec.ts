@@ -22,6 +22,7 @@ import {
   waitForInteractive,
   writeProviderHome
 } from './harness'
+import { listProcesses } from './process-census'
 import { startScriptedProvider } from './provider'
 
 // WM_QUERYENDSESSION = 0x11, WM_ENDSESSION = 0x16; wParam 1: the session really ends; lParam 0: shutdown or restart.
@@ -51,6 +52,19 @@ async function endSession(app: ElectronApplication): Promise<void> {
   expect(sent.status, sent.stderr).toBe(0)
 }
 
+/** What a killed app leaves running: its children (Windows keeps a dead parent's id) and whatever names its sandbox. */
+function appProcesses(electronPid: number, sandboxRoot: string) {
+  const all = listProcesses()
+  const tree = new Set([electronPid])
+
+  for (let size = 0; size !== tree.size; ) {
+    size = tree.size
+    all.filter(proc => tree.has(proc.ppid)).forEach(proc => tree.add(proc.pid))
+  }
+
+  return all.filter(proc => proc.pid !== process.pid && (tree.has(proc.pid) || proc.cmdline.includes(sandboxRoot)))
+}
+
 for (const [name, end, state] of [
   ['a Windows shutdown', endSession, 'clean'],
   ['a killed process', async () => undefined, 'running']
@@ -74,8 +88,9 @@ for (const [name, end, state] of [
     } finally {
       electron.kill('SIGKILL')
       stopSandboxGateway(sandbox, { interrupt: true })
+      const left = [...sandboxProcesses(sandbox), ...appProcesses(electron.pid!, sandbox.root)]
 
-      for (const proc of sandboxProcesses(sandbox)) {
+      for (const proc of left) {
         try {
           process.kill(proc.pid, 'SIGKILL')
         } catch {
@@ -83,6 +98,7 @@ for (const [name, end, state] of [
         }
       }
 
+      console.log(`${name}: ended after the app: ${JSON.stringify(left.map(proc => proc.cmdline.slice(0, 160)))}`)
       await provider.close()
       sandbox.cleanup()
     }

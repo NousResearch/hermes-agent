@@ -48,7 +48,8 @@ _IN_PLACE_EDITORS = {
     "ruby": re.compile(r"-[acdlnpsSUwW0-9]*(?:(i)|[eEIrCX]$)|--(?:(?:(?:ex|in)ternal-)?encoding|(?:en|dis)able)$"),
 }
 _PROGRAMS = _COPY_TOOLS.keys() | _IN_PLACE_EDITORS.keys() | OUTPUT_OPTION_TOOLS | {"tee"}
-
+_PROCESS_SUBSTITUTION_RE = re.compile(r"[<>]\(")
+_QUOTING = str.maketrans("", "", "'\"\\")
 
 
 def _gate_enabled() -> bool:
@@ -96,19 +97,44 @@ def _without_redirections(args: list[str]) -> list[str]:
     return kept
 
 
-def _rejoin_substitutions(words: list[str]) -> list[str]:
-    """``words`` with an unquoted `$(date +%F)`, which the tokenizer splits at its blanks, as one word
-    again; unchanged when one never closes, so a stray backtick in a name cannot swallow the destination."""
-    whole: list[list[str]] = []
-    depth, backticks = 0, 0
-    for word in words:
-        if depth or backticks % 2:
-            whole[-1].append(word)
-        else:
-            whole.append([word])
-        depth += word.count("$(") - word.count(")")
-        backticks += word.count("`")
-    return words if depth or backticks % 2 else [" ".join(parts) for parts in whole]
+def _hide_process_substitutions(command: str, start: int) -> str:
+    """The command at ``start`` and the text after it, each `<(...)` and `>(...)` replaced by a path like the
+    one the shell passes for it: one operand, whose inner words and `)` are not the command's own. Unchanged
+    when one never closes: an escaped `\\>\\(` has lost its backslashes here."""
+    kept, done, depth, inside = [], start, 0, False
+    for kind, i, j, quote in _scan_shell(command, start, subst="uq", brace=True, comments=True):
+        if kind != "char" or quote is not None:
+            continue
+        if inside:
+            depth += (command[i] == "(") - (command[i] == ")")
+            if not depth:
+                inside, done = False, j
+        elif _PROCESS_SUBSTITUTION_RE.match(command, i):
+            kept += [command[done:i], "/dev/fd/63"]
+            inside = True
+        elif command[i] in ";\n)" or command.startswith(("&&", "||"), i):
+            break  # past the command: saves the rest of the scan
+    return command[start:] if inside else "".join(kept) + command[done:]
+
+
+def _command_text(command: str, start: int) -> str:
+    """The text of the command at ``start``, with its process substitutions as single operands."""
+    segment = _shell_command_segment(command, start)
+    if _PROCESS_SUBSTITUTION_RE.search(segment):  # its `)`, or a separator inside it, may have ended the segment
+        segment = _shell_command_segment(_hide_process_substitutions(command, start), 0)
+    return segment
+
+
+def _quote_substitutions(segment: str) -> str:
+    """``segment`` with every `$(date +%F)` quoted, so the tokenizer keeps it inside the word it belongs to."""
+    parts: list[str] = []
+    for kind, i, j, quote in _scan_shell(segment, subst="uq"):
+        text = segment[i:j]
+        if kind == "subst":
+            text = text.translate(_QUOTING)
+            text = text if quote else f'"{text}"'
+        parts.append(text)
+    return "".join(parts)
 
 
 def _copy_targets(name: str, words: list[str]) -> list[str]:
@@ -156,16 +182,19 @@ def _edits_in_place(name: str, words: list[str]) -> bool:
     return False
 
 
-def _program_writes(name: str, args: list[str]) -> bool:
-    """Whether program ``name`` writes an instruction file named in its own arguments."""
-    whole = _rejoin_substitutions(args)
+def _program_writes(name: str, segment: str) -> bool:
+    """Whether program ``name`` writes an instruction file named in its own command ``segment``."""
+    args = (_shell_segment_tokens(segment, 0) or [])[1:]
+    whole = (_shell_segment_tokens(_quote_substitutions(segment), 0) or [])[1:]
     if name in OUTPUT_OPTION_TOOLS:  # redirections stay in: a quoted `sort -t '>'` separator looks the same here
         return any(_is_instruction_file(path) for path, _ in output_operands(name, whole))
+    operands = _without_redirections(whole)
     if name in _COPY_TOOLS:
-        return any(map(_is_instruction_file, _copy_targets(name, _without_redirections(whole))))
+        return any(map(_is_instruction_file, _copy_targets(name, operands)))
     # The words inside a substitution count here too: `sed -i s/a/b/ $(grep -l a AGENTS.md README.md)` edits them.
-    return (name == "tee" or _edits_in_place(name, _without_redirections(whole))) and any(
-        _is_instruction_file(word) for word in _without_redirections(args) + _without_redirections(whole)
+    # The last one still has the closing bracket or backtick on it.
+    return (name == "tee" or _edits_in_place(name, operands)) and any(
+        _is_instruction_file(word.rstrip(")`")) for word in _without_redirections(args) + operands
         if not word.startswith("-"))
 
 
@@ -187,8 +216,8 @@ def instruction_file_write_findings(command: str):
         # A program after the last mention cannot name the file: its arguments are not read, so a long
         # command that mentions one early is not re-read once per program word.
         if start < names[-1] and name in _PROGRAMS:
-            segment = _shell_command_segment(command, start)
+            segment = _command_text(command, start)
             charge(len(segment))  # the tokenizer's pass over it, so many programs in one long command stay bounded
-            if _program_writes(name, (_shell_segment_tokens(segment, 0) or [])[1:]):
+            if _program_writes(name, segment):
                 yield INSTRUCTION_FILE_WRITE_DESCRIPTION
                 return

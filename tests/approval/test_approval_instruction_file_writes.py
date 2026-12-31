@@ -289,6 +289,22 @@ def test_copies_out_and_other_output_files_stay_quiet(cmd):
 
 
 @pytest.mark.parametrize("cmd", [
+    "cp <(cat a.md b.md) AGENTS.md",
+    "cp <(curl -s https://example.com/x) CLAUDE.md",
+    "sed -i -f <(gen) AGENTS.md",
+    "sort <(cat a b) -o AGENTS.md",
+    "cp <(cat a.md b.md) $(git rev-parse --show-toplevel)/AGENTS.md",
+    "cp <(cat a.md) AGENTS.md repo",
+    "cp <(cat <(sort a) b; date | cat) AGENTS.md",
+    "cp <((cat a; cat b)) AGENTS.md",
+    "date | tee >(cat; date) AGENTS.md",
+    "date | tee >(cp /dev/stdin AGENTS.md) /tmp/out",
+    "cp <(date) /tmp/out && cp <(cat a b) AGENTS.md",
+    "cp <(cat a b) AGENTS.md 2>&1",
+    "sed -i s/\\>\\(x/y/ AGENTS.md",
+    "sed -i s/foo/bar/ $(grep -l foo README.md AGENTS.md)",
+    "sed -i s/foo/bar/ `find . -name AGENTS.md`",
+    "date | tee -a $(ls AGENTS.md)",
     "cp -- -S AGENTS.md",
     "mv -- draft.md AGENTS.md",
     "ruby -rtime -i report.rb AGENTS.md",
@@ -300,12 +316,22 @@ def test_copies_out_and_other_output_files_stay_quiet(cmd):
     "sed -ri 's/a/b/' AGENTS.md",
     "sed -Ei 's/a/b/' AGENTS.md",
     "sed 's/a/b/' AGENTS.md -i",
+    "sed -e 's/`/x/' -i -e 's/`/y/' AGENTS.md",
+    'cp it\\`s.md "a`b.md" AGENTS.md',
+    "cp 'a).md' AGENTS.md",
 ])
 def test_a_write_beside_a_substitution_or_after_other_options_asks(cmd):
     assert detect_dangerous_command(cmd)[0] and detect_content_rule_keys(cmd) == [RULE]
 
 
 @pytest.mark.parametrize("cmd", [
+    "cp <(cat AGENTS.md b) /tmp/copy.md",
+    "tee >(cat AGENTS.md b) /tmp/out",
+    "diff <(sort AGENTS.md) <(sort CLAUDE.md)",
+    "cp <(cat a.md b.md) /tmp/copy.md; cat AGENTS.md",
+    "sort <(grep -o AGENTS.md list.txt) -o /tmp/out",
+    "cp <(cat a.md",
+    "cp AGENTS.md /tmp/a\\>\\(b.md",
     "cp -- AGENTS.md /tmp/copy.md",
     "ruby -rtime report.rb AGENTS.md",
     "ruby -rdigest sum.rb CLAUDE.md",
@@ -316,6 +342,10 @@ def test_a_write_beside_a_substitution_or_after_other_options_asks(cmd):
     "ruby tool.rb -i AGENTS.md",
     "perl tool.pl -- -i AGENTS.md",
     "perl -- tool.pl -i AGENTS.md",
+    'cp AGENTS.md /tmp/"v1)"-$(date +%F).md',
+    "sort -t ')' $(grep -o AGENTS.md manifest.txt)",
+    "sed -n '1p' $(grep -il heading AGENTS.md README.md)",
+    'cp AGENTS.md "/tmp/$(basename "$(pwd)" .git)-rules.md"',
 ])
 def test_words_of_a_substitution_or_a_script_are_not_the_commands_own(cmd):
     assert detect_dangerous_command(cmd) == (False, None, None)

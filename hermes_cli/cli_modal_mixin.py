@@ -1153,6 +1153,7 @@ class CLIModalMixin:
     def _clarify_panel(self, questions, ticket):
         from cli import CLI_CONFIG, _DIM, _RST, _cprint
         from approval.clarify_gateway import resolve_clarify_timeout
+        from hermes_cli.cli_tui_mixin import clarify_panel_overflows
 
         timeout = resolve_clarify_timeout(CLI_CONFIG)
         response_queue = queue.Queue()
@@ -1175,6 +1176,9 @@ class CLIModalMixin:
             self._clarify_deadline = None if timeout <= 0 else _time.monotonic() + timeout
         if not self._clarify_line.show(ticket, state, install):  # withdrawn at the handoff
             return {"answers": {}, "outcome": "cancelled"}
+        if clarify_panel_overflows(questions):
+            # The panel keeps the choices and cuts the text above them: leave the whole question in scrollback.
+            _cprint("\n" + "\n\n".join(str(q["question"]) for q in questions) + "\n")
         self._ring_bell(prompt=True, context=t("cli.clarify.bell_context"))
         self._paint_now()
 

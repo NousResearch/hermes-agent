@@ -190,7 +190,7 @@ def route_runtime(policy, frozen, model, key, *, fallback=True, backups=None):
     from hermes_cli.runtime_provider import (
         frozen_runtime_config, resolve_named_at_url, resolve_runtime_provider, resolve_runtime_with_fallback,
     )
-    from hermes_cli.runtime_provider_custom import _model_cfg_key_env_for, _resolve_named_custom_runtime
+    from hermes_cli.runtime_provider_custom import _model_cfg_key_env_for, _resolve_named_custom_runtime, mark_launch_key
     from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER
     from gateway.session_policy import ALIAS_KEY, KEYLESS, SESSION_PINS, TYPED_ENDPOINT, typed_base_url
     block = frozen.get('model') or {}
@@ -221,7 +221,7 @@ def route_runtime(policy, frozen, model, key, *, fallback=True, backups=None):
             explicit_api_key=key, explicit_base_url=launch_url,
             target_model=model, config=frozen)
         if runtime is not None:
-            return runtime, None
+            return mark_launch_key(runtime, key), None
         # Only a bound launch key is explicit: the frozen ``model.api_key`` is config, which the
         # resolver already reads from the frozen scope, so a URL-matched credential pool still
         # serves (and rotates on) the frozen endpoint.
@@ -266,8 +266,9 @@ def worker_route(policy, construct):
             and not (frozen.get('model') or {}).get('api_mode')):
         api_mode = None
     # The resolved key, not the launch key: a sign-in that keeps its own address does not take a key typed for another.
+    from hermes_cli.runtime_provider_custom import runtime_credential_source
     return {'api_key': runtime.get('api_key'), 'base_url': runtime.get('base_url'),
-            'api_mode': api_mode}
+            'api_mode': api_mode, 'credential_source': runtime_credential_source(runtime)}
 
 
 def checkpoint_agent_kwargs(config):

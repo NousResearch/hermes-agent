@@ -31,6 +31,7 @@ from hermes_constants import get_default_hermes_root
 from hermes_cli.config import cfg_get
 from agent.skill_utils import (
     extract_skill_description,
+    get_skill_create_dir,
     get_skill_desc_limit,
     is_excluded_skill_path,
     is_skill_description_truncated_for_prompt,
@@ -109,7 +110,7 @@ def _skill_target_lock_path(name: str) -> Optional[Path]:
     """Lock keyed on an existing skill dir's real path under the shared Hermes root, so profiles
     whose skills roots symlink one shared skill serialize on it. None for a not-yet-created skill."""
     try:
-        found = _find_skill(name)
+        found = _find_skill(name) or _orphan_to_restore(name, "write_file", "SKILL.md")
         real = os.path.normcase(os.path.realpath(found["path"])) if found else None
     except (OSError, ValueError):
         return None
@@ -246,7 +247,6 @@ def _resolve_skill_dir(name: str, category: str | None = None) -> Path:
     """New-skill dir; honors ``skills.create_dir`` (e.g. a shared fleet dir)."""
     base = _skills_dir()
     try:
-        from agent.skill_utils import get_skill_create_dir
         base = get_skill_create_dir() or base
     except Exception:
         logger.debug("skills.create_dir lookup failed", exc_info=True)
@@ -580,7 +580,9 @@ def _create_skill(name: str, content: str, category: str | None = None) -> dict[
             usable = False
         if not usable:
             return _err(f"Cannot create skill '{name}': {skill_dir} already exists (not an empty "
-                        "directory, or unreadable). Choose another name, or move/remove that path and retry.")
+                        "directory, or unreadable). Choose another name, or move/remove that path and retry. "
+                        "If it is this skill's own folder missing its SKILL.md, restore it with "
+                        "action='write_file', file_path='SKILL.md'.")
     skill_md = skill_dir / "SKILL.md"
     if guard := _guarded_write(name, skill_dir, skill_md, "create", "SKILL.md", content):
         with suppress(OSError):  # rmdir, not rmtree: only an empty dir goes, anything foreign stays
@@ -731,6 +733,52 @@ def _rmdir_if_empty(parent: Path, stop: Path) -> None:
             parent.rmdir()
 
 
+def _find_orphan_skill_dir(name: str) -> tuple[Optional[Path], Optional[str]]:
+    """Resolve a missing SKILL.md only for explicit write_file resurrection.
+
+    Do not scan bundled/external roots or guess between same-name orphans.
+    """
+    parts = name.replace("\\", "/").split("/")
+    if not 1 <= len(parts) <= 2 or any(not VALID_NAME_RE.fullmatch(p) for p in parts):
+        return None, None
+    roots = [_skills_dir()]
+    try:
+        create_root = get_skill_create_dir()
+        if create_root and create_root not in roots:
+            roots.append(create_root)
+    except Exception:
+        logger.debug("skills.create_dir lookup failed", exc_info=True)
+
+    matches = []
+    for root in roots:
+        candidates = ([root.joinpath(*parts)] if len(parts) == 2 else
+                      [root / parts[0], *root.glob(f"*/{parts[0]}")])
+        for candidate in candidates:
+            target = candidate / "SKILL.md"
+            if (candidate.is_dir() and not _is_path_redirect(candidate)
+                    and (candidate.parent == root or not (  # a category: a real folder that is no skill itself
+                        _is_path_redirect(candidate.parent) or (candidate.parent / "SKILL.md").exists()
+                        or candidate.name in ALLOWED_SUBDIRS))
+                    and not _is_path_redirect(target) and not target.exists()
+                    and not is_excluded_skill_path(target) and candidate not in matches
+                    and not any(iter_skill_index_files(candidate, "SKILL.md"))  # live skills = category
+                    # Top level, described or with folders no skill has: a category, its skills all orphans.
+                    and not (candidate.parent == root and any(
+                        child.name == "DESCRIPTION.md" or child.is_dir() and child.name not in ALLOWED_SUBDIRS
+                        for child in candidate.iterdir()))):
+                matches.append(candidate)
+    if len(matches) > 1:
+        return None, f"Multiple orphan directories match '{name}'; use '<category>/<name>'."
+    return (matches[0], None) if matches else (None, None)
+
+
+def _orphan_to_restore(name: str, action: str, file_path: Optional[str]) -> Optional[dict[str, Any]]:
+    """``_find_skill``'s answer for the folder a SKILL.md ``write_file`` would restore, so the locks, the batch
+    copy and the ledger cover the files already in it."""
+    orphan = _find_orphan_skill_dir(name)[0] if action == "write_file" and file_path == "SKILL.md" else None
+    return {"path": orphan} if orphan else None
+
+
 def _write_file(name: str, file_path: str, file_content: str) -> dict[str, Any]:
     """Add or overwrite a supporting file within any skill directory."""
     if err := _validate_file_path(file_path):
@@ -743,6 +791,14 @@ def _write_file(name: str, file_path: str, file_content: str) -> dict[str, Any]:
     if err := _validate_content_size(file_content, label=file_path):
         return _err(err)
     skill_dir, guard = _locate_for_write(name, "write_file", " Create it first with action='create'.")
+    if guard and file_path == "SKILL.md":
+        orphan, orphan_error = _find_orphan_skill_dir(name)
+        if orphan_error:
+            return _err(orphan_error)
+        if orphan is not None:
+            if err := _validate_frontmatter(file_content):
+                return _err(err)
+            skill_dir, guard = orphan, None
     if guard:
         return guard
     target, err = _resolve_supporting_file(skill_dir, file_path)
@@ -984,7 +1040,7 @@ def skill_manage(
         # mutation — any actor — lands in the append-only JSONL ledger with before/after blobs.
         _pre = _ledger_before = None
         with suppress(Exception):
-            _pre = _find_skill(name)
+            _pre = _find_skill(name) or _orphan_to_restore(name, action, file_path)
             _ledger_before = skill_ledger.capture_before(
                 _pre["path"] if _pre else None, complete_package=(action == "delete"), skill=name)
         if _folders is not None and _pre and Path(_pre["path"]).resolve() not in _folders:

@@ -3356,7 +3356,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         try:
             await asyncio.to_thread(VoiceReceiver.pcm_to_wav, pcm_data, wav_path)
             from speech.transcription.transcriber import transcribe_audio
-            result = await asyncio.to_thread(transcribe_audio, wav_path)
+            result = await asyncio.to_thread(transcribe_audio, wav_path, hands_free=True)
             if not result.get("success"):
                 return
             transcript = result.get("transcript", "").strip()

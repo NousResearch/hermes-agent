@@ -475,7 +475,12 @@ export function createSshGatewayTickets(
       let reply: any
 
       try {
-        reply = await channel.request(body)
+        // The host ends an idle ticket command (exit 0), possibly just as a request reaches it: ask a new one.
+        reply = await channel.request(body).catch(cause => {
+          if (cause?.exitCode !== 0) { throw cause }
+
+          return channel.request(body)
+        })
       } catch (cause: any) {
         const message = String(cause?.message || cause)
 

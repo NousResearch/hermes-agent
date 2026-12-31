@@ -688,6 +688,20 @@ describe('clarify and approvals (#90694)', () => {
     expect(turns.groupHasPendingClarify(chat.$groupClarify.get(), 'Core')).toBe(false)
   })
 
+  it("tells the member's gateway once that someone is filling in its question card", async () => {
+    const room = await loadRoom()
+    const member: GroupMember = { name: 'research', title: '' }
+
+    room.turns.syncGroupClarify('Core', member, 't1', { open_requests: [CLARIFY], session_id: 'member-chat' })
+    const [prompt] = Object.values(room.chat.$groupClarify.get())
+    room.turns.touchGroupClarify(prompt, member)
+    room.turns.touchGroupClarify(prompt, member)
+
+    await expect.poll(() => room.gateway.rpcFor('clarify.activity').map(call => call.params)).toEqual([
+      { request_id: prompt.requestId, session_id: 'member-chat' }
+    ])
+  })
+
   it('locks one batch question per clarify.lock call, in order', async () => {
     const room = await loadRoom()
     const member: GroupMember = { name: 'research', title: '' }
@@ -1140,6 +1154,30 @@ describe('clarify and approvals (#90694)', () => {
     ])
     expect(room.gateway.rpcFor('request.answer')).toHaveLength(0)
     expect(Object.keys(room.chat.$groupClarify.get())).toHaveLength(0)
+  })
+
+  it("keeps a member's batched schedule card's jobs and allows it with every job it shows", async () => {
+    const room = await loadRoom()
+    const member: GroupMember = { name: 'research', title: '' }
+
+    const jobs = [
+      { index: 1, name: 'Online check-in', summary: '"Online check-in" (once): check in' },
+      { index: 2, name: 'Pack', summary: '"Pack" (once): pack' }
+    ]
+
+    room.turns.syncGroupClarify('Core', member, 't1', {
+      pending_approval: { choices: ['once', 'deny'], description: 'Schedule these 2 jobs:', jobs, request_id: 'req-b' },
+      session_id: 'rt-research-1'
+    })
+    const entry = Object.values(room.chat.$groupClarify.get())[0]
+
+    expect(entry).toMatchObject({ jobs })
+    expect(entry.kind === 'approval' && entry.question).toContain('2. "Pack" (once): pack')
+    await room.turns.answerGroupClarify(entry, member, 'once')
+
+    expect(room.gateway.rpcFor('approval.respond').map(call => call.params)).toEqual([
+      { choice: 'once', include: [1, 2], request_id: 'req-b', session_id: 'rt-research-1' }
+    ])
   })
 
   it('lets clarify outrank approval when a snapshot carries both', async () => {

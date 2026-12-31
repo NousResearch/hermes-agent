@@ -22,7 +22,22 @@ const GATEWAY_SESSION_NOT_FOUND_CODE = 4001
  *  without importing the heal module. */
 export const healsByStoredId = new Map<string, number>()
 
-const rebindListeners = new Set<(ids: readonly string[]) => void>()
+export interface SessionRebindInfo {
+  recovered: readonly string[]
+  startedAt: number
+}
+
+const rebindListeners = new Set<(ids: readonly string[], info: SessionRebindInfo) => void>()
+
+let sessionEventClock = 0
+
+/** Monotonic logical clock shared between session rebind dispatch and
+ *  background process refreshes so a seed sent after `session.activate` /
+ *  `session.resume` started can be distinguished from a later rebind without
+ *  wall-clock timers. */
+export function nextSessionClock(): number {
+  return ++sessionEventClock
+}
 
 /** Successful rebinds per session id. A poll issued before the latest one was
  *  answered for the binding it replaced, so its "gone" verdict is stale. */
@@ -35,7 +50,7 @@ export function sessionRebindCount(sid: string): number {
 /** Subscribe to successful `session.resume` / `session.activate` rebinds.
  *  Canonical gateways keep the same session id across reconnects and resumes,
  *  so hooks keyed only on `sessionId` never re-run unless notified here. */
-export function onSessionRebound(listener: (ids: readonly string[]) => void): () => void {
+export function onSessionRebound(listener: (ids: readonly string[], info: SessionRebindInfo) => void): () => void {
   rebindListeners.add(listener)
 
   return () => {
@@ -43,17 +58,39 @@ export function onSessionRebound(listener: (ids: readonly string[]) => void): ()
   }
 }
 
+/** A structured refusal's `data.reason` when it is a string. Read off any object,
+ *  not only a `JsonRpcGatewayError`: a frame bridged over IPC arrives as a plain
+ *  object with the same fields. */
+export function sessionRefusalReason(error: unknown): string | undefined {
+  if (!error || typeof error !== 'object' || !('data' in error)) {
+    return undefined
+  }
+
+  const data = error.data
+
+  if (!data || typeof data !== 'object' || !('reason' in data)) {
+    return undefined
+  }
+
+  return typeof data.reason === 'string' ? data.reason : undefined
+}
+
+/** Refusal reasons terminal for a session binding. `not_found` is the runtime no
+ *  longer holding the id; `receipt_missing` is an absent local receipt (a purged
+ *  session), which no retry can restore — unlike the transient
+ *  `storage_unavailable` the wire asks clients to retry (#176757). Kept apart
+ *  from the foreground `not_found`-only verdict below so a background poll stops
+ *  without widening what every by-id action treats as gone. */
+const GONE_REFUSAL_REASONS: Record<string, true> = { not_found: true, receipt_missing: true }
+
 /** The verdict a structured refusal's `data.reason` gives, or undefined when the
  *  error carries no string reason. The reason is authoritative over code and
  *  message: 4001 is shared by every authority refusal, and only `not_found`
- *  means the session is gone (`permission_denied`, `session_busy`, ... do not).
- *  Read off any object, not only a `JsonRpcGatewayError`: a frame bridged over
- *  IPC arrives as a plain object with the same fields. */
+ *  means the session is gone (`permission_denied`, `session_busy`, ... do not). */
 function notFoundRefusalVerdict(error: unknown): boolean | undefined {
-  const data = error && typeof error === 'object' ? (error as { data?: unknown }).data : undefined
-  const reason = data && typeof data === 'object' ? (data as { reason?: unknown }).reason : undefined
+  const reason = sessionRefusalReason(error)
 
-  return typeof reason === 'string' ? reason === 'not_found' : undefined
+  return reason === undefined ? undefined : reason === 'not_found'
 }
 
 /** Whether a foreground request (prompt recovery, by-id REST probes) failed
@@ -72,16 +109,18 @@ export function isSessionNotFoundError(error: unknown): boolean {
  *  failure would silently freeze a healthy session.
  *
  *  Canonical authority errors share code 4001; their reason is authoritative.
- *  Only reason `not_found` means the binding is gone. Legacy errors without a
- *  reason retain the gateway's 4001 contract. Codeless errors
+ *  `not_found` and `receipt_missing` mean the binding is gone (the latter: the
+ *  local receipt is absent, a purged session, so polling again can only repeat
+ *  the refusal). Legacy errors without a reason retain the gateway's 4001
+ *  contract. Codeless errors
  *  (the frame's structure was lost across the IPC bridge or a wrapped rethrow)
  *  are accepted only with a bare "session not found" body — a tool or report
  *  string that merely mentions the phrase must not latch a live runtime. */
 export function isSessionGoneForBackgroundPolling(error: unknown): boolean {
-  const refusal = notFoundRefusalVerdict(error)
+  const reason = sessionRefusalReason(error)
 
-  if (refusal !== undefined) {
-    return refusal
+  if (reason !== undefined) {
+    return GONE_REFUSAL_REASONS[reason] === true
   }
 
   if (error instanceof JsonRpcGatewayError && typeof error.code === 'number') {
@@ -164,7 +203,8 @@ function reboundSessionIds(method: string, params: Record<string, unknown>, resu
 export function resetBackgroundPollingGuardAfterRebind(
   method: string,
   params: Record<string, unknown>,
-  result: unknown
+  result: unknown,
+  startedAt = 0
 ): void {
   const ids = reboundSessionIds(method, params, result)
 
@@ -172,14 +212,20 @@ export function resetBackgroundPollingGuardAfterRebind(
     return
   }
 
+  const recovered: string[] = []
+
   for (const id of ids) {
-    goneSessions.delete(id)
+    if (goneSessions.delete(id)) {
+      recovered.push(id)
+    }
     healsByStoredId.delete(id)
     rebindsBySession.set(id, sessionRebindCount(id) + 1)
   }
 
+  const info: SessionRebindInfo = { recovered, startedAt }
+
   for (const listener of rebindListeners) {
-    listener(ids)
+    listener(ids, info)
   }
 }
 

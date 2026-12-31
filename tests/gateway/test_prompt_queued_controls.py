@@ -250,7 +250,7 @@ async def test_pending_rows_name_the_controls_the_owner_serves(tmp_path, monkeyp
         authority.persistence.admissions.claim(epoch=authority.epoch, session_id='s')
         pending = {row['input_id']: row for row in (asdict(authority._pending_receipt(r))
                                                      for r in authority._pending_rows(REF))}
-    assert pending['follower'].get('controls') == ['steer', 'replace']
+    assert pending['follower'].get('controls') == ['steer', 'replace', 'send_next']
     assert not pending['head'].get('controls'), 'a started row has no queued-row controls'
 
 
@@ -274,8 +274,8 @@ async def test_a_quoted_queued_row_offers_replace_but_never_steer(tmp_path, monk
         quoted = await authority.submit(ACTOR, _quoted_submission('quoted'))
         pending = {row['input_id']: row for row in
                    (asdict(authority._pending_receipt(r)) for r in authority._pending_rows(REF))}
-        assert pending['quoted'].get('controls') == ['replace']
-        assert pending['head'].get('controls') == ['steer', 'replace']
+        assert pending['quoted'].get('controls') == ['replace', 'send_next']
+        assert pending['head'].get('controls') == ['steer', 'replace', 'send_next']
 
         steer = await _call(_connection(authority), 'prompt.steer_queued',
                             admission_id=quoted.admission_id)
@@ -337,9 +337,9 @@ async def test_slash_command_queued_row_is_not_offered_steer_and_refuses_steer(t
         )
         pending = {row['input_id']: row for row in
                    (asdict(authority._pending_receipt(r)) for r in authority._pending_rows(REF))}
-        assert pending['slash'].get('controls') == ['replace']
-        assert pending['plain'].get('controls') == ['steer', 'replace']
-        assert pending['path'].get('controls') == ['steer', 'replace']
+        assert pending['slash'].get('controls') == ['replace', 'send_next']
+        assert pending['plain'].get('controls') == ['steer', 'replace', 'send_next']
+        assert pending['path'].get('controls') == ['steer', 'replace', 'send_next']
 
         steer = await _call(_connection(authority), 'prompt.steer_queued',
                             admission_id=slash.admission_id)

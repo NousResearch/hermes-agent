@@ -13,6 +13,12 @@ from tools.tool_search_catalog import CatalogEntry, Service, _fn
 
 logger = logging.getLogger(__name__)
 
+# Match JavaScript trim(): Python's default strip also removes U+0085 and U+001C–U+001F, but keeps U+FEFF.
+_QUERY_TRIM = (
+    " \t\n\v\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004"
+    "\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
+
 
 def connections_in_scope(tool_defs: Iterable[dict[str, Any]]) -> bool:
     return any(_fn(td).get("name") == "manage_connections" for td in tool_defs)
@@ -77,14 +83,21 @@ def _services(hits: dict[str, Any]) -> set[Service]:
     return services
 
 
-def _entries(slugs: list[str], schemas: dict[str, Any]) -> list[CatalogEntry]:
+def _entries(slugs: list[str], schemas: dict[str, Any]) -> tuple[list[CatalogEntry], bool]:
+    """The callable tools, and whether every slug came with its own definition."""
     picked: dict[str, tuple[str, CatalogEntry]] = {}
+    complete = True
     for slug in slugs:
         schema = schemas.get(slug)
         if not isinstance(schema, dict) or not schema.get("connector"):
+            complete = False
             continue
         connector = schema["connector"].lower()
         name = format_connector_name(connector, slug)
+        # A definition may name its tool with or without the app prefix; both compose to one callable name.
+        if format_connector_name(connector, schema.get("tool", slug)) != name:
+            complete = False
+            continue
         prior = picked.get(name)
         if prior is not None:
             reaches = vendor_slug_candidates(connector, name.split("__", 2)[2])[0]
@@ -94,7 +107,15 @@ def _entries(slugs: list[str], schemas: dict[str, Any]) -> list[CatalogEntry]:
             if prior[0] == slug or slug != reaches:
                 continue
         picked[name] = (slug, _connector_entry(name, connector, schema))
-    return [entry for _, entry in picked.values()]
+    return [entry for _, entry in picked.values()], complete
+
+
+def _answers(group: Any, query: str) -> Optional[bool]:
+    """Whether *group* echoes *query*, or None when it echoes nothing."""
+    if not isinstance(group, dict):
+        return False
+    echo = group.get("use_case")
+    return None if echo is None else echo.strip(_QUERY_TRIM) == query.strip(_QUERY_TRIM)
 
 
 def search_connectors(queries: list[str], connector_search: Optional[Any] = None,
@@ -112,11 +133,19 @@ def search_connectors(queries: list[str], connector_search: Optional[Any] = None
         services = _services(hits)
         failures = tuple(name for name, src in hits.get("sources", {}).items() if src["status"] != "ok")
         groups = [ConnectorGroup(degraded=("connectors",)) for _ in queries]
-        for i, group in enumerate(hits["results"][:len(queries)]):
-            if not isinstance(group, dict) or group.get("use_case") not in (None, "", queries[i]):
+        answers = [_answers(group, query) for group, query in zip(hits["results"], queries)]
+        # A group that echoes nothing is known only by position: every query needs a group, none echoing another query.
+        positional = len(hits["results"]) == len(queries) and False not in answers
+        for i, answered in enumerate(answers):
+            if not (positional if answered is None else answered):
                 continue
-            entries = _entries(group.get("tools") or [], hits["schemas"])
-            groups[i] = ConnectorGroup(entries, services, failures or (("composio",) if group.get("error") else ()))
+            group = hits["results"][i]
+            slugs = group.get("tools")
+            entries, complete = _entries(slugs or [], hits["schemas"])
+            degraded = failures or (("composio",) if group.get("error") else ())
+            if slugs is None or not complete:
+                degraded += ("connectors",)
+            groups[i] = ConnectorGroup(entries, services, degraded)
         return groups, None
     except Exception:
         logger.warning("connector search merge failed (D32)", exc_info=True)

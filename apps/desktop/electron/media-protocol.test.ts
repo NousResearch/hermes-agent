@@ -528,6 +528,74 @@ describe('createMediaProtocolHandler', () => {
     expect(onDevice.fetchRemote).not.toHaveBeenCalled()
   })
 
+  it.each([
+    'hermes-media://stream/%2Fworkspace%2Fclip.mp4?profile=work&sessionId=sess-1',
+    'hermes-media://remote/%2Fworkspace%2Fclip.mp4?connectionId=local&profile=work&sessionId=sess-1'
+  ])('streams a clip only the Docker sandbox has through the local gateway (#174094): %s', async url => {
+    const resolveRemoteConnection = vi.fn(async () => ({
+      authMode: 'token' as const,
+      baseUrl: 'http://127.0.0.1:9119',
+      mode: 'local' as const,
+      token: 'secret'
+    }))
+
+    const missing = (code: string) => vi.fn().mockRejectedValue(Object.assign(new Error(code), { code }))
+    const sandboxed = dependencies({ resolveLocalFile: missing('ENOENT'), resolveRemoteConnection })
+    const played = await createMediaProtocolHandler(sandboxed)(request(url, { Range: 'bytes=0-1' }))
+
+    expect(played.status).toBe(206)
+    const [endpoint, headers] = vi.mocked(sandboxed.fetchRemote).mock.calls[0]
+    expect(Object.fromEntries(new URL(endpoint).searchParams)).toEqual({
+      path: '/workspace/clip.mp4',
+      profile: 'work',
+      session_id: 'sess-1'
+    })
+    expect(headers.get('range')).toBe('bytes=0-1')
+
+    // A host that really has the file keeps reading it from disk.
+    const onDisk = dependencies({ resolveRemoteConnection })
+    await createMediaProtocolHandler(onDisk)(request(url))
+    expect(onDisk.fetchLocal).toHaveBeenCalledOnce()
+    expect(onDisk.fetchRemote).not.toHaveBeenCalled()
+
+    // A blocked file, a network share and a chat nobody named never reach the gateway.
+    for (const [refused, code] of [
+      [url, 'sensitive-file'],
+      [url.replace('%2Fworkspace', '%2F%5Cnas'), 'ENOENT'],
+      [url.replace('&sessionId=sess-1', ''), 'ENOENT']
+    ]) {
+      const kept = dependencies({ resolveLocalFile: missing(code), resolveRemoteConnection })
+      expect((await createMediaProtocolHandler(kept)(request(refused))).status).toBe(404)
+      expect(kept.fetchRemote).not.toHaveBeenCalled()
+    }
+  })
+
+  it('names the chat and its profile to a profile override, then the file in that profile when the chat is unknown (#174620)', async () => {
+    const fetchRemote = vi
+      .fn<MediaProtocolDependencies['fetchRemote']>()
+      .mockResolvedValueOnce(new Response('{"detail":"Session not found"}', { status: 404 }))
+      .mockResolvedValueOnce(new Response('bytes', { status: 206 }))
+
+    const deps = dependencies({
+      fetchRemote,
+      resolveRemoteConnection: vi.fn(async () => ({
+        authMode: 'token' as const,
+        baseUrl: 'https://override.test',
+        mode: 'remote' as const,
+        source: 'profile',
+        token: 'secret'
+      }))
+    })
+
+    const url = 'hermes-media://remote/%2Fsrv%2Fclip.mp4?connectionId=local&profile=work&sessionId=sess-1'
+
+    expect((await createMediaProtocolHandler(deps)(request(url))).status).toBe(206)
+    expect(fetchRemote.mock.calls.map(([asked]) => new URL(asked).search)).toEqual([
+      '?path=%2Fsrv%2Fclip.mp4&profile=work&session_id=sess-1',
+      '?path=%2Fsrv%2Fclip.mp4&profile=work'
+    ])
+  })
+
   it('hands a local owner file URL clip to the local reader as a native path', async () => {
     const deps = dependencies({
       resolveRemoteConnection: vi.fn(async () => ({ baseUrl: 'http://127.0.0.1:9119', mode: 'local' as const }))

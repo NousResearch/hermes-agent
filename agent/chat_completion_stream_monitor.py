@@ -542,8 +542,10 @@ class StreamingWaitMonitor:
         crashed endpoint forever. Cloud values scale with context size and are
         floored for known reasoning models (else BrokenPipeError from the gateway)."""
         # Presence, not value: an explicit 180 is the operator's deadline, not the unset default.
+        # A default the provider's profile declares replaces the local ceiling, which the user can still set.
         if (not _cch()._stream_stale_timeout_is_explicit(self.agent)
-                and _cch().waits_like_local(self.agent.base_url, self.agent.provider)):
+                and _cch().waits_like_local(self.agent.base_url, self.agent.provider)
+                and _cch().get_provider_default_stale_timeout(self.agent.provider, local=True) is None):
             self._stream_stale_timeout = _cch()._local_stream_stale_timeout_default()
             logger.debug("Local provider detected (%s) — stale stream timeout set to %.0fs",
                 self.agent.base_url, self._stream_stale_timeout)

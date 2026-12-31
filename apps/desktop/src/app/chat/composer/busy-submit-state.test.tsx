@@ -20,6 +20,10 @@ describe('deriveBusySubmitState', () => {
     expect(deriveBusySubmitState(inputs({}))).toMatchObject({ busyAction: 'steer', canSteer: true })
   })
 
+  it('keeps Send usable while the busy policy is still being read', () => {
+    expect(deriveBusySubmitState(inputs({ busyInputMode: null })).canSubmit).toBe(true)
+  })
+
   it('queues instead of steering while a quote reply is pending', () => {
     expect(deriveBusySubmitState(inputs({ hasReplyTarget: true }))).toMatchObject({
       busyAction: 'queue',

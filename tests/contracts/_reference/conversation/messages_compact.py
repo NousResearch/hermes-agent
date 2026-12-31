@@ -69,7 +69,8 @@ def _matching_active_ids(active: Sequence[_StoredRow], held: HeldMessage, floor:
         return []
     stored = policy.loaded_view(held.role, held.content)
     return [row.id for row in active if row.message.role == held.role and row.message.content == stored
-            and (floor is None or row.id <= floor)]
+            and (floor is None or row.id <= floor)
+            and (held.persisted or not held.message_uid or row.message.message_uid in (None, held.message_uid))]
 
 
 def _retired_matches(active: Sequence[_StoredRow], retired: HeldMessage, floor: Optional[int]) -> list[int]:
@@ -141,6 +142,12 @@ def _proved_ids(active: Sequence[_StoredRow], coverage: Optional[HeldCoverage], 
         run = _merged_run(active, held, floor)
         if held.merged_durable_rows and not run:
             return None
+        named = [] if run or not held.message_uid else [
+            row for row in active if row.message.message_uid == held.message_uid and (floor is None or row.id <= floor)]
+        if named:  # the uid names the message; a row edited after the load stays live
+            proved.extend(row.id for row in named if held.db_row_snapshot in (None, _row_snapshot(row.message))
+                          or _stored_identity(row) == _held_identity(held))
+            continue
         matches = [] if run else _matching_active_ids(active, held, floor)
         if len(matches) > 1 or (held.persisted and len(matches) != 1 and not run):
             return None
@@ -329,6 +336,8 @@ def _superseded(active: Sequence[_StoredRow], replacement: Sequence[NewMessage],
     claimed, weak = _carried_tail(active, tail, replacement)
     below = replacement_tail - _carried_tail_slots(claimed, len(replacement), replacement_tail)
     if proved is not None:
+        edited = {row.message.message_uid for row in tail if row.id not in claimed} - {None}
+        below -= sum(message.message_uid in edited for message in replacement[len(replacement) - replacement_tail:])
         tail_ids = set(_tail_originals(covered_ids, below, proved[1])) if below > 0 else set()
         originals = [row for row in active if row.id in tail_ids]
     else:
@@ -380,7 +389,7 @@ class MessageCompactMixin(MessageBase):
     def compact(self, session_id: SessionId, replacement: Sequence[NewMessage], *, watermark: Optional[Watermark] = None,
                 carried_tail_count: int = 0, lock_holder: Optional[str] = None, model_config_patch: Optional[Mapping[str, JsonValue]] = None,
                 carried: Sequence[HeldMessage] = (), coverage: Optional[HeldCoverage] = None,
-                held_for_cas: Optional[Sequence[HeldMessage]] = None) -> CompactionResult:
+                held_for_cas: Optional[Sequence[HeldMessage]] = None, system_prompt: Optional[str] = None) -> CompactionResult:
         scope = self._backend.scope
         verify_lease(self._backend, scope, session_id, lock_holder)
         if model_config_patch is not None and str(session_id) not in self._sessions(scope):
@@ -401,6 +410,8 @@ class MessageCompactMixin(MessageBase):
             transcript.recount()
             if model_config_patch is not None:
                 self._merge_model_config(scope, session_id, model_config_patch)
+            if system_prompt is not None and (session := self._sessions(scope).get(str(session_id))) is not None:
+                session["system_prompt"] = system_prompt
         return CompactionResult(active_count=len(transcript.active()), rows=tuple(row_stamp(row) for row in inserted))
 
     def rewritten_held_row_ids(self, session_id: SessionId, held: Sequence[HeldMessage]) -> tuple[MessageId, ...]:

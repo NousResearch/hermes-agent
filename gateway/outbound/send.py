@@ -22,6 +22,7 @@ from gateway.outbound.senders import (
     _optional_sender_kwargs, _plugin_standalone_sender, _registry_standalone_send, _resolve_slack_user_target,
     _sanitize_error_text, _send_matrix_via_adapter)
 from gateway.platform_adapter import AdapterFactory
+from gateway.platforms._shared import PARTIAL, is_peer_wait
 from gateway.platforms.docker_media_paths import stage_docker_media
 from gateway.platforms.plugin_send import StandaloneSender
 from tools.context import run_async
@@ -467,9 +468,12 @@ async def _send_live_adapter_media(adapter, chat_id, message, media_files, *, th
         if adapter_method is None or adapter_method is getattr(BasePlatformAdapter, method_name):
             return {"error": (f"Live adapter does not implement native {media_kind} delivery; "
                               f"media file {index + 1}/{total} was not sent")}
+        send_file = getattr(adapter, method_name)
+        # Only an explicit request: without the flag each adapter keeps its own default for plain audio.
+        voice = _optional_sender_kwargs(send_file, is_voice=True) if is_voice and method_name == "send_voice" else {}
         try:
-            last_result = await getattr(adapter, method_name)(
-                chat_id, media_path, caption=caption if index == 0 else None, reply_to=thread_id, metadata=metadata)
+            last_result = await send_file(chat_id, media_path, caption=caption if index == 0 else None,
+                                          reply_to=thread_id, metadata=metadata, **voice)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -481,7 +485,9 @@ async def _send_live_adapter_media(adapter, chat_id, message, media_files, *, th
                     unconfirmed.append(index + 1)
                 continue
             detail = _bounded_send_error(last_result.error or "media send failed")
-        return {"error": f"Adapter media send failed after {index}/{total} files: {detail}"}
+        landed = is_peer_wait(detail) and (index or (separate_text and separate_text.strip()))
+        return {"error": f"Adapter media send failed after {index}/{total} files: {detail}",
+                **({"delivery": PARTIAL} if landed else {})}
     if last_result is None:
         return {"error": _NO_DELIVERABLE}
     result = {"success": True, "message_id": last_result.message_id, "media_delivered": True}

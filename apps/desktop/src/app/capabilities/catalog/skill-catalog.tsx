@@ -40,6 +40,7 @@ interface SkillCatalogProps {
   renderDetailPane?: (skill: SkillInfo) => ReactNode
   onDetailEscape?: () => boolean
   onDetailExit?: () => void
+  onDetailLeave?: (leave: () => void) => void
   renderInstalledDetail: (skill: SkillInfo, inDialog?: boolean) => ReactNode
   renderInstalledAction?: (skill: SkillInfo, surface?: 'detail' | 'item') => ReactNode | false
   /** The agent's on/off switch for a source-managed install. Enabling is an agent preference,
@@ -147,6 +148,7 @@ function ScopedSkillCatalog({
   renderDetailPane,
   onDetailEscape,
   onDetailExit,
+  onDetailLeave,
   renderInstalledDetail,
   renderInstalledAction,
   renderManagedToggle
@@ -257,7 +259,7 @@ function ScopedSkillCatalog({
     void installHubSkill(identifier, profile)
       .catch(err => {
         if (mounted.current) {
-          notifyHubActionFailed(err, h.actionFailed, entry.name, profile)
+          notifyHubActionFailed(err, h.actionFailed, entry.name)
         }
       })
       .finally(() => {
@@ -316,6 +318,7 @@ function ScopedSkillCatalog({
       }
       onDetailEscape={onDetailEscape}
       onDetailExit={onDetailExit}
+      onDetailLeave={onDetailLeave}
       onDrilldownChange={onDrilldownChange}
       onInstall={install}
       onQueryChange={onQueryChange}

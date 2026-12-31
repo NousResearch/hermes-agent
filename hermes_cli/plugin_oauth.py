@@ -108,8 +108,12 @@ def _hermes_owned_env(name: str) -> bool:
     or a manifest could have Hermes POST that secret to the token URL it names."""
     from hermes_cli.auth import PROVIDER_REGISTRY
     from hermes_cli.config_env_routing import is_registered_env_name
+    from hermes_cli.left_core_migration import LEFT_CORE
 
-    return is_registered_env_name(name) or any(name in p.api_key_env_vars for p in PROVIDER_REGISTRY.values())
+    # Core's name list leaves these out so the qqbot plugin can save them; its settings row has all but the last.
+    qqbot = {name for row in LEFT_CORE if row.plugin == "qqbot" for name in row.secret_env + row.private_env}
+    return (is_registered_env_name(name) or name in qqbot or name == "QQ_STT_API_KEY"
+            or any(name in p.api_key_env_vars for p in PROVIDER_REGISTRY.values()))
 
 
 def _entry_problems(entry: dict, where: str) -> list[str]:

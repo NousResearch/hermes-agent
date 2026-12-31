@@ -57,6 +57,10 @@ class Backend:
             secrets = dashboard.services.secrets
             return attempt(lambda: secrets.set(name, value) if value else secrets.get(name))
 
+        @routes.get("/platform")
+        def platform(name: str):
+            return attempt(lambda: dashboard.services.settings.platform(name).token)
+
         @routes.get("/save")
         def save(mode: str):
             dashboard.services.settings.set("mode", mode)
@@ -207,6 +211,24 @@ def test_each_request_gets_its_own_profiles_settings_and_secrets(panel, discover
     saved = panel.get("save", beta=True, mode="edited")
     assert saved["mode"] == "edited"
     assert panel.get("facts")["value"]["mode"] == "launch-mode"
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("isolation", ["in_process", "host"])
+def test_a_platform_plugin_not_loaded_here_reads_its_own_platform_and_no_other(served, isolation):
+    for home in (served.launch, served.beta):
+        _configure(home, isolation=isolation)
+        config = json.loads((home / "config.yaml").read_text())
+        config["platforms"] = {name: {"token": f"{home.name}-{name}"} for name in ("push", "telegram", "beacon")}
+        (home / "config.yaml").write_text(json.dumps(config))
+        root = _panel(home / "plugins")
+        (root / "plugin.yaml").write_text(
+            f"name: {NAME}\nversion: '1.0'\nkind: platform\nprovides_platforms: [push, telegram]\n"
+            f"requires_env: [{KEY}]\n")
+    for beta, home in ((False, served.launch), (True, served.beta)):
+        assert served.get("platform", beta=beta, name="push") == {"value": f"{home.name}-push"}
+        for name in ("telegram", "beacon"):
+            assert served.get("platform", beta=beta, name=name)["error"] == "ValueError"
 
 
 @pytest.mark.platforms("posix")

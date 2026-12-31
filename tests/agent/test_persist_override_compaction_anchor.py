@@ -6,6 +6,8 @@ points at the row that now carries the summary (prompt + summary), and the rewri
 continuation history (#157402, #144581). The row is rewritten only while it still holds this turn's ask.
 """
 
+import pytest
+
 from agent.message_metadata import MERGED_TURN_PREFIX
 from agent.session_persistence import SessionPersistenceMixin, note_persist_user_anchor
 from session_rules.turns import repair_message_sequence
@@ -22,10 +24,54 @@ def _agent(idx, override):
     return agent
 
 
+@pytest.mark.parametrize("case", ["survivor", "absorbed", "summary"])
+def test_repair_override_sqlite_roundtrip(tmp_path, case):
+    from persistence_assembly import open_persistence, profile_scope
+    from run_agent import AIAgent
+    from session_rules.turns import stamp_message_uid, turn_row_index
+    from tests.fixtures.storage_read import conversation
+    from tests.fixtures.storage_seed import seed_session
+
+    db = open_persistence(profile_scope(home=tmp_path))
+    try:
+        seed_session(db, "s1", "cli")
+        agent = AIAgent(api_key="test-key", base_url="https://openrouter.ai/api/v1", quiet_mode=True, skip_context_files=True,
+                        skip_memory=True, persistence=db, session_id="s1")
+        agent._session_db_created = True
+        ask = {"role": "user", "content": "API ask"}
+        context = {"role": "user", "content": "context"}
+        messages = [context, ask] if case == "absorbed" else [ask, context]
+        uid = agent._current_turn_message_uid = stamp_message_uid(ask)
+        agent._persist_user_message_idx = messages.index(ask)
+        agent._persist_user_message_override = "ask"
+        note_persist_user_anchor(agent, messages)
+        assert repair_message_sequence(agent, messages) == 1
+        agent._persist_user_message_idx = turn_row_index(messages, uid)
+        assert agent._persist_user_message_idx == 0
+        wire = messages[0]["content"]
+        expected = "context\n\nask" if case == "absorbed" else "ask\n\ncontext"
+        if case == "summary":
+            expected = "ask\n\n<summary>KEEP</summary>"
+            messages[0] = {"role": "user", "content": expected}
+            agent._persist_user_message_platform_id = "not-the-summary"
+        assert agent._flush_messages_to_session_db(messages)
+        agent._apply_persist_user_message_override(messages)
+        assert agent._flush_messages_to_session_db(messages)
+        stored, = conversation(db, "s1")
+        assert stored["content"] == expected
+        assert messages[0]["content"] == expected
+        if case != "summary":
+            assert stored["api_content"] == wire
+        else:
+            assert "platform_message_id" not in messages[0]
+    finally:
+        db.close()
+
+
 def test_an_in_place_compacted_head_row_keeps_its_summary():
     """The engine wrote its head into the same row and set no Hermes summary marker, so the metadata guard
     cannot see it; the row no longer holds this turn's ask, and the summary stays."""
-    from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
+    from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
 
     messages = [
         {"role": "system", "content": "sys"},
@@ -59,7 +105,7 @@ def test_an_ask_prefixed_compaction_summary_is_preserved():
 
 
 def test_a_real_todo_fold_starts_with_the_header_and_takes_the_clean_override():
-    from agent.conversation_compression import _fold_todo_snapshot
+    from agent.compaction.conversation_compression import _fold_todo_snapshot
     from tools.todo_tool import TODO_INJECTION_HEADER, TodoStore
 
     staged = "[API-only guidance]\n\nactual question"
@@ -187,7 +233,7 @@ def test_a_folded_todo_snapshot_does_not_disarm_the_anchor():
     mutation keeps this turn's ask at the head, but the frozen anchor is the bare ask, so the finalizer
     must still rewrite the row — otherwise the API-only text stays in the returned history and in
     trajectory exports while only the DB projection is clean."""
-    from agent.conversation_compression import _fold_todo_snapshot
+    from agent.compaction.conversation_compression import _fold_todo_snapshot
     from tools.todo_tool import TODO_INJECTION_HEADER, TodoStore
 
     agent = _agent(1, "actual question")
@@ -238,7 +284,7 @@ def test_missing_staged_row_and_index_drift_fail_closed():
 
 
 def test_hermes_todo_fold_cannot_recertify_an_engine_replacement():
-    from agent.conversation_compression import _fold_todo_snapshot
+    from agent.compaction.conversation_compression import _fold_todo_snapshot
     from tools.todo_tool import TodoStore
 
     messages = [{"role": "user", "content": "API ask"}]

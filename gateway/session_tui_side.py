@@ -14,6 +14,7 @@ import contextlib
 import logging
 import threading
 import uuid
+from typing import Any
 
 from gateway.session_busy_controls import authorize
 from gateway.session_contract import SUBSCRIPTION_REQUIRED
@@ -28,6 +29,17 @@ _RUNTIME_KEYS = ('api_key', 'base_url', 'provider', 'requested_provider', 'api_m
 def handlers(connection):
     return {'prompt.background': partial(background, connection), 'prompt.btw': partial(btw, connection),
             'preview.restart': partial(preview_restart, connection)}
+
+
+def _refuse_owned_elsewhere(authority, live, prefix):
+    """No launch policy: this runtime did not launch the session. ``/bg`` and ``/btw`` of a messaging
+    chat name that chat, as ``slash.exec`` does (gateway/session_commands.py); the rest stay bare."""
+    from gateway.config import PLATFORMS_WITHOUT_MESSAGING_INGRESS
+    from gateway.session_local import refuse_unless_local_command
+    platform = getattr(getattr(live.source, 'platform', None), 'value', None)
+    if prefix in ('bg', 'btw') and platform not in PLATFORMS_WITHOUT_MESSAGING_INGRESS:
+        refuse_unless_local_command(authority.runner, live.source, command=prefix)
+    raise AuthorityRefusal('permission_denied')
 
 
 def _admit(connection, ref, params, prefix, required='text', optional=(), attachments=False):
@@ -50,7 +62,7 @@ def _admit(connection, ref, params, prefix, required='text', optional=(), attach
     live = authority.sessions[ref.session_id]
     policy = policy_for_source(authority.runner, live.source)
     if policy is None:
-        raise AuthorityRefusal('permission_denied')
+        _refuse_owned_elsewhere(authority, live, prefix)
     return live, policy, text, f'{prefix}_{uuid.uuid4().hex[:6]}'
 
 
@@ -119,6 +131,7 @@ def _side_agent(authority, policy, live, task_id, **overrides):
     """A fresh ``AIAgent`` on the session's frozen route (call inside ``_side_scope``)."""
     from agent.skill_utils import parse_config_string_list
     from gateway.run import _checkpoint_agent_kwargs
+    from gateway.session_execution import coding_score_floor
     from run_agent import AIAgent
     runner = authority.runner
     model, runtime = _resolve_runtime(authority, policy)
@@ -126,7 +139,7 @@ def _side_agent(authority, policy, live, task_id, **overrides):
     from gateway.session_worker_construct import session_routing
     pr = session_routing(authority, policy)
     refresh_fallback = getattr(runner, '_refresh_fallback_model', None)
-    kwargs = dict(
+    kwargs: dict[str, Any] = dict(
         model=model, **{key: runtime.get(key) for key in _RUNTIME_KEYS if key in runtime},
         **_checkpoint_agent_kwargs(config),
         max_iterations=policy.max_turns, quiet_mode=True, verbose_logging=False,
@@ -138,13 +151,15 @@ def _side_agent(authority, policy, live, task_id, **overrides):
         providers_allowed=pr.get('only'), providers_ignored=pr.get('ignore'), providers_order=pr.get('order'),
         provider_sort=pr.get('sort'), provider_require_parameters=pr.get('require_parameters', False),
         provider_data_collection=pr.get('data_collection'),
+        openrouter_min_coding_score=coding_score_floor(None, config, policy),
         # Its own session in the owning profile's store, like the sidecar's ``bg_*`` rows.
         session_id=task_id, platform=policy.platform, persistence=authority.persistence,
         fallback_model=refresh_fallback() if callable(refresh_fallback) else None,
         load_soul_identity=not policy.ignore_rules, skip_memory=policy.ignore_rules,
+        skip_memory_prompt=policy.ignore_rules,
         side_agent=True)
     kwargs.update(overrides)
-    return AIAgent(**kwargs)
+    return AIAgent(**kwargs)  # ty: ignore[invalid-argument-type] -- a mixed-value dict
 
 
 def _abandoned(holder):

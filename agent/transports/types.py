@@ -18,7 +18,7 @@ class ToolCall:
 
     ``id`` is the protocol's canonical identifier (``tool_call_id`` / ``tool_use_id``);
     may be ``None`` when the provider omits it — the agent fills it via
-    ``_deterministic_call_id()`` before storing history.
+    ``agent.turn_tool_validation.fallback_call_id()`` before storing history.
     ``provider_data``: Codex ``{"call_id", "response_item_id"}``, Gemini
     ``{"extra_content": {"google": {"thought_signature": ...}}}``, else ``None``.
     """

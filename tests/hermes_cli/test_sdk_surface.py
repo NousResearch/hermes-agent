@@ -113,7 +113,7 @@ def test_session_outputs_and_additive_redaction(installed):
     ]
     assert resolve_session_env("s") == {"PANEL": f"s@{pid}", "SEEN": ""}
     oversize = manager.render_system_prompt_sections({**facts, "client": "x" * 31})
-    assert [s.content for s in oversize] == ["Welcome"]
+    assert oversize[0].content == "Welcome" and "is not shown" in oversize[1].content
     builtin = "sk-proj-" + "x" * 32
     manager.unload("panel")
     assert manager.render_system_prompt_sections(facts) == []

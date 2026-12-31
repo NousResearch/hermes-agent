@@ -1,16 +1,16 @@
 """Durable transcript persistence for ``AIAgent`` (mixin; MRO-resolved from ``run_agent``): SQLite flush
 with intrinsic ``_DB_PERSISTED_MARKER`` dedup, ephemeral-scaffolding filtering, explicit
 trajectory export."""
-import hashlib
-
 import logging
-import re
 from contextlib import nullcontext
-from copy import deepcopy
+from session_rules.persist_anchor import (
+    adopt_persist_user_anchor as adopt_persist_user_anchor, note_persist_user_anchor as note_persist_user_anchor,
+    owns_persist_user_row, refresh_persist_user_anchor as refresh_persist_user_anchor,
+)
 
 from typing import Any, Dict, List, Optional, Tuple
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     COMPRESSED_SUMMARY_METADATA_KEY, _DB_PERSISTED_MARKER, ContextCompressor,
     _strip_persistence_markers, drop_shadowed_checkpoints,
 )
@@ -24,7 +24,7 @@ from agent.message_metadata import (
     RESTORED_FROM_STORE, TOOL_CALL_UID, TOOL_CALL_UIDS, TOOL_WRITE_RETRY, TURN_TOKEN, copy_identity_fields, message_identity, tool_call_uid_from_history,
 )
 from session_rules.tool_call_uids import tool_call_uid_map
-from session_rules.turn_spans import splice_turn_constituent
+from session_rules.turn_spans import holds_only_durable_turns, splice_turn_constituent
 from session_rules.turns import (
     MERGED_TURN_SPANS, message_uid_or_none, _durable_content, _is_ephemeral_scaffolding,
 )
@@ -40,20 +40,10 @@ _ROW_REASONING_KEYS = ("reasoning", "reasoning_content", "reasoning_details", "c
 _PERSIST_AFTER_ADMISSION_INTERRUPT = "_persist_after_admission_interrupt"
 
 
-# `_DB_PERSISTED_MARKER` (agent.context_compressor) is the intrinsic "already written to SQLite" marker: an
+# `_DB_PERSISTED_MARKER` (agent.compaction.context_compressor) is the intrinsic "already written to SQLite" marker: an
 # id(msg) set can alias a freed dict's address onto a new message, a key on the dict cannot. The `_` prefix is
 # mandatory (wire sanitizers strip `_` keys). CONTRACT: the marker asserts the dict's CONTENT is durable as
 # written — any in-place mutation that must persist MUST pop it (turn_finalizer, context_compressor).
-
-
-def _safe_session_filename_component(session_id: str) -> str:
-    """Path-safe component for a (possibly untrusted ``X-Hermes-Session-Id``) ID: non ``[A-Za-z0-9_-]`` → ``_``,
-    capped, plus a content hash when changed so distinct IDs cannot collide."""
-    raw = str(session_id or "").strip()
-    sanitized = re.sub(r"[^\w-]", "_", raw).strip("._")[:96] or "session"
-    if raw and sanitized == raw:
-        return sanitized
-    return f"{sanitized}_{hashlib.sha256(raw.encode('utf-8', errors='surrogatepass')).hexdigest()[:12]}"
 
 
 def _override_replaces_content(msg: dict, content: Any, override: Any) -> bool:
@@ -65,47 +55,6 @@ def _override_replaces_content(msg: dict, content: Any, override: Any) -> bool:
         and not msg.get(COMPRESSED_SUMMARY_METADATA_KEY)
         and (not isinstance(content, list) or isinstance(override, list))
     )
-
-
-PERSIST_USER_ANCHOR = "_persist_user_message_anchor"
-PERSIST_USER_ANCHOR_ROW = "_persist_user_message_anchor_row"
-
-
-def note_persist_user_anchor(agent, messages: list) -> None:
-    """Freeze the complete turn payload; unknown ownership must never authorize a rewrite."""
-    idx = getattr(agent, "_persist_user_message_idx", None)
-    msg = messages[idx] if isinstance(idx, int) and 0 <= idx < len(messages) else None
-    owner = msg if isinstance(msg, dict) and msg.get("role") == "user" else None
-    content = owner.get("content") if owner is not None else None
-    # None is reserved for legacy callers that never stage an anchor. An unresolvable staged row
-    # gets a non-payload sentinel instead, so losing the row fails closed.
-    agent._persist_user_message_anchor = deepcopy(content) if isinstance(content, (str, list)) else object()
-    agent._persist_user_message_anchor_row = owner
-
-
-def refresh_persist_user_anchor(agent, msg: dict, previous_content: Any) -> None:
-    """Carry ownership only across an in-place Hermes mutation of the owned row's frozen payload."""
-    anchor = getattr(agent, PERSIST_USER_ANCHOR, None)
-    owner = getattr(agent, PERSIST_USER_ANCHOR_ROW, None)
-    if anchor is None or owner is None or msg is not owner or anchor != previous_content:
-        return
-    agent._persist_user_message_anchor = deepcopy(msg.get("content"))
-    agent._persist_user_message_anchor_row = msg
-
-
-def adopt_persist_user_anchor(agent, target: dict, source: dict) -> None:
-    """Transfer ownership when a merge absorbs the unchanged current-turn row."""
-    anchor = getattr(agent, PERSIST_USER_ANCHOR, None)
-    owner = getattr(agent, PERSIST_USER_ANCHOR_ROW, None)
-    if anchor is None or owner is None or source is not owner or anchor != source.get("content"):
-        return
-    agent._persist_user_message_anchor = deepcopy(target.get("content"))
-    agent._persist_user_message_anchor_row = target
-
-
-def _row_holds_anchored_ask(anchor: Any, msg: dict) -> bool:
-    """Legacy unstaged callers remain compatible; staged rows require complete deep equality."""
-    return anchor is None or anchor == msg.get("content")
 
 
 def _turn_override(msg: dict, content: Any, override: Any, turn_uid: Any = None) -> tuple[Any, Any]:
@@ -134,7 +83,7 @@ def durable_user_row_content(agent, msg: dict, content: Any, api_content: Any) -
     injected, the live bytes ARE the sidecar. Shared by the flush and the turn-start stamp so the stamp
     matches the row the flush wrote."""
     override = getattr(agent, "_persist_user_message_override", None)
-    if _override_replaces_content(msg, content, override):
+    if owns_persist_user_row(agent, msg) and _override_replaces_content(msg, content, override):
         if api_content is None and isinstance(content, str) and content != override:
             api_content = content
         content = _content_with_turn_override(msg, content, override, getattr(agent, "_current_turn_message_uid", None))
@@ -253,7 +202,7 @@ def _db_flush_seed_ids(agent) -> set:
 
 def _db_flush_uid_sets(agent) -> tuple[set[str], set[str]]:
     """``message_uid``s seen durable in this session or reserved for a batch (a reservation is not proof of
-    commit), and the subset awaiting acknowledgement of a tool batch."""
+    commit), and the subset whose write still awaits its acknowledgement."""
     session_id = getattr(agent, "session_id", None)
     scope = getattr(agent, "_db_store_uid_scope", None)
     if not (isinstance(scope, tuple) and scope[0] == session_id):
@@ -278,7 +227,7 @@ def _db_flush_row(agent, msg: dict, is_current_turn_user: bool) -> dict[str, Any
     # api_content sidecar: exact bytes sent to the API when they differ from clean content (replay parity).
     api_content = msg.get("api_content") if isinstance(msg.get("api_content"), str) else None
     timestamp = msg.get("timestamp")
-    if is_current_turn_user and role == "user":
+    if is_current_turn_user and role == "user" and owns_persist_user_row(agent, msg):
         content, api_content = durable_user_row_content(agent, msg, content, api_content)
         ov_timestamp = getattr(agent, "_persist_user_message_timestamp", None)
         timestamp = timestamp if ov_timestamp is None else ov_timestamp
@@ -347,7 +296,7 @@ def sync_rewritten_tool_rows(agent, batch: list[dict], contents_before: list[Any
     try:
         with _persist_lock(agent):
             if store is not None:
-                from agent.conversation_compression_archive import held_message
+                from agent.compaction.persistence.store import held_message
                 from persistence.conversation.messages import PrunedRowChange
                 result = store.messages.rewrite_pruned_rows(session_id, [
                     PrunedRowChange(held_message(original), NewMessage.from_live(replacement),
@@ -409,6 +358,10 @@ def _db_flush_collect(agent, messages: list[dict], conversation_history: Optiona
             if uid is not None:
                 store_uids.add(uid)
             continue
+        # The alternation repair folded turns that each have their own row. Writing the fold over the first one's row
+        # would store the others twice. Left unmarked: its ``_row_id`` does not name every row it stands for.
+        if not replay_history and holds_only_durable_turns(msg):
+            continue
         if (getattr(agent, "_hold_silence_reply", False) is True and not is_history
                 and msg.get("role") == "assistant" and msg.get("display_kind") is None):
             # Own blank tool tails too: their later content-only CAS repair cannot
@@ -454,18 +407,16 @@ def _new_message(row: dict[str, Any]) -> NewMessage:
 
 
 def _reserve_batch_uids(agent, rows: list[dict], messages: list[dict]) -> None:
-    # A commit can outlive its acknowledgement. The request is written alone before its tools run, or
-    # together with its results; a retry that does not carry the IDs of that first write inserts a
-    # second request, and later results pair with only one of the two.
-    tool_batch = any(row["role"] == "tool" or (row["role"] == "assistant" and row["tool_calls"]) for row in rows)
+    # A commit can outlive its acknowledgement, whatever the batch holds: a retry that does not carry the
+    # IDs of that first write inserts every row again (a second request whose later results pair with only
+    # one of the two, or a second input and answer on a tool-free turn). Every new reservation awaits its
+    # acknowledgement: that commit may have pruned an older row's compaction checkpoint in any batch.
     staged_user = getattr(agent, "_issued_turn_user_uid", None)
-    # Turn start can flush accepted input alone, before the first tool request. Only reserve
-    # those user rows we own: a caller-supplied uid alone does not establish a retry.
-    for row, msg in zip(rows, messages):
+    # Only uids we mint or own may mark a retry: a user row's supplied uid counts when the turn adopted
+    # it from ``persist_user_message_uid``; any other caller-supplied uid alone does not establish one.
+    for row in rows:
         uid = row.get(MESSAGE_UID)
         owned_user = row["role"] == "user" and staged_user == (agent.session_id, uid)
-        if not tool_batch and not (owned_user or (row["role"] == "user" and msg.get(_PERSIST_AFTER_ADMISSION_INTERRUPT))):
-            return
         if uid and not row.get(RESTORED_FROM_STORE) and not owned_user:
             return
     issued, pending = _db_flush_uid_sets(agent)
@@ -475,7 +426,7 @@ def _reserve_batch_uids(agent, rows: list[dict], messages: list[dict]) -> None:
                 if uids := tool_call_uid_map(msg.get(TOOL_CALL_UIDS), row["tool_calls"]):
                     msg[TOOL_CALL_UIDS] = uids
             row.update(message_identity(msg, with_tool_uids=True))
-            if tool_batch and not row.get(RESTORED_FROM_STORE):
+            if not row.get(RESTORED_FROM_STORE):
                 pending.add(row[MESSAGE_UID])
             issued.add(row[MESSAGE_UID])
 
@@ -530,6 +481,34 @@ def _db_flush_write(agent, batch_rows: list[dict[str, Any]], batch_msgs: list[di
         drop_shadowed_checkpoints(messages)
 
 
+def _settle_unacknowledged_input(agent) -> bool:
+    """Learn what became of an early input write that raised (``save_input_before_compaction``) before anything
+    is written over it. The row may be there without its acknowledgement, and by now the live dict may carry
+    injected context, so a plain retry would no longer match it and would add a second row. Reads only: a row
+    under the input's uid is adopted by address, so the flush that follows rewrites it in place; no such row
+    means the flush inserts it. False while the store cannot answer: the outcome is unknown, write nothing."""
+    pending = getattr(agent, "_unsettled_input", None)
+    if pending is None:
+        return True
+    from agent.agent_init_session import agent_interface
+    (session_id, msg), store = pending, agent_interface(agent)
+    if store is not None and session_id == agent.session_id and not msg.get(_DB_PERSISTED_MARKER):
+        uid = message_uid_or_none(msg)
+        try:
+            row_id = next((int(r.id) for r in store.messages.read_transcript(session_id)
+                           if r.role == "user" and r.message_uid == uid), None)
+            if row_id is not None:
+                msg["_row_id"] = row_id
+                # Addressed but without a version: the store hands back the row's snapshot and writes nothing.
+                _db_flush_write(agent, [_db_flush_row(agent, msg, True)], [msg], [msg])
+                msg.pop(_DB_PERSISTED_MARKER, None)  # the flush compares it with the row and carries what changed
+        except Exception as exc:  # health: allow BLE001 -- unknown stays unknown; the next flush asks again
+            logger.warning("outcome of the input write is still unknown for session=%s: %s", session_id, exc)
+            return False
+    agent._unsettled_input = None
+    return True
+
+
 def _db_flush_adopt_compression_tip(agent) -> bool:
     """Adopt the live continuation of a compression-closed session. Same-id tip = no continuation; a tip
     whose row is missing or already ended is not adopted either."""
@@ -549,6 +528,13 @@ def _db_flush_adopt_compression_tip(agent) -> bool:
     if tip_row is None or (tip_row.ended_at if store is not None else tip_row.get("ended_at")) is not None:
         return False
     logger.warning("Adopted live compression tip %s for closed session %s; retrying flush once", tip, old_id)
+    # The tip continues this conversation: the ids this agent reserved stay its own there, or a retry whose
+    # write to the tip lost its acknowledgement would insert the turn again.
+    scope, staged_user = getattr(agent, "_db_store_uid_scope", None), getattr(agent, "_issued_turn_user_uid", None)
+    if isinstance(scope, tuple) and scope[0] == old_id:
+        agent._db_store_uid_scope = (tip, *scope[1:])
+    if isinstance(staged_user, tuple) and staged_user[0] == old_id:
+        agent._issued_turn_user_uid = (tip, staged_user[1])
     agent.session_id, agent._flushed_db_message_ids, agent._last_flushed_db_idx = tip, set(), 0
     agent._compression_adoption_failed = False
     return True
@@ -647,25 +633,21 @@ class SessionPersistenceMixin:
         """Rewrite the current-turn user message in place: some paths send an API-only variant that must not
         leak into transcripts or resumed history.
 
-        The row must still be this turn's user row (:func:`_row_holds_anchored_ask`): a context engine that
+        The row must still be this turn's user row (:func:`owns_persist_user_row`): a context engine that
         compacted in place during the turn leaves its summary at the anchored index, and that summary is the
         live context the next request replays."""
         idx = getattr(self, "_persist_user_message_idx", None)
         override = getattr(self, "_persist_user_message_override", None)
         timestamp = getattr(self, "_persist_user_message_timestamp", None)
         platform_id = getattr(self, "_persist_user_message_platform_id", None)
-        anchor = getattr(self, PERSIST_USER_ANCHOR, None)
-        owner = getattr(self, PERSIST_USER_ANCHOR_ROW, None)
         if idx is None or (override is None and timestamp is None and platform_id is None):
             return
         msg = messages[idx] if 0 <= idx < len(messages) else None
         if not (isinstance(msg, dict) and msg.get("role") == "user"):
             return
-        if (
-            _override_replaces_content(msg, msg.get("content"), override)
-            and _row_holds_anchored_ask(anchor, msg)
-            and (anchor is None or owner is None or owner is msg)
-        ):
+        if not owns_persist_user_row(self, msg):
+            return
+        if _override_replaces_content(msg, msg.get("content"), override):
             msg["content"], spans = _turn_override(
                 msg, msg.get("content"), override, getattr(self, "_current_turn_message_uid", None))
             if spans:
@@ -745,6 +727,8 @@ class SessionPersistenceMixin:
         try:
             if not self._session_db_created:  # retry row creation if the earlier attempt failed transiently
                 self._ensure_db_session()
+            if not _settle_unacknowledged_input(self):
+                return False
             # getattr: object.__new__ test agents flush without running AIAgent init.
             replay = getattr(self, "_session_row_replay_pending", None) == self.session_id
             batch_rows, batch_msgs = _db_flush_collect(self, messages, conversation_history, replay)

@@ -4,8 +4,13 @@ import type { BundledLocale } from '@/i18n/types'
 
 interface AgentDirectoryCopy {
   addSection: string
+  /** The card's button; `chatWith` is what a screen reader hears, starting with the same word. */
+  chat: string
+  chatWith: (agent: string) => string
   createAgent: string
   importAgent: string
+  /** Under "AI accounts & keys". */
+  providersMeta: string
   sectionDialog: {
     create: string
     helper: string
@@ -16,19 +21,25 @@ interface AgentDirectoryCopy {
 
 const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
   en: {
+    providersMeta: 'Each agent has its own keys and custom endpoints. Choose the agent in Settings.',
     addSection: 'Add section',
+    chat: 'Chat',
+    chatWith: agent => `Chat with ${agent}`,
     importAgent: 'Import agent from file…',
     createAgent: 'Create agent',
     sectionDialog: {
       title: 'Add section',
       name: 'Section name',
       create: 'Create section',
-      helper:
-        "Organize agents under a heading, like Clients. After you create it, use an agent's menu to move it here."
+      helper: "Organize agents under a heading, like Clients. After you create it, use an agent's menu to move it here."
     }
   },
   fr: {
+    providersMeta:
+      'Chaque agent a ses propres clés et points de terminaison personnalisés. Choisissez l’agent dans les réglages.',
     addSection: 'Ajouter une section',
+    chat: 'Discuter',
+    chatWith: agent => `Discuter avec ${agent}`,
     importAgent: 'Importer un agent depuis un fichier…',
     createAgent: 'Créer un agent',
     sectionDialog: {
@@ -40,7 +51,10 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
     }
   },
   de: {
+    providersMeta: 'Jeder Agent hat eigene Schlüssel und eigene Endpunkte. Wähle den Agenten in den Einstellungen.',
     addSection: 'Abschnitt hinzufügen',
+    chat: 'Chatten',
+    chatWith: agent => `Chatten mit ${agent}`,
     importAgent: 'Agent aus Datei importieren…',
     createAgent: 'Agent erstellen',
     sectionDialog: {
@@ -52,7 +66,10 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
     }
   },
   es: {
+    providersMeta: 'Cada agente tiene sus propias claves y endpoints personalizados. Elige el agente en Ajustes.',
     addSection: 'Añadir sección',
+    chat: 'Chatear',
+    chatWith: agent => `Chatear con ${agent}`,
     importAgent: 'Importar agente desde archivo…',
     createAgent: 'Crear agente',
     sectionDialog: {
@@ -64,7 +81,10 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
     }
   },
   ja: {
+    providersMeta: 'キーとカスタムエンドポイントはエージェントごとに異なります。設定でエージェントを選んでください。',
     addSection: 'セクションを追加',
+    chat: 'チャット',
+    chatWith: agent => `チャット: ${agent}`,
     importAgent: 'ファイルからエージェントを読み込む…',
     createAgent: 'エージェントを作成',
     sectionDialog: {
@@ -76,7 +96,10 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
     }
   },
   zh: {
+    providersMeta: '每个智能体都有自己的密钥和自定义端点。请在设置中选择智能体。',
     addSection: '添加分区',
+    chat: '聊天',
+    chatWith: agent => `聊天：${agent}`,
     importAgent: '从文件导入智能体…',
     createAgent: '创建智能体',
     sectionDialog: {
@@ -87,7 +110,10 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
     }
   },
   'zh-hant': {
+    providersMeta: '每個智慧體都有自己的金鑰和自訂端點。請在設定中選擇智慧體。',
     addSection: '新增分區',
+    chat: '聊天',
+    chatWith: agent => `聊天：${agent}`,
     importAgent: '從檔案匯入智慧體…',
     createAgent: '建立智慧體',
     sectionDialog: {
@@ -98,7 +124,10 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
     }
   },
   ru: {
+    providersMeta: 'У каждого агента свои ключи и эндпоинты. Выберите агента в настройках.',
     addSection: 'Добавить раздел',
+    chat: 'Чат',
+    chatWith: agent => `Чат с агентом ${agent}`,
     importAgent: 'Импортировать агента из файла…',
     createAgent: 'Создать агента',
     sectionDialog: {
@@ -110,7 +139,10 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
     }
   },
   ar: {
+    providersMeta: 'لكل وكيل مفاتيحه ونقاط نهايته المخصصة. اختر الوكيل من الإعدادات.',
     addSection: 'إضافة قسم',
+    chat: 'دردشة',
+    chatWith: agent => `دردشة مع ${agent}`,
     importAgent: 'استيراد وكيل من ملف…',
     createAgent: 'إنشاء وكيل',
     sectionDialog: {

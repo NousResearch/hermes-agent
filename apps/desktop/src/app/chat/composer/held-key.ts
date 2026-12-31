@@ -36,7 +36,9 @@ function placeOf(target: EventTarget | null): KeyPlace {
   }
 }
 
-let pressed: KeyPlace | null = null
+/** Where each key now down was pressed. One entry per key: a Shift tapped meanwhile must not move a held Enter. */
+const pressedAt = new Map<string, KeyPlace>()
+const keyOf = (event: KeyboardEvent) => event.code || event.key
 
 /** A held key belongs to the place it was pressed in. When a click, the keyboard or an opened chat moves the
  *  focus meanwhile, its repeats would act there: Enter sends that chat's draft, Escape stops its turn. */
@@ -50,6 +52,7 @@ function repeatsElsewhere(event: KeyboardEvent): boolean {
   }
 
   const now = placeOf(event.target)
+  const pressed = pressedAt.get(keyOf(event))
 
   if (now.chat !== pressed?.chat && (now.inChat || event.key === 'Escape')) {
     return true
@@ -70,7 +73,7 @@ if (typeof window !== 'undefined') {
     'keydown',
     event => {
       if (!event.repeat) {
-        pressed = placeOf(event.target)
+        pressedAt.set(keyOf(event), placeOf(event.target))
       } else if (repeatsElsewhere(event)) {
         event.preventDefault()
         event.stopImmediatePropagation()
@@ -78,4 +81,5 @@ if (typeof window !== 'undefined') {
     },
     true
   )
+  window.addEventListener('keyup', event => pressedAt.delete(keyOf(event)), true)
 }

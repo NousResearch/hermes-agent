@@ -50,6 +50,20 @@ it.each(['Enter', 'Escape', 'Backspace', 'ArrowUp', 'h'])('keeps a held %s in th
   expect(key(right.editor, name)).toBe(true)
 })
 
+it('remembers where each key went down when another is pressed meanwhile', () => {
+  const left = mountChat('left')
+  const right = mountChat('right')
+
+  key(left.editor, 'Enter')
+  key(right.editor, 'Shift')
+  expect(key(right.editor, 'Enter', held)).toBe(false)
+
+  // Released, then held down where no key event reaches the app (a web page): nothing says it began here.
+  key(right.editor, 'Enter')
+  window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Enter', key: 'Enter' }))
+  expect(key(right.editor, 'Enter', held)).toBe(false)
+})
+
 it('stops when another conversation opens in the same pane', () => {
   const chat = mountChat('main', 'lisbon')
   key(chat.editor, 'Enter')

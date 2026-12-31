@@ -93,13 +93,13 @@ function CommandInput({ className, right, ...props }: CommandInputProps) {
   // cmdk names its input after a label element that is empty unless `<Command label>` is given, which leaves the
   // field with no name at all. Rendering the input ourselves (`asChild`) keeps cmdk's wiring and lets the caller's
   // own label, else the placeholder, name it.
-  const field = (inputClass: string, spellCheck?: boolean) => (
+  const field = (inputClass: string) => (
     <CommandPrimitive.Input asChild className={cn(inputClass, className)} data-slot="command-input" {...props}>
       <input
         aria-activedescendant={activeId}
         aria-label={props['aria-label'] ?? props.placeholder}
         aria-labelledby={props['aria-labelledby']}
-        spellCheck={props.spellCheck ?? spellCheck}
+        spellCheck={props.spellCheck ?? false}
       />
     </CommandPrimitive.Input>
   )
@@ -113,8 +113,7 @@ function CommandInput({ className, right, ...props }: CommandInputProps) {
         ref={wrapperRef}
       >
         {field(
-          'h-4 w-full bg-transparent text-xs leading-none text-foreground focus:outline-hidden forced-colors:focus:-outline-offset-2 placeholder:text-(--ui-text-tertiary) disabled:cursor-not-allowed disabled:opacity-50',
-          false
+          'h-4 w-full bg-transparent text-xs leading-none text-foreground focus:outline-hidden forced-colors:focus:-outline-offset-2 placeholder:text-(--ui-text-tertiary) disabled:cursor-not-allowed disabled:opacity-50'
         )}
         {right}
       </div>

@@ -51,7 +51,7 @@ import { $connection } from '@/store/session'
 import { runtimeSessionOwner } from '@/store/session-states'
 import { broadcastSessionsChanged } from '@/store/session-sync'
 import { registerStreamDeltaFlush } from '@/store/stream-delta-flush'
-import { upsertSubagent } from '@/store/subagents'
+import { pruneDelegateFallbackSubagents, upsertSubagent } from '@/store/subagents'
 import { $todosBySession, setSessionTodos } from '@/store/todos'
 import { broadcastTranscriptChanged } from '@/store/transcript-sync'
 import { $voicePlayback } from '@/store/voice-playback'
@@ -74,6 +74,7 @@ import { handleServerRequest as dispatchServerRequest } from './gateway-event/se
 import { bindReceiptUserRows, hasMissingReceiptUserRow } from './receipt-user-rows'
 import { currentResponseParts, mergeCurrentResponseText } from './response-parts'
 import { admitSegmentDelta, admitSegmentSeal, type SegmentCursor, type SegmentStamp } from './segment-identity'
+import { measuredTurnSeconds } from './turn-length'
 import { completionErrorText, delegateTaskPayloads, isContentPolicyRefusal, streamFlushFloor } from './utils'
 
 function shouldHydrateCompletedTurn({
@@ -812,7 +813,11 @@ export function useMessageStream({
       }
 
       if (!nativeSubagentSessionsRef.current.has(sessionId)) {
-        for (const subagentPayload of delegateTaskPayloads(payload, phase, sourceEventType)) {
+        const updates = delegateTaskPayloads(payload, phase, sourceEventType, toolId =>
+          pruneDelegateFallbackSubagents(sessionId, toolId)
+        )
+
+        for (const subagentPayload of updates) {
           upsertSubagent(
             sessionId,
             subagentPayload,
@@ -1039,9 +1044,7 @@ export function useMessageStream({
 
         // Wall-clock seconds this turn actually ran (message.start stamped
         // turnStartedAt). Read BEFORE the state return below nulls it.
-        const durationS = state.turnStartedAt
-          ? Math.max(1, Math.round((Date.now() - state.turnStartedAt) / 1000))
-          : undefined
+        const durationS = measuredTurnSeconds(state)
 
         const replaceTextPart = (shown: ChatMessagePart[], interim: boolean) => {
           const parts = withStringText(shown)
@@ -1400,9 +1403,7 @@ export function useMessageStream({
         // its buttons like a classified turn.
         const errorSurface = surface ? { errorSurface: surface } : {}
 
-        const durationS = state.turnStartedAt
-          ? Math.max(1, Math.round((Date.now() - state.turnStartedAt) / 1000))
-          : undefined
+        const durationS = measuredTurnSeconds(state)
 
         // compute_host_bridge also reports a failed manual compression through
         // the generic error channel. It isn't a turn and owns no turn slot.

@@ -30,6 +30,7 @@ from persistence.core.errors import (
 from persistence.core.keys import session_key_profile
 from session_keys import profile_from_session_key
 from session_rescue import divert_session_transcript_jsonl
+from session_retention import remove_session_files
 from storage_errors import classify_persistence_error, is_disk_full_error, is_lock_contention, is_malformed_db_error
 
 
@@ -197,3 +198,31 @@ def test_a_rescued_transcript_appends_under_the_callers_directory(tmp_path):
     divert_session_transcript_jsonl("s1", [{"role": "assistant"}], sessions_dir=sessions_dir)
     assert [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] == [
         {"role": "user", "content": "é"}, {"content": "plain"}, {"role": "assistant"}]
+
+
+def _tree(root):
+    return {path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()}
+
+
+@pytest.mark.parametrize("sid", ["../outside", "/{root}/outside", "./s1", "agent:main:legacy/session id",
+                                 "./" + "\u6f22" * 96])
+def test_a_rescued_transcript_of_a_path_shaped_id_stays_in_the_directory(tmp_path, sid):
+    root = tmp_path / "root"  # the harness keeps its HERMES_HOME in tmp_path itself
+    sid = sid.replace("/{root}", root.as_posix())
+    sessions_dir = root / "sessions"
+    divert_session_transcript_jsonl("s1", [{"role": "user"}], sessions_dir=sessions_dir)
+    kept = (sessions_dir / "s1.jsonl").read_bytes()
+    path = divert_session_transcript_jsonl(sid, [{"role": "user", "content": "kept"}], sessions_dir=sessions_dir)
+    assert path.parent == sessions_dir and "kept" in path.read_text(encoding="utf-8")
+    assert (sessions_dir / "s1.jsonl").read_bytes() == kept
+    assert _tree(root) == {"sessions/s1.jsonl", f"sessions/{path.name}"}
+    # Deleting the session finds the rescue under the name it was written to.
+    remove_session_files(sessions_dir, [sid])
+    assert not path.exists()
+
+
+@pytest.mark.platforms("windows")
+def test_a_rescued_transcript_of_an_id_with_colons_is_a_file_in_the_directory(tmp_path):
+    root = tmp_path / "root"
+    path = divert_session_transcript_jsonl("a:b:c", [{"role": "user", "content": "kept"}], sessions_dir=root / "sessions")
+    assert _tree(root) == {f"sessions/{path.name}"}

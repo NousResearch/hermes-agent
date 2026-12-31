@@ -434,14 +434,13 @@ def test_every_mounted_plugin_websocket_gets_the_gate(tmp_path, monkeypatch, pat
     dashboard._mount_plugin_api_routes()
     client = TestClient(fresh)
 
+    url = f"/api/plugins/wsprobe/{path}?token={ws._SESSION_TOKEN}"
     with client.websocket_connect(
-            f"/api/plugins/wsprobe/{path}",
-            headers={"Host": "127.0.0.1:9119", "Origin": "http://127.0.0.1:9119"}) as sock:
+            url, headers={"Host": "127.0.0.1:9119", "Origin": "http://127.0.0.1:9119"}) as sock:
         assert sock.receive_text() == "open"
     with pytest.raises(WebSocketDisconnect) as exc:
         with client.websocket_connect(
-                f"/api/plugins/wsprobe/{path}",
-                headers={"Host": "127.0.0.1:9119", "Origin": "http://localhost:3999"}):
+                url, headers={"Host": "127.0.0.1:9119", "Origin": "http://localhost:3999"}):
             pass
     assert exc.value.code == 4403
 
@@ -450,9 +449,7 @@ def test_every_mounted_plugin_websocket_gets_the_gate(tmp_path, monkeypatch, pat
     "/",                    # index.html / the headless page: carries the session token
     "/api/files/download",  # the ?token= route: serves files under $HOME
     "/api/status",          # hermes_home / config_path / env_path
-    "/openapi.json",        # the full route map
-    "/docs",
-    "/redoc",
+    "/api/openapi.json",    # the full route map
 ])
 def test_token_page_and_route_map_are_not_cors_readable_from_another_local_port(monkeypatch, path):
     """Every unauthenticated or query-token surface a page on another local port could use to take

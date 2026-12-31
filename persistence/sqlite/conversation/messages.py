@@ -601,6 +601,7 @@ class SQLiteMessageRepository:
                 include_ancestors=request.include_lineage,
                 tool_preview_chars=request.tool_preview_chars,
                 extra_whole_tool_names=request.extra_whole_tool_names,
+                omit_tool_outputs=request.omit_tool_outputs,
             )
             if request.view is TranscriptView.DISPLAY:
                 mark_live_replies(holder, rows)
@@ -631,10 +632,12 @@ class SQLiteMessageRepository:
         with _refusals(holder, session_id):
             return display_message_count(holder, session_id)
 
-    def conversation_revision(self, session_id: SessionId, *, include_lineage: bool = False) -> ConversationRevision:
+    def conversation_revision(self, session_id: SessionId, *, include_lineage: bool = False,
+                              view: TranscriptView = TranscriptView.ACTIVE) -> ConversationRevision:
         holder = self._store.holder()
         with _refusals(holder, session_id):
-            ids, count, max_id, revision = conversation_revision(holder, session_id, include_ancestors=include_lineage)
+            ids, count, max_id, revision = conversation_revision(
+                holder, session_id, include_ancestors=include_lineage, display=view is TranscriptView.DISPLAY)
         return ConversationRevision(lineage_ids=tuple(SessionId(i) for i in ids), active_count=count,
                                     max_active_id=max_id, transcript_revision=revision)
 

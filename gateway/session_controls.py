@@ -143,7 +143,8 @@ _PROFILE_IMPLICIT = frozenset({'session.create', 'session.list', 'session.info',
                                'prompt.send_queued_next',
                                'session.interrupt', 'session.events.since', 'session.mutate', 'session.stats',
                                'session.account_usage',
-                               'approval.respond', 'clarify.respond'})
+                               'approval.respond', 'clarify.respond',
+                               'bot_relay.roster.sync', 'bot_relay.outbox.drain', 'bot_relay.reply'})
 # Connection-local verbs touch only ``self.transport`` and need no off-loop profile-scope hop.
 _CONNECTION_LOCAL_METHODS = frozenset({'client.capabilities', 'client.activity'})
 
@@ -489,8 +490,9 @@ class AuthorityConnection:
         handlers['session.automation'] = partial(automation, self)
         from gateway.session_reactions import react
         handlers['message.react'] = partial(react, self)
-        from gateway.session_clarify_lock import clarify_lock
+        from gateway.session_clarify_lock import clarify_activity, clarify_lock
         handlers['clarify.lock'] = partial(clarify_lock, self)
+        handlers['clarify.activity'] = partial(clarify_activity, self)
         from gateway.session_connections import handlers as connection_handlers
         handlers.update(connection_handlers(self))
         from gateway.session_handoff import handlers as handoff_handlers
@@ -942,13 +944,23 @@ class AuthorityConnection:
             return {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL}
         if live.source.platform != Platform.LOCAL:
             # A messaging lane has no launch policy (no banner inventory), and opening it builds no agent, so
-            # this reply is the only place a viewer reads the model and effort its next turn runs.
+            # this reply is the only place a viewer reads the model and effort its next turn runs. Its
+            # status-bar usage rides here too: a messaging chat opened in a local viewer paints its cache
+            # hit, context and t/s from this snapshot before a turn of its own has run.
             from gateway.session_local import local_session_info
+            from gateway.session_usage import snapshot_usage
+
+            def read_usage(agent):
+                with contextlib.suppress(Exception):  # the model and effort still show without it
+                    return snapshot_usage(self.authority, ref, agent)
             try:
-                return await to_thread(local_session_info, self.authority, ref)
+                info, usage = await asyncio.gather(
+                    to_thread(local_session_info, self.authority, ref),
+                    to_thread(read_usage, self.authority.agent(ref)))
             except Exception:  # health: allow BLE001 -- a display read never fails the open
                 logger.warning('messaging session info unavailable on resume', exc_info=True)
                 return {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL}
+            return {**info, 'usage': usage} if usage is not None else info
         from gateway.session_policy import policy_for_source, refresh_profile_hooks
         policy = policy_for_source(self.authority.runner, live.source)
         if not live_reconnect:
@@ -1074,6 +1086,8 @@ class AuthorityConnection:
         return {'session_id': ref.session_id, 'stored_session_id': ref.session_id, **transcript, **display,
                 'running': snapshot.handle.execution_state == 'running',
                 'turn_started_at': snapshot.turn_started_at,
+                'wait_notice': (live.event_stream.wait_for(snapshot.handle.execution_generation)
+                                if snapshot.handle.execution_state == 'running' else None),
                 'authority_epoch': snapshot.handle.authority_epoch,
                 'replay_epoch': snapshot.replay_epoch, 'last_sequence': snapshot.last_sequence,
                 'subscription_id': snapshot.subscription_id, 'revision': snapshot.handle.revision,
@@ -1185,6 +1199,8 @@ class AuthorityConnection:
         self.authority.authorize(self.actor, ref, 'session:submit')
         from gateway.session_inbox import continue_if_inbox
         await continue_if_inbox(self, ref)  # a finished inbox run becomes this client's chat, once
+        from gateway.session_cron_fork import note_reply_client
+        note_reply_client(self, ref, submission.request_id)  # any other job's chat forks the reply, if this client may
         # The interactive WS is the one surface a restart's after-turn wait admits (#139041). The
         # person's new input resumes the queue their Stop held (``session_queue_hold``).
         # A session closed and restored during those waits is a new ``LiveSession`` with its own Stop count.
@@ -1262,7 +1278,8 @@ class AuthorityConnection:
         forbidden = set(params) - {'session_id', 'text', 'submission_id', 'input_id', 'queued', 'attachments', 'finite', 'unattended',
                                    'hermes_launched', 'surface', 'voice_context', 'interrupted', 'voice_turn', 'voice_aside', 'hud_origin',
                                    'display_kind', 'title_preview', 'reply_to',
-                                   'turn_author', 'api_text', 'goal_resume', 'model_override', 'clarify_batch', 'observe_computer'}
+                                   'turn_author', 'api_text', 'goal_resume', 'model_override', 'clarify_batch', 'observe_computer',
+                                   'automatic'}
         if forbidden or (params.get('observe_computer') and not self.native_owner):
             raise AuthorityRefusal('invalid_params')
         request_id = params.get('submission_id') or params.get('input_id')
@@ -1282,7 +1299,7 @@ class AuthorityConnection:
                     payload['attachments'] = list(replayed)
             elif (staged := self.staged_images.get(ref.session_id)):
                 payload['attachments'] = list(staged)
-        if self.client is not None:
+        if self.client is not None and not params.get('automatic'):
             # The owner stamps the turn with the connection's announced label; the wire cannot.
             payload['client'] = self.client
         return Submission(request_id, ref, payload, 'queue')

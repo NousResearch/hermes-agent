@@ -338,7 +338,7 @@ async def test_unknown_turn_refuses_the_branch(tmp_path, monkeypatch):
 async def test_branch_after_compaction_keeps_the_separate_replies(tmp_path, monkeypatch, pick, copied):
     """Compaction joins two adjacent replies for the model and shows the originals (#172286). A branch copies
     what the chat shows, and either reply can be picked as its last message."""
-    from agent.compaction.conversation_compression_archive import commit_compaction, held_archive_coverage
+    from agent.compaction.persistence.store import commit_compaction, held_archive_coverage
     from persistence.conversation.messages import ConversationRequest, TranscriptRead, TranscriptView
     from persistence.core.conventions import RowVisibility
 
@@ -372,7 +372,7 @@ async def test_branch_after_compaction_keeps_the_separate_replies(tmp_path, monk
 async def test_branch_keeps_a_reply_merged_by_an_older_version_and_the_new_one(tmp_path, monkeypatch, pick):
     """Older versions stored two joined replies as one visible row. A reply that arrives after the upgrade
     stays separate from that row, and a branch holds both, however often the chat is compacted."""
-    from agent.compaction.conversation_compression_archive import commit_compaction, held_archive_coverage
+    from agent.compaction.persistence.store import commit_compaction, held_archive_coverage
     from persistence.conversation.messages import (
         ConversationRequest, NewMessage, ReplaceMode, TranscriptRead, TranscriptView,
     )

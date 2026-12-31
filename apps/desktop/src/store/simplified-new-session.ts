@@ -1,4 +1,23 @@
+import { atom } from 'nanostores'
+
+import type { DesktopConnectionKind } from '@/global'
+
 import { $portalShell } from './shell-variant'
+
+export interface NewSessionAgent {
+  connectionId: null | string
+  connectionKind?: DesktopConnectionKind
+  /** The machine's name. */
+  gateway: string
+  label: string
+  profile: string
+  targetProfile?: string
+}
+
+/** The agent New chat (button and shortcut) starts now, as the mounted New-chat row resolved it, unless a
+ *  group chat in front names one (`$frontWorkspaceAgent`, which goes first);
+ *  null with no row on screen or no agent listed, when the shortcut takes the plain fresh draft. */
+export const $newSessionAgent = atom<NewSessionAgent | null>(null)
 
 /** Opens a chat with this window's own fresh draft, or with the agent the redesigned New-chat row
  *  targets; answers whether it opened one. */

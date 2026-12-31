@@ -250,6 +250,23 @@ export function recoveredTurnFields(
   }
 }
 
+/** When the running turn a resume or activation attached to began: the owner's stamp, else (an older gateway sends
+ *  none) the clock this window already runs for it. That clock is another turn's when the owner names a different
+ *  execution than the one it was running for, and a finished turn's when the session was idle: count from now. */
+export function attachedTurnStartedAt(
+  attached: Pick<SessionResumeResult, 'pending' | 'turn_started_at'>,
+  state: Pick<ClientSessionState, 'busy' | 'turnAdmissionId' | 'turnStartedAt'>
+): number {
+  if (typeof attached.turn_started_at === 'number' && attached.turn_started_at > 0) {
+    return attached.turn_started_at * 1000
+  }
+
+  const running = runningAdmission(attached.pending)
+  const otherTurn = running && state.turnAdmissionId && running !== state.turnAdmissionId
+
+  return (state.busy && !otherTurn && state.turnStartedAt) || Date.now()
+}
+
 /** The execution a warm activation leaves the session naming. A frame that named one while `session.activate` was
  *  in flight is newer than its snapshot; otherwise the snapshot's running execution replaces the one this tab last
  *  streamed, which may have finished before the session moved on elsewhere. */

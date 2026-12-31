@@ -45,6 +45,10 @@ export interface ApprovalCopy {
     title: string
     partial: string
   }
+  spend: {
+    title: string
+    timedOutSystemLine: string
+  }
   schedule: {
     title: string
     allowSession: string
@@ -107,6 +111,8 @@ export interface UserDeviceBadgeCopy {
   /** *agent* is its name, *machine* the saved connection it runs on. */
   askTitle: (agent: string, machine: string) => string
   askBody: string
+  /** Where the answer is not kept (`savesUserDeviceAnswer`), so there is no setting to turn back on. */
+  askBodyUnsaved: string
   allow: string
   deny: string
   askFailed: string

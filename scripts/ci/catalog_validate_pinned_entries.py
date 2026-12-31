@@ -44,6 +44,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from collections.abc import Callable
 from functools import cache
 from pathlib import Path
@@ -92,6 +93,8 @@ _SELF_UPDATER_ALLOWLIST = Path(__file__).resolve().with_name("catalog_self_updat
 # 600s: listed repos reach >1 GB (hermes-jackal-verified 1.43 GB, hindsight 741 MB); 120s would
 # false-fail a re-pin on a slow runner.
 _CLONE_SECONDS = 600
+_CLONE_ATTEMPTS = 3
+_CLONE_RETRY_SECONDS = 10
 _VALIDATE_SECONDS = 600
 _ATTEST_SECONDS = 120
 _PROVENANCE = "https://slsa.dev/provenance/v1"
@@ -171,8 +174,15 @@ def escaping_symlink(clone_dir: str) -> str | None:
 
 def _checkout_pin(repo: str, sha: str, clone_dir: str) -> None:
     # Full clone (no --depth 1): the pinned sha may not be the branch tip.
-    if _run(["git", "clone", repo, clone_dir], timeout=_CLONE_SECONDS).returncode != 0:
-        raise EntryRejected(f"clone failed for {repo}")
+    for attempt in range(1, _CLONE_ATTEMPTS + 1):
+        returncode = _run(["git", "clone", repo, clone_dir], timeout=_CLONE_SECONDS).returncode
+        if returncode == 0:
+            break
+        # This gate blocks merges, so ride out a short outage at the host. Not a clone that hit
+        # its limit (124): repeating it would use up the job's own time limit.
+        if returncode == 124 or attempt == _CLONE_ATTEMPTS:
+            raise EntryRejected(f"clone failed for {repo}")
+        time.sleep(_CLONE_RETRY_SECONDS)
     # The pin must name a commit object -- a tag-object sha would peel to a commit the reviewer
     # never declared as the pin.
     kind = _run(["git", "-C", clone_dir, "cat-file", "-t", sha],
@@ -338,10 +348,12 @@ def _warn_sdk_required_soon(name: str, issues: list[str]) -> None:
     title = "Python SDK required soon"
     name, *lines = [_report_line(text).strip() for text in (name, *issues)]
     rest = (
-        f"is not on hermes_sdk yet ({len(issues)} issue(s)). This is warn-only during the 1-week grace period "
-        "while users wait for a Hermes release shipping hermes_sdk; enforcement flips to --require-sdk-for-added "
-        "next week. See apps/docs/content/en/developer-guide/plugins/sdk-guide.md. If you adopt hermes_sdk before "
-        "the next release, set requires_hermes in your manifest so older installs do not load it."
+        f"is not on hermes_sdk yet ({len(issues)} issue(s)). This is only a warning for now. Starting "
+        "January 31, 2027, catalog CI rejects new and updated Python plugins that do not use hermes_sdk. Please "
+        "migrate before then: see apps/docs/content/en/developer-guide/plugins/sdk-guide.md, and set "
+        "requires_hermes in your manifest so older installs do not load the plugin. If the SDK lacks a seam you "
+        "need, reach out early (https://discord.gg/NousResearch) and open an issue: "
+        "https://github.com/NousResearch/hermes-agent/issues/new?template=feature_request.yml"
     )
     print(f"::warning title={title}::{_escape_gha_data(f'New Python plugin {name} {rest}')}")
     for line in lines:
@@ -380,7 +392,8 @@ def _requires_sdk(plugin_dir: Path, repo: str, subdir: str, base: Callable[[], _
         if issues:
             print(
                 "::warning::Existing Python plugin is not on hermes_sdk yet "
-                f"({len(issues)} issue(s)); see apps/docs/content/en/developer-guide/plugins/sdk-guide.md"
+                f"({len(issues)} issue(s)); see apps/docs/content/en/developer-guide/plugins/sdk-guide.md. "
+                "Starting January 31, 2027, catalog CI rejects updates to Python plugins that do not use hermes_sdk."
             )
             for issue in issues:
                 print(_report_line(issue))
@@ -563,7 +576,7 @@ def main(argv: list[str] | None = None) -> int:
     sdk.add_argument(
         "--warn-sdk-for-added", action="store_true",
         help="warn loudly instead of rejecting new native Python packages not yet on hermes_sdk "
-             "(temporary grace period until a release ships hermes_sdk)",
+             "(until enforcement starts on January 31, 2027)",
     )
     args = parser.parse_args(argv)
     base_packages = cache(_base_packages) if args.require_sdk_for_added or args.warn_sdk_for_added else None

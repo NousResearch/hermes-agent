@@ -218,6 +218,7 @@ def _copy_session_row(session: dict[str, Any], running_ids: set[str]) -> dict[st
     row = dict(session)
     if _session_matches_ids(row, running_ids):
         row["is_active"] = True
+        row["is_running"] = True
     return row
 
 
@@ -233,7 +234,10 @@ def _collect_shelf_sessions(
         if sid in page_ids:
             continue
         is_pinned = bool(session.get("pinned")) or _session_matches_ids(session, pinned_ids)
-        is_running = bool(session.get("is_active")) or _session_matches_ids(session, running_ids)
+        is_running = (
+            bool(session.get("is_running") or session.get("is_active"))
+            or _session_matches_ids(session, running_ids)
+        )
         if is_pinned or is_running:
             shelf.append(_copy_session_row(session, running_ids))
     return shelf
@@ -536,7 +540,12 @@ def build_paged_project_sessions(
     return sliced
 
 
-def running_session_ids_for_home(profile_home: str, db: Any = None) -> set[str]:
+def running_session_ids_for_home(
+    profile_home: str,
+    db: Any = None,
+    *,
+    persistence: Any = None,
+) -> set[str]:
     """Read-only snapshot of live running session keys owned by ``profile_home``
     (in-process legacy ``_sessions`` plus active canonical ``session_turn_leases``)."""
     from tui_gateway import server
@@ -557,15 +566,33 @@ def running_session_ids_for_home(profile_home: str, db: Any = None) -> set[str]:
             val = rec.get(field)
             if isinstance(val, str) and val.strip():
                 running.add(val.strip())
-    if db is not None:
+    if persistence is not None:
+        with contextlib.suppress(Exception):
+            for sid in persistence.coordination.list_active_turn_lease_ids():
+                if sid:
+                    running.add(str(sid))
+    elif db is not None:
         persistence_for = getattr(server, "_persistence_for", None)
         if persistence_for is not None:
             with contextlib.suppress(Exception):
-                with persistence_for(db) as persistence:
-                    for sid in persistence.coordination.list_active_turn_lease_ids():
+                with persistence_for(db) as store:
+                    for sid in store.coordination.list_active_turn_lease_ids():
                         if sid:
                             running.add(str(sid))
     return running
+
+
+def session_is_running_for_home(
+    session: dict[str, Any],
+    profile_home: str,
+    *,
+    persistence: Any = None,
+) -> bool:
+    """True iff ``session`` (or its lineage) matches a live running turn in ``profile_home``."""
+    return _session_matches_ids(
+        session,
+        running_session_ids_for_home(profile_home, persistence=persistence),
+    )
 
 
 def _server_build_project_tree(server_mod: Any) -> Callable[..., tuple[dict[str, Any], str | None]]:

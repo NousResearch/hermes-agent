@@ -153,3 +153,14 @@ def test_fork_while_another_thread_holds_the_watch_lock_does_not_wedge_the_child
     exit_code, child_generation = json.loads(proc.stdout.strip().splitlines()[-1])
     assert exit_code == 0  # -SIGALRM: the child waited on a lock no thread of its own holds
     assert isinstance(child_generation, int)
+
+
+def test_a_mount_point_is_found_by_its_exact_name(monkeypatch, tmp_path):
+    """The kernel writes a space or a backslash in the name as an octal escape."""
+    table = tmp_path / "mountinfo"
+    table.write_bytes(rb"36 35 8:1 /home/f /work/my\040file\134x.txt rw,relatime - ext4 /dev/sda1 rw" + b"\n")
+    monkeypatch.setattr(filesystems, "_MOUNTINFO", str(table))
+    assert filesystems.is_mount_point("/work/my file\\x.txt")
+    assert not filesystems.is_mount_point("/work/my") and not filesystems.is_mount_point("/work")
+    monkeypatch.setattr(filesystems, "_MOUNTINFO", str(tmp_path / "missing"))
+    assert not filesystems.is_mount_point("/work/my file\\x.txt")

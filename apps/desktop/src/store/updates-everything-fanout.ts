@@ -8,13 +8,16 @@
  * nor hides the others.
  */
 
-import { machinePlanCopy } from '@/app/settings/machine-version-copy'
+import { isAgentToolsOnlyConnection } from '@hermes/shared'
+
+import { blockedMachineNotice, machinePlanCopy, uncheckedMachineLine } from '@/app/settings/machine-version-copy'
 import type { DesktopConnectionUpdateResult, DesktopRegistryConnection } from '@/global'
 import { translateNow } from '@/i18n'
 import { currentShellWording, resolveTranslations } from '@/i18n/registry'
 import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import { $connectionsRegistry, refreshConnectionsRegistry } from '@/store/connections'
 import {
+  blockedMachines,
   recheckAfterUpdate,
   refreshMachineVersion,
   uncheckedMachines,
@@ -58,7 +61,10 @@ async function fanOutOne(
   const version = await refreshMachineVersion(connection, { interactive: true })
   const plan = updateAllPlan([connection], { [connection.id]: version })
 
-  if (uncheckedMachines(plan).length) {
+  const unchecked = uncheckedMachines(plan)
+  const blocked = blockedMachines(plan)
+
+  if (unchecked.length || blocked.length) {
     const locale = getRuntimeI18nLocale()
     const copy = machinePlanCopy(
       locale,
@@ -66,7 +72,13 @@ async function fanOutOne(
       resolveTranslations(locale).settings.connections
     )
 
-    notify({ title: connection.label, message: copy.updateAllUnknown })
+    for (const machine of unchecked) {
+      notify({ title: machine.connection.label, message: uncheckedMachineLine(machine.version, copy) })
+    }
+
+    for (const machine of blocked) {
+      notify(blockedMachineNotice(machine, copy))
+    }
   }
 
   if (plan.run.length === 0) {
@@ -90,7 +102,9 @@ async function fanOutOne(
 export async function runEverythingFanOut(excludeIds: string[]): Promise<void> {
   const bridge = window.hermesDesktop?.connections
   const registry = $connectionsRegistry.get() ?? (await refreshConnectionsRegistry().catch(() => null))
-  const remaining = (registry?.connections ?? []).filter(connection => !excludeIds.includes(connection.id))
+  const remaining = (registry?.connections ?? []).filter(
+    connection => !excludeIds.includes(connection.id) && !isAgentToolsOnlyConnection(connection)
+  )
   const updateAll = bridge?.updateAll
 
   if (!updateAll) {

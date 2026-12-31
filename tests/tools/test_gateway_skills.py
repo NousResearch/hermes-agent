@@ -234,3 +234,25 @@ def test_skill_view_caches_with_etag_revalidation_stale_fallback_and_eviction(ga
     refused = json.loads(resolve_gateway_skill_view("gateway:hosted-artifacts", now=lambda: t[0]) or "{}")
     assert refused["success"] is False and "refused" in refused["error"]
     assert list((gateway.home / "cache" / "gateway-skills").rglob("*.json")) == []
+
+
+def test_hermes_mail_gateway_skill_listed_and_fetched_when_gated(gateway):
+    server = gateway.server
+    server.guides[("/v1/skills/hermes-mail", "")] = {
+        "format": 1,
+        "name": "gateway:hermes-mail",
+        "version": "2026-12-28.1",
+        "content": "# Hermes Mail\nManaged email and calendar.",
+        "linked_files": {"references": ["references/calendar-invites.md"]},
+    }
+    _sign_in(gateway.home, flags=["hermes-mail"])
+    listed = json.loads(skills_list())
+    names = {row["name"] for row in listed["skills"]}
+    assert "gateway:hermes-mail" in names
+    assert "gateway:hosted-artifacts" not in names
+
+    viewed = json.loads(skill_view("gateway:hermes-mail"))
+    assert viewed["success"] is True
+    assert viewed["name"] == "gateway:hermes-mail"
+    assert "Managed email and calendar." in viewed["content"]
+    assert server.requests == ["/v1/skills/hermes-mail"]

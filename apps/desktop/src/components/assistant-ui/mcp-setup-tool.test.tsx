@@ -156,7 +156,12 @@ describe('the MCP setup card', () => {
     expect(rpc).toHaveBeenLastCalledWith('connection.respond', {
       op_id: 'operation-1',
       owner: { session_id: SESSION_ID, type: 'session' },
-      result: { targets: [{ name: 'linear', status: 'skipped' }, { name: 'postgres', status: 'skipped' }] }
+      result: {
+        targets: [
+          { name: 'linear', status: 'skipped' },
+          { name: 'postgres', status: 'skipped' }
+        ]
+      }
     })
   })
 
@@ -310,7 +315,9 @@ describe('the MCP setup card', () => {
     const rotation = {
       ...LINEAR,
       action: 'authorize' as const,
-      requiredEnv: [{ default: '', name: 'LINEAR_API_KEY', prompt: 'Enter LINEAR_API_KEY', required: true, secret: true }]
+      requiredEnv: [
+        { default: '', name: 'LINEAR_API_KEY', prompt: 'Enter LINEAR_API_KEY', required: true, secret: true }
+      ]
     }
 
     setConnectionRequest({ ...REQUEST, targets: [rotation] })
@@ -395,7 +402,8 @@ describe('the MCP setup card', () => {
 
   describe('signing in on a gateway that runs on another machine', () => {
     const OWN = 'http://127.0.0.1:45991/callback'
-    const link = (redirect: string) => `https://idp.example/authorize?state=s1&redirect_uri=${encodeURIComponent(redirect)}`
+    const link = (redirect: string) =>
+      `https://idp.example/authorize?state=s1&redirect_uri=${encodeURIComponent(redirect)}`
 
     // What the gateway minted before any client was asked: its own loopback, dead in this browser.
     const row: ConnectionTarget = {

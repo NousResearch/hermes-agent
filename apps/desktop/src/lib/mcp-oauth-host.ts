@@ -354,9 +354,7 @@ async function completeMcpBrowserOAuth({
 }: CompleteOptions): Promise<McpOAuthFlow> {
   const deadline = Date.now() + timeoutMs
   const scope = capabilityScoped(requestedProfile)
-  const flow = card
-    ? cardFlow(card, serverName, scope)
-    : restFlow(window.hermesDesktop.api, serverName, scope)
+  const flow = card ? cardFlow(card, serverName, scope) : restFlow(window.hermesDesktop.api, serverName, scope)
   // Opened now, while the click's user activation lasts; detach opener immediately so the blank
   // same-origin tab never exposes window.opener across the async start round-trip.
   const popup = window.open('', '_blank')

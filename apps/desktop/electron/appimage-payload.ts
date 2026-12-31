@@ -479,13 +479,11 @@ export async function listCompletedAppImageBuilds(root: string): Promise<Complet
 
     const payloadDir = path.join(dir, PAYLOAD_DIR)
     const stamp = readPayloadInstallStamp(payloadDir)
-    const version =
-      (typeof marker.version === 'string' && marker.version.trim()) || bundleStampVersion(stamp) || null
+    const version = (typeof marker.version === 'string' && marker.version.trim()) || bundleStampVersion(stamp) || null
     const appImagePath =
       typeof marker.appImagePath === 'string' && marker.appImagePath.trim() ? marker.appImagePath.trim() : null
     const channel =
-      (typeof marker.channel === 'string' && marker.channel.trim()) ||
-      (stamp ? packagedReleaseChannel(stamp) : null)
+      (typeof marker.channel === 'string' && marker.channel.trim()) || (stamp ? packagedReleaseChannel(stamp) : null)
 
     builds.push({
       key: entry.name,
@@ -665,7 +663,12 @@ export async function collectStalePayloadCopies(host: CleanupHost, keepPrevious:
  * only after confirming no live process and no user/system systemd gateway unit uses it.
  */
 export async function removeSupersededPayloadCopy(host: CleanupHost, supersededKey: string): Promise<boolean> {
-  if (!supersededKey || supersededKey === host.plan.key || supersededKey.includes('/') || supersededKey.includes('..')) {
+  if (
+    !supersededKey ||
+    supersededKey === host.plan.key ||
+    supersededKey.includes('/') ||
+    supersededKey.includes('..')
+  ) {
     return false
   }
 

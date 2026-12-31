@@ -27,10 +27,7 @@ function openTab(page = `${SITE}/`) {
   watchPreviewGuestSignIn(guest)
 
   /** One request that the server answers with 401; returns Electron's callback. */
-  const challenge = (
-    url: string,
-    { frame = SITE, isProxy = false, realm = 'admin', type = 'mainFrame' } = {}
-  ) => {
+  const challenge = (url: string, { frame = SITE, isProxy = false, realm = 'admin', type = 'mainFrame' } = {}) => {
     const preventDefault = vi.fn()
     const callback = vi.fn()
     const asking = { origin: frame, parent: { origin: frame } }
@@ -162,7 +159,11 @@ describe('watchPreviewGuestSignIn', () => {
   it.each([
     ['an image from another site', 'http://other.test/x.png', { type: 'image' }],
     ["another site's frame", 'http://other.test/frame', { type: 'subFrame' }],
-    ["the page's own address, asked for by another site's frame", `${SITE}/x`, { frame: 'http://other.test', type: 'xhr' }],
+    [
+      "the page's own address, asked for by another site's frame",
+      `${SITE}/x`,
+      { frame: 'http://other.test', type: 'xhr' }
+    ],
     ['a proxy', `${SITE}/`, { isProxy: true }]
   ])('leaves a challenge from %s unanswered', (_name, url, options) => {
     const { challenge, shown } = openTab()

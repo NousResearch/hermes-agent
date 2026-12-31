@@ -47,8 +47,7 @@ export const dePreviewWeb: TranslationOverride<Translations['preview']['web']> =
   captureStop: {
     camera: 'Diese Seite kann deine Kamera verwenden. Klicke, um das zu beenden und die Seite neu zu laden.',
     microphone: 'Diese Seite kann dein Mikrofon verwenden. Klicke, um das zu beenden und die Seite neu zu laden.',
-    both:
-      'Diese Seite kann deine Kamera und dein Mikrofon verwenden. Klicke, um das zu beenden und die Seite neu zu laden.'
+    both: 'Diese Seite kann deine Kamera und dein Mikrofon verwenden. Klicke, um das zu beenden und die Seite neu zu laden.'
   },
   certificateTitle: 'Dem Zertifikat dieser Website wird nicht vertraut',
   certificateBody:

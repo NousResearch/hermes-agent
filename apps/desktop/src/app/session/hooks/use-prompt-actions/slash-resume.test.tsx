@@ -14,7 +14,12 @@ import {
   _resetSessionOwnerHintsForTests,
   setSessions
 } from '@/store/session'
-import { $sessionTiles, focusedSessionWorkspaceScope, knownOwnerForSession, openSessionTile } from '@/store/session-states'
+import {
+  $sessionTiles,
+  focusedSessionWorkspaceScope,
+  knownOwnerForSession,
+  openSessionTile
+} from '@/store/session-states'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { actRender, Harness, type HarnessHandle, sessionInfo } from './index-test-utils'
@@ -144,7 +149,9 @@ describe('/resume with a name or an id', () => {
     const owner = { connectionId, profile: connectionId === 'local' ? 'default' : 'work' }
     const navigate = vi.fn()
     $shellChoice.set(true)
-    setSessions([sessionInfo({ connection_id: connectionId, id: 'saved-alpha', profile: owner.profile, title: 'alpha' })])
+    setSessions([
+      sessionInfo({ connection_id: connectionId, id: 'saved-alpha', profile: owner.profile, title: 'alpha' })
+    ])
     openSessionTile('bot-chat', 'center', undefined, undefined, {
       ownerRoute: work,
       workspaceMode: 'bots',

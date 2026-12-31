@@ -400,7 +400,9 @@ function domSections(
             key="link-copy-resolved"
             label={copy.link.copyResolvedUrl}
             onSelect={() =>
-              void reachablePreviewUrl(linkUrl, target.linkChat ?? $focusedStoredSessionId.get()).then(writeClipboardText)
+              void reachablePreviewUrl(linkUrl, target.linkChat ?? $focusedStoredSessionId.get()).then(
+                writeClipboardText
+              )
             }
           />
         ) : null

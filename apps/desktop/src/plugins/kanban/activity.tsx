@@ -147,7 +147,8 @@ const EVENT_LINES: Record<string, (e: EventReader) => EventLine> = {
 
     return {
       label: k.evtMovedTo(col('status') ?? '?'),
-      detail: reason && PARENT_REOPENED.has(reason) ? k.evtCardReopened(name(str('parent') ?? '?')) : (reason ?? undefined)
+      detail:
+        reason && PARENT_REOPENED.has(reason) ? k.evtCardReopened(name(str('parent') ?? '?')) : (reason ?? undefined)
     }
   },
   timed_out: ({ k, p, str }) => ({
@@ -229,7 +230,9 @@ export function ActivityFeed({
           return (
             <li className="flex flex-col gap-0.5 text-[0.6875rem]" key={event.id}>
               <div className="flex items-baseline gap-2">
-                <span className="max-w-[75%] shrink-0 text-(--ui-text-secondary) [overflow-wrap:anywhere]">{label}</span>
+                <span className="max-w-[75%] shrink-0 text-(--ui-text-secondary) [overflow-wrap:anywhere]">
+                  {label}
+                </span>
                 {detail && (
                   <span className="min-w-0 truncate text-[0.625rem] text-(--ui-text-quaternary)" title={detail}>
                     {detail}

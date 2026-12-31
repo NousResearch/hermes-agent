@@ -4,9 +4,27 @@
  * browser or computer lists the chat without its messages. The kept list is a shortcut only: a gateway without
  * the route, a failed request or a malformed answer all lead to the transcript.
  */
-import { artifactHref, artifactIdentity, type ArtifactRecord, artifactSessionTitle, readSessionArtifacts, type SessionArtifactReadResult } from '@/app/artifacts/artifact-utils'
-import { capChatItems, type IndexedChat, ITEM_INDEX_VERSION, MAX_STORED_VALUE_CHARS } from '@/app/artifacts/item-index-snapshot'
-import { getLibraryItems, getSessionMessages, putLibraryItems, type StoredLibraryItem, type StoredLibraryItems } from '@/hermes'
+import {
+  artifactHref,
+  artifactIdentity,
+  type ArtifactRecord,
+  artifactSessionTitle,
+  readSessionArtifacts,
+  type SessionArtifactReadResult
+} from '@/app/artifacts/artifact-utils'
+import {
+  capChatItems,
+  type IndexedChat,
+  ITEM_INDEX_VERSION,
+  MAX_STORED_VALUE_CHARS
+} from '@/app/artifacts/item-index-snapshot'
+import {
+  getLibraryItems,
+  getSessionMessages,
+  putLibraryItems,
+  type StoredLibraryItem,
+  type StoredLibraryItems
+} from '@/hermes'
 import type { SessionInfo } from '@/types/hermes'
 
 const KINDS: readonly unknown[] = ['image', 'file', 'link']

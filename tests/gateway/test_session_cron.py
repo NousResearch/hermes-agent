@@ -194,3 +194,45 @@ def test_draining_owner_still_answers_status_and_cancel_of_admitted_cron_work(tm
         asyncio.run(probe())
     finally:
         db.close()
+
+
+def test_cron_submit_without_workdir_uses_agent_cwd(tmp_path, monkeypatch):
+    """When a cron job omits workdir, the fallback cwd uses resolve_agent_cwd().
+    An absolute path is passed to build_policy instead of "." or absent,
+    which fails gateway validation on Windows (Docker terminal backends, #163743).
+    """
+    from cron import jobs
+    from gateway import run, session_cron
+    from gateway.session import SessionStore
+    from gateway.session_authority import SessionAuthority
+    from gateway.session_contract import SessionActor
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    monkeypatch.setattr(jobs, 'get_job', lambda jid: {'id': jid, 'prompt': 'test'})
+    monkeypatch.setattr(run, '_load_gateway_config', lambda: {'model': {}, 'platform_toolsets': {'cli': []}})
+    fake_cwd = tmp_path / 'my-workspace'
+    fake_cwd.mkdir()
+    monkeypatch.setattr(session_cron, 'resolve_agent_cwd', lambda: fake_cwd)
+    db = storage_handle(tmp_path)
+    from gateway.config import GatewayConfig
+    store = SessionStore(tmp_path / 'sessions', GatewayConfig())
+    runner = SimpleNamespace(_draining=False, session_store=store, adapters={})
+    authority = SessionAuthority(runner, profile_id=str(tmp_path), instance_id='test',
+                                 persistence=storage_handle(tmp_path),
+                                 epoch=db.runtime.begin_epoch(instance_id='test'))
+    runner.session_authority = authority
+    monkeypatch.setattr(authority, '_schedule', lambda ref: None)
+    actor = SessionActor('owner', str(tmp_path),
+                         frozenset({'session:create', 'session:submit', 'session:control'}), 'viewer')
+
+    async def probe():
+        params = {'job_id': 'job-no-workdir', 'request_id': 'fire', 'extra_prompt': None}
+        receipt = await session_cron.operation(authority, 'submit', params, actor)
+        policy = runner.adapters[next(iter(runner.adapters))].policies[receipt['session_id']]
+        assert policy.cwd is not None
+        assert 'my-workspace' in str(policy.cwd)
+
+    try:
+        asyncio.run(probe())
+    finally:
+        db.close()

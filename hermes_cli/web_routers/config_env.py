@@ -237,7 +237,7 @@ async def update_config(
                 # language lets the desktop follow the OS on its next launch.
                 # Ordinary settings saves include merged defaults, not a choice.
                 preserve = {("display", "language")} if preserve_language else set()
-                # So must "off" for private addresses: while the file is below v67 an absent key can stand for "on".
+                # So must "off" for private addresses: while the file is below v68 an absent key can stand for "on".
                 # A record with the whole section comes from GET, where "off" may only be the default.
                 security = incoming.get("security")
                 if isinstance(security, dict) and DEFAULT_CONFIG["security"].keys() - security.keys():

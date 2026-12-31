@@ -110,7 +110,7 @@ def note_first_stamp(
         for key, value in pending_lsp_defaults(on_disk).items():
             if lsp.get(key) == on_disk["lsp"][key] and ("lsp", key) not in (preserve_keys or ()):
                 lsp[key] = value
-    # v67, owed by the file and not settled by this write (which may turn either key off).
+    # v68, owed by the file and not settled by this write (which may turn either key off).
     if owes_private_urls_key(on_disk) and owes_private_urls_key(to_write):
         to_write["security"] = {**(to_write.get("security") or {}), "allow_private_urls": True}
     for version in sorted({feature.left_at for feature in LEFT_CORE if feature.left_at}):
@@ -190,16 +190,16 @@ def edit_for_config_set(path, key: str, value: str, force: bool):
 
 
 def browser_key_opens_every_tool(doc: dict) -> bool:
-    """Whether *doc* is from before v67 and its ``browser.allow_private_urls`` still stands for every tool: the v67
+    """Whether *doc* is from before v68 and its ``browser.allow_private_urls`` still stands for every tool: the v68
     step has not reached it yet (a served profile, a restored backup, a file below the migration floor)."""
     from hermes_cli.config_migrations import owes_private_urls_key
 
-    return _coerce_config_version(doc.get("_config_version")) < 67 and owes_private_urls_key(doc)
+    return _coerce_config_version(doc.get("_config_version")) < 68 and owes_private_urls_key(doc)
 
 
 def keep_new_browser_choice_browser_only(on_disk: dict, to_write: dict) -> bool:
-    """A write that leaves the file below v67 must not turn into the old opt-in for every tool, by setting the browser
-    key or by removing the security value next to it. Write the ``false`` the v67 step looks for and return True; an
+    """A write that leaves the file below v68 must not turn into the old opt-in for every tool, by setting the browser
+    key or by removing the security value next to it. Write the ``false`` the v68 step looks for and return True; an
     opt-in already in *on_disk* stays as it is."""
     if not browser_key_opens_every_tool(to_write) or browser_key_opens_every_tool(on_disk):
         return False

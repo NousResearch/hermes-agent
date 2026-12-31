@@ -334,9 +334,9 @@ class TestGlobalAllowPrivateUrls:
         ids=["no-security-section", "security-key-blank", "security-key-unset", "security-key-null"],
     )
     def test_browser_key_alone_does_not_lift_the_global_guard(self, monkeypatch, cfg):
-        """browser.allow_private_urls is a browser-tool setting; config v67 moved the opt-outs that relied on it."""
+        """browser.allow_private_urls is a browser-tool setting; config v68 moved the opt-outs that relied on it."""
         monkeypatch.delenv("HERMES_ALLOW_PRIVATE_URLS", raising=False)
-        with patch("hermes_cli.config.read_raw_config", return_value={"_config_version": 67, **cfg}):
+        with patch("hermes_cli.config.read_raw_config", return_value={"_config_version": 68, **cfg}):
             assert _global_allow_private_urls() is False
             assert is_safe_url("http://192.168.1.1/") is False
 

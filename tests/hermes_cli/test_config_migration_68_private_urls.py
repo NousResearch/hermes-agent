@@ -1,4 +1,4 @@
-"""Migration 66→67: ``browser.allow_private_urls`` no longer lifts the global private-address guard.
+"""Migration 67→68: ``browser.allow_private_urls`` no longer lifts the global private-address guard.
 
 While ``security.allow_private_urls`` was unset the browser key used to stand in for it, so web,
 vision and media fetches reached private addresses too. The step writes that effective opt-out to the
@@ -27,7 +27,7 @@ def _step(home):
 
     results = {"env_added": [], "config_added": [], "warnings": []}
     with patch.dict(os.environ, {"HERMES_HOME": str(home)}):
-        run_migrations(66, results, quiet=True)
+        run_migrations(67, results, quiet=True)
     return results
 
 
@@ -48,7 +48,7 @@ def _global_allow_private(home):
 def test_browser_opt_out_becomes_an_explicit_security_opt_out(tmp_path, monkeypatch, security):
     monkeypatch.delenv("HERMES_ALLOW_PRIVATE_URLS", raising=False)
     home = tmp_path / "home"
-    _write(home, {"_config_version": 66, "browser": {"allow_private_urls": True}, "security": security})
+    _write(home, {"_config_version": 67, "browser": {"allow_private_urls": True}, "security": security})
     assert _global_allow_private(home) is True  # not migrated yet: read as the step will write it
 
     results = _step(home)
@@ -65,7 +65,7 @@ def test_browser_opt_out_becomes_an_explicit_security_opt_out(tmp_path, monkeypa
 
 def test_missing_security_section_is_created(tmp_path):
     home = tmp_path / "home"
-    _write(home, {"_config_version": 66, "browser": {"allow_private_urls": "yes"}})
+    _write(home, {"_config_version": 67, "browser": {"allow_private_urls": "yes"}})
 
     _step(home)
 
@@ -75,7 +75,7 @@ def test_missing_security_section_is_created(tmp_path):
 @pytest.mark.parametrize("value", [False, True, "false"])
 def test_explicit_security_value_is_kept(tmp_path, value):
     home = tmp_path / "home"
-    _write(home, {"_config_version": 66, "browser": {"allow_private_urls": True},
+    _write(home, {"_config_version": 67, "browser": {"allow_private_urls": True},
                   "security": {"allow_private_urls": value}})
     before = (home / "config.yaml").read_text(encoding="utf-8")
 
@@ -92,7 +92,7 @@ def test_explicit_security_value_is_kept(tmp_path, value):
 )
 def test_no_browser_opt_out_writes_nothing(tmp_path, browser):
     home = tmp_path / "home"
-    cfg = {"_config_version": 66, "security": {"redact_secrets": False}}
+    cfg = {"_config_version": 67, "security": {"redact_secrets": False}}
     if browser is not None:
         cfg["browser"] = browser
     _write(home, cfg)
@@ -106,7 +106,7 @@ def test_no_browser_opt_out_writes_nothing(tmp_path, browser):
 
 def test_step_is_idempotent(tmp_path):
     home = tmp_path / "home"
-    _write(home, {"_config_version": 66, "browser": {"allow_private_urls": True}})
+    _write(home, {"_config_version": 67, "browser": {"allow_private_urls": True}})
     _step(home)
     after_first = (home / "config.yaml").read_text(encoding="utf-8")
 
@@ -139,7 +139,7 @@ def test_settings_save_keeps_the_migrated_key_and_an_explicit_off(tmp_path):
     from hermes_cli.config import load_config, save_config
 
     home = tmp_path / "home"
-    _write(home, {"_config_version": 66, "browser": {"allow_private_urls": True}})
+    _write(home, {"_config_version": 67, "browser": {"allow_private_urls": True}})
     _step(home)
     with patch.dict(os.environ, {"HERMES_HOME": str(home)}):
         save_config(load_config())
@@ -163,14 +163,14 @@ def test_named_profile_is_migrated_by_update(monkeypatch, tmp_path):
     active = tmp_path / "profiles" / "active"
     sibling = tmp_path / "profiles" / "lan"
     _write(active, {"_config_version": DEFAULT_CONFIG["_config_version"]})
-    _write(sibling, {"_config_version": 66, "browser": {"allow_private_urls": True}})
+    _write(sibling, {"_config_version": 67, "browser": {"allow_private_urls": True}})
     monkeypatch.setattr(profiles_mod, "_get_profiles_root", lambda: tmp_path / "profiles")
     monkeypatch.setattr(profiles_mod, "_get_default_hermes_home", lambda: tmp_path / "no-such-default-home")
     monkeypatch.setattr(hermes_constants, "get_process_hermes_home", lambda: active)
 
     migrated = update_cmd._migrate_sibling_profile_configs()
 
-    assert ("lan", 66, DEFAULT_CONFIG["_config_version"]) in migrated
+    assert ("lan", 67, DEFAULT_CONFIG["_config_version"]) in migrated
     assert _read(sibling)["security"]["allow_private_urls"] is True
     assert "security" not in _read(active)
 
@@ -207,14 +207,14 @@ def test_the_save_that_first_stamps_a_config_carries_the_opt_in_over(tmp_path, m
     save_config(cfg, preserve_keys=preserve)
 
     raw = _read(tmp_path / "home")
-    assert raw["_config_version"] >= 67
+    assert raw["_config_version"] >= 68
     assert ((raw.get("security") or {}).get("allow_private_urls") is True) is carried
 
 
 @pytest.mark.parametrize("before, carried", [
     (None, False),  # no config.yaml yet
     ({"terminal": {"timeout": 90}}, False),
-    ({"_config_version": 66}, False),
+    ({"_config_version": 67}, False),
     ({"browser": {"allow_private_urls": True}}, True),  # on before the update: set again, it changes nothing
     ({"security": {"allow_private_urls": True}}, True),
 ], ids=["no-file", "unversioned", "older-version", "already-on", "security-on"])
@@ -242,7 +242,7 @@ def test_config_set_of_the_browser_key_is_not_taken_for_an_old_opt_in(tmp_path, 
     assert _global_allow_private(home) is carried
 
 
-@pytest.mark.parametrize("version, value", [(67, "true"), (66, "false")], ids=["current-file", "turned-off"])
+@pytest.mark.parametrize("version, value", [(68, "true"), (67, "false")], ids=["current-file", "turned-off"])
 def test_config_set_of_the_browser_key_writes_nothing_else_when_no_step_is_owed(tmp_path, monkeypatch, version, value):
     from hermes_cli.config import set_config_value
 
@@ -255,7 +255,7 @@ def test_config_set_of_the_browser_key_writes_nothing_else_when_no_step_is_owed(
     assert "security" not in _read(home)
 
 
-@pytest.mark.parametrize("version", [None, 11, 66, 67], ids=["unversioned", "below-floor", "older-version", "current"])
+@pytest.mark.parametrize("version", [None, 11, 67, 68], ids=["unversioned", "below-floor", "older-version", "current"])
 @pytest.mark.parametrize("security, own_answer", [(None, None), ({"allow_private_urls": False}, False)],
                          ids=["security-unset", "security-off"])
 def test_a_served_profile_no_migration_reached_keeps_its_access(tmp_path, monkeypatch, version, security, own_answer):
@@ -266,7 +266,7 @@ def test_a_served_profile_no_migration_reached_keeps_its_access(tmp_path, monkey
 
     monkeypatch.delenv("HERMES_ALLOW_PRIVATE_URLS", raising=False)
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "launch"))
-    _write(tmp_path / "launch", {"_config_version": 67})
+    _write(tmp_path / "launch", {"_config_version": 68})
     served = tmp_path / "profiles" / "lan"
     cfg = {"browser": {"allow_private_urls": True}}
     if version is not None:
@@ -282,7 +282,7 @@ def test_a_served_profile_no_migration_reached_keeps_its_access(tmp_path, monkey
     finally:
         reset_hermes_home_override(token)
 
-    assert allowed is (version != 67 if own_answer is None else own_answer)
+    assert allowed is (version != 68 if own_answer is None else own_answer)
 
 
 _NEW, _OLD, _OFF = {"terminal": {"timeout": 90}}, {"browser": {"allow_private_urls": True}}, {
@@ -324,7 +324,7 @@ _BROWSER, _SECURITY = "browser.allow_private_urls", "security.allow_private_urls
 _ON, _SEC_OFF = {"browser": {"allow_private_urls": True}}, {"security": {"allow_private_urls": False}}
 
 
-@pytest.mark.parametrize("version", [None, 66], ids=["unversioned", "older-version"])
+@pytest.mark.parametrize("version", [None, 67], ids=["unversioned", "older-version"])
 @pytest.mark.parametrize("before, write, opened", [
     # the browser key turned on by this write: the browser only
     (_NEW, lambda: _save_config(lambda cfg: cfg["browser"].update(allow_private_urls=True)), False),
@@ -354,7 +354,7 @@ _ON, _SEC_OFF = {"browser": {"allow_private_urls": True}}, {"security": {"allow_
         "patch-unset-section", "put-off", "raw-editor-off", "patch-off", "put-defaulted-record", "put-other-key",
         "patch-other-key", "cli-other-key"])
 def test_every_writer_leaves_the_answer_the_user_gave(tmp_path, monkeypatch, version, before, write, opened):
-    """On a file the v67 step still runs on. The answer is the same before that step and after it."""
+    """On a file the v68 step still runs on. The answer is the same before that step and after it."""
     from hermes_cli.post_update import step_migrate_config
     from utils import url_safety
 
@@ -375,7 +375,7 @@ def test_unsetting_the_security_key_says_that_off_is_kept(tmp_path, monkeypatch,
     from hermes_cli.config import unset_config_value
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
-    _write(tmp_path / "home", {"_config_version": 66, **_OFF})
+    _write(tmp_path / "home", {"_config_version": 67, **_OFF})
 
     unset_config_value(_SECURITY)
 

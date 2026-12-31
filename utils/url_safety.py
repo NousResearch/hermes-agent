@@ -177,7 +177,7 @@ def _resolve_allow_private_urls() -> bool:
         # (decided above), and a null there, which pins nothing, would erase the profile's value.
         cfg = _own_config(served)
         # Only the security key: ``browser.allow_private_urls`` is read by the browser for its own pages and must
-        # not open web, vision and media fetches (config v67 moved the setups that relied on it to this key).
+        # not open web, vision and media fetches (config v68 moved the setups that relied on it to this key).
         block = cfg.get("security")
         if isinstance(block, dict) and is_truthy_value(block.get("allow_private_urls"), default=False):
             return True
@@ -185,7 +185,7 @@ def _resolve_allow_private_urls() -> bool:
         # health: allow PLC0415 -- lazy like the config reads here: hermes_cli imports this module
         from hermes_cli.config_version_stamp import browser_key_opens_every_tool
         if browser_key_opens_every_tool(cfg):
-            return True  # not migrated to v67 yet: answer as that step will write it, whichever way the file got here
+            return True  # not migrated to v68 yet: answer as that step will write it, whichever way the file got here
     except Exception:
         pass  # config unavailable (tests, early import) — keep default
     if served is not None:

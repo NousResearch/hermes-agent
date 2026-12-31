@@ -62,6 +62,7 @@ from hermes_constants import get_hermes_home
 from speech.voice import live_auth
 from speech.voice.live_auth import LiveCredential
 from speech.voice.live_policy import (
+    LIVE_BRIEF,
     LIVE_PERSONA,
     MissingLiveCredential,
     voice_live_turn_note,  # re-exported: the tools.voice_live compat move resolves it here
@@ -242,13 +243,14 @@ def _chatgpt_voice(live: dict[str, Any]) -> str:
     return voice if voice in CHATGPT_LIVE_VOICES else ""
 
 
-def live_instructions(live: Optional[dict[str, Any]] = None, voice: Optional[dict[str, Any]] = None) -> str:
-    """The live persona plus the user's ``voice.instructions`` (every voice conversation) and
+def live_instructions(live: Optional[dict[str, Any]] = None, voice: Optional[dict[str, Any]] = None,
+                      persona: str = LIVE_PERSONA) -> str:
+    """*persona* plus the user's ``voice.instructions`` (every voice conversation) and
     ``voice.gpt_live.instructions`` (this mode only)."""
     voice = voice if voice is not None else voice_section()
     live = live if live is not None else _live_section(voice)
     extras = [voice_instructions(voice), str(live.get("instructions") or "").strip()]
-    return "\n\n".join([LIVE_PERSONA, *(extra for extra in extras if extra)])
+    return "\n\n".join([persona, *(extra for extra in extras if extra)])
 
 
 def gpt_live_status(voice: dict[str, Any]) -> dict[str, Any]:
@@ -307,18 +309,10 @@ def _chatgpt_call(cred: LiveCredential, sdp_offer: str, history: Optional[list],
         session["audio"]["output"]["voice"] = voice
     else:
         session.pop("audio")
-    initial_items = list(session.pop("input", None) or [])
-    # This endpoint does not follow ``session.instructions``; it does follow a developer message.
-    # Send only the user's own instructions: the stock persona sent this way stopped delegation in an
-    # earlier test (0 of 6 calls, see #171201).
-    section = voice_section()
-    own = "\n\n".join(text for text in (
-        voice_instructions(section), str(_live_section(section).get("instructions") or "").strip()) if text)
-    if own:
-        initial_items.insert(0, {"type": "message", "role": "developer",
-                                 "content": [{"type": "input_text", "text": own}]})
-    if initial_items:
-        session["initial_items"] = initial_items
+    # This endpoint does not follow ``session.instructions``; it does follow a leading developer message.
+    brief = {"type": "message", "role": "developer",
+             "content": [{"type": "input_text", "text": live_instructions(persona=LIVE_BRIEF)}]}
+    session["initial_items"] = [brief, *session.pop("input", [])]
     call_id = str(uuid.uuid4())
     req = urllib.request.Request(
         f"{cred.base_url}/realtime/calls?{_CHATGPT_CALL_QUERY}", method="POST",

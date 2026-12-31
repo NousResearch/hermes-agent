@@ -185,3 +185,72 @@ def test_sampler_keeps_every_record_whenever_the_old_per_record_cut_fit(
         for offset, display in enumerate(shown):
             original = records[start + offset]
             assert display == original or (len(display) < len(original) and _ELISION_PREFIX in display)
+
+
+# ---------------------------------------------------------------------------
+# Cut records keep their shape
+# ---------------------------------------------------------------------------
+
+
+def _parallel_calls_transcript(log_count: int) -> list[dict[str, Any]]:
+    """Six parallel ~1,400-char calls and their results ahead of ``log_count`` 12k logs (over the 160k cap)."""
+    turns = _transcript([12_000] * log_count, [6_000] * log_count)
+    calls = [{"id": f"par_{n}", "type": "function", "function": {
+        "name": "write_file", "arguments": json.dumps({"path": f"out{n}.txt", "content": f"ARGFACT{n}" + "a" * 1_360})}}
+        for n in range(6)]
+    results = [{"role": "tool", "tool_call_id": f"par_{n}", "name": "write_file",
+                "content": f"RESULTFACT{n}QZ " + _FILLER * 20} for n in range(6)]
+    turns[1:1] = [{"role": "assistant", "content": "Writing all six files in parallel.", "tool_calls": calls}, *results]
+    return turns
+
+
+@pytest.mark.parametrize("tail_mode", ["lean", "legacy"])
+@pytest.mark.parametrize("log_count", [25, 40], ids=["shrunk", "sampled"])
+def test_cut_parallel_call_record_keeps_structured_calls_and_tool_results(tail_mode: str, log_count: int) -> None:
+    compressor = _compressor(tail_mode)
+    turns = _parallel_calls_transcript(log_count)
+    records, slices, _text, _coverage, typed = _summary_input(compressor, turns)
+
+    cap = compressor._turns_input_cap()
+    assert sum(len(r) for r in records) > cap == 160_000, "setup: the transcript must exceed the input cap"
+    shown = {start + offset: display for start, run in slices for offset, display in enumerate(run)}
+    assert 1 in shown and len(shown[1]) < len(records[1]), "setup: the sampler must cut the parallel-call record"
+
+    issued = [tc for m in typed for tc in m.get("tool_calls") or ()]
+    assert [tc["id"] for tc in issued if tc["id"].startswith("par_")] == [f"par_{n}" for n in range(6)]
+    assert all(isinstance(json.loads(tc["function"]["arguments"]), dict) for tc in issued)
+    for n in range(6):
+        result = next(m for m in typed if m.get("tool_call_id") == f"par_{n}")
+        assert result["role"] == "tool" and f"RESULTFACT{n}QZ" in result["content"]
+    # The parallel results only ever arrive as tool output, never as assistant prose. (A log result whose call
+    # the sampler elided is an orphan and stays assistant text by design.)
+    assert not any("RESULTFACT" in (m.get("content") or "") or "write_file]: " in (m.get("content") or "")
+                   for m in typed if m["role"] != "tool")
+    pending: list[str] = []
+    for message in typed:
+        if message["role"] == "tool":
+            assert pending and message["tool_call_id"] == pending.pop(0)
+        else:
+            assert not pending, "every call is answered before the next non-tool message"
+            pending.extend(tc["id"] for tc in message.get("tool_calls") or ())
+    assert not pending
+    assert _sent_chars(typed) <= cap
+
+
+@pytest.mark.parametrize("log_count", [27, 40], ids=["shrunk", "sampled"])
+def test_cut_records_keep_the_legacy_head_share(log_count: int) -> None:
+    # The legacy per-record cut kept 4,000 head and 1,500 tail chars; over the cap the sampler keeps that 8:3 split,
+    # so a fact 3,500 chars into a 12k record survives where an even split near the 5,500 floor cut it.
+    compressor = _compressor()
+    turns = _transcript([12_000] * log_count, [3_500] * log_count)
+    records, slices, _text, _coverage, typed = _summary_input(compressor, turns)
+
+    typed_text = _typed_text(typed)
+    shown = [(start + offset, display) for start, run in slices for offset, display in enumerate(run)]
+    tool_rows = [(row, display) for row, display in shown if turns[row]["role"] == "tool"]
+    assert tool_rows and all(len(display) < len(records[row]) <= 12_100 for row, display in tool_rows), \
+        "setup: every shown log is cut near the fair floor"
+    assert all(len(display) <= 6_000 for _, display in tool_rows)
+    for row, display in tool_rows:
+        fact = _fact((row - 2) // 2)
+        assert fact in display and fact in typed_text

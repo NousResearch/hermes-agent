@@ -66,6 +66,11 @@ def auth_refresh(verdict: ClassifiedError) -> bool:
     return verdict.reason is _R.auth and verdict.should_rotate_credential
 
 
+def model_refusal(verdict: ClassifiedError) -> dict[str, Any]:
+    """What a verdict that refuses one model, not the key, tells the credential pool (its reset wins over the text's)."""
+    return verdict.error_context if verdict.error_context.get("model_credits") else {}
+
+
 def same_key_retry(verdict: ClassifiedError) -> bool:
     return verdict.reason is _R.rate_limit and verdict.retryable and not verdict.error_context.get("quota_exhausted")
 

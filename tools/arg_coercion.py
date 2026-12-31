@@ -1,16 +1,18 @@
 """Tool-argument type coercion: repair string-typed values the model emitted against a tool's JSON Schema.
 
 Models emit "42" for integers, "true" for booleans, JSON-encoded strings for
-arrays/objects (also nested inside containers), and bare scalars where an array
-is expected (wrapped in a one-element list). Coercion is schema-guided and
-conservative: originals are kept whenever a repair is not unambiguous.
+arrays/objects (also nested inside containers), bare scalars where an array
+is expected (wrapped in a one-element list), and ``null``, ``{}`` or ``""`` for
+optional fields they mean to leave unset (dropped so the tool default applies).
+Coercion is schema-guided and conservative: originals are kept whenever a repair
+is not unambiguous.
 """
 
 import json
 import logging
 import re
 from decimal import Decimal, InvalidOperation
-from typing import Any, Dict
+from typing import Any, Dict, Iterable
 
 from tools.registry import registry
 from tools.schema_sanitizer import lift_root_union_properties, resolve_local_schema_ref
@@ -43,6 +45,7 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
 
     entry = registry.get_entry(tool_name)
     strict = entry is not None and entry.strict_args
+    _drop_unset_placeholders(tool_name, args, properties if strict else (), parameters)
 
     for key, value in list(args.items()):
         prop_schema = properties.get(key)
@@ -113,6 +116,44 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
                 )
 
     return args
+
+
+# Optional number fields whose handler reads a blank as "clear this setting", not as "unset".
+_BLANK_CLEARS = {"cronjob_manage": ("repeat", "jitter_seconds")}
+
+
+def _drop_unset_placeholders(tool_name: str, args: dict[str, Any], keep: Iterable[str], parameters: dict) -> None:
+    """Remove the optional arguments, *keep* aside, whose value only says "unset", so the tool's own default applies."""
+    required = parameters["required"] if isinstance(parameters.get("required"), list) else ()
+    kept = (*keep, *required, *_BLANK_CLEARS.get(tool_name, ()))
+    for key, value in list(args.items()):
+        prop_schema = resolve_local_schema_ref(parameters["properties"].get(key), parameters)
+        if key in kept or not isinstance(prop_schema, dict) or not prop_schema:
+            continue
+        expected = prop_schema.get("type") or _union_branch_types(prop_schema, parameters)
+        if _is_unset_placeholder(value, prop_schema, expected):
+            del args[key]
+            logger.debug("coerce_tool_args: dropped %r placeholder for optional %s.%s", value, tool_name, key)
+
+
+def _is_unset_placeholder(value: Any, schema: dict, expected: str | list | None) -> bool:
+    """True when *value* is how a model that fills every optional slot spells "unset" (#72036), and
+    *schema* provably rejects it, so passing it on can only break the handler.
+
+    ``""`` where only numbers or booleans fit (*expected*, so unions count); ``null``, or ``{}`` for a
+    non-object, at a bare single-type property. Compositions, ``nullable`` and an enum naming ``null``
+    may accept ``null``, and an object field may mean ``{}``: those keep the value.
+    """
+    if isinstance(value, str):
+        types = {expected} if isinstance(expected, str) else set(expected or ())
+        return not value.strip() and bool(types & _SCALAR_TYPES) and not types & {"string", "object"}
+    if value is not None and value != {}:
+        return False
+    if not isinstance(expected, str) or expected == "null" or schema.get("nullable") is True:
+        return False
+    if any(key in schema for key in ("anyOf", "oneOf", "allOf", "const")) or None in (schema.get("enum") or ()):
+        return False
+    return value is None or expected != "object"
 
 
 def _union_branch_types(schema: dict, root_schema: Any) -> str | list | None:
@@ -193,7 +234,12 @@ def _normalize_json_strings_for_schema(
         expects_array = _schema_accepts_kind(schema, "array", root_schema)
         expects_object = _schema_accepts_kind(schema, "object", root_schema)
         if not ((expects_array and trimmed.startswith("[")) or (expects_object and trimmed.startswith("{"))):
-            return value
+            # A nested scalar ("2" for an integer sub-field) follows the top-level rule.
+            expected = schema.get("type") or _union_branch_types(schema, root_schema)
+            types = {expected} if isinstance(expected, str) else set(expected or ())
+            if keep_strings or not types & _SCALAR_TYPES or "string" in types:
+                return value
+            return _coerce_value(value, expected, schema=schema)
         try:
             parsed = json.loads(trimmed)
         except (ValueError, TypeError):
@@ -404,6 +450,8 @@ def _coerce_boolean(value: str):
     """Parse "true"/"false" (case-insensitive); original string otherwise."""
     return {"true": True, "false": False}.get(value.strip().lower(), value)
 
+
+_SCALAR_TYPES = {"integer", "number", "boolean"}
 
 # JSON-Schema scalar/container type -> coercer; "null" and unions are handled in _coerce_value.
 _SCALAR_COERCERS = {

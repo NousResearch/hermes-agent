@@ -463,8 +463,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # stream, never the projected block). getattr: a partial test runner has no resolver → stream.
         _resolve_reasoning = getattr(self._runner, "_show_reasoning_for_source", None)
         _reasoning_leads = bool(_resolve_reasoning(ctx.source)) if callable(_resolve_reasoning) else False
+        from gateway.session_context import turn_replies_on_github  # a PR comment cannot be edited: no previews
         want_stream_deltas = (not held and not ctx.scheduled_heartbeat and not _reasoning_leads
-                              and scfg.enabled_for(plat_streaming))
+                              and not turn_replies_on_github() and scfg.enabled_for(plat_streaming))
         # A finite (`-z`, `chat -q`) viewer prints only the terminal reply, like the classic quiet
         # CLI that never wired commentary. Commentary it cannot see must not be recorded as a
         # delivery, or a final that arrives as commentary (codex app-server) suppresses the reply.
@@ -774,20 +775,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # A finite (`chat -q`) viewer answers clarify headless and prints only the final reply.
         agent.clarify_context_callback = (
             None if want_interim_messages or _finite_viewer_turn() else clarify_context_sink(self))
-        # Thinking between tool calls is independent of tool_progress mode (Mattermost opts in
-        # per platform so global scratch-text doesn't leak into threads).
-        agent.thinking_progress = ctx._thinking_enabled
-        if ctx.mute_notification_reply:
-            # Controls and operational event/step callbacks remain wired. These
-            # presentation callbacks are rebound on every next turn.
-            agent.tool_progress_callback = None
-            agent.tool_start_callback = None
-            agent.tool_complete_callback = None
-            # Keep diagnostic observers installed; concrete sinks veto display.
-            agent.stream_delta_callback = None
-            agent.interim_assistant_callback = None
-            agent.clarify_context_callback = None
-            agent.thinking_progress = False
+        # A muted (notification-only) turn's presentation is ``notification_turn``'s alone: it clears
+        # every presentation callback around ``run_conversation`` (``_run_conversation_with_approval``).
+        # Thinking between tool calls rides ``tool_progress_callback`` gated by ``ctx._thinking_enabled``.
         ctx.agent_holder[0] = agent  # interrupt support
         if self._approval_owner is not None:
             authority, owner_id, generation = self._approval_owner
@@ -796,6 +786,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         self._attach_session_title_callback(agent, ctx)
         # Publish turn ownership for /stop, /new, disconnect and shutdown interrupts; older session
         # processes are outside this baseline and remain alive.
+        agent._process_owner_home = ctx.process_home  # first: an interrupt that sees the task id reads it
         agent._gateway_turn_process_task_id, agent._gateway_turn_process_baseline = ctx.process_task_id, ctx.process_baseline
         ctx.tools_holder[0] = getattr(agent, "tools", None)  # transcript logging
 
@@ -1860,7 +1851,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             "partial": result.get("partial", False), "completed": result.get("completed"),
             "interrupted": result.get("interrupted", False), "interrupt_message": result.get("interrupt_message"),
             "error": result.get("error"),
-            **{key: result[key] for key in ("silence_turn_id",) if key in result},
+            **{key: result[key] for key in ("silence_turn_id", "answer_text") if key in result},
+            # Not ``answer_kept`` itself: settlement reads that key, and the API reports the ``partial`` it derives.
+            **({"runtime_reply": True} if result.get("answer_kept") is False else {}),
             **{key: result[key] for key in _FAILURE_DESCRIPTOR_KEYS if key in result},
             "compression_exhausted": result.get("compression_exhausted", False),
             "compression_deferred": result.get("compression_deferred", False),
@@ -1907,7 +1900,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                     "response_transformed": bool(result.get("response_transformed")),
                     "agent_persisted": _agent_persisted_flag(result, agent),
                 }
-            return {"final_response": final_response, **common,
+            return {"final_response": final_response, **common, "runtime_reply": True,
                     "agent_persisted": _agent_persisted_flag(result, agent)}
         final_response = self._append_auto_media_tags(final_response, result, agent_history, history_media_paths)
         media_meta = {"auto_media_suffix": result["auto_media_suffix"]} if "auto_media_suffix" in result else {}

@@ -31,6 +31,11 @@ def _agent_build_wait_cap() -> float:
     return 600.0
 
 
+def _agent_init_timeout_message(waited: float) -> str:
+    """The retryable error a prompt gets when the deferred build outlived its wait."""
+    return f"agent initialization timed out after {int(waited)}s — your message was not sent; retry once the session is ready"
+
+
 def _wait_agent_for_prompt(session: dict, rid: str, sid: str) -> dict | None:
     """Patient ``_wait_agent`` for deferred prompt.submit: the client already got ``streaming`` and the
     first message IS the turn, while a cold build routinely outlives the flat 30s ceiling (timing out
@@ -56,8 +61,7 @@ def _wait_agent_for_prompt(session: dict, rid: str, sid: str) -> dict | None:
             return None
         waited = time.monotonic() - start
         if waited >= cap:
-            return _err(rid, 5032, f"agent initialization timed out after {int(waited)}s — "
-                        "your message was not sent; retry once the session is ready")
+            return _err(rid, 5032, _agent_init_timeout_message(waited))
         build_thread = session.get("_agent_build_thread")
         if build_thread is not None and not build_thread.is_alive() and not ready.is_set():
             # _build's finally guarantees ready.set(); dead thread + unset ready = died hard.

@@ -31,11 +31,7 @@ import { usePaneGatedMenu } from './use-pane-gated-menu'
 // `shrink` (not `shrink-0`) with a truncating label: the pill is the one
 // control in the row that can give width back continuously, so it absorbs the
 // squeeze between collapse stages instead of pushing Send past the edge.
-// Labels over 32 characters also get a bounded cap while shorter labels stay
-// content-sized (#172952, superseding the uncapped #49340 behavior there).
-const MODEL_PILL_LABEL_MAX_CHARS = 32
-// Tailwind needs a static class literal; keep it in sync with the threshold above.
-const MODEL_PILL_LABEL_CAP_CLASS = 'max-w-[32ch]'
+// A long name has a limit of its own besides (#172952): see ModelPillName.
 const UNKNOWN_TIER = atom('')
 
 const PILL = cn(
@@ -187,7 +183,7 @@ export function ModelPill({
     : `${copy.switchModel}: ${currentModel || copy.modelNone}`
 
   const title = pinnedOverride ? `${baseTitle} — ${copy.modelPinned}` : baseTitle
-  const fallbackTitle = `${copy.openModelPicker}: ${title}`
+  const fallbackTitle = `${copy.openModelPicker} — ${title}`
 
   if (!model.modelMenuContent) {
     return (
@@ -313,16 +309,11 @@ function ModelPillLabel({
       supportsFast: model.supportsFast,
       supportsUltrafast: model.supportsUltrafast
     })
-  const constrainLabel = Array.from(labelText).length > MODEL_PILL_LABEL_MAX_CHARS
 
   return (
     <>
       {currentModel.trim() ? (
-        <span
-          className={cn('portal-composer-model-name min-w-0 truncate', constrainLabel && MODEL_PILL_LABEL_CAP_CLASS)}
-        >
-          {labelText}
-        </span>
+        <ModelPillName text={labelText} />
       ) : (
         <GlyphSpinner className="opacity-50" spinner="braille" />
       )}
@@ -337,6 +328,62 @@ function ModelPillLabel({
       )}
       <ChevronDown className="portal-composer-pill-caret size-2.5 shrink-0 opacity-50" />
     </>
+  )
+}
+
+/** The most a name's ending keeps for itself, and what it keeps when no word starts in there. */
+const NAME_ENDING_MAX_CHARS = 12
+const NAME_ENDING_CHARS = 6
+/** A name this short fits the narrowest pill, so it stays in one piece. */
+const NAME_WHOLE_CHARS = 8
+/** The longest name that shows as wide as it is, in Latin letters; a longer one is held to about that width. */
+const NAME_FREE_LENGTH = 32
+/** `ch` is the width of a zero, wider than the average letter: 28 of them hold about 32 letters. */
+const NAME_LIMIT_CLASS = 'max-w-[28ch]'
+const WIDE_LETTER = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303f\uff01-\uff60]/u
+
+/** A name's length in Latin letters: a Chinese, Japanese or Korean one is as wide as two. */
+function nameLength(text: string): number {
+  return Array.from(text).reduce((length, char) => length + (WIDE_LETTER.test(char) ? 2 : 1), 0)
+}
+
+/** Splits a name where its ending starts: at a word when one starts late enough, else a few characters in. */
+function splitName(text: string): [start: string, ending: string] {
+  const chars = Array.from(text)
+  const from = chars.length - Math.min(NAME_ENDING_MAX_CHARS, Math.ceil(chars.length / 2))
+  const word = chars.findIndex((_, index) => index >= from && /[\s/:_-]/.test(chars[index - 1] ?? ''))
+  const at = word === -1 ? Math.max(from, chars.length - NAME_ENDING_CHARS) : word
+  // Letters of a joined script keep their joined shapes across the split.
+  const joiner = word === -1 && /\p{Script=Arabic}/u.test(chars[at] ?? '') ? '\u200d' : ''
+
+  return [chars.slice(0, at).join('') + joiner, joiner + chars.slice(at).join('')]
+}
+
+/**
+ * The name in full, up to 32 letters; a longer one is held to about that width, so the message keeps
+ * the room. Past that, or in a row with less room, the start gives way behind one ellipsis and the
+ * ending stays, because versions of one model differ there. CSS alone cuts, so nothing is measured. The ending never shrinks, except where it would leave the start no room at
+ * all: then it loses its own first letters, never its last.
+ */
+function ModelPillName({ text }: { text: string }) {
+  if (Array.from(text).length <= NAME_WHOLE_CHARS) {
+    return <span className="portal-composer-model-name truncate">{text}</span>
+  }
+
+  const [start, ending] = splitName(text)
+
+  return (
+    // `dir="auto"` keeps the two parts in reading order in a right-to-left window.
+    <span
+      className={cn(
+        'portal-composer-model-name flex min-w-0 whitespace-pre',
+        nameLength(text) > NAME_FREE_LENGTH && NAME_LIMIT_CLASS
+      )}
+      dir="auto"
+    >
+      <span className="min-w-0 truncate whitespace-pre">{start}</span>
+      <span className="flex max-w-[calc(100%-3.5ch)] shrink-0 justify-end overflow-hidden">{ending}</span>
+    </span>
   )
 }
 

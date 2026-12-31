@@ -669,6 +669,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `display.resume_skip_tool_only` | `true` |  |  | [Advanced settings](./advanced-settings.md) |
 | `display.runtime_footer.enabled` | `false` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `display.runtime_footer.fields` | `["model", "context_pct", "cwd"]` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `display.runtime_footer.provider_labels` | empty |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `display.show_commentary` | `true` |  |  | [Codex App-Server Runtime (optional)](../user-guide/features/codex-app-server-runtime.md) |
 | `display.show_reasoning` | `true` |  |  | [Hermes Desktop](../user-guide/desktop.md) |
 | `display.skin` | `"default"` |  |  | [Personality & SOUL.md](../user-guide/features/personality.md) |

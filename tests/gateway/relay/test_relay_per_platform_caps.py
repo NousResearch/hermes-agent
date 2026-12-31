@@ -152,6 +152,58 @@ async def test_adapter_resolves_per_chat_limits_from_inbound_platform():
     assert adapter.message_len_fn_for_chat("dc-1")(surrogate) == 1
 
 
+# ─────────────────── transport trust boundary: bad descriptor frames ───────────────────
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        None,
+        [],
+        123,
+        "x",
+        {},
+        {"platform": None},
+        {"platform": 123, "contract_version": "bad", "supports_edit": "yes"},
+        {"max_message_length": "no limit"},
+    ],
+)
+@pytest.mark.asyncio
+async def test_transport_survives_a_malformed_descriptor_payload(payload):
+    """A hostile ``descriptor`` value must degrade to a placeholder profile: an
+    exception here escapes ``_on_descriptor`` into the read loop and kills the
+    connection mid-handshake."""
+    t = _make_transport()
+    t._descriptor_ready = asyncio.get_running_loop().create_future()
+    await t._handle_frame(json.dumps({"type": "descriptor", "descriptor": payload}))
+
+    degraded = t._descriptor_ready.result()
+    assert degraded.platform == ""
+    assert degraded.max_message_length == 4096
+    # Nothing was named, so no per-platform capability surface registered.
+    assert t._descriptors_by_platform == {}
+    assert await t.handshake() == degraded
+
+
+@pytest.mark.asyncio
+async def test_transport_survives_a_descriptor_frame_with_no_payload():
+    t = _make_transport()
+    t._descriptor_ready = asyncio.get_running_loop().create_future()
+    await t._handle_frame(json.dumps({"type": "descriptor"}))
+
+    assert t._descriptor_ready.result().platform == ""
+
+
+@pytest.mark.parametrize("line", ["[]", "3", '"x"', "not json", '{"type": []}'])
+@pytest.mark.asyncio
+async def test_handle_frame_ignores_frames_that_are_not_objects(line):
+    """Frames that name no handler are dropped, not raised: the reader survives."""
+    t = _make_transport()
+    t._descriptor_ready = asyncio.get_running_loop().create_future()
+    await t._handle_frame(line)
+    assert not t._descriptor_ready.done()
+
+
 # ───────────────────── stream consumer integration ─────────────────────
 
 

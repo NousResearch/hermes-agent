@@ -11,10 +11,37 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass
+from typing import Any
 
 # Bump additively (never reinterpret an existing field); a breaking change
 # requires updating both repos in lockstep.
 CONTRACT_VERSION = 1
+
+# Documented chunk size when a connector sends no usable length ("no limit", or
+# hostile): the adapter must always be able to chunk.
+_DEFAULT_LENGTH = 4096
+
+# field -> (expected type, safe placeholder). A field a frame omits, or sends
+# with the wrong type, takes its placeholder: one bad frame degrades the
+# advertised capabilities instead of failing the handshake.
+_FIELD_SPECS: dict[str, tuple[type, Any]] = {
+    "contract_version": (int, CONTRACT_VERSION),
+    "platform": (str, ""),
+    "label": (str, ""),
+    "max_message_length": (int, _DEFAULT_LENGTH),
+    "supports_draft_streaming": (bool, False),
+    "supports_edit": (bool, False),
+    "supports_threads": (bool, False),
+    "markdown_dialect": (str, "plain"),
+    "len_unit": (str, "chars"),
+    "emoji": (str, "\U0001f50c"),
+    "platform_hint": (str, ""),
+    "pii_safe": (bool, False),
+    "supports_context": (bool, False),
+    "supports_inchannel_continuable": (bool, False),
+    "supports_block_formatting": (bool, False),
+    "supported_ops": (tuple, ()),
+}
 
 
 @dataclass(frozen=True)
@@ -71,25 +98,52 @@ class CapabilityDescriptor:
         """Deserialize a handshake JSON string; unknown keys ignored, missing keys default.
 
         Trust-boundary normalization (malformed input never breaks the handshake):
-        a non-positive/garbage ``max_message_length`` ("no limit", or hostile)
-        maps to the documented 4096 default so the adapter can always chunk;
-        ``supported_ops`` becomes a tuple of non-empty strings, or () (legacy
-        fallback) when malformed.
+        an unparseable frame or a non-object payload (``null``, ``[]``, ``3``) reads
+        as all placeholders; a non-positive/garbage ``max_message_length`` ("no
+        limit", or hostile) maps to the documented 4096 default so the adapter can
+        always chunk; ``supported_ops`` becomes a tuple of non-empty strings, or ()
+        (legacy fallback) when malformed; every other field that is missing or of
+        the wrong type takes its placeholder, so a hostile frame cannot raise here.
         """
-        raw = json.loads(data)
-        known = cls.__dataclass_fields__  # type: ignore[attr-defined]
-        filtered = {k: v for k, v in raw.items() if k in known}
-        if "max_message_length" in filtered:
-            try:
-                if int(filtered["max_message_length"]) <= 0:
-                    filtered["max_message_length"] = 4096
-            except (TypeError, ValueError):
-                filtered["max_message_length"] = 4096
-        if "supported_ops" in filtered:
-            raw_ops = filtered["supported_ops"]
-            filtered["supported_ops"] = (
+        raw = _claimed(data)
+        if "max_message_length" in raw:
+            raw["max_message_length"] = _positive_length(raw["max_message_length"])
+        if "supported_ops" in raw:
+            raw_ops = raw["supported_ops"]
+            raw["supported_ops"] = (
                 tuple(str(op) for op in raw_ops if isinstance(op, str) and op)
                 if isinstance(raw_ops, (list, tuple))
                 else ()
             )
-        return cls(**filtered)
+        fields: dict[str, Any] = {}
+        for name, (kind, placeholder) in _FIELD_SPECS.items():
+            value = raw.get(name, placeholder)
+            fields[name] = value if _is_type(value, kind) else placeholder
+        return cls(**fields)
+
+
+def _claimed(data: str) -> dict[str, Any]:
+    """The frame's known keys; {} for unparseable JSON or a non-object payload."""
+    try:
+        raw = json.loads(data)
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {k: v for k, v in raw.items() if k in _FIELD_SPECS}
+
+
+def _positive_length(value: Any) -> int:
+    """``value`` as a positive char count; "no limit" (<=0) or garbage is the default."""
+    if isinstance(value, bool):
+        return _DEFAULT_LENGTH
+    try:
+        length = int(value)
+    except (TypeError, ValueError):
+        return _DEFAULT_LENGTH
+    return length if length > 0 else _DEFAULT_LENGTH
+
+
+def _is_type(value: Any, kind: type) -> bool:
+    """``value`` is ``kind`` — a bool is not an int (True is not length 1)."""
+    return isinstance(value, kind) and not (kind is int and isinstance(value, bool))

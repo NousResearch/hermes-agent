@@ -1192,6 +1192,11 @@ class WebSocketRelayTransport:
         except json.JSONDecodeError:
             logger.warning("relay: skipping malformed frame")
             return
+        # A frame that is not an object, or whose type is not a string, names no
+        # handler: dropping it keeps the read loop alive on a malformed peer.
+        if not isinstance(frame, dict) or not isinstance(frame.get("type"), str):
+            logger.warning("relay: skipping malformed frame")
+            return
         # hello/outbound/interrupt are gateway->connector; ignored if echoed.
         handler = self._FRAME_HANDLERS.get(frame.get("type"))
         if handler is not None:

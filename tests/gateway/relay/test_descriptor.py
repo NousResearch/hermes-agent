@@ -1,5 +1,7 @@
 """Tests for the experimental CapabilityDescriptor (relay Phase 0, Task 0.2)."""
 
+import pytest
+
 from gateway.relay.descriptor import CONTRACT_VERSION, CapabilityDescriptor
 
 
@@ -52,3 +54,74 @@ def test_from_json_normalizes_malformed_supported_ops():
     assert d.supported_ops == ()
     d = CapabilityDescriptor.from_json(base + '"supported_ops": ["send", 7, null, ""]}')
     assert d.supported_ops == ("send",)
+
+
+# ─────────────── trust boundary: a hostile frame degrades, never raises ───────────────
+
+
+def _placeholder() -> CapabilityDescriptor:
+    """The all-defaults descriptor: what any unusable frame must read as."""
+    return _telegram_descriptor(
+        platform="",
+        label="",
+        max_message_length=4096,
+        supports_draft_streaming=False,
+        supports_edit=False,
+        supports_threads=False,
+        markdown_dialect="plain",
+        len_unit="chars",
+        emoji="\U0001f50c",
+        platform_hint="",
+    )
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "",  # nothing at all
+        "not json",
+        '{"platform": ',  # truncated
+        "null",
+        "[]",
+        "3",
+        '"x"',
+        "{}",
+        '{"platform": "x"}',  # required fields absent
+        '{"platform": null}',
+        '{"platform": 123, "contract_version": "bad", "supports_edit": "yes"}',
+        '{"contract_version": true, "max_message_length": true}',
+        '{"max_message_length": -1, "len_unit": ["chars"]}',
+        '{"markdown_dialect": 7, "supports_threads": "on", "emoji": 3}',
+        '{"supported_ops": 7}',
+    ],
+)
+def test_from_json_never_raises_on_an_unusable_frame(payload):
+    """The handshake payload is attacker-controlled: garbage must read as a
+    degraded descriptor, never raise into the read loop."""
+    d = CapabilityDescriptor.from_json(payload)
+    assert d.contract_version == CONTRACT_VERSION
+    assert isinstance(d.max_message_length, int) and d.max_message_length > 0
+    assert d.supports_op("send")  # legacy fallback stays readable
+    CapabilityDescriptor.from_json(d.to_json())  # wire form still round-trips
+
+
+@pytest.mark.parametrize("payload", ["{}", "null", "[]", "3", "", "not json"])
+def test_from_json_falls_back_to_the_placeholder_descriptor(payload):
+    assert CapabilityDescriptor.from_json(payload) == _placeholder()
+
+
+def test_from_json_coerces_a_numeric_length_string():
+    """A connector sending the length as a string keeps its value, as an int."""
+    assert CapabilityDescriptor.from_json('{"max_message_length": "2400"}').max_message_length == 2400
+
+
+def test_from_json_round_trips_a_well_formed_descriptor():
+    """Normalization must not touch a frame the current connector sends."""
+    original = _telegram_descriptor(supported_ops=("send", "edit"))
+    assert CapabilityDescriptor.from_json(original.to_json()) == original
+
+
+def test_from_json_drops_unknown_future_keys():
+    """Additive schema evolution: a newer connector's extra keys are ignored."""
+    frame = '{"contract_version": 1, "platform": "slack", "future_knob": {"x": 1}}'
+    assert CapabilityDescriptor.from_json(frame).platform == "slack"

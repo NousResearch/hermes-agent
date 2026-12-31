@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from agent.compaction.conversation_compression import COMPRESSION_RETRY_CONTEXT_REDUCED_STATUS_TEMPLATE
 from agent.audio_eviction_policy import recover_audio_too_large
+from agent.image_count_limit import recover_image_count_rejection
 from agent.image_replay import recover_replay_too_large
 from agent.native_video import recover_video_refused
 from agent.credential_auth_recovery import key_was_judged, refresh_after_401
@@ -810,11 +811,10 @@ def recover_after_classification(
     if classified.reason == FailoverReason.reasoning_mandatory and _recover_reasoning_rejection(agent, api_error, _retry):
         return True, recovered_with_pool
 
-    # Provider rejected the image bytes: strip image parts from the per-call copy only (history keeps them).
-    if classified.reason == FailoverReason.image_corrupt:
-        if _strip_request_images_and_retry(agent, api_messages):
-            return True, recovered_with_pool
-        logger.info("image-corrupt recovery: no image parts found to strip; surfacing original error.")
+    # Provider rejected the image bytes or their count: only the per-call copy loses images, history keeps them.
+    if (classified.reason == FailoverReason.image_corrupt and _strip_request_images_and_retry(agent, api_messages)) or (
+            classified.reason == FailoverReason.too_many_images and recover_image_count_rejection(agent, api_error, _retry, api_messages)):
+        return True, recovered_with_pool
 
     # Anthropic OAuth subscription rejected the 1M-context beta: disable it for this
     # session, rebuild the client, retry once. Reactive so capable subscriptions keep 1M.

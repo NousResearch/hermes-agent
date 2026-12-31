@@ -85,6 +85,8 @@ it('shows progress and selection only on the matching owner and focused canonica
   const [row, other] = screen.getAllByRole('button', { name: 'Alpha' })
   act(() => $pendingBotOpen.set({ generation: 1, key: 'remote::alpha' }))
   expect(row.getAttribute('aria-busy')).toBe('true')
+  // The spinner is smaller than the avatar it stands in for: its slot has to centre it.
+  expect(row.querySelector('.codicon')?.parentElement?.className).toContain('place-items-center')
   expect(other.hasAttribute('disabled')).toBe(false)
   fireEvent.click(row)
   expect(openRosterBot).not.toHaveBeenCalled()

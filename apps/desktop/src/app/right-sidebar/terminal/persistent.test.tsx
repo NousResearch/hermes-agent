@@ -2,6 +2,7 @@ import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { hiddenPaneProps, PANE_HIDDEN_ATTR } from '@/components/pane-shell/pane-visibility'
+import { $expandedPane } from '@/components/pane-shell/tree/expanded-pane'
 import { $paneStates } from '@/store/panes'
 import { reactRoot } from '@/test/react-root'
 
@@ -178,6 +179,28 @@ describe('PersistentTerminal rect tracking', () => {
     expect(mount.container!.querySelector('[data-testid="terminal-workspace"]')).toBe(workspace)
     act(() => $terminalTakeover.set(true))
     expect(overlay.style.visibility).toBe('visible')
+  })
+
+  it('is out of reach under a page grown over the workspace, and stays mounted and painted', () => {
+    installRaf()
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(rect(10, 20, 200, 100))
+    $terminalTakeover.set(true)
+    mount.render(<Harness />)
+    const overlay = mount.container!.lastElementChild as HTMLElement
+    const workspace = mount.container!.querySelector<HTMLElement>('[data-testid="terminal-workspace"]')!
+    workspace.tabIndex = 0
+    workspace.focus()
+    expect(overlay.hasAttribute('inert')).toBe(false)
+
+    act(() => $expandedPane.set('preview-tile:url:1'))
+    expect(overlay.hasAttribute('inert')).toBe(true)
+    expect(overlay.getAttribute('aria-hidden')).toBe('true')
+    expect(window.document.activeElement).not.toBe(workspace)
+    expect(overlay.style.visibility).toBe('visible')
+
+    act(() => $expandedPane.set(null))
+    expect(overlay.hasAttribute('inert')).toBe(false)
+    expect(mount.container!.querySelector('[data-testid="terminal-workspace"]')).toBe(workspace)
   })
 
   it('does not read slot geometry while the terminal is closed', () => {

@@ -84,6 +84,15 @@ export function targetsKit(doc: Document, secrets: SecretKit, visibility: Visibi
     }
 
     const el = first(matches)
+    const gone = (holder.gone || []).filter(one => one.selector === selector)[0]
+
+    // Listing the page again did not tell the agent whose selector it is now.
+    if (el && gone && gone.home.deref() !== el.getRootNode()) {
+      return {
+        error: selector + ' was listed for a control that has left the page. Use a ref from the elements list instead.'
+      }
+    }
+
     const holders = (holder.book || []).filter(bound => bound.selector === selector)
     const told = holders.find(bound => bound.el === el) || holders[0]
 

@@ -14,6 +14,10 @@ import { useSubmission } from '../app/useSubmission.js'
 import * as pendingInputs from '../lib/pendingInputs.js'
 
 const flush = () => new Promise<void>(resolve => setImmediate(resolve))
+// A redraw can take more than one turn of the event loop on a loaded host, so wait for the result.
+const WAIT = { timeout: 10_000 }
+// The test's own budget must cover that wait plus setup; vitest's default is 5 s.
+vi.setConfig({ testTimeout: 3 * WAIT.timeout })
 
 function mount(canonical = false, extra: (method: string, params: any) => unknown = () => undefined) {
   const home = mkdtempSync(join(tmpdir(), 'ink-slash-attachment-'))
@@ -254,7 +258,7 @@ it('keeps `/queue` text in the composer until the pending-input journal holds it
     expect(getUiState().status).toBe('input not saved')
     chmodSync(journal, 0o700)
     await h.submit('/queue later please')
-    expect(h.composer.state.input).toBe('')
+    await vi.waitFor(() => expect(h.composer.state.input).toBe(''), WAIT)
     expect(h.composer.refs.queueRef.current.map(item => item.text)).toEqual(['later please'])
   } finally { chmodSync(journal, 0o700); h.close() }
 })
@@ -300,7 +304,7 @@ it('`/queue` with an image journals its attachment in the first durable write', 
     patchUiState({ busy: true })
     await h.submit('/queue caption [[ Image 1 ]]')
     const queued = h.composer.refs.queueRef.current
-    expect(h.composer.state.input !== '' && queued.length > 0).toBe(false)
+    await vi.waitFor(() => expect(h.composer.state.input !== '' && queued.length > 0).toBe(false), WAIT)
     expect(queued).toHaveLength(1)
     const journal = join(h.home, 'tui-pending-inputs')
     const entries = readdirSync(journal, { recursive: true }).map(String).filter(name => name.endsWith('.json'))

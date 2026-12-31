@@ -412,7 +412,7 @@ def _load_prefill_messages() -> list:
 
 
 def _sync_agent_fallback_with_config(sid: str, session: dict) -> None:
-    """Adopt ``fallback_providers`` edits into the cached agent at turn start.
+    """Adopt ``fallback_providers`` and ``openrouter.min_coding_score`` edits into the cached agent at turn start.
 
     Desktop/TUI chats keep one agent across turns, and ``_make_agent`` reads the chain once: a chat
     opened before ``hermes fallback add`` kept an empty chain forever and a provider-quota 429 ended in
@@ -425,13 +425,16 @@ def _sync_agent_fallback_with_config(sid: str, session: dict) -> None:
     if agent is None:
         return
     try:
+        from hermes_cli.config import cfg_get
         from hermes_cli.config_effective import load_user_config_effective
         from hermes_cli.fallback_config import apply_fallback_chain_to_agent, get_fallback_chain
-        chain = get_fallback_chain(load_user_config_effective(_active_config_path(), fail_closed=True))
+        cfg = load_user_config_effective(_active_config_path(), fail_closed=True)  # ty: ignore[unresolved-reference]  # bound by server.py
+        chain = get_fallback_chain(cfg)
     except Exception as e:
         logger.warning("fallback chain sync skipped for %s (keeping current chain): %s", sid, e)
         return
     apply_fallback_chain_to_agent(agent, chain)
+    agent.openrouter_min_coding_score = cfg_get(cfg, "openrouter", "min_coding_score")
 
 
 def _background_agent_kwargs(agent, task_id: str) -> dict:

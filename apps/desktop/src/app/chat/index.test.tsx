@@ -44,6 +44,7 @@ vi.mock('@/components/prompt-overlays', () => ({ PromptOverlays: () => null }))
 vi.mock('@/components/chat/vibe-hearts', () => ({ COMPOSER_HEART_CONFIG: {}, HeartField: () => null }))
 vi.mock('@/lib/model-options', () => ({
   currentModelCapabilities: () => undefined,
+  findCatalogProvider: () => undefined,
   modelOptionsQueryKey: (...parts: unknown[]) => ['model-options', ...parts],
   requestModelOptions: vi.fn(async () => ({ models: [] }))
 }))

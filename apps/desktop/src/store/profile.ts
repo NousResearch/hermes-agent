@@ -331,26 +331,29 @@ export function refreshProfiles(options?: RefreshProfilesOptions): Promise<Profi
 // Source changes can keep the same profile name (default → default), including
 // direct agent activations that never run the connection-switch wipe. The
 // first published descriptor adopts whatever list is already loaded; a null
-// descriptor is a reconnect blip and keeps the current owner (setConnection).
-let profileListOwner: null | string = null
+// descriptor is a reconnect blip and keeps the current owner (setConnection), so
+// `$profiles` always describes this source, whatever `$connection` says.
+export const $profilesSource = atom<null | string>(null)
 
 $connection.subscribe(connection => {
   const source = profileListSource(connection)
 
-  if (source === null || source === profileListOwner) {
+  if (source === null || source === $profilesSource.get()) {
     return
   }
 
-  const adopting = profileListOwner === null
-  profileListOwner = source
+  if ($profilesSource.get() === null) {
+    $profilesSource.set(source)
 
-  if (adopting) {
     return
   }
 
   invalidateProfileListFetches()
-  $profiles.set($profilesByConnection.get().get(source) ?? NO_PROFILES)
-  $unfinishedProfileDeletes.set($unfinishedDeletesByConnection.get().get(source) ?? NO_UNFINISHED_DELETES)
+  batch(() => {
+    $profilesSource.set(source)
+    $profiles.set($profilesByConnection.get().get(source) ?? NO_PROFILES)
+    $unfinishedProfileDeletes.set($unfinishedDeletesByConnection.get().get(source) ?? NO_UNFINISHED_DELETES)
+  })
 })
 
 // ── Rail order ─────────────────────────────────────────────────────────────
@@ -396,6 +399,42 @@ export function setProfileColor(name: string, color: null | string): void {
   }
 
   $profileColors.set(next)
+}
+
+// Carry the rail preferences keyed by profile name across a rename. The stored
+// order is what ⌘N resolves against, so a name that stops matching drops the
+// profile into the alphabetical tail and silently reassigns every slot below it
+// (#130397) — rewrite the entry in place so the position, and the shortcut, hold.
+// A new name that already holds a slot absorbs the old one instead of duplicating it.
+export function renameProfileInRailPrefs(from: string, to: string): void {
+  if (from === to) {
+    return
+  }
+
+  const order = $profileOrder.get()
+  const at = order.indexOf(from)
+
+  if (at >= 0) {
+    setProfileOrder(
+      order.includes(to) ? order.filter(name => name !== from) : [...order.slice(0, at), to, ...order.slice(at + 1)]
+    )
+  }
+
+  const colors = $profileColors.get()
+  const color = colors[normalizeProfileKey(from)]
+
+  if (color !== undefined) {
+    const next = { ...colors }
+
+    delete next[normalizeProfileKey(from)]
+
+    // The surviving name is the surviving identity, so a colour it already carries wins.
+    if (next[normalizeProfileKey(to)] === undefined) {
+      next[normalizeProfileKey(to)] = color
+    }
+
+    $profileColors.set(next)
+  }
 }
 
 interface ActiveProfileResponse {
@@ -720,10 +759,12 @@ export function resolveActiveSourceOwnerRoute(profile: string): AgentProfileRout
 // currently-open session (store/projects). The chat controller subscribes and
 // resets to the intro draft, so we never strand the user in an orphaned view.
 export const $freshSessionRequest = atom(0)
-interface FreshSessionRequestOptions {
+export interface FreshSessionRequestOptions {
   /** The user's own New chat, not a reset after a switch or a delete. */
   byHand?: boolean
   preserveRoute?: boolean
+  /** False keeps the unsent message of the new chat on screen. */
+  rotateFreshDraftKey?: boolean
 }
 
 export const $freshSessionRequestOptions = atom<FreshSessionRequestOptions>({})

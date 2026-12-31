@@ -294,12 +294,20 @@ class GatewayAgentCacheMixin:
             )
         else:
             model = _resolve_gateway_model()
+        if not policy_model and model == _resolve_gateway_model():
+            # A default alias's agent runs the alias's model: unexpanded, every turn reads as a fallback and evicts it.
+            with suppress(Exception):
+                from gateway.run import _load_gateway_config
+                from hermes_cli.model_switch_providers import default_alias_request
+                model = (default_alias_request(_load_gateway_config()) or {"target_model": model})["target_model"]
         # Vendor prefix stripped on native providers, else the cached agent is evicted every turn,
         # destroying prompt caching.
         with suppress(Exception):
-            from hermes_cli.model_normalize import _AGGREGATOR_PROVIDERS, normalize_model_for_provider
+            from hermes_cli.model_normalize import (
+                _AGGREGATOR_PROVIDERS, normalize_model_for_provider, strip_ollama_prefix)
             if provider and provider not in _AGGREGATOR_PROVIDERS:
-                model = normalize_model_for_provider(model, provider)
+                model = normalize_model_for_provider(
+                    strip_ollama_prefix(model, primary.get("base_url", getattr(agent, "base_url", None))), provider)
         # The Nous welcome host runs its one model whatever the chat configured (pin_model_for_route).
         with suppress(Exception):
             from hermes_cli.anon_auth import pin_model_for_route

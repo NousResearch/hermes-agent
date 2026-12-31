@@ -550,22 +550,42 @@ class MediaService(Protocol):
         ...
 
     def transcribe(self, path: str, *, model: str | None = None) -> "Transcript":
-        """Transcribe with the profile's selected provider and the host's file and upload checks."""
+        """Transcribe with the profile's selected provider and the host's file and upload checks.
+
+        `Transcript.language` is a two-letter ISO 639-1 code (`en`), or the three-letter ISO 639-3 code
+        of a language without one (`yue`), whichever provider answered. Region and script are dropped:
+        Brazilian Portuguese is `pt`. `Transcript.language_probability` is there only when the provider
+        detected the language itself, not when the user set one.
+
+        TinyASR, faster-whisper and ElevenLabs Scribe report both. For a short clip TinyASR chooses, and
+        rates its choice, among the languages this user is known to speak. xAI, Gemini and OpenAI's
+        `gpt-transcribe` report the language only; Gemini and `gpt-transcribe` leave it out when they
+        heard several. Other built-in providers and command providers report neither. A transcription
+        plugin can report both. A recording split for upload has a language when all its parts agree,
+        and no probability.
+        """
         ...
 
     def transcribe_local(self, path: str, *, model: str | None = None) -> "Transcript":
         """Use an installed local recognizer only. Never installs one or uploads the recording."""
         ...
 
-    def synthesize(self, text: str) -> "SpeechAudio":
-        """Speak with the configured backend. A long reply can produce several files."""
+    def synthesize(self, text: str, *, previous_text: str | None = None) -> "SpeechAudio":
+        """Speak with the configured backend. A long reply can produce several files.
+
+        `previous_text` is what was said just before, so the tone carries over when a plugin speaks an
+        answer sentence by sentence. It is a hint and is never spoken. ElevenLabs uses it, except on its
+        Eleven v3 models; every other provider ignores it.
+        """
         ...
 
-    def stream_pcm(self, text: str, receive: Callable[[bytes, int], bool]) -> bool:
+    def stream_pcm(
+        self, text: str, receive: Callable[[bytes, int], bool], *, previous_text: str | None = None,
+    ) -> bool:
         """Send mono signed PCM16 chunks and their sample rate to a synchronous receiver.
 
         Return anything but `True` from the receiver to stop after that chunk. The result is
-        `False` when no audio was delivered.
+        `False` when no audio was delivered. `previous_text` works as in `synthesize`.
         """
         ...
 

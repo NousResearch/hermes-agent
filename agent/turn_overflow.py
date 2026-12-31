@@ -25,6 +25,7 @@ from agent.compaction.media import (
     shrink_and_cache_image_parts,
 )
 from agent.compaction.guard import GuardDecision
+from agent.compaction.turn import deferral
 from agent.error_classifier import FailoverReason
 from agent.message_sanitization import serialized_messages_bytes
 from agent.model_metadata import (
@@ -130,6 +131,7 @@ class _Recovery(OverflowVerdict):
     max_compression_attempts: int
     overflow_reason: Optional[str] = None  # the classifier's reason, recorded on each compression attempt
     recovery_verdict: Optional[GuardDecision] = None  # the session's ``on_overflow`` verdict for this rejection
+    turn_compaction_guard: Any = None  # the loop's ``TurnCompactionGuard``: counts the turn's lock waits
     action: str = "fallthrough"
     result: Optional[dict[str, Any]] = None
     provider_overflow_recovery_pending: bool = False
@@ -202,7 +204,9 @@ class _Recovery(OverflowVerdict):
         provider proved the request doesn't fit). Returns ``None`` when history was
         compressed, or a soft-defer verdict when another path holds the compression
         lock or a timed guard no-oped the pass: the attempt is refunded and the turn
-        ends WITHOUT ``compression_exhausted`` so the gateway does not auto-reset. With
+        ends WITHOUT ``compression_exhausted`` so the gateway does not auto-reset. A
+        held lock is first waited out and the pass run again (``turn.deferral``), so the
+        rejected request is not re-sent before it adopts the holder's commit. With
         ``fail_on_timeout`` a host timeout (recovery spent its wait budget with no
         committed summary) ends the turn failed, since re-sending would hit the same
         overflow. A Stop that arrived during the pass wins over every verdict here."""
@@ -212,20 +216,25 @@ class _Recovery(OverflowVerdict):
 
         agent = self.agent
         before = self.messages
-        self.messages, self.active_system_prompt = agent._compress_context(
-            before, self.system_message, approx_tokens=request_tokens,
-            task_id=self.effective_task_id, bypass_cooldown=True, trigger="overflow",
-            overflow_reason=self.overflow_reason,
-        )
-        if is_interrupt_requested(agent):
-            self.conversation_history = conversation_history_after_compression(
-                agent, self.messages, self.conversation_history
+        while True:
+            self.messages, self.active_system_prompt = agent._compress_context(
+                self.messages, self.system_message, approx_tokens=request_tokens,
+                task_id=self.effective_task_id, bypass_cooldown=True, trigger="overflow",
+                overflow_reason=self.overflow_reason,
             )
-            return self.stopped(_retry)
-        # Rotation may abort with an adopted (grown, fully durable) parent: only correlated 5xx telemetry defers it.
-        same, deferred = self.messages is before, None
-        # A held lock or a lapsing guard defers; the shared verdict bounds blocks re-armed every turn.
-        noop_reason = overflow_noop_deferral_reason(agent, request_tokens, _pass_noop_signal(agent, unchanged=same))
+            if is_interrupt_requested(agent):
+                self.conversation_history = conversation_history_after_compression(
+                    agent, self.messages, self.conversation_history
+                )
+                return self.stopped(_retry)
+            # Rotation may abort with an adopted (grown, fully durable) parent: only correlated 5xx telemetry defers it.
+            same, deferred = self.messages is before, None
+            # A held lock or a lapsing guard defers; the shared verdict bounds blocks re-armed every turn.
+            noop_reason = overflow_noop_deferral_reason(agent, request_tokens, _pass_noop_signal(agent, unchanged=same))
+            if noop_reason != "lock" or not self._waited_out_rival_compaction():
+                break
+            if is_interrupt_requested(agent):
+                return self.stopped(_retry)
         if noop_reason is not None:
             deferred = _compression_deferred_result(agent, self.messages, self.api_call_count, reason=noop_reason)
         elif _summary_server_failure_aborted(agent, correlated_only=not same):
@@ -244,6 +253,17 @@ class _Recovery(OverflowVerdict):
             agent, self.messages, self.conversation_history
         )
         return None
+
+    def _waited_out_rival_compaction(self) -> bool:
+        """True once the compaction holding the lock has finished, within the turn's ``deferral._MAX_WAITS``."""
+        guard = self.turn_compaction_guard
+        if guard is None or guard.waits >= deferral._MAX_WAITS:
+            return False
+        guard.waits += 1
+        if deferral.wait_out_running_compaction(self.agent):
+            return True
+        guard.waits = deferral._MAX_WAITS  # it outran the wait: the deferred turn must not wait it out again
+        return False
 
     def compress_scored_by_tokens(
         self, request_tokens: int, _retry: TurnRetryState, *, fail_on_timeout: bool = False,
@@ -830,7 +850,7 @@ def recover_from_overflow(
     messages: list[dict[str, Any]], api_messages: Any, system_message: Any,
     active_system_prompt: Any, conversation_history: Any, approx_tokens: int,
     compression_attempts: int, max_compression_attempts: int, api_call_count: int,
-    effective_task_id: Any,
+    effective_task_id: Any, turn_compaction_guard: Any = None,
 ) -> OverflowVerdict:
     """413 payload-too-large and context-length recovery (compress + retry, output-cap
     clamp, provider-reported context limit, endpoint hard-cap hints). Order is
@@ -844,7 +864,7 @@ def recover_from_overflow(
         max_compression_attempts=max_compression_attempts, messages=messages,
         active_system_prompt=active_system_prompt, conversation_history=conversation_history,
         approx_tokens=approx_tokens, compression_attempts=compression_attempts,
-        overflow_reason=getattr(classified.reason, "value", None),
+        overflow_reason=getattr(classified.reason, "value", None), turn_compaction_guard=turn_compaction_guard,
     )
 
     # An endpoint whose hard cap no recovery can meet (a provider profile's

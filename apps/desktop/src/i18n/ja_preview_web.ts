@@ -13,6 +13,45 @@ export const jaPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   siteSignInPassword: 'パスワード',
   siteSignInRetry: 'サイトがこのユーザー名とパスワードを受け付けませんでした。もう一度お試しください。',
   siteSignInSubmit: 'サインイン',
+  siteSignInPopup: 'このページが開いたウィンドウからの要求です。',
+  leaveTitle: 'このページを離れますか？',
+  commentsAdded: (count, chat) =>
+    `コメント ${count} 件を「${chat}」に追加しました`,
+  leaveAsk: {
+    back: '戻ると、このページに入力した内容が失われる可能性があります。',
+    chat: 'このチャットを削除するとページが閉じ、入力した内容が失われる可能性があります。',
+    close: 'このタブを閉じると、このページに入力した内容が失われる可能性があります。',
+    forward: '進むと、このページに入力した内容が失われる可能性があります。',
+    move: 'ページは別のウィンドウで再読み込みされるため、入力した内容が失われる可能性があります。',
+    open: address => `${address} を開くと、このページに入力した内容が失われる可能性があります。`,
+    reload: '再読み込みすると、このページに入力した内容が失われる可能性があります。'
+  },
+  leaveConfirm: '離れる',
+  leaveGone: '移動先のページはこのタブの履歴にもうありません。ページはそのままです。',
+  printPart: 'このページは一部だけを印刷しますが、Hermes では対応できません。印刷するにはブラウザーで開いてください。',
+  printFailed: 'このページを印刷できませんでした',
+  leaveStay: 'とどまる',
+  permissionAsk: {
+    camera: 'このサイトがカメラの使用を求めています。',
+    microphone: 'このサイトがマイクの使用を求めています。',
+    both: 'このサイトがカメラとマイクの使用を求めています。'
+  },
+  permissionAllow: '許可',
+  permissionBlock: 'ブロック',
+  permissionLasts: '許可はこのサイトに対して、アプリを終了するまで有効です。',
+  permissionSystemRefused: 'このコンピューターは Hermes によるカメラまたはマイクの使用を許可していません。システムのプライバシー設定で許可してから、ページを再読み込みしてください。',
+  captureAway: {
+    camera: (site: string) => `${site} はカメラを使用できます`,
+    microphone: (site: string) => `${site} はマイクを使用できます`,
+    both: (site: string) => `${site} はカメラとマイクを使用できます`
+  },
+  captureShow: 'ページを表示',
+  captureEnd: '停止',
+  captureStop: {
+    camera: 'このページはカメラを使用できます。クリックすると停止してページを再読み込みします。',
+    microphone: 'このページはマイクを使用できます。クリックすると停止してページを再読み込みします。',
+    both: 'このページはカメラとマイクを使用できます。クリックすると停止してページを再読み込みします。'
+  },
   certificateTitle: 'このサイトの証明書は信頼されていません',
   certificateBody: 'このサイトの身元を保証するものがこのコンピューターにないため、ページを開きませんでした。',
   certificateLocalBody:
@@ -35,10 +74,13 @@ export const jaPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   openDevTools: 'プレビュー DevTools を開く',
   zoom: 'ズーム',
   zoomIn: '拡大',
+  annotateLost: 'ページから位置を取得できなかったため、コメントは作成されませんでした。隣の要素で試してください。',
   zoomOut: '縮小',
   resetZoom: (percent: number) => `ズームをリセット (${percent}%)`,
   goBack: '戻る',
   goForward: '進む',
+  expand: '作業領域いっぱいに表示',
+  restoreSize: '元のサイズに戻す',
   reload: 'ページを再読み込み',
   address: 'アドレス',
   addressPlaceholder: '検索またはアドレスを入力',

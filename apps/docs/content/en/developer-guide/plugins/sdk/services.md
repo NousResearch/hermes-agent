@@ -1291,6 +1291,18 @@ Where `ctx.state.data_dir` kept this plugin's files, for moving them to `data_di
 Services.legacy_data_dir: Path
 ```
 
+### Services.shared_data_dir [#services-shared-data-dir]
+
+One folder for this plugin across every profile of the install. Not created.
+
+Only for data that is the same in all profiles, such as one install-wide key. Processes of several
+profiles can write here at once, so lock or replace files atomically. Raises `PermissionError`
+unless the plugin is bundled with Hermes or installed from its catalog at tier verified or official.
+
+```python
+Services.shared_data_dir: Path
+```
+
 ### Services.curated_memory [#services-curated-memory]
 
 Text of the serving profile's curated memory file, read-only. Empty when missing or unreadable.

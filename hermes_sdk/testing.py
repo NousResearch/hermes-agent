@@ -897,7 +897,7 @@ class FakeServices:
             mcp=guard(mcp), host_settings=guard(host_settings), _skills=get_skills,
             state=self.state, events=self.events,
             _legacy_directory=lambda: self.legacy_data_dir, _curated_memory=get_memory,
-            _cli_prefix=get_cli_prefix,
+            _cli_prefix=get_cli_prefix, _shared_directory=lambda: self.shared_data_dir,
         )
 
     def _check(self) -> None:
@@ -923,6 +923,15 @@ class FakeServices:
         """Temporary stand-in for the plugin's `ctx.state` directory, removed on ``dispose()``. Not created."""
         self._check()
         return self._root / "legacy-data"
+
+    @property
+    def shared_data_dir(self) -> Path:
+        """Temporary stand-in for the folder every profile shares, removed on ``dispose()``. Not created.
+
+        Always available here. Hermes raises `PermissionError` for a plugin that is not a reviewed one.
+        """
+        self._check()
+        return self._root / "shared-data"
 
     @property
     def profile_home(self) -> Path:

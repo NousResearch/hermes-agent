@@ -1284,6 +1284,7 @@ class OpenAICompatRoutesMixin:
         gateway_session_key: str | None = None, selection: str | None = None) -> web.StreamResponse:
         """Stream ``chat.completion.chunk`` frames from the agent's delta queue. On client
         disconnect the agent is interrupted (stops LLM calls), then its task wrapper cancelled."""
+        from agent.interrupt_control import _REASON_SSE_DISCONNECT
         from gateway.platforms.api_server import (
             _abandon_agent_task, _chat_usage_payload, _redact_api_error_text, _resolve_media_to_data_urls,
             _sse_frame)
@@ -1367,7 +1368,7 @@ class OpenAICompatRoutesMixin:
             await response.write(_sse_frame(finish_chunk))
             await response.write(b"data: [DONE]\n\n")
         except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, OSError):
-            await _abandon_agent_task(agent_ref, agent_task, "SSE client disconnected")
+            await _abandon_agent_task(agent_ref, agent_task, "SSE client disconnected", tool_reason=_REASON_SSE_DISCONNECT)
             logger.info("SSE client disconnected; interrupted agent task %s", completion_id)
         except Exception:
             # Agent crashed mid-stream: an error chunk beats a TransferEncodingError.
@@ -1394,6 +1395,7 @@ class OpenAICompatRoutesMixin:
         ``durable_key`` (canonical Idempotency-Key record) is written only once the admitted turn
         settled, so an exact retry replays this stream instead of admitting different history.
         """
+        from agent.interrupt_control import _REASON_SSE_DISCONNECT, _REASON_SSE_TASK_CANCELLED
         from gateway.platforms.api_server import _abandon_agent_task, _redact_api_error_text
         response = await self._prepare_sse_response(request, session_id, gateway_session_key)
         st = _ResponsesStream(
@@ -1419,13 +1421,13 @@ class OpenAICompatRoutesMixin:
                 await st.emit_completed()
         except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, OSError):
             await st.persist_incomplete_if_needed()
-            await _abandon_agent_task(agent_ref, agent_task, "SSE client disconnected")
+            await _abandon_agent_task(agent_ref, agent_task, "SSE client disconnected", tool_reason=_REASON_SSE_DISCONNECT)
             logger.info("SSE client disconnected; interrupted agent task %s", response_id)
         except asyncio.CancelledError:
             # Server-side cancellation (shutdown, timeout): abandon the agent first (a second cancel
             # landing in the persist await must not skip it), persist incomplete, then re-raise.
             await _abandon_agent_task(
-                agent_ref, agent_task, "SSE task cancelled",
+                agent_ref, agent_task, "SSE task cancelled", tool_reason=_REASON_SSE_TASK_CANCELLED,
                 reap_source="api_server_sse_cancelled", await_cancel=False)
             await st.persist_incomplete_if_needed()
             logger.info("SSE task cancelled; persisted incomplete snapshot for %s", response_id)

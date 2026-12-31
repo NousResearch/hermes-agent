@@ -37,7 +37,7 @@ OWNER_LOSS_SETTLE_SECONDS = 10
 # text); results, tool and prompt frames are always kept.
 BUFFER_BYTES = 8 * 1024 * 1024
 _DROPPABLE = frozenset({'delta'})
-_PEERCRED = struct.Struct('3i')
+_PEERCRED = struct.Struct('iII')  # struct ucred: pid_t is signed, uid_t and gid_t are not
 # Store calls safe to resend: a worker.persist is keyed by (execution, sequence, digest) and an
 # exact retry returns its stored receipt.
 _RETRY_METHODS = frozenset({'worker.persist'})

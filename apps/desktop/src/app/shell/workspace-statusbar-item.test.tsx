@@ -175,6 +175,13 @@ describe('useWorkspaceStatusbarItem', () => {
     expect(privateChange).not.toHaveBeenCalled()
     expect(setActiveProject).not.toHaveBeenCalled()
 
+    // Its own folder stays listed after that folder's project was archived.
+    const retired = { id: '/work/game', inArchivedProject: true, isAuto: true, label: 'game', path: '/work/game', repos: [], sessionCount: 1 }
+    act(() => $projectTree.set([...$projectTree.get(), retired]))
+    pressAndRelease(screen.getByRole('button', { name: 'game' }))
+    expect(await screen.findByRole('menuitem', { current: true, name: 'game' })).toBeTruthy()
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+
     act(() => front('workspace'))
     expect(screen.getByRole('button', { name: 'private' })).toBeTruthy()
 

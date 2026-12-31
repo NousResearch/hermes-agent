@@ -100,10 +100,16 @@ export function useWorkspaceStatusbarItem({
   const pickableProjects = useMemo(
     () =>
       projectTree
-        .filter(project => !project.isNoProject && (!project.inArchivedProject || project.id === activeProjectId))
+        .filter(project => !project.isNoProject)
         .map(project => ({ cwd: projectRootCwd(project), project }))
-        .filter(entry => Boolean(entry.cwd)),
-    [activeProjectId, projectTree]
+        .filter(
+          ({ cwd, project }) =>
+            cwd &&
+            // An archived project's folder goes, except the one the chat in front (group chat too) is in.
+            (!project.inArchivedProject ||
+              (groupChatInFront ? isSamePath(cwd, currentCwd) : project.id === activeProjectId))
+        ),
+    [activeProjectId, currentCwd, groupChatInFront, projectTree]
   )
 
   const handleMenuOpenChange = useCallback((open: boolean) => {

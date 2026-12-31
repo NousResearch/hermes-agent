@@ -116,6 +116,7 @@ function hostedView(overrides: Partial<HostedConnectorsView> = {}): HostedConnec
     accounts: [],
     accountsLoaded: true,
     accountsStatus: 'ready',
+    listPhase: 'ready',
     listSlugs: new Set(),
     phase: 'ready',
     policy: {

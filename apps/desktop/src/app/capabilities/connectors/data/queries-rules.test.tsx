@@ -1,4 +1,4 @@
-import { onlineManager, QueryClientProvider } from '@tanstack/react-query'
+import { onlineManager, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { cleanup, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -8,7 +8,7 @@ import { $freeTierTurnCompleted, noteFreeTierTurnComplete } from '@/store/free-t
 import { setPrimaryGateway, setPrimaryGatewayConnectionId } from '@/store/gateway'
 
 import { connectorsListQueryKey } from './keys'
-import { useHostedConnectors } from './queries'
+import { connectorToolsQueryOptions, useHostedConnectors } from './queries'
 
 const row = { connected: false, connector: 'notion', enabled: true, gateway_disabled_tools: [] }
 
@@ -61,6 +61,22 @@ it('still asks this computer’s gateway while the computer has no internet', as
   const { result } = mount()
 
   await waitFor(() => expect(result.current.phase).toBe('ready'))
+})
+
+// Offline the gateway can only answer with its old saved copy, which would then count as fresh for a day.
+it('waits with an app’s tool list until the computer is online', async () => {
+  onlineManager.setOnline(false)
+  const request = gateway([row])
+
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  )
+
+  const { result } = renderHook(() => useQuery(connectorToolsQueryOptions('default', 'notion')), { wrapper })
+
+  expect(result.current.fetchStatus).toBe('paused')
+  onlineManager.setOnline(true)
+  await waitFor(() => expect(asked(request, 'connectors.tools')).toBe(true))
 })
 
 describe('connector rules on the Connectors page', () => {

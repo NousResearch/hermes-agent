@@ -56,7 +56,8 @@ const retryWhileConnecting = (count: number, error: Error): boolean =>
 const read = (of: keyof typeof CONNECTOR_LIFETIMES) => ({
   gcTime: CONNECTOR_GC_TIME,
   // The gateway on this computer answers without internet; a paused read would look like loading forever.
-  networkMode: 'always' as const,
+  // Not an app's tools: offline it answers with its old saved list, which would then count as fresh for a day.
+  networkMode: of === 'tools' ? ('online' as const) : ('always' as const),
   refetchOnReconnect: true,
   refetchOnWindowFocus: CONNECTOR_LIFETIMES[of].focusRefetch,
   retry: retryWhileConnecting,
@@ -86,7 +87,10 @@ export interface HostedConnectorsView {
   accountsLoaded: boolean
   /** Where the account list stands; see `accountsReadStatus`. */
   accountsStatus: AccountsReadStatus
+  /** Where the account list alone stands: once `ready`, the connected apps are known. */
+  listPhase: HostedPhase
   listSlugs: ReadonlySet<string>
+  /** The list and the catalog together: what the page can say about the apps it shows. */
   phase: HostedPhase
   policy: ConnectorPolicyView
   refetch: () => void
@@ -221,6 +225,7 @@ export function useHostedConnectors(scope: ProfileScope): HostedConnectorsView {
     accounts: accounts.data?.accounts ?? [],
     accountsLoaded: accounts.data !== undefined && !accounts.isFetching,
     accountsStatus: accountsReadStatus(accounts),
+    listPhase,
     listSlugs,
     phase,
     policy: policyView,

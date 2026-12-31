@@ -49,8 +49,8 @@ export function openPcmContext(sampleRate: number): AudioContext {
   }
 }
 
-/** Mute or unmute without a click. An unmute waits for sound stopped in the same breath to be gone. */
-export function fadeGain(context: AudioContext, { gain }: GainNode, to: 0 | 1): void {
+/** Mute, unmute or change the volume without a click. An unmute waits for sound stopped in the same breath to be gone. */
+export function fadeGain(context: AudioContext, { gain }: GainNode, to: number): void {
   const now = context.currentTime
   gain.cancelScheduledValues(now)
   gain.setTargetAtTime(to, to ? now + STOP_AFTER : now, MUTE_FADE)

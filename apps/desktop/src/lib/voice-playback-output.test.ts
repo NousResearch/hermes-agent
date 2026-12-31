@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $voicePlaybackPaused } from '@/store/voice-playback'
 
+import { fakeGainParam } from './pcm-player.fixture'
 import {
   activePlaybackAnalyser,
   clearPlaybackPause,
@@ -22,8 +23,11 @@ import {
 class FakeContext {
   state = 'running'
   currentTime = 0
+  sampleRate: number
   destination = {}
-  started: number[] = []
+  constructor(options?: { sampleRate?: number }) {
+    this.sampleRate = options?.sampleRate ?? 48_000
+  }
   suspend = vi.fn(async () => {
     this.state = 'suspended'
   })
@@ -32,6 +36,9 @@ class FakeContext {
   })
   close = vi.fn(async () => undefined)
   analyser = { connect: vi.fn(), fftSize: 0, smoothingTimeConstant: 0 }
+  createGain() {
+    return { connect: vi.fn(), gain: fakeGainParam() }
+  }
   createAnalyser() {
     return this.analyser
   }
@@ -41,15 +48,11 @@ class FakeContext {
     return { duration: length / rate, getChannelData: () => data }
   }
   createBufferSource() {
-    const ctx = this
-
     return {
       buffer: null as unknown,
       connect() {},
       onended: null,
-      start(at: number) {
-        ctx.started.push(at)
-      },
+      start() {},
       stop() {}
     }
   }
@@ -83,7 +86,7 @@ describe('voice-playback output layer', () => {
   })
 
   it('Pause suspends every live context and pauses every playing element; Resume restores both', async () => {
-    const context = openPlaybackContext() as unknown as FakeContext
+    const context = openPlaybackContext(24_000) as unknown as FakeContext
     const element = new FakeElement() as unknown as HTMLAudioElement
     await playElement(element)
 
@@ -117,7 +120,7 @@ describe('voice-playback output layer', () => {
 
   it('a context opened while paused starts suspended', () => {
     pauseVoicePlayback()
-    const context = openPlaybackContext() as unknown as FakeContext
+    const context = openPlaybackContext(24_000) as unknown as FakeContext
 
     expect(context.suspend).toHaveBeenCalled()
     closePlaybackContext(context as unknown as AudioContext)
@@ -166,8 +169,8 @@ describe('voice-playback output layer', () => {
   })
 
   it('routes a Web Audio clip through an analyser the waveform can read', () => {
-    const first = openPlaybackContext() as unknown as FakeContext
-    const second = openPlaybackContext() as unknown as FakeContext
+    const first = openPlaybackContext(24_000) as unknown as FakeContext
+    const second = openPlaybackContext(24_000) as unknown as FakeContext
 
     expect(playbackInput(second as unknown as AudioContext)).toBe(second.analyser)
     expect(activePlaybackAnalyser()).toBe(second.analyser)
@@ -180,17 +183,19 @@ describe('voice-playback output layer', () => {
   })
 
   it('the PCM scheduler carries an odd byte and plays chunks back to back', () => {
-    const context = new FakeContext()
+    const context = new FakeContext({ sampleRate: 4 })
     const scheduler = createPcmScheduler(context as unknown as AudioContext, 4)
 
     // 3 bytes: one whole sample, one carried byte.
-    expect(scheduler.push(new Uint8Array([1, 0, 2]))).not.toBeNull()
+    const first = scheduler.push(new Uint8Array([1, 0, 2]))!
     // The carried byte joins this one: one whole sample.
-    expect(scheduler.push(new Uint8Array([0]))).not.toBeNull()
+    const second = scheduler.push(new Uint8Array([0]))!
     // A lone byte with nothing carried: nothing to play yet.
     expect(scheduler.push(new Uint8Array([9]))).toBeNull()
 
     // Back to back: the second starts where the first (1 sample at rate 4 = 0.25 s) ends.
-    expect(context.started).toEqual([0, 0.25])
+    expect(first.end - first.at).toBe(0.25)
+    expect(second.at).toBe(first.end)
+    expect(second.end - second.at).toBe(0.25)
   })
 })

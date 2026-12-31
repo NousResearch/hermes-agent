@@ -428,6 +428,9 @@ const PREFETCH_WAIT_MS = PLAYBACK_STALL_MS
  *  on the audio clock (see armDrain in playPrefetchedBuffer). */
 const DRAIN_GRACE_MS = 250
 
+/** The player fades out just after its last chunk: closing the context at once would cut that fade short. */
+const FADE_TAIL_MS = 20
+
 /**
  * Take the buffered span for `options.prefetchKey`, or null. An entry still synthesizing is
  * AWAITED (bounded by PREFETCH_WAIT_MS; a Stop disposes it and ends the wait). A failed,
@@ -517,7 +520,6 @@ function playPrefetchedBuffer(
   let started = false
   let settled = false
   let consumed = 0 // bytes of entry.chunks already scheduled
-  let pending = 0 // scheduled sources not yet ended
   const uid = `pf#${entry.epoch}.0@${attemptOf(options)}`
 
   let stop: () => void = () => undefined
@@ -538,8 +540,7 @@ function playPrefetchedBuffer(
       audioTrace('session:settle', `epoch=${entry.epoch} kind=prefetch value=${value} started=${started} utter=${utter}`)
 
       endAudible()
-      scheduler?.stopAll()
-      endPlaybackContext(context)
+      endPlaybackContext(context, scheduler)
       context = null
       // A clip cut before its end must not keep synthesizing (or keep its socket open).
       disposePrefetch(entry)
@@ -554,7 +555,7 @@ function playPrefetchedBuffer(
   // No new audio and nothing left to play for this long: a dead socket or a context that never
   // resumes would otherwise hold the speaker forever. Deferred while paused.
   const playbackClock = () =>
-    `pending=${pending} ready=${entry.ready} state=${context?.state ?? 'none'} ` +
+    `active=${Boolean(scheduler?.active)} ready=${entry.ready} state=${context?.state ?? 'none'} ` +
     `t=${context ? context.currentTime.toFixed(2) : '-'} left=${Math.round(scheduler?.remainingMs() ?? 0)}ms`
 
   const armStall = () => {
@@ -568,9 +569,9 @@ function playPrefetchedBuffer(
     )
   }
 
-  // A source's `onended` can be missed, which would hold the speaker until the stall watchdog. Once the
+  // The last source's `ended` can be missed, which would hold the speaker until the stall watchdog. Once the
   // whole clip is scheduled, end it on the audio clock like the stream path (finishWhenDrained) and let
-  // `onended` only end it sooner. A clock still running re-arms; a stuck one is left to the watchdog.
+  // the player's drain only end it sooner. A clock still running re-arms; a stuck one is left to the watchdog.
   const armDrain = (delayMs: number) => {
     cancelDrain?.()
     cancelDrain = pausableTimeout(() => {
@@ -582,8 +583,8 @@ function playPrefetchedBuffer(
         return
       }
 
-      if (pending > 0) {
-        audioTrace('prefetch:drain', `uid=${uid} onended missed ${playbackClock()} utter=${utter}`)
+      if (scheduler?.active) {
+        audioTrace('prefetch:drain', `uid=${uid} ended missed ${playbackClock()} utter=${utter}`)
       }
 
       settle(started ? 'done' : 'fallback')
@@ -591,7 +592,7 @@ function playPrefetchedBuffer(
   }
 
   const finishIfDrained = () => {
-    if (!settled && pending === 0 && (entry.ready || entry.failed || entry.disposed)) {
+    if (!settled && !scheduler?.active && (entry.ready || entry.failed || entry.disposed)) {
       if (entry.failed && started) {
         audioTrace('prefetch:truncated', `key=${entry.key} epoch=${entry.epoch} utter=${utter}`)
       }
@@ -612,7 +613,7 @@ function playPrefetchedBuffer(
         const end = offset + chunk.length
 
         if (end > consumed) {
-          context ??= openPlaybackContext()
+          context ??= openPlaybackContext(entry.rate)
 
           if (!context) {
             settle('fallback')
@@ -620,18 +621,9 @@ function playPrefetchedBuffer(
             return
           }
 
-          scheduler ??= createPcmScheduler(context, entry.rate)
+          scheduler ??= createPcmScheduler(context, entry.rate, () => window.setTimeout(finishIfDrained, FADE_TAIL_MS))
 
-          const source = scheduler.push(chunk.subarray(Math.max(0, consumed - offset)))
-
-          if (source) {
-            pending += 1
-
-            source.onended = () => {
-              pending -= 1
-              finishIfDrained()
-            }
-
+          if (scheduler.push(chunk.subarray(Math.max(0, consumed - offset)))) {
             if (!started) {
               started = true
               audioTrace('audio:play', `uid=${uid} kind=prefetch ready=${entry.ready} utter=${utter}`)
@@ -835,10 +827,17 @@ function markSounding(context: AudioContext, until: number) {
   soundingUntil.set(context, Math.max(soundingUntil.get(context) ?? 0, until))
 }
 
-/** Close a context this module opened, and forget when it was going to stop sounding. */
-function endPlaybackContext(context: AudioContext | null) {
-  if (context) {
-    soundingUntil.delete(context)
+/** Close a context this module opened, once its sound has faded out, and forget when it was going to stop. */
+function endPlaybackContext(context: AudioContext | null, scheduler: null | PcmScheduler) {
+  if (!context) {
+    return
+  }
+
+  soundingUntil.delete(context)
+
+  if (scheduler) {
+    scheduler.close()
+  } else {
     closePlaybackContext(context)
   }
 }
@@ -1179,8 +1178,7 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
         // already closed
       }
 
-      scheduler?.stopAll()
-      endPlaybackContext(context)
+      endPlaybackContext(context, scheduler)
       context = null
       resolve(value)
     }
@@ -1217,7 +1215,7 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
       return
     }
 
-    scheduler ??= createPcmScheduler(context, streamRate, 0.05)
+    scheduler ??= createPcmScheduler(context, streamRate)
 
     if (!scheduler.push(new Uint8Array(data))) {
       return
@@ -1256,7 +1254,7 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
     if (frame.type === 'start') {
       streamRate = frame.sample_rate || 24_000
       // The output layer resumes an autoplay-suspended context (a wake-word turn) unless paused.
-      context = openPlaybackContext()
+      context = openPlaybackContext(streamRate)
       scheduler = null
 
       if (!context) {

@@ -4,12 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $readAloudVolume, setReadAloudVolume } from '@/store/read-aloud-volume'
 
+import { fakeGainParam } from './pcm-player.fixture'
 import { closePlaybackContext, openPlaybackContext, playElement, releaseElement } from './voice-playback-output'
 
 class FakeContext {
   state = 'running'
+  currentTime = 0
   destination = {}
-  gain = { connect: vi.fn(), gain: { value: 1 } }
+  gain = { connect: vi.fn(), gain: fakeGainParam() }
   analyser = { connect: vi.fn(), fftSize: 0, smoothingTimeConstant: 0 }
   resume = vi.fn(async () => undefined)
   close = vi.fn(async () => undefined)
@@ -41,7 +43,7 @@ describe('read-aloud volume', () => {
 
   it('a new clip starts at the set volume, and the waveform taps the signal before it', () => {
     setReadAloudVolume(0.4)
-    const context = openPlaybackContext() as unknown as FakeContext
+    const context = openPlaybackContext(24_000) as unknown as FakeContext
 
     expect(context.gain.gain.value).toBeCloseTo(0.4)
     expect(context.analyser.connect).toHaveBeenCalledWith(context.gain)
@@ -50,7 +52,7 @@ describe('read-aloud volume', () => {
   })
 
   it('a change reaches the context and the element playing now', async () => {
-    const context = openPlaybackContext() as unknown as FakeContext
+    const context = openPlaybackContext(24_000) as unknown as FakeContext
     const element = new FakeElement()
     await playElement(element as unknown as HTMLAudioElement)
 

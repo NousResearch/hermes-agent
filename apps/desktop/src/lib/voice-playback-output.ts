@@ -8,11 +8,10 @@
  * user Stop clears the pause (`clearPlaybackPause`); the internal pre-start stops do not.
  */
 import { hostHas } from '@/lib/host-capabilities'
+import { fadeGain, openPcmContext, pcm16ToFloat32, PcmPlayer, type PlayedChunk } from '@/lib/pcm-player'
 import { sharedSpeechContext } from '@/lib/voice-sound-gate'
 import { $readAloudVolume } from '@/store/read-aloud-volume'
 import { $voicePlaybackPaused } from '@/store/voice-playback'
-
-type ContextCtor = typeof AudioContext
 
 const contexts = new Set<AudioContext>()
 /** Each context's analyser (sources -> analyser -> volume -> destination): the banner waveform
@@ -26,14 +25,6 @@ const elements = new Map<HTMLAudioElement, { wantsPlay: boolean }>()
 const deferredTimers = new Set<{ fire: () => void; ms: number; cancelled: boolean }>()
 
 export const isPlaybackPaused = (): boolean => $voicePlaybackPaused.get()
-
-function contextCtor(): ContextCtor | undefined {
-  if (typeof window === 'undefined') {
-    return undefined
-  }
-
-  return window.AudioContext || (window as unknown as { webkitAudioContext?: ContextCtor }).webkitAudioContext
-}
 
 /** Muted while the user talks over a reply (`silenceVoicePlayback`): the audio keeps running. */
 let muted = false
@@ -51,7 +42,7 @@ function applyOutputLevel(): void {
     const gain = gains.get(context)
 
     if (gain) {
-      gain.gain.value = outputLevel()
+      fadeGain(context, gain, outputLevel())
     }
   }
 
@@ -105,16 +96,15 @@ function adoptContext(context: AudioContext): void {
   }
 }
 
-/** A context for one clip or stream. Suspended at once while paused; null when Web Audio is absent. */
-export function openPlaybackContext(): AudioContext | null {
-  const Ctor = contextCtor()
-
-  if (!Ctor) {
+/** A context for one PCM clip or stream, at its own rate. Suspended at once while paused; null when Web Audio
+ *  is absent. */
+export function openPlaybackContext(sampleRate: number): AudioContext | null {
+  if (typeof AudioContext === 'undefined') {
     return null
   }
 
   // A browser lets only the context a tap unlocked be heard, so there every clip shares that one.
-  const context = hostHas('gestureGatedSound') ? sharedSpeechContext() : new Ctor()
+  const context = hostHas('gestureGatedSound') ? sharedSpeechContext() : openPcmContext(sampleRate)
   adoptContext(context)
 
   if (!isPlaybackPaused() && context.state === 'suspended') {
@@ -147,8 +137,8 @@ export function activePlaybackAnalyser(): AnalyserNode | null {
 }
 
 /** Close a clip's own context. The Webapp's shared one lives on for the next clip. */
-export function closePlaybackContext(context: AudioContext | null): void {
-  if (!context || hostHas('gestureGatedSound')) {
+export function closePlaybackContext(context: AudioContext): void {
+  if (hostHas('gestureGatedSound')) {
     return
   }
 
@@ -286,81 +276,51 @@ export function clearPlaybackPause(): void {
 }
 
 /**
- * Schedules raw int16 mono PCM, arriving in arbitrary (not sample-aligned) chunks, back to back
- * on one context. Shared by the streaming socket and the progressive prefetch player.
+ * One clip's raw int16 mono PCM, arriving in arbitrary (not sample-aligned) chunks, played as one continuous
+ * sound (`PcmPlayer`). Shared by the streaming socket and the progressive prefetch player.
  */
 export interface PcmScheduler {
+  /** Something is playing, or scheduled to. */
+  readonly active: boolean
   /** Schedule the whole samples in `bytes` (an odd trailing byte carries to the next push).
-   *  Returns the source scheduled, or null when no whole sample was available. */
-  push(bytes: Uint8Array): AudioBufferSourceNode | null
+   *  Null when there was nothing to play yet. */
+  push(bytes: Uint8Array): null | PlayedChunk
   /** Milliseconds of scheduled audio still ahead of the context clock. */
   remainingMs(): number
-  /** Stop every scheduled source. */
-  stopAll(): void
+  /** Fade out whatever is scheduled and close the context, unless it is the Webapp's shared one. */
+  close(): void
 }
 
-export function createPcmScheduler(context: AudioContext, rate: number, leadSeconds = 0): PcmScheduler {
-  let carry: null | number = null
-  let nextAt = 0
-  const sources: AudioBufferSourceNode[] = []
+export function createPcmScheduler(context: AudioContext, rate: number, onDrained?: () => void): PcmScheduler {
+  const player = new PcmPlayer(context, playbackInput(context), onDrained)
+  let carry = new Uint8Array(0)
 
   return {
+    get active() {
+      return player.active
+    },
     push(bytes) {
-      const total = bytes.length + (carry === null ? 0 : 1)
-      const usable = total - (total % 2)
+      const joined = new Uint8Array(carry.length + bytes.length)
+      joined.set(carry)
+      joined.set(bytes, carry.length)
 
-      if (usable < 2) {
-        if (bytes.length) {
-          carry = bytes[bytes.length - 1]
-        }
+      const usable = joined.length - (joined.length % 2)
+      carry = joined.slice(usable)
 
-        return null
-      }
-
-      const joined = new Uint8Array(usable)
-      let at = 0
-
-      if (carry !== null) {
-        joined[at++] = carry
-        carry = null
-      }
-
-      joined.set(bytes.subarray(0, usable - at), at)
-
-      if (total % 2) {
-        carry = bytes[bytes.length - 1]
-      }
-
-      const pcm = new Int16Array(joined.buffer, 0, usable / 2)
-      const buffer = context.createBuffer(1, pcm.length, rate)
-      const channel = buffer.getChannelData(0)
-
-      for (let index = 0; index < pcm.length; index += 1) {
-        channel[index] = pcm[index] / 32_768
-      }
-
-      const source = context.createBufferSource()
-      source.buffer = buffer
-      source.connect(playbackInput(context))
-
-      nextAt = Math.max(nextAt, context.currentTime + leadSeconds)
-      source.start(nextAt)
-      nextAt += buffer.duration
-      sources.push(source)
-
-      return source
+      return player.play(pcm16ToFloat32(joined.subarray(0, usable)), rate)
     },
     remainingMs() {
-      return Math.max(0, nextAt - context.currentTime) * 1_000
+      return Math.max(0, player.end - context.currentTime) * 1_000
     },
-    stopAll() {
-      for (const source of sources) {
-        try {
-          source.stop()
-        } catch {
-          // never started
-        }
+    close() {
+      if (hostHas('gestureGatedSound')) {
+        player.release()
+
+        return
       }
+
+      contexts.delete(context)
+      player.close()
     }
   }
 }

@@ -21,6 +21,7 @@ vi.mock('@hermes/shared', () => ({
   resolveGatewayWsUrl: vi.fn(async () => 'ws://127.0.0.1:9/api/ws')
 }))
 
+import { fakeGainParam } from './pcm-player.fixture'
 import { discardSpeechPrefetch, playSpeechText, prefetchSpeechSpan, stopVoicePlayback } from './voice-playback'
 
 // ---------------------------------------------------------------------------
@@ -76,6 +77,7 @@ class FakeWebSocket {
   }
 }
 
+// Every clip here ends on a zero sample, so the player adds no fade-out source after it.
 class FakeSource {
   buffer: unknown = null
   onended: (() => void) | null = null
@@ -106,9 +108,15 @@ class FakeAudioContext {
   destination = {}
   currentTime = 0
   state = 'running'
+  sampleRate: number
 
-  constructor() {
+  constructor(options?: { sampleRate?: number }) {
+    this.sampleRate = options?.sampleRate ?? 48_000
     lastContext = this
+  }
+
+  createGain() {
+    return { connect: () => undefined, gain: fakeGainParam() }
   }
 
   createBuffer(_channels: number, length: number): FakeBuffer {
@@ -202,7 +210,7 @@ describe('PREFETCH LANE — voice-playback', () => {
     const ws = FakeWebSocket.instances[0]
     ws.emitOpen()
     ws.emit(JSON.stringify({ sample_rate: 24_000, type: 'start' }))
-    ws.emit(new Int16Array([1, 2, 3, 4]).buffer)
+    ws.emit(new Int16Array([1, 2, 3, 0]).buffer)
     ws.emit(JSON.stringify({ type: 'end' }))
 
     // Every other rung is mocked to fail (speakText throws), so a start that SUCCEEDS can
@@ -225,7 +233,7 @@ describe('PREFETCH LANE — voice-playback', () => {
     const ws = FakeWebSocket.instances[0]
     ws.emitOpen()
     ws.emit(JSON.stringify({ sample_rate: 24_000, type: 'start' }))
-    ws.emit(new Int16Array([1, 2, 3, 4]).buffer)
+    ws.emit(new Int16Array([1, 2, 3, 0]).buffer)
     ws.emit(JSON.stringify({ type: 'end' }))
 
     const startedAt = Date.now()
@@ -255,7 +263,7 @@ describe('PREFETCH LANE — voice-playback', () => {
     const ws = FakeWebSocket.instances[0]
     ws.emitOpen()
     ws.emit(JSON.stringify({ sample_rate: 24_000, type: 'start' }))
-    ws.emit(new Int16Array([1, 2, 3, 4]).buffer)
+    ws.emit(new Int16Array([1, 2, 3, 0]).buffer)
     allSources.length = 0
 
     const played = playSpeechText('Warm clip.', { prefetchKey: key, queued: true, source: 'read-aloud' })
@@ -264,7 +272,7 @@ describe('PREFETCH LANE — voice-playback', () => {
     // Scheduled with no 'end' yet: the first sentence is already playing.
     expect(allSources).toHaveLength(1)
 
-    ws.emit(new Int16Array([5, 6]).buffer)
+    ws.emit(new Int16Array([5, 0]).buffer)
     ws.emit(JSON.stringify({ type: 'end' }))
     expect(allSources).toHaveLength(2)
 
@@ -282,7 +290,7 @@ describe('PREFETCH LANE — voice-playback', () => {
     const ws = FakeWebSocket.instances[0]
     ws.emitOpen()
     ws.emit(JSON.stringify({ sample_rate: 24_000, type: 'start' }))
-    ws.emit(new Int16Array([1, 2, 3, 4]).buffer)
+    ws.emit(new Int16Array([1, 2, 3, 0]).buffer)
 
     const played = playSpeechText('Warm clip.', { prefetchKey: key, queued: true, source: 'read-aloud' })
     await flush()
@@ -326,7 +334,7 @@ describe('PREFETCH LANE — voice-playback', () => {
     await flush()
 
     ws.emit(JSON.stringify({ sample_rate: 24_000, type: 'start' }))
-    ws.emit(new Int16Array([1, 2, 3, 4]).buffer)
+    ws.emit(new Int16Array([1, 2, 3, 0]).buffer)
     ws.emit(JSON.stringify({ type: 'end' }))
     await waitUntil(() => lastSource !== null)
     lastSource?.onended?.()

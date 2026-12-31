@@ -15,7 +15,7 @@ from unittest.mock import MagicMock, patch
 
 from cron.scheduler import _teardown_cron_agent, run_job
 from cron.scheduler_detached_worker import defer_teardown_to_running_worker
-from tests.gateway.fixtures.storage_handles import storage_handle
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 
 _RUNTIME = {
@@ -295,14 +295,14 @@ def test_timed_out_detached_worker_books_incomplete_in_sqlite(tmp_path, monkeypa
 
         assert success is False
         assert error is not None and "worker still running" in error
-        assert storage_handle(tmp_path).sessions.get(sid).end_reason is None
+        assert store.sessions.get(sid).end_reason is None
 
         release_worker.set()
         wait_until(
-            lambda: storage_handle(tmp_path).sessions.get(sid).end_reason is not None,
+            lambda: store.sessions.get(sid).end_reason is not None,
             what="deferred cron session end_reason",
         )
-        assert storage_handle(tmp_path).sessions.get(sid).end_reason == "cron_incomplete_no_output"
+        assert store.sessions.get(sid).end_reason == "cron_incomplete_no_output"
     finally:
         release_worker.set()
         pool.shutdown(wait=True)

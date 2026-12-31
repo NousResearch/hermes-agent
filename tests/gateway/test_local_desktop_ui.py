@@ -6,6 +6,7 @@ and process-registry sinks must reach the session's viewers, and be released wit
 from __future__ import annotations
 
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -183,6 +184,48 @@ def test_the_connection_card_opens_and_updates_on_the_owning_session(window, mon
     assert (session_id, event_type) == ("canon", "connection.update")
     assert payload["owner"] == {"type": "session", "session_id": "canon"}
     assert payload["targets"][0]["state"] == "skipped"
+
+
+@pytest.mark.parametrize("other", ["desktop", None])
+def test_a_chat_that_only_phones_show_gets_a_link_instead_of_a_card(window, monkeypatch, other):
+    from agent.inline_tool_executors import _manage_catalog, _manage_connections
+    from tests.tools.test_connectors_managed import GatewayFake
+    from tools.connectors import live, managed, operation
+    from tools.connectors.gateway import config
+    from tools.connectors.turn import CARD, LINK, agent_connection_surface
+
+    gmail = GatewayFake()
+    monkeypatch.setattr(live, "_open", {})
+    monkeypatch.setattr(operation, "OPERATION_DEADLINE_SECONDS", 2)
+    monkeypatch.setattr(managed, "managed_client", lambda **_kw: gmail)
+    monkeypatch.setattr(config, "connectors_available", lambda: True)
+    authority, chat = window.turn._approval_owner[0], window.turn._approval_owner[0].sessions["canon"]
+    authority.events, chat.subscribers = {}, {}
+    window.agent.platform = "desktop"
+
+    def attach(kind):
+        authority.events[kind] = SimpleNamespace(client_identity=kind and {"name": kind, "kind": kind})
+        chat.subscribers[kind] = SimpleNamespace(transport_id=kind)
+
+    def ask(tool, args):
+        return json.loads(tool(window.agent, args, SimpleNamespace(tool_call_id="call-1")))
+
+    connect = {"action": "connect", "connectors": ["gmail"]}
+    local_viewer_events.wire(window.turn, window.agent)
+    assert agent_connection_surface(window.agent) == CARD  # nobody attached
+    attach("mobile")
+    started = time.monotonic()
+    assert ask(_manage_connections, connect)["targets"][0]["connect_url"] == "https://connect.example/gmail/1"
+    assert "error" in ask(_manage_catalog, {"action": "install", "items": [{"kind": "plugin", "id": "blender"}]})
+    assert time.monotonic() - started < 1 and window.published == [] and live._open == {}
+    assert agent_connection_surface(window.agent) == LINK
+
+    attach(other)
+    gmail.flips = {"gmail": 1}
+    window.turn._publish_execution = lambda kind, _payload: window.published.append(kind) or chat.subscribers.pop("mobile")
+    answer = ask(_manage_connections, connect)["targets"][0]
+    assert window.published == ["connection.request"]
+    assert answer["state"] == "connected" and "connect_url" not in answer
 
 
 def test_connection_updates_reach_the_owner_in_either_install_order(window, monkeypatch):

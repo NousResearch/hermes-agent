@@ -225,7 +225,8 @@ A connector call that needs an account you haven't linked returns a
 `CONNECTION_REQUIRED` error. The `manage_connections` tool lists connectors and
 their connection state and starts an authorization: in the desktop app the call
 shows a card, blocks until each app is connected or skipped, and reports the
-outcomes; elsewhere it returns a connect link per app for the user to open.
+outcomes; elsewhere, and while only the phone app shows the chat, it returns a
+connect link per app for the user to open.
 Disconnecting an account is done by the user in the Portal. The same tool also installs, enables and authorizes
 local MCP servers from the catalog (targets with `mcp: true`); those actions
 never create a Nous identity.

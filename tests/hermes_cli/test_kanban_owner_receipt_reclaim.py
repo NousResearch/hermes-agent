@@ -367,3 +367,37 @@ def test_started_owner_admission_without_worker_pid_holds_claim_until_settled(bo
     )
     assert kb.release_stale_claims(board.conn) == 1
     assert board.state("t_nopid_live")["status"] == "ready"
+
+
+def test_a_host_stall_costs_a_retry_only_once_the_gateway_admitted_the_card(board):
+    """Three cards stall in one tick, twice. None was admitted, so none is blocked and the respawn waits
+    its cooldown. The same exit after the gateway admitted the card, or a later run that left no exit of
+    its own, is an ordinary counted crash."""
+    from hermes_cli.quiet_single_query import KANBAN_WORKER_EXIT_TRAILER
+
+    def dies(tid, *, stalled=True, admitted=False):
+        log = kb.worker_log_path(tid)
+        log.parent.mkdir(parents=True, exist_ok=True)
+        offset = log.stat().st_size if log.exists() else 0
+        with log.open("a", encoding="utf-8") as out:
+            out.write(f"{KANBAN_WORKER_EXIT_TRAILER}{kanban_owner_recovery.HOST_STALL_EXIT_CODE}\n" if stalled else "")
+        board.conn.execute("DELETE FROM tasks WHERE id = ?", (tid,))
+        run = board.dead_attempt(tid, admission=("terminal", "interrupted") if admitted else None)
+        board.conn.execute("UPDATE task_events SET payload = json_set(payload, '$.log_offset', ?) "
+                           "WHERE run_id = ? AND kind = 'spawned'", (offset, run))
+        if not admitted:
+            board.conn.execute("DELETE FROM task_events WHERE run_id = ? AND kind = 'owner_admitted'", (run,))
+
+    cards = ["t_one", "t_two", "t_three"]
+    for _ in range(2):
+        for tid in cards:
+            dies(tid)
+        assert sorted(kbd.detect_crashed_workers(board.conn)) == sorted(cards)
+    for tid in cards:
+        assert (board.state(tid)["status"], board.state(tid)["consecutive_failures"]) == ("ready", 0)
+        assert kbd.check_respawn_guard(board.conn, tid) == "infrastructure_cooldown"
+
+    dies("t_admitted", admitted=True)
+    dies("t_one", stalled=False)
+    assert sorted(kbd.detect_crashed_workers(board.conn)) == ["t_admitted", "t_one"]
+    assert [board.state(tid)["consecutive_failures"] for tid in ("t_admitted", "t_one")] == [1, 1]

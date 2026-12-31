@@ -142,17 +142,32 @@ def _inbox_run(authority, session_id):
     return row is not None and isinstance((row.model_config or {}).get(INBOX_MARKER), dict)
 
 
+# ``fork``'s answer for a reply the person stopped before it was admitted anywhere.
+STOPPED = object()
+
+
+def _stopped(authority, ref, row):
+    """Whether a Stop (``SessionAuthority.interrupt``) was accepted for *row*'s turn. Nothing in this
+    turn adopts an agent, so its latch stays where interrupt left it until the turn settles."""
+    return row['generation'] in (authority.pending_stops.get(ref.session_id),
+                                 authority.delivered_stops.get(ref.session_id))
+
+
 async def fork(authority, ref, row, data):
     """Continue *row*'s message in a new ordinary chat seeded from *ref*'s transcript.
 
-    Returns the new ``SessionRef``, or None when the row does not fork (the caller then keeps the
-    read-only refusal). It only creates and admits; the caller settles the original admission.
+    Returns the new ``SessionRef``; ``STOPPED`` when the person stopped the turn first (before the
+    copy, or during it: the chat then holds the copy and nothing runs in it); or None when the row
+    does not fork (the caller then keeps the read-only refusal). It only creates and admits; the
+    caller settles the original admission.
     """
     client = _REPLY_CLIENTS.get(authority, {}).pop((ref.session_id, row['request_id']), None)
     payload = reply_payload(row)
     if (client is None or payload is None or client.actor.subject != row['principal_id']
             or await asyncio.to_thread(_inbox_run, authority, ref.session_id)):
         return None
+    if _stopped(authority, ref, row):
+        return STOPPED
     from gateway.session_authorities import owner_scope
     from gateway.session_contract import Submission
     from gateway.session_local import stage_local_session
@@ -163,6 +178,8 @@ async def fork(authority, ref, row, data):
                                      client_local=client.client_local, desktop_local=client.desktop_local)
     await tracked_write(authority, partial(_commit_and_seed, authority, staged, ref.session_id))
     forked = restore_local_session(authority, staged['session_id'])
+    if _stopped(authority, ref, row):
+        return STOPPED
     await authority.submit(client.actor, Submission(uuid.uuid4().hex, forked, payload, 'queue'))
     return forked
 
@@ -190,6 +207,8 @@ async def continue_elsewhere(authority, ref, row, data):
     except Exception:  # health: allow BLE001 -- a chat this owner cannot mint still owes the row the card
         logger.warning('Reply fork for admission %s failed; settling read-only', row['admission_id'], exc_info=True)
         forked = None
+    if forked is STOPPED:
+        return '', {'final_response': '', 'messages': [], 'interrupted': True, 'completed': False}
     if forked is None:
         text = t('gateway.errors.cron_session_read_only')
         return text, {'final_response': '', 'messages': [], 'failed': True, 'completed': False,

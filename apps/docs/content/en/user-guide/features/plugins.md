@@ -1113,8 +1113,11 @@ The CLI reports these states:
 | `invalid manifest` | Enabled, but `plugin.yaml` cannot be parsed. `list --enabled` keeps this row; `--plain` and `--json` send the reason to stderr. | Yes | No |
 | `disabled` | Explicitly off — won't load even if also in `enabled` | (irrelevant) | Yes |
 | `not enabled` | Discovered but never opted in | No | No |
+| `missing` | Enabled, but its folder under `~/.hermes/plugins/` was deleted, so nothing loads | Yes | No |
 
 The default for a newly-installed or bundled plugin is `not enabled`. `hermes plugins list` shows these states so you can tell what's been explicitly turned off vs. what's just waiting to be enabled.
+
+For a `missing` plugin, `hermes plugins list` and `hermes doctor` print the command that reinstalls it. To forget it instead, run `hermes plugins remove <name>`, which also drops its settings, its sign-ins and its `plugins.enabled` entry.
 
 In a running session, `/plugins` shows which plugins are currently loaded.
 

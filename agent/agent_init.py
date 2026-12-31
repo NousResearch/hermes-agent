@@ -1486,6 +1486,9 @@ def _scope_context_length_to_default_runtime(
     ``agent.model``, so carrying the default's window into that runtime is stale. Live
     switch/fallback paths already clear it — direct-start stays consistent with them.
     """
+    from hermes_cli.model_switch_providers import expand_default_alias
+    if (_expanded := expand_default_alias(_agent_cfg)) is not _agent_cfg:
+        _agent_cfg, _model_cfg = _expanded, _expanded["model"]  # the pin describes the alias's own route
     _default = _model_cfg.get("default")
     if isinstance(_default, dict):
         from hermes_cli.config import split_model_config_default
@@ -1495,21 +1498,18 @@ def _scope_context_length_to_default_runtime(
     _active_runtime_model = agent.model
     if _configured_default_model:
         with suppress(Exception):
-            from hermes_cli.model_normalize import normalize_model_for_provider
+            from hermes_cli.model_normalize import normalize_model_for_provider, strip_ollama_prefix
             _configured_default_runtime_model = normalize_model_for_provider(
-                _configured_default_model, agent.provider
+                strip_ollama_prefix(_configured_default_model, agent.base_url), agent.provider
             )
-            _active_runtime_model = normalize_model_for_provider(agent.model, agent.provider)
+            _active_runtime_model = normalize_model_for_provider(strip_ollama_prefix(agent.model, agent.base_url), agent.provider)
     _configured_base_url = _configured_default_base_url(_agent_cfg, _model_cfg, _custom_providers)
     _active_base_url = _active_route_url(agent, base_url)
     _route_mismatch = _context_route_mismatch(
         _configured_base_url, _active_base_url, str(_model_cfg.get("provider") or "").strip(),
         agent.provider, already_normalized=True,
     )
-    _model_mismatch = bool(
-        _configured_default_runtime_model
-        and _configured_default_runtime_model != _active_runtime_model
-    )
+    _model_mismatch = bool(_configured_default_runtime_model) and _configured_default_runtime_model != _active_runtime_model
     if _model_mismatch or _route_mismatch:
         logger.debug(
             "Ignoring model.context_length=%s for startup runtime %s at %s "

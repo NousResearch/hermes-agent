@@ -651,7 +651,10 @@ export function PreviewPane({
     annotateLoopRef.current?.abort()
     setDraftNote('')
     setAnnotate(emptyAnnotateSession())
-  }, [])
+    const guest = annotateGuest()
+
+    void (guest && syncAnnotatePins(guest, [], '').catch(() => undefined))
+  }, [annotateGuest])
 
   useEffect(() => {
     if (annotateConversationRef.current !== selectedStoredSessionId) {
@@ -674,15 +677,8 @@ export function PreviewPane({
     setDraftNote('')
 
     if (guest) {
-      await syncAnnotatePins(
-        guest,
-        stack.pins.map(pin => ({
-          kind: pin.kind,
-          number: pin.number,
-          rect: pin.rect,
-          selector: pin.identity?.selector
-        }))
-      ).catch(() => undefined)
+      const { url } = guestPage(webviewRef.current, draft.pageUrl)
+      await syncAnnotatePins(guest, stack.pins, url).catch(() => undefined)
       await hideAnnotateDraft(guest).catch(() => undefined)
     }
   }, [annotateGuest, draftNote])
@@ -742,7 +738,7 @@ export function PreviewPane({
 
     if (guest) {
       await hideAnnotateDraft(guest).catch(() => undefined)
-      await syncAnnotatePins(guest, []).catch(() => undefined)
+      await syncAnnotatePins(guest, [], currentUrl).catch(() => undefined)
     }
   }, [annotateGuest, copy.annotate, currentUrl, tabId])
 
@@ -762,15 +758,8 @@ export function PreviewPane({
 
     try {
       await installAnnotateOverlay(guest, lifetime.signal)
-      await syncAnnotatePins(
-        guest,
-        annotateRef.current.stack.pins.map(pin => ({
-          kind: pin.kind,
-          number: pin.number,
-          rect: pin.rect,
-          selector: pin.identity?.selector
-        }))
-      )
+      const { url } = guestPage(webviewRef.current, liveUrlRef.current)
+      await syncAnnotatePins(guest, annotateRef.current.stack.pins, url)
     } catch (error) {
       if (lifetime.signal.aborted) {
         return
@@ -799,12 +788,22 @@ export function PreviewPane({
       if (event.type === 'end') {
         await stopAnnotate()
 
+        if (event.failed) {
+          notify({ kind: 'warning', title: copy.annotate, message: copy.annotateFailed })
+        }
+
         break
+      }
+
+      if (event.type === 'lost') {
+        notify({ kind: 'warning', title: copy.annotate, message: copy.annotateLost })
+
+        continue
       }
 
       if (event.type === 'reposition') {
         setAnnotate(session =>
-          session.draft ? { ...session, draft: { ...session.draft, rect: event.rect } } : session
+          session.draft ? { ...session, draft: { ...session.draft, page: event.page, rect: event.rect } } : session
         )
 
         continue
@@ -827,10 +826,12 @@ export function PreviewPane({
       }
 
       const draft = {
+        anchor: event.type === 'pick-area' ? event.anchor : undefined,
         imageDataUrl,
         identity: event.type === 'pick-element' ? compactIdentity(event.identity) : undefined,
         kind: event.type === 'pick-element' ? ('element' as const) : ('area' as const),
         note: '',
+        page: event.type === 'pick-area' ? event.page : undefined,
         pageTitle: page.title,
         pageUrl: page.url,
         rect: event.rect
@@ -839,7 +840,7 @@ export function PreviewPane({
       setDraftNote('')
       setAnnotate(session => ({ ...session, draft }))
     }
-  }, [annotateGuest, copy.annotate, copy.annotateFailed, copy.annotateNeedPage, stopAnnotate])
+  }, [annotateGuest, copy.annotate, copy.annotateFailed, copy.annotateLost, copy.annotateNeedPage, stopAnnotate])
 
   const toggleAnnotate = useCallback(() => {
     if (annotateRef.current.mode) {
@@ -1253,6 +1254,13 @@ export function PreviewPane({
         annotateLoopRef.current?.abort()
         setDraftNote('')
         setAnnotate(endAnnotateMode)
+      } else if (annotateRef.current.mode) {
+        // Another page of the same document: the marks of its own comments.
+        const guest = createPreviewAnnotateGuest(webview)
+        const { url } = guestPage(webview, detail.url)
+        const { draft, stack } = annotateRef.current
+
+        void (guest && syncAnnotatePins(guest, stack.pins, url, draft !== null).catch(() => undefined))
       }
 
       if (detail.url) {

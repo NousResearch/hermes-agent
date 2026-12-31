@@ -28,6 +28,7 @@ from hermes_cli.version_info import hermes_user_agent
 from hermes_constants import get_hermes_home, mkdir_under_hermes_home, profile_cli_selector, secure_parent_dir
 from tools.mcp.auth import flows as _auth_flows
 from tools.mcp.auth import storage as _auth_storage
+from tools.mcp.auth.entra import entra_refresh_retry
 from tools.mcp.auth.flows import OAuthNonInteractiveError, _is_interactive, force_interactive_oauth
 from tools.mcp.auth.storage import (
     HermesTokenStorage, _get_token_dir, _model_json, _safe_filename, _write_json, remove_oauth_tokens, served_by_advertised_server,
@@ -1688,6 +1689,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                             ("connect", "read", "write", "pool"), _OAUTH_REQUEST_TIMEOUT_SECONDS))
                     try:
                         sent = yield out
+                        if (again := await entra_refresh_retry(self.context.current_tokens, out, sent)) is not None:
+                            sent = yield again
                     except GeneratorExit:
                         await inner.aclose()
                         raise

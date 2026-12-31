@@ -22,6 +22,7 @@ import { type GuardedModelSwitchResult, surfaceModelSwitchConfirm } from '@/lib/
 import { noteSentMessage } from '@/store/ia-first-result'
 import { noteDesktopChatSession } from '@/store/native-notifications'
 import { notify } from '@/store/notifications'
+import { ownTileOwner } from '@/store/open-tab-chat'
 import {
   isReadOnlyRuntimeId,
   isStoredTranscriptReadOnly,
@@ -48,7 +49,7 @@ import {
 } from '@/store/session-states'
 import { showProvisionalTileMessages } from '@/store/tile-provisional-transcript'
 import { loadTranscriptTail, saveTranscriptTail } from '@/store/transcript-tail-cache'
-import type { SessionMessagesResponse, SessionResumeResult, SessionRuntimeInfo } from '@/types/hermes'
+import type { SessionInfo, SessionMessagesResponse, SessionResumeResult, SessionRuntimeInfo } from '@/types/hermes'
 
 import { refreshCronRunWriteGate } from '../../cron/open-cron-run'
 import { modelPickKey } from '../../session/hooks/model-pick-ledger'
@@ -277,11 +278,11 @@ function mergeTileTranscript(
 }
 
 interface SessionTileDelegateParams {
-  archiveSession: (storedSessionId: string) => Promise<unknown>
+  archiveSession: (storedSessionId: string, row?: SessionInfo) => Promise<unknown>
   branchLoadedSession: ReturnType<typeof useSessionActions>['branchLoadedSession']
-  branchStoredSession: (storedSessionId: string) => Promise<unknown>
+  branchStoredSession: (storedSessionId: string, profile?: null | string, row?: SessionInfo) => Promise<unknown>
   executeSlashCommand: ReturnType<typeof usePromptActions>['executeSlashCommand']
-  removeSession: (storedSessionId: string) => Promise<unknown>
+  removeSession: (storedSessionId: string, row?: SessionInfo) => Promise<unknown>
   requestGateway: GatewayRequester
   runtimeIdByStoredSessionIdRef: SessionStateCache['runtimeIdByStoredSessionIdRef']
   sessionStateByRuntimeIdRef: SessionStateCache['sessionStateByRuntimeIdRef']
@@ -523,12 +524,12 @@ export function useSessionTileDelegate({
       }
     }
 
-    // Same ladder as the window's session-RPC dispatcher: tile route → the
+    // Same ladder as the window's session-RPC dispatcher: the tab's own owner → the
     // row's owner (exact when connection-tagged, else the hint / profile) →
     // the async cross-profile probe (exact when the resolved row is tagged).
     const ownerForStoredSession = async (storedSessionId: string): Promise<SessionOwnerScope> => {
       const owner =
-        sessionTileOwnerRoute(storedSessionId) ??
+        ownTileOwner(storedSessionId) ??
         knownSessionOwner(ownerLookupSessionRows(), storedSessionId) ??
         (await resolveSessionOwner(storedSessionId))
 
@@ -547,11 +548,11 @@ export function useSessionTileDelegate({
     }
 
     setSessionTileDelegate(trackDesktopChats({
-      archiveSession: async storedSessionId => {
-        await archiveSession(storedSessionId)
+      archiveSession: async (storedSessionId, row) => {
+        await archiveSession(storedSessionId, row)
       },
-      branchSession: async storedSessionId => {
-        await branchStoredSession(storedSessionId)
+      branchSession: async (storedSessionId, row) => {
+        await branchStoredSession(storedSessionId, undefined, row)
       },
       branchSessionAtMessage: async (storedSessionId, runtimeId, messageId, historyRowId) => {
         const state = sessionStateByRuntimeIdRef.current.get(runtimeId)
@@ -574,8 +575,8 @@ export function useSessionTileDelegate({
           storedSessionId
         })
       },
-      deleteSession: async storedSessionId => {
-        await removeSession(storedSessionId)
+      deleteSession: async (storedSessionId, row) => {
+        await removeSession(storedSessionId, row)
       },
       executeSlash: async (rawCommand, sessionId, options) => {
         return await executeSlashCommand(rawCommand, { ...options, sessionId })

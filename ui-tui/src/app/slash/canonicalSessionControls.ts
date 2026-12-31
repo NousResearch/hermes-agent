@@ -112,12 +112,64 @@ export function retireCanonicalControls(gw: MutationGateway, sid: string, keep?:
   }
 }
 
+// A model / reasoning pick refused at a moved fence wrote nothing, and re-applying the same value is
+// harmless (unlike a CAS edit of shared metadata): re-read the fences and send it again, as Desktop's
+// `retryableFence` and the gateway's setting commands do. Same budget as the classic PreparedMutations.
+const VALUE_PICKS = new Set<CanonicalOperation>(['model', 'reasoning'])
+const FENCE_REFUSALS = new Set(['revision_conflict', 'stale_generation'])
+const FENCE_ATTEMPTS = 3
+// The newest pick per session and setting (a model pick can carry an effort): one the user has since
+// replaced (low, then high) is not sent again, or it would land over the newer one.
+const latestPick = new Map<string, string>()
+
 export async function mutateCanonical(
   gw: MutationGateway,
   sid: string,
   operation: CanonicalOperation,
   payload: Record<string, unknown> | ((snapshot: MutationSnapshot) => null | Record<string, unknown>),
   stale: () => boolean = () => false,
+  onRead?: (snapshot: MutationSnapshot) => void
+) {
+  const pick = JSON.stringify([operation, payload])
+
+  const slots = [...VALUE_PICKS]
+    .filter(setting => setting === operation || (VALUE_PICKS.has(operation) && setting in payload))
+    .map(setting => JSON.stringify([sid, setting]))
+
+  slots.forEach(slot => latestPick.set(slot, pick))
+  // Only here, not per attempt: a retry must not drop what a newer control has pending since.
+  retireCanonicalControls(gw, sid, controlKey(sid, operation, payload))
+
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await mutateCanonicalOnce(gw, sid, operation, payload, stale, onRead)
+    } catch (error) {
+      const reason = (error as { data?: { reason?: string } })?.data?.reason
+
+      const replaced = slots.some(slot => latestPick.get(slot) !== pick)
+
+      if (
+        !VALUE_PICKS.has(operation) ||
+        !FENCE_REFUSALS.has(reason ?? '') ||
+        attempt >= FENCE_ATTEMPTS ||
+        replaced ||
+        stale()
+      ) {
+        throw error
+      }
+    }
+  }
+}
+
+const controlKey = (sid: string, operation: CanonicalOperation, payload: unknown) =>
+  JSON.stringify([sid, operation, typeof payload === 'function' ? null : payload])
+
+async function mutateCanonicalOnce(
+  gw: MutationGateway,
+  sid: string,
+  operation: CanonicalOperation,
+  payload: Record<string, unknown> | ((snapshot: MutationSnapshot) => null | Record<string, unknown>),
+  stale: () => boolean,
   onRead?: (snapshot: MutationSnapshot) => void
 ) {
   let requests = pending.get(gw)
@@ -129,8 +181,7 @@ export async function mutateCanonical(
 
   // A derived payload is keyed by operation alone: a lost-reply retry must re-present the
   // original target, never re-derive one from a transcript the first attempt already rewound.
-  const key = JSON.stringify([sid, operation, typeof payload === 'function' ? null : payload])
-  retireCanonicalControls(gw, sid, key)
+  const key = controlKey(sid, operation, payload)
   let params = requests.get(key)
 
   if (!params) {
@@ -161,6 +212,13 @@ export async function mutateCanonical(
     requests.set(key, params)
   }
 
+  // Only this request: an overlapping control may have retired it, and the same pick may be pending anew.
+  const forget = () => {
+    if (requests.get(key) === params) {
+      requests.delete(key)
+    }
+  }
+
   let result
 
   try {
@@ -170,11 +228,11 @@ export async function mutateCanonical(
       throw new Error(t('session.common.invalidResponse', 'session.mutate'))
     }
 
-    requests.delete(key)
+    forget()
   } catch (error) {
     // A structured authority refusal is definitive; transport errors are not.
     if ((error as { data?: { reason?: string } })?.data?.reason) {
-      requests.delete(key)
+      forget()
     }
 
     throw error

@@ -629,7 +629,7 @@ def continue_codex_incomplete(
     the turn loop, ``CODEX_FALLBACK_ACTIVATED`` when a reasoning-only stall was handed to
     the next fallback provider, or the terminal ``partial`` result once retries are exhausted.
 
-    Reasoning-only stall ladder (#67321): a response with neither visible text nor a tool
+    Reasoning-only stall ladder (#67321): a response with neither visible text, public commentary, nor a tool
     call advances ``_codex_reasoning_only_streak`` (a visible partial resets it; the aggregate
     ``_codex_incomplete_retries`` stays the cap for partials). Encrypted reasoning replays
     byte-for-byte, so after replay (1) and nudge (2) the third consecutive reasoning-only
@@ -642,7 +642,8 @@ def continue_codex_incomplete(
     whole budget), the next attempt goes out with reasoning off and a doubled output
     cap — the same one-shot overrides the chat-completions length path uses — because
     re-sending the identical budget and effort re-burns the budget identically (#90393)."""
-    from agent.conversation_loop import _CODEX_INCOMPLETE_NUDGE
+    from agent.conversation_loop import _CODEX_ACK_CONTINUATION_NUDGE, _CODEX_INCOMPLETE_NUDGE
+    from agent.history_commentary import commentary_items
     from agent.turn_response_check import _codex_finish_reason
 
     agent._codex_incomplete_retries += 1
@@ -654,7 +655,11 @@ def continue_codex_incomplete(
     interim_has_reasoning = isinstance(_reasoning, str) and bool(_reasoning.strip())
     interim_has_codex_reasoning = bool(interim_msg.get("codex_reasoning_items"))
     interim_has_codex_message_items = bool(interim_msg.get("codex_message_items"))
-    reasoning_only = not interim_has_content and not getattr(assistant_message, "tool_calls", None)
+    interim_has_commentary = bool(commentary_items(interim_msg))
+    reasoning_only = (
+        not interim_has_content and not interim_has_commentary
+        and not getattr(assistant_message, "tool_calls", None)
+    )
     agent._codex_reasoning_only_streak = agent._codex_reasoning_only_streak + 1 if reasoning_only else 0
     streak = agent._codex_reasoning_only_streak
 
@@ -715,17 +720,18 @@ def continue_codex_incomplete(
         # byte-identical; a replayable interim holding only a ``compaction`` checkpoint
         # ALSO re-sends identically. One bare retry, then always nudge.
         interim_replayable = interim_has_content or interim_has_codex_reasoning or interim_has_codex_message_items
+        nudge = _CODEX_INCOMPLETE_NUDGE if reasoning_only else _CODEX_ACK_CONTINUATION_NUDGE
         if not interim_replayable or n >= 2:
             _last_msg = messages[-1] if messages else None
             if isinstance(_last_msg, dict):
                 _already_nudged = (
-                    _last_msg.get("role") == "user" and _last_msg.get("content") == _CODEX_INCOMPLETE_NUDGE
+                    _last_msg.get("role") == "user" and _last_msg.get("content") == nudge
                 )
                 # Alternation guard: the nudge may only follow an assistant row.
                 if not _already_nudged and _last_msg.get("role") == "assistant":
-                    append_message(messages, {"role": "user", "content": _CODEX_INCOMPLETE_NUDGE})
+                    append_message(messages, {"role": "user", "content": nudge})
         incomplete = _codex_finish_reason(response) == "incomplete"
-        if not interim_has_content and incomplete:
+        if not interim_has_content and not interim_has_commentary and incomplete:
             agent._ephemeral_reasoning_off = True
             # No configured cap means the provider's own ceiling was hit: the observed
             # output_tokens IS that ceiling, so seed the escalation from it (else 4096).
@@ -753,9 +759,13 @@ def continue_codex_incomplete(
         # Surface the continuation on the live spinner/status line (CLI/TUI/Desktop) and gateway heartbeat:
         # each of these retries can spend minutes waiting on the provider, and without a distinct notice the
         # user only sees a generic thinking spinner ("infinite thinking", #64434).
-        agent._emit_diagnostic_wait(
-            f"↻ model returned reasoning with no final answer — asking it to continue ({n}/3)"
-        )
+        if interim_has_commentary:
+            wait_copy = f"↻ model returned commentary without a final answer — asking it to continue ({n}/3)"
+        elif reasoning_only:
+            wait_copy = f"↻ model returned reasoning with no final answer — asking it to continue ({n}/3)"
+        else:
+            wait_copy = f"↻ model response incomplete — asking it to continue ({n}/3)"
+        agent._emit_diagnostic_wait(wait_copy)
         agent._session_messages = messages
         return None
 

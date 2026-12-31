@@ -26,6 +26,18 @@ def managed_reply_kwargs(frame: dict) -> dict:
     return {'hold_silence_reply': True, 'persist_user_display_kind': kind} if kind else {}
 
 
+def with_work_verdict(result, turn_ctx):
+    """*result* carrying the producer's success (``work_succeeded``), unless a person spoke into the turn: then
+    its answer is theirs too, and a tag with a note is shown. Every accepted steer, redirect or folded message
+    clears the running event's origin (``clear_turn_origin``), and none is accepted once ``worker_completed``
+    marked the claim, so this one read after it is final for the live reply and the stored one alike."""
+    from gateway.session_context import bound_turn_origin
+    if (isinstance(result, dict) and (turn_ctx.persist_user_display_metadata or {}).get('work_succeeded') is True
+            and bound_turn_origin() is not None):
+        result['work_succeeded'] = True
+    return result
+
+
 async def settle_stale_local_reply(runner, result, kind, expected):
     await settle_local_reply_for_runner(runner, result, local_silence_verdict(result, kind, expected))
 

@@ -1,9 +1,12 @@
 """A durable silence verdict wins over the local viewer's streamed-final fallback."""
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+
 import pytest
 
-NOTE = '[SILENT] but the build failed: disk full, 3 tests red'
-
 from gateway.session_settlement_recovery import completion_payload
+
+NOTE = '[SILENT] but the build failed: disk full, 3 tests red'
 
 
 @pytest.mark.parametrize('transformed', [False, True])
@@ -58,6 +61,67 @@ def _delegation(name, *statuses):
                                                for i, s in enumerate(statuses)]}
 
 
+@asynccontextmanager
+async def _chat(tmp_path, monkeypatch, script):
+    """A local chat on a real gateway runtime, its model answering from *script*; ``reply()`` waits for the
+    turn to end and is ``(live text, marked silent, [(stored text, hidden)])``."""
+    import asyncio
+    from gateway.config import GatewayConfig, StreamingConfig
+    from gateway.run import GatewayRunner
+    from gateway.session_authority import initialize_session_authority
+    from gateway.session_contract import SessionActor
+    from gateway.session_local import create_local_session
+    from persistence.conversation.messages import ConversationRequest, TranscriptView
+    from tests.fakes.fake_llm_provider import MODEL_ID, FakeLLMServer, write_hermes_home
+    from tests.fixtures.storage_read import conversation
+    from tests.waiting import async_wait_until
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    monkeypatch.setattr('gateway.run._hermes_home', tmp_path)
+    monkeypatch.setenv('OPENAI_API_KEY', 'sk-fake-e2e')
+    with FakeLLMServer(script) as model:
+        write_hermes_home(tmp_path, model.base_url, extra_config='platform_toolsets: {tui: [todo]}\n')
+        runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / 'sessions', streaming=StreamingConfig()))
+        runner._running, runner._gateway_loop = True, asyncio.get_running_loop()
+        authority = await initialize_session_authority(runner, profile_id=str(tmp_path), instance_id='fixture')
+        try:
+            actor = SessionActor('fixture', authority.profile_id, frozenset(
+                {'session:create', 'session:read', 'session:submit', 'session:control'}), 'fixture')
+            ref = create_local_session(authority, actor, {'request_id': 'create', 'source': 'tui', 'cwd': str(tmp_path),
+                                                          'model': MODEL_ID, 'toolsets': ['todo']})
+            live, frames = authority.sessions[ref.session_id], []
+            live.event_stream.observers.add(lambda frame: frames.append(frame['params']))
+            target = runner.session_store.lookup_by_session_key(live.route).session_id
+
+            async def deliver(evt):
+                evt = dict(evt, session_key=live.route, parent_session_id=target)
+                if evt['type'] == 'async_delegation':
+                    return await runner._deliver_async_delegation_group([evt])
+                return await runner._deliver_completion_notification(f"[finished] {evt['session_id']}", evt)
+
+            async def enqueue(evt):
+                return await runner._enqueue_process_completion_notification(
+                    f"[finished] {evt['session_id']}", dict(evt, session_key=live.route, parent_session_id=target))
+
+            def completes():  # not the rows folded or steered into the turn
+                return [f['payload'] for f in frames
+                        if f['type'] == 'message.complete' and f['payload'].get('outcome') == 'completed']
+
+            async def reply():
+                await async_wait_until(completes, timeout=30)
+                await asyncio.wait_for(asyncio.shield(live.task), timeout=10)
+                complete, = completes()
+                now = authority.persistence.bindings.receipt(ref.session_id).current_target
+                rows = conversation(authority.persistence, now, ConversationRequest(view=TranscriptView.ALL))
+                return (complete.get('text') or '', complete.get('silent') is True,
+                        [(row['content'], row.get('display_kind') == 'hidden') for row in rows
+                         if row['role'] == 'assistant' and row['content']])
+            yield SimpleNamespace(authority=authority, actor=actor, ref=ref, live=live, deliver=deliver,
+                                  enqueue=enqueue, reply=reply)
+        finally:
+            runner.session_store.close_all_db_handles()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('road, events, answer, silent', [
     ('one', [_process('ok')], NOTE, True),
@@ -76,52 +140,61 @@ def _delegation(name, *statuses):
 async def test_a_note_on_work_that_did_not_succeed_is_shown(road, events, answer, silent, tmp_path, monkeypatch):
     """The reporting turn always ends well here; the producer's own verdict decides, live and stored."""
     import asyncio
-    from gateway.config import GatewayConfig, StreamingConfig
-    from gateway.run import GatewayRunner
-    from gateway.session_authority import initialize_session_authority
-    from gateway.session_contract import SessionActor
-    from gateway.session_local import create_local_session
-    from persistence.conversation.messages import ConversationRequest, TranscriptView
-    from tests.fakes.fake_llm_provider import MODEL_ID, FakeLLMServer, Text, write_hermes_home
-    from tests.fixtures.storage_read import conversation
-    from tests.waiting import async_wait_until
+    from tests.fakes.fake_llm_provider import Text
+    async with _chat(tmp_path, monkeypatch, [Text(answer)] * 3) as chat:
+        if road == 'batch':
+            assert all(await asyncio.gather(*map(chat.enqueue, events)))
+        else:
+            async with chat.live.claim_gate:  # nothing is claimed until all are queued
+                assert [await chat.deliver(evt) for evt in events] == [True] * len(events)
+        assert await chat.reply() == ('' if silent else answer, silent, [(answer, silent)])
 
-    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
-    monkeypatch.setattr('gateway.run._hermes_home', tmp_path)
-    monkeypatch.setenv('OPENAI_API_KEY', 'sk-fake-e2e')
-    with FakeLLMServer([Text(answer)] * 3) as model:
-        write_hermes_home(tmp_path, model.base_url, extra_config='platform_toolsets: {tui: [todo]}\n')
-        runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / 'sessions', streaming=StreamingConfig()))
-        runner._running, runner._gateway_loop = True, asyncio.get_running_loop()
-        authority = await initialize_session_authority(runner, profile_id=str(tmp_path), instance_id='fixture')
-        try:
-            actor = SessionActor('fixture', authority.profile_id, frozenset({'session:create', 'session:read'}), 'fixture')
-            ref = create_local_session(authority, actor, {'request_id': 'create', 'source': 'tui', 'cwd': str(tmp_path),
-                                                          'model': MODEL_ID, 'toolsets': ['todo']})
-            live, frames = authority.sessions[ref.session_id], []
-            live.event_stream.observers.add(lambda frame: frames.append(frame['params']))
-            target = runner.session_store.lookup_by_session_key(live.route).session_id
-            events = [dict(evt, session_key=live.route, parent_session_id=target) for evt in events]
 
-            async def deliver(evt):
-                if evt['type'] == 'async_delegation':
-                    return await runner._deliver_async_delegation_group([evt])
-                return await runner._deliver_completion_notification(f"[finished] {evt['session_id']}", evt)
-            if road == 'batch':
-                assert all(await asyncio.gather(*(runner._enqueue_process_completion_notification(
-                    f"[finished] {evt['session_id']}", evt) for evt in events)))
-            else:
-                async with live.claim_gate:  # nothing is claimed until all are queued
-                    assert [await deliver(evt) for evt in events] == [True] * len(events)
-            await async_wait_until(lambda: any(f['type'] == 'message.complete' and f['payload'].get('outcome') != 'cancelled' for f in frames), timeout=30)
-            await asyncio.wait_for(asyncio.shield(live.task), timeout=10)
-            complete, = [f['payload'] for f in frames
-                         if f['type'] == 'message.complete' and f['payload'].get('outcome') != 'cancelled']  # folded
-            assert (complete.get('text') or '') == ('' if silent else answer)
-            assert (complete.get('silent') is True) is silent
-            target = authority.persistence.bindings.receipt(ref.session_id).current_target
-            stored = [row for row in conversation(authority.persistence, target, ConversationRequest(view=TranscriptView.ALL))
-                      if row['role'] == 'assistant']
-            assert [(row['content'], row.get('display_kind') == 'hidden') for row in stored] == [(answer, silent)]
-        finally:
-            runner.session_store.close_all_db_handles()
+@pytest.mark.asyncio
+@pytest.mark.parametrize('joins', ['steer', 'redirect', 'queued', 'last moment'])
+async def test_a_reply_to_a_turn_a_person_spoke_into_is_shown(joins, tmp_path, monkeypatch):
+    """The work succeeded and the model still opens with the tag; ``last moment`` is a steer the finished
+    agent accepts just before its worker returns. Live and stored agree."""
+    import asyncio
+    from gateway.session_busy_controls import correct
+    from gateway.session_contract import Submission
+    from gateway.session_queued_controls import steer_queued
+    from run_agent import AIAgent
+    from tests.fakes.fake_llm_provider import Text, ToolCall
+    loop, joined = asyncio.get_running_loop(), []
+    answer = '[SILENT] No changes since last check.'
+
+    async def join():
+        connection, said = SimpleNamespace(authority=chat.authority, actor=chat.actor), 'Also check the photos.'
+        if joins == 'queued':
+            receipt = await chat.authority.submit(chat.actor, Submission('person', chat.ref, {'text': said}, 'queue'))
+            return await steer_queued(connection, chat.ref, {'admission_id': receipt.admission_id})
+        return await correct(connection, chat.ref, {
+            'session_id': chat.ref.session_id, 'text': said,
+            'execution_generation': chat.authority.executing[chat.ref.session_id],
+        }, verb='redirect' if joins == 'redirect' else 'steer')
+
+    def join_once():
+        if not joined:
+            joined.append(asyncio.run_coroutine_threadsafe(join(), loop).result(timeout=10)['status'])
+
+    def respond(_request):
+        first = not joined
+        if joins != 'last moment':
+            join_once()
+        if first and joins != 'last moment':
+            return Text('An unfinished draft') if joins == 'redirect' else ToolCall('todo_list', {})
+        return Text(answer)
+
+    original = AIAgent.run_conversation
+
+    def run(self, *args, **kwargs):
+        result = original(self, *args, **kwargs)
+        join_once()
+        return result
+    monkeypatch.setattr(AIAgent, 'run_conversation', run)
+    async with _chat(tmp_path, monkeypatch, respond) as chat:
+        assert await chat.deliver(_process('ok'))
+        text, silent, stored = await chat.reply()
+    assert joined == [{'redirect': 'redirected', 'queued': 'started'}.get(joins, 'queued')]
+    assert (text, silent, stored[-1]) == (answer, False, (answer, False))

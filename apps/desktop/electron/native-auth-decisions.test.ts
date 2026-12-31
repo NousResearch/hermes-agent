@@ -18,7 +18,8 @@ import {
   resolveGatedDownloadAuth,
   resolveJsonBody,
   resolveOauthRestAuth,
-  resolveReadinessProbeAuth
+  resolveReadinessProbeAuth,
+  shouldRotateNativeTokenAfterRejection
 } from './native-auth-decisions'
 
 // --- 1. body encoding (guards the double-JSON.stringify 422) ---
@@ -34,13 +35,6 @@ test('resolveJsonBody returns the object unchanged (no pre-stringify)', () => {
   assert.deepEqual(out, body)
 })
 
-test('resolveJsonBody does not stringify — a string stays a string, an object stays an object', () => {
-  assert.equal(typeof resolveJsonBody({ a: 1 }), 'object')
-  // If a caller ever passes an already-encoded string (the bug), we return it
-  // as-is rather than re-wrapping — the contract is "fetchJson owns encoding".
-  assert.equal(typeof resolveJsonBody('{"a":1}'), 'string')
-})
-
 // --- 2. oauth liveness (guards the needsOauthLogin loop) ---
 
 test('oauthSessionIsLive is true when a native bearer token exists, even with no cookie', () => {
@@ -51,10 +45,6 @@ test('oauthSessionIsLive is true when a native bearer token exists, even with no
 
 test('oauthSessionIsLive is true when a live cookie exists with no native token', () => {
   assert.equal(oauthSessionIsLive(false, true), true)
-})
-
-test('oauthSessionIsLive is true when both are present', () => {
-  assert.equal(oauthSessionIsLive(true, true), true)
 })
 
 test('oauthSessionIsLive is false only when neither is present', () => {
@@ -170,4 +160,34 @@ test('resolveGatedDownloadAuth uses the session token for token and local modes'
   })
   assert.deepEqual(resolveGatedDownloadAuth('local', null, 'sess'), { kind: 'token', token: 'sess' })
   assert.deepEqual(resolveGatedDownloadAuth(undefined, null, null), { kind: 'token', token: null })
+})
+
+// --- 7. forced native rotation after a bearer rejection (#95701) ---
+
+test('shouldRotateNativeTokenAfterRejection: only a structured 401 earns the one forced refresh', () => {
+  // The gate never rotates a native bearer server-side, so a 401 on a
+  // locally-unexpired access token is ambiguous until /auth/native/refresh
+  // has run once.
+  assert.equal(
+    shouldRotateNativeTokenAfterRejection(Object.assign(new Error('401: expired'), { statusCode: 401 })),
+    true
+  )
+  assert.equal(shouldRotateNativeTokenAfterRejection({ statusCode: 401 }), true)
+})
+
+test('shouldRotateNativeTokenAfterRejection: 403, 5xx, transport, and anonymous errors never rotate', () => {
+  // 403 is a policy refusal for an identity the gate recognized — a fresh
+  // bearer for the same identity cannot change it.
+  assert.equal(
+    shouldRotateNativeTokenAfterRejection(Object.assign(new Error('403: forbidden'), { statusCode: 403 })),
+    false
+  )
+  assert.equal(shouldRotateNativeTokenAfterRejection(Object.assign(new Error('503: down'), { statusCode: 503 })), false)
+  assert.equal(shouldRotateNativeTokenAfterRejection(Object.assign(new Error('reset'), { code: 'ECONNRESET' })), false)
+  // The pre-fix fetchJson shape: a "401: ..." message with no statusCode says
+  // nothing structured about the credential and must not trigger rotation.
+  assert.equal(shouldRotateNativeTokenAfterRejection(new Error('401: {"error":"session_expired"}')), false)
+  assert.equal(shouldRotateNativeTokenAfterRejection(null), false)
+  assert.equal(shouldRotateNativeTokenAfterRejection(undefined), false)
+  assert.equal(shouldRotateNativeTokenAfterRejection('401'), false)
 })

@@ -63,7 +63,7 @@ function makePopup(load: () => Promise<void> = async () => undefined) {
     webContents: {
       isDestroyed: vi.fn(() => popup.destroyed),
       on: target.on,
-      executeJavaScript: vi.fn(async () => undefined),
+      executeJavaScript: vi.fn(async (): Promise<unknown> => undefined),
       setWindowOpenHandler: vi.fn()
     }
   }

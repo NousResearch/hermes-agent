@@ -1,3 +1,5 @@
+import { keybindActionAllowedInEditableTarget, keybindActionYieldsToEditableTarget } from './actions'
+
 // Keybind combo normalization + display.
 //
 // A combo is a canonical lowercase string like "mod+k", "mod+shift+]", "shift+x",
@@ -32,6 +34,8 @@ const CODE_TO_KEY: Record<string, string> = {
   Enter: 'enter',
   Escape: 'escape',
   Backspace: 'backspace',
+  Delete: 'delete',
+  CapsLock: 'capslock',
   Tab: 'tab',
   PageUp: 'pageup',
   PageDown: 'pagedown',
@@ -55,7 +59,14 @@ const MODIFIER_CODES = new Set([
 // Modifier names as reported by `event.key` on a bare modifier keydown.
 const MODIFIER_KEYS = new Set(['Alt', 'Control', 'Meta', 'Shift'])
 
-function baseKeyFromCode(code: string): string | null {
+function baseKeyFromCode(code: unknown): string | null {
+  // event.code is typed string, but synthetic/IME keydowns can arrive without
+  // one (packaged-renderer TypeError reproductions in #91611); treat a
+  // non-string or empty code as "no physical key" instead of throwing.
+  if (typeof code !== 'string' || !code) {
+    return null
+  }
+
   if (code.startsWith('Key')) {
     return code.slice(3).toLowerCase()
   }
@@ -128,6 +139,14 @@ export function comboFromEvent(event: KeyboardEvent): string | null {
     return null
   }
 
+  // AltGr typing a character. Windows reports it as Ctrl+Alt; Linux can
+  // report Alt with AltGraph but no Ctrl, which must not read as a plain
+  // Alt chord (the browser-tab defaults are Alt+letter off macOS). Firefox on
+  // macOS reports every Option press as AltGraph, so Option chords stay chords.
+  if (!IS_MAC && event.altKey && !event.ctrlKey && !event.metaKey && event.getModifierState?.('AltGraph')) {
+    return null
+  }
+
   const base = baseKeyFromEventKey(event.key, event.shiftKey) ?? baseKeyFromCode(event.code)
 
   if (!base) {
@@ -170,6 +189,8 @@ const TOKEN_LABELS: Record<string, string> = {
   enter: '↵',
   escape: 'Esc',
   backspace: '⌫',
+  delete: 'Del',
+  capslock: 'Caps Lock',
   tab: '⇥',
   pageup: 'PgUp',
   pagedown: 'PgDn',
@@ -218,6 +239,11 @@ export function comboTokens(combo: string): string[] {
   const parts = combo.split('+')
   const base = parts.pop() ?? ''
 
+  // Canonical order keeps `mod` first; macOS writes Control before Command (⌃⌘N).
+  if (IS_MAC && parts[0] === 'mod' && parts[1] === 'ctrl') {
+    parts.splice(0, 2, 'ctrl', 'mod')
+  }
+
   return [...parts.map(formatModifierToken), labelForBase(base)]
 }
 
@@ -235,6 +261,65 @@ export function isFocusWithin(selector: string): boolean {
   return document.activeElement?.closest(selector) != null
 }
 
+// Overlays that cover the whole window (portaled to the body, or the overlay
+// shell itself): dialogs, menus, listboxes, every Radix popper layer. One
+// anywhere means the composer is behind it — its keys, and any focus the
+// user has inside it, are the overlay's own.
+export const OVERLAY_SURFACE =
+  '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[data-radix-popper-content-wrapper],[data-overlay-surface]:not([data-in-tile])'
+
+/** The outermost overlay around `el`: what it does decides for every layer inside it. */
+function outermostOverlay(el: Element | null | undefined): HTMLElement | null {
+  let found: HTMLElement | null = null
+
+  for (
+    let overlay = el?.closest<HTMLElement>(OVERLAY_SURFACE);
+    overlay;
+    overlay = overlay.parentElement?.closest<HTMLElement>(OVERLAY_SURFACE)
+  ) {
+    found = overlay
+  }
+
+  return found
+}
+
+/** An overlay animating closed is still in the DOM but has let go of the keyboard. Radix's popper
+ *  wrapper carries no state of its own: the menu, select or popover inside it does. */
+function isClosing(overlay: HTMLElement): boolean {
+  const layer = overlay.matches('[data-radix-popper-content-wrapper]') ? overlay.firstElementChild : overlay
+
+  return layer?.getAttribute('data-state') === 'closed'
+}
+
+/** A dropdown menu fading out: the one overlay that leaves focus in a text field when it is gone
+ *  (DropdownMenuContent). Any other would take it back to its opener in the middle of a word. */
+function isClosingMenu(overlay: HTMLElement): boolean {
+  return isClosing(overlay) && Boolean(overlay.firstElementChild?.getAttribute('data-slot')?.startsWith('dropdown-menu-'))
+}
+
+/** True while any overlay keeps letters from the message: not a dropdown menu fading out, and not a
+ *  tooltip (the button a closed menu hands focus to shows its own). */
+export function overlayIsOpen(): boolean {
+  return [...window.document.querySelectorAll(OVERLAY_SURFACE)].some(el => {
+    const overlay = outermostOverlay(el)
+
+    return (
+      overlay !== null &&
+      !isClosingMenu(overlay) &&
+      overlay.firstElementChild?.getAttribute('data-slot') !== 'tooltip-content'
+    )
+  })
+}
+
+/** True while an open overlay that does not contain `el` has focus: only the user may move it to `el`.
+ *  An overlay's focus trap takes stolen focus back by selecting its box's text, so the next letter
+ *  would replace what is typed there. */
+export function overlayHoldsFocusFrom(el: Element): boolean {
+  const overlay = outermostOverlay(window.document.activeElement)
+
+  return overlay !== null && !overlay.contains(el) && !isClosing(overlay)
+}
+
 // True when focus is in a text-entry surface, so bare-key shortcuts don't fire
 // while the user is typing.
 export function isEditableTarget(target: EventTarget | null): boolean {
@@ -248,9 +333,24 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   )
 }
 
+// Chords a focused CodeMirror editor keeps from the app-wide listener, which runs first. A chord
+// the editor then has no use for (a comment in a plain .txt) does nothing: it is not handed back.
+const CODE_EDITOR_COMBOS = new Set(['mod+/'])
+
+export function codeEditorClaimsCombo(target: EventTarget | null, combo: string): boolean {
+  return CODE_EDITOR_COMBOS.has(combo) && target instanceof Element && target.closest('.cm-editor') != null
+}
+
+/** `combo` spelled with the character it types, as CodeMirror reads it. Several layouts type "/"
+ *  with Shift (Czech Shift+ú arrives as `mod+shift+[`, the previous-agent chord): here it is `mod+/`. */
+export function typedCombo(event: KeyboardEvent, combo: string): string {
+  return event.shiftKey && PUNCTUATION_KEYS.has(event.key) ? combo.replace(/shift\+[^+]+$/, event.key) : combo
+}
+
 const INPUT_SAFE_ACTIONS = new Set([
   'composer.modelPicker',
   'composer.voice',
+  'composer.dictate',
   'keybinds.openPanel',
   'nav.commandPalette',
   'session.next',
@@ -267,17 +367,42 @@ const TEXT_NAVIGATION_KEYS = new Set(['up', 'down', 'left', 'right', 'home', 'en
 // as Ctrl+Arrow/PageUp must stay with the input even if a user rebinds them to
 // a global navigation action, and bare/Shift-only combos (typed letters) are
 // gated by the allowlist so they never hijack normal typing.
-export function actionAllowedInInput(actionId: string, combo: string): boolean {
-  const base = combo.split('+').pop()
+export function actionAllowedInInput(actionId: string, combo: string, inMessageBox = false): boolean {
+  const parts = combo.split('+')
+  const base = parts.pop()
 
   // A bare modifier (no key) is not a real chord — `comboFromEvent` never
   // yields one, but reject it here so a malformed stored binding can't pass
   // the shape-only mod/ctrl check below.
-  if (!base || base === 'mod' || base === 'ctrl' || TEXT_NAVIGATION_KEYS.has(base)) {
+  if (!base || base === 'mod' || base === 'ctrl') {
+    return false
+  }
+
+  if (keybindActionYieldsToEditableTarget(actionId)) {
+    return false
+  }
+
+  // Navigation keys stay with the focused input only for chords that can BE
+  // text navigation: a single primary modifier (⌘← line-start, Ctrl+PgUp,
+  // ⌘⇧← selection) or bare Alt (⌥← word-jump). A chord that carries Alt on
+  // top of a primary modifier (⌘⌥←, Ctrl+Alt+←) has no native text-editing
+  // meaning, so an explicitly rebound global action keeps firing while
+  // typing — the same shape as the shipped `mod+alt+t` tab-strip default.
+  const hasPrimary = parts.includes('mod') || parts.includes('ctrl')
+
+  if (TEXT_NAVIGATION_KEYS.has(base) && !(hasPrimary && parts.includes('alt'))) {
     return false
   }
 
   if (/^(?:mod|ctrl)(?:\+|$)/.test(combo)) {
+    return true
+  }
+
+  // An action that opts in (reasoning up/down) fires from an editable target
+  // on any modified combo — including Alt/Numpad chords without a primary
+  // modifier (#71627). Bare/shift-only combos never qualify, so typing is
+  // never hijacked.
+  if (keybindActionAllowedInEditableTarget(actionId, combo, inMessageBox)) {
     return true
   }
 

@@ -2,19 +2,20 @@
 
 The system prompt is session-stable and embeds ``Model:``/``Provider:``
 identity lines.  When ``try_activate_fallback`` swaps the runtime, the
-prompt must be rewritten in place (and synced into the in-flight
-``api_messages``) or the agent reports the primary model's name while a
-fallback model is answering — e.g. a local gemma fallback claiming to be
-gpt-5.4-mini after a Codex usage-limit 429.
+prompt must be rewritten in place or the agent reports the primary model's
+name while a fallback model is answering — e.g. a local gemma fallback
+claiming to be gpt-5.4-mini after a Codex usage-limit 429. Delivery to the
+next request is owned by ``prepare_iteration`` (loop replays in
+``test_route_prompt_identity_owner.py``).
 """
 
+from copy import deepcopy
 from types import SimpleNamespace
 
+import pytest
+
 from agent.chat_completion_helpers import rewrite_prompt_model_identity
-from agent.conversation_loop import (
-    _redecorate_prompt_cache_for_provider,
-    _sync_failover_system_message,
-)
+from agent.conversation_loop import _redecorate_prompt_cache_for_provider
 from agent.prompt_caching import apply_anthropic_cache_control
 
 
@@ -95,105 +96,57 @@ class TestRewritePromptModelIdentity:
 
 
 
-class TestSyncFailoverSystemMessage:
-    def test_patches_in_flight_system_message(self):
-        agent = _agent()
-        rewrite_prompt_model_identity(agent, "gemma4:e2b-mlx", "custom")
-        api_messages = [
-            {"role": "system", "content": _PROMPT},
-            {"role": "user", "content": "what model are you?"},
-        ]
-        result = _sync_failover_system_message(agent, api_messages, _PROMPT)
-        assert "Model: gemma4:e2b-mlx" in api_messages[0]["content"]
-        assert result == agent._cached_system_prompt
-
-
-    def test_noop_without_cached_prompt(self):
-        agent = _agent(prompt=None)
-        api_messages = [{"role": "system", "content": "original"}]
-        result = _sync_failover_system_message(agent, api_messages, "active")
-        assert api_messages[0]["content"] == "original"
-        assert result == "active"
-
-
-
-class TestSyncFailoverPreservesCacheDecoration:
-    """The sync must not flatten a cache-decorated system message.
-
-    ``apply_anthropic_cache_control`` runs once per call block, before the retry
-    loop, splitting the system prompt into ``[static prefix, volatile tail]``
-    blocks that carry the cache_control breakpoints. A failover fires *inside*
-    that retry loop, so overwriting the list with a bare string drops both
-    breakpoints and the retried request re-bills the whole system prompt.
-    """
-
-    _STATIC = "You are a helpful assistant.\n\nStable brief.\n"
-
-    def _decorated(self, prompt):
-        messages = [
-            {"role": "system", "content": prompt},
-            {"role": "user", "content": "what model are you?"},
-        ]
-        return apply_anthropic_cache_control(
-            messages,
-            cache_ttl=None,
-            native_anthropic=True,
-            static_system_prefix=self._STATIC,
-        )
-
-    def test_keeps_breakpoints_and_static_prefix(self):
-        prompt = self._STATIC + "Model: gpt-5.4-mini\nProvider: openai-codex"
-        agent = _agent(prompt=prompt)
-        api_messages = self._decorated(prompt)
-        assert isinstance(api_messages[0]["content"], list)
-
-        rewrite_prompt_model_identity(agent, "gemma4:e2b-mlx", "custom")
-        _sync_failover_system_message(agent, api_messages, prompt)
-
-        content = api_messages[0]["content"]
-        assert isinstance(content, list), "cache decoration was flattened to a string"
-        assert len(content) == 2
-        assert all(part.get("cache_control") for part in content), (
-            "the failover retry would ship zero system cache breakpoints"
-        )
-        # The static prefix must stay byte-identical or its cache entry misses.
-        assert content[0]["text"] == self._STATIC
-        # The identity refresh still lands, in the volatile tail.
-        assert "Model: gemma4:e2b-mlx" in content[1]["text"]
-        assert "Provider: custom" in content[1]["text"]
-
-    def test_keeps_single_block_shape(self):
-        prompt = "Model: gpt-5.4-mini\nProvider: openai-codex"
-        agent = _agent(prompt=prompt)
-        # No static prefix match -> the single-block fallback layout.
-        api_messages = apply_anthropic_cache_control(
-            [{"role": "system", "content": prompt}],
-            cache_ttl=None,
-            native_anthropic=True,
-            static_system_prefix=None,
-        )
-        assert isinstance(api_messages[0]["content"], list)
-        assert len(api_messages[0]["content"]) == 1
-
-        rewrite_prompt_model_identity(agent, "gemma4:e2b-mlx", "custom")
-        _sync_failover_system_message(agent, api_messages, prompt)
-
-        content = api_messages[0]["content"]
-        assert isinstance(content, list) and len(content) == 1
-        assert content[0].get("cache_control")
-        assert "Model: gemma4:e2b-mlx" in content[0]["text"]
-
-
-
-
 class TestRedecoratePromptCacheOnPolicyChange:
     """#72626: failover must re-render breakpoints for the *new* cache policy.
 
-    ``TestSyncFailoverPreservesCacheDecoration`` only covers same-policy
-    identity sync (native→native). These cases cover the policy-change class.
+    Same-policy identity delivery (native→native) is a loop replay in
+    ``test_route_prompt_identity_owner.py``. These cases cover the policy-change class.
     """
 
     _STATIC = "You are a helpful assistant.\n\nStable brief.\n"
+
+    @pytest.mark.parametrize(
+        "use_caching,native,provider",
+        [
+            pytest.param(False, False, "openai", id="cache-off"),
+            pytest.param(True, True, "anthropic", id="native"),
+        ],
+    )
+    def test_optional_tools_return_a_complete_provider_plan(
+        self, use_caching, native, provider
+    ):
+        prompt = self._STATIC + "volatile"
+        messages = apply_anthropic_cache_control(
+            [{"role": "system", "content": prompt}, {"role": "user", "content": "hello"}],
+            native_anthropic=True,
+            static_system_prefix=self._STATIC,
+        )
+        registered_tools = [
+            {
+                "type": "function",
+                "function": {"name": "registered", "parameters": {"type": "object"}},
+                "cache_control": {"type": "ephemeral"},
+            }
+        ]
+        agent = _cache_agent(
+            use_caching=use_caching,
+            native=native,
+            prompt=prompt,
+            static=self._STATIC,
+            provider=provider,
+            tools=registered_tools,
+            direct_tool_cache=native,
+        )
+        before = deepcopy((messages, registered_tools))
+
+        decorated, _prepared, planned_tools = _redecorate_prompt_cache_for_provider(
+            agent, messages
+        )
+
+        assert [t["function"] for t in planned_tools] == [t["function"] for t in registered_tools]
+        assert (_count_cache_markers(decorated) > 0) == use_caching
+        assert any("cache_control" in t for t in planned_tools) == native
+        assert (messages, registered_tools) == before
 
     def test_cache_off_to_cache_on_adds_breakpoints(self):
         prompt = self._STATIC + "Model: gpt-5.4-mini\nProvider: openai"
@@ -213,7 +166,7 @@ class TestRedecoratePromptCacheOnPolicyChange:
             static=self._STATIC,
             provider="anthropic",
         )
-        decorated, _ = _redecorate_prompt_cache_for_provider(agent, undecorated)
+        decorated, _, _ = _redecorate_prompt_cache_for_provider(agent, undecorated)
         assert _count_cache_markers(decorated) >= 2
         assert isinstance(decorated[0]["content"], list)
         assert decorated[0]["content"][0]["text"] == self._STATIC
@@ -271,7 +224,8 @@ class TestRedecoratePromptCacheOnPolicyChange:
             {"role": "system", "content": prompt},
             {"role": "user", "content": "task"},
             {"role": "assistant", "content": "ok"},
-            {"role": "user", "content": "task\n\n" + guidance},
+            {"role": "user", "content": "task"},
+            {"role": "user", "content": guidance},
         ]
         decorated = apply_anthropic_cache_control(base, native_anthropic=True)
 
@@ -286,10 +240,11 @@ class TestRedecoratePromptCacheOnPolicyChange:
         agent = _cache_agent(use_caching=True, native=True, prompt=prompt, provider="moa")
         agent.client = SimpleNamespace(chat=SimpleNamespace(completions=_Completions()))
         prepared = {"guidance": guidance, "messages": decorated}
-        out, new_prepared = _redecorate_prompt_cache_for_provider(
+        out, new_prepared, planned_tools = _redecorate_prompt_cache_for_provider(
             agent, decorated, moa_prepared=prepared
         )
         assert new_prepared is not None
+        assert planned_tools == []
         # Guidance must be present, but the cache marker on the last user
         # turn's content parts must terminate *before* the guidance text.
         last = out[-1]

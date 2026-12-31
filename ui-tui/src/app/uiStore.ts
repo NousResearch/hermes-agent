@@ -1,7 +1,9 @@
 import { atom, computed } from 'nanostores'
 
 import { MOUSE_TRACKING } from '../config/env.js'
+import { DEFAULT_PASTE_COLLAPSE_CHARS, DEFAULT_PASTE_COLLAPSE_LINES } from '../config/limits.js'
 import { ZERO } from '../domain/usage.js'
+import { t } from '../i18n/runtime.js'
 import { bootTheme } from '../lib/themeBoot.js'
 import { DEFAULT_THEME } from '../theme.js'
 
@@ -23,16 +25,18 @@ const buildUiState = (): UiState => ({
   info: null,
   liveSessionCount: 0,
   inlineDiffs: true,
+  inlineImages: true,
   mouseTracking: MOUSE_TRACKING,
   notice: null,
-  pasteCollapseLines: 5,
-  pasteCollapseChars: 2000,
+  pasteCollapseLines: DEFAULT_PASTE_COLLAPSE_LINES,
+  pasteCollapseChars: DEFAULT_PASTE_COLLAPSE_CHARS,
   sections: {},
   sessionTitle: '',
   showReasoning: false,
   sid: null,
-  status: 'summoning hermes…',
+  status: t('status.summoning'),
   statusBar: 'top',
+  storedSid: null,
   statusBarFields: null,
   streaming: true,
   timestamps: false,
@@ -46,8 +50,13 @@ export const $uiState = atom<UiState>(buildUiState())
 
 export const $uiTheme = computed($uiState, state => state.theme)
 export const $uiSessionId = computed($uiState, state => state.sid)
+export const $uiInlineImages = computed($uiState, state => state.inlineImages)
 
 export const getUiState = () => $uiState.get()
+
+// The folder a user-typed path is relative to: the session's, else the one `hermes --tui` was
+// launched from. Never this process's cwd (the ui-tui install) or the shared gateway's.
+export const sessionCwd = (): string | undefined => $uiState.get().info?.cwd || process.env.HERMES_CWD || undefined
 
 export const patchUiState = (next: Partial<UiState> | ((state: UiState) => UiState)) =>
   $uiState.set(typeof next === 'function' ? next($uiState.get()) : { ...$uiState.get(), ...next })

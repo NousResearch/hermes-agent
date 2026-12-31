@@ -8,6 +8,8 @@ import {
 } from './preview-ublock-ipc'
 import type { PreviewUblockRuntime } from './preview-ublock-runtime'
 
+type IpcHandler = Parameters<Parameters<typeof registerPreviewUblockIpc>[0]['ipcMain']['handle']>[1]
+
 function sender(id = 7): PreviewUblockIpcSender {
   return {
     id,
@@ -45,7 +47,7 @@ function runtime(): PreviewUblockRuntime {
 
 describe('preview uBlock IPC', () => {
   it('rejects invalid or foreign guests before reaching the runtime', async () => {
-    const handlers = new Map<string, (...args: unknown[]) => unknown>()
+    const handlers = new Map<string, IpcHandler>()
     const owner = sender()
     const runtimeValue = runtime()
     const guests = new Map<number, PreviewUblockGuestWebContents>()
@@ -67,7 +69,7 @@ describe('preview uBlock IPC', () => {
   })
 
   it('registers and unregisters a live guest owned by the requesting renderer', async () => {
-    const handlers = new Map<string, (...args: unknown[]) => unknown>()
+    const handlers = new Map<string, IpcHandler>()
     const owner = sender()
     const runtimeValue = runtime()
     const previewGuest = guest(owner)

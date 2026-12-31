@@ -8,6 +8,7 @@ import { useI18n } from '@/i18n'
 import { $previewUblock, loadPreviewUblock, setPreviewUblockEnabled } from '@/store/preview-ublock'
 
 import { ToggleRow } from './primitives'
+import { SETTING_IDS, settingElementId } from './settings-manifest'
 
 const BUSY_PHASES = new Set([
   'checking-cache',
@@ -139,6 +140,7 @@ export function PreviewUblockSetting() {
       checked={previewUblock.enabled}
       description={copy.previewUblockDescription}
       disabled={busy}
+      id={settingElementId(SETTING_IDS.advanced.previewUblock)}
       label={copy.previewUblockTitle}
       onChange={on => void handleChange(on)}
     />

@@ -1,3 +1,5 @@
+import { transferOwner, updateTransferOwner } from '@/store/agent-transfer'
+import { forgetUserDeviceAgent } from '@/store/user-device'
 import type {
   ProfileCreatePayload,
   ProfileDesktopOverlay,
@@ -6,20 +8,42 @@ import type {
   ProfilesResponse
 } from '@/types/hermes'
 
-import { capabilityScoped, hermesApi, type ProfileScope, STARTUP_REQUEST_TIMEOUT_MS } from './client'
+import { $apiRequestScope, capabilityScoped, hermesApi, type ProfileScope, STARTUP_REQUEST_TIMEOUT_MS } from './client'
 
-export function getProfiles(): Promise<ProfilesResponse> {
+export function getProfiles(scope?: ProfileScope): Promise<ProfilesResponse> {
   return hermesApi<ProfilesResponse>({
+    ...(scope === undefined ? {} : capabilityScoped(scope)),
     path: '/api/profiles',
     timeoutMs: STARTUP_REQUEST_TIMEOUT_MS
   })
 }
 
-export function createProfile(body: ProfileCreatePayload): Promise<{ name: string; ok: boolean; path: string }> {
-  return hermesApi<{ name: string; ok: boolean; path: string }>({
+/**
+ * A connection's unscoped `/api/status`. `/api/profiles` lists every INSTALLED
+ * profile; `gateway_shared_with` here is the set its gateway actually serves.
+ */
+export function getConnectionServedProfiles(connectionId: string): Promise<{ gateway_shared_with?: null | string[] }> {
+  return hermesApi<{ gateway_shared_with?: null | string[] }>({
+    ...capabilityScoped({ connectionId }),
+    path: '/api/status',
+    timeoutMs: STARTUP_REQUEST_TIMEOUT_MS
+  })
+}
+
+// Matches CREATE_RPC_TIMEOUT (hermes_cli/profile_provision_gateway.py): fresh profile creation
+// seeds bundled skills (up to 60s) and runs the bounded default-plugins preflight (120s).
+export const PROFILE_CREATE_TIMEOUT_MS = 300_000
+
+export function createProfile(
+  body: ProfileCreatePayload,
+  scope?: ProfileScope
+): Promise<{ name: string; ok: boolean; path: string; soul_set?: boolean }> {
+  return hermesApi<{ name: string; ok: boolean; path: string; soul_set?: boolean }>({
+    ...(scope === undefined ? {} : capabilityScoped(scope)),
     path: '/api/profiles',
     method: 'POST',
-    body
+    body,
+    timeoutMs: PROFILE_CREATE_TIMEOUT_MS
   })
 }
 
@@ -32,36 +56,66 @@ function profileOwnerScoped(scope?: ProfileScope): { connectionId?: string; prof
   return capabilityScoped(scope)
 }
 
-export function renameProfile(
+/** The agent *name* on the machine *scope* reaches, as "Execution on this computer" keys it. */
+function deviceAgent(name: string, scope?: ProfileScope) {
+  return {
+    connectionId: profileOwnerScoped(scope).connectionId ?? $apiRequestScope.get().connectionId,
+    profile: name
+  }
+}
+
+const PROFILE_RENAME_TIMEOUT_MS = 90_000
+
+export async function renameProfile(
   name: string,
   newName: string,
   scope?: ProfileScope
 ): Promise<{ name: string; ok: boolean; path: string }> {
-  return hermesApi<{ name: string; ok: boolean; path: string }>({
+  const owner = deviceAgent(name, scope)
+  const transfer = transferOwner(owner)
+  const renamed = await hermesApi<{ name: string; ok: boolean; path: string }>({
     ...profileOwnerScoped(scope),
     path: `/api/profiles/${encodeURIComponent(name)}`,
     method: 'PATCH',
-    body: { new_name: newName }
+    body: { new_name: newName },
+    // The gateway may wait a minute for the agent to come to rest; giving up earlier would bring the old name back.
+    timeoutMs: PROFILE_RENAME_TIMEOUT_MS
   })
+
+  if (renamed.ok) {
+    updateTransferOwner(transfer, renamed.name || newName)
+    await forgetUserDeviceAgent(owner, renamed.name || newName)
+  }
+
+  return renamed
 }
 
-export function deleteProfile(name: string, scope?: ProfileScope): Promise<{ ok: boolean; path: string }> {
+export async function deleteProfile(name: string, scope?: ProfileScope): Promise<{ ok: boolean; path: string }> {
   const normalized = name.trim()
   const scopedProfile = scope && typeof scope === 'object' ? scope.profile?.trim() : undefined
 
   if (!normalized) {
-    return Promise.reject(new Error('Profile name required'))
+    throw new Error('Profile name required')
   }
 
   if (normalized.toLowerCase() === 'default' || scopedProfile?.toLowerCase() === 'default') {
-    return Promise.reject(new Error('The default profile cannot be deleted.'))
+    throw new Error('The default profile cannot be deleted.')
   }
 
-  return hermesApi<{ ok: boolean; path: string }>({
+  const owner = deviceAgent(normalized, scope)
+  const transfer = transferOwner(owner)
+  const deleted = await hermesApi<{ ok: boolean; path: string }>({
     ...profileOwnerScoped(scope),
     path: `/api/profiles/${encodeURIComponent(normalized)}`,
     method: 'DELETE'
   })
+
+  if (deleted.ok) {
+    updateTransferOwner(transfer)
+    await forgetUserDeviceAgent(owner)
+  }
+
+  return deleted
 }
 
 export function getProfileSoul(name: string, scope?: ProfileScope): Promise<ProfileSoul> {
@@ -86,19 +140,13 @@ export function getProfileSetupCommand(name: string): Promise<ProfileSetupComman
   })
 }
 
-/** Export a profile to a shareable .tar.gz on the backend's filesystem.
- *  `extraFiles` stages extra root-level files (desktop.json — the appearance/
- *  interface overlay) into the archive alongside the profile's own artifacts. */
-export function exportProfileArchive(
-  name: string,
-  opts: { extraFiles?: Record<string, string>; output?: string } = {}
-): Promise<{ archive: string; ok: boolean }> {
-  return hermesApi<{ archive: string; ok: boolean }>({
-    path: `/api/profiles/${encodeURIComponent(name)}/export`,
-    method: 'POST',
-    body: { extra_files: opts.extraFiles ?? {}, output: opts.output ?? '' },
-    timeoutMs: STARTUP_REQUEST_TIMEOUT_MS
-  })
+export interface ProfileImportResult {
+  desktop: null | ProfileDesktopOverlay
+  /** config.yaml settings the import did not keep; absent on an older backend. */
+  left_out?: string[]
+  name: string
+  ok: boolean
+  path: string
 }
 
 /** Import a profile .tar.gz as a new profile. Returns the bundled desktop
@@ -107,11 +155,11 @@ export function exportProfileArchive(
 export function importProfileArchive(
   archive: string,
   name?: string
-): Promise<{ desktop: null | ProfileDesktopOverlay; name: string; ok: boolean; path: string }> {
-  return hermesApi<{ desktop: null | ProfileDesktopOverlay; name: string; ok: boolean; path: string }>({
+): Promise<ProfileImportResult> {
+  return hermesApi<ProfileImportResult>({
     path: '/api/profiles/import',
     method: 'POST',
     body: { archive, name: name || null },
-    timeoutMs: STARTUP_REQUEST_TIMEOUT_MS
+    timeoutMs: PROFILE_CREATE_TIMEOUT_MS
   })
 }

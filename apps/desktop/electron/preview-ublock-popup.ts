@@ -88,7 +88,7 @@ interface PreviewUblockPopupManagerOptions {
   controller: Pick<PreviewUblockController, 'getState' | 'subscribe'>
   createWindow: (options: PreviewUblockPopupWindowOptions) => PreviewUblockPopupWindow
   log: (message: string) => void
-  openExternal: (url: string) => boolean
+  openExternal: (url: string) => unknown
   session: unknown
   getWorkArea?: (bounds: PreviewUblockPopupBounds) => PreviewUblockPopupBounds
 }

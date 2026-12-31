@@ -90,7 +90,7 @@ describe('PreviewUblockSetting', () => {
   it('shows the download status while enabling', async () => {
     let resolve: ((value: ReturnType<typeof state>) => void) | undefined
     $previewUblock.set(state(false))
-    window.hermesDesktop.previewUblock.setEnabled = vi.fn().mockImplementation(
+    window.hermesDesktop.previewUblock!.setEnabled = vi.fn().mockImplementation(
       () =>
         new Promise<ReturnType<typeof state>>(nextResolve => {
           resolve = nextResolve
@@ -120,7 +120,7 @@ describe('PreviewUblockSetting', () => {
   ] as const)('renders the %s phase from localized copy', async (phase, label) => {
     const current = state(false, { phase })
     $previewUblock.set(current)
-    window.hermesDesktop.previewUblock.getState = vi.fn().mockResolvedValue(current)
+    window.hermesDesktop.previewUblock!.getState = vi.fn().mockResolvedValue(current)
 
     render(<PreviewUblockSetting />)
 
@@ -134,7 +134,7 @@ describe('PreviewUblockSetting', () => {
   it('supports determinate and indeterminate download progress', async () => {
     const indeterminate = state(false, { phase: 'downloading', receivedBytes: 12, totalBytes: null })
     $previewUblock.set(indeterminate)
-    window.hermesDesktop.previewUblock.getState = vi.fn().mockResolvedValue(indeterminate)
+    window.hermesDesktop.previewUblock!.getState = vi.fn().mockResolvedValue(indeterminate)
     const { unmount } = render(<PreviewUblockSetting />)
 
     await act(async () => {
@@ -150,7 +150,7 @@ describe('PreviewUblockSetting', () => {
 
     const determinate = state(false, { phase: 'downloading', receivedBytes: 12, totalBytes: 100 })
     $previewUblock.set(determinate)
-    window.hermesDesktop.previewUblock.getState = vi.fn().mockResolvedValue(determinate)
+    window.hermesDesktop.previewUblock!.getState = vi.fn().mockResolvedValue(determinate)
     render(<PreviewUblockSetting />)
 
     await act(async () => {
@@ -174,8 +174,8 @@ describe('PreviewUblockSetting', () => {
     )
 
     $previewUblock.set(state(true))
-    window.hermesDesktop.previewUblock.getState = vi.fn().mockResolvedValue(state(true))
-    window.hermesDesktop.previewUblock.setEnabled = setEnabled
+    window.hermesDesktop.previewUblock!.getState = vi.fn().mockResolvedValue(state(true))
+    window.hermesDesktop.previewUblock!.setEnabled = setEnabled
 
     render(<PreviewUblockSetting />)
     const toggle = screen.getByRole('switch', { name: copy.label })
@@ -206,7 +206,7 @@ describe('PreviewUblockSetting', () => {
     }
 
     const setEnabled = vi.fn().mockResolvedValueOnce(failed).mockResolvedValueOnce(state(true))
-    window.hermesDesktop.previewUblock.setEnabled = setEnabled
+    window.hermesDesktop.previewUblock!.setEnabled = setEnabled
 
     render(<PreviewUblockSetting />)
     fireEvent.click(screen.getByRole('switch', { name: copy.label }))
@@ -233,8 +233,8 @@ describe('PreviewUblockSetting', () => {
       .fn()
       .mockRejectedValueOnce(new Error('private transport details'))
       .mockResolvedValueOnce(state(true))
-    window.hermesDesktop.previewUblock.setEnabled = setEnabled
-    window.hermesDesktop.previewUblock.onState = vi.fn(callback => {
+    window.hermesDesktop.previewUblock!.setEnabled = setEnabled
+    window.hermesDesktop.previewUblock!.onState = vi.fn(callback => {
       publishState = callback
 
       return vi.fn()

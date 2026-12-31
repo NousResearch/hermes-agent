@@ -3,6 +3,12 @@
 
 from __future__ import annotations
 
+# First, like every entry point: stdio, import-path and environ-lifetime fixes (hermes_bootstrap).
+# Only as ``python -m``: tests import this module, and the bootstrap's TMPDIR/scratch exports
+# must not fire in a library importer.
+if __name__ == "__main__":
+    import hermes_bootstrap
+
 import argparse
 import concurrent.futures
 import contextlib
@@ -18,7 +24,10 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Collection
 
+from agent.deadline import poll_until
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from tui_gateway.host_supervisor import MUTATOR_ROUTE_TABLE, _build_sha
+from tui_gateway.turn_claim import TurnClaim
 
 
 def now_ns() -> int:
@@ -60,7 +69,7 @@ class ComputeHost:
 
     def __init__(
         self, *, stdout: Any = None, max_workers: int | None = None,
-        heartbeat_secs: int | float | None = None) -> None:
+        heartbeat_secs: float | None = None) -> None:
         self._stdout = stdout or sys.stdout
         self._write_lock = threading.Lock()
         self._executor = concurrent.futures.ThreadPoolExecutor(
@@ -73,6 +82,11 @@ class ComputeHost:
         # Future -> the ``sid`` whose turn it runs; ``shutdown`` leaves live sids unfinalized.
         self._turn_futures: dict[concurrent.futures.Future, str] = {}
         self._turn_futures_lock = threading.Lock()
+        # Each received turn's claim until _run_real_turn installs it (agent build, borrowed lease), and the Stops
+        # that arrived while the sid had no session yet. One lock orders "is there a session?" with both.
+        self._starting: dict[str, list[TurnClaim]] = {}
+        self._missed_stops: dict[str, int] = {}
+        self._starting_lock = threading.Lock()
         self._transport = _HostTransport(self.emit)
         self._heartbeat_secs = (
             float(heartbeat_secs) if heartbeat_secs is not None
@@ -96,6 +110,15 @@ class ComputeHost:
     def close(self) -> None:
         self._closed.set()
         self._executor.shutdown(wait=False, cancel_futures=True)
+        # Every caller exits next: a foreground command still running in its own process group
+        # would outlive the host. The hard kill (no TERM grace, 0.5 s budget) keeps a
+        # SIGTERM-ignoring command from spending the flush reserve below.
+        with contextlib.suppress(Exception):
+            from terminal_backends.environment_foreground import kill_live_foreground_processes
+            kill_live_foreground_processes(now=True)
+        # ...and the opt-in shared-metrics rows that atexit hook would have written (bounded).
+        from hermes_cli.observability.shared_metrics_process import flush_before_hard_exit
+        flush_before_hard_exit()
 
     def shutdown(self, *, reason: str = "shutdown", wait: float = 10.0) -> None:
         """Drain in-flight turns, then finalize every session.
@@ -108,13 +131,7 @@ class ComputeHost:
         """
         self._closed.set()
         budget = max(0.0, wait)
-        deadline = time.monotonic() + budget - min(_FLUSH_RESERVE_SECS, budget / 2.0)
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0 or not self._live_turns():
-                break
-            # Bounded by ``remaining``: a flat sleep would eat the reserve it protects.
-            time.sleep(min(0.05, remaining))
+        poll_until(lambda: not self._live_turns(), budget - min(_FLUSH_RESERVE_SECS, budget / 2.0), 0.05)
         with self._turn_futures_lock:
             live_sids = {sid for f, sid in self._turn_futures.items() if sid and not f.done()}
         self.flush_all_sessions(reason=reason, skip_sids=live_sids)
@@ -160,8 +177,43 @@ class ComputeHost:
             self._turn_futures.pop(future, None)
 
     def _handle_turn_start(self, frame: dict[str, Any]) -> None:
-        future = self._executor.submit(self._run_real_turn, dict(frame))
-        self._track_turn_future(future, str(frame.get("sid") or ""))
+        sid = str(frame.get("sid") or "")
+        claim = TurnClaim()  # this turn's claim from turn.start on: a Stop while it starts up cancels it
+        with self._starting_lock:
+            self._starting.setdefault(sid, []).append(claim)
+        try:
+            future = self._executor.submit(self._run_real_turn, dict(frame), claim)
+        except BaseException:
+            self._forget_starting(sid, claim)
+            raise
+        self._track_turn_future(future, sid)
+
+    def _forget_starting(self, sid: str, claim: TurnClaim) -> None:
+        """Drop a starting turn's claim; the Stops missed for ``sid`` go once no turn for it is still starting."""
+        with self._starting_lock:
+            self._drop_starting(sid, claim, take_missed=False)
+
+    def _drop_starting(self, sid: str, claim: TurnClaim, *, take_missed: bool) -> int:
+        """Under ``_starting_lock``. ``take_missed``: return the Stops missed for ``sid`` (counted once)."""
+        starting = self._starting.get(sid) or []
+        if claim in starting:
+            starting.remove(claim)
+        if not starting:
+            self._starting.pop(sid, None)
+        return self._missed_stops.pop(sid, 0) if take_missed or not starting else 0
+
+    def _take_queue_generation(self, sid: str, session: dict, claim: TurnClaim, baseline: Any) -> int:
+        """Under ``history_lock``: the session's queue generation once this turn stops starting up. The parent
+        owns the queue, so a session not yet seeded starts from the parent's generation (``baseline``, read when
+        the frame was built); a Stop that reached a starting turn before the session was seeded (it is
+        missed) counts once on top, as the parent's latch counted it. A seeded session counts its own Stops."""
+        with self._starting_lock:  # the seeded flag flips under the lock _handle_interrupt counts missed Stops in
+            missed = self._drop_starting(sid, claim, take_missed=True)
+            seeded = bool(session.get("_queue_generation_seeded"))
+            own = int(session.get("_queued_prompt_generation", 0))
+            current = (int(baseline) if baseline is not None and not seeded else own) + missed
+            session["_queued_prompt_generation"], session["_queue_generation_seeded"] = current, True
+            return current
 
     def _guarded(
         self, frame: dict[str, Any], error_kind: str, body: Callable, *,
@@ -172,25 +224,42 @@ class ComputeHost:
         try:
             from tui_gateway import server
             body(server, sid, request_id)
-        except Exception as exc:
+        except (Exception, ConfigBackendUnavailable) as exc:  # health: allow BLE001 -- the frame's one reply (the outage is a SystemExit)
             if on_error is not None:
                 on_error(sid)
             self._reply(error_kind, sid, request_id, **error_extra, message=str(exc))
 
     def _handle_interrupt(self, frame: dict[str, Any]) -> None:
+        # A busy correction (``stop: false``) only interrupts the live turn: the parent's generation stayed put and
+        # a turn still starting up runs, as in process (the drained correction follows it).
+        stop = frame.get("stop") is not False
+
         def body(server: Any, sid: str, request_id: Any) -> None:
-            session = server._sessions.get(sid)
+            with self._starting_lock:
+                session = server._sessions.get(sid)
+                starting = list(self._starting.get(sid) or ()) if stop else []
+                missed = bool(starting) and (session is None or not session.get("_queue_generation_seeded"))
+                if missed:
+                    # The parent's Stop latch bumped its queue generation; seeding the session counts it
+                    # (_take_queue_generation), so the session's own latch below must not count it again.
+                    self._missed_stops[sid] = self._missed_stops.get(sid, 0) + 1
+            for claim in starting:  # a turn still starting up never runs its body
+                claim.cancel("session interrupted", tool_reason=None)
             if session is None:
-                self._reply("interrupt.ack", sid, request_id, applied=False)
+                self._reply("interrupt.ack", sid, request_id, applied=bool(starting),
+                            **({"applied_ns": now_ns()} if starting else {}))
                 return
             # In the child the shared helper interrupts the local agent and releases this
             # process's pending clarify Event (the parent only has a metadata mirror).
-            server._interrupt_session_turn(sid, session)
+            server._interrupt_session_turn(sid, session, advance_queue_generation=stop and not missed)
             self._reply("interrupt.ack", sid, request_id, applied=True, applied_ns=now_ns())
         self._guarded(frame, "interrupt.ack", body, applied=False)
 
     def _handle_respond(self, frame: dict[str, Any]) -> None:
-        """Resolve an interactive request in the host-owned pending registry."""
+        """Resolve a server→client request this host owns: ``params.frame`` is the client's JSON-RPC response
+        frame relayed by the parent; ``params.lock`` is one batch-clarify lock (answered with ``clarify.lock``'s
+        result so the parent can ack the client); ``params.cancel`` withdraws this session's open requests of
+        one ``method`` (the parent's own cancel never reaches a wait owned here)."""
         def body(server: Any, sid: str, request_id: Any) -> None:
             params = frame.get("params")
             error = ("session not found" if sid not in server._sessions
@@ -198,43 +267,80 @@ class ComputeHost:
             if error:
                 self._reply("respond.error", sid, request_id, message=error)
                 return
-            response = server._methods["clarify.respond"](request_id, params)
+            from tui_gateway import server_requests
+            if isinstance(params, dict) and isinstance(params.get("lock"), dict):
+                response = server._methods["clarify.lock"](request_id, params["lock"])
+            elif isinstance(cancel := params.get("cancel"), dict):
+                withdrawn = server_requests.cancel(sid, str(cancel.get("reason") or "resolved"), method=str(cancel["method"]))
+                response = {"jsonrpc": "2.0", "id": request_id, "result": {"cancelled": withdrawn}}
+            else:
+                response_frame = params.get("frame") if isinstance(params.get("frame"), dict) else params
+                resolved = server_requests.resolve_response(response_frame)
+                response = {"jsonrpc": "2.0", "id": request_id, "result": {"status": "ok" if resolved else "expired"}}
             self._reply("respond.ack", sid, request_id, response=response)
         self._guarded(frame, "respond.error", body)
 
-    def _run_real_turn(self, frame: dict[str, Any]) -> None:
+    def _run_real_turn(self, frame: dict[str, Any], claim: TurnClaim | None = None) -> None:
         sid = str(frame.get("sid") or "")
         request_id = str(frame.get("request_id") or uuid.uuid4().hex)
         if not sid:
             self._reply("turn.error", sid, request_id, message="sid required")
             return
+        claim = claim if claim is not None else TurnClaim()
         try:
             from tui_gateway import server
             session = self._ensure_server_session(server, frame)
+            # #101416: the parent already holds this session's active-session lease (claimed in
+            # prompt.submit before routing here). Install the inert borrow BEFORE the turn runs, or
+            # _admit_prompt_turn re-claims from this child pid and is fenced out by the parent's own
+            # registry entry ("already has a live owner"). Unknown flag (parent predates the field):
+            # no borrow, legacy self-claim path, unchanged behaviour.
+            server._install_borrowed_lease(sid, session, frame)
             text = frame["text"] if "text" in frame else frame.get("prompt", "")
             inflight = frame["text"] if "text" in frame else frame.get("prompt")
             with session["history_lock"]:
+                current_gen = self._take_queue_generation(sid, session, claim, frame.get("queue_generation"))
                 queued_gen = frame.get("queued_prompt_generation")
-                current_gen = int(session.get("_queued_prompt_generation", 0))
                 if queued_gen is not None and current_gen != int(queued_gen):
                     self._reply("turn.end", sid, request_id, interrupted=True, ended_ns=now_ns())
                     return
                 if session.get("running"):
                     self._reply("turn.error", sid, request_id, message="session busy")
                     return
-                session.update(running=True, _turn_cancel_requested=False, last_active=time.time())
+                # The claim a Stop during startup already cancelled: the admission gate settles it unrun.
+                session.update(
+                    running=True,
+                    _turn_cancel_requested=claim.reason is not None,
+                    _turn_claim=claim,
+                    last_active=time.time(),
+                )
                 server._start_inflight_turn(session, inflight)
                 turn_started_at = time.time()
             self._reply("turn.started", sid, request_id, started_ns=now_ns())
             with contextlib.suppress(Exception):
                 server._ensure_session_db_row(session)
+                # #85303: the parent's prompt.submit reopened this row before dispatching here (or
+                # the turn would not have been admitted), but an old parent predating that fix --
+                # or a synthesized re-entry -- must not strand the child's transcript writes in a
+                # row still marked ended_at. Same best-effort shape as the row binding above.
+                with server._session_db(session) as db:
+                    if db is not None:
+                        server._reopen_if_finalized(db, str(session.get("session_key") or ""))
             with contextlib.suppress(Exception):
                 import hermes_undo
                 hermes_undo.on_user_message_appended(session["session_key"])
             with contextlib.suppress(Exception):
                 server._persist_branch_seed(session)
+            # JSON turns the queue's (submission time, text) tuples into lists. Only
+            # queue frames carry this projection; ordinary rich input stays ordinary input.
+            reply = frame.get("goal_reply", "" if frame.get("display_kind") else text)
+            if queued_gen is not None:
+                reply = tuple(reply) if isinstance(reply, list) and "goal_reply" in frame else ()
             server._run_prompt_submit(
-                request_id, sid, session, text, display_kind=frame.get("display_kind") or None)
+                request_id, sid, session, text, display_kind=frame.get("display_kind") or None,
+                goal_reply=reply,
+                display_metadata=(frame.get("display_metadata")
+                                  if isinstance(frame.get("display_metadata"), dict) else None))
             run_thread = session.get("_run_thread")
             if run_thread is not None and hasattr(run_thread, "join"):
                 while run_thread.is_alive():
@@ -250,7 +356,7 @@ class ComputeHost:
             self._reply(
                 "turn.end", sid, request_id, **meta, interrupted=interrupted, ended_ns=now_ns(),
                 session_info=session_info, session_info_emitted=True)
-        except Exception as exc:
+        except (Exception, ConfigBackendUnavailable) as exc:  # health: allow BLE001 -- the turn's one reply (the outage is a SystemExit)
             with contextlib.suppress(Exception):
                 from tui_gateway import server
                 session = server._sessions.get(sid)
@@ -259,6 +365,8 @@ class ComputeHost:
                         session["running"] = False
                         server._clear_inflight_turn(session)
             self._reply("turn.error", sid, request_id, reason="exception", message=str(exc))
+        finally:
+            self._forget_starting(sid, claim)
 
     def _emit_turn_activity(self, sid: str, session: dict, turn_id: str, started_at: float) -> None:
         # Observe the agent clock, never the host heartbeat. A reused agent's last
@@ -287,10 +395,18 @@ class ComputeHost:
             for key in ("cwd", "profile_home"):
                 if frame.get(key):
                     session[key] = str(frame[key])
+            if "explicit_cwd" in frame:
+                session["explicit_cwd"] = bool(frame["explicit_cwd"])
         else:
             session = self._build_server_session(server, frame, sid)
-        if isinstance(frame.get("attached_images"), list):
-            session["attached_images"] = list(frame.get("attached_images") or [])
+        for key in ("attached_images", "attached_media"):
+            if isinstance(frame.get(key), list):
+                session[key] = list(frame.get(key) or [])
+        # A model switch queued on the host side while this session was busy rides
+        # the turn frame; adopt it here so the child's turn thread applies it via
+        # _apply_pending_model_switch — in the child the live agent exists.
+        if frame.get("pending_model_switch"):
+            session["pending_model_switch"] = dict(frame["pending_model_switch"])
         return session
 
     def _build_server_session(self, server: Any, frame: dict[str, Any], sid: str) -> dict:
@@ -298,34 +414,44 @@ class ComputeHost:
         key = str(frame.get("session_key") or sid)
         history = frame.get("history") if isinstance(frame.get("history"), list) else []
         profile_home = str(frame.get("profile_home") or "")
-        session_db = home_token = secret_token = None
+        session_db = persistence = home_token = secret_token = None
         owns_db = False
         try:
             if profile_home:
                 from hermes_constants import set_hermes_home_override
                 from agent.secret_scope import build_profile_secret_scope, set_secret_scope
-                from hermes_state_registry import acquire
+                from hermes_cli.env_loader import hydrate_profile_secret_sources
+                from persistence_assembly import open_persistence, profile_scope
                 home_token = set_hermes_home_override(profile_home)
-                secret_token = set_secret_scope(build_profile_secret_scope(Path(profile_home)))
+                # External sources first (1Password / Bitwarden / secrets.command): this isolated
+                # turn process never ran the launch dotenv path for the routed profile, so without
+                # hydration the scope is built on an empty external snapshot and a vault-only
+                # provider key fails closed. Same order as gateway/run.py::_load_profile_secret_scope
+                # and tui_gateway/model_switch.py::_profile_runtime_scope_tokens (#119521).
+                hydrate_profile_secret_sources(Path(profile_home))
+                secret_token = set_secret_scope(
+                    build_profile_secret_scope(Path(profile_home)), profile_home=profile_home)
                 # DEDICATED handle — ours only until _make_agent succeeds, then the agent owns
                 # it. A RAISING _make_agent is the one path where nothing takes it (``owns_db``).
-                session_db = acquire(Path(profile_home) / "state.db")
+                session_db = open_persistence(profile_scope(home=Path(profile_home)), eager=True)
                 owns_db = True
+                persistence = server._persistence_beside(session_db)
             agent = server._make_agent(
                 sid, key, session_id=key, model_override=frame.get("model_override"),
                 reasoning_config_override=frame.get("reasoning_config_override"),
                 service_tier_override=frame.get("service_tier_override"),
                 platform_override=frame.get("source"),
+                cwd_override=str(frame.get("cwd") or "") or None,
                 context_cwd_is_launch_artifact=bool(
                     frame.get("context_cwd_is_launch_artifact", False)),
-                session_db=session_db)
+                session_db=session_db, persistence=persistence, auth_user_id=frame.get("auth_user_id"))
             if server._transfer_db_to_agent(agent, session_db):
                 owns_db = False
         finally:
             if owns_db and session_db is not None:
                 with contextlib.suppress(Exception):
-                    from hermes_state_registry import release_or_close
-                    release_or_close(session_db)
+                    session_db.close()
+                server._release_persistence(persistence)
             if home_token is not None:
                 with contextlib.suppress(Exception):
                     from hermes_constants import reset_hermes_home_override
@@ -339,7 +465,7 @@ class ComputeHost:
                 server._init_session(
                     sid, key, agent, list(history), cols=int(frame.get("cols") or 80),
                     cwd=str(frame.get("cwd") or "") or None, session_db=session_db,
-                    source=frame.get("source"))
+                    source=frame.get("source"), explicit_cwd=bool(frame.get("explicit_cwd")))
             finally:
                 reset_transport(token)
         except Exception:
@@ -352,16 +478,23 @@ class ComputeHost:
                 "created_at": time.time(), "last_active": time.time(), "running": False,
                 "attached_images": [], "image_counter": 0,
                 "cwd": str(frame.get("cwd") or os.getcwd()), "cols": int(frame.get("cols") or 80),
+                "explicit_cwd": bool(frame.get("explicit_cwd")),
                 "slash_worker": None, "show_reasoning": server._load_show_reasoning(),
                 "tool_progress_mode": server._load_tool_progress_mode(), "edit_snapshots": {},
                 "tool_started_at": {}, "model_override": frame.get("model_override"),
-                "source": server._sanitize_client_source(frame.get("source")),
+                "source": server._resolve_session_source(frame.get("source")),
                 "transport": self._transport}
         session = server._sessions[sid]
         session["transport"] = self._transport
+        # The host pipe names no login; the record carries the one the gateway stamped at creation.
+        session["auth_user_id"] = frame.get("auth_user_id")
         session["profile_home"] = profile_home or session.get("profile_home")
         if frame.get("model_override") is not None:
             session["model_override"] = frame.get("model_override")
+        # See _ensure_server_session's existing-session branch — a queued model
+        # switch crosses the process boundary and applies at this child's turn start.
+        if frame.get("pending_model_switch"):
+            session["pending_model_switch"] = dict(frame["pending_model_switch"])
         return session
 
     def _handle_reload_mcp(self, frame: dict[str, Any]) -> None:
@@ -389,7 +522,8 @@ class ComputeHost:
             else:
                 ack = self._control_ack(server, frame, session)
                 if "error" in ack:
-                    self._reply("control.error", sid, request_id, message=ack["error"])
+                    self._reply("control.error", sid, request_id, message=ack["error"],
+                                **({"code": c} if (c := ack.get("code")) else {}))
                 else:
                     self._reply("control.ack", sid, request_id, route_name=route_name, **ack)
 
@@ -400,7 +534,7 @@ class ComputeHost:
                 # (finalize is exactly-once, so a no-op if the mirror already emitted it).
                 with contextlib.suppress(Exception):
                     from tui_gateway import server as _server
-                    from agent.conversation_compression import (
+                    from agent.compaction.conversation_compression import (
                         finalize_context_engine_compression_notification as _finalize)
                     _agent = (_server._sessions.get(sid) or {}).get("agent")
                     if _agent is not None:
@@ -421,16 +555,21 @@ class ComputeHost:
             response = server._methods[route_name](frame.get("request_id"), params)
             if "error" in response:
                 failure = _CONTROL_FAILURES[route_name]
-                return {"error": str(response["error"].get("message") or failure)}
+                return {"error": str(response["error"].get("message") or failure), "code": response["error"].get("code")}
             ack = {"result": response.get("result") or {}}
             if route_name == "session.save":
                 return ack
             with session["history_lock"]:
                 ack.update(_history_meta(session))
         else:
-            output = server._mirror_slash_side_effects(sid, session, command) if command else ""
+            if route_name == "slash.refine":
+                parts = command.lstrip("/").split(maxsplit=1)
+                focus = parts[1] if len(parts) > 1 else ""
+                output = server._live_slash_command_output(sid, session, "refine", focus) or ""
+            else:
+                output = server._mirror_slash_side_effects(sid, session, command) if command else ""
             with session["history_lock"]:
-                messages = server._history_to_messages(list(session.get("history") or []))
+                messages = server._history_to_messages(list(session.get("history") or []), profile_home=session.get("profile_home"))
                 ack = {"output": output, **_history_meta(session), "messages": messages}
         ack["session_info"] = server._session_info(session.get("agent"), session)
         return ack
@@ -484,9 +623,15 @@ def _default_workers() -> int:
 
 def run_host(stdin: Any = None, stdout: Any = None) -> None:
     os.environ["HERMES_COMPUTE_HOST_CHILD"] = "1"
-    stdin = stdin or sys.stdin
+    # JSONL framing is byte-oriented; avoid text-stream read-ahead on Windows pipes.
+    stdin = stdin if stdin is not None else getattr(sys.stdin, "buffer", sys.stdin)
     host = ComputeHost(stdout=stdout or sys.stdout)
     shutting_down = threading.Event()
+    # No client is connected to this process: session-less broadcasts (``broadcast_plugin_event``
+    # from a plugin tool/hook running in the isolated turn) ride the host pipe to the parent
+    # gateway, which fans them out to its clients (compute_host_bridge._relay_compute_host_rpc).
+    from tui_gateway import server
+    server.register_live_transport(host._transport)
 
     def _signal_handler(_signum, _frame) -> None:
         if shutting_down.is_set():
@@ -526,6 +671,7 @@ def run_host(stdin: Any = None, stdout: Any = None) -> None:
             if not reader.is_alive():
                 break
     finally:
+        server.unregister_live_transport(host._transport)
         host.shutdown(reason="stdin_closed", wait=2.0)
 
 
@@ -537,86 +683,3 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":  # pragma: no cover
     raise SystemExit(main())
-
-
-# ---- BEGIN PLUGIN-COMPAT (revert-scheduled; see COMPAT_MANIFEST.md) ----
-# Names external plugins imported from this module before the Sep 2026 decomposition.
-# Internal code MUST NOT use these (scripts/check_compat_pointers.py fails CI if it does).
-# The whole block is removed by reverting the commit that added it.
-from dataclasses import field  # noqa: F401,E402
-from dataclasses import dataclass  # noqa: F401,E402
-from dataclasses import dataclass  # noqa: F401,E402
-from dataclasses import field  # noqa: F401,E402
-
-@dataclass
-class SpikeAgent:
-    """A deterministic AIAgent-shaped object for pipe/interrupt measurements."""
-
-    session_id: str
-    history: list[dict[str, str]] = field(default_factory=list)
-    _interrupt: threading.Event = field(default_factory=threading.Event)
-
-    def clear_interrupt(self) -> None:
-        self._interrupt.clear()
-
-    def interrupt(self, *, hard_cancel: bool = False) -> None:
-        self._interrupt.set()
-
-    def run_conversation(
-        self,
-        prompt: str,
-        *,
-        conversation_history: list[dict[str, str]] | None = None,
-        stream_callback: Callable[[str], None] | None = None,
-        delta_count: int = 24,
-        delay_s: float = 0.001,
-    ) -> dict[str, Any]:
-        base_history = list(conversation_history if conversation_history is not None else self.history)
-        chunks: list[str] = []
-        interrupted = False
-        for index in range(max(0, int(delta_count))):
-            if self._interrupt.is_set():
-                interrupted = True
-                break
-            chunk = f"{self.session_id}:{prompt}:{index:04d} "
-            chunks.append(chunk)
-            if stream_callback is not None:
-                stream_callback(chunk)
-            if delay_s > 0:
-                time.sleep(delay_s)
-        if self._interrupt.is_set():
-            interrupted = True
-        final = "".join(chunks)
-        if interrupted:
-            final += "[interrupted]"
-        messages = [
-            *base_history,
-            {"role": "user", "content": prompt},
-            {"role": "assistant", "content": final},
-        ]
-        self.history = messages
-        return {"final_response": final, "messages": messages, "interrupted": interrupted}
-
-@dataclass
-class HostSession:
-    sid: str
-    agent: SpikeAgent
-    history_version: int = 0
-    running: bool = False
-    lock: threading.Lock = field(default_factory=threading.Lock)
-
-
-_PLUGIN_COMPAT_LAZY = {
-    'request_hard_interrupt': ('agent.interrupt_compat', 'request_hard_interrupt'),
-}
-
-
-def __getattr__(name):  # PEP 562 — lazy so no import cycles
-    target = _PLUGIN_COMPAT_LAZY.get(name)
-    if target is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    import importlib
-    from hermes_cli.plugin_compat import warn_once
-    warn_once(__name__, name, *target)
-    return getattr(importlib.import_module(target[0]), target[1])
-# ---- END PLUGIN-COMPAT ----

@@ -19,15 +19,15 @@ import {
   type PreviewUblockPopupWindowOptions
 } from './preview-ublock-popup'
 import {
-  broadcastPreviewUblockStateToWindows,
-  type PreviewUblockStateWindow
-} from './preview-ublock-state-broadcaster'
-import {
   createPreviewUblockRequestBlocker,
   type PreviewUblockRequestBlocker,
   type PreviewUblockRequestBlockerSession
 } from './preview-ublock-request-blocker'
 import { readPreviewUblockSettings, writePreviewUblockSettings } from './preview-ublock-settings'
+import {
+  broadcastPreviewUblockStateToWindows,
+  type PreviewUblockStateWindow
+} from './preview-ublock-state-broadcaster'
 
 export interface PreviewUblockBootstrapWindow {
   destroy(): void
@@ -77,7 +77,7 @@ interface PreviewUblockRuntimeDependencies {
   getOwnerWebContents: (ownerWebContentsId: number) => PreviewUblockOwnerWebContents | null
   getStateWindows: () => readonly PreviewUblockStateWindow[]
   log: (message: string) => void
-  openExternal: (url: string) => boolean
+  openExternal: (url: string) => unknown
   previewSession: PreviewUblockRuntimeSession
   settingsPath: string
   userDataPath: string

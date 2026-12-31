@@ -1,0 +1,19 @@
+name: 1688-sourcing
+title: 1688 Factory Verification & Visual Sourcing
+repo: https://github.com/hamzy-hams/1688-sourcing-mcp
+sha: 1dc6acfffcb1eb3379974f7ddac7aaefc816295d
+subdir: hermes-plugin
+version: "0.3.0"
+description: "Source and verify direct 1688.com OEM factories from English keywords, 1688 URLs, or product photos (Amazon, Shopify, TikTok): scores manufacturers vs. trading middlemen (0-100), filters trading companies and sponsored ads before billing, strips ¥1 deposit/spare-part bait SKUs, and returns B2B English specs with true USD wholesale tiers and landed sea/air freight estimates. Agent Plugins v1 package (plugin.json, mcp.json, and skills/1688-factory-sourcing/SKILL.md via subdir: hermes-plugin) with configuration only and no local code loaded by Hermes. Disclosure: the 1688-sourcing-apify server connects to Apify's hosted MCP server (Streamable HTTP at https://mcp.apify.com) limited to two Actors published by the plugin's author (Hamas A. Rahman, Apify user hamyhams), who is paid for each billed result event. Calls execute in and bill the user's own Apify account (free Apify accounts include USD 5.00/month credit): USD 0.0010 per search card in fast scan mode, USD 0.0035 per verified factory offer or URL audit (+ USD 0.0020 optional description-image OCR), and USD 0.0035 flat per reverse-image factory match, with USD 0 start fee and per-run maxTotalChargeUsd caps. Keywords, 1688 offer URLs/IDs, or public product image URLs are sent to Apify; both Actors read public 1688 pages without signing in to a 1688 account, and output datasets stay in the user's Apify account. The package marks 1688-sourcing-apify untrusted (so Hermes asks before every call and refuses unattended runs) and declares tool costs (up to USD 0.165 for 30 offers with optional OCR) with a USD 5 per-chat in-memory spend_limit prompt threshold; hard spending caps are enforced by Apify via per-run maxTotalChargeUsd (when supplied) and account limits. Apify sign-in uses OAuth, which mcp.json cannot declare, so the README instructs users to place a mcp_servers.1688-sourcing-apify block with auth: oauth and trust: untrusted in ~/.hermes/config.yaml and run `hermes mcp login 1688-sourcing-apify` (keeping trust: untrusted because on Hermes 0.23 a config.yaml entry replaces the package's trust). The remote server serves its tool set at runtime outside the pinned sha. No telemetry. Independent tool, not affiliated with 1688.com or Alibaba Group."
+maintainer: Hamas A. Rahman
+tier: community
+category: tools
+docs_url: https://github.com/hamzy-hams/1688-sourcing-mcp/tree/1dc6acfffcb1eb3379974f7ddac7aaefc816295d/hermes-plugin#readme
+requires_hermes: ">=0.23.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

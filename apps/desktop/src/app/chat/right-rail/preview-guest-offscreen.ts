@@ -62,7 +62,10 @@ function muteGuest(webview: OffscreenGuest): boolean {
  *  hidden would otherwise never be reported or muted (the effects only re-run
  *  on change). Reported on attach, before its page can ask main for anything;
  *  muted on `dom-ready`, which is when Electron first allows it. */
-export function usePreviewGuestOffscreen(webviewRef: RefObject<null | OffscreenGuest>, tabId?: string): (event?: Event) => void {
+export function usePreviewGuestOffscreen(
+  webviewRef: RefObject<null | OffscreenGuest>,
+  tabId?: string
+): (event?: Event) => void {
   const hidden = !usePaneVisible()
   const parkedPanes = useStore($parkedTreePanes)
   const parked = Boolean(tabId) && parkedPanes.has(`${PREVIEW_TILE_PREFIX}:${tabId}`)

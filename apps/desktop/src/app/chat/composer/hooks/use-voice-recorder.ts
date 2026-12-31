@@ -205,7 +205,12 @@ export function useVoiceRecorder({
       }
 
       if (!transcript && !quiet) {
-        notify({ kind: 'warning', durationMs: 0, title: voiceCopy.noSpeechDetected, message: voiceCopy.tryRecordingAgain })
+        notify({
+          kind: 'warning',
+          durationMs: 0,
+          title: voiceCopy.noSpeechDetected,
+          message: voiceCopy.tryRecordingAgain
+        })
       }
 
       settle(transcript)

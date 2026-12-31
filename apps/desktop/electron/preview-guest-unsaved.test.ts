@@ -3,7 +3,11 @@ import { EventEmitter } from 'node:events'
 import type { BrowserWindow, WebContents } from 'electron'
 import { expect, it, vi } from 'vitest'
 
-import { announcePreviewNavigation, PREVIEW_LEAVE_CHANNEL, watchPreviewGuestLeave } from './preview-guest-leave-question'
+import {
+  announcePreviewNavigation,
+  PREVIEW_LEAVE_CHANNEL,
+  watchPreviewGuestLeave
+} from './preview-guest-leave-question'
 import { guardBrowserWindowClose, UNSAVED_ANSWER_MS, unsavedAmong } from './preview-guest-unsaved'
 
 vi.mock('electron', () => ({ webContents: { getAllWebContents: () => [] } }))
@@ -68,9 +72,13 @@ function browserWindow(answer: () => Promise<unknown>) {
   })
 
   const leaving = { app: false }
-  guardBrowserWindowClose(win as unknown as BrowserWindow, () => leaving.app, () => [guest])
+  guardBrowserWindowClose(
+    win as unknown as BrowserWindow,
+    () => leaving.app,
+    () => [guest]
+  )
 
-    /** The window's part: the user answered, or the question went away. */
+  /** The window's part: the user answered, or the question went away. */
   const reply = async (kind: 'move' | 'none') => {
     const { question } = owner.send.mock.lastCall![1]
     announcePreviewNavigation(owner as unknown as WebContents, guest, { kind, question })

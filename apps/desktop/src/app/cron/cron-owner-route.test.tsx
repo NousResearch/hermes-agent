@@ -157,7 +157,9 @@ function use(name: string) {
   $connectionsRegistry.set(
     route.row
       ? {
-          connections: [{ id: 'box', label: 'Box', tokenPreview: null, tokenSet: false, ...route.row } as DesktopRegistryConnection],
+          connections: [
+            { id: 'box', label: 'Box', tokenPreview: null, tokenSet: false, ...route.row } as DesktopRegistryConnection
+          ],
           primary: 'box',
           secureTokenStorage: true,
           version: 2

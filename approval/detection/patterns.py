@@ -1948,6 +1948,9 @@ def detect_dangerous_command(command: str) -> tuple:
     if description is None and hardline_scan_incomplete(command):
         description = _SCAN_INCOMPLETE_DESCRIPTION
     if description is None:
+        from approval.detection.shell_helpers import helper_calls_finding  # health: allow PLC0415 -- it imports this module's word walkers
+        description = helper_calls_finding(command)
+    if description is None:
         return (False, None, None)
     return (True, description, description)
 
@@ -1955,11 +1958,14 @@ def detect_dangerous_command(command: str) -> tuple:
 def detect_content_rule_keys(command: str) -> list[str]:
     """Pattern keys of every content-level rule (``_CONTENT_RULE_DESCRIPTIONS``) the command matches,
     wherever they fall in detection order. The approval gates require consent for these on top of
-    the first match, so an approved pipe-to-shell cannot wave through a credential upload."""
+    the first match, so an approved pipe-to-shell cannot wave through a credential upload. The calls of
+    helpers the command defines add theirs, and the hardline rule they match: it is only a question there."""
+    from approval.detection.shell_helpers import helper_calls_consent_keys  # health: allow PLC0415 -- it imports this module's word walkers
     try:
         with _parser_budget.parser_budget(command):
-            return list(dict.fromkeys(_iter_dangerous_descriptions(command, only=_CONTENT_RULE_DESCRIPTIONS)))
+            keys = list(_iter_dangerous_descriptions(command, only=_CONTENT_RULE_DESCRIPTIONS))
     except (_parser_budget.ParserBudgetExceeded, RecursionError):
         # Safe only because the hardline scan walks every variant under an equal budget, so it ran
         # out too, and the gates then require a one-shot approval for the whole command (pinned).
         return []
+    return list(dict.fromkeys(keys + helper_calls_consent_keys(command)))

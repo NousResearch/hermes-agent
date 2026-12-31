@@ -9,8 +9,9 @@ scheduled occurrence.
 """
 from __future__ import annotations
 
+import threading
 from contextvars import ContextVar, Token
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
@@ -34,6 +35,7 @@ class _BoundCronExecution:
     delivery_job: dict[str, Any]
     home_key: str
     home: Path
+    ended: threading.Event = field(default_factory=threading.Event, compare=False, repr=False)
 
 
 _CURRENT: ContextVar[Optional[_BoundCronExecution]] = ContextVar(
@@ -64,6 +66,9 @@ def enter_cron_execution(job: Mapping[str, Any], execution_id: str, record: Mapp
 
 def exit_cron_execution(token: Optional[Token]) -> None:
     if token is not None:
+        bound = _CURRENT.get()
+        if bound is not None:
+            bound.ended.set()
         _CURRENT.reset(token)
 
 
@@ -80,6 +85,8 @@ def _current_cron_execution_state(
     bound = _CURRENT.get()
     if bound is None:
         return None, "not_in_cron"
+    if bound.ended.is_set():
+        return None, "execution_ended"
     if bound.home_key != hermes_home_key():
         return None, "profile_mismatch"
     return bound, None

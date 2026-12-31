@@ -2778,7 +2778,9 @@ in `cron.scoped_pause_targets` (`{caller_job_id: [target_job_id, ...]}`):
   fire fence and store lock, re-reads the exact ID repair-free, and pauses the job **only** when it
   is not running, claimed, mid-dispatch, terminal, or ambiguous, and its stored `revision` still
   matches `expected_revision`. It never cancels an active run and never grants any other scheduling
-  action. Authority is scoped per caller cron job ID (not per plugin ID), and job IDs in
+  action. Authority ends with the firing cron execution, including in copied contexts (such as a
+  timed-out hook worker), and is rechecked before the write; it is then denied with reason
+  `execution_ended`. Authority is scoped per caller cron job ID (not per plugin ID), and job IDs in
   `cron.scoped_pause_targets` must be quoted exact strings (no `${VAR}` expansion). Failures raise
   `ScopedPauseDeniedError` (subclass of `PermissionError`, with `.reason`) or
   `ScopedPauseConflictError` (subclass of `RuntimeError`, with `.reason`), preserved across
@@ -2793,20 +2795,24 @@ concurrent edit, replacement, or newly started run aborts the pause cleanly:
 from cron.plugin_api import ScopedPauseConflictError, ScopedPauseDeniedError
 
 def register(ctx):
+    def verify_positive_objective_and_delivery(target_id, snap) -> bool:
+        # Application-provided: replace with your own positive evidence check. Fail closed.
+        return False
+
     def audit_and_pause_if_complete(**kwargs):
         for target_id in ctx.cron_scoped_pause_targets():
-            snap = ctx.inspect_scoped_cron_pause_target(target_id)
-            if snap is None or snap.active or snap.state != "scheduled":
-                continue
-            # Require positive completion evidence and verified required delivery in trusted code
-            # (never pause on silence, age, or merge alone).
-            if not (
-                snap.last_status == "ok"
-                and not snap.last_delivery_unverified
-                and verify_positive_objective_and_delivery(target_id, snap)
-            ):
-                continue
             try:
+                snap = ctx.inspect_scoped_cron_pause_target(target_id)
+                if snap is None or snap.active or snap.state != "scheduled":
+                    continue
+                # Require positive completion evidence and verified required delivery in trusted code
+                # (never pause on silence, age, or merge alone).
+                if not (
+                    snap.last_status == "ok"
+                    and not snap.last_delivery_unverified
+                    and verify_positive_objective_and_delivery(target_id, snap)
+                ):
+                    continue
                 ctx.pause_scoped_cron_target(
                     target_id,
                     expected_revision=snap.revision,

@@ -497,6 +497,9 @@ def _pause_scoped_cron_target_for_scope(
                     paused_at=paused_at,
                 )
 
+            # Re-authorize immediately before writing: the caller's execution may have ended (or policy
+            # changed) while waiting on the locks, e.g. a timed-out hook worker holding a copied context.
+            _require_authorized_target(exact_id, expected_home=expected_home)
             now_iso = hermes_now().isoformat()
             try:
                 updated = merge_job_update(

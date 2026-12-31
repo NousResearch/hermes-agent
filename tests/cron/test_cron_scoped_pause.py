@@ -355,6 +355,65 @@ def test_delegated_child_and_subprocess_marker_cannot_inherit_pause_authority(mo
     assert jobs.get_job("poll-1")["enabled"] is True
 
 
+def test_copied_context_cannot_pause_after_execution_ends_or_job_fires_again():
+    home = get_hermes_home()
+    _write_config(home, {"cron": {"scoped_pause_targets": {"auditor-1": ["poll-1"]}}})
+    _write_jobs(home, [_make_job("auditor-1"), _make_job("poll-1")])
+
+    token = _enter_auditor("auditor-1")
+    try:
+        snap = inspect_scoped_pause_target("poll-1")
+        assert snap is not None
+        retained = contextvars.copy_context()  # what a timed-out hook worker keeps
+    finally:
+        exit_cron_execution(token)
+
+    def attempt():
+        assert scoped_pause_targets() == ()
+        with pytest.raises(ScopedPauseDeniedError) as exc_info:
+            pause_scoped_cron_target("poll-1", expected_revision=snap.revision)
+        return exc_info.value.reason
+
+    assert retained.run(attempt) == "execution_ended"
+
+    # The same job firing again binds a new execution; the stale copy stays denied.
+    token2 = _enter_auditor("auditor-1", execution_id="exec-auditor-2")
+    try:
+        assert retained.run(attempt) == "execution_ended"
+    finally:
+        exit_cron_execution(token2)
+
+    assert jobs.get_job("poll-1")["enabled"] is True
+
+
+def test_authority_revoked_while_waiting_for_locks_blocks_the_write(monkeypatch):
+    home = get_hermes_home()
+    _write_config(home, {"cron": {"scoped_pause_targets": {"auditor-1": ["poll-1"]}}})
+    _write_jobs(home, [_make_job("auditor-1"), _make_job("poll-1")])
+
+    from cron import scoped_pause as scoped_pause_module
+    from cron.execution_identity import _CURRENT
+
+    token = _enter_auditor("auditor-1")
+    try:
+        snap = inspect_scoped_pause_target("poll-1")
+        original = scoped_pause_module._target_active_reason
+
+        def end_execution_after_lock_checks(*args, **kwargs):
+            result = original(*args, **kwargs)
+            _CURRENT.get().ended.set()  # the owning execution ends while the write holds its locks
+            return result
+
+        monkeypatch.setattr(scoped_pause_module, "_target_active_reason", end_execution_after_lock_checks)
+        with pytest.raises(ScopedPauseDeniedError) as exc_info:
+            pause_scoped_cron_target("poll-1", expected_revision=snap.revision)
+        assert exc_info.value.reason == "execution_ended"
+    finally:
+        exit_cron_execution(token)
+
+    assert jobs.get_job("poll-1")["enabled"] is True
+
+
 def test_unauthorized_caller_self_pause_names_wildcards_labels_and_prefixes_are_rejected():
     home = get_hermes_home()
     _write_config(home, {"cron": {"scoped_pause_targets": {"auditor-1": ["poll-1"]}}})

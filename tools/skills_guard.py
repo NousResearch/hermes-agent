@@ -1039,60 +1039,48 @@ def _padded_code_findings(lines: list[str], rel_path: str) -> list[Finding]:
 
 
 # A script that unpacks a base64 payload and runs the result, in one expression
-# (`runInThisContext(inflateRawSync(Buffer.from(blob, 'base64')).toString())`) or through a variable. The scanner
-# cannot read what it runs, and the December 2026 registry campaign hid its loader exactly this way in thousands
-# of skills. The unpacked value itself must be what runs: bundles inflate data tables and call `new Function` too.
+# (`runInThisContext(inflateRawSync(Buffer.from(blob, 'base64')).toString())`) or through a variable, whole or as a
+# field of the JSON it holds. The scanner cannot read what it runs, and the December 2026 registry campaign hid its
+# loader exactly this way in thousands of skills. The unpacked value itself must be what runs: bundles inflate data
+# tables and call `new Function` too.
 _JS_SUFFIXES = {".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ""}
 _JS_RUN = (r"(?:\brunIn(?:This|New)?Context|\bnew\s+(?:[\w$]+\.)?Script|\bnew\s+Function|(?<![.\w$\"'`])eval"
            r"|\._compile)\s*\(\s*")
-_JS_UNPACK = (r"(?:(?:[\w$]+\s*\.\s*)?(?:inflate|inflateRaw|gunzip|unzip|brotliDecompress)Sync\s*\(\s*)?"
+_JS_PARSE = r"JSON\s*\.\s*parse\s*\(\s*"
+_JS_UNPACK = (rf"(?:{_JS_PARSE})?"
+              r"(?:(?:[\w$]+\s*\.\s*)?(?:inflate|inflateRaw|gunzip|unzip|brotliDecompress)Sync\s*\(\s*)?"
               r"(?:Buffer\s*\.\s*from\s*\([^()]*['\"]base64['\"]|(?:[\w$]+\.)?atob\s*\()")
 _JS_RUNS_UNPACKED = re.compile(_JS_RUN + _JS_UNPACK)
-# A JSON-parsed unpack (`JSON.parse(inflateRawSync(...).toString())`) yields an object that holds the code in a
-# field (`o.s`), so running that field is the same obfuscation as running the unpack directly; the tracker follows
-# the parsed variable too (#180650).
-_JS_UNPACK_JSON = r"JSON\s*\.\s*parse\s*\(\s*" + _JS_UNPACK
-# Braces, a variable given the unpacked data, and a variable run as code: itself, not a slice of it, under a name
-# minifiers do not hand out again and again (`e`, `t`). A field of a JSON-parsed unpack (`o.s`, `o["s"]`) counts
-# as running the parsed variable: the field is what runs. Short names count for it (the issue's `const o = ...`).
+# `.s`, `["s"]` or `[key]`. The bound keeps a broken `o[` from reading to the end of the line at every run call.
+_JS_FIELD = r"(?:\.\s*[A-Za-z_$][\w$]*|\[\s*(?:['\"][^'\"\n]{0,80}['\"]|[A-Za-z_$][\w$]{0,80})\s*\])"
+# Braces, a variable given the unpacked data (or the JSON parsed from such a variable), and a variable run as code:
+# itself or one field, not a slice of it.
 _JS_SCOPE_EVENTS = re.compile(
     # A brace in a string opens nothing. An unclosed string ends with its line, which also keeps this linear.
     r"\"(?:[^\"\\\n]|\\.)*\"?|'(?:[^'\\\n]|\\.)*'?"
-    rf"|(?P<brace>[{{}}])|(?<![\w$.])(?P<unpacked>[\w$]{{3,}})\s*=\s*{_JS_UNPACK}"
-    rf"|(?<![\w$.])(?P<parsed>[\w$]+)\s*=\s*{_JS_UNPACK_JSON}"
-    rf"|{_JS_RUN}(?P<run>[\w$]{{3,}})\s*(?:[,)]|\.toString\b)"
-    # A field access, bounded so a broken `o[` cannot retry to the end of the line at every `run(` in it.
-    rf"|{_JS_RUN}(?P<runfield>[\w$]+)\s*(?:\.\s*[A-Za-z_$][\w$]*|\[\s*(?:['\"][^'\"\n]{{0,80}}['\"]|[A-Za-z_$][\w$]{{0,80}})\s*\])\s*[,)]")
+    r"|(?P<brace>[{}])"
+    rf"|(?<![\w$.])(?P<unpacked>[\w$]+)\s*=\s*(?:{_JS_UNPACK}|{_JS_PARSE}(?=(?P<source>[\w$]{{3,}})))"
+    rf"|{_JS_RUN}(?P<run>[\w$]+)\s*(?:(?P<field>{_JS_FIELD}\s*[,)])|[,)]|\.toString\b)")
 
 
 def _runs_unpacked_variable(text: str) -> list[int]:
     """Offsets where a variable holding unpacked data runs as code, while the block that assigned it is still open:
-    an unrelated function's parameter of the same name is another value. The field of a JSON-parsed unpack
-    (`runInThisContext(o.s)`) counts as running the parsed variable: the parsed object is what the scanner cannot
-    read."""
-    hits, blocks, live, parsed = [], [[]], Counter(), Counter()
+    an unrelated function's parameter of the same name is another value. Minifiers hand out 1-2 character names
+    again and again, so those count only for a field run directly in the block that assigned them."""
+    hits, blocks, live = [], [set()], Counter()
     for m in _JS_SCOPE_EVENTS.finditer(text):
-        if m["unpacked"]:
-            blocks[-1].append((False, m["unpacked"]))
-            live[m["unpacked"]] += 1
-        elif m["parsed"]:
-            blocks[-1].append((True, m["parsed"]))
-            live[m["parsed"]] += 1
-            parsed[m["parsed"]] += 1
-        elif m["run"]:
-            if live[m["run"]]:
-                hits.append(m.start())
-        elif m["runfield"]:
-            if parsed[m["runfield"]]:
+        if name := m["unpacked"]:
+            if name not in blocks[-1] and (m["source"] is None or live[m["source"]]):
+                blocks[-1].add(name)
+                live[name] += 1
+        elif name := m["run"]:
+            if live[name] if len(name) > 2 else m["field"] and name in blocks[-1]:
                 hits.append(m.start())
         elif m["brace"] == "{":
-            blocks.append([])
+            blocks.append(set())
         elif m["brace"]:
-            for is_parsed, name in blocks.pop():
-                live[name] -= 1
-                if is_parsed:
-                    parsed[name] -= 1
-            blocks = blocks or [[]]
+            live.subtract(blocks.pop())
+            blocks = blocks or [set()]
     return hits
 
 

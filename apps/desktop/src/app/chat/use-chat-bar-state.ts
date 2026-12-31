@@ -5,7 +5,7 @@ import { useMemo } from 'react'
 
 import type { HermesGateway } from '@/hermes'
 import { quickModelOptions } from '@/lib/chat-runtime'
-import { currentModelCapabilities, modelOptionsQueryKey, requestModelOptions } from '@/lib/model-options'
+import { currentModelCapabilities, findCatalogProvider, modelOptionsQueryKey, requestModelOptions } from '@/lib/model-options'
 
 import type { ChatBarState } from './composer/types'
 
@@ -65,6 +65,7 @@ export function useChatBarState({
   const supportsFast = caps ? Boolean(caps.fast) : undefined
   const supportsUltrafast = caps ? Boolean(caps.ultrafast) : undefined
   const contextWindow = caps?.context_window
+  const listedModels = findCatalogProvider(modelOptionsQuery.data?.providers ?? [], currentProvider)?.models
 
   return useMemo<ChatBarState>(
     () => ({
@@ -73,6 +74,7 @@ export function useChatBarState({
         provider: currentProvider,
         canSwitch: gatewayOpen,
         contextWindow,
+        listedModels,
         loading: !gatewayOpen || (!currentModel && !currentProvider),
         modelMenuContent,
         quickModels,
@@ -95,6 +97,7 @@ export function useChatBarState({
       currentModel,
       currentProvider,
       gatewayOpen,
+      listedModels,
       modelMenuContent,
       quickModels,
       reasoningMenuContent,

@@ -3010,6 +3010,7 @@ cli:
     import:
       usage: "Használat: /backup import <archive.tar.gz> [--name <név>]"
       imported: "✓ A(z) '{name}' profil importálva ide: {path}"
+      left_out: "Nem lett átvéve a megosztott config.yaml fájlból (szükség esetén állítsd be magad): {settings}"
       wrapper_created: "Indítószkript létrehozva: {path}"
       use_it: "Használat: hermes -p {name}"
     stop:

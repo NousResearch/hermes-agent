@@ -471,7 +471,14 @@ function PluginSettingsPageTabs({ onOpen, target }: { onOpen: OpenPluginSettings
   return (
     <SettingsSubviewTabs
       label={entry.title}
-      onChange={id => onOpen(pluginSettingsRouteOf(entry, nodes.find(node => pluginSettingsNavId(entry, node) === id)))}
+      onChange={id =>
+        onOpen(
+          pluginSettingsRouteOf(
+            entry,
+            nodes.find(node => pluginSettingsNavId(entry, node) === id)
+          )
+        )
+      }
       tabs={nodes.map(node => ({ id: pluginSettingsNavId(entry, node), label: (node ?? entry).title }))}
       value={pluginSettingsNavId(entry, target.child)}
     />

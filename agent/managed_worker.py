@@ -35,7 +35,7 @@ RESULT_FIELDS = ('final_response', 'failed', 'interrupted', 'completed', 'partia
                  'estimated_cost_usd', 'cost_status', 'cost_source', 'service_tier', 'failure_reason',
                  'session_id', 'requested_model', 'served_model', '_turn_input_tokens', '_turn_output_tokens',
                  'failure_retryable', 'failure_resets_at', 'auth_kind', 'billing_block', 'free_tier', 'free_plan_limit', 'usage_window_message', 'compression_deferred',
-                 'tools_may_have_run', 'refused_turn_boundary_row_id', 'pending_steer', 'silence_turn_id', 'preapproved_skipped',
+                 'tools_may_have_run', 'refused_turn_boundary_row_id', 'refused_turn_kept', 'pending_steer', 'silence_turn_id', 'preapproved_skipped',
                  'prompt_cache_miss_v1')
 # The chat's content-free prompt-cache miss ledger (``agent.prompt_cache_lifecycle.miss.CARRY_FIELD``): sent
 # only when the owner's request asked for it; a JSON object the owner parses strictly or drops.

@@ -1,6 +1,8 @@
 import { gatewayFailureKind, JsonRpcGatewayError, type PromptSubmitResult, randomUuid } from '@hermes/shared'
 import { type MutableRefObject, useCallback } from 'react'
 
+import { libraryChips, refuseLibraryChipsInQueue } from '@/app/chat/composer/hooks/library-chip-queue'
+import { draftTarget, libraryRevisionsCurrent } from '@/app/library/library-attach'
 import { getSession, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS } from '@/hermes'
 import { translateNow, type Translations } from '@/i18n'
 import { type ChatMessage, finalizeInterruptedMessages, textPart } from '@/lib/chat-messages'
@@ -689,6 +691,53 @@ function noteAcceptedPromptSubmit(
   }
 }
 
+/** A Library file must still be the revision the user picked when it leaves. Checked for every send,
+ *  queue drains included (a row queued before queues refused Library chips): a send that starts now
+ *  is rechecked; one the owner admits behind work would run past the check, so it is refused and the
+ *  row or draft stays. */
+async function libraryChipsStopSend(
+  attachments: ComposerAttachment[],
+  queueAdmission: boolean,
+  sendsTo: () => null | string
+): Promise<boolean> {
+  return queueAdmission
+    ? refuseLibraryChipsInQueue(attachments)
+    : !(await libraryRevisionsCurrent(attachments, () => draftTarget(sendsTo())))
+}
+
+/** A queue drain for a session other than the one on screen. */
+const drainsBackgroundSession = (options: SubmitTextOptions | undefined, selectedStoredSessionId: null | string) =>
+  Boolean(options?.fromQueue && options.storedSessionId && options.storedSessionId !== selectedStoredSessionId)
+
+/** Typing barge-in: a new send silences any in-flight spoken reply. */
+function silenceSpokenReply(): void {
+  if (isVoicePlaybackActive()) {
+    markVoicePlaybackInterrupted()
+    stopVoicePlayback()
+  }
+}
+
+/** The prompt text: the attachments' refs, then what the user typed (terminal fences are already
+ *  frozen into it), else a question for media sent alone. */
+function contextTextFor(atts: ComposerAttachment[], visibleText: string): string {
+  // The post-sync array can reintroduce holes; filter before touching a.refText / a.kind.
+  const present = atts.filter((a): a is ComposerAttachment => Boolean(a))
+
+  const contextRefs = present
+    .map(a => a.refText)
+    .filter(Boolean)
+    .join('\n')
+
+  return (
+    [contextRefs, visibleText].filter(Boolean).join('\n\n') ||
+    (present.some(a => a.kind === 'audio' || a.kind === 'video')
+      ? "What's in this attachment?"
+      : present.some(a => a.kind === 'image')
+        ? 'What do you see in this image?'
+        : '')
+  )
+}
+
 /** The first large-paste preview among the attachments (titler input only). */
 function firstTitlePreview(attachments: ComposerAttachment[]): string | undefined {
   return attachments.find(a => typeof a.titlePreview === 'string' && a.titlePreview.trim())?.titlePreview
@@ -823,26 +872,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       // Images paint a bounded preview and record their resend source (sentAttachmentRefs).
       let attachmentRefs = sentAttachmentRefs(attachments)
 
-      const buildContextText = (atts: ComposerAttachment[]): string => {
-        // atts may be the post-sync array, which can reintroduce holes; filter
-        // before touching a.refText / a.kind.
-        const present = atts.filter((a): a is ComposerAttachment => Boolean(a))
-
-        const contextRefs = present
-          .map(a => a.refText)
-          .filter(Boolean)
-          .join('\n')
-
-        // Terminal fences live inside visibleText (frozen above / at enqueue).
-        return (
-          [contextRefs, visibleText].filter(Boolean).join('\n\n') ||
-          (present.some(a => a.kind === 'audio' || a.kind === 'video')
-            ? "What's in this attachment?"
-            : present.some(a => a.kind === 'image')
-              ? 'What do you see in this image?'
-              : '')
-        )
-      }
+      const buildContextText = (atts: ComposerAttachment[]) => contextTextFor(atts, visibleText)
 
       // Queue drains fire on the busy→false settle edge, where busyRef (synced
       // from $busy by a separate effect) may still read true — honoring it would
@@ -861,11 +891,14 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         return false
       }
 
-      // Typing barge-in: a new send silences any in-flight spoken reply.
-      if (isVoicePlaybackActive()) {
-        markVoicePlaybackInterrupted()
-        stopVoicePlayback()
+      // Awaited only when a chip is present, so every other send still leaves in the Enter task.
+      const sendsTo = () => options?.storedSessionId ?? selectedStoredSessionIdRef.current
+
+      if (libraryChips(attachments).length > 0 && (await libraryChipsStopSend(attachments, queueAdmission, sendsTo))) {
+        return false
       }
+
+      silenceSpokenReply()
 
       if (opensDeferredOnboarding(options)) {
         return false
@@ -918,9 +951,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       // session the user happens to be viewing (cross-session leak). When the
       // drain is for the current view (no storedSessionId, or it matches the
       // foreground), the foreground runtime is correct and must be kept.
-      const isBackgroundQueueDrain = Boolean(
-        options?.fromQueue && options?.storedSessionId && options.storedSessionId !== selectedStoredSessionIdRef.current
-      )
+      const isBackgroundQueueDrain = drainsBackgroundSession(options, selectedStoredSessionIdRef.current)
 
       let sessionId: null | string = options?.sessionId ?? (isBackgroundQueueDrain ? null : activeSessionIdRef.current)
 
@@ -1453,7 +1484,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           releaseBusy()
 
           if (targetIsCurrentView()) {
-            notifyError(err, copy.sessionUnavailable)
+            notifyError(err, copy.sessionUnavailable, { askHermes: false })
           }
 
           return false
@@ -1476,6 +1507,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
           if (targetIsCurrentView()) {
             notify({
+              askHermes: false,
               kind: 'error',
               title: copy.sessionUnavailable,
               message: copy.createSessionFailed,

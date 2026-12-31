@@ -123,6 +123,14 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
         ),
         "category": "security",
     },
+    "auth.inherit_default_logins": {
+        "type": "boolean",
+        "description": (
+            "In a named profile, use the default profile's logins and stored API keys for a provider the profile "
+            "has none for. Off: only the profile's own logins. No effect in the default profile."
+        ),
+        "category": "security",
+    },
     "wake_word.provider": _select(
         "Wake engine. Auto selects a platform-supported engine; Porcupine requires PORCUPINE_ACCESS_KEY.",
         "auto", *_PROVIDER_PREFERENCE,
@@ -134,7 +142,7 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
     ),
     "stt.provider": _select(
         "Speech-to-text provider", "local", "groq", "openai", "mistral", "xai", "elevenlabs", "deepinfra", "gemini"),
-    "stt.local.model": _select("Local faster-whisper model size", *STT_MODEL_CATALOG["local"]),
+    "stt.local.model": _select("Local speech-to-text model", *STT_MODEL_CATALOG["local"]),
     "stt.groq.model": _select("Groq Whisper model", *STT_MODEL_CATALOG["groq"]),
     "stt.openai.model": _select("OpenAI transcription model", *STT_MODEL_CATALOG["openai"]),
     "stt.openai.streaming_model": _select("OpenAI live transcription model (stt.streaming)", "gpt-live-transcribe",

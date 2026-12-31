@@ -18,6 +18,7 @@ import {
   $sidebarStatusFilter
 } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
+import { $pinnedOrder, inPinnedOrder, rememberPinnedRows } from '@/store/pinned-order'
 import { $portalNonExplicitShelfSessions, $portalProjectSessions } from '@/store/portal-projects'
 import {
   $portalCarriedSessions,
@@ -50,7 +51,7 @@ import { $sessionWindows } from '@/store/session-windows'
 import { $archivedSessions, $archivedSessionsLoading, loadArchivedSessions } from '@/store/sidebar-archive'
 import { $sidebarEffectiveHideMessaging, $sidebarMessagingEligible } from '@/store/sidebar-messaging'
 
-import { byChatActivity, type TurnActivity, type TurnRank } from './portal/agent-chat-order'
+import { byChatActivity, type TurnActivity } from './portal/agent-chat-order'
 import { fullWindowConnections, messagingPageOwners } from './portal/agent-paging'
 import { isDelegatedSubagent } from './portal/portal-branch-groups'
 import {
@@ -127,7 +128,7 @@ export function mergeSidebarCandidateRows(
   )
 }
 
-/** Carry live-turn ranks onto candidate rows that merging cloned or replaced (e.g. preserving
+/** Carry live-turn activity onto candidate rows that merging cloned or replaced (e.g. preserving
  *  `is_running: true` from a project-tree row) so object-keyed `TurnActivity` lookups still hit. */
 function resolveMergedTurnActivity(
   rows: readonly SessionInfo[],
@@ -138,24 +139,24 @@ function resolveMergedTurnActivity(
     return turns
   }
 
-  const rankByOwner = new Map<string, TurnRank>()
+  const activityByOwner = new Map<string, number>()
 
-  for (const [row, rank] of turns) {
-    rankByOwner.set(ownerKeyFor(row), rank)
+  for (const [row, activity] of turns) {
+    activityByOwner.set(ownerKeyFor(row), activity)
   }
 
-  let next: Map<SessionInfo, TurnRank> | undefined
+  let next: Map<SessionInfo, number> | undefined
 
   for (const row of rows) {
     if (turns.has(row)) {
       continue
     }
 
-    const rank = rankByOwner.get(ownerKeyFor(row))
+    const activity = activityByOwner.get(ownerKeyFor(row))
 
-    if (rank) {
+    if (activity !== undefined) {
       next ??= new Map(turns)
-      next.set(row, rank)
+      next.set(row, activity)
     }
   }
 
@@ -204,6 +205,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const portalNonExplicitShelf = useStore($portalNonExplicitShelfSessions)
   const portalNoProjectPreview = useStore($portalNoProjectPreviewSessions)
   const pinIds = useStore($pinnedSessionIds)
+  const pinnedOrder = useStore($pinnedOrder)
   const unconfirmed = useStore($unconfirmedPinWrites)
   const loading = useStore($sessionsLoading)
   const archivedLoading = useStore($archivedSessionsLoading)
@@ -333,7 +335,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     () =>
       archivedSessions
         .filter(row => !row.hidden && row.archived && !removed.has(row.id) && !removed.has(sessionRowKey(row)))
-        .sort((a, b) => (b.last_active ?? b.started_at) - (a.last_active ?? a.started_at)),
+        .sort(byChatActivity()),
     [archivedSessions, removed]
   )
 
@@ -429,8 +431,11 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       showArchived
         ? []
         : filterPortalSessions(
-            simplifiedPins(all, pinIds, unconfirmed, pinWrites.value, ambientOwner, installIdOf, row =>
-              isUnconfirmedPinWriteForRow(row, unconfirmed, installIdOf)
+            inPinnedOrder(
+              simplifiedPins(all, pinIds, unconfirmed, pinWrites.value, ambientOwner, installIdOf, row =>
+                isUnconfirmedPinWriteForRow(row, unconfirmed, installIdOf)
+              ),
+              pinnedOrder
             ),
             statusFilter,
             dotStates,
@@ -444,11 +449,17 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       installIdOf,
       pinIds,
       pinWrites.value,
+      pinnedOrder,
       showArchived,
       statusFilter,
       unconfirmed
     ]
   )
+  // The first sight of a pinned chat gives it its slot, here where every machine's pins are listed.
+  useEffect(() => {
+    rememberPinnedRows(pinIds, pinnedBase)
+  }, [pinIds, pinnedBase])
+
   // Every row is handed these two sets, so each is a new object only when its members change: one
   // chat starting anywhere re-buckets the list, and must not redraw every row for it.
   const pinnedKey = JSON.stringify(pinnedBase.map(row => sessionRowKey(row)))

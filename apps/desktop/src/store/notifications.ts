@@ -10,7 +10,9 @@ import { isErrorTextTooLarge } from '@/lib/error-size'
 import { gatewayRefusalDetail, isOutOfSyncRpcParams } from '@/lib/gateway-rpc'
 import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
 import { isTimeoutError } from '@/lib/with-timeout'
+import type { AskOwner } from '@/store/ask-hermes'
 import { type ErrorToastCategory, recordFriction } from '@/store/desktop-metrics'
+import { type ErrorOrigin, errorOrigin, needsAccount } from '@/store/error-origin'
 import { requestBackendRestart, requestRoute } from '@/store/recovery-requests'
 import { $connection } from '@/store/session'
 
@@ -45,6 +47,8 @@ export interface AppNotification {
   action?: NotificationAction
   /** Second, quieter button beside `action` (e.g. "Disable" next to "Sign in"). */
   secondaryAction?: NotificationAction
+  /** Set on an error without a button that Hermes can be asked about. */
+  origin?: ErrorOrigin
   onDismiss?: () => void
   createdAt: number
   placement?: NotificationPlacement
@@ -53,6 +57,10 @@ export interface AppNotification {
 }
 
 export interface NotificationInput {
+  /** False when a new chat cannot help: it would fail the same way, or there is nothing to fix. */
+  askHermes?: false
+  /** The agent the error belongs to, when what reported it says so (a chat turn's event does). */
+  owner?: AskOwner
   id?: string
   kind?: NotificationKind
   icon?: string
@@ -342,6 +350,13 @@ const GATEWAY_FAILURE_COPY = {
   unreachable: 'gatewayUnreachable'
 } as const satisfies Record<GatewayFailureKind, string>
 
+/** A person's sentence for a gateway that is busy, gone or restarting; null for any other failure. */
+export function gatewayFailureText(error: unknown): null | string {
+  const kind = gatewayFailureKind(error)
+
+  return kind && translateNow(`notifications.errors.${GATEWAY_FAILURE_COPY[kind]}`)
+}
+
 function summarizeErrorMessage(message: string, fallback: string) {
   const rule = ERROR_SUMMARIES.find(r => r.test(message))
 
@@ -433,13 +448,19 @@ function jsonStringDetail(text: string): string | undefined {
 export function readableError(
   error: unknown,
   fallback: string
-): { message: string; detail?: string; action?: NotificationAction; category: ErrorToastCategory } {
+): {
+  message: string
+  detail?: string
+  action?: NotificationAction
+  askHermes?: false
+  category: ErrorToastCategory
+} {
   const staleRewind = staleRewindRefusal(error)
 
   if (staleRewind) {
     const key = staleRewind === 'compacted' ? 'compactedTurnUnavailable' : 'staleTurnUnavailable'
 
-    return { message: translateNow(`promptNotices.${key}`), category: 'other' }
+    return { message: translateNow(`promptNotices.${key}`), askHermes: false, category: 'other' }
   }
 
   if (isLaunchCredentialsRefusal(error)) {
@@ -484,18 +505,19 @@ export function readableError(
   if (machine) {
     const [title, detail] = [translateNow('boot.errors.machineUpdating', machine), translateNow('boot.errors.machineUpdatingDetail')]
 
-    return { message: `${title}. ${detail}`, category: 'other' }
+    return { message: `${title}. ${detail}`, askHermes: false, category: 'other' }
   }
 
   const unwrapped = raw.match(/Error invoking remote method '[^']+': Error: (.+)$/)?.[1] ?? raw
   const cleaned = cleanErrorText(unwrapped)
-  const transport = gatewayFailureKind(error)
+  const transport = gatewayFailureText(error)
 
   if (transport) {
     return {
-      message: translateNow(`notifications.errors.${GATEWAY_FAILURE_COPY[transport]}`),
+      message: transport,
       detail: cleaned,
-      category: transport === 'no_reply' ? 'timeout' : 'other'
+      askHermes: false,
+      category: gatewayFailureKind(error) === 'no_reply' ? 'timeout' : 'other'
     }
   }
 
@@ -563,6 +585,7 @@ function showNotification(input: NotificationInput, errorCategory: ErrorToastCat
     detailOpen: input.detailOpen,
     action: input.action,
     secondaryAction: input.secondaryAction,
+    origin: errorOrigin({ ...input, kind }),
     onDismiss: input.onDismiss,
     createdAt: Date.now(),
     placement: input.placement ?? defaultPlacement(kind, input.action),
@@ -602,7 +625,13 @@ function logErrorToDesktopLog(error: unknown, fallback: string): void {
 export function notifyError(
   error: unknown,
   fallback: string,
-  options: { action?: NotificationAction; id?: string; note?: string; secondaryAction?: NotificationAction } = {}
+  options: {
+    action?: NotificationAction
+    askHermes?: false
+    id?: string
+    note?: string
+    secondaryAction?: NotificationAction
+  } = {}
 ): string {
   // A refused Nous login stands as its sign-in prompt (Desktop's arrives as an IPC message, the
   // Webapp's typed): the toast is that prompt, never a second one beside it.
@@ -624,6 +653,7 @@ export function notifyError(
     {
       action: options.action ?? readable.action,
       secondaryAction: options.secondaryAction,
+      askHermes: options.askHermes ?? readable.askHermes ?? (needsAccount(error) ? false : undefined),
       // A caller that can fire again for the same cause names its toast, so the repeat replaces it.
       // A disk-full failure names itself per backend even when the caller forgot: a refused
       // prompt.submit retried N times is still one full disk.

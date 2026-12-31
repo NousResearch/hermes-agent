@@ -123,6 +123,7 @@ import { openNewWindow } from '@/store/windows'
 import { useTheme } from '@/themes/context'
 
 import {
+  isMessageBoxInput,
   requestComposerDictation,
   requestComposerFocus,
   requestModelMenuToggle,
@@ -748,8 +749,8 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
         return
       }
 
-      // Capture mode: the next real key becomes the binding. Backspace/Delete
-      // clears it (empty combos) so a shipped chord like the sidebar's mod+b
+      // Capture mode: the next real key becomes the binding. A bare
+      // Backspace/Delete clears it (empty combos) so a shipped chord like the sidebar's mod+b
       // can be unbound. Escape cancels. Swallow everything so e.g. ⌘K rebinds
       // instead of opening the palette.
       const capturing = $capture.get()
@@ -820,7 +821,10 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
       // Actions bound to the chord, in registration order. The first runs; a
       // `passthrough` action that declines hands the chord to the next.
       for (const actionId of actionIds) {
-        if (isEditableTarget(event.target) && !actionAllowedInInput(actionId, combo)) {
+        if (
+          isEditableTarget(event.target) &&
+          !actionAllowedInInput(actionId, combo, isMessageBoxInput(event.target))
+        ) {
           return
         }
 

@@ -21,7 +21,7 @@ from .groups_bot_relay import (
     GroupsPeerRegisterResult, GroupsPeerRevokeResult, GroupsPeerSeatParams,
     Room, RoomParams, RoomTaskReceipt,
 )
-from .prompt_voice import ClarifyLockParams, ClarifyLockResult
+from .prompt_voice import ClarifyLockParams, ClarifyLockResult, ClarifyLockStatus
 from .registry import canonical_method, canonical_namespace, method
 
 # ── admissions ────────────────────────────────────────────────────────────────────────────────
@@ -580,6 +580,21 @@ canonical_method("clarify.respond", params=ClarifyRespondParams, result=PromptRe
 canonical_method("clarify.lock", params=ClarifyLockParams, result=ClarifyLockResult,
                  doc="Lock one answer of the owner's batch clarify request (editable until every question is "
                      "locked); only a viewer attached to that session with session:respond may lock.")
+
+
+class ClarifyActivityParams(Params):
+    session_id: str
+    request_id: str  # the question set's ``srq-`` id, or a single question's prompt id
+    profile: str | None = None
+
+
+class ClarifyActivityResult(Result):
+    status: ClarifyLockStatus  # ``expired``: no wait was extended (it ended, or has no timeout to extend)
+
+
+canonical_method("clarify.activity", params=ClarifyActivityParams, result=ClarifyActivityResult,
+                 doc="Someone is filling in this question's card: its wait starts its timeout again. Same "
+                     "viewers as clarify.lock. An older gateway has no such method; clients ignore the refusal.")
 
 
 # ── cron / kanban / a2a producers ─────────────────────────────────────────────────────────────

@@ -3108,6 +3108,7 @@ export const zhOverrides = {
     importProfile: '导入配置档案…',
     exportProfile: '导出配置档案…',
     imported: '配置档案已导入',
+    importLeftOut: '未从共享的 config.yaml 复制（如有需要请自行设置）',
     exported: '配置档案已导出',
     failedImport: '导入配置档案失败',
     failedExport: '导出配置档案失败',
@@ -4515,7 +4516,14 @@ export const zhOverrides = {
       off: '关闭',
       offDescription: '不显示审批提示，直接运行',
       unread: '未知',
-      unreadDescription: '此智能体当前未连接，暂时无法读取其审批模式。'
+      unreadDescription: '此智能体当前未连接，暂时无法读取其审批模式。',
+      managedDescription: '由管理员或安装 Hermes 的软件包管理器设定，无法在此处更改。',
+      notSaved: '无法将新模式保存到此智能体的设置中。',
+      yoloDescription:
+        '此对话已开启 YOLO，运行时不会请求审批。在对话中输入 /yolo 即可关闭。下方的模式适用于此智能体的其他对话。',
+      unchangedTitle: '审批模式未更改',
+      unchangedMessage: mode => `审批模式仍为${mode}，所请求的更改未生效。`,
+      updateFailed: mode => `审批模式仍为${mode}`
     },
     statusbar: {
       unknown: '未知',

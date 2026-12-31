@@ -2728,6 +2728,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     exportProfile: string
     exportMenu: string
     imported: string
+    /** Title over the config.yaml settings an import did not keep. */
+    importLeftOut: string
     exported: string
     failedImport: string
     failedExport: string
@@ -4021,6 +4023,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       offDescription: string
       unread: string
       unreadDescription: string
+      managedDescription: string
+      notSaved: string
+      yoloDescription: string
+      unchangedTitle: string
+      unchangedMessage: (mode: string) => string
+      updateFailed: (mode: string) => string
     }
     statusbar: {
       unknown: string
@@ -4227,6 +4235,27 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       siteSignInPassword: string
       siteSignInRetry: string
       siteSignInSubmit: string
+      siteSignInPopup: string
+      leaveTitle: string
+      leaveAsk: {
+        back: string
+        close: string
+        forward: string
+        open: (address: string) => string
+        reload: string
+      }
+      leaveConfirm: string
+      leaveGone: string
+      leaveStay: string
+      permissionAsk: Record<'both' | 'camera' | 'microphone', string>
+      permissionAllow: string
+      permissionBlock: string
+      permissionLasts: string
+      permissionSystemRefused: string
+      captureAway: Record<'both' | 'camera' | 'microphone', (site: string) => string>
+      captureShow: string
+      captureEnd: string
+      captureStop: Record<'both' | 'camera' | 'microphone', string>
       certificateTitle: string
       certificateBody: string
       certificateLocalBody: string

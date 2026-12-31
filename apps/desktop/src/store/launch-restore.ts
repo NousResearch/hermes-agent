@@ -1,6 +1,7 @@
 import { atom, computed } from 'nanostores'
 
 import { getLastFocusedChat } from './last-focused-chat'
+import { launchKeepsNewChat } from './left-on-new-chat'
 import { $activeGatewayProfile, normalizeProfileKey } from './profile'
 import { $remoteLaunchActive, $remoteLaunchPicture } from './remote-launch'
 import { savedResumeLastSession } from './resume-last-session'
@@ -8,7 +9,7 @@ import { $activeSessionId, $freshDraftReady, $selectedStoredSessionId, getRememb
 import { isMainWindow, launchesOnThisMachine } from './windows'
 
 const reopensLastChat = (): boolean => {
-  if (!isMainWindow()) {
+  if (!isMainWindow() || launchKeepsNewChat()) {
     return false
   }
 

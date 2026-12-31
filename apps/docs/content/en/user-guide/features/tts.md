@@ -429,7 +429,12 @@ Command-type providers run whatever shell command you configure, with your user'
 
 ### Python plugin providers
 
-For TTS engines that can't be expressed as a single shell command — Python SDKs without a CLI, streaming engines, voice-listing APIs, OAuth-refreshing auth — register a Python plugin via `ctx.register_tts_provider()`. The plugin **coexists with** (does not replace) the [Custom command providers](#custom-command-providers) registry; pick the surface that fits your engine.
+:::caution[Legacy native API]
+`ctx.register_tts_provider` is deprecated for Python plugins. Use `plugin.speech(...)` with [`TTSProvider`](../../developer-guide/plugins/sdk/providers.md#ttsprovider); start with [Bind speech providers to a profile](../../developer-guide/plugins/sdk-guide.md#bind-speech-providers-to-a-profile).
+Starting January 31, 2027, plugin catalog CI rejects Python plugins that still use it. [Migrate now](../../developer-guide/plugins/sdk-guide.md#migrate-a-native-plugin).
+:::
+
+For TTS engines that can't be expressed as a single shell command — Python SDKs without a CLI, streaming engines, voice-listing APIs, OAuth-refreshing auth — write a Python plugin. The plugin **coexists with** (does not replace) the [Custom command providers](#custom-command-providers) registry; pick the surface that fits your engine.
 
 #### When to pick which
 
@@ -517,13 +522,13 @@ Voice messages sent on Telegram, Discord, WhatsApp, Slack, or Signal are automat
 
 | Provider | Quality | Cost | API Key |
 |----------|---------|------|---------| 
-| **Local Whisper** (default) | Good | Free | None needed |
-| **Nous Subscription** (default when signed in) | Good–Best | Included with your Nous Portal plan | Nous Portal sign-in |
+| **Local transcription** (default) | Good | Free | None needed |
+| **Nous Subscription** | Good–Best | Included with your Nous Portal plan | Nous Portal sign-in |
 | **Groq Whisper API** | Good–Best | Free tier | `GROQ_API_KEY` |
 | **OpenAI Whisper API** | Good–Best | Paid | `VOICE_TOOLS_OPENAI_KEY` or `OPENAI_API_KEY` |
 
 :::info[Zero Config]
-Local transcription needs no setup: if `faster-whisper` is missing, Hermes installs it into its own environment on the first transcription (and downloads the model once). If it can't be installed, Hermes can also use a local `whisper` CLI from common install locations (like `/opt/homebrew/bin`) or a custom command via `HERMES_LOCAL_STT_COMMAND`.
+Local transcription needs no setup: the engine comes with Hermes, and the model for your language (about 35 MB) downloads with your first voice message. If the engine can't be installed, Hermes can also use a local `whisper` CLI from common install locations (like `/opt/homebrew/bin`) or a custom command via `HERMES_LOCAL_STT_COMMAND`.
 :::
 
 ### Configuration
@@ -534,8 +539,8 @@ stt:
   provider: "local"           # "local" | "groq" | "openai" | "mistral" | "xai" | "elevenlabs" | "deepinfra"
   language: "en"              # Global hint; blank falls back to HERMES_LOCAL_STT_LANGUAGE, then auto-detect
   local:
-    model: "base"             # tiny, base, small, medium, large-v3, turbo
-    language: ""              # blank inherits stt.language, then HERMES_LOCAL_STT_LANGUAGE
+    model: "tinyasr"          # tinyasr, or a Whisper size: tiny, base, small, medium, large-v3, turbo
+    language: ""              # blank: detected per clip (Whisper inherits stt.language)
   groq:
     language: ""              # blank inherits stt.language, then HERMES_LOCAL_STT_LANGUAGE
   openai:
@@ -547,16 +552,18 @@ stt:
     language: ""              # blank inherits stt.language, then HERMES_LOCAL_STT_LANGUAGE
 ```
 
-Blank provider language settings in this example inherit the global `"en"`; they do not select auto-detection. See [STT language resolution](../configuration.mdx#speech-to-text-stt) for precedence, an auto-detection example, and command-backend limits.
+Blank provider language settings in this example inherit the global `"en"`; they do not select auto-detection. TinyASR is the exception: it detects the language unless you set one other than `"en"`. See [STT language resolution](../configuration.mdx#speech-to-text-stt) for precedence, an auto-detection example, and command-backend limits.
 
 ### Provider Details
 
-**Local (faster-whisper)** — Runs Whisper locally via [faster-whisper](https://github.com/SYSTRAN/faster-whisper). Uses the GPU when the NVIDIA CUDA runtime (cuBLAS/cuDNN) loads, otherwise the CPU: if loading or the first transcription fails on a missing CUDA library (for example `cublas64_12.dll` on Windows), Hermes switches to CPU (`int8`) for the rest of the process and logs it once. Pin a device with `stt.local.device` / `stt.local.compute_type`. Model sizes:
+**Local (TinyASR, default)** — Runs on your machine on Windows, macOS, Linux and Android (Termux), on the CPU, usually in well under a second for a voice message. It covers 75 languages and detects which one you spoke, so you can switch languages between messages. Very short clips (a word or two) are judged among English, your interface or system language, and the languages you have recently spoken. To always use one language, set `stt.local.language`. Downloads: about 1 MB for the engine, then about 35 MB for each language group you use, kept in `~/.hermes/models/speech` and shared by all profiles.
+
+**Local (Whisper, optional)** — Set `stt.local.model` to a Whisper size, for example `hermes config set stt.local.model small`, to run it through [faster-whisper](https://github.com/SYSTRAN/faster-whisper), installed on first use. Uses the GPU when the NVIDIA CUDA runtime (cuBLAS/cuDNN) loads, otherwise the CPU: if loading or the first transcription fails on a missing CUDA library (for example `cublas64_12.dll` on Windows), Hermes switches to CPU (`int8`) for the rest of the process and logs it once. Pin a device with `stt.local.device` / `stt.local.compute_type`. Model sizes:
 
 | Model | Size | Speed | Quality |
 |-------|------|-------|---------|
 | `tiny` | ~75 MB | Fastest | Basic |
-| `base` | ~150 MB | Fast | Good (default) |
+| `base` | ~150 MB | Fast | Good |
 | `small` | ~500 MB | Medium | Better |
 | `medium` | ~1.5 GB | Slower | Great |
 | `large-v3` | ~3 GB | Slowest | Best |
@@ -614,9 +621,9 @@ Hermes writes the incoming voice message to `{input_path}`, runs the command, an
 An **explicit** `stt.provider` selection (written in `config.yaml`, e.g. via `hermes tools`) is honored strictly — if that provider can't run, transcription fails with a clear error (`stt is configured to use <provider> (set via hermes tools), but <failure>. Run 'hermes tools' to change it.`) instead of silently switching engines. Note that `stt.provider: local` written in your config counts as an explicit selection.
 
 When **no provider has ever been selected**, Hermes uses a default that costs nothing extra:
-- **Signed in to Nous Portal** (a plan that includes speech-to-text) → the Nous Subscription route, billed to your plan
-- **Otherwise** → Local Whisper (faster-whisper, installed on first use), then a local `whisper` CLI or `HERMES_LOCAL_STT_COMMAND`
-- **An API key alone never selects a paid API.** A `GROQ_API_KEY`, `OPENAI_API_KEY`, `MISTRAL_API_KEY`, `XAI_API_KEY`, `ELEVENLABS_API_KEY`, `DEEPINFRA_API_KEY` or `GEMINI_API_KEY` set for chat or TTS is not used for transcription until you pick that provider (`hermes tools` → Speech-to-Text, Desktop Voice settings, or `hermes config set stt.provider groq`). Before this release Hermes fell back to those keys when Local Whisper was missing; set `stt.provider` to keep that behaviour.
+- **Local transcription** on your machine (or `HERMES_LOCAL_STT_COMMAND`, when you set one), signed in to Nous Portal or not
+- **Where no local engine can run** → a local `whisper` CLI, or the Nous Subscription route if your plan includes speech-to-text
+- **An API key alone never selects a paid API.** A `GROQ_API_KEY`, `OPENAI_API_KEY`, `MISTRAL_API_KEY`, `XAI_API_KEY`, `ELEVENLABS_API_KEY`, `DEEPINFRA_API_KEY` or `GEMINI_API_KEY` set for chat or TTS is not used for transcription until you pick that provider (`hermes tools` → Speech-to-Text, Desktop Voice settings, or `hermes config set stt.provider groq`).
 - **Nothing available** → Voice messages pass through with an accurate note to the user
 
 ### STT custom command providers
@@ -698,7 +705,12 @@ The shell command runs under the same user as Hermes with full filesystem access
 
 ### Python plugin providers (STT)
 
-For STT engines that aren't built-in AND can't be expressed as a shell command (need a Python SDK, OAuth-refreshing auth, streaming chunks, etc.), register a Python plugin via `ctx.register_transcription_provider()`. The plugin **coexists with** the 8 built-in providers (`local`, `local_command`, `groq`, `openai`, `mistral`, `xai`, `elevenlabs`, `deepinfra`) and the `stt.providers.<name>: type: command` registry — built-ins keep their native implementations and always win on name collision; command providers win over plugins of the same name (config is more local than plugin install).
+:::caution[Legacy native API]
+`ctx.register_transcription_provider` is deprecated for Python plugins. Use `plugin.speech(...)` with [`TranscriptionProvider`](../../developer-guide/plugins/sdk/providers.md#transcription-provider); start with [Bind speech providers to a profile](../../developer-guide/plugins/sdk-guide.md#bind-speech-providers-to-a-profile).
+Starting January 31, 2027, plugin catalog CI rejects Python plugins that still use it. [Migrate now](../../developer-guide/plugins/sdk-guide.md#migrate-a-native-plugin).
+:::
+
+For STT engines that aren't built-in AND can't be expressed as a shell command (need a Python SDK, OAuth-refreshing auth, streaming chunks, etc.), write a Python plugin. The plugin **coexists with** the 8 built-in providers (`local`, `local_command`, `groq`, `openai`, `mistral`, `xai`, `elevenlabs`, `deepinfra`) and the `stt.providers.<name>: type: command` registry — built-ins keep their native implementations and always win on name collision; command providers win over plugins of the same name (config is more local than plugin install).
 
 #### When to pick which (STT)
 

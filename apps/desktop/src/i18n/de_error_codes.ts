@@ -4,6 +4,11 @@ type ThreadCopy = Translations['assistant']['thread']
 
 // The error card's per-code title and body (lib/error-surface-copy.ts), keyed by error_surface.code.
 export const deErrorCodes: Partial<ThreadCopy['errorCodes']> = {
+  compression_deferred: {
+    title: 'Dieser Chat muss zuerst zusammengefasst werden',
+    body: 'Hermes kürzt einen langen Chat, bevor es antworten kann. Es geht nichts verloren. Senden Sie Ihre Nachricht gleich noch einmal.',
+    bodyNoRetry: 'Einige Tools wurden möglicherweise schon ausgeführt. Prüfen Sie die Ergebnisse, bevor Sie fortfahren.'
+  },
   cron_session_read_only: {
     title: 'Dieser Chat gehört zu einer geplanten Aufgabe',
     body: 'Er führt nur diese Aufgabe aus, daher wurde Ihre Nachricht nicht ausgeführt. Starten Sie einen neuen Chat, um sie zu senden.'

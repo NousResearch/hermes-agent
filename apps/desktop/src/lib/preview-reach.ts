@@ -50,18 +50,22 @@ export function needsForward(url: string, machine?: string): boolean {
 }
 
 /** Point a new guest at `url`, through a forward when it needs one. The guest has
- *  no address until then: the same port on this computer is another page. */
-export function startGuestAt(guest: HTMLElement, url: string, machine?: string): void {
+ *  no address until then: the same port on this computer is another page. Aborting
+ *  `stopped` in the meantime leaves it blank: without any address it never attaches,
+ *  and could not be sent anywhere later. */
+export function startGuestAt(guest: HTMLElement, url: string, machine?: string, stopped?: AbortSignal): void {
   if (!needsForward(url, machine)) {
     guest.setAttribute('src', url)
 
     return
   }
 
+  stopped?.addEventListener('abort', () => guest.hasAttribute('src') || guest.setAttribute('src', 'about:blank'))
+
   const start = async () => {
     const reached = await reachablePreviewUrl(url)
 
-    if (guest.isConnected) {
+    if (guest.isConnected && !stopped?.aborted) {
       // This window may not be on that machine's connection; the one that opened it was.
       guest.setAttribute('src', reached === url ? forwardedPageUrl(url) : reached)
     }

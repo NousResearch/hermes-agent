@@ -861,6 +861,8 @@ export interface SessionMessage {
   content_chars?: number
   /** Backend-projected user-visible content when a physical row also carries internal model scaffolding. */
   display_content?: unknown
+  /** The stored row is a compaction summary (or a reply one was merged into); sent only when true. */
+  _compressed_summary?: boolean
   /** Sanitized, profile-authorized public commentary supplied by the history backend. Never recover this from raw replay. */
   display_commentary?: string[]
   /** Display-only reasoning after removing exact public commentary; stored reasoning remains unmodified. */

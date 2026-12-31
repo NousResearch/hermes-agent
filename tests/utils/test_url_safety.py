@@ -872,3 +872,17 @@ async def test_aiohttp_session_refuses_a_connector_that_would_skip_the_check():
     async with aiohttp.TCPConnector() as plain:
         with pytest.raises(ValueError, match="unchecked"):
             create_ssrf_safe_aiohttp_session(connector=plain)
+
+
+@pytest.mark.parametrize("check", [is_safe_url, is_always_blocked_url])
+@pytest.mark.parametrize("url, resolver_error, logged", [
+    ("https://cdn.example.com/private/img.png?hash=link-token", OSError("no route: link-token"), "OSError"),
+    ("https://[bad/private/img.png?hash=link-token", None, "ValueError"),
+])
+def test_unexpected_check_error_logs_the_error_class_only(check, url, resolver_error, logged, caplog):
+    """The URL may be a presigned link, which is a credential, and the error text can repeat it."""
+    with patch("utils.url_safety._getaddrinfo", side_effect=resolver_error), caplog.at_level("DEBUG"):
+        assert check(url) is False
+    messages = [r.getMessage() for r in caplog.records if r.name == "utils.url_safety"]
+    assert [m for m in messages if logged in m]
+    assert not [m for m in messages if "link-token" in m or "private" in m]

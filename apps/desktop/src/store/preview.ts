@@ -1,6 +1,8 @@
 import { pathToFileUrl, randomUuid } from '@hermes/shared'
 import { atom, computed } from 'nanostores'
 
+import { togglePaneReveal, withoutPaneOverlays } from '@/components/pane-shell'
+import { $shownOverlayPane } from '@/components/pane-shell/narrow-overlay-state'
 import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
 import {
   $hiddenTreePanes,
@@ -50,6 +52,7 @@ import {
   setPendingRuntime,
   tabsOnSameMachine
 } from './preview-ownership'
+import { closingForAgent, holdPagesToAsk } from './preview-page-close'
 import { parseTabList, persistableTabs, savePageAddress, savePoppedTab, TABS_STORAGE_KEY, watchPageAddresses } from './preview-persistence'
 import { normalizeProfileKey } from './profile'
 import {
@@ -1531,6 +1534,9 @@ export function openPreview(
   }, () => $layoutTree.get())
 }
 
+/** The same for an agent, which slides no narrow sheet over the message box. */
+export const openAgentPreview: typeof openPreview = (...open) => withoutPaneOverlays(() => openPreview(...open))
+
 /** Signaled by an `openPreview` for a chat that is not on screen, so
  *  `preview-tile.tsx` can start the page without showing it: the agent's next
  *  call acts on a live page, not on one waiting for the user to come back. */
@@ -1584,8 +1590,16 @@ export function openBrowserTab() {
 export function toggleBrowserTab() {
   const id = browserTabFor($visiblePreviewTabs.get(), $rightRailActiveTabId.get())?.id ?? mintBrowserTabId()
 
-  if (isPaneVisible(`${PREVIEW_TILE_PREFIX}:${id}`)) {
-    dismissTreePane(`${PREVIEW_TILE_PREFIX}:${id}`)
+  const paneId = `${PREVIEW_TILE_PREFIX}:${id}`
+  const inSheet = $portalShell.get() && $narrowViewport.get()
+
+  if (inSheet ? $shownOverlayPane.get() === paneId : isPaneVisible(paneId)) {
+    // Below wide only the sheet goes: the page keeps its place in the layout.
+    if (inSheet) {
+      togglePaneReveal(paneId, 'close')
+    } else {
+      dismissTreePane(paneId)
+    }
 
     return
   }
@@ -1675,13 +1689,29 @@ export function discardDraftAndCloseTab(tabId: string) {
   closeRightRailTabs(new Set([tabId]), { discardDrafts: true })
 }
 
+/** Take a Browser tab out of a profile that has left the view since its close was asked for. */
+function closeBackgroundTab(tabId: string) {
+  const found = backgroundBrowserTab(tabId)
+
+  if (found) {
+    forgetBrowserPage(tabId)
+    tabsByProfile.set(found.profile, found.tabs.filter(tab => tab.id !== tabId))
+    // A new list: the page kept for that profile ends when it is read again.
+    updateTabs(true, () => $previewTabs.set([...$previewTabs.get()]))
+  }
+}
+
 /** Close the `requested` tabs in one write, then re-home the selection once. A
  *  tab with an unsaved spot-editor draft never closes silently, whoever asks
  *  (the tab ✕, ⌘W, Close others/all, an agent's close_preview): it stays open
  *  and joins the discard confirmation queue. */
 function closeRightRailTabs(requested: ReadonlySet<string>, { discardDrafts = false } = {}) {
   const current = $previewTabs.get()
-  const tabIds = discardDrafts ? requested : holdDraftedTabs(requested)
+  // A page answers later: by then another chat or profile may be in front.
+  const silent = silentPreviewTabUpdate
+  const finish = (tabId: string) => updateTabs(silent, () => closeRightRailTabs(new Set([tabId])))
+  const tabIds = discardDrafts ? requested : holdPagesToAsk(holdDraftedTabs(requested), finish)
+  tabIds.forEach(closeBackgroundTab)
 
   if (!current.some(tab => tabIds.has(tab.id))) {
     return
@@ -1846,18 +1876,20 @@ function dockedTabs(tabs: readonly PreviewTab[]): PreviewTab[] {
  *  that session owns. Never another session's tabs (another runtime's pending
  *  ones included), never another profile's pin, never a pin the agent did not
  *  name. */
-export function closeAgentPreview(owner: PreviewOwner, candidates: string[]): void {
+export function closeAgentPreview(owner: PreviewOwner, candidates: string[]): Promise<boolean> {
   const who = ownerIdentity(owner)
   const { offscreen, ownOnly } = agentReach(who.sessionId, who.runtimeId)
   const visible = bucketTabsFor($previewTabs.get(), { ...who, ownOnly }, viewKey, viewKey)
 
-  updateTabs(offscreen, () => {
-    if (candidates.length === 0) {
-      closeRightRailTabs(new Set(visible.filter(tab => !tab.pinned).map(tab => tab.id)))
-    } else if (!closeBrowserMatchingLiveUrlIn(visible, candidates)) {
-      closePreviewMatchingTabs(dockedTabs(visible), candidates)
-    }
-  })
+  return closingForAgent(() =>
+    updateTabs(offscreen, () => {
+      if (candidates.length === 0) {
+        closeRightRailTabs(new Set(visible.filter(tab => !tab.pinned).map(tab => tab.id)))
+      } else if (!closeBrowserMatchingLiveUrlIn(visible, candidates)) {
+        closePreviewMatchingTabs(dockedTabs(visible), candidates)
+      }
+    })
+  )
 }
 
 /** Artifact tabs can't outlive the registry they read from, so clearing it

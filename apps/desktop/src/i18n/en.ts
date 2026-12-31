@@ -3087,6 +3087,7 @@ export const en: Translations = {
     importProfile: 'Import profile…',
     exportProfile: 'Export profile…',
     imported: 'Profile imported',
+    importLeftOut: 'Not copied from the shared config.yaml (set them yourself if you need them)',
     exported: 'Profile exported',
     failedImport: 'Failed to import profile',
     failedExport: 'Failed to export profile',
@@ -4596,7 +4597,14 @@ export const en: Translations = {
       off: 'Off',
       offDescription: 'Run without approval prompts',
       unread: 'Unknown',
-      unreadDescription: "This agent isn't connected right now, so its approval mode can't be read yet."
+      unreadDescription: "This agent isn't connected right now, so its approval mode can't be read yet.",
+      managedDescription: "Set by your administrator, or by the package manager that installed Hermes, so it can't be changed here.",
+      notSaved: "The new mode couldn't be saved to this agent's settings.",
+      yoloDescription:
+        "YOLO is on for this chat, so it runs without approval prompts. Type /yolo in the chat to turn it off. The mode below is for this agent's other chats.",
+      unchangedTitle: 'Approval mode unchanged',
+      unchangedMessage: mode => `Approval mode remains ${mode}; the requested change did not take effect.`,
+      updateFailed: mode => `Approval mode remains ${mode}`
     },
     statusbar: {
       unknown: 'unknown',

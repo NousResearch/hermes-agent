@@ -1125,7 +1125,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         ))
 
     def _record_summary_input_coverage(self, coverage: dict[str, int]) -> None:
-        """Expose lean sampling coverage without including transcript content in telemetry."""
+        """Expose input sampling coverage without including transcript content in telemetry."""
         telemetry = self._active_compression_telemetry
         if not isinstance(telemetry, dict):
             return
@@ -1300,26 +1300,24 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         _pruned_skill_names = list(dict.fromkeys(
             _collect_ghosted_skill_names(turns_to_summarize) + _extract_pruned_skill_names(self._previous_summary or "")
         ))[:_MAX_PRUNED_SKILL_MARKERS]
-        # Lean mode even-samples oversized input (one bounded request, never a second).
-        if self.tail_mode == "lean":
-            records = self._serialize_records_for_summary(turns_to_summarize)
-            slices: list = []
-            searchable = self._session_search_available()
-            content_to_summarize, coverage = self._sample_summary_records(
-                records, slices, max_chars=self._turns_input_cap(), recovery_hint=searchable)
-            self._record_summary_input_coverage(coverage)
-            # Typed turns (#146750): user, assistant tool_calls and tool output each keep their real role.
-            # Typed rows (async-delegation results, notices; not /steer) and flagged nudges are not user input.
-            typed_turns = typed_summary_messages(
-                turns_to_summarize, records, slices,
-                lambda m: self._is_real_user_turn(m) and not is_user_role_scaffolding(m),
-                self._render_tool_args_for_summary, recovery_hint=searchable,
-            )
-            content_to_summarize = TYPED_TURNS_POINTER
-        else:
-            typed_turns = []
-            content_to_summarize = self._bound_summary_input(
-                self._serialize_for_summary(turns_to_summarize), self._turns_input_cap())
+        # Oversized input is bounded, never split into a second request: lean mode even-samples it, legacy mode
+        # keeps its head and tail.
+        lean = self.tail_mode == "lean"
+        records = self._serialize_records_for_summary(turns_to_summarize)
+        slices: list = []
+        searchable = self._session_search_available()
+        _, coverage = self._sample_summary_records(
+            records, slices, max_chars=self._turns_input_cap(), recovery_hint=searchable,
+            max_slices=None if lean else 2)
+        self._record_summary_input_coverage(coverage)
+        # Typed turns (#146750): user, assistant tool_calls and tool output each keep their real role.
+        # Typed rows (async-delegation results, notices; not /steer) and flagged nudges are not user input.
+        typed_turns = typed_summary_messages(
+            turns_to_summarize, records, slices,
+            lambda m: self._is_real_user_turn(m) and not is_user_role_scaffolding(m),
+            self._render_tool_args_for_summary, recovery_hint=searchable,
+        )
+        content_to_summarize = TYPED_TURNS_POINTER
         content_to_summarize += "\n\n" + BEFORE_SUMMARY_RULE if any(map(is_before_summary, turns_to_summarize)) else ""
         has_user_turn = self._summary_has_user_turn
         if has_user_turn is None:

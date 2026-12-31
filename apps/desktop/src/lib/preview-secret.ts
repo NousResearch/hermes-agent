@@ -54,6 +54,9 @@ export interface SecretKit {
   repeats(held: string[], text: string, cut?: boolean): boolean
   /** `deepQuery` over trees already found. */
   search(tree: PageTree, selector: string): Element[]
+  /** The open shadow trees of one document, in the order the page text tells
+   *  them. Those in frames are not among them. */
+  shadows(doc: Document): ShadowRoot[]
   /** Is `node` marked as secret, or anything around it? */
   sheltered(node: Node): boolean
   /** The origin a frame was pointed at, never its path or query, which can
@@ -116,6 +119,20 @@ export function secretKit(): SecretKit {
     }
   }
 
+  /** False when the preload says yes. The frames around `node` are asked first:
+   *  that has the preload of the page listen in the blank ones. */
+  const ask = (node: Element): boolean => {
+    const frame = holderOf(node.ownerDocument)
+
+    if (frame) {
+      ask(frame)
+    }
+
+    const question = new CustomEvent('hermes-was-password', { cancelable: true, composed: true })
+
+    return EventTarget.prototype.dispatchEvent.call(node, question)
+  }
+
   const wasPasswordBox = (node: Element): boolean => {
     const tag = node.tagName.toLowerCase()
     const type = (node.getAttribute('type') || '').toLowerCase()
@@ -127,7 +144,25 @@ export function secretKit(): SecretKit {
       return true
     }
 
-    return has.call(seen, node)
+    if (has.call(seen, node)) {
+      return true
+    }
+
+    // The page may have done all that before anyone looked. The guest preload
+    // knows: it cancels this event (electron/preview-guest-passwords.ts).
+    if (tag === 'input' || tag === 'textarea') {
+      try {
+        if (!ask(node)) {
+          add.call(seen, node)
+
+          return true
+        }
+      } catch {
+        // A page that broke its own events: go by what is in the page.
+      }
+    }
+
+    return false
   }
 
   /** What holds a whole tree: a shadow root's host, a document's frame. */
@@ -294,6 +329,13 @@ export function secretKit(): SecretKit {
     }
 
     return found
+  }
+
+  const shadows = (doc: Document): ShadowRoot[] => {
+    const under = ({ inner }: PageTree): ShadowRoot[] =>
+      inner.flatMap(({ tree }) => (tree.root.nodeType === 11 ? [tree.root as ShadowRoot, ...under(tree)] : []))
+
+    return under(plant(doc))
   }
 
   const deepQuery = (root: Document | ShadowRoot, selector: string): Element[] => search(plant(root), selector)
@@ -471,7 +513,7 @@ export function secretKit(): SecretKit {
 
       // One simple selector at a time: the browser answers each from a fast
       // path that a combined selector list does not get.
-      for (const kind of ['input', '[data-secret]', '[autocomplete]']) {
+      for (const kind of ['input', 'textarea', '[data-secret]', '[autocomplete]']) {
         search(tree, kind).forEach(take)
       }
 
@@ -522,6 +564,7 @@ export function secretKit(): SecretKit {
     plant,
     repeats,
     search,
+    shadows,
     sheltered,
     siteOf,
     textOf,

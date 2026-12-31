@@ -1,0 +1,34 @@
+name: conversation-importer
+title: "Conversation Importer"
+repo: https://github.com/danieljwonder/hermes-conversation-importer
+sha: 15e57c0f8b6a104904ac463e4c3183876bada3da
+version: "0.4.3"
+description: >-
+  Bring your ChatGPT and Claude history into Hermes. Upload an official export ZIP in Hermes
+  Desktop, review what will come across, and import the conversations as native sessions under
+  their original dates, with edited and regenerated branches, Codex Cloud tasks and, if you
+  choose, the pictures and files shown inline. Re-running an export adds only what is new and
+  can update earlier imports without rolling back newer ones. Community plugin; not affiliated
+  with OpenAI or Anthropic.
+  Disclosure: no third-party network requests. Optionally posts imported chat text to a
+  Hindsight memory service on 127.0.0.1:8888, off by default; that service may use its own
+  model providers. Writes sessions through Hermes's storage interface and copies the session
+  database to a backup before each import. Stores a provenance manifest, backups and the
+  temporary upload in its own folder under HERMES_HOME, and chosen attachments under the
+  profile's images/ and attachments/ folders. Backups are full copies of your history and
+  are not pruned automatically. No credentials, shell commands, background processes or
+  telemetry.
+maintainer: danieljwonder
+tier: community
+category: desktop
+requires_hermes: ">=1.1.1"
+docs_url: https://github.com/danieljwonder/hermes-conversation-importer#readme
+platforms: []
+screenshots:
+  - https://raw.githubusercontent.com/danieljwonder/hermes-conversation-importer/15e57c0f8b6a104904ac463e4c3183876bada3da/docs/screenshots/review.png
+  - https://raw.githubusercontent.com/danieljwonder/hermes-conversation-importer/15e57c0f8b6a104904ac463e4c3183876bada3da/docs/screenshots/finish.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

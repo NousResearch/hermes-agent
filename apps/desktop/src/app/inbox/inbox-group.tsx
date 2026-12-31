@@ -11,6 +11,7 @@ import { CatalogMoreButton } from '../capabilities/catalog/catalog-more-button'
 
 import { foldedCounts, type InboxGroup } from './inbox-groups'
 import { InboxRowCard, type InboxRowCardProps } from './inbox-row'
+import { $inboxUnreadOnly } from './use-inbox-filter'
 
 /** Older results shown when a fold opens, and how many more each "Show more" adds. */
 const FOLD_PAGE = 20
@@ -62,8 +63,11 @@ function OlderResults({ foldKey, jobName, now, older, ...row }: OlderResultsProp
   const focusRow = useRef<null | number>(null)
   const { [foldKey]: oldestShown, ...otherFolds } = useStore($openFolds)
   const open = oldestShown !== undefined
-  const shown = open ? older.filter(item => item.delivered_at >= oldestShown) : []
+  // At least a first page: Unread or an archive can leave nothing that new, and an open fold is never empty.
+  const shown = open ? older.filter((item, index) => index < FOLD_PAGE || item.delivered_at >= oldestShown) : []
   const { failed, running, unread } = foldedCounts(older)
+  // Under Unread "9 earlier results" are 9 unread ones: say it once.
+  const allUnread = useStore($inboxUnreadOnly) && unread === older.length
 
   const show = (count: number) =>
     $openFolds.set({ ...otherFolds, [foldKey]: count < older.length ? older[count - 1].delivered_at : 0 })
@@ -98,7 +102,7 @@ function OlderResults({ foldKey, jobName, now, older, ...row }: OlderResultsProp
         <span className="min-w-0">
           <span className="sr-only">{jobName}: </span>
           {copy.earlierResults(older.length)}
-          {unread > 0 && (
+          {unread > 0 && !allUnread && (
             <>
               {' · '}
               <span className="font-medium text-foreground">{copy.unreadCount(unread)}</span>

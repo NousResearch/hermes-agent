@@ -9,6 +9,8 @@ import { _resetInboxForTests, type InboxItem, refreshInbox } from '@/store/inbox
 import { providePortalPresentation } from '@/store/shell-presentation'
 import { $shellChoice } from '@/store/shell-variant'
 
+import { $inboxUnreadOnly } from './use-inbox-filter'
+
 import { InboxView } from './index'
 
 vi.mock('@/store/gateway', async importActual => ({
@@ -20,6 +22,7 @@ afterEach(() => {
   cleanup()
   providePortalPresentation(atom(false))
   $shellChoice.set(null)
+  $inboxUnreadOnly.set(false)
   _resetInboxForTests()
 })
 
@@ -276,4 +279,23 @@ it('comes back to the same place after the routines on screen delivered', async 
   } finally {
     page.restore()
   }
+})
+
+it('folds only what Unread keeps, says so once, and never opens empty', async () => {
+  // Under All the fold is open down to the 20th older result; the unread ones are older than that.
+  const items = hourly('mixed', 40).map((item, i) => ({ ...item, unread: i === 0 || i > 35 }))
+  serve(items)
+  await renderInbox()
+  fireEvent.click(fold('mixed'))
+  expect(rows()).toBe(21)
+
+  await act(async () => $inboxUnreadOnly.set(true))
+  expect(fold('mixed').textContent).toBe('mixed: 4 earlier results')
+  expect(rows()).toBe(5)
+  expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull()
+
+  // One is read while listed: now the two numbers differ.
+  serve(items.map((item, i) => ({ ...item, unread: item.unread && i !== 36 })))
+  await act(() => refreshInbox())
+  expect(fold('mixed').textContent).toBe('mixed: 4 earlier results · 3 unread')
 })

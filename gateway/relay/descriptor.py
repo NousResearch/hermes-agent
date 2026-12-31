@@ -10,7 +10,7 @@ is additive-only, gated by ``contract_version`` (apps/docs/content/en/developer-
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import MISSING, Field, asdict, dataclass, fields as dataclass_fields
 from typing import Any
 
 # Bump additively (never reinterpret an existing field); a breaking change
@@ -21,26 +21,20 @@ CONTRACT_VERSION = 1
 # hostile): the adapter must always be able to chunk.
 _DEFAULT_LENGTH = 4096
 
-# field -> (expected type, safe placeholder). A field a frame omits, or sends
-# with the wrong type, takes its placeholder: one bad frame degrades the
-# advertised capabilities instead of failing the handshake.
-_FIELD_SPECS: dict[str, tuple[type, Any]] = {
-    "contract_version": (int, CONTRACT_VERSION),
-    "platform": (str, ""),
-    "label": (str, ""),
-    "max_message_length": (int, _DEFAULT_LENGTH),
-    "supports_draft_streaming": (bool, False),
-    "supports_edit": (bool, False),
-    "supports_threads": (bool, False),
-    "markdown_dialect": (str, "plain"),
-    "len_unit": (str, "chars"),
-    "emoji": (str, "\U0001f50c"),
-    "platform_hint": (str, ""),
-    "pii_safe": (bool, False),
-    "supports_context": (bool, False),
-    "supports_inchannel_continuable": (bool, False),
-    "supports_block_formatting": (bool, False),
-    "supported_ops": (tuple, ()),
+# Safe placeholder for each REQUIRED field: a frame that omits one, or sends the
+# wrong type, takes this so one bad frame degrades the advertised capabilities
+# instead of failing the handshake. Optional fields use their own dataclass
+# default (see _placeholder), so adding one needs no change here.
+_REQUIRED_DEFAULTS: dict[str, Any] = {
+    "contract_version": CONTRACT_VERSION,
+    "platform": "",
+    "label": "",
+    "max_message_length": _DEFAULT_LENGTH,
+    "supports_draft_streaming": False,
+    "supports_edit": False,
+    "supports_threads": False,
+    "markdown_dialect": "plain",
+    "len_unit": "chars",
 }
 
 
@@ -115,22 +109,34 @@ class CapabilityDescriptor:
                 if isinstance(raw_ops, (list, tuple))
                 else ()
             )
-        fields: dict[str, Any] = {}
-        for name, (kind, placeholder) in _FIELD_SPECS.items():
-            value = raw.get(name, placeholder)
-            fields[name] = value if _is_type(value, kind) else placeholder
-        return cls(**fields)
+        values: dict[str, Any] = {}
+        for spec in dataclass_fields(cls):
+            placeholder = _placeholder(spec)
+            value = raw.get(spec.name, placeholder)
+            values[spec.name] = value if _is_type(value, type(placeholder)) else placeholder
+        return cls(**values)
 
 
 def _claimed(data: str) -> dict[str, Any]:
-    """The frame's known keys; {} for unparseable JSON or a non-object payload."""
+    """The frame's payload; {} when it is not a JSON object at all."""
     try:
         raw = json.loads(data)
     except (TypeError, ValueError):
         return {}
-    if not isinstance(raw, dict):
-        return {}
-    return {k: v for k, v in raw.items() if k in _FIELD_SPECS}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _placeholder(spec: Field[Any]) -> Any:
+    """The safe placeholder for one descriptor field.
+
+    An optional field keeps its dataclass default, so a new one is honored here
+    with no change; every required field has an entry in ``_REQUIRED_DEFAULTS``.
+    """
+    if spec.default is not MISSING:
+        return spec.default
+    if spec.default_factory is not MISSING:
+        return spec.default_factory()
+    return _REQUIRED_DEFAULTS[spec.name]
 
 
 def _positive_length(value: Any) -> int:
@@ -139,7 +145,8 @@ def _positive_length(value: Any) -> int:
         return _DEFAULT_LENGTH
     try:
         length = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # OverflowError: JSON accepts 1e309/Infinity, whose int() has no bound.
         return _DEFAULT_LENGTH
     return length if length > 0 else _DEFAULT_LENGTH
 

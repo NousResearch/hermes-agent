@@ -93,6 +93,9 @@ def _placeholder() -> CapabilityDescriptor:
         '{"max_message_length": -1, "len_unit": ["chars"]}',
         '{"markdown_dialect": 7, "supports_threads": "on", "emoji": 3}',
         '{"supported_ops": 7}',
+        '{"max_message_length": 1e309}',  # JSON parses this as float("inf")
+        '{"max_message_length": Infinity}',
+        '{"max_message_length": NaN}',
     ],
 )
 def test_from_json_never_raises_on_an_unusable_frame(payload):
@@ -110,6 +113,14 @@ def test_from_json_falls_back_to_the_placeholder_descriptor(payload):
     assert CapabilityDescriptor.from_json(payload) == _placeholder()
 
 
+@pytest.mark.parametrize("payload", ["1e309", "1e999", "Infinity", "-Infinity", "NaN"])
+def test_from_json_survives_a_non_finite_length(payload):
+    """JSON floats have no bound, so ``int()`` can raise OverflowError:
+    a non-finite length must read as the 4096 default, not tear down the reader."""
+    d = CapabilityDescriptor.from_json('{"max_message_length": ' + payload + "}")
+    assert d.max_message_length == 4096
+
+
 def test_from_json_coerces_a_numeric_length_string():
     """A connector sending the length as a string keeps its value, as an int."""
     assert CapabilityDescriptor.from_json('{"max_message_length": "2400"}').max_message_length == 2400
@@ -119,6 +130,20 @@ def test_from_json_round_trips_a_well_formed_descriptor():
     """Normalization must not touch a frame the current connector sends."""
     original = _telegram_descriptor(supported_ops=("send", "edit"))
     assert CapabilityDescriptor.from_json(original.to_json()) == original
+
+
+def test_from_json_honors_a_field_added_to_the_dataclass():
+    """Normalization walks the dataclass fields, so an optional field added to
+    ``CapabilityDescriptor`` is read from the frame (and keeps its own default
+    when absent) instead of being silently dropped."""
+    from dataclasses import dataclass
+
+    @dataclass(frozen=True)
+    class Extended(CapabilityDescriptor):
+        supports_reactions: bool = True
+
+    assert Extended.from_json('{"platform": "slack", "supports_reactions": false}').supports_reactions is False
+    assert Extended.from_json('{"platform": "slack"}').supports_reactions is True
 
 
 def test_from_json_drops_unknown_future_keys():

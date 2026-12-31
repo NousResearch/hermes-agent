@@ -166,6 +166,8 @@ async def test_adapter_resolves_per_chat_limits_from_inbound_platform():
         {"platform": None},
         {"platform": 123, "contract_version": "bad", "supports_edit": "yes"},
         {"max_message_length": "no limit"},
+        {"max_message_length": 1e309},  # serializes as Infinity: int() overflows
+        {"max_message_length": float("inf")},
     ],
 )
 @pytest.mark.asyncio
@@ -183,6 +185,19 @@ async def test_transport_survives_a_malformed_descriptor_payload(payload):
     # Nothing was named, so no per-platform capability surface registered.
     assert t._descriptors_by_platform == {}
     assert await t.handshake() == degraded
+
+
+@pytest.mark.parametrize("length", [1e309, float("inf"), float("nan")])
+@pytest.mark.asyncio
+async def test_transport_survives_a_non_finite_max_message_length(length):
+    """``1e309``/``Infinity`` parse as an unbounded float; ``int()`` on it raises
+    OverflowError, which must degrade to 4096 instead of escaping the reader."""
+    t = _make_transport()
+    t._descriptor_ready = asyncio.get_running_loop().create_future()
+    await t._handle_frame(
+        json.dumps({"type": "descriptor", "descriptor": {"max_message_length": length}})
+    )
+    assert t._descriptor_ready.result().max_message_length == 4096
 
 
 @pytest.mark.asyncio

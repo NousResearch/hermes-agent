@@ -268,7 +268,8 @@ def _event_type(family: Optional[str], headers, payload, route: dict) -> str:
     an object under ``type``), and a GitLab delivery keeps its header, where ``merge_request`` is spelled
     ``Merge Request Hook``. GitLab's are a body with ``object_kind``, a *route* pinned to ``gitlab``, and,
     for a custom webhook template on any other route, a header name in GitLab's own ``<EVENT> Hook``
-    spelling that the route's ``events`` lists: the operator wrote that name for GitLab."""
+    spelling that the route's ``events`` lists: the operator wrote that name for GitLab. That last one
+    counts only under Standard Webhooks, the scheme GitLab signs with."""
     gitlab = headers.get("X-GitLab-Event", "")
     event = headers.get("X-GitHub-Event", "") or gitlab
     body = payload if isinstance(payload, dict) else {}
@@ -276,7 +277,8 @@ def _event_type(family: Optional[str], headers, payload, route: dict) -> str:
     if family in _BODY_EVENT_FAMILIES:
         text = next((value for value in named if isinstance(value, str)), "")
         from_gitlab = (route.get("signature") == "gitlab" or "object_kind" in body
-                       or (gitlab.endswith(" Hook") and gitlab in (route.get("events") or ())))
+                       or (family == "standard" and gitlab.endswith(" Hook")
+                           and gitlab in (route.get("events") or ())))
         event = (from_gitlab and gitlab) or text or event
     return event or next(iter(named), "unknown")
 

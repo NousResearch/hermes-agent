@@ -412,6 +412,13 @@ class TestEventFilter:
                                 events) == (202, "comment")
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("pin", "family"), [("generic", "v2"), (None, "v2"), ("linear", "linear")])
+    async def test_a_listed_gitlab_event_name_counts_only_under_the_scheme_gitlab_signs_with(self, pin, family):
+        """GitLab signs with Standard Webhooks, so under V2 or Linear its header is only an added one."""
+        assert await self._post(pin, family, {"type": "comment"}, {"X-GitLab-Event": "Push Hook"},
+                                ["Push Hook", "deploy"]) == (200, "comment")
+
+    @pytest.mark.asyncio
     async def test_a_numeric_event_type_still_matches_a_route_that_lists_it(self):
         assert await self._post("generic", "v2", {"type": 1}, {}, [1]) == (202, 1)
 

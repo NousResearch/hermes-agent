@@ -68,6 +68,17 @@ def test_completing_a_stage_requeues_the_card_for_the_next_one(kanban_home):
         assert [s.status for s in kb.list_stages(conn, tid)] == ["done", "done"]
 
 
+def test_stage_advance_is_not_held_by_the_recent_success_guard(kanban_home):
+    from hermes_cli.kanban_db_respawn_guard import check_respawn_guard
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="staged task", assignee="default",
+                             stages=["plan::write the plan", "execute::do the plan"])
+        assert kb.claim_task(conn, tid) is not None
+        assert kb.complete_task(conn, tid, result="plan written") is True
+        assert kb.get_task(conn, tid).status == "ready"
+        assert check_respawn_guard(conn, tid, lane="ready") is None
+
+
 def test_cli_stage_flag_and_show_output(kanban_home):
     out = kc.run_slash("create 'staged task' --stage 'plan::do planning' --stage 'exec::do exec'")
     assert out.startswith("Created ")

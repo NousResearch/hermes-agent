@@ -27,6 +27,7 @@
  * out of the boot path.
  */
 
+import { hostHas } from '@/lib/host-capabilities'
 import { actEngineSource, type PreviewActAction, type PreviewActResult } from '@/lib/preview-act/act-in-page'
 import { watchInPage } from '@/lib/preview-act/watch-in-page'
 import { PAGE_STAYED, takeHeldByPage } from '@/lib/preview-leave'
@@ -50,7 +51,7 @@ import { activePreviewNav, type PreviewNavHandle } from './preview-nav'
 import { activePreviewScriptRunner, previewDocumentOf, type PreviewScriptRunner } from './preview-script-runner'
 
 /** Verbs the pane owns; a guest page cannot drive its own history. */
-const NAV_ACTIONS: readonly (keyof PreviewNavHandle)[] = ['back', 'forward', 'reload']
+const NAV_ACTIONS = ['back', 'forward', 'reload'] as const satisfies readonly (keyof PreviewNavHandle)[]
 
 /** How long a click/type is given to land before the page is re-inventoried.
  *  Long enough for a framework re-render, short enough not to stall the turn.
@@ -116,6 +117,13 @@ const UNDONE = new Map([
 ])
 
 const NOTHING_OPEN = 'No page is open in the in-app browser. Open one with desktop_preview (action=open) first.'
+
+/** The Webapp shows pages in a frame, which the browser keeps the app out of. */
+const IN_A_FRAME =
+  'A page is open, but this chat is shown in the Webapp, where pages can be shown and not read or operated. Use your own browser tools, or ask the user to open this chat in the Hermes Desktop app.'
+
+const nothingToDrive = (owner: PreviewOwner | undefined): string =>
+  !hostHas('webviewPreview') && activePreviewTabFor(owner)?.target.kind === 'url' ? IN_A_FRAME : NOTHING_OPEN
 
 /** How long a page is given to say that it wants to stay. */
 const STAY_ANSWER_MS = 400
@@ -1158,7 +1166,7 @@ export async function actOnActivePreview(
     const handle = activePreviewNav(owner)
 
     if (!handle) {
-      return { error: NOTHING_OPEN, success: false }
+      return { error: nothingToDrive(owner), success: false }
     }
 
     const pageId = activePreviewTabFor(owner)?.id
@@ -1182,7 +1190,7 @@ export async function actOnActivePreview(
   const runner = activePreviewScriptRunner(owner)
 
   if (!runner) {
-    return { error: NOTHING_OPEN, success: false }
+    return { error: nothingToDrive(owner), success: false }
   }
 
   const tabId = activePreviewTabFor(owner)?.id

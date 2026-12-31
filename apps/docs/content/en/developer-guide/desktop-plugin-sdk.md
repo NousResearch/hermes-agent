@@ -1668,6 +1668,8 @@ host.publishWorkspaceAgent(paneId, { connectionId, profile })
                                            //   `plugin-workspace:<id>` is in front; returns the
                                            //   function that withdraws it. Publish only while the
                                            //   view is on screen (see host.paneVisibility)
+host.paneNeedsUser(paneId)                 // a card in this pane now waits for the user: a page
+                                           //   expanded over it gives the layout back
 host.paneVisibility(paneId)                // ReadableAtom<boolean> — is a contributed pane
                                            //   actually on screen (its zone's active tab)?
 host.onEvent(type, fn)                     // gateway event stream ('*' = all); returns disposer.
@@ -2182,6 +2184,7 @@ type DesktopSettingValues = {
   'reasoning.collapsedByDefault': boolean
   sessionListDensity: 'compact' | 'comfortable' | 'detailed'
   tabStripDefault: 'auto' | 'always' | 'never'
+  'turnWorkFold.v1': boolean // Appearance → Fold finished turns into one line
 }
 host.settings.get<K extends DesktopSettingKey>(key: K): DesktopSettingValues[K]
 host.settings.set<K extends DesktopSettingKey>(key: K, value: DesktopSettingValues[K]): void

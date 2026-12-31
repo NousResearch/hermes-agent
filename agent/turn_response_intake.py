@@ -16,6 +16,7 @@ from agent.interrupt_control import note_model_response
 from agent.provider_projection import splice_provider_projection
 from agent.reasoning_carriers import typed_block_reasoning
 from agent.reasoning_promotion import is_signed_thinking_block
+from agent.stream_ending import REASONING_DEADLINE_EXCEEDED
 from agent.think_scrubber import THINK_TAG_NAMES
 from agent.trajectory import has_incomplete_scratchpad
 from agent.turn_truncation import (
@@ -24,8 +25,6 @@ from agent.turn_truncation import (
 )
 
 logger = logging.getLogger("agent.conversation_loop")
-
-from agent.codex_responses_adapter import REASONING_DEADLINE_EXCEEDED
 
 PERSISTENT_DEADLINE_EXPIRED_NOTICE = (
     "⏱️ GPT-6.3 Astra's Persistent reasoning deadline (24h) expired before the model finished this turn. "

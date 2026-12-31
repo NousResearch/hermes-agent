@@ -410,6 +410,10 @@ def test_wrapper_or_separator_keeps_the_program_visible(prefix):
     "env -S '-u OLD_VAR FOO=bar' API_KEY= rm -rf build",
     "env --split-string='-i' DB_PASSWORD= rm -rf build",
     "env --split-string='-u OLD_VAR FOO=bar' API_KEY= rm -rf build",
+    # ``--`` ends the options of the wrapper before it, not of the next wrapper, and a wrapper found inside
+    # the split string owns the words after it: either way the option value stays an option value.
+    "env -- sudo -u root DB_PASSWORD= rm -rf build",
+    "env -S sudo --user root DB_PASSWORD= rm -rf build",
 ])
 def test_an_env_split_string_is_read_as_env_options(command):
     assert redact_approval_display(command, force=True, is_command=True) == command

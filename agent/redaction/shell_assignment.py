@@ -104,7 +104,7 @@ def _prefix_step(token: str, wrapper: str, at_start: bool, skip_value: bool,
         return wrapper, at_start, False, options_end
     if wrapper and not options_end and token == "--":
         return wrapper, at_start, skip_value, True
-    if not options_end and token in _WRAPPERS:
+    if token in _WRAPPERS:  # ``--`` ended the options of the wrapper before it, not of the next one
         return token, at_start, False, False
     if wrapper and not options_end and token.startswith("-"):
         return wrapper, at_start, token in _WRAPPER_VALUE_OPTS.get(wrapper, ()), options_end
@@ -113,9 +113,11 @@ def _prefix_step(token: str, wrapper: str, at_start: bool, skip_value: bool,
     return "", False, skip_value, options_end
 
 
-def _env_arg(word: str, at_start: bool, skip_value: bool, options_end: bool) -> tuple[bool, bool, bool]:
+def _env_arg(word: str, at_start: bool, skip_value: bool,
+             options_end: bool) -> tuple[str, bool, bool, bool]:
     """The value of ``env -S`` read as env reads it: its own options and assignments, then the program. So
-    ``-S '-i' DB_PASSWORD= cmd`` keeps the assignment, and ``-S 'echo' KEY= x`` starts the program."""
+    ``-S '-i' DB_PASSWORD= cmd`` keeps the assignment, and ``-S 'echo' KEY= x`` starts the program. A
+    wrapper found in there is returned, so the words after the string are read as that wrapper's."""
     try:
         # The shell's quoting comes off the word first: env reads the string it was given, then splits it.
         tokens = shlex.split(" ".join(shlex.split(word)))
@@ -125,7 +127,7 @@ def _env_arg(word: str, at_start: bool, skip_value: bool, options_end: bool) -> 
     for token in tokens:
         wrapper, at_start, skip_value, options_end = _prefix_step(
             token, wrapper, at_start, skip_value, options_end)
-    return at_start, skip_value, options_end
+    return wrapper, at_start, skip_value, options_end
 
 
 def _mark_data_arguments(text: str, mask: list[str]) -> None:
@@ -155,7 +157,8 @@ def _mark_data_arguments(text: str, mask: list[str]) -> None:
             word = text[start:i]
             if split_arg:  # the value of ``env -S``: env's own words, not the command's
                 split_arg = False
-                at_start, skip_value, options_end = _env_arg(word, at_start, skip_value, options_end)
+                wrapper, at_start, skip_value, options_end = _env_arg(
+                    word, at_start, skip_value, options_end)
             elif skip_value:  # the value of a wrapper's option: neither an assignment nor the program
                 skip_value = False
             elif not at_start:
@@ -165,7 +168,7 @@ def _mark_data_arguments(text: str, mask: list[str]) -> None:
                 if wrapper == "env" and not options_end and word in _ENV_SPLIT:
                     split_arg = True
                 elif wrapper == "env" and not options_end and word.startswith(_ENV_SPLIT_INLINE):
-                    at_start, skip_value, options_end = _env_arg(
+                    wrapper, at_start, skip_value, options_end = _env_arg(
                         word[len(_ENV_SPLIT_INLINE):], at_start, skip_value, options_end)
                 else:
                     wrapper, at_start, skip_value, options_end = _prefix_step(

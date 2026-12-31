@@ -67,7 +67,7 @@ TUI 启动 banner 将运行时信息分为四个可折叠区块，每个区块�
 ## 环境要求
 
 - **Node.js** ≥ 20 — TUI 作为从 Python CLI 启动的子进程运行。`hermes doctor` 会验证此项。
-- **TTY** — 与 classic CLI 一样，通过管道传入 stdin 或在非交互式环境中运行时，将回退到单次查询模式。
+- **TTY** — Hermes 仅在标准输入和标准输出都连接到终端时才会自动选择 TUI。如果任一端使用管道或重定向，Hermes 会使用 classic CLI。显式传入 `--tui` 可跳过这项检查。
 
 首次启动时，Hermes 会将 TUI 的 Node 依赖安装到 `ui-tui/node_modules`（一次性操作，耗时数秒）。后续启动速度很快。拉取新版 Hermes 后，若源文件比 dist 更新，TUI bundle 将自动重新构建。
 
@@ -244,9 +244,9 @@ TUI 附带有主见的按区块默认值，将轮次以实时转录形式流式�
 
 ## 回退到 Classic CLI
 
-不带 `--tui` 启动 `hermes` 将继续使用 classic CLI。若要让某台机器默认使用 TUI，在 shell profile 中设置 `HERMES_TUI=1`。若要回退，取消设置即可。
+Hermes 默认使用 classic CLI。要让 `hermes` 和 `hermes chat` 在交互式终端中优先使用 TUI，可在配置文件中设置 `display.interface: tui`，或在 shell 中设置 `HERMES_TUI=1`。要恢复默认行为，请将 `interface` 改为 `cli` 并取消该环境变量。
 
-如果 TUI 启动失败（无 Node、缺少 bundle、TTY 问题），Hermes 会打印诊断信息并回退——而不是让你陷入困境。
+如果 TUI 启动器找不到 `node`，Hermes 会打印诊断信息并以状态码 1 退出。显式传入 `--tui` 和自动选择 TUI 时均如此。请重新运行 `hermes --cli` 以使用 classic CLI，或运行 `hermes doctor` 查看 Node.js 安装提示。
 
 ## 另请参阅
 

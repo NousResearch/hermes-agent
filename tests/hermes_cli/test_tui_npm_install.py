@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
+from unittest.mock import Mock
 
 import pytest
 from hermes_cli import main_tui_launch
@@ -314,6 +316,32 @@ def test_dev_launch_builds_ink_before_running_source(tui_source, local_tsx):
     assert cwd == root / "ui-tui"
     assert acquired == ["pnpm"]
     assert [event["step"] for event in _events(root)] == ["deps"]
+
+
+def test_missing_node_exits_with_cli_hint_before_starting_a_child(tmp_path, monkeypatch, capsys):
+    import pm
+    from hermes_cli import session_worktree
+    from pm.package import Runner
+
+    _touch_tui_entry(tmp_path)
+    monkeypatch.setenv("HERMES_TUI_DIR", str(tmp_path))
+    monkeypatch.delenv("HERMES_NODE", raising=False)
+    monkeypatch.setattr(pm, "ensure", lambda name: Runner(name, {"PATH": ""}))
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(subprocess, "call", lambda *a, **kw: pytest.fail("unexpected child launch"))
+    tree = {"path": str(tmp_path)}
+    finish = Mock()
+    monkeypatch.setattr(session_worktree, "create", lambda: tree)
+    monkeypatch.setattr(session_worktree, "finish", finish)
+
+    with pytest.raises(SystemExit) as exited:
+        main_tui_launch._launch_tui(worktree=True)
+
+    assert exited.value.code == 1
+    output = capsys.readouterr().out
+    assert "Node.js" in output and "hermes --cli" in output
+    assert not list(tmp_path.glob("hermes-tui-active-session-*.json"))
+    finish.assert_called_once_with(tree, None, ask=False)
 
 
 @pytest.mark.platforms("posix")

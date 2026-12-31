@@ -42,6 +42,7 @@ export const ERROR_CODE_KEYS = [
   // A firewall/CDN in front of the endpoint refused the request (usually by
   // User-Agent) before it reached the model: not a key problem, and not retryable.
   'upstream_blocked',
+  'compression_deferred',
   'context_overflow',
   'payload_too_large',
   'model_not_found',
@@ -448,10 +449,10 @@ export function errorSurfaceRouteLeft(surface: ErrorSurface | null | undefined, 
   return Boolean(failedProvider && currentProvider && failedProvider !== currentProvider)
 }
 
-/** Open logs / Send diagnostics / Copy details. Off for a plan limit: it is not a fault,
- *  and those links would bury the actions that fix it. */
+/** Open logs / Send diagnostics / Copy details. A plan limit or deferred compression
+ *  needs no fault report. */
 export function errorCardShowsDiagnostics(surface: ErrorSurface | null | undefined): boolean {
-  return surface?.code !== 'usage_window'
+  return surface?.code !== 'usage_window' && surface?.code !== 'compression_deferred'
 }
 
 /** Plain-text error-details blob for the error card's "Copy error details". */
@@ -721,7 +722,7 @@ export type ErrorCardSeverity = 'blocking' | 'degraded'
 const DEGRADED_ACTIONS: ReadonlySet<ErrorActionId> = new Set(['retry', 'retry_at_reset', 'continue'])
 
 export function errorCardSeverity(surface: ErrorSurface | null | undefined): ErrorCardSeverity {
-  if (surface?.code === 'free_tier_model_not_free') {
+  if (surface?.code === 'free_tier_model_not_free' || surface?.code === 'compression_deferred') {
     return 'degraded'
   }
 

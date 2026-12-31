@@ -284,6 +284,9 @@ export function allFixedAbsorberIndex(
   return -1
 }
 
+const holdsMain = (id: string, ctx: TrackContext): boolean =>
+  paneChrome(ctx.paneFor(id)).placement === 'main' && !ctx.dockedSide?.(id)
+
 export function fixedTrackSize(node: LayoutNode, axis: 'row' | 'column', ctx: TrackContext): string | null {
   if (node.type === 'group') {
     // Ancestor splits must size a minimized zone as its strip, not as its
@@ -339,14 +342,27 @@ export function fixedTrackSize(node: LayoutNode, axis: 'row' | 'column', ctx: Tr
   }
 
   const visible = node.children.filter(child => !subtreeGone(child, ctx))
-  const sizes = visible.map(child => fixedTrackSize(child, axis, ctx))
 
-  if (node.orientation === axis) {
+  // Across the axis a minimized child is a strip as LONG as the run is wide: only a run with nothing
+  // else in it is itself the strip. Beside an open child it says nothing about the width (it used to
+  // size a column whose open zone declares none down to 28px).
+  const across = node.orientation !== axis
+  const open = across ? visible.filter(child => !(child.type === 'group' && child.minimized)) : visible
+  const sizes = (open.length > 0 ? open : visible).map(child => fixedTrackSize(child, axis, ctx))
+
+  if (!across) {
     if (sizes.length === 0 || sizes.some(size => size === null)) {
       return null
     }
 
     return sizes.length === 1 ? sizes[0] : `calc(${sizes.join(' + ')})`
+  }
+
+  // The chat's own column takes what the side columns leave, whatever is docked above or below the
+  // chat: a tool under it declares the side panel's width, which pinned the chat to that width and
+  // left the divider between them nothing to move.
+  if (visible.some(child => allPaneIds(child).some(id => !ctx.paneGone(id) && holdsMain(id, ctx)))) {
+    return null
   }
 
   // Across the axis a flex child just stretches; the fixed ones set the size.
@@ -376,7 +392,7 @@ export function subtreeGone(node: LayoutNode, ctx: TrackContext): boolean {
     return false
   }
 
-  return !ids.some(id => paneChrome(ctx.paneFor(id)).placement === 'main' && !ctx.dockedSide?.(id))
+  return !ids.some(id => holdsMain(id, ctx))
 }
 
 /**

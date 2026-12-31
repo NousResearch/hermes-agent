@@ -17,7 +17,12 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Tuple
 
 from agent.display import KawaiiSpinner
-from agent.interrupt_control import hand_back_unapplied_redirect, interrupt_issuer, interrupted_during_api_call_reason
+from agent.interrupt_control import (
+    hand_back_unapplied_redirect,
+    interrupted_by_system_reason,
+    interrupted_during_api_call_reason,
+)
+from agent.iteration_budget import take_back_iteration
 from agent.route_verdicts import route_visit
 from agent.compaction.turn.preflight_flow import _reanchor
 from agent.turn_truncation import boosted_output_cap
@@ -351,9 +356,12 @@ class ApiCallAnnouncement:
 
 def announce_api_call(
     agent: Any, *, messages: Any, api_messages: Any, api_call_count: Any, approx_tokens: Any,
-    total_chars: Any,
+    total_chars: Any, _turn_recall: Any = None,
 ) -> ApiCallAnnouncement:
-    """Print the request summary (verbose) or start the quiet-mode thinking indicator."""
+    """Print the request summary (verbose) or start the quiet-mode thinking indicator. The turn's first
+    request going out also shows its recall indicator (``TurnRecall.announce_first``, once per turn)."""
+    if _turn_recall is not None:
+        _turn_recall.announce_first()
     thinking_spinner = None
     if not agent.quiet_mode:
         agent._vprint(f"\n{agent.log_prefix}🔄 Making API call #{api_call_count}/{agent.max_iterations}...")
@@ -437,8 +445,7 @@ def begin_iteration(
 
     if agent._interrupt_requested:
         interrupted = True
-        _issuer = interrupt_issuer(agent)
-        _turn_exit_reason = f"interrupted_by_system({_issuer})" if _issuer else "interrupted_by_user"
+        _turn_exit_reason = interrupted_by_system_reason(agent) or "interrupted_by_user"
         if not agent.quiet_mode:
             agent._safe_print("\n⚡ Breaking out of tool loop due to interrupt...")
         return _verdict("break")
@@ -496,10 +503,12 @@ def apply_retry_restarts(
     final_response: Any, retry_count: Any, max_retries: Any, api_call_count: Any,
     restart_count: Any, length_continue_retries: Any,
     _preflight_compression_blocked: Any, _turn_exit_reason: Any,
+    _iteration_start: tuple[int, bool], _iteration_budget_charged: bool,
 ) -> RetryRestartVerdict:
     """Consume the ``TurnRetryState`` restart flags after the retry loop, in the original
-    priority order. Refunds the iteration budget/count for restarts that produced no valid
-    assistant item; ``restart_with_rebuilt_messages`` is the single consumer that clears
+    priority order. Takes back what ``begin_iteration`` took (call count, and the budget charge
+    or the grace call) for restarts that produced no valid assistant item;
+    ``restart_with_rebuilt_messages`` is the single consumer that clears
     ``_preflight_compression_blocked`` so the fallback gets a fresh preflight (#84733).
 
     The two refunding restart paths (redirect and rebuilt-for-fallback) are bounded by
@@ -538,8 +547,7 @@ def apply_retry_restarts(
             return _verdict("break")
         # Cancelled request produced no valid assistant item: reuse the same logical
         # iteration after the outer loop appends partial context + correction.
-        api_call_count -= 1
-        agent.iteration_budget.refund()
+        api_call_count = take_back_iteration(agent, _iteration_start, _iteration_budget_charged)
         _retry.restart_with_redirected_messages = False
         return _verdict("continue")
 
@@ -548,8 +556,7 @@ def apply_retry_restarts(
         return _verdict("break")
 
     if _retry.restart_with_compressed_messages:
-        api_call_count -= 1
-        agent.iteration_budget.refund()
+        api_call_count = take_back_iteration(agent, _iteration_start, _iteration_budget_charged)
         # Compression restarts count toward the retry limit so a compression that
         # shrinks messages but not enough can't loop forever.
         retry_count += 1
@@ -591,8 +598,7 @@ def apply_retry_restarts(
             return _verdict("break")
         # A stall/failure escalated to the fallback chain: re-issue against the
         # active fallback provider, refunding budget/count for the stalled attempt.
-        api_call_count -= 1
-        agent.iteration_budget.refund()
+        api_call_count = take_back_iteration(agent, _iteration_start, _iteration_budget_charged)
         _retry.restart_with_rebuilt_messages = False
         # Failover shrank the compressor window: clear the preflight block so
         # preflight re-runs before the first fallback call (single consumer).

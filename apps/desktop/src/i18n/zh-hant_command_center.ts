@@ -402,6 +402,7 @@ export const zhHantCommandCenter = {
     importProfile: '匯入設定檔…',
     exportProfile: '匯出設定檔…',
     imported: '設定檔已匯入',
+    importLeftOut: '未從共用的 config.yaml 複製（如有需要請自行設定）',
     exported: '設定檔已匯出',
     failedImport: '匯入設定檔失敗',
     failedExport: '匯出設定檔失敗',

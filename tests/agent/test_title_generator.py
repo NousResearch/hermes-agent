@@ -121,6 +121,9 @@ class TestGenerateTitle:
 
         assert is_titleable_user_message(msg) is True
         assert derive_title(msg) == "Review @file:notes.txt and fix the off-by-one"
+        # A dropped file leads the message: the instant title is the request, not the path.
+        dropped = "@file:`/srv/shared documents/Q3 plan.pdf` Please review this"
+        assert derive_title(dropped) == derive_title("@file:/srv/plan.pdf\n\nPlease review this") == "Please review this"
 
     def test_title_input_budget_and_manual_attachments_stay_unread(self):
         title_input = build_title_input("Describe the release plan", "p" * MAX_TITLE_INPUT_CHARS)

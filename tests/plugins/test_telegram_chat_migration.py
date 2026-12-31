@@ -1,4 +1,4 @@
-"""A group that became a supergroup: one conversation, and settings under either id apply to it."""
+"""A group that became a supergroup: deliveries follow it, its conversation goes on, access rules do not move."""
 
 import asyncio
 import contextlib
@@ -20,12 +20,9 @@ from telegram.request import HTTPXRequest
 from approval import clarify_gateway
 from gateway import mirror
 from gateway.config import ChannelOverride, GatewayConfig, Platform, PlatformConfig
-from gateway.platforms.base import resolve_channel_prompt
-from gateway.platforms.event import MessageType
 from gateway.profile_routing import match_profile_route, parse_profile_routes
 from gateway.run import GatewayRunner, _get_channel_override
 from gateway.session import SessionSource, build_session_key
-from gateway.session_ingress_context import _runtime_profile
 from gateway.stream_consumer import GatewayStreamConsumer, StreamConsumerConfig
 from gateway.telegram_identity import conversation_key, migrated_chats
 from plugins.platforms.telegram.adapter import TelegramAdapter
@@ -55,26 +52,20 @@ def _inbound(chat_id, **fields):
     return _update(chat_id, text="hi", **fields).message
 
 
-@pytest.mark.parametrize("listed", [OLD, NEW])
-@pytest.mark.parametrize("configured", [OLD, NEW])
-def test_settings_under_either_id_apply_and_admit_only_this_group(listed, configured):
-    adapter = _adapter(
-        require_mention=True, allowed_chats=[str(listed)], free_response_topics=[f"{configured}:12"],
-        group_topics=[{"chat_id": configured, "topics": [{"name": "Ops", "thread_id": 12, "skill": "ops"}]}],
-        channel_prompts={str(configured): "be brief"})
-    forum = {"id": NEW, "type": "supergroup", "is_forum": True}
-    topic = _inbound(NEW, chat=forum, message_thread_id=12, is_topic_message=True)
-    assert adapter._should_process_message(topic)
-    event = adapter._build_message_event(topic, MessageType.TEXT)
-    assert (event.source.chat_topic, event.auto_skill, event.channel_prompt) == ("Ops", "ops", "be brief")
-    assert event.source.chat_id == str(NEW)  # its message ids are the new chat's ...
-    assert f":{OLD}:" in adapter._event_session_key(event)  # ... and the conversation the old one's
-    # The other topics keep the mention rule, and no other chat gains anything.
-    assert not adapter._should_process_message(
-        _inbound(NEW, chat=forum, message_thread_id=13, is_topic_message=True))
-    stranger = {"id": STRANGER, "type": "supergroup", "is_forum": True}
-    assert not adapter._should_process_message(
-        _inbound(STRANGER, chat=stranger, message_thread_id=12, is_topic_message=True))
+def test_a_move_changes_no_access_rule_or_setting(monkeypatch):
+    """One bot learns of the move; what every profile's settings admit stays what the user wrote."""
+    adapter = _adapter(require_mention=False, allowed_chats=[str(OLD)])
+    assert adapter._should_process_message(_inbound(OLD)) and not adapter._should_process_message(_inbound(NEW))
+    monkeypatch.setenv("TELEGRAM_GROUP_ALLOWED_CHATS", str(OLD))
+    config = GatewayConfig(platforms={Platform.TELEGRAM: PlatformConfig(
+        channel_overrides={str(OLD): ChannelOverride(model="group/model")})})
+    routes = parse_profile_routes([{"platform": "telegram", "chat_id": OLD, "profile": "work"}])
+    runner = GatewayRunner.__new__(GatewayRunner)
+    for chat_id, applies in ((str(OLD), True), (str(NEW), False)):
+        source = SessionSource(platform=Platform.TELEGRAM, chat_id=chat_id, chat_type="group", user_id="5")
+        assert runner._chat_scoped_grant(source, None, True, False) is applies
+        assert (match_profile_route(routes, "telegram", chat_id=chat_id) is not None) is applies
+        assert (_get_channel_override(config, Platform.TELEGRAM, chat_id) is not None) is applies
 
 
 def test_each_conversation_goes_on_where_it_already_runs():
@@ -95,35 +86,6 @@ def test_each_conversation_goes_on_where_it_already_runs():
     finally:
         clarify_gateway.clear_session(key("alice", OLD))
     assert str(NEW) in key("alice")
-
-
-@pytest.mark.parametrize("configured", [OLD, NEW])
-def test_gateway_lookups_accept_either_id(configured, monkeypatch):
-    _adapter()
-    monkeypatch.setenv("TELEGRAM_GROUP_ALLOWED_CHATS", str(configured))
-    override = ChannelOverride(model="group/model")
-    config = GatewayConfig(platforms={Platform.TELEGRAM: PlatformConfig(channel_overrides={str(configured): override})})
-    routes = parse_profile_routes([{"platform": "telegram", "chat_id": configured, "profile": "work"}])
-    runner = GatewayRunner.__new__(GatewayRunner)
-    for chat_id, applies in ((str(OLD), True), (str(NEW), True), (str(STRANGER), False)):
-        source = SessionSource(platform=Platform.TELEGRAM, chat_id=chat_id, chat_type="group", user_id="5")
-        assert (_get_channel_override(config, Platform.TELEGRAM, chat_id) is override) is applies
-        assert (match_profile_route(routes, "telegram", chat_id=chat_id) is not None) is applies
-        assert runner._chat_scoped_grant(source, None, True, False) is applies
-
-
-def test_a_route_written_again_under_the_new_id_replaces_the_old_one():
-    """Both match equally well; ingress refuses a tie, so the group would fall silent."""
-    _adapter()
-    routes = parse_profile_routes([
-        {"platform": "telegram", "chat_id": OLD, "profile": "before"},
-        {"platform": "telegram", "chat_id": NEW, "profile": "after"},
-        {"platform": "telegram", "chat_id": OLD, "thread_id": 12, "profile": "topic"}])
-    runner = SimpleNamespace(config=SimpleNamespace(profile_routes=routes))
-    for thread, profile in ((None, "after"), ("12", "topic")):
-        source = SessionSource(platform=Platform.TELEGRAM, chat_id=str(OLD), chat_type="group", thread_id=thread)
-        assert match_profile_route(routes, "telegram", chat_id=str(OLD), thread_id=thread).profile == profile
-        assert _runtime_profile(runner, source, None, "default", {}, False) == profile
 
 
 def test_resume_knows_the_chat_by_both_ids():
@@ -174,24 +136,24 @@ async def _connected():
 
 
 @pytest.mark.asyncio
-async def test_a_code_card_left_in_the_old_chat_still_takes_its_code():
-    """Telegram shows a reply to a message from before the move as one to another chat, without an id."""
+async def test_a_code_card_takes_only_a_reply_to_that_card():
+    """A reply to some other message of the bot from before the move carries no id; it is not the card's answer."""
     async with _connected() as (st, adapter):
         got = []
-        await adapter.send_vault_code_prompt(str(OLD), "login.example.com", "", user_id="5",
-                                             submit=lambda code: not got.append(code), timeout_s=60)
         st.upgrade()
         learn_chat_migration(_update(OLD, migrate_to_chat_id=NEW))
+        sent = await adapter.send_vault_code_prompt(str(OLD), "login.example.com", "", user_id="5",
+                                                    submit=lambda code: not got.append(code), timeout_s=60)
 
-        def reply(user, text):
+        def reply(text, **to):
             return Update.de_json({"update_id": 2, "message": {
                 "message_id": 9, "date": 1800000000, "chat": SUPERGROUP, "text": text,
-                "from": {"id": user, "is_bot": False, "first_name": "H"},
-                "external_reply": {"origin": {"type": "user", "date": 1800000000, "sender_user": st._bot_user()}}}}, None).message
+                "from": {"id": 5, "is_bot": False, "first_name": "H"}, **to}}, None).message
 
-        assert not await adapter.consume_vault_code_reply(reply(6, "not mine"))
-        assert await adapter.consume_vault_code_reply(reply(5, "954145")) and got == ["954145"]
-        assert not st.touched_posts()
+        assert not await adapter.consume_vault_code_reply(reply("thanks!", external_reply={
+            "origin": {"type": "user", "date": 1800000000, "sender_user": st._bot_user()}}))
+        assert await adapter.consume_vault_code_reply(reply("954145", reply_to_message={
+            "message_id": int(sent.message_id), "date": 1800000000, "chat": SUPERGROUP})) and got == ["954145"]
 
 
 @pytest.mark.asyncio
@@ -254,11 +216,6 @@ def test_two_processes_saving_different_groups_keep_both():
     for proc in procs:
         proc.communicate()
     assert len(migrated_chats()) == 80
-
-
-def test_channel_prompt_keeps_its_published_keywords():
-    extra = {"channel_prompts": {"parent": "from parent"}}
-    assert resolve_channel_prompt(extra, channel_id="thread", parent_id="parent") == "from parent"
 
 
 @pytest.mark.asyncio

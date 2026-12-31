@@ -4,12 +4,11 @@ Telegram replaces the group's chat id when the owner turns on topics, visible hi
 or some admin rights. Every call with the old id is then refused with ``migrate_to_chat_id``, and
 messages arrive under the new id. The home channel, cron targets and session keys hold the old id, so
 the pair is remembered: sends to the old id go to the new chat, and a message from the new chat goes on
-in the old conversation (``gateway.telegram_identity``), where settings may name either id too. The
-message itself keeps the chat id Telegram gave it, because its message ids are only valid there.
+in the old conversation (``gateway.telegram_identity``). The message itself keeps the chat id Telegram
+gave it, because its message ids are only valid there. Who may use the bot does not change.
 
-The new chat gets exactly what the old id already had, so only Telegram's word about the OLD chat is
-taken: its answer to our own call, or the service message posted there. ``migrate_from_chat_id``, a
-claim made in the new chat, is ignored.
+Only Telegram's word about the OLD chat is taken: its answer to our own call, or the service message
+posted there. ``migrate_from_chat_id``, a claim made in the new chat, is ignored.
 """
 
 from __future__ import annotations
@@ -26,29 +25,23 @@ from gateway.telegram_identity import MovedMessageId, migrated_chats, remember_m
 _MOVABLE = frozenset({
     "sendMessage", "sendRichMessage", "sendPhoto", "sendAudio", "sendDocument", "sendVideo", "sendAnimation",
     "sendVoice", "sendVideoNote", "sendMediaGroup", "sendLocation", "sendVenue", "sendContact", "sendPoll",
-    "sendDice", "sendSticker", "sendChatAction", "getChat", "getChatMember", "getChatMemberCount",
-    "getChatAdministrators", "setMyCommands", "deleteMyCommands", "getMyCommands"})
+    "sendDice", "sendSticker", "sendChatAction", "getChat"})
 # A send may quote a message; that one stayed in the old chat, so the text goes without the quote.
 _QUOTE = frozenset({"reply_parameters", "reply_to_message_id", "allow_sending_without_reply"})
 
 
 def _retarget(request_data: Any, moved: dict) -> Any:
-    """``request_data`` for the new chat when it names a replaced one (``chat_id``, also inside a command
-    scope), else as is. ``message_thread_id`` stays: a basic group has no topics, so it is the new chat's."""
+    """``request_data`` for the new chat when its ``chat_id`` was replaced, else as is. ``message_thread_id``
+    stays: a basic group has no topics, so it is the new chat's."""
     from telegram.request import RequestData
     from telegram.request._requestparameter import RequestParameter
 
     params = {param.name: param for param in request_data._parameters}
-    for name in ("chat_id", "scope"):
-        if (param := params.get(name)) is None:
-            continue
-        value = param.value
-        if name == "scope" and isinstance(value, dict) and str(value.get("chat_id")) in moved:
-            value = {**value, "chat_id": moved[str(value["chat_id"])]}
-        elif name == "chat_id" and str(value) in moved:
-            value = moved[str(value)]
-            params = {key: p for key, p in params.items() if key not in _QUOTE}
-        params[name] = RequestParameter(name, value, param.input_files)
+    chat = params.get("chat_id")
+    if chat is None or str(chat.value) not in moved:
+        return request_data
+    params = {name: param for name, param in params.items() if name not in _QUOTE}
+    params["chat_id"] = RequestParameter("chat_id", moved[str(chat.value)], chat.input_files)
     return RequestData(list(params.values()))
 
 

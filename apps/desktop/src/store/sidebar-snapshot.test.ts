@@ -3,6 +3,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import type { HermesConnection } from '@/global'
 import { onPersistenceEvent, readKey, writeKey } from '@/lib/storage'
+import { $closedErrors } from '@/store/closed-errors'
 import { $activeGatewayProfile } from '@/store/profile'
 import {
   $sessions,
@@ -15,6 +16,7 @@ import {
   setUnlistedSessionOwnerRows
 } from '@/store/session'
 import { $sessionTiles, saveTiles } from '@/store/session-states'
+import { $shellChoice } from '@/store/shell-variant'
 import { isOpenDraftRow } from '@/store/sidebar-draft-rows'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -448,7 +450,10 @@ describe('sidebar snapshot persistence guard', () => {
 })
 
 describe('sidebar snapshot sign-out', () => {
-  it('removes every cached page and the index', () => {
+  it('removes every cached page and the index, and the errors kept in Notifications', () => {
+    $closedErrors.set([
+      { closedAt: 0, count: 1, notification: { createdAt: 0, id: 'x', kind: 'error', message: 'x' }, seen: false }
+    ])
     saveSidebarSnapshot(localScope, [row('default-row')])
     saveSidebarSnapshot(workScope, [row('work-row')])
     expect(readSidebarSnapshot(localScope)).toHaveLength(1)
@@ -460,6 +465,7 @@ describe('sidebar snapshot sign-out', () => {
     expect(readKey(workScope)).toBeNull()
     expect(readKey(`${SIDEBAR_SNAPSHOT_KEY_PREFIX}.index`)).toBeNull()
     expect(readSidebarSnapshot(localScope)).toBeNull()
+    expect($closedErrors.get()).toEqual([])
   })
 })
 
@@ -741,6 +747,8 @@ it('an unsent chat stays open while another agent is on screen', () => {
   const draft = row('draft', { message_count: 0, title: null, tool_call_count: 0 })
   const profile = $activeGatewayProfile.get()
 
+  // Classic keeps a strip per agent; the redesign's stays on screen.
+  $shellChoice.set(false)
   saveTiles([{ dir: 'center', storedSessionId: 'draft' }])
 
   try {
@@ -751,6 +759,7 @@ it('an unsent chat stays open while another agent is on screen', () => {
   } finally {
     $activeGatewayProfile.set(profile)
     saveTiles([])
+    $shellChoice.set(null)
   }
 
   expect(isOpenDraftRow(draft)).toBe(false)

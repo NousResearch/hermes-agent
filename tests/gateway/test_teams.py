@@ -1654,3 +1654,74 @@ async def test_cards_and_media_go_through_app_send_with_the_cached_service_url(k
         assert (await adapter.send_image(chat, "https://example.invalid/i.png")).success
     assert send.await_args.args[0] == chat and send.await_args.kwargs["service_url"] == url
     assert "sent-1" in adapter._sent_ids
+
+
+def _file_message(url, channel="msteams"):
+    attachment = SimpleNamespace(
+        content_type="application/vnd.microsoft.teams.file.download.info", content_url=None, name="report.pdf",
+        content={"downloadUrl": url, "tenantId": "file-tenant", "fileType": "pdf"})
+    return attachment, SimpleNamespace(channel_id=channel, conversation=SimpleNamespace(tenant_id="chat-tenant"))
+
+
+def _file_adapter(get_token, **extra):
+    adapter = TeamsAdapter(_make_config(client_id="bot-id", client_secret="secret", tenant_id="tenant", **extra))
+    adapter._app = SimpleNamespace(_token_manager=SimpleNamespace(get_sharepoint_token=get_token))
+    return adapter
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("url, channel, configured, sent", [
+    ("https://contoso.sharepoint.com/download/x", "msteams", True, True),
+    ("https://contoso.sharepoint.com/download/x", "msteams", False, False),
+    ("https://contoso.sharepoint.com/download/x", "webchat", True, False),
+    ("https://contoso.sharepoint.com.evil.example/x", "msteams", True, False)])
+async def test_file_download_sends_the_sharepoint_token_only_where_it_belongs(url, channel, configured, sent):
+    """From 2027-03-01 a file URL answers 401 without an app-only token for its host, in the file's tenant."""
+    get_token = AsyncMock(return_value="sp-token")
+    adapter = _file_adapter(get_token, **({"client_certificate_path": "/certs/bot.pem"} if configured else {}))
+    adapter._fetch_attachment_bytes = AsyncMock(return_value=b"%PDF-1.4 fake")
+    assert await adapter._cache_attachment(*_file_message(url, channel))
+    assert adapter._fetch_attachment_bytes.await_args.kwargs.get("bearer") == ("sp-token" if sent else None)
+    if sent:
+        get_token.assert_awaited_once_with("https://contoso.sharepoint.com/.default", "file-tenant")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("extra, query, told", [
+    ({}, "?tempauth=grant", None),  # until the cutoff: works with nothing set up
+    ({}, "", "TEAMS_CLIENT_CERTIFICATE_PATH"),
+    ({"client_certificate_password": "left over"}, "", "TEAMS_CLIENT_CERTIFICATE_PATH"),
+    ({"client_certificate_path": "/certs/bot.pem"}, "", "File.ReadSelected.User"),
+    ({"client_certificate_path": "/certs/bot.pem"}, "?tempauth=grant", None)])
+async def test_a_refused_file_says_what_to_set_up_and_a_link_with_its_own_grant_still_downloads(extra, query, told):
+    import httpx
+    adapter = _file_adapter(AsyncMock(return_value="sp-token"), **extra)
+
+    async def sharepoint(url, *, bearer=None):
+        if bearer or "tempauth" not in url:  # no permission published yet, so the bot's own token is refused too
+            request = httpx.Request("GET", url)
+            raise httpx.HTTPStatusError("401", request=request, response=httpx.Response(401, request=request))
+        return b"%PDF-1.4 fake"
+    adapter._fetch_attachment_bytes = sharepoint
+    notes = []
+    cached = await adapter._cache_attachment(*_file_message("https://contoso.sharepoint.com/x" + query), notes)
+    assert bool(cached) is (told is None) and len(notes) == (0 if told is None else 1)
+    assert told is None or (told in notes[0] and "report.pdf" in notes[0])
+
+
+@pytest.mark.anyio
+async def test_a_hung_microsoft_sign_in_neither_stops_the_loop_nor_the_message(monkeypatch):
+    """The SDK opens its first sign-in with a blocking request that has no timeout."""
+    release, on_loop = threading.Event(), []
+
+    async def hang(scope, tenant):
+        on_loop.append(threading.current_thread() is threading.main_thread())
+        release.wait()
+    monkeypatch.setattr(_teams_mod, "_FILE_TOKEN_TIMEOUT_S", 0.2)
+    adapter = _file_adapter(hang, client_certificate_path="/certs/bot.pem")
+    try:  # more files than threads: the ones still queued give up as well
+        tokens = await asyncio.wait_for(
+            asyncio.gather(*(adapter._sharepoint_token("contoso.sharepoint.com", None) for _ in range(5))), 30)
+    finally:
+        release.set()
+    assert tokens == [None] * 5 and on_loop == [False] * _teams_mod._FILE_TOKEN_THREADS

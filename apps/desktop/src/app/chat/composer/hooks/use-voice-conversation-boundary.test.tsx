@@ -2,6 +2,7 @@ import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { type ChatMessage, collectUnspokenTurnSpeech } from '@/lib/chat-messages'
+import { fakeGainParam } from '@/lib/pcm-player.fixture'
 import { stopVoicePlayback } from '@/lib/voice-playback'
 import { $autoSpeakReplies } from '@/store/voice-prefs'
 
@@ -49,7 +50,9 @@ class TestAudioContext {
   destination = {}
   state = 'running'
   started: number[] = []
-  constructor() {
+  sampleRate: number
+  constructor(options?: { sampleRate?: number }) {
+    this.sampleRate = options?.sampleRate ?? 48_000
     TestAudioContext.instances.push(this)
   }
   close = vi.fn(async () => undefined)
@@ -59,11 +62,12 @@ class TestAudioContext {
     getChannelData: () => new Float32Array(length)
   }))
   decodeAudioData = vi.fn(async () => ({ duration: 1 }))
-  createGain = vi.fn(() => ({ connect: vi.fn(), gain: { value: 1 } }))
+  createGain = vi.fn(() => ({ connect: vi.fn(), gain: fakeGainParam() }))
   createBufferSource = vi.fn(() => ({
     buffer: null as unknown,
     connect: vi.fn(),
-    start: vi.fn((at: number) => this.started.push(at))
+    start: vi.fn((at: number) => this.started.push(at)),
+    stop: vi.fn()
   }))
 }
 
@@ -104,7 +108,8 @@ it('speaks a sealed narration while busy and keeps the session open for the fina
     vi.fn(async (_url: string, options: RequestInit) => {
       inputs.push(JSON.parse(options.body as string).input)
 
-      return { ok: true, arrayBuffer: async () => new Uint8Array([1, 0, 2, 0]).buffer }
+      // Ends on a zero sample: no fade-out is scheduled after it.
+      return { ok: true, arrayBuffer: async () => new Uint8Array([1, 0, 0, 0]).buffer }
     })
   )
   const narration = 'Let me check the live state of the branch.'

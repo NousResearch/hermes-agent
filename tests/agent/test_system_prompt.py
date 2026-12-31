@@ -389,6 +389,17 @@ class TestFollowThroughBlock:
             {"platform": "api_server"}, {"platform": "curator"}, {"platform": "homeassistant"}, {"_oneshot_session": True}))
         assert not told("anthropic/claude-opus-5.6") and not told("google/gemini-4-hydrogen")
 
+    def test_gpt_is_told_to_batch_with_a_helper_only_when_it_can_run_one(self):
+        from agent.model_guidance.follow_through import GPT_BATCH_GUIDANCE
+
+        def told(model, *tools, **fields):
+            return GPT_BATCH_GUIDANCE in _stable_prompt(
+                _make_agent(model=model, valid_tool_names=["terminal", *tools], _tool_use_enforcement="auto", **fields))
+
+        gpt = "openai/gpt-6.3-astra"
+        assert told(gpt, "execute_code") and not told(gpt)
+        assert not told("anthropic/claude-opus-5.6", "execute_code") and not told(gpt, "execute_code", platform="cron")
+
     def test_scripted_runs_count_as_unattended_and_stay_so(self, monkeypatch):
         from gateway.session_finite import finite_turn_scope
 

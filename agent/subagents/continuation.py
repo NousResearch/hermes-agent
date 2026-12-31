@@ -205,6 +205,10 @@ def _start(
         try:
             session_id = _segment_tip(db, sid, spec["session_id"])
             history = _conversation(db, session_id) if db is not None else []
+            # The row keeps the parent it was delegated from, so its marker keeps naming that parent. The rebuild
+            # would stamp the delegator's CURRENT segment, a newer id once it rotated by compression; written to the
+            # row, that reads as "a continuation of the delegator", not its child (#162922).
+            delegated_from = db.sessions.get(session_id).model_config.get("_delegate_from") if history else None
         except _STORAGE_OUTAGE as exc:
             return None, _storage_refusal(sid, exc)
         if not history:
@@ -236,7 +240,8 @@ def _start(
             max_iterations=delegate_tool_config._get_max_iterations(), parent_agent=parent_agent,
             live_deleg_id=live_id, live_writers=writers,
             rebuild=[{"toolsets": spec.get("toolsets") or None, "model": spec.get("model") or route.creds["model"],
-                      "subagent_id": sid, "session_id": session_id, "expect_endpoint": spec.get("endpoint")}],
+                      "subagent_id": sid, "session_id": session_id, "expect_endpoint": spec.get("endpoint"),
+                      "delegated_from": delegated_from}],
         )
         if err:
             return None, err
@@ -249,11 +254,6 @@ def _start(
             _close_child(children[0][2], "Failed to close a child without its worktree")
             raise
         db.sessions.reopen(session_id)  # its close() ended it; the continued child's close() ends it again
-        # The row keeps the parent it was delegated from, so its marker keeps naming that parent. The
-        # rebuild stamped the delegator's CURRENT segment, a newer id once it rotated by compression;
-        # written to the row, that reads as "a continuation of the delegator", not its child (#162922).
-        if delegated_from := db.sessions.get(session_id).model_config.get("_delegate_from"):
-            children[0][2]._session_init_model_config["_delegate_from"] = delegated_from
         children[0][2]._delegate_continue_history = history
         # An unfinished run still owes the answer its task declared: validate it like the first run. A run that
         # completed delivered it, so this message is a new request. The history already holds the contract text.

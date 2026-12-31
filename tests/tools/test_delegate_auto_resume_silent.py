@@ -81,6 +81,53 @@ def test_past_the_deadline_the_parent_gets_exactly_one_failure(tmp_path):
     assert state == "resumable" and "deadline" in record["auto_gave_up"]  # still continuable by hand
 
 
+class _LimitedWithLateSteer(_AlwaysLimited):
+    """A limit-stopped child whose turn finalizer hands back a steer that never landed."""
+
+    def __call__(self, **kw):
+        child = super().__call__(**kw)
+        limited = child.run_conversation.side_effect
+        child.run_conversation.side_effect = lambda *a, **k: {**limited(*a, **k), "pending_steer": f"use key {_STEER_SECRET}"}
+        return child
+
+
+_STEER_SECRET = "sk-ant-" + "syntheticlatesteercredential" * 3
+
+
+def test_the_give_up_report_and_its_restart_replay_keep_the_missed_steer(tmp_path):
+    """The last stop's late steer rides the give-up failure as the typed field: the queued report and the durable
+    row a restart replays both render it once, and the durable copy is force-redacted."""
+    from agent.completion_notices.rendering import _format_async_delegation
+    from agent.subagents.auto_resume import tick
+    from agent.subagents.spawn import delegate_task
+    from tools.terminal_tool import record_session_cwd
+    _enable()
+    parent = _parent()
+    parent._current_task_id = "parent-task"
+    record_session_cwd("parent-task", str(_repo(tmp_path, "repo")))
+    with patch("run_agent.AIAgent", side_effect=_LimitedWithLateSteer()):
+        out = json.loads(delegate_task(tasks=[{"goal": "write the parser"}], background=True, parent_agent=parent))
+        wait_until(lambda: (_ledger(parent, out["delegation_id"]) or ("running",))[0] != "running",
+                   what="the unit to finish")
+    sid, unit = out["subagent_ids"][0], out["delegation_id"]
+    _deadline(1)
+    assert tick(_scheduler(parent, []), capacity=3, now=time.time() + 120) == []
+    events = _events(unit)
+    assert len(events) == 1 and events[0]["results"][0]["subagent_id"] == sid, events
+    assert events[0]["results"][0]["auto_gave_up"]
+    conn = sqlite3.connect(_store_path(parent))  # health: allow HX015 -- test reads a temp-home store
+    try:
+        (replayed,) = conn.execute("SELECT event_json FROM async_delegations WHERE delegation_id=?",
+                                   (events[0]["delegation_id"],)).fetchone()
+    finally:
+        conn.close()
+    assert _STEER_SECRET not in replayed
+    for evt in (events[0], json.loads(replayed)):
+        assert "use key" in evt["results"][0]["missed_steer"]
+        notice = _format_async_delegation(evt)
+        assert notice.count("steer did not land") == 1 and "use key" in notice and _STEER_SECRET not in notice
+
+
 def _deadline(minutes):
     from hermes_constants import get_hermes_home
     (get_hermes_home() / "config.yaml").write_text(json.dumps(

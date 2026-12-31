@@ -98,7 +98,8 @@ def _first_party_dependencies() -> list[str]:
             if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
                 names = [node.module, *(f"{node.module}.{alias.name}" for alias in node.names)]
                 found.update(n for n in names if n.split(".")[0] == "agent" and _is_module(n))
-    return sorted(found - {"agent", "agent.compaction", "agent.compaction.turn"})
+    # The new modules ship together, so one importing the other is never a stale read.
+    return sorted(found - {"agent", "agent.compaction", "agent.compaction.turn", *NEW_MODULES})
 
 
 @pytest.mark.parametrize(("old", "new"), sorted(SHIMMED.items()))

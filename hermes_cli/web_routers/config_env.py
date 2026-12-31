@@ -25,16 +25,19 @@ from hermes_cli.web_server_config import (
     _denormalize_config_from_web, _normalize_config_for_web, _schema_with_dynamic_provider_options,
     _validated_main_model_selection,
 )
+from hermes_cli.web_server_dashboard import _invalidate_plugins_hub_cache
 from hermes_cli.web_server_profiles import (
     _approval_mode_of, _broadcast_gateway_session_info, _is_other_profile, _parse_model_entries,
 )
 from fastapi import HTTPException, Request
 from hermes_cli.config import DEFAULT_CONFIG, OPTIONAL_ENV_VARS, read_raw_config, require_readable_config_before_write, custom_endpoint_key_env, coerce_provider_id, find_provider_entry, get_compatible_custom_providers, _ENV_REF_RE, _deep_merge, _normalize_root_model_keys
+from hermes_cli.config_store import locked_config_keys
 from hermes_cli.config_providers import (
     _CAMEL_ALIASES, ENDPOINT_ADDRESS_FIELDS, _canonical_api_mode, _custom_provider_entry_to_provider_config,
 )
 from hermes_cli.web_models import ConfigUpdate, EnvVarUpdate, EnvVarDelete, EnvVarReveal, CustomEndpointUpdate
 from typing import Any, Dict, List, Optional, Tuple
+from utils.url_safety import is_cloud_metadata_host
 
 _log = logging.getLogger("hermes_cli.web_server")
 config_router = APIRouter()
@@ -110,9 +113,14 @@ async def get_config_issues(profile: Optional[str] = None):
     section Hermes ignores (a custom provider missing its URL, a bad timezone) is not silent there.
     """
     from hermes_cli.config import validate_config_structure
+    from hermes_cli.config_read_errors import unreadable_config_issue
+
+    def _read():
+        unreadable = unreadable_config_issue()
+        return [unreadable] if unreadable else validate_config_structure()
 
     try:
-        issues = await config_scoped_to_thread(profile, validate_config_structure)
+        issues = await config_scoped_to_thread(profile, _read)
     except ConfigBackendUnavailable as exc:  # a SystemExit: `except Exception` below the route misses it
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     return {"issues": [{"severity": i.severity, "message": i.message, "hint": i.hint} for i in issues]}
@@ -132,8 +140,12 @@ async def get_schema(profile: Optional[str] = None):
     # thread: on the event loop it froze every other request — including
     # /api/ws — for as long as the scan took. asyncio.to_thread copies the
     # contextvar context, so the profile override stays scoped to the worker.
-    fields = await config_scoped_to_thread(profile, _schema_with_dynamic_provider_options)
-    return {"fields": fields, "category_order": _CATEGORY_ORDER}
+    def _read():
+        fields = _schema_with_dynamic_provider_options()
+        return fields, locked_config_keys(get_hermes_home(), fields)
+
+    fields, locked = await config_scoped_to_thread(profile, _read)
+    return {"fields": fields, "category_order": _CATEGORY_ORDER, "locked_keys": locked}
 
 
 @config_router.get("/api/egress/status")
@@ -233,6 +245,7 @@ async def update_config(
                     save_config(
                         merged, preserve_keys={("display", "language")} if preserve_language else None
                     )
+        _invalidate_plugins_hub_cache()
         # REST saves bypass the config.set RPC (which re-emits itself), so
         # refresh live sessions' cached approval/YOLO indicators after a mode
         # change. Own-profile saves only: a profile-scoped save targets a
@@ -950,7 +963,7 @@ def _write_custom_endpoint(cfg: dict[str, Any], body: CustomEndpointUpdate) -> t
 
     if body.make_default:
         from hermes_cli.model_assignment import apply_main_model_assignment, drop_model_key
-        result = _validated_main_model_selection(cfg, endpoint_id, model, base_url)
+        result = _validated_main_model_selection(cfg, endpoint_id, model, base_url, saving_endpoint=True)
         cfg["model"] = apply_main_model_assignment(cfg.get("model", {}), result)
         if entry.get("key_env") and isinstance(cfg["model"], dict):
             cfg["model"]["key_env"] = entry["key_env"]
@@ -1336,6 +1349,30 @@ async def _probe_transport_route(client, base_url: str, mode: str, model: str, h
             f"does not serve the {_TRANSPORT_LABELS[mode]} API. Pick the API mode it does serve.")
 
 
+async def _refuse_metadata_service(request) -> None:
+    """httpx ``request`` hook: a user-entered endpoint never reaches a cloud metadata service. The
+    address is checked on the open connection, before the request is sent, so a name that resolves
+    there is refused too. Loopback, LAN and other link-local model servers stay reachable."""
+    import httpx
+
+    def refuse(host: str) -> None:
+        if is_cloud_metadata_host(host):
+            raise httpx.ConnectError(f"{host} is a cloud metadata service", request=request)
+
+    async def on_event(name: str, info: dict) -> None:
+        if name != "connection.connect_tcp.complete":
+            return
+        stream = info["return_value"]
+        try:
+            refuse((stream.get_extra_info("server_addr") or ("",))[0])
+        except httpx.ConnectError:
+            await stream.aclose()
+            raise
+
+    refuse(request.url.host)
+    request.extensions["trace"] = on_event
+
+
 def _endpoint_probe_client(url: str, timeout: float):
     """httpx client for a user-entered endpoint probe. Local endpoints (loopback, LAN, Tailscale)
     ignore ``HTTP(S)_PROXY``: httpx honours the env/system proxy but not its bypass list, so a
@@ -1343,7 +1380,8 @@ def _endpoint_probe_client(url: str, timeout: float):
     page and the GUI reported "advertised no models" while the CLI saw the model (#63472)."""
     import httpx
     from agent.model_metadata import is_local_endpoint
-    return httpx.AsyncClient(timeout=httpx.Timeout(timeout), trust_env=not is_local_endpoint(url))
+    return httpx.AsyncClient(timeout=httpx.Timeout(timeout), trust_env=not is_local_endpoint(url),
+                             event_hooks={"request": [_refuse_metadata_service]})
 
 
 @router.post("/api/providers/validate")

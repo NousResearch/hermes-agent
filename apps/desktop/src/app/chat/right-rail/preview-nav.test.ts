@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { commandFocusedPreview, PREVIEW_BROWSER_ATTR, registerPreviewNav } from './preview-nav'
 
-const nav = () => ({ back: vi.fn(), forward: vi.fn(), reload: vi.fn() })
+const nav = () => ({ back: vi.fn(), forward: vi.fn(), reload: vi.fn(), reloadCached: vi.fn() })
 
 /** A focusable stand-in for a browser pane, marked the way PreviewPane marks it. */
 function mountPane(tabId: string) {
@@ -31,7 +31,7 @@ describe('commandFocusedPreview', () => {
     host.focus()
     host.setAttribute('data-pane-hidden', '')
     expect(commandFocusedPreview('reload')).toBe(false)
-    expect(handle.reload).not.toHaveBeenCalled()
+    expect(handle.reloadCached).not.toHaveBeenCalled()
     unregister()
   })
 
@@ -55,6 +55,10 @@ describe('commandFocusedPreview', () => {
     input.focus()
 
     expect(commandFocusedPreview('reload')).toBe(true)
+    expect(handle.reloadCached).toHaveBeenCalledOnce()
+    expect(handle.reload).not.toHaveBeenCalled()
+
+    expect(commandFocusedPreview('hard-reload')).toBe(true)
     expect(handle.reload).toHaveBeenCalledOnce()
   })
 
@@ -100,7 +104,7 @@ describe('commandFocusedPreview', () => {
     host.focus()
 
     expect(commandFocusedPreview('reload')).toBe(true)
-    expect(live.reload).toHaveBeenCalledOnce()
-    expect(stale.reload).not.toHaveBeenCalled()
+    expect(live.reloadCached).toHaveBeenCalledOnce()
+    expect(stale.reloadCached).not.toHaveBeenCalled()
   })
 })

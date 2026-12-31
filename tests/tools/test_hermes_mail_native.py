@@ -1,0 +1,105 @@
+"""Tests for the native Hermes Mail client and tui_gateway RPC handlers."""
+
+from __future__ import annotations
+
+import pytest
+
+from tools.hermes_mail_native import (
+    HermesMailApiError,
+    HermesMailAuthError,
+    HermesMailUnavailableError,
+    hermes_mail_claim,
+    hermes_mail_control,
+    hermes_mail_status,
+)
+
+
+class _FakeResponse:
+    def __init__(self, status_code: int, body: object) -> None:
+        self.status_code = status_code
+        self._body = body
+
+    def json(self) -> object:
+        if isinstance(self._body, Exception):
+            raise self._body
+        return self._body
+
+
+def test_status_requires_nous_token() -> None:
+    with pytest.raises(HermesMailAuthError, match="Sign in"):
+        hermes_mail_status(token_resolver=lambda: None)
+
+
+def test_claim_posts_bearer_and_returns_view() -> None:
+    captured: dict[str, object] = {}
+
+    def fake_post(url: str, *, headers: dict[str, str], json: dict[str, object], timeout: float):
+        captured["url"] = url
+        captured["headers"] = headers
+        captured["json"] = json
+        captured["timeout"] = timeout
+        return _FakeResponse(
+            200,
+            {
+                "view": {
+                    "inboxes": [{"inboxId": "alex@agentmail.to", "address": "alex@agentmail.to"}],
+                    "defaultDomain": "agentmail.to",
+                }
+            },
+        )
+
+    res = hermes_mail_claim(
+        "  alex  ",
+        origin_resolver=lambda: "https://portal.nousresearch.com/",
+        token_resolver=lambda: "tok-123",
+        request_fn=fake_post,
+    )
+    assert captured["url"] == "https://portal.nousresearch.com/api/v1/hermes-mail/control"
+    assert captured["headers"]["Authorization"] == "Bearer tok-123"
+    assert captured["json"] == {"kind": "claim", "username": "alex"}
+    assert res.view is not None
+    assert res.view["inboxes"][0]["address"] == "alex@agentmail.to"
+
+
+def test_maps_typed_409_conflict_error() -> None:
+    with pytest.raises(HermesMailApiError) as exc_info:
+        hermes_mail_control(
+            {"kind": "claim", "username": "taken"},
+            origin_resolver=lambda: "https://portal.test",
+            token_resolver=lambda: "tok-123",
+            request_fn=lambda *a, **kw: _FakeResponse(
+                409, {"code": "username_taken", "error": "That address is taken. Try another."}
+            ),
+        )
+    assert exc_info.value.code == "username_taken"
+    assert exc_info.value.status == 409
+
+
+def test_maps_401_to_auth_error() -> None:
+    with pytest.raises(HermesMailAuthError):
+        hermes_mail_status(
+            origin_resolver=lambda: "https://portal.test",
+            token_resolver=lambda: "expired",
+            request_fn=lambda *a, **kw: _FakeResponse(401, {"error": "unauthorized"}),
+        )
+
+
+def test_maps_network_failure_to_unavailable() -> None:
+    import requests
+
+    def boom(*_args, **_kwargs):
+        raise requests.ConnectionError("offline")
+
+    with pytest.raises(HermesMailUnavailableError):
+        hermes_mail_status(
+            origin_resolver=lambda: "https://portal.test",
+            token_resolver=lambda: "tok-123",
+            request_fn=boom,
+        )
+
+
+def test_tui_gateway_registers_hermes_mail_contracts() -> None:
+    from tui_gateway.contracts import METHODS
+
+    assert "hermes_mail.status" in METHODS
+    assert "hermes_mail.control" in METHODS

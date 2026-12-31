@@ -256,6 +256,26 @@ def is_builtin_delegated_runtime(api_mode: Optional[str]) -> bool:
     return mode in _BUILTIN_API_MODES if mode is not None else False
 
 
+def refuse_checkpoint_required_on_delegated_runtime(checkpoint_required: bool, api_mode: Optional[str]) -> None:
+    """Fail closed at init when a delegated runtime refuses ``compression.checkpoint_required``.
+
+    Delegated runtimes that compact their own authoritative thread do not expose a truthful
+    pre-compaction transcript boundary, so a required checkpoint cannot be guaranteed — the
+    ``compress_context()`` guard alone cannot cover native turns."""
+    if not checkpoint_required or not api_mode:
+        return
+    spec = get_delegated_runtime(api_mode)
+    if spec is not None and spec.refuses_checkpoint_required:
+        raise RuntimeError(
+            "BLOCKED_MISSING_PREREQUISITE: compression.checkpoint_required "
+            f"is incompatible with the {spec.api_mode} API mode: this delegated "
+            "runtime compacts its own thread without a truthful pre-compaction "
+            "transcript boundary, so a required pre-compress checkpoint "
+            "cannot be guaranteed. Disable compression.checkpoint_required "
+            "or use a non-delegated API mode."
+        )
+
+
 def is_known_delegated_runtime_mode(api_mode: Optional[str]) -> bool:
     """Return ``True`` when *api_mode* was ever published as a delegated runtime."""
     mode = _normalize_mode(api_mode)
@@ -538,6 +558,7 @@ __all__ = [
     "is_delegated_runtime",
     "is_known_delegated_runtime_mode",
     "prepare_delegated_turn",
+    "refuse_checkpoint_required_on_delegated_runtime",
     "register_delegated_runtime",
     "registered_delegated_api_modes",
     "release_delegated_runtime",

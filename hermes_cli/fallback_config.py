@@ -210,19 +210,24 @@ def get_fallback_chain(config: dict[str, Any] | None) -> list[dict[str, Any]]:
 
     ``fallback_providers`` remains the primary source of truth and keeps its order. Legacy
     ``fallback_model`` entries are appended afterwards unless they target the same
-    provider/model/base_url route as an earlier entry. The returned list always contains fresh dict
-    copies.
+    provider/model/base_url route as an earlier entry; a repeat of a route is kept only when it and
+    every earlier one name different accounts. The returned list always contains fresh dict copies.
     """
     config = config or {}
     chain: list[dict[str, Any]] = []
-    seen: set[tuple[str, str, str]] = set()
+    seen: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     for key in ("fallback_providers", "fallback_model"):
         for entry in _iter_fallback_entries(key, config.get(key)):
-            identity = _entry_identity(entry)
-            if identity not in seen:
-                seen.add(identity)
+            same_route = seen.setdefault(_entry_identity(entry), [])
+            if all(_different_accounts(entry, earlier) for earlier in same_route):
+                same_route.append(entry)
                 chain.append(entry)
     return chain
+
+
+def _different_accounts(entry: dict[str, Any], earlier: dict[str, Any]) -> bool:
+    from agent.backend_identity import different_accounts, entry_credential
+    return different_accounts(entry_credential(entry), entry_credential(earlier))
 
 
 def apply_fallback_chain_to_agent(agent: Any, chain: list | None) -> None:

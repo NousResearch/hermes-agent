@@ -171,6 +171,9 @@ def _stored_session_runtime_overrides(row: dict | None) -> dict:
             # The route is gone with its endpoint and wire: on the default provider they would send
             # that provider's credentials to the stored URL.
             provider = base_url = api_mode = ""
+            from hermes_cli.model_switch_providers import is_default_alias_model
+            if is_default_alias_model(_load_cfg(), model):  # ty: ignore[unresolved-reference] -- bound from server.py
+                model = ""  # stamped by the profile's default alias: no pick
     if model:
         # Same dict-shaped override live /model switches use, so a DB-restored session keeps custom endpoint
         # metadata across resume and rebuilds (/new). Raw api_key is never persisted/restored.
@@ -579,6 +582,10 @@ def _resolve_agent_model_runtime(model_override, provider_override) -> tuple[str
         if provider_override:
             requested_provider = provider_override
         resolve_kwargs = {"requested": requested_provider, "target_model": model or None}
+        from hermes_cli.model_switch_providers import default_alias_request
+        if not (model_override or provider_override or requested_provider or _env_model_seed()) and (
+                alias := default_alias_request(_load_cfg())):  # ty: ignore[unresolved-reference] -- bound from server.py
+            resolve_kwargs, model, requested_provider = alias, alias["target_model"], alias["requested"]
         overrides = {}
     resolution = _resolve_runtime_with_fallback(resolve_kwargs)
     if resolution.used_fallback:
@@ -657,6 +664,8 @@ def _make_agent(
     if synthetic is not None:
         return synthetic
     from agent.onboarding_session import onboarding_toolsets
+    from hermes_cli.config import cfg_get
+    from hermes_cli.runtime_provider_custom import runtime_credential_source
     from run_agent import AIAgent
     # MCP discovery runs in a daemon thread (a dead server can't freeze the shell); the agent snapshots its tool
     # list once, so briefly wait for in-flight discovery. Dashboard /api/ws uses mcp_startup; TUI stdio uses entry.
@@ -683,6 +692,7 @@ def _make_agent(
             base_url=runtime.get("base_url"), api_key=runtime.get("api_key"), api_mode=runtime.get("api_mode"),
             acp_command=runtime.get("command"), acp_args=runtime.get("args"),
             credential_pool=runtime.get("credential_pool"), quiet_mode=True,
+            credential_source=runtime_credential_source(runtime),
             verbose_logging=False,  # DEBUG agent logging; independent of tool_progress_mode
             reasoning_config=(
                 reasoning_config_override if reasoning_config_override is not None else _load_reasoning_config(str(model or ""))),
@@ -695,6 +705,7 @@ def _make_agent(
             providers_allowed=_pr.get("only"), providers_ignored=_pr.get("ignore"), providers_order=_pr.get("order"),
             provider_sort=_pr.get("sort"), provider_require_parameters=_pr.get("require_parameters", False),
             provider_data_collection=_pr.get("data_collection"), platform=platform, session_id=session_id or key,
+            openrouter_min_coding_score=cfg_get(cfg, "openrouter", "min_coding_score"),
             cwd=cwd_override,
             # The dashboard login identity reaches memory providers as the runtime user, like a gateway user id.
             # Builds that run before the record exists (branch, eager resume, compute host) pass it explicitly.

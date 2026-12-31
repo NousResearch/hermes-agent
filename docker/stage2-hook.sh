@@ -738,7 +738,7 @@ fi
 # dotenv parser and precedence as at boot: container env, $HERMES_HOME/.env, managed .env), never
 # by a second grammar here. If it cannot be decided, nothing is migrated: the agent still decides
 # at boot, and a file-mode migration simply waits for the next boot.
-_config_backend=$(drop_to_hermes "$INSTALL_DIR/.venv/bin/python" -c '
+_config_backend=$(as_hermes "$INSTALL_DIR/.venv/bin/python" -c '
 import sys
 from pathlib import Path
 from hermes_cli.env_loader import selected_config_backend_name
@@ -749,7 +749,7 @@ if [ "$_config_backend" = "remote" ]; then
 elif [ -z "$_config_backend" ]; then
     echo "[stage2] Warning: could not determine the config backend; skipping docker_config_migrate.py"
 elif [ -f "$HERMES_HOME/config.yaml" ]; then
-    drop_to_hermes "$INSTALL_DIR/.venv/bin/python" "$INSTALL_DIR/scripts/docker_config_migrate.py" \
+    as_hermes "$INSTALL_DIR/.venv/bin/python" "$INSTALL_DIR/scripts/docker_config_migrate.py" \
         || echo "[stage2] Warning: docker_config_migrate.py failed; continuing"
 fi
 
@@ -768,7 +768,7 @@ fi
 # container has none; every service starts after this, and a lease still held (a `docker exec`
 # racing boot) keeps its generation as always. A volume that a day of rebuilds filled is reclaimed
 # by the next restart instead of a day later.
-drop_to_hermes "$INSTALL_DIR/.venv/bin/python" -c '
+as_hermes "$INSTALL_DIR/.venv/bin/python" -c '
 from pathlib import Path
 from hermes_cli.runtime_state import collect_generations
 from pm.environments import install_state_dir
@@ -790,7 +790,7 @@ print("[stage2] collected", len(removed), "unused dependency generations")
 if [ "$_config_backend" = "remote" ]; then
     echo "[stage2] HERMES_CONFIG_BACKEND=remote: skipping default plugins preflight"
 else
-    drop_to_hermes "$INSTALL_DIR/.venv/bin/python" -m hermes_cli.default_plugins ensure \
+    as_hermes "$INSTALL_DIR/.venv/bin/python" -m hermes_cli.default_plugins ensure \
         --json --timeout 300 \
         || echo "[stage2] Warning: default plugins not settled; continuing"
 fi
@@ -835,7 +835,7 @@ if [ -f "$HERMES_HOME/auth.json" ] && [ -n "${HERMES_AUTH_JSON_REBOOTSTRAP:-}" ]
     if refuse_symlinked_path "reseed" "$HERMES_HOME/auth.json"; then
         :
     else
-        drop_to_hermes "$INSTALL_DIR/.venv/bin/python" \
+        as_hermes "$INSTALL_DIR/.venv/bin/python" \
             "$INSTALL_DIR/scripts/docker_rebootstrap_nous_session.py" \
             "$HERMES_HOME/auth.json" \
             || echo "[stage2] Warning: docker_rebootstrap_nous_session.py failed; continuing"

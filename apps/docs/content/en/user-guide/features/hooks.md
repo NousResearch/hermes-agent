@@ -11,7 +11,7 @@ Hermes has four hook systems that run custom code at key lifecycle points:
 | System | Registered via | Runs in | Use case |
 |--------|---------------|---------|----------|
 | **[Gateway hooks](#gateway-event-hooks)** | `HOOK.yaml` + `handler.py` in `~/.hermes/hooks/` | Gateway only | Logging, alerts, webhooks |
-| **[Plugin hooks](#plugin-hooks)** | `ctx.register_hook()` in a [plugin](./plugins.md) | CLI + Gateway | Tool interception, metrics, guardrails |
+| **[Plugin hooks](#plugin-hooks)** | [`@plugin.on(...)`](../../developer-guide/plugins/sdk/hooks.md) in a [plugin](./plugins.md) (legacy: `ctx.register_hook()`) | CLI + Gateway | Tool interception, metrics, guardrails |
 | **[Shell hooks](#shell-hooks)** | `hooks:` block in the agent's `config.yaml` pointing at shell scripts | CLI + Gateway + Desktop/TUI/dashboard chat | Drop-in scripts for blocking, auto-formatting, context injection |
 | **[Outbound webhooks](#outbound-webhooks)** | `hooks.outbound:` list in `~/.hermes/config.yaml` | CLI + Gateway | Push signed lifecycle events to external HTTP endpoints — CI, dashboards, other agents |
 
@@ -370,7 +370,12 @@ Gateway hooks only fire in the **gateway** (Telegram, Discord, Slack, WhatsApp, 
 
 ## Plugin Hooks
 
-[Plugins](./plugins.md) can register hooks that fire in **both CLI and gateway** sessions. These are registered programmatically via `ctx.register_hook()` in your plugin's `register()` function.
+:::caution[Legacy native API]
+`ctx.register_hook` is deprecated for Python plugins. Use `@plugin.on(...)` with the [hook targets](../../developer-guide/plugins/sdk/hooks.md), which name the event behind each one; start with the [Python SDK guide](../../developer-guide/plugins/sdk-guide.md). The examples below use the legacy API.
+Starting January 31, 2027, plugin catalog CI rejects Python plugins that still use it. [Migrate now](../../developer-guide/plugins/sdk-guide.md#migrate-a-native-plugin).
+:::
+
+[Plugins](./plugins.md) can register hooks that fire in **both CLI and gateway** sessions. Legacy plugins register them with `ctx.register_hook()` in the plugin's `register()` function.
 
 For plugin packaging and registration details, see
 the [Plugins guide](./plugins.md).
@@ -400,6 +405,11 @@ def register(ctx):
 - Runtime event-name validity comes from `hermes_cli.plugins.VALID_HOOKS`. `hermes hooks list` lists configured shell/outbound hooks, not every available event; `hermes hooks test <event>` reports the valid set only when an invalid event is supplied.
 
 ### Cache-safe system prompt sections
+
+:::caution[Legacy native API]
+`ctx.register_system_prompt_section` is deprecated for Python plugins. Use [`plugin.system_prompt_section(id, content)`](../../developer-guide/plugins/sdk/plugin.md#plugin-system-prompt-section), whose renderer receives a [`PromptSession`](../../developer-guide/plugins/sdk/surface.md#prompt-session); start with the [Python SDK guide](../../developer-guide/plugins/sdk-guide.md).
+Starting January 31, 2027, plugin catalog CI rejects Python plugins that still use it. [Migrate now](../../developer-guide/plugins/sdk-guide.md#migrate-a-native-plugin).
+:::
 
 Plugins that need durable, always-on guidance can register a system
 prompt section instead of injecting the same text through `pre_llm_call` on
@@ -832,14 +842,14 @@ def my_callback(session_id: str, user_message: str, assistant_response: str,
 | Key | Type | Meaning |
 |-----|------|---------|
 | `tool_iterations_since_skill_review` | `int` | Agent-loop iterations since the last skill review or `skill_manage` call (the value the trigger compared; it resets after the hook when `skill_review_due`). Leaving a chat and resuming it keeps the count |
-| `user_turns_since_memory_review` | `int` | User turns since the last memory review or `memory` call (already reset to `0` on a turn where `memory_review_due`) |
-| `skill_review_due` | `bool` | The skill trigger fired this turn (`skills.creation_nudge_interval` reached and `skill_manage` available) |
-| `memory_review_due` | `bool` | The memory trigger fired this turn (`memory.nudge_interval` reached, built-in memory available) |
+| `user_turns_since_memory_review` | `int` | User turns since the last memory review or `memory` call (already reset to `0` on a turn where the interval was reached) |
+| `skill_review_due` | `bool` | A skill review is due after this turn: it showed something worth learning, or enough iterations passed (see [when the background review runs](./skills.md#when-the-background-review-runs)), and `skill_manage` is available |
+| `memory_review_due` | `bool` | The memory trigger fired this turn (`memory.nudge_interval` reached, or a skill review is due in a short chat before that; built-in memory available) |
 | `background_review_enabled` | `bool` | A due trigger actually forks the review: `auxiliary.background_review.enabled`, not a cron run, not a subagent |
 | `skill_nudge_interval` | `int` | `skills.creation_nudge_interval` (0 = off) |
 | `memory_nudge_interval` | `int` | `memory.nudge_interval` (0 = off) |
 
-Hermes forks its review when `background_review_enabled and (skill_review_due or memory_review_due)`. The mapping is shared by every callback and cannot be modified.
+Hermes starts its review when `background_review_enabled and (skill_review_due or memory_review_due)`. In a short chat a small model call may then still find [nothing to keep](./skills.md#when-the-background-review-runs) and skip it. The mapping is shared by every callback and cannot be modified.
 
 ```python
 def on_post_llm_call(review_signals=None, side_question_token=None, **kwargs):
@@ -1205,7 +1215,7 @@ def my_callback(session_id: str, reason: str, profile: str | None, **kwargs):
 
 ---
 
-See the **[Build a Plugin guide](../../developer-guide/plugins/index.md)** for the full walkthrough including tool schemas, handlers, and advanced hook patterns.
+See the **[Python SDK guide](../../developer-guide/plugins/sdk-guide.md)** for a full walkthrough with a tool and a reply hook.
 
 ---
 
@@ -1236,7 +1246,7 @@ def my_callback(session_id: str, kind: str, reason: str, **kwargs):
 
 ### `pre_background_review`
 
-Fires once per **automatic** background review (the memory/skill nudges after a turn), after the review fork is built and before it sends any request. It never fires for `/refine`, which the user asked for. Use it to keep skill edits away from models you do not trust to write skills.
+Fires once per **automatic** background review (the memory/skill nudges after a turn), after the review fork is built and before it sends any request. It does not fire when the [question about your messages](./skills.md#when-the-background-review-runs) in a short chat has already skipped the review; that question is asked before the fork is built. It never fires for `/refine`, which the user asked for. Use it to keep skill edits away from models you do not trust to write skills.
 
 **Callback signature:**
 
@@ -1667,7 +1677,7 @@ Fires right before Hermes blocks waiting for a person to type or click something
 |--------|--------|----------|
 | `"sudo"` | Masked sudo password prompt before a `sudo` command runs | Interactive CLI, Ink TUI / Desktop (`sudo.request` card), `/dev/tty` fallback |
 | `"clarify"` | A `clarify` tool question | CLI, Ink TUI / Desktop, gateway platforms |
-| `"approval"` | Dangerous-command / write approval, MCP elicitation consent, plugin approval transports | CLI, Ink TUI / Desktop, ACP, gateway platforms, `ctx.register_approval_transport` plugins |
+| `"approval"` | Dangerous-command / write approval, MCP elicitation consent, plugin approval transports | CLI, Ink TUI / Desktop, ACP, gateway platforms, `plugin.approval_transport` plugins |
 
 `approvals.mode=smart` decisions made by the auxiliary LLM do not fire it, because no person is asked; neither do gateway approvals that join an identical prompt already pending (the person sees one prompt, and the pair fires once for it). New kinds can be added later, so ignore kinds you don't handle.
 
@@ -1863,7 +1873,7 @@ def register(ctx):
     ctx.register_hook("pre_transcription", add_vocab)
 ```
 
-Not every backend accepts a prompt. `local` maps it to faster-whisper's `initial_prompt`; `openai`, `groq`, `mistral`, and `deepinfra` send it as `prompt`; `xai`, `elevenlabs`, `local_command`, and `type: command` providers log at DEBUG and transcribe without it. See the [provider support table](../configuration.mdx#transcription-prompt-vocabulary-hints) for the full matrix and the privacy boundary. Hook-plumbing errors are fail-open: the dispatch continues with the unmodified request.
+Not every backend accepts a prompt. `local` uses it as names and terms to expect (Whisper's `initial_prompt`); `openai`, `groq`, and `deepinfra` send it as `prompt`; `mistral`, `xai`, `elevenlabs`, `local_command`, and `type: command` providers log at DEBUG and transcribe without it. See the [provider support table](../configuration.mdx#transcription-prompt-vocabulary-hints) for the full matrix and the privacy boundary. Hook-plumbing errors are fail-open: the dispatch continues with the unmodified request.
 
 ---
 
@@ -2149,11 +2159,18 @@ Each time the event fires, Hermes spawns a subprocess for every matching hook (m
   "tool_name":       "terminal",
   "tool_input":      {"command": "rm -rf /"},
   "session_id":      "sess_abc123",
-  "cwd":             "/home/user/project",
+  "cwd":             "/home/user",
   "profile":         "default",
-  "extra":           {"task_id": "...", "tool_call_id": "..."}
+  "extra":           {"task_id": "...", "tool_call_id": "...", "terminal_cwd": "/home/user/project"}
 }
 ```
+
+`cwd` is the folder the hook itself runs in: the one the Hermes process was started from, the same for
+every chat of a gateway. `extra.terminal_cwd` is the session's folder: where its terminal last `cd`'d, else the
+configured workspace, and `null` while neither is known. Use it to find the project (`git -C`), and read a
+`terminal` call's own `workdir` from `tool_input`. With a container, SSH or remote-device terminal it is a
+path on that machine. Hermes never starts a hook there, because the folder may be a repo whose files you
+have not approved.
 
 `profile` names the Hermes agent that fired the hook (`"default"` outside named agents), so one
 script can serve every agent behind a multiplexed gateway; the subprocess also runs with that
@@ -2258,6 +2275,14 @@ hooks:
 ```
 
 A per-entry `fail_closed` (either spelling) overrides the default; a value that is present but not a boolean is a typo, not an opt-out — the entry warns and falls back to the policy. `fail_closed_default: true` never turns a non-blocking event into a blocker: entries on other events inherit the value, still warn that it is ignored there, and fail open exactly as a per-entry `fail_closed: true` on that event would.
+
+### Background helpers
+
+A hook finishes when **its own process** exits. A helper it leaves running in the background (`some-daemon &`) keeps running, even when it still holds the hook's stdout/stderr; the hook's verdict is read from what it printed before exiting, and only the timeout and Ctrl+C paths kill the hook's whole process tree. Redirect a helper's output (`> /dev/null 2>&1`) when you don't want its later writes to land in the hook's pipes, and to keep the event from waiting up to 2 seconds for them.
+
+### Hooks that print a lot
+
+A hook may print as much as it likes: it runs to its own end or its timeout. Hermes keeps the first **16 MiB** of stdout and of stderr and drops the rest, so a runaway hook cannot fill memory. If a `pre_tool_call` or `pre_llm_call` hook's JSON answer itself is larger than that, Hermes cannot read it and blocks, because the answer may have been a veto. An `async_rewake` hook keeps only its newest output.
 
 ### Async rewake: wake an idle session [#async-rewake]
 
@@ -2452,7 +2477,7 @@ The command string must match the configured hook command exactly. A path-keyed 
 | `hermes hooks list` | Dump configured hooks with matcher, timeout, and consent status |
 | `hermes hooks test <event> [--for-tool X] [--payload-file F]` | Fire every matching hook against a synthetic payload and print the parsed response |
 | `hermes hooks revoke <command>` | Remove every allowlist entry matching `<command>` (a running gateway stops running it within about 30 seconds) |
-| `hermes hooks doctor` | For every configured hook: check exec bit, allowlist status, whether the script changed since approval, JSON output validity, and rough execution time |
+| `hermes hooks doctor` | Name entries Hermes could not read (unknown event, missing command, bad matcher), then for every configured hook check exec bit, allowlist status, whether the script changed since approval, JSON output validity, and rough execution time |
 
 These commands mask credentials in hook commands, matchers, webhook URLs and hook output, unless `security.redact_secrets: false` is set. `hermes hooks revoke` needs the exact command: if `hermes hooks list` shows it masked, copy it from `config.yaml`.
 
@@ -2505,7 +2530,7 @@ Secrets: prefer `secret_env` (the name of an environment variable, typically set
 
 ### Wire format
 
-Each firing POSTs a JSON body with the same top-level shape as shell hooks' stdin, plus delivery metadata. `profile` names the Hermes agent that emitted the event (`"default"` outside named agents), so receivers behind a multiplexed gateway can tell agents apart:
+Each firing POSTs a JSON body with the same top-level shape as shell hooks' stdin (without `extra.terminal_cwd`), plus delivery metadata. `profile` names the Hermes agent that emitted the event (`"default"` outside named agents), so receivers behind a multiplexed gateway can tell agents apart:
 
 ```json
 {
@@ -2555,5 +2580,6 @@ Because `delivery_id` and `timestamp` live **inside the signed body**, a verifie
 - **Redirects are never followed.** A 3xx response is treated as a misconfiguration and logged — following a redirected POST would silently drop the signed payload. Point the `url` at the final endpoint.
 - **Bounded queue.** If the queue backs up (dead endpoint, event storm), new events are dropped with a warning rather than consuming unbounded memory.
 - **No consent prompt.** Outbound targets execute no code on your machine — they receive data at a URL you configured. `HERMES_SAFE_MODE=1` still skips registration, same as plugins and shell hooks. Note that payloads include tool inputs and event metadata, so only point targets at endpoints you trust, and prefer `https://`.
+- **Credentials are masked.** API keys, tokens, `KEY=value` secrets and URL credentials in `tool_input` and `extra` are masked before the body is signed, even with `security.redact_secrets: false`. A secret with no recognizable shape is not detected, so the advice about trusted endpoints still applies. `on_stream_delta` events are masked one fragment at a time: a secret split over several fragments can be put together again by the receiver, so subscribe to `post_llm_call` instead when the full text is enough.
 
 `hermes hooks list` shows configured outbound targets alongside shell hooks, including whether each target is signed.

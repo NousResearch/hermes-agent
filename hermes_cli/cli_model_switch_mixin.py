@@ -33,6 +33,7 @@ _RUNTIME_FIELDS = (
 
 _SWITCH_INIT_FIELDS = (
     "_reasoning_user_set", "_model_is_default", "acp_command", "acp_args", "_credential_pool", "_provider_source",
+    "_credential_source",
     "_credentials_rate_limited", "_credentials_terminal", "_active_agent_route_signature")
 
 
@@ -145,8 +146,13 @@ def stored_session_route(session_meta, *, current_model, current_provider):
 def _main_slot_serves(model) -> bool:
     """An empty provider means the row ran on the profile's route; it is lost only once that route
     targets another model (#132648)."""
+    from hermes_cli.config import load_config_readonly
+    from hermes_cli.model_normalize import same_served_model
+    from hermes_cli.route_identity import configured_model_base_url
     from hermes_cli.runtime_provider import _get_model_config
-    return str(_get_model_config().get("default") or "").strip() == str(model or "").strip()
+    main = _get_model_config()
+    return same_served_model(main.get("default"), model,
+                             main.get("base_url") or configured_model_base_url(load_config_readonly() or {}))
 
 
 def _heal_bare_custom_provider(provider, *, base_url, model):
@@ -540,10 +546,11 @@ class CLIModelSwitchMixin:
 
         try:
             from hermes_cli.model_normalize import (
-                _AGGREGATOR_PROVIDERS, normalize_model_for_provider)
+                _AGGREGATOR_PROVIDERS, normalize_model_for_provider, strip_ollama_prefix)
             if resolved_provider not in _AGGREGATOR_PROVIDERS:
                 _adopt(
-                    normalize_model_for_provider(current_model, resolved_provider),
+                    normalize_model_for_provider(
+                        strip_ollama_prefix(current_model, getattr(self, "base_url", "")), resolved_provider),
                     lambda new: t("cli.model.normalized_model", old=current_model, new=new, provider=resolved_provider))
         except Exception:
             pass

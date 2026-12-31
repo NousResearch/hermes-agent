@@ -39,11 +39,12 @@ def normalize_main_model_assignment(provider: str, model: str) -> tuple[str, str
        Matching only that syntax (not ``startswith("custom")``) avoids swallowing
        unconfigured vendors like ``customproxy``.
     2. Model-format normalization for the resolved provider via
-       ``normalize_model_for_provider`` (custom/user providers keep the model verbatim).
+       ``normalize_model_for_provider`` (custom/user providers keep the model verbatim,
+       except a redundant ``ollama/`` on an Ollama endpoint).
     """
     from hermes_cli.config import get_compatible_custom_providers, load_config
     from hermes_cli.models import _AGGREGATOR_PROVIDERS, _KNOWN_PROVIDER_NAMES, normalize_provider
-    from hermes_cli.model_normalize import normalize_model_for_provider
+    from hermes_cli.model_normalize import normalize_model_for_provider, strip_ollama_prefix
     from hermes_cli.providers import resolve_custom_provider, resolve_user_provider
 
     prov_in = (provider or "").strip()
@@ -62,7 +63,7 @@ def normalize_main_model_assignment(provider: str, model: str) -> tuple[str, str
         prov_in, user_providers if isinstance(user_providers, dict) else {}
     ) or resolve_custom_provider(prov_in, get_compatible_custom_providers(cfg))
     if declared is not None:
-        return declared.id, model_in
+        return declared.id, strip_ollama_prefix(model_in, declared.base_url)
 
     is_custom_provider_slug = canonical == "custom" or canonical.startswith("custom:")
     if canonical not in _KNOWN_PROVIDER_NAMES and not is_custom_provider_slug and "/" in model_in:

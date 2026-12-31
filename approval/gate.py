@@ -41,18 +41,22 @@ from approval.context import (
     _should_fall_through_to_cli_approval,
     get_current_session_key,
 )
+from approval.detection.git_discard import MIRROR_DESCRIPTION
 from approval.detection.patterns import (
+    DISK_WIPE_DESCRIPTIONS, NEVER_SAVED_DESCRIPTIONS, disk_wipe,
     _SCAN_INCOMPLETE_DESCRIPTION, _approval_key_aliases, _check_sudo_stdin_guard, detect_content_rule_keys,
     detect_dangerous_command, detect_hardline_command, hardline_scan_incomplete, SMART_MANUAL_ONLY_DESCRIPTIONS,
 )
 from approval.detection.remote_vcs import detect_remote_writes
 from approval.expired_rules import forget_session as _forget_expired_rules, rule_proposal_field
 from approval.floors import (
+    _SCAN_INCOMPLETE_BLOCK_MESSAGE, _disk_wipe_block,
     _command_matches_permanent_allowlist, _hardline_block_result, _has_allowlist_shell_operator,
-    _matching_permanent_allowlist_entry, _match_user_deny_rule, _sudo_stdin_block_result, _user_deny_block_result,
+    _matching_permanent_allowlist_entry, _match_user_deny_rule, _mirror_push_keys, _sudo_stdin_block_result, _user_deny_block_result,
+    _allowlist_advice,
 )
 from approval.gateway_wait import _await_gateway_decision, live_entries
-from approval.gate_cards import _kept_jobs, _kind_field
+from approval.gate_cards import _gateway_command_prompt, _kept_jobs, _kind_field
 from approval.policy_breaker import policy_denial
 from approval.provenance import allowlisted_result, nearest_saved_rule, preapproved_result, prompt_reason
 from approval.prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
@@ -542,9 +546,9 @@ def _approval_scope(session_key: str, pattern_key: str) -> str | None:
     """``'permanent'``, ``'session'`` or None for one key, from ONE read of both stores, so the
     decision and its provenance label cannot disagree when a grant is revoked concurrently.
     Accepts the canonical key and the legacy regex-derived key so existing command_allowlist
-    entries survive key migrations. The scan-incomplete key is never pre-approved: only a human
-    may approve that finding, once, so a hand-edited command_allowlist or session entry is ignored."""
-    if pattern_key == _SCAN_INCOMPLETE_DESCRIPTION:
+    entries survive key migrations. The scan-incomplete and disk-wipe keys are never pre-approved: only a
+    human may approve them, once, so a hand-edited command_allowlist or session entry is ignored."""
+    if pattern_key in NEVER_SAVED_DESCRIPTIONS:
         return None
     aliases = _approval_key_aliases(pattern_key)
     with _lock:
@@ -564,8 +568,8 @@ def is_approved(session_key: str, pattern_key: str) -> bool:
 
 def _is_permanently_approved(pattern_key: str) -> bool:
     """Permanent approval only, with compatibility for migrated pattern keys (never the
-    scan-incomplete key, see :func:`_approval_scope`)."""
-    if pattern_key == _SCAN_INCOMPLETE_DESCRIPTION:
+    scan-incomplete or disk-wipe key, see :func:`_approval_scope`)."""
+    if pattern_key in NEVER_SAVED_DESCRIPTIONS:
         return False
     aliases = _approval_key_aliases(pattern_key)
     with _lock:
@@ -584,7 +588,7 @@ def permanently_covers(pattern_keys: list[str]) -> bool:
     The config read runs under ``_allowlist_write_lock`` alone, as a save's does: ``_lock`` is taken
     only for the in-memory sync and lookup, so a stalled read never blocks ``has_pending_request``
     (an expired-rule save's first step), and no concurrent save lands between the read and the sync."""
-    if _SCAN_INCOMPLETE_DESCRIPTION in pattern_keys:
+    if not NEVER_SAVED_DESCRIPTIONS.isdisjoint(pattern_keys):
         return False
     with _allowlist_write_lock:
         on_disk = _read_permanent_allowlist_logged(_baseline_key())
@@ -894,13 +898,6 @@ _FORK_DENIED = (
     "the user. Do NOT retry; find an approach that needs no approval."
 )
 
-_SCAN_INCOMPLETE_BLOCK_MESSAGE = (
-    "BLOCKED: this command is too long or complex for the approval guard to read to the end, so "
-    "only a human may approve it, and {why}. Split it into smaller commands the guard can read, "
-    "or ask the user to run it themselves. Do not run it from a file to get around this check."
-)
-
-
 def _scan_incomplete_block(why: str) -> dict:
     """Refusal for a command the hardline scan could not finish where no human reviews it (YOLO,
     ``approvals.mode: off``, cron / -q / unattended approve-mode, no prompt surface, a pre-confirmed
@@ -942,6 +939,8 @@ def _pending_result(spec, session_key: str, *, command: str, description: str,
     from approval.notify_lease import stranded_denial
     if _SCAN_INCOMPLETE_DESCRIPTION in pattern_keys:
         return _scan_incomplete_block(_NO_REVIEWER_PRESENT)
+    if not DISK_WIPE_DESCRIPTIONS.isdisjoint(pattern_keys):
+        return _disk_wipe_block(description)
     if (denied := stranded_denial(session_key, gateway, spec.noun, pattern_key, description)) is not None:
         return denied
     if not spec.pending_keys:
@@ -1068,8 +1067,9 @@ def _command_findings(command: str) -> list[tuple[str, str]]:
     is_dangerous, pattern_key, description = detect_dangerous_command(command)
     if not is_dangerous:
         return []
-    findings = [(pattern_key, description)] + [
-        (key, key) for key in detect_content_rule_keys(command) if key != pattern_key]
+    first = [(pattern_key, description)] if pattern_key != MIRROR_DESCRIPTION else [
+        (key, key) for key in _mirror_push_keys(command, _is_permanently_approved)]
+    findings = first + [(key, key) for key in detect_content_rule_keys(command) if key != pattern_key]
     if pattern_key != _SCAN_INCOMPLETE_DESCRIPTION and hardline_scan_incomplete(command):
         findings.append((_SCAN_INCOMPLETE_DESCRIPTION, _SCAN_INCOMPLETE_DESCRIPTION))
     return findings
@@ -1123,14 +1123,15 @@ def _unattended_deny(command: str, ctx: _Unattended) -> dict | None:
     if ctx.mode() != "deny":
         return None
 
-    def block(subject: str, noun: str = "dangerous commands",
-              advice: str = "Find an alternative approach that avoids this command.") -> dict:
+    def block(subject: str, advice: str, noun: str = "dangerous commands") -> dict:
         return {"approved": False, **policy_denial(ctx.block_message(subject, noun=noun, advice=advice))}
 
     pending = _unapproved_findings(command, _is_permanently_approved)
     if pending is not None:
         keys, description = pending
-        result = block(f"Command flagged as dangerous ({description})")
+        advice = "Find an alternative approach that avoids this command." + _allowlist_advice(
+            command, keys, _is_permanently_approved, remote_writes=not ctx.person_asked)
+        result = block(f"Command flagged as dangerous ({description})", advice)
         if ctx.name == "single_query":
             result.update(pattern_key=keys[0], description=description)
         return result
@@ -1333,29 +1334,6 @@ def _human_decision(spec: _GateSpec, *, command: str, description: str, pattern_
         return _denied(refusal, pattern_key=pattern_key, description=description, outcome="preapproved", noun=spec.noun)
     shown, file_diff = preview(command) if preview is not None else (command, None)
     return _ask_human(spec, command=shown, file_diff=file_diff, description=description, pattern_key=pattern_key, **ask)
-
-
-def _gateway_command_prompt(command: str, description: str, pattern_key: str, pattern_keys: list[str],
-                            *, one_shot: bool, allow_permanent: bool, runs_on: str | None,
-                            smart_denied: bool, why: str | None = None, boundary: dict | None = None,
-                            effect: dict | None = None, file_diff: dict | None = None) -> dict:
-    """Build display fields from already-redacted command and description."""
-    # Smart DENY overrides are one-operation decisions, so the UI must not offer a
-    # permanent or session scope.
-    data = {
-        "command": command, "pattern_key": pattern_key,
-        "pattern_keys": pattern_keys, "description": description,
-        "allow_permanent": allow_permanent,
-        "allow_session": not one_shot,
-        "why": why, "effect": effect, **({"file_diff": file_diff} if file_diff else {}),
-    }
-    if runs_on:
-        data["runs_on"] = runs_on
-        if boundary:
-            data["boundary"] = boundary
-    if smart_denied:
-        data["smart_denied"] = True
-    return data
 
 
 def _ask_human(spec: _GateSpec, *, command: str, description: str,
@@ -1813,6 +1791,8 @@ def check_preconfirmed_command_guards(command: str, env_type: str, has_host_acce
         return floor
     if hardline_scan_incomplete(command):
         return _scan_incomplete_block(_NO_REVIEWER_PRECONFIRMED)
+    if wiped := disk_wipe(command):
+        return _disk_wipe_block(": ".join(wiped), _NO_REVIEWER_PRECONFIRMED)
     return _approved()
 
 
@@ -1841,12 +1821,16 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
     # A command the hardline scan could not finish is human-only: no bypass, allowlist glob,
     # unattended approve-mode or guardian LLM approves it (see _human_decision).
     unread = hardline_scan_incomplete(command)
-    if _bypass_honoured(approval_mode):
+    # Erasing a disk is asked every time, whatever the mode, and refused where nobody can answer.
+    wiped = disk_wipe(command)
+    if _bypass_honoured(approval_mode) and (unread or not wiped):
         return _scan_incomplete_block(_NO_REVIEWER_BYPASS) if unread else _approved()
-    if not unread and _command_matches_permanent_allowlist(command):
+    if not unread and not wiped and _command_matches_permanent_allowlist(command):
         return _allowlisted(command)
 
     approval_callback, is_cli, is_gateway, is_ask = _presence(approval_callback)
+    if wiped and (getattr(approval_callback, "_is_auto_approve", False) or not (is_cli or is_gateway or is_ask)):
+        return _disk_wipe_block(": ".join(wiped))
     # Outside CLI/gateway/ask flows we never block on approvals: each
     # unattended context applies its configured deny/approve mode, else allow.
     if not is_cli and not is_gateway and not is_ask:
@@ -1879,6 +1863,7 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
         # hardline scan finished still reaches a human.
         is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
         smart=approval_mode == "smart" and not unread and _SCAN_INCOMPLETE_DESCRIPTION not in keys,
+        once_only=wiped is not None,  # two identical wipes asked at once are two answers
         runs_on=env_type, boundary=lambda: card_boundary(env_type, has_host_access),
     )
 

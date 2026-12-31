@@ -174,6 +174,30 @@ def test_isolated_auth_from_a_profile_without_its_own_logins_copies_the_roots_it
 
 
 @pytest.mark.parametrize("share_auth", [True, False], ids=["shared", "isolated-auth"])
+def test_a_clone_of_a_profile_on_its_own_logins_gets_none_of_the_roots(launch, share_auth):
+    """``auth.inherit_default_logins: false`` travels with the source's config, so the clone reads no root
+    login either, and the receipt does not call the logins shared."""
+    (launch / "auth.json").write_text('{"version": 1, "providers": {}, "credential_pool": {"openrouter": '
+                                      '[{"id": "root-key", "auth_type": "api_key", "access_token": "sk-or-x"}]}}')
+    source = _named_source(launch)
+    (source / "auth.json").unlink()
+    with (source / "config.yaml").open("a") as handle:
+        handle.write("auth:\n  inherit_default_logins: false\n")
+    result = provision_profile(ProfileCreateRequest(name="work", clone_from="src", clone_config=True, share_auth=share_auth))
+    assert result.mirrored["auth"] is False
+    assert not (result.path / "auth.json").exists()
+
+
+def test_a_clone_on_its_own_logins_is_not_told_it_uses_the_default_profiles(launch):
+    """The source's subscription login can't be copied, and the clone does not fall back to the root's."""
+    with (_named_source(launch) / "config.yaml").open("a") as handle:
+        handle.write("auth:\n  inherit_default_logins: false\n")
+    result = provision_profile(ProfileCreateRequest(name="work", clone_from="src", clone_config=True))
+    warning = next(w for w in result.warnings if "anthropic" in w)
+    assert "the profile uses no login for them" in warning and "default profile" not in warning
+
+
+@pytest.mark.parametrize("share_auth", [True, False], ids=["shared", "isolated-auth"])
 def test_a_clone_source_gone_before_the_logins_step_copies_no_logins(launch, monkeypatch, share_auth):
     """The source is re-read for its logins after the core create. If it is gone by then, the profile gets
     no auth.json: never the named launch profile's, which would sign it in as that profile's account."""

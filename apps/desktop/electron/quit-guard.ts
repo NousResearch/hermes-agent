@@ -19,6 +19,8 @@ export interface ActiveWork {
   count: number
   /** Names of files with unsaved Files-pane edits. Absent when there are none. */
   unsavedFiles?: string[]
+  /** Titles of Browser pages that asked to stay. Known only to the quit that asked them. */
+  unsavedPages?: string[]
 }
 
 const MAX_UNSAVED_FILES = 50
@@ -139,6 +141,18 @@ function unsavedQuitPrompt(work: ActiveWork, files: readonly string[], backendOw
   }
 }
 
+const pagesLine = (pages: readonly string[]) =>
+  pages.length === 1
+    ? `Quitting can lose what you entered on this page: ${pages[0]}`
+    : `Quitting can lose what you entered on these pages: ${pages.slice(0, MAX_LISTED).join(', ')}${pages.length > MAX_LISTED ? ', …' : ''}`
+
+/** The Browser's own question, once for all pages of the quit. */
+const pagesQuitPrompt = (pages: readonly string[]): QuitPrompt => ({
+  buttons: ['Stay', 'Quit'],
+  detail: pagesLine(pages),
+  message: pages.length === 1 ? 'Leave this page?' : `Leave these ${pages.length} pages?`
+})
+
 export interface QuitPrompt {
   /** [cancel, confirm]: index 0 keeps the app open, index 1 quits. */
   buttons: readonly [string, string]
@@ -184,9 +198,21 @@ export function quitPromptFor(
   backendOwned: boolean = true
 ): null | QuitPrompt {
   const unsaved = work.unsavedFiles ?? []
+  const pages = work.unsavedPages ?? []
+  const isQuiet = work.count < 1 && unsaved.length < 1
 
-  if (quittingForHandoff || (work.count < 1 && unsaved.length < 1)) {
+  if (quittingForHandoff || (isQuiet && pages.length < 1)) {
     return null
+  }
+
+  if (isQuiet) {
+    return pagesQuitPrompt(pages)
+  }
+
+  if (pages.length > 0) {
+    const prompt = quitPromptFor({ ...work, unsavedPages: undefined }, quittingForHandoff, backendOwned)
+
+    return prompt && { ...prompt, detail: `${prompt.detail}\n\n${pagesLine(pages)}` }
   }
 
   if (unsaved.length > 0) {
@@ -234,7 +260,7 @@ export function shouldGuardWindowClose(
   isMac: boolean,
   hasOtherChatWindows: boolean
 ): boolean {
-  if (isMac || quittingForHandoff || hasOtherChatWindows || (work.count < 1 && !work.unsavedFiles?.length)) {
+  if (isMac || quittingForHandoff || hasOtherChatWindows || (work.count < 1 && !work.unsavedFiles?.length && !work.unsavedPages?.length)) {
     return false
   }
 

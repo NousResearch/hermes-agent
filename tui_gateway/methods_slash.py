@@ -394,6 +394,68 @@ def _format_live_status_output(sid: str, session: dict, arg: str) -> str:
     return str(response.get("result", {}).get("output") or "")
 
 
+# /reasoning and /yolo change the LIVE agent's settings. The slash worker is a separate HermesCLI, so a worker
+# run reported "set" while the session kept its old effort and approvals. Both go through the config.set branch
+# Desktop (/reasoning) and Ink (Shift+Tab) already send; what it refuses changes nothing and is said as refused.
+_REASONING_HEADLINES = {"show": "headline_on", "hide": "headline_off", "full": "headline_full",
+                        "clamp": "headline_clamped"}
+
+
+def _live_setting(sid: str, session: dict, command: str, arg: str, value: str, scope: str = "") -> dict:
+    """``config.set`` for a typed command, after the ``pre_command`` observer the slash worker used to fire."""
+    from hermes_cli.plugins import fire_pre_command_hook
+    with _session_profile_runtime_scope(session):  # ty: ignore[unresolved-reference]  # rebound from server.py
+        fire_pre_command_hook(surface="cli", command=command, alias_used=command, args_raw=arg,
+                              session_key=session["session_key"])
+    return _methods["config.set"]("slash", {"session_id": sid, "key": command, "value": value,  # ty: ignore[unresolved-reference]  # rebound from server.py
+                                            **({"scope": scope} if scope else {})})
+
+
+def _format_live_reasoning_output(sid: str, session: dict, arg: str) -> str | None:
+    from agent.i18n import t
+    from agent.reasoning_effort import offered_effort_levels
+    if _session_uses_compute_host(session):  # ty: ignore[unresolved-reference]  # rebound from server.py
+        return None
+    tokens = arg.strip().lower().split()
+    value = " ".join(tok for tok in tokens if tok not in ("--global", "--session"))
+    with _session_profile_runtime_scope(session):  # ty: ignore[unresolved-reference]  # rebound from server.py
+        provider, model, base_url, api_mode = _reasoning_route(session)  # ty: ignore[unresolved-reference]  # rebound from server.py
+        usage = t("cli.commands.reasoning.usage",
+                  levels="|".join(offered_effort_levels(provider, model, base_url, api_mode)))
+        if not value:
+            got = _methods["config.get"]("slash", {"session_id": sid, "key": "reasoning"}).get("result") or {}  # ty: ignore[unresolved-reference]  # rebound from server.py
+            full = bool((_load_cfg().get("display") or {}).get("reasoning_full"))  # ty: ignore[unresolved-reference]  # rebound from server.py
+            shown = _session_show_reasoning(sid)  # ty: ignore[unresolved-reference]  # rebound from server.py
+            display = t(f"cli.commands.reasoning.display_{'on' if shown else 'off'}")
+            return "\n".join((t("cli.commands.reasoning.effort_line", level=got.get("value", "medium")),
+                              t("cli.commands.reasoning.display_line", display=display, full=t(
+                                  f"cli.commands.reasoning.full_state_{'full' if full else 'clamped'}")), usage))
+        explicit_global = "--global" in tokens
+        response = _live_setting(sid, session, "reasoning", arg, value, "global" if explicit_global else "")
+        if error := response.get("error"):
+            return f"{error.get('message')}\n{usage}"
+        reported = str(response["result"].get("value") or value)
+        if headline := _REASONING_HEADLINES.get(reported):
+            return t("cli.commands.reasoning.display_saved", headline=t(f"cli.commands.reasoning.{headline}"))
+        scope = t("cli.commands.shared.scope_saved" if explicit_global else "cli.commands.shared.scope_session")
+        return t("cli.commands.reasoning.effort_set", effort=reported, scope=scope)
+
+
+def _format_live_yolo_output(sid: str, session: dict, arg: str) -> str | None:
+    from agent.i18n import t
+    from approval.gate import _YOLO_MODE_FROZEN
+    if _YOLO_MODE_FROZEN:
+        return t("cli.session.yolo_locked", state=t("cli.session.yolo_state_locked_on"))
+    if _session_uses_compute_host(session):  # ty: ignore[unresolved-reference]  # rebound from server.py
+        return None
+    response = _live_setting(sid, session, "yolo", arg, arg)
+    if error := response.get("error"):
+        return str(error.get("message"))
+    on = str(response["result"].get("value")) == "1"
+    return t("cli.session.yolo_on" if on else "cli.session.yolo_off",
+             state=t("cli.shared.label_on_upper" if on else "cli.shared.label_off_upper"))
+
+
 # name → (reply when there is no session, formatter(sid, session, arg) or a fixed reply).
 # A None no-session reply means the formatter handles a missing session itself.
 _LIVE_SLASH_OUTPUT = {
@@ -412,7 +474,8 @@ _LIVE_SLASH_OUTPUT = {
     "clear": (None, "Screen clear is terminal-only; desktop/TUI chat left unchanged."),
     "models": (None, "Use /model to view or switch the current model; desktop users can also open the model picker."),
     "rename": (None, "Use /title <name> to rename this session."),
-    "effort": (None, "Use /reasoning <effort> to change reasoning effort.")}
+    "effort": (None, "Use /reasoning <effort> to change reasoning effort."),
+    "reasoning": (None, _format_live_reasoning_output), "yolo": (None, _format_live_yolo_output)}
 
 
 def _live_slash_command_output(sid: str, session: Optional[dict], name: str, arg: str) -> Optional[str]:

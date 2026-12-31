@@ -457,6 +457,27 @@ ${payload}
     expect(artifacts[0]).toMatchObject({ kind: 'file', value: '/tmp/generated/palette.icc' })
   })
 
+  it('leaves out files a stored compaction summary quotes, not files of a reply that quotes one (#177442)', () => {
+    const summary = '[CONTEXT COMPACTION — REFERENCE ONLY] Saved to /work/old.png ![](https://example.com/old.png)'
+
+    const artifacts = collectArtifactsForSession(makeSession({ id: 'compaction-session' }), [
+      { _compressed_summary: true, content: summary, display_kind: 'hidden', role: 'assistant' },
+      {
+        _compressed_summary: true,
+        content: `Saved to /work/merged.md\n\n${summary}`,
+        display_content: 'Saved to /work/merged.md',
+        role: 'assistant'
+      },
+      { content: summary.replaceAll('old', 'quoted'), role: 'assistant' }
+    ])
+
+    expect(artifacts.map(artifact => artifact.value).sort()).toEqual([
+      '/work/merged.md',
+      '/work/quoted.png',
+      'https://example.com/quoted.png'
+    ])
+  })
+
   it('lists the file the agent wrote, not the files it read, listed, grepped or logged to (#164214)', () => {
     const artifacts = collectArtifactsForSession(makeSession({ id: 'working-files-session' }), [
       {

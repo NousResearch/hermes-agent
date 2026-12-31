@@ -120,4 +120,4 @@ handler does; `client-local (cli_only)` commands are terminal/UI features of a c
 | `/wake` | refused | HermesCLI._handle_wake_command | local | action: wake | slash.exec: refused | client-local (cli_only) |
 | `/whoami` | read | HermesCLI._handle_whoami_command | slash.exec | slash.exec | slash.exec |  |
 | `/worktree` | refused | HermesCLI._handle_worktree_command | slash.exec: refused | unavailable: terminal | slash.exec: refused | client-local (cli_only) |
-| `/yolo` | control | HermesCLI._toggle_yolo | config.set | action: yolo | slash.exec | per-session setting (gateway handler) |
+| `/yolo` | control | HermesCLI._cmd_yolo | config.set | action: yolo | slash.exec | per-session setting (gateway handler) |

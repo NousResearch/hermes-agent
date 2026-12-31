@@ -37,6 +37,7 @@ import { namingKit } from './naming'
 import type { NamingKit } from './naming'
 import { sightKit } from './sight'
 import type { SightKit } from './sight'
+import { spotsKit } from './spots'
 import { targetsKit } from './targets'
 import type { TargetsKit } from './targets'
 import type {
@@ -77,7 +78,7 @@ export interface ActKit {
 export function buildActKit(doc: Document): ActKit {
   const secrets = secretKit()
   const naming = namingKit(doc, secrets)
-  const visibility = visibilityKit(doc, doc.defaultView, secrets)
+  const visibility = visibilityKit(doc, doc.defaultView, secrets, spotsKit)
 
   const dropdown = dropdownKit(doc, secrets)
   const targets = targetsKit(doc, secrets, visibility)
@@ -116,6 +117,8 @@ export function actInPageCore(
   // Declared inside, not at module scope: this body is stringified and eval'd
   // in the guest page, where a module-level constant is simply not defined.
   const maxElements = 120
+  // A page that keeps making and dropping controls must not grow this for ever.
+  const maxGone = 200
   // How alike a remembered element and a fresh one have to be before the
   // handle moves across. Below it we mint a new handle instead: a re-render
   // costing the agent a re-read is a cheap mistake, and a handle silently
@@ -138,11 +141,30 @@ export function actInPageCore(
     bound.name = entry.label || entry.value || ''
     bound.off = !!entry.disabled
     bound.options = kit.dropdown.keyOf(entry.options)
-    // One it was told and that now fits a twin as well is still what it goes by.
-    bound.selector = entry.selector || bound.selector
     bound.value = entry.value || ''
 
     return moved
+  }
+
+  /** Note which selectors this answer tells the agent, and which it was told
+   *  for controls of `book` that are no longer among the `kept`. */
+  const tell = (book: PreviewActBinding[], kept: PreviewActBinding[], entries: PreviewElement[]) => {
+    const told = new Map(entries.map(entry => [entry.ref, entry.selector]))
+    const current = Array.from(told.values())
+
+    const left = book
+      .filter(bound => bound.selector && bound.home && kept.indexOf(bound) === -1)
+      .map(bound => ({ home: new WeakRef(bound.home!), selector: bound.selector! }))
+
+    // One that now fits a twin as well is still what its control goes by.
+    for (const bound of kept) {
+      bound.selector = told.get(bound.ref) || bound.selector
+    }
+
+    holder.gone = (holder.gone || [])
+      .concat(left)
+      .filter(one => current.indexOf(one.selector) === -1)
+      .slice(-maxGone)
   }
 
   /** Look at the page and say what is there — or, once there is something to
@@ -160,6 +182,7 @@ export function actInPageCore(
     if (fresh) {
       holder.book = []
       holder.coined = {}
+      holder.gone = []
     }
 
     const book = holder.book || (holder.book = [])
@@ -229,7 +252,6 @@ export function actInPageCore(
         path: anchorOf(el),
         ref: '',
         role: entry.role,
-        selector: entry.selector,
         stable: stableOf(el),
         value: entry.value || ''
       }
@@ -310,8 +332,12 @@ export function actInPageCore(
     const churn = added.length + changed.length
 
     if (fresh || action.full || churn * 2 >= seen.elements.length) {
+      tell(book, kept, seen.elements)
+
       return { elements: seen.elements, success: true }
     }
+
+    tell(book, kept, added)
 
     const delta: PreviewActDelta = { same }
 
@@ -651,7 +677,7 @@ export function actEngineSource(): string {
   return `(function (doc, holder, action) {
   var secrets = (${secretKit.toString()})();
   var naming = (${namingKit.toString()})(doc, secrets);
-  var visibility = (${visibilityKit.toString()})(doc, doc.defaultView, secrets);
+  var visibility = (${visibilityKit.toString()})(doc, doc.defaultView, secrets, ${spotsKit.toString()});
   var dropdown = (${dropdownKit.toString()})(doc, secrets);
   var clickOnly = (${clickOnlyKit.toString()})(naming, secrets, visibility);
   var targets = (${targetsKit.toString()})(doc, secrets, visibility);

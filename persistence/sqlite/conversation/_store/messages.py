@@ -919,7 +919,7 @@ def _archive_and_compact_on_conn(
     # rewrite landing between precheck and BEGIN IMMEDIATE was archived and its stale held
     # body republished. Re-verify on the connection this commit holds, before any row moves.
     if held_for_cas:
-        mismatches = partial(held_row_mismatches, holder)
+        mismatches = partial(held_row_mismatches, holder, committing=True)
         if callable(mismatches) and mismatches(conn, session_id, held_for_cas):
             from persistence.sqlite._state.errors import HeldRowRewrittenError
             raise HeldRowRewrittenError(

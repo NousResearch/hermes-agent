@@ -2784,6 +2784,8 @@ export const en: Translations = {
       installedDetail: 'Enter its credentials to connect it.',
       installFailed: (name: string) => `Could not install ${name}`,
       lazyOff: 'Automatic plugin installs are off (security.allow_lazy_installs), so Hermes does not install it from here.',
+      pluginNeedsPackage: module => `This plugin needs the Python package ${module}, which is not installed. Update or reinstall the plugin, then restart the gateway.`,
+      pluginNotLoaded: 'This plugin could not be loaded. See the gateway log for the cause.',
       runCommand: 'Install it from a terminal:',
     },
     search: 'Search messaging...',

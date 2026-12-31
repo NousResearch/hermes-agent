@@ -4,6 +4,7 @@ Also: a platform plugin installed after this process imported config is labelled
 its own manifest on the Channels card, not shown as raw env names in plain text.
 """
 
+import contextlib
 import os
 
 import pytest
@@ -312,28 +313,95 @@ def test_channels_page_poll_signature_moves_when_a_platform_plugin_lands_elsewhe
     assert poll() != loaded
 
 
-def test_an_enabled_platform_plugin_that_cannot_load_keeps_its_card_and_says_why():
-    """#170885: after an update broke the plugin, the channel vanished from the Messaging page."""
+_WORKS = """from gateway.platforms.base import BasePlatformAdapter
+def register(ctx):
+    ctx.register_platform(name="brokenchat", label="Broken Chat", adapter_factory=lambda config: None, check_fn=lambda: True)
+"""
+_NEEDS_SDK = "import an_sdk_that_is_gone\n"
+
+
+def _put_brokenchat(home, code, version="1.0.0", enabled=True):
+    """``brokenchat`` in *home* as an install or update leaves it: files replaced, config enabling it."""
+    plugin = home / "plugins" / "brokenchat"
+    plugin.mkdir(parents=True, exist_ok=True)
+    (plugin / "plugin.yaml").write_text(f"name: brokenchat\nkind: platform\nversion: {version}\n", encoding="utf-8")
+    (plugin / "__init__.py").write_text(code, encoding="utf-8")
+    (home / "config.yaml").write_text(
+        f"plugins:\n  enabled: [brokenchat]\nplatforms:\n  brokenchat:\n    enabled: {str(enabled).lower()}\n", encoding="utf-8")
+
+
+@contextlib.contextmanager
+def _agent_home(home):
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    token = set_hermes_home_override(home)
+    try:
+        yield
+    finally:
+        reset_hermes_home_override(token)
+
+
+def _brokenchat_card(profile=None):
     import asyncio
 
     from hermes_cli.web_routers.messaging import get_messaging_platforms
+    cards = asyncio.run(get_messaging_platforms(profile=profile) if profile else get_messaging_platforms())["platforms"]
+    return next((c for c in cards if c["id"] == "brokenchat"), None)
 
-    def card():
-        cards = asyncio.run(get_messaging_platforms())["platforms"]
-        return next((c for c in cards if c["id"] == "brokenchat"), None)
 
-    plugin = get_hermes_home() / "plugins" / "brokenchat"
-    plugin.mkdir(parents=True)
-    (plugin / "plugin.yaml").write_text("name: brokenchat\nkind: platform\nversion: 1.0.0\n", encoding="utf-8")
-    (plugin / "__init__.py").write_text("import an_sdk_that_is_gone\n", encoding="utf-8")
-    assert card() is None  # installed but never enabled: not a channel the user expects
+_BROKEN = ("fatal", "plugin_load_failed")
 
-    config = load_config()
-    config["plugins"] = {**(config.get("plugins") or {}), "enabled": ["brokenchat"]}
-    config["platforms"] = {"brokenchat": {"enabled": True}}
-    save_config(config)
-    from hermes_cli.plugins import discover_plugins
-    discover_plugins(force=True)
-    broken = card()
-    assert (broken["enabled"], broken["state"]) == (True, "fatal")
-    assert "an_sdk_that_is_gone" in broken["error_message"]
+
+def _failure(card):
+    return card["state"], card["error_code"]
+
+
+def test_an_enabled_platform_plugin_that_cannot_load_keeps_its_card_and_says_why():
+    """#170885: after an update broke the plugin, the channel vanished from the Messaging page."""
+    home = get_hermes_home()
+    _put_brokenchat(home, _NEEDS_SDK)
+    (home / "config.yaml").write_text("{}\n", encoding="utf-8")
+    assert _brokenchat_card() is None  # installed but never enabled: not a channel the user expects
+    _put_brokenchat(home, _NEEDS_SDK, version="1.0.1")
+    card = _brokenchat_card()
+    assert card["enabled"] and _failure(card) == _BROKEN
+    assert "an_sdk_that_is_gone" in card["error_message"]
+    assert card["missing_module"] == "an_sdk_that_is_gone"  # clients word the sentence from this
+
+
+@pytest.mark.parametrize("raises", [
+    "RuntimeError(f'cannot read {__file__}: token={KEY}')",
+    "ModuleNotFoundError(f'{__file__} {KEY}', name=KEY)",
+    "ModuleNotFoundError(f\"No module named '{__file__}'\", name=__file__)",
+])
+def test_a_plugins_exception_text_never_reaches_the_response(raises):
+    secret = "sk_live_" + "9f8e7d6c" * 3
+    _put_brokenchat(get_hermes_home(), f"KEY = {secret!r}\nraise {raises}\n")
+    card = _brokenchat_card()
+    assert _failure(card) == _BROKEN
+    assert secret not in str(card) and str(get_hermes_home()) not in str(card) and "__init__" not in str(card)
+    assert "gateway log" in card["error_message"] and card["missing_module"] is None
+
+
+def test_one_agents_broken_plugin_is_not_hidden_by_another_agents_working_copy():
+    root = get_hermes_home()
+    for name, code in (("ana", _WORKS), ("ben", _NEEDS_SDK)):
+        home = root / "profiles" / name
+        home.mkdir(parents=True)
+        _put_brokenchat(home, code)
+    assert _failure(_brokenchat_card("ben")) == _BROKEN
+    assert _brokenchat_card("ana")["error_code"] is None
+    with _agent_home(root / "profiles" / "ana"):  # ana's chats run in this process too, which names the platform for good
+        from gateway.config import Platform
+        assert Platform("brokenchat").value == "brokenchat"
+    assert _failure(_brokenchat_card("ben")) == _BROKEN
+
+
+def test_an_update_that_breaks_a_working_plugin_is_reported_and_off_stays_off():
+    home = get_hermes_home()
+    _put_brokenchat(home, _WORKS)
+    assert _brokenchat_card()["error_code"] is None
+    _put_brokenchat(home, _NEEDS_SDK, version="1.10.0")
+    assert _failure(_brokenchat_card()) == _BROKEN
+    _put_brokenchat(home, _NEEDS_SDK, version="1.10.0", enabled=False)
+    card = _brokenchat_card()
+    assert (card["enabled"], card["error_message"], *_failure(card)) == (False, None, "disabled", None)

@@ -219,6 +219,13 @@ def _relay_disabled_platform_ids(read_config: Callable[[], Any]) -> frozenset[st
         return frozenset()
 
 
+# Fixed sentences for ``plugin_load_failed``, which the clients word in the user's language: the exception itself
+# is the plugin's text and never leaves the gateway log.
+_PLUGIN_NEEDS_PACKAGE = ("This plugin needs the Python package {module}, which is not installed. "
+                         "Update or reinstall the plugin, then restart the gateway.")
+_PLUGIN_NOT_LOADED = "This plugin could not be loaded. See the gateway log for the cause."
+
+
 def _messaging_platform_payload(
     entry: dict[str, Any], env_on_disk: dict[str, str], runtime: dict | None,
     *, scoped: bool, gateway_running: bool, read_config: Callable[[], Any], source_keys: Collection[str] = (),
@@ -275,15 +282,15 @@ def _messaging_platform_payload(
 
     error_code = runtime_platform.get("error_code")
     error_message = runtime_platform.get("error_message")
-    if load_error := entry.get("load_error"):
+    missing_module = entry.get("missing_module")  # only on the row of a plugin that did not load; "" = another cause
+    if missing_module is not None:
         # Nothing registered, so neither the config reader nor the gateway knows this platform.
         own = (load_config().get("platforms") or {}).get(platform_id)
         enabled = not (isinstance(own, dict) and own.get("enabled") is False)
         state, error_code, error_message = "disabled", None, None
         if enabled:
             state, error_code = "fatal", "plugin_load_failed"
-            error_message = (f"The {entry['name']} plugin did not load, so its messages do not reach Hermes "
-                             f"({load_error}). Update or reinstall the plugin, then restart the gateway.")
+            error_message = (_PLUGIN_NEEDS_PACKAGE.format(module=missing_module) if missing_module else _PLUGIN_NOT_LOADED)
     if state == "startup_failed":
         error_code = error_code or "startup_failed"
         error_message = error_message or rt.get("exit_reason")
@@ -292,7 +299,8 @@ def _messaging_platform_payload(
         "id": platform_id, "name": entry["name"], "description": entry["description"],
         "docs_url": entry["docs_url"], "enabled": enabled, "configured": configured,
         "gateway_running": gateway_running, "state": state, "error_code": error_code,
-        "error_message": error_message, "updated_at": runtime_platform.get("updated_at"),
+        "error_message": error_message, "missing_module": (missing_module or None) if enabled else None,
+        "updated_at": runtime_platform.get("updated_at"),
         "home_channel": home_channel, "env_vars": env_vars,
         "disabled_by_relay": not enabled and platform_id in relay_disabled,
         # Team Gateway's shared bot carries this platform: setup is linking an account to it, and a

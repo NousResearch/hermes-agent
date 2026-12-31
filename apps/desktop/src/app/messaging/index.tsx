@@ -77,7 +77,7 @@ import {
   visibleCatalogRows
 } from './catalog-platforms'
 import { appliedLive, hasChanges, needsCredentials, optimisticToggleState, platformChanges, restartReason } from './live-apply'
-import { fieldCopy, introCopy, pairingKey, pairingLabel } from './platform-copy'
+import { fieldCopy, introCopy, pairingKey, pairingLabel, platformError } from './platform-copy'
 import { PlatformAvatar } from './platform-icon'
 import { MessagingPortal } from './portal-view'
 import { RelayLinkSetup } from './relay-link'
@@ -1296,6 +1296,7 @@ function PlatformDetail({
 }) {
   const { t } = useI18n()
   const m = t.messaging
+  const errorText = platformError(platform, m)
   const connectionId = useStore($activeConnectionId)
   const viaRelay = Boolean(platform.relay_exclusive)
 
@@ -1326,7 +1327,7 @@ function PlatformDetail({
         </div>
       </header>
 
-      {platform.error_message && <ErrorBanner>{platform.error_message}</ErrorBanner>}
+      {errorText && <ErrorBanner>{errorText}</ErrorBanner>}
 
       {/* Pending pairing requests. Rendered only when someone is actually
           waiting — an empty-state card here would be permanent chrome on a

@@ -454,6 +454,8 @@ export interface MessagingPlatformInfo {
   /** Served secondary under a multiplexed gateway: the /p/<profile>/ URL on the shared listener
    *  the client (or vendor console) must call. Null for standalone and default-profile platforms. */
   ingress_url?: null | string
+  /** With `error_code: 'plugin_load_failed'`: the Python package the plugin did not find, when that is the cause. */
+  missing_module?: null | string
   name: string
   /** Team Gateway's shared bot carries this platform: setup links a chat account to it. */
   relay_fronted?: boolean

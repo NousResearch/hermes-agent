@@ -465,6 +465,11 @@ export const zhHantRedesign: RedesignOverlay = {
     sharedListenerUrl: '透過共享 Hermes 監聽器提供，位址為',
     hintGatewayStopped: '在狀態列啟動 Hermes 以建立連線。',
     gatewayStopped: '訊息服務已停止',
+    catalog: {
+      pluginNeedsPackage: (module: string) =>
+        `此外掛需要 Python 套件 ${module}，但尚未安裝。請更新或重新安裝外掛，然後重新啟動 Hermes。`,
+      pluginNotLoaded: '無法載入此外掛。原因請查看 Hermes 日誌。'
+    },
     restartToApply: '此變更將在 Hermes 重新啟動後生效。',
     restartToReconnect: '新憑證將在 Hermes 重新啟動後生效。',
     appliedLive: '已套用到執行中的 Hermes。',

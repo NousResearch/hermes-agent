@@ -113,13 +113,15 @@ def _messaging_platform_catalog() -> tuple[dict[str, Any], ...]:
     seen: set[str] = set()
     entries: list[dict[str, Any]] = []
     builtin = [m.value for m in Platform.__members__.values() if m.value != "local"]
-    for pid in builtin + list(plugin_map):
+    # ``Platform`` keeps every id this process ever named, another agent's and an earlier version's included, so a
+    # failure belongs on the row whichever list it came from; a registration of this home's own outranks it.
+    broken = {pid: module for pid, module in failed.items() if pid not in plugin_map}
+    for pid in builtin + list(plugin_map) + list(broken):
         if pid in seen:
             continue
         seen.add(pid)
-        entries.append(_build_catalog_entry(pid, plugin_map.get(pid), env_table))
-    entries += [{**_build_catalog_entry(name, None, env_table), "load_error": why}
-                for name, why in failed.items() if name not in seen]
+        entry = _build_catalog_entry(pid, plugin_map.get(pid), env_table)
+        entries.append({**entry, "missing_module": broken[pid]} if pid in broken else entry)
 
     order = {pid: idx for idx, pid in enumerate(_PLATFORM_ORDER)}
     entries.sort(key=lambda e: (order.get(e["id"], len(_PLATFORM_ORDER)), e["name"].lower()))

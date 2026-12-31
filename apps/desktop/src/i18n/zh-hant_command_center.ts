@@ -190,6 +190,8 @@ export const zhHantCommandCenter = {
       installedDetail: '填寫憑證以完成連線。',
       installFailed: (name: string) => `無法安裝 ${name}`,
       lazyOff: '外掛自動安裝已關閉（security.allow_lazy_installs），因此 Hermes 不會在此安裝。',
+      pluginNeedsPackage: module => `此外掛需要 Python 套件 ${module}，但尚未安裝。請更新或重新安裝外掛，然後重新啟動閘道。`,
+      pluginNotLoaded: '無法載入此外掛。原因請查看閘道日誌。',
       runCommand: '在終端機中安裝：',
     },
     search: '搜尋訊息平台…',

@@ -86,8 +86,9 @@ def refresh_platform_plugins() -> None:
 
 
 def failed_platform_plugins() -> dict[str, str]:
-    """Platform plugins the bound home has enabled whose code did not load: ``{plugin name: why}``. Nothing
-    registers for them, so a channels page built from the registry alone would drop the channel silently."""
+    """Platform plugins the bound home has enabled whose code did not load: ``{plugin name: missing package, or ""}``.
+    Nothing registers for them, so a channels page built from the registry alone would drop the channel silently. The
+    failure's own text stays in the gateway log: it is the plugin's, and can hold a path or a credential."""
     from hermes_cli.plugins import get_plugin_manager
     from hermes_cli.plugins_cmd import _get_disabled_set, _get_enabled_set
     enabled, disabled = _get_enabled_set(), _get_disabled_set()
@@ -95,7 +96,7 @@ def failed_platform_plugins() -> dict[str, str]:
     for key, plugin in get_plugin_manager()._plugins.items():
         names = {key, plugin.manifest.name}
         if plugin.error and plugin.manifest.kind == "platform" and names & enabled and not names & disabled:
-            failed[plugin.manifest.name] = plugin.error
+            failed[plugin.manifest.name] = plugin.missing_module
     return failed
 
 

@@ -2534,6 +2534,8 @@
     "messaging.catalog.intro",
     "messaging.catalog.lazyOff",
     "messaging.catalog.notInstalled",
+    "messaging.catalog.pluginNeedsPackage",
+    "messaging.catalog.pluginNotLoaded",
     "messaging.catalog.runCommand",
     "messaging.catalog.sectionTitle",
     "messaging.clearConfirmDesc",

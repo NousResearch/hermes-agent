@@ -1,135 +1,108 @@
-import {
-  changeNoticeConnectionMatches,
-  normalizeChangeConnectionId,
-  normalizeChangeProfile
-} from '@/store/change-notice-keys'
-import { dropCoveredRows, putCoveredRows, remembersCoveredRows } from '@/store/covered-session-rows'
-import { $cronSessions, $messagingSessions, $sessions, sessionMatchesStoredId } from '@/store/session'
+import { normalizeChangeProfile } from '@/store/change-notice-keys'
+import { nextDeltaFenceTick } from '@/store/delta-refresh-watermarks'
 import { primaryConnectionId } from '@/store/session-copy'
-import { removalOwner, type SessionRemovalOwnerSource } from '@/store/session-removal'
 import {
-  dropSidebarSnapshotRows,
-  isSidebarSnapshotRow,
-  mayReturnToSidebarSnapshot,
-  returnSidebarSnapshotRows
-} from '@/store/sidebar-snapshot'
+  $removedSessionIds,
+  removalOwner,
+  type SessionRemovalOwnerSource,
+  tombstoneRowIds
+} from '@/store/session-removal'
+import { dropSidebarSnapshotRows } from '@/store/sidebar-snapshot'
 import type { SessionInfo } from '@/types/hermes'
 
-// The chat list is remembered twice: per gateway for one that goes away, and per machine and agent for the
-// next launch. Both outlive the optimistic hide of an archived or deleted chat (#173553), so they follow
-// the three lists here: every writer passes through these stores.
+export type ChatList = 'cron' | 'messaging' | 'recents'
 
-const machineOf = (row: SessionInfo) => row.connection_id?.trim() || primaryConnectionId() || null
+const ALL_LISTS: readonly ChatList[] = ['cron', 'messaging', 'recents']
 
-const chatIdsOf = (row: SessionInfo) =>
-  [row.id, row._lineage_root_id, ...(row._lineage_ids ?? [])].filter((id): id is string => Boolean(id))
-
-/** Finds rows of the same chats as `rows`, by any id a chat has had, in one lookup per id. Another machine
- *  or agent can hold the same id: its row is another chat. */
-function sameChats(rows: readonly SessionInfo[]): (row: SessionInfo) => boolean {
-  const ownersById = new Map<string, { machine: null | string; profile: string }[]>()
-
-  for (const row of rows) {
-    const owner = { machine: normalizeChangeConnectionId(machineOf(row)), profile: normalizeChangeProfile(row.profile) }
-
-    for (const id of new Set(chatIdsOf(row))) {
-      const owners = ownersById.get(id)
-
-      if (!owners) {
-        ownersById.set(id, [owner])
-      } else if (!owners.some(({ machine, profile }) => machine === owner.machine && profile === owner.profile)) {
-        owners.push(owner)
-      }
-    }
-  }
-
-  const held = (row: SessionInfo, id: null | string | undefined) =>
-    Boolean(
-      id &&
-      ownersById
-        .get(id)
-        ?.some(
-          ({ machine, profile }) =>
-            profile === normalizeChangeProfile(row.profile) && machine === normalizeChangeConnectionId(row.connection_id)
-        )
-    )
-
-  return row => held(row, row.id) || held(row, row._lineage_root_id) || Boolean(row._lineage_ids?.some(id => held(row, id)))
+interface Removal {
+  /** Fence tick at which the removal was known: a list read before it can still hold the chat. */
+  at: number
+  keys: Set<string>
+  lists: Set<ChatList>
 }
 
-/** The backend archived or deleted this chat. Called once that is certain, not by the list losing the row:
- *  a gateway switch empties the lists, and an optimistic hide can still fail. */
-export function forgetRemovedChat(source: SessionRemovalOwnerSource, chatIds: Array<null | string | undefined>): void {
+// Chats a gateway confirmed as archived or deleted, one entry per chat, under every id it has had. The rows
+// remembered for a gateway that goes away outlive the optimistic hide (#173553); they are never edited, only
+// read through this log. It lives as long as they do: in memory, for the life of the window.
+const removals = new Map<string, Removal>()
+// Every bare id the log has named: rows it never did cost one lookup.
+const loggedIds = new Set<string>()
+
+const chatKey = (connectionId: null | string | undefined, profile: null | string | undefined, id: string) =>
+  JSON.stringify([connectionId?.trim() || primaryConnectionId() || '', normalizeChangeProfile(profile), id])
+
+/** A chat's machine, agent and ids: another machine or agent can hold a chat with the same id. */
+export const chatKeysOf = (row: SessionInfo): string[] =>
+  tombstoneRowIds(row).map(id => chatKey(row.connection_id, row.profile, id))
+
+const removalsOf = (row: SessionInfo): Removal[] =>
+  tombstoneRowIds(row).flatMap(id =>
+    loggedIds.has(id) ? (removals.get(chatKey(row.connection_id, row.profile, id)) ?? []) : []
+  )
+
+/** The backend archived or deleted this chat. `lists` are those the answer is recent enough to change. */
+export function forgetRemovedChat(
+  source: SessionRemovalOwnerSource,
+  chatIds: Array<null | string | undefined>,
+  { at = nextDeltaFenceTick(), lists = ALL_LISTS }: { at?: number; lists?: readonly ChatList[] } = {}
+): void {
   const owner = removalOwner(source)
   const ids = chatIds.filter((id): id is string => Boolean(id))
 
-  if (!owner || !ids.length) {
+  if (!owner || !ids.length || !lists.length) {
     return
   }
 
-  const removed = (row: SessionInfo) =>
-    ids.some(id => sessionMatchesStoredId(row, id)) &&
-    normalizeChangeProfile(row.profile) === normalizeChangeProfile(owner.profile) &&
-    changeNoticeConnectionMatches(row.connection_id ?? null, owner.connectionId)
+  const entry: Removal = {
+    at,
+    keys: new Set(ids.map(id => chatKey(owner.connectionId, owner.profile, id))),
+    lists: new Set(lists)
+  }
 
-  dropCoveredRows(removed)
-  dropSidebarSnapshotRows(ids, removed)
+  for (const known of new Set([...entry.keys].map(key => removals.get(key)))) {
+    entry.at = Math.max(entry.at, known?.at ?? 0)
+    known?.keys.forEach(key => entry.keys.add(key))
+    known?.lists.forEach(list => entry.lists.add(list))
+  }
+
+  entry.keys.forEach(key => removals.set(key, entry))
+  ids.forEach(id => loggedIds.add(id))
+
+  if (lists.includes('recents')) {
+    dropSidebarSnapshotRows(ids, row => chatKeysOf(row).some(key => entry.keys.has(key)))
+  }
 }
 
-/** Rows that are new or changed in this update and name a chat the gateway lists. */
-function changedRows(rows: readonly SessionInfo[], previous: readonly SessionInfo[]): SessionInfo[] {
-  const moved = [...rows.keys()].filter(index => rows[index] !== previous[index])
-  // One changed row is a streaming or activity patch: no set of the whole list for it.
-  const known = moved.length > 1 ? new Set(previous) : null
+export const isRemovedChat = (row: SessionInfo, list: ChatList): boolean =>
+  removals.size > 0 && removalsOf(row).some(({ lists }) => lists.has(list))
 
-  return moved.flatMap(index => {
-    const row = rows[index]
-    const before = previous[index]
+/** The chat is listed again: by Undo or a restore, or by an answer read (`readAt`) after its removal. */
+export function chatListedAgain(row: SessionInfo, readAt = Number.POSITIVE_INFINITY): void {
+  for (const { at, keys } of removalsOf(row)) {
+    if (readAt > at) {
+      keys.forEach(key => removals.delete(key))
+    }
+  }
+}
 
-    // A saved row is not news, and an unsent or archived chat is not one the gateway lists.
-    if (isSidebarSnapshotRow(row) || row.archived || !(row.message_count || row._voice_chat)) {
-      return []
+/** A list answer without the chats removed since it was asked for; those it lists after that are back. */
+export function dropRemovedSince(rows: SessionInfo[], list: ChatList, readAt: number): SessionInfo[] {
+  if (!removals.size) {
+    return rows
+  }
+
+  const hidden = $removedSessionIds.get()
+
+  return rows.filter(row => {
+    if (!tombstoneRowIds(row).some(id => hidden.has(id))) {
+      chatListedAgain(row, readAt)
     }
 
-    // A renamed agent: its chats are remembered under the old name until the next answer, not under both.
-    if (before?.id === row.id && before.profile !== row.profile && machineOf(before) === machineOf(row)) {
-      return []
-    }
-
-    return (known ? known.has(row) : previous.includes(row)) ? [] : [row]
+    return !isRemovedChat(row, list)
   })
 }
 
-/** Remember every row that is new or changed in `slice`; a chat that moved here leaves the other copies.
- *  Runs on every list update, so it walks each remembered list once, however many rows changed. */
-function rememberListedRows(slice: string, rows: readonly SessionInfo[], previous: readonly SessionInfo[] = []): void {
-  if (!remembersCoveredRows() && !mayReturnToSidebarSnapshot()) {
-    return
-  }
-
-  const changed = changedRows(rows, previous)
-
-  if (!changed.length) {
-    return
-  }
-
-  for (const machine of new Set(changed.map(machineOf))) {
-    if (machine) {
-      putCoveredRows(slice, machine, changed.filter(row => machineOf(row) === machine), sameChats)
-    }
-  }
-
-  const leftRecents = dropCoveredRows(sameChats(changed), slice)
-
-  if (leftRecents.length) {
-    const wasInRecents = sameChats(leftRecents)
-    const left = changed.filter(row => wasInRecents({ ...row, connection_id: machineOf(row) ?? undefined }))
-    dropSidebarSnapshotRows(left.flatMap(chatIdsOf), sameChats(left))
-  } else if (slice === 'recents') {
-    returnSidebarSnapshotRows(changed, sameChats)
-  }
+export function _resetRemovedChatsForTests(): void {
+  removals.clear()
+  loggedIds.clear()
 }
-
-$sessions.listen((rows, previous) => rememberListedRows('recents', rows, previous))
-$cronSessions.listen((rows, previous) => rememberListedRows('cron', rows, previous))
-$messagingSessions.listen((rows, previous) => rememberListedRows('messaging', rows, previous))

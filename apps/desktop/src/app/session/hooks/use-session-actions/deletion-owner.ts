@@ -519,7 +519,7 @@ function ownerScopedDeletion(
       .filter((id): id is string => Boolean(id && canClearId(id)))
       .forEach(id => forgetPinSyncState(id, pinEdits))
     forgetLibraryRecords?.([...removedIds, ...lineageIds])
-    forgetRemovedChat(removedFrom, removedIds)
+    forgetRemovedChat(removedFrom, [...removedIds, ...lineageIds])
 
     // With no twin claiming the id, sweep every scope (#94914: the save-path and delete-path
     // scopes derive from different sources); a twin keeps its own tail.
@@ -671,7 +671,7 @@ function idScopedDeletion(profile: string | undefined, listed: ListedSession): S
     // newer one keeps its own).
     removedIds.filter((id): id is string => Boolean(id)).forEach(id => forgetPinSyncState(id, pinEdits))
     forgetLibraryRecords?.([...removedIds, ...lineageIds])
-    forgetRemovedChat(removedFrom, removedIds)
+    forgetRemovedChat(removedFrom, [...removedIds, ...lineageIds])
     dropTranscriptTailEverywhere(storedSessionId)
     // Only after the RPC lands — the optimistic eviction above can roll
     // back, and a rolled-back row must keep its watermark/marker.

@@ -11,6 +11,7 @@ import {
   recordDeltaRefreshCommit
 } from '@/store/delta-refresh-watermarks'
 import { ALL_PROFILES } from '@/store/profile'
+import { dropRemovedSince } from '@/store/removed-chat-copies'
 import { carryForwardFailedProfileSessions } from '@/store/session-failed-profiles'
 import {
   $removedSessionIds,
@@ -33,6 +34,8 @@ interface ReconcileCoveredSlicePageParams {
   previous: SessionInfo[]
   previousOnScreen?: SessionInfo[]
   slice?: 'cron' | 'messaging' | 'recents'
+  /** When the answer was asked for: chats removed since are not in it. */
+  startedAt?: number
   uncoveredConnections?: readonly string[]
 }
 
@@ -137,7 +140,9 @@ function carryForwardUncoveredConnections(
 export function reconcileCoveredSlicePage(params: ReconcileCoveredSlicePageParams): SessionInfo[] {
   const carriedPage = carryForwardOwnedProfileErrors(
     params.previous,
-    params.incoming,
+    params.slice && params.startedAt !== undefined
+      ? dropRemovedSince(params.incoming, params.slice, params.startedAt)
+      : params.incoming,
     params.errors,
     params.defaultOwner
   )

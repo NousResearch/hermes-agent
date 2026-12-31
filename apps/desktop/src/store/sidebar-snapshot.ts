@@ -32,6 +32,7 @@ import { readKey, writeKey } from '@/lib/storage'
 import { clearClosedErrors } from '@/store/closed-errors'
 import { $sessionListProfileScope, ALL_PROFILES, normalizeProfileKey } from '@/store/profile'
 import { $connection, $sessions, $unlistedSessionOwnerRows, setSessions, setSessionsLoading } from '@/store/session'
+import { primaryConnectionId } from '@/store/session-copy'
 import { $sessionTiles } from '@/store/session-states'
 import { rowsToSave } from '@/store/sidebar-draft-rows'
 import { launchesOnThisMachine } from '@/store/windows'
@@ -570,19 +571,16 @@ export function saveSidebarSnapshot(scopeKey: string, rows: readonly SessionInfo
   }
 }
 
-/** The registry connection a saved page belongs to, for its rows that name none. */
-function pageConnection(scopeKey: string): string | undefined {
-  const [kind, id] = scopeFromKey(scopeKey).machine.split(':')
-
-  return kind === 'registry' && id ? decodeURIComponent(id) : undefined
-}
-
-// Which saved pages a removed chat was taken from, by chat id, and how each named its machine.
-const takenFromPages = new Map<string, Map<string, SessionInfo>>()
-
 /** A row of a saved page with its machine named: the page's own machine is left out there. */
 function onPage(scopeKey: string, row: SessionInfo): SessionInfo {
-  return row.connection_id ? row : { ...row, connection_id: pageConnection(scopeKey) }
+  const { machine } = scopeFromKey(scopeKey)
+  const [kind, id = ''] = machine.split(':')
+  // A remote the registry does not name is the window's primary only while that has no name either.
+  const unnamed = kind === 'remote' && !primaryConnectionId()
+
+  return row.connection_id || unnamed
+    ? row
+    : { ...row, connection_id: kind === 'registry' ? decodeURIComponent(id) : machine }
 }
 
 /** Take a chat out of every saved page. Only the scope on screen is rewritten as its list changes, so
@@ -591,53 +589,16 @@ export function dropSidebarSnapshotRows(ids: readonly string[], removed: (row: S
   for (const { key } of readIndex()) {
     const raw = readKey(key)
 
-    // Looking for a few ids is cheaper than decoding the page; for many it is not.
-    if (!raw || (ids.length <= 8 && !ids.some(id => raw.includes(JSON.stringify(id))))) {
+    if (!raw || !ids.some(id => raw.includes(JSON.stringify(id)))) {
       continue
     }
 
     const rows = decodeSidebarSnapshot(raw) ?? []
-    const dropped = new Set(rows.filter(row => removed(onPage(key, row))))
+    const kept = rows.filter(row => !removed(onPage(key, row)))
 
-    for (const row of dropped) {
-      takenFromPages.set(row.id, (takenFromPages.get(row.id) ?? new Map()).set(key, row))
+    if (kept.length !== rows.length) {
+      saveSidebarSnapshot(key, kept)
     }
-
-    if (dropped.size) {
-      saveSidebarSnapshot(key, rows.filter(row => !dropped.has(row)))
-    }
-  }
-}
-
-export const mayReturnToSidebarSnapshot = (): boolean => takenFromPages.size > 0
-
-/** Removed chats are listed again: put them back into the saved pages they were taken from. */
-export function returnSidebarSnapshotRows(
-  listed: readonly SessionInfo[],
-  sameAs: (rows: readonly SessionInfo[]) => (row: SessionInfo) => boolean
-): void {
-  const returning = new Map<string, SessionInfo[]>()
-
-  for (const row of listed) {
-    const pages = takenFromPages.get(row.id)
-
-    for (const [key, old] of pages ?? []) {
-      const named = { ...row, connection_id: old.connection_id }
-
-      if (sameAs([row])(onPage(key, old))) {
-        returning.set(key, [named, ...(returning.get(key) ?? [])])
-        pages?.delete(key)
-      }
-    }
-
-    if (pages?.size === 0) {
-      takenFromPages.delete(row.id)
-    }
-  }
-
-  for (const [key, rows] of returning) {
-    const older = sameAs(rows.map(row => onPage(key, row)))
-    saveSidebarSnapshot(key, [...rows, ...(readSidebarSnapshot(key) ?? []).filter(row => !older(onPage(key, row)))])
   }
 }
 
@@ -791,7 +752,6 @@ export function clearAllSidebarSnapshots(): void {
   clearClosedErrors()
   cancelSnapshotPersist()
   lastSavedRowsByScope.clear()
-  takenFromPages.clear()
   painted = { key: null, source: 'none' }
   $sidebarSnapshotRefreshing.set(false)
   const keys = new Set(readIndex().map(entry => entry.key))
@@ -923,7 +883,6 @@ export function installSidebarSnapshotBoot(): void {
 
 /** Test-only: reset module bookkeeping without touching storage. */
 export function _resetSidebarSnapshotForTests(): void {
-  takenFromPages.clear()
   cancelSnapshotPersist()
   lastSavedRowsByScope.clear()
 

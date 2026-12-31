@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setApiRequestConnection } from '@/api/client'
 import type { HermesApiRequest, HermesConnection } from '@/global'
 import { _resetCoveredSessionRowsForTests } from '@/store/covered-session-rows'
+import { $pinnedSessionIds } from '@/store/pinned-sessions'
 import { forgetRemovedChat } from '@/store/removed-chat-copies'
 import {
   $cronSessions,
@@ -51,7 +52,8 @@ let answer: {
 }
 const requests: string[] = []
 // What `GET /api/sessions/{id}` answers for a change notice; without a row the chat is gone.
-let details: (connectionId: string) => ReturnType<typeof row> | undefined = () => undefined
+let details: (connectionId: string) => Promise<ReturnType<typeof row>> | ReturnType<typeof row> | undefined = () =>
+  undefined
 
 beforeEach(() => {
   requests.length = 0
@@ -529,10 +531,13 @@ it('a chat that moved to another list is remembered only there, and in no saved 
   await act(() => result.current.refreshSessions())
   saveSidebarSnapshot(studioPage, twins)
 
-  // Archived and restored elsewhere: back in the page the switch to Studio paints first.
+  // Archived elsewhere: out of the page the switch to Studio paints first, until an answer there lists it again.
   await officeNotice({ ...twins[0], archived: true })
   expect(saved()).toEqual(['studio'])
   await officeNotice(twins[0])
+  expect(saved()).toEqual(['studio'])
+  windowOn('studio')
+  await act(() => result.current.refreshSessions())
   expect(saved()).toEqual(['office', 'studio'])
 
   await officeNotice(row('notes', 'office', 'telegram'))
@@ -541,4 +546,196 @@ it('a chat that moved to another list is remembered only there, and in no saved 
   await act(() => result.current.refreshSessions())
   expect(lists()).toEqual([['studio:notes'], [], ['office:notes']])
   expect(saved()).toEqual(['studio'])
+})
+
+/** Everything Office's gateway says while it is away: Studio's chat only. */
+const officeAway = async (refresh: () => Promise<void>, studio: ReturnType<typeof row>[] = []) => {
+  answer = answerOf(studio, ['office'])
+  await refresh()
+  await refresh()
+}
+
+const listHook = () => {
+  const { result } = renderHook(() => useSessionListActions({ profileScope: 'all' }))
+
+  return () => act(() => result.current.refreshSessions())
+}
+
+const archiveHook = () =>
+  renderHook(() =>
+    useArchiveActions({
+      runtimeIdByStoredSessionIdRef: { current: new Map() },
+      selectedStoredSessionIdRef: { current: null },
+      sessionStateByRuntimeIdRef: { current: new Map() },
+      startFreshSessionDraft: () => undefined
+    })
+  ).result
+
+/** The next project tree without the chat ends its optimistic hide. */
+const endOptimisticHide = () => {
+  takeSessionRemovalOwners(['notes'])
+  $removedSessionIds.set(new Set())
+}
+
+describe.each([
+  ['Recents', 'desktop', 0],
+  ['routine runs', 'cron', 1],
+  ['Telegram', 'telegram', 2]
+] as const)('what a list gained since the last answer, in %s', (_name, source, slice) => {
+  const office = row('notes', 'office', source)
+  const other = row('other', 'office', source)
+
+  it('keeps a chat that started there after the last answer', async () => {
+    const refresh = listHook()
+    answer = answerOf([other], [])
+    await refresh()
+    await officeNotice(office)
+    await officeAway(refresh)
+    expect(lists()[slice]).toEqual(['office:notes', 'office:other'])
+  })
+
+  it('keeps a chat that was archived, missing from an answer, and restored elsewhere', async () => {
+    const refresh = listHook()
+    answer = answerOf([office, other], [])
+    await refresh()
+    await officeNotice({ ...office, archived: true })
+    answer = answerOf([other], [])
+    await refresh()
+    await officeNotice(office)
+    await officeAway(refresh)
+    expect(lists()[slice]).toEqual(['office:notes', 'office:other'])
+  })
+
+  it('keeps an old archived chat that was restored here', async () => {
+    const refresh = listHook()
+    const archive = archiveHook()
+    answer = answerOf([other], [])
+    await refresh()
+    await act(() => archive.current.unarchiveSession('notes', { ...office, archived: true }))
+    await officeAway(refresh)
+    expect(lists()[slice]).toEqual(['office:notes', 'office:other'])
+  })
+
+  it.each([
+    ['archived', () => ({ ...office, archived: true })],
+    ['empty', () => ({ ...office, message_count: 0 })],
+    ['404', () => Promise.reject(new Error('404: not found'))]
+  ])('keeps a live chat when an older %s answer arrives after a newer list', async (_kind, late) => {
+    const refresh = listHook()
+    answer = answerOf([office, other], [])
+    await refresh()
+    let release = () => undefined as void
+    const gate = new Promise<void>(resolve => (release = resolve))
+    const read = gate.then(late) as Promise<ReturnType<typeof row>>
+    const notice = officeNotice(read as unknown as ReturnType<typeof row>)
+    await refresh()
+    release()
+    await notice
+    expect(lists()[slice]).toEqual(['office:notes', 'office:other'])
+
+    await officeAway(refresh)
+    expect(lists()[slice]).toEqual(['office:notes', 'office:other'])
+  })
+
+  it('leaves out a removed chat that an older list answer still holds', async () => {
+    const refresh = listHook()
+    const api = window.hermesDesktop!.api
+    answer = answerOf([office, other], [])
+    await refresh()
+
+    let release = () => undefined as void
+    const gate = new Promise<void>(resolve => (release = resolve))
+    window.hermesDesktop!.api = (async (request: HermesApiRequest) => {
+      const reply = await api(request)
+
+      if (request.path.startsWith('/api/profiles/sessions')) {
+        await gate
+      }
+
+      return reply
+    }) as typeof api
+    const older = refresh()
+    window.hermesDesktop!.api = api
+    await officeNotice({ ...office, archived: true })
+    release()
+    await older
+    expect(lists()[slice]).toEqual(['office:other'])
+
+    await officeAway(refresh)
+    expect(lists()[slice]).toEqual(['office:other'])
+  })
+})
+
+it('a chat archived here stays gone offline when an older list answer lands after the archive', async () => {
+  const refresh = listHook()
+  const archive = archiveHook()
+  const api = window.hermesDesktop!.api
+  const office = row('notes', 'office')
+  answer = answerOf([office], [])
+  await refresh()
+
+  let release = () => undefined as void
+  const gate = new Promise<void>(resolve => (release = resolve))
+  window.hermesDesktop!.api = (async (request: HermesApiRequest) => {
+    const reply = await api(request)
+
+    if (request.path.startsWith('/api/profiles/sessions')) {
+      await gate
+    }
+
+    return reply
+  }) as typeof api
+  const older = refresh()
+  window.hermesDesktop!.api = api
+  await act(() => archive.current.archiveSession('notes', $sessions.get()[0]))
+  release()
+  await older
+  endOptimisticHide()
+
+  await officeAway(refresh)
+  expect(lists()[0]).toEqual([])
+})
+
+it('Undo keeps one agent\'s chat listed offline next to another agent\'s chat with the same id', async () => {
+  const refresh = listHook()
+  const archive = archiveHook()
+  const agents = () => $sessions.get().map(s => s.profile).sort()
+  const [own, twin] = ['work', 'home'].map(profile => ({ ...row('notes', 'office'), profile }))
+  answer = answerOf([own, twin], [])
+  await refresh()
+
+  await act(() => archive.current.archiveSession('notes', $sessions.get().find(s => s.profile === 'work')))
+  endOptimisticHide()
+  expect(agents()).toEqual(['home'])
+  await act(() => archive.current.unarchiveSession('notes', own))
+  await officeAway(refresh)
+  expect(agents()).toEqual(['home', 'work'])
+})
+
+it('a removed chat that a late answer painted again goes when its device does', async () => {
+  const refresh = listHook()
+  const office = row('notes', 'office')
+  answer = answerOf([office], [])
+  await refresh()
+  await officeNotice({ ...office, archived: true })
+  // Opening the chat by its id lists what an older lookup found.
+  $sessions.set([{ ...office }])
+  await officeAway(refresh)
+  expect(lists()[0]).toEqual([])
+})
+
+it('a pinned chat that another client archived unnoticed is not carried once it is unpinned', async () => {
+  const refresh = listHook()
+  const other = row('other', 'office')
+  answer = answerOf([row('notes', 'office'), other], [])
+  await refresh()
+  $pinnedSessionIds.set(['notes'])
+
+  // The device answers without it; only the pin keeps it on screen.
+  answer = answerOf([other], [])
+  await refresh()
+  expect(lists()[0]).toEqual(['office:notes', 'office:other'])
+  $pinnedSessionIds.set([])
+  await officeAway(refresh)
+  expect(lists()[0]).toEqual(['office:other'])
 })

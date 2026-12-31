@@ -82,6 +82,18 @@ const diffSegmentBody = (msg: Msg): null | string => {
 
 const hasDetails = (msg: Msg): boolean => Boolean(msg.thinking || msg.tools?.length || msg.toolTokens)
 
+// display.show_reasoning=false for a sealed segment: strip its reasoning, or null when nothing
+// else is left. MoA references are not reasoning and pass through.
+const withoutReasoning = (msg: Msg): Msg | null => {
+  if (!msg.thinking || msg.isMoaReference) {
+    return msg
+  }
+
+  const { isLiveReasoning, thinking, thinkingTokens, ...rest } = msg
+
+  return rest.text || hasDetails(rest) ? rest : null
+}
+
 const isTodoStatus = (status: unknown): status is TodoItem['status'] =>
   status === 'pending' || status === 'in_progress' || status === 'completed' || status === 'cancelled'
 
@@ -209,7 +221,6 @@ class TurnController {
   private activeReasoningText = ''
   private reasoningSegmentIndex: null | number = null
   private interimBoundaryIndex: null | number = null
-  private reasoningSegmentIndices = new Set<number>()
   private activityId = 0
   private reasoningStreamingTimer: Timer = null
   private reasoningTimer: Timer = null
@@ -371,13 +382,10 @@ class TurnController {
     this.bufRef = ''
 
     // `keepTurnArchive`: the turn-over signal arrived before the final; the sealed segments
-    // and finished tool rows wait for `recordMessageComplete` to archive them. Keep the
-    // reasoning indices too: completion may still need to redact committed reasoning.
-
+    // and finished tool rows wait for `recordMessageComplete` to archive them.
     if (!opts.keepTurnArchive) {
       this.pendingSegmentTools = []
       this.segmentMessages = []
-      this.reasoningSegmentIndices.clear()
     }
 
     patchTurnState({
@@ -441,8 +449,13 @@ class TurnController {
 
     this.closeReasoningSegment()
 
-    const segments = this.segmentMessages
-    const partial = this.bufRef.trimStart()
+    const { showReasoning } = getUiState()
+
+    const segments = showReasoning
+      ? this.segmentMessages
+      : this.segmentMessages.flatMap(msg => withoutReasoning(msg) ?? [])
+
+    const partial = showReasoning ? this.bufRef.trimStart() : splitReasoning(this.bufRef).text
     const tools = this.pendingSegmentTools
 
     // Drain streaming/segment state off the nanostore before writing the
@@ -519,7 +532,6 @@ class TurnController {
 
     if (this.reasoningSegmentIndex === null) {
       this.reasoningSegmentIndex = this.segmentMessages.length
-      this.reasoningSegmentIndices.add(this.reasoningSegmentIndex)
       this.segmentMessages = [...this.segmentMessages, msg]
     } else {
       this.segmentMessages = this.segmentMessages.map((item, i) => (i === this.reasoningSegmentIndex ? msg : item))
@@ -731,7 +743,6 @@ class TurnController {
     this.clearStatusTimer()
     this.pendingSegmentTools = []
     this.segmentMessages = []
-    this.reasoningSegmentIndices.clear()
     this.turnTools = []
     this.persistedToolLabels.clear()
 
@@ -747,38 +758,25 @@ class TurnController {
     // visible text is still split out of `<think>` tags below. See #22894.
     const showReasoning = getUiState().showReasoning
 
-    // Reasoning captured while show_reasoning was still on lives in committed
-    // trail segments (closed/synced just above). Honour the setting at
-    // completion time: strip `thinking` from those segments and drop any that
-    // end up empty. MoA reference segments are not reasoning and stay put.
-    if (!showReasoning && this.reasoningSegmentIndices.size) {
-      // Dropping segments renumbers the array, so the interim boundary — the
-      // index message.complete slices from to skip sealed interims — has to
-      // shift by however many pre-boundary segments the filter removes.
+    // Reasoning captured while show_reasoning was still on lives in committed trail
+    // segments (closed/synced just above), so the setting applies to them here too.
+    if (!showReasoning) {
+      // Dropping segments renumbers the array, so the interim boundary (where
+      // message.complete slices from) shifts by the removals ahead of it.
       const boundary = this.interimBoundaryIndex
       let droppedBeforeBoundary = 0
 
-      this.segmentMessages = this.segmentMessages
-        .map((msg, i) => {
-          if (!this.reasoningSegmentIndices.has(i)) {
-            return msg
-          }
+      this.segmentMessages = this.segmentMessages.flatMap((msg, i) => {
+        const kept = withoutReasoning(msg)
 
-          const { thinking, thinkingTokens, ...redacted } = msg
+        if (!kept && boundary !== null && i < boundary) {
+          droppedBeforeBoundary += 1
+        }
 
-          return redacted
-        })
-        .filter((msg, i) => {
-          const keep = Boolean(msg.text) || hasDetails(msg)
+        return kept ?? []
+      })
 
-          if (!keep && boundary !== null && i < boundary) {
-            droppedBeforeBoundary += 1
-          }
-
-          return keep
-        })
-
-      if (boundary !== null && droppedBeforeBoundary) {
+      if (boundary !== null) {
         this.interimBoundaryIndex = boundary - droppedBeforeBoundary
       }
     }
@@ -871,7 +869,13 @@ class TurnController {
     }
 
     const wasInterrupted = this.interrupted
-    const interruptedReply = wasInterrupted ? lateInterruptedReply(this.sealedInterrupt, payload) : null
+    // The sealed partial had reasoning stripped, so the persisted text must too before comparing.
+    const latePayload =
+      showReasoning || typeof payload.text !== 'string'
+        ? payload
+        : { ...payload, text: splitReasoning(payload.text).text }
+
+    const interruptedReply = wasInterrupted ? lateInterruptedReply(this.sealedInterrupt, latePayload) : null
 
     // Archive the turn's spawn tree to history BEFORE idle() drops subagents
     // from turnState.  Lets /replay and the overlay's history nav pull up
@@ -1155,7 +1159,6 @@ class TurnController {
     this.reasoningSegmentIndex = null
     this.interimBoundaryIndex = null
     this.segmentMessages = []
-    this.reasoningSegmentIndices.clear()
     this.turnTools = []
     this.toolTokenAcc = 0
     this.persistedToolLabels.clear()

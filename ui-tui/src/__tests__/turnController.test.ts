@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { turnController } from '../app/turnController.js'
 import { getTurnState, resetTurnState } from '../app/turnStore.js'
 import { patchUiState, resetUiState } from '../app/uiStore.js'
+import type { Msg } from '../types.js'
 
 describe('turnController reasoning visibility (#22894)', () => {
   beforeEach(() => {
@@ -111,6 +112,62 @@ describe('turnController reasoning visibility (#22894)', () => {
       expect(thinkingSegments).toHaveLength(1)
       expect(thinkingSegments[0]?.thinking).toContain('Reference — model-a')
       expect(thinkingSegments[0]?.thinking).not.toContain('live reasoning')
+    })
+
+    it('keeps tool images when reasoning is toggled off mid-turn', () => {
+      turnController.startMessage()
+      patchUiState({ showReasoning: true })
+      turnController.recordReasoningDelta('live reasoning')
+      turnController.pushImageSegment('/tmp/shot.png', 'tool-1')
+
+      patchUiState({ showReasoning: false })
+      const result = turnController.recordMessageComplete({ text: 'final reply' })
+
+      expect(result.finalMessages.map(msg => msg.kind)).toEqual(['image', undefined])
+      expect(result.finalMessages[0]?.images).toEqual(['/tmp/shot.png'])
+      expect(result.finalMessages.every(msg => msg.thinking === undefined)).toBe(true)
+    })
+
+    it('redacts committed and inline reasoning on interrupt, including the late reply', async () => {
+      const appended: Msg[] = []
+
+      turnController.startMessage()
+      patchUiState({ showReasoning: true })
+      turnController.recordReasoningDelta('live reasoning')
+      patchUiState({ showReasoning: false })
+      turnController.recordMessageDelta({ text: '<think>secret plan</think>partial reply' })
+
+      await turnController.interruptTurn({
+        appendMessage: msg => appended.push(msg),
+        gw: { request: <T>() => Promise.resolve({} as T) },
+        sid: 'sid',
+        sys: () => {}
+      })
+
+      expect(appended.map(msg => msg.text)).toEqual(['partial reply\n\n*[interrupted]*'])
+      expect(appended.every(msg => msg.thinking === undefined)).toBe(true)
+
+      const result = turnController.recordMessageComplete({
+        status: 'interrupted',
+        text: '<think>secret plan</think>partial reply and more'
+      })
+
+      expect(result.interruptedReply?.to).toBe('partial reply and more\n\n*[interrupted]*')
+    })
+
+    it('does not carry a parked archive into the turn after a missing final', () => {
+      turnController.startMessage()
+      patchUiState({ showReasoning: true })
+      turnController.recordReasoningDelta('lost reasoning')
+      turnController.idle({ keepTurnArchive: true })
+
+      turnController.startMessage()
+      turnController.recordMessageDelta({ text: 'kept reply' })
+      turnController.flushStreamingSegment()
+      patchUiState({ showReasoning: false })
+      const result = turnController.recordMessageComplete({ text: 'final reply' })
+
+      expect(result.finalMessages.map(msg => msg.text)).toEqual(['kept reply', 'final reply'])
     })
 
     it('preserves visible response text untouched', () => {

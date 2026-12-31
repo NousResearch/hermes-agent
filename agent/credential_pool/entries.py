@@ -27,6 +27,8 @@ STATUS_EXHAUSTED = "exhausted"
 # rotation unconditionally and only clear when an explicit write-side sync
 # (e.g. ``_save_codex_tokens`` after a fresh device-code login) rewrites tokens.
 STATUS_DEAD = "dead"
+# ``failure_reason`` of a DEAD row that was signed out on request: kept until it is reinstated or removed.
+EXPLICIT_SIGN_OUT = "explicit_sign_out"
 
 # OAuth error reasons that mean the credential is permanently invalid
 # server-side (OpenAI Codex, Anthropic, xAI, Google OAuth, RFC 6749/6750/7009).
@@ -331,6 +333,16 @@ def _next_priority(entries: list[PooledCredential]) -> int:
 def _is_manual_source(source: str) -> bool:
     normalized = (source or "").strip().lower()
     return normalized == SOURCE_MANUAL or normalized.startswith(f"{SOURCE_MANUAL}:")
+
+
+def _signed_out_on_request(entry: PooledCredential) -> bool:
+    """A login its owner paused, which can be reinstated, rather than one whose grant failed."""
+    return entry.last_status == STATUS_DEAD and entry.failure_reason == EXPLICIT_SIGN_OUT
+
+
+def _prunable_manual_login(entry: PooledCredential) -> bool:
+    return (_is_manual_source(entry.source) and not _signed_out_on_request(entry)
+            and not auth_mod.pool_is_per_profile(entry.provider))
 
 
 def _exhausted_ttl(

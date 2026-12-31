@@ -12,6 +12,7 @@ from collections.abc import Callable
 from agent.credential_persistence import _is_secret_payload_key
 from agent.credential_pool.entries import (
     AUTH_TYPE_OAUTH,
+    EXPLICIT_SIGN_OUT,
     STATUS_DEAD,
     PooledCredential,
     _exhausted_until,
@@ -91,9 +92,15 @@ class OwnedLoginPool:
         pool = self._pool_owning(login_id)
         if pool is None:
             return False
-        pool.mark_exhausted_and_rotate(
-            status_code=401, credential_id=login_id, error_context={"reason": "invalid_token", "message": message})
-        return True
+        # This is an administrative change, not a retry that consumes the next login's turn.
+        with pool._lock, pool._store_synced():
+            entry = pool._find(lambda row: row.id == login_id)
+            if entry is None:
+                return False
+            if entry.last_status != STATUS_DEAD:  # a grant that already failed keeps that verdict
+                pool._mark_exhausted(entry, 401, {"reason": "invalid_token", "message": message},
+                                     failure_reason=EXPLICIT_SIGN_OUT)
+            return True
 
     def reinstate(self, login_id: str) -> bool:
         pool = self._pool_owning(login_id)

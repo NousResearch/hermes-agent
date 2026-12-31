@@ -249,6 +249,76 @@ def test_the_inherited_login_folder_follows_the_profiles_inheritance(homes: Home
     assert homes.call("inherited_login_dir", home=homes.work) is None
 
 
+@pytest.mark.parametrize("strategy", ["round_robin", "least_used"])
+def test_sign_out_does_not_spend_another_logins_turn(homes: Homes, strategy: str) -> None:
+    path = homes.root / "config.yaml"
+    config = yaml.safe_load(path.read_text())
+    config["credential_pool_strategies"] = {"acme-plan": strategy}
+    path.write_text(yaml.safe_dump(config))
+    first, _, last = [homes.call("add", name, kwargs={"label": name}) for name in ("first", "second", "last")]
+    assert homes.call("sign_out", last["id"], "paused")
+    with bind_state(scope_for_profile(homes.root), secrets={}, terminal=False):
+        pool = load_pool("acme-plan")
+        assert [(row.label, row.request_count) for row in pool.entries()] == [("first", 0), ("second", 0), ("last", 0)]
+        assert pool.select().id == first["id"]
+
+
+def _select_after_the_prune_window(homes: Homes, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The logins left once maintenance ran 25 hours from now."""
+    with bind_state(scope_for_profile(homes.root), secrets={}, terminal=False), monkeypatch.context() as clock:
+        tomorrow = time.time() + 25 * 3600
+        clock.setattr(time, "time", lambda: tomorrow)
+        load_pool("acme-plan").choose()
+    return [row["id"] for row in homes.rows(homes.root)]
+
+
+@_both_modes(("acme",))
+def test_a_signed_out_login_can_be_reinstated_after_the_prune_window(homes: Homes, monkeypatch: pytest.MonkeyPatch) -> None:
+    login = homes.call("add", "first", kwargs={"label": "first"})
+    assert homes.call("sign_out", login["id"], "paused")
+    with bind_state(scope_for_profile(homes.root), secrets={}, terminal=False):
+        for status in (429, 401):  # requests that were under way
+            load_pool("acme-plan").mark_exhausted_and_rotate(status_code=status, credential_id=login["id"])
+    assert _select_after_the_prune_window(homes, monkeypatch) == [login["id"]]
+    assert homes.call("logins")[0]["state"] == "signed_out"
+    assert homes.call("reinstate", login["id"]) is True
+    assert homes.call("logins")[0]["state"] == "active"
+
+
+@pytest.mark.parametrize("signed_out", ["never", "after", "before", "reinstated"])
+def test_a_failed_grant_is_still_pruned(homes: Homes, monkeypatch: pytest.MonkeyPatch, signed_out: str) -> None:
+    login = homes.call("add", "first", kwargs={"label": "first"})
+    with bind_state(scope_for_profile(homes.root), secrets={}, terminal=False):
+        chat = load_pool("acme-plan")
+        if signed_out in ("before", "reinstated"):
+            assert homes.call("sign_out", login["id"], "paused")
+            assert chat.select() is None
+        if signed_out == "reinstated":
+            assert homes.call("reinstate", login["id"])
+            entry = chat.select()
+            assert entry is not None
+            chat._mark_dead_refresh_grant(entry, RuntimeError("the refresh was refused"))
+        else:
+            chat.mark_exhausted_and_rotate(
+                status_code=401, credential_id=login["id"], error_context={"reason": "invalid_grant"})
+        if signed_out == "after":
+            assert homes.call("sign_out", login["id"], "paused")
+    assert homes.call("logins")[0]["state"] == "signed_out"
+    assert _select_after_the_prune_window(homes, monkeypatch) == []
+
+
+@pytest.mark.parametrize("strategy", ["fill_first", "round_robin", "least_used"])
+def test_a_running_chat_moves_on_when_its_login_is_signed_out(homes: Homes, strategy: str) -> None:
+    path = homes.root / "config.yaml"
+    path.write_text(yaml.safe_dump({**yaml.safe_load(path.read_text()), "credential_pool_strategies": {"acme-plan": strategy}}))
+    first, second = [homes.call("add", name, kwargs={"label": name})["id"] for name in ("first", "second")]
+    with bind_state(scope_for_profile(homes.root), secrets={}, terminal=False):
+        chat = load_pool("acme-plan")
+        assert chat.select().id == first
+        assert homes.call("sign_out", first, "paused")
+        assert [chat.select().id, chat.select().id] == [second, second]
+
+
 def test_a_package_reaches_no_provider_it_did_not_publish(homes: Homes) -> None:
     for name in ("other-plan", "nous", "openrouter", "custom:mine", "Acme-Plan", "missing"):
         with pytest.raises(PermissionError, match="did not publish"):

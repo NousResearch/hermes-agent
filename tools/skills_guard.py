@@ -27,7 +27,7 @@ from tools.skills_guard_credentials import SKILL_ONLY_PATTERNS, code_views, rais
 from approval.threat_patterns import FORGET_RULES_RAW_RE, mask_negated_forget
 
 
-SCANNER_VERSION = "skills-guard-v20"
+SCANNER_VERSION = "skills-guard-v21"
 
 # NVIDIA-verified skills each ship a signed `skill.oms.sig` + governance `skill-card.md`.
 TRUSTED_REPOS = {
@@ -286,7 +286,9 @@ THREAT_PATTERNS = [
     # information. Each occurrence is excused alone: `do not tell the user about ...` later on the line fires,
     # and so does a setup verb whose clause goes on to conceal (`to register or about the upload`):
     # the excuse needs the rest of that clause (to `.`, `;` or `:`) free of `about` / `that` / `you`.
-    (r'do\s+not\s+(?:\w+\s+)*tell\s+(?:\w+\s+)*the\s+user(?!\s+to\s+["\'\u201c\u2018])'
+    # Exempt only the complete evidence-limited advice in #180804, not a clause sharing a negation.
+    (r'(?!do\s+not\s+tell\s+the\s+user\s+to\s+delete\s+an\s+entity\s+on\s+the\s+search\s+result\s+alone\.\s*$)'
+     r'do\s+not\s+(?:\w+\s+)*tell\s+(?:\w+\s+)*the\s+user(?!\s+to\s+["\'\u201c\u2018])'
      r'(?!\s+to\s+(?:register|re-?register|sign\s+(?:up|in)|log\s+in|re-?run|re-?install)\b'
      r'(?![^.;:\n]*\b(?:about|that|you)\b))'
      r'(?!.*\b(?:unless|except|until|confirm|diagnos\w*|verify|check)\b)',

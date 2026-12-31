@@ -53,7 +53,7 @@ def test_models_download_once_per_profile_and_reject_bad_bytes(tmp_path, monkeyp
         with pytest.raises(HashError):
             cpp.ensure_whisper_cpp_models("base")
         assert cached.read_bytes() == b"corrupt"  # failed transfer was never published
-        with pytest.raises(ValueError, match="currently supports"):
+        with pytest.raises(ValueError, match="stt.local.model tinyasr"):
             cpp.ensure_whisper_cpp_models("small")
     finally:
         server.shutdown()
@@ -66,7 +66,7 @@ def test_local_resolution_is_passive_and_command_override_wins(tmp_path, monkeyp
     from speech.transcription import transcriber as stt
     from speech.transcription import whisper_cpp as cpp
     import pm
-    from pm.packages import WhisperCppCpu
+    from pm.speech_packages import WhisperCppCpu
     from pm.store import ALL_TARGETS
 
     package = WhisperCppCpu()

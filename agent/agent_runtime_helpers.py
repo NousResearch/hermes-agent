@@ -31,6 +31,7 @@ from agent.message_metadata import merged_user_copy
 from agent.voice_turn_route import spoken_steer_row
 from agent.tool_dispatch_helpers import _trajectory_normalize_msg, make_tool_result_message
 from agent.route_verdicts import ROUTE_VERDICT_FIELDS, reset_route_verdicts, reset_route_verdicts_if_moved
+from agent.dsml_markup import strip_dsml_markup
 from agent.think_scrubber import THINK_TAG_NAMES
 from agent.trajectory import convert_scratchpad_to_think
 from agent.credential_pool import (
@@ -446,12 +447,11 @@ _THINK_STRIP_PATTERNS = (
 def strip_think_blocks(agent, content: str) -> str:
     """Remove reasoning/thinking blocks from content, returning only visible text: closed tag
     pairs, unterminated open tags at a block boundary (mirrors ``gateway/stream_consumer.py``),
-    stray orphan tags (all case-insensitive variants), and standalone tool-call XML blocks some
-    open models emit; ``<function>`` is boundary- and ``name=``-gated so prose mentions survive."""
+    stray orphan tags, tool-call XML blocks and DeepSeek DSML calls (prose mentions survive)."""
     content = _flatten_content_text(content) if content else ""
     for pattern in _THINK_STRIP_PATTERNS if "<" in content else ():  # each needs a literal "<"
         content = pattern.sub('', content)
-    return content
+    return strip_dsml_markup(content)
 
 
 def sync_credential_pool_entry_id(agent) -> None:
@@ -3043,10 +3043,9 @@ def apply_pending_steer_to_tool_results(agent, messages: list, num_tool_msgs: in
         _requeue_pending_steer(agent, steer_text)
         return
     messages.append(spoken_steer_row(agent, steer_text))
-    run_agent_logger.info(
-        "Delivered /steer to agent after tool batch (%d chars) as new user message: %s", len(steer_text),
-        steer_text[:120] + ("..." if len(steer_text) > 120 else ""),
-    )
+    run_agent_logger.info("Delivered /steer to agent after tool batch (%d chars) as new user message", len(steer_text))
+    # INFO+ lines reach `hermes debug share` uploads: the message text stays at DEBUG.
+    run_agent_logger.debug("Delivered /steer text: %s", steer_text[:120])
     from agent.interrupt_control import notify_steer_drained
     notify_steer_drained(agent, steer_text, "after_tools")
 

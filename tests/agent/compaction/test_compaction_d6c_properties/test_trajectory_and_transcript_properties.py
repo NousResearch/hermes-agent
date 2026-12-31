@@ -413,6 +413,9 @@ def test_c_compression_never_orphans_tool_markers_or_grows(c_home, traj, last_n,
     for i, turn in enumerate(compressed):
         if turn["from"] == "tool":
             assert i > 0 and compressed[i - 1]["from"] == "gpt"
+    if over == -1 and traj == _c_LEGACY_SPLIT:  # the pinned mid-pair example must really compress, not no-op
+        assert metrics.was_compressed
+        assert metrics.compressed_tokens < total
     if not metrics.was_compressed:
         assert compressed == traj and sent == []
         assert metrics.skipped_under_target is (total <= tc.config.target_max_tokens)

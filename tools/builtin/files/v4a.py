@@ -4,9 +4,9 @@
 ``parse_v4a_patch(text) -> (ops, error)`` and ``apply_v4a_operations(ops, file_ops)``."""
 
 import contextlib
-import difflib
 import inspect
 import ntpath
+import os
 import posixpath
 import re
 from dataclasses import dataclass, field
@@ -17,6 +17,7 @@ if TYPE_CHECKING:  # annotations only; the real import is per-call in apply_v4a_
     from tools.builtin.files.models import PatchResult
 
 from tools.builtin.files import native
+from tools.builtin.files.masks import shown_diff, shown_new_lines
 from tools.builtin.files.models import PatchResult, _ending_of_line_at
 
 
@@ -181,11 +182,11 @@ def _kept_lines(hunk: Hunk) -> list[Optional[int]]:
     return kept
 
 
-def _no_match_hint(error: Optional[str], search_pattern: str, content: str) -> str:
+def _no_match_hint(error: Optional[str], search_pattern: str, content: str, path: str) -> str:
     """Best-effort 'Did you mean...' suffix; never lets a hint failure mask the real error."""
     with contextlib.suppress(Exception):
         from tools.builtin.files.fuzzy import format_no_match_hint
-        return format_no_match_hint(error, 0, search_pattern, content)
+        return format_no_match_hint(error, 0, search_pattern, content, path)
     return ""
 
 
@@ -243,10 +244,10 @@ def _entry_refusal(op: PatchOperation, file_ops: Any) -> Optional[str]:
     return None
 
 
-def _read_only(path: str, file_ops: Any) -> bool:
-    """Whether this machine's writer will refuse ``path`` because the user made the file read-only."""
+def _host_path(path: str, file_ops: Any) -> Optional[str]:
+    """``path`` as this machine's writer opens it, or None when another writer (a remote shell) will."""
     enabled = getattr(file_ops, "_native_read_enabled", None)
-    return bool(enabled and enabled()) and native.is_read_only(file_ops._native_path(file_ops._expand_path(path)))
+    return file_ops._native_path(file_ops._expand_path(path)) if enabled and enabled() else None
 
 
 def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> list[str]:
@@ -259,7 +260,8 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
     # keyed by _overlay_key so path aliases share one entry.
     pending_content: dict = {}
     removed_paths: set = set()
-    moved_from: dict = {}  # a moved file keeps its mode, so its writability is asked at the path it has on disk
+    moved_from: dict = {}  # new key -> the host paths it had, oldest first: a moved file keeps its owner and mode
+    links: dict = {}  # native.uses_changed_link: what these reach is only known once the patch has run
 
     def _read_checked(path: str) -> tuple[Optional[str], Optional[str], bool]:
         """(content, error, too_large): too_large means the file exists on disk but is past
@@ -295,13 +297,14 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
     def _validate_update(op: PatchOperation) -> None:
         nonlocal real_change_count
         key = _overlay_key(op.file_path, file_ops)
-        on_disk = moved_from.get(key) or (None if key in pending_content else op.file_path)
+        moved = moved_from.get(key, [])
+        host_path = _host_path(op.file_path, file_ops) if moved or key not in pending_content else None
         simulated, read_err = _read(op.file_path)
         if read_err or simulated is None:
             errors.append(f"{op.file_path}: {read_err or 'file content unavailable'}")
             return
-        if on_disk and _read_only(on_disk, file_ops):
-            errors.append(f"{op.file_path}: Permission denied (the file is read-only)")
+        if host_path and (refusal := native.write_refusal(host_path, moved)):
+            errors.append(f"{op.file_path}: {refusal}")
             return
         for hunk_index, hunk in enumerate(op.hunks, start=1):
             search_lines, replace_lines = _split_hunk(hunk)
@@ -322,8 +325,8 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
                 continue
             search_pattern, replacement = '\n'.join(search_lines), '\n'.join(replace_lines)
             new_simulated, count, _strategy, match_error = fuzzy_find_and_replace(
-                simulated, search_pattern, replacement, replace_all=False, keep_line_endings=True,
-                kept_lines=_kept_lines(hunk))
+                simulated, search_pattern, replacement, replace_all=False, path=_overlay_key(op.file_path, file_ops),
+                keep_line_endings=True, kept_lines=_kept_lines(hunk))
             if count:
                 simulated = new_simulated
             elif not is_already_applied(simulated or "", search_pattern, replacement, match_error):
@@ -332,15 +335,26 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
                 errors.append(
                     f"{op.file_path}: hunk {hunk_index} {label} not found"
                     + (f" — {match_error}" if match_error else "")
-                    + _no_match_hint(match_error, search_pattern, simulated))
-        pending_content[_overlay_key(op.file_path, file_ops)] = simulated
+                    + _no_match_hint(match_error, search_pattern, simulated, key))
+        pending_content[key] = simulated
 
-    def _remove(path: str) -> None:
+    def _remove(path: str, new_path: Optional[str] = None) -> None:
+        host = _host_path(path, file_ops)
+        if host and (entry := native.entry_path(host)) not in links and os.path.islink(entry):
+            links[entry] = False
+            if new_path:
+                links[native.entry_path(_host_path(new_path, file_ops) or new_path)] = True
         key = _overlay_key(path, file_ops)
         removed_paths.add(key)
         pending_content.pop(key, None)
+        moved_from.pop(key, None)
 
     for op in operations:
+        if changed := next((p for p in (op.file_path, op.new_path) if p and links
+                            and native.uses_changed_link(_host_path(p, file_ops) or p, links)), None):
+            errors.append(f"{changed}: this patch moves or deletes a link that this path goes through. "
+                          "Send the move or delete first, then the rest as a second patch.")
+            continue
         if op.operation == OperationType.UPDATE:
             _validate_update(op)
             continue
@@ -369,10 +383,14 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
                 errors.append(f"{op.new_path}: {dst_taken}")
             elif not src_err:  # only a cleanly-validated move updates the overlay
                 src_key, new_key = _overlay_key(op.file_path, file_ops), _overlay_key(op.new_path, file_ops)
+                source = _host_path(op.file_path, file_ops)
+                if source and src_key not in pending_content and (reason := native.move_source_refusal(source)):
+                    errors.append(reason)
+                    continue
                 if src_key in moved_from or src_key not in pending_content:
-                    moved_from[new_key] = moved_from.pop(src_key, op.file_path)
+                    moved_from[new_key] = [*moved_from.pop(src_key, []), source]
                 pending_content[new_key] = src_content if src_content is not None else ""
-                _remove(op.file_path)
+                _remove(op.file_path, op.new_path)
         elif op.operation == OperationType.ADD:
             # An Add must create a NEW file. If the target already exists, write_file
             # would clobber it with only the patch's '+' lines and report success,
@@ -420,11 +438,11 @@ def _written(result: Any, diff: str, path: str, read_sha256: Optional[str]) -> A
     return ApplyResult(True, diff, getattr(result, "lsp_diagnostics", None), getattr(result, "lint", None), write)
 
 
-def _unified_diff(path: str, old: str, new: Optional[str]) -> str:
-    """Unified diff ``a/path`` -> ``b/path`` (``new=None`` = deletion, ``/dev/null``)."""
-    return ''.join(difflib.unified_diff(
+def _unified_diff(path: str, old: str, new: Optional[str], resolved: str) -> str:
+    """Unified diff ``a/path`` -> ``b/path`` (``new=None`` = deletion, ``/dev/null``), secrets hidden."""
+    return shown_diff(
         old.splitlines(keepends=True), [] if new is None else new.splitlines(keepends=True),
-        fromfile=f"a/{path}", tofile="/dev/null" if new is None else f"b/{path}"))
+        fromfile=f"a/{path}", tofile="/dev/null" if new is None else f"b/{path}", path=resolved)
 
 
 def apply_v4a_operations(operations: list[PatchOperation], file_ops: Any) -> PatchResult:
@@ -502,8 +520,15 @@ def _apply_add(op: PatchOperation, file_ops: Any) -> ApplyResult:
         return _fail(f"{op.file_path}: could not confirm the path is free — {read_back.error}")
     content_lines = [line.content for hunk in op.hunks for line in hunk.lines if line.prefix == '+']
     result = file_ops.write_file(op.file_path, '\n'.join(content_lines))
-    diff = f"--- /dev/null\n+++ b/{op.file_path}\n" + '\n'.join(f"+{line}" for line in content_lines)
+    shown = shown_new_lines(content_lines, _overlay_key(op.file_path, file_ops))
+    diff = f"--- /dev/null\n+++ b/{op.file_path}\n" + '\n'.join(f"+{line}" for line in shown)
     return _written(result, diff, op.file_path, "")
+
+
+def _read_path(path: str, file_ops: Any) -> str:
+    """The path read_file judges ``path`` by: on this host a link counts as its target."""
+    host = _host_path(path, file_ops)
+    return os.path.realpath(host) if host else _overlay_key(path, file_ops)
 
 
 def _apply_delete(op: PatchOperation, file_ops: Any) -> ApplyResult:
@@ -512,8 +537,9 @@ def _apply_delete(op: PatchOperation, file_ops: Any) -> ApplyResult:
     too_large = getattr(read_result, "_too_large", False)  # exists, just past the read cap: no diff
     if read_result.error and not too_large:
         return _fail(f"Cannot delete {op.file_path}: file not found")
+    resolved = _read_path(op.file_path, file_ops)  # before the delete: a link's target is gone with it
     result = file_ops.delete_file(op.file_path)
-    diff = (None if too_large else _unified_diff(op.file_path, read_result.content, None)) \
+    diff = (None if too_large else _unified_diff(op.file_path, read_result.content, None, resolved)) \
         or f"# Deleted: {op.file_path}"
     return _fail(result.error) if result.error else ApplyResult(True, diff)
 
@@ -575,8 +601,8 @@ def _apply_update(op: PatchOperation, file_ops: Any) -> ApplyResult:
             new_content = inserted
             continue
         new_content, count, strategy, error = fuzzy_find_and_replace(
-            new_content, search_pattern, replacement, replace_all=False, correction_notes=notes,
-            keep_line_endings=True, kept_lines=_kept_lines(hunk))
+            new_content, search_pattern, replacement, replace_all=False, path=_overlay_key(op.file_path, file_ops),
+            correction_notes=notes, keep_line_endings=True, kept_lines=_kept_lines(hunk))
         if not (error and count == 0):
             if count > 0 and strategy is not None:
                 strategies.append(strategy)
@@ -588,7 +614,8 @@ def _apply_update(op: PatchOperation, file_ops: Any) -> ApplyResult:
             window_end = min(len(new_content), hint_pos + 2000)
             window_new, count, strategy, error = fuzzy_find_and_replace(
                 new_content[window_start:window_end], search_pattern, replacement, replace_all=False,
-                correction_notes=notes, keep_line_endings=True, kept_lines=_kept_lines(hunk))
+                path=_overlay_key(op.file_path, file_ops), correction_notes=notes, keep_line_endings=True,
+                kept_lines=_kept_lines(hunk))
             if count > 0:
                 if strategy is not None:
                     strategies.append(strategy)
@@ -598,12 +625,12 @@ def _apply_update(op: PatchOperation, file_ops: Any) -> ApplyResult:
             # Mirror validation's already-applied skip, else the two phases disagree and fail here.
             if is_already_applied(new_content, search_pattern, replacement, error):
                 continue
-            hint = _no_match_hint(error, search_pattern, new_content)
+            hint = _no_match_hint(error, search_pattern, new_content, _overlay_key(op.file_path, file_ops))
             return _fail(f"Could not apply hunk: {error}" + hint)
     # Pass pre_content to skip a redundant re-read inside write_file when supported.
     extra = {"pre_content": current_content} if _write_file_accepts_pre_content(file_ops) else {}
     write_result = file_ops.write_file(op.file_path, new_content, **extra)
-    result = _written(write_result, _unified_diff(op.file_path, current_content, new_content),
+    result = _written(write_result, _unified_diff(op.file_path, current_content, new_content, _overlay_key(op.file_path, file_ops)),
                       op.file_path, getattr(read_result, "_content_sha256", None))
     if not result.ok:
         return result

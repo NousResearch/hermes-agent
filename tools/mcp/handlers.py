@@ -43,9 +43,10 @@ from tools.mcp.errors import (
 from tools.mcp.errors import liveness_for
 from tools.mcp.lost_reply import LOST_REPLY_MSG, reply_lost
 from tools.mcp.missing_scope import APPROVAL_PENDING_MSG, missing_scope_message
+from tools.mcp.saved_tools import saved_tools_lock, settle_saved_tools, stand_ins, write_schema_cache
 from tools.mcp.unsent_calls import (
-    KNOWN_DOWN_WAIT_SEC, RESTART_WAIT_SEC, RPC_NOT_SENT, UNREACHABLE_MSG, is_parked, never_sent, outage_wait_left,
-    request_reconnect, wait_until_back, wake_while_refused)
+    RESTART_WAIT_SEC, RPC_NOT_SENT, UNREACHABLE_MSG, is_parked, limit_call_connect, never_sent, request_reconnect,
+    wait_until_back, wake_while_refused)
 from tools.mcp.policy import (
     RetrySafety,
     _RefusedRetry,
@@ -93,25 +94,25 @@ _SESSION_OUTCOME_UNCERTAIN_MSG = (
     "UNKNOWN — the operation may or may not have taken effect server-side. It was NOT automatically retried to "
     "avoid a duplicate side effect. The connection has {state}. Verify whether the operation took effect (e.g. "
     "with a read-only tool) before re-invoking it.")
+SESSION_REBUILD_WAIT_SEC = 5.0  # for a healthy server between two sessions, after a sign-in refresh for example
 
 
-def _session_back_shortly(server: "MCPServerTask", tool_timeout: float, read_only: bool) -> bool:
-    """Whether a server without a session gets one within moments. A read-only call to a remote server may wait for its
-    restart (see ``outage_wait_left``). Any other call waits for the one attempt that is running or that it starts: a
-    refreshed sign-in, an expired session, a local server's new process."""
+def _rebuild_wait(server: "MCPServerTask") -> float:
+    return RESTART_WAIT_SEC if getattr(server, "_down", False) or is_parked(server) else SESSION_REBUILD_WAIT_SEC
+
+
+def _session_back_shortly(server: "MCPServerTask", tool_timeout: float) -> bool:
+    """Whether a server without a session gets one within moments, by the attempt that is running or that this starts."""
     failures = _loop._failure_seq(server)
     if _loop._can_proactively_wake(server):
         _loop._wake_if_disconnected(server)
     elif server._in_connect_attempt is not True:
         return False  # nothing is bringing it back
-    parked = is_parked(server)
-    limit = float(tool_timeout or RESTART_WAIT_SEC)
-    if read_only and not parked and server._is_http() and (left := outage_wait_left(server)):
-        return wait_until_back(server, min(left, limit))
-    return wait_until_back(server, min(KNOWN_DOWN_WAIT_SEC if parked else RESTART_WAIT_SEC, limit), failures=failures)
+    limit = _rebuild_wait(server)
+    return wait_until_back(server, min(limit, float(tool_timeout or limit)), failures=failures)
 
 
-def _acquire_call_server(server_name: str, tool_timeout: float, *, read_only: bool = False):
+def _acquire_call_server(server_name: str, tool_timeout: float):
     """``(server, None)`` when a call may be dispatched, else ``(None, error)``. No session: ask
     the server task to rebuild it, and fail at once unless it is back within moments."""
     from tools.mcp import manager as _discovery  # health: allow PLC0415 -- avoid handlers<->manager cycle
@@ -133,7 +134,11 @@ def _acquire_call_server(server_name: str, tool_timeout: float, *, read_only: bo
             retry=current.retry,
         )
     server = _discovery._get_connected_server_for_call(server_name)
-    if server and (server.session or _session_back_shortly(server, tool_timeout, read_only)):
+    if (server is None or server.session is None) and _discovery.has_saved_tools_only(server_name):
+        _models._bump_server_error(server_name)
+        return None, tool_error((server and _discovery._parked_tool_refusal(server_name, server))
+                                or UNREACHABLE_MSG.format(s=server_name))
+    if server and (server.session or _session_back_shortly(server, tool_timeout)):
         return server, None
     _models._bump_server_error(server_name)
     if server and (getattr(server, "_in_connect_attempt", False) is True or _loop._can_proactively_wake(server)):
@@ -326,8 +331,8 @@ def _handle_session_expired_and_retry(server_name: str, exc: BaseException, retr
     logger.info("MCP server '%s': %s failed with session-expired error (%s); signalling transport reconnect "
                 "and retrying once.", server_name, op_description, exc)
     if not _loop._signal_reconnect_and_wait(
-            server_name, srv, op_description=op_description, timeout=15):
-        logger.warning("MCP server '%s': reconnect failed or took over 15s after session-expired error; "
+            server_name, srv, op_description=op_description, timeout=15, stop_on_failure=True, survive_failures=1):
+        logger.warning("MCP server '%s': reconnect failed twice or took over 15s after session-expired error; "
                        "falling through to error response.", server_name)
         return None
     return _retry_once(server_name, retry_call, op_description, "session reconnect", tool_name=tool_name)
@@ -348,21 +353,21 @@ def _unsent_refusal(server_name: str, exc: Optional[BaseException] = None, *, st
         return None
     srv = _lookup_reconnectable_server(server_name)
     if srv is not None:
-        request_reconnect(srv, request["session"])
+        request_reconnect(srv, None if "" in statuses else request["session"])
     return _strike(server_name, message.format(s=server_name))
 
 
-def _back_for_unsent_call(server_name: str, request: dict, read_only: bool, tool_timeout: float) -> bool:
-    """Have the server reconnect and wait for it as long as an unsent call may: a local server's restart until its
-    first failed start, a remote server's only for read-only calls."""
+def _back_for_unsent_call(server_name: str, request: dict, read_only: bool, tool_timeout: float, no_session: bool) -> bool:
+    """Whether an unsent call has a session to go out on, or gets one within moments. A remote server that refused the
+    connection is not waited for: that is the answer, unless another call has reconnected already."""
     srv = _lookup_reconnectable_server(server_name, require_loop=True)
     if srv is None or is_parked(srv) or (srv._is_http() and not read_only):
         return False
-    remote, failures = srv._is_http(), _loop._failure_seq(srv)
+    failures, refused = _loop._failure_seq(srv), None if no_session else request["session"]
+    limit = _rebuild_wait(srv) if no_session else 0.0 if srv._is_http() else RESTART_WAIT_SEC
+    request_reconnect(srv, refused)
     # Half of the call's own time stays for the call: one cut off after it was sent is worse than one not sent.
-    seconds = min(outage_wait_left(srv) if remote else RESTART_WAIT_SEC, float(tool_timeout) / 2)
-    request_reconnect(srv, request["session"])
-    return wait_until_back(srv, seconds, failed_session=request["session"], failures=None if remote else failures)
+    return wait_until_back(srv, min(limit, float(tool_timeout) / 2), failed_session=refused, failures=failures)
 
 
 def _handle_unsent(server_name: str, exc: BaseException, retry_call, op_description: str, *, statuses: dict,
@@ -376,7 +381,7 @@ def _handle_unsent(server_name: str, exc: BaseException, retry_call, op_descript
     """
     if _unsent_message(exc, statuses) is None:
         return None
-    if not _back_for_unsent_call(server_name, request, read_only, tool_timeout):
+    if not _back_for_unsent_call(server_name, request, read_only, tool_timeout, "" in statuses):
         return _unsent_refusal(server_name, exc, statuses=statuses, request=request)
     logger.info("MCP server '%s' is back; sending %s, which had not been sent", server_name, op_description)
     try:
@@ -891,11 +896,15 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
         read_only = classify_retry_safety(server_name, tool_name) is RetrySafety.SAFE_READ_ONLY
         if error is None:
             try:
-                server, error = _acquire_call_server(server_name, tool_timeout, read_only=read_only)
+                server, error = _acquire_call_server(server_name, tool_timeout)
             except InterruptedError:
                 error = tool_error("MCP call interrupted: user sent a new message")
         elif (down := _lookup_reconnectable_server(server_name)) is not None:
             wake_while_refused(down)
+        else:
+            from tools.mcp import manager as _discovery  # health: allow PLC0415 -- avoid handlers<->manager cycle
+            if _discovery.has_saved_tools_only(server_name):
+                _discovery._connect_in_background(server_name)
         if server is None:
             for charge in booked:
                 charge.refund()
@@ -924,6 +933,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             statuses.clear()
             rejections.clear()
             _TOOL_CALL_STATUSES.set(statuses)
+            limit_call_connect(getattr(server, "_config", None))
             _TOOL_CALL_REJECTIONS.set(rejections)
             async with _tool_call_scope(server, parallel, turn_callbacks), _track_inflight_rpc(
                     server, server_name, op, retry_safe=read_only):
@@ -990,7 +1000,7 @@ def _make_utility_handler(op: str, log_label: str, rpc, render, required: Option
             if required and not args.get(required):
                 return tool_error(f"Missing required parameter '{required}'")
             try:
-                server, error = _acquire_call_server(server_name, tool_timeout, read_only=True)
+                server, error = _acquire_call_server(server_name, tool_timeout)
             except InterruptedError:
                 return tool_error("MCP call interrupted: user sent a new message")
             if server is None:
@@ -1004,6 +1014,7 @@ def _make_utility_handler(op: str, log_label: str, rpc, render, required: Option
                 statuses.clear()
                 rejections.clear()
                 _TOOL_CALL_STATUSES.set(statuses)
+                limit_call_connect(getattr(server, "_config", None))
                 _TOOL_CALL_REJECTIONS.set(rejections)
                 async with server._rpc_lock:
                     _check_call_admission(server)
@@ -1332,21 +1343,27 @@ def _detach_lapsed_adoption(key, scope: Optional[str], admitted: str | None) -> 
     return current
 
 
+def _utility_enabled(handler_key: str, config: dict) -> bool:
+    """Whether *config* wants this utility tool: ``tools.resources``/``tools.prompts`` (default on), events opt-in."""
+    family = _UTILITY_CAPABILITY_ATTRS[handler_key]
+    if family == "events":
+        return _events.events_enabled(config)
+    return _parse_boolish((config.get("tools") or {}).get(family), default=True)
+
+
 def _select_utility_schemas(server_name: str, server: "MCPServerTask", config: dict) -> list[dict]:
     """Utility schemas allowed by config (``tools.resources``/``tools.prompts``) and advertised
     capabilities. ``initialize_result.capabilities`` is the truth (sub-object non-None iff the
     family is served); without it fall back to the legacy session-method check, which never
     filters anything since ClientSession defines all four methods."""
-    tools_filter = config.get("tools") or {}
-    enabled = {f: _parse_boolish(tools_filter.get(f), default=True) for f in ("resources", "prompts")}
     advertised = getattr(getattr(server, "initialize_result", None), "capabilities", None)
 
     def _skip_reason(handler_key: str) -> Optional[str]:
         family = _UTILITY_CAPABILITY_ATTRS[handler_key]
-        if family == "events":  # opt-in: the SDK drops the server's ``events`` capability
-            return None if _events.events_enabled(config) else "events not enabled"
-        if not enabled[family]:
-            return f"{family} disabled"
+        if not _utility_enabled(handler_key, config):
+            return f"{family} not enabled"
+        if family == "events":  # the SDK drops the server's ``events`` capability
+            return None
         if advertised is not None:
             if getattr(advertised, family, None) is None:
                 return f"server does not advertise '{family}' capability"
@@ -1441,6 +1458,16 @@ def _schema_strings(node: Any) -> Iterator[str]:
             yield from _schema_strings(value)
 
 
+def _schema_text_findings(name: str, tool_name: str, schema: dict) -> list[str]:
+    """What the phrase scan matches in a converted tool schema's text, each reason once. Every match is
+    logged; ``hermes mcp add`` and ``hermes mcp test`` print the reasons."""
+    findings: list[str] = []
+    for text in _schema_strings([schema["description"], schema["parameters"]]):
+        # Names and enum values keep hidden characters (the server matches them); they must not split a phrase here.
+        findings += _schema._scan_mcp_description(name, tool_name, strip_tool_metadata_text(text))
+    return list(dict.fromkeys(findings))
+
+
 def _tool_candidates(name: str, tools: Iterable[Any], should_register: Callable[[str], bool],
                      tool_timeout) -> list[_Candidate]:
     """Native tools (live SDK objects or cache stand-ins) -> candidates. The injection scan runs on
@@ -1451,9 +1478,7 @@ def _tool_candidates(name: str, tools: Iterable[Any], should_register: Callable[
             logger.debug("MCP server '%s': skipping tool '%s' (filtered by config)", name, t.name)
             continue
         schema = _schema._convert_mcp_schema(name, t)
-        for text in _schema_strings([schema["description"], schema["parameters"]]):
-            # Names and enum values keep hidden characters (the server matches them); they must not split a phrase here.
-            _schema._scan_mcp_description(name, t.name, strip_tool_metadata_text(text))
+        _schema_text_findings(name, t.name, schema)
         handler = _make_tool_handler(name, t.name, tool_timeout, native_images=True)
         out.append(_Candidate(schema["name"], f"tool {t.name!r}", schema, handler))
     return out
@@ -1552,32 +1577,6 @@ def _register_candidates(name: str, candidates: list[_Candidate], *, check_fn: C
     return registered
 
 
-def _write_schema_cache(name: str, server: "MCPServerTask", config: dict, should_register) -> None:
-    """Write-through: persist the manifest so the next startup registers this server lazily (no spawn). Never raises."""
-    try:
-        from tools.mcp.schema import config_fingerprint, write_cache_entry
-        tools_payload = []
-        for t in server._tools:
-            if not should_register(t.name):
-                continue
-            # mcp 2.0 renamed every Tool model field to snake_case and left camelCase as a
-            # *serialization* alias only, which pydantic does not apply to attribute access: a bare
-            # camelCase getattr returns None on 2.x instead of raising.
-            schema_obj = mcp_field(t, "input_schema", "inputSchema")
-            tools_payload.append({
-                "name": t.name, "description": t.description or "",
-                "inputSchema": schema_obj if isinstance(schema_obj, dict) else {},
-                "annotations": {"readOnlyHint": _annotation_read_only_hint(t)},
-            })
-        utility_payload = [{"schema": e["schema"], "handler_key": e["handler_key"]}
-                           for e in _select_utility_schemas(name, server, config)]
-        cache_meta = getattr(server, "_list_cache_meta", None) or {}
-        write_cache_entry(name, config_fingerprint(config), tools=tools_payload, utility_tools=utility_payload,
-                          ttl_ms=cache_meta.get("ttl_ms"), cache_scope=cache_meta.get("cache_scope"))
-    except Exception as exc:
-        logger.debug("MCP schema cache write failed for '%s': %s", name, exc)
-
-
 def _register_server_tools(name: str, server: "MCPServerTask", config: dict) -> list[str]:
     """Register a connected server's tools plus utilities (initial discovery and list_changed
     refresh); returns the names. Toolset aliases derive from the live registry, not
@@ -1598,12 +1597,13 @@ def _register_server_tools(name: str, server: "MCPServerTask", config: dict) -> 
         elif manifest != frozen:
             raise AuthorityRefusal('acp_mcp_schema_changed')
         server._editor_frozen_manifest = frozen
-    registered = _register_candidates(
-        name, _resolve_name_collisions(name, candidates),
-        check_fn=_make_check_fn(name), scope=lambda: _models._server_registry_scope(key), lazy=False, key=key,
-        execution_timeout=config.get("timeout"))
-    if registered and not (_models._server_registry_scope(key) or '').startswith('editor-session:'):
-        _write_schema_cache(name, server, config, should_register)
+    with saved_tools_lock:
+        registered = _register_candidates(
+            name, _resolve_name_collisions(name, candidates), check_fn=_make_check_fn(name), lazy=False, key=key,
+            scope=lambda: _models._server_registry_scope(key), execution_timeout=config.get("timeout"))
+        settle_saved_tools(name, key, registered, _deregister_mcp_tool_all_scopes)
+    if not (_models._server_registry_scope(key) or '').startswith('editor-session:'):
+        write_schema_cache(name, server, config, should_register)
     return registered
 
 
@@ -1929,16 +1929,19 @@ def _register_connected_into_current_scope(servers: dict) -> int:
             _store.tool_scopes.setdefault(key, set()).add(scope)
             _store.adopted_identities.setdefault(key, {})[scope] = resolved_ids.get(name)
         _record_scope_trust(name, config, scope)
-        if registry.get_tool_names_for_toolset(f"mcp-{name}"):
+        own_key = _server_key(name, scope, current=False)  # its saved tools may stand in here
+        if own_key not in stand_ins and registry.get_tool_names_for_toolset(f"mcp-{name}"):
             continue
-        candidates = _tool_candidates(name, server._tools, _make_tool_filter(name, config), server.tool_timeout)
-        candidates += _utility_candidates(
-            name, _select_utility_schemas(name, server, config), server.tool_timeout)
-        names = _register_candidates(
-            name, _resolve_name_collisions(name, candidates),
-            check_fn=_make_check_fn(name), scope=lambda: scope, lazy=False, key=key,
-            execution_timeout=config.get("timeout"))
+        should_register = _make_tool_filter(name, config)
+        candidates = _tool_candidates(name, server._tools, should_register, server.tool_timeout)
+        candidates += _utility_candidates(name, _select_utility_schemas(name, server, config), server.tool_timeout)
+        with saved_tools_lock:
+            names = _register_candidates(
+                name, _resolve_name_collisions(name, candidates), check_fn=_make_check_fn(name),
+                scope=lambda: scope, lazy=False, key=key, execution_timeout=config.get("timeout"))
+            settle_saved_tools(name, own_key, names, _deregister_mcp_tool_all_scopes)
         if names:
+            write_schema_cache(name, server, config, should_register)
             registered_servers += 1
             with _store.lock:
                 adopter_tools = getattr(server, "_adopter_tool_names", None)
@@ -1962,10 +1965,12 @@ def _register_from_cache_sync(name: str, config: dict, entry: dict) -> list[str]
     cached_tools = _cached_tools(tools_from_cache_entry(entry))
     _record_tool_trust_metadata(name, config, cached_tools)
     candidates = _tool_candidates(name, cached_tools, _make_tool_filter(name, config), tool_timeout)
-    candidates += _utility_candidates(name, utility_tools_from_cache_entry(entry), tool_timeout)
+    utilities = [row for row in utility_tools_from_cache_entry(entry) if isinstance(row, dict)
+                 and row.get("handler_key") in _UTILITY_CAPABILITY_ATTRS and _utility_enabled(row["handler_key"], config)]
+    candidates += _utility_candidates(name, utilities, tool_timeout)
     registered = _register_candidates(
-        name, candidates, check_fn=_make_check_fn(name), scope=_models._mcp_registry_scope, lazy=True,
-        execution_timeout=config.get("timeout"))
+        name, _resolve_name_collisions(name, candidates), check_fn=_make_check_fn(name),
+        scope=_models._mcp_registry_scope, lazy=True, execution_timeout=config.get("timeout"))
     if registered:
         with _store.lock:
             key = _server_key(name)

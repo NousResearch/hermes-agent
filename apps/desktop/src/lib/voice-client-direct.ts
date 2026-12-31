@@ -1,5 +1,6 @@
 import { hermesApiAs, type OwnerScope, ownerScoped, type ResolvedOwner } from '@/api/client'
 import { getApiRequestConnection, getApiRequestProfile, hermesApi } from '@/hermes'
+import { unlessNobodySpoke } from '@/lib/voice-speech-check'
 
 /**
  * Client-direct voice: call the active profile's STT/TTS providers straight
@@ -326,8 +327,8 @@ export function sttTimeoutSeconds(stt: Pick<DirectSttConfig, 'timeout_s'>): numb
 /**
  * The relay path's Whisper-silence filter (`is_whisper_hallucination`,
  * speech/voice_mode_transcript.py): empty, an exact known hallucination
- * (lowercased, trailing `.!` stripped), or repetitive filler like
- * "Thank you. Thank you." A client-direct transcript must agree with a
+ * (lowercased, trailing `.!` and emoji stripped), only fillers and sign-offs
+ * ("Thank you. Thank you."), or only a sound caption ("**BEEP**"). A client-direct transcript must agree with a
  * relayed one instead of submitting "thank you" on silence as a real turn.
  * No filter on the config (older backend) → the transcript passes through.
  */
@@ -345,10 +346,10 @@ export function isSttSilenceHallucination(
     return true
   }
 
-  // Trailing `.!` only — the relay strips `cleaned.rstrip('.!')`, so an
+  // Trailing `.!` and emoji only, like the relay's `_TRAILING_MARKS_RE`, so an
   // internal period (`thank. you`) stays internal and the transcript stays
   // a real turn on both paths, never just one.
-  if (filter.phrases.includes(cleaned.replace(/[.!]+$/, ''))) {
+  if (filter.phrases.includes(cleaned.replace(/(?:[.!\s\u2600-\u27bf\u{1f300}-\u{1faff}]|\ufe0f)+$/u, ''))) {
     return true
   }
 
@@ -416,8 +417,13 @@ function xaiSttForm(audio: Blob, stt: DirectSttConfig): FormData {
  * re-running the same request through the gateway would just fail again
  * slower and hide the real error. `owner` pins the provider config to the
  * recording's owner (resolved when the mic opened); omitted → the active scope.
+ * `handsFree`: an open-mic take; '' when the owner's machine hears no speech in it.
  */
-export async function transcribeAudioClientDirect(audio: Blob, owner?: ResolvedOwner): Promise<null | string> {
+export async function transcribeAudioClientDirect(
+  audio: Blob,
+  owner?: ResolvedOwner,
+  handsFree = false
+): Promise<null | string> {
   const config = await (owner ? fetchVoiceClientConfigFor(owner) : fetchVoiceClientConfig())
   const stt = config?.stt
 
@@ -425,6 +431,12 @@ export async function transcribeAudioClientDirect(audio: Blob, owner?: ResolvedO
     return null
   }
 
+  const words = transcribeWithProvider(audio, stt)
+
+  return handsFree ? unlessNobodySpoke(words, audio, owner) : words
+}
+
+async function transcribeWithProvider(audio: Blob, stt: DirectSttConfig): Promise<null | string> {
   if (stt.wire === 'openai-multipart') {
     const form = new FormData()
     form.set('file', audio, sttFileName(audio))
@@ -438,7 +450,14 @@ export async function transcribeAudioClientDirect(audio: Blob, owner?: ResolvedO
     // bare-string body). A hardcoded format is a 400 on every dictation elsewhere.
     form.set('response_format', 'json')
 
-    if (stt.language) {
+    if (stt.model === 'gpt-transcribe') {
+      // Takes a list, one code per item: "en, ko" as a single code is an HTTP 400.
+      for (const code of (stt.language ?? '').split(',')) {
+        if (code.trim()) {
+          form.append('languages[]', code.trim())
+        }
+      }
+    } else if (stt.language) {
       form.set('language', stt.language)
     }
 

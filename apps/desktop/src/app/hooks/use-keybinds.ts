@@ -3,10 +3,11 @@ import { flushSync } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router'
 
 import { closeActiveTab } from '@/app/chat/close-tab'
+import { heldFromOldChats } from '@/app/contrib/hooks/hold-old-chats'
 import { hudTargetSessionId } from '@/app/hud/handoff'
 import { toggleDeveloperToolPanel } from '@/app/redesign/developer-tool-panel'
 import { setTerminalTakeover } from '@/app/right-sidebar/store'
-import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
+import { $terminalOnScreen, toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { closeActiveTerminal, createTerminal, cycleTerminal } from '@/app/right-sidebar/terminal/terminals'
 import { appViewForPath, isOverlayView } from '@/app/routes'
 import { settingsEntryRoute } from '@/app/settings/last-page'
@@ -14,13 +15,13 @@ import { focusSettingsPageSearch } from '@/app/settings/page-search-focus'
 import { goBack, historyForward } from '@/app/shell/history-position'
 import { togglePaneReveal } from '@/components/pane-shell'
 import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
+import { restoreExpandedPane } from '@/components/pane-shell/tree/expanded-pane'
 import { findGroupOfPane } from '@/components/pane-shell/tree/model'
 import {
   $dismissedPanes,
   $hiddenTreePanes,
   $layoutTree,
   $narrowViewport,
-  isPaneVisible,
   restoreTreePane,
   toggleTargetZoneTabStrip
 } from '@/components/pane-shell/tree/store'
@@ -123,6 +124,7 @@ import { openNewWindow } from '@/store/windows'
 import { useTheme } from '@/themes/context'
 
 import {
+  isMessageBoxInput,
   requestComposerDictation,
   requestComposerFocus,
   requestModelMenuToggle,
@@ -133,7 +135,7 @@ import { handleWindowPaste } from '../chat/composer/paste-to-focus'
 import { editVisiblePreview } from '../chat/right-rail/preview-edit-shortcut'
 import { handlePreviewScrollKey } from '../chat/right-rail/preview-scroll-keys'
 import { handleSubagentPopoverScrollKey } from '../chat/sidebar/portal/portal-subagent-popover'
-import { openSession, promoteSessionToMain } from '../open-session'
+import { openChatOfClosedPage, openSession, promoteSessionToMain } from '../open-session'
 import {
   $workspaceIsPage,
   AGENTS_ROUTE,
@@ -169,6 +171,10 @@ function keybindYieldsToActiveLayer(event: KeyboardEvent, combo: string): boolea
 }
 
 function handlePreComboKey(event: KeyboardEvent): boolean {
+  if (heldFromOldChats(event)) {
+    return true
+  }
+
   if (switcherActive()) {
     if (event.key === 'Escape') {
       event.preventDefault()
@@ -471,13 +477,14 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     'view.newTerminal': () => {
       createTerminal()
       setTerminalTakeover(true)
+      restoreExpandedPane()
     },
     // Switch / close only act while the terminal is actually ON SCREEN — ask
     // the tree, not the toggle store (which stays true behind a stacked
     // sibling tab or a minimized zone).
-    'view.nextTerminal': () => isPaneVisible('terminal') && cycleTerminal(1),
-    'view.prevTerminal': () => isPaneVisible('terminal') && cycleTerminal(-1),
-    'view.closeTerminal': () => isPaneVisible('terminal') && closeActiveTerminal(),
+    'view.nextTerminal': () => $terminalOnScreen.get() && cycleTerminal(1),
+    'view.prevTerminal': () => $terminalOnScreen.get() && cycleTerminal(-1),
+    'view.closeTerminal': () => $terminalOnScreen.get() && closeActiveTerminal(),
     'view.flipPanes': togglePanesFlipped,
     // ⌘W: close the focused tab (terminal / preview target / zone tree tab).
     // On the main tab with session tabs stacked, it shifts the next one in —
@@ -486,7 +493,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     // closeActiveTab via IPC (see use-desktop-integrations); this binding is
     // the Win/Linux path where ⌘W reaches the renderer directly.
     'view.closeTab': () => void closeActiveTab((id, owner) => promoteSessionToMain(id, navigate, owner)),
-    'view.reopenTab': reopenLastClosedTile,
+    'view.reopenTab': () => reopenLastClosedTile(chat => openChatOfClosedPage(chat, navigate)),
     'view.findInPage': () => {
       const view = appViewForPath(location.pathname)
 
@@ -748,8 +755,8 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
         return
       }
 
-      // Capture mode: the next real key becomes the binding. Backspace/Delete
-      // clears it (empty combos) so a shipped chord like the sidebar's mod+b
+      // Capture mode: the next real key becomes the binding. A bare
+      // Backspace/Delete clears it (empty combos) so a shipped chord like the sidebar's mod+b
       // can be unbound. Escape cancels. Swallow everything so e.g. ⌘K rebinds
       // instead of opening the palette.
       const capturing = $capture.get()
@@ -820,7 +827,10 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
       // Actions bound to the chord, in registration order. The first runs; a
       // `passthrough` action that declines hands the chord to the next.
       for (const actionId of actionIds) {
-        if (isEditableTarget(event.target) && !actionAllowedInInput(actionId, combo)) {
+        if (
+          isEditableTarget(event.target) &&
+          !actionAllowedInInput(actionId, combo, isMessageBoxInput(event.target))
+        ) {
           return
         }
 

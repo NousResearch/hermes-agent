@@ -24,7 +24,8 @@ from hermes_cli.config import (
 from hermes_cli.colors import Colors, color
 from hermes_constants import display_hermes_home
 from hermes_cli.mcp_security import validate_mcp_server_entry
-from tools.mcp.transport import _ENV_VAR_PATTERN
+from tools.mcp.transport import _ENV_VAR_PATTERN, _require_rendered_remote
+from tools.mcp.config_values import configured_headers
 from tools.mcp.models import _env_ref_name, mcp_server_enabled
 from tools.mcp.errors import NodeAbiMismatchError, liveness_for
 from hermes_cli.plugins import discover_plugins
@@ -247,6 +248,15 @@ def _print_tools(tools: list[tuple[str, str]], width: int, desc_max: int) -> Non
     for tool_name, desc in tools:
         short = desc[:desc_max] + "..." if len(desc) > desc_max else desc
         print(f"    {color(tool_name, Colors.GREEN):{width}s} {short}")
+
+
+def _print_text_findings(findings: dict[str, list[str]]) -> None:
+    """Name each tool whose description or parameter text matched the phrase scan. A match
+    blocks nothing: it is a reason to read the text, and harmless tools match too."""
+    for tool_name, reasons in sorted(findings.items()):
+        # The server chose the name: repr keeps control characters in it from reaching the terminal.
+        _warning(f"Tool {tool_name!r}: its description or parameter text looks like instructions to the model "
+                 f"({'; '.join(reasons)}). This does not block the tool; read the text before you rely on this server.")
 
 
 def _get_mcp_servers(config: Optional[dict] = None) -> dict[str, dict]:
@@ -485,13 +495,14 @@ def probe_connect_timeout(config: dict) -> float:
 
 def _probe_single_server(
     name: str, config: dict, connect_timeout: Optional[float] = None, *, details: Optional[dict] = None,
-    inventory: bool = True, dropped_out: Optional[dict] = None,
+    inventory: bool = True, dropped_out: Optional[dict] = None, findings_out: Optional[dict] = None,
 ) -> list[tuple[str, str]]:
     """Temporarily connect to one MCP server, list its tools, disconnect.
 
     Returns ``(tool_name, description)`` tuples; raises on connection failure. ``details`` is an
     out-param filled with ``initialized`` and, with ``inventory``, ``schema_chars``/``prompts``/``resources``
-    so the return shape stays stable; ``dropped_out`` gets the tools the listing guard skipped.
+    so the return shape stays stable; ``dropped_out`` gets the tools the listing guard skipped and
+    ``findings_out`` what the phrase scan matched in each tool's text (tool name -> reasons).
     """
     from hermes_cli.profiles_run_elsewhere import require_home_runs_here
     require_home_runs_here()
@@ -537,6 +548,11 @@ def _probe_single_server(
                 tools_found.append((t.name, desc))
             if dropped_out is not None:
                 dropped_out.update(server._dropped_tools)
+            if findings_out is not None:
+                from tools.mcp.handlers import _schema_text_findings  # health: allow PLC0415 -- loads the MCP SDK
+                from tools.mcp.schema import _convert_mcp_schema  # health: allow PLC0415 -- loads the MCP SDK
+                findings_out.update({t.name: found for t in server._tools
+                                     if (found := _schema_text_findings(name, t.name, _convert_mcp_schema(name, t)))})
             if details is not None and inventory:
                 try:
                     import json as _json
@@ -962,12 +978,14 @@ def _configure_http_auth(
     return True
 
 
-def _choose_tools(name: str, tools: list[tuple[str, str]], server_config: dict[str, Any]) -> Optional[int]:
+def _choose_tools(name: str, tools: list[tuple[str, str]], server_config: dict[str, Any],
+                  findings: dict[str, list[str]]) -> Optional[int]:
     """Ask enable-all / select / cancel; returns the enabled-tool count or None when cancelled."""
     print()
     _success(f"Connected! Found {len(tools)} tool(s) from '{name}':")
     print()
     _print_tools(tools, 40, 60)
+    _print_text_findings(findings)
     print()
     try:
         choice = input(
@@ -1086,8 +1104,10 @@ def cmd_mcp_add(args):
 
     print()
     print(color(f"  Connecting to '{name}'...", Colors.CYAN))
+    findings: dict[str, list[str]] = {}
     try:
-        tools = _probe_single_server(name, server_config, connect_timeout=_add_probe_timeout(server_config))
+        tools = _probe_single_server(name, server_config, connect_timeout=_add_probe_timeout(server_config),
+                                     findings_out=findings)
     except Exception as exc:
         _error(f"Failed to connect: {_probe_failure_reason(exc)}")
         _info(_probe_failure_next_step(name, exc))
@@ -1110,7 +1130,7 @@ def cmd_mcp_add(args):
                 _success(f"Saved '{name}' to config")
         return
 
-    tool_count = _choose_tools(name, tools, server_config)
+    tool_count = _choose_tools(name, tools, server_config, findings)
     if tool_count is None:
         return
     server_config["enabled"] = True
@@ -1296,8 +1316,9 @@ def cmd_mcp_test(args):
 
     start = time.monotonic()
     dropped: dict = {}
+    findings: dict[str, list[str]] = {}
     try:
-        tools = _probe_single_server(name, cfg, dropped_out=dropped)
+        tools = _probe_single_server(name, cfg, dropped_out=dropped, findings_out=findings)
     except Exception as exc:
         elapsed = time.monotonic() - start
         _error(f"Connection failed ({elapsed:.1f}s): {_probe_failure_reason(exc)}")
@@ -1307,13 +1328,14 @@ def cmd_mcp_test(args):
     _success(f"Tools discovered: {len(tools)}")
     for dropped_name, reason in sorted(dropped.items()):
         _warning(f"Skipped tool '{dropped_name}': its definition is invalid ({reason})")
-    _print_filtered_tools(name, _resolve_mcp_server_config(cfg), tools)
+    _print_filtered_tools(name, _resolve_mcp_server_config(cfg), tools, findings)
     print()
     return 0
 
 
-def _print_filtered_tools(name: str, cfg: dict, tools: list[tuple[str, str]]) -> None:
-    """The tools a server offers, split the way registration splits them. *cfg* has its ``${VAR}`` rendered."""
+def _print_filtered_tools(name: str, cfg: dict, tools: list[tuple[str, str]], findings: dict[str, list[str]]) -> None:
+    """The tools a server offers, split the way registration splits them. *cfg* has its ``${VAR}`` rendered.
+    *findings* are shown for the kept tools only: the text of a filtered-out tool never reaches the model."""
     from tools.mcp.handlers import _make_tool_filter  # health: allow PLC0415 -- the call layer is needed only once a probe connected
 
     tools_filter = cfg.get("tools") or {}
@@ -1326,6 +1348,7 @@ def _print_filtered_tools(name: str, cfg: dict, tools: list[tuple[str, str]]) ->
     if kept:
         print()
         _print_tools(kept, 36, 55)
+        _print_text_findings({tool[0]: findings[tool[0]] for tool in kept if tool[0] in findings})
     if hidden:
         print()
         _info("Filtered out by config (the agent won't get these):")
@@ -1543,7 +1566,9 @@ def _reauth_oauth_server(
     try:
         if selected_flow == "device":
             from tools.mcp.auth.flows import login_device
-            asyncio.run(login_device(name, url, oauth_cfg))
+            # One rendering for both: the headers go only to this URL's origin.
+            rendered = _require_rendered_remote(name, _resolve_mcp_server_config(server_config))
+            asyncio.run(login_device(name, rendered["url"], oauth_cfg, headers=configured_headers(rendered)))
             replaced.append(name)
         probe_config = {**server_config, "oauth": {**oauth_cfg, "flow": selected_flow}}
         tools, signed_in = _probe_signing_in(name, probe_config, staged=selected_flow == "browser", replaced=replaced)

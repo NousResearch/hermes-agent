@@ -155,7 +155,7 @@ it("the chat's Stop ends a dictation and keeps its words", async () => {
 
 // ↑ sends the take once it is written down. Stop or Esc before that takes the send back, for good.
 const TAKE_BACK = {
-  Esc: () => void window.dispatchEvent(new KeyboardEvent('keydown', { cancelable: true, key: 'Escape' })),
+  Esc: (hook: ReturnType<typeof dictation>['hook']) => void hook.result.current.takeBackSend(),
   Stop: (hook: ReturnType<typeof dictation>['hook']) => hook.result.current.cancelVoicePending()
 }
 

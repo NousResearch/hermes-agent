@@ -17,6 +17,8 @@ interface UseComposerEscCancelOptions {
   /** This composer's focus-bus key. With N composers mounted (main + tiles),
    *  only the active one's Esc cancels — otherwise every busy tile stops. */
   target: ComposerTarget
+  /** With no turn to stop: keep a dictation that was sent off, still being written down, as a draft. */
+  takeBackSend?: () => boolean
 }
 
 /**
@@ -33,7 +35,8 @@ export function useComposerEscCancel({
   onCancel,
   onCancelReply,
   pendingReply = false,
-  target
+  target,
+  takeBackSend
 }: UseComposerEscCancelOptions) {
   // Intentional only: we bail if (a) the composer/another field already handled
   // Esc (defaultPrevented), (b) focus is in any input/textarea/contenteditable
@@ -83,6 +86,11 @@ export function useComposerEscCancel({
     }
 
     if (!busy) {
+      if (takeBackSend?.()) {
+        event.preventDefault()
+        triggerHaptic('cancel')
+      }
+
       return
     }
 

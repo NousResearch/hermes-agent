@@ -428,6 +428,7 @@ function handleComposerEscape(event: KeyboardEvent<HTMLDivElement>, state: {
   queueEdit: boolean
   replySessionKey: null | string | undefined
   sessionLoading: boolean
+  takeBackSend: () => boolean
 }): void {
   // Editing a queued turn → Esc cancels the edit, restoring the prior draft.
   if (state.queueEdit) {
@@ -453,6 +454,9 @@ function handleComposerEscape(event: KeyboardEvent<HTMLDivElement>, state: {
     event.preventDefault()
     triggerHaptic('cancel')
     void Promise.resolve(state.haltRun())
+  } else if (state.takeBackSend()) {
+    event.preventDefault()
+    triggerHaptic('cancel')
   }
 }
 
@@ -1439,7 +1443,8 @@ export const ChatBar = memo(function ChatBar({
         pendingReply,
         queueEdit: Boolean(queueEdit),
         replySessionKey,
-        sessionLoading
+        sessionLoading,
+        takeBackSend
       })
     }
   }
@@ -1455,6 +1460,7 @@ export const ChatBar = memo(function ChatBar({
     handleToggleAutoSpeak,
     startConversation,
     stopAndSend,
+    takeBackSend,
     voiceActivityState,
     voiceConversationActive,
     voiceStatus
@@ -1509,7 +1515,8 @@ export const ChatBar = memo(function ChatBar({
     onCancel: haltRun,
     onCancelReply: () => clearReplyTarget(replySessionKey),
     pendingReply,
-    target: scope.target
+    target: scope.target,
+    takeBackSend
   })
 
   // The newest finished turn's next-prompt guess, painted as the empty editor's placeholder.

@@ -1,12 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 
 import { hermesApiAs } from '@/api/client'
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { type ResolvedOwner, resolveOwnerNow } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { writeClipboardText } from '@/lib/clipboard'
-import { isTopEscapeLayer } from '@/lib/escape-layers'
-import { OVERLAY_SURFACE } from '@/lib/keybinds/combo'
 import { readOwnerSttGate } from '@/lib/stt-gate'
 import { syncSttLease, VOICE_INPUT_LEASE } from '@/lib/stt-lease'
 import { fetchVoiceClientConfigFor } from '@/lib/voice-client-direct'
@@ -542,38 +540,22 @@ export function useVoiceRecorder({
   /** The chat's Stop or Esc: the take ends and its words wait in the draft, also when ↑ was already
    *  pressed and the transcript is still on its way. */
   const haltDictation = (): Promise<void> => {
-    if (dictationRef.current) {
-      dictationRef.current.send = false
-    }
+    takeBackSend()
 
     return finishDictation()
   }
 
-  // Escape after ↑ with no reply running to stop: the send is all there is to take back.
-  useEffect(() => {
-    if (voiceStatus !== 'transcribing') {
-      return
+  /** Escape after ↑ with no reply running to stop: the words still on their way stay in the draft.
+   *  Asked by the Escape handler of the surface that has the key; false when nothing was sent off. */
+  const takeBackSend = (): boolean => {
+    const pending = Boolean(dictationRef.current?.send)
+
+    if (dictationRef.current) {
+      dictationRef.current.send = false
     }
 
-    const onKey = (event: KeyboardEvent) => {
-      const dictation = dictationRef.current
-
-      if (event.key !== 'Escape' || event.defaultPrevented || !dictation?.send) {
-        return
-      }
-
-      if (document.querySelector(OVERLAY_SURFACE) || !isTopEscapeLayer(0)) {
-        return
-      }
-
-      event.preventDefault()
-      dictation.send = false
-    }
-
-    window.addEventListener('keydown', onKey)
-
-    return () => window.removeEventListener('keydown', onKey)
-  }, [voiceStatus])
+    return pending
+  }
 
   const stopAndSend = () => {
     if (voiceStatus === 'recording') {
@@ -588,7 +570,7 @@ export function useVoiceRecorder({
     status: voiceStatus
   }
 
-  return { cancel, dictate, finishDictation, haltDictation, hasDictation, leave, stopAndSend, voiceActivityState, voiceStatus }
+  return { cancel, dictate, finishDictation, haltDictation, hasDictation, leave, stopAndSend, takeBackSend, voiceActivityState, voiceStatus }
 }
 
 /** The dictation owner's cap. Bot tiles can outlive foreground profile changes, so it comes from

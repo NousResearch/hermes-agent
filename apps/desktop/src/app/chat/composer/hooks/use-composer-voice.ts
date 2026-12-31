@@ -60,7 +60,7 @@ import { pauseWakeWord, resumeWakeAfterVoice } from '@/store/wake-word'
 import type { QueueEditState } from '../composer-utils'
 import { pinFloatingComposerCapture } from '../floating-target'
 import type { ComposerTarget } from '../focus'
-import { onComposerDictationRequest, onComposerVoiceToggleRequest } from '../focus'
+import { markActiveComposer, onComposerDictationRequest, onComposerVoiceToggleRequest } from '../focus'
 import { landDictation, useShownLanding, useTakeChat } from '../land-dictation'
 import { useComposerScope, useComposerSurfaceId } from '../scope'
 import type { ChatBarProps } from '../types'
@@ -221,6 +221,7 @@ export function useComposerVoice({
     hasDictation,
     leave: leaveDictation,
     stopAndSend,
+    takeBackSend,
     voiceActivityState,
     voiceStatus
   } = useVoiceRecorder({
@@ -1023,7 +1024,12 @@ export function useComposerVoice({
     handleToggleAutoSpeak,
     startConversation,
     stopDictation: dictate,
-    stopAndSend,
+    // The press puts the user in this chat, so the Escape that takes it back is this chat's too.
+    stopAndSend: () => {
+      markActiveComposer(target)
+      stopAndSend()
+    },
+    takeBackSend,
     voiceActivityState,
     voiceConversationActive,
     voiceStatus

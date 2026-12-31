@@ -13,6 +13,9 @@ export interface SurfaceDictation {
   /** Stop and hand the transcript to `onTranscriptAndSend` (to `onTranscript` when there is none). */
   stopAndSend: () => void
   status: VoiceStatus
+  /** Escape on the surface after `stopAndSend`: the words still being written down go to `onTranscript`
+   *  instead. False when nothing was sent off. */
+  takeBackSend: () => boolean
 }
 
 /**
@@ -34,7 +37,7 @@ export function useSurfaceDictation({
    *  connection and profile, not whichever the window has in front. */
   owner: { connectionId: null | string; profile: null | string }
 }): SurfaceDictation {
-  const { cancel, dictate, stopAndSend, voiceActivityState, voiceStatus } = useVoiceRecorder({
+  const { cancel, dictate, stopAndSend, takeBackSend, voiceActivityState, voiceStatus } = useVoiceRecorder({
     focusInput,
     onTranscribeAudio: transcribeVoiceClip,
     onTranscript: text => onTranscript(text),
@@ -44,5 +47,5 @@ export function useSurfaceDictation({
     owner
   })
 
-  return { activity: voiceActivityState, cancel, dictate, status: voiceStatus, stopAndSend }
+  return { activity: voiceActivityState, cancel, dictate, status: voiceStatus, stopAndSend, takeBackSend }
 }

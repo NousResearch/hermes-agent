@@ -90,9 +90,11 @@ export function RoutineAskField({ showExamples }: { showExamples: boolean }) {
           size="lg"
           value={text}
         />
-        <Button aria-label={t.common.send} disabled={!ready} onClick={send} size="icon" type="button">
-          <Codicon name="arrow-up" />
-        </Button>
+        {ready && (
+          <Button aria-label={t.common.send} onClick={send} size="icon" type="button">
+            <Codicon name="arrow-up" />
+          </Button>
+        )}
       </div>
       {note ? (
         <div className="routines-ask-note" id={noteId} role="status">

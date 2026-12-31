@@ -50,10 +50,13 @@ export function frontFor<T>(watch: OpenWatch | null, front: () => T): T {
 }
 
 /** Front a new tab, unless it is ready only now, while the user types in another chat: there it would
- *  cover that message box or take its place, so it waits in the tab strip. */
+ *  cover that message box or take its place, so it waits in the tab strip. An empty message box is not
+ *  typing: leaving a page (Routines) for the chats puts the keyboard in one by itself. */
 export function frontNewTab(watch: OpenWatch, front: () => void): void {
-  if (!watch.movedOn || !document.activeElement?.closest('[data-slot="composer-rich-input"]')) {
-    frontFor(watch, front)
+  const box = document.activeElement?.closest('[data-slot="composer-rich-input"]')
+
+  if (!watch.movedOn || !box?.textContent?.trim()) {
+    frontFor(box ? null : watch, front)
   }
 }
 

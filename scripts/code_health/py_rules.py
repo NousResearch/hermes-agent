@@ -923,7 +923,7 @@ def unreachable_statement(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
             if leaves is None:
                 continue
             dead = block[leaves + 1:]
-            if not any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in _own_nodes(ast.Module(dead, []))):
+            if not any(isinstance(n, (ast.Yield, ast.YieldFrom)) for stmt in dead for n in _eager(stmt)):
                 yield dead[0].lineno
 
 

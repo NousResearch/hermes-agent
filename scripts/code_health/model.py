@@ -20,6 +20,8 @@ class Unit:
     # Last line of the unit, for comparing bodies of units that are not byte-identical.
     # None when the measurer does not report it (the comparison then estimates the span).
     end_line: int | None = None
+    # Its first decorator's line, when it has one: decorators belong to the unit and move with it.
+    first_line: int | None = None
 
 
 @dataclass(frozen=True)

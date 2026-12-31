@@ -96,6 +96,8 @@ def run_ruff(ruff: list[str], root: Path, paths: list[str]) -> dict[str, RuffFil
             diagnostics = json.loads(proc.stdout)  # `[]` when clean: no output is a failure, not a pass
         except ValueError as exc:
             raise RuntimeError(f"ruff printed no JSON report: {proc.stdout[:200]!r}") from exc
+        if not isinstance(diagnostics, list):
+            raise RuntimeError(f"ruff's JSON report is not a list: {proc.stdout[:200]!r}")
         for diag in diagnostics:
             _record(results, root, diag)
     return results

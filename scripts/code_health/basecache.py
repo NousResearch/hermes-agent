@@ -101,7 +101,7 @@ def _to_json(fm: FileMeasure) -> dict:
     return {
         "path": fm.path, "metrics": fm.metrics, "lines": fm.lines, "error": fm.error,
         "comments": [[line, text] for line, text in fm.comments.items()],
-        "units": [[u.qualname, u.line, u.metrics, u.body_hash, u.parent, u.end_line] for u in fm.units.values()],
+        "units": [[u.qualname, u.line, u.metrics, u.body_hash, u.parent, u.end_line, u.first_line] for u in fm.units.values()],
         "hits": [[h.rule, h.scope, h.text, n, fm.hit_lines.get(h, [])] for h, n in fm.hits.items()],
     }
 
@@ -109,8 +109,8 @@ def _to_json(fm: FileMeasure) -> dict:
 def _from_json(data: dict) -> FileMeasure:
     fm = FileMeasure(data["path"], metrics=dict(data["metrics"]), lines=list(data["lines"]), error=data["error"],
                      comments={int(line): text for line, text in data["comments"]})
-    for qualname, line, metrics, body_hash, parent, end_line in data["units"]:
-        fm.units[qualname] = Unit(qualname, line, dict(metrics), body_hash, parent, end_line)
+    for qualname, line, metrics, body_hash, parent, end_line, first_line in data["units"]:
+        fm.units[qualname] = Unit(qualname, line, dict(metrics), body_hash, parent, end_line, first_line)
     hits: Counter[Hit] = Counter()
     for rule, scope, text, count, lines in data["hits"]:
         hit = Hit(rule, scope, text)

@@ -416,6 +416,8 @@ def _moved_unit_lines(base: dict[str, FileMeasure], head: dict[str, FileMeasure]
         new_span, old_span = _span(hf.units[qual]), _span(origin)
         if new_span is None or old_span is None:
             continue
+        new_span = range(hf.units[qual].first_line or new_span.start, new_span.stop)
+        old_span = range(origin.first_line or old_span.start, old_span.stop)
         old = [renamed(bf.code_line(n)) for n in old_span]
         new = [renamed(hf.code_line(n)) for n in new_span]
         for block in SequenceMatcher(None, old, new, autojunk=False).get_matching_blocks():
@@ -482,17 +484,18 @@ def _hit_findings(path: str, split: Split, credit: Counter[Hit]) -> list[Finding
 
 
 def _spend_departures(head: dict[str, FileMeasure], splits: dict[str, Split],
-                      base_of: dict[str, str | None], departures: _Departures,
+                      base_of: dict[str, str | None], stayed: dict[str, dict[int, int]], departures: _Departures,
                       owner_of: Callable[[str, str], tuple[str | None, str]],
                       owned: dict[str, Counter[Hit]]) -> None:
     """New-looking module-level occurrences that are moves pay with a departed occurrence,
-    which then no longer counts as credit where its origin went (one base occurrence pays once)."""
+    which then no longer counts as credit where its origin went (one base occurrence pays once).
+    A line the file already had (``stayed``) did not arrive, so nothing pays for it."""
     for path in sorted(splits):
         own_base = base_of.get(path, path)
         for hit, (old, fresh) in splits[path].items():
             remaining = []
             for line in fresh:
-                source = departures.take(hit, head[path], line, own_base)
+                source = None if line in stayed[path] else departures.take(hit, head[path], line, own_base)
                 if source is None:
                     remaining.append(line)
                     continue
@@ -517,10 +520,11 @@ def compare(base: dict[str, FileMeasure], head: dict[str, FileMeasure],
     moved_kept = _moved_unit_lines(base, head, base_of, match, matcher.same_body, renamed)
     splits: dict[str, Split] = {}
     survived: dict[str, set[int]] = {}
+    stayed: dict[str, dict[int, int]] = {}
     broken = {(path, hit.rule, line) for path, bf in base.items() for hit, lines in bf.hit_lines.items() for line in lines}
     for path, hf in head.items():
         bpath = base_of.get(path, path)
-        kept = _line_survival(hf, base.get(bpath) if bpath else None, renamed)
+        kept = stayed[path] = _line_survival(hf, base.get(bpath) if bpath else None, renamed)
         origins = moved_kept.get(path, {})
         if bpath:
             survived[bpath] = set(kept.values())
@@ -531,7 +535,7 @@ def compare(base: dict[str, FileMeasure], head: dict[str, FileMeasure],
                         origins[line] = [origin for origin in origins[line] if origin != (bpath, kept[line])]
         unchanged = {qual for hpath, qual in matcher.same_body if hpath == path}
         splits[path] = _split_hits(hf, origins, unchanged, broken)
-    _spend_departures(head, splits, base_of, _Departures(base, survived), owner_of, owned)
+    _spend_departures(head, splits, base_of, stayed, _Departures(base, survived), owner_of, owned)
     findings: list[Finding] = []
     for path in sorted(head):
         hf = head[path]

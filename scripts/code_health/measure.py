@@ -66,6 +66,13 @@ def _python_comments(text: str) -> dict[int, str]:
     return comments
 
 
+def _physical_lines(text: str) -> list[str]:
+    """``text`` split where Python, ruff and an editor split it. ``str.splitlines`` also breaks on form
+    feeds and U+2028, which shifts every later line number."""
+    lines = re.split(r"\r\n|\r|\n", text)
+    return lines if lines[-1] else lines[:-1]
+
+
 # Characters str.splitlines() breaks on; never blanked, so the blanked text keeps its line numbers.
 _LINE_BREAKS = frozenset("\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
 
@@ -79,7 +86,7 @@ def _string_statements(tree: ast.Module):
 
 
 def _executable_lines(text: str, tree: ast.Module) -> list[str]:
-    """``text.splitlines()`` with comments and string statements blanked out.
+    """``_physical_lines(text)`` with comments and string statements blanked out.
 
     The profile regex rules describe operations (`env = os.environ.copy()`), so a comment or a
     docstring that mentions one must not count as doing it. String literals inside code stay:
@@ -101,7 +108,7 @@ def _executable_lines(text: str, tree: ast.Module) -> list[str]:
             if tok.type == tokenize.COMMENT:
                 blank(tok.start[0], tok.start[1], tok.end[1])
     except (tokenize.TokenError, SyntaxError):
-        return text.splitlines()  # fail closed: every line stays visible to the rules
+        return _physical_lines(text)  # fail closed: every line stays visible to the rules
     for node in _string_statements(tree):
         last = node.end_lineno or node.lineno
         end = char_col(last, node.end_col_offset or 0)
@@ -112,7 +119,7 @@ def _executable_lines(text: str, tree: ast.Module) -> list[str]:
         for line in range(node.lineno + 1, last):
             blank(line, 0)
         blank(last, 0, end)
-    return "".join("".join(row) for row in rows).splitlines()
+    return _physical_lines("".join("".join(row) for row in rows))
 
 
 def redundant_waivers(fm: FileMeasure, applies) -> list[tuple[int, str]]:
@@ -179,6 +186,7 @@ class Measurer:
         return result
 
     def _python(self, fm: FileMeasure, text: str, ruff_file, applies) -> None:
+        fm.lines = _physical_lines(text)
         fm.metrics["FILE_LINES"] = len(fm.lines)
         fm.comments = _python_comments(text)
         try:

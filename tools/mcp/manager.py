@@ -520,10 +520,7 @@ async def _discover_all(new_servers: dict[str, dict]) -> None:
         async with semaphore:
             return await _discover_and_register_server(name, cfg)
 
-    results = await asyncio.gather(
-        *(_connect_bounded(name, cfg) for name, cfg in new_servers.items()),
-        return_exceptions=True)
-    for name, result in zip(new_servers, results):
+    def _record_result(name: str, result: Any) -> None:
         if isinstance(result, BaseException):
             command = new_servers.get(name, {}).get("command")
             message = _note_connect_failure(name, result, new_servers.get(name))
@@ -532,6 +529,24 @@ async def _discover_all(new_servers: dict[str, dict]) -> None:
                            _stderr_tail_note(name))
         else:
             _note_connect_success(name)
+
+    tasks = {
+        name: asyncio.create_task(_connect_bounded(name, cfg), name=f"mcp-discovery:{name}")
+        for name, cfg in new_servers.items()
+    }
+    try:
+        results = await asyncio.gather(*tasks.values(), return_exceptions=True)
+    except asyncio.CancelledError:
+        # A discovery deadline can cancel the aggregate while one server has already failed.
+        # Preserve that completed failure before _run_discovery_pass labels only the still-pending
+        # tasks as timed out.
+        for name, task in tasks.items():
+            if task.done() and not task.cancelled():
+                error = task.exception()
+                _record_result(name, error if error is not None else task.result())
+        raise
+    for name, result in zip(tasks, results):
+        _record_result(name, result)
 
 
 def _run_discovery_pass(new_servers: dict[str, dict]) -> None:

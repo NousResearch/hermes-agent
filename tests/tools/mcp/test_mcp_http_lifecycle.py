@@ -17,6 +17,7 @@ from tests.tools.mcp.fixtures import (
     reset_mcp_state,
     scoped_home,
 )
+from tools.mcp import manager as mcp_manager
 from tools.mcp.errors import _resolve_client_cert
 from tools.mcp.manager import MCPManager, discover_mcp_tools, get_mcp_status, mcp_servers_ready, register_mcp_servers
 from tools.mcp.models import get_runtime_store
@@ -36,6 +37,39 @@ def _call(name: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
     assert entry is not None, f"tool {name} missing"
     raw = entry.handler(args or {})
     return raw if isinstance(raw, dict) else json.loads(raw)
+
+
+def test_discovery_timeout_preserves_completed_missing_credentials_error(monkeypatch) -> None:
+    """Regression for #179123: a completed render failure must survive a sibling timeout."""
+    import asyncio
+
+    async def connect(name: str, config: dict[str, Any]):
+        if name == "missing":
+            return mcp_manager._config._require_rendered_remote(name, config)
+        await asyncio.Event().wait()
+
+    def run_on_loop(coro_or_factory, timeout: float = 30):
+        return asyncio.run(asyncio.wait_for(coro_or_factory(), timeout=0.1))
+
+    monkeypatch.setattr(mcp_manager, "_connect_server", connect)
+    monkeypatch.setattr(mcp_manager, "_discovery_connect_concurrency", lambda: 2)
+    monkeypatch.setattr(mcp_manager._loop, "_run_on_mcp_loop", run_on_loop)
+    servers = mcp_manager._select_new_servers({
+        "missing": {
+            "url": "https://mcp.example.invalid/mcp",
+            "headers": {"Authorization": "Bearer ${MISSING_VAR}"},
+        },
+        "slow": {"url": "https://slow.example.invalid/mcp"},
+    })
+
+    with pytest.raises(TimeoutError):
+        mcp_manager._run_discovery_pass(servers)
+
+    store = get_runtime_store()
+    with store.lock:
+        errors = {k[1] if isinstance(k, tuple) else k: v for k, v in store.connect_errors.items()}
+    assert "MISSING_VAR" in errors["missing"]
+    assert "timed out" in errors["slow"]
 
 
 @pytest.mark.parametrize("stateless", [False, True])

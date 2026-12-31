@@ -80,7 +80,15 @@ import { navigateToSessionVisit } from '../../shell/session-history'
 import { $openSheet } from '../../shell/shell-sheet'
 import type { SidebarNavItem } from '../../types'
 
-import { type ChatReturn, focusedTile, noteTileFocus, refreshTileFocus, rememberChat, restoreChat } from './chat-return'
+import {
+  type ChatReturn,
+  focusedTile,
+  noteTileFocus,
+  refreshTileFocus,
+  rememberChat,
+  restoreChat,
+  shareChatReturn
+} from './chat-return'
 import { INBOX_NAV_ITEM, inboxNavShown } from './inbox-nav-badge'
 import { useIaNavigationMetrics } from './use-ia-navigation-metrics'
 import { useSimplifiedPluginPages } from './use-simplified-plugin-pages'
@@ -118,8 +126,10 @@ function trackChatReturn(returnToChat: { current: ChatReturn | null }): () => vo
   })
 
   const stopOpen = $userSessionOpenRevision.listen(() => refreshTileFocus(returnToChat.current))
+  const stopSharing = shareChatReturn(returnToChat)
 
   return () => {
+    stopSharing()
     stopPane()
     stopOpen()
   }

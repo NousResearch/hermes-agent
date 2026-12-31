@@ -3,8 +3,6 @@ import { atom } from 'nanostores'
 import { useMemo } from 'react'
 
 import { $workspaceIsPage } from '@/app/routes'
-import { findGroupOfPane } from '@/components/pane-shell/tree/model'
-import { $layoutTree, noteActiveTreeGroup, revealTreePane } from '@/components/pane-shell/tree/store'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { runtimeTranslations } from '@/i18n/runtime'
@@ -13,6 +11,7 @@ import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { confirm } from '@/store/confirm'
 import { $activeConnectionId } from '@/store/connections'
 import { $draftTabFolders, draftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
+import { frontPane } from '@/store/fronted-chat'
 import { $newChatShown } from '@/store/launch-restore'
 import {
   $activeGatewayProfile,
@@ -368,23 +367,14 @@ export function deleteProvisionalChat(
  *  workspace for the fresh draft that has no session yet. */
 export function openProvisionalChat(id: string): void {
   if (id === NEW_SESSION_DRAFT_ID) {
-    revealTreePane('workspace')
-    noteActiveTreeGroup(null)
+    frontPane('workspace')
+
     return
   }
 
   const tile = $sessionTiles.get().find(entry => entry.storedSessionId === id)
 
-  if (!tile) {
-    return
-  }
-
-  const paneId = `${TILE_PANE_PREFIX}${tile.storedSessionId}`
-  revealTreePane(paneId)
-  const tree = $layoutTree.get()
-  const group = tree ? findGroupOfPane(tree, paneId) : null
-
-  if (group) {
-    noteActiveTreeGroup(group.id)
+  if (tile) {
+    frontPane(`${TILE_PANE_PREFIX}${tile.storedSessionId}`)
   }
 }

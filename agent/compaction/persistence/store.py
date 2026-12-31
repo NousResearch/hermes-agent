@@ -236,6 +236,69 @@ def _read_conversation(store: Any, session_id: str, *, include_row_ids: bool = F
         session_id, ConversationRequest(include_row_ids=include_row_ids))]
 
 
+def forget_replaced_usage(agent: Any) -> None:
+    """The provider's last token counts describe a history the model no longer gets: estimate until the next reply.
+    The usage anchor's structural check would fail closed anyway; its base snapshot is dropped explicitly."""
+    from agent.compaction.context_accounting import set_usage_anchor
+
+    compressor = agent.context_compressor
+    compressor.last_prompt_tokens = -1
+    compressor.last_completion_tokens = 0
+    compressor.awaiting_real_usage_after_compression = True
+    set_usage_anchor(agent, None)
+
+
+def _replay_prefix(prefix: list, messages: list) -> list:
+    """The gateway may have moved observed chatter into the current message's context-only block."""
+    from session_rules.turns import MESSAGE_UID
+
+    held = {m[MESSAGE_UID] for m in messages if m.get(MESSAGE_UID)}
+    return [m for m in prefix if not m.get("observed") or m.get(MESSAGE_UID) in held]
+
+
+def release_to_committed_history(agent: Any, lease: Any, messages: list) -> list:
+    """Release ``lease`` and return what a running turn goes on with once another holder's in-place commit made its
+    ``messages`` outdated: the session's live rows before this turn, then the turn's own dicts (a stored row has no
+    attachments). Kept on the outdated list, every later pass of the turn is refused too, and an overflow ends as
+    ``compression_exhausted``: the gateway resets a chat that is already short.
+
+    The commit may keep the row count (one huge reply became one summary row), so the row the turn starts at proves
+    nothing: ``held_history_predates_commit`` does.
+
+    ``messages`` itself unless there is such a commit and the live rows from the turn's input on are exactly the turn's own: a row not saved yet,
+    another writer's row, a summary merged into one of them (it keeps the row's uid, and the turn's own dict lacks
+    it), an unreadable store, or no turn at all (manual ``/compress`` reports a no-op)."""
+    from agent.message_metadata import DB_ROW_SNAPSHOT
+    from persistence.core.errors import PersistenceError
+    from session_rules.turns import MESSAGE_UID, turn_row_index
+
+    try:
+        turn_uid = vars(agent).get("_current_turn_message_uid")
+        start = turn_row_index(messages, turn_uid)
+        if (start < 0 or lease.store is None or agent._active_session_turn_lease_holder is None
+                or vars(agent).get("_compaction_put_off") is True
+                or not held_history_predates_commit(lease.sid, messages, persistence=lease.store)):
+            return messages
+        live = _read_conversation(lease.store, lease.sid, include_row_ids=True)
+        summaries = {row.message_uid for row in lease.store.messages.read_transcript(lease.sid) if row.compressed_summary}
+    except PersistenceError as exc:
+        logger.warning("committed history of session %s could not be read (%s)", lease.sid, type(exc).__name__)
+        return messages
+    finally:
+        lease.release()
+    at, own = turn_row_index(live, turn_uid), messages[start:]
+    if at < 0 or [m.get(MESSAGE_UID) for m in live[at:]] != [m.get(MESSAGE_UID) for m in own] or any(
+            m.get(MESSAGE_UID) in summaries for m in own):
+        return messages
+    logger.info("compression: session=%s was compacted by another holder; the turn goes on with that history "
+                "(%d -> %d msgs)", lease.sid, len(messages), len(live))
+    forget_replaced_usage(agent)
+    agent._last_compression_attempt_in_place = agent._last_compaction_in_place = True  # flush and gateway baselines
+    # The commit re-inserted the turn's rows: each dict takes the id and version stamp of its live row.
+    stamps = [{key: row[key] for key in ("_row_id", DB_ROW_SNAPSHOT) if key in row} for row in live[at:]]
+    return [*_replay_prefix(live[:at], messages), *({**m, **stamp} for m, stamp in zip(own, stamps))]
+
+
 # --- conversation_compression_archive -------------------------------------------------------------
 # Exact held-row coverage for an in-place archive.
 #

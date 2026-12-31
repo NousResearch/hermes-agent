@@ -2301,9 +2301,9 @@ def _try_nous(vision: bool = False, model: Optional[str] = None) -> tuple[Option
             )
             _mark_provider_unhealthy("nous", ttl=60, reason="no usable Nous inference JWT", level=logging.DEBUG)
             return None, None
-        base_url = str(
-            (nous or {}).get("inference_base_url") or _scoped_key_env("NOUS_INFERENCE_BASE_URL") or _NOUS_DEFAULT_BASE_URL
-        ).rstrip("/")
+        from hermes_cli.nous_auth.stored_url import usable_inference_url
+        base_url = str(usable_inference_url(nous or {}) or _scoped_key_env("NOUS_INFERENCE_BASE_URL")
+                       or _NOUS_DEFAULT_BASE_URL).rstrip("/")
     with contextlib.suppress(Exception):
         from agent.nous_rate_guard import nous_rate_limit_remaining, on_chatgpt_plan
         from hermes_cli.anon_auth import is_anonymous_request

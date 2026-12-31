@@ -15,7 +15,9 @@ from collections.abc import Callable, Mapping, MutableMapping
 from typing import Any, Optional
 from uuid import uuid4
 
-from persistence.conversation.messages import CONTENT_JSON_PREFIX, CONTENT_REFUSED_DISPLAY_KIND
+from persistence.conversation.messages import (
+    CONTENT_JSON_PREFIX, CONTENT_REFUSED_DISPLAY_KIND, CONTENT_REFUSED_METADATA_KEY, CONTENT_REFUSED_NOTICE,
+)
 from session_rules.prompt_commands import typed_prompt_command
 from session_rules.recovery import (
     PROVISIONAL_FINISH_REASONS, is_projected_orphan, project_partial_batches, project_store_read_batches,
@@ -218,6 +220,13 @@ PARTIAL_FAILED_TURN_NOTICE = (
 # ``messages.display_kind`` of that row: display-only (stripped before every provider request),
 # so renderers show a Hermes notice and room pollers never read it as the model's reply.
 FAILED_TURN_DISPLAY_KIND = "failed_turn"
+
+
+def refused_turn_notice(display_metadata: Any) -> str:
+    """The notice a ``content_refused`` row shows: the one stored with it, else the shared one."""
+    entry = display_metadata.get(CONTENT_REFUSED_METADATA_KEY) if isinstance(display_metadata, dict) else None
+    notice = entry.get("notice") if isinstance(entry, dict) else None
+    return notice if isinstance(notice, str) and notice.strip() else CONTENT_REFUSED_NOTICE
 
 
 TODO_INJECTION_HEADER = "[Your active task list was preserved across context compression]"

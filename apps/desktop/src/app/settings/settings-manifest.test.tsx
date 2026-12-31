@@ -12,12 +12,7 @@ import { ThemeProvider } from '@/themes/context'
 import { appearanceAdvancedCopy } from './appearance-advanced-copy'
 import { appearanceOverviewCopy } from './appearance-overview-copy'
 import { AppearanceSettings } from './appearance-settings'
-import {
-  SETTING_IDS,
-  settingElementId,
-  type SettingSearchTarget,
-  settingSearchTargets
-} from './settings-manifest'
+import { SETTING_IDS, settingElementId, type SettingSearchTarget, settingSearchTargets } from './settings-manifest'
 
 /** The palette's own AND ranking: every word must appear in the label, description or keywords. */
 const paletteMatches = (target: SettingSearchTarget, query: string): boolean => {
@@ -69,6 +64,14 @@ describe('the redesign’s settings in search', () => {
       ['Inline Embeds', SETTING_IDS.appearance.embeds]
     ] as const) {
       expect(matchedIds(query), query).toContain(id)
+    }
+  })
+
+  it('finds where links open by the words people search for', () => {
+    vi.stubGlobal('hermesDesktop', {})
+
+    for (const query of ['browser', 'links', 'external', 'default browser']) {
+      expect(matchedIds(query), query).toContain(SETTING_IDS.advanced.alwaysExternalLinks)
     }
   })
 

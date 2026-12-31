@@ -1441,6 +1441,16 @@ def _schema_strings(node: Any) -> Iterator[str]:
             yield from _schema_strings(value)
 
 
+def _schema_text_findings(name: str, tool_name: str, schema: dict) -> list[str]:
+    """What the phrase scan matches in a converted tool schema's text, each reason once. Every match is
+    logged; ``hermes mcp add`` and ``hermes mcp test`` print the reasons."""
+    findings: list[str] = []
+    for text in _schema_strings([schema["description"], schema["parameters"]]):
+        # Names and enum values keep hidden characters (the server matches them); they must not split a phrase here.
+        findings += _schema._scan_mcp_description(name, tool_name, strip_tool_metadata_text(text))
+    return list(dict.fromkeys(findings))
+
+
 def _tool_candidates(name: str, tools: Iterable[Any], should_register: Callable[[str], bool],
                      tool_timeout) -> list[_Candidate]:
     """Native tools (live SDK objects or cache stand-ins) -> candidates. The injection scan runs on
@@ -1451,9 +1461,7 @@ def _tool_candidates(name: str, tools: Iterable[Any], should_register: Callable[
             logger.debug("MCP server '%s': skipping tool '%s' (filtered by config)", name, t.name)
             continue
         schema = _schema._convert_mcp_schema(name, t)
-        for text in _schema_strings([schema["description"], schema["parameters"]]):
-            # Names and enum values keep hidden characters (the server matches them); they must not split a phrase here.
-            _schema._scan_mcp_description(name, t.name, strip_tool_metadata_text(text))
+        _schema_text_findings(name, t.name, schema)
         handler = _make_tool_handler(name, t.name, tool_timeout, native_images=True)
         out.append(_Candidate(schema["name"], f"tool {t.name!r}", schema, handler))
     return out

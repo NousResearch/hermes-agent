@@ -16,15 +16,16 @@ from typing import Any, Callable, Dict, Optional
 from fastapi import APIRouter, HTTPException, Request
 
 from hermes_cli.auth_constants import _codex_err
+from hermes_cli.login_inheritance import login_inherited_from_root
 from hermes_cli.web_deps import LateState, late
 from hermes_cli.web_server_oauth import (  # session registry re-exported: tests and callers use these names
     _drop_oauth_session, _external_process_cli_command, _gc_oauth_sessions, _new_oauth_session, _oauth_profile_name,
     _oauth_sessions, _oauth_sessions_lock, _profile_cli_command, _scoped_card, _start_poller, _track_oauth_setup, _truncate_token,
-    is_hermes_minted_anthropic_oauth, login_inherited_from_root, own_credential_pool,
+    is_hermes_minted_anthropic_oauth, own_credential_pool,
 )
 from hermes_cli.web_models import OAuthStartBody, OAuthSubmitBody
 from hermes_cli.web_routers import oauth_cli_login, oauth_pkce
-from hermes_cli.web_routers._common import config_scoped_to_thread, destructive_profile, scoped_to_thread
+from hermes_cli.web_routers._common import config_scoped_to_thread, destructive_profile, scoped_to_thread, sign_in_error
 
 _log = logging.getLogger("hermes_cli.web_server")
 router = APIRouter()
@@ -375,7 +376,7 @@ def _status_and_command(p: dict[str, Any]) -> tuple[dict[str, Any], str]:
         # A login found outside the store (its own file, an env var) is still connected.
         if not (status.get("logged_in") or status.get("check_failed")):
             _log.warning("login store check for %s failed: %s", p["id"], e)
-            status = {"logged_in": False, "check_failed": True, "error": str(e)}
+            status = {"logged_in": False, "check_failed": True, "error": sign_in_error(e)}
         return status, command
 
 
@@ -383,7 +384,9 @@ def _provider_status(provider_id: str, status_fn) -> dict[str, Any]:
     """Dispatch to the right status helper for an OAuth provider entry."""
     try:
         if status_fn is not None:
-            return status_fn()
+            status = status_fn()
+            # A plugin may report its failure in the status instead of raising it.
+            return {**status, "error": sign_in_error(status["error"])} if status and status.get("error") else status
         from hermes_cli import auth as hauth
         entry = _PROVIDER_STATUS.get(provider_id)
         if entry is not None:
@@ -412,7 +415,7 @@ def _provider_status(provider_id: str, status_fn) -> dict[str, Any]:
         # Not a sign-out: the login could not be read. ``logged_in`` stays False for older apps;
         # ``check_failed`` lets the app say so instead of offering a fresh sign-in over a good login.
         _log.warning("sign-in status check for %s failed: %s", provider_id, e)
-        return {"logged_in": False, "check_failed": True, "error": str(e)}
+        return {"logged_in": False, "check_failed": True, "error": sign_in_error(e)}
     return {"logged_in": False}
 
 
@@ -468,7 +471,7 @@ async def _start_nous_device_code(profile: Optional[str]) -> dict[str, Any]:
         with contextlib.suppress(Exception):
             gen.close()
         _drop_oauth_session(sid)
-        raise HTTPException(400, detail=first.copy_terminal)
+        raise HTTPException(400, detail=sign_in_error(first.copy_terminal))
     with _oauth_sessions_lock:
         # ``device_code`` stays present because other routes read it; the generator owns the real one.
         sess.update(dict(
@@ -500,7 +503,7 @@ async def _start_codex_device_code(profile: Optional[str]) -> dict[str, Any]:
         s = _oauth_sessions.get(sid, {})
     if s.get("status") == "error":
         from hermes_cli.observability.shared_metrics_setup import _OAUTH_FAILURE_KEY
-        err = HTTPException(status_code=500, detail=s.get("error_message") or "device-auth failed")
+        err = HTTPException(status_code=500, detail=sign_in_error(s.get("error_message") or "device-auth failed"))
         err.setup_failure_class = s.get(_OAUTH_FAILURE_KEY) or "other"  # the worker's class, not "500"
         raise err
     if not s.get("user_code"):
@@ -881,7 +884,7 @@ async def start_oauth_login(
         if isinstance(e, HTTPException):
             raise
         _log.exception("oauth/start %s failed", provider_id)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sign_in_error(e))
     if flow is not None:
         await asyncio.to_thread(_track_oauth_setup, flow, started["session_id"])
     return started
@@ -991,7 +994,9 @@ async def poll_oauth_session(provider_id: str, session_id: str, profile: Optiona
     return {
         **cli_fields,
         "session_id": session_id, "status": sess["status"],
-        "error_message": sess.get("error_message"), "expires_at": sess.get("expires_at"),
+        # Every poller stores the raw provider or CLI text; it is masked here, where it leaves for the client.
+        "error_message": sign_in_error(message) if (message := sess.get("error_message")) else message,
+        "expires_at": sess.get("expires_at"),
         # Nous: why a sign-in ended, who signed in, and the default model the completion settled on
         # (None when the config was on the user's own model).
         "reason": sess.get("reason"), "account_email": sess.get("account_email"), "model": sess.get("model"),

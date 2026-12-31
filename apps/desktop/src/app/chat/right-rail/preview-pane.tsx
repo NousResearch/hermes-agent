@@ -29,7 +29,7 @@ import {
   endAnnotateMode,
   flushAnnotateStack,
   removeAnnotatePin,
-  saveAnnotateDraft as withSavedDraft
+  saveAnnotateDraft
 } from '@/lib/preview-annotate'
 import { handoffPreviewAnnotateStack } from '@/lib/preview-annotate/handoff'
 import { admitPreviewExternalUrl, PREVIEW_EXTERNAL_CHANNEL } from '@/lib/preview-external'
@@ -228,6 +228,14 @@ const asUser = (tabId: string | undefined, run: () => unknown) => () => {
 
   run()
 }
+
+/** The comments with the one that is open in the card, as it reads now. */
+const withOpenComment = ({ draft, stack }: ReturnType<typeof emptyAnnotateSession>, note: string) =>
+  draft ? saveAnnotateDraft(stack, draft, note.trim()) : stack
+
+/** The comments without the one that is open in the card. */
+const withoutOpenComment = ({ draft, stack }: ReturnType<typeof emptyAnnotateSession>) =>
+  draft?.id ? removeAnnotatePin(stack, draft.id) : stack
 
 /** As the window's x does: `window.close()` would skip the `close` that main holds to ask the page. */
 const closeByMain = () => window.hermesDesktop?.windowControls.close()
@@ -659,9 +667,9 @@ export function PreviewPane({
     }
   }, [resetAnnotateForConversation, selectedStoredSessionId])
 
-  /** The card is done with; `stack` is what its comment made of the others. */
   const closeAnnotateCard = useCallback(
     async (stack: AnnotateStack) => {
+      // The card is done with; `stack` is what its comment made of the others.
       const { draft, stack: before } = annotateRef.current
       const guest = annotateGuest()
 
@@ -685,20 +693,6 @@ export function PreviewPane({
     },
     [annotateGuest]
   )
-
-  const saveAnnotateDraft = useCallback(() => {
-    const { draft, stack } = annotateRef.current
-
-    return draft ? closeAnnotateCard(withSavedDraft(stack, draft, draftNote.trim())) : undefined
-  }, [closeAnnotateCard, draftNote])
-
-  const cancelAnnotateDraft = useCallback(() => closeAnnotateCard(annotateRef.current.stack), [closeAnnotateCard])
-
-  const deleteAnnotateComment = useCallback(() => {
-    const { draft, stack } = annotateRef.current
-
-    return closeAnnotateCard(draft?.id ? removeAnnotatePin(stack, draft.id) : stack)
-  }, [closeAnnotateCard])
 
   const flushComments = useCallback(async () => {
     const pins = annotateRef.current.stack.pins
@@ -1654,11 +1648,11 @@ export function PreviewPane({
             draftNote={draftNote}
             isWebPreview={isWebPreview}
             loadError={loadError}
-            onCancelDraft={() => void cancelAnnotateDraft()}
+            onCancelDraft={() => void closeAnnotateCard(annotateRef.current.stack)}
             onChangeDraft={setDraftNote}
-            onDeleteComment={() => void deleteAnnotateComment()}
+            onDeleteComment={() => void closeAnnotateCard(withoutOpenComment(annotateRef.current))}
             onFlushComments={() => void flushComments()}
-            onSaveDraft={() => void saveAnnotateDraft()}
+            onSaveDraft={() => void closeAnnotateCard(withOpenComment(annotateRef.current, draftNote))}
             onStopAnnotate={stopAnnotate}
             pageZoom={pageZoom}
             portal={portal}

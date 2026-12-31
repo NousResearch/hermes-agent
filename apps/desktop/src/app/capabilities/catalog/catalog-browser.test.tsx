@@ -6,11 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { queryClient } from '@/lib/query-client'
 import { $shellChoice } from '@/store/shell-variant'
+import type { SkillInfo } from '@/types/hermes'
 
 import { PageSearchShell } from '../../page-search-shell'
 
 import { CatalogBrowser } from './catalog-browser'
 import { type CatalogEntry, type CatalogKind, parseCatalog } from './catalog-data'
+import { buildSkillCatalog } from './skill-catalog-data'
 import { $catalogCardView } from './store'
 
 beforeEach(() => {
@@ -723,7 +725,7 @@ it.each(['skills', 'plugins'] as const)('the %s detail waits for a linked entry,
   const [other, linked] = parseCatalog(
     kind,
     ['alpha', 'beta'].map(name => ({ category: 'memory', description: '', identifier: name, name, source: 'official' }))
-  )
+  ).map(entry => ({ ...entry, id: `installed:${entry.name}` }))
 
   queryClient.setQueryData(['public-catalog', kind], [other])
 
@@ -750,4 +752,98 @@ it.each(['skills', 'plugins'] as const)('the %s detail waits for a linked entry,
   rerender(view([]))
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   expect(screen.getByRole('button', { name: 'alpha' })).toBeTruthy()
+})
+
+describe('an open detail follows its entry', () => {
+  const [other, linked] = parseCatalog(
+    'skills',
+    ['alpha', 'field-notes'].map(name => ({
+      category: 'memory',
+      description: '',
+      identifier: `owner/${name}`,
+      installIdentifier: `owner/${name}`,
+      name,
+      source: 'github'
+    }))
+  )
+
+  const local = (name: string, hub_name: null | string): SkillInfo => ({
+    category: 'memory',
+    description: '',
+    enabled: true,
+    hub_name,
+    name,
+    provenance: hub_name ? 'hub' : 'agent'
+  })
+
+  const record = { 'owner/field-notes': { name: 'field-notes' } }
+
+  function open(entryId: string, first: SkillInfo[], installed: Record<string, { name: string }> = {}) {
+    queryClient.setQueryData(['public-catalog', 'skills'], [other, linked])
+
+    const view = (skills: SkillInfo[], installed: Record<string, { name: string }>, pending = false) => {
+      const catalog = buildSkillCatalog(skills, { installed } as never, { skills: [] }, { updates: [] }, [])
+
+      return (
+        <MemoryRouter>
+          <QueryClientProvider client={queryClient}>
+            <PageSearchShell onSearchChange={() => {}} searchPlaceholder="Search catalog" searchValue="">
+              <CatalogBrowser
+                installedEntries={catalog.entries}
+                installedPending={pending}
+                isInstalled={entry => catalog.skillsById.has(entry.id)}
+                isSuperseded={entry => !entry.id.startsWith('installed:') && catalog.skillsByName.has(entry.name)}
+                kind="skills"
+                matchInstalled={catalog.matchInstalled}
+                onInstall={() => {}}
+                renderInstalledDetail={entry => <p>{`page of ${entry.id}`}</p>}
+                selectedEntryId={entryId}
+              />
+            </PageSearchShell>
+          </QueryClientProvider>
+        </MemoryRouter>
+      )
+    }
+
+    const { rerender } = render(view(first, installed))
+
+    return (...args: Parameters<typeof view>) => rerender(view(...args))
+  }
+
+  const page = () => screen.queryByRole('dialog')?.textContent ?? ''
+
+  it.each(['field-notes', 'Field Notes'])('stays on the skill an install lists as "%s"', async declared => {
+    const show = open(linked.id, [])
+    await waitFor(() => expect(page()).toContain(`page of ${linked.id}`))
+
+    // The skill list answers before the lock map that ties the row to its library entry.
+    show([local(declared, 'field-notes')], {})
+    expect(page()).toContain('page of')
+    expect(page()).toContain('field-notes')
+
+    show([local(declared, 'field-notes')], record)
+    await waitFor(() => expect(page()).toContain('page of installed:field-notes'))
+
+    // An update may change the declared name.
+    show([local('Renamed Notes', 'field-notes')], record)
+    expect(page()).toContain('page of installed:field-notes')
+
+    show([local('mine', null)], {})
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it('outlives a list that is loading or empty for a moment, not one that stays empty', async () => {
+    const show = open('installed:mine', [local('mine', null)])
+    await waitFor(() => expect(page()).toContain('page of installed:mine'))
+
+    show([], {}, true)
+    expect(page()).toContain('page of installed:mine')
+    show([], {})
+    expect(page()).toContain('page of installed:mine')
+    show([local('mine', null)], {})
+    expect(page()).toContain('page of installed:mine')
+
+    show([], {})
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), { timeout: 4000 })
+  })
 })

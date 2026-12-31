@@ -1885,6 +1885,8 @@ export const ruOverrides = {
       uninstallConfirmTitle: name => `Удалить ${name}?`,
       uninstallConfirmBody: name =>
         `${name} будет удалён у этого агента. Позже его можно снова установить из хаба навыков.`,
+      updateOneUnsupported:
+        'Hermes, на котором работает этот агент, слишком старый, чтобы обновить один навык. Используйте «Обновить установленные» или обновите этот Hermes.',
       updateSkillStarted: name => `Обновление ${name}...`,
       updateStarted: 'Обновление установленных навыков...',
       actionFailed: 'Действие с навыком не удалось',

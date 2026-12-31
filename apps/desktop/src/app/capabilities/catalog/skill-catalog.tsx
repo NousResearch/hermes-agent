@@ -22,7 +22,7 @@ import { useProviderAction } from './provider-action'
 import { useProviderCatalog, useProviderUpdates } from './provider-catalog'
 import { ProviderActions, ProviderDetail, ProviderNotices } from './provider-detail'
 import { ProviderReviewDialog } from './provider-review-dialog'
-import { buildSkillCatalog, inventoryGeneration } from './skill-catalog-data'
+import { buildSkillCatalog, type HubInstall, inventoryGeneration } from './skill-catalog-data'
 import { bootstrapKey, sourceLifecycle } from './source-lifecycle'
 
 interface SkillCatalogProps {
@@ -41,7 +41,7 @@ interface SkillCatalogProps {
   onDetailEscape?: () => boolean
   onDetailExit?: () => void
   onDetailLeave?: (leave: () => void) => void
-  renderInstalledDetail: (skill: SkillInfo, inDialog?: boolean, updateIdentifier?: string) => ReactNode
+  renderInstalledDetail: (skill: SkillInfo, inDialog?: boolean, hub?: HubInstall) => ReactNode
   renderInstalledAction?: (skill: SkillInfo, surface?: 'detail' | 'item') => ReactNode | false
   /** The agent's on/off switch for a source-managed install. Enabling is an agent preference,
    *  not a source action, so it sits beside the reviewed actions; no other local action does. */
@@ -353,10 +353,7 @@ function ScopedSkillCatalog({
           return <p role="status">{bootstrapPending ? t.skills.loading : t.catalog.provider.unavailable}</p>
         }
 
-        if (!skill) { return null }
-        const update = entry.updateAvailable ? updatesData?.updates.find(row => row.name === skill.name) : undefined
-
-        return renderInstalledDetail(skill, inDialog, update?.identifier)
+        return skill ? renderInstalledDetail(skill, inDialog, catalog.hubInstalls.get(entry.id)) : null
       }}
       searchHints={searchHints}
       sourceMore={providers.sourceMore}

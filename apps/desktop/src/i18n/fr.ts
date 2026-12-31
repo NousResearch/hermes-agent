@@ -2939,6 +2939,8 @@ export const frOverrides = {
       uninstallConfirmTitle: name => `Retirer ${name} ?`,
       uninstallConfirmBody: name =>
         `${name} sera retiré de cet agent. Vous pourrez le réinstaller depuis le hub de skills plus tard.`,
+      updateOneUnsupported:
+        'Le Hermes sur lequel tourne cet agent est trop ancien pour mettre à jour un seul skill. Utilisez « Mettre à jour les installés » ou mettez ce Hermes à jour.',
       updateSkillStarted: name => `Mise à jour de ${name}...`,
       updateStarted: 'Mise à jour des skills installés...',
       actionFailed: "Échec de l'action du skill",

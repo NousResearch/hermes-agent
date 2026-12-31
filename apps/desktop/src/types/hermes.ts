@@ -1295,6 +1295,9 @@ export interface SkillInfo extends Partial<CatalogManagedInstallation> {
   /** 'agent' = learned/local (editable), 'bundled' = ships with Hermes, 'hub' = installed,
    * 'external' = mounted from skills.external_dirs (externally authored, still editable). */
   provenance?: 'agent' | 'bundled' | 'external' | 'hub' | 'provider'
+  /** The name a hub install is recorded under (its folder), which update and removal act on; null for any
+   *  other skill. Absent on older backends. */
+  hub_name?: string | null
   /** User lock: the AGENT may not change this skill (the user still can). Absent on older backends. */
   locked?: boolean
   /** Set when the installed skill is on the revocation list and cannot load. */

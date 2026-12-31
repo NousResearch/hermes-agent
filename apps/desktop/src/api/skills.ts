@@ -198,12 +198,21 @@ export function uninstallSkillFromHub(name: string, profile?: ProfileScope): Pro
   })
 }
 
-/** Update every hub skill, or just `name` when given (`hermes skills update [name]`). */
-export function updateSkillsFromHub(profile?: ProfileScope, name?: string): Promise<ActionResponse> {
+export function updateSkillsFromHub(profile?: ProfileScope): Promise<ActionResponse> {
   return window.hermesDesktop.api<ActionResponse>({
     ...capabilityScoped(profile),
     path: '/api/skills/hub/update',
     method: 'POST',
-    body: name ? { name } : {}
+    body: {}
+  })
+}
+
+/** Update the one hub skill recorded under `name`. An older Hermes has no such route and refuses. */
+export function updateSkillFromHub(name: string, profile?: ProfileScope): Promise<ActionResponse> {
+  return window.hermesDesktop.api<ActionResponse>({
+    ...capabilityScoped(profile),
+    path: '/api/skills/hub/update-one',
+    method: 'POST',
+    body: { name }
   })
 }

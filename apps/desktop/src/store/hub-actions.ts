@@ -10,9 +10,11 @@ import {
   type ProfileScope,
   scanSkillHub,
   uninstallSkillFromHub,
+  updateSkillFromHub,
   updateSkillsFromHub
 } from '@/hermes'
 import { translateNow } from '@/i18n'
+import { isMissingPostRoute } from '@/lib/gateway-rpc'
 import { queryClient } from '@/lib/query-client'
 import { invalidateSlashCompletions } from '@/lib/slash-completion-cache'
 import { upsertDesktopActionTask } from '@/store/activity'
@@ -204,7 +206,13 @@ export function uninstallHubSkill(identifier: string, name: string, profile?: Pr
 export function updateHubSkill(identifier: string, name: string, profile?: ProfileScope): Promise<void> {
   const scope = pinScope(profile)
 
-  return runHubAction(identifier, 'update', () => updateSkillsFromHub(scope, name), scope)
+  const spawn = () =>
+    updateSkillFromHub(name, scope).catch(error => {
+      // An older Hermes. Never the bulk route instead: it would update every other skill too.
+      throw isMissingPostRoute(error) ? new Error(translateNow('skills.hub.updateOneUnsupported')) : error
+    })
+
+  return runHubAction(identifier, 'update', spawn, scope)
 }
 
 export function updateHubSkills(profile?: ProfileScope): Promise<void> {

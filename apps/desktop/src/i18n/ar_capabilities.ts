@@ -29,6 +29,8 @@ export const arCapabilities = {
       uninstallConfirmTitle: name => `إزالة ${name}؟`,
       uninstallConfirmBody: name => `ستتم إزالة ${name} من هذا الوكيل. يمكنك إعادة تثبيتها لاحقًا من مركز المهارات.`,
       uninstallStarted: name => `جارٍ إزالة ${name}…`,
+      updateOneUnsupported:
+        'إصدار Hermes الذي يعمل عليه هذا الوكيل أقدم من أن يحدّث مهارة واحدة. استخدم «Update installed» أو حدّث ذلك الـ Hermes.',
       updateSkillStarted: name => `جارٍ تحديث ${name}…`
     },
     plugins: {

@@ -2931,6 +2931,8 @@ export const deOverrides = {
       uninstallConfirmTitle: name => `${name} entfernen?`,
       uninstallConfirmBody: name =>
         `${name} wird von diesem Agenten entfernt. Du kannst es später erneut aus dem Skill-Hub installieren.`,
+      updateOneUnsupported:
+        'Das Hermes, auf dem dieser Agent läuft, ist zu alt, um einen einzelnen Skill zu aktualisieren. Verwende „Installierte aktualisieren“ oder aktualisiere dieses Hermes.',
       updateSkillStarted: name => `${name} wird aktualisiert...`,
       updateStarted: 'Installierte Skills werden aktualisiert...',
       actionFailed: 'Skill-Aktion fehlgeschlagen',

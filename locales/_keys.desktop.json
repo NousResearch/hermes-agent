@@ -7731,6 +7731,7 @@
     "skills.hub.uninstallStarted",
     "skills.hub.uninstalling",
     "skills.hub.updateAll",
+    "skills.hub.updateOneUnsupported",
     "skills.hub.updateSkillStarted",
     "skills.hub.updateStarted",
     "skills.hub.updating",

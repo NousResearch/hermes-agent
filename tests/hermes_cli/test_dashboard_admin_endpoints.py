@@ -1695,7 +1695,7 @@ class TestSkillHubUpdateEndpoint:
         monkeypatch.setattr(gw, "_spawn_hermes_action", fake_spawn)
 
     def test_named_update_targets_one_skill(self):
-        r = self.client.post("/api/skills/hub/update", json={"name": "anatomy"})
+        r = self.client.post("/api/skills/hub/update-one", json={"name": "anatomy"})
         assert r.status_code == 200
         argv, name = self.calls[-1]
         assert argv[-4:] == ["skills", "update", "--", "anatomy"]
@@ -1703,12 +1703,12 @@ class TestSkillHubUpdateEndpoint:
 
     @pytest.mark.parametrize("valid", ["数据分析", "café", "a b", "a..b"])
     def test_hub_supported_unicode_and_spaced_names_succeed(self, valid):
-        r = self.client.post("/api/skills/hub/update", json={"name": valid})
+        r = self.client.post("/api/skills/hub/update-one", json={"name": valid})
         assert r.status_code == 200
         argv, _ = self.calls[-1]
         assert argv[-4:] == ["skills", "update", "--", valid]
 
-    def test_unnamed_update_still_updates_everything(self):
+    def test_the_bulk_route_updates_everything(self):
         r = self.client.post("/api/skills/hub/update", json={})
         assert r.status_code == 200
         argv, name = self.calls[-1]
@@ -1717,6 +1717,28 @@ class TestSkillHubUpdateEndpoint:
 
     @pytest.mark.parametrize("bad", ["--force", "-f", "   ", "", "../bad", "a/b", "a:b", "--profile=researcher", "a\nb"])
     def test_invalid_name_is_rejected_without_spawning(self, bad):
-        r = self.client.post("/api/skills/hub/update", json={"name": bad})
+        r = self.client.post("/api/skills/hub/update-one", json={"name": bad})
         assert r.status_code == 400
         assert self.calls == []
+
+
+def test_skill_rows_carry_the_recorded_hub_name(_isolate_hermes_home):
+    """Update and uninstall know a hub install by its folder, which its SKILL.md may not declare."""
+    import json
+
+    from hermes_constants import get_hermes_home
+
+    skills = get_hermes_home() / "skills"
+    folders = {"field-notes": "Field Notes", "one/notes": "Journal", "two/diary": "Journal", "mine": "own-skill"}
+    for folder, declared in folders.items():
+        (skills / folder).mkdir(parents=True)
+        (skills / folder / "SKILL.md").write_text(f"---\nname: {declared}\ndescription: d\n---\n\n{folder}\n")
+    installed = {path.rsplit("/", 1)[-1]: {"install_path": path} for path in ("field-notes", "one/notes", "two/diary")}
+    (skills / ".hub").mkdir()
+    (skills / ".hub" / "lock.json").write_text(json.dumps(
+        {"version": 1, "installed": {**installed, "gone": {"install_path": "gone"}, "bad": {"install_path": "../bad"}}}))
+
+    rows = {row["path"]: row for row in _client()[0].get("/api/skills").json()}
+    recorded = {folder: rows[str(skills / folder)]["hub_name"] for folder in folders}
+    assert recorded == {"field-notes": "field-notes", "one/notes": "notes", "two/diary": "diary", "mine": None}
+    assert rows[str(skills / "two/diary")]["provenance"] == "hub"

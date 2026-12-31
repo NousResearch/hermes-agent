@@ -412,7 +412,7 @@ function ScopedSkillsTab({
             </span>
           )
         }}
-        renderInstalledDetail={(skill, inDialog, updateIdentifier) => {
+        renderInstalledDetail={(skill, inDialog, hub) => {
           const editing = skillEditor?.name === skill.name
 
           const inlineEditor =
@@ -440,6 +440,7 @@ function ScopedSkillsTab({
                 editing={editing}
                 editLoading={editorLoading}
                 editor={inlineEditor}
+                hub={hub}
                 onArchive={() => {
                   if (!saving.current) {
                     setArchiveTarget(skill.name)
@@ -448,7 +449,6 @@ function ScopedSkillsTab({
                 onEdit={() => void openSkillEditor(skill.name, Boolean(inDialog))}
                 profile={profile}
                 skill={skill}
-                updateIdentifier={updateIdentifier}
               />
               <p className="text-xs text-(--ui-text-tertiary)">{t.skills.changesApplyNewSessions}</p>
             </>

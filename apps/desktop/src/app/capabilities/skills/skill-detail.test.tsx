@@ -8,6 +8,8 @@ import { queryClient } from '@/lib/query-client'
 import type * as HubActions from '@/store/hub-actions'
 import type { SkillInfo } from '@/types/hermes'
 
+import type { HubInstall } from '../catalog/skill-catalog-data'
+
 import { SkillDetail } from './skill-detail'
 import { skillsQueryKey } from './skills-data'
 
@@ -41,25 +43,25 @@ function seed(skill: SkillInfo) {
 
 // Reads the row from the list cache like the real catalog does (a disabled observer:
 // optimistic writes and rollbacks re-render it, nothing refetches).
-function Harness({ name, updateIdentifier }: { name: string; updateIdentifier?: string }) {
+function Harness({ hub, name }: { hub?: HubInstall; name: string }) {
   const { data } = useQuery<SkillInfo[]>({ enabled: false, queryFn: () => [], queryKey: skillsQueryKey(PROFILE) })
   const skill = data?.find(row => row.name === name)
 
   return skill ? (
     <SkillDetail
+      hub={hub}
       onArchive={() => {}}
       onEdit={() => {}}
       profile={PROFILE}
       skill={skill}
-      updateIdentifier={updateIdentifier}
     />
   ) : null
 }
 
-function renderDetail(name: string, updateIdentifier?: string) {
+function renderDetail(name: string, hub?: HubInstall) {
   render(
     <QueryClientProvider client={queryClient}>
-      <Harness name={name} updateIdentifier={updateIdentifier} />
+      <Harness hub={hub} name={name} />
     </QueryClientProvider>
   )
 }
@@ -125,12 +127,12 @@ describe('SkillDetail hub actions', () => {
     provenance
   })
 
-  it('updates this skill alone, and removes it only after the confirmation', async () => {
+  it('acts on the recorded name, shows the declared one, and removes only after the confirmation', async () => {
     seed(row('hub'))
-    renderDetail('anatomy', 'o/anatomy')
+    renderDetail('anatomy', { name: 'anatomy-notes', updateIdentifier: 'o/anatomy-notes' })
 
     fireEvent.click(screen.getByRole('button', { name: 'Update: anatomy' }))
-    expect(updateHubSkill).toHaveBeenCalledWith('o/anatomy', 'anatomy', PROFILE)
+    expect(updateHubSkill).toHaveBeenCalledWith('o/anatomy-notes', 'anatomy-notes', PROFILE)
 
     confirm.mockResolvedValueOnce(false)
     fireEvent.click(screen.getByRole('button', { name: 'Remove: anatomy' }))
@@ -139,10 +141,10 @@ describe('SkillDetail hub actions', () => {
 
     confirm.mockResolvedValueOnce(true)
     fireEvent.click(screen.getByRole('button', { name: 'Remove: anatomy' }))
-    await waitFor(() => expect(uninstallHubSkill).toHaveBeenCalledWith('anatomy', 'anatomy', PROFILE))
+    await waitFor(() => expect(uninstallHubSkill).toHaveBeenCalledWith('anatomy-notes', 'anatomy-notes', PROFILE))
   })
 
-  it.each(['bundled', 'agent', 'external'] as const)('offers no hub Update or Remove for a %s skill', provenance => {
+  it.each(['bundled', 'agent', 'external', 'hub'] as const)('offers no Update or Remove for a %s skill without a hub record', provenance => {
     seed(row(provenance))
     renderDetail('anatomy')
 

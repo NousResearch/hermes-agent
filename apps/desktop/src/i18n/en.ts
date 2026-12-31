@@ -2458,6 +2458,8 @@ export const en: Translations = {
       uninstallConfirmTitle: name => `Remove ${name}?`,
       uninstallConfirmBody: name =>
         `${name} will be removed from this agent. You can reinstall it from the skill hub later.`,
+      updateOneUnsupported:
+        'The Hermes this agent runs on is too old to update a single skill. Use “Update installed”, or update that Hermes.',
       updateSkillStarted: name => `Updating ${name}...`,
       updateStarted: 'Updating installed skills...',
       actionFailed: 'Skill action failed',

@@ -1717,6 +1717,8 @@ export const jaOverrides = {
       uninstallConfirmTitle: name => `「${name}」を削除しますか？`,
       uninstallConfirmBody: name => `「${name}」をこのエージェントからアンインストールします。後でスキルハブから再インストールできます。`,
       uninstallStarted: name => `「${name}」を削除中…`,
+      updateOneUnsupported:
+        'このエージェントが動作している Hermes は古いため、スキルを 1 つだけ更新することはできません。「Update installed」を使うか、その Hermes を更新してください。',
       updateSkillStarted: name => `「${name}」を更新中…`
     },
     tabSkills: 'スキル',

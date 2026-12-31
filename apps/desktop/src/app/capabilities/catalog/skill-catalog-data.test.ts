@@ -167,4 +167,23 @@ describe('buildSkillCatalog provider update offers', () => {
     expect(catalog.entries[0].updateAvailable).toBe(true)
     expect(buildSkillCatalog([hub], undefined, undefined, { updates: [] }, []).entries[0].updateAvailable).toBe(false)
   })
+
+  it('acts on the recorded hub name, and on an older gateway only on a name it lists itself', () => {
+    const skill = (name: string, hub_name?: null | string) =>
+      ({ name, hub_name, description: '', category: '', enabled: true, provenance: 'hub' }) as SkillInfo
+
+    const updates = { updates: ['field-notes', 'notes'].map(name => ({ name, identifier: `o/${name}`, source: 'github' })) }
+    const installsOf = (skills: SkillInfo[], installed = {}, answer: SkillHubUpdatesResponse = updates) =>
+      Object.fromEntries(buildSkillCatalog(skills, { installed } as never, undefined, answer, []).hubInstalls)
+
+    expect(installsOf([skill('daily/notes', 'notes'), skill('Field Notes', 'field-notes'), skill('notes', null)])).toEqual({
+      'installed:notes': { name: 'notes', updateIdentifier: 'o/notes' },
+      'installed:field-notes': { name: 'field-notes', updateIdentifier: 'o/field-notes' }
+    })
+
+    const listed = { 'o/anatomy': { name: 'anatomy' }, 'o/field-notes': { name: 'field-notes' } }
+    expect(installsOf([skill('Field Notes'), skill('anatomy')], listed, { updates: [] })).toEqual({
+      'installed:anatomy': { name: 'anatomy', updateIdentifier: undefined }
+    })
+  })
 })

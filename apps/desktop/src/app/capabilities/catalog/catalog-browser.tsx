@@ -81,6 +81,7 @@ import {
 } from './skills-category-groups'
 import { $catalogCardView } from './store'
 import { useCatalogFilters, useSourceRetirement } from './use-catalog-filters'
+import { useLinkedEntry, useSelectedEntry } from './use-selected-entry'
 
 interface CatalogBrowserProps {
   kind: CatalogKind
@@ -1263,28 +1264,6 @@ function useSkillCategoryGrouping(
   return { grouping, resolveCategoryValues, chooseCategoryValue }
 }
 
-/** Closes the detail dialog when the entry it shows leaves the list (uninstalled, archived): the selection would
- *  otherwise fall through to the first row. One that has not arrived yet (a link opened before the list) is waited for. */
-function useCloseWhenGone(
-  detail: { inDialog: boolean; open: boolean },
-  selectedId: string | null,
-  selected: CatalogEntry | undefined,
-  close: () => void
-) {
-  const openId = detail.inDialog && detail.open ? selectedId : null
-  const listed = selected?.id === selectedId
-  const [shownId, setShownId] = useState<string | null>(null)
-  const next = listed ? openId : openId === shownId ? shownId : null
-
-  if (next !== shownId) {
-    setShownId(next)
-  }
-
-  if (openId !== null && openId === shownId && !listed) {
-    close()
-  }
-}
-
 /** True when clearing detailOpen actually hides the detail surface (dialogs or <sm single-column Classic list). */
 function hidesDetailOnClose(inDialog: boolean): boolean {
   return inDialog || (typeof window !== 'undefined' && Boolean(window.matchMedia?.('(width < 40rem)').matches))
@@ -1514,17 +1493,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
       setSelectedId(null)
     }
   }, [deferredQuery])
-
-  // A deep link asks to open one entry; selection stays local afterwards.
-  useEffect(() => {
-    if (!selectedEntryId) {
-      return
-    }
-
-    setSelectedId(selectedEntryId)
-    setDetailOpen(true)
-  }, [selectedEntryId])
-
+  useLinkedEntry(selectedEntryId, setSelectedId, setDetailOpen)
   const root = useRef<HTMLDivElement>(null)
   // The redesign scrolls the page (its catalog box gives up the wheel); Classic scrolls the tab.
   const pageScroller = useCallback(() => {
@@ -1555,9 +1524,10 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   const discover = isDiscoverView(facets, deferredQuery, kind, sort, grouping)
   const currentKey = catalogFilterKey(facets, deferredQuery, sort)
 
-  const selected = (selectedId ? visibleById.get(selectedId) : undefined) ?? filtered[0]
+  const detail = { id: selectedId, inDialog, open: detailOpen, select: setSelectedId, setOpen: setDetailOpen }
+  const install = { isInstalled, matchInstalled, pending: [installedPending, installedFailed] }
+  const selected = useSelectedEntry(detail, { available, first: filtered[0], visibleById }, install)
   const related = detailRelated(filtered, selected, !cardView || detailOpen)
-  useCloseWhenGone({ inDialog, open: detailOpen }, selectedId, selected, () => setDetailOpen(false))
 
   useDetailExitOnChange(selected?.id, onDetailExit)
 

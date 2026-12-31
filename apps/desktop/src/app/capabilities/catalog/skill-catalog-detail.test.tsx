@@ -12,12 +12,12 @@ import { SkillDetail } from '../skills/skill-detail'
 import type { CatalogEntry } from './catalog-data'
 import { CatalogDetail } from './catalog-detail'
 
-const updateSkillsFromHub = vi.fn()
+const updateSkillFromHub = vi.fn()
 
 vi.mock('@/hermes', async importOriginal => ({
   ...(await importOriginal<typeof HermesApi>()),
   getSkillContent: async (name: string) => ({ content: `---\nname: ${name}\n---\n\n# body\n`, name, path: '' }),
-  updateSkillsFromHub: (...args: unknown[]) => updateSkillsFromHub(...args)
+  updateSkillFromHub: (...args: unknown[]) => updateSkillFromHub(...args)
 }))
 
 vi.mock('@/store/notifications', () => ({ notify: vi.fn(), notifyError: vi.fn() }))
@@ -51,8 +51,8 @@ const entry = {
 const skill: SkillInfo = { category: 'x', description: '', enabled: true, name: 'anatomy', provenance: 'hub' }
 
 beforeEach(() => {
-  updateSkillsFromHub.mockReset()
-  updateSkillsFromHub.mockReturnValue(new Promise(() => {}))
+  updateSkillFromHub.mockReset()
+  updateSkillFromHub.mockReturnValue(new Promise(() => {}))
   queryClient.clear()
 })
 
@@ -67,11 +67,11 @@ it('skill detail page has one real Update button and no inert Update text', asyn
         kind="skills"
         management={
           <SkillDetail
+            hub={{ name: 'anatomy', updateIdentifier: 'o/anatomy' }}
             onArchive={() => {}}
             onEdit={() => {}}
             profile="researcher"
             skill={skill}
-            updateIdentifier="o/anatomy"
           />
         }
         related={[]}
@@ -91,5 +91,5 @@ it('skill detail page has one real Update button and no inert Update text', asyn
   expect(container.textContent).toContain('v1.0.0')
 
   fireEvent.click(button)
-  await waitFor(() => expect(updateSkillsFromHub).toHaveBeenCalledWith(expect.objectContaining({ profile: 'researcher' }), 'anatomy'))
+  await waitFor(() => expect(updateSkillFromHub).toHaveBeenCalledWith('anatomy', expect.objectContaining({ profile: 'researcher' })))
 })

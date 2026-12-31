@@ -810,4 +810,50 @@ describe('undoing a bulk flip', () => {
     act(() => $notifications.get()[0].action?.onClick())
     await waitFor(() => expect(on).toBe(true))
   })
+
+  it('Retry leaves alone a switch that changed since the failed Undo', async () => {
+    const on: Record<string, boolean> = { alpha: true, beta: true }
+    let broken = ''
+
+    setSkillEnabled.mockImplementation(async (...args: unknown[]) => {
+      const [name, enabled] = args as [string, boolean]
+
+      if (name === broken) {
+        throw new Error('gateway down')
+      }
+
+      on[name] = enabled
+
+      return { enabled, name, ok: true }
+    })
+    getSkills.mockImplementation(async () => Object.keys(on).map(name => ({ ...row, enabled: on[name], name })))
+
+    render(
+      <QueryClientProvider client={sharedQueryClient}>
+        <MemoryRouter>
+          <AgentCollectionPage collection="skills" owner={owner} />
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Turn all off' }))
+    await waitFor(() => expect($notifications.get()[0]?.action?.label).toBe('Undo'))
+
+    broken = 'beta'
+    act(() => $notifications.get()[0].action?.onClick())
+    await waitFor(() => expect($notifications.get()[0]?.action?.label).toBe('Retry'))
+    const retry = $notifications.get()[0].action!
+    expect(on).toEqual({ alpha: true, beta: false })
+
+    // The first try turned alpha back on; the user now turns it off.
+    broken = ''
+    const alpha = screen.getByRole('switch', { name: /alpha/ })
+    await waitFor(() => expect(alpha.getAttribute('aria-checked')).toBe('true'))
+    fireEvent.click(alpha)
+    await waitFor(() => expect(on.alpha).toBe(false))
+
+    act(() => retry.onClick())
+    await waitFor(() => expect(on.beta).toBe(true))
+    expect(on.alpha).toBe(false)
+  })
 })

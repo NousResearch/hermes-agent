@@ -18,27 +18,29 @@ import { notify, notifyError } from '@/store/notifications'
 import { usePortalShell } from '@/store/shell-variant'
 import type { SkillInfo } from '@/types/hermes'
 
+import type { HubInstall } from '../catalog/skill-catalog-data'
+
 import { isEditableProvenance } from './skill-provenance'
 import { skillsQueryKey } from './skills-data'
 
-/** A hub skill's own lifecycle: Update when the hub has a newer version, Remove always. */
-function useHubSkillControls(skill: SkillInfo, profile: ProfileScope | undefined, updateIdentifier: string | undefined) {
+/** A hub skill's own lifecycle. The declared name is only shown; `install.name` is what gets acted on. */
+function useHubSkillControls(skill: SkillInfo, profile: ProfileScope | undefined, install: HubInstall | undefined) {
   const { t } = useI18n()
   const h = t.skills.hub
   const { name } = skill
 
   const busy = useStoreSelector($hubActions, actions =>
-    Boolean(actions[name]?.running || (updateIdentifier && actions[updateIdentifier]?.running))
+    [install?.name, install?.updateIdentifier].some(key => key && actions[key]?.running)
   )
 
-  const update = (identifier: string) => {
+  const update = (identifier: string, hubName: string) => {
     notify({ kind: 'success', title: h.updateSkillStarted(name), message: h.actionLog })
-    void updateHubSkill(identifier, name, profile)
+    void updateHubSkill(identifier, hubName, profile)
       .then(() => queryClient.invalidateQueries({ queryKey: ['skill-content', name, profileScopeKey(profile)] }))
       .catch(err => notifyHubActionFailed(err, h.actionFailed, name))
   }
 
-  const remove = async () => {
+  const remove = async (hubName: string) => {
     const ok = await confirm({
       confirmLabel: t.common.remove,
       description: h.uninstallConfirmBody(name),
@@ -53,7 +55,7 @@ function useHubSkillControls(skill: SkillInfo, profile: ProfileScope | undefined
     notify({ kind: 'success', title: h.uninstallStarted(name), message: h.actionLog })
 
     try {
-      await uninstallHubSkill(name, name, profile)
+      await uninstallHubSkill(hubName, hubName, profile)
     } catch (err) {
       notifyError(err, h.actionFailed)
     }
@@ -66,22 +68,22 @@ export function SkillDetail({
   editing = false,
   editLoading = false,
   editor,
+  hub,
   onArchive,
   onEdit,
   profile,
-  skill,
-  updateIdentifier
+  skill
 }: {
   editing?: boolean
   editLoading?: boolean
   /** Inline editor surface (dialog views): replaces the read-only SKILL.md body right below the action row. */
   editor?: ReactNode
+  /** Present for a hub install this gateway can act on. */
+  hub?: HubInstall
   onArchive: () => void
   onEdit: () => void
   profile?: ProfileScope
   skill: SkillInfo
-  /** The skill's hub identifier, present only when the hub has a newer version. */
-  updateIdentifier?: string
 }) {
   const { t } = useI18n()
   const redesign = usePortalShell()
@@ -130,7 +132,7 @@ export function SkillDetail({
     }
   }
 
-  const hub = useHubSkillControls(skill, profile, updateIdentifier)
+  const controls = useHubSkillControls(skill, profile, hub)
 
   const parsed = useMemo(
     () => (contentQuery.data ? parseFrontmatter(contentQuery.data.content) : null),
@@ -158,23 +160,23 @@ export function SkillDetail({
               </Button>
             </>
           )}
-          {updateIdentifier && !skill.revoked && (
+          {hub?.updateIdentifier && !skill.revoked && (
             <Button
               aria-label={`${t.common.update}: ${skill.name}`}
-              disabled={hub.busy}
-              onClick={() => hub.update(updateIdentifier)}
+              disabled={controls.busy}
+              onClick={() => controls.update(hub.updateIdentifier!, hub.name)}
               size="xs"
               variant="secondary"
             >
               {t.common.update}
             </Button>
           )}
-          {skill.provenance === 'hub' && (
+          {hub && (
             <Button
               aria-label={`${t.common.remove}: ${skill.name}`}
               className="text-destructive hover:text-destructive"
-              disabled={hub.busy}
-              onClick={() => void hub.remove()}
+              disabled={controls.busy}
+              onClick={() => void controls.remove(hub.name)}
               size="xs"
               variant="text"
             >

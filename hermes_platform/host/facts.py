@@ -256,10 +256,15 @@ def _windows_has_sse4_2() -> bool | None:
 
 @functools.cache
 def has_x86_64_v2() -> bool:
-    """Return whether this host supports the x86-64-v2 ISA baseline (SSE4.2 / POPCNT).
+    """Return whether this host meets the x86-64-v2 ISA baseline check for its OS.
 
-    Non-amd64 hosts return ``True`` (the x86-64-v2 constraint does not apply). Unreadable
-    probes fail open so restricted containers are not downgraded unnecessarily.
+    On Linux, checks all six ``_X86_64_V2_FLAGS`` (``cx16``, ``lahf_lm``, ``popcnt``,
+    ``sse4_1``, ``sse4_2``, ``ssse3``) in ``/proc/cpuinfo``. Native Windows and macOS
+    check ``SSE4.2`` via ``IsProcessorFeaturePresent(PF_SSE4_2_INSTRUCTIONS_AVAILABLE)``
+    and ``sysctl hw.optional.sse4_2`` respectively (no direct ``x86-64-v2`` aggregate
+    flag exists in those OS APIs). Non-amd64 hosts return ``True`` (the x86-64-v2
+    constraint does not apply). Unreadable probes fail open so restricted containers
+    are not downgraded unnecessarily.
     """
     if process_arch() != "amd64":
         return True

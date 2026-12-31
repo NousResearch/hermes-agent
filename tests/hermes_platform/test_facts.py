@@ -123,6 +123,20 @@ def test_macos_live_cpu_facts(cleared_fact_caches) -> None:
     assert facts.cpu_vendor()
     assert facts.native_arch() in {"arm64", "amd64"}
     assert facts.gpu_class() != "unknown"
+    if facts.process_arch() == "amd64":
+        sse4_2 = facts._sysctl_int(b"hw.optional.sse4_2")
+        assert facts.has_x86_64_v2() is (True if sse4_2 is None else sse4_2 == 1)
+    else:
+        assert facts.has_x86_64_v2() is True
+
+
+@pytest.mark.platforms("windows")
+def test_windows_live_x86_64_v2_matches_sse4_2_probe(cleared_fact_caches) -> None:
+    if facts.process_arch() == "amd64":
+        present = facts._windows_has_sse4_2()
+        assert facts.has_x86_64_v2() is (True if present is None else present)
+    else:
+        assert facts.has_x86_64_v2() is True
 
 @pytest.mark.parametrize(
     ("cpuinfo", "has_v2"),

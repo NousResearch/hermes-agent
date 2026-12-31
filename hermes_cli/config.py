@@ -2922,7 +2922,7 @@ def set_config_value(key: str, value: str, force: bool = False):
 def _set_user_key(config_path: Path, user_config: dict, key: str, value: str,
                   legacy_key: str | None, force: bool) -> tuple[str, Any, str]:
     value = _coerce_config_set_value(key, value)
-    _exit_if_moved_key_managed(key, value)
+    _exit_if_moved_key_managed(key, value, user_config)
     # A scalar ``model`` shorthand must become a dict before writing sub-keys, or _set_nested
     # replaces it with an empty dict and the model id is lost.
     _model_val = user_config.get("model")

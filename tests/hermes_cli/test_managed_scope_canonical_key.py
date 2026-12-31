@@ -133,6 +133,7 @@ def test_bare_model_still_writes_when_only_other_model_keys_are_managed(homes):
     ("platforms.telegram.streaming", "false", "display.platforms.telegram.streaming"),
     ("model", "user/override", "model.default"),
     ("model.api_base", "https://user.example/v1", "model.base_url"),
+    ("max_turns", "5", "agent.max_turns"),
 ])
 def test_remote_config_lock_covers_the_written_key(homes, capsys, monkeypatch, typed_key, value, written_key):
     from hermes_cli import config_backend, managed_scope
@@ -157,6 +158,9 @@ def test_remote_config_lock_covers_the_written_key(homes, capsys, monkeypatch, t
     ("api_base", "https://user.example/v1", "model.base_url"),
     ("model.model", "user/override", "model.default"),
     ("model.name", "user/override", "model.default"),
+    ("max_turns", "5", "agent.max_turns"),
+    ("max_turns", "0", "agent.max_turns"),  # unlike the model keys, an empty value moves too
+    ("model.name", "{model: user/override}", "model.default"),
 ])
 def test_set_refuses_a_key_that_the_next_save_moves_onto_a_managed_key(homes, capsys, typed_key, value, moved_to):
     """Load and save move these keys to ``moved_to``, so the pin on it covers them too."""
@@ -169,7 +173,7 @@ def test_set_refuses_a_key_that_the_next_save_moves_onto_a_managed_key(homes, ca
     before = config_path.read_bytes()
     managed.write_text(
         "model:\n  default: managed/model\n  provider: openrouter\n"
-        "  base_url: https://admin.example/v1\n  context_length: 8192\n", encoding="utf-8")
+        "  base_url: https://admin.example/v1\n  context_length: 8192\nagent:\n  max_turns: 50\n", encoding="utf-8")
     managed_scope.invalidate_managed_cache()
     with pytest.raises(SystemExit) as exc:
         set_config_value(typed_key, value)
@@ -182,6 +186,47 @@ def test_set_refuses_a_key_that_the_next_save_moves_onto_a_managed_key(homes, ca
     managed_scope.invalidate_managed_cache()
     set_config_value(typed_key, value)
     assert config_path.read_bytes() != before
+
+
+def test_a_mapping_of_blank_values_is_not_refused_because_nothing_is_moved(homes):
+    from hermes_cli import managed_scope
+    from hermes_cli.config import set_config_value
+
+    (homes.parent / "managed" / "config.yaml").write_text(
+        "model:\n  default: managed/model\n  provider: openrouter\n", encoding="utf-8")
+    managed_scope.invalidate_managed_cache()
+    (homes / "config.yaml").write_text("", encoding="utf-8")
+    set_config_value("model.name", "{provider: ' ', model: ' '}")
+    assert _user_config(homes)["model"]["name"] == {"provider": " ", "model": " "}
+
+
+@pytest.mark.parametrize("typed_key, pinned, user_provider, refused", [
+    ("model.name", "default: managed/model", "", False),  # the mapping has no model id to move
+    ("model.model", "default: managed/model", "", False),
+    ("model.name", "provider: openrouter", "", True),
+    ("model.model", "provider: openrouter", "auto", True),
+    ("model.default", "provider: openrouter", "", True),
+    ("model.name", "provider: openrouter", "anthropic", False),  # the user's own provider is kept
+])
+def test_a_provider_only_mapping_is_checked_against_the_provider_pin(
+        homes, capsys, typed_key, pinned, user_provider, refused):
+    from hermes_cli import managed_scope
+    from hermes_cli.config import set_config_value
+
+    (homes.parent / "managed" / "config.yaml").write_text(f"model:\n  {pinned}\n", encoding="utf-8")
+    managed_scope.invalidate_managed_cache()
+    config_path = homes / "config.yaml"
+    config_path.write_text(f"model:\n  provider: '{user_provider}'\n", encoding="utf-8")
+    before = config_path.read_bytes()
+    if refused:
+        with pytest.raises(SystemExit) as exc:
+            set_config_value(typed_key, "{provider: custom}")
+        assert exc.value.code != 0
+        assert "Cannot set 'model.provider'" in capsys.readouterr().err
+        assert config_path.read_bytes() == before
+    else:
+        set_config_value(typed_key, "{provider: custom}")
+        assert config_path.read_bytes() != before
 
 
 @pytest.mark.parametrize("typed_key", ["model.api_base", "base_url"])

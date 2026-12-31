@@ -35,10 +35,21 @@ def _exit_if_key_managed(key: str, action: str) -> None:
         sys.exit(1)
 
 
-def _exit_if_moved_key_managed(key: str, value: Any) -> None:
-    """``config set`` of a key that load and save move to another ``model.*`` key: refuse it when that
-    key is pinned. An empty value is never moved, so clearing the old spelling stays allowed."""
-    moved_to = _MOVED_MODEL_KEYS.get(key.strip().lower())
+def _exit_if_moved_key_managed(key: str, value: Any, user_config: dict[str, Any]) -> None:
+    """``config set`` of a key that load and save move to another key: refuse it when that key is
+    pinned. An empty model value is never moved, so clearing the old spelling stays allowed."""
+    key = key.strip().lower()
+    if key == "max_turns":  # ``_normalize_max_turns_config`` moves every value, 0 and null included
+        _exit_if_key_managed("agent.max_turns", "set")
+    if key in ("model.default", "model.model", "model.name") and isinstance(value, dict):
+        # The mapping is flattened: its provider fills an unset or "auto" ``model.provider``, and
+        # only its model id moves on to ``model.default``.
+        section = user_config.get("model")
+        own_provider = section.get("provider") if isinstance(section, dict) else None
+        if str(value.get("provider") or "").strip() and str(own_provider or "").strip() in ("", "auto"):
+            _exit_if_key_managed("model.provider", "set")
+        value = str(value.get("model") or value.get("default") or "").strip()
+    moved_to = _MOVED_MODEL_KEYS.get(key)
     if moved_to and value:
         _exit_if_key_managed(moved_to, "set")
 

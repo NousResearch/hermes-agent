@@ -149,18 +149,33 @@ it('keeps the flat list in classic', async () => {
 /** jsdom has no layout: every result row is 100px tall, in a 300px box that starts at y=0. */
 function layOutRows() {
   let top = 0
-  vi.spyOn(Element.prototype, 'scrollTop', 'get').mockImplementation(() => top)
-  vi.spyOn(Element.prototype, 'scrollTop', 'set').mockImplementation(value => void (top = value))
-  vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(10_000)
-  vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(300)
-  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
-    const holder = this.closest('[data-inbox-key]')
-    const index = holder ? [...holder.ownerDocument.querySelectorAll('[data-inbox-key]')].indexOf(holder) : -1
+  const fakes: PropertyDescriptorMap = {
+    clientHeight: { get: () => 300 },
+    getBoundingClientRect: {
+      value(this: Element) {
+        const holder = this.closest('[data-inbox-key]')
+        const index = holder ? [...holder.ownerDocument.querySelectorAll('[data-inbox-key]')].indexOf(holder) : -1
 
-    return index === -1 ? new DOMRect(0, 0, 0, 300) : new DOMRect(0, index * 100 - top, 0, 100)
-  })
+        return index === -1 ? new DOMRect(0, 0, 0, 300) : new DOMRect(0, index * 100 - top, 0, 100)
+      }
+    },
+    scrollHeight: { get: () => 10_000 },
+    scrollTop: { get: () => top, set: value => void (top = value) }
+  }
 
-  return { scrollTo: (value: number) => (top = value) }
+  // Not spies: two on one accessor are not fully undone, and later test files share this environment.
+  const real = Object.fromEntries(
+    Object.keys(fakes).map(key => [key, Object.getOwnPropertyDescriptor(Element.prototype, key)!])
+  )
+
+  for (const key of Object.keys(fakes)) {
+    Object.defineProperty(Element.prototype, key, { ...fakes[key], configurable: true })
+  }
+
+  return {
+    restore: () => void Object.defineProperties(Element.prototype, real),
+    scrollTo: (value: number) => (top = value)
+  }
 }
 
 it.each([
@@ -196,7 +211,7 @@ it.each([
     await act(() => refreshInbox())
     expect(screen.getByRole('button', { name: new RegExp(`${job} at 3000`) }).getBoundingClientRect().top).toBe(0)
   } finally {
-    vi.restoreAllMocks()
+    page.restore()
   }
 })
 
@@ -220,6 +235,6 @@ it('keeps the visible results in place when the routine whose fold line was clic
     expect(near()).toBe(before)
     expect(fold('clicked').matches(':focus')).toBe(true)
   } finally {
-    vi.restoreAllMocks()
+    page.restore()
   }
 })

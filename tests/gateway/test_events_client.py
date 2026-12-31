@@ -45,6 +45,7 @@ class Service:
         self.incarnation, self.acked = INCARNATION, 0
         self.triggers = (200, {"triggers": MESSAGES["triggers"]}, {})  # one paused trigger
         self.dial_refusal = None  # (status, body, headers)
+        self.refused_logins = set()
         self.close_after_hello = None
         self.restart_after = self.comes_back_as = None
         self.asks, self.hellos, self.acks, self.sent, self.open = [], [], [], [], 0
@@ -62,7 +63,8 @@ class Service:
     def answer(self, connection, request):
         if request.path == "/v1/events/triggers":
             self.asks.append((time.monotonic(), request.headers["Authorization"], request.headers["x-hermes-profile"]))
-            return self._respond(connection, *self.triggers)
+            refused = request.headers["Authorization"] in self.refused_logins
+            return self._respond(connection, *((401, {"error": "unauthorized"}, {}) if refused else self.triggers))
         return self._respond(connection, *self.dial_refusal) if self.dial_refusal else None
 
     @staticmethod
@@ -205,7 +207,7 @@ async def test_the_service_s_example_messages_arrive_as_sent(machine, monkeypatc
 @pytest.mark.asyncio
 async def test_no_item_can_close_the_line(machine, monkeypatch, caplog):
     without_id, unknown = event(4), event(6, app="new_app", chat="c_gone", not_checked="?", event=["x"], new_field=1)
-    del without_id["id"], without_id["app"]
+    del without_id["id"], without_id["app"], without_id["data_use"]
     service = Service(event(1, event={"text": "x" * 30_000}), {"seq": 2, "kind": "withdrawn"},
                       {"seq": 3, "kind": "future", "id": "f", "secret": "private words"}, without_id,
                       event(5, id="dlv_\ud800", data_use=["no_such_promise"], event={"text": "private words"}), unknown)
@@ -216,6 +218,7 @@ async def test_no_item_can_close_the_line(machine, monkeypatch, caplog):
     whole, nameless, bound, strange = machine.taken()
     assert len(whole.event["text"]) == 30_000
     assert (nameless.id, nameless.app) == (f"{INCARNATION}:4", "")
+    assert nameless.data_use == ("no_training", "zero_retention"), "unknown never means free"
     assert (bound.event, bound.left_out, bound.data_use) == ({}, ("*",), ("no_such_promise",))
     assert (strange.app, strange.chat, strange.session_key, strange.not_checked, strange.event) == (
         "new_app", "c_gone", None, (), {})
@@ -226,6 +229,7 @@ async def test_no_item_can_close_the_line(machine, monkeypatch, caplog):
 
 @pytest.mark.asyncio
 async def test_what_waited_comes_in_one_call(machine, monkeypatch):
+    monkeypatch.setattr(events_client, "_TICK_SECONDS", 60)  # an arrival is handed over at once, not at the next tick
     service = Service(*(event(n) for n in range(1, 46)))
     async with machine.receiving(service, monkeypatch):
         await async_wait_until(lambda: machine.calls, what="the call")
@@ -533,6 +537,17 @@ async def test_a_profile_that_signs_out_does_not_stop_the_events_of_another_with
         assert len(service.hellos) == 1
         machine.sign_in(work, flags=[])
         await async_wait_until(lambda: not service.open, what="the close after the last sign-out")
+
+
+@pytest.mark.asyncio
+async def test_a_refused_login_is_not_used_again_while_another_profile_has_one(machine, monkeypatch):
+    machine.sign_in(machine.profile("work"), sub="work")
+    service = Service(event(1))
+    service.refused_logins.add(f"Bearer {json.loads((machine.home / 'auth.json').read_text())['providers']['nous']['access_token']}")
+    async with machine.receiving(service, monkeypatch):
+        await async_wait_until(machine.taken, what="the event")
+        await _several_ticks()
+    assert [profile for _at, _login, profile in service.asks] == ["default", "work"]
 
 
 # The real client in a process of its own, which dies at the moment named by argv.

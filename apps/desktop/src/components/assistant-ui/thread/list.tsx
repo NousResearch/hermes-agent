@@ -54,6 +54,7 @@ import { PendingApprovalStack } from '../tool/approval'
 import { useFirstPaintFill } from './first-paint-fill'
 import { spliceBranchForkMarker, useThreadBranchFork } from './fork-marker'
 import { threadJumpAnimation } from './jump-scroll'
+import { pinnedWindows, pinnedWindowVersion } from './pinned-window'
 import { resolvePrependAnchorLanding, shouldAnchorBeforePrepend, useRestoreCommitTracker } from './prepend-anchor'
 import { readingAnchorTop } from './reading-anchor'
 import { ResponseMessages } from './response-group'
@@ -85,6 +86,7 @@ import { useTimelineReveal } from './use-timeline-reveal'
 import { useNewerPagePin, useTranscriptEdgePaging } from './use-transcript-edge-paging'
 import { useTurnStartBackfill } from './use-turn-start-backfill'
 import { useWheelScrollHoverRest } from './use-wheel-scroll-hover-rest'
+import { TranscriptWindowRows } from './window-rows'
 import { FoldToggleContext, WorkFoldAnchor } from './work-fold-anchor'
 
 type ThreadMessageComponents = ComponentProps<typeof ThreadPrimitive.MessageByIndex>['components']
@@ -451,6 +453,7 @@ interface TurnRowProps {
   estimatedHeightPx: number
   group: MessageGroup
   resetKey: string
+  rowKey: string
   virtualized: boolean
 }
 
@@ -483,7 +486,7 @@ interface TurnRowProps {
 // off, drifting stick-to-bottom up over old turns. See liveTailStart.
 // WebKit never skips: only Chromium moves scrollTop to make up for a remembered
 // height that went stale, so a small scroll up threw a Safari reader far away.
-const TurnRow = memo(function TurnRow({ beforeFork, components, estimatedHeightPx, group, resetKey, virtualized }: TurnRowProps) {
+const TurnRow = memo(function TurnRow({ beforeFork, components, estimatedHeightPx, group, resetKey, rowKey, virtualized }: TurnRowProps) {
   const singleId = group.kind === 'turn' ? null : group.id
   const standaloneIds = useMemo(() => (singleId === null ? null : [singleId]), [singleId])
   const gateIds = group.kind === 'turn' ? group.ids : standaloneIds!
@@ -498,6 +501,7 @@ const TurnRow = memo(function TurnRow({ beforeFork, components, estimatedHeightP
         virtualized && !isWebKitEngine() && '[content-visibility:auto]'
       )}
       data-before-fork={beforeFork || undefined}
+      data-row-key={rowKey}
       data-slot="aui_message-group"
       style={intrinsicStyle}
     >
@@ -752,11 +756,13 @@ function useTranscriptRenderBudget({
   hasGroups,
   paneBudget,
   paneHidden,
+  pinnedBudget,
   sessionKey
 }: {
   hasGroups: boolean
   paneBudget: number
   paneHidden: boolean
+  pinnedBudget?: number | null
   sessionKey: string | null | undefined
 }) {
   const [renderBudget, setRenderBudget] = useState(FIRST_PAINT_BUDGET)
@@ -766,7 +772,9 @@ function useTranscriptRenderBudget({
   if (budgetSessionKey !== sessionKey) {
     setBudgetSessionKey(sessionKey)
     setHadGroups(hasGroups)
-    setRenderBudget(FIRST_PAINT_BUDGET)
+    // A pinned revisit resumes the budget it had (the pin's window is already
+    // mounted), so the switch skips the first-paint cut and the backfill commits.
+    setRenderBudget(pinnedBudget ?? FIRST_PAINT_BUDGET)
   } else if (hadGroups !== hasGroups) {
     setHadGroups(hasGroups)
 
@@ -990,7 +998,19 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
 
   const hasGroups = groups.length > 0
 
-  const [renderBudget, setRenderBudget] = useTranscriptRenderBudget({ hasGroups, paneBudget, paneHidden, sessionKey })
+  // The pin for this session (same content version) lets a revisit resume the
+  // render budget it had; a miss falls back to the first-paint budget.
+  const pinVersion = pinnedWindowVersion(structuralSignature)
+  const sessionPin = pinnedWindows.get(sessionKey, pinVersion)
+  const pinnedBudget = sessionPin ? Math.min(sessionPin.renderBudget, paneBudget) : null
+
+  const [renderBudget, setRenderBudget] = useTranscriptRenderBudget({
+    hasGroups,
+    paneBudget,
+    paneHidden,
+    pinnedBudget,
+    sessionKey
+  })
 
   const {
     baselineKeys: prependBaselineKeys,
@@ -1920,6 +1940,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
           group={group}
           key={key}
           resetKey={structuralSignature}
+          rowKey={key}
           virtualized={!measuringPrepend && indexInVisible < tailStart}
         />
       )
@@ -1971,7 +1992,19 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
           {renderEmpty ? (
             <div className="grid flex-1 grid-rows-[minmax(0,1fr)_auto] gap-(--conversation-turn-gap)">{emptyPlaceholder}</div>
           ) : (
-            <TranscriptRows ledger={rowKeyLedger} onFoldToggle={onFoldToggle}>{rows}</TranscriptRows>
+            <TranscriptRows ledger={rowKeyLedger} onFoldToggle={onFoldToggle}>
+              {branch.fork == null ? (
+                <TranscriptWindowRows
+                  pinVersion={pinVersion}
+                  renderBudget={renderBudget}
+                  rows={rows}
+                  scrollRef={scrollRef}
+                  sessionKey={sessionKey}
+                />
+              ) : (
+                rows
+              )}
+            </TranscriptRows>
           )}
           <TranscriptEdgeButton
             label={t.assistant.thread.showNewer}

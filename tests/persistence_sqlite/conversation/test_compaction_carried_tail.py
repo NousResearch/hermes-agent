@@ -289,6 +289,7 @@ def test_a_timeline_jump_shows_the_replies_of_a_live_join_as_live(backend, scope
     messages.compact(SID, tail, carried_tail_count=len(ids), coverage=HeldCoverage(covered_ids=ids))
     shown = messages.read_transcript(SID, TranscriptRead(view=TranscriptView.DISPLAY))
     prompt = next(row.id for row in shown if row.content == "ping")
-    page = messages.read_prompt_page(SID, prompt, tool_preview_chars=preview)
-    assert [(row.content, row.visibility) for row in page.messages] == [
-        (text, RowVisibility.ACTIVE) for text in ("ping", "alpha", "bravo")]
+    for read in (messages.read_prompt_page, messages.read_match_page):
+        page = read(SID, prompt, tool_preview_chars=preview)
+        assert [(row.content, row.visibility) for row in page.messages] == [
+            (text, RowVisibility.ACTIVE) for text in ("ping", "alpha", "bravo")]

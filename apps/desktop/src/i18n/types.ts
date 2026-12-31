@@ -1485,6 +1485,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       installing: string
       installFailed: string
       hardwareTitle: string
+      hardwareTitleOn: (machine: string) => string
+      installDetailOn: (machine: string) => string
+      quickstartDetailOn: (model: string, size: string, machine: string) => string
+      quickstartDetailReadyOn: (model: string, machine: string) => string
       hardwareLoading: string
       vram: (label: string) => string
       ram: (label: string) => string

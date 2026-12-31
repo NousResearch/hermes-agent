@@ -1700,7 +1700,8 @@ export const deOverrides = {
       deleteFailed: 'Löschen fehlgeschlagen',
       title: 'Eigene Endpunkte',
       deleteEndpoint: 'Endpunkt löschen',
-      emptyDescription: 'Fügen Sie unten einen OpenAI-kompatiblen Endpunkt hinzu.',
+      emptyDescription:
+        'Jeder Agent hat eigene benutzerdefinierte Endpunkte. Fügen Sie unten einen OpenAI-kompatiblen Endpunkt hinzu.',
       emptyTitle: 'Keine eigenen Endpunkte',
       namePlaceholder: 'Axet Proxy',
       contextPlaceholder: 'Automatisch'
@@ -4902,7 +4903,7 @@ export const deOverrides = {
     library: 'Bilder, Dateien und Links, die deine Agenten erstellt oder gespeichert haben – alles an einem Ort.',
     agent: 'Was dieser Agent kann, was er weiß und wann er selbstständig arbeitet.',
     providers:
-      'Die KI-Dienste, auf denen deine Agenten laufen. Melde dich mit einem Konto an oder füge einen Schlüssel hinzu.',
+      'Die KI-Dienste, auf denen dieser Agent läuft. Melde dich mit einem Konto an oder füge einen Schlüssel hinzu.',
     toolsKeys: 'Schlüssel, mit denen deine Agenten externe Werkzeuge wie Websuche oder Sprache nutzen können.',
     mainModel: 'Das Modell, mit dem neue Chats starten, und wie gründlich es nachdenkt.',
     behavior: 'Wie deine Agenten mit dir sprechen und was sie in einem Chat anzeigen.',

@@ -164,6 +164,7 @@ import { startWorkspaceSession } from '../session/workspace-session-target'
 import { commandCenterRedirectTarget } from '../settings/command-center-redirect'
 import { settingsEntryRoute } from '../settings/last-page'
 import { PluginInstallModal } from '../settings/plugin-install-modal'
+import { providerSettingsRoute } from '../settings/provider-settings-route'
 import { useTitlebarClusterCounts } from '../shell/band-tools'
 import { useOverlayRouting } from '../shell/hooks/use-overlay-routing'
 import { useWindowControlsOverlayWidth } from '../shell/hooks/use-window-controls-overlay-width'
@@ -632,8 +633,6 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     queryClient,
     requestGateway
   })
-
-  const openProviderSettings = useCallback(() => navigate(`${SETTINGS_ROUTE}?tab=providers`), [navigate])
 
   useOpenKeybindsListener(navigate)
   useCreditsNoticeDemo()
@@ -1233,8 +1232,8 @@ export function ContribWiring({ children }: { children: ReactNode }) {
       togglePin(id, session, knownOwnerForSession(id))
     },
     onTranscribeAudio: transcribeVoiceAudio,
-    onTriggerCronJob: jobId =>
-      triggerAndRefreshCronJobs(jobId, profileScope === ALL_PROFILES ? 'all' : profileScope)
+    onTriggerCronJob: (jobId, ownerProfile) =>
+      triggerAndRefreshCronJobs(jobId, profileScope === ALL_PROFILES ? 'all' : profileScope, ownerProfile)
         .then(() => undefined)
         .catch(() => undefined),
     followDefaultModel,
@@ -1385,7 +1384,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
         <SessionPickerOverlay onResume={(id, row) => openSessionFromPicker(id, navigate, 'in-place', row)} />
         <ModelVisibilityOverlay
           gateway={gateway || undefined}
-          onOpenProviders={openProviderSettings}
+          onOpenProviders={owner => void navigate(providerSettingsRoute(owner))}
           ownerConnectionId={activeConnectionId || undefined}
           profile={activeGatewayProfile}
         />

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Speech-to-text transcription used by the gateway for voice messages.
 
-Built-in providers: local (faster-whisper, the free default), local_command, groq, openai
+Built-in providers: local (TinyASR, the free default, or a Whisper size the user picked), local_command, groq, openai
 (also serves the managed ``nous`` selection), mistral, xai, elevenlabs, deepinfra, gemini; plus
 user-declared command providers and plugin providers. ``transcribe_audio(path)`` returns
 ``{"success", "transcript", "error"?, "provider"?}``. This module owns provider resolution,
@@ -26,7 +26,7 @@ from utils import is_truthy_value
 from speech.transcription.settings import (
     BUILTIN_STT_PROVIDERS, CLOUD_STT_PROVIDERS, DEFAULT_ELEVENLABS_STT_MODEL, DEFAULT_GEMINI_STT_MODEL,
     DEFAULT_GROQ_STT_MODEL, DEFAULT_LOCAL_MODEL, DEFAULT_MISTRAL_STT_MODEL, DEFAULT_PROVIDER,
-    DEFAULT_STT_MODEL, LOCAL_STT_COMMAND_ENV, LOCAL_STT_LANGUAGE_ENV,
+    DEFAULT_STT_MODEL, LOCAL_STT_COMMAND_ENV, LOCAL_STT_LANGUAGE_ENV, TINYASR_MODEL,
     normalize_xai_stt_model, _error_result, _get_stt_section, _ok_result)
 from speech.transcription.audio import (
     _convert_caf_to_wav, _prepare_audio_for_transcription, _trim_silence_for_cloud_stt,
@@ -36,7 +36,8 @@ from speech.transcription.local import (
     _get_idle_unload_seconds, _has_local_command, _join_confident_segments,
     _load_local_whisper_model, _looks_like_cuda_lib_error, _normalize_local_model, mark_cuda_unusable,
     _normalize_local_stt_language, _transcribe_local_command, _try_lazy_install_stt,
-    build_local_transcribe_kwargs, lazy_install_failure)
+    _whisper_model, build_local_transcribe_kwargs, lazy_install_failure)
+from speech.transcription import tinyasr, whisper_cpp
 # The ``_transcribe_<provider>`` handlers are looked up in this module's globals by _dispatch_stt_provider.
 from speech.transcription.cloud import (
     _has_xai_stt_credentials, _resolve_openai_audio_client_config, _transcribe_deepinfra,
@@ -166,15 +167,27 @@ def _resolve_explicit_openai() -> str:
     return "none"
 
 
-def _detect_local_backend() -> Optional[str]:
-    """faster-whisper > local whisper CLI; None when no local backend is installed.
+def _uses_tinyasr(stt_config: dict[str, Any]) -> bool:
+    """Is TinyASR the engine for this config? Not when the user chose a Whisper size, or a language
+    TinyASR cannot write (Whisper takes those)."""
+    model = _normalize_local_model(_get_stt_section(stt_config, "local").get("model"))
+    return model == TINYASR_MODEL and tinyasr.covers(stt_config)
+
+
+def _detect_local_backend(stt_config: Optional[dict[str, Any]] = None) -> Optional[str]:
+    """The user's own command > the engine their local model needs > a whisper CLI; None when none is installed.
 
     Resolution only — it must never install. Asking a status probe to resolve the provider used
     to run a full dependency sync here (``_try_lazy_install_stt`` → ``pm.ensure_import``) under
     the per-install lock, so ``wake.status`` and ``/voice status`` could hold a sibling profile's
-    backend off its port for the length of a venv rebuild. A missing faster-whisper now reports
-    unavailable; the install happens on first transcription, in ``_transcribe_local``."""
-    if _HAS_FASTER_WHISPER:
+    backend off its port for the length of a venv rebuild. A missing engine reports unavailable;
+    the install happens on first transcription, in ``_transcribe_local``."""
+    if _uses_tinyasr(_load_stt_config() if stt_config is None else stt_config):
+        if os.getenv(LOCAL_STT_COMMAND_ENV, "").strip():
+            return "local_command"
+        if tinyasr.engine_path() is not None:
+            return "local"
+    elif _HAS_FASTER_WHISPER:
         return "local"
     return "local_command" if _has_local_command() else None
 
@@ -183,15 +196,15 @@ def _resolve_explicit_local() -> str:
     backend = _detect_local_backend()
     if not backend:
         logger.warning("STT provider 'local' configured but unavailable "
-                       "(install faster-whisper or set HERMES_LOCAL_STT_COMMAND)")
+                       "(run `hermes tools` or set HERMES_LOCAL_STT_COMMAND)")
     return backend or "none"
 
 
 def _resolve_explicit_local_command() -> str:
     if _has_local_command():
         return "local_command"
-    if _HAS_FASTER_WHISPER:
-        logger.info("Local STT command unavailable, using local faster-whisper")
+    if _detect_local_backend() == "local":
+        logger.info("Local STT command unavailable, using the local model")
         return "local"
     logger.warning("STT provider 'local_command' configured but unavailable")
     return "none"
@@ -205,14 +218,14 @@ _has_deepinfra_key = _has_key("DEEPINFRA_API_KEY", "deepinfra", needs_openai=Tru
 # Where a user fixes an unready selection. Reasons stay one short sentence pair: Desktop shows a
 # transcription failure's reason whole only when it fits a toast (store/notifications.ts).
 _SETUP_HINT = "Set it up in this agent's Voice settings or with `hermes tools`."
-LOCAL_STT_NOT_INSTALLED = f"Local Whisper can't run: faster-whisper not installed. {_SETUP_HINT}"
+LOCAL_STT_NOT_INSTALLED = f"Local transcription can't run: its engine is not installed. {_SETUP_HINT}"
 
 
 def _local_stt_unavailable() -> str:
-    """Why Local Whisper can't run: a failed on-demand install's own reason (e.g. it installed but
+    """Why local transcription can't run: a failed on-demand install's own reason (e.g. it installed but
     needs a restart) when there is one, else the not-installed hint."""
     reason = lazy_install_failure()
-    return f"Local Whisper couldn't be set up: {reason}" if reason else LOCAL_STT_NOT_INSTALLED
+    return f"Local transcription couldn't be set up: {reason}" if reason else LOCAL_STT_NOT_INSTALLED
 
 def _has_gemini_key() -> bool:
     return bool(_resolve_provider_key("GEMINI_API_KEY", "gemini") or _resolve_provider_key("GOOGLE_API_KEY", "gemini"))
@@ -267,35 +280,39 @@ def _explicit_stt_selection(stt_config: dict) -> Optional[str]:
 
 def _get_provider(stt_config: dict) -> str:
     """Which STT provider to use: an explicit ``stt.provider`` is honoured (no silent fallback).
-    Unset is the free default: Nous managed STT when this profile is signed in to an entitled Nous
-    account, else local Whisper. An API key alone (Groq, OpenAI, ...) never selects its paid API."""
+    Unset is the local model, for everyone. Only where it can never run (no engine for this machine, or
+    installs switched off) does an entitled Nous sign-in serve it. An API key alone (Groq, OpenAI, ...)
+    never selects its paid API."""
     if not is_stt_enabled(stt_config):
         return "none"
     explicit = _explicit_stt_selection(stt_config)
     if explicit is not None:
         return _resolve_explicit_provider(explicit)
-    if _HAS_OPENAI and _nous_stt_ready():
+    local = _detect_local_backend(stt_config)
+    if local is None and _HAS_OPENAI and not _local_stt_installable(stt_config) and _nous_stt_ready():
         return "openai"  # the managed route: _resolve_openai_audio_client_config's unset rung
-    return _detect_local_backend() or "none"
+    return local or "none"
 
 
-def _local_stt_installable() -> bool:
-    """Passive: may the action path install faster-whisper here (supported target, lazy installs on)?"""
+def _local_stt_installable(stt_config: dict[str, Any]) -> bool:
+    """Passive: may the action path install the local engine here (supported target, lazy installs on)?"""
+    if _uses_tinyasr(stt_config):
+        return tinyasr.installable()
     # health: allow PLC0415 -- pm.install costs ~60 ms at import; only the action path asks
     from pm.extras import extra_supported
     from pm.install import lazy_installs_allowed  # health: allow PLC0415 -- same import-cost reason
-    return bool(extra_supported("stt-whisper") and lazy_installs_allowed())
+    return bool((extra_supported("whisper") or whisper_cpp.supported()) and lazy_installs_allowed())
 
 
 def _action_provider(stt_config: dict) -> str:
-    """Provider an ACTION (transcription, warm-up) runs: resolution, plus Local Whisper when it is the
+    """Provider an ACTION (transcription, warm-up) runs: resolution, plus the local model when it is the
     pick (explicit, or the local-first autodetect default) and only waits on its on-demand install.
 
-    Resolution alone answers "none" for an uninstalled faster-whisper so status probes never install;
+    Resolution alone answers "none" for an uninstalled engine so status probes never install;
     without this the install ``_transcribe_local`` performs on first use was unreachable (#159425)."""
     provider = _get_provider(stt_config)
     if (provider == "none" and is_stt_enabled(stt_config)
-            and _explicit_stt_selection(stt_config) in (None, "local") and _local_stt_installable()):
+            and _explicit_stt_selection(stt_config) in (None, "local") and _local_stt_installable(stt_config)):
         return "local"
     return provider
 
@@ -405,7 +422,20 @@ def _replace_cached_model_on_cpu(model_name: str):
 def _transcribe_local(
     file_path: str, model_name: str, *, language: Optional[str] = None, prompt: Optional[str] = None
 ) -> dict[str, Any]:
-    """Transcribe using faster-whisper (local, free)."""
+    """Transcribe on this machine (free): TinyASR, or faster-whisper for a Whisper size."""
+    if model_name == TINYASR_MODEL:
+        stt_config = _load_stt_config()
+        if tinyasr.covers(stt_config, language):
+            return tinyasr.transcribe(file_path, stt_config, language=language, prompt=prompt)
+        model_name = _whisper_model(model_name)
+    if not _HAS_FASTER_WHISPER and whisper_cpp.supported():
+        try:
+            import pm  # health: allow PLC0415 -- only the action path installs
+            pm.ensure("whispercpp-cpu")
+        except Exception as exc:  # health: allow BLE001 -- reported to the user, not raised
+            return _error_result(f"Local transcription couldn't be set up: {getattr(exc, 'cause', None) or exc}",
+                                 provider="local")
+        return _transcribe_local_command(file_path, model_name, language=language, prompt=prompt)
     if not _HAS_FASTER_WHISPER and not _try_lazy_install_stt():
         return _error_result(_local_stt_unavailable(), provider="local")
     try:
@@ -596,13 +626,19 @@ def _no_provider_error(provider: str, stt_config: dict[str, Any]) -> dict[str, A
         reason = _openai_audio_unavailable_reason()
         if reason is not None:
             return _error_result(reason)
+    whisper = not _uses_tinyasr(stt_config)
+    if (whisper and explicit in (None, "local", "local_command") and not lazy_install_failure()
+            and tinyasr.covers(stt_config) and (tinyasr.engine_path() is not None or tinyasr.installable())):
+        return _error_result("Whisper can't be installed here. Use the default local engine instead: "
+                             "`hermes config set stt.local.model tinyasr`", provider="local")
     if explicit in ("local", "local_command"):
         return _error_result(_local_stt_unavailable(), provider="local")
     reason = (_CLOUD_PROVIDER_SPECS.get(explicit or "") or (None, None))[1]
     if reason:
         return _error_result(reason, provider=explicit)
+    engine = "Whisper, which your stt.local.model or language needs," if whisper else "Local transcription"
     return _error_result(
-        "No STT provider available: Local Whisper (faster-whisper) can't be installed here. "
+        f"No STT provider available: {engine} can't be installed here. "
         f"Configure {LOCAL_STT_COMMAND_ENV} or a local whisper CLI, sign in to Nous Portal, or pick "
         f"a cloud provider (Groq, OpenAI, Mistral, xAI, ElevenLabs, DeepInfra, Gemini). {_SETUP_HINT}")
 
@@ -643,9 +679,17 @@ def transcribe_audio_local_fallback(file_path: str, model: Optional[str] = None)
     error = _validate_audio_file(file_path, enforce_size_limit=False)
     if error:
         return error
-    local_model = model or (_load_stt_config().get("local") or {}).get("model", DEFAULT_LOCAL_MODEL)
+    stt_config = _load_stt_config()
+    local_model = model or (stt_config.get("local") or {}).get("model", DEFAULT_LOCAL_MODEL)
+    # A Whisper size asked for runs on Whisper where it is installed; TinyASR still answers where it is not.
+    whisper_first = (_normalize_local_model(local_model) != TINYASR_MODEL
+                     and (_HAS_FASTER_WHISPER or _has_local_command()))
+    if not whisper_first and tinyasr.covers(stt_config) and tinyasr.engine_path() is not None:
+        result = tinyasr.transcribe(file_path, stt_config, download=False)
+        if result["success"]:
+            return result
     if _HAS_FASTER_WHISPER:
-        return _transcribe_local(file_path, _normalize_local_model(local_model))
+        return _transcribe_local(file_path, _whisper_model(local_model))
     if _has_local_command():
-        return _transcribe_local_command(file_path, _normalize_local_model(local_model))
+        return _transcribe_local_command(file_path, _whisper_model(local_model))
     return _error_result("No installed local STT backend is available.", provider="local")

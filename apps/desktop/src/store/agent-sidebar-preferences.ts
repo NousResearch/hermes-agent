@@ -1,4 +1,4 @@
-import type { WritableAtom } from 'nanostores'
+import { atom, type WritableAtom } from 'nanostores'
 
 import { Codecs, persistentAtom } from '@/lib/persisted'
 
@@ -118,8 +118,10 @@ export function setAgentChatOrder(owner: AgentSidebarOwner, order: AgentChatOrde
 }
 
 /** How far one agent's list is opened: the chats past its cap, and the page window
- *  (`$sessionsLimit`) those chats were loaded with, so a relaunch can load them again. */
+ *  (`$sessionsLimit`) and own depth (`$agentChatDepths`) those chats were loaded with, so a
+ *  relaunch can load them again. */
 export interface AgentChatExpansion {
+  depth?: number
   extra: number
   window: number
 }
@@ -142,10 +144,23 @@ export const $portalAgentChatExpansion = persistentAtom<Record<string, AgentChat
 )
 
 /** Remember an agent's expansion by its `agentSidebarKey`; no extra chats forgets it. */
-export function setAgentChatExpansion(key: string, extra: number, window: number): void {
+export function setAgentChatExpansion(key: string, extra: number, window: number, depth?: number): void {
   const { [key]: _previous, ...rest } = $portalAgentChatExpansion.get()
-  $portalAgentChatExpansion.set(extra > 0 ? { ...rest, [key]: { extra, window } } : rest)
+  $portalAgentChatExpansion.set(extra > 0 ? { ...rest, [key]: { extra, window, ...(depth ? { depth } : {}) } } : rest)
 }
+
+/** How many of its own chats each expanded agent was left open at, by `agentSidebarKey`. */
+export function savedAgentDepths(): Record<string, number> {
+  return Object.fromEntries(
+    Object.entries($portalAgentChatExpansion.get()).flatMap(([key, { depth }]) =>
+      isPositive(depth) ? [[key, depth]] : []
+    )
+  )
+}
+
+/** How many of its own chats an agent's Load more has opened, by `agentSidebarKey`. `$sessionsLimit`
+ *  is one page shared by every agent, so it cannot say this. */
+export const $agentChatDepths = atom<Record<string, number>>(savedAgentDepths())
 
 /** Move one agent's entry of a keyed preference to `to`, or drop it when `to` is absent. */
 function rekeyAgentEntry<T>($record: WritableAtom<Record<string, T>>, from: string, to?: string): void {
@@ -164,6 +179,7 @@ function rekeyAgentEntries(from: string, to?: string): void {
   rekeyAgentEntry($sidebarAgentExpanded, from, to)
   rekeyAgentEntry($portalAgentChatOrder, from, to)
   rekeyAgentEntry($portalAgentChatExpansion, from, to)
+  rekeyAgentEntry($agentChatDepths, from, to)
   rekeyDismissedRoutineRuns(from, to)
 
   if (to === undefined) {

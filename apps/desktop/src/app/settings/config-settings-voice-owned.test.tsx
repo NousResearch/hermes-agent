@@ -77,7 +77,7 @@ beforeAll(async () => {
   }
 }, 60_000)
 
-const ROWS = { 'Local Whisper': 'local', Groq: 'groq', OpenAI: 'openai', 'Mistral Voxtral': 'mistral' } as const
+const ROWS = { 'Local transcription': 'local', Groq: 'groq', OpenAI: 'openai', 'Mistral Voxtral': 'mistral' } as const
 type RowName = keyof typeof ROWS
 const LABELS: Record<string, string> = Object.fromEntries(Object.entries(ROWS).map(([name, value]) => [value, name]))
 

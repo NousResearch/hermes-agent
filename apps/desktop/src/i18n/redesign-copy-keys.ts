@@ -30,6 +30,7 @@ import { firstTimeCopy } from '@/app/discovery/first-time-copy'
 import { usageStatsCopy } from '@/app/discovery/usage-stats-copy'
 import { libraryCopy } from '@/app/library/library-copy'
 import { libraryHistoryCopy } from '@/app/library/library-history-copy'
+import { libraryKeepCopy } from '@/app/library/library-keep-copy'
 import { libraryPreviewCopy } from '@/app/library/library-preview-copy'
 import { librarySelectionCopy } from '@/app/library/library-selection-copy'
 import { librarySourceCopy } from '@/app/library/library-source-copy'
@@ -75,6 +76,7 @@ export const REDESIGN_COPY_MODULES: readonly RedesignCopy<unknown>[] = [
   hiddenAgentCopy,
   libraryCopy,
   libraryHistoryCopy,
+  libraryKeepCopy,
   libraryPreviewCopy,
   librarySelectionCopy,
   librarySourceCopy,

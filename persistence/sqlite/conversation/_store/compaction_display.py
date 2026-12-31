@@ -10,7 +10,6 @@ from session_rules.turns import (
 from persistence.sqlite._schema_ddl import _sql_json_extract
 
 
-_REACTIONS_SQL = _sql_json_extract("display_metadata", "$.reactions")
 _ORIGINAL_VISIBLE_SQL = (
     f"COALESCE({_sql_json_extract('original.display_metadata', '$.' + MODEL_ONLY_DISPLAY_METADATA_KEY)}, 0) = 0")
 
@@ -28,8 +27,7 @@ def carried_text(conn, session_id: str, messages: list[dict[str, Any]]) -> dict[
     if not uids:
         return {}
     rows = conn.execute(
-        "SELECT message_uid, role, timestamp, display_kind, content, tool_calls, "
-        f"{_REACTIONS_SQL} AS reactions FROM messages "
+        "SELECT message_uid, role, timestamp, display_kind, content, tool_calls, display_metadata FROM messages "
         "WHERE session_id = ? AND active = 1 AND message_uid IN (SELECT value FROM json_each(?)) "
         "AND _compressed_summary = 0",
         (session_id, json.dumps(uids)))
@@ -224,13 +222,16 @@ def durable_copy(msg: dict[str, Any], originals: dict[str, Any], timestamp: floa
     original = originals.get(msg["message_uid"])
     if original is None or original["role"] != msg.get("role"):
         return msg
+    from persistence.sqlite.conversation._store.core import REACTIONS_METADATA_KEY
+    from persistence.sqlite.conversation._store.messages import _decode_display_metadata, _reaction_list
     # The live dict's reactions are the ones it was loaded with; the stored row's are current.
-    loaded = msg.get("display_metadata")
-    metadata = {key: value for key, value in loaded.items() if key != "reactions"} if isinstance(loaded, dict) else {}
-    if original["reactions"]:
-        metadata["reactions"] = json.loads(original["reactions"])
-    if metadata != (loaded or {}):
-        msg = {**msg, "display_metadata": metadata or None}
+    loaded = msg.get("display_metadata") or {}
+    if isinstance(loaded, dict):
+        metadata = {key: value for key, value in loaded.items() if key != REACTIONS_METADATA_KEY}
+        if reactions := _reaction_list(_decode_display_metadata(original["display_metadata"])):
+            metadata[REACTIONS_METADATA_KEY] = reactions
+        if metadata != loaded:
+            msg = {**msg, "display_metadata": metadata or None}
     if (original["timestamp"] == timestamp and original["tool_calls"] is None
             and original["display_kind"] == msg.get("display_kind") != STEER_DISPLAY_KIND
             and not msg.get("_compressed_summary") and not msg.get("tool_calls")

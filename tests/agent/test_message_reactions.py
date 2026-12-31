@@ -5,6 +5,8 @@ the transcript (one per author, announced once, never mutating history), so
 they survive refactors of where reactions are stored.
 """
 
+import sqlite3
+
 import pytest
 
 from persistence.conversation.lineage import CompressionChild
@@ -276,4 +278,30 @@ def test_a_reaction_follows_its_message_through_compactions(session, db, second)
     assert shown() == [[]]
     db.messages.set_reaction(key, rows[1], "😂", author="user")
     assert shown() == [["😂"]]
+    assert [e.emoji for e in db.messages.take_unseen_reactions(key)] == ["😂"]
+
+
+@pytest.mark.parametrize("stored", ['{"reactions": "\\ud83d\\udc4d"}', '{"reactions": 7}', '{"reactions": ["x"]}', "not json", "[]"])
+def test_malformed_old_reaction_data_never_breaks_compaction(session, db, tmp_path, stored):
+    """An old row may hold anything under ``reactions``; compaction runs with the feature off too."""
+    key, rows = session
+    held = conversation(db, key, _WITH_ROW_IDS)
+    with sqlite3.connect(tmp_path / "state.db") as conn:
+        conn.execute("UPDATE messages SET display_metadata = ? WHERE id = ?", (stored, rows[1]))
+    db.messages.compact(key, [NewMessage.from_live(m) for m in ({"role": "user", "content": "summary"}, *held)])
+    assert "use flexbox" in [m.content for m in db.messages.read_resume_conversations(key).display]
+    assert db.messages.take_unseen_reactions(key) == ()
+
+
+def test_marking_a_read_covers_copies_and_leaves_newer_reactions(session, db):
+    """A turn reads the reactions, then marks them once the model answered: a compaction in between copies the
+    message, and a reaction set meanwhile was never announced."""
+    key, rows = session
+    db.messages.set_reaction(key, rows[1], "👍", author="user")
+    read = db.messages.take_unseen_reactions(key, mark=False)
+    assert read == db.messages.take_unseen_reactions(key, mark=False)
+    held = conversation(db, key, _WITH_ROW_IDS)
+    db.messages.compact(key, [NewMessage.from_live(m) for m in ({"role": "user", "content": "summary"}, *held)])
+    db.messages.set_reaction(key, rows[0], "😂", author="user")
+    db.messages.take_unseen_reactions(key, only=read)
     assert [e.emoji for e in db.messages.take_unseen_reactions(key)] == ["😂"]

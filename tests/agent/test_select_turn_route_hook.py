@@ -14,10 +14,10 @@ from run_agent import AIAgent
 from tests.fakes.fake_llm_provider import FakeLLMServer, Text, write_hermes_home
 
 
-def _agent(main_url: str, **kw):
+def _agent(main_url: str, toolset: str = "memory", **kw):
     return AIAgent(
         model="fake-model", provider="custom", base_url=main_url, api_key="sk-fake-e2e",
-        quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=["memory"], **kw,
+        quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=[toolset], **kw,
     )
 
 
@@ -92,14 +92,60 @@ def test_route_too_large_for_its_window_runs_on_main_model(tmp_path, monkeypatch
         assert routed.main_requests() == []
 
 
-def test_subagents_are_not_routed(tmp_path, monkeypatch):
-    with FakeLLMServer([Text("main")]) as main, FakeLLMServer([]) as routed:
-        monkeypatch.setenv("HERMES_HOME", str(_home(tmp_path, main.base_url, routed.base_url)))
+def test_delegated_child_is_not_routed(tmp_path, monkeypatch):
+    """A real ``delegate_task`` child keeps its own model and is never offered to the plugin."""
+    from agent.subagents.spawn import delegate_task
+    from persistence_assembly import open_persistence, profile_scope
+    with FakeLLMServer([Text("child done")]) as main, FakeLLMServer([Text("routed")]) as routed:
+        home = _home(tmp_path, main.base_url, routed.base_url)
+        monkeypatch.setenv("HERMES_HOME", str(home))
         calls = _install(monkeypatch, lambda **_: _route(routed.base_url))
-        agent = _agent(main.base_url)
-        agent.is_subagent = True
-        assert agent.run_conversation("delegated work")["model"] == "fake-model"
+        db = open_persistence(profile_scope(home=home))
+        parent = _agent(main.base_url, "file", session_db=db, persistence=db, session_id="parent", platform="cli")
+        parent._ensure_db_session()
+        delegate_task(goal="count the files", parent_agent=parent)
+        parent.close()
         assert calls == [] and routed.main_requests() == []
+        assert [r["model"] for r in main.main_requests()] == ["fake-model"]
+
+
+@pytest.mark.parametrize("origin", ["background_review", "side_question"])
+def test_internal_forks_are_not_routed(tmp_path, monkeypatch, origin):
+    """A review or ``/btw`` fork replays the parent's cached prefix, so it stays on the parent's model."""
+    from agent.background_review import build_cache_parity_fork
+    with FakeLLMServer([Text("main"), Text("fork")]) as main, FakeLLMServer([Text("routed")]) as routed:
+        monkeypatch.setenv("HERMES_HOME", str(_home(tmp_path, main.base_url, routed.base_url)))
+        calls = _install(monkeypatch, lambda user_message, **_: _route(routed.base_url) if "fork" in user_message else None)
+        parent = _agent(main.base_url)
+        parent.run_conversation("hello")
+        fork, _rt, _routed = build_cache_parity_fork(parent, {}, max_iterations=1, write_origin=origin)
+        assert fork.run_conversation("fork work")["model"] == "fake-model"
+        assert [c["user_message"] for c in calls] == ["hello"] and routed.main_requests() == []
+
+
+def test_unavailable_plugin_route_notice_does_not_blame_voice_chat(tmp_path, monkeypatch):
+    with FakeLLMServer([Text("main")]) as main:
+        monkeypatch.setenv("HERMES_HOME", str(_home(tmp_path, main.base_url, main.base_url)))
+        monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+        _install(monkeypatch, lambda **_: {"provider": "openrouter", "model": "x/y"})
+        agent = _agent(main.base_url)
+        notices: list[str] = []
+        monkeypatch.setattr(agent, "_emit_warning", notices.append)
+        assert agent.run_conversation("hello")["model"] == "fake-model"
+        notice = next(n for n in notices if "x/y" in n)
+        assert "plugin" in notice.lower() and "voice" not in notice.lower()
+
+
+def test_a_plugin_route_notice_does_not_silence_the_voice_one():
+    """Each kind of route warns once per agent; one failing must not hide the other."""
+    from types import SimpleNamespace
+    from agent.voice_turn_route import PLUGIN_TASK, TASK, _warn_once
+    notices: list[str] = []
+    agent = SimpleNamespace(provider="p", model="m", _emit_warning=notices.append)
+    target = {"provider": "q", "model": "n"}
+    for task in (PLUGIN_TASK, PLUGIN_TASK, TASK, TASK):
+        _warn_once(agent, target, "provider not configured", task)
+    assert len(notices) == 2 and "Voice chat model" in notices[1]
 
 
 def test_live_voice_delegation_keeps_the_session_model(tmp_path, monkeypatch):

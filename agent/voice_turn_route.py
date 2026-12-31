@@ -322,12 +322,14 @@ def _reinstall(agent: Any, state: dict[str, Any]) -> None:
 def _warn_once(agent: Any, target: dict[str, Any], reason: str, task: str = TASK) -> None:
     logger.warning("%s route %s/%s not used: %s; the turn runs on %s/%s",
                    task, target["provider"], target["model"], reason, agent.provider, agent.model)
-    if getattr(agent, "_warned_voice_route", False):
+    warned = getattr(agent, "_warned_turn_routes", frozenset())
+    if task in warned:
         return
-    agent._warned_voice_route = True
+    agent._warned_turn_routes = warned | {task}
     emit = getattr(agent, "_emit_warning", None)
     if callable(emit):
-        emit(f"⚠ Voice chat model {target['model']} via {target['provider']} unavailable ({reason}); "
+        label = "Voice chat model" if task == TASK else "Plugin-selected model"
+        emit(f"⚠ {label} {target['model']} via {target['provider']} unavailable ({reason}); "
              f"using {agent.model}.")
 
 
@@ -346,13 +348,20 @@ def _message_text(content: Any) -> tuple[str, bool]:
     return text, any(p.get("type") not in ("text", "input_text") for p in parts)
 
 
+def _is_user_turn(agent: Any) -> bool:
+    """False for a delegated child (its model is the delegation's choice) and for internal forks
+    (background review, ``/btw``, curator), which replay a cached prefix or run a configured model."""
+    return (int(getattr(agent, "_delegate_depth", 0) or 0) == 0
+            and getattr(agent, "_memory_write_origin", "assistant_tool") == "assistant_tool")
+
+
 def _plugin_route(agent: Any, messages: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
     """The route entry a ``select_turn_route`` plugin picked for this turn, or None (use the main model).
 
     Same entry shape as an ``auxiliary.*`` slot (``provider``, ``model``, optional ``base_url``,
     ``api_key``, ``reasoning_effort``). Hook failures and malformed answers mean "no route".
     """
-    if getattr(agent, "is_subagent", False):
+    if not _is_user_turn(agent):
         return None
     from hermes_cli.plugins import has_hook, invoke_hook
     if not has_hook("select_turn_route"):

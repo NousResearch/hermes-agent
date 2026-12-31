@@ -123,3 +123,61 @@ class TestDecideImageInputMode:
             assert decide_image_input_mode("custom", "other-model", cfg) == "text"
         finally:
             clear_runtime_main()
+
+
+# ---------------------------------------------------------------------------
+# provider: custom + base_url — the entry is identified by its endpoint
+# ---------------------------------------------------------------------------
+
+
+_ROUTE = "http://vision.example.test/v1"
+_OTHER_ROUTE = "http://text.example.test/v1"
+
+
+def _entry(name, base_url, **model_cfg):
+    return {"name": name, "base_url": base_url, "models": {"my-model": model_cfg}}
+
+
+@pytest.mark.parametrize(
+    "base_url, model, declared, expected",
+    [
+        (_ROUTE, "my-model", {"supports_vision": True}, True),
+        (_ROUTE + "/", "my-model", {"supports_vision": False}, False),
+        (_ROUTE, "my-model", {"vision": "false"}, False),
+        (_ROUTE, "other-model", {"supports_vision": True}, None),
+        ("http://elsewhere.example.test/v1", "my-model", {"supports_vision": True}, None),
+    ],
+)
+def test_bare_custom_route_finds_the_entry_by_base_url(base_url, model, declared, expected):
+    from agent.image_routing import _supports_vision_override
+
+    cfg = {
+        "model": {"provider": "custom", "base_url": base_url},
+        "custom_providers": [
+            _entry("Text Box", _OTHER_ROUTE, supports_vision=not declared.get("supports_vision", False)),
+            _entry("Vision Box", _ROUTE, **declared),
+        ],
+    }
+    assert _supports_vision_override(cfg, "custom", model) is expected
+
+
+def test_base_url_lookup_follows_the_live_route_only():
+    """Another provider's turn must not borrow the flag of the configured default endpoint."""
+    from agent.auxiliary_client import clear_runtime_main, set_runtime_main
+    from agent.image_routing import _supports_vision_override
+
+    cfg = {
+        "model": {"provider": "custom", "base_url": _ROUTE},
+        "custom_providers": [
+            _entry("Vision Box", _ROUTE, supports_vision=True),
+            _entry("Text Box", _OTHER_ROUTE, supports_vision=False),
+        ],
+    }
+    clear_runtime_main()
+    assert _supports_vision_override(cfg, "openrouter", "my-model") is None
+    assert _supports_vision_override(cfg, "custom", "my-model", requested_provider="unlisted") is None
+    try:
+        set_runtime_main("custom", "my-model", base_url=_OTHER_ROUTE)
+        assert _supports_vision_override(cfg, "custom", "my-model") is False
+    finally:
+        clear_runtime_main()

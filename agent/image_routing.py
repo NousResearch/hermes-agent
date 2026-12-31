@@ -155,7 +155,8 @@ def _supports_vision_override(
     """Resolve user-declared vision capability (or the one *keys* names) from config.yaml; None when unset.
 
     First hit wins: ``model.supports_vision`` → ``providers.<p>.models.<model>``
-    → legacy ``custom_providers[].models.<model>``. Named custom providers are
+    → legacy ``custom_providers[].models.<model>`` → for a custom route, the
+    entry serving its ``base_url``. Named custom providers are
     rewritten to ``provider="custom"`` at runtime while config keeps the user's
     name under ``model.provider``, so the requested, runtime and config
     identities are all tried, plus the bare ``<name>`` of any ``custom:<name>``.
@@ -177,7 +178,38 @@ def _supports_vision_override(
     providers_cfg = _dict_or_empty(cfg.get("providers"))
     model_maps = [_dict_or_empty(providers_cfg.get(p)).get("models") for p in candidates]
     model_maps += [entry.get("models") for entry in _custom_provider_entries(cfg, candidates)]
-    return next((v for v in (_model_supports_vision_override(m, model, keys) for m in model_maps) if v is not None), None)
+    named = next((v for v in (_model_supports_vision_override(m, model, keys) for m in model_maps) if v is not None), None)
+    if named is not None:
+        return named
+    return _route_supports_vision_override(cfg, provider, model, requested_provider, keys)
+
+
+def _route_supports_vision_override(
+    cfg: dict[str, Any], provider: str, model: str, requested_provider: str, keys: tuple[str, str]
+) -> Optional[bool]:
+    """The declaration of the custom entry serving this route's ``base_url``: a bare ``custom``
+    provider names no entry, so only the endpoint identifies it."""
+    provider = _clean_str(provider).lower()
+    if provider != "custom" and not provider.startswith("custom:"):
+        return None
+    base_url = _runtime_main("base_url") if _runtime_serves(provider) else ""
+    if not base_url:
+        # ``model.base_url`` belongs to the configured provider; never lend it to another one.
+        model_cfg = _dict_or_empty(cfg.get("model"))
+        configured = _clean_str(model_cfg.get("provider")).lower()
+        requested = _clean_str(requested_provider).lower()
+        if configured == "custom" and requested in ("", "custom"):
+            base_url = _clean_str(model_cfg.get("base_url"))
+    if not base_url:
+        return None
+
+    from hermes_cli.config import get_compatible_custom_providers
+    from hermes_cli.route_identity import normalize_route_base_url
+
+    target = normalize_route_base_url(base_url)
+    models_maps = (e.get("models") for e in get_compatible_custom_providers(cfg)
+                   if normalize_route_base_url(e.get("base_url")) == target)
+    return next((v for v in (_model_supports_vision_override(m, model, keys) for m in models_maps) if v is not None), None)
 
 
 def _resolve_inference_value(

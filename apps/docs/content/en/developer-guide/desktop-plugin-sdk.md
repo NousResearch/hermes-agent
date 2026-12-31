@@ -818,6 +818,8 @@ conversations, submits, ref chips, the model menu, screenshots, approval keys an
 to that chat.
 `holds()` tells whether the user's last click or focus was inside the surface. Work that settles later, such as a transcript, should move focus back only while it holds. `useSurfaceDictation` runs the composer's own recorder and transcription. Without `onTranscriptAndSend`, the strip's ↑ lands the words through `onTranscript`. Render `DictationStrip`
 whenever its `status` is not `idle` so the open mic stays visible.
+Call its `takeBackSend()` from your Escape handler: after ↑, words still being written down then go to
+`onTranscript` instead of being sent. It returns false when there was nothing to take back.
 
 For your own key handlers, `OVERLAY_SURFACE_SELECTOR` is the selector the app uses to stand down
 while a dialog, menu, listbox or popper layer is open, `isEditableTarget` tells a text field from

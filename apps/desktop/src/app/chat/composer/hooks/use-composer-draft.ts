@@ -63,6 +63,7 @@ import {
   takeUnclaimedTypedChars
 } from '../focus'
 import { type InlineRefInput, insertInlineRefsIntoEditor } from '../inline-refs'
+import { forgetLandedWords } from '../land-dictation'
 import {
   caretOffsetInEditor,
   composerPlainText,
@@ -215,8 +216,15 @@ export function useComposerDraft({
 
   const [focusRequestId, setFocusRequestId] = useState(0)
 
+  // Set while late words land in a chat the user is no longer in (`landLate`).
+  const quietRef = useRef(false)
+
   const focusInput = useCallback(() => {
     const editor = editorRef.current
+
+    if (quietRef.current) {
+      return
+    }
 
     if (!visibleRef.current || (editor && (!editor.isConnected || isElementInHiddenPane(editor)))) {
       return
@@ -227,8 +235,26 @@ export function useComposerDraft({
   }, [target])
 
   const requestMainFocus = useCallback(() => {
-    setFocusRequestId(id => id + 1)
+    if (!quietRef.current) {
+      setFocusRequestId(id => id + 1)
+    }
   }, [])
+
+  /** Run a write whose words arrive some time after the user asked for them. It takes the keyboard, and
+   *  makes this the active composer, only while the user is still here: the editor has the focus, or no
+   *  other composer became the active one meanwhile. */
+  const landLate = useCallback(
+    (write: () => void) => {
+      quietRef.current = document.activeElement !== editorRef.current && getActiveComposer('caret') !== target
+
+      try {
+        write()
+      } finally {
+        quietRef.current = false
+      }
+    },
+    [target]
+  )
 
   // The single write path for programmatic draft mutations: mirror → AUI state →
   // repaint the editor (caret to end). Repaints even while focused — inserts /
@@ -434,6 +460,9 @@ export function useComposerDraft({
     stashSessionDraft(scope, text, attachments)
   }
 
+  const stashAtRef = useRef(stashAt)
+  stashAtRef.current = stashAt
+
   // The automatic saves (debounce, session switch, HUD flush): a draft this
   // window has not edited since it loaded or saved it is left to the stash,
   // which may hold a newer value (or none, once sent) from another window.
@@ -493,12 +522,26 @@ export function useComposerDraft({
         isActive: () => getActiveComposer('draft') === target
       },
       {
-        read: () => {
+        read: held => {
+          if (held && queueEditRef.current) {
+            return queueEditRef.current.draft
+          }
+
           const editor = editorRef.current
 
           return editor ? composerPlainText(editor) : draftRef.current
         },
-        write: text => {
+        write: (text, held) => {
+          const editing = held ? queueEditRef.current : null
+
+          if (editing) {
+            // In place: a save the owner is answering is matched by this edit's identity.
+            editing.draft = text
+            stashAtRef.current(editing.sessionKey, text, editing.attachments)
+
+            return true
+          }
+
           const editor = editorRef.current
 
           // Hidden keep-alive panes still answer: multi-session plugins route
@@ -508,13 +551,18 @@ export function useComposerDraft({
             return false
           }
 
-          paintDraft(text)
+          // `held` marks dictated words that arrive after their chat was left.
+          if (held) {
+            landLate(() => paintDraft(text))
+          } else {
+            paintDraft(text)
+          }
 
           return true
         }
       }
     )
-  }, [inputDisabled, paintDraft, target])
+  }, [inputDisabled, landLate, paintDraft, queueEditRef, target])
 
   const loadIntoComposer = (text: string, attachments: ComposerAttachment[], preserveFocusedCaret = false) => {
     // Diagnostic breadcrumb for #59305-class reports: identifies WHAT kind of
@@ -537,6 +585,7 @@ export function useComposerDraft({
   }
 
   const clearDraft = useCallback(() => {
+    forgetLandedWords(draftScopeRef.current)
     setComposerText('')
     draftRef.current = ''
 
@@ -1042,6 +1091,7 @@ export function useComposerDraft({
     insertText,
     isHelpHint,
     isSteerableText,
+    landLate,
     loadIntoComposer,
     rememberDraftRetry,
     requestMainFocus,

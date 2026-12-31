@@ -7,7 +7,7 @@ import asyncio
 import contextvars
 import sqlite3
 import threading
-from contextlib import closing
+from contextlib import closing, suppress
 from functools import partial
 from pathlib import Path
 
@@ -207,6 +207,29 @@ def test_what_an_activity_kept_refuses_under_any_other(two_homes, kept, other):
     with activity(alpha):
         assert store.state_meta.get("owner") == "alpha"
         store.close()
+
+
+@pytest.mark.parametrize("bound", [False, True], ids=["deferred", "bound"])
+def test_a_handles_scope_cannot_be_pointed_at_another_activity(two_homes, bound):
+    alpha, beta = two_homes
+    with activity(alpha):
+        store = assembly.open_persistence(alpha, eager=bound)
+        kept = [store.state_meta, store.state_meta.get] if bound else []
+    with activity(beta):
+        with suppress(AttributeError):
+            store.scope = beta
+        with pytest.raises(StoreScopeRefused):
+            store.state_meta.get("owner")
+        for use in kept:
+            with pytest.raises(StoreScopeRefused):
+                (use if callable(use) else use.get)("owner")
+        with pytest.raises(StoreScopeRefused):
+            with assembly.open_long_read(store):
+                pytest.fail("opened")
+    with activity(alpha):
+        assert store.scope == alpha and store.state_meta.get("owner") == "alpha"
+        assert assembly.store_home_key(store) == alpha.store_key
+    store.close()
 
 
 def test_a_coroutine_made_by_one_activity_refuses_when_another_awaits_it(two_homes):

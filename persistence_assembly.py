@@ -177,12 +177,17 @@ class Persistence:
     is open and that the current activity still resolves to ``scope``."""
 
     def __init__(self, scope: ProfileScope, *, read_only: bool, bind: Callable[[], Any], release: Callable[[], None]) -> None:
-        self.scope = scope
+        self.__scope = scope  # what every check asks about: the scope this handle was acquired for, never a later one
         self.read_only = read_only
         self._bind = bind
         self._release: Optional[Callable[[], None]] = release
         self._store: Any = None
         self._lock = threading.Lock()
+
+    @property
+    def scope(self) -> ProfileScope:
+        """The scope this handle was acquired for."""
+        return self.__scope
 
     def __getattr__(self, name: str) -> Any:
         if name not in _FORWARDED:
@@ -192,7 +197,7 @@ class Persistence:
 
     def _require_usable(self) -> None:
         self.require_open()
-        _resolution.require(self.scope)
+        _resolution.require(self.__scope)
 
     def require_open(self) -> None:
         """Raise ``RuntimeError`` once ``close`` has run, as every read through this handle does."""

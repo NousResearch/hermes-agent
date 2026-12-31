@@ -82,15 +82,32 @@ export function acknowledgedTranscriptBoundary(next: ChatMessage[], previous: Ch
   return { localIndex: -1, storedIndex: -1 }
 }
 
+/** Whether a reply on the page has all the words this one ends on: a live reply can hold text nothing stored. */
+function showsAnswerOf(message: ChatMessage, page: ChatMessage[]): boolean {
+  const last = message.parts.findLast(part => part.type === 'text')
+  const words = last?.type === 'text' ? last.text.trim() : ''
+
+  return (
+    words !== '' &&
+    page.some(
+      row => row.role === 'assistant' && row.parts.some(part => part.type === 'text' && part.text.includes(words))
+    )
+  )
+}
+
 /** A settled live reply whose receipt shows that the store owns it, or has rewritten it. A turn stopped before
  *  it began has no receipt: its reply is the notice its stored greyed prompt (`greyedPrompts`) carries. */
 export function receiptRetiresReply(
   message: ChatMessage,
   storedRowIds: Set<number>,
   lastStoredRowId: number,
-  greyedPrompts: ChatMessage[]
+  greyedPrompts: ChatMessage[],
+  page: ChatMessage[]
 ): boolean {
-  if (message.role === 'assistant' && greyedPrompts.some(row => row.contentRefused?.notice === chatMessageText(message))) {
+  if (
+    message.role === 'assistant' &&
+    greyedPrompts.some(row => row.contentRefused?.notice === chatMessageText(message))
+  ) {
     return true
   }
 
@@ -102,6 +119,19 @@ export function receiptRetiresReply(
 
   // The page holds the final row the receipt names: it owns the reply.
   if (storedRowIds.has(receipt.final_assistant_row_id ?? -1)) {
+    return true
+  }
+
+  // A compaction can save only the end of a turn again: the page still holds earlier rows of the turn and
+  // runs past its answer, but knows the answer by a new id. Kept, this copy trails below every newer turn.
+  const answer = receipt.final_assistant_row_id
+
+  if (
+    typeof answer === 'number' &&
+    answer < lastStoredRowId &&
+    receipt.row_ids.some(rowId => rowId < answer && storedRowIds.has(rowId)) &&
+    showsAnswerOf(message, page)
+  ) {
     return true
   }
 
@@ -142,7 +172,9 @@ function placeMissingReplies(stored: ChatMessage[], kept: ChatMessage[]) {
 
   for (const row of kept) {
     const finalRowId = row.durableComplete === true ? finalReplyRowId(row) : undefined
-    const before = page.findLastIndex(({ rowId }) => rowId !== undefined && finalRowId !== undefined && rowId < finalRowId)
+    const before = page.findLastIndex(
+      ({ rowId }) => rowId !== undefined && finalRowId !== undefined && rowId < finalRowId
+    )
 
     if (before >= 0 && page.slice(before + 1).some(({ rowId }) => rowId !== undefined)) {
       page.splice(before + 1, 0, row)

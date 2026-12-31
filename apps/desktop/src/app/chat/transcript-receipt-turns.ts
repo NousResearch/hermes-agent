@@ -116,6 +116,14 @@ function pageHoldsTheReply(message: ChatMessage, last: number, replyRows: Set<nu
   return Boolean(message.persistedTurn?.complete || message.interrupted) || replyRows.has(last)
 }
 
+/**
+ * Whether the answer the receipt names was stored and the page, which runs past it, has no such row any
+ * more: a later compaction saved the turn's kept rows again under new ids, and the page holds those.
+ */
+function answerWasSavedAgain(receipt: PersistedTurn, last: number, pageRows: Set<number>): boolean {
+  return receipt.final_assistant_row_id === last && !pageRows.has(last)
+}
+
 /** Window indices of the receipt turn ending at `end` that the page holds whole. */
 function receiptTurnIndices(
   window: ChatMessage[],
@@ -129,7 +137,10 @@ function receiptTurnIndices(
     !bounds ||
     !pageRows.has(bounds.first) ||
     Math.max(...pageRows) < bounds.last ||
-    !pageHoldsTheReply(window[end], bounds.last, replyRows)
+    !(
+      pageHoldsTheReply(window[end], bounds.last, replyRows) ||
+      answerWasSavedAgain(bounds.receipt, bounds.last, pageRows)
+    )
   ) {
     return []
   }

@@ -732,7 +732,7 @@ export function preserveLocalPendingTurnMessages(
       continue
     }
 
-    if (receiptRetiresReply(message, storedRowIds, lastStoredRowId, contentRefusedCounterparts)) {
+    if (receiptRetiresReply(message, storedRowIds, lastStoredRowId, contentRefusedCounterparts, nextMessages)) {
       continue
     }
 

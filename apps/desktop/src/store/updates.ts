@@ -96,8 +96,8 @@ $desktopVersion.listen(info => $desktopVersionScope.set(info ? versionScopeKey()
 export const $updateApply = atom<UpdateApplyState>(IDLE)
 /** Running work the last install stopped to show: the update keeps Hermes closed until it ends. */
 export const $updateRunningWork = atom<readonly UpdateActiveWorkUnit[]>([])
-/** Whether that update can stop the work instead (macOS/Linux source installs). */
-export const $updateCanStopWork = atom<boolean>(false)
+/** Whether that source update can stop the work instead of waiting; undefined for a Windows app update. */
+export const $updateCanStopWork = atom<boolean | undefined>(undefined)
 export const $updateChecking = atom<boolean>(false)
 export const $updateOverlayOpen = atom<boolean>(false)
 export const $updateStatus = atom<DesktopUpdateStatus | null>(null)
@@ -863,7 +863,7 @@ export function setBackendUpdateChannel(
 }
 
 /** Show the work that stopped an install of the app update; the dialog's button then installs. */
-export function confirmRunningWork(work: readonly UpdateActiveWorkUnit[], canStop = false): void {
+export function confirmRunningWork(work: readonly UpdateActiveWorkUnit[], canStop?: boolean): void {
   $updateApply.set(STOPPED_FOR_WORK)
   $updateCanStopWork.set(canStop)
   $updateRunningWork.set(work)

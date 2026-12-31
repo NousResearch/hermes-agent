@@ -1285,7 +1285,7 @@ export interface DesktopUpdateApplyResult {
   ok: boolean
   /** With error `active-work`: what this machine is running, which would keep Hermes closed. */
   activeWork?: UpdateActiveWorkUnit[]
-  /** The update can also stop that work instead of waiting for it (macOS/Linux source installs). */
+  /** macOS/Linux source installs: whether the update can stop that work instead of waiting for it. */
   canStopActiveWork?: boolean
   /** False when the apply-time check found nothing to install. */
   updateAvailable?: boolean

@@ -19,10 +19,10 @@ describe('an install while this machine is working', () => {
     expect(activeWork).toHaveBeenCalledTimes(1)
   })
 
-  it('says when the update can stop the work instead', async () => {
-    const strategy = { mechanism: 'posix-handoff' as const, activeWork: async () => [chat], canStopActiveWork: true }
+  it.each([true, false])('says whether the update can stop the work instead (%s)', async canStopActiveWork => {
+    const strategy = { mechanism: 'posix-handoff' as const, activeWork: async () => [chat], canStopActiveWork }
 
-    await expect(runningWorkRefusal(strategy, false)).resolves.toMatchObject({ error: 'active-work', canStopActiveWork: true })
+    await expect(runningWorkRefusal(strategy, false)).resolves.toMatchObject({ error: 'active-work', canStopActiveWork })
   })
 
   it('goes ahead when nothing runs, and for updates that do not keep Hermes closed', async () => {

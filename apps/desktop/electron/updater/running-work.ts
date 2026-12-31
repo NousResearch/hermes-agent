@@ -21,7 +21,7 @@ export async function runningWorkRefusal(
     mechanism: strategy.mechanism,
     error: 'active-work',
     activeWork,
-    ...(strategy.canStopActiveWork ? { canStopActiveWork: true } : {})
+    ...(strategy.canStopActiveWork === undefined ? {} : { canStopActiveWork: strategy.canStopActiveWork })
   }
 }
 

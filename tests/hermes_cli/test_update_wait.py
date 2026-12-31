@@ -138,14 +138,31 @@ def test_a_source_update_lists_only_the_gateways_it_would_stop(tmp_path, monkeyp
     scope = {tmp_path.resolve(), other.resolve()}
     monkeypatch.setattr("hermes_cli.update_fleet_scope.update_scope_homes", lambda: scope)
 
+    stoppable = {11, 22}
+    monkeypatch.setattr("hermes_cli.update_cmd_posix_pause.stoppable_gateway_pids", lambda: stoppable)
+
     def listed():
         source_active_work.main()
-        return [unit["pid"] for unit in json.loads(capsys.readouterr().out)["active_work"]]
+        answer = json.loads(capsys.readouterr().out)
+        assert answer["can_stop"] is (bool(answer["active_work"]) and 11 in stoppable)
+        return [unit["pid"] for unit in answer["active_work"]]
 
+    assert listed() == [11]
+    stoppable.remove(11)  # another supervisor runs it: still named, but the update can only wait
     assert listed() == [11]
     scope.remove(tmp_path.resolve())  # a scratch home nested in the account's: the update owns only itself
     assert listed() == []
     assert [unit["pid"] for unit in update_wait.collect_update_active_work()] == [11, 22]
+
+
+def test_only_gateways_force_can_stop_count_as_stoppable(monkeypatch) -> None:
+    from hermes_cli import update_cmd_posix_pause as pause
+    units = [{"pid": 1, "scope": "user"}, {"pid": 2, "scope": "system"}]
+    monkeypatch.setattr(pause, "_discover_systemd", lambda: units)
+    monkeypatch.setattr(pause, "_discover_launchd", lambda: [{"pid": 3}])
+    monkeypatch.setattr(pause, "_discover_bare", lambda _services: ([{"pid": 4}, {"pid": 5, "unpausable": True}], []))
+    monkeypatch.setattr(pause, "_manage_cmd", lambda scope: ["systemctl"] if scope == "user" else None)
+    assert pause.stoppable_gateway_pids() == {1, 3, 4}
 
 
 def test_work_without_a_name_of_its_own_is_left_for_the_client_to_name(

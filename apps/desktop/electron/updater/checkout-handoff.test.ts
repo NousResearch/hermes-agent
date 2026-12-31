@@ -125,7 +125,8 @@ it.skipIf(IS_WINDOWS).each([
   const chat = { kind: 'chat', title: 'Long report' }
   let work: unknown[] = [chat]
   let args: string[] | undefined
-  deps.activeWork = async () => work
+  let canStop = true
+  deps.activeWork = async () => ({ work, canStop })
   deps.handoffClaimTimeoutMs = 10_000
 
   // Each script claims the update the way it really does: the shipped one by run id, the older one by marker.
@@ -160,6 +161,11 @@ it.skipIf(IS_WINDOWS).each([
         ? { result: { ok: false, error: 'active-work', activeWork: [chat], canStopActiveWork: true }, forced: undefined }
         : started(false)
     )
+    if (supported) {
+      canStop = false // another supervisor runs that gateway: named, with only the wait on offer
+      expect((await apply()).result).toMatchObject({ error: 'active-work', activeWork: [chat], canStopActiveWork: false })
+    }
+
     expect(await apply({ confirmActiveWork: true })).toMatchObject(started(false))
     expect(await apply(stop)).toMatchObject(started(supported))
 

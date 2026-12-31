@@ -3588,7 +3588,14 @@ export const jaOverrides = {
       off: 'オフ',
       offDescription: '承認プロンプトなしで実行します',
       unread: '不明',
-      unreadDescription: 'このエージェントは現在接続されていないため、承認モードをまだ読み取れません。'
+      unreadDescription: 'このエージェントは現在接続されていないため、承認モードをまだ読み取れません。',
+      managedDescription: '管理者、または Hermes をインストールしたパッケージマネージャーが設定しているため、ここでは変更できません。',
+      notSaved: '新しいモードをこのエージェントの設定に保存できませんでした。',
+      yoloDescription:
+        'このチャットは YOLO がオンのため、承認を求めずに実行されます。オフにするにはチャットで /yolo と入力してください。下のモードはこのエージェントの他のチャットに適用されます。',
+      unchangedTitle: '承認モードは変更されていません',
+      unchangedMessage: mode => `承認モードは${mode}のままです。要求した変更は反映されませんでした。`,
+      updateFailed: mode => `承認モードは${mode}のままです`
     },
     statusbar: {
       unknown: '不明',

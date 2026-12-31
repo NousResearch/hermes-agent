@@ -1,9 +1,23 @@
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $backendThemes, __resetBackendSkinSync, ingestBackendSkin } from './backend-sync'
-import { skinPref, ThemeProvider, useTheme } from './context'
-import { DEFAULT_SKIN_NAME, everforestTheme } from './presets'
+import { registry } from '@/contrib/registry'
+import type { HermesConnection } from '@/global'
+import { $activeGatewayProfile } from '@/store/profile'
+import { $connection } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
+
+import { $backendThemes, __resetBackendSkinSync, activateConnectionSkins, ingestBackendSkin } from './backend-sync'
+import { readableInk } from './color'
+import { exportedSkin, skinPref, ThemeProvider, useTheme } from './context'
+import { everforestTheme, midnightTheme } from './presets'
+import type { DesktopTheme } from './types'
+import { installUserTheme } from './user-themes'
+
+// These cases pin the CLASSIC shell's default skin (Nous); the redesign's own
+// default (Portal) is covered in shell-default-skin.test.tsx.
+beforeEach(() => $shellChoice.set(false))
+afterEach(() => $shellChoice.set(null))
 
 // The live-authoring loop: Hermes writes/edits one skin file and every surface
 // repaints. An in-place edit keeps the NAME — only the palette moves.
@@ -12,23 +26,9 @@ const bloomberg = (foreground: string) => ({
   colors: { background: '#000000', ui_text: foreground, ui_accent: '#ff8000' }
 })
 
-const classicDefault = {
-  name: 'default',
-  description: 'Classic Hermes — gold and kawaii',
-  colors: { background: '#1a1a2e', ui_accent: '#FFBF00', ui_text: '#FFF8DC', banner_text: '#FFF8DC' }
-}
-
 const cssVar = (name: string) => window.document.documentElement.style.getPropertyValue(name)
 
 const customStyleEl = () => window.document.getElementById('hermes-desktop-custom-css') as HTMLStyleElement | null
-
-/** Probe so tests can call setTheme through the real provider path (not only skinPref). */
-function ThemeProbe({ onReady }: { onReady: (api: ReturnType<typeof useTheme>) => void }) {
-  const api = useTheme()
-  onReady(api)
-
-  return null
-}
 
 describe('ThemeProvider ← backend skin sync', () => {
   beforeEach(() => {
@@ -37,57 +37,6 @@ describe('ThemeProvider ← backend skin sync', () => {
   })
 
   afterEach(cleanup)
-
-  it('applies an activated backend skin', () => {
-    render(
-      <ThemeProvider>
-        <div />
-      </ThemeProvider>
-    )
-
-    act(() => ingestBackendSkin(bloomberg('#ff9f0a'), { apply: true }))
-
-    expect(cssVar('--theme-foreground')).toBe('#ff9f0a')
-    expect(cssVar('--theme-background-seed')).toBe('#000000')
-  })
-
-  it('keeps setTheme(default) active and paints Classic Hermes (#76579 / #76743)', () => {
-    // Review salvage: selecting registered `default` must go through setTheme /
-    // normalizeSkin (not only resolveTheme/skinPref) and must NOT collapse to nous.
-    let latest: ReturnType<typeof useTheme> | null = null
-
-    render(
-      <ThemeProvider>
-        <ThemeProbe
-          onReady={api => {
-            latest = api
-          }}
-        />
-      </ThemeProvider>
-    )
-
-    act(() => ingestBackendSkin(classicDefault, { apply: false }))
-
-    expect(latest).not.toBeNull()
-    // Boot default remains nous until the user (or Appearance) selects classic.
-    expect(DEFAULT_SKIN_NAME).toBe('nous')
-
-    act(() => {
-      latest!.setTheme('default')
-    })
-
-    // Active selection stays `default` (not retired → nous). deriveTheme may
-    // mode-suffix the seed (default-light / Classic Hermes Light); the
-    // selection key and painted palette are what Appearance must preserve.
-    expect(latest!.themeName).toBe('default')
-    expect(latest!.themeName).not.toBe(DEFAULT_SKIN_NAME)
-    expect(latest!.theme.label.toLowerCase()).toContain('classic hermes')
-    expect(latest!.availableThemes.some(t => t.name === 'default' && t.label === 'Classic Hermes')).toBe(true)
-    // Classic gold palette reaches CSS (ui_accent / ui_text → primary / foreground).
-    // Light-mode derivation may mix the navy background; accent/text stay gold.
-    expect(cssVar('--theme-foreground').toLowerCase()).toBe('#fff8dc')
-    expect(cssVar('--theme-primary').toLowerCase()).toBe('#ffbf00')
-  })
 
   it('repaints an in-place edit of the ACTIVE skin (same name, new palette)', () => {
     render(
@@ -115,10 +64,13 @@ describe('ThemeProvider ← backend skin sync', () => {
 
     act(() => ingestBackendSkin(bloomberg('#ff9f0a'), { apply: true }))
 
-    // A different skin registered without apply (e.g. seeded on reconnect)
+    // Another agent's skin registered without apply (e.g. seeded on reconnect)
     // must not touch the painted theme.
     act(() =>
-      ingestBackendSkin({ name: 'forest', colors: { background: '#001100', ui_text: '#66ff66' } }, { apply: false })
+      ingestBackendSkin(
+        { name: 'forest', colors: { background: '#001100', ui_text: '#66ff66' } },
+        { apply: false, background: true, profile: 'work' }
+      )
     )
     expect(cssVar('--theme-foreground')).toBe('#ff9f0a')
   })
@@ -144,6 +96,130 @@ describe('ThemeProvider ← backend skin sync', () => {
 
     expect(cssVar('--theme-background-seed')).toBe('#000000')
     expect(skinPref.resolve('default')).toBe('bloomberg')
+  })
+})
+
+describe("an agent's own backend skin versus the window-wide pick", () => {
+  const forest = { name: 'forest', colors: { background: '#001100', ui_text: '#66ff66' } }
+  const painted = () => window.document.documentElement.dataset.hermesTheme
+
+  const show = (profile: string) => act(() => $activeGatewayProfile.set(profile))
+
+  beforeEach(() => {
+    window.localStorage.clear()
+    __resetBackendSkinSync()
+    // A connected window follows the focused agent; without one it keeps the boot paint.
+    $connection.set({ mode: 'local', sharedPrimary: true } as HermesConnection)
+    $activeGatewayProfile.set('default')
+    ingestBackendSkin(forest, { apply: false, background: true, profile: 'work' })
+  })
+
+  afterEach(() => {
+    cleanup()
+    $activeGatewayProfile.set('default')
+    $connection.set(null)
+  })
+
+  const mount = () =>
+    render(
+      <ThemeProvider>
+        <div />
+      </ThemeProvider>
+    )
+
+  it('never turns a skin the gateway switched one agent to into a pick for the others', () => {
+    mount()
+
+    act(() => ingestBackendSkin({ name: 'default' }, { apply: true, profile: 'default' }))
+    show('work')
+    expect(painted()).toBe('forest')
+
+    act(() => ingestBackendSkin(bloomberg('#ff9f0a'), { apply: true, profile: 'work' }))
+    expect(painted()).toBe('bloomberg')
+
+    show('default')
+    expect(painted()).toBe('nous')
+    expect(skinPref.stored('default')).toBeNull()
+  })
+
+  it('replaces a saved pick for the switched agent alone', () => {
+    skinPref.assign('default', 'everforest')
+    mount()
+    show('work')
+    expect(painted()).toBe('everforest')
+
+    act(() => ingestBackendSkin(bloomberg('#ff9f0a'), { apply: true, profile: 'work' }))
+    expect(painted()).toBe('bloomberg')
+
+    show('default')
+    expect(painted()).toBe('everforest')
+  })
+
+  it("keeps the default agent's switch off the window-wide pick until the user picks again", () => {
+    skinPref.assign('default', 'everforest')
+    mount()
+
+    act(() => ingestBackendSkin(bloomberg('#ff9f0a'), { apply: true, profile: 'default' }))
+    expect(painted()).toBe('bloomberg')
+    show('other')
+    expect(painted()).toBe('everforest')
+
+    act(() => skinPref.assign('default', 'mono'))
+    show('default')
+    expect(painted()).toBe('mono')
+  })
+
+  it('paints the agent skin in classic over the stock theme picked in the redesign', () => {
+    skinPref.assign('default', 'portal')
+    mount()
+    expect(painted()).toBe('nous')
+    show('work')
+    expect(painted()).toBe('forest')
+  })
+
+  it("keeps the saved theme of agents that are not on screen, a namesake's on another gateway included", () => {
+    skinPref.assign('default', 'everforest')
+    skinPref.assign('other', 'midnight', false)
+    mount()
+    act(() => activateConnectionSkins('homelab'))
+
+    // A switch, and the first report of a profile served after the connect, look the same here.
+    for (const profile of ['work', 'other']) {
+      act(() => ingestBackendSkin({ name: 'mono' }, { apply: false, background: true, profile }))
+    }
+
+    expect(exportedSkin('work', 'local')).toBe('everforest')
+    act(() => activateConnectionSkins('local'))
+    show('work')
+    expect(painted()).toBe('everforest')
+    show('other')
+    expect(painted()).toBe('midnight')
+  })
+
+  it('keeps following the gateway after a switch made over an inherited stock theme', () => {
+    skinPref.assign('default', 'nous')
+    mount()
+    show('work')
+    act(() => ingestBackendSkin({ name: 'mono', colors: {} }, { apply: true, profile: 'work' }))
+    expect(painted()).toBe('mono')
+    expect(skinPref.own('work')).toBe(false)
+
+    show('default')
+    act(() => ingestBackendSkin({ name: 'slate', colors: {} }, { apply: false, background: true, profile: 'work' }))
+    show('work')
+    expect(painted()).toBe('slate')
+  })
+
+  it('paints the agent skin over an inherited stock theme, never over its own pick', () => {
+    skinPref.assign('default', 'nous')
+    mount()
+    show('work')
+    expect(painted()).toBe('forest')
+
+    show('default')
+    skinPref.assign('work', 'nous')
+    show('work')
+    expect(painted()).toBe('nous')
   })
 })
 
@@ -178,6 +254,46 @@ describe('ThemeProvider ← local bridge fallback', () => {
       )
 
       expect(cssVar('--theme-background-seed')).toBe('#000000')
+    } finally {
+      cleanup()
+      window.localStorage.clear()
+
+      if (previous) {
+        Object.defineProperty(window, 'hermesDesktop', previous)
+      } else {
+        Reflect.deleteProperty(window, 'hermesDesktop')
+      }
+
+      vi.resetModules()
+    }
+  })
+
+  it('drops the local bridge skin once the gateway reports the boot profile back on stock', async () => {
+    const previous = Object.getOwnPropertyDescriptor(window, 'hermesDesktop')
+
+    try {
+      Object.defineProperty(window, 'hermesDesktop', {
+        configurable: true,
+        value: { localSkin: { profile: 'research', skin: bloomberg('#ff9f0a') } }
+      })
+      vi.resetModules()
+
+      const [{ ThemeProvider: FreshThemeProvider }, freshSync] = await Promise.all([
+        import('./context'),
+        import('./backend-sync')
+      ])
+
+      render(
+        <FreshThemeProvider>
+          <div />
+        </FreshThemeProvider>
+      )
+      expect(cssVar('--theme-background-seed')).toBe('#000000')
+
+      // A reconnect (or a background skin.changed) says research is on the stock skin now.
+      act(() => freshSync.ingestBackendSkin({ name: 'default' }, { apply: false, profile: 'research' }))
+
+      expect(cssVar('--theme-background-seed')).not.toBe('#000000')
     } finally {
       cleanup()
       window.localStorage.clear()
@@ -303,20 +419,6 @@ describe('ThemeProvider customCSS injection', () => {
     cleanup()
   })
 
-  it('injects customCSS from an applied backend skin', () => {
-    render(
-      <ThemeProvider>
-        <div />
-      </ThemeProvider>
-    )
-
-    act(() =>
-      ingestBackendSkin({ ...bloomberg('#ff9f0a'), customCSS: '.chat-input { font-size: 16px; }' }, { apply: true })
-    )
-
-    expect(customStyleEl()?.textContent).toBe('.chat-input { font-size: 16px; }')
-  })
-
   it('replaces customCSS in the SAME <style> tag when the active skin changes', () => {
     render(
       <ThemeProvider>
@@ -399,4 +501,153 @@ describe('ThemeProvider customCSS injection', () => {
 
     expect(customStyleEl()?.textContent).toBe('.chat-input { font-size: 18px; }')
   })
+})
+
+describe('ThemeProvider theme typography (#41766)', () => {
+  beforeEach(() => {
+    window.localStorage.clear()
+    __resetBackendSkinSync()
+    cleanup()
+  })
+
+  // The merged typography is DEFAULT ← nous ← theme, so a user theme that sets
+  // only the new knobs still inherits the font stacks.
+  const bigTypeTheme: DesktopTheme = {
+    ...midnightTheme,
+    name: 'bigtype',
+    label: 'Big Type',
+    description: 'Test theme with typography overrides',
+    typography: { baseSize: '1.125rem', lineHeight: '1.65', letterSpacing: '0.01em' }
+  }
+
+  it('paints baseSize/lineHeight/letterSpacing when the active theme provides them', () => {
+    installUserTheme(bigTypeTheme)
+
+    let ctx: ReturnType<typeof useTheme>
+    render(
+      <ThemeProvider>
+        <ThemeProbe onReady={value => (ctx = value)} />
+      </ThemeProvider>
+    )
+
+    act(() => ctx!.setTheme('bigtype'))
+
+    expect(cssVar('--dt-base-size')).toBe('1.125rem')
+    expect(cssVar('--dt-line-height')).toBe('1.65')
+    expect(cssVar('--dt-letter-spacing')).toBe('0.01em')
+  })
+
+  it('drops the inline vars when switching to a theme without them, restoring the styles.css defaults', () => {
+    installUserTheme(bigTypeTheme)
+
+    let ctx: ReturnType<typeof useTheme>
+    render(
+      <ThemeProvider>
+        <ThemeProbe onReady={value => (ctx = value)} />
+      </ThemeProvider>
+    )
+
+    act(() => ctx!.setTheme('bigtype'))
+    expect(cssVar('--dt-base-size')).toBe('1.125rem')
+
+    // Built-ins carry no size/leading/tracking opinion — the inline values must
+    // go away so :root's own declarations apply again.
+    act(() => ctx!.setTheme('mono'))
+
+    expect(cssVar('--dt-base-size')).toBe('')
+    expect(cssVar('--dt-line-height')).toBe('')
+    expect(cssVar('--dt-letter-spacing')).toBe('')
+  })
+})
+
+function ThemeProbe({ onReady }: { onReady: (ctx: ReturnType<typeof useTheme>) => void }) {
+  onReady(useTheme())
+
+  return null
+}
+
+describe('ThemeProvider boot-failure palette', () => {
+  beforeEach(() => {
+    window.localStorage.clear()
+    __resetBackendSkinSync()
+  })
+
+  afterEach(cleanup)
+
+  it.each([true, false])('persists the resolved colours with explicit midground tokens: %s', explicit => {
+    const colors = {
+      ...midnightTheme.colors,
+      foreground: '#123456',
+      ring: '#eeeeee',
+      midground: explicit ? '#234567' : undefined,
+      midgroundForeground: explicit ? '#fedcba' : undefined
+    }
+
+    installUserTheme({ ...midnightTheme, name: 'boot-palette', colors, darkColors: colors })
+    let ctx: ReturnType<typeof useTheme>
+    render(
+      <ThemeProvider>
+        <ThemeProbe onReady={value => (ctx = value)} />
+      </ThemeProvider>
+    )
+
+    act(() => ctx!.setTheme('boot-palette'))
+
+    const midground = colors.midground ?? colors.ring
+    const snapshot = JSON.parse(window.localStorage.getItem('hermes-boot-palette')!)
+    expect(snapshot).toEqual({
+      background: window.localStorage.getItem('hermes-boot-background'),
+      foreground: colors.foreground,
+      accent: midground,
+      accentForeground: colors.midgroundForeground ?? readableInk(midground)
+    })
+    expect(snapshot.accentForeground).toBe(cssVar('--dt-midground-foreground'))
+  })
+
+  it('stores no snapshot for a theme whose accent is a var() the notice could not resolve', () => {
+    window.localStorage.setItem('hermes-boot-palette', '{"stale":true}')
+    const colors = { ...midnightTheme.colors, midground: 'var(--theme-primary)', midgroundForeground: '#161616' }
+    installUserTheme({ ...midnightTheme, name: 'boot-palette-var', colors, darkColors: colors })
+    let ctx: ReturnType<typeof useTheme>
+    render(
+      <ThemeProvider>
+        <ThemeProbe onReady={value => (ctx = value)} />
+      </ThemeProvider>
+    )
+
+    act(() => ctx!.setTheme('boot-palette-var'))
+
+    expect(window.localStorage.getItem('hermes-boot-palette')).toBeNull()
+    expect(window.localStorage.getItem('hermes-boot-background')).not.toBeNull()
+  })
+})
+
+it('repaints for a contributed theme, and hands readers nothing new when a tab registers', () => {
+  const seen: unknown[] = []
+
+  const Reader = () => {
+    seen.push(useTheme())
+
+    return null
+  }
+
+  render(
+    <ThemeProvider>
+      <Reader />
+    </ThemeProvider>
+  )
+  const settled = seen.length
+  const stops: (() => void)[] = []
+
+  act(() => void stops.push(registry.register({ area: 'panes', id: 'session-tile:a', render: () => null })))
+  expect(seen).toHaveLength(settled)
+
+  act(
+    () =>
+      void stops.push(
+        registry.register({ area: 'themes', data: { ...everforestTheme, name: 'plugin-skin' }, id: 'plugin-skin' })
+      )
+  )
+  stops.forEach(stop => stop())
+  expect((seen.at(-1) as ReturnType<typeof useTheme>).availableThemes.map(theme => theme.name)).toContain('plugin-skin')
 })

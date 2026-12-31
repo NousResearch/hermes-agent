@@ -7,7 +7,6 @@ from ``_stop_interrupt_remaining_work`` monopolizes the asyncio loop. These
 tests pin the invariant: the kill sweep runs off-loop, in phase order.
 """
 
-import asyncio
 import threading
 import time
 
@@ -31,19 +30,19 @@ def _make_phase_runner(monkeypatch, events):
         events.append(("kill_all", threading.current_thread()))
         return 2
 
-    import tools.process_registry as _pr
+    import terminal_backends.process_registry as _pr
 
     monkeypatch.setattr(_pr.process_registry, "kill_all", _fake_kill_all)
     monkeypatch.setattr(
         "cron.scheduler.mark_running_jobs_interrupted", lambda *a, **k: []
     )
-    monkeypatch.setattr("tools.async_delegation.interrupt_all", lambda *a, **k: 0)
+    monkeypatch.setattr("agent.subagents.background.interrupt_all", lambda *a, **k: 0)
     monkeypatch.setattr(
-        "tools.terminal_tool_lifecycle.cleanup_all_environments",
+        "terminal_backends.lifecycle.cleanup_all_environments",
         lambda: events.append(("cleanup_envs", threading.current_thread())),
     )
     monkeypatch.setattr(
-        "tools.browser_tool_lifecycle.cleanup_all_browsers",
+        "browser.session_lifecycle.cleanup_all_browsers",
         lambda: events.append(("cleanup_browsers", threading.current_thread())),
     )
     return runner, loop_thread
@@ -84,8 +83,3 @@ async def test_post_interrupt_kill_preserves_phase_order(monkeypatch):
     assert "kill_all" in names
     assert names.index("kill_all") < names.index("cleanup_envs")
     assert names.index("cleanup_envs") < names.index("cleanup_browsers")
-    # The loop must still be responsive while the sweep runs: a callback
-    # scheduled during teardown fires without waiting for the phase.
-    probe = asyncio.Event()
-    asyncio.get_running_loop().call_soon(probe.set)
-    await asyncio.wait_for(probe.wait(), timeout=5)

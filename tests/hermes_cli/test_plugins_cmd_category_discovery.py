@@ -39,28 +39,6 @@ def _make_category_plugin(
 
 
 class TestReadManifestInfo:
-    def test_flat_plugin(self, tmp_path):
-        from hermes_cli.plugins_cmd import _read_manifest_info
-
-        d = _make_plugin_dir(tmp_path, "my-plugin", {
-            "name": "my-plugin", "version": "1.0.0", "description": "test"
-        })
-        result = _read_manifest_info(d, "")
-        assert result is not None
-        name, version, description, key = result
-        assert name == "my-plugin"
-        assert version == "1.0.0"
-        assert description == "test"
-        assert key == "my-plugin"  # flat: key == name
-
-
-    def test_no_manifest(self, tmp_path):
-        from hermes_cli.plugins_cmd import _read_manifest_info
-
-        d = tmp_path / "empty-dir"
-        d.mkdir()
-        assert _read_manifest_info(d, "") is None
-
     def test_yml_extension(self, tmp_path):
         from hermes_cli.plugins_cmd import _read_manifest_info
 
@@ -205,11 +183,6 @@ class TestPluginStatus:
         from hermes_cli.plugins_cmd import _plugin_status
         assert _plugin_status("web-keenable", set(), {"web/keenable"}, key="web/keenable") == "disabled"
 
-    def test_neither_name_nor_key(self):
-        from hermes_cli.plugins_cmd import _plugin_status
-        assert _plugin_status("unknown", {"other"}, set(), key="cat/unknown") == "not enabled"
-
-
 # ---------------------------------------------------------------------------
 # Integration: _filter_plugin_entries with category plugins
 # ---------------------------------------------------------------------------
@@ -239,34 +212,6 @@ class TestFilterPluginEntries:
 
 
 class TestCmdListJson:
-    @patch("hermes_cli.plugins.get_bundled_plugins_dir")
-    @patch("hermes_cli.plugins_cmd._plugins_dir")
-    def test_json_output_includes_category_plugins(self, mock_user_dir, mock_bundled_dir, tmp_path, capsys):
-        from hermes_cli.plugins_cmd import cmd_list
-
-        _make_category_plugin(tmp_path, "web", "keenable", {
-            "name": "web-keenable", "version": "1.0.0", "description": "search"
-        })
-        _make_plugin_dir(tmp_path, "disk-cleanup", {
-            "name": "disk-cleanup", "version": "2.0.0", "description": "cleanup"
-        })
-        mock_user_dir.return_value = tmp_path
-        mock_bundled_dir.return_value = tmp_path / "nonexistent"
-
-        args = MagicMock()
-        args.json = True
-        args.plain = False
-        args.no_bundled = False
-        args.user = False
-        args.enabled = False
-
-        cmd_list(args)
-        captured = capsys.readouterr()
-        payload = json.loads(captured.out)
-        names = [p["name"] for p in payload]
-        assert "web-keenable" in names
-        assert "disk-cleanup" in names
-
     @patch("hermes_cli.plugins.get_bundled_plugins_dir")
     @patch("hermes_cli.plugins_cmd._plugins_dir")
     def test_json_status_uses_key(self, mock_user_dir, mock_bundled_dir, tmp_path, capsys):

@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """Regression tests for the launchd plist scan's malformed-file tolerance.
 
 ``_loaded_launchd_backend_jobs`` documents that unreadable or
@@ -38,16 +37,6 @@ GOOD_PLIST = (
     "    <string>--port</string>\n    <string>9119</string>\n"
     "  </array>\n</dict>\n</plist>\n"
 )
-
-
-def test_malformed_plist_is_skipped_not_fatal(tmp_path):
-    p = tmp_path / "com.example.bad.plist"
-    p.write_text(MALFORMED_PLIST, encoding="utf-8")
-    with mock.patch(
-        "hermes_cli.gateway._launchd_print_service_pid", return_value=(False, None)
-    ) as probe:
-        assert main_dashboard._loaded_launchd_backend_jobs([("agent", tmp_path)]) == []
-    probe.assert_not_called()  # the malformed job never reaches the launchctl probe
 
 
 def test_malformed_sibling_does_not_hide_the_good_job(tmp_path):

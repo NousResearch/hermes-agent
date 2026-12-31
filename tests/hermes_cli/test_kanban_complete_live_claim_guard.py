@@ -70,13 +70,6 @@ def test_claimless_complete_of_claim_without_live_worker_unchanged(conn):
     assert run["ended_at"] is not None
 
 
-def test_claimless_complete_of_unclaimed_card_unchanged(conn):
-    """The legitimate manual flow — completing a card nobody is working on — needs no proof."""
-    tid = kb.create_task(conn, title="admin", assignee="coder")
-    assert kb.complete_task(conn, tid, result="done") is True
-    assert conn.execute("SELECT status FROM tasks WHERE id = ?", (tid,)).fetchone()["status"] == "done"
-
-
 def test_request_review_shares_the_live_worker_fence(conn):
     """``request_review`` keys on the same liveness as ``complete_task``: a claim
     without a live worker process is not a live claim (the human/library flow

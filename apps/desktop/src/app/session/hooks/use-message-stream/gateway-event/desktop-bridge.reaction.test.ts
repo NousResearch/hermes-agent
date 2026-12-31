@@ -8,7 +8,12 @@ import type { GatewayEventContext } from './types'
 
 vi.mock('@/app/right-sidebar/terminal/agent-terminal-stream', () => ({ writeAgentTerminalChunk: vi.fn() }))
 vi.mock('@/app/right-sidebar/terminal/terminals', () => ({ closeAgentTerminalByProc: vi.fn() }))
-vi.mock('@/store/pane-focus', () => ({ applyDesktopLayoutPreset: vi.fn(), revealDesktopPane: vi.fn() }))
+vi.mock('@/store/composer-status', () => ({ ensureBackgroundProcessListed: vi.fn() }))
+vi.mock('@/store/pane-focus', () => ({
+  applyDesktopLayoutPreset: vi.fn(),
+  revealDesktopPane: vi.fn(),
+  revealDesktopPaneForSession: vi.fn()
+}))
 vi.mock('@/store/reactions-local', async () => {
   const { registryBackendScopeKey } = await import('@hermes/shared')
 
@@ -71,6 +76,7 @@ describe('message.reaction bridge session scope', () => {
     if (typeof updater !== 'function') {
       throw new Error('expected an updater function')
     }
+
     const optimistic = { id: 'm1', role: 'assistant', rowId: undefined }
     const next = updater([optimistic] as never)
 
@@ -86,6 +92,7 @@ describe('message.reaction bridge session scope', () => {
     if (typeof updater !== 'function') {
       throw new Error('expected an updater function')
     }
+
     const durable = { id: 'm1', role: 'assistant', rowId: 4242 }
     const optimistic = { id: 'm2', role: 'assistant', rowId: undefined }
     const next = updater([durable, optimistic] as never)

@@ -1790,6 +1790,62 @@ def test_excluded_providers_hides_builtin_row(monkeypatch):
     )
 
 
+def test_excluded_providers_hides_provider_with_distinct_display_name_in_both_views(monkeypatch):
+    """A ``providers:`` entry keyed ``beta`` with a separate display name must be hidden
+    by a ``custom:beta`` exclusion even when both inventory views are supplied together
+    (``user_providers`` plus ``get_compatible_custom_providers``)."""
+    from hermes_cli.config import get_compatible_custom_providers
+
+    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
+    monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
+    monkeypatch.setattr("hermes_cli.models.fetch_api_models", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        "hermes_cli.models.cached_provider_model_ids", lambda *_a, **_kw: []
+    )
+    monkeypatch.setattr(
+        "hermes_cli.models.provider_model_ids", lambda *_a, **_kw: []
+    )
+    user_providers = {
+        "alpha": {
+            "base_url": "https://alpha.example.com/v1",
+            "api_key": "sk-alpha",
+            "model": "alpha-1",
+            "discover_models": False,
+        },
+        "beta": {
+            "name": "Beta Display",
+            "base_url": "https://beta.example.com/v1",
+            "api_key": "sk-beta",
+            "model": "beta-1",
+            "discover_models": False,
+        },
+    }
+    custom_providers = get_compatible_custom_providers({"providers": user_providers})
+
+    def _slugs(excluded):
+        rows = list_authenticated_providers(
+            current_provider="alpha",
+            current_base_url="https://alpha.example.com/v1",
+            user_providers=user_providers,
+            custom_providers=custom_providers,
+            max_models=50,
+            probe_custom_providers=False,
+            excluded_providers=excluded,
+        )
+        return [p["slug"] for p in rows]
+
+    baseline = _slugs([])
+    assert "alpha" in baseline and "beta" in baseline, (
+        f"sanity: both configured rows must appear: {baseline}"
+    )
+    filtered = _slugs(["custom:beta"])
+    assert "alpha" in filtered, f"non-excluded user provider lost: {filtered}"
+    assert "beta" not in filtered and "custom:beta" not in filtered, (
+        "excluded_providers=['custom:beta'] must hide the beta row in both views: "
+        f"{filtered}"
+    )
+
+
 def test_custom_provider_context_length_models_dict_still_probes(monkeypatch):
     """Dict-shaped ``models:`` from ``_save_custom_provider`` is metadata.
 

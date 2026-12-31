@@ -475,15 +475,6 @@ class TestJobCRUD:
         )
         assert job["deliver"] == "origin"
 
-    def test_create_job_preserves_full_auto_generated_name(self, hermes_home):
-        prompt = "A" * 80
-
-        job = create_job(prompt=prompt, schedule="every 1h")
-
-        assert job["name"] == prompt
-        fetched = get_job(job["id"])
-        assert fetched["name"] == prompt
-
 
 class TestUpdateJob:
     def test_update_name(self, hermes_home):
@@ -870,25 +861,6 @@ class TestMarkJobRun:
         assert jobs_mod.compute_next_run(job["schedule"]) is not None
         get_due_jobs()  # due-scan recovery re-arms the job
         assert get_job(job["id"])["state"] == "scheduled"
-
-
-class TestJobNormalization:
-    def test_list_jobs_preserves_full_fallback_name_for_legacy_records(self, hermes_home):
-        prompt = "B" * 90
-        save_jobs([
-            {
-                "id": "longname123456",
-                "name": None,
-                "prompt": prompt,
-                "schedule_display": "every 60m",
-                "schedule": {"kind": "interval", "minutes": 60, "display": "every 60m"},
-                "enabled": True,
-            }
-        ])
-
-        jobs = list_jobs()
-
-        assert jobs[0]["name"] == prompt
 
 
 class TestAdvanceNextRun:

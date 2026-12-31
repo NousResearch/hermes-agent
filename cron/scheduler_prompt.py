@@ -18,6 +18,7 @@ from typing import Optional
 
 from agent.hook_output_spill import spill_injected
 from cron import prompt_scan
+from cron.jobs_normalize import AUTO_NAME_MAX_CHARS
 from cron.scheduler_failure_copy import script_failure_summary
 from terminal_backends.terminal_scope import terminal_env
 from tools.results import DEFAULT_RESULT_SIZE_CHARS
@@ -89,10 +90,25 @@ _RESPONSE_FRAME_RE = re.compile(
     rf"(?m)^{re.escape(_RESPONSE_FRAME)}(\d+)\n{re.escape(_RESPONSE_HEADING)}")
 
 
-def _job_doc_header(job_name: str, job_id: str, now_iso: str, mode: str) -> str:
+def archive_title(job: dict) -> str:
+    """The untruncated, single-line title for a job's archived output.
+
+    ``job["name"]`` is also shown in outbound messages, so auto-generated names are stored
+    truncated. The local archive has no such limit: when the name is missing or is just the
+    truncated label, expand it back to its full source. Explicit names are returned unchanged.
+    """
+    name = str(job.get("name") or "").strip()
+    for source in (job.get("prompt"), *_job_skill_names(job)[:1], job.get("script")):
+        label = str(source or "")
+        if label.strip() and name in ("", label[:AUTO_NAME_MAX_CHARS].strip()):
+            return " ".join(label.split())
+    return name or str(job.get("id") or "") or "cron job"
+
+
+def _job_doc_header(title: str, job_id: str, now_iso: str, mode: str) -> str:
     """Common markdown header for the short-circuit run docs (no_agent / monitor)."""
     return (
-        f"# Cron Job: {job_name}\n\n"
+        f"# Cron Job: {title}\n\n"
         f"**Job ID:** {job_id}\n"
         f"**Run Time:** {now_iso}\n"
         f"**Mode:** {mode}\n"
@@ -532,7 +548,7 @@ def _guard_job_credential_exfil(job: dict) -> None:
 
 
 def _block_and_pause_job(
-    job_id: str, job_name: str, reason: str) -> tuple[bool, str, str, Optional[str]]:
+    job: dict, job_id: str, job_name: str, reason: str) -> tuple[bool, str, str, Optional[str]]:
     """Fail a run closed and pause the job: an unrunnable job left enabled re-fires every tick
     forever; ``paused_at``/``paused_reason`` give an auditable record."""
     from cron.jobs import pause_job
@@ -544,7 +560,7 @@ def _block_and_pause_job(
 
     now_iso = _hermes_now().strftime("%Y-%m-%d %H:%M:%S")
     doc = (
-        f"# Cron Job: {job_name}\n\n"
+        f"# Cron Job: {archive_title(job)}\n\n"
         f"**Job ID:** {job_id}\n"
         f"**Run Time:** {now_iso}\n"
         f"**Status:** blocked (unrunnable job) — auto-paused\n\n"

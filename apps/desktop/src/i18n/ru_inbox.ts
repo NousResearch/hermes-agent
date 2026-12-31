@@ -16,6 +16,7 @@ export const ruInbox: InboxCopy = {
   caughtUp: 'Всё прочитано',
   showAll: 'Показать все результаты',
   noPreview: 'Завершено без ответа.',
+  rowActions: (name: string) => `Действия: ${name}`,
   refresh: 'Обновить',
   refreshing: 'Обновление…',
   markReadFailed: 'Не удалось отметить результат как прочитанный',

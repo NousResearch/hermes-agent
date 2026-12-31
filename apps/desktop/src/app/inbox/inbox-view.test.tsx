@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import type { DesktopConnectionsRegistry, HermesConnection } from '@/global'
 import { I18nProvider } from '@/i18n'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { beginCronJobsRequest, commitCronJobsRequest, setCronJobs } from '@/store/cron'
 import * as Gateway from '@/store/gateway'
 import { $inboxItems, _resetInboxForTests, markInboxItemRead, refreshInbox } from '@/store/inbox'
 import { $activeGatewayProfile, $profiles, $showAllProfiles } from '@/store/profile'
@@ -19,12 +20,14 @@ import { requestForSessionProfile } from '@/store/session-request-router'
 import { $sessionTiles } from '@/store/session-states'
 import { providePortalPresentation } from '@/store/shell-presentation'
 import { $shellChoice } from '@/store/shell-variant'
+import type { CronJob } from '@/types/cron'
 import type { ProfileInfo } from '@/types/hermes'
 
 import { InboxNavBadge } from '../chat/sidebar/inbox-nav-badge'
 import { ErrorToasts } from '../contrib/error-toasts'
 import { RouteTileContext } from '../overlays/overlay-view'
 import { CRON_ROUTE } from '../routes'
+import { $routineSelection } from '../routines/routines-store'
 
 import { $inboxUnreadOnly } from './use-inbox-filter'
 
@@ -695,5 +698,109 @@ it('keeps the keyboard in the list when the result it opened has left Unread', a
     }
   } finally {
     undoLayout()
+  }
+})
+
+const digest = { delivered_at: 10, job_id: 'job', job_name: 'Digest', preview: 'Done', running: false, session_id: 'run' }
+
+/** One result of agent `work` on machine `lab`, in the redesign. */
+async function renderDigest(unread: boolean) {
+  $connection.set({ connectionId: 'lab', mode: 'remote' } as HermesConnection)
+  $profiles.set([{ name: 'default' }, { name: 'work' }] as ProfileInfo[])
+  $showAllProfiles.set(true)
+  vi.mocked(Gateway.requestGatewayForAgent).mockClear()
+  vi.mocked(Gateway.requestGatewayForAgent).mockImplementation(async (_, profile) =>
+    profile === 'work' ? { items: [{ ...digest, unread }], unread_count: Number(unread) } : { items: [], unread_count: 0 }
+  )
+  await renderInbox(true)
+
+  return screen.getByRole('button', { name: /Done/ })
+}
+
+function forgetDigest() {
+  forgetSessionOwnerHintsForSession('run')
+  $sessionResumeRequest.set(null)
+  $routineSelection.set(null)
+  $sessionTiles.set([])
+  setCronJobs([])
+  $showAllProfiles.set(false)
+  $profiles.set([])
+  $connection.set(null)
+}
+
+const menu = () => screen.getAllByRole('menuitem').map(item => item.textContent)
+
+function openRowMenu() {
+  fireEvent.pointerDown(screen.getByRole('button', { name: 'Actions for Digest' }), { button: 0, pointerType: 'mouse' })
+}
+
+it.each([
+  ['unread', true, 'Mark as read'],
+  ['read', false, 'Mark as unread']
+])('offers one menu on right-click and on the ellipsis button (%s)', async (_, unread, mark) => {
+  try {
+    const row = await renderDigest(unread)
+    const button = screen.getByRole('button', { name: 'Actions for Digest' })
+    expect(row.contains(button)).toBe(false)
+
+    fireEvent.contextMenu(row)
+    const rightClick = menu()
+    expect(rightClick).toEqual([mark, 'Open in new tab', 'Open routine'])
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+
+    openRowMenu()
+    expect(menu()).toEqual(rightClick)
+    fireEvent.click(screen.getByRole('menuitem', { name: mark }))
+    expect(Gateway.requestGatewayForAgent).toHaveBeenCalledWith('lab', 'work', 'inbox.read', {
+      read: unread,
+      session_id: 'run'
+    })
+    expect(Boolean(screen.queryByRole('status', { name: 'Unread' }))).toBe(!unread)
+    expect(screen.getByLabelText('path').textContent).toBe('/inbox')
+  } finally {
+    forgetDigest()
+  }
+})
+
+it.each([
+  ['Ctrl-click', (row: HTMLElement) => fireEvent.click(row, { ctrlKey: true })],
+  [
+    'middle-click',
+    (row: HTMLElement) => {
+      fireEvent.pointerDown(row, { button: 1 })
+      fireEvent.pointerUp(row, { button: 1 })
+    }
+  ]
+])('%s opens the result in its own tab, on its own agent, and marks it read', async (_, press) => {
+  try {
+    press(await renderDigest(true))
+    expect($sessionTiles.get()).toMatchObject([
+      { ownerRoute: { connectionId: 'lab', profile: 'work' }, storedSessionId: 'run' }
+    ])
+    expect(screen.queryByRole('status', { name: 'Unread' })).toBeNull()
+  } finally {
+    forgetDigest()
+  }
+})
+
+it('opens the routine that sent a result, and stops offering one that is gone', async () => {
+  const routines = (...jobs: Partial<CronJob>[]) =>
+    act(() => void commitCronJobsRequest(beginCronJobsRequest('lab\u0000all'), jobs as CronJob[]))
+
+  try {
+    await renderDigest(true)
+    // The same id on another agent is another routine.
+    routines({ id: 'job', profile: 'default' })
+    openRowMenu()
+    expect(menu()).not.toContain('Open routine')
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+
+    routines({ id: 'job', profile: 'work' })
+    openRowMenu()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Open routine' }))
+    expect($routineSelection.get()).toEqual({ connectionId: 'lab', id: 'job', profile: 'work' })
+    expect(screen.getByLabelText('path').textContent).toBe(CRON_ROUTE)
+  } finally {
+    forgetDigest()
   }
 })

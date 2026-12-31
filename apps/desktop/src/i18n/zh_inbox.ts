@@ -14,6 +14,7 @@ export const zhInbox: InboxCopy = {
   caughtUp: '已全部读完',
   showAll: '显示所有结果',
   noPreview: '已完成，但没有回复。',
+  rowActions: (name: string) => `${name} 的操作`,
   refresh: '刷新',
   refreshing: '正在刷新…',
   markReadFailed: '无法将结果标记为已读',

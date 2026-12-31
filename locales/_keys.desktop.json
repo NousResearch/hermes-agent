@@ -2281,6 +2281,7 @@
     "inbox.noPreview",
     "inbox.refresh",
     "inbox.refreshing",
+    "inbox.rowActions",
     "inbox.running",
     "inbox.showAll",
     "inbox.title",

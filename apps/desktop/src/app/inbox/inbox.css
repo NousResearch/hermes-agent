@@ -91,3 +91,37 @@
   flex: 1;
   flex-direction: column;
 }
+
+/* A row's menu button takes the place of its time while the row is pointed at, focused by keyboard or
+   has its menu open, so the row keeps its whole width. */
+.inbox-row-menu {
+  position: absolute;
+  inset-block-start: 0.4375rem;
+  inset-inline-end: 0.625rem;
+  color: var(--ui-text-tertiary);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .inbox-row:not(:hover, :has(:focus-visible), [data-state='open'], :has([data-state='open'])) .inbox-row-menu {
+    opacity: 0;
+  }
+
+  :where(:root[data-shell='portal'])
+    .inbox-row:is(:hover, :has(:focus-visible), [data-state='open'], :has([data-state='open']))
+    .inbox-row-time {
+    opacity: 0;
+  }
+}
+
+/* Touch has no hover: the button stays, beside the time, with a 44px target around it. */
+@media (hover: none), (pointer: coarse) {
+  :where(:root[data-shell='portal']) .inbox-row-time {
+    margin-inline-end: 1.75rem;
+  }
+
+  .inbox-row-menu::after {
+    position: absolute;
+    inset: -0.5rem;
+    content: '';
+  }
+}

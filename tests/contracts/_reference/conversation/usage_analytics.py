@@ -297,8 +297,8 @@ class InMemoryUsageAnalytics:
             if (message.role != "tool" or message.tool_call_id is None or stored.epoch < called_since
                     or message.tool_name not in (None, "skill_view", "skill_manage")):
                 continue
-            if any(call_session == session_id and call.id < stored.id and message.tool_call_id in text
-                   and _is_skill_entry(call.message.tool_calls, message.tool_call_id) for call_session, call, text in calls):
+            if any(call_session == session_id and call.id < stored.id and _is_skill_entry(call.message.tool_calls, message.tool_call_id)
+                   for call_session, call, _ in calls):
                 rows.append({"session_id": session_id, "message_id": stored.id, "tool_call_id": message.tool_call_id, "content": message.content})
         return rows
 

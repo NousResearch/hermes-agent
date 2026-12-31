@@ -457,6 +457,28 @@ def test_insight_skill_call_results_read_only_the_quoted_skill_results(backend, 
     assert results(called_since=C, source="telegram") == []
 
 
+@pytest.mark.parametrize("call_id", ["call_貓", 'call_"quoted"', "call_back\\slash", "call_\u2028"])
+def test_insight_skill_call_results_match_ids_the_stored_json_escapes(backend, scope_a, call_id):
+    store = backend.open(scope_a)
+    (results,) = _reads(store, "insight_skill_call_results")
+    _session(backend, scope_a, store, "x-esc", C)
+
+    def append(role: str, content: str, at: float, **fields: Any) -> Any:
+        return store.messages.append(SessionId("x-esc"), NewMessage(role, content, at, **fields))
+
+    append("assistant", "", C + 1, tool_calls=(_call(call_id, "skill_view", '{"name": "alpha"}'), _call(call_id + "t", "terminal", "{}")))
+    ok = append("tool", '{"success": true}', C + 2, tool_call_id=call_id)
+    append("tool", "terminal body", C + 3, tool_call_id=call_id + "t")
+    append("assistant", "", C + 4, tool_calls=(_call(call_id, "skill_manage", '{"action": "patch", "name": "alpha"}'),))
+    failed = append("tool", '{"success": false, "error": "nope"}', C + 5, tool_call_id=call_id)
+    # CONTRACT: an id is compared as the call entry carries it, whatever escaping its stored JSON text holds: both
+    # skill results are read (the failed one included; excluding failures is the caller's), the terminal's is not.
+    assert _bag(results(called_since=C)) == _bag([
+        {"session_id": "x-esc", "message_id": ok, "tool_call_id": call_id, "content": '{"success": true}'},
+        {"session_id": "x-esc", "message_id": failed, "tool_call_id": call_id, "content": '{"success": false, "error": "nope"}'},
+    ])
+
+
 def test_insight_message_stats_over_rows_and_over_none(backend, scope_a):
     store = backend.open(scope_a)
     (stats,) = _reads(store, "insight_message_stats")

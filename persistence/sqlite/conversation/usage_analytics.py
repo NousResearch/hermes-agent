@@ -66,22 +66,27 @@ class _InsightQueries:
         " WHERE m.session_id = s.id AND m.timestamp >= ?",
         _SKILL_CALL.format(a="m"),
     )
-    # Only the results of skill calls: the id must be a skill entry's own ``id`` in an earlier in-window call row of
-    # the same session, so another tool's body (a terminal call beside a skill_view in one row) stays unread. instr()
-    # skips rows that cannot match before json_each parses one; CASE keeps malformed text and non-object entries away
-    # from the JSON functions. Ids repeat across turns, so the caller still pairs each call with its own result.
+    # Only the results of skill calls, so another tool's body (a terminal call beside a skill_view in one row) stays
+    # unread. The ids of the window's skill entries are parsed once into a materialized table and compared decoded,
+    # so an id the stored JSON escapes (non-ASCII, a quote) still matches. Only sessions holding such an id are
+    # walked for results; CASE keeps malformed text away from json_each. Ids repeat across turns, so the caller still
+    # pairs each call with its own result.
     _GET_SKILL_RESULTS_ALL, _GET_SKILL_RESULTS_WITH_SOURCE = _scoped(
-        "SELECT t.session_id, t.id AS message_id, t.tool_call_id, t.content"
-        " FROM sessions s CROSS JOIN messages t"
-        " WHERE t.session_id = s.id AND t.timestamp >= ?",
+        "WITH skill_ids(session_id, call_row, call_id) AS MATERIALIZED ("
+        "SELECT m.session_id, m.id, json_extract(j.value, '$.id')"
+        " FROM sessions s CROSS JOIN messages m"
+        " CROSS JOIN json_each(CASE WHEN json_valid(m.tool_calls) THEN m.tool_calls ELSE '[]' END) j"
+        " WHERE m.session_id = s.id AND m.timestamp >= ?",
+        _SKILL_CALL.format(a="m")
+        + " AND j.type = 'object' AND json_type(j.value, '$.id') = 'text'"
+        " AND json_extract(j.value, '$.function.name') IN ('skill_view', 'skill_manage'))"
+        " SELECT t.session_id, t.id AS message_id, t.tool_call_id, t.content"
+        " FROM (SELECT DISTINCT session_id FROM skill_ids) k CROSS JOIN messages t"
+        " WHERE t.session_id = k.session_id AND t.timestamp >= ?"
         " AND t.role = 'tool' AND t.tool_call_id IS NOT NULL"
         " AND (t.tool_name IS NULL OR t.tool_name IN ('skill_view', 'skill_manage'))"
-        " AND EXISTS (SELECT 1 FROM messages a WHERE a.session_id = t.session_id AND a.id < t.id AND a.timestamp >= ?"
-        + _SKILL_CALL.format(a="a")
-        + " AND instr(a.tool_calls, t.tool_call_id) > 0"
-        " AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(a.tool_calls) THEN a.tool_calls ELSE '[]' END) j"
-        " WHERE CASE WHEN j.type = 'object' THEN json_extract(j.value, '$.id') = t.tool_call_id"
-        " AND json_extract(j.value, '$.function.name') IN ('skill_view', 'skill_manage') END))",
+        " AND EXISTS (SELECT 1 FROM skill_ids c"
+        " WHERE c.session_id = t.session_id AND c.call_id = t.tool_call_id AND c.call_row < t.id)",
     )
     _GET_TOOL_NAMES_ALL, _GET_TOOL_NAMES_WITH_SOURCE = _scoped(
         """SELECT m.session_id, m.tool_name, COUNT(*) as count

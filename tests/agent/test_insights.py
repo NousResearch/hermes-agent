@@ -535,13 +535,51 @@ class TestSkillUsageAccuracy:
                     {"success": True, "message": "Skill 'axolotl' created.", "path": "mlops\\axolotl", "category": "mlops",
                      "skill_md": "C:\\h\\skills\\mlops\\axolotl\\SKILL.md"})
         _skill_turn(db, "create", _skill_call("c2", "skill_view", name="axolotl"), _view_result("mlops/axolotl/SKILL.md"))
-        # An edit reports an absolute directory, no relative identity: it keeps the name it was called with.
-        _skill_turn(db, "create", _skill_call("c3", "skill_manage", action="edit", name="axolotl", content="---"),
+        # A patch reporting the folder it acted on meets the categorized entry, whatever name it was called with.
+        _skill_turn(db, "create", _skill_call("c3", "skill_manage", action="patch", name="axolotl", old_string="a", new_string="b"),
+                    {"success": True, "message": "Patched SKILL.md in skill 'axolotl' (1 replacement).",
+                     "relative_skill_dir": "mlops/axolotl"})
+        # An older edit result reports only an absolute directory: never guessed from, it keeps its argument.
+        _skill_turn(db, "create", _skill_call("c4", "skill_manage", action="edit", name="axolotl", content="---"),
                     {"success": True, "message": "Skill 'axolotl' updated (full rewrite).", "path": "/h/skills/mlops/axolotl"})
-        # A create under an absolute create_dir is reported absolute too.
-        _skill_turn(db, "create", _skill_call("c4", "skill_manage", action="create", name="fleet", content="---"),
-                    {"success": True, "message": "Skill 'fleet' created.", "path": "/srv/fleet-skills/fleet"})
-        assert _by_skill(_skills(db)) == {"mlops/axolotl": (1, 1), "axolotl": (0, 1), "fleet": (0, 1)}
+        # An older pathless patch keeps its argument too.
+        _skill_turn(db, "create", _skill_call("c5", "skill_manage", action="patch", name="axolotl", old_string="b", new_string="c"),
+                    {"success": True, "message": "Patched SKILL.md in skill 'axolotl' (1 replacement)."})
+        # A create under an absolute create_dir is reported absolute too, and an absolute field is never trusted.
+        _skill_turn(db, "create", _skill_call("c6", "skill_manage", action="create", name="fleet", content="---"),
+                    {"success": True, "message": "Skill 'fleet' created.", "path": "/srv/fleet-skills/fleet",
+                     "relative_skill_dir": "/srv/fleet-skills/fleet"})
+        assert _by_skill(_skills(db)) == {"mlops/axolotl": (1, 2), "axolotl": (0, 2), "fleet": (0, 1)}
+
+    def test_real_categorized_patch_and_bare_view_are_one_skill(self, db, tmp_path, monkeypatch):
+        """The tools' own results, stored as a turn stores them: a categorized create, then a patch and a view by
+        the bare name, count as one skill."""
+        from tools import skills_tool
+        from tools.skill_manager_tool import skill_manage
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+        monkeypatch.setattr(skills_tool, "SKILLS_DIR", tmp_path / "hermes" / "skills")
+        body = "---\nname: axolotl\ndescription: Use when training. Train.\n---\n\n# Axolotl\n\nUse tray 2.\n"
+        runs = (
+            ("c1", "skill_manage", dict(action="create", name="axolotl", category="mlops", content=body)),
+            ("c2", "skill_manage", dict(action="patch", name="axolotl", old_string="tray 2", new_string="tray 3")),
+            ("c3", "skill_view", dict(name="axolotl")),
+        )
+        seed_session(db, session_id="real", source="cli", model="m")
+        for call_id, tool, args in runs:
+            result = skill_manage(**args) if tool == "skill_manage" else skills_tool.skill_view(**args)
+            assert json.loads(result)["success"] is True, result
+            _skill_turn(db, "real", _skill_call(call_id, tool, **args), result)
+        assert _by_skill(_skills(db)) == {"mlops/axolotl": (1, 2)}
+
+    @pytest.mark.parametrize("call_id", ["call_貓", 'call_"q"', "call_back\\slash"])
+    def test_ids_the_stored_json_escapes_still_pair_with_their_results(self, db, call_id):
+        seed_session(db, session_id="esc", source="cli", model="m")
+        _skill_turn(db, "esc", _skill_call(call_id, "skill_view", name="axolotl"), _view_result("mlops/axolotl/SKILL.md"))
+        _skill_turn(db, "esc", _skill_call(call_id, "skill_manage", action="patch", name="ghost"), {"success": False, "error": "nope"})
+        _skill_turn(db, "esc", _skill_call(call_id, "skill_view", name="axolotl", file_path="references/a.md"),
+                    {"success": True, "name": "axolotl", "file": "references/a.md", "content": "..."})
+        assert _by_skill(_skills(db)) == {"mlops/axolotl": (1, 0)}
 
     def test_failed_actions_do_not_count_and_successes_do(self, db):
         seed_session(db, session_id="failed", source="cli", model="m")

@@ -137,8 +137,8 @@ def _skill_identity(call: _SkillCall, result: Any) -> Optional[str]:
     interrupted turns) the call counts under its argument. A failed call, a repeat view answered by the unchanged
     stub and a supporting-file read do not count. A served SKILL.md counts under its resolved relative path, so
     every spelling of one skill meets and same-named skills of two categories stay apart; a plugin skill, which has
-    no path, under its qualified name. A create counts under the relative directory it reports; other edits report
-    no relative identity and keep their argument."""
+    no path, under its qualified name. A management action counts under the ``relative_skill_dir`` its result
+    reports, an older create under its relative ``path``; a result with neither keeps the argument."""
     payload = _result_payload(result)
     if payload is None:
         return call.args["name"]
@@ -148,7 +148,8 @@ def _skill_identity(call: _SkillCall, result: Any) -> Optional[str]:
     if success is not True:
         return call.args["name"]
     if call.tool_name == "skill_manage":
-        return (call.args.get("action") == "create" and _relative_skill(payload.get("path"))) or call.args["name"]
+        return (_relative_skill(payload.get("relative_skill_dir"))
+                or (call.args.get("action") == "create" and _relative_skill(payload.get("path"))) or call.args["name"])
     file = payload.get("file")
     if payload.get("dedup") is True or (isinstance(file, str) and PureWindowsPath(file).name != "SKILL.md"):
         return None

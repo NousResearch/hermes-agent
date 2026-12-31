@@ -783,6 +783,32 @@ class TestSkillManageDispatcher:
 
 
 
+    def test_successful_actions_report_the_relative_skill_dir(self, tmp_path):
+        """Every successful action names the folder it acted on relative to the skills dir, beside the unchanged
+        ``path``; a failure and a skill outside the skills dir carry no such field."""
+        local, external = tmp_path / "local", tmp_path / "vault"
+        local.mkdir(); external.mkdir()
+        _write_external_skill(external)
+        with _two_roots(local, external):
+            def run(**op):
+                return json.loads(skill_manage(**op))
+
+            created = run(action="create", name="my-skill", category="devops", content=VALID_SKILL_CONTENT)
+            patched = run(action="patch", name="my-skill", old_string="Do the thing", new_string="Do it")
+            edited = run(action="edit", name="devops/my-skill", content=VALID_SKILL_CONTENT_2)
+            written = run(action="write_file", name="my-skill", file_path="references/a.md", file_content="x")
+            removed = run(action="remove_file", name="my-skill", file_path="references/a.md")
+            failed = run(action="patch", name="my-skill", old_string="absent text", new_string="y")
+            external_patch = run(action="patch", name="ext-skill", old_string="OLD_MARKER", new_string="NEW_MARKER")
+            deleted = run(action="delete", name="my-skill")
+
+        for result in (created, patched, edited, written, removed, deleted):
+            assert result["success"] is True and result["relative_skill_dir"] == "devops/my-skill", result
+        assert (created["path"], edited["path"]) == ("devops/my-skill", str(local / "devops" / "my-skill"))
+        assert written["path"] == str(local / "devops" / "my-skill" / "references" / "a.md")
+        assert failed["success"] is False and "relative_skill_dir" not in failed
+        assert external_patch["success"] is True and "relative_skill_dir" not in external_patch
+
     def test_write_file_given_content_names_the_reverse_misplacement(self, tmp_path):
         """#112677 — the reverse direction: create's `content` sent to write_file. Checked on the
         legacy flat call shape so both entry points share the one hint chokepoint."""

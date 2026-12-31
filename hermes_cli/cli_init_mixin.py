@@ -324,6 +324,7 @@ class CLIInitMixin:
                 self.model = _provider_default
                 self._model_is_default = False
         self._provider_source: Optional[str] = None
+        self._credential_source: Optional[str] = None
         self.provider = self.requested_provider
         self.api_mode = "chat_completions"
         self.acp_command: Optional[str] = None

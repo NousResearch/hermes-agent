@@ -25,7 +25,7 @@ import type { PreviewActAction } from '@/lib/preview-act/act-in-page'
 import type { TourAction, TourStep } from '@/lib/tour'
 import { type AppearanceValues, applyAppearance, THEME_MODES } from '@/store/appearance-apply'
 import { type ClarifyRequest, normalizeQuestions, setClarifyRequest } from '@/store/clarify'
-import { windowConnectionId } from '@/store/focused-agent'
+import { $pluginAgent, windowConnectionId } from '@/store/focused-agent'
 import type { ScopedServerRequest } from '@/store/gateway'
 import { dispatchNativeNotification } from '@/store/native-notifications'
 import { previewTabIdsVisibleTo } from '@/store/preview'
@@ -51,7 +51,7 @@ import {
   sessionMatchesStoredId,
   setSessionOwnerHint
 } from '@/store/session'
-import { $focusedSessionIsTile } from '@/store/session-focus'
+import { $focusedSessionIsTile, $focusedStoredSessionId } from '@/store/session-focus'
 import type { SessionOwnerScope } from '@/store/session-request-router'
 import { getRuntimeSessionOwner } from '@/store/session-runtime-owners'
 import {
@@ -875,11 +875,12 @@ const setupBeat: Handler = ctx => {
 // ── plugin.request ──────────────────────────────────────────────────────────
 
 /** The agent of chat `sessionId` on machine `asking`, from the strongest source that knows that machine's
- *  copy: its tile, the owner it was opened with, its rows, its events. An owner without a machine is the
- *  window's own. Undefined when none does, or when two agents there claim it. */
+ *  copy: its tile, the owner it was opened with, its rows, its events, `$pluginAgent` when it is in front.
+ *  An owner without a machine is the window's own. Undefined when none does, or when two agents claim it. */
 function chatProfileOn(sessionId: string, asking: string, machine: (id?: null | string) => string): string | undefined {
   const storedId = storedSessionIdForRuntimeId(sessionId) ?? sessionId
   const windowMachine = windowConnectionId($connection.get())
+  const agent = $pluginAgent.get()
 
   const sources: SessionOwnerScope[][] = [
     $sessionTiles
@@ -890,7 +891,9 @@ function chatProfileOn(sessionId: string, asking: string, machine: (id?: null | 
     ownerLookupSessionRows()
       .filter(row => sessionMatchesStoredId(row, storedId))
       .map(row => (!row.connection_id && row.profile?.trim()) || knownSessionOwner([row], storedId)),
-    [getRuntimeSessionOwner(sessionId)]
+    [getRuntimeSessionOwner(sessionId)],
+    // In front while no list has it: the same answer `ctx.rest` gets.
+    storedId === $focusedStoredSessionId.get() ? [{ ...agent, connectionId: agent.connectionId ?? '' }] : []
   ]
 
   for (const owners of sources) {

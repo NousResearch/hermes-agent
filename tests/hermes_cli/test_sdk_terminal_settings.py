@@ -11,7 +11,7 @@ from agent.runtime_scope import bind_profile_scope, bind_state, scope_for_profil
 from agent.secret_scope import set_multiplex_active
 from agent.terminal_env_registry import get_provider
 from gateway.session_policy import build_policy, policy_scope
-from hermes_cli import plugins
+from hermes_cli import plugins, terminal_env
 from hermes_cli.plugins_manifest import PluginManifest
 from hermes_cli.terminal_env import TERMINAL_CONFIG_ENV_MAP
 from hermes_scope import LOCAL_OWNER, Scope
@@ -149,6 +149,19 @@ def test_a_session_keeps_the_settings_it_froze_and_code_outside_it_reads_the_pro
     assert thread == probed == ["local", "/later", "real", ""]
 
 
+def test_a_config_edit_wins_over_the_copy_made_at_startup(box, tmp_path, monkeypatch) -> None:
+    home, _mode = box
+    for key, value in zip(KEYS, ("local", "/started", "real", "/old-boxes"), strict=True):
+        monkeypatch.setenv(TERMINAL_CONFIG_ENV_MAP[key], value)
+    before = dict(os.environ)
+    call, thread = json.loads(registry.dispatch("box_read", {}, scope=plugins.get_plugin_manager().scope_key))
+    assert call == thread == ["sdkbox", str(tmp_path / "profile"), "profile", "/boxes"]
+    _configure(home, backend="ssh", cwd="/srv/project", home_mode="auto", sandbox_dir="/new-boxes")
+    call, thread = json.loads(registry.dispatch("box_read", {}, scope=plugins.get_plugin_manager().scope_key))
+    assert call == thread == ["ssh", "/srv/project", "auto", "/new-boxes"]
+    assert dict(os.environ) == before
+
+
 @pytest.fixture
 def homes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
     launch, second = tmp_path / "launch", tmp_path / "second"
@@ -185,10 +198,23 @@ def test_no_profile_reads_another_ones_terminal_settings(homes, monkeypatch, mul
 def test_settings_only_in_the_environment_are_in_effect_for_the_process_that_has_them(homes, monkeypatch) -> None:
     launch, _ = homes
     assert _read(launch) == ["local", "/launch", "auto", ""]
+    _configure(launch)
     monkeypatch.setenv("TERMINAL_ENV", "ssh")
-    monkeypatch.setenv("TERMINAL_CWD", "/worktree")  # what a command-line session's chosen folder sets
+    monkeypatch.setenv("TERMINAL_CWD", "/exported")
     monkeypatch.setenv("TERMINAL_HOME_MODE", "real")
-    assert _read(launch) == ["ssh", "/worktree", "real", ""]
+    assert _read(launch) == ["ssh", "/exported", "real", ""]
+
+
+def test_the_folder_a_command_line_session_chose_wins_while_its_backend_is_local(homes, monkeypatch) -> None:
+    launch, second = homes
+    monkeypatch.setenv("TERMINAL_CWD", "/launch")
+    terminal_env.claim_session_cwd("/worktree")  # what `-w` and `/resume` do
+    assert _read(launch) == ["local", "/worktree", "auto", ""]
+    assert _read(second) == ["local", "/second", "auto", ""]
+    _configure(launch, backend="ssh", cwd="/srv/project")
+    assert _read(launch) == ["ssh", "/srv/project", "auto", ""]
+    _configure(launch, cwd="/launch")
+    assert _read(launch)[1] == "/worktree"  # reading did not drop the claim
 
 
 def test_an_unreadable_policy_is_an_error_and_not_a_guess(homes) -> None:

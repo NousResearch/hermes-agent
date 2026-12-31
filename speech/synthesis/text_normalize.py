@@ -30,6 +30,11 @@ _MD_LIST_ITEM_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+", flags=re.MULTILINE)
 _MD_HR_RE = re.compile(r"^\s*[-*_]{3,}\s*$", flags=re.MULTILINE)
 _MD_TABLE_PIPE_RE = re.compile(r"\s*\|\s*")
 _URL_RE = re.compile(r"https?://\S+")
+# A link in brackets goes with its brackets ("(https://x)" was spoken as a lone "("); balanced brackets inside a
+# link stay part of it ("wiki/Mercury_(planet)").
+_BRACKETED_URL_RE = re.compile(r"[ \t]*\(\s*https?://[^\s()]*(?:\([^\s()]*\)[^\s()]*)*\s*\)")
+_URL_TAIL = ".,;:!?'\"\u201d\u2019)]}>"
+_URL_OPENERS = {")": "(", "]": "[", "}": "{"}
 # Local file links ("MEDIA:/Users/me/file.xlsx") are click targets on screen, not
 # speech: voices loop on the hyphenated slug ("eeeeee"). The token is silence; the
 # assistant's prose already says "the files are below". Trailing sentence
@@ -64,7 +69,7 @@ def strip_markdown_for_tts(text: str) -> str:
     text = _MD_CODE_BLOCK_RE.sub(" ", text)
     text = _MD_IMAGE_RE.sub(lambda m: f" {m.group(1)} " if m.group(1) else " ", text)
     text = _MD_LINK_RE.sub(r"\1", text)
-    text = _URL_RE.sub("", text)
+    text = _drop_urls(text)
     text = _MEDIA_PATH_RE.sub(" ", text)
     text = _MD_INLINE_CODE_RE.sub(r"\1", text)
     text = _MD_BOLD_RE.sub(r"\1", text)
@@ -79,6 +84,20 @@ def strip_markdown_for_tts(text: str) -> str:
     text = _MD_HR_RE.sub("", text)
     # Leftover table pipes become pauses instead of a spoken "vertical bar".
     return _MD_TABLE_PIPE_RE.sub("; ", text)
+
+
+def _drop_urls(text: str) -> str:
+    """Silence links but keep what follows them: punctuation the link doesn't own stays, so a sentence keeps its
+    full stop ("Visit https://x.com." was "Visit") and a closing bracket stays with its opener."""
+    def keep_tail(m: re.Match) -> str:
+        url, kept = m.group(0), ""
+        while url and url[-1] in _URL_TAIL:
+            opener = _URL_OPENERS.get(url[-1])
+            if opener and url.count(opener) >= url.count(url[-1]):
+                break                               # balanced: the bracket belongs to the link
+            kept, url = url[-1] + kept, url[:-1]
+        return kept
+    return _URL_RE.sub(keep_tail, _BRACKETED_URL_RE.sub("", text))
 
 
 def _normalize_temperature_ranges(text: str) -> str:

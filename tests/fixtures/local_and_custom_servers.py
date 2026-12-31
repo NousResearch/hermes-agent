@@ -96,6 +96,8 @@ class StandIns:
         """Main model *main*, beside a ``providers.custom`` entry on the outside endpoint and an endpoint-free
         alias ``desk`` for a local model. *confirm_tokens*: the context size above which a switch asks first."""
         model = {"llamacpp": {"provider": "llamacpp", "default": SPARK},
+                 "custom": {"provider": "custom", "default": REMOTE_MODEL, "base_url": self.custom_url, "api_key": "remote-key"},
+                 "custom by environment": {"provider": "custom", "default": REMOTE_MODEL},
                  "custom:custom": {"provider": "custom:custom", "default": REMOTE_MODEL}}[main]
         (self.home / "config.yaml").write_text(json.dumps({
             "model": {**model, "context_length": 131072,
@@ -129,6 +131,10 @@ class StandIns:
             self._child.kill()
             self._child.wait(timeout=10)
             self._child = None
+
+    def delete_models(self) -> None:
+        for model in (self.home / "models").iterdir():
+            model.unlink()
 
     def custom_text(self) -> str:
         return "\n".join(self._bodies)

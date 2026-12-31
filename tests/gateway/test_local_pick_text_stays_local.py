@@ -336,6 +336,38 @@ def test_a_chat_the_terminal_app_saved_keeps_its_route_in_the_gateway(gateway_ch
         own.close()
 
 
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("surface", ["gateway", "cli"])
+@pytest.mark.parametrize("default", ["custom:custom", "custom", "custom by environment"])
+def test_a_saved_local_chat_whose_models_are_all_deleted_is_refused(gateway_chat, surface, default):
+    """The server is off and no model is left; the default is an outside endpoint: an entry's, or a bare ``custom``
+    one (the alias table folds ``llamacpp`` into that very name)."""
+    servers, run = gateway_chat
+    route = {"model": SPARK, "provider": "custom", "base_url": "http://127.0.0.1:9/v1", "route_origin": "managed"}
+    servers.delete_models()
+    if default == "custom by environment":
+        (servers.home / ".env").write_text(f"CUSTOM_BASE_URL={servers.custom_url}\nCUSTOM_API_KEY=remote-key\n")
+
+    async def drive(chat):
+        with sqlite3.connect(chat.home / "state.db") as db:
+            db.execute("INSERT INTO sessions (id, source, model, model_config, billing_provider, billing_base_url, started_at)"
+                       " VALUES ('saved', ?, ?, ?, 'custom', ?, 1)",
+                       ("tui" if surface == "gateway" else "cli", SPARK, json.dumps(route), route["base_url"]))
+            db.execute("INSERT INTO messages (session_id, role, content, timestamp) VALUES ('saved', 'user', 'PRIVATE earlier', 1)")
+        chat.sid = "saved"
+        if surface == "cli":
+            with pytest.raises(subprocess.CalledProcessError) as refused:
+                await asyncio.to_thread(run.cli, "--resume", "saved", "-q", "PRIVATE after")
+            assert "local model server" in refused.value.stdout + refused.value.stderr
+        else:
+            await chat.call("session.resume", session_id="saved")
+            for text in ("PRIVATE after", "PRIVATE again"):
+                await chat.turn(text)
+            assert chat.failed[-1]["code"] == "local_runtime_unavailable", chat.failed
+        assert "PRIVATE" not in servers.custom_text()
+    run(drive, main=default)
+
+
 @pytest.mark.parametrize("outcome", ["crash", "busy", "refused"])
 def test_no_reason_a_local_pick_did_not_commit_lets_the_turn_through(monkeypatch, outcome):
     from types import SimpleNamespace
@@ -367,7 +399,8 @@ def test_no_reason_a_local_pick_did_not_commit_lets_the_turn_through(monkeypatch
     assert isinstance(live.local_pick[1], LocalRuntimeUnavailableError)
 
 
-def test_a_messaging_chat_on_local_is_not_answered_by_the_default_route(tmp_path, monkeypatch):
+@pytest.mark.parametrize("models", ["staged", "deleted"])
+def test_a_messaging_chat_on_local_is_not_answered_by_the_default_route(tmp_path, monkeypatch, models):
     """After a gateway restart the saved ``/model`` override has no key; with the local server off it resolves to
     nothing, and the message must stop there. An entry the user named ``llamacpp`` still serves it."""
     from gateway.config import GatewayConfig, Platform
@@ -375,6 +408,8 @@ def test_a_messaging_chat_on_local_is_not_answered_by_the_default_route(tmp_path
     from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError
     from tests.gateway.test_session_model_override_persistence import _make_runner
     servers = StandIns(tmp_path)
+    if models == "deleted":
+        servers.delete_models()
     servers.config("custom:custom")
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     store = SessionStore(sessions_dir=tmp_path / "sessions", config=GatewayConfig())

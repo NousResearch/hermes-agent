@@ -845,10 +845,12 @@ def is_routable_provider(provider: Optional[str]) -> bool:
     """Whether a provider name currently resolves to a routable route. Empty/None/``auto`` is
     vacuously routable (agent build falls back to the configured default). Bare ``custom`` is the
     resolved billing class shared by every named entry — not a routable identity; restore paths
-    must heal it (:func:`canonical_custom_identity`) or fall back. Anything else is routable iff the
-    full chain (built-in -> ``providers:`` -> ``custom_providers:`` -> models.dev) resolves it."""
+    must heal it (:func:`canonical_custom_identity`) or fall back. The local aliases always are: with the
+    server off and no model left, their own resolver says what is missing, and a healed or default route
+    would receive the chat. Anything else is routable iff the full chain (built-in -> ``providers:`` ->
+    ``custom_providers:`` -> models.dev) resolves it."""
     name = str(provider or "").strip()
-    if not name or name.lower() == "auto":
+    if not name or name.lower() in ("auto", *_LLAMACPP_ALIASES):
         return True
     if name.lower() == "custom":
         return False

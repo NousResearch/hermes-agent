@@ -272,3 +272,42 @@ def test_a_chat_on_an_address_the_user_gave_stays_there(rig, managed):
         assert not any(f"own {n}" in servers.custom_text() + servers.local_text() for n in ("one", "two", "three"))
     finally:
         own.close()
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("route", ["local", "typed", "plain", "entry"])
+def test_a_reopened_local_chat_whose_models_are_all_deleted_is_refused(rig, route):
+    """The server is off, no model is left and the default is an outside endpoint. The other routes still answer."""
+    servers, start = rig
+    own = OwnServer()
+    try:
+        servers.config("custom:custom")
+        path = servers.home / "config.yaml"
+        config = json.loads(path.read_text())
+        config["model_aliases"]["mine"] = {"model": "m1", "provider": "llamacpp", "base_url": own.url}
+        config["providers"]["other"] = {"base_url": own.url, "api_key": "own-key", "models": ["m2"]}
+        path.write_text(json.dumps(config))
+        servers.start_local()
+        app = start()
+        created = app.call("session.create", cols=80)["result"]
+        sid, key = created["session_id"], created["stored_session_id"]
+        pick = {"local": f"{SPARK} --provider llamacpp", "typed": "mine", "entry": "m2 --provider custom:other",
+                "plain": f"{REMOTE_MODEL} --provider custom:custom"}[route]
+        assert "result" in app.call("config.set", session_id=sid, key="model", value=f"{pick} --session")
+        mine = {"local": "local", "plain": "custom"}.get(route, "own")
+        assert app.turn(sid, "hello")["text"] == f"answered by {mine}"
+        app.close()
+
+        servers.stop_local()
+        servers.delete_models()
+        app = start()
+        sid = app.call("session.resume", session_id=key, cols=80)["result"]["session_id"]
+        for text in ("PRIVATE one", "PRIVATE two"):
+            if route != "local":
+                assert app.turn(sid, text)["text"] == f"answered by {mine}"
+                continue
+            refused = app.turn(sid, text)
+            assert "PRIVATE" not in servers.custom_text() + "".join(own.bodies)
+            assert refused["status"] == "error" and "local model server" in refused["text"], refused
+    finally:
+        own.close()

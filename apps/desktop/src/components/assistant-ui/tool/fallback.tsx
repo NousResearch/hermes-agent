@@ -103,6 +103,7 @@ import {
 } from './fallback-model'
 import { MAX_TOOL_RENDER_CHARS } from './fallback-model/format'
 import { isToolCallPart, summarizeToolRun } from './run-summary'
+import { ToolRunTrail } from './run-trail'
 import {
   ToolOutputPreviewBar,
   type ToolOutputPreviewCopy,
@@ -803,7 +804,10 @@ function ToolEntry({ part }: ToolEntryProps) {
   // what's painted, so the row's Copy button still yields the full output.
   // When the row still holds a server-truncated preview, Copy fetches the full
   // row on demand so the user never copies a clipped snippet.
-  const copyAction = useMemo(() => (open ? toolCopyPayload(stablePart, view) : { label: '', text: '' }), [open, stablePart, view])
+  const copyAction = useMemo(
+    () => (open ? toolCopyPayload(stablePart, view) : { label: '', text: '' }),
+    [open, stablePart, view]
+  )
   const copyText = useMemo(
     () => (open ? preview.resolveCopyText(stablePart, copyAction.text) : () => Promise.resolve('')),
     [copyAction.text, open, preview, stablePart]
@@ -1608,6 +1612,7 @@ const ToolRun: FC<PropsWithChildren<{ endIndex: number; startIndex: number }>> =
   const summarized = recordView
   const expanded = !summarized || count < 2 || (persistedOpen ?? rowOpen)
   const collapsed = representedByApproval && !rowOpen && !persistedOpen
+  const trailActive = live && !summarized && count > 1 && !rowOpen && !representedByApproval
   const reduced = useReducedMotion()
 
   // The original runtime stays mounted while its summary owns the activity.
@@ -1629,6 +1634,7 @@ const ToolRun: FC<PropsWithChildren<{ endIndex: number; startIndex: number }>> =
         startedAt={startedAt}
         summarized={summarized}
         summary={summary}
+        trailActive={trailActive}
         userDevice={userDevice}
       >
         {children}
@@ -1652,6 +1658,7 @@ function ToolRunFrame({
   startedAt,
   summarized,
   summary,
+  trailActive,
   userDevice
 }: PropsWithChildren<{
   collapsed: boolean
@@ -1667,6 +1674,7 @@ function ToolRunFrame({
   startedAt?: number
   summarized: boolean
   summary: string
+  trailActive: boolean
   userDevice: boolean
 }>) {
   const instant = useDrawerMotionInstant()
@@ -1703,9 +1711,9 @@ function ToolRunFrame({
         />
       )}
       <ToolDrawerBody focusRef={toggleRef} open={expanded}>
-        <div className="grid grid-cols-1 min-w-0 max-w-full gap-(--tool-row-gap)" data-tool-steps="">
+        <ToolRunTrail active={trailActive} instant={instant}>
           {children}
-        </div>
+        </ToolRunTrail>
       </ToolDrawerBody>
     </motion.div>
   )

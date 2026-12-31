@@ -589,6 +589,24 @@ def sync(token: dict) -> None:
         print(f"  ⚠ Could not update the paused-gateway record {record_path()}: {exc}")
 
 
+def waiting_for_gateway(home: Path) -> bool:
+    """True while a live update has asked the gateway on *home* to exit and it still runs. A wait that
+    ran out drops the gateway from the record before any file moves, so it reads False again."""
+    from gateway.status import _same_hermes_home
+    try:
+        body = read()
+    except RecordUnknown:
+        return False
+    if body is None or not identity_is_live(body.get("owner")):
+        return False
+    token = body["token"]
+    if token.get("force"):
+        return False
+    asked = set(map(str, token.get("stop_sent") or [])) & _live_pids(token)
+    return any(str(entry.get("pid")) in asked and entry.get("home") and _same_hermes_home(entry["home"], home)
+               for entry in [*(token.get("posix_units") or []), *(token.get("unmapped") or [])])
+
+
 def _live_update_elsewhere() -> bool:
     """A live update other than the one this process belongs to. The update tree holding the
     checkout lock (this process plus the partner whose marker it adopted) is not "elsewhere"."""

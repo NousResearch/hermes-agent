@@ -433,13 +433,19 @@ def _update_fenced(homes) -> bool:
 
 
 def _fenced_verdict(home: Path, timeout: float) -> GatewayDiscovery:
-    """What ensure answers while an update owns the install. The update's own drain
-    (``pause-for-update``) is a restart's after-turn wait whose owner may hold a turn parked on
-    approval/clarify, so it is handed out for clients to answer it (#139041). Discovery only:
-    nothing is started or replaced while fenced, and any other owner state stays ``update_paused``."""
+    """What ensure answers while an update owns the install: the owner the update is waiting for,
+    which still runs its turns and may hold one parked on approval/clarify (#139041), else
+    ``update_paused``. That owner is in a restart wait whether it says so (``draining``) or keeps
+    serving as ``ready`` until it is idle, which only the update's pause record tells apart from an
+    owner running while files move (#159338). Discovery only: nothing is started or replaced."""
     observed = discover_gateway_endpoint(home, timeout=timeout)
     if observed.state == "draining" and attachable(observed):
         return observed
+    if observed.state == "ready" and observed.endpoint is not None:
+        from gateway.drain_control import RESTART_WAIT_REASON
+        from hermes_cli.update_pause_record import waiting_for_gateway
+        if waiting_for_gateway(control_home_for(home, observed.endpoint)):
+            return GatewayDiscovery("draining", observed.endpoint, reason_code=RESTART_WAIT_REASON)
     return GatewayDiscovery("draining", reason_code="update_paused")
 
 

@@ -278,6 +278,26 @@ def capped_attachment_notice(platform: str, label: str, limit: int) -> str:
     return f"{platform} attachment {label} was not downloaded: it is over the {format_bytes(limit)} attachment limit."
 
 
+class InboundMediaTooLarge(ValueError):
+    """An inbound file over ``gateway.max_inbound_media_bytes``. An adapter that drops the file adds
+    :meth:`skip` to the message (:func:`with_skipped_files`)."""
+
+    def __init__(self, media_type: str, size: int, limit: int):
+        super().__init__(f"Inbound {media_type} payload is too large ({size} bytes > {limit} bytes)")
+        self.limit = limit
+
+    def skip(self, platform: str, label: str) -> str:
+        """Log the skipped file and return the line that tells the agent about it."""
+        logger.warning("[%s] Skipping attachment: %s", platform, self)
+        return f"[{capped_attachment_notice(platform, ' '.join(str(label).split()) or 'file', self.limit)}]"
+
+
+def with_skipped_files(text: str, skipped: list[str]) -> str:
+    """``text`` plus the :meth:`InboundMediaTooLarge.skip` lines, so the turn does not read as if nothing
+    was attached. A command keeps its text as sent: the lines would become its arguments."""
+    return text if caption_is_command(text) else "\n\n".join(filter(None, [text, *skipped]))
+
+
 def bounded_put(store: MutableMapping[str, Any], key: str, value: Any, cap: int) -> None:
     """Insert into an insertion-ordered mapping with a hard size bound, evicting the oldest keys. A
     re-put moves the key to the newest position so live entries outlast stale ones."""

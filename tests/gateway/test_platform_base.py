@@ -17,6 +17,7 @@ from gateway.platforms.base import (
     utf16_len,
     _prefix_within_utf16_limit,
     cache_audio_from_bytes,
+    cache_document_from_bytes,
 )
 from gateway.platforms.base_log_safety import safe_url_for_log
 from gateway.platforms.event import MessageEvent
@@ -49,6 +50,44 @@ class TestInboundMediaSizeCap:
         monkeypatch.setattr(base, "get_inbound_media_max_bytes", lambda: 16)
         with pytest.raises(ValueError, match="Inbound image payload is too large"):
             cache_image_from_bytes(self._PNG, ext=".png")
+
+    def test_document_over_the_cap_never_reaches_the_cache(self, monkeypatch, tmp_path):
+        from gateway.platforms import base
+        cache = tmp_path / "documents"
+        cache.mkdir()
+        monkeypatch.setattr(base, "get_inbound_media_max_bytes", lambda: 16)
+        monkeypatch.setattr(base, "get_document_cache_dir", lambda: cache)
+        with pytest.raises(ValueError, match="Inbound document payload is too large"):
+            cache_document_from_bytes(b"x" * 17, "report.pdf")
+        assert list(cache.iterdir()) == []
+        assert Path(cache_document_from_bytes(b"x" * 16, "report.pdf")).read_bytes() == b"x" * 16
+
+    @pytest.mark.parametrize("configured, expected", [
+        (".inf", 128 * 1024 * 1024), ("-.inf", 128 * 1024 * 1024), (".nan", 128 * 1024 * 1024), ("0", 0), ("-1", -1)])
+    def test_a_cap_that_is_not_a_finite_number_is_the_default(self, monkeypatch, tmp_path, configured, expected):
+        from gateway.platforms.base import get_inbound_media_max_bytes
+        (tmp_path / "config.yaml").write_text(f"gateway:\n  max_inbound_media_bytes: {configured}\n", encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        assert get_inbound_media_max_bytes() == expected
+
+    @pytest.mark.parametrize("name", ["", ".", "..", "\x00"])
+    def test_document_without_a_usable_name_is_still_cached(self, monkeypatch, tmp_path, name):
+        from gateway.platforms import base
+        monkeypatch.setattr(base, "get_document_cache_dir", lambda: tmp_path)
+        assert cache_document_from_bytes(b"x", name).endswith("_document")
+
+    def test_oversized_email_attachment_is_skipped_and_the_rest_kept(self, monkeypatch, tmp_path):
+        from email.message import EmailMessage
+
+        from gateway.platforms import base
+        from plugins.platforms.email.adapter import _extract_attachments
+        monkeypatch.setattr(base, "get_inbound_media_max_bytes", lambda: 16)
+        monkeypatch.setattr(base, "get_document_cache_dir", lambda: tmp_path)
+        mail = EmailMessage()
+        mail.set_content("see attached")
+        mail.add_attachment(b"x" * 64, maintype="application", subtype="pdf", filename="big.pdf")
+        mail.add_attachment(b"ok", maintype="application", subtype="pdf", filename="small.pdf")
+        assert [a["filename"] for a in _extract_attachments(mail)] == ["small.pdf"]
 
 
 class TestSafeUrlForLog:

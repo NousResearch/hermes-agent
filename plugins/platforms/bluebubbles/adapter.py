@@ -30,7 +30,7 @@ from gateway.platforms.base import (
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms.media_cache import ext_for_mime
 from gateway.platforms.helpers import compile_mention_patterns, spoken_mention_clips, strip_markdown
-from gateway.platforms.helpers import voice_mention_gate_enabled, authorization_ready
+from gateway.platforms.helpers import InboundMediaTooLarge, voice_mention_gate_enabled, authorization_ready, with_skipped_files
 from utils import TRUTHY_STRINGS
 
 # Historical BlueBubbles mime→ext maps, preserved verbatim as overrides for the shared dispatch in
@@ -596,7 +596,8 @@ class BlueBubblesAdapter(BasePlatformAdapter):
     # --- Inbound attachment downloading ---
 
     async def _download_attachment(self, att_guid: str, att_meta: dict[str, Any]) -> Optional[str]:
-        """Download an attachment and cache it locally; local path or None on failure."""
+        """Download an attachment and cache it locally; local path or None on failure.
+        Raises ``InboundMediaTooLarge`` for a file over the inbound cap."""
         # quote() keeps "." and "..", which httpx resolves as dot segments: the request
         # would leave /api/v1/attachment/ and hit another endpoint with the password.
         if not self.client or att_guid in {".", ".."}:
@@ -613,6 +614,8 @@ class BlueBubblesAdapter(BasePlatformAdapter):
                 return await cache_audio_from_bytes_async(data, _closed_ext(mime, _BLUEBUBBLES_AUDIO_EXT_OVERRIDES, ".mp3"))
             # Videos, documents, and everything else
             return await cache_document_from_bytes_async(data, att_meta.get("transferName", "") or f"file_{uuid.uuid4().hex[:8]}")
+        except InboundMediaTooLarge:
+            raise
         except Exception as exc:
             logger.warning("[bluebubbles] failed to download attachment %s: %s", _redact(att_guid), _safe_error(exc, self.server_url))
             return None
@@ -645,14 +648,20 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             return json.loads(payload_str) if payload_str else {}
 
     async def _collect_attachments(self, record: dict[str, Any]):
-        """Download inbound attachments; returns (media_urls, media_types, msg_type, voice_paths)."""
+        """Download inbound attachments; returns (media_urls, media_types, msg_type, voice_paths, notes on files
+        over the cap)."""
         media_urls: list[str] = []
         media_types: list[str] = []
+        skipped: list[str] = []
         voice_paths: list[str] = []
         msg_type = MessageType.TEXT
         for att in record.get("attachments") or []:
             att_guid = att.get("guid", "")
-            cached = await self._download_attachment(att_guid, att) if att_guid else None
+            try:
+                cached = await self._download_attachment(att_guid, att) if att_guid else None
+            except InboundMediaTooLarge as exc:
+                skipped.append(exc.skip("BlueBubbles", att.get("transferName") or ""))
+                continue
             if not cached:
                 continue
             mime = (att.get("mimeType") or "").lower()
@@ -667,7 +676,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
                         else MessageType.VIDEO if mime.startswith("video/") else MessageType.DOCUMENT)
         if len(media_urls) > 1 and any(m.split("/")[0] == "image" for m in media_types):  # any image → PHOTO
             msg_type = MessageType.PHOTO
-        return media_urls, media_types, msg_type, voice_paths
+        return media_urls, media_types, msg_type, voice_paths, skipped
 
     def _webhook_token(self, request) -> Optional[str]:
         return (request.query.get("password") or request.query.get("guid") or request.headers.get("x-password")
@@ -727,9 +736,9 @@ class BlueBubblesAdapter(BasePlatformAdapter):
         # The fetch spends the server password and disk on a sender-chosen file: only the gateway's explicit
         # True permits it. The message still dispatches so the runner applies denial/pairing.
         has_attachments = bool(record.get("attachments"))
-        media_urls, media_types, msg_type, voice_paths = [], [], MessageType.TEXT, []
+        media_urls, media_types, msg_type, voice_paths, skipped = [], [], MessageType.TEXT, [], []
         if has_attachments and await authorization_ready(self) and self._is_sender_authorized(sender, chat_type, session_chat_id) is True:
-            media_urls, media_types, msg_type, voice_paths = await self._collect_attachments(record)
+            media_urls, media_types, msg_type, voice_paths, skipped = await self._collect_attachments(record)
         # Only the memo's audio enters gate STT; a rejected envelope's other files are deleted with it.
         if spoken and not await spoken_mention_clips(
                 voice_paths, self._mention_patterns, adapter=self, source=self.build_source(
@@ -744,6 +753,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             msg_type = MessageType.VOICE
         if not text and (media_urls or has_attachments):
             text = "(attachment)"
+        text = with_skipped_files(text, skipped)
         if not sender or not (chat_guid or chat_identifier) or not text:
             return web.json_response({"error": "missing message fields"}, status=400)
         source = self.build_source(chat_id=session_chat_id, chat_name=chat_identifier or sender,

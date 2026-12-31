@@ -78,8 +78,8 @@ from gateway.platforms.base import (
     SendResult, resolve_proxy_url, proxy_kwargs_for_aiohttp, safe_proxy_url_for_log, ssrf_redirect_guard, describe_proxy_error,
 )
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
-from gateway.platforms.helpers import (
-    MD_LINK_LABEL, ThreadParticipationTracker, authorization_ready, hash_for_log, unescape_md_link_label)
+from gateway.platforms.helpers import (InboundMediaTooLarge, MD_LINK_LABEL, ThreadParticipationTracker,
+    authorization_ready, hash_for_log, unescape_md_link_label, with_skipped_files)
 from plugins.platforms.matrix.media_download import MatrixMediaTooLarge, download_mxc_capped, read_body_capped
 from plugins.platforms.matrix.adapter_html import _latex_to_tokens, _pre_sanitize_matrix_markdown, _sanitize_matrix_html
 from plugins.platforms.matrix.session_proxy import matrix_redaction_proxy
@@ -2136,7 +2136,7 @@ class MatrixAdapter(BasePlatformAdapter):
         if ctx is None:
             return
         # Cache locally so downstream tools get a real file path.
-        cached_path = None
+        cached_path, skipped = None, []
         if url:
             try:
                 cached_path = await self._download_and_cache_media(
@@ -2145,6 +2145,8 @@ class MatrixAdapter(BasePlatformAdapter):
             except MatrixMediaTooLarge as e:
                 logger.warning("[Matrix] Rejecting oversized inbound media %s: %s", event_id, e)
                 return
+            except InboundMediaTooLarge as e:  # no URL fallback: admission would refuse the whole message
+                url, skipped = "", [e.skip("Matrix", source_content.get("filename") or body)]
             except Exception as e:
                 logger.warning("[Matrix] Failed to cache media: %s", e)
         # Unencrypted media may fall back to the HTTP download URL when caching failed.
@@ -2154,6 +2156,7 @@ class MatrixAdapter(BasePlatformAdapter):
             room_id, sender, event_id, body, source_content, relates_to, ctx=ctx, message_type=msg_type,
             media_urls=media_urls, media_types=[media_type] if media_urls else None, media_msgtype=msgtype)
         if msg_event is not None:
+            msg_event.text = with_skipped_files(msg_event.text, skipped)
             await self.handle_message(msg_event)
 
     @staticmethod
@@ -2186,10 +2189,7 @@ class MatrixAdapter(BasePlatformAdapter):
                 return None
             file_bytes = decrypt_attachment(file_bytes, key_value, hash_value, iv_value)
         from gateway.platforms.base import (
-            cache_audio_from_bytes_async,
-            cache_document_from_bytes_async,
-            cache_image_from_bytes_async,
-        )
+            cache_audio_from_bytes_async, cache_document_from_bytes_async, cache_image_from_bytes_async)
         if msg_type == MessageType.PHOTO:
             ext_map = {"image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif", "image/webp": ".webp"}
             cached_path = await cache_image_from_bytes_async(file_bytes, ext=ext_map.get(media_type, ".jpg"))

@@ -49,6 +49,7 @@ from gateway.platforms.helpers import (
     MD_LINK_LABEL, STAR_EMPHASIS_RULES, MessageDeduplicator, cancel_task, link_label_and_url, strip_prose_markdown)
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.config import Platform
+from gateway.platforms.helpers import InboundMediaTooLarge, with_skipped_files
 
 logger = logging.getLogger(__name__)
 
@@ -561,11 +562,13 @@ class LineAdapter(BasePlatformAdapter):
         if msg_type == "text":
             text = msg.get("text", "") or ""
         elif msg_type in _INBOUND_MEDIA_EXT:  # fetch, cache, surface a vision-friendly local path
-            local_path, media_type = await self._download_media(
-                message_id, msg_type, filename=msg.get("fileName") or msg.get("file_name"))
-            if local_path:
-                media_urls, media_types = [local_path], [media_type]
-            text = f"[{msg_type}]"
+            filename, text = msg.get("fileName") or msg.get("file_name"), f"[{msg_type}]"
+            try:
+                local_path, media_type = await self._download_media(message_id, msg_type, filename=filename)
+                if local_path:
+                    media_urls, media_types = [local_path], [media_type]
+            except InboundMediaTooLarge as exc:
+                text = with_skipped_files(text, [exc.skip("LINE", filename or msg_type)])
         elif msg_type == "sticker":  # sticker keywords and a place's title/address are not the sender's words
             text = inert_references(f"[sticker: {', '.join(msg['keywords'])}]") if msg.get("keywords") else "[sticker]"
         elif msg_type == "location":
@@ -678,6 +681,8 @@ class LineAdapter(BasePlatformAdapter):
             document_name = filename or f"line_file{ext}"
             mime = mimetypes.guess_type(document_name)[0] or "application/octet-stream"
             return await cache_document_from_bytes_async(data, document_name), mime
+        except InboundMediaTooLarge:
+            raise
         except Exception as exc:
             logger.warning("LINE: failed to cache %s payload: %s", msg_type, exc)
             return None, ""

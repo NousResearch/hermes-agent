@@ -30,7 +30,7 @@ from gateway.platforms.base import (
     cache_audio_from_bytes_async, cache_document_from_bytes_async, cache_image_from_url, utf16_len,
 )
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
-from gateway.platforms.helpers import redact_phone
+from gateway.platforms.helpers import InboundMediaTooLarge, redact_phone, with_skipped_files
 from gateway.platforms.helpers import cancel_task, authorization_ready
 from gateway.platforms.media_cache import mime_for_ext
 from speech.audio_container import CONTAINER_TO_EXT, sniff_container
@@ -404,10 +404,11 @@ class SignalAdapter(BasePlatformAdapter):
             text = text.replace("  ", " ").strip()  # collapse only the doubled space; newlines preserved
         return True, text
 
-    async def _collect_attachments(self, attachments_data: list) -> tuple[list[str], list[str]]:
-        """Fetch + cache inbound attachments; returns (media_urls, media_types)."""
+    async def _collect_attachments(self, attachments_data: list) -> tuple[list[str], list[str], list[str]]:
+        """Fetch + cache inbound attachments; returns (media_urls, media_types, notes on files over the cap)."""
         media_urls: list[str] = []
         media_types: list[str] = []
+        skipped: list[str] = []
         for att in attachments_data:
             att_id, att_size = att.get("id"), att.get("size", 0)
             if not att_id:
@@ -420,9 +421,11 @@ class SignalAdapter(BasePlatformAdapter):
                 if cached_path:
                     media_urls.append(cached_path)
                     media_types.append(att.get("contentType") or _ext_to_mime(ext))
+            except InboundMediaTooLarge as exc:
+                skipped.append(exc.skip("Signal", att.get("filename") or att.get("contentType") or ""))
             except Exception:
                 logger.exception("Signal: failed to fetch attachment %s", att_id)
-        return media_urls, media_types
+        return media_urls, media_types, skipped
 
     async def _handle_envelope(self, envelope: dict) -> None:
         """Process an incoming signal-cli envelope."""
@@ -482,7 +485,8 @@ class SignalAdapter(BasePlatformAdapter):
         if attachments_data:
             # source.is_bot (bot_users) so a peer bot gets the gateway's bot verdict (loop-guard cooldown).
             if await authorization_ready(self) and self._is_sender_authorized(sender, source.chat_type, chat_id, is_bot=source.is_bot) is True:
-                media_urls, media_types = await self._collect_attachments(attachments_data)
+                media_urls, media_types, skipped = await self._collect_attachments(attachments_data)
+                text = with_skipped_files(text, skipped)
             else:
                 logger.debug("Signal: skipping attachments for unauthorized sender %s", redact_phone(sender))
         # Skip contentless envelopes (profile key updates, empty messages) that still carry a

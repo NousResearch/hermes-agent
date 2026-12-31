@@ -429,7 +429,7 @@ from gateway.platform_registry import registered_trait as _registered_trait
 from gateway.platforms.helpers import (
     append_text as _append_text, consume_detached_handler_exception as _consume_detached_handler_exception, defer_turn_cleanup,
     fence_state_after, reply_file_off, try_reply_file, typing_metadata_for_turn, sender_may_see_activity, typing_pause_key,
-    typing_refresh_wanted, hash_for_log)
+    typing_refresh_wanted, hash_for_log, InboundMediaTooLarge)
 from gateway.platforms.base_post_delivery import run_post_delivery_callback, turn_run_generation
 from gateway.platforms.base_delivery_ledger import (
     finalize_final_obligation, is_peer_wait, ledger_attempted, ledger_bracket, record_final_obligation, redeliver_after_peer_wrote, send_ledgered_final)
@@ -506,18 +506,18 @@ DEFAULT_INBOUND_MEDIA_MAX_BYTES = 128 * 1024 * 1024
 
 def get_inbound_media_max_bytes() -> int:
     """Max inbound media bytes held in memory (``gateway.max_inbound_media_bytes``);
-    ``0`` / negative / unparseable disables the cap; unreadable config → default."""
+    ``0`` / negative disables the cap; unreadable config or not a finite number → default."""
     return _or_default(lambda: int(_config_section("gateway")["max_inbound_media_bytes"]),
-                       DEFAULT_INBOUND_MEDIA_MAX_BYTES, (KeyError, TypeError, ValueError))
+                       DEFAULT_INBOUND_MEDIA_MAX_BYTES, (KeyError, TypeError, ValueError, OverflowError))
 
 
 def validate_inbound_media_size(
     size: int, *, media_type: str = "media", max_bytes: Optional[int] = None) -> None:
-    """Raise ``ValueError`` if an inbound payload exceeds the cap (``max_bytes`` of ``0`` or below
+    """Raise ``InboundMediaTooLarge`` if an inbound payload exceeds the cap (``max_bytes`` of ``0`` or below
     disables it; pass it explicitly to resolve the limit once across an incremental read)."""
     limit = get_inbound_media_max_bytes() if max_bytes is None else max_bytes
     if limit > 0 and size > limit:
-        raise ValueError(f"Inbound {media_type} payload is too large ({size} bytes > {limit} bytes)")
+        raise InboundMediaTooLarge(media_type, size, limit)
 
 
 async def read_httpx_body_with_limit(response, *, media_type: str, body=None, max_bytes: Optional[int] = None) -> bytes:
@@ -1357,13 +1357,13 @@ def _strip_media_tag_directives(text: str) -> str:
 
 
 def cache_document_from_bytes(data: bytes, filename: str) -> str:
-    """Save raw document bytes to the cache as ``doc_{uuid12}_{original_name}`` and return
-    the absolute path; raises ValueError if the sanitized path escapes the cache directory."""
+    """Save raw document bytes to the cache as ``doc_{uuid12}_{original_name}`` and return the absolute
+    path; raises ValueError over the inbound cap or if the sanitized path escapes the cache directory."""
+    validate_inbound_media_size(len(data), media_type="document")
     cache_dir = get_document_cache_dir()
     # Sanitize: no directory parts, NULs or "@" (the path is echoed into text read for @ references)
     safe_name = (Path(filename).name if filename else "document").replace("\x00", "").replace("@", "_").strip()
-    if not safe_name or safe_name in {".", ".."}:
-        safe_name = "document"
+    safe_name = "document" if safe_name in {"", ".", ".."} else safe_name
     filepath = cache_dir / fit_name_component(f"doc_{uuid.uuid4().hex[:12]}_", safe_name)
     # Final safety check: ensure path stays inside cache dir
     if not filepath.resolve().is_relative_to(cache_dir.resolve()):

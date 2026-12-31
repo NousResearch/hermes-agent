@@ -42,8 +42,7 @@ function Harness({ text, asyncResult }: { text: string; asyncResult?: string }) 
   )
 }
 
-const FAILED_TURN_NOTICE =
-  'Your request was not processed. Send it again if you still want me to carry it out.'
+const FAILED_TURN_NOTICE = 'Your request was not processed. Send it again if you still want me to carry it out.'
 
 const noticeMessage = (): ThreadMessage =>
   ({
@@ -115,6 +114,15 @@ function expectTimestampSeparated(container: HTMLElement, precedingText: string)
   expect(stamp).toBeTruthy()
   expect(row?.textContent).toContain(`${precedingText} ${stamp}`)
 }
+
+/** Exact class tokens of an element — membership, never substring (#127150 review). */
+const classTokensOf = (element: Element) => element.className.split(/\s+/)
+
+/** The one block per report line the multiline branches render. The block +
+ *  pre-wrap pair is unique to them: the timestamp's own `block` must not match. */
+const reportLineSpans = (container: HTMLElement) => [
+  ...container.querySelectorAll<HTMLElement>('[data-role="system"] span.block.whitespace-pre-wrap')
+]
 
 afterEach(() => {
   cleanup()
@@ -207,20 +215,104 @@ describe('system message timestamp text separation', () => {
     expectTimestampSeparated(container, 'rerun tests')
   })
 
-  it('gives multiline reports the full reading-column layout', () => {
+  it('gives multiline reports the full reading-column layout as exact class tokens', () => {
     const { container } = render(
       <Harness
         text={'slash:/memory pending\n  abc123 [auto]  staged memory entry\n      replaces entry: ' + 'x'.repeat(120)}
       />
     )
-    const row = container.querySelector('[data-role="system"]')
+    const row = container.querySelector('[data-role="system"]')!
 
-    expect(row?.className).toContain('w-full')
-    expect(row?.className).toContain('max-w-full')
-    expect(row?.className).toContain('self-start')
-    expect(row?.className).toContain('pl-(--message-text-indent)')
-    expect(row?.className).toContain('text-sm')
-    expect(row?.className).not.toContain('w-[60%]')
+    expect(row.getAttribute('data-multiline')).toBe('true')
+    expect(classTokensOf(row)).toEqual(
+      expect.arrayContaining([
+        'px-2',
+        'py-0.5',
+        'w-full',
+        'max-w-full',
+        'self-start',
+        'pl-(--message-text-indent)',
+        'text-sm',
+        'leading-6',
+        'text-muted-foreground'
+      ])
+    )
+    expect(classTokensOf(row)).not.toContain('w-[60%]')
+  })
+
+  it('keeps a single-line status in the compact centered column without the multiline marker', () => {
+    const { container } = render(<Harness text={'slash:/model\nmodel changed'} />)
+    const row = container.querySelector('[data-role="system"]')!
+    const tokens = classTokensOf(row)
+
+    expect(row.hasAttribute('data-multiline')).toBe(false)
+    expect(tokens).toEqual(
+      expect.arrayContaining([
+        'w-[60%]',
+        'max-w-[44rem]',
+        'self-center',
+        'text-[0.6875rem]',
+        'leading-5',
+        'text-muted-foreground/60',
+        'text-center'
+      ])
+    )
+    expect(tokens).not.toContain('text-sm')
+    expect(tokens).not.toContain('w-full')
+  })
+
+  it('renders plain multiline system text as per-line blocks with the entry indents as hanging indents', () => {
+    const { container } = render(
+      <Harness
+        text={
+          'Memory update queued:\n  abc123 [auto]  staged memory entry\n      replaces entry: abc122\n\nsecond paragraph'
+        }
+      />
+    )
+    const row = container.querySelector('[data-role="system"]')!
+
+    expect(row.getAttribute('data-multiline')).toBe('true')
+    const lines = reportLineSpans(container)
+
+    expect(lines).toHaveLength(4)
+    // write_approval_commands.py emits two-space entries and six-space
+    // sub-entries; each line's leading-space count becomes its hanging indent
+    // (padding-left: Nch; text-indent: -Nch) so a wrapped continuation aligns
+    // with the entry's text start.
+    expect(lines.map(line => line.style.paddingLeft)).toEqual(['', '2ch', '6ch', ''])
+    expect(lines.map(line => line.style.textIndent)).toEqual(['', '-2ch', '-6ch', ''])
+    // Leading spaces stay in the text: copy keeps the emitted shape verbatim.
+    expect(lines[1].textContent).toBe('  abc123 [auto]  staged memory entry')
+    // A blank line's block would collapse to zero height; it renders a <br>.
+    expect(row.querySelectorAll('br')).toHaveLength(1)
+  })
+
+  it('renders slash report lines as per-line hanging-indent blocks too', () => {
+    const { container } = render(
+      <Harness
+        text={
+          'slash:/memory status\nPending writes:\n  abc123 [auto]  staged memory entry\n      replaces entry: abc122 old text'
+        }
+      />
+    )
+    const row = container.querySelector('[data-role="system"]')!
+
+    expect(row.getAttribute('data-multiline')).toBe('true')
+    expect(row.hasAttribute('data-tabular')).toBe(false)
+    expect(reportLineSpans(container).map(line => line.style.paddingLeft)).toEqual(['', '2ch', '6ch'])
+  })
+
+  it('marks a usage-window gauge report as tabular and keeps its meta-step face', () => {
+    const output =
+      'Session Token Usage\nInput tokens:                 13,527\n\nNous Plan\nToday  [||        ]  20% used'
+    const { container } = render(<Harness text={`slash:/usage\n${output}`} />)
+    const row = container.querySelector('[data-role="system"]')!
+
+    expect(row.getAttribute('data-multiline')).toBe('true')
+    expect(row.getAttribute('data-tabular')).toBe('true')
+    const tokens = classTokensOf(reportLineSpans(container)[0])
+
+    expect(tokens).toEqual(expect.arrayContaining(['font-mono', 'block', 'whitespace-pre-wrap']))
   })
 })
 
@@ -232,7 +324,7 @@ describe('slash output face', () => {
       <Harness text={'slash:/usage\nSession Token Usage\nInput tokens:                 13,527'} />
     )
 
-    expect(body(container)?.className).not.toContain('font-mono')
+    expect(classTokensOf(body(container)!)).not.toContain('font-mono')
   })
 
   it('renders a usage-window /usage block (plan gauges) monospace', () => {
@@ -240,7 +332,7 @@ describe('slash output face', () => {
       'Session Token Usage\nInput tokens:                 13,527\n\nNous Plan\nToday  [||        ]  20% used'
     const { container } = render(<Harness text={`slash:/usage\n${output}`} />)
 
-    expect(body(container)?.className).toContain('font-mono')
+    expect(classTokensOf(body(container)!)).toContain('font-mono')
   })
 })
 
@@ -288,9 +380,7 @@ describe('failed-turn retry notice', () => {
   it('leaves a notice without prompt payload as plain text', () => {
     const onRetryFailedTurn = vi.fn(async () => {})
     const empty = { ...noticeMessage(), metadata: { custom: {} } } as unknown as ThreadMessage
-    const { queryByRole } = render(
-      <RetryHarness notice={empty} onRetryFailedTurn={onRetryFailedTurn} />
-    )
+    const { queryByRole } = render(<RetryHarness notice={empty} onRetryFailedTurn={onRetryFailedTurn} />)
 
     expect(queryByRole('button', { name: 'Send it again' })).toBeNull()
   })
@@ -313,5 +403,94 @@ describe('failed-turn retry notice', () => {
     const { queryByRole } = render(<RetryHarness onRetryFailedTurn={onRetryFailedTurn} />)
 
     expect(queryByRole('button', { name: 'Send it again' })).toBeNull()
+  })
+})
+
+describe('the multiline report rules in redesign.css', () => {
+  const redesignCss = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), 'redesign.css'), 'utf8')
+
+  it('scopes a portal body-size rule to the multiline marker', () => {
+    const rule =
+      redesignCss.match(
+        /:root\[data-shell='portal'\] \[data-slot='aui_system-message-root'\]\[data-multiline='true'\] \{[^}]*\}/
+      )?.[0] ?? ''
+
+    expect(rule).not.toBe('')
+    expect(rule).toContain('font-size: var(--portal-conversation-body-size)')
+    expect(rule).toContain('color: var(--ui-text-secondary)')
+  })
+
+  it('keeps the tabular gauge block at the meta floor it was drawn at', () => {
+    const rule = redesignCss.match(/\[data-multiline='true'\]\[data-tabular='true'\] \{[^}]*\}/)?.[0] ?? ''
+
+    expect(rule).not.toBe('')
+    expect(rule).toContain('font-size: var(--portal-conversation-meta-size)')
+    expect(rule).toContain('color: var(--ui-text-tertiary)')
+  })
+
+  it('leaves the compact one-line-notice floor for unmarked system rows untouched', () => {
+    const rule =
+      redesignCss.match(/:root\[data-shell='portal'\] \[data-slot='aui_system-message-root'\] \{[^}]*\}/)?.[0] ?? ''
+
+    expect(rule).not.toBe('')
+    expect(rule).toContain('font-size: var(--portal-conversation-meta-size)')
+    expect(rule).toContain('color: var(--ui-text-tertiary)')
+  })
+})
+
+describe('multiline reports under the portal shell', () => {
+  // jsdom keeps var() declarations verbatim in computed color, so injecting the
+  // real stylesheet proves the cascade: the scoped multiline rule must beat the
+  // one-line-notice floor by specificity, exactly as it must in the portal.
+  // The rendered px size (calc resolution) is browser work — the
+  // transcript-text-scale e2e covers the portal shell in CI.
+  const redesignCss = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), 'redesign.css'), 'utf8')
+
+  afterEach(() => {
+    delete window.document.documentElement.dataset.shell
+  })
+
+  it('colors a multiline report at the readable secondary ink, not the notice floor', () => {
+    window.document.documentElement.dataset.shell = 'portal'
+    const { container } = render(
+      <>
+        <style>{redesignCss}</style>
+        <Harness text={'slash:/memory status\nPending writes:\n  abc123 [auto]  staged memory entry'} />
+      </>
+    )
+    const row = container.querySelector('[data-role="system"][data-multiline="true"]')!
+
+    expect(row).toBeTruthy()
+    expect(getComputedStyle(row).color).toBe('var(--ui-text-secondary)')
+  })
+
+  it('keeps a single-line status at the tertiary notice floor', () => {
+    window.document.documentElement.dataset.shell = 'portal'
+    const { container } = render(
+      <>
+        <style>{redesignCss}</style>
+        <Harness text={'slash:/model\nmodel changed'} />
+      </>
+    )
+    const row = container.querySelector('[data-role="system"]')!
+
+    expect(row.hasAttribute('data-multiline')).toBe(false)
+    expect(getComputedStyle(row).color).toBe('var(--ui-text-tertiary)')
+  })
+
+  it('keeps the tabular gauge block at the tertiary notice floor', () => {
+    window.document.documentElement.dataset.shell = 'portal'
+    const output =
+      'Session Token Usage\nInput tokens:                 13,527\n\nNous Plan\nToday  [||        ]  20% used'
+    const { container } = render(
+      <>
+        <style>{redesignCss}</style>
+        <Harness text={`slash:/usage\n${output}`} />
+      </>
+    )
+    const row = container.querySelector('[data-role="system"][data-tabular="true"]')!
+
+    expect(row).toBeTruthy()
+    expect(getComputedStyle(row).color).toBe('var(--ui-text-tertiary)')
   })
 })

@@ -234,6 +234,25 @@ def test_memories_are_added_within_the_targets_own_budget(world):
     assert again["backup"] == "" and wrong["error"] == "ValueError"
 
 
+def test_repeated_memory_previews_add_up_like_real_calls(world):
+    world.open(_record())
+    path = world.profile("beta", memory={"memory_char_limit": 40}) / "memories" / "MEMORY.md"
+    path.parent.mkdir()
+    path.write_text("Likes tea")
+    calls = (_call("add_memories", "memory", ["Works in Oslo"]),
+             _call("add_memories", "memory", ["Works in Oslo", "Has a cat", "Too long to fit"]),
+             _call("add_memories", "user", ["Works in Oslo"]))
+    preview = world.run(*calls, name="beta", dry_run=True)["answers"]
+    assert path.read_text() == "Likes tea" and not (path.parent / "USER.md").exists()
+    assert world.run(calls[0], name="beta", dry_run=True)["answers"] == preview[:1]  # a new target starts over
+    real = world.run(*calls, name="beta")["answers"]
+    assert [[item["status"] for item in answer["outcomes"]] for answer in real] == [
+        ["added"], ["unchanged", "added", "refused"], ["added"]]
+    for answer in (*preview, *real):
+        answer.pop("backup")
+    assert preview == real
+
+
 def test_an_unreadable_file_raises_and_is_left_alone(world):
     world.open(_record())
     home = world.profile("beta")

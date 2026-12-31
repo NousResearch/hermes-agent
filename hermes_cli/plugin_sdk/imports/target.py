@@ -4,7 +4,7 @@ import shutil
 import tempfile
 import time
 from contextlib import AbstractContextManager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, get_args
 
@@ -30,6 +30,8 @@ class Target:
     source: Path
     exists: bool
     dry_run: bool
+    previewed: dict[str, list[str]] = field(default_factory=dict, compare=False)
+    """The memories a dry run has accepted so far, by store: what a real run would have saved by now."""
 
     def bound(self) -> AbstractContextManager[None]:
         from hermes_cli.plugin_sdk.policy import owner_profile_scope
@@ -109,8 +111,11 @@ class Target:
             raw, readable = memory._read_raw_checked(path)
             if not readable:
                 raise RuntimeError(f"Could not read the {path.name} of profile {self.name!r}")
-            memory._set_entries(store, list(dict.fromkeys(memory._parse_entries(raw))))
-            return _merge(memory, store, entries, limit)[0]
+            saved = memory._parse_entries(raw)
+            memory._set_entries(store, list(dict.fromkeys([*saved, *self.previewed.get(store, ())])))
+            preview, merged = _merge(memory, store, entries, limit)
+            self.previewed[store] = [entry for entry in merged if entry not in saved]
+            return preview
         report: dict[str, Any] = {}
 
         def merge(_saved: list[str], budget: int) -> Any:  # under the store's lock, on what is on disk now

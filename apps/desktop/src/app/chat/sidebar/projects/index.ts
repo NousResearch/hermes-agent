@@ -13,6 +13,7 @@ export { ProjectMenu } from './project-menu'
 export { useGatewayProjectTree } from './use-gateway-project-tree'
 export { SidebarWorkspaceGroup } from './workspace-group'
 export {
+  enteredProjectLiveSessions,
   excludeProjectSessions,
   liveSessionProjectId,
   overlayLiveLanes,

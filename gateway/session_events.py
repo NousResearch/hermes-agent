@@ -99,6 +99,10 @@ class SessionEvents:
         # The last SETTLED turn's ``turn_segments`` (set by its settlement, voided by the next claim):
         # what an idle session's next-prompt suggestion is anchored on (gateway/session_prompt_suggestion.py).
         self.settled_turn = None
+        # Same feature: the last turn's agent when it ran on a one-turn route and left the cache (kept until
+        # the idle prediction takes it or the next claim), and the back-off count the session's agents share.
+        self.one_turn_agent = None
+        self.suggestion_backoff = None
         # Synchronous same-thread recipients (API run projections): unlike fanout peers they
         # cannot lose a frame to a detach that races the writer thread.
         self.observers = set()
@@ -108,6 +112,10 @@ class SessionEvents:
         # The running execution's open tool calls and its last frame time; a hosted room's info
         # poll reports them so the room shows which tool a member is in (``progress_for``).
         self._progress: dict[str, Any] | None = None
+
+    def begin_turn(self, generation, segments):
+        """Under ``lock``: a claimed turn replaces everything the last settled one left for a suggestion."""
+        self.turn_segments, self.settled_turn, self.one_turn_agent = (generation, segments), None, None
 
     def note_progress(self, generation, event_type, payload):
         """Record one execution frame (the caller holds ``lock`` and passed the generation fence)."""

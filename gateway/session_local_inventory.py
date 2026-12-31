@@ -497,7 +497,8 @@ def publish_settled_info(turn, agent) -> None:
 
     A ``model_override`` admission (``/model --once``, ``/moa``) built its agent on the one-turn
     route. That agent must not become the route Desktop, the TUI, and resume read. Drop it from
-    the cache (released once this turn's running slot clears) and publish the model and provider
+    the cache (released once this turn's running slot clears; the session keeps it for this turn's
+    next-prompt suggestion) and publish the model and provider
     of the policy route, both from one read of the profile."""
     if agent is None:
         return
@@ -519,6 +520,8 @@ def publish_settled_info(turn, agent) -> None:
                     evict(live.route, release_after_turn=True)
                 except Exception:
                     logger.debug("one-turn agent cache drop failed", exc_info=True)
+                from gateway.session_prompt_suggestion import hold_one_turn_agent
+                hold_one_turn_agent(live, agent)
         ref = SessionRef(authority.profile_id, session_id)
         info = {**agent_inventory(agent), **local_session_info(authority, ref)}
         if one_turn and live is not None:

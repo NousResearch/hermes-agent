@@ -122,6 +122,15 @@ def _backoff(agent: Any) -> _Backoff:
     return state
 
 
+def share_backoff_state(agent: Any, state: Optional[_Backoff]) -> _Backoff:
+    """Put the session's back-off ``state`` on ``agent`` (the agent's own when the session has none
+    yet), so the count outlives an agent that is replaced between turns."""
+    if state is None:
+        return _backoff(agent)
+    setattr(agent, _BACKOFF_ATTR, state)
+    return state
+
+
 def _taken(user_text: str, offered: str) -> bool:
     """True when ``user_text`` starts with ``offered`` on a word boundary (accepted, maybe extended)."""
     text, guess = user_text.casefold(), offered.casefold()
@@ -188,6 +197,10 @@ def capture_after_turn(agent: Any, messages: list[dict[str, Any]], turn_id: str,
     if not _worth_predicting(agent, messages) or not enabled() or not _due(state):
         return
     setattr(agent, _ATTR, capture if capture is not None else capture_turn(agent, messages, turn_id))
+
+
+def has_capture(agent: Any) -> bool:
+    return getattr(agent, _ATTR, None) is not None
 
 
 def take_capture(agent: Any) -> Any:

@@ -18,8 +18,12 @@ from persistence.conversation.sessions import TitleConflict, sanitize_title
 from persistence.gateway.hosted_rooms import (
     AuthorityConflictError, AuthoritySupersededError, EventConflictError, EventCursorConflictError, GroupChatRoom,
     GroupChatRooms, HostedMemberGuard,
-    HostedOwnerClaim, HostedPlacement, HostedRoomError, HostedRoomRefusal, RoomConflictError, RoomHeldGrantsPendingError,
-    RoomHistoryExpiredError, RoomMembershipBusyError, RoomMembershipConflictError, RoomNotFoundError, RoomProbeUnavailableError,
+    HostedOwnerClaim, HostedPlacement, HostedRoomError, HostedRoomRefusal, MemberRename, RoomConflictError,
+    RoomHeldGrantsPendingError, RoomHistoryExpiredError, RoomMembershipBusyError, RoomMembershipConflictError, RoomNotFoundError, RoomProbeUnavailableError,
+)
+from session_rules.hosted_rename import (
+    MEMBER_HOMES_PREFIX, OWNER_PREFIX, RENAME_PREFIXES, SESSION_PREFIX, TRANSPORT_PREFIX, name_taken, renamed_members,
+    renamed_meta,
 )
 from session_rules.hosted_rooms import (
     CONTEXT_EVENT_KIND, CONTROL_EVENT_BYTE_RESERVE, CONTROL_EVENT_COUNT_RESERVE, DISBANDED_ROOM_RETENTION_SECONDS,
@@ -30,6 +34,7 @@ from session_rules.hosted_rooms import (
     retry_fields,
     utf8_len, validate_context,
 )
+from session_rules.hosted_tasks import normalize_task_payload
 from session_rules.legacy_local import same_owner
 
 from .._backend import SQLiteStore, register_repository, translated
@@ -42,11 +47,6 @@ from .hosted_room_replicas import _append_control_event
 
 __all__ = ["SQLiteHostedRoomRepository", "_event_from_row", "_member_authorized_locked", "_room_from_row",
            "read_events_page"]
-
-# The ``state_meta`` key prefixes of room owners, transport bindings and member homes, as main's gateway writes them.
-OWNER_PREFIX = "gateway.hosted.owner.v1:"
-TRANSPORT_PREFIX = "gateway.hosted.transport.v1:"
-MEMBER_HOMES_PREFIX = "gateway.hosted.member_homes.v1:"
 
 _ROOM_SESSION_CONFLICT = "room session identity conflicts with existing data"
 _ROOM_TITLE_CONFLICT = (
@@ -551,6 +551,64 @@ def _import_fenced_rooms(conn: sqlite3.Connection, source: Path, *, epoch: int |
     return copied
 
 
+# --- a renamed profile's seats --------------------------------------------------------
+def _renamed_rooms(conn: sqlite3.Connection, rename: MemberRename) -> list[sqlite3.Row]:
+    """The live rooms this gateway owns that seat the old name."""
+    rows = conn.execute(
+        f"SELECT {_ROOM_COLUMNS} FROM hosted_rooms WHERE disbanded_at IS NULL AND authority_gateway_id=?"
+        " ORDER BY room_id", (rename.authority_gateway_id,)).fetchall()
+    return [row for row in rows if renamed_members(json.loads(row["members_json"]), rename)[1]]
+
+
+def _renamed_meta(conn: sqlite3.Connection, rename: MemberRename, *, home: str,
+                  seats: Collection[tuple[str, str]]) -> dict[str, str | None]:
+    rows: dict[str, str] = {}
+    for prefix in RENAME_PREFIXES:
+        rows.update((str(row[0]), str(row[1])) for row in conn.execute(
+            "SELECT key, value FROM state_meta WHERE key >= ? AND key < ?", key_prefix_range(prefix)))
+    return renamed_meta(rows, rename, home=home, seats=seats, exists=lambda session_id: conn.execute(
+        "SELECT 1 FROM sessions WHERE id=?", (session_id,)).fetchone() is not None)
+
+
+def _rename_seats_locked(conn: sqlite3.Connection, rename: MemberRename,
+                         now: float) -> tuple[list[tuple[str, str]], list[str]]:
+    """Move the seats, their event and their tasks' target together; the ``(room_id, member_id)`` moved, and
+    the names of the rooms left as they are because another seat has the new name."""
+    from ._hosted_work import capture_transition_locked
+    actor = {"kind": "system", "id": "room-control"}
+    seats: list[tuple[str, str]] = []
+    left: list[str] = []
+    tasks = table_exists(conn, "hosted_room_driver_tasks")
+    for room in _renamed_rooms(conn, rename):
+        room_id, revision, previous = room["room_id"], int(room["revision"]), json.loads(room["members_json"])
+        if name_taken(previous, rename):
+            left.append(str(room["name"]))
+            continue
+        members, moved = renamed_members(previous, rename)
+        try:
+            _append_locked(
+                conn, room_id=room_id, event_id=f"system:profile-renamed:{revision}", kind="room.members_changed",
+                actor=actor, actor_json=_actor_json(actor), payload_json=_payload_json(
+                    {"previous_members": previous, "members": members, "expected_revision": revision}),
+                authority_gateway_id=room["authority_gateway_id"], authority_epoch=int(room["authority_epoch"]),
+                expected_latest_seq=None, control_reserve=False, now=now)
+        except HostedRoomError:  # its log is full, so it takes no message either: it must not hold the others back
+            continue
+        conn.execute("UPDATE hosted_rooms SET members_json=?, revision=revision+1 WHERE room_id=?",
+                     (_validate_members(members)[1], room_id))
+        for task in conn.execute("SELECT task_id, payload_json FROM hosted_room_driver_tasks WHERE room_id=?",
+                                 (room_id,)).fetchall() if tasks else ():
+            payload = json.loads(task["payload_json"])
+            if payload["target_profile"] == rename.old and payload.get("target_member_id", rename.old) in moved:
+                _, encoded, digest = normalize_task_payload({**payload, "target_profile": rename.new})
+                conn.execute("UPDATE hosted_room_driver_tasks SET payload_json=?, payload_digest=?"
+                             " WHERE room_id=? AND task_id=?", (encoded, digest, room_id, task["task_id"]))
+        if tasks:
+            capture_transition_locked(conn, room_id)
+        seats.extend((room_id, member_id) for member_id in sorted(moved))
+    return seats, left
+
+
 class SQLiteHostedRoomRepository:
     """Hosted room owners, transport bindings, member sessions, rooms and the room event log."""
 
@@ -772,6 +830,27 @@ class SQLiteHostedRoomRepository:
         with translated():
             return self._files._hosted_write(placement, write, immediate=True)
 
+    # Reads first: a store without the profile's groups, or already moved, takes no write.
+    def rename_member_profile(self, rename: MemberRename, *, seats: bool = True) -> tuple[int, list[str]]:
+        home = str(self._store.scope.profile_dir)
+        with translated(), self._store.holder()._read_ctx() as conn:
+            rooms = seats and table_exists(conn, "hosted_rooms") and bool(_renamed_rooms(conn, rename))
+            if not rooms and not _renamed_meta(conn, rename, home=home, seats=()):
+                return 0, []
+
+        def write(conn: sqlite3.Connection) -> tuple[int, list[str]]:
+            moved, left = _rename_seats_locked(conn, rename, time.time()) if rooms else ([], [])
+            for key, value in _renamed_meta(conn, rename, home=home, seats=moved).items():
+                if value is None:
+                    conn.execute("DELETE FROM state_meta WHERE key=?", (key,))
+                else:
+                    conn.execute("INSERT OR REPLACE INTO state_meta(key,value) VALUES(?,?)", (key, value))
+            return len({room_id for room_id, _member_id in moved}), left
+        with translated():
+            if rooms:
+                return self._files._hosted_write("profile", write, immediate=True)
+            return self._store.holder()._execute_write(write)
+
     # The caller validates the event first. Appends it under the room's authority; the same id and content replays.
     def append_event(self, *, placement: HostedPlacement, room_id: str, event_id: str, kind: str, actor: Mapping[str, str], payload: Mapping[str, JsonValue], authority_gateway_id: str, authority_epoch: int, expected_latest_seq: int | None = None, control_reserve: bool = False, now: float | None = None) -> Mapping[str, JsonValue]:
         normalized_actor = dict(actor)
@@ -967,6 +1046,15 @@ class SQLiteHostedRoomRepository:
         with translated(), self._store.holder()._read_ctx() as conn:
             found = _attempt_homes(conn, room_id, member_id, _STOPPING)
         return tuple(dict.fromkeys(home for home, live in found.values() if live))
+
+    # The session a renamed member kept, by the id its present names derive, or None.
+    def moved_session(self, session_id: str) -> tuple[str, str] | None:
+        with translated(), self._store.holder()._read_ctx() as conn:
+            row = conn.execute("SELECT value FROM state_meta WHERE key=?", (SESSION_PREFIX + session_id,)).fetchone()
+        if row is None:
+            return None
+        kept, subject = json.loads(row[0])
+        return kept, subject
 
     # The session's transport binding, or None.
     def transport_binding(self, session_id: str) -> str | None:

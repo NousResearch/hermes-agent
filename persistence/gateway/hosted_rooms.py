@@ -60,6 +60,7 @@ __all__ = [
     "InvalidTaskTransitionError",
     "LeaseHeldError",
     "LeaseRelease",
+    "MemberRename",
     "OwedRevokesFullError",
     "PolicyProjectionError",
     "PolicySnapshot",
@@ -499,6 +500,17 @@ class GroupChatRooms:
     retired_ids: frozenset[str]
 
 
+@dataclass(frozen=True, slots=True)
+class MemberRename:
+    """One profile rename as the group chats see it: the names, the homes as session owners spell them (equal when only a link to the home was renamed), and the gateway whose rooms name local profiles."""
+
+    old: str
+    new: str
+    old_home: str
+    new_home: str
+    authority_gateway_id: str
+
+
 @runtime_checkable
 class HostedRoomRepository(Protocol):
     """Hosted room owners, transport bindings, member sessions, rooms and the room event log; the runtime check is an assembly diagnostic only, never contract coverage.
@@ -537,6 +549,17 @@ class HostedRoomRepository(Protocol):
                         members: list[dict[str, JsonValue]], expected_revision: int, expected_latest_seq: int,
                         authority_gateway_id: str, authority_epoch: int, ready: bool) -> Mapping[str, JsonValue]:
         """Replace the roster and append its before/after event in one fenced write."""
+        ...
+
+    def rename_member_profile(self, rename: MemberRename, *, seats: bool = True) -> tuple[int, list[str]]:
+        """Move a renamed profile's local seats in the bound profile's store, in one write; returns how many rooms changed, and the names of the rooms left alone because another local seat has the new name.
+
+        Every live room under ``rename.authority_gateway_id`` with a local seat of ``rename.old`` gets the new name in that seat (``member_id``, ``handle`` and peer seats stay), a ``room.members_changed`` event and the next ``revision``; the tasks of that seat target the new name under their own ids and generations. A room whose log is full keeps its seat, and with ``seats`` False every room does. Recorded homes and transport bindings follow the moved home, and each moved member keeps the session it has, if it has one (``moved_session``). Nothing to change writes nothing; a repeated rename changes nothing.
+        """
+        ...
+
+    def moved_session(self, session_id: str) -> tuple[str, str] | None:
+        """``(session id, principal)`` of the session a member kept through a rename, by the id its present names derive, or None."""
         ...
 
     def append_event(self, *, placement: HostedPlacement, room_id: str, event_id: str, kind: str, actor: Mapping[str, str], payload: Mapping[str, JsonValue], authority_gateway_id: str, authority_epoch: int, expected_latest_seq: int | None = None, control_reserve: bool = False, now: float | None = None) -> Mapping[str, JsonValue]:

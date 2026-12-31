@@ -1,8 +1,9 @@
 /**
  * Pinned and Group chats cannot squeeze the Agents list of the redesigned sidebar (#166608).
  *
- * Real Chromium and the real stylesheets around a bare copy of the sidebar's three sections, no
- * gateway: only the layout is under test, and jsdom has none.
+ * Real Chromium and the real stylesheets, no gateway: only the layout is under test, and jsdom has
+ * none. The stock split runs on a bare copy of the three sections, everything about the drag strip and
+ * long lists on the real Pinned section.
  */
 
 import { fileURLToPath } from 'node:url'
@@ -22,7 +23,7 @@ let browser: Browser
 let url: string
 
 const section = (slot: string, rows: number, extra = '') => `
-  <section class="portal-section" data-open="true" data-slot="${slot}" ${extra}>
+  <section class="portal-section" data-open="true" data-slot="${slot}" ${rows > 2 ? 'data-many' : ''} ${extra}>
     <div style="flex:none;height:34px"></div>
     <div class="portal-section-scroll overflow-y-auto"><div class="portal-session-list">
       ${`<div class="portal-session-item" style="height:${ROW_PX}px">Chat</div>`.repeat(rows)}
@@ -39,6 +40,21 @@ test.beforeAll(async () => {
       {
         name: 'portal-sidebar-agents-floor-fixture',
         configureServer(vite) {
+          vite.middlewares.use('/portal-pinned-resize-test', async (_request, response, next) => {
+            try {
+              response.setHeader('Content-Type', 'text/html')
+              response.end(
+                await vite.transformIndexHtml(
+                  '/portal-pinned-resize-test',
+                  `<!doctype html><html lang="en" data-shell="portal"><body style="margin:0">
+<div class="portal-sidebar" id="root" style="display:flex;flex-direction:column;height:100vh;width:280px;padding-block:0"></div>
+<script type="module" src="/src/test/portal-pinned-resize.fixture.tsx"></script></body></html>`
+                )
+              )
+            } catch (error) {
+              next(error)
+            }
+          })
           vite.middlewares.use('/portal-sidebar-agents-floor-test', (_request, response) => {
             response.setHeader('Content-Type', 'text/html')
             response.end(`<!doctype html><html lang="en" data-shell="portal"><body style="margin:0">
@@ -130,6 +146,176 @@ test('the Agents list keeps a usable height; Pinned and Group chats scroll in th
       expect(low.pinned.view, note).toBeGreaterThanOrEqual(ROW_PX)
       expect(low.groups.view, note).toBeGreaterThanOrEqual(ROW_PX)
       expect(low.scrolls || low.overflow <= 0, note).toBe(true)
+    }
+  } finally {
+    await page.close()
+  }
+})
+
+const STRIP = '[data-testid="portal-pinned-resize"]'
+
+/** The three heights of the real sidebar sections, two frames after whatever was just done. */
+function heights(page: Page) {
+  return page.evaluate(async () => {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+
+    const of = (slot: string) =>
+      document.querySelector(`#column > [data-slot='${slot}']`)?.getBoundingClientRect().height ?? 0
+
+    return {
+      agents: of('agent-section'),
+      groups: of('group-chats-section'),
+      pinned: of('pinned-section'),
+      saved: (window as unknown as { savedPinnedHeight: () => null | number }).savedPinnedHeight()
+    }
+  })
+}
+
+type Heights = Awaited<ReturnType<typeof heights>>
+
+const expectSame = (at: Heights, want: Heights, note: string) => {
+  for (const key of ['agents', 'groups', 'pinned'] as const) {
+    expect(Math.abs(at[key] - want[key]), `${note}: ${key} ${JSON.stringify({ at, want })}`).toBeLessThanOrEqual(1)
+  }
+}
+
+/** The real sidebar with `pins` pinned chats: its heights before anyone sized it, and before Pinned came. */
+async function realSidebar(page: Page, pins: number, height: number) {
+  await page.setViewportSize({ height, width: 900 })
+  // Hundreds of modules: Chromium drops them all when the host's network changes under it, so load again.
+  await expect(async () => {
+    await page.goto(url.replace('portal-sidebar-agents-floor-test', 'portal-pinned-resize-test'))
+    await expect(page.locator('body[data-ready]')).toBeAttached({ timeout: 40_000 })
+  }).toPass({ timeout: 150_000 })
+  const without = await heights(page)
+  await setPins(page, pins)
+  await expect(page.locator(STRIP)).toBeVisible()
+
+  return { before: await heights(page), without }
+}
+
+const setPins = (page: Page, pins: number) =>
+  page.evaluate(count => (window as unknown as { setPins: (count: number) => void }).setPins(count), pins)
+
+/** Presses the strip and says where the pointer is. */
+async function press(page: Page) {
+  const strip = (await page.locator(STRIP).boundingBox())!
+  const at = { x: strip.x + strip.width / 2, y: strip.y + strip.height / 2 }
+
+  await page.mouse.move(at.x, at.y)
+  await page.mouse.down()
+
+  return at
+}
+
+for (const [pins, height, pointer] of [
+  [40, 323, 'mouse'],
+  [40, 473, 'mouse'],
+  [3, 340, 'mouse'],
+  [2, 340, 'mouse'],
+  [40, 473, 'touch'],
+  [3, 473, 'touch'],
+  [2, 420, 'touch']
+] as const) {
+  test(`the room Agents gives up goes to Pinned, not to Group chats (${pins} pinned, ${height}px, ${pointer})`, async () => {
+    test.setTimeout(240_000)
+    const context = await browser.newContext({ hasTouch: pointer === 'touch', isMobile: pointer === 'touch' })
+
+    try {
+      const page = await context.newPage()
+      const { before } = await realSidebar(page, pins, height)
+      const note = `${pins} pinned at ${height}px`
+      const at = await press(page)
+
+      expectSame({ ...(await heights(page)), agents: before.agents }, before, `${note}, pressed`)
+
+      await page.mouse.move(at.x, at.y + 600, { steps: 4 })
+      const dragged = await heights(page)
+
+      expect(dragged.pinned, `${note}: ${JSON.stringify({ before, dragged })}`).toBeGreaterThan(before.pinned + 5)
+      expect(Math.abs(dragged.groups - before.groups), `${note}: ${JSON.stringify({ before, dragged })}`).toBeLessThanOrEqual(1)
+
+      // What was dragged is what is saved, and what stays on screen.
+      await page.mouse.up()
+      const released = await heights(page)
+
+      expect(Math.abs(released.pinned - dragged.pinned), JSON.stringify({ dragged, released })).toBeLessThanOrEqual(1)
+      expect(Math.abs(released.saved! - released.pinned), JSON.stringify(released)).toBeLessThanOrEqual(1)
+
+      // Two short steps by keyboard: the first must not hand the rest of the room to Group chats.
+      await page.locator(STRIP).focus()
+      await page.keyboard.press('Delete')
+      const stock = await heights(page)
+
+      expectSame(stock, before, `${note}, reset`)
+      await page.keyboard.press('ArrowDown')
+      const one = await heights(page)
+      await page.keyboard.press('ArrowDown')
+      const two = await heights(page)
+      const steps = `${note}: ${JSON.stringify({ dragged, one, stock, two })}`
+
+      expect(Math.abs(one.pinned - Math.min(stock.pinned + 16, dragged.pinned)), steps).toBeLessThanOrEqual(1)
+      expect(Math.abs(two.pinned - Math.min(stock.pinned + 32, dragged.pinned)), steps).toBeLessThanOrEqual(1)
+
+      await page.keyboard.press('End')
+      // Once Pinned is sized, Group chats may be a few pixels taller than the tight stock split left it.
+      expect(Math.abs((await heights(page)).pinned - dragged.pinned), steps).toBeLessThanOrEqual(5)
+    } finally {
+      await context.close()
+    }
+  })
+}
+
+test('every way out of a drag lets Group chats go', async () => {
+  test.setTimeout(180_000)
+  const page = await browser.newPage()
+
+  const waysOut: Record<string, (at: { x: number; y: number }) => Promise<unknown>> = {
+    Escape: () => page.keyboard.press('Escape'),
+    blur: () => page.evaluate(() => window.dispatchEvent(new Event('blur'))),
+    cancel: () => page.evaluate(() => window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 1 }))),
+    // The browser reports the loss with the next pointer event.
+    'lost capture': async at => {
+      await page.locator(STRIP).evaluate(strip => strip.releasePointerCapture(1))
+      await page.mouse.move(at.x, at.y)
+    },
+    'pointer up': () => page.mouse.up(),
+    unmount: () => setPins(page, 0)
+  }
+
+  try {
+    for (const pins of [2, 40]) {
+      const { before, without } = await realSidebar(page, pins, 340)
+
+      for (const [name, leave] of Object.entries(waysOut)) {
+        await setPins(page, pins)
+        expectSame(await heights(page), before, `${pins} pinned, before ${name}`)
+        await leave(await press(page))
+        const after = await heights(page)
+        await page.mouse.up()
+
+        // Nothing moved, so nothing was sized: the lists are back as they were.
+        expectSame(after, name === 'unmount' ? without : before, `${pins} pinned, ${name}`)
+        await setPins(page, 0)
+        expectSame(await heights(page), without, `${pins} pinned, after ${name}`)
+      }
+    }
+  } finally {
+    await page.close()
+  }
+})
+
+test('Group chats keeps to its share when Pinned is long enough to draw only the rows in view', async () => {
+  test.setTimeout(180_000)
+  const page = await browser.newPage()
+
+  try {
+    const { before: few } = await realSidebar(page, 60, 710)
+    expect(few.groups).toBeLessThanOrEqual(0.3 * 710 + 1)
+
+    for (const pins of [61, 80]) {
+      await setPins(page, pins)
+      expectSame(await heights(page), few, `${pins} pinned`)
     }
   } finally {
     await page.close()

@@ -35,6 +35,27 @@ const PAIRS = [
   ['hermes-4-405b', 'hermes-4-405c']
 ]
 
+/** What may follow a name: a tag of the id's own, a speed, an account; or a plugin's own label. */
+type Extra = { label?: string; listed?: string[]; speed?: 'priority' | 'ultrafast' }
+
+const LONG = 'DeepSeek-V4-Preview-Long-Context-256k'
+
+const TAGGED: ReadonlyArray<readonly [models: readonly [string, string], extra?: Extra]> = [
+  ...['Thinking', 'Preview', 'Latest', 'Flash', 'Fast'].map(
+    tag => [[`${LONG}-Rev102-${tag}`, `${LONG}-Rev103-${tag}`]] as const
+  ),
+  [[`${LONG}-Rev2`, `${LONG}-Rev3`], { speed: 'ultrafast' }],
+  [[`${LONG}-Rev102`, `${LONG}-Rev103`], { speed: 'priority' }],
+  [
+    [`${LONG}-Rev2/Work Buddy`, `${LONG}-Rev3/Work Buddy`],
+    { listed: ['Rev2', 'Rev3'].flatMap(rev => [`${LONG}-${rev}`, `${LONG}-${rev}/Work Buddy`]) }
+  ],
+  [
+    [`${LONG}-Rev2-Flash/Trae CN`, `${LONG}-Rev3-Flash/Trae CN`],
+    { listed: ['Rev2', 'Rev3'].flatMap(rev => [`${LONG}-${rev}-Flash`, `${LONG}-${rev}-Flash/Trae CN`]) }
+  ]
+]
+
 let server: ViteDevServer
 let browser: Browser
 let url: string
@@ -80,10 +101,10 @@ test.afterAll(async () => {
 })
 
 /** Shows `model` and reads the pill's layout; null where the composer shows no name at all. */
-function show(page: Page, model: string) {
+function show(page: Page, model: string, extra: Extra = {}) {
   return page.evaluate(
-    async ([name, selector]) => {
-      ;(window as unknown as { setFixtureModel: (model: string) => void }).setFixtureModel(name)
+    async ([name, selector, more]) => {
+      ;(window as unknown as { setFixtureModel: (model: string, extra: Extra) => void }).setFixtureModel(name, more)
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
 
       const visible = (el: Element | null | undefined) => (el?.getBoundingClientRect().width ? el : null)
@@ -139,10 +160,11 @@ function show(page: Page, model: string) {
         cut,
         endPainted: end.left >= box.left - 0.5 && end.right <= box.right + 0.5,
         full,
+        text: label.textContent,
         width: box.width
       }
     },
-    [model, PILL] as const
+    [model, PILL, extra] as const
   )
 }
 
@@ -222,6 +244,127 @@ for (const { hasTouch, shell, widths } of [
       }
     } finally {
       await context.close()
+    }
+  })
+}
+
+/** Shows `model` with a tag and reads the end of its name and the tag's own box. */
+async function showTagged(page: Page, model: string, extra?: Extra) {
+  const seen = await show(page, model, extra)
+
+  if (seen) {
+    expect(seen.text, `${model} ${JSON.stringify(extra)}`).toContain(' · ')
+  }
+
+  return (
+    seen &&
+    page.evaluate(
+      ([selector, text]) => {
+        const label = document.querySelector(`${selector} .portal-composer-model-name`)!
+        const nameEnd = text.indexOf(' · ')
+        const texts = document.createTreeWalker(label, NodeFilter.SHOW_TEXT)
+        let at = 0
+
+        // The box a character is painted in: its own, inside every box that clips it.
+        const painted = (index: number) => {
+          texts.currentNode = label
+          at = 0
+
+          for (let node = texts.nextNode(); node; node = texts.nextNode()) {
+            if (index < at + node.textContent!.length) {
+              const range = document.createRange()
+              range.setStart(node, index - at)
+              range.setEnd(node, index - at + 1)
+              const own = range.getBoundingClientRect()
+              let [left, right] = [own.left, own.right]
+
+              for (let box = node.parentElement!; label.contains(box); box = box.parentElement!) {
+                left = Math.max(left, box.getBoundingClientRect().left)
+                right = Math.min(right, box.getBoundingClientRect().right)
+              }
+
+              return Math.max(0, right - left) / own.width
+            }
+
+            at += node.textContent!.length
+          }
+
+          return 0
+        }
+
+        return {
+          name: [painted(0), painted(nameEnd - 1), painted(nameEnd - 2), painted(nameEnd - 3)],
+          tagEnd: painted(text.length - 1),
+          text,
+          width: label.getBoundingClientRect().width
+        }
+      },
+      [PILL, seen.text!] as const
+    )
+  )
+}
+
+for (const shell of ['portal', 'classic']) {
+  test(`a tag gives way before the end of the name does (${shell})`, async () => {
+    test.setTimeout(240_000)
+    const page = await browser.newPage({ viewport: { height: 840, width: 960 } })
+
+    try {
+      await page.goto(`${url}?stage=full&shell=${shell}`)
+      await expect(page.locator(PILL)).toBeVisible({ timeout: 120_000 })
+      await page.addStyleTag({ content: '*{caret-color:transparent!important;animation:none!important;transition:none!important}' })
+
+      let compared = 0
+
+      for (const width of [420, 560, 640, 960, 1440]) {
+        await page.setViewportSize({ height: 840, width })
+
+        for (const [models, extra] of TAGGED) {
+          const pictures: string[] = []
+
+          for (const model of models) {
+            const seen = await showTagged(page, model, extra)
+
+            if (!seen) {
+              continue
+            }
+
+            const note = `${width}px ${model}: ${JSON.stringify(seen)}`
+
+            expect(Math.min(...seen.name), note).toBeGreaterThan(0.9)
+            pictures.push((await page.locator(PILL).screenshot()).toString('base64'))
+          }
+
+          if (pictures.length === 2) {
+            compared += 1
+            expect(pictures[0] === pictures[1], `${width}px: ${models.join(' and ')} look the same`).toBe(false)
+          }
+        }
+      }
+
+      expect(compared).toBeGreaterThan(TAGGED.length)
+
+      // With the room for both, a name and its tag show whole.
+      for (const model of ['gpt-6', 'claude-fable-5-1', 'hermes-4-405b']) {
+        const seen = (await showTagged(page, model, { speed: 'ultrafast' }))!
+        const whole = (await show(page, model, { speed: 'ultrafast' }))!
+        const note = `${JSON.stringify(seen)} ${JSON.stringify(whole)}`
+
+        expect(seen.text, note).toMatch(/ · Ultrafast$/)
+        expect(Math.min(...seen.name, seen.tagEnd), note).toBeGreaterThan(0.9)
+        expect(Math.abs(whole.width - whole.full), note).toBeLessThanOrEqual(1)
+        expect(whole.cut, note).toBe(0)
+      }
+
+      // A plugin's label is one text, whatever it holds: its own ending stays.
+      const label = `${'A plugin label · that goes on '.repeat(3)}· effort 7`
+      const own = (await show(page, LONG, { label }))!
+
+      expect(own.text).toBe(label)
+      expect(own.endPainted, JSON.stringify(own)).toBe(true)
+      expect(own.cut, JSON.stringify(own)).toBe(1)
+    } finally {
+      await page.close()
     }
   })
 }

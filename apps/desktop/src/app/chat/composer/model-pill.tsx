@@ -15,7 +15,7 @@ import { HOVERABLE_TIP_DELAY_MS, Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { contextBudgetLabel, contextPickBase } from '@/lib/context-variant'
 import { ChevronDown } from '@/lib/icons'
-import { formatModelPillLabel, providerDisplayName } from '@/lib/model-status-label'
+import { modelPillParts, providerDisplayName } from '@/lib/model-status-label'
 import { cn } from '@/lib/utils'
 import { $currentModelSource, setModelPickerOpen } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
@@ -299,21 +299,23 @@ function ModelPillLabel({
 
   // A `…-900k` pick is the base model with the larger window: name the base, chip the window (the picker's chip).
   const shownModel = contextPickBase(currentModel) ?? currentModel
-  const labelText =
-    pillLabel ??
-    formatModelPillLabel(shownModel, {
-      fastMode,
-      listed: model.listedModels,
-      requireCapabilities: !runtimeId,
-      serviceTier,
-      supportsFast: model.supportsFast,
-      supportsUltrafast: model.supportsUltrafast
-    })
+  // A provider's label is free text: a `·` in it starts no tag.
+  const { name, suffix } =
+    pillLabel == null
+      ? modelPillParts(shownModel, {
+          fastMode,
+          listed: model.listedModels,
+          requireCapabilities: !runtimeId,
+          serviceTier,
+          supportsFast: model.supportsFast,
+          supportsUltrafast: model.supportsUltrafast
+        })
+      : { name: pillLabel, suffix: '' }
 
   return (
     <>
       {currentModel.trim() ? (
-        <ModelPillName text={labelText} />
+        <ModelPillName name={name} suffix={suffix} />
       ) : (
         <GlyphSpinner className="opacity-50" spinner="braille" />
       )}
@@ -363,17 +365,20 @@ function splitName(text: string): [start: string, ending: string] {
  * The name in full, up to 32 letters; a longer one is held to about that width, so the message keeps
  * the room. Past that, or in a row with less room, the start gives way behind one ellipsis and the
  * ending stays, because versions of one model differ there. CSS alone cuts, so nothing is measured. The ending never shrinks, except where it would leave the start no room at
- * all: then it loses its own first letters, never its last.
+ * all: then it loses its own first letters, never its last. A tag or account after the name has only
+ * the room the name leaves.
  */
-function ModelPillName({ text }: { text: string }) {
+function ModelPillName({ name, suffix = '' }: { name: string; suffix?: string }) {
+  const text = name + suffix
+
   if (Array.from(text).length <= NAME_WHOLE_CHARS) {
     return <span className="portal-composer-model-name truncate">{text}</span>
   }
 
-  const [start, ending] = splitName(text)
+  const [start, ending] = splitName(name)
 
   return (
-    // `dir="auto"` keeps the two parts in reading order in a right-to-left window.
+    // `dir="auto"` keeps the parts in reading order in a right-to-left window.
     <span
       className={cn(
         'portal-composer-model-name flex min-w-0 whitespace-pre',
@@ -381,8 +386,18 @@ function ModelPillName({ text }: { text: string }) {
       )}
       dir="auto"
     >
-      <span className="min-w-0 truncate whitespace-pre">{start}</span>
-      <span className="flex max-w-[calc(100%-3.5ch)] shrink-0 justify-end overflow-hidden">{ending}</span>
+      {suffix ? (
+        <>
+          <ModelPillName name={name} />
+          {/* From nothing up to its own width, so the name is whole before the tag shows. */}
+          <span className="min-w-0 flex-1 truncate whitespace-pre">{suffix}</span>
+        </>
+      ) : (
+        <>
+          <span className="min-w-0 truncate whitespace-pre">{start}</span>
+          <span className="flex max-w-[calc(100%-3.5ch)] shrink-0 justify-end overflow-hidden">{ending}</span>
+        </>
+      )}
     </span>
   )
 }

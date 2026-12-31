@@ -8,7 +8,8 @@
  * walk the chat-text presets. `onTranscribeAudio` lets the mic button start a real dictation.
  *
  * `?shell=classic` mounts the classic composer, `?stage=full` a chat as high as the page, and
- * `window.setFixtureModel(name)` switches the model.
+ * `window.setFixtureModel(name, extra)` switches the model, with a speed, the ids its gateway lists or
+ * a label from a `composer.modelPill` provider.
  */
 
 import '@/app/redesign/tokens/index.css'
@@ -24,9 +25,12 @@ import { createRoot } from 'react-dom/client'
 import { MemoryRouter } from 'react-router'
 
 import { ChatBar } from '@/app/chat/composer'
+import { COMPOSER_AREAS } from '@/app/chat/composer/contrib'
 import type { ChatBarState } from '@/app/chat/composer/types'
+import { registry } from '@/contrib/registry'
 import { I18nProvider } from '@/i18n'
 import { removeComposerAttachment } from '@/store/composer'
+import { composerSpeed } from '@/store/composer-speed'
 import { $shellChoice } from '@/store/shell-variant'
 
 const params = new URLSearchParams(location.search)
@@ -47,16 +51,35 @@ const state: ChatBarState = {
     model: 'deepseek-v4.1-flash',
     provider: 'deepseek',
     reasoningMenuContent: <div />,
-    supportsReasoning: true
+    supportsFast: true,
+    supportsReasoning: true,
+    supportsUltrafast: true
   },
   tools: { enabled: false, label: '' },
   voice: { enabled: true, active: false }
 }
 
-function Harness() {
-  const [model, setModel] = useState(state.model.model)
+interface FixtureExtra {
+  label?: string
+  listed?: string[]
+  speed?: 'priority' | 'ultrafast'
+}
 
-  Object.assign(window, { setFixtureModel: setModel })
+let dropLabel = () => {}
+
+function Harness() {
+  const [shown, setShown] = useState<Partial<ChatBarState['model']>>({})
+
+  Object.assign(window, {
+    setFixtureModel: (model: string, { label, listed, speed }: FixtureExtra = {}) => {
+      setShown({ listedModels: listed, model })
+      composerSpeed.set(speed ?? '')
+      dropLabel()
+      dropLabel = label
+        ? registry.register({ area: COMPOSER_AREAS.modelPill, data: { label: () => label }, id: 'fixture', source: 'disk' })
+        : () => {}
+    }
+  })
 
   const runtime = useExternalStoreRuntime({
     convertMessage: (message: ThreadMessageLike) => message,
@@ -83,7 +106,7 @@ function Harness() {
               onSubmit={async () => true}
               onTranscribeAudio={async () => ''}
               sessionId="portal-composer-alignment"
-              state={{ ...state, model: { ...state.model, model } }}
+              state={{ ...state, model: { ...state.model, ...shown } }}
             />
           </div>
         </I18nProvider>

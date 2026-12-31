@@ -4937,6 +4937,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     regenerateFailed: string
     editFailed: string
     editTurnUnavailable: string
+    rewindTargetUnknown: string
     resumeFailed: string
     readOnlyTranscriptTitle: string
     readOnlyTranscriptBody: string

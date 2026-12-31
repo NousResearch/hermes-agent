@@ -5391,6 +5391,8 @@ export const zhOverrides = {
     regenerateFailed: '重新生成失败',
     editFailed: '编辑失败',
     editTurnUnavailable: '此回合已不在服务器历史中（可能已被压缩移除）。',
+    rewindTargetUnknown:
+      'Hermes 在已保存的聊天中找不到这条消息，因此未做任何更改。请稍后重试。',
     resumeFailed: '恢复失败',
     readOnlyTranscriptTitle: '已以只读方式打开',
     readOnlyTranscriptBody:

@@ -6210,6 +6210,8 @@ export const deOverrides = {
     regenerateFailed: 'Regenerieren fehlgeschlagen',
     editFailed: 'Bearbeiten fehlgeschlagen',
     editTurnUnavailable: 'Dieser Turn ist nicht mehr in der Server-Historie (er wurde möglicherweise komprimiert).',
+    rewindTargetUnknown:
+      'Hermes konnte diese Nachricht im gespeicherten Chat nicht finden, daher wurde nichts geändert. Versuche es gleich noch einmal.',
     resumeFailed: 'Fortsetzen fehlgeschlagen',
     readOnlyTranscriptTitle: 'Schreibgeschützt geöffnet',
     readOnlyTranscriptBody:

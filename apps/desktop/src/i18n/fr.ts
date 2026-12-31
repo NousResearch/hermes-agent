@@ -6217,6 +6217,8 @@ export const frOverrides = {
     editFailed: 'Échec de la modification',
     editTurnUnavailable:
       "Ce tour ne figure plus dans l'historique du serveur (il a peut-être été supprimé lors de la compaction).",
+    rewindTargetUnknown:
+      'Hermes n’a pas trouvé ce message dans la discussion enregistrée, donc rien n’a été modifié. Réessayez dans un instant.',
     resumeFailed: 'Échec de la reprise',
     readOnlyTranscriptTitle: 'Ouverte en lecture seule',
     readOnlyTranscriptBody:

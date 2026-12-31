@@ -70,14 +70,16 @@ import {
   applyBranchVisibility,
   applyReloadOptimistic,
   applyRewindOptimistic,
+  bindRewindTarget,
   deepCutConfirmRequest,
   durableRowIdsForRebind,
+  type EditOutcome,
   type EditPlan,
   finalizeStoppedMessages,
+  planBoundRestore,
   planConfirmedReload,
   planEdit,
   planEditAfterConfirm,
-  planRestore,
   rebindSurvivorRowIds,
   retryKeepsDeepConfirm,
   type RewindInterrupt,
@@ -1224,7 +1226,6 @@ export function usePromptActions({
       truncateMessageId: string | undefined,
       interruptFirst: RewindInterrupt,
       truncateRowId?: number,
-      sourceText?: string,
       rebindRowIds?: readonly number[],
       confirmDeepTruncate?: boolean,
       submissionId?: string,
@@ -1248,7 +1249,6 @@ export function usePromptActions({
           }
         },
         truncateRowId,
-        sourceText,
         rebindRowIds,
         confirmDeepTruncate,
         submissionId,
@@ -1280,12 +1280,19 @@ export function usePromptActions({
       const confirmDeep = () => confirm(deepCutConfirmRequest(t.assistant.thread))
       // The user's answer to a 4033 covers only the transcript they answered for: any change asks again.
       const forceDeep = answeredFor !== undefined && answeredFor === messages
-      const planned = await planConfirmedReload(messages, parentId, forceDeep ? async () => true : confirmDeep)
-      const plan = planned && forceDeep ? { ...planned, confirmDeepTruncate: true } : planned
+      const planned = await planConfirmedReload(messages, parentId, confirmDeep, forceDeep)
+      const gateway = { requestGateway, sessionId, storedSessionId: selectedStoredSessionIdRef.current }
+      const plan = planned && (await bindRewindTarget(gateway, messages, planned.userIndex, planned))
 
       // The confirm is a wait of user length: a turn that started or output that landed meanwhile
       // makes the plan (and the rollback snapshot) stale, so drop it rather than cut a live turn.
-      if (!plan || activeSessionIdRef.current !== sessionId || isStaleAfterConfirm(sessionId, messages)) {
+      if (!planned || activeSessionIdRef.current !== sessionId || isStaleAfterConfirm(sessionId, messages)) {
+        return
+      }
+
+      if (!plan) {
+        notify({ kind: 'warning', message: copy.rewindTargetUnknown })
+
         return
       }
 
@@ -1307,7 +1314,6 @@ export function usePromptActions({
           plan.truncateMessageId,
           'never',
           plan.truncateRowId,
-          plan.sourceText,
           durableRowIdsForRebind(messages),
           plan.confirmDeepTruncate,
           plan.submissionId,
@@ -1341,6 +1347,8 @@ export function usePromptActions({
       activeSessionIdRef,
       applySurvivorRowIds,
       copy.regenerateFailed,
+      copy.rewindTargetUnknown,
+      requestGateway,
       selectedStoredSessionIdRef,
       submitRewindPrompt,
       t,
@@ -1371,10 +1379,18 @@ export function usePromptActions({
         throw new Error('No active session to restore.')
       }
 
-      // Same dual-store read as reloadFromMessage (#68734).
-      const messages = (sessionId ? $sessionStates.get()[sessionId]?.messages : null) ?? $messages.get()
+      const gateway = { requestGateway, sessionId, storedSessionId: selectedStoredSessionIdRef.current }
+      const planned = await planBoundRestore(gateway, () => currentMessages(sessionId), messageId, target)
 
-      const plan = planRestore(messages, messageId, target)
+      if (activeSessionIdRef.current !== sessionId) {
+        return
+      }
+
+      if (!planned) {
+        throw new Error(copy.rewindTargetUnknown)
+      }
+
+      const { messages, plan } = planned
 
       // The turns we're discarding may have spawned todos and background
       // processes; they belong to the abandoned timeline, so wipe their status
@@ -1404,7 +1420,6 @@ export function usePromptActions({
           plan.truncateMessageId,
           interruptFirst,
           plan.truncateRowId,
-          plan.sourceText,
           durableRowIdsForRebind(messages),
           true,
           plan.submissionId,
@@ -1428,14 +1443,14 @@ export function usePromptActions({
               await resumeStoredSession(storedId)
             }
 
-            const refreshed = $messages.get()
-
-            const retryPlan = planRestore(refreshed, messageId, {
+            const retried = await planBoundRestore(gateway, () => $messages.get(), messageId, {
               text: target?.text ?? plan.sourceText,
               userOrdinal: target?.userOrdinal ?? plan.truncateOrdinal
             })
 
-            if (retryPlan.truncateMessageId || retryPlan.truncateRowId !== undefined) {
+            if (retried && (retried.plan.truncateMessageId || retried.plan.truncateRowId !== undefined)) {
+              const { messages: refreshed, plan: retryPlan } = retried
+
               const survivorRowIds = await submitRewindPrompt(
                 sessionId,
                 retryPlan.text,
@@ -1443,7 +1458,6 @@ export function usePromptActions({
                 retryPlan.truncateMessageId,
                 false,
                 retryPlan.truncateRowId,
-                retryPlan.sourceText,
                 durableRowIdsForRebind(refreshed),
                 true,
                 retryPlan.submissionId,
@@ -1481,6 +1495,8 @@ export function usePromptActions({
       activeSessionIdRef,
       applySurvivorRowIds,
       busyRef,
+      copy.rewindTargetUnknown,
+      requestGateway,
       resumeStoredSession,
       selectedStoredSessionIdRef,
       submitRewindPrompt,
@@ -1555,14 +1571,15 @@ export function usePromptActions({
           confirmDeep: () => confirm(deepCutConfirmRequest(t.assistant.thread)),
           current: () => currentMessages(sessionId),
           edited,
+          gateway: { requestGateway, sessionId, storedSessionId: storedId },
           planning: refreshed,
           stillOwned: () => activeSessionIdRef.current === sessionId
         })
 
-        if (planned === null || planned === 'moved') {
-          if (planned === 'moved') {
-            // The edited turn moved while the confirm was open: nothing was sent.
-            notify({ kind: 'warning', durationMs: 0, message: copy.editFailed })
+        if (planned === null || typeof planned === 'string') {
+          if (planned) {
+            // The edited turn moved while the confirm was open, or can't be identified: nothing was sent.
+            notify({ kind: 'warning', durationMs: 0, message: copy[planned] })
           }
 
           // Nothing was cut. A turn the backend accepted meanwhile (another window, a queued
@@ -1587,7 +1604,6 @@ export function usePromptActions({
           retryPlan.truncateMessageId,
           false,
           retryPlan.truncateRowId,
-          retryPlan.sourceText,
           durableRowIdsForRebind(target),
           surfacedConfirmed,
           retryPlan.submissionId,
@@ -1608,7 +1624,8 @@ export function usePromptActions({
     [
       activeSessionIdRef,
       applySurvivorRowIds,
-      copy.editFailed,
+      copy,
+      requestGateway,
       resumeStoredSession,
       rollBackEdit,
       selectedStoredSessionIdRef,
@@ -1618,7 +1635,7 @@ export function usePromptActions({
   )
 
   const runEdit = useCallback(
-    async (edited: AppendMessage, answeredFor?: ChatMessage[]): Promise<void> => {
+    async (edited: AppendMessage, answeredFor?: ChatMessage[]): Promise<EditOutcome> => {
       // Ref, not the closure-captured prop — an edit rewinds and resubmits, so
       // a stale target rewrites the wrong session's history.
       const sessionId = activeSessionIdRef.current
@@ -1637,17 +1654,20 @@ export function usePromptActions({
         confirmDeep,
         current: () => currentMessages(sessionId),
         edited,
+        gateway: { requestGateway, sessionId, storedSessionId: selectedStoredSessionIdRef.current },
         planning,
         stillOwned: () => activeSessionIdRef.current === sessionId
       })
 
-      if (planned === 'moved') {
-        // The edited turn moved while the confirm was open: nothing was sent.
-        notify({ kind: 'warning', durationMs: 0, message: copy.editFailed })
+      if (!planned) {
+        return
       }
 
-      if (!planned || planned === 'moved') {
-        return
+      if (typeof planned === 'string') {
+        // Nothing was sent or changed: the target moved, or its stored row could not be identified.
+        notify({ kind: 'warning', durationMs: 0, message: copy[planned] })
+
+        return false
       }
 
       const { messages, plan } = planned
@@ -1680,7 +1700,6 @@ export function usePromptActions({
           plan.truncateMessageId,
           interruptFirst,
           plan.truncateRowId,
-          plan.sourceText,
           durableRowIdsForRebind(messages),
           plan.confirmDeepTruncate,
           plan.submissionId,
@@ -1721,7 +1740,7 @@ export function usePromptActions({
           // Re-run from the top: the session is re-read and re-validated after this wait. The answer
           // belongs to this session (a switch during the dialog drops it) and to *planning*: after a
           // refresh the transcript differs, so the re-run asks once more.
-          await runEditRef.current(edited, planning)
+          return await runEditRef.current(edited, planning)
         }
       }
     },
@@ -1729,8 +1748,8 @@ export function usePromptActions({
       activeSessionIdRef,
       applySurvivorRowIds,
       busyRef,
-      copy.editFailed,
-      copy.editTurnUnavailable,
+      copy,
+      requestGateway,
       resumeStoredSession,
       selectedStoredSessionIdRef,
       retryStaleEdit,

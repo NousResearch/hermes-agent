@@ -524,6 +524,8 @@ export const zhHantChat = {
     regenerateFailed: '重新生成失敗',
     editFailed: '編輯失敗',
     editTurnUnavailable: '此回合已不在伺服器歷史中（可能已被壓縮移除）。',
+    rewindTargetUnknown:
+      'Hermes 在已儲存的聊天中找不到這則訊息，因此未做任何變更。請稍後再試。',
     resumeFailed: '繼續失敗',
     readOnlyTranscriptTitle: '已以唯讀方式開啟',
     readOnlyTranscriptBody:

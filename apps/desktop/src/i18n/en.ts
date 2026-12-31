@@ -5464,6 +5464,8 @@ export const en: Translations = {
     regenerateFailed: 'Regenerate failed',
     editFailed: 'Edit failed',
     editTurnUnavailable: 'This turn is no longer in server history (it may have been compressed away).',
+    rewindTargetUnknown:
+      "Hermes couldn't find this message in the saved chat, so nothing was changed. Try again in a moment.",
     resumeFailed: 'Resume failed',
     readOnlyTranscriptTitle: 'Opened read-only',
     readOnlyTranscriptBody:

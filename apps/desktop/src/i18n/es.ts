@@ -6191,6 +6191,8 @@ export const esOverrides = {
     regenerateFailed: 'No se pudo regenerar',
     editFailed: 'No se pudo editar',
     editTurnUnavailable: 'Este turno ya no está en el historial del servidor (puede haber sido comprimido).',
+    rewindTargetUnknown:
+      'Hermes no encontró este mensaje en el chat guardado, así que no se cambió nada. Inténtalo de nuevo en un momento.',
     resumeFailed: 'No se pudo reanudar',
     readOnlyTranscriptTitle: 'Abierto en modo de solo lectura',
     readOnlyTranscriptBody:

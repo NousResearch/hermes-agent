@@ -10,6 +10,10 @@ from a manual copy (settled 2026-09-03, plugin-auto-update plan):
   git only  = self-cloned      — adoptable; origin URL carried ready
   row only  = provenance drift — flagged with a reinstall remedy
 
+A dir that is a link to a checkout elsewhere is self-cloned whatever the
+sidecar says: Hermes never updates or removes files outside the plugins
+directory, so a leftover row must not make the link look tracked.
+
 Pure functions over (plugins_dir, sidecar rows) — no globals, no
 network, fully testable. The sidecar remains the single authority for
 what *hermes* installed; this module only reads it.
@@ -104,6 +108,15 @@ def _git_origin_url(plugin_dir: Path) -> Optional[str]:
     return None
 
 
+def _is_link(path: Path) -> bool:
+    """A plugin dir that is a symlink (or a Windows junction): Hermes loads it but never tracks it,
+    because it does not change files outside the plugins directory. A sidecar row must not outvote
+    that: the row records how the dir was once installed, not a claim about the link."""
+    from pm.filesystem import is_junction
+
+    return path.is_symlink() or is_junction(path)
+
+
 def plugins_provenance(plugins_dir: Path) -> list[Provenance]:
     """Classify every plugin dir under plugins_dir per the 2x2."""
     rows = read_sidecar_rows(plugins_dir)
@@ -121,7 +134,13 @@ def plugins_provenance(plugins_dir: Path) -> list[Provenance]:
         row = rows.get(plugin_dir.name)
         row = row if isinstance(row, dict) else None
 
-        if row and has_git:
+        if _is_link(plugin_dir) and has_git:
+            # A link to a checkout elsewhere is never tracked, whatever a sidecar row says: Hermes
+            # does not change files outside the plugins directory, so the update belongs to the
+            # checkout the link points at. Reading such a row as a git install makes the update check
+            # offer an update the apply path then refuses as "no longer installed", every tick.
+            klass, row = ProvenanceClass.SELF_CLONED, None
+        elif row and has_git:
             klass = ProvenanceClass.GIT
         elif row and not has_git:
             klass = ProvenanceClass.DRIFT

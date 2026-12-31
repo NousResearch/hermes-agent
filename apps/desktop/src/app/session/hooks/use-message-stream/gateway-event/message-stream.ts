@@ -36,6 +36,7 @@ import { flashPetActivity, markPetUnread, setPetActivity } from '@/store/pet'
 import { clearAllPrompts } from '@/store/prompts'
 import { providerWaitText, setSessionFinishing, setSessionModelThinking, setSessionProviderWait } from '@/store/provider-wait'
 import { requestRoute } from '@/store/recovery-requests'
+import { takeSentSubmission } from '@/store/sent-submissions'
 import { setCurrentUsage, setTurnStartedAt } from '@/store/session'
 import { refreshSupportedSessionControlAfterTurn } from '@/store/session-control'
 import { $focusedStoredSessionId } from '@/store/session-focus'
@@ -209,10 +210,16 @@ function lightOwnMessagingTurn(runtimeId: string, admissionId: string | undefine
   lightDesktopMessagingCompletion(storedId, admissionId, storedId === $focusedStoredSessionId.get(), profile)
 }
 
-/** A reply typed into a scheduled job's chat runs in a new one: follow it there. Only while the
- *  job's chat is what the window shows, never out of Settings or another page. */
-function followContinuedChat(continuedSessionId: string | null | undefined): void {
-  if (continuedSessionId && routeSessionId(window.location.hash.replace(/^#/, ''))) {
+// Sessions whose running turn this window sent (its start named a submission `noteSentSubmission` took).
+const turnsSentHere = new Set<string>()
+
+/** A reply typed into a scheduled job's chat runs in a new one: the window that typed it follows it
+ *  there, once, and only while the job's chat is what it shows. Every other window showing the job
+ *  stays put with the pointer note. */
+function followContinuedChat(sessionId: string, continuedSessionId: string | null | undefined): void {
+  const sentHere = turnsSentHere.delete(sessionId)
+
+  if (sentHere && continuedSessionId && routeSessionId(window.location.hash.replace(/^#/, ''))) {
     requestRoute(sessionRoute(continuedSessionId, routeSessionOwnerFromHash()))
   }
 }
@@ -399,6 +406,15 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
     return true
   }
 
+  // Whether this window sent the turn (`followContinuedChat`).
+  const submissionId = typeof payload?.user_submission_id === 'string' ? payload.user_submission_id.trim() : ''
+
+  if (submissionId && takeSentSubmission(submissionId)) {
+    turnsSentHere.add(sessionId)
+  } else {
+    turnsSentHere.delete(sessionId)
+  }
+
   // Turn-boundary orphan drop (#119543): when no turn is live, anything
   // still queued belongs to a turn that already ended (a delta reordered
   // behind its own complete or heartbeat). Flushing it would seed a bubble
@@ -454,7 +470,6 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
     // keeps any preceding stopped mark intact.
     const admissionId = executionAdmission(ctx.event)
     const startedMessages = markQueuedPromptStarted(state.messages)
-    const submissionId = typeof payload?.user_submission_id === 'string' ? payload.user_submission_id.trim() : ''
     const alreadyHasPrompt =
       (state.adoptedRunningTurn && state.turnLive) ||
       hasExistingTurnPrompt(startedMessages, submissionId, state.awaitingResponse && !state.turnLive)
@@ -788,7 +803,7 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
         markPetUnread()
       }
 
-      followContinuedChat(payload?.continued_session_id)
+      followContinuedChat(sessionId, payload?.continued_session_id)
     }
 
     if (payload?.usage) {

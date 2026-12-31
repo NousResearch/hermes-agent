@@ -12,6 +12,14 @@ import { DIRECTIVE_WITH_BODY_RE } from '@/lib/transcript-directives'
 // A run of adjacent closed blocks is one match, so the seam check below sees the
 // prose on either side of the whole run rather than the previous block's `>`.
 const REASONING_BLOCK_RE = new RegExp(`(?:<(${REASONING_TAGS})>[\\s\\S]*?<\\/\\1>\\s*)+`, 'gi')
+// Whichever opens first owns the text. Stop at the reasoning close tag so the
+// scan can still see the start of an indented fence on the next line.
+const REASONING_OR_LISTING_RE = new RegExp(
+  `(<(${REASONING_TAGS})>[\\s\\S]*?<\\/\\2>)|` +
+    '^[ \\t]*(?:>[ \\t]*)*(?:(?:[-+*]|\\d+[.)])[ \\t]+)?(([`~])\\4{2,})(?!\\4)(?!(?<=`)[^\\n]*`)[^\\n]*' +
+    '(?:\\n(?:[\\s\\S]*?\\n)??[ \\t]*(?:>[ \\t]*)*\\3\\4*[ \\t]*\\r?(?=\\n|(?![\\s\\S]))|[\\s\\S]*)',
+  'gim'
+)
 // An open tag that starts its own block with no close tag yet. The block-boundary
 // requirement is what lets a real reasoning preamble (always its own block) vanish
 // while prose that merely mentions `<thinking>` mid-sentence survives — the same
@@ -529,14 +537,29 @@ export function stripReasoningBlocks(text: string): string {
     return text
   }
 
-  const closed = text.replace(REASONING_BLOCK_RE, (match: string, _tag: string, offset: number, whole: string) => {
-    const prev = whole[offset - 1]
-    const next = whole[offset + match.length]
-
-    return prev && next && !/\s/.test(prev) && !/\s/.test(next) ? ' ' : ''
-  })
-
-  return closed.replace(OPEN_REASONING_BLOCK_RE, '$1').replace(PARTIAL_OPEN_REASONING_TAG_RE, '$1')
+  // Hide tag starts at equal offsets so both the closed and streaming-tail
+  // checks skip literal tags without changing the text returned to the reader.
+  const masked = hasFenceMarker(text)
+    ? text.replace(REASONING_OR_LISTING_RE, (span: string, reasoning?: string) =>
+        reasoning ? span : span.replace(/</g, ' ')
+      )
+    : text
+  let cursor = 0
+  let visible = ''
+  let visibleMask = ''
+  for (const match of masked.matchAll(REASONING_BLOCK_RE)) {
+    const end = match.index + match[0].length
+    const prev = text[match.index - 1]
+    const next = text[end]
+    const seam = prev && next && !/\s/.test(prev) && !/\s/.test(next) ? ' ' : ''
+    visible += text.slice(cursor, match.index) + seam
+    visibleMask += masked.slice(cursor, match.index) + seam
+    cursor = end
+  }
+  visible += text.slice(cursor)
+  visibleMask += masked.slice(cursor)
+  const tail = OPEN_REASONING_BLOCK_RE.exec(visibleMask) ?? PARTIAL_OPEN_REASONING_TAG_RE.exec(visibleMask)
+  return tail ? visible.slice(0, tail.index + tail[1].length) : visible
 }
 
 export interface MarkdownSegment {

@@ -1051,7 +1051,7 @@ _COMMAND_WRAPPER_OPTIONS_WITH_ARG = {
     "timeout": {"-k", "--kill-after", "-s", "--signal"},
     "stdbuf": {"-e", "--error", "-i", "--input", "-o", "--output"},
     "ionice": {"-c", "--class", "-n", "--classdata"},
-    "doas": {"-C", "-u"},
+    "doas": {"-u"},  # not `-C FILE`: that only checks the rules and runs nothing
     # `-r` is --map-root-user and takes no value; `--kill-child` and the namespace options bind theirs with `=`.
     "unshare": {"-G", "--setgid", "-R", "--root", "-S", "--setuid", "-w", "--wd", "--map-group", "--map-groups",
                 "--map-user", "--map-users", "--propagation", "--setgroups", "--boottime", "--monotonic",

@@ -28,6 +28,7 @@ from approval.detection.fetch_exec import (
     heredoc_scan_sources,
 )
 from approval.detection.find_exec import FIND_EXEC_RM_DESCRIPTION, find_exec_rm_findings
+from approval.detection.funsub import funsub_bodies, literal_funsub
 from approval.detection.grep_spans import _grep_safe_detection_variant, _quoted_grep_pattern_spans  # re-exported
 from approval.detection.hermes_store import _HERMES_HOME_BARE, _HERMES_STORE_FILE, _HERMES_STORE_PATH, _HERMES_STORE_ROOT
 from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home
@@ -432,9 +433,9 @@ def disk_wipe(command: str) -> tuple[str, str] | None:
 # quotes (so `sh -c "mkfs …"` exposes its payload) and the compound-command keywords. The
 # quote-free variant keeps quotes out (they are deleted) and `${` intact, so `rm -rf ${HOME}` holds.
 _FALLBACK_COMMAND_START_RE = re.compile(
-    r"\$\(|[;&|(){}`'\"\n]|(?<![\w./-])(?:if|then|else|elif|do|while|until|!)(?=\s)")
+    r"\$\(|\$\{(?=[\s|])\|?|[;&|(){}`'\"\n]|(?<![\w./-])(?:if|then|else|elif|do|while|until|!)(?=\s)")
 _FALLBACK_UNQUOTED_START_RE = re.compile(
-    r"\$\(|[;&|()`\n]|(?<!\$)\{|\}|(?<![\w./-])(?:if|then|else|elif|do|while|until|!)(?=\s)")
+    r"\$\(|\$\{(?=[\s|])\|?|[;&|()`\n]|(?<!\$)\{|\}|(?<![\w./-])(?:if|then|else|elif|do|while|until|!)(?=\s)")
 
 
 def _hardline_fallback(command: str, wipes: list | None = None) -> str | None:
@@ -1464,6 +1465,9 @@ def _replace_simple_command_substitutions(word: str) -> str:
         opener = 2 if word.startswith("$(", i) else 1 if word[i] == "`" else 0
         end = (_scan_dollar_paren_end if opener == 2 else _scan_backtick_end)(word, i) if opener else None
         replacement = _literal_command_substitution_output(word[i + opener:end - 1]) if end is not None else None
+        if literal := literal_funsub(word, i):
+            script, reply, end = literal
+            replacement = _literal_command_substitution_output(script or f"echo {reply}")
         if replacement is None or end is None:
             replacement, end = word[i], i + 1
         chars.append(replacement)
@@ -1637,7 +1641,8 @@ def _command_detection_variants(
     unterminated/mis-parsed `<<` stay.
     """
     seen: set[str] = set()
-    for source in heredoc_scan_sources(command, _SHELL_NAMES_RE, floors=floors):
+    scripts = (command, *funsub_bodies(command))
+    for source in (s for script in scripts for s in heredoc_scan_sources(script, _SHELL_NAMES_RE, floors=floors)):
         for text in with_plain_redirects(dict.fromkeys((source, escape_bytes_as_text(source)))):
             for variant in _single_command_detection_variants(text, eval_depth, capped, floors=floors):
                 if variant not in seen:

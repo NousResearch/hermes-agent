@@ -27,7 +27,9 @@ export function WebAppNudge() {
   // The card leaves with the focus inside it: hand focus to the splash, not to the page body.
   const dismiss = (event: MouseEvent<HTMLButtonElement>) => {
     const card = event.currentTarget.closest('aside')
-    const owner = card?.contains(card.ownerDocument.activeElement) ? card.closest<HTMLElement>('.discovery-splash') : null
+    const owner = card?.contains(card.ownerDocument.activeElement)
+      ? card.closest<HTMLElement>('.discovery-splash')
+      : null
 
     dismissWebAppNudge()
     owner?.focus({ preventScroll: true })

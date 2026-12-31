@@ -99,10 +99,7 @@ import {
 import { toggleProfileRailVisible } from '@/store/profile-rail-prefs'
 import { openFolderAsProject } from '@/store/projects'
 import { toggleFocusedReview } from '@/store/review'
-import {
-  $selectedStoredSessionId,
-  setModelPickerOpen
-} from '@/store/session'
+import { $selectedStoredSessionId, setModelPickerOpen } from '@/store/session'
 import { $focusedSessionIsTile, $focusedStoredSessionId } from '@/store/session-focus'
 import { reopenLastClosedTile } from '@/store/session-states'
 import {
@@ -827,10 +824,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
       // Actions bound to the chord, in registration order. The first runs; a
       // `passthrough` action that declines hands the chord to the next.
       for (const actionId of actionIds) {
-        if (
-          isEditableTarget(event.target) &&
-          !actionAllowedInInput(actionId, combo, isMessageBoxInput(event.target))
-        ) {
+        if (isEditableTarget(event.target) && !actionAllowedInInput(actionId, combo, isMessageBoxInput(event.target))) {
           return
         }
 

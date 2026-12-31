@@ -146,7 +146,7 @@ it('dials an idle machine from an extra window, which keeps no machine connected
   }
 })
 
-it('never wakes a sleeping Cloud machine for a queue; the user\'s own Send does', async () => {
+it("never wakes a sleeping Cloud machine for a queue; the user's own Send does", async () => {
   $connectionsRegistry.set({
     connections: [{ cloudAccountId: 'acct', cloudMachineId: 'm-1', id: 'remote-a', kind: 'cloud', label: 'Studio' }],
     primary: 'local',

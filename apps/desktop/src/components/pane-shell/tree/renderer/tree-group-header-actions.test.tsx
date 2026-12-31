@@ -90,7 +90,13 @@ describe('TreeGroup header affordances', () => {
   it('leaves a double-click on a tab or button to the child, and never collapses an unminimizable zone', () => {
     disposePane = registry.registerMany([
       { area: 'panes', data: { placement: 'right' }, id: 'files', render: () => <div>Files</div>, title: 'Files' },
-      { area: 'panes', data: { placement: 'main', uncloseable: true }, id: 'workspace', render: () => <div>Chat</div>, title: 'Chat' }
+      {
+        area: 'panes',
+        data: { placement: 'main', uncloseable: true },
+        id: 'workspace',
+        render: () => <div>Chat</div>,
+        title: 'Chat'
+      }
     ])
     vi.stubGlobal('CSS', { escape: (value: string) => value })
     stubResizeObserver()
@@ -135,7 +141,9 @@ describe('TreeGroup header affordances', () => {
     const node = toolGroup()
     render(<TreeGroup node={node} parentAxis="row" />)
 
-    const pageHeader = globalThis.document.querySelector<HTMLElement>('[data-tree-group="grp-files"] [data-panel-page-header]')!
+    const pageHeader = globalThis.document.querySelector<HTMLElement>(
+      '[data-tree-group="grp-files"] [data-panel-page-header]'
+    )!
     expect(pageHeader).not.toBeNull()
 
     fireEvent.contextMenu(pageHeader, { button: 2 })

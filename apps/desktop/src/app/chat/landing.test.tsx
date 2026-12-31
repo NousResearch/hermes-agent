@@ -63,7 +63,12 @@ describe('what a launch shows before the gateway opens', () => {
   const launch = (isPrimary = true) =>
     renderHook(
       ({ chatOpen }) =>
-        useLaunchDraft({ activeSessionId: null, isPrimary, messagesEmpty: true, selectedSessionId: chatOpen ? 'chat' : null }),
+        useLaunchDraft({
+          activeSessionId: null,
+          isPrimary,
+          messagesEmpty: true,
+          selectedSessionId: chatOpen ? 'chat' : null
+        }),
       { initialProps: { chatOpen: false } }
     )
 

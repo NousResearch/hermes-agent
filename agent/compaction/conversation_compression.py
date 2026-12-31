@@ -461,11 +461,11 @@ def _check_gate_and_register_probe(
     compressor = agent.context_compressor
     builtin = _builtin_compressor(compressor)
     with _compressor_attempt_serial_lock(builtin) if builtin is not None else contextlib.nullcontext():
-        if fence is not None and fence.is_cancelled:
-            return "commit_fence_cancelled"
         already_captured = bool(attempt.probe_token)
         # Turn admission may have claimed a probe before the worker entered.
         _capture_probe_release(builtin, attempt)
+        if fence is not None and fence.is_cancelled:
+            return "commit_fence_cancelled"
         reason = None if force else _automatic_compression_gate_blocks(
             agent, bypass_cooldown, include_cooldown=not under_lease, probe_token=attempt.probe_token,
         )

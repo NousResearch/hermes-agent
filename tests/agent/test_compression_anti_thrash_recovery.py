@@ -794,6 +794,59 @@ class TestAtomicRecoveryProbe:
             fresh.bind_session_state(db, sid, persistence=db)
             assert fresh.should_compress(fresh.threshold_tokens + 1)
 
+    def test_already_cancelled_fence_releases_claimed_probe(self, tmp_path):
+        sid = "preclaimed-cancelled"
+        db, agent = _build_agent(tmp_path, sid)
+        db.lineage.set_compression_breaker_state(sid, ineffective_count=2, fallback_streak=0, recovery_at=1000.0)
+        compressor = agent.context_compressor
+        compressor.bind_session_state(db, sid, persistence=db)
+        messages = [{"role": "user", "content": "history"}]
+
+        with patch("agent.compaction.context_compressor.time.time", return_value=1001.0) as clock:
+            assert compressor.should_compress(compressor.threshold_tokens + 1)
+            assert db.lineage.get_compression_breaker_state(sid)["probe_token"]
+            fence = CompressionCommitFence()
+            assert fence.try_cancel_before_commit() is True
+            returned, _ = compress_context(agent, messages, "sys", approx_tokens=500_000, commit_fence=fence)
+            assert returned == messages
+
+            clock.return_value = 1002.0
+            fresh = _compressor()
+            fresh.bind_session_state(db, sid, persistence=db)
+            assert fresh.should_compress_info(fresh.threshold_tokens + 1) == (True, None)
+
+    def test_transient_probe_validation_failure_releases_claimed_probe(self, tmp_path):
+        sid = "probe-validation-failed"
+        db, agent = _build_agent(tmp_path, sid)
+        db.lineage.set_compression_breaker_state(sid, ineffective_count=2, fallback_streak=0, recovery_at=1000.0)
+        compressor = agent.context_compressor
+        compressor.bind_session_state(db, sid, persistence=db)
+        messages = [{"role": "user", "content": "history"}]
+        lineage_type = type(db.lineage)
+        validate = lineage_type.validate_compression_recovery_probe
+        failed_under_lease = False
+
+        def fail_once_under_lease(lineage, session_id, **kwargs):
+            nonlocal failed_under_lease
+            if not failed_under_lease and db.coordination.get_compression_lock_holder(session_id=session_id):
+                failed_under_lease = True
+                raise OSError("transient probe validation failure")
+            return validate(lineage, session_id, **kwargs)
+
+        with patch("agent.compaction.context_compressor.time.time", return_value=1001.0) as clock:
+            assert compressor.should_compress(compressor.threshold_tokens + 1)
+            assert db.lineage.get_compression_breaker_state(sid)["probe_token"]
+            with patch.object(lineage_type, "validate_compression_recovery_probe", fail_once_under_lease):
+                returned, _ = compress_context(agent, messages, "sys", approx_tokens=500_000)
+            assert failed_under_lease
+            assert returned == messages
+            assert db.coordination.get_compression_lock_holder(session_id=sid) is None
+
+            clock.return_value = 1002.0
+            fresh = _compressor()
+            fresh.bind_session_state(db, sid, persistence=db)
+            assert fresh.should_compress_info(fresh.threshold_tokens + 1) == (True, None)
+
     @pytest.mark.parametrize("overflow", [False, True])
     def test_pool_saturation_leaves_probe_available(self, tmp_path, overflow):
         sid = "probe-saturated"

@@ -1089,7 +1089,11 @@ class DurableStateMixin:
     def release_anti_thrash_recovery_probe(self, *, probe_token: str | None = None) -> bool:
         """Make a cancelled attempt immediately retryable, without releasing a newer attempt."""
         token = self._anti_thrash_probe_token if probe_token is None else probe_token
-        if not self._owns_anti_thrash_probe or not token or token != self._anti_thrash_probe_token:
+        if not token or token != self._anti_thrash_probe_token:
+            return False
+        # Failed validation revokes permission to work, but the attempt that
+        # captured this token can still release it through the store's token check.
+        if not self._owns_anti_thrash_probe and probe_token != getattr(self, "_registered_recovery_probe_token", ""):
             return False
         try:
             lineage = self._breaker_lineage()

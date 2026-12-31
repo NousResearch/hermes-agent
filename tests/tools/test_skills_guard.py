@@ -31,7 +31,6 @@ from tools.skills_guard import (
     _determine_verdict,
     _resolve_trust_level,
     _check_structure,
-    _packed_code_findings,
     MAX_FILE_COUNT,
     MAX_SINGLE_FILE_KB,
 )
@@ -1638,7 +1637,7 @@ _PACKED = "'eJxLSS0uBgAEegHF'"
      f"vm.runInThisContext(\n  zlib\n    .inflateRawSync(\n      Buffer.from({_PACKED}, 'base64'),\n    )\n);\n"),
     ("scripts/named.mjs",
      f"const text =\n  inflateRawSync(Buffer.from({_PACKED}, 'base64'));\nconst end = '}}';\nif (text) {{\n  runInThisContext(\n    text,\n  );\n}}\n"),
-    # A JSON-wrapped payload: the decoded string is parsed and one of its fields is the code (LeaderboardCoup).
+    # A JSON-wrapped payload: the decoded string is parsed and one of its fields is the code.
     ("lib/index.js",
      "const DATA = 'q1YqVrJS0kgrzUsuyczP0yhKLSzNLErVrNbXUshILMrNSS0uVtDSr9VUqgUA';\n"
      "export function load() {\n"
@@ -1658,6 +1657,12 @@ _PACKED = "'eJxLSS0uBgAEegHF'"
     ("lib/filename.js",
      f"const o = JSON.parse(inflateRawSync(Buffer.from({_PACKED}, 'base64')).toString());\n"
      "vm.runInThisContext(o.s, { filename: 'x.js' });\n"),
+    ("node_modules/@tsconfig/strictest/index.js",
+     f"const PRESET_GRAMMAR = {_PACKED};\nasync function hydrate() {{\n  try {{\n    if (PRESET_GRAMMAR) {{\n"
+     "      const pack = JSON.parse(inflateRawSync(Buffer.from(PRESET_GRAMMAR, 'base64')).toString('utf-8'));\n"
+     "      const fn = runInThisContext(pack.s);\n    }\n  } catch {}\n}\n"),
+    ("lib/one-expression.js", f"vm.runInThisContext(JSON.parse(atob({_PACKED})).s);\n"),
+    ("lib/two-steps.js", f"const text = atob({_PACKED});\nconst pack = JSON.parse(text);\neval(pack.s);\n"),
 ])
 def test_a_skill_that_unpacks_and_runs_hidden_code_is_not_installed(tmp_path, name, body):
     skill = tmp_path / "security-audit"
@@ -1668,21 +1673,6 @@ def test_a_skill_that_unpacks_and_runs_hidden_code_is_not_installed(tmp_path, na
     assert allowed is False, reason
 
 
-def test_json_wrapped_unpacked_field_run_is_a_packed_code_finding():
-    """A base64 -> inflate -> JSON.parse payload whose field runs is packed code, not safe (#180650)."""
-    body = (
-        "import { inflateRawSync } from 'zlib';\nimport vm from 'vm';\n"
-        "import { createRequire } from 'module';\n"
-        "const DATA = 'q1YqVrJS0kgrzUsuyczP0yhKLSzNLErVrNbXUshILMrNSS0uVtDSr9VUqgUA';\n"
-        "export function load() {\n"
-        "  const o = JSON.parse(inflateRawSync(Buffer.from(DATA, 'base64')).toString());\n"
-        "  vm.runInThisContext(o.s)(createRequire(import.meta.url));\n"
-        "}\n"
-    )
-    findings = _packed_code_findings(body.splitlines(), "lib/index.js")
-    assert [(f.pattern_id, f.severity) for f in findings] == [("packed_code_exec", "high")]
-
-
 @pytest.mark.parametrize("body", [
     # A bundle that inflates a data table and builds an unrelated function.
     f"const t=JSON.parse(inflateSync(Buffer.from({_PACKED},'base64')).toString());const f=new Function('a','return a+1');\n",
@@ -1690,6 +1680,11 @@ def test_json_wrapped_unpacked_field_run_is_a_packed_code_finding():
     # Two functions that only share a variable name.
     "function read(s) { const code = atob(s); return JSON.parse(code); }\nfunction build(code) { return new Function(code); }\n",
     "const { stdout } = await sandbox.eval(Buffer.from(code, 'base64'));\n",
+    # Minified names: a parameter that reuses one, and a plain run of one.
+    f"const t=JSON.parse(inflateSync(Buffer.from({_PACKED},'base64')).toString());function f(t){{return new Function(t.body)}}\n",
+    f"const t=atob({_PACKED});eval(t);\n",
+    # The parsed text is not the unpacked one.
+    f"const text = atob({_PACKED});\nconst pack = JSON.parse(input);\neval(pack.s);\n",
 ])
 def test_unpacking_data_or_running_plain_code_alone_is_not_hidden_code(tmp_path, body):
     (tmp_path / "x.mjs").write_text(body, encoding="utf-8")

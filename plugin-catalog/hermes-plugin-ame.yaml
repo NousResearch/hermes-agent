@@ -1,8 +1,8 @@
 name: hermes-plugin-ame
 title: "Artificial Mind Engine (AME)"
 repo: https://github.com/bearrhee/hermes-plugin-ame
-sha: f94da2760b760bcf478e35ea988db254adac538e
-version: "0.2.0"
+sha: 121b16e80b773726db09315f4e9cad58e27a1bed
+version: "0.2.1"
 description: >-
   Standalone MIT safety sidecar (Mode 1, default) and exclusive stateful memory provider (Mode 2) for Nous Research
   Hermes Agent (Python), using Python 3.11+ standard library only with zero local SQLite and zero mandatory
@@ -17,7 +17,7 @@ description: >-
 maintainer: bearrhee
 tier: community
 category: memory
-docs_url: https://github.com/bearrhee/hermes-plugin-ame/blob/f94da2760b760bcf478e35ea988db254adac538e/README.md
+docs_url: https://github.com/bearrhee/hermes-plugin-ame/blob/121b16e80b773726db09315f4e9cad58e27a1bed/README.md
 readme: true
 platforms: []
 capabilities:

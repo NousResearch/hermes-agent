@@ -1976,7 +1976,9 @@ def my_callback(
 | `response_text` | `str` | The assistant's final response text for this turn. |
 | `session_id` | `str` | Session ID for this conversation (may be empty for one-shot runs). |
 | `model` | `str` | Model name that produced the response (e.g. `anthropic/claude-sonnet-4.6`). |
-| `platform` | `str` | Delivery platform (`cli`, `telegram`, `discord`, …; empty when unset). |
+| `platform` | `str` | Delivery platform (`cli`, `telegram`, `discord`, …; empty when unset). See below for scheduled jobs. |
+
+For a scheduled (cron) job's reply, `platform` is the chat platform the run delivers to when every target is on that one platform: a job delivering to two Slack channels passes `slack`. It passes `cron` when the run delivers to more than one platform (`slack:C123,discord:456`). It also passes `cron` when the run delivers to nowhere, or only to the Inbox, a Group Chat or Bot Chat. The hook runs once per reply and the same text goes to every target, so no single platform's format applies. The job's agent itself still runs as `cron`, so `post_llm_call` and the other hooks see `cron`. Script-only jobs (`no_agent`) never call this hook. To tell whether this hook runs for a scheduled job, check `ctx.current_cron_execution() is not None` rather than `platform == "cron"`. A plugin that needs the full target list can call `ctx.cron_delivery_platforms()`.
 
 **Return value:** Non-empty `str` to replace the response text, `None` or empty string to leave it unchanged. **First non-empty string wins** when multiple plugins register. Unlike the tool and terminal transforms, an empty string is not accepted as a replacement.
 

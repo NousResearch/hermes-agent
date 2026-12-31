@@ -537,9 +537,10 @@ def apply_llm_output_transform(
     if platform is None:
         platform = getattr(agent, "platform", None) or ""
     transformed, pre_transform = False, None
-    payload = dict(response_text=final_response, session_id=agent.session_id or "", model=agent.model,
-                   platform=platform, turn_id=turn_id)  # turn_id: per-turn identity for the hook callback gate
     held = getattr(agent, "_held_transforms", None) if getattr(agent, "_hold_stream", False) else None
+    payload = dict(response_text=final_response, session_id=agent.session_id or "", model=agent.model,
+                   platform=_transform_platform(platform, logger, held=bool(held)),
+                   turn_id=turn_id)  # turn_id: per-turn identity for the hook callback gate
     if held:
         rewrite = _run_held_transforms(held, payload, logger)
     else:
@@ -550,6 +551,35 @@ def apply_llm_output_transform(
         pre_transform, final_response, transformed = final_response, rewrite, True
     agent._llm_output_transform = (turn_id, transformed, pre_transform)
     return final_response, transformed, pre_transform
+
+
+def _transform_platform(platform: str, logger, *, held: bool) -> str:
+    """The ``platform`` ``transform_llm_output`` sees. A cron agent stays on ``cron`` (dispatch,
+    prompts and approvals key on it), but its reply is shaped for where the firing run delivers it:
+    the one chat platform every target shares (two Slack channels → ``slack``). Several platforms get
+    one rewrite between them, so no single platform's format fits and the hook keeps ``cron``; so do
+    a run that delivers nowhere or only to cron's own local stores (Inbox, Group Chat, Bot Chat), and
+    a turn with no firing run bound (a delegated child). Resolved only when a transform will read it:
+    the resolver reads gateway config and logs its fallbacks, which delivery repeats."""
+    from hermes_cli.lifecycle import has_hook
+
+    if platform != "cron" or not (held or has_hook("transform_llm_output")):
+        return platform
+    # Lazy: only a cron turn with a transform pays for cron's delivery resolver.
+    from cron.inbox import INBOX_PLATFORM
+    from cron.plugin_api import delivery_platforms
+    from cron.scheduler_delivery import BOT_CHAT_PLATFORM
+    from cron.scheduler_delivery_room import ROOM_PLATFORM
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
+    try:
+        targets = delivery_platforms() or ()
+    except (Exception, ConfigBackendUnavailable):  # the reply must still be stored and sent
+        logger.warning("cron delivery platforms unresolved; transform_llm_output sees 'cron'", exc_info=True)
+        return platform
+    if len(targets) == 1 and targets[0] not in (INBOX_PLATFORM, ROOM_PLATFORM, BOT_CHAT_PLATFORM):
+        return targets[0]
+    return platform
 
 
 HELD_TRANSFORM_FAILED_REPLY = "This reply was withheld: the plugin that rewrites replies in this session failed."

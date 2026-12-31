@@ -610,6 +610,11 @@ _PYTHON_REPR_FIELD_RE = re.compile(
     r"|(?P<double_prefix>[bB]?)\"(?P<double_value>(?:\\.|[^\"\\])++)\""
     r")"
 )
+# Scheme-only literal composed with the credential via +, % or .format() holds no secret bytes (#180445).
+_PYTHON_REPR_SCHEME_VALUE_RE = re.compile(
+    r"(?:bearer|basic|bot|token|digest|negotiate|ntlm|oauth)(?:\s+%s|\s+\{\})?\s*", re.IGNORECASE
+)
+_PYTHON_REPR_SCHEME_TAIL_RE = re.compile(r"\s*(?:\+|%|\.format\s*\()")
 # A bare number under a JSON/repr key (``"api_key": 918273645546372819``, escaped forms too): YAML
 # loads an all-digit credential as int and json.dumps/repr print it unquoted, past every rule above.
 # A match starts only at the first backslash of a run: a start inside it rescans the run (quadratic).
@@ -1096,6 +1101,9 @@ def _redact_python_repr_fields(text: str) -> str:
         # value; re-masking would erase the scheme word it deliberately kept
         # (``'Authorization': 'Digest ***'`` → ``'***'``).
         if "***" in value or value.startswith("«redacted:"):
+            return match.group(0)
+        if (key.lower() == "authorization" and _PYTHON_REPR_SCHEME_VALUE_RE.fullmatch(value)
+                and _PYTHON_REPR_SCHEME_TAIL_RE.match(match.string, match.end())):
             return match.group(0)
         # Do not retain head/tail characters here: escaped repr atoms can cross
         # a slicing boundary and leave an unescaped quote behind. A full mask is

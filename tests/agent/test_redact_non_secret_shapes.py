@@ -6,7 +6,7 @@ positive controls pin that the narrowed rules still mask real credentials.
 
 import pytest
 
-from agent.redact import redact_sensitive_text
+from agent.redact import redact_derived_text, redact_sensitive_text
 
 
 @pytest.mark.parametrize("text", [
@@ -61,3 +61,28 @@ def test_authorization_credential_still_masked(header):
     out = redact_sensitive_text(f'curl -H "{header}{credential}"', force=True)
     assert credential not in out
     assert out.count('"') == 2
+
+
+@pytest.mark.parametrize("text", [
+    "headers={'Authorization': 'token ' + tok}",
+    "headers={'Authorization': 'token %s' % tok}",
+    "headers={'Authorization': 'token {}'.format(tok)}",
+    "auth = {'Authorization': 'Basic ' + base64.b64encode(b).decode()}",
+    'headers={"authorization": "Bearer " + tok}',
+    "headers={'Authorization': 'Digest ' + digest_response}",
+])
+def test_scheme_only_authorization_literal_composition_is_kept(text):
+    # Regression for #180445: the literal holds no secret bytes, and masking it corrupts code re-entering prompts.
+    assert redact_sensitive_text(text, force=True) == text
+    assert redact_derived_text(text) == text
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("headers={'Authorization': 'token abc123def456ghi789'}", "headers={'Authorization': '***'}"),
+    ("headers={'Authorization': 'Bearer eyJhbGciOiJIUzI1NiJ9'}", "headers={'Authorization': '***'}"),
+    ("headers={'Authorization': 'Basic dGVzdDpzZWNyZXQ='}", "headers={'Authorization': '***'}"),
+    ("headers={'Authorization': 'token abc123def456ghi789' + suffix}", "headers={'Authorization': '***' + suffix}"),
+    ("headers={'API_KEY': 'token ' + tok}", "headers={'API_KEY': '***' + tok}"),
+])
+def test_scheme_prefix_with_credential_or_non_auth_key_still_masked(text, expected):
+    assert redact_sensitive_text(text, force=True) == expected

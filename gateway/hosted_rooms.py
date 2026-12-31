@@ -417,7 +417,7 @@ def list_rooms(
 def list_profile_rooms_with_owners(
     store: Persistence, *, include_disbanded: bool = False
 ) -> list[tuple[dict[str, Any], str | None]]:
-    """Return every profile room paired with its recorded owner (or None) in one read-only scan."""
+    """Return every profile room paired with its recorded owner (or None), in one read."""
     return store.hosted_rooms.list_profile_rooms_with_owners(include_disbanded=include_disbanded)
 
 

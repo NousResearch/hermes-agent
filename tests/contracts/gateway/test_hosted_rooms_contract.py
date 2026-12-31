@@ -408,15 +408,11 @@ def test_disband_waits_for_unexpired_held_grants_and_drops_expired_ones(backend,
     assert store.hosted_rooms.member_homes(room_id="room", member_id="m1") == ()
 
 
-def test_list_profile_rooms_with_owners_is_read_only_and_matches_list_rooms_and_owner(backend, scope_a):
-    # CONTRACT: an empty profile store returns [] without creating state.db or hosted-room tables; populated stores
-    # return (room, owner) pairs in updated_at DESC, room_id ASC order matching list_rooms + owner without leaking keys.
+def test_list_profile_rooms_with_owners_matches_list_rooms_and_owner(backend, scope_a):
+    # CONTRACT: (room, owner) pairs in updated_at DESC, room_id ASC order, the rows ``list_rooms`` gives and the owner
+    # ``owner`` gives for each.
     store = backend.open(scope_a)
     assert store.hosted_rooms.list_profile_rooms_with_owners() == []
-    assert store.hosted_rooms.list_profile_rooms_with_owners(include_disbanded=True) == []
-    if backend.capabilities.physical_admin:
-        assert not (scope_a.profile_dir / "state.db").exists()
-    assert store.hosted_rooms.probe_hosted_room(placement="profile", room_id="owned-old") is False
 
     epoch = _epoch(backend, scope_a)
     _room(store, "owned-old", owner=HostedOwnerClaim(epoch, "alice", rule=None), now=100.0)

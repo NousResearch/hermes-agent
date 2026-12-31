@@ -137,29 +137,17 @@ def _store(authority):
     return store
 
 
-def _profile_room_rows(
-    sibling, store, subject, include_disbanded, *, owner_cache: dict[str, bool] | None = None
-) -> list[dict[str, Any]]:
+def _profile_room_rows(sibling, store, subject, include_disbanded) -> list[dict[str, Any]]:
     from gateway import hosted_rooms as rooms
     from gateway.owner_identity import same_owner
 
-    # Every room with its recorded owner in one read-only scan; cross-profile sort needs the full profile inventory.
+    # Every room: the merge sorts across profiles, so one capped page could hide older rows.
     entries = rooms.list_profile_rooms_with_owners(store, include_disbanded=include_disbanded)
     if getattr(sibling, 'hosted_room_service', None) is None:
         return [room for room, _owner in entries]
-    cache = {} if owner_cache is None else owner_cache
-    visible: list[dict[str, Any]] = []
     # authorize_room takes an owner claim through a write transaction. Listing must only read.
-    for room, owner in entries:
-        if owner is None:
-            continue
-        allowed = cache.get(owner)
-        if allowed is None:
-            allowed = same_owner(owner, subject)
-            cache[owner] = allowed
-        if allowed:
-            visible.append(room)
-    return visible
+    mine = {owner for owner in {owner for _room, owner in entries} if owner is not None and same_owner(owner, subject)}
+    return [room for room, owner in entries if owner in mine]
 
 
 def _list_all_groups(authority, actor, params, *, host_scope=False):
@@ -183,13 +171,12 @@ def _list_all_groups(authority, actor, params, *, host_scope=False):
 
     newest: dict[str, dict[str, Any]] = {}
     unread: list[str] = []
-    owner_cache: dict[str, bool] = {}
     for profile, sibling in profiles:
         store = getattr(sibling, 'persistence', None)
         if store is None:
             continue
         try:
-            result = _profile_room_rows(sibling, store, actor.subject, include_disbanded, owner_cache=owner_cache)
+            result = _profile_room_rows(sibling, store, actor.subject, include_disbanded)
         except Exception:  # health: allow BLE001 -- one broken profile must not hide the others
             logger.warning('groups.list_all could not read rooms for profile %s', profile, exc_info=True)
             unread.append(profile)

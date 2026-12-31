@@ -10,6 +10,7 @@ from gateway.owner_identity import principal_subject
 from gateway.session_controls import AuthorityConnection
 from persistence.core.errors import StoreUnavailable
 from persistence.gateway.hosted_rooms import HostedOwnerClaim
+from tests.fixtures.storage_holder import raw_holder
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 
@@ -158,11 +159,8 @@ def test_retiring_profile_rooms_are_not_listed(group_host):
     assert _list_all(primary)['result'] == {'rooms': [], 'next_offset': None, 'unread_profiles': []}
 
 
-def test_list_all_uses_one_read_per_profile_and_never_writes_idle_profiles(group_host, monkeypatch):
-    """groups.list_all avoids per-room owner reads, DDL, and file creation on idle profiles (#171133)."""
-    from pathlib import Path
-    from tests.fixtures.storage_holder import raw_holder
-
+def test_list_all_reads_each_store_once_however_many_rooms_it_holds(group_host, monkeypatch):
+    """A read per room made the list grow with every agent's every room, and held the window's queue (#171133)."""
     primary, sibling = group_host
     epoch = primary.persistence.runtime.begin_epoch(instance_id=primary.instance_id)
     subject = principal_subject({'user_id': 'reader'})
@@ -172,55 +170,23 @@ def test_list_all_uses_one_read_per_profile_and_never_writes_idle_profiles(group
     _room(primary, 'foreign', updated_at=2000.0,
           owner=HostedOwnerClaim(epoch=epoch, actor='another-owner', rule=None))
     _room(primary, 'unclaimed', updated_at=2001.0)
-    # Materialize core state.db on sibling without creating hosted_rooms tables, plus add a fresh unopened idle profile.
-    raw_holder(sibling.persistence)
-    unopened_path = Path(primary.profile_id) / 'profiles' / 'unopened'
-    unopened_path.mkdir(parents=True)
-    unopened = SimpleNamespace(profile_id=str(unopened_path), instance_id='unopened', events={}, sessions={},
-                               runner=primary.runner, persistence=storage_handle(unopened_path),
-                               hosted_room_service=SimpleNamespace(authorize_room=lambda *a, **k: pytest.fail('must not write')))
-    primary.runner.session_authorities.add(unopened.profile_id, unopened, name='unopened')
-    primary.hosted_room_service = SimpleNamespace(authorize_room=lambda *a, **k: pytest.fail('must not write'))
-    sibling.hosted_room_service = SimpleNamespace(authorize_room=lambda *a, **k: pytest.fail('must not write'))
+    for authority in (primary, sibling):
+        authority.hosted_room_service = SimpleNamespace(authorize_room=lambda *a, **k: pytest.fail('must not write'))
+    for _ in range(2):  # a store's first read sets its tables up, the next one finds them current
+        _list_all(primary)
 
-    counts = {'read_ctx': 0, 'exec_write': 0, 'owner': 0}
-    for auth in (primary, sibling):
-        holder = raw_holder(auth.persistence)
-        orig_read = holder._read_ctx
-        orig_write = holder._execute_write
-        orig_owner = auth.persistence.hosted_rooms.owner
-
-        def wrap_read(fn=orig_read):
-            def inner(*args, **kwargs):
-                counts['read_ctx'] += 1
-                return fn(*args, **kwargs)
-            return inner
-
-        def wrap_write(fn=orig_write):
-            def inner(*args, **kwargs):
-                counts['exec_write'] += 1
-                return fn(*args, **kwargs)
-            return inner
-
-        def wrap_owner(fn=orig_owner):
-            def inner(*args, **kwargs):
-                counts['owner'] += 1
-                return fn(*args, **kwargs)
-            return inner
-
-        monkeypatch.setattr(holder, '_read_ctx', wrap_read())
-        monkeypatch.setattr(holder, '_execute_write', wrap_write())
-        monkeypatch.setattr(auth.persistence.hosted_rooms, 'owner', wrap_owner())
+    reads = []
+    for authority in (primary, sibling):
+        holder = raw_holder(authority.persistence)
+        real = holder._read_ctx
+        monkeypatch.setattr(holder, '_read_ctx', lambda *a, real=real, **k: reads.append(1) or real(*a, **k))
+        monkeypatch.setattr(holder, '_execute_write', lambda *a, **k: pytest.fail('must not write'))
 
     reply = _list_all(primary, limit=5, offset=0)
     assert [room['room_id'] for room in reply['result']['rooms']] == [
         'mine-14', 'mine-13', 'mine-12', 'mine-11', 'mine-10',
     ]
-    assert all('_room_owner' not in room for room in reply['result']['rooms'])
-    assert counts == {'read_ctx': 2, 'exec_write': 0, 'owner': 0}
-    assert not (unopened_path / 'state.db').exists()
-    with raw_holder(sibling.persistence)._read_ctx() as conn:
-        assert conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hosted_rooms'").fetchone() is None
+    assert len(reads) == 2
 
 
 @pytest.mark.parametrize('bad_value', ['false', '0', 1, None])

@@ -37,7 +37,7 @@ from .._state.common import key_prefix_range
 from ._hosted_rooms_common import _epoch, fenced_update as _fenced_update, table_exists
 from ._hosted_rooms_legacy_import import _copy_rows
 from ._hosted_rooms_schema import ROOMS_STEP, _RETIRE_FROM_ROOMS
-from ._hosted_store import HOSTED_PATIENCE_S, HostedFiles, _open_read_only_reader
+from ._hosted_store import HostedFiles, _open_read_only_reader
 from .hosted_room_replicas import _append_control_event
 
 __all__ = ["SQLiteHostedRoomRepository", "_event_from_row", "_member_authorized_locked", "_room_from_row",
@@ -995,43 +995,16 @@ class SQLiteHostedRoomRepository:
             rows = self._files._hosted_read(placement, read)
         return [_room_from_row(row) for row in rows]
 
-    # Single read-only scan of the profile's rooms joined with state_meta owners; skips file creation and DDL on idle profiles.
+    # One query, where ``list_rooms`` and ``owner`` take a read per page and one per room.
     def list_profile_rooms_with_owners(self, *, include_disbanded: bool = False) -> list[tuple[Mapping[str, JsonValue], str | None]]:
-        path = self._files.path("profile")
-        if not path.is_file():
-            return []
-
-        def query(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-            if table_exists(conn, "state_meta"):
-                owner_expr, join_sql, params = (
-                    "m.value",
-                    "LEFT JOIN state_meta m ON m.key = ? || r.room_id",
-                    (OWNER_PREFIX, int(include_disbanded)),
-                )
-            else:
-                owner_expr, join_sql, params = "NULL", "", (int(include_disbanded),)
+        def read(conn: sqlite3.Connection) -> list[sqlite3.Row]:
             return conn.execute(
-                f"""SELECT {_QUALIFIED_ROOM_COLUMNS}, {owner_expr} AS _room_owner
-                    FROM hosted_rooms r {join_sql}
-                    WHERE r.disbanded_at IS NULL OR ?
-                    ORDER BY r.updated_at DESC, r.room_id ASC""",
-                params,
-            ).fetchall()
-
-        rows: list[sqlite3.Row] | None = None
+                f"""SELECT {_QUALIFIED_ROOM_COLUMNS}, m.value AS owner FROM hosted_rooms r
+                    LEFT JOIN state_meta m ON m.key = ? || r.room_id WHERE r.disbanded_at IS NULL OR ?
+                    ORDER BY r.updated_at DESC, r.room_id ASC""", (OWNER_PREFIX, int(include_disbanded))).fetchall()
         with translated():
-            with self._store.holder()._read_ctx_with_timeout(HOSTED_PATIENCE_S) as conn:
-                if not table_exists(conn, "hosted_rooms"):
-                    return []
-                if ROOMS_STEP[0](conn, path):
-                    rows = query(conn)
-            if rows is None:
-                if self._store.read_only:
-                    raise PermanentStoreError(
-                        f"{path} is not set up for this version; a read-only store handle never migrates it"
-                    )
-                rows = self._files._hosted_read("profile", query)
-        return [(_room_from_row(row), row["_room_owner"]) for row in rows]
+            rows = self._files._hosted_read("profile", read)
+        return [(_room_from_row(row), row["owner"]) for row in rows]
 
     # The caller validates the arguments first; the room view with the claim event of its current epoch, if any.
     def room_state(self, *, placement: HostedPlacement, room_id: str, include_disbanded: bool = False) -> Mapping[str, JsonValue]:

@@ -618,7 +618,7 @@ class HostedRoomRepository(Protocol):
         ...
 
     def list_profile_rooms_with_owners(self, *, include_disbanded: bool = False) -> list[tuple[Mapping[str, JsonValue], str | None]]:
-        """Every room in the bound profile's store paired with its recorded owner (or None), live only unless ``include_disbanded``, ordered by ``updated_at`` descending then ``room_id``; each room with ``latest_seq``. One read on a current store; returns empty without creating a missing file or hosted-room tables, and upgrades an older hosted-room layout only on a writable handle."""
+        """Every room in the bound profile's store paired with its recorded owner (or None), live only unless ``include_disbanded``, ordered by ``updated_at`` descending then ``room_id``; each room with ``latest_seq``. One read of the store, which is set up first where it is not current, as for ``list_rooms``."""
         ...
 
     def room_state(self, *, placement: HostedPlacement, room_id: str, include_disbanded: bool = False) -> Mapping[str, JsonValue]:

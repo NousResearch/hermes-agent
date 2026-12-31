@@ -42,7 +42,6 @@ from .hosted_room_tables import (
     insert_event,
     member_attempts_prefix,
     member_homes_key,
-    peek_tables,
     prepare_event,
     read_tables,
     room_from_row,
@@ -287,9 +286,7 @@ class InMemoryHostedRoomRepository(HostedRoomLogMixin, HostedRoomHandoffMixin):
         return frozenset(key[len(OWNER_PREFIX):] for key in self._meta() if key.startswith(OWNER_PREFIX))
 
     def list_profile_rooms_with_owners(self, *, include_disbanded: bool = False) -> list[tuple[Mapping[str, JsonValue], str | None]]:
-        tables = peek_tables(self._store, "profile")
-        if tables is None:
-            return []
+        tables = read_tables(self._store, "profile")
         meta = self._meta()
         rows = [row for row in tables["hosted_rooms"].values() if include_disbanded or row["disbanded_at"] is None]
         rows.sort(key=lambda row: (-float(row["updated_at"]), row["room_id"]))

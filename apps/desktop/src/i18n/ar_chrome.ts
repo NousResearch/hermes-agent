@@ -524,7 +524,14 @@ export const arChrome = {
       perProfile: 'حسب الملف الشخصي',
       perProfileDescription: 'يُضبط وضع الموافقة لكل ملف شخصي على حدة. افتح بوتًا أو ملفًا شخصيًا لتغيير وضعه.',
       unread: 'غير معروف',
-      unreadDescription: 'هذا الوكيل غير متصل الآن، لذا لا يمكن قراءة وضع الموافقة الخاص به بعد.'
+      unreadDescription: 'هذا الوكيل غير متصل الآن، لذا لا يمكن قراءة وضع الموافقة الخاص به بعد.',
+      managedDescription: 'حدّده المسؤول أو مدير الحزم الذي ثبّت Hermes، لذا لا يمكن تغييره هنا.',
+      notSaved: 'تعذّر حفظ الوضع الجديد في إعدادات هذا الوكيل.',
+      yoloDescription:
+        'وضع YOLO مفعّل لهذه المحادثة، لذا تعمل دون طلبات موافقة. اكتب /yolo في المحادثة لإيقافه. الوضع أدناه يخص محادثات هذا الوكيل الأخرى.',
+      unchangedTitle: 'لم يتغير وضع الموافقة',
+      unchangedMessage: mode => `يبقى وضع الموافقة على ${mode}؛ لم يدخل التغيير المطلوب حيّز التنفيذ.`,
+      updateFailed: mode => `يبقى وضع الموافقة على ${mode}`
     },
     statusbar: {
       unknown: 'غير معروف',
@@ -653,6 +660,8 @@ export const arChrome = {
     terminalGatewayTooOldBody: 'إصدار Hermes على هذه البوابة قديم جدًا ولا يدعم الطرفيات البعيدة. حدّث Hermes هناك، ثم افتح طرفية جديدة.',
     terminalGatewayUnresolvedBody: 'تعذّر على Desktop تحميل البوابات المحفوظة، لذا لا يمكن فتح هذه الطرفية بعد. ستُفتح بمجرد تحميلها.',
     terminalDisconnectedBody: 'انقطع اتصال الطرفية. اضغط Enter لبدء صدفة جديدة؛ يُحفظ سجل التمرير.',
+    terminalExitedBody: (code: null | number, signal: null | string) =>
+      `انتهت الصدفة (${code ? `رمز الخروج ${code}` : `الإشارة ${signal}`}). اضغط Enter لبدء صدفة جديدة؛ يُحفظ سجل التمرير.`,
     addToChat: 'إضافة للمحادثة'
   },
   zones: {

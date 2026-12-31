@@ -191,8 +191,8 @@ TOOL_CATEGORIES: dict[str, dict[str, Any]] = {
     "stt": {
         "name": "Speech-to-Text", "icon": "🎙️",
         "providers": [
-            _row(_STT_LABELS["local"], "★ recommended · free", "faster-whisper on-device, no API key", stt_provider="local",
-                 post_setup="faster_whisper"),
+            _row(_STT_LABELS["local"], "★ recommended · free", "On this machine, 75 languages, no API key", stt_provider="local",
+                 post_setup="local_stt"),
             _row("Nous Subscription", "subscription", "Managed OpenAI transcription billed to your subscription",
                  stt_provider="openai", **_NOUS, managed_nous_feature="stt",
                  override_env_vars=["VOICE_TOOLS_OPENAI_KEY", "OPENAI_API_KEY"]),

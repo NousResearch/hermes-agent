@@ -76,8 +76,10 @@ export const $projects = atom<ProjectInfo[]>([])
 // existing import path keeps working — projects.ts remains its only writer.
 import { pickProjectFolder, pickProjectFolders } from './project-folder-picker'
 import { $projectTree } from './project-tree'
+import { coalesceProjectTreeRefresh } from './project-tree-refresh'
 import { confirmLowDiskRetry, worktreeLowDiskOf } from './worktree-low-disk'
 export { $projectTree }
+export { $projectTreeLoading } from './project-tree-refresh'
 export { pickProjectFolder, pickProjectFolders }
 
 let projectTreeConnectionId: null | string = null
@@ -88,11 +90,6 @@ export function getProjectTreeConnectionId(): null | string {
 }
 export const $activeProjectId = atom<null | string>(null)
 
-// The authoritative project -> repo -> lane tree (overview), served by
-// `projects.tree`. Lanes carry counts + structure; per-project session rows are
-// fetched lazily on drill-in via `fetchProjectSessions`. This is the single
-// source of project membership — the desktop no longer derives it.
-export const $projectTreeLoading = atom(false)
 // Backend-resolved session -> project owner, the ONE authority the row
 // classifiers (filter, bucket, color, label) and the lane overlay share, so a
 // sibling worktree the git probe assigned to its repo project never re-files
@@ -377,7 +374,35 @@ async function activeProjectsContext(profile = projectProfile()): Promise<Active
   return { connectionId, gateway, profile, stampLocal }
 }
 
+// Whose projects the two stores hold. An agent switch kept them until the new agent answered, and a
+// gateway that is busy or restarting does not: the old agent's projects stood under the new one.
+let projectsHeldFor: null | string = null
+let projectTreeHeldFor: null | string = null
+
+const activeAgentKey = () =>
+  JSON.stringify([activeGatewayConnectionId() || 'local', normalizeProfileKey($activeGatewayProfile.get())])
+
+// All profiles shows every agent's projects, so nothing in the stores is out of place there.
+const heldForAnotherAgent = (heldFor: null | string) =>
+  heldFor !== null && heldFor !== activeAgentKey() && !viewingAllProfiles()
+
+function dropOtherAgentsProjects(): void {
+  if (heldForAnotherAgent(projectsHeldFor)) {
+    projectsHeldFor = null
+    $projects.set([])
+    $activeProjectId.set(null)
+  }
+}
+
+function dropOtherAgentsProjectTree(): void {
+  if (heldForAnotherAgent(projectTreeHeldFor)) {
+    projectTreeHeldFor = null
+    $projectTree.set([])
+  }
+}
+
 function applyPayload(payload: ProjectsPayload): void {
+  projectsHeldFor = activeAgentKey()
   $projects.set(payload.projects ?? [])
   $activeProjectId.set(payload.active_id ?? null)
 }
@@ -387,6 +412,7 @@ let projectsRefreshGeneration = 0
 // Pull the full project list + active pointer. Best-effort: a failure (gateway
 // not up yet) leaves the cached atoms intact so the sidebar doesn't flicker.
 export async function refreshProjects(): Promise<void> {
+  dropOtherAgentsProjects()
   const generation = ++projectsRefreshGeneration
   let context: ActiveProjectsContext | null = null
 
@@ -434,16 +460,6 @@ async function gatewaySupportsProjectSessionsPaging(gateway: HermesGateway): Pro
 
   return gateway.projectSessionsPaging === true
 }
-
-interface ProjectTreeRefresh {
-  current: () => boolean
-  pending: boolean
-  promise: Promise<void>
-}
-
-// Only one overview owns the sidebar. A different view can start immediately,
-// even if the previous gateway is still answering.
-let projectTreeRefresh: ProjectTreeRefresh | null = null
 
 // Like REST session-list rows, tree-only rows need their registry owner, stamped
 // at the response boundary rather than derived on click. The canonical stamper
@@ -514,6 +530,7 @@ function applyProjectTreePayload(
 ): void {
   const scoped = new Set(res.scoped_session_ids ?? [])
   projectTreeConnectionId = owner.connectionId
+  projectTreeHeldFor = viewingAllProfiles() ? ALL_PROFILES : activeAgentKey()
   // The tree refreshes on every sessions.changed and window focus, and most of
   // those answers are unchanged. Keep unchanged nodes by reference so the
   // entered project doesn't refetch and rebuild on a no-op (#77591).
@@ -601,59 +618,14 @@ async function requestProjectTree(context: ActiveProjectsContext | null, preview
   return { fetchStartedAt, res }
 }
 
-function coalesceProjectTreeRefresh(
-  current: () => boolean,
-  refresh: (latest: () => boolean) => Promise<void>
-): Promise<void> {
-  if (!current()) {
-    return Promise.resolve()
-  }
-
-  if (projectTreeRefresh?.current()) {
-    projectTreeRefresh.pending = true
-
-    return projectTreeRefresh.promise
-  }
-
-  // Join callers before dispatch. Once a read starts, a change notice can
-  // invalidate its answer. Collapse that burst into a single fresh read,
-  // keeping all callers (including post-mutation actions) waiting for it.
-  const flight: ProjectTreeRefresh = {
-    current,
-    pending: true,
-    promise: Promise.resolve().then(async () => {
-      const ownsView = () => projectTreeRefresh === flight && current()
-      const latest = () => !flight.pending && ownsView()
-
-      try {
-        while (flight.pending && ownsView()) {
-          flight.pending = false
-          await refresh(latest)
-        }
-      } finally {
-        if (projectTreeRefresh === flight) {
-          projectTreeRefresh = null
-          $projectTreeLoading.set(false)
-        }
-      }
-    })
-  }
-
-  projectTreeRefresh = flight
-  $projectTreeLoading.set(true)
-
-  return flight.promise
-}
-
 function refreshProjectTreeOn(context: ActiveProjectsContext | null): Promise<void> {
   const owner = context ?? projectRowOwner()
-  const gateway = context?.gateway ?? activeGateway()
   const previewLimit = projectTreePreviewLimit()
   const current = () => {
     const active = projectRowOwner()
 
     return (
-      activeGateway() === gateway &&
+      (!context || activeGateway() === context.gateway) &&
       active.connectionId === owner.connectionId &&
       active.stampLocal === owner.stampLocal &&
       projectTreePreviewLimit() === previewLimit &&
@@ -679,6 +651,8 @@ function refreshProjectTreeOn(context: ActiveProjectsContext | null): Promise<vo
 
 // Best-effort: a failure leaves the cached tree intact so the sidebar doesn't flicker.
 export async function refreshProjectTree(): Promise<void> {
+  dropOtherAgentsProjectTree()
+
   if (viewingAllProfiles()) {
     return refreshProjectTreeOn(null)
   }
@@ -1936,15 +1910,21 @@ export async function addProjectFolders(id: string, paths: string[]): Promise<vo
 // one-keystroke version of new project → enter → new session. Like goToProject,
 // this is an open-from-nowhere: an occupied main gets a stacked tab, not stolen.
 export async function openFolderAsProject(dir?: string): Promise<void> {
+  // A folder selected on one agent must never create a project or open a
+  // session on another while the picker or overview request is pending.
+  const owner = activeAgentKey()
   const target = (dir ?? (await pickProjectFolder()) ?? '').trim()
 
-  if (!target) {
+  if (!target || owner !== activeAgentKey()) {
     return
   }
 
   // Refresh first so the membership check runs against live truth — a repo
   // cloned since the last scan should enter its auto project, not double-create.
   await refreshProjectTree()
+  if (owner !== activeAgentKey()) {
+    return
+  }
 
   const existing = projectIdForCwd(target)
 
@@ -1961,15 +1941,20 @@ export async function openFolderAsProject(dir?: string): Promise<void> {
     try {
       const created = await createProject({ name, folders: [target], primaryPath: target, use: true })
 
-      if (created) {
+      if (created && owner === activeAgentKey()) {
         enterProject(created.id)
       }
     } catch (err) {
+      if (owner !== activeAgentKey()) {
+        return
+      }
       // Stale backend (no projects.* RPC) or a failed write: still open the
       // folder as a plain workspace session below — the project row can wait.
       notify({ kind: 'warning', message: err instanceof Error ? err.message : String(err) })
     }
   }
 
-  requestStartWorkSession(target, undefined, { openTab: true })
+  if (owner === activeAgentKey()) {
+    requestStartWorkSession(target, undefined, { openTab: true })
+  }
 }

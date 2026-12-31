@@ -13,7 +13,9 @@ import {
   $projectsRpcAvailable,
   $projectTree,
   $projectTreeLoading,
+  $startWorkSessionRequest,
   fetchProjectSessions,
+  openFolderAsProject,
   refreshProjectTree
 } from './projects'
 
@@ -137,6 +139,127 @@ describe('project overview refreshes', () => {
     expect(request).toHaveBeenCalledTimes(2)
     expect($projectTree.get()[0].label).toBe('fresh')
     expect($projectTreeLoading.get()).toBe(false)
+  })
+
+  it('accepts the All profiles REST result after a profile socket swap on the same connection', async () => {
+    const slow = pendingTree()
+    const firstSocket = connect()
+    const api = vi.mocked(hermesApi).mockImplementationOnce(slow.read as never)
+
+    setShowAllProfiles(true)
+    const first = refreshProjectTree()
+    await slow.started
+    $activeGatewayProfile.set('coder')
+    const secondSocket = connect()
+    slow.resolve(tree('whole connection'))
+    await first
+
+    expect(api).toHaveBeenCalledTimes(1)
+    expect(firstSocket).not.toHaveBeenCalled()
+    expect(secondSocket).not.toHaveBeenCalled()
+    expect($projectTree.get()[0]?.label).toBe('whole connection')
+    expect($projectsRpcAvailable.get()).toBe(true)
+    expect($projectTreeLoading.get()).toBe(false)
+  })
+
+  it('does not open a folder on a different agent after a delayed overview', async () => {
+    const slow = pendingTree()
+    const before = $startWorkSessionRequest.get()
+    const first = connect().mockImplementationOnce(slow.read)
+    const opening = openFolderAsProject('/picked-for-home')
+
+    await slow.started
+    selectConnection('other')
+    const second = connect().mockResolvedValue(tree('other'))
+    await refreshProjectTree()
+    slow.resolve(tree('old agent'))
+    await opening
+
+    expect(first).toHaveBeenCalledTimes(1)
+    expect(second).toHaveBeenCalledTimes(1)
+    expect($startWorkSessionRequest.get()).toBe(before)
+    expect($projectTree.get()[0]?.label).toBe('other')
+  })
+
+  it('ignores a stale profile socket even if the profile name is unchanged', async () => {
+    const slow = pendingTree()
+    connect().mockImplementationOnce(slow.read)
+
+    const first = refreshProjectTree()
+    await slow.started
+    connect()
+    slow.resolve(tree('old socket'))
+    await first
+    expect($projectTree.get()).toEqual([])
+    expect($projectTreeLoading.get()).toBe(false)
+  })
+
+  it.each(['profile', 'all profiles'])(
+    'replaces an unanswered %s read and releases the original callers',
+    async view => {
+      vi.useFakeTimers()
+      const slow = pendingTree()
+
+      try {
+        const request = connect().mockImplementationOnce(slow.read).mockResolvedValue(tree('replacement'))
+        vi.mocked(hermesApi).mockImplementation(request as never)
+        setShowAllProfiles(view === 'all profiles')
+
+        const first = refreshProjectTree()
+        await slow.started
+        await vi.advanceTimersByTimeAsync(3000)
+        // A slow read alone does not create extra traffic.
+        expect(request).toHaveBeenCalledTimes(1)
+        const more = Array.from({ length: 8 }, () => refreshProjectTree())
+        await vi.advanceTimersByTimeAsync(1)
+        expect(request).toHaveBeenCalledTimes(2)
+        await Promise.all([first, ...more])
+        expect($projectTree.get()[0].label).toBe('replacement')
+        expect($projectTreeLoading.get()).toBe(false)
+
+        if (view === 'profile') {
+          slow.reject(new Error('method not found'))
+        } else {
+          slow.resolve(tree('abandoned'))
+        }
+        await vi.advanceTimersByTimeAsync(1)
+        expect(request).toHaveBeenCalledTimes(2)
+        expect($projectTree.get()[0].label).toBe('replacement')
+        expect($projectsRpcAvailable.get()).toBe(true)
+      } finally {
+        slow.resolve(tree('cleanup'))
+        vi.useRealTimers()
+      }
+    }
+  )
+
+  it('bounds retries when a second slow read is invalidated by more changes', async () => {
+    vi.useFakeTimers()
+    const slow = pendingTree()
+    const second = pendingTree()
+    const request = connect()
+      .mockImplementationOnce(slow.read)
+      .mockImplementationOnce(second.read)
+      .mockResolvedValue(tree('last'))
+
+    try {
+      const first = refreshProjectTree()
+      await slow.started
+      const next = refreshProjectTree()
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(request).toHaveBeenCalledTimes(2)
+      const more = refreshProjectTree()
+      await vi.advanceTimersByTimeAsync(10000)
+      expect(request).toHaveBeenCalledTimes(2)
+      second.resolve(tree('invalidated'))
+      await Promise.all([first, next, more])
+      expect(request).toHaveBeenCalledTimes(3)
+      expect($projectTree.get()[0].label).toBe('last')
+    } finally {
+      slow.resolve(tree('cleanup'))
+      second.resolve(tree('cleanup'))
+      vi.useRealTimers()
+    }
   })
 
   it('keeps the trailing read when an invalidated request fails', async () => {

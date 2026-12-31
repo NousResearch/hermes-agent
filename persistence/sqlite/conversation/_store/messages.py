@@ -1524,17 +1524,20 @@ def get_messages_as_conversation(holder: StoreHolder, session_id: str, include_a
         include_summary_markers=repair_alternation)
 
 
-def conversation_revision(holder: StoreHolder, session_id: str, include_ancestors: bool = False) -> tuple:
-    """A cheap fingerprint of what ``get_messages_as_conversation`` (live rows) would load: the
-    lineage ids, the active rows' count and highest id, and the sessions' write-side
-    ``transcript_revision`` (bumped by a trigger on every in-place row rewrite). Any append,
-    rewind, undo, compaction or rewrite moves it, so a payload derived from the transcript can be
-    reused while it holds."""
-    ids = _resume_lineage_ids(holder, session_id) if include_ancestors else [session_id]
+def conversation_revision(holder: StoreHolder, session_id: str, include_ancestors: bool = False, *,
+                          display: bool = False) -> tuple:
+    """A cheap fingerprint of what ``get_messages_as_conversation`` would load: the lineage ids, the
+    counted rows' count and highest id, and the sessions' write-side ``transcript_revision`` (bumped
+    by a trigger on every in-place row rewrite). Any append, rewind, undo, compaction or rewrite moves
+    it, so a payload derived from the transcript can be reused while it holds. *display*: the rows a
+    DISPLAY page reads (live and compaction-archived rows, over a lineage that also crosses an
+    overflow reset), which is what the Desktop Library extracts its items from."""
+    ids = _resume_lineage_ids(holder, session_id, display=display) if include_ancestors else [session_id]
     marks = _placeholders(ids)
+    shown = "(active = 1 OR compacted = 1)" if display else "active = 1"
     row = holder._read_one(
         f"SELECT COUNT(*), COALESCE(MAX(id), 0), (SELECT COALESCE(SUM(transcript_revision), 0) FROM sessions"
-        f" WHERE id IN ({marks})) FROM messages WHERE session_id IN ({marks}) AND active = 1", (*ids, *ids))
+        f" WHERE id IN ({marks})) FROM messages WHERE session_id IN ({marks}) AND {shown}", (*ids, *ids))
     if row is None:
         return (tuple(ids), 0, 0, 0)
     return (tuple(ids), int(row[0]), int(row[1]), int(row[2]))

@@ -88,8 +88,8 @@ VOICE_DEFAULTS = {
     "record_key": "ctrl+b",
     "submit_mode": "direct",  # TUI: direct submits immediately; draft = editable transcript
     "max_recording_seconds": 120,
-    # PortAudio device for CLI/TUI voice: an index or a name substring from `/voice devices`;
-    # null = system default. Wake word has its own wake_word.input_device.
+    # Microphone for voice: a PortAudio index (CLI/TUI only) or part of the device's name (CLI, TUI
+    # and Desktop); null = system default. Wake word has its own wake_word.input_device.
     "input_device": None,
     "output_device": None,
     "auto_tts": False,

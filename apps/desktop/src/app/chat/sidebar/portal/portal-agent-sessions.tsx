@@ -1,6 +1,7 @@
 import { memo } from 'react'
 
 import type { SessionInfo } from '@/hermes'
+import { $agentChatDepths } from '@/store/agent-chat-pages'
 import {
   $portalAgentChatExpansion,
   type AgentChatOrder,
@@ -26,7 +27,7 @@ import type { useAgentSidebar } from '../use-agent-sidebar'
 import { agentOwner, type SimplifiedAgent } from '../use-simplified-agents'
 
 import { AGENT_CHAT_STEP, computeShowMoreStep } from './agent-chat-cap'
-import { arrangeAgentChats, orderProjectPage } from './agent-chat-order'
+import { arrangeAgentChats, orderProjectChats } from './agent-chat-order'
 import { bucketAgentSessions } from './agent-session-buckets'
 import { PortalAgentProjects } from './portal-agent-projects'
 import { countPortalTopLevelClusters } from './portal-branch-groups'
@@ -42,7 +43,7 @@ function expandAgentChats(key: string, next: (extra: number) => number) {
     ? (previous?.window ?? SIDEBAR_SESSIONS_PAGE_SIZE)
     : $sessionsLimit.get()
 
-  setAgentChatExpansion(key, next(previous?.extra ?? 0), window)
+  setAgentChatExpansion(key, next(previous?.extra ?? 0), window, $agentChatDepths.get()[key])
 }
 
 /** An expanded agent's own paging (HADESK-268), offered only while its profile has older chats on
@@ -50,8 +51,8 @@ function expandAgentChats(key: string, next: (extra: number) => number) {
  *  behind Show more again. */
 function agentLoadMore(params: {
   baseLimit: number
+  expand: (next: (extra: number) => number) => void
   hasMore: boolean
-  key: string
   loaded: number
   loading: boolean
   loadMore: () => Promise<void>
@@ -65,7 +66,7 @@ function agentLoadMore(params: {
     onLoad: () => {
       // Paging deepens the window before it fetches, so the position is saved with the new one.
       void params.loadMore()
-      expandAgentChats(params.key, extra => Math.max(extra, params.loaded - params.baseLimit) + AGENT_CHAT_STEP)
+      params.expand(extra => Math.max(extra, params.loaded - params.baseLimit) + AGENT_CHAT_STEP)
     }
   }
 }
@@ -172,6 +173,7 @@ export const AgentSessions = memo(function AgentSessions({
   const { searching } = list
   const owner = agentOwner(agent)
   const key = agentSidebarKey(owner)
+  const expand = (next: (extra: number) => number) => expandAgentChats(key, next)
   // A resting agent list leaves pinned chats to the Pinned section above it, so its
   // rows and its cap count unpinned chats only; a search still lists every match.
   const listedSessions = searching
@@ -226,7 +228,7 @@ export const AgentSessions = memo(function AgentSessions({
         removedIds: removedIds,
         searching
       })
-      const projectRows = orderProjectPage(view.sessions, allAgentSessionsById, turnActivity)
+      const projectRows = orderProjectChats(view.sessions, turnActivity)
       const sortedProjectSessions = sortPortalSessions(projectRows, ordering, dotStates, chatOrder, turnActivity)
       sessionsByProject.set(project.id, [...(draftsByProject.get(project.id) ?? []), ...sortedProjectSessions])
       projectCounts.set(project.id, view.count)
@@ -278,21 +280,18 @@ export const AgentSessions = memo(function AgentSessions({
           limit: baseLimit,
           loadMore: agentLoadMore({
             baseLimit,
+            expand,
             hasMore: hasMore,
-            key,
             loaded: looseClusterCount,
             loading: loadingMore,
-            loadMore
+            loadMore: () => loadMore(agent)
           }),
           showAll: false,
-          onShowLess: () => expandAgentChats(key, () => 0),
+          onShowLess: () => expand(() => 0),
           onShowMore: () =>
-            expandAgentChats(
-              key,
-              extra => extra + computeShowMoreStep(Math.max(0, looseClusterCount - (baseLimit + extra)))
-            ),
+            expand(extra => extra + computeShowMoreStep(Math.max(0, looseClusterCount - (baseLimit + extra)))),
           onToggle: () =>
-            expandAgentChats(key, extra =>
+            expand(extra =>
               extra > 0
                 ? 0
                 : Math.max(

@@ -2,7 +2,7 @@ import { randomUuid } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 
-import { useI18n } from '@/i18n'
+import { type Translations, useI18n } from '@/i18n'
 import { isSlashCommandText } from '@/lib/chat-runtime'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { rejectsSlashAttachments } from '@/lib/desktop-slash-commands'
@@ -18,6 +18,7 @@ import {
   compileQueuedDrainBatch,
   enqueueQueuedPrompt,
   getQueuedPrompts,
+  holdUnconfirmedQueuedPrompts,
   isSteerableEntry,
   MAX_AUTO_DRAIN_ATTEMPTS,
   migrateQueuedPrompts,
@@ -36,6 +37,7 @@ import {
 import { activeGateway } from '@/store/gateway'
 import { notify, notifyError } from '@/store/notifications'
 import { isReplyPaused, useReplyPaused } from '@/store/paused-replies'
+import { queuedChatOffline, useQueuedChatOffline } from '@/store/queued-chat-route'
 import { clearReplyTarget, type ReplyTarget, replyTargetFor } from '@/store/reply-target'
 import { $sessionsLoading } from '@/store/session'
 
@@ -46,7 +48,24 @@ import { useComposerScope } from '../scope'
 import { steerServerQueued } from '../steer-server-queued'
 import type { ChatBarProps } from '../types'
 
+import { refuseLibraryChipsInQueue } from './library-chip-queue'
 import { returnSlashFiles } from './return-slash-files'
+
+// A control that cannot consume files would block the queue. Library revisions must be checked at
+// send time, not when an editable queue row is saved.
+function refuseQueueAttachments(text: string, chips: ComposerAttachment[], desktop: Translations['desktop']) {
+  if (chips.length && rejectsSlashAttachments(text)) {
+    notify({
+      kind: 'warning',
+      title: desktop.slashCommandIgnoredTitle,
+      message: desktop.slashCommandIgnoredBody
+    })
+
+    return true
+  }
+
+  return refuseLibraryChipsInQueue(chips)
+}
 
 /** Freeze terminal chips for queue persistence. Persists the chip/display
  *  form; fenced selection CONTENTS stay in the runtime map. Returns null when
@@ -206,6 +225,7 @@ export function useComposerQueue({
   const queueParked = Boolean(activeQueueSessionKey && parkedSessions[activeQueueSessionKey])
   const sessionsLoading = useStore($sessionsLoading)
   const replyPaused = useReplyPaused(activeQueueSessionKey, sessionId)
+  const offline = useQueuedChatOffline(activeQueueSessionKey)
 
   const [queueEdit, setQueueEdit] = useState<QueueEditState | null>(null)
   queueEditRef.current = queueEdit
@@ -250,6 +270,8 @@ export function useComposerQueue({
   const drainingQueueRef = useRef(false)
   // The row a send-now promoted while busy: the settle drain sends it alone, as the per-row send it is.
   const sendNowIdRef = useRef<null | string>(null)
+  // The same press until its one try starts: the user's own send, which may dial or wake the machine.
+  const pressedSendRef = useRef<null | string>(null)
   const drainFailuresRef = useRef(new Map<string, number>())
   const [drainRetryTick, setDrainRetryTick] = useState(0)
 
@@ -291,6 +313,11 @@ export function useComposerQueue({
 
     if (index < 0 || target < 0) {
       return index >= 0 // at the oldest: swallow; missing entry: let it fall through
+    }
+
+    // A Library chip cannot be saved into a queued row: the edit stays open, chip and all.
+    if (refuseLibraryChipsInQueue(attachments)) {
+      return true
     }
 
     const frozen = draftRef.current.trim()
@@ -337,14 +364,7 @@ export function useComposerQueue({
         return false
       }
 
-      // Reject controls that cannot consume files before they can block the queue.
-      if (next.length && rejectsSlashAttachments(text)) {
-        notify({
-          kind: 'warning',
-          title: t.desktop.slashCommandIgnoredTitle,
-          message: t.desktop.slashCommandIgnoredBody
-        })
-
+      if (refuseQueueAttachments(text, next, t.desktop)) {
         return false
       }
 
@@ -470,14 +490,7 @@ export function useComposerQueue({
       return false
     }
 
-    // A control without a prompt cannot drain with files.
-    if (isSlashCommandText(text) && attachments.length && rejectsSlashAttachments(text)) {
-      notify({
-        kind: 'warning',
-        title: t.desktop.slashCommandIgnoredTitle,
-        message: t.desktop.slashCommandIgnoredBody
-      })
-
+    if (refuseQueueAttachments(text, attachments, t.desktop)) {
       return false
     }
 
@@ -604,7 +617,8 @@ export function useComposerQueue({
   const runDrain = useCallback(
     async (
       pickEntry: (entries: QueuedPromptEntry[]) => QueuedPromptEntry | undefined,
-      batch = false
+      batch = false,
+      automatic = false
     ): Promise<boolean | null> => {
       // Held while the profile's backend is away on purpose: sent now, it would land on a backend going away.
       if (sessionLoading || backendSwitching || drainingQueueRef.current || !activeQueueSessionKey) {
@@ -666,14 +680,23 @@ export function useComposerQueue({
               ...(sent.displayKind ? { displayKind: sent.displayKind } : {}),
               ...(sent.goalResume ? { goalResume: sent.goalResume } : {}),
               ...(entry.replyTo ? { replyTo: entry.replyTo } : {}),
+              ...(automatic && { automatic }),
               fromQueue: true,
+              onResendUnsafe: () => holdUnconfirmedQueuedPrompts(drainQueueSessionKey, sent.entries),
               submission_id: sent.submissionId,
               ...queueDrainTarget(drainQueueSessionKey, drainRuntimeSessionId)
             })
           )
 
           if (accepted !== true) {
-            return false
+            if (!getQueuedPrompts(drainQueueSessionKey).some(e => e.id === entry.id && e.deliveryUnknown)) {
+              return false
+            }
+
+            // Held for the user; whatever is queued behind it still goes.
+            setDrainRetryTick(tick => tick + 1)
+
+            return null
           }
 
           drainFailuresRef.current.delete(entry.id)
@@ -705,7 +728,7 @@ export function useComposerQueue({
     (entries: QueuedPromptEntry[]) => {
       const skip = queueEditRef.current?.entryId
 
-      return entries.find(e => !e.serverStatus && e.id !== skip)
+      return entries.find(e => !e.serverStatus && !e.deliveryUnknown && e.id !== skip)
     },
     [queueEditRef] // reads the edit id off a ref so the lock-holder always sees the latest
   )
@@ -744,6 +767,13 @@ export function useComposerQueue({
         )
       }
 
+      // A manual send clears the auto-drain backoff so a stuck entry the user
+      // taps gets a fresh attempt (and re-enables auto-retry on success).
+      drainFailuresRef.current.delete(id)
+      // Same for the persisted budget the background drain keeps on the
+      // entry (#98015) — a user gesture is fresh intent, not a replay.
+      clearQueuedPromptDrainFailures(activeQueueSessionKey, id)
+
       if (busy) {
         // Promote to the head, then interrupt. The gateway always emits a
         // settle (message.complete + session.info running:false) when the
@@ -752,19 +782,13 @@ export function useComposerQueue({
         // settle drain must flow — unlike a Stop/Esc halt, which parks.
         promoteQueuedPrompt(activeQueueSessionKey, id)
         sendNowIdRef.current = id
+        pressedSendRef.current = id
         unparkQueuedPrompts(activeQueueSessionKey)
         triggerHaptic('selection')
         void Promise.resolve(onCancel('advance'))
 
         return true
       }
-
-      // A manual send clears the auto-drain backoff so a stuck entry the user
-      // taps gets a fresh attempt (and re-enables auto-retry on success).
-      drainFailuresRef.current.delete(id)
-      // Same for the persisted budget the background drain keeps on the
-      // entry (#98015) — a user gesture is fresh intent, not a replay.
-      clearQueuedPromptDrainFailures(activeQueueSessionKey, id)
 
       return runDrain(entries => entries.find(e => e.id === id))
     },
@@ -915,6 +939,12 @@ export function useComposerQueue({
     }
 
     const entry = pickDrainHead(queuedPrompts)
+    const pressed = Boolean(entry && pressedSendRef.current === entry.id)
+
+    // So does its machine being away or asleep: only the user's own Send dials or wakes it.
+    if (offline && !pressed) {
+      return
+    }
 
     if (!entry || (drainFailuresRef.current.get(entry.id) ?? 0) >= MAX_AUTO_DRAIN_ATTEMPTS) {
       return
@@ -944,8 +974,16 @@ export function useComposerQueue({
     }
 
     // By id: inside the claim the head may already be gone — sent by another
-    // window — which is not a failed send.
-    void runDrain(entries => entries.find(e => e.id === entry.id), sendNowIdRef.current !== entry.id)
+    // window — which is not a failed send. The wait for the claim may also have outlasted the connection.
+    pressedSendRef.current = null
+    void runDrain(
+      entries =>
+        !pressed && queuedChatOffline(activeQueueSessionKey)
+          ? undefined
+          : entries.find(e => e.id === entry.id && !e.deliveryUnknown),
+      sendNowIdRef.current !== entry.id,
+      !pressed
+    )
       .then(sent => {
         if (sent === false) {
           onFail()
@@ -959,7 +997,7 @@ export function useComposerQueue({
       cancelled = true
       clearTimeout(retryTimer)
     }
-  }, [activeQueueSessionKey, backendSwitching, busy, pickDrainHead, queueParked, queuedPrompts, runDrain, t])
+  }, [activeQueueSessionKey, backendSwitching, busy, offline, pickDrainHead, queueParked, queuedPrompts, runDrain, t])
 
   // Re-key on a runtime session-id change. A stable stored id (queueSessionKey)
   // never churns, so a change there is a real session switch and must NOT

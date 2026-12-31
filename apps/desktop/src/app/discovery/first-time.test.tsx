@@ -147,6 +147,29 @@ describe('the first-time splash in the shell', () => {
     expect(screen.getByRole('region', { name: discoveryCopy('en').renameSplash.title })).toBeTruthy()
   })
 
+  // Opening makes the chat inert, so the rest of what they type would go nowhere.
+  it('waits for the next launch when the list answers while someone is writing', () => {
+    renderShell()
+    const message = screen.getByLabelText<HTMLTextAreaElement>('Message')
+    message.focus()
+    fireEvent.change(message, { target: { value: 'Plan my' } })
+    settle([])
+
+    expect(splash()).toBeNull()
+    expect(window.document.activeElement).toBe(message)
+
+    // Sent: the box is empty again and the list has the new chat.
+    fireEvent.change(message, { target: { value: '' } })
+    settle([chat])
+    expect(splash()).toBeNull()
+    cleanup()
+
+    $sessionsLoading.set(true)
+    renderShell()
+    settle([chat])
+    expect(splash()).not.toBeNull()
+  })
+
   it('shows all four places with their line and example together, at rest with nothing lit', () => {
     renderShell()
     settle([])

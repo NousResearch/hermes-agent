@@ -852,7 +852,8 @@ def get_profiles_sessions(
 @_sidebar_singleflight_cache(fingerprint=_sidebar_sessions_fingerprint)
 def _sidebar_sessions_payload(
     recents_profile: str = "all", recents_limit: int = 20, recents_exclude: str | None = None,
-    cron_limit: int = 50, messaging_limit: int = 100, messaging_exclude: str | None = None):
+    cron_limit: int = 50, messaging_limit: int = 100, messaging_exclude: str | None = None,
+    messaging_sources: str | None = None):
     """Batched sidebar session slices (recents / cron / messaging) — one profile-DB open per
     refresh instead of three ``/api/profiles/sessions`` calls. Same row projection and 300s
     active heuristic as the per-slice endpoint; all slices use ``min_messages=1`` /
@@ -862,6 +863,9 @@ def _sidebar_sessions_payload(
     scope, so a concrete profile must never show another profile's Telegram threads or
     cronjobs; ``all`` asks for everything.
 
+    ``messaging_sources`` names the platforms the messaging slice lists. An exclusion alone lets every
+    source nobody thought of (``--source my-script``) take places from the chats (#169776).
+
     See #42651, #65710, #70629.
     """
     targets = _profile_targets("GET /api/profiles/sessions/sidebar")
@@ -869,25 +873,27 @@ def _sidebar_sessions_payload(
     recents_scope = (recents_profile or "all").strip() or "all"
     recents_exclude_list = [s for s in (recents_exclude or "").split(",") if s.strip()]
     messaging_exclude_list = [s for s in (messaging_exclude or "").split(",") if s.strip()]
-    # (source, exclude) per slice; ``source=cron`` is the implicit cron taxonomy.
-    slice_scope = {"recents": (None, recents_exclude_list), "cron": ("cron", None),
-                   "messaging": (None, messaging_exclude_list)}
+    messaging_source_list = _csv_list(messaging_sources)
+    # (source, sources, exclude) per slice; ``source=cron`` is the implicit cron taxonomy.
+    slice_scope = {"recents": (None, None, recents_exclude_list), "cron": ("cron", None, None),
+                   "messaging": (None, messaging_source_list, messaging_exclude_list)}
     cap = {"recents": min(max(recents_limit, 1), 500), "cron": min(max(cron_limit, 1), 500),
            "messaging": min(max(messaging_limit, 1), 500)}
     rows: dict[str, list[dict[str, Any]]] = {k: [] for k in slice_scope}
     recents_truncated: dict[str, bool] = {}
+    messaging_totals: dict[str, int] = {}
     profile_totals: dict[str, dict[str, float]] = {}
     errors: list[dict[str, str]] = []
     now = time.time()
 
     def _slice(store, key, recents_subagents=(False, None)):
-        source, exclude = slice_scope[key]
+        source, sources, exclude = slice_scope[key]
         # Only recents takes subagent runs (sessions.show_subagents); cron/messaging keep shape.
         include_subagents, exclude = recents_subagents if key == "recents" else (False, exclude)
         # include_pinned: a pinned conversation must reach the sidebar even when it has aged
         # past the window, or its Pinned row renders empty.
         return _session_rows(
-            store, source=source, exclude_sources=exclude or None, limit=cap[key], offset=0,
+            store, source=source, sources=sources or None, exclude_sources=exclude or None, limit=cap[key], offset=0,
             min_message_count=1, include_archived=False, archived_only=False,
             order_by_last_active=True, compact_rows=True, include_pinned=True,
             include_subagents=include_subagents)
@@ -902,9 +908,14 @@ def _sidebar_sessions_payload(
         # of the store and nothing per refresh.
         include_subagents, exclude = recents_subagents
         sessions = _session_count(store, exclude_sources=exclude, min_message_count=1, include_subagents=include_subagents)
+        messaging = _slice(store, "messaging")
+        # A slice short of its cap is the whole list; only a full one needs the COUNT.
+        messaging_total = len(messaging) if len(messaging) < cap["messaging"] else _session_count(
+            store, sources=messaging_source_list or None, exclude_sources=messaging_exclude_list or None,
+            min_message_count=1)
         slices = {"recents": recents,
                   "usage": {"tokens": usage.tokens, "cost_usd": usage.cost_usd, "sessions": sessions},
-                  "cron": _slice(store, "cron"), "messaging": _slice(store, "messaging")}
+                  "cron": _slice(store, "cron"), "messaging": messaging, "messaging_total": messaging_total}
         _sidebar_profile_cache_put(cache_key, slices)
         return slices
 
@@ -923,7 +934,7 @@ def _sidebar_sessions_payload(
         recents_subagents = subagent_listing_scope(home, exclude_sources=recents_exclude_list or None)
         profile_cache_key = (str(db_path), _sidebar_db_fingerprint(db_path), cap["recents"],
                              tuple(recents_exclude_list), cap["cron"], cap["messaging"],
-                             tuple(messaging_exclude_list), recents_subagents[0])
+                             tuple(messaging_exclude_list), tuple(messaging_source_list), recents_subagents[0])
         slices = _sidebar_profile_cache_get(profile_cache_key)
         if slices is None:
             slices = _read_profile_db(
@@ -939,6 +950,7 @@ def _sidebar_sessions_payload(
         # fake a full page (#81484).
         recents_truncated[name] = len(slices["recents"]) >= cap["recents"]
         profile_totals[name] = slices["usage"]
+        messaging_totals[name] = slices["messaging_total"]
         for key in slice_scope:
             rows[key].extend(_tag_rows(slices[key], name, now))
 
@@ -974,11 +986,26 @@ def _sidebar_sessions_payload(
             "messaging": _failed_load_slice(retryable, total=0),
             "errors": errors, "storage": storage}
 
+    # The merged window below applies the recents cap across profiles, so it can hide a
+    # profile's oldest rows even when that profile's own slice came back short of the cap.
+    # Flag whatever the window drops, counted on the tagged rows themselves rather than
+    # inferred from the usage totals (#169998).
+    recents_before: dict[str, int] = {}
+    for row in rows["recents"]:
+        recents_before[row["profile"]] = recents_before.get(row["profile"], 0) + 1
+    windowed = _window("recents")
+    shown: dict[str, int] = {}
+    for row in windowed:
+        shown[row["profile"]] = shown.get(row["profile"], 0) + 1
+    recents_truncated = {name: truncated or shown.get(name, 0) < recents_before.get(name, 0)
+                         for name, truncated in recents_truncated.items()}
+
     body: dict[str, Any] = {
-        "recents": {"sessions": _window("recents"), "profiles_truncated": recents_truncated,
+        "recents": {"sessions": windowed, "profiles_truncated": recents_truncated,
                     "profiles_usage": profile_totals},
         "cron": {"sessions": _window("cron")},
-        "messaging": {"sessions": _window("messaging"), "total": len(rows["messaging"])},
+        "messaging": {"sessions": _window("messaging"), "total": sum(messaging_totals.values()),
+                      "profile_totals": messaging_totals},
         "errors": errors, "storage": storage}
     # A sibling profile still listed does not make the failed profile's absence
     # a successful empty slice. Stamp that profile as a failed load with Retry.
@@ -995,7 +1022,8 @@ def _sidebar_sessions_payload(
 def get_profiles_sessions_sidebar(
     request: Request = None,
     recents_profile: str = "all", recents_limit: int = 20, recents_exclude: str | None = None,
-    cron_limit: int = 50, messaging_limit: int = 100, messaging_exclude: str | None = None):
+    cron_limit: int = 50, messaging_limit: int = 100, messaging_exclude: str | None = None,
+    messaging_sources: str | None = None):
     """The batched sidebar read with the conditional treatment ``/api/sessions`` gets (#165247).
 
     The payload comes from the singleflight cache, keyed on the query parameters ONLY; the
@@ -1007,6 +1035,7 @@ def get_profiles_sessions_sidebar(
         recents_profile=recents_profile, recents_limit=recents_limit,
         recents_exclude=recents_exclude, cron_limit=cron_limit,
         messaging_limit=messaging_limit, messaging_exclude=messaging_exclude,
+        messaging_sources=messaging_sources,
     )
     if request is None:
         return _sidebar_sessions_payload(**kwargs)
@@ -1575,10 +1604,12 @@ async def import_profile_endpoint(body: ProfileImport):
     if not archive:
         raise HTTPException(status_code=400, detail="archive path is required")
 
+    left_out: list[str] = []
     with _profile_errors("POST /api/profiles/import failed",
                          bad_request=(ValueError, FileExistsError)):
         profile_dir = await run_in_threadpool(
-            profiles_mod.import_profile, archive, name=(body.name or "").strip() or None, sign_ins=False)
+            profiles_mod.import_profile, archive, name=(body.name or "").strip() or None, sign_ins=False,
+            left_out=left_out)
 
     imported = profile_dir.name
 
@@ -1594,7 +1625,7 @@ async def import_profile_endpoint(body: ProfileImport):
         desktop_overlay = _best_effort(
             "Reading desktop.json from imported profile %s failed", imported,
             fn=lambda: _read_desktop_overlay(profile_dir))
-    return {"ok": True, "name": imported, "path": str(profile_dir), "desktop": desktop_overlay}
+    return {"ok": True, "name": imported, "path": str(profile_dir), "desktop": desktop_overlay, "left_out": left_out}
 
 
 @router.get("/api/profiles/{name}/desktop-overlay")

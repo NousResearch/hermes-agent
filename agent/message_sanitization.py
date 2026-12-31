@@ -623,6 +623,7 @@ __all__ = [
     "_sanitize_tools_non_ascii",
     "_strip_images_from_messages",
     "_strip_non_ascii",
+    "agent_stale_thinking_reaches_wire",
     "apply_reasoning_content_policy",
     "close_interrupted_tool_sequence",
     "coerce_tool_name",
@@ -895,14 +896,16 @@ def reasoning_replay_route(
     return ReasoningReplayRoute(pad and RC in carriers, carriers)
 
 
-def stale_thinking_reaches_wire(api_mode: Any, provider: Any, model: Any, base_url: Any) -> bool:
+def stale_thinking_reaches_wire(
+    api_mode: Any, provider: Any, model: Any, base_url: Any, *, rejected: Iterable[str] = (),
+) -> bool:
     """True when stale assistant reasoning text is actually replayed on the wire for the route.
 
     The single wire-truth predicate the compaction TRIGGER estimator and the tail-budget
     walks must share: if they disagree, a reasoning-heavy session can look over-threshold
     to preflight yet fully tail-protected to the walk — an infinite compaction loop.
     ``codex_responses`` never reads the text keys (continuity rides the encrypted sidecar).
-    A runtime rejection is not visible here; both sides then over-charge identically.
+    ``rejected``: carriers the endpoint refused this session, which the wire no longer carries.
     """
     if (api_mode or "") == "anthropic_messages":
         from agent.anthropic_thinking_policy import native_anthropic_preserves_prior_thinking
@@ -911,10 +914,18 @@ def stale_thinking_reaches_wire(api_mode: Any, provider: Any, model: Any, base_u
     if not api_mode:
         # No route facts (a bare compressor): only the must-echo tier is known to replay.
         return needs_reasoning_echo(provider, model, base_url)
-    route = reasoning_replay_route(api_mode, provider, model, base_url)
+    route = reasoning_replay_route(api_mode, provider, model, base_url, rejected=rejected)
     if route.carriers is None:
         return (api_mode or "") != "codex_responses" and route.pad
     return bool(route.carriers & {RC, R})
+
+
+def agent_stale_thinking_reaches_wire(agent: Any) -> bool:
+    """:func:`stale_thinking_reaches_wire` for *agent*'s active route and the carriers it has rejected so far."""
+    return stale_thinking_reaches_wire(
+        *(getattr(agent, k, "") or "" for k in ("api_mode", "provider", "model", "base_url")),
+        rejected=rejected_reasoning_carriers(agent),
+    )
 
 
 def _orphaned_tool_calls(messages: list[Any], i: int) -> bool:

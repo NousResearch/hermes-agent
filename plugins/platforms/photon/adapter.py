@@ -713,8 +713,10 @@ class PhotonAdapter(BasePlatformAdapter):
         self._autostart_sidecar = autostart not in ("0", "false", "no")
         self._node_bin = _get_scoped_secret("PHOTON_NODE_BIN") or find_node_executable("node")
         # Presence watchdog (second layer behind the sidecar's own zombie-stream detection):
-        # respawns only when the sidecar's HTTP loop hangs; 10-min interval because shared
-        # lines are quiet for hours. Config key wins, then env; None-aware so 0 disables it.
+        # respawns when a probe proves the upstream channel is wedged (our HTTP timeout, or the
+        # sidecar's own 503 {"outcome": "hung"} verdict) and keeps retrying a failed respawn;
+        # 10-min interval because shared lines are quiet for hours. Config key wins, then env;
+        # None-aware so 0 disables it.
         def _setting(key: str, env: str, default: Any, cast: Callable[[Any], Any]) -> Any:
             try:
                 return cast(_extra_or_secret(extra, key, env, None))
@@ -735,6 +737,8 @@ class PhotonAdapter(BasePlatformAdapter):
         self._inbound_running = self._watchdog_running = False
         self._sidecar_health_interval = 15.0
         self._probe_failures = 0
+        self._respawn_pending = False  # a respawn failed before the sidecar was ready; retry it
+        self._runtime_record_pending = False  # readiness timed out with the process still alive
         self._last_upstream_activity = 0.0  # monotonic; watchdog skips probe if traffic proved liveness
         self._dedup = MessageDeduplicator(max_size=_DEDUP_MAX_SIZE, ttl_seconds=_DEDUP_WINDOW_SECONDS)  # at-least-once stream
         self._sent_message_ids: dict[str, float] = {}  # only reactions targeting OUR sends are routed
@@ -825,6 +829,7 @@ class PhotonAdapter(BasePlatformAdapter):
 
     async def disconnect(self) -> None:
         self._inbound_running = False
+        self._respawn_pending = False  # teardown owns the process now; never retry from here
         await self._stop_watchdog()  # first, so it can't respawn while we tear the sidecar down
         task, self._sidecar_health_task = self._sidecar_health_task, None
         await cancel_task(task)
@@ -1282,11 +1287,17 @@ class PhotonAdapter(BasePlatformAdapter):
                     resp = await client.post(self._sidecar_url("/healthz"), headers=self._sidecar_headers())
                     if resp.status_code == 200:  # let out-of-process senders (cron) reach this sidecar
                         _write_runtime_record(self._sidecar_port, self._sidecar_token, self._sidecar_proc.pid)
+                        self._runtime_record_pending = False
                         return
                 except httpx.RequestError as e:
                     last_err = e
                 await asyncio.sleep(0.2)
         _delete_runtime_record()
+        proc = self._sidecar_proc
+        if proc is not None and proc.poll() is None:
+            # The process may still come up late; the record is restored on the first proof it
+            # serves (200 probe or inbound line) so standalone (cron) senders can reach it.
+            self._runtime_record_pending = True
         raise RuntimeError(f"Photon sidecar did not become ready within 15s: {last_err}")
 
     async def _supervise_sidecar(self, proc: subprocess.Popen) -> None:
@@ -1343,6 +1354,7 @@ class PhotonAdapter(BasePlatformAdapter):
                     proc.kill()
         finally:
             self._sidecar_proc = None
+            self._runtime_record_pending = False  # torn down: a late 200 must not resurrect the record
             _delete_runtime_record()
             if self._sidecar_supervisor_task is not None:
                 # May run INSIDE the supervisor task's own crash chain (sidecar exit -> fatal
@@ -1373,6 +1385,19 @@ class PhotonAdapter(BasePlatformAdapter):
         """Record proof the upstream gRPC channel is live (inbound line or good probe)."""
         self._last_upstream_activity = time.monotonic()
         self._probe_failures = 0
+        self._respawn_pending = False
+        self._restore_runtime_record_if_missing()
+
+    def _restore_runtime_record_if_missing(self) -> None:
+        """Give standalone (cron) senders their runtime record back when a sidecar that overran
+        its readiness window turned out to be alive: the record was deleted on that timeout."""
+        if not self._runtime_record_pending:
+            return
+        proc = self._sidecar_proc
+        if not (self._running and self._inbound_running and proc is not None and proc.poll() is None):
+            return  # disconnected, torn down, or the process really did exit
+        self._runtime_record_pending = False
+        _write_runtime_record(self._sidecar_port, self._sidecar_token, proc.pid)
 
     async def _probe_once(self) -> str:
         """One ``/probe`` round-trip → ``"alive"`` (HTTP 200, the only proof of liveness),
@@ -1426,14 +1451,19 @@ class PhotonAdapter(BasePlatformAdapter):
             try:
                 await self._start_sidecar()
             except Exception:
-                logger.exception("[photon] failed to respawn sidecar; watchdog will retry")
+                # Refused probes classify as inconclusive, which never counts toward another
+                # respawn — so latch the failure and let the watchdog retry it explicitly.
+                self._respawn_pending = True
+                logger.exception("[photon] failed to respawn sidecar; retrying on the next probe")
                 return
             self._note_upstream_activity()  # fresh stream: give it a full interval before probing again
             logger.info("[photon] presence watchdog: sidecar respawned, gRPC stream renewed")
 
     async def _presence_watchdog(self) -> None:
         """Probe on a long interval, skipping when inbound traffic already proved liveness;
-        only *hung* probes count toward respawn (``_probe_max_failures``)."""
+        *hung* probes count toward respawn (``_probe_max_failures``) and a respawn that failed
+        before the sidecar was ready is retried on the next probe instead of leaving Photon
+        offline (the supervisor's ``SIDECAR_CRASHED`` reconnect owns the exited-process case)."""
         await asyncio.sleep(self._probe_interval)  # stagger the first probe (fleet restarts, warm-up)
         while self._watchdog_running:
             try:
@@ -1444,6 +1474,9 @@ class PhotonAdapter(BasePlatformAdapter):
                 verdict = await self._probe_once()
                 if verdict == "alive":
                     self._note_upstream_activity()
+                elif self._respawn_pending and self._running and self._inbound_running and not self.has_fatal_error:
+                    logger.warning("[photon] presence probe %s after a failed respawn; retrying", verdict)
+                    await self._respawn_sidecar("previous respawn failed")
                 elif verdict == "hung":
                     self._probe_failures += 1
                     logger.warning("[photon] presence probe hung (%d/%d)",

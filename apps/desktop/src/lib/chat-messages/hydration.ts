@@ -557,6 +557,9 @@ function messageInterrupted(metadata: SessionMessage['display_metadata']): boole
   return parseDisplayMetadata(metadata)?.interrupted === true
 }
 
+const resumesTurnField = (message: SessionMessage): Pick<ChatMessage, 'resumesTurn'> =>
+  message.display_kind === 'auto_continue' ? { resumesTurn: true } : {}
+
 function pluginCardField(message: SessionMessage): Pick<ChatMessage, 'pluginCard'> {
   if (message.display_kind !== 'plugin_card') {
     return {}
@@ -808,6 +811,11 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
     }
   }
 
+  const undrawnPrompt = (shown: null | string, content: unknown) => {
+    onlySummary = (onlySummary || !hiddenTurn) && COMPACTION_SUMMARY_RE.test(String(content ?? ''))
+    hiddenTurn = startsHiddenTurn(shown, content, stoppedBubble, hiddenTurn)
+  }
+
   /** A row that draws nothing stands between only when the reader would have seen it. */
   const emptyRow = (message: SessionMessage) => {
     if (message.display_kind !== 'hidden') {
@@ -1021,8 +1029,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       } else {
         flushPendingTools(index)
         activeAssistantIndex = null
-        onlySummary = (onlySummary || !hiddenTurn) && COMPACTION_SUMMARY_RE.test(String(content ?? ''))
-        hiddenTurn = startsHiddenTurn(rawDisplayContent, content, stoppedBubble, hiddenTurn)
+        undrawnPrompt(rawDisplayContent, content)
         emptyRow(message)
       }
 
@@ -1098,7 +1105,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       ...legacyNoticeField(message, content),
       ...scheduledReportField(message),
       ...pluginCardField(message),
-      ...(message.display_kind === 'auto_continue' ? { resumesTurn: true as const } : {}),
+      ...resumesTurnField(message),
       timestamp: earliestTimestamp(message.timestamp, ...parts.map(part => part.timestamp)),
       ...(rowId !== undefined ? { rowId } : {}),
       ...messageUidField(message),

@@ -1592,9 +1592,6 @@ platform:
   email:
     image_line: "Зображення: {url}"
     standalone_subject: "Hermes Agent"
-  irc:
-    quit_message: "Hermes Agent завершує роботу"
-    standalone_quit: "доставлено"
   relay:
     confirm_approve_once: "Схвалити один раз"
     confirm_always_approve: "Завжди схвалювати"

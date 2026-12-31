@@ -1592,9 +1592,6 @@ platform:
   email:
     image_line: "Görüntü: {url}"
     standalone_subject: "Hermes Agent"
-  irc:
-    quit_message: "Hermes Agent kapatılıyor"
-    standalone_quit: "teslim edildi"
   relay:
     confirm_approve_once: "Bir Kez Onayla"
     confirm_always_approve: "Her Zaman Onayla"

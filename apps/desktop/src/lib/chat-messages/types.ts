@@ -90,6 +90,8 @@ export type ChatMessage = {
   asyncResultKind?: 'delegation' | 'log' | 'process'
   /** A process notice stored as a plain user row before producers declared presentation. */
   legacyProcessNotice?: true
+  /** One live line drawn like a finished process, but no turn's prompt: a `/bg` task that ended silently. */
+  processNotice?: true
   /** A plugin's card (`ctx.post_card`): the directive its Desktop half renders. */
   pluginCard?: PluginCard
   timestamp?: number

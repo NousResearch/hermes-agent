@@ -1371,9 +1371,13 @@ class GatewaySlashCommandsMixin(
         """Handle /yolo — toggle dangerous command approval bypass for this session only. The flag is
         persisted on the routing entry so it survives a gateway restart."""
         from approval.gate import is_session_yolo_enabled
-        from approval.yolo import toggle_session_yolo
+        from approval.yolo import parse_yolo_arg, toggle_session_yolo
         from gateway.session_approval_mode import publish_session_yolo
         from gateway.slash_access import policy_for_runner_source
+        try:
+            choice = parse_yolo_arg(event.get_command_args())
+        except ValueError as usage:
+            return EphemeralReply(str(usage))
         session_key = self._session_key_for_source(event.source)
         persisted, persist = False, None
         if (store := self.session_store) is not None:
@@ -1384,7 +1388,7 @@ class GatewaySlashCommandsMixin(
         # state actually written: a toggle re-reading the flag after a concurrent turn-off would turn
         # it on unchecked. Only switching ON is gated: OFF is the safe direction, and refusing it
         # would strand a bypass already on in a now-refused chat.
-        enable = not (persisted or is_session_yolo_enabled(session_key))
+        enable = not (persisted or is_session_yolo_enabled(session_key)) if choice is None else choice
         if enable:
             # The central slash gate can expose /yolo to non-admins via user_allowed_commands, so
             # enforce admin again at this side-effect boundary, as /approvals does.

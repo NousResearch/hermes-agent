@@ -1832,9 +1832,6 @@ platform:
   email:
     image_line: "Image : {url}"
     standalone_subject: "Hermes Agent"
-  irc:
-    quit_message: "Hermes Agent s'arrête"
-    standalone_quit: "livré"
   relay:
     confirm_approve_once: "Approuver une fois"
     confirm_always_approve: "Toujours approuver"

@@ -814,6 +814,21 @@ function isLocalPrimaryScopedRoute(method: string, pathname: string): boolean {
   return LOCAL_PRIMARY_SCOPED_ROUTES.has(key) || LOCAL_PRIMARY_SCOPED_PATTERNS.some(pattern => pattern.test(key))
 }
 
+function isScopedMemoryPendingRequest(method: string | undefined, path: string): boolean {
+  let pathname
+
+  try {
+    pathname = new URL(String(path || ''), 'http://hermes.local').pathname
+  } catch {
+    return false
+  }
+
+  return (
+    (pathname === '/api/memory/pending' || pathname.startsWith('/api/memory/pending/')) &&
+    isLocalPrimaryScopedRoute(String(method || 'GET').toUpperCase(), pathname)
+  )
+}
+
 function localPrimaryRequestScope(opts: ProfileRouteOptions): boolean | null {
   const rawPath = String(opts.requestPath || '')
 
@@ -1204,8 +1219,10 @@ function pathNamingChatProfile(path, profile, body?: unknown) {
  * Scope a REST path for a resolved registry backend. Local host backends and
  * shared remotes need an explicit profile query, including the primary profile
  * when Desktop attaches to a process launched under a different home;
- * isolated SSH backends already own one profile but may translate a Desktop
- * alias in an existing self-profile filter.
+ * isolated SSH backends translate a Desktop alias in an existing self-profile
+ * filter and add the backend profile on pending-memory routes, where a
+ * profile-specific SSH connection can still reach a multiplexed gateway whose
+ * guard refuses an unnamed target.
  */
 function pathForRegistryBackendRequest(
   path,
@@ -1219,6 +1236,10 @@ function pathForRegistryBackendRequest(
   }
 
   const translated = translateSelfProfileQuery(path, profile, backend.remoteProfile)
+
+  if ((backend.mode === 'ssh' || backend.remoteKind === 'ssh') && isScopedMemoryPendingRequest(method, translated)) {
+    return pathWithProfileScope(translated, backend.remoteProfile || profile, method)
+  }
 
   return isUrlOverrideBackend(backend) ? pathNamingChatProfile(translated, backend.remoteProfile || profile, body) : translated
 }

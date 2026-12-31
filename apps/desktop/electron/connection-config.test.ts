@@ -702,6 +702,80 @@ test('pathForRegistryBackendRequest uses the resolved registry backend scope', (
   )
 })
 
+test('registry SSH memory pending routes scope to each remote profile without a query', () => {
+  const paths = [
+    ['GET', '/api/memory/pending'],
+    ['POST', '/api/memory/pending/2d143d90/approve'],
+    ['POST', '/api/memory/pending/2d143d90/discard'],
+    ['POST', '/api/memory/pending/all/approve'],
+    ['POST', '/api/memory/pending/all/discard']
+  ]
+
+  for (const remoteProfile of ['alpha', 'beta']) {
+    for (const backend of [
+      { mode: 'ssh', remoteProfile },
+      // Registry SSH descriptors carry mode 'remote' with remoteKind 'ssh'.
+      { mode: 'remote', remoteKind: 'ssh', source: 'registry:gateway', remoteProfile }
+    ]) {
+      for (const [method, path] of paths) {
+        assert.equal(pathForRegistryBackendRequest(path, 'mara', backend, method), `${path}?profile=${remoteProfile}`)
+      }
+    }
+  }
+})
+
+test('registry SSH memory pending routes use the backend alias and keep explicit profile selectors', () => {
+  const backend = { mode: 'remote', remoteKind: 'ssh', remoteProfile: 'default' }
+
+  for (const [method, path] of [
+    ['GET', '/api/memory/pending'],
+    ['POST', '/api/memory/pending/2d143d90/approve'],
+    ['POST', '/api/memory/pending/2d143d90/discard'],
+    ['POST', '/api/memory/pending/all/discard']
+  ]) {
+    assert.equal(pathForRegistryBackendRequest(path, 'mara', backend, method), `${path}?profile=default`)
+  }
+
+  assert.equal(
+    pathForRegistryBackendRequest('/api/memory/pending?profile=mara', 'mara', backend, 'GET'),
+    '/api/memory/pending?profile=default'
+  )
+  assert.equal(
+    pathForRegistryBackendRequest('/api/memory/pending?profile=all', 'mara', backend, 'GET'),
+    '/api/memory/pending?profile=all'
+  )
+  assert.equal(
+    pathForRegistryBackendRequest('/api/memory/pending/2d143d90/approve?profile=worker', 'mara', backend, 'POST'),
+    '/api/memory/pending/2d143d90/approve?profile=worker'
+  )
+})
+
+test('registry SSH memory pending routes fall back to the desktop profile label without an alias', () => {
+  for (const backend of [
+    { mode: 'ssh', remoteProfile: '' },
+    { mode: 'remote', remoteKind: 'ssh' }
+  ]) {
+    for (const [method, path] of [
+      ['GET', '/api/memory/pending'],
+      ['POST', '/api/memory/pending/2d143d90/approve'],
+      ['POST', '/api/memory/pending/all/discard']
+    ]) {
+      assert.equal(pathForRegistryBackendRequest(path, 'work', backend, method), `${path}?profile=work`)
+    }
+  }
+})
+
+test('registry SSH leaves other routes and methods unscoped', () => {
+  const backend = { mode: 'remote', remoteKind: 'ssh', source: 'registry:gateway', remoteProfile: 'default' }
+
+  assert.equal(pathForRegistryBackendRequest('/api/config', 'mara', backend, 'GET'), '/api/config')
+  assert.equal(pathForRegistryBackendRequest('/api/memory', 'mara', backend, 'GET'), '/api/memory')
+  assert.equal(
+    pathForRegistryBackendRequest('/api/memory/pending/2d143d90/approve', 'mara', backend, 'GET'),
+    '/api/memory/pending/2d143d90/approve'
+  )
+})
+
 test('a file request naming a chat names its profile on that profile\'s URL override only (#174620)', () => {
   const chatFile = '/api/fs/read-data-url?path=%2Fworkspace%2Fa.png&session_id=s1'
   const override = { mode: 'remote', remoteKind: 'url', source: 'profile' }

@@ -984,6 +984,7 @@ def _auth_add_args(provider_id: str):
 
 
 def _plugin_flow_oauth(provider_id: str, profile) -> tuple[str, str] | None:
+    from agent.credential_pool import load_pool
     from hermes_cli.auth import get_auth_status
     from hermes_cli.auth_plugin_providers import (
         dispatch_plugin_auth,
@@ -991,7 +992,12 @@ def _plugin_flow_oauth(provider_id: str, profile) -> tuple[str, str] | None:
         plugin_missing_auth_handler_error,
     )
     status = get_auth_status(provider_id)
-    if not status.get("logged_in"):
+    # An expired access token can still have a usable grant. Let the pool
+    # refresh it before falling back to interactive sign-in.
+    entry = None
+    if not status.get("logged_in") and status.get("needs_refresh"):
+        entry = load_pool(provider_id).select()
+    if entry is None and not status.get("logged_in"):
         missing = plugin_missing_auth_handler_error(provider_id, "add")
         if missing is not None:
             _say(f"  ⚠ Not signed in to {profile.display_name or provider_id}.", f"  {missing.code}")
@@ -1012,8 +1018,8 @@ def _plugin_flow_oauth(provider_id: str, profile) -> tuple[str, str] | None:
             _say(f"  ⚠ Not signed in to {profile.display_name or provider_id}.",
                  f"  {status.get('hint') or f'Run `hermes auth add {provider_id}` to sign in.'}")
             return None
-    from agent.credential_pool import load_pool
-    entry = load_pool(provider_id).select()
+    if entry is None:
+        entry = load_pool(provider_id).select()
     base_url = (entry.runtime_base_url if entry else "") or status.get("base_url") or profile.base_url or ""
     return str(base_url), (entry.runtime_api_key if entry else "") or ""
 

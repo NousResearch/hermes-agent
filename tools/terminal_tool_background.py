@@ -188,19 +188,29 @@ def _register_completion_watcher(process_registry, proc_session, session_key) ->
 # A command that dies this soon (missing binary, bad flag, port taken, import error) answers its
 # start call with the failure instead of "started": the agent would otherwise build on a server
 # that never came up until a later poll or notice told it. Clean exits keep the started contract.
-START_FAILURE_WINDOW_SECONDS = 1.0
+# Every healthy local start pays the whole window, so it stays short: a slower failure reports as before.
+START_FAILURE_WINDOW_SECONDS = 0.2
+# Launch notes that still explain a failed start (a replaced working folder is often its cause).
+_FAILED_START_NOTES = ("cwd_fallback", "approval", "pty_note", "watch_patterns_ignored")
 
 
-def _failed_at_start_result(proc_session, snapshot: dict) -> dict:
+def _failed_at_start(process_registry, proc_session, started: dict, completion_output_chars: int) -> dict | None:
+    """The start call's answer when a local command failed inside the window, else ``None``. A caller that sized
+    its completion output (a bot message runner) delivers its outcome there, a refusal as a non-zero exit
+    included: that is an answer, not a failed start."""
+    snapshot = None if completion_output_chars else process_registry.failed_at_start(proc_session, START_FAILURE_WINDOW_SECONDS)
+    if snapshot is None:
+        return None
     from terminal_backends.process_registry import _redact_process_result  # health: allow PLC0415 -- lazy like the registry import below (importing the terminal tool must not load the local backend)
 
     code = snapshot.get("exit_code")
     result = {
+        **{key: started[key] for key in _FAILED_START_NOTES if key in started},
         # The redactor picks its env-dump/secret-file masking from the command.
         "command": snapshot.get("command", ""),
         "output": snapshot.get("output", ""), "session_id": proc_session.id, "pid": proc_session.pid,
         "exit_code": code, "status": "exited",
-        "error": (f"Background command exited with code {code} within {START_FAILURE_WINDOW_SECONDS:g}s of "
+        "error": (f"Background command exited with code {code} right after "
                   "starting, so it is not running. Fix the cause shown in output and start it again."),
     }
     if snapshot.get("output_cut"):
@@ -282,15 +292,11 @@ def spawn_background_process(
             result_data["watch_patterns"] = proc_session.watch_patterns
         # Patterns are armed first (a readiness line printed inside the window is still reported), the
         # completion notice after (a failure returned here must not also queue one).
-        # A caller that sized its completion output (a bot message runner) delivers its outcome there,
-        # a refusal as a non-zero exit included: that is an answer, not a failed start.
-        failed = (None if completion_output_chars
-                  else process_registry.failed_at_start(proc_session, START_FAILURE_WINDOW_SECONDS))
+        failed = _failed_at_start(process_registry, proc_session, result_data, completion_output_chars)
         if failed is not None:
-            return json.dumps(_failed_at_start_result(proc_session, failed), ensure_ascii=False)
+            return json.dumps(failed, ensure_ascii=False)
         if notify_on_complete:
-            if completion_output_chars:
-                proc_session.completion_output_chars = int(completion_output_chars)
+            proc_session.completion_output_chars = int(completion_output_chars or 0)
             # Not a bare flag write: a command that already exited would never queue its notice.
             process_registry.arm_completion_notice(proc_session)
             result_data["notify_on_complete"] = True

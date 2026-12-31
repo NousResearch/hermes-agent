@@ -20,7 +20,7 @@
  * only stops them arriving from a stored snapshot.
  */
 
-import { allPaneIds, type LayoutNode, normalize } from './model'
+import { allPaneIds, findGroupOfPane, type LayoutNode, normalize } from './model'
 
 /** Panes that must never ride along in a named layout preset. */
 export const PRESET_EXCLUDED_PANE_PREFIXES = ['session-tile:', 'preview-tile:', 'route-tile:'] as const
@@ -78,4 +78,17 @@ export function stripPresetResting(resting: readonly string[] | undefined, tree:
   const placed = new Set(allPaneIds(tree))
 
   return resting.filter(paneId => placed.has(paneId))
+}
+
+/** The zone of `next` that must open on `paneId`, the chat tab the user is in. A preset names only
+ *  the main chat, which would otherwise cover that tab, even with a chat of another machine
+ *  (HADESK-844). Null when the preset places the pane itself, or puts a tool over the main chat. */
+export function zoneKeepingFront(preset: LayoutNode, next: LayoutNode, paneId?: null | string): null | string {
+  if (!paneId || allPaneIds(preset).includes(paneId)) {
+    return null
+  }
+
+  const zone = findGroupOfPane(next, paneId)
+
+  return zone && (zone.active === 'workspace' || !zone.panes.includes('workspace')) ? zone.id : null
 }

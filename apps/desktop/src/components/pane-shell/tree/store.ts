@@ -59,6 +59,7 @@ import {
   runTabPaneClose
 } from './pane-handlers'
 import { isTreePaneParked } from './parked-panes'
+import { zoneKeepingFront } from './preset-tree'
 import { FLOATING_PLACEMENT } from './renderer/floating-rect'
 import { resolveDisplayedGroupPanes, tabStripVisibleForZone } from './renderer/strip-visibility'
 import { showsInSheet } from './shows-in-sheet'
@@ -1512,9 +1513,10 @@ export function moveTreePane(paneId: string, target: { groupId: string; pos: Dro
  * Replace the whole tree (preset application). Panes living in the CURRENT
  * tree that the preset doesn't know about (e.g. plugin panes vs a bundled
  * preset) are adopted into the group their current siblings land in, so
- * applying a preset never loses a pane.
+ * applying a preset never loses a pane. `front` (the user's chat tab) leads from
+ * the first commit on: a chat switch midway would restore that chat's own tools.
  */
-export function applyTree(tree: LayoutNode, presetId: string, resting: readonly string[] = []) {
+export function applyTree(tree: LayoutNode, presetId: string, resting: readonly string[] = [], front?: null | string) {
   const previous = $layoutTree.get()
 
   // A preset defines the layout's SIZES too — stale drag overrides from the
@@ -1522,14 +1524,14 @@ export function applyTree(tree: LayoutNode, presetId: string, resting: readonly 
   // a layout hands pane placement back to the app (auto-docking resumes).
   clearAllPaneSizeOverrides()
   $userPlacedPanes.set(new Set())
-  commit(previous ? adoptMissingPanes(tree, previous, undefined, presetId === 'demo') : tree)
+  const next = previous ? adoptMissingPanes(tree, previous, undefined, presetId === 'demo') : tree
+  const kept = zoneKeepingFront(tree, next, front)
+  commit(kept && front ? setActivePaneOp(next, kept, front) : next)
   markActivePreset(presetId)
 
-  // A preset says what is ON SCREEN. Every toggle-gated pane it places opens
-  // through its owning store (so ⌃`/⌘J/⌘G stay truthful), except the ones it
-  // places RESTING, which close through the same store. Iterate the preset's
-  // DECLARED panes (not the adopted result) so only panes it explicitly places
-  // move.
+  // A preset says what is ON SCREEN. Every toggle-gated pane it DECLARES (not
+  // the adopted ones) opens through its owning store (so ⌃`/⌘J/⌘G stay
+  // truthful), except those it places RESTING, which close through it.
   const rests = new Set(resting)
 
   for (const paneId of allPaneIds(tree)) {
@@ -1548,16 +1550,15 @@ export function applyTree(tree: LayoutNode, presetId: string, resting: readonly 
     }
   }
 
-  // Opening fronts the pane in its stack (a reveal is "show me this"), which
-  // steals the active slot from whatever the preset put first — Focus opened
-  // with the terminal over the chat. The preset's own tab order is the intent:
-  // re-assert each declared group's active tab after the reveals.
+  // Opening fronts the pane in its stack, which steals the active slot from
+  // whatever the preset put first — Focus opened with the terminal over the
+  // chat. Re-assert each declared group's active tab after the reveals.
   const applied = $layoutTree.get()
 
   if (applied) {
     for (const groupId of groupLeafIds(tree)) {
       const declared = findGroup(tree, groupId)
-      const want = declared?.active ?? declared?.panes[0]
+      const want = groupId === kept ? front : (declared?.active ?? declared?.panes[0])
       const live = findGroup(applied, groupId)
 
       if (want && live && live.active !== want && live.panes.includes(want)) {

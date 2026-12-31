@@ -99,7 +99,7 @@ import { $touchPointer } from '@/lib/touch-interaction'
 import { useEnterAnimation } from '@/lib/use-enter-animation'
 import { cn } from '@/lib/utils'
 import { playSpeechText, stopVoicePlayback } from '@/lib/voice-playback'
-import { $billingBlock, requestBillingSettings, runBillingRecovery } from '@/store/billing-block'
+import { requestBillingSettings, runBillingRecovery, sessionBillingBlock } from '@/store/billing-block'
 import { $connectionsRegistry, registryConnectionKind } from '@/store/connection-registry-state'
 import { DESKTOP_BUTTON_ACTIONS, recordAction } from '@/store/desktop-metrics'
 import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
@@ -1307,13 +1307,13 @@ const OpenBillingAction: FC<{ className: string; label: string; surface?: ErrorS
   surface
 }) => {
   const runtimeId = useStore(useSessionView().$runtimeId)
-  const wall = useStore($billingBlock)
+  const wall = useStore(useMemo(() => sessionBillingBlock(runtimeId), [runtimeId]))
 
   // This chat's wall, and only for the provider this card failed on: a later wall from another
   // provider in the same chat must not retarget an older card.
   const block =
     surface?.code !== 'usage_window' &&
-    wall?.sessionId === runtimeId &&
+    wall &&
     sameProvider(wall.block.provider, surface?.provider)
       ? wall.block
       : null

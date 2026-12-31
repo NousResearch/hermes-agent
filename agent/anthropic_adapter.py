@@ -22,7 +22,7 @@ from utils import normalize_proxy_env_vars
 
 from agent.anthropic_credentials import _is_oauth_token, anthropic_route_is_oauth, is_native_anthropic_host
 from agent.anthropic_endpoints import (
-    _base_url_needs_context_1m_beta, _is_azure_anthropic_endpoint, _is_kimi_coding_endpoint,
+    _base_url_needs_context_1m_beta, _is_azure_anthropic_endpoint, _is_bedrock_runtime_endpoint, _is_kimi_coding_endpoint,
     _is_minimax_anthropic_endpoint, _is_opencode_endpoint,
     _is_third_party_anthropic_endpoint, _model_name_is_kimi_family, _normalize_base_url_text,
     _requires_bearer_auth,
@@ -78,6 +78,8 @@ def _require_sdk(purpose: str, verb: str = "Install it with"):
 logger = logging.getLogger(__name__)
 
 THINKING_BUDGET = {"xhigh": 32000, "high": 16000, "medium": 8000, "low": 4000}
+_THINKING_REPLY_RESERVE = 4096  # output left for the visible answer: thinking is billed against max_tokens
+_MIN_THINKING_BUDGET = 1024  # Anthropic's documented floor for budget_tokens
 # Hermes effort -> Anthropic adaptive-thinking effort (output_config.effort). 4.7+ exposes
 # low/medium/high/xhigh/max; Opus/Sonnet 4.6 have no xhigh, so callers downgrade xhigh->max
 # there (see _supports_xhigh_effort). "minimal" is a legacy alias for low on every model.
@@ -804,7 +806,8 @@ def _apply_claude_code_identity(system, anthropic_tools, anthropic_messages, to_
     return system
 
 
-def _thinking_kwargs(reasoning_config: dict[str, Any], model: str, effective_max_tokens: int) -> dict[str, Any]:
+def _thinking_kwargs(reasoning_config: dict[str, Any], model: str, effective_max_tokens: int,
+                     base_url: str | None = None) -> dict[str, Any]:
     """Map ``reasoning_config`` to Anthropic thinking kwargs. Adaptive models (Claude 4.6+,
     Kimi/Moonshot) get ``thinking.type=adaptive`` + ``output_config.effort``; older models and
     manual-only compat endpoints (MiniMax) get budget_tokens. Haiku through 4.5 gets none. On
@@ -826,10 +829,18 @@ def _thinking_kwargs(reasoning_config: dict[str, Any], model: str, effective_max
             adaptive_effort = "max"
         return {"thinking": {"type": "adaptive", "display": "summarized"}, "output_config": {"effort": adaptive_effort}}
     budget = THINKING_BUDGET.get(effort, 8000)
+    max_tokens = max(effective_max_tokens, budget + _THINKING_REPLY_RESERVE)
+    # Claude refuses a max_tokens above the model's own maximum, so there the BUDGET shrinks to fit. A custom
+    # host sets its own limits and other vendors' models are not in the table: both keep the plain sum.
+    if _is_claude_model(model) and (not _is_third_party_anthropic_endpoint(base_url) or _is_bedrock_runtime_endpoint(base_url)):
+        max_tokens = min(max_tokens, _get_anthropic_max_output(model))
+        budget = min(budget, max_tokens - _THINKING_REPLY_RESERVE)
+        if budget < _MIN_THINKING_BUDGET:
+            return {"max_tokens": max_tokens}  # no room to think AND answer: a plain request beats a refusal
     return {
         "thinking": {"type": "enabled", "budget_tokens": budget},
         "temperature": 1,  # required when thinking is enabled on older models
-        "max_tokens": max(effective_max_tokens, budget + 4096),
+        "max_tokens": max_tokens,
     }
 
 
@@ -888,7 +899,7 @@ def build_anthropic_kwargs(
     # reasoning blocks stay populated — matching 4.6 behavior and preserving the activity-feed UX during
     # long tool runs.
     if reasoning_config and isinstance(reasoning_config, dict):
-        kwargs.update(_thinking_kwargs(reasoning_config, model, effective_max_tokens))
+        kwargs.update(_thinking_kwargs(reasoning_config, model, effective_max_tokens, base_url))
     # Safety net so upstream 4.6 -> 4.7 migrations don't need coordinated edits everywhere callers
     # (auxiliary_client, ...) set sampling params.
     if _forbids_sampling_params(model):

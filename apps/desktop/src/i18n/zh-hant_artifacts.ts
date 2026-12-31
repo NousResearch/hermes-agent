@@ -184,6 +184,7 @@ export const zhHantArtifacts = {
       openDevTools: '開啟預覽 DevTools',
       zoom: '縮放',
       zoomIn: '放大',
+      annotateLost: '頁面沒有提供它的位置，因此未新增評論。請試試旁邊的內容。',
       zoomOut: '縮小',
       resetZoom: (percent: number) => `重設縮放 (${percent}%)`,
       goBack: '上一頁',

@@ -334,6 +334,7 @@ export const zhOverrides = {
       microphoneStartFailed: '无法开始麦克风录音。',
       microphoneUnsupported: '当前运行环境不支持麦克风录音。',
       noMicrophone: '未找到麦克风。',
+      chosenMicrophoneMissing: name => `“${name}”未连接，正在使用默认麦克风。`,
       noSpeechDetected: '没有检测到语音',
       playbackFailed: '语音播放失败',
       ackCode: '正在处理。',
@@ -342,6 +343,7 @@ export const zhOverrides = {
       ackWeb: '我这就查一下。',
       promptApproval: what => `Hermes 想要${what}。要继续吗？请说是或否。`,
       promptChoices: list => `选项：${list}。`,
+      promptNotChosen: '我还没有选择任何选项。',
       fullAnswerInChat: '完整回答在聊天里。',
       progressCode: '还在处理，正在看细节。',
       progressCodeLater: '还在处理，正在整理到一起。',
@@ -4708,6 +4710,8 @@ export const zhOverrides = {
     terminalGatewayTooOldBody: '此网关上的 Hermes 版本太旧，不支持远程终端。请在那里更新 Hermes，然后打开新终端。',
     terminalGatewayUnresolvedBody: 'Desktop 未能加载已保存的网关，此终端暂时无法打开。加载完成后会自动打开。',
     terminalDisconnectedBody: '终端已断开。按 Enter 启动新的 shell；滚动记录会保留。',
+    terminalExitedBody: (code: null | number, signal: null | string) =>
+      `Shell 已结束（${code ? `退出码 ${code}` : `信号 ${signal}`}）。按 Enter 启动新的 shell；滚动记录会保留。`,
     addToChat: '添加到对话'
   },
 
@@ -4884,6 +4888,7 @@ export const zhOverrides = {
       processingPrompt: '正在处理提示词',
       waitingForModel: model => `正在等待 ${model}`,
       waitingForResponse: '正在等待回复',
+      waitingForNetwork: host => `正在等待网络：无法连接 ${host}。恢复后 Hermes 会自动继续。按“停止”可结束。`,
       waitingSlowModel: model => `正在等待 ${model} · 耗时较平时更长`,
       waitingSlowResponse: '耗时较平时更长',
       stillThinking: '仍在思考',
@@ -5077,6 +5082,10 @@ export const zhOverrides = {
       credentialsHeading: '凭据'
     },
     mcpSetup: {
+      signInGatewayOld: '另一台机器上的 Hermes 版本过旧，无法从这里完成登录。请更新后重试。',
+      signInNoAddress: '运行 Hermes 的机器没有公开网址，登录页面无法返回到此浏览器。请在该机器上设置 webapp.public_url，或从 Hermes Desktop 登录。',
+      signInDeclined: '登录在浏览器中被拒绝。',
+      signInTimedOut: '登录未在规定时间内完成。',
       installTitle: '添加 MCP 服务器',
       enableTitle: '启用 MCP 服务器',
       authorizeTitle: '授权 MCP 服务器',

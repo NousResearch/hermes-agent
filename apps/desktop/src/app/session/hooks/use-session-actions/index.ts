@@ -31,9 +31,10 @@ import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { recoverInFlightTurnJournal } from '@/lib/inflight-turn-journal'
 import { setSessionYolo } from '@/lib/yolo-session'
 import { $clarifyRequests, clearClarifyRequest } from '@/store/clarify'
-import { migrateSessionDraft } from '@/store/composer'
+import { freshDraftScope, migrateSessionDraft } from '@/store/composer'
 import { migrateQueuedPrompts } from '@/store/composer-queue'
 import { $connectionRequests } from '@/store/connection-request'
+import { draftedSession, recordDraftedSession } from '@/store/drafted-sessions'
 import { noteDraftTabFolder } from '@/store/fresh-draft-cwd'
 import { frontNewTab, watchOpen } from '@/store/fronted-chat'
 import { pendingSessionReplay, requestGatewayForAgent, retainGatewayForAgent } from '@/store/gateway'
@@ -474,7 +475,7 @@ export function useSessionActions({
       createIntentRef.current = null
       const replaceRoute = draftOptions.replaceRoute ?? false
 
-      if (draftOptions.rotateFreshDraftKey !== false) {
+      if (draftOptions.rotateFreshDraftKey !== false || draftedSession(freshDraftScope())) {
         rotateFreshDraftKey()
       }
 
@@ -544,6 +545,7 @@ export function useSessionActions({
     async (preview: string | null = null, createOverrides?: SessionCreateOverrides): Promise<string | null> => {
       const startingStoredSessionId = selectedStoredSessionIdRef.current
       const startingRouteToken = getRouteToken()
+      const startingDraftKey = freshDraftScope()
       const createIntent = (createIntentRef.current ??= randomUuid())
 
       creatingSessionRef.current = true
@@ -658,6 +660,11 @@ export function useSessionActions({
 
         if (stored) {
           markSessionCreatedThisRun(stored)
+
+          if (!startingStoredSessionId) {
+            recordDraftedSession(startingDraftKey, stored)
+          }
+
           // Seed the sidebar preview with the user's first message so the row reads
           // meaningfully while the turn is in flight; the server's preview/title supersedes it.
           // The row carries the create route's exact owner (backend profile + connection), never

@@ -479,10 +479,11 @@ def test_the_ctx_session_accessors_answer_what_the_functions_answer(tmp_path, mo
         try:
             assert facts() == ['gui', True, True, origin]
             assert manager.invoke_hook('post_llm_call') == [['gui', True, True, origin]]
-            # The real /btw entry point denies dispatch even though the fork carries a label.
+            # The real /btw entry point admits only read-only tools even though the fork carries a label.
             if message.endswith('Side question: probe?'):
                 before = len(dispatched)
-                assert 'Side question (/btw) denied' in handle_function_call('skills_list', {})
+                assert 'Side question (/btw) denied' in handle_function_call(
+                    'write_file', {'path': 'probe.txt', 'content': 'x'})
                 assert len(dispatched) == before
                 return {'final_response': 'ok'}
             # Also check kwargs when dispatch is reachable, independent of /btw's whitelist.

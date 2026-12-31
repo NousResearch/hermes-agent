@@ -4,7 +4,7 @@ import type { BrowserWindow, WebContents } from 'electron'
 import { expect, it, vi } from 'vitest'
 
 import { announcePreviewNavigation, PREVIEW_LEAVE_CHANNEL, watchPreviewGuestLeave } from './preview-guest-leave-question'
-import { createQuitPages, guardBrowserWindowClose, INSIST_MS, UNSAVED_ANSWER_MS } from './preview-guest-unsaved'
+import { guardBrowserWindowClose, UNSAVED_ANSWER_MS, unsavedAmong } from './preview-guest-unsaved'
 
 vi.mock('electron', () => ({ webContents: { getAllWebContents: () => [] } }))
 vi.mock('./preview-guest-throttle', () => ({ isPreviewGuestSession: () => true }))
@@ -34,40 +34,15 @@ const yes = async () => true
 const no = async () => false
 const gone = async () => Promise.reject(new Error('frame is gone'))
 
-it('asks all pages of a quit once and names those with something unsaved, also in a frame', async () => {
-  const pages = [page('Plain', no), page('Report', no, gone, yes), page('Form', yes)].map(({ guest }) => guest)
-  const quit = createQuitPages(() => pages)
-  const again = vi.fn()
-
-  expect(quit.hold(again)).toBe(true)
-  expect(quit.hold(again)).toBe(true)
-  await vi.waitFor(() => expect(again).toHaveBeenCalledOnce())
-  expect(quit.hold(again)).toBe(false)
-  expect(quit.take()).toEqual(['Report', 'Form'])
-  // The next quit asks them again.
-  expect(quit.hold(again)).toBe(true)
-})
-
-it('lets a page that never answers go, and a second quit through while the question is open', async () => {
+it('names the pages with something unsaved, also in a frame, and lets one go that does not answer', async () => {
   vi.useFakeTimers()
 
   try {
-    const again = vi.fn()
-    const hung = createQuitPages(() => [page('Hung', () => new Promise(() => undefined)).guest])
-    hung.hold(again)
+    const hung = page('Hung', () => new Promise(() => undefined))
+    const pages = [page('Plain', no), page('Report', no, gone, yes), hung, page('Form', yes)].map(({ guest }) => guest)
+    const unsaved = unsavedAmong(pages)
     await vi.advanceTimersByTimeAsync(UNSAVED_ANSWER_MS)
-    expect(again).toHaveBeenCalledOnce()
-    expect(hung.take()).toEqual([])
-    expect(hung.insists()).toBe(false)
-
-    const quit = createQuitPages(() => [page('Form', yes).guest])
-    quit.hold(again)
-    await vi.advanceTimersByTimeAsync(0)
-    quit.take()
-    // The same key press, still held.
-    expect(quit.insists()).toBe(false)
-    vi.advanceTimersByTime(INSIST_MS)
-    expect(quit.insists()).toBe(true)
+    expect((await unsaved).map(guest => guest.getTitle())).toEqual(['Report', 'Form'])
   } finally {
     vi.useRealTimers()
   }
@@ -76,6 +51,7 @@ it('lets a page that never answers go, and a second quit through while the quest
 function browserWindow(answer: () => Promise<unknown>) {
   const { guest, owner } = page('Form', answer)
   let closed = false
+  let minimized = true
 
   const win = Object.assign(new EventEmitter(), {
     close: () => {
@@ -84,27 +60,52 @@ function browserWindow(answer: () => Promise<unknown>) {
       closed ||= !event.defaultPrevented
     },
     isDestroyed: () => closed,
+    isMinimized: () => minimized,
+    isVisible: () => true,
+    restore: () => (minimized = false),
+    show: () => undefined,
     webContents: owner
   })
 
   const leaving = { app: false }
   guardBrowserWindowClose(win as unknown as BrowserWindow, () => leaving.app, () => [guest])
 
-  return { guest, isClosed: () => closed, leaving, owner, win }
+    /** The window's part: the user answered, or the question went away. */
+  const reply = async (kind: 'move' | 'none') => {
+    const { question } = owner.send.mock.lastCall![1]
+    announcePreviewNavigation(owner as unknown as WebContents, guest, { kind, question })
+    await new Promise(resolve => setTimeout(resolve))
+  }
+
+  return { isClosed: () => closed, isMinimized: () => minimized, leaving, owner, reply, win }
 }
 
-it('holds the close of a popped-out window for unsaved text until the user says Leave', async () => {
-  const { guest, isClosed, owner, win } = browserWindow(yes)
+it('holds the close of a popped-out window for unsaved text, on screen, until the user says Leave', async () => {
+  const { isClosed, isMinimized, owner, reply, win } = browserWindow(yes)
 
-  win.close()
-  await vi.waitFor(() => expect(owner.send).toHaveBeenCalledOnce())
-  const [channel, { command, question }] = owner.send.mock.lastCall!
-  expect([channel, command]).toEqual([PREVIEW_LEAVE_CHANNEL, 'move'])
-  expect(isClosed()).toBe(false)
+  for (const kind of ['none', 'move'] as const) {
+    owner.send.mockClear()
+    win.close()
+    await vi.waitFor(() => expect(owner.send).toHaveBeenCalledOnce())
+    expect(owner.send.mock.lastCall).toMatchObject([PREVIEW_LEAVE_CHANNEL, { command: 'move', webContentsId: 7 }])
+    expect(isMinimized()).toBe(false)
+    expect(isClosed()).toBe(false)
+    await reply(kind)
+    expect(isClosed()).toBe(kind === 'move')
+  }
+})
 
-  announcePreviewNavigation(owner as unknown as WebContents, guest, { kind: 'move', question })
-  win.close()
-  expect(isClosed()).toBe(true)
+it('closes on the second request, with the question open or not yet there', async () => {
+  const asked = browserWindow(yes)
+  asked.win.close()
+  await vi.waitFor(() => expect(asked.owner.send).toHaveBeenCalledOnce())
+  asked.win.close()
+  expect(asked.isClosed()).toBe(true)
+
+  const hung = browserWindow(() => new Promise(() => undefined))
+  hung.win.close()
+  hung.win.close()
+  expect(hung.isClosed()).toBe(true)
 })
 
 it('closes it without a word when nothing is unsaved, or when the whole app goes', async () => {

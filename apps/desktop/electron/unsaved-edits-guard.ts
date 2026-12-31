@@ -24,7 +24,10 @@ import { type ActiveWork, mergeActiveWork, type QuitPrompt, type UnsavedEditsAct
 export const UNSAVED_EDITS_ERROR = 'unsaved-edits'
 
 interface PromptHost {
-  showMessageBox: (parent: BrowserWindow, options: MessageBoxOptions) => Promise<{ response: number }>
+  showMessageBox: {
+    (options: MessageBoxOptions): Promise<{ response: number }>
+    (parent: BrowserWindow, options: MessageBoxOptions): Promise<{ response: number }>
+  }
   showMessageBoxSync: (parent: BrowserWindow, options: MessageBoxSyncOptions) => number
 }
 
@@ -46,15 +49,32 @@ function promptDialogOptions(prompt: QuitPrompt, type: 'question' | 'warning' = 
  */
 export async function confirmQuit(
   prompt: QuitPrompt,
-  parent: BrowserWindow,
+  parent: BrowserWindow | undefined,
   host: PromptHost,
   keepOnFailure = false
 ): Promise<boolean> {
   try {
-    return (await host.showMessageBox(parent, promptDialogOptions(prompt, 'question'))).response === 1
+    const options = promptDialogOptions(prompt, 'question')
+
+    return (await (parent ? host.showMessageBox(parent, options) : host.showMessageBox(options))).response === 1
   } catch {
     return !keepOnFailure
   }
+}
+
+/** A minimized window counts as visible on Windows and Linux, and not on macOS. */
+export const isOnScreen = (win: BrowserWindow): boolean => !win.isDestroyed() && !win.isMinimized() && win.isVisible()
+
+export function revealWindow(win: BrowserWindow): void {
+  if (isOnScreen(win)) {
+    return
+  }
+
+  if (win.isMinimized()) {
+    win.restore()
+  }
+
+  win.show()
 }
 
 /**
@@ -67,11 +87,7 @@ export function revealUnsavedWindow(
 ): BrowserWindow | undefined {
   for (const win of windows) {
     if (!win.isDestroyed() && reports.get(win.webContents.id)?.unsavedFiles?.length) {
-      if (win.isMinimized()) {
-        win.restore()
-      }
-
-      win.show()
+      revealWindow(win)
 
       return win
     }

@@ -1700,7 +1700,8 @@ export const deOverrides = {
       deleteFailed: 'Löschen fehlgeschlagen',
       title: 'Eigene Endpunkte',
       deleteEndpoint: 'Endpunkt löschen',
-      emptyDescription: 'Fügen Sie unten einen OpenAI-kompatiblen Endpunkt hinzu.',
+      emptyDescription:
+        'Jeder Agent hat eigene benutzerdefinierte Endpunkte. Fügen Sie unten einen OpenAI-kompatiblen Endpunkt hinzu.',
       emptyTitle: 'Keine eigenen Endpunkte',
       namePlaceholder: 'Axet Proxy',
       contextPlaceholder: 'Automatisch'
@@ -4366,6 +4367,9 @@ export const deOverrides = {
     attach: 'Anhängen',
     queued: count => `${count} eingereiht`,
     queuedPaused: count => `${count} eingereiht — pausiert`,
+    queuedOffline: count => `${count} eingereiht — wartet auf Verbindung`,
+    queueUnconfirmedNote: 'Wurde möglicherweise schon ausgeführt. Prüfen Sie den Chat, bevor Sie sie erneut senden.',
+    queueNotSentNote: 'Konnte nicht gesendet werden. Senden Sie sie erneut.',
     queuedAutomatic: count => `${count} automatisch`,
     queueAutomaticNote: 'Automatisch, nicht von dir',
     attachmentOnly: 'Nur-Anhang-Turn',
@@ -4902,7 +4906,7 @@ export const deOverrides = {
     library: 'Bilder, Dateien und Links, die deine Agenten erstellt oder gespeichert haben – alles an einem Ort.',
     agent: 'Was dieser Agent kann, was er weiß und wann er selbstständig arbeitet.',
     providers:
-      'Die KI-Dienste, auf denen deine Agenten laufen. Melde dich mit einem Konto an oder füge einen Schlüssel hinzu.',
+      'Die KI-Dienste, auf denen dieser Agent läuft. Melde dich mit einem Konto an oder füge einen Schlüssel hinzu.',
     toolsKeys: 'Schlüssel, mit denen deine Agenten externe Werkzeuge wie Websuche oder Sprache nutzen können.',
     mainModel: 'Das Modell, mit dem neue Chats starten, und wie gründlich es nachdenkt.',
     behavior: 'Wie deine Agenten mit dir sprechen und was sie in einem Chat anzeigen.',
@@ -5481,6 +5485,8 @@ export const deOverrides = {
       processingPrompt: 'Verarbeite Prompt',
       waitingForModel: model => `Warte auf ${model}`,
       waitingForResponse: 'Warte auf Antwort',
+      waitingForNetwork: host =>
+        `Warte auf Netzwerk: ${host} ist nicht erreichbar. Hermes macht von selbst weiter, sobald es wieder da ist. Zum Beenden auf Stopp klicken.`,
       waitingSlowModel: model => `Warte auf ${model} · dauert länger als üblich`,
       waitingSlowResponse: 'Dauert länger als üblich',
       stillThinking: 'Denkt weiter nach',
@@ -5796,6 +5802,10 @@ export const deOverrides = {
       credentialsHeading: 'Zugangsdaten'
     },
     mcpSetup: {
+      signInGatewayOld: 'Hermes auf dem anderen Rechner ist zu alt, um diese Anmeldung von hier abzuschließen. Aktualisiere es und versuche es erneut.',
+      signInNoAddress: 'Der Rechner, auf dem Hermes läuft, hat keine öffentliche Webadresse, daher kann die Anmeldeseite nicht zu diesem Browser zurückkehren. Setze dort webapp.public_url oder melde dich in Hermes Desktop an.',
+      signInDeclined: 'Die Anmeldung wurde im Browser abgelehnt.',
+      signInTimedOut: 'Die Anmeldung wurde nicht rechtzeitig abgeschlossen.',
       installTitle: 'MCP-Server hinzufügen',
       enableTitle: 'MCP-Server aktivieren',
       authorizeTitle: 'MCP-Server autorisieren',

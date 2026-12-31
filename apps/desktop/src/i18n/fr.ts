@@ -1709,7 +1709,8 @@ export const frOverrides = {
       deleteFailed: 'Échec de la suppression',
       title: 'Points de terminaison personnalisés',
       deleteEndpoint: 'Supprimer le point de terminaison',
-      emptyDescription: 'Ajoutez ci-dessous un point de terminaison compatible OpenAI.',
+      emptyDescription:
+        'Chaque agent a ses propres points de terminaison personnalisés. Ajoutez ci-dessous un point de terminaison compatible OpenAI.',
       emptyTitle: 'Aucun point de terminaison personnalisé',
       namePlaceholder: 'Proxy Axet',
       contextPlaceholder: 'Auto'
@@ -4373,6 +4374,9 @@ export const frOverrides = {
     attach: 'Attacher',
     queued: count => `${count} en file d'attente`,
     queuedPaused: count => `${count} en file d'attente — en pause`,
+    queuedOffline: count => `${count} en file d'attente — en attente de reconnexion`,
+    queueUnconfirmedNote: "A peut-être déjà été exécuté. Vérifiez la discussion avant de l'envoyer à nouveau.",
+    queueNotSentNote: "N'a pas pu être envoyé. Envoyez-le à nouveau.",
     queuedAutomatic: count => `${count} automatique${count === 1 ? '' : 's'}`,
     queueAutomaticNote: 'Automatique, ne vient pas de vous',
     attachmentOnly: 'Tour avec seulement des pièces jointes',
@@ -4909,7 +4913,7 @@ export const frOverrides = {
     library: 'Images, fichiers et liens que vos agents ont créés ou enregistrés, réunis au même endroit.',
     agent: 'Ce que cet agent sait faire, ce qu’il connaît et quand il travaille seul.',
     providers:
-      'Les services d’IA sur lesquels s’appuient vos agents. Connectez-vous avec un compte ou ajoutez une clé.',
+      'Les services d’IA sur lesquels s’appuie cet agent. Connectez-vous avec un compte ou ajoutez une clé.',
     toolsKeys:
       'Des clés qui permettent à vos agents d’utiliser des outils externes, comme la recherche web ou la voix.',
     mainModel: 'Le modèle avec lequel commencent les nouvelles discussions, et l’intensité de sa réflexion.',
@@ -5492,6 +5496,8 @@ export const frOverrides = {
       processingPrompt: "Traitement de l'invite",
       waitingForModel: model => `En attente de ${model}`,
       waitingForResponse: 'En attente de réponse',
+      waitingForNetwork: host =>
+        `En attente du réseau : ${host} est injoignable. Hermes reprendra tout seul dès son retour. Appuyez sur Arrêter pour mettre fin.`,
       waitingSlowModel: model => `En attente de ${model} · plus long que d’habitude`,
       waitingSlowResponse: 'Plus long que d’habitude',
       stillThinking: 'Toujours en réflexion',
@@ -5803,6 +5809,10 @@ export const frOverrides = {
       credentialsHeading: 'Identifiants'
     },
     mcpSetup: {
+      signInGatewayOld: 'Hermes sur l’autre machine est trop ancien pour terminer cette connexion depuis ici. Mettez-le à jour, puis réessayez.',
+      signInNoAddress: 'La machine qui exécute Hermes n’a pas d’adresse web publique : la page de connexion ne peut pas revenir vers ce navigateur. Définissez-y webapp.public_url, ou connectez-vous depuis Hermes Desktop.',
+      signInDeclined: 'La connexion a été refusée dans le navigateur.',
+      signInTimedOut: 'La connexion n’a pas été terminée à temps.',
       installTitle: 'Ajouter des serveurs MCP',
       enableTitle: 'Activer des serveurs MCP',
       authorizeTitle: 'Autoriser des serveurs MCP',

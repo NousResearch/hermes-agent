@@ -140,7 +140,8 @@ def _read_prefill(authority, policy):
 def construct_kwargs(frame):
     """Child side: the validated ``AIAgent`` keyword arguments; a frame without the object
     (older owner) constructs exactly as before."""
-    inputs = json.loads(frame['policy'].get('request_json') or '{}').get('construct_v1')
+    from agent.managed_worker import worker_request
+    inputs = worker_request(frame).get('construct_v1')
     if inputs is None:
         return {}
     if (not isinstance(inputs, dict) or set(inputs) != KEYS

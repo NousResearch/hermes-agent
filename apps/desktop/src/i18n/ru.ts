@@ -1476,6 +1476,18 @@ export const ruOverrides = {
       searchAll: 'Искать во всех настройках',
       agentPrefix: 'Агент'
     },
+    localModels: {
+      hardwareTitleOn: machine => `Оборудование: ${machine}`,
+      installDetailOn: machine =>
+        `Загружает движок llama.cpp (несколько сотен МБ) на ${machine}. Загруженные модели работают полностью на ${machine}, без учётной записи.`,
+      quickstartDetailOn: (model, size, machine) =>
+        `Один щелчок настроит на ${machine} всё: локальный движок, ${model} (загрузка ${size}) и модель по умолчанию для новых чатов.`,
+      quickstartDetailReadyOn: (model, machine) =>
+        `Один щелчок сделает ${model} моделью по умолчанию для новых чатов. Всё работает на ${machine}.`
+    },
+    customEndpoints: {
+      emptyDescription: 'У каждого агента свои эндпоинты. Добавьте ниже эндпоинт, совместимый с OpenAI.'
+    },
     profileScope: {
       appliesTo: 'Применяется к',
       editsProfile: profile => `Изменения на этой странице применяются к профилю «${profile}».`
@@ -3168,6 +3180,9 @@ export const ruOverrides = {
     attach: 'Прикрепить',
     queued: count => `${count} в очереди`,
     queuedPaused: count => `${count} в очереди — пауза`,
+    queuedOffline: count => `${count} в очереди — ждёт подключения`,
+    queueUnconfirmedNote: 'Возможно, уже выполнено. Проверьте чат, прежде чем отправлять снова.',
+    queueNotSentNote: 'Не удалось отправить. Отправьте снова.',
     queuedAutomatic: count => `автоматических: ${count}`,
     queueAutomaticNote: 'Автоматически, не от вас',
     attachmentOnly: 'Ход только с вложениями',
@@ -4173,6 +4188,8 @@ export const ruOverrides = {
       loadingResponse: 'Hermes загружает ответ',
       waitingForModel: model => `Ожидание ${model}`,
       waitingForResponse: 'Ожидание ответа',
+      waitingForNetwork: host =>
+        `Ожидание сети: нет связи с ${host}. Hermes продолжит сам, когда связь вернётся. Чтобы прервать, нажмите «Стоп».`,
       waitingSlowModel: model => `Ожидание ${model} · дольше обычного`,
       waitingSlowResponse: 'Дольше обычного',
       stillThinking: 'Всё ещё думает',
@@ -4265,6 +4282,10 @@ export const ruOverrides = {
       credentialsHeading: 'Учётные данные'
     },
     mcpSetup: {
+      signInGatewayOld: 'Hermes на другом компьютере слишком старый, чтобы завершить этот вход отсюда. Обновите его и попробуйте снова.',
+      signInNoAddress: 'У компьютера, на котором работает Hermes, нет публичного веб-адреса, поэтому страница входа не может вернуться в этот браузер. Задайте на нём webapp.public_url или войдите через Hermes Desktop.',
+      signInDeclined: 'Вход был отклонён в браузере.',
+      signInTimedOut: 'Вход не был завершён вовремя.',
       installTitle: 'Добавить MCP-серверы',
       enableTitle: 'Включить MCP-серверы',
       authorizeTitle: 'Авторизовать MCP-серверы',
@@ -4646,7 +4667,7 @@ export const ruOverrides = {
   pageDescriptions: {
     library: 'Изображения, файлы и ссылки, созданные или сохранённые вашими агентами, — всё в одном месте.',
     agent: 'Что этот агент умеет, что он знает и когда работает самостоятельно.',
-    providers: 'Сервисы ИИ, на которых работают ваши агенты. Войдите в аккаунт или добавьте ключ.',
+    providers: 'Сервисы ИИ, на которых работает этот агент. Войдите в аккаунт или добавьте ключ.',
     toolsKeys: 'Ключи, которые позволяют агентам использовать внешние инструменты, например веб-поиск или голос.',
     mainModel: 'Модель, с которой начинаются новые чаты, и насколько глубоко она думает.',
     behavior: 'Как ваши агенты общаются с вами и что показывают в чате.',

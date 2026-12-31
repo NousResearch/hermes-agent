@@ -251,7 +251,7 @@ async function readAgain(view: View): Promise<void> {
   owed.add(view)
 
   // Until it is idle; a query thrown away while reading keeps its status, but starts no other read.
-  for (let read: View['promise']; view.state.fetchStatus === 'fetching' && view.promise !== read; ) {
+  for (let read: View['promise']; view.state.fetchStatus === 'fetching' && view.promise !== read;) {
     read = view.promise
     await Promise.allSettled([read])
   }
@@ -573,7 +573,7 @@ export const fetchOrchestration = () => call<OrchestrationSettings>('/orchestrat
 
 // ── writes ────────────────────────────────────────────────────────────────────
 
-// Every board edit nudges the dispatcher (debounced, fire-and-forget) so the
+// Runnable board edits nudge the dispatcher (debounced, fire-and-forget) so the
 // change takes effect NOW instead of on the next 60s tick — create a ready
 // task and the worker spawns immediately, no manual "nudge" ritual. The tick
 // is lock-guarded and ~1ms when there's nothing to do, so over-nudging is
@@ -605,6 +605,10 @@ export const patchTask = (id: string, patch: Record<string, unknown>) =>
 
 export const createTask = (body: Record<string, unknown>) =>
   nudged(call<{ task: KanbanTask | null; warning?: string }>(withBoard('/tasks'), { method: 'POST', body }))
+
+// Use a separate route: an old gateway silently ignores unknown POST /tasks fields.
+export const createBlockedTask = (body: Record<string, unknown>, slug: string) =>
+  call<{ task: KanbanTask | null; warning?: string }>(withBoard('/tasks/blocked', {}, slug), { method: 'POST', body })
 
 // Deleting can unblock dependants (a gone parent no longer gates), so it
 // nudges too.

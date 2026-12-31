@@ -499,6 +499,7 @@ class CreateTaskBody(BaseModel):
     workspace_path: Optional[str] = None
     parents: list[str] = Field(default_factory=list)
     triage: bool = False
+    initial_status: str = "running"
     idempotency_key: Optional[str] = None
     max_runtime_seconds: Optional[int] = None
     skills: Optional[list[str]] = None
@@ -533,7 +534,13 @@ def create_task(payload: CreateTaskBody, request: Request, board: Optional[str] 
                     body["warning"] = message
             except Exception:
                 pass  # probe failure must never block the create itself
-        return body
+    return body
+
+
+@router.post("/tasks/blocked")
+def create_blocked_task(payload: CreateTaskBody, request: Request, board: Optional[str] = Query(None)):
+    """Create a held task; older gateways reject this route before writing anything."""
+    return create_task(payload.model_copy(update={"initial_status": "blocked"}), request, board)
 
 
 # --- Attachments — upload / list / download / delete ------------------------

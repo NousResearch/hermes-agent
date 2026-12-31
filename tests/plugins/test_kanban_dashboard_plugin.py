@@ -15,7 +15,9 @@ import subprocess
 import shutil
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 from fastapi import FastAPI
@@ -112,6 +114,59 @@ def test_create_task_appears_on_board(client):
     assert ready["tasks"][0]["id"] == task_id
     assert "acme" in data["tenants"]
     assert "researcher" in data["assignees"]
+
+@pytest.mark.parametrize(("suffix", "initial_status"), [("", "blocked"), ("/blocked", "running")])
+def test_create_blocked_task_never_enters_ready_column(client, suffix, initial_status):
+    """A card placed in Blocked must start there in the create transaction (#180884)."""
+    kb.create_board("ops")
+    response = client.post(
+        f"/api/plugins/kanban/tasks{suffix}",
+        params={"board": "ops"},
+        json={"title": "Wait for approval", "assignee": "researcher", "initial_status": initial_status},
+    )
+    assert response.status_code == 200, response.text
+    task = response.json()["task"]
+    snapshot = client.get("/api/plugins/kanban/board", params={"board": "ops"})
+    assert snapshot.status_code == 200, snapshot.text
+    columns = {
+        column["name"]: [card["id"] for card in column["tasks"]]
+        for column in snapshot.json()["columns"]
+    }
+    assert task["id"] not in columns["ready"], f"Initial POST persisted status={task['status']!r}"
+    assert task["status"] == "blocked"
+    assert task["id"] in columns["blocked"]
+    detail = client.get(f"/api/plugins/kanban/tasks/{task['id']}", params={"board": "ops"}).json()
+    assert [event["kind"] for event in detail["events"]] == ["created", "blocked"]
+    assert detail["runs"] == []
+
+
+def test_retrying_blocked_create_while_original_is_in_flight(client, monkeypatch):
+    kb.create_board("ops")
+    # Release both requests just before taking the write lock. On the old
+    # read-before-lock ordering this puts both requests past the key lookup.
+    allocate_id = kb._new_task_id
+    before_insert = Barrier(2, timeout=5)
+
+    def synchronized_id():
+        before_insert.wait()
+        return allocate_id()
+
+    monkeypatch.setattr(kb, "_new_task_id", synchronized_id)
+
+    def post():
+        return client.post(
+            "/api/plugins/kanban/tasks/blocked",
+            params={"board": "ops"},
+            json={"title": "Wait for approval", "assignee": "researcher", "idempotency_key": "same-submission"},
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first, retry = [future.result(timeout=10) for future in (executor.submit(post), executor.submit(post))]
+
+    for response in (first, retry):
+        assert response.status_code == 200, response.text
+        assert response.json()["task"]["status"] == "blocked"
+    assert first.json()["task"]["id"] == retry.json()["task"]["id"]
 
 def test_patch_board_sets_project_directory(client, tmp_path):
     """Board-level default_workdir must be editable after creation."""
@@ -465,13 +520,14 @@ def kanban_home_env(kanban_home):
     return kanban_home
 
 
-def test_comment_author_is_verified_login_not_client_claim(kanban_home_env):
+@pytest.mark.parametrize("create_suffix", ["", "/blocked"])
+def test_comment_author_is_verified_login_not_client_claim(kanban_home_env, create_suffix):
     """A signed-in dashboard caller is attributed by their login, never by the
     ``author`` string the client sends (the desktop bundle sends 'desktop')."""
     from types import SimpleNamespace
     client = _client_with_session(SimpleNamespace(
         display_name="Mani", email="mani@example.com", user_id="u-1", provider="nous", issuer=""))
-    t = client.post("/api/plugins/kanban/tasks", json={"title": "x"}).json()["task"]
+    t = client.post(f"/api/plugins/kanban/tasks{create_suffix}", json={"title": "x"}).json()["task"]
     assert t["created_by"] == "Mani"
     r = client.post(
         f"/api/plugins/kanban/tasks/{t['id']}/comments",

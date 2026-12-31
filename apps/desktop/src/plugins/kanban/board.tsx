@@ -6,7 +6,7 @@
  * page header instead, see WorkspacePageHeaderControl), columns in
  * BOARD_COLUMNS order, drag-to-move (optimistic, workflow-checked),
  * primary-modifier-click multi-select with a floating bulk bar, right-click
- * actions, and the detail drawer. Dispatch nudges ride every write (see api.ts).
+ * actions, and the detail drawer. Runnable edits nudge the dispatcher (see api.ts).
  */
 
 import {
@@ -36,6 +36,7 @@ import {
   isSubmitEnter,
   KanbanCardBadges,
   Loader,
+  randomUuid,
   SearchField,
   Select,
   SelectContent,
@@ -71,6 +72,7 @@ import {
   boardKey,
   boardsKey,
   bulkTasks,
+  createBlockedTask,
   createTask,
   deleteTask,
   estimateNew,
@@ -634,6 +636,11 @@ function NewTaskDialog({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<null | string>(null)
   const [estimate, setEstimate] = useState<null | TaskEstimate>(null)
+  const blockedCreateKey = useRef<null | string>(null)
+
+  useEffect(() => {
+    blockedCreateKey.current = null
+  }, [selectedSlug, target])
 
   // Rough effort estimate from the typed title/body (before the task exists),
   // via the auto-routed auxiliary model. Makes a model call — explicit action.
@@ -686,9 +693,7 @@ function NewTaskDialog({
         .map(s => s.trim())
         .filter(Boolean)
 
-      // create() derives status (triage flag → 'triage', else 'ready'); move to
-      // the requested column when they differ, so a per-column add lands right.
-      const { task, warning } = await createTask({
+      const draft = {
         assignee: assignee === PARKED ? undefined : assignee || resolvedDefault,
         body: bodyText.trim() || undefined,
         goal_mode: goalMode,
@@ -701,9 +706,16 @@ function NewTaskDialog({
         ...overrideCreateFields(modelOverride),
         // Empty → backend inherits the board's default project dir.
         workspace_path: workspaceKind !== 'scratch' && workspacePath.trim() ? workspacePath.trim() : undefined
-      })
+      }
+      const { task, warning } =
+        target === 'blocked'
+          ? await createBlockedTask(
+              { ...draft, idempotency_key: (blockedCreateKey.current ??= randomUuid()) },
+              selectedSlug
+            )
+          : await createTask(draft)
 
-      if (task && task.status !== target) {
+      if (target !== 'blocked' && task && task.status !== target) {
         await patchTask(task.id, { status: target })
       }
 
@@ -718,6 +730,11 @@ function NewTaskDialog({
     } catch (err) {
       setError(errText(err))
       setBusy(false)
+
+      if (target === 'blocked') {
+        // The server may have committed even if the client lost the response.
+        void rereadBoards(scope)
+      }
     }
   }
 

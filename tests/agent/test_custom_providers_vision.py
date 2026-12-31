@@ -207,6 +207,69 @@ class TestBaseUrlRouteFallback:
         cfg["model"]["provider"] = "openai"
         assert _supports_vision_override(cfg, "openai", "vision-model") is None
 
+    def test_saved_custom_provider_does_not_claim_builtin_runtime_provider(self):
+        """``model.provider: custom`` in saved config must not turn a live openai turn into a
+        URL match on the saving provider's endpoint."""
+        from agent.image_routing import _supports_vision_override
+
+        cfg = _bare_route_cfg(VISION_URL)
+        assert cfg["model"]["provider"] == "custom"
+        assert _supports_vision_override(cfg, "openai", "vision-model") is None
+
+    def test_auto_requested_provider_uses_the_base_url_route(self):
+        """``requested_provider="auto"`` is not a name: runtime canonicalizes it to ``custom``
+        and the endpoint decides."""
+        from agent.image_routing import decide_image_input_mode
+
+        cfg = _bare_route_cfg(VISION_URL)
+        cfg["model"].pop("provider")
+        assert decide_image_input_mode("custom", "vision-model", cfg, requested_provider="auto") == "native"
+
+    def test_explicit_active_base_url_beats_saved_model_base_url(self):
+        """``--base-url B`` on a ``custom`` route must not read saved ``model.base_url: A``."""
+        from agent.image_routing import _supports_vision_override, decide_image_input_mode
+
+        cfg = _bare_route_cfg(VISION_URL)
+        assert _supports_vision_override(cfg, "custom", "vision-model", base_url=OTHER_URL) is None
+        assert decide_image_input_mode("custom", "vision-model", cfg, base_url=OTHER_URL) == "text"
+
+    def test_runtime_base_url_beats_saved_model_base_url(self):
+        """The live runtime endpoint outranks saved config, in both directions."""
+        from agent.auxiliary_client import clear_runtime_main, set_runtime_main
+        from agent.image_routing import _supports_vision_override, decide_image_input_mode
+
+        clear_runtime_main()
+        try:
+            set_runtime_main("custom", "vision-model", base_url=OTHER_URL)
+            saved_vision = _bare_route_cfg(VISION_URL)
+            assert _supports_vision_override(saved_vision, "custom", "vision-model") is None
+            assert decide_image_input_mode("custom", "vision-model", saved_vision) == "text"
+
+            clear_runtime_main()
+            set_runtime_main("custom", "vision-model", base_url=VISION_URL)
+            saved_other = _bare_route_cfg(OTHER_URL)
+            assert _supports_vision_override(saved_other, "custom", "vision-model") is True
+            assert decide_image_input_mode("custom", "vision-model", saved_other) == "native"
+        finally:
+            clear_runtime_main()
+
+    def test_named_route_matches_entry_by_provider_key(self):
+        """A named route matches the entry's ``provider_key`` when its display ``name`` differs
+        and the key's spelling does not match the route character-for-character."""
+        from agent.image_routing import _supports_vision_override
+
+        cfg = {
+            "model": {"provider": "vision-gw", "base_url": VISION_URL},
+            "providers": {
+                "Vision-GW": {
+                    "name": "Vision Gateway",
+                    "base_url": VISION_URL,
+                    "models": {"vision-model": {"supports_vision": True}},
+                }
+            },
+        }
+        assert _supports_vision_override(cfg, "custom", "vision-model") is True
+
     def test_other_named_custom_provider_ignores_stale_base_url_entry(self):
         """``custom:other`` owns another endpoint; a stale URL match must not lend it vision."""
         from agent.image_routing import _supports_vision_override

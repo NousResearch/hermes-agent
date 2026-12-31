@@ -1911,6 +1911,7 @@ class GatewayInboundMixin(
             resolved_provider = (provider or "").strip()
             resolved_model = (model or "").strip()
             resolved_requested_provider = ""
+            resolved_base_url: Optional[str] = None
 
             if (not resolved_provider or not resolved_model) and (source is not None or session_key):
                 try:
@@ -1924,6 +1925,8 @@ class GatewayInboundMixin(
                         resolved_provider = rk["provider"].strip()
                     if isinstance(rk.get("requested_provider"), str):
                         resolved_requested_provider = rk["requested_provider"].strip()
+                    if isinstance(rk.get("base_url"), str) and rk["base_url"].strip():
+                        resolved_base_url = rk["base_url"].strip()
                 except Exception as exc:
                     logger.debug(
                         "image_routing: session runtime resolution failed, falling back to config — %s",
@@ -1932,7 +1935,7 @@ class GatewayInboundMixin(
 
             return decide_image_input_mode(
                 resolved_provider or _read_main_provider(), resolved_model or _read_main_model(),
-                cfg, requested_provider=resolved_requested_provider,
+                cfg, requested_provider=resolved_requested_provider, base_url=resolved_base_url,
             )
         except Exception as exc:
             logger.debug("image_routing: decision failed, falling back to text — %s", exc)

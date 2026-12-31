@@ -7,6 +7,7 @@ import { type SessionInfo, setApiRequestConnection, type SidebarSessionsResponse
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $queuedPromptsBySession, enqueueQueuedPrompt, getQueuedPrompts } from '@/store/composer-queue'
 import { $cronJobs, setCronJobs } from '@/store/cron'
+import { gatewayState } from '@/store/gateway-registry-state'
 import {
   $gatewaySwitching,
   beginGatewaySwitch,
@@ -634,6 +635,8 @@ describe('refreshSessions identity + loading hygiene', () => {
     const pending = deferred<SidebarSessionsResponse>()
     listSidebarSessions.mockReturnValueOnce(pending.promise)
     const submitText = vi.fn(async () => true)
+    // The chat's gateway is connected.
+    gatewayState().primaryGateway = { connectionState: 'open' } as never
     const runtimeMap = { current: new Map([['queued-session', 'queued-runtime']]) }
 
     const { result, unmount } = renderHook(() => {
@@ -672,6 +675,9 @@ describe('refreshSessions identity + loading hygiene', () => {
       await waitFor(() => expect(getQueuedPrompts('queued-session')).toHaveLength(0))
       expect(submitText).toHaveBeenCalledExactlyOnceWith('continue', {
         attachments: [],
+        automatic: true,
+        onNotTaken: expect.any(Function),
+        onResendUnsafe: expect.any(Function),
         fromQueue: true,
         sessionId: 'queued-runtime',
         storedSessionId: 'queued-session',
@@ -679,6 +685,7 @@ describe('refreshSessions identity + loading hygiene', () => {
       })
     } finally {
       unmount()
+      gatewayState().primaryGateway = null
       $queuedPromptsBySession.set({})
     }
   })

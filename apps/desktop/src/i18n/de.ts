@@ -542,6 +542,7 @@ export const deOverrides = {
       microphoneStartFailed: 'Mikrofonaufnahme konnte nicht gestartet werden.',
       microphoneUnsupported: 'Diese Laufzeitumgebung unterstützt keine Mikrofonaufnahme.',
       noMicrophone: 'Es wurde kein Mikrofon gefunden.',
+      chosenMicrophoneMissing: name => `„${name}“ ist nicht angeschlossen. Dein Standardmikrofon wird verwendet.`,
       noSpeechDetected: 'Keine Sprache erkannt',
       playbackFailed: 'Sprachwiedergabe fehlgeschlagen',
       ackCode: 'Ich bin dran.',
@@ -550,6 +551,7 @@ export const deOverrides = {
       ackWeb: 'Ich sehe gleich nach.',
       promptApproval: what => `Hermes möchte ${what}. Soll es weitermachen? Sag ja oder nein.`,
       promptChoices: list => `Deine Optionen: ${list}.`,
+      promptNotChosen: 'Ich habe nichts ausgewählt.',
       fullAnswerInChat: 'Die vollständige Antwort steht im Chat.',
       progressCode: 'Ich bin noch dran und gehe die Details durch.',
       progressCodeLater: 'Ich arbeite noch und setze alles zusammen.',
@@ -4367,6 +4369,9 @@ export const deOverrides = {
     attach: 'Anhängen',
     queued: count => `${count} eingereiht`,
     queuedPaused: count => `${count} eingereiht — pausiert`,
+    queuedOffline: count => `${count} eingereiht — wartet auf Verbindung`,
+    queueUnconfirmedNote: 'Wurde möglicherweise schon ausgeführt. Prüfen Sie den Chat, bevor Sie sie erneut senden.',
+    queueNotSentNote: 'Konnte nicht gesendet werden. Senden Sie sie erneut.',
     queuedAutomatic: count => `${count} automatisch`,
     queueAutomaticNote: 'Automatisch, nicht von dir',
     attachmentOnly: 'Nur-Anhang-Turn',
@@ -5307,6 +5312,8 @@ export const deOverrides = {
     terminalGatewayUnresolvedBody: 'Desktop konnte seine gespeicherten Gateways nicht laden, daher kann dieses Terminal noch nicht öffnen. Es öffnet sich, sobald sie geladen sind.',
     terminalDisconnectedBody:
       'Terminal getrennt. Drücke Enter, um eine neue Shell zu starten; der Verlauf bleibt erhalten.',
+    terminalExitedBody: (code: null | number, signal: null | string) =>
+      `Shell beendet (${code ? `Exit-Code ${code}` : `Signal ${signal}`}). Drücke Enter, um eine neue Shell zu starten; der Verlauf bleibt erhalten.`,
     addToChat: 'Zum Chat hinzufügen'
   },
   preview: {
@@ -5482,6 +5489,8 @@ export const deOverrides = {
       processingPrompt: 'Verarbeite Prompt',
       waitingForModel: model => `Warte auf ${model}`,
       waitingForResponse: 'Warte auf Antwort',
+      waitingForNetwork: host =>
+        `Warte auf Netzwerk: ${host} ist nicht erreichbar. Hermes macht von selbst weiter, sobald es wieder da ist. Zum Beenden auf Stopp klicken.`,
       waitingSlowModel: model => `Warte auf ${model} · dauert länger als üblich`,
       waitingSlowResponse: 'Dauert länger als üblich',
       stillThinking: 'Denkt weiter nach',
@@ -5797,6 +5806,10 @@ export const deOverrides = {
       credentialsHeading: 'Zugangsdaten'
     },
     mcpSetup: {
+      signInGatewayOld: 'Hermes auf dem anderen Rechner ist zu alt, um diese Anmeldung von hier abzuschließen. Aktualisiere es und versuche es erneut.',
+      signInNoAddress: 'Der Rechner, auf dem Hermes läuft, hat keine öffentliche Webadresse, daher kann die Anmeldeseite nicht zu diesem Browser zurückkehren. Setze dort webapp.public_url oder melde dich in Hermes Desktop an.',
+      signInDeclined: 'Die Anmeldung wurde im Browser abgelehnt.',
+      signInTimedOut: 'Die Anmeldung wurde nicht rechtzeitig abgeschlossen.',
       installTitle: 'MCP-Server hinzufügen',
       enableTitle: 'MCP-Server aktivieren',
       authorizeTitle: 'MCP-Server autorisieren',

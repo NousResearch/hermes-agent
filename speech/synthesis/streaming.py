@@ -126,6 +126,9 @@ class SentenceChunker:
 class StreamingTTSProvider(ABC):
     """Yields raw int16, little-endian, mono PCM chunks at ``sample_rate`` (built-ins: 24 kHz).
 
+    ``previous_text`` is what the listener heard just before, set by the caller before ``stream()``: a hint for
+    continuous tone, never spoken. Providers without an equivalent ignore it.
+
     ``sample_rate`` is provisional until ``stream()`` has yielded its first chunk: a provider may
     update the instance attribute once the endpoint's real format is known (OpenAI-compatible
     servers advertise it in the response headers), so consumers open their output device or WAV
@@ -135,6 +138,7 @@ class StreamingTTSProvider(ABC):
     sample_rate: int = 24000
     channels: int = 1
     sample_width: int = 2  # bytes/sample (int16)
+    previous_text: Optional[str] = None
 
     def __init__(self, tts_config: dict, section: dict):
         self.tts_config = tts_config
@@ -244,16 +248,16 @@ class ElevenLabsStreamer(StreamingTTSProvider):
         from tools.tts_tool import _import_elevenlabs
         from speech.synthesis.providers import (
             DEFAULT_ELEVENLABS_STREAMING_MODEL_ID, DEFAULT_ELEVENLABS_VOICE_ID, _elevenlabs_environment_kwargs,
-        )
+            elevenlabs_context)
         client = _import_elevenlabs()(
             api_key=_resolve_key("ELEVENLABS_API_KEY", "elevenlabs"), **_elevenlabs_environment_kwargs(self.section),
         )
+        model_id = self.section.get("streaming_model_id",
+                                    self.section.get("model_id", DEFAULT_ELEVENLABS_STREAMING_MODEL_ID))
         try:
             yield from client.text_to_speech.convert(
                 text=text, voice_id=self.section.get("voice_id", DEFAULT_ELEVENLABS_VOICE_ID),
-                model_id=self.section.get("streaming_model_id",
-                                          self.section.get("model_id", DEFAULT_ELEVENLABS_STREAMING_MODEL_ID)),
-                output_format="pcm_24000")
+                model_id=model_id, **elevenlabs_context(model_id, self.previous_text), output_format="pcm_24000")
         except Exception as exc:
             raise elevenlabs_api_failure("ElevenLabs TTS", exc) from exc
 

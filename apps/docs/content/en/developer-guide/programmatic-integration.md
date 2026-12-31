@@ -94,7 +94,7 @@ Build on the methods the gateway serves. The methods answered by an older handle
 
 **Method families served by the gateway (one name per pattern)** (1): `plugin.{plugin_id}.{name}`
 
-**Served for a call about a session the client holds; an account-wide call uses the older handler** (4): `connection.respond`, `connectors.connect`, `connectors.operation.status`, `connectors.operation.wake`
+**Served for a call about a session the client holds; an account-wide call uses the older handler** (5): `connection.respond`, `connection.sign_in`, `connectors.connect`, `connectors.operation.status`, `connectors.operation.wake`
 
 **Refused (`-32601`)** (16): `agents.list`, `session.activate`, `session.archive`, `session.branch`, `session.branch_stored`, `session.branch_whole`, `session.close`, `session.compress`, `session.cwd.set`, `session.delete`, `session.set_hidden`, `session.status`, `session.title`, `session.undo`, `session.usage`, `session.workspace.move`
 

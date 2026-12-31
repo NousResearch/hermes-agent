@@ -35,7 +35,7 @@ from tools.mcp.docker_containers import ConnectionContainer
 from tools.mcp.elicitation import ElicitationHandler, SamplingHandler
 from tools.mcp.listing_guard import guard_session_streams
 from tools.mcp.structured_output import install_lenient_output_validation
-from tools.mcp.call_failures import _unwrap_exception_group
+from tools.mcp.call_failures import _KEEPALIVE_PROBE, _unwrap_exception_group
 from tools.mcp.config_values import configured_args, configured_headers
 from tools.mcp.errors import (
     _MCP_HTTP_MAX_BODY_BYTES,
@@ -548,7 +548,8 @@ class MCPServerTask:
                         continue
                     try:
                         async with self._rpc_lock:
-                            await self._keepalive_probe()
+                            with contextvar_set(_KEEPALIVE_PROBE, True):
+                                await self._keepalive_probe()
                     except Exception as exc:
                         root = _unwrap_exception_group(exc)
                         logger.warning(
@@ -1268,12 +1269,14 @@ class MCPServerTask:
         self._ready.clear()
         return "reconnect"
 
-    def _build_oauth_auth(self, url: str, config: dict):
+    def _build_oauth_auth(self, url: str, config: dict, headers: Optional[dict] = None):
+        """``headers`` are this connect's resolved headers: an auth proxy in front of the server needs them
+        on the OAuth requests too."""
         if self._auth_type != "oauth":
             return None
         try:
             from tools.mcp.auth.coordinator import get_manager  # health: allow PLC0415 -- keep OAuth coordinator lazy
-            return get_manager().get_or_build_provider(self.name, url, config.get("oauth"))
+            return get_manager().get_or_build_provider(self.name, url, config.get("oauth"), headers)
         except Exception as exc:
             logger.warning("MCP OAuth setup failed for '%s': %s", self.name, exc)
             raise
@@ -1482,7 +1485,7 @@ class MCPServerTask:
         read_timeout = _resolve_http_read_timeout(config)
         common = (
             url, headers, connect_timeout, config.get("ssl_verify", True),
-            _resolve_client_cert(self.name, config), self._build_oauth_auth(url, config),
+            _resolve_client_cert(self.name, config), self._build_oauth_auth(url, config, headers),
             bool(config.get("strict_redirect_headers")),
         )
         handshake_before = self.initialize_result

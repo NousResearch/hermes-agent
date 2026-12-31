@@ -71,6 +71,8 @@ export const ruPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   openDevTools: 'Открыть DevTools предпросмотра',
   zoom: 'Масштаб',
   zoomIn: 'Увеличить',
+  annotateLost:
+    'Страница не сообщила, где это находится, поэтому комментарий не создан. Попробуйте выбрать что-нибудь рядом.',
   zoomOut: 'Уменьшить',
   resetZoom: (percent: number) => `Сбросить масштаб (${percent}%)`,
   goBack: 'Назад',

@@ -234,13 +234,14 @@ def _pack_file(code: str) -> str:
 
 
 # ---- Transcription ------------------------------------------------------
-def _ffmpeg() -> str:
-    """ffmpeg from PATH, or PM's copy: a process started outside the ``hermes`` launcher lacks PM's tools on PATH."""
+def _ffmpeg(*, download: bool = True) -> str:
+    """ffmpeg from PATH, or PM's copy: a process started outside the ``hermes`` launcher lacks PM's tools on PATH.
+    PM installs a missing one only when *download* is on."""
     if found := _find_ffmpeg_binary():
         return found
     import pm
     installed = pm.installed_package("ffmpeg", allow_outdated=True)
-    if installed is None or installed.binary is None:
+    if download and (installed is None or installed.binary is None):
         pm.ensure("ffmpeg")
         installed = pm.installed_package("ffmpeg", allow_outdated=True)
     if installed is None or installed.binary is None:
@@ -248,7 +249,7 @@ def _ffmpeg() -> str:
     return str(installed.binary)
 
 
-def _decode(file_path: str, out: Path) -> float:
+def _decode(file_path: str, out: Path, *, download: bool = True) -> float:
     """Write *file_path* as 16 kHz mono s16le PCM; its length in seconds."""
     try:
         with wave.open(file_path, "rb") as clip:
@@ -259,7 +260,7 @@ def _decode(file_path: str, out: Path) -> float:
                 return out.stat().st_size / (2 * _RATE)
     except (wave.Error, EOFError):
         pass  # not a plain PCM WAV
-    ffmpeg = _ffmpeg()
+    ffmpeg = _ffmpeg(download=download)
     try:
         _run_quiet([ffmpeg, "-nostdin", "-v", "error", "-y", "-i", file_path, "-vn", "-ac", "1", "-ar", str(_RATE),
                     "-f", "s16le", str(out)], timeout=900)
@@ -281,8 +282,8 @@ def _run(engine: Path, pcm: Path, seconds: float, *args: str) -> dict[str, Any]:
     return json.loads(done.stdout)
 
 
-def _choose_language(engine: Path, pcm: Path, seconds: float) -> tuple[str, bool]:
-    """(language, whether it was clear enough to remember)."""
+def _choose_language(engine: Path, pcm: Path, seconds: float) -> tuple[str, Optional[float], bool]:
+    """(language, the detector's probability for it or None when it did not choose, whether to remember it)."""
     def detect(candidates: list[str]) -> dict[str, Any]:
         return _run(engine, pcm, min(seconds, 30), "detect", "--lid", str(models_dir() / _LID),
                     "--vad", str(models_dir() / _VAD), "--candidates", ",".join(candidates))
@@ -290,8 +291,12 @@ def _choose_language(engine: Path, pcm: Path, seconds: float) -> tuple[str, bool
     speech = float(found.get("speech") or 0)
     if speech < _SHORT_SPEECH_S:
         known = _known_languages()
-        return (known[0] if len(known) == 1 else detect(known)["language"] or _home_language()), False
-    return found["language"] or _home_language(), speech >= _LEARN_SPEECH_S and found["p"] >= _LEARN_P
+        if len(known) == 1:
+            return known[0], None, False
+        found = detect(known)
+    if not found["language"]:
+        return _home_language(), None, False
+    return found["language"], found["p"], speech >= _LEARN_SPEECH_S and found["p"] >= _LEARN_P
 
 
 def transcribe(file_path: str, stt_config: dict[str, Any], *, language: Optional[str] = None,
@@ -309,7 +314,7 @@ def transcribe(file_path: str, stt_config: dict[str, Any], *, language: Optional
 
         with tempfile.TemporaryDirectory(prefix="hermes-asr-", ignore_cleanup_errors=True) as work:
             pcm = Path(work) / "audio.pcm"
-            seconds = _decode(file_path, pcm)
+            seconds = _decode(file_path, pcm, download=download)
 
             def write(code: str) -> str:
                 if not ensure_models(_pack_file(code), download=download):
@@ -318,16 +323,16 @@ def transcribe(file_path: str, stt_config: dict[str, Any], *, language: Optional
                 return _run(engine, pcm, seconds, "transcribe", "--model", str(models_dir() / _pack_file(code)),
                             "--vad", str(models_dir() / _VAD), "--language", code, *context)["text"].strip()
 
-            code, clear = (fixed, False) if fixed else _choose_language(engine, pcm, seconds)
+            code, probability, clear = (fixed, None, False) if fixed else _choose_language(engine, pcm, seconds)
             text = write(code)
             if not text and not fixed and code != _home_language():
-                code, clear = _home_language(), False
+                code, probability, clear = _home_language(), None, False
                 text = write(code)
             if text and clear:
                 _learn(code)
         logger.info("Transcribed %s via %s (lang=%s, %.1fs audio in %.2fs)", Path(file_path).name, TINYASR_MODEL,
                     code, seconds, time.monotonic() - started)
-        return _ok_result(text, "local")
+        return {**_ok_result(text, "local", language=code, language_probability=probability), "model": TINYASR_MODEL}
     except NotDownloaded as exc:
         return _error_result(f"Local transcription skipped: {exc}", provider="local")
     except subprocess.TimeoutExpired:

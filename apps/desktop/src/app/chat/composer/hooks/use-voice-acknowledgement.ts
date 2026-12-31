@@ -64,11 +64,10 @@ export function useVoiceAcknowledgement(options: VoiceAcknowledgementOptions): V
 export function useVoiceThinkingSound(
   $ackPhase: ReadableAtom<VoiceAckPhase>,
   enabled: boolean,
-  muted: boolean,
   status: string
 ): void {
   useEffect(() => {
-    if (!enabled || muted || (status !== 'thinking' && status !== 'speaking')) {
+    if (!enabled || (status !== 'thinking' && status !== 'speaking')) {
       stopThinkingSound()
 
       return undefined
@@ -89,5 +88,5 @@ export function useVoiceThinkingSound(
       unsubscribePhase()
       stopThinkingSound()
     }
-  }, [$ackPhase, enabled, muted, status])
+  }, [$ackPhase, enabled, status])
 }

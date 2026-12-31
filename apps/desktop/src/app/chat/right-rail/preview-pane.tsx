@@ -31,7 +31,7 @@ import {
 } from '@/lib/preview-annotate'
 import { handoffPreviewAnnotateStack } from '@/lib/preview-annotate/handoff'
 import { admitPreviewExternalUrl, PREVIEW_EXTERNAL_CHANNEL } from '@/lib/preview-external'
-import { needsForward, reachablePreviewUrl, startGuestAt } from '@/lib/preview-reach'
+import { needsForward, reachablePreviewUrl, startGuestAt, tabAddressSource } from '@/lib/preview-reach'
 import { noteTabOpened, noteUserTouch } from '@/lib/preview-touch'
 import { cn } from '@/lib/utils'
 import { noteBrowserPage } from '@/store/browser-pages'
@@ -561,6 +561,9 @@ export function PreviewPane({
   // the live address through this mirror instead of a stale closure.
   const targetUrlRef = useRef(target.url)
   targetUrlRef.current = target.url
+  // The same localhost address on another machine is another page.
+  const targetMachine = target.machine?.connectionId
+  const shownMachineRef = useRef(targetMachine)
   // Read by the guest effect and `navigateTo` for the same reason: a language
   // change hands over new copy, and as a dependency it would rebuild the page
   // or send it back to the address its tab was opened with.
@@ -651,7 +654,10 @@ export function PreviewPane({
     annotateLoopRef.current?.abort()
     setDraftNote('')
     setAnnotate(emptyAnnotateSession())
-  }, [])
+    const guest = annotateGuest()
+
+    void (guest && syncAnnotatePins(guest, [], '').catch(() => undefined))
+  }, [annotateGuest])
 
   useEffect(() => {
     if (annotateConversationRef.current !== selectedStoredSessionId) {
@@ -674,15 +680,8 @@ export function PreviewPane({
     setDraftNote('')
 
     if (guest) {
-      await syncAnnotatePins(
-        guest,
-        stack.pins.map(pin => ({
-          kind: pin.kind,
-          number: pin.number,
-          rect: pin.rect,
-          selector: pin.identity?.selector
-        }))
-      ).catch(() => undefined)
+      const { url } = guestPage(webviewRef.current, draft.pageUrl)
+      await syncAnnotatePins(guest, stack.pins, url).catch(() => undefined)
       await hideAnnotateDraft(guest).catch(() => undefined)
     }
   }, [annotateGuest, draftNote])
@@ -742,7 +741,7 @@ export function PreviewPane({
 
     if (guest) {
       await hideAnnotateDraft(guest).catch(() => undefined)
-      await syncAnnotatePins(guest, []).catch(() => undefined)
+      await syncAnnotatePins(guest, [], currentUrl).catch(() => undefined)
     }
   }, [annotateGuest, copy.annotate, currentUrl, tabId])
 
@@ -762,15 +761,8 @@ export function PreviewPane({
 
     try {
       await installAnnotateOverlay(guest, lifetime.signal)
-      await syncAnnotatePins(
-        guest,
-        annotateRef.current.stack.pins.map(pin => ({
-          kind: pin.kind,
-          number: pin.number,
-          rect: pin.rect,
-          selector: pin.identity?.selector
-        }))
-      )
+      const { url } = guestPage(webviewRef.current, liveUrlRef.current)
+      await syncAnnotatePins(guest, annotateRef.current.stack.pins, url)
     } catch (error) {
       if (lifetime.signal.aborted) {
         return
@@ -799,12 +791,22 @@ export function PreviewPane({
       if (event.type === 'end') {
         await stopAnnotate()
 
+        if (event.failed) {
+          notify({ kind: 'warning', title: copy.annotate, message: copy.annotateFailed })
+        }
+
         break
+      }
+
+      if (event.type === 'lost') {
+        notify({ kind: 'warning', title: copy.annotate, message: copy.annotateLost })
+
+        continue
       }
 
       if (event.type === 'reposition') {
         setAnnotate(session =>
-          session.draft ? { ...session, draft: { ...session.draft, rect: event.rect } } : session
+          session.draft ? { ...session, draft: { ...session.draft, page: event.page, rect: event.rect } } : session
         )
 
         continue
@@ -827,10 +829,12 @@ export function PreviewPane({
       }
 
       const draft = {
+        anchor: event.type === 'pick-area' ? event.anchor : undefined,
         imageDataUrl,
         identity: event.type === 'pick-element' ? compactIdentity(event.identity) : undefined,
         kind: event.type === 'pick-element' ? ('element' as const) : ('area' as const),
         note: '',
+        page: event.type === 'pick-area' ? event.page : undefined,
         pageTitle: page.title,
         pageUrl: page.url,
         rect: event.rect
@@ -839,7 +843,7 @@ export function PreviewPane({
       setDraftNote('')
       setAnnotate(session => ({ ...session, draft }))
     }
-  }, [annotateGuest, copy.annotate, copy.annotateFailed, copy.annotateNeedPage, stopAnnotate])
+  }, [annotateGuest, copy.annotate, copy.annotateFailed, copy.annotateLost, copy.annotateNeedPage, stopAnnotate])
 
   const toggleAnnotate = useCallback(() => {
     if (annotateRef.current.mode) {
@@ -942,9 +946,13 @@ export function PreviewPane({
         noteUserTouch(tabId)
       }
 
+      const tab = $previewTabs.get().find(item => item.id === tabId)
+      const from = tabAddressSource(tab)
+      shownMachineRef.current = tab?.target.machine?.connectionId
+
       // A target is loadable as it is, unless it was saved: then it needs its forward again.
-      if (source === 'address' || needsForward(url)) {
-        void reachablePreviewUrl(url).then(load, onError)
+      if (source === 'address' || needsForward(url, from)) {
+        void reachablePreviewUrl(url, from).then(load, onError)
       } else {
         load(url)
       }
@@ -1173,7 +1181,7 @@ export function PreviewPane({
     // Per-profile cookie jar so one profile's in-app sign-ins never land in another's jar (#150283 P1-3).
     webview.setAttribute('partition', previewPartitionForTab(ownerSessionIdRef.current, tabId))
     firstLoadRef.current = new AbortController()
-    startGuestAt(webview, initialUrl, $previewTabs.get().find(tab => tab.id === tabId)?.connectionId, firstLoadRef.current.signal)
+    startGuestAt(webview, initialUrl, tabAddressSource($previewTabs.get().find(tab => tab.id === tabId)), firstLoadRef.current.signal)
     webview.setAttribute('webpreferences', 'contextIsolation=yes,nodeIntegration=no,sandbox=yes')
     // Without it `window.open` is null before anyone is asked. What actually opens is decided in the
     // main process, per real click (electron/preview-guest-popups.ts).
@@ -1253,6 +1261,13 @@ export function PreviewPane({
         annotateLoopRef.current?.abort()
         setDraftNote('')
         setAnnotate(endAnnotateMode)
+      } else if (annotateRef.current.mode) {
+        // Another page of the same document: the marks of its own comments.
+        const guest = createPreviewAnnotateGuest(webview)
+        const { url } = guestPage(webview, detail.url)
+        const { draft, stack } = annotateRef.current
+
+        void (guest && syncAnnotatePins(guest, stack.pins, url, draft !== null).catch(() => undefined))
       }
 
       if (detail.url) {
@@ -1470,7 +1485,9 @@ export function PreviewPane({
 
     const nextUrl = targetUrlRef.current
 
-    if (!navigationRef.current?.loadURL || liveUrlRef.current === nextUrl) {
+    const samePage = liveUrlRef.current === nextUrl && shownMachineRef.current === targetMachine
+
+    if (!navigationRef.current?.loadURL || samePage) {
       steerRef.current?.abort()
       return
     }
@@ -1487,7 +1504,7 @@ export function PreviewPane({
     }
 
     navigateTo(nextUrl, 'target')
-  }, [consoleState, isRemoteHtml, isWebPreview, navigateTo, tabId, target.url, targetRetries])
+  }, [consoleState, isRemoteHtml, isWebPreview, navigateTo, tabId, target.url, targetMachine, targetRetries])
 
   return (
     <aside

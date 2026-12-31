@@ -15,7 +15,7 @@ async function openTab(sessionId: string, target: string, cwd: string, label: st
     return { error: `Nothing to preview at ${target}.`, success: false }
   }
 
-  const url = resolved.kind === 'url' ? await reachablePreviewUrl(resolved.url) : resolved.url
+  const url = resolved.kind === 'url' ? await reachablePreviewUrl(resolved.url, sessionId) : resolved.url
   const named = label || (url === resolved.url ? '' : resolved.label || target)
 
   openAgentPreview(
@@ -47,7 +47,7 @@ async function closeTabs(sessionId: string, target: string, cwd: string) {
   const candidates = [target, ...(resolved ? [resolved.source, resolved.url] : [])]
 
   if (resolved?.kind === 'url') {
-    candidates.push(await reachablePreviewUrl(resolved.url))
+    candidates.push(await reachablePreviewUrl(resolved.url, sessionId))
   }
 
   return closeResult(await closeAgentPreview(sessionId, candidates))

@@ -98,6 +98,16 @@ def _job_route_pinned(job: dict) -> bool:
     return any(isinstance(job.get(k), str) and job[k].strip() for k in ("provider", "model", "base_url"))
 
 
+def _default_alias_request(job: dict, cfg: Any) -> Optional[dict]:
+    """The resolver kwargs of the alias ``model.default`` names, for a job that runs that default: neither the job
+    nor ``cron.model`` / ``cron.model_provider`` names a route. Else None."""
+    cron = cfg.get("cron") if isinstance(cfg, dict) else None
+    if _job_route_pinned(job) or (isinstance(cron, dict) and (cron.get("model") or cron.get("model_provider"))):
+        return None
+    from hermes_cli.model_switch_providers import default_alias_request
+    return default_alias_request(cfg)
+
+
 def _job_fallback_chain(job: dict, cfg: Any) -> Optional[list]:
     """The fallback chain this job may walk, at credential resolution AND mid-run (#100437).
 
@@ -1704,6 +1714,8 @@ def _resolve_job_runtime(job: dict, job_id: str, jc: _CronJobConfig) -> tuple[di
         }
         if job.get("base_url"):  # an accepted loopback alias goes to its configured endpoint (#73694)
             runtime_kwargs["explicit_base_url"] = _job_args.cron_send_base_url(job.get("provider"), job["base_url"])
+        elif alias := _default_alias_request(job, jc.cfg):
+            runtime_kwargs, model, requested = alias, alias["target_model"], alias["requested"]
         return resolve_runtime_provider(**runtime_kwargs), model
     except Exception as resolve_exc:
         # Walk the fallback chain on AuthError AND transient network/DNS failures (e.g. during
@@ -1766,20 +1778,12 @@ def _load_credential_pool(runtime: dict, job_id: str):
 
 
 def _init_cron_mcp_tools(job_id: str) -> None:
-    """Register MCP servers for the agent's tool registry. Idempotent across ticks; non-fatal so a
-    broken MCP server never kills a working job."""
-    try:
-        # Initialize MCP servers so configured mcp_servers are available to the agent's tool registry before
-        # AIAgent is constructed. Without this, cron jobs never saw any MCP tools — only the gateway / CLI
-        # paths called discover_mcp_tools() at startup. Idempotent: subsequent ticks short-circuit on
-        # already-connected servers inside register_mcp_servers(). Non-fatal on failure: a broken MCP server
-        # shouldn't kill an otherwise-working cron job. See #4219.
-        from tools.mcp.manager import discover_mcp_tools
-        _mcp_tools = discover_mcp_tools()
-        if _mcp_tools:
-            logger.info("Job '%s': %d MCP tool(s) available", job_id, len(_mcp_tools))
-    except Exception as _mcp_exc:
-        logger.warning("Job '%s': MCP initialization failed (non-fatal): %s", job_id, _mcp_exc)
+    """Before the agent is built: its MCP servers' tools are registered, from their last connection if they have not
+    answered, and those servers connect beside the job. Idempotent across ticks; never kills a job (#4219)."""
+    from hermes_cli import mcp_startup
+    logger.debug("Job '%s': preparing MCP servers", job_id)
+    mcp_startup.ensure_mcp_discovery_before_agent_build(
+        logger=logger, timeout=max(5.0, mcp_startup._resolve_discovery_timeout(None)), thread_name="cron-mcp-discovery")
 
 
 def _open_cron_session_db(job: dict):
@@ -2302,7 +2306,8 @@ def _resolve_cron_agent_setup(job: dict, job_id: str, job_name: str, jc) -> _Cro
     # Mid-run provider ladder: same rule as resolution above, so a pinned job cannot be swapped
     # onto the global chain by a 5xx/429 either.
     setup.fallback_model = _job_fallback_chain(job, _cfg)
-    setup.credential_pool = _load_credential_pool(setup.runtime, job_id)
+    if setup.fallback_notice or not (_default_alias_request(job, _cfg) or {}).get("explicit_api_key"):  # its own account
+        setup.credential_pool = _load_credential_pool(setup.runtime, job_id)
     # MCP servers must be registered before AIAgent is constructed.
     _init_cron_mcp_tools(job_id)
     # Only now can a requested MCP toolset be judged: its alias is process-global but its tools live

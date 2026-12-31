@@ -8,6 +8,7 @@
 - `adapters`, `backends`, `cron`, `facts`, `http`, `llm`, `policy`, `sessions`: the services it composes.
 - `cli`, `delivery`, `model`, `platform`, `surface`, `tasks`: commands, hook delivery, model requests,
   transports and routes, prompts, background work.
+- `imports`: what a CLI command of a reviewed plugin may write into other profiles.
 - `admission`, `manifest`: catalog checks and generated manifest capabilities.
 """
 

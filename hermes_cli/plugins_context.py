@@ -803,9 +803,11 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         """Keep the parser local: only declared option values may reach a hosted command. Each action is one
         command ``path`` below ``hermes <name>`` with its ``description``, ``fields`` and ``handler``."""
         import argparse
+        from functools import partial
 
         from hermes_cli.plugin_sdk.cli import add_actions, literal_description, literal_help, run_action
         from hermes_cli.plugin_sdk.cli_aliases import register_with_aliases
+        from hermes_cli.plugin_sdk.imports import open_imports
 
         def setup(parser: argparse.ArgumentParser) -> None:
             add_actions(parser, actions)
@@ -814,7 +816,8 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         root = next((action for action in actions if not action["path"]), None)
         description = root["description"] if root is not None else self.manifest.description
         return register_with_aliases(self, name, root, lambda word: self.register_cli_command(
-            word, literal_help(description), setup, run_action, literal_description(description)))
+            word, literal_help(description), setup, partial(run_action, open_imports=partial(open_imports, self)),
+            literal_description(description)))
 
     @_serialized_replacement
     def register_cli_command(

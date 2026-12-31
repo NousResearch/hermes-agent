@@ -1,0 +1,243 @@
+"""List a profile's skills, and install one a plugin staged in its own data folder."""
+
+import hashlib
+import json
+import os
+import shutil
+import stat
+import tempfile
+from collections.abc import Iterator
+from contextlib import ExitStack
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from .target import Target, outcome
+
+if TYPE_CHECKING:
+    from tools.skills_hub_models import SkillBundle
+
+_SOURCE, _TRUST = "import", "community"
+
+
+class _Refused(Exception):
+    """Hermes does not take this skill; the message says why."""
+
+
+def installed_skills(target: Target) -> list[dict[str, Any]]:
+    from agent.skill_utils import iter_skill_index_files
+    from hermes_cli.home_layout import HomeLayout
+
+    root = HomeLayout.for_home(target.source).skills_dir
+    rows = []
+    for skill_md in iter_skill_index_files(root, "SKILL.md") if root.is_dir() else ():
+        category, folder = os.path.split(skill_md.parent.relative_to(root))
+        if folder and not any(part.startswith(".") for part in (*Path(category).parts, folder)):
+            rows.append({"category": Path(category).as_posix() if category else "", "folder": folder,
+                         "files": _digests(skill_md.parent)})
+    return rows
+
+
+def _digests(folder: Path) -> dict[str, str]:
+    found = {}
+    for path in _walk(folder):
+        if path.is_file():
+            try:
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            except OSError:
+                digest = ""
+            found[path.relative_to(folder).as_posix()] = digest
+    return found
+
+
+def _fail(error: OSError) -> None:
+    raise error
+
+
+def _walk(folder: Path) -> Iterator[Path]:
+    """Everything below *folder*, links included but never followed."""
+    for parent, folders, files in os.walk(folder, onerror=_fail):
+        yield from (Path(parent, name) for name in (*folders, *files))
+
+
+def install_skill(target: Target, data_dir: Path, category: str, folder: str, staged: str, replace: bool,
+                  category_note: str) -> dict[str, str]:
+    """*data_dir* is the calling plugin's own folder in its own profile: the only place a skill is taken from."""
+    from hermes_cli.skill_catalog.provenance import CatalogError
+    from tools.skill_revocation import SkillRevoked
+    from tools.skills_hub_install import hub_install_lock
+
+    try:
+        bundle = _read_bundle(_staged_folder(Path(staged), data_dir), folder)
+        with ExitStack() as stack:
+            if not target.dry_run:
+                try:  # as `hermes skills install`: a filesystem without locks installs unlocked
+                    stack.enter_context(hub_install_lock())
+                except TimeoutError:
+                    raise
+                except OSError:
+                    pass
+            return _install(target, bundle, category, replace, _checked_note(category_note))
+    except (_Refused, SkillRevoked, CatalogError) as refusal:
+        return outcome("refused", str(refusal))
+
+
+def _staged_folder(staged: Path, data_dir: Path) -> Path:
+    from tools.skills_hub_install import _is_path_redirect
+
+    path = staged if staged.is_absolute() else data_dir / staged
+    root = next((base for base in (data_dir, data_dir.resolve()) if path.is_relative_to(base)), None)
+    if root is None or path == root or os.pardir in path.parts:
+        raise _Refused("The staged skill must be a folder inside the plugin's own data folder")
+    step = root
+    for part in path.relative_to(root).parts:
+        step /= part
+        if _is_path_redirect(step):
+            raise _Refused(f"The staged skill is reached through a link: {step.name}")
+    if not path.is_dir():
+        raise _Refused("The staged skill folder does not exist")
+    return path
+
+
+def _read_bundle(source: Path, folder: str) -> "SkillBundle":
+    """Read every file once, so what is checked is what is installed."""
+    from tools.skills_hub_install import _is_path_redirect
+    from tools.skills_hub_models import SkillBundle
+
+    files: dict[str, str | bytes] = {}
+    executables = set()
+    for path in _walk(source):
+        name = path.relative_to(source).as_posix()
+        mode = path.lstat().st_mode
+        if _is_path_redirect(path) or not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+            raise _Refused(f"The staged skill holds a link or special file: {name}")
+        if stat.S_ISREG(mode):
+            files[name] = path.read_bytes()
+            if mode & 0o111:
+                executables.add(name)
+    if "SKILL.md" not in files:
+        raise _Refused("The staged skill has no SKILL.md")
+    return SkillBundle(name=folder, files=files, source=_SOURCE, identifier=folder, trust_level=_TRUST,
+                       executables=frozenset(executables))
+
+
+def _checked_note(note: str) -> str:
+    """The category description as one line. It reaches the system prompt, so it is scanned like a memory."""
+    from tools.memory_tool_store import _scan_memory_content
+
+    line = " ".join(note.split())
+    if line and (refused := _scan_memory_content(line)):
+        raise _Refused(f"The category description was refused: {refused}")
+    return line
+
+
+def _destination(category: str, folder: str) -> Path:
+    from hermes_cli.skill_catalog import provenance
+    from tools.skills_hub_install import _check_install_target, resolve_install_dir
+
+    if any(part.startswith(".") for part in (*category.replace("\\", "/").split("/"), folder)):
+        raise _Refused("A skill folder or category cannot start with a dot")
+    try:
+        destination = resolve_install_dir(folder, category)
+        _check_install_target(destination)
+    except ValueError as exc:
+        raise _Refused(str(exc)) from exc
+    provenance.refuse(destination)
+    return destination
+
+
+def _install(target: Target, bundle: "SkillBundle", category: str, replace: bool, note: str) -> dict[str, str]:
+    from tools import skill_revocation
+    from tools.skills_hub import HubLockFile, _skills_dir
+    from tools.skills_hub_install import _without_catalog_markers, bundle_content_hash
+    from tools.skills_hub_models import _is_bytecode_path
+
+    destination = _destination(category, bundle.name)
+    bundle.files = _without_catalog_markers(bundle.files)
+    present = destination.exists()
+    if present:
+        installed = {name: digest for name, digest in _digests(destination).items() if not _is_bytecode_path(name)}
+        if installed == {name: _sha256(data) for name, data in bundle.files.items()}:
+            return outcome("unchanged")
+        tracked = HubLockFile().get_installed(destination.name)
+        if tracked and tracked.get("install_path") == destination.relative_to(_skills_dir().resolve()).as_posix():
+            return outcome("conflict", "The Skills Hub installed the skill in this folder")
+        if not replace:
+            return outcome("conflict", "Another skill is already in this folder")
+    if not target.dry_run:
+        skill_revocation.refresh()
+    skill_revocation.refuse_install(bundle.identifier, bundle.source, bundle.metadata, bundle_content_hash(bundle))
+    if target.dry_run:
+        return outcome("replaced" if present else "added", _preview_scan(bundle))
+    backup, caution = _put(target, bundle, destination, present)
+    _describe(destination.parent, _skills_dir().resolve(), note)
+    return outcome("replaced" if present else "added", caution, backup)
+
+
+def _preview_scan(bundle: "SkillBundle") -> str:
+    """The checks of :func:`_put` on a throwaway copy outside the profile; returns the scan's note."""
+    from tools.skills_hub_models import _validate_bundle_rel_path
+
+    with tempfile.TemporaryDirectory(prefix="hermes-import-") as scratch:
+        folder = Path(scratch, bundle.name)
+        for name, data in bundle.files.items():
+            try:
+                path = folder.joinpath(*_validate_bundle_rel_path(name).split("/"))
+            except ValueError as exc:
+                raise _Refused(str(exc)) from exc
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data if isinstance(data, bytes) else data.encode("utf-8"))
+        return _scan(folder)[1]
+
+
+def _put(target: Target, bundle: "SkillBundle", destination: Path, present: bool) -> tuple[str, str]:
+    """Quarantine, scan and move *bundle* into place; returns the path of the copy of what it replaced and
+    the scan's note."""
+    from tools.skills_hub import append_audit_log
+    from tools.skills_hub_install import _replace_install_dir, discard_quarantine, quarantine_bundle
+
+    try:
+        quarantined = quarantine_bundle(bundle)
+    except ValueError as exc:
+        raise _Refused(str(exc)) from exc
+    try:
+        verdict, note = _scan(quarantined)
+        backup = target.keep_copy(target.home / "skills" / destination.relative_to(
+            (target.home / "skills").resolve())) if present else ""
+        try:
+            _replace_install_dir(quarantined, destination)
+        except ValueError as exc:
+            raise _Refused(str(exc)) from exc
+        except OSError:
+            if backup and not destination.exists():
+                shutil.copytree(backup, destination, symlinks=True)
+            raise
+    finally:
+        discard_quarantine(quarantined)
+    append_audit_log("INSTALL", bundle.name, _SOURCE, _TRUST, verdict)
+    return backup, note
+
+
+def _scan(folder: Path) -> tuple[str, str]:
+    """The scan verdict, and what to tell the user about it. The skill is the user's own, so a ``caution``
+    installs with its findings reported; ``dangerous`` is refused, as it is for a forced community install."""
+    from tools.skills_guard import scan_skill, should_allow_install
+
+    result = scan_skill(folder, source=_SOURCE, trust_level=_TRUST)
+    serious = [f for f in result.findings if f.severity in ("critical", "high")]
+    found = "; ".join(dict.fromkeys(f"{f.description} ({f.file})" for f in serious[:3]))
+    note = f"Security scan verdict {result.verdict}: {found}" if serious else ""
+    if not should_allow_install(result, force=True)[0]:
+        raise _Refused(note)
+    return result.verdict, note
+
+
+def _describe(category: Path, root: Path, note: str) -> None:
+    from utils import atomic_write_text
+
+    path = category / "DESCRIPTION.md"
+    if note and category != root and not path.exists():
+        atomic_write_text(path, f"---\ndescription: {json.dumps(note, ensure_ascii=False)}\n---\n")
+
+
+def _sha256(data: str | bytes) -> str:
+    return hashlib.sha256(data if isinstance(data, bytes) else data.encode("utf-8")).hexdigest()

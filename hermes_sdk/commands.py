@@ -7,6 +7,7 @@ from pathlib import Path
 from threading import Event
 from typing import TYPE_CHECKING, Literal, get_args
 
+from .imports import ImportOutcome, ImportService, ImportStatus, ImportTarget, InstalledSkill, MemoryImport
 from .invocation import CommandContext
 from .services import Choice, Services
 
@@ -21,6 +22,12 @@ __all__ = [
     "CliUI",
     "CliValue",
     "CommandContext",
+    "ImportOutcome",
+    "ImportService",
+    "ImportStatus",
+    "ImportTarget",
+    "InstalledSkill",
+    "MemoryImport",
     "RpcContext",
 ]
 
@@ -290,11 +297,15 @@ class CliContext:
     Call `echo` and `wait` from the handler's own thread. The first Ctrl-C
     makes `wait` return `True`. A second Ctrl-C ends the command with status
     130 while the handler is still running.
+
+    `imports` brings another agent's setup into profiles. It is `None` unless the plugin is bundled with
+    Hermes or a verified or official catalog install at the reviewed pin.
     """
 
     plugin_id: str
     services: Services
     ui: CliUI | None = field(default=None, kw_only=True)
+    imports: ImportService | None = field(default=None, kw_only=True)
     _echo: Callable[[str], object] = field(default=_print_line, repr=False)
     _wait: Callable[[float | None], object] = field(
         default=_never_interrupted, repr=False

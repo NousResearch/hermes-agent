@@ -1194,6 +1194,20 @@ def test_restart_preserves_install_org_for_saved_rows_tokens_and_sleep_guard(gat
     assert accounts._install_from_token(other, _url).id == "user-2:install"
 
 
+def test_signed_out_background_list_skips_token_resolution(gateway, monkeypatch):
+    from hermes_cli import auth
+    from hermes_cli.cloud_agents import machines
+
+    _, home = gateway
+    _install_login(home, None)
+
+    def unexpected_resolution():
+        pytest.fail("A signed-out boot should not need the auth store lock")
+
+    monkeypatch.setattr(auth, "resolve_nous_access_token", unexpected_resolution)
+    machines.list_in_background()
+
+
 def test_persist_nous_credentials_clears_resolve_token_cache_before_background_list(gateway, portal):
     """Completing a Nous re-sign-in clears the 5 s resolve_nous_access_token memo so the
     post-sign-in listing uses the fresh token rather than locking cloud_scope_required."""

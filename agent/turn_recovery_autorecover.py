@@ -155,30 +155,42 @@ def _hop_for_url(base_url: str) -> Optional[tuple[str, int]]:
     return (parts.hostname, port) if parts.hostname else None
 
 
-def _backup_url(entry: dict[str, Any]) -> str:
-    """The endpoint a ``fallback_providers`` entry names, from config alone ("" when only building its
-    client could tell). Never the network: this runs while the machine may be offline."""
-    if url := str(entry.get("base_url") or "").strip():
-        return url
+def _backup_urls(entry: dict[str, Any]) -> list[str]:
+    """Every endpoint the client of a ``fallback_providers`` entry might use, from config and stored logins alone
+    (never the network: this runs while the machine may be offline). Which one it takes differs per provider, so
+    all count: one that answers means the switch runs. Empty when none is known."""
+    from agent.auxiliary_client import _normalize_aux_provider
+    from hermes_cli import runtime_provider as rp
     from hermes_cli.auth import PROVIDER_REGISTRY
+    from hermes_cli.auth_codex import _codex_base_url
     from hermes_cli.auth_declared_providers import provider_env_base_url
-    from hermes_cli.config import get_env_value_prefer_dotenv
-    from hermes_cli.runtime_provider import _get_named_custom_provider
+    from hermes_cli.auth_nous import _nous_inference_env_override
+    from hermes_cli.runtime_provider_backends import pickable_login_urls
     from hermes_constants import OPENROUTER_BASE_URL
-    provider = str(entry.get("provider") or "").strip().lower()
-    if named := _get_named_custom_provider(provider, resolve_credentials=False):
-        return str(named.get("base_url") or "")
-    if provider == "openrouter":
-        return get_env_value_prefer_dotenv("OPENROUTER_BASE_URL") or OPENROUTER_BASE_URL
-    pconfig = PROVIDER_REGISTRY.get(provider)
-    return provider_env_base_url(pconfig) or pconfig.inference_base_url if pconfig else ""
+    name = str(entry.get("provider") or "").strip().lower()
+    provider, model_cfg = _normalize_aux_provider(name), rp._get_model_config()
+    named = rp._get_named_custom_provider(name, resolve_credentials=False) or {}
+    urls = [entry.get("base_url"), named.get("base_url")]
+    urls += pickable_login_urls(rp, provider, str(entry.get("model") or ""), model_cfg)
+    if provider == _normalize_aux_provider(str(model_cfg.get("provider") or "")):
+        urls.append(model_cfg.get("base_url"))
+    if pconfig := PROVIDER_REGISTRY.get(provider):
+        urls += [provider_env_base_url(pconfig), pconfig.inference_base_url]
+    extra = {"openrouter": lambda: OPENROUTER_BASE_URL, "nous": _nous_inference_env_override, "openai-codex": _codex_base_url}
+    urls.append(extra[provider]() if provider in extra else None)
+    return [url for url in dict.fromkeys(str(url or "").strip() for url in urls) if url]
 
 
 def _pending_backup_hops(agent: Any) -> list[tuple[str, int]]:
-    """First hops of the backups not tried yet; empty when any is unknown, so the switch runs as usual."""
-    hops = [_hop_for_url(url) if (url := _backup_url(entry)) else None
-            for entry in agent._fallback_chain[agent._fallback_index:]]
-    return [] if None in hops else [hop for hop in hops if hop]
+    """First hops of the backups not tried yet; empty when one cannot be told, so the switch runs as usual."""
+    try:
+        hops = [[_hop_for_url(url) for url in _backup_urls(entry)] or [None]
+                for entry in agent._fallback_chain[agent._fallback_index:]]
+    except Exception:  # health: allow BLE001 -- a config this preview cannot read must never stop the switch itself
+        logger.debug("backup addresses unreadable; switching without the network wait", exc_info=True)
+        return []
+    flat = list(dict.fromkeys(hop for entry_hops in hops for hop in entry_hops))
+    return [] if None in flat else [hop for hop in flat if hop]
 
 
 def _connect_any(hop: tuple[str, int], deadline: float, outcome: list[bool]) -> None:

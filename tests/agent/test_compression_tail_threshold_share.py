@@ -80,3 +80,28 @@ def test_roomy_trigger_still_allows_whole_rows_past_nominal_budget():
     _, end = comp._compress_window(msgs)
     kept = sum(_estimate_msg_budget_tokens(m) for m in msgs[end:])
     assert comp.tail_token_budget < kept <= comp._tail_soft_ceiling(comp.tail_token_budget)
+
+
+def test_bridge_keeps_the_user_message_its_reply_answers_in_the_tail():
+    """The bridge retains an older assistant row in the tail; the user message that row answers must
+    travel with it, or the summarizer sees that message with no reply and invents an outcome (#180149).
+
+    Shape: history turns answered with ``[SILENT]``, then a latest user message with a visible reply.
+    The cut lands on the latest user message, the bridge keeps the older ``[SILENT]`` row in the tail,
+    and the cut must pull back to the user message that row answers."""
+    with patch.object(cc, "get_model_context_length", return_value=64_000):
+        comp = ContextCompressor(
+            model="test/model", threshold_percent=0.50, protect_first_n=0, protect_last_n=1,
+            quiet_mode=True, threshold_tokens_cap=1000,
+        )
+        _ = comp.context_length  # resolve while the window mock is active
+    msgs = [{"role": "system", "content": "sys"}]
+    for i in range(2):
+        msgs.append({"role": "user", "content": f"HISTORY_{i} " + "preserve these facts " * 100})
+        msgs.append({"role": "assistant", "content": "[SILENT]"})
+    msgs.append({"role": "user", "content": "LATEST " + "preserve these facts " * 100})
+    msgs.append({"role": "assistant", "content": "visible answer " + "historical detail " * 500})
+    start, end = comp._compress_window(msgs)
+    # The bridge row (index 4, the second [SILENT]) and the user message it answers (index 3) both stay
+    # in the tail: the cut pulls back to 3, not to the bridge row at 4.
+    assert end == 3, f"expected the cut to pull back to the user message at 3, got {end}"

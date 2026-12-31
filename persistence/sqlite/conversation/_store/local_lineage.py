@@ -43,6 +43,21 @@ def is_overflow_reset(holder, child, parent):
     return last is not None and bool(last[0])
 
 
+def earlier_chat_segments(conn, owner, tip):
+    """Every other id the local chat *owner* was stored under, oldest first, *tip* being its current one: the rows
+    an older version's compactions split off before the chat had a receipt, then the receipt's own segments."""
+    from persistence.sqlite.conversation._store.compression import _CHAIN_STEP_SQL
+    from persistence.sqlite.conversation._store.local import local_conversation_ids
+    segments = local_conversation_ids(conn, owner)
+    while True:
+        row = conn.execute('SELECT parent_session_id FROM sessions WHERE id=?', (segments[0],)).fetchone()
+        parent = row[0] if row else None
+        step = conn.execute(_CHAIN_STEP_SQL, (parent,)).fetchone() if parent and parent not in segments else None
+        if step is None or step['id'] != segments[0]:
+            return [sid for sid in segments if sid not in (owner, tip)]
+        segments.insert(0, parent)
+
+
 def validate_local_lineage(conn, receipt):
     from persistence.sqlite.conversation._store.compression import _CHAIN_STEP_SQL
     from persistence.authority.bindings import local_session_id

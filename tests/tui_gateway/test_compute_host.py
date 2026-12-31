@@ -117,12 +117,15 @@ def test_close_kills_a_sigterm_ignoring_command_inside_the_flush_reserve(monkeyp
     marker = 'trap "" TERM; sleep 3541'
     t = threading.Thread(target=lambda: env.execute(marker, timeout=600), daemon=True)
     pgid: int | None = None
+    with fg._live_foreground_cond:
+        before = {id(p) for _, p in fg._live_foreground.values()}
     try:
         t.start()
 
         def registered():
+            # The command text is not on the shell's argv (pkill -f self-match), so pick ours by newness.
             with fg._live_foreground_cond:
-                return [p for _, p in fg._live_foreground.values() if marker in " ".join(map(str, p.args))]
+                return [p for _, p in fg._live_foreground.values() if id(p) not in before]
 
         pgid = os.getpgid(wait_until(registered, timeout=20.0, what="the command registering")[0].pid)
         host = compute_host.ComputeHost(stdout=io.StringIO(), heartbeat_secs=0)

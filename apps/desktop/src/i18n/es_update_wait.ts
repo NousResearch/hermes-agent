@@ -4,6 +4,14 @@ export const esUpdateWait: UpdateWaitCopy = {
   preflightHeading: count => (count === 1 ? '1 tarea activa en curso' : `${count} tareas activas en curso`),
   preflightBody:
     'El trabajo en curso nunca se interrumpe. Iniciar la actualización ahora espera a que terminen antes de reiniciar.',
+  windowsAppBody:
+    'Hermes se cierra mientras esto termina, durante un máximo de 10 minutos; después se actualiza y vuelve a abrirse. Lo que siga en curso pasado ese tiempo se detiene.',
+  sourceAppBody:
+    'Hermes se cierra y espera a que esto termine, normalmente 30 minutos como máximo; después se actualiza y vuelve a abrirse.',
+  sourceStopNote:
+    'Si lo detienes, las respuestas interrumpidas en esta aplicación o en un terminal no continúan solas: envía tu mensaje de nuevo.',
+  sourceConfirmBody:
+    'Esto detiene todo lo que Hermes está ejecutando en este equipo, incluido lo que haya empezado desde que apareció esta lista.',
   preflightErrorHeading: 'No se pudo comprobar si hay tareas activas',
   retryCheck: 'Reintentar comprobación',
   updateWhenIdle: 'Actualizar al quedar inactivo',
@@ -34,5 +42,12 @@ export const esUpdateWait: UpdateWaitCopy = {
   kindRoutine: 'Rutina en ejecución',
   kindSubagent: 'Subagente',
   kindProcess: 'Comando en segundo plano',
+  kindApi: 'Solicitud de API',
+  kindDeferred: 'Trabajo pendiente de un turno anterior',
+  kindMutation: 'Cambio en un chat',
+  kindNotice: 'Resultado de un subagente por entregar',
+  kindBackgroundPrompt: 'Prompt en segundo plano',
+  kindSideQuestion: 'Pregunta aparte',
+  kindPreviewRestart: 'Reinicio de la vista previa',
   kindWork: 'Tarea activa'
 }

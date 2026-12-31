@@ -194,8 +194,10 @@ async def test_full_disk_ends_the_turn_for_its_viewers_and_settles_once_space_re
     authority.sessions['s'].event_stream.observers.add(frames.append)
     async def execute(owner, ref, row):
         calls.append(row['request_id'])
+        budget_stop = {'completed': False, 'turn_exit_reason': 'max_iterations_reached(2/2)'}
         owner.pending_results[row['admission_id']] = {'result': {
-            'final_response': row['request_id'] + ' done', 'completed': row['request_id'] != 'head'}, 'usage': {}}
+            'final_response': row['request_id'] + ' done', **(budget_stop if row['request_id'] == 'head' else {})},
+            'usage': {}}
         return row['request_id'] + ' done'
     monkeypatch.setattr('gateway.session_finite.execute_finite_admission', execute)
     original, disk = session_results.finish_result, {'full': True}

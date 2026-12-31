@@ -11,6 +11,9 @@ import secrets
 import threading
 import time
 from typing import Any, Dict, Optional
+import urllib.error
+from urllib.parse import quote, urlencode
+import urllib.request
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
@@ -66,17 +69,9 @@ def _gc_mcp_oauth_flows() -> None:
 
 def _mcp_oauth_callback_url(request: Request, server_name: str) -> str:
     """Externally reachable callback URL for a dashboard flow."""
-    from urllib.parse import quote, urlparse, urlunparse
+    from hermes_cli.dashboard_auth.prefix import browser_base
 
-    from hermes_cli.dashboard_auth.prefix import prefix_from_request, resolve_public_url
-
-    suffix = f"/api/mcp/oauth/callback/{quote(server_name, safe='')}"
-    public_url = resolve_public_url(request.app.state)
-    if public_url:
-        return f"{public_url}{suffix}"
-    base = urlparse(str(request.base_url))
-    prefix = prefix_from_request(request)
-    return urlunparse(base._replace(path=f"{prefix}{suffix}", params="", query="", fragment=""))
+    return f"{browser_base(request)}/api/mcp/oauth/callback/{quote(server_name, safe='')}"
 
 
 @router.get("/api/mcp/servers")
@@ -361,8 +356,49 @@ async def cancel_mcp_oauth_flow(flow_id: str, request: Request, profile: Optiona
     return {"ok": True, "status": flow.snapshot()["status"]}
 
 
+async def _callback_from_gateway(request: Request, params: dict[str, Optional[str]]) -> Optional[HTMLResponse]:
+    """The gateway's own answer to a redirect this process has no flow for, or None.
+
+    The browser returns to ``hermes serve`` or ``hermes dashboard``, but a chat card's sign-in runs in the
+    gateway process. Only this home's gateway and those whose chats this process relays are asked, each at
+    the address it published itself, and each checks the ``state`` as for any redirect. urllib, because it
+    logs no URL: this one carries the code."""
+    if not params["state"] or getattr(request.app.state, "gateway_runner", None) is not None:
+        return None
+    from hermes_cli.gateway_runtime import discover_gateway_endpoint
+    from hermes_constants import get_process_hermes_home
+
+    query = urlencode({key: value for key, value in params.items() if value is not None})
+
+    def _ask(home) -> Optional[tuple[int, bytes]]:
+        found = discover_gateway_endpoint(home, timeout=1.5)
+        if found.endpoint is None:
+            return None
+        path = f"/api/mcp/oauth/callback/{quote(request.path_params['server_name'], safe='')}"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(f"{found.endpoint.api_origin}{path}?{query}", timeout=10) as reply:
+                return reply.status, reply.read()
+        except urllib.error.HTTPError as refused:
+            with refused:
+                return refused.code, refused.read()
+        except OSError:
+            return None
+
+    answer = None
+    relayed = getattr(getattr(request.app.state, "session_relay", None), "homes", ())
+    for home in dict.fromkeys((get_process_hermes_home(), *relayed)):
+        answer = await asyncio.to_thread(_ask, home) or answer
+        if answer is not None and answer[0] != 404:
+            break
+    if answer is None:
+        return None
+    return HTMLResponse(answer[1], status_code=answer[0], headers=CALLBACK_SECURITY_HEADERS)
+
+
 @router.get("/api/mcp/oauth/callback/{server_name:path}")
 async def mcp_oauth_callback(
+    request: Request,
     server_name: str,
     code: Optional[str] = None,
     state: Optional[str] = None,
@@ -375,12 +411,14 @@ async def mcp_oauth_callback(
             flow for flow in _mcp_oauth_flows.values()
             if flow.server_name == server_name and flow.status == "authorization_required"
         ]
-    flow = next(
-        (c for c in candidates
-         if c.expected_state is not None and state is not None and secrets.compare_digest(c.expected_state, state)),
-        None,
-    )
+    flow = next((c for c in candidates if c.state_matches(state)), None)
     if flow is None:
+        from tui_gateway.mcp_oauth_sessions import pending_flow_by_state  # health: allow PLC0415 -- as the other MCP routes
+        flow = pending_flow_by_state(server_name, state)
+    if flow is None:
+        answered = await _callback_from_gateway(request, {"code": code, "state": state, "error": error, "iss": iss})
+        if answered is not None:
+            return answered
         return HTMLResponse(
             render_oauth_callback_page(
                 heading="Sign-in link expired.",

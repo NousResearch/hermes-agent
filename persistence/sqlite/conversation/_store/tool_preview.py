@@ -31,6 +31,17 @@ def _sql_in_list(names: Sequence[str], *, named_prefix: Optional[str] = None) ->
     return ", ".join("?" for _ in names), list(names)
 
 
+# ``TranscriptRead.omit_tool_outputs``: a result no card consumes. A row with no tool_name may be a card, as in the preview.
+_KEPT_TOOL_NAMES = frozenset({"", *WHOLE_CARD_TOOL_NAMES})
+NOT_PLAIN_TOOL_OUTPUT_SQL = (" AND (role != 'tool' OR COALESCE(tool_name, '') IN ("
+                             + ", ".join(repr(name) for name in sorted(_KEPT_TOOL_NAMES)) + "))")
+
+
+def is_plain_tool_output(row) -> bool:
+    """Python twin of :data:`NOT_PLAIN_TOOL_OUTPUT_SQL`, for reads that dedupe before they page."""
+    return row["role"] == "tool" and (row["tool_name"] or "") not in _KEPT_TOOL_NAMES
+
+
 def _table_columns(conn) -> tuple[str, ...]:
     """Actual column list of ``messages`` on *conn* (works on both current and legacy DBs)."""
     return tuple(str(row[1]) for row in conn.execute("PRAGMA table_info(messages)").fetchall())

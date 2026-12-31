@@ -65,7 +65,7 @@ export {
 } from './data-url-read-max'
 export { INSTALL_ORIGIN, PACKAGE_MARKER, PLUGIN_CATALOG_NAME_RE } from './desktop-plugin-files'
 export { type ExternalUrlTarget, externalUrlTarget } from './external-url'
-export { fileUrlToNativePath, pathToFileUrl } from './file-url'
+export { fileUrlToNativePath, isRootedPosixPath, pathToFileUrl, withoutLineReference } from './file-url'
 export { compactNumber } from './format'
 export { type FuzzyMatch, fuzzyRank, fuzzyScore, fuzzyScoreMulti, type RankedItem } from './fuzzy'
 export * from './gateway-events'
@@ -78,6 +78,7 @@ export {
   type LivenessForceCloseDecision,
   type LivenessForceCloseInput,
   type LivenessForceCloseReason,
+  type LivenessTarget,
   probeGatewayLiveness
 } from './gateway-liveness-policy'
 export { HERMES_CLOUD_MANAGED, isHermesCloudUrl } from './hermes-cloud'
@@ -97,6 +98,7 @@ export {
   isUndeliveredCorrectionRefusal,
   JSON_RPC_INTERNAL_ERROR,
   JSON_RPC_METHOD_NOT_FOUND,
+  JSON_RPC_REQUEST_ABANDONED,
   jsonRpcErrorFromFrame,
   type JsonRpcErrorPayload,
   jsonRpcErrorReason,
@@ -201,6 +203,7 @@ export {
   type SkillCommandDispatchResponse,
   SLASH_COMMAND_RE
 } from './slash'
+export { macOptionComposedText, type OptionKeyEventLike } from './terminal-option-text'
 export {
   THEME_PRESET_PALETTES,
   type ThemePresetColors,

@@ -6,7 +6,7 @@ import os
 
 import pytest
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     HISTORICAL_TASK_HEADING,
     SUMMARY_PREFIX,
     _MERGED_SUMMARY_DELIMITER,

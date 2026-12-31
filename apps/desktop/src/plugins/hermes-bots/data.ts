@@ -575,11 +575,12 @@ export async function saveBotMeta(
 
   // Avatar image → profile asset store (feature-detected; local storage
   // remains the fallback rendering source on older gateways) — but only when
-  // the image actually CHANGED. Every Edit Profile save sends the image key
-  // (changed or not); a no-op `clear` from one machine can race another
-  // machine's just-pushed avatar and wipe it server-side, and a no-op
-  // `data` push re-uploads the full data URL for nothing.
-  if ('image' in patch && patch.image !== (prevMeta.image ?? null)) {
+  // the image actually CHANGED: a no-op `clear` can race another machine's
+  // just-pushed avatar and wipe it, a no-op `data` re-uploads it for nothing.
+  // This window may not have read a stored photo yet, so the row's word counts.
+  const storedPhoto = Boolean(prevMeta.image || prevMeta.imageKind === 'photo' || bot.has_avatar)
+
+  if ('image' in patch && (patch.image ? patch.image !== prevMeta.image : storedPhoto)) {
     try {
       const req = patch.image
         ? route

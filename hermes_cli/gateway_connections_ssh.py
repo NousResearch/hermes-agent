@@ -42,11 +42,11 @@ from hermes_cli.gateway_connections_ssh_transport import (
     build_exec_args,
     control_socket_path,
     default_control_dir,
-    login_shell_quote,
     pick_local_port,
     resolve_ssh_binary,
 )
 from hermes_cli.machine_notes import HERMES_PRESENCE_SH, hermes_presence, note_hermes
+from terminal_backends.remote_common import login_shell_quote
 from utils.atomic_rename import publish_file_exclusive
 
 logger = logging.getLogger(__name__)

@@ -166,7 +166,7 @@ export const zhHantChat = {
       '/hatch': '產生新的寵物（開啟寵物產生器）',
       '/learn': '從你描述的任何內容（目錄、URL、此聊天、筆記）學習可重用的技能',
       '/init': '掃描儲存庫並產生或更新 AGENTS.md 專案指引',
-      '/suggestions': '檢視建議的自動化項目（接受或略過）',
+      '/suggestions': '檢視建議的自動化項目',
       '/blueprint': '使用 blueprint 範本設定自動化',
       '/browser': '管理代理瀏覽器 [connect|disconnect|status]',
       '/palette': '開啟模糊搜尋指令面板（也可使用 Ctrl+P）',
@@ -193,6 +193,9 @@ export const zhHantChat = {
     attach: '附加',
     queued: count => `${count} 個排隊中`,
     queuedPaused: count => `${count} 個排隊中 — 已暫停`,
+    queuedOffline: count => `${count} 個排隊中 — 等待重新連線`,
+    queueUnconfirmedNote: '可能已經執行。再次傳送前請先查看對話。',
+    queueNotSentNote: '無法傳送，請再次傳送。',
     queuedAutomatic: count => `${count} 個自動`,
     queueAutomaticNote: '自動加入，並非由你傳送',
     attachmentOnly: '僅附件回合',
@@ -265,6 +268,7 @@ export const zhHantChat = {
   },
 
   statusStack: {
+    rosterDelayed: seconds => `子代理更新延遲 · ${seconds} 秒`,
     hideStack: '隱藏狀態面板',
     showStack: '顯示狀態面板',
     agents: '代理',
@@ -379,6 +383,8 @@ export const zhHantChat = {
       continuationQueued: '目標已恢復 — 延續內容已排隊，將在目前回合結束後送出',
       continuationBusy: '目標已恢復 — 會話忙碌中，請先停止目前回覆（Stop 按鈕或 Esc）以繼續',
       controlUnavailable: msg => `會話控制無法使用: ${msg}`,
+      mustUsePlatform: platform => `這是 ${platform} 對話。請在 ${platform} 中執行此操作。`,
+      cannotControl: '無法從這裡控制此對話。',
       dismissError: '關閉錯誤',
       add: '新增'
     },
@@ -402,7 +408,12 @@ export const zhHantChat = {
       revert: '還原',
       revertAll: '全部還原',
       revertConfirm: '捨棄對此檔案的變更並將其還原至已提交狀態？此操作無法復原。',
+      revertFolderConfirm: '整個資料夾都是新建的。要刪除它及其全部內容嗎？此操作無法復原。',
       revertAllConfirm: '捨棄所有變更並將檔案還原至已提交狀態？此操作無法復原。',
+      revertAllCount: (count: number, newFolders: number) =>
+        `將捨棄 ${count} 項變更${newFolders > 0 ? `，包括 ${newFolders} 個新資料夾及其全部內容` : ''}。`,
+      listTruncated: (shown: number, total: number) =>
+        `正在顯示 ${total} 項變更中的 ${shown} 項。批次操作和提交也會涉及未顯示的變更。`,
       staged: '已暫存',
       noChanges: '沒有變更',
       notRepo: '不是 Git 儲存庫',

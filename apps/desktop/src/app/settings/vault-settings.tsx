@@ -457,7 +457,7 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
       if (draft.isCurrent(sent)) {
         setFormError(message)
       } else {
-        notifyError(err, message)
+        notifyError(err, message, { durationMs: 0 })
       }
     },
     [draft]

@@ -13,7 +13,7 @@ import {
   requestTimedOutText,
   type ServerRequest,
   type ServerRequestHandler,
-  type UserDeviceDeclaration
+  type UserDeviceDescriptor
 } from '@hermes/shared'
 import { atom, map, type MapStore } from 'nanostores'
 
@@ -22,6 +22,7 @@ import { desktopClientIdentity, desktopClientIdentitySync } from '@/lib/client-i
 import { errorKind, gatewayCloseLine } from '@/lib/identity-trace'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { adoptSnapshotWait } from '@/store/provider-wait'
 import { deviceDeclaration, registerDeviceDeclarer } from '@/store/user-device'
 
 import {
@@ -30,6 +31,7 @@ import {
   canonicalPromptParams,
   canonicalSessionKey,
   openGatewaySocket,
+  ownPluginRequest,
   recordCanonicalOwner,
   splitRewindSubmit
 } from './canonical-protocol'
@@ -109,7 +111,7 @@ export type GatewaySessionWire = 'canonical' | 'legacy'
 export type GatewaySocketRole = 'primary' | 'secondary'
 
 /** The resolved connection a dial is for: where its backend runs. */
-export type GatewayDialTarget = Pick<HermesConnection, 'connectionId' | 'launcher' | 'mode' | 'profile' | 'sharedRemote'>
+export type GatewayDialTarget = Pick<HermesConnection, 'connectionId' | 'deviceTarget' | 'launcher' | 'mode' | 'profile' | 'sharedRemote'>
 
 /** Only a remote connection (URL, SSH, Hermes Cloud) reaches another machine; a plugin-launched
  *  profile backend runs on this one. */
@@ -175,7 +177,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     const off = super.onRequest(request => {
       this.questionSets.remember(request)
 
-      return handler(request)
+      return handler(ownPluginRequest(request, sid => this.frameProfiles(sid), this.displayProfiles))
     })
 
     return () => {
@@ -358,6 +360,13 @@ export class HermesGateway extends JsonRpcGatewayClient {
         this.replayProfiles.delete(epoch)
       }
     }
+  }
+
+  /** An agent on this machine has a new name: no chat is asked for under the old one again. */
+  forgetProfile(profile: string): void {
+    this.localOwners.delete(profile)
+    this.sessionProfiles.forEach(profiles => profiles.delete(profile))
+    this.replayProfiles.forEach((owner, epoch) => owner.profile === profile && this.replayProfiles.delete(epoch))
   }
 
   override on<K extends GatewayEventName>(type: K, handler: (event: GatewayEvent<K>) => void): () => void {
@@ -554,10 +563,10 @@ export class HermesGateway extends JsonRpcGatewayClient {
   }
 
   /** Never to This device's own gateway: its tools already run here. Names that machine's agents set Off. */
-  protected override userDevice(): null | Promise<null | UserDeviceDeclaration> {
+  protected override userDevice(): null | Promise<null | UserDeviceDescriptor> {
     const target = this.dialTarget()
 
-    return target && reachesOtherMachine(target) ? deviceDeclaration(target.connectionId ?? null) : null
+    return target && reachesOtherMachine(target) ? deviceDeclaration(target.deviceTarget?.connectionId ?? target.connectionId ?? null) : null
   }
 
   /** Opaque identity of this open dial. Each connect gets its own readiness promise,
@@ -690,12 +699,18 @@ export class HermesGateway extends JsonRpcGatewayClient {
     return undefined
   }
 
-  private localChatOwners(method: string, sid: unknown): Set<string> | undefined {
+  // The verbs above, plus every edit fenced by the chat's revision: only an attach on this socket
+  // teaches that revision, and only an attached chat has a live owner to edit.
+  private attachesSession(method: string, params: Record<string, unknown>): boolean {
+    return ATTACH_REQUIRED.has(method) || this.protocol.editsSession(method, params)
+  }
+
+  private localChatOwners(method: string, sid: unknown, params: Record<string, unknown>): Set<string> | undefined {
     if (typeof sid !== 'string' || this.dialTarget()?.mode !== 'local') {
       return undefined
     }
 
-    if (!ATTACH_REQUIRED.has(method) && !PARENT_ATTACH_REQUIRED.has(method) &&
+    if (!this.attachesSession(method, params) && !PARENT_ATTACH_REQUIRED.has(method) &&
         method !== 'session.resume' && method !== 'session.activate') {
       return undefined
     }
@@ -742,7 +757,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     sid: unknown,
     params: Record<string, unknown>
   ): Record<string, unknown> {
-    const owners = this.localChatOwners(method, sid)
+    const owners = this.localChatOwners(method, sid, params)
     const attached = this.sessionProfiles.get(String(sid ?? ''))
     const profiles = owners && attached ? new Set([...owners, ...attached]) : owners ?? attached
 
@@ -1256,7 +1271,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     const parent = this.attachParent(method, params)
 
     return Boolean(
-      (sid && ATTACH_REQUIRED.has(method) && !this.isAttached(sid, params.profile)) ||
+      (sid && this.attachesSession(method, params) && !this.isAttached(sid, params.profile)) ||
         (parent && !this.isAttached(parent, params.profile))
     )
   }
@@ -1266,7 +1281,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     let next = params
     const sid = typeof params.session_id === 'string' ? params.session_id : null
 
-    if (sid && ATTACH_REQUIRED.has(method)) {
+    if (sid && this.attachesSession(method, params)) {
       const owner = this.resumedAs.get(resumedOwnerKey(sid, params.profile))
 
       if (owner) {
@@ -1309,7 +1324,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
         signal
       )
 
-    if (sid && ATTACH_REQUIRED.has(method) && !this.isAttached(sid, params.profile)) {
+    if (sid && this.attachesSession(method, params) && !this.isAttached(sid, params.profile)) {
       await resume(sid)
     }
 
@@ -1329,6 +1344,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
       replay_epoch?: string
       info?: { profile_name?: string }
       prompts?: Array<Record<string, unknown>>
+      wait_notice?: unknown
     },
     profile?: unknown
   ): void {
@@ -1358,6 +1374,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
       }
 
       this.deliverPendingStop(sid, profile, settled)
+      adoptSnapshotWait(sid, settled.wait_notice)
     }
 
     for (const prompt of settled.prompts ?? []) {
@@ -1368,8 +1385,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
   }
 
-  /** Which of the window's sockets this is, for its close line: `secondary` sockets of a saved
-   *  connection other than this device's log as `saved-connection`. */
+  /** This socket's name in its close line; a saved connection's `secondary` logs as `saved-connection`. */
   private readonly role: GatewaySocketRole
 
   constructor({
@@ -1378,7 +1394,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     focusedRuntimeId = () => null,
     role = 'primary',
     ...options
-  }: Pick<GatewayClientOptions, 'workingSessionCount'> & {
+  }: Pick<GatewayClientOptions, 'freshAnswer' | 'onSilence' | 'workingSessionCount'> & {
     closeLogTarget?: () => GatewayDialTarget | null
     dialTarget?: () => GatewayDialTarget | null
     focusedRuntimeId?: () => string | null | undefined
@@ -1386,6 +1402,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
   } = {}) {
     super({
       ...options,
+      catchUpLiveGaps: true,
       replySurface: 'desktop',
       closedErrorMessage: 'Hermes gateway connection closed',
       connectErrorMessage: 'Could not connect to Hermes gateway',
@@ -1836,7 +1853,7 @@ export type SessionOwnerResolver = (sessionId: string) => SessionReadOwnerRoute 
 
 type LocalLineage = (id: string, profile: string) => string[]
 let localLineage: LocalLineage = id => [id]
-let _sessionOwnerResolver: SessionOwnerResolver | null = null
+export let _sessionOwnerResolver: SessionOwnerResolver | null = null
 
 export function setSessionOwnerResolver(resolver: SessionOwnerResolver | null, lineage?: LocalLineage): void {
   localLineage = lineage ?? (id => [id])

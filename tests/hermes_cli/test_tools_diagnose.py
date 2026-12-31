@@ -155,3 +155,37 @@ def test_real_cli_emits_json_without_running_a_turn(inspection_home, platform, c
     else:
         assert report["scope"] == "fresh_inspection_agent"
         assert report["tools_visible"] == []
+
+
+def test_platform_known_only_after_discovery_is_accepted(inspection_home, monkeypatch):
+    from hermes_cli import prompt_size, tools_config_mcp
+    from hermes_cli.tools_diagnose import compute_tool_diagnostics
+
+    agent = SimpleNamespace(tools=[], enabled_toolsets=[], disabled_toolsets=[],
+                            close=lambda: None, _memory_manager=None,
+                            _context_engine_tool_names=())
+    monkeypatch.setattr(prompt_size, "_build_inspection_agent", lambda platform: agent)
+    # "pluggy" is not a built-in platform: only the discovery-completing validation
+    # shared with `hermes tools list` knows it.
+    monkeypatch.setattr(tools_config_mcp, "_known_tool_platforms", lambda: {"cli", "pluggy"})
+    _write_config(inspection_home, [])
+    report = compute_tool_diagnostics("pluggy")
+    assert report["platform"] == "pluggy"
+    assert report["tools_visible"] == []
+
+
+@pytest.mark.parametrize("value,expected", [
+    # Malformed: not a list and not a legacy encoded list, so the runtime falls
+    # back to the platform default and the key is not the effective source.
+    ("not-a-list", "platform default (invalid platform_toolsets value ignored)"),
+    # An explicitly saved empty list is a real selection.
+    ([], "platform_toolsets.cli"),
+    # A legacy string-encoded list still counts as a saved selection.
+    ('["file"]', "platform_toolsets.cli"),
+])
+def test_config_source_distinguishes_invalid_from_saved(
+        inspection_home, memory_provider, value, expected):
+    from hermes_cli.tools_diagnose import compute_tool_diagnostics
+
+    _write_config(inspection_home, value)
+    report = compute_tool_diagnostics()

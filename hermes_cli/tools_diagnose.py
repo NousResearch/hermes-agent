@@ -39,7 +39,7 @@ def _provider_summary(agent, visible: set[str], toolsets: dict[str, str]) -> dic
 
 
 def _filtered_tools(agent, visible: set[str], toolsets: dict[str, str]) -> list[dict]:
-    from model_tools import _select_tool_names
+    from tools.toolsets import _select_tool_names
 
     selected = _select_tool_names(agent.enabled_toolsets, agent.disabled_toolsets, quiet_mode=True)
     # Selection can explain a config gate. It cannot prove whether a selected-but-absent
@@ -51,11 +51,15 @@ def _filtered_tools(agent, visible: set[str], toolsets: dict[str, str]) -> list[
 
 def compute_tool_diagnostics(platform: str = "cli") -> dict:
     from hermes_cli.config import load_config
-    from hermes_cli.platforms import get_all_platforms
     from hermes_cli.prompt_size import _build_inspection_agent
+    from hermes_cli.tools_config_mcp import _known_tool_platforms
+    from hermes_cli.toolset_validation import parse_platform_toolsets_value
     from tools.registry import registry
 
-    if platform not in get_all_platforms():
+    # Validate exactly like `hermes tools list`: _known_tool_platforms() completes
+    # plugin discovery first, so a platform a plugin registers is recognized even
+    # though CLI startup only starts discovery in the background.
+    if platform not in _known_tool_platforms():
         raise UnknownPlatformError(platform)
     agent = _build_inspection_agent(platform)
     try:
@@ -65,13 +69,22 @@ def compute_tool_diagnostics(platform: str = "cli") -> dict:
         toolsets = registry.get_tool_to_toolset_map()
         platform_key = f"platform_toolsets.{platform}"
         configured = (cfg.get("platform_toolsets") or {}).get(platform)
+        if configured is None:
+            platform_source = "platform default"
+        elif parse_platform_toolsets_value(configured) is not None:
+            platform_source = platform_key
+        else:
+            # A saved value the shared parser rejects (a scalar or an unparseable
+            # string) is not an effective selection: _get_platform_tools falls back
+            # to the platform default for it, so the key is not the source.
+            platform_source = "platform default (invalid platform_toolsets value ignored)"
         return {
             "platform": platform,
             "scope": "fresh_inspection_agent",
             "enabled_toolsets": sorted(agent.enabled_toolsets or []),
             "disabled_toolsets": sorted(agent.disabled_toolsets or []),
             "config_sources": {
-                "platform_toolsets": platform_key if configured is not None else "platform default",
+                "platform_toolsets": platform_source,
                 "disabled_toolsets": "agent.disabled_toolsets (plus runtime session gates)",
                 "tool_search": "tools.tool_search",
             },

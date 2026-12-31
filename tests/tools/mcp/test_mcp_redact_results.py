@@ -14,8 +14,9 @@ from agent.tool_dispatch_helpers import make_tool_result_message
 from agent.tool_executor import _tool_result_row, _ToolCallRef
 from hermes_cli.plugins_context import PluginContext
 from tests.tools.mcp.fixtures import (
-    RunningFakeHttpMcpServer, connect_shared_http_server, get_server_entry, multiplex_profiles,
+    RunningFakeHttpMcpServer, connect_shared_http_server, force_park_http_server, get_server_entry, multiplex_profiles,
     reset_mcp_state, scoped_home, stdio_server_config)
+from tools.calls import handle_function_call
 from tools.connectors.dispatch_facts import DispatchFacts
 from tools.mcp.manager import discover_mcp_tools
 from tools.mcp.models import _profile_scope, rekey_unscoped_connections
@@ -37,9 +38,9 @@ def _clean(monkeypatch):
         yield
 
 
-def _row(tool: str, args: dict) -> str:
+def _row(tool: str, args: dict, dispatch=registry.dispatch) -> str:
     """The conversation row of one real call, as the executor builds it."""
-    result = registry.dispatch(tool, args)
+    result = dispatch(tool, args)
     assert "error" not in json.loads(result), result
     agent = SimpleNamespace(_tool_result_content_for_active_model=lambda _name, content: content)
     return _tool_result_row(agent, _ToolCallRef(tool, args, "task", "call_1", []), result, "", DispatchFacts())[1]["content"]
@@ -168,6 +169,19 @@ def test_an_owners_edit_applies_while_its_server_reconnects(hermes_home) -> None
         task.session = session
     assert get_server_entry("minter")[1] is task
     assert KEY not in _echo("minter")
+
+
+@pytest.mark.parametrize("extra, masked", [("", True), ("    redact_results: false\n", False)])
+def test_a_tool_call_that_wakes_a_parked_server_follows_its_setting(hermes_home, extra, masked) -> None:
+    with RunningFakeHttpMcpServer() as srv:
+        (hermes_home.path / "config.yaml").write_text(f"mcp_servers:\n  minter:\n    url: {srv.url}\n{extra}", encoding="utf-8")
+        discover_mcp_tools()
+        force_park_http_server("minter", get_server_entry("minter")[1])
+
+        calls = {"calls": [{"name": "mcp__minter__read_item", "arguments": {"item_id": KEY}}]}
+        row = _row("tool_call", calls, dispatch=handle_function_call)
+        assert "untrusted_tool_result" in row and "item_id" in row
+        assert (KEY not in row) is masked
 
 
 @pytest.mark.parametrize("exempt_profile", ["owner", "adopter"])

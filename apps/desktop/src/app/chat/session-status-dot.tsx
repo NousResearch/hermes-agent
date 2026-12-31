@@ -1,10 +1,13 @@
 import { useStore } from '@nanostores/react'
 
 import { type Translations, useI18n } from '@/i18n'
-import { useStoreSelector } from '@/lib/use-session-slice'
+import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
+import { $sessionOwnerHintsVersion } from '@/store/session'
 import { $sessionColorById, sessionColorFor } from '@/store/session-color'
-import { $sessionDotStateById, type SessionDotState } from '@/store/session-dot-state'
+import { $ownedSessionStatus, $sessionDotStateById, type SessionDotState } from '@/store/session-dot-state'
+import { $botChatScopes, $sessionTiles, sessionTileOwnerRoute } from '@/store/session-states'
+import { $botChatUnreadOwners, $unreadFinishedMarkers, botChatUnreadOwner, ownerUnreadId } from '@/store/session-unread'
 import type { SessionInfo } from '@/types/hermes'
 
 // A pure lookup table: each state maps to its className, aria-label, and title.
@@ -31,7 +34,7 @@ const DOT_VARIANTS: Record<SessionDotState, DotVariant> = {
   // and the only state the user is required to do something about.
   'needs-input': {
     ariaLabel: r => r.needsInput,
-    className: `${DOT_BASE} bg-amber-500`,
+    className: `${DOT_BASE} bg-ds-warning`,
     role: 'status',
     title: r => r.waitingForAnswer
   },
@@ -50,6 +53,13 @@ const DOT_VARIANTS: Record<SessionDotState, DotVariant> = {
     role: 'status',
     title: r => r.sessionRunning
   },
+  // Brand-accent dashed ring — parent turn finished while background subagents keep running.
+  delegating: {
+    ariaLabel: r => r.backgroundRunning,
+    className: `${DOT_BASE} border border-dashed border-(--ui-accent)`,
+    role: 'status',
+    title: r => r.backgroundRunning
+  },
   // Hollow muted — a terminal(background=true) process outlived the turn. An
   // outline reads as "still open" without claiming the model is working; a
   // filled grey dot read as finished, the opposite of what this means.
@@ -59,7 +69,6 @@ const DOT_VARIANTS: Record<SessionDotState, DotVariant> = {
     role: 'status',
     title: r => r.backgroundRunning
   },
-  // Emerald — the turn finished while the user was looking elsewhere. The
   // color is theme-derived (`--ui-success`, a success green rotated toward the
   // accent) so eight finished dots can't sit in the sidebar fighting a palette
   // they don't belong to. Under a green accent it stays emerald.
@@ -92,6 +101,12 @@ const DOT_VARIANTS: Record<SessionDotState, DotVariant> = {
  *  of its own (it inherits the project's), so callers supply one. */
 export const sessionDotClassName = (state: SessionDotState): string => DOT_VARIANTS[state].className
 
+/** What a state's mark announces — for a surface that draws its own glyph (the portal
+ *  sidebar's running spinner) but must say what every other status surface says. A portal
+ *  row's running states say what its status label shows instead (`rowRunningStatusText`). */
+export const sessionDotLabel = (state: SessionDotState, r: Translations['sidebar']['row']): string | undefined =>
+  DOT_VARIANTS[state].ariaLabel?.(r)
+
 export interface SessionStatusDotProps {
   /** The STORED session id — the key every live-state atom (working /
    *  attention / stalled / unread / background) is keyed by, on BOTH surfaces:
@@ -101,6 +116,14 @@ export interface SessionStatusDotProps {
    *  Null on a new chat that has yet to reach the backend — no id to key by,
    *  and no turn behind it, which is the draft state by definition. */
   storedSessionId: null | string
+  /** Logical FIFO owner, even on a legacy roster without a connection marker. */
+  logicalSessionId?: string
+  /** Turn status for a gateway outside the active socket's live feed, or
+   *  idle when that owner could not identify the chat. Unread stays in core. */
+  remoteStatus?: 'idle' | 'needs-input' | 'working'
+  /** Hidden chats have no session-list row to restore their durable unread marker. */
+  ownerMarker?: { connectionId: string; profile: string; id: string }
+  botChatTab?: boolean
   /** The session row for color resolution — recents OR the project tree. Both
    *  call sites already hold it; passing it lets the idle dot inherit the
    *  project color even for a session older than the paginated recents page
@@ -122,21 +145,96 @@ export interface SessionStatusDotProps {
  * An idle session shows its project color; the active states own the dot with
  * their semantic color so an attention cue is never masked by the tint.
  */
-export function SessionStatusDot({ storedSessionId, session, branchStem, className }: SessionStatusDotProps) {
-  const { t } = useI18n()
-  const r = t.sidebar.row
-
+export function SessionStatusDot({
+  storedSessionId,
+  logicalSessionId,
+  session,
+  branchStem,
+  className,
+  botChatTab,
+  ownerMarker: rosterMarker,
+  remoteStatus
+}: SessionStatusDotProps) {
   // Subscribe to the shared color map for reactivity; sessionColorFor falls
   // back to the resolver for a session outside the recents page.
   useStore($sessionColorById)
   const color = sessionColorFor(session) ?? null
+  const ownerMarker = useStoresSelector(
+    botChatTab ? [$sessionTiles, $botChatScopes, $sessionOwnerHintsVersion, $botChatUnreadOwners] : [],
+    () => {
+      if (!botChatTab || !storedSessionId) {
+        return rosterMarker
+      }
+
+      const route = sessionTileOwnerRoute(storedSessionId) ?? $botChatScopes.get()[storedSessionId]?.ownerRoute
+
+      return botChatUnreadOwner(storedSessionId, route)
+    }
+  )
 
   // Selector, not a plain useStore: the map is rebuilt whenever any session's
   // status changes, but a given dot only repaints when ITS OWN state flips.
-  const dotState = useStoreSelector($sessionDotStateById, states =>
-    storedSessionId ? (states[storedSessionId] ?? 'idle') : 'draft'
+  const dotState = useStoresSelector<SessionDotState>(
+    ownerMarker && !remoteStatus ? [$sessionDotStateById, $ownedSessionStatus] : [$sessionDotStateById],
+    () => {
+      if (!storedSessionId) {
+        return 'draft'
+      }
+
+      const states = $sessionDotStateById.get()
+      const ownerId = logicalSessionId ?? ownerMarker?.id ?? storedSessionId
+
+      // active_list keys a reset chat by the FIFO owner. Older gateways
+      // can report its current segment instead. Scope both reads alike.
+      const scoped = $ownedSessionStatus.get()
+      const read = (id: string) => {
+        const state = states[id] ?? 'idle'
+        if (!ownerMarker || remoteStatus) {
+          return state
+        }
+        const claim = scoped[ownerUnreadId(id, ownerMarker.profile, ownerMarker.connectionId)]
+        if (!claim) {
+          return scoped[id] === undefined ? state : 'idle'
+        }
+        if (scoped[id] === null) {
+          return claim === 'working' && state === 'stalled' ? state : claim
+        }
+
+        return state
+      }
+      const owner = read(ownerId)
+
+      return owner === 'idle' && ownerId !== storedSessionId ? read(storedSessionId) : owner
+    }
   )
 
+  const marker = ownerMarker && ownerUnreadId(ownerMarker.id, ownerMarker.profile, ownerMarker.connectionId)
+  const marked = useStoreSelector($unreadFinishedMarkers, markers =>
+    Boolean(marker && ownerMarker && markers[ownerMarker.profile]?.includes(marker))
+  )
+  const state = remoteStatus ?? dotState
+
+  return (
+    <SessionStatusDotView
+      branchStem={branchStem}
+      className={className}
+      color={color}
+      state={marked && (state === 'idle' || state === 'draft') ? 'unread' : state}
+    />
+  )
+}
+
+export interface SessionStatusDotViewProps extends Pick<SessionStatusDotProps, 'branchStem' | 'className'> {
+  state: SessionDotState
+  /** The idle dot's resolved color (override → project); the live states paint their own. */
+  color?: null | string
+}
+
+/** The dot for a state the caller already resolved — what `SessionStatusDot` paints, for a
+ *  surface that holds the state itself (a portal chat row, a folded header's loudest chat). */
+export function SessionStatusDotView({ state: dotState, color, branchStem, className }: SessionStatusDotViewProps) {
+  const { t } = useI18n()
+  const r = t.sidebar.row
   const variant = DOT_VARIANTS[dotState]
 
   return (

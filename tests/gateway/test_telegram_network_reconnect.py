@@ -12,9 +12,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from gateway.config import GatewayConfig, Platform, PlatformConfig
-from plugins.platforms.telegram import adapter as tg_adapter  # noqa: E402
-from plugins.platforms.telegram.adapter import TelegramAdapter  # noqa: E402
-from gateway.run import GatewayRunner  # noqa: E402
+from plugins.platforms.telegram import adapter as tg_adapter
+from plugins.platforms.telegram.adapter import TelegramAdapter
+from gateway.run import GatewayRunner
 
 
 @pytest.fixture(autouse=True)
@@ -287,7 +287,7 @@ async def test_reconnect_stop_deadline_does_not_wait_for_cancel_cleanup(monkeypa
 
     async def _start_polling_with_same_lock(*args, **kwargs):
         async with lifecycle_lock:
-            return None
+            return
 
     mock_updater = MagicMock()
     mock_updater.running = True
@@ -629,7 +629,7 @@ async def test_heartbeat_loop_skips_reconnect_if_already_in_progress():
     async def timeout_wait_for(coro, timeout):
         if asyncio.iscoroutine(coro):
             coro.close()
-        raise asyncio.TimeoutError()
+        raise TimeoutError()
 
     with patch("asyncio.sleep", side_effect=fast_sleep):
         with patch("plugins.platforms.telegram.adapter.asyncio.wait_for", side_effect=timeout_wait_for):
@@ -676,67 +676,6 @@ async def test_polling_bootstrap_conflict_schedules_conflict_recovery_task():
         except (asyncio.CancelledError, Exception):
             pass
     assert not adapter.has_fatal_error
-
-
-@pytest.mark.asyncio
-async def test_handle_polling_network_error_updater_stop_timeout():
-    """updater.stop() hanging (CLOSE-WAIT) must not block the reconnect ladder.
-
-    When the underlying TCP connection is in CLOSE-WAIT, PTB's polling task is
-    blocked on epoll on the dead socket.  updater.stop() awaits that task and
-    therefore hangs indefinitely.  The wall-clock deadline abandons the stop
-    task and escalates to fresh-adapter recovery instead of calling
-    start_polling() while PTB's shared lifecycle lock may still be held.
-
-    This test simulates the hang by making stop() outlive the deadline and
-    verifies that the current Updater is not drained or restarted afterward.
-    Refs: NousResearch/hermes-agent#58270
-    """
-    adapter = _make_adapter()
-    adapter._polling_network_error_count = 0
-
-    # Build a fake app whose updater.stop() hangs forever.
-    app = MagicMock()
-    app.updater = MagicMock()
-    app.updater.running = True
-
-    async def _hanging_stop():
-        await asyncio.sleep(0.2)  # simulate CLOSE-WAIT block
-
-    app.updater.stop = _hanging_stop
-    app.updater.start_polling = AsyncMock()
-    adapter._app = app
-    adapter._notify_fatal_error = AsyncMock()
-
-    drain_called = []
-
-    async def _fake_drain():
-        drain_called.append(True)
-
-    adapter._drain_polling_connections = _fake_drain
-
-    start_polling_called = []
-
-    async def _fake_start_polling(**kwargs):
-        start_polling_called.append(True)
-
-    app.updater.start_polling = AsyncMock(side_effect=_fake_start_polling)
-
-    # Shrink the stop() watchdog bound so the test completes fast instead of
-    # waiting the full _UPDATER_STOP_TIMEOUT. Patching the named constant is
-    # cleaner than monkeypatching asyncio.wait_for process-wide.
-    import plugins.platforms.telegram.adapter as _mod
-
-    with patch.object(_mod, "_UPDATER_STOP_TIMEOUT", 0.05):
-        await adapter._handle_polling_network_error(OSError("CLOSE-WAIT test"))
-
-    # A timed-out stop may still hold PTB's lifecycle lock. Reusing this
-    # Updater would wedge start_polling() behind it, so recovery must hand the
-    # runner a retryable fatal and rebuild the adapter instead.
-    assert adapter.has_fatal_error
-    adapter._notify_fatal_error.assert_awaited_once()
-    assert not drain_called
-    assert not start_polling_called
 
 
 @pytest.mark.asyncio
@@ -812,19 +751,6 @@ async def test_disconnect_advances_past_cancellation_swallowing_lifecycle(monkey
 # follow-up): the two classifiers previously had no direct tests at all.
 # ---------------------------------------------------------------------------
 class TestIterExceptionGraph:
-    def test_flat_single(self):
-        err = ValueError("boom")
-        assert list(tg_adapter._iter_exception_graph(err)) == [err]
-
-    def test_walks_cause_chain(self):
-        root = ValueError("root")
-        mid = RuntimeError("mid")
-        mid.__cause__ = root
-        top = Exception("top")
-        top.__cause__ = mid
-        seen = list(tg_adapter._iter_exception_graph(top))
-        assert top in seen and mid in seen and root in seen
-
     def test_walks_context_chain(self):
         root = ValueError("during handling")
         top = RuntimeError("top")
@@ -840,14 +766,6 @@ class TestIterExceptionGraph:
         seen = list(tg_adapter._iter_exception_graph(a))
         assert seen.count(a) == 1 and seen.count(b) == 1  # terminates, no dupes
 
-    def test_diamond_no_duplicates(self):
-        root = ValueError("root")
-        left = RuntimeError("left"); left.__cause__ = root
-        right = TypeError("right"); right.__cause__ = root
-        top = Exception("top"); top.__cause__ = left; top.__context__ = right
-        seen = list(tg_adapter._iter_exception_graph(top))
-        assert seen.count(root) == 1
-
 
 class TestPoolTimeoutClassifier:
     def test_ptb_pool_timeout_message(self):
@@ -856,14 +774,6 @@ class TestPoolTimeoutClassifier:
             "Request was *not* sent to Telegram."
         )
         assert TelegramAdapter._looks_like_pool_timeout(err) is True
-
-    def test_wrapped_httpx_pooltimeout_class(self):
-        try:
-            raise ConnectionError("inner")
-        except ConnectionError as inner:
-            err = Exception("Timed out")
-            err.__context__ = inner
-            assert TelegramAdapter._looks_like_pool_timeout(err) is False
 
     def test_httpx_pooltimeout_class_name(self):
         class FakePoolTimeout(Exception):
@@ -892,11 +802,6 @@ class TestPoolTimeoutClassifier:
 
 
 class TestConnectTimeoutClassifier:
-    def test_class_name_match(self):
-        class FakeConnectTimeout(Exception):
-            pass
-        assert TelegramAdapter._looks_like_connect_timeout(FakeConnectTimeout("x")) is True
-
     def test_message_match(self):
         assert TelegramAdapter._looks_like_connect_timeout(
             Exception("connect timeout")

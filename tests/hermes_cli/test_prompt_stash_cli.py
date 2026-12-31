@@ -19,7 +19,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-
 def _make_cli(**kwargs):
     """Create a HermesCLI with prompt_toolkit stubbed out."""
     _clean_config = {
@@ -33,42 +32,19 @@ def _make_cli(**kwargs):
         "terminal": {"env_type": "local"},
     }
     clean_env = {"LLM_MODEL": "", "HERMES_MAX_ITERATIONS": ""}
-    prompt_toolkit_stubs = {
-        "prompt_toolkit": MagicMock(),
-        "prompt_toolkit.history": MagicMock(),
-        "prompt_toolkit.styles": MagicMock(),
-        "prompt_toolkit.patch_stdout": MagicMock(),
-        "prompt_toolkit.application": MagicMock(),
-        "prompt_toolkit.layout": MagicMock(),
-        "prompt_toolkit.layout.processors": MagicMock(),
-        "prompt_toolkit.filters": MagicMock(),
-        "prompt_toolkit.layout.dimension": MagicMock(),
-        "prompt_toolkit.layout.menus": MagicMock(),
-        "prompt_toolkit.widgets": MagicMock(),
-        "prompt_toolkit.key_binding": MagicMock(),
-        "prompt_toolkit.completion": MagicMock(),
-        "prompt_toolkit.formatted_text": MagicMock(),
-        "prompt_toolkit.auto_suggest": MagicMock(),
-    }
-    with patch.dict(sys.modules, prompt_toolkit_stubs), patch.dict(
-        "os.environ", clean_env, clear=False
-    ):
+    with patch.dict("os.environ", clean_env, clear=False):
         import cli as _cli_mod
 
-        _cli_mod = importlib.reload(_cli_mod)
         with patch.object(_cli_mod, "get_tool_definitions", return_value=[]), patch.dict(
             _cli_mod.__dict__, {"CLI_CONFIG": _clean_config}
         ):
             return _cli_mod.HermesCLI(**kwargs)
 
-
 @pytest.fixture(scope="module")
 def cli():
     return _make_cli()
 
-
 class TestStashStateInit:
-
 
     def test_stash_is_per_instance_not_shared(self):
         """Two CLIs must not share one stash — drafts would leak across sessions."""
@@ -77,9 +53,6 @@ class TestStashStateInit:
         a._prompt_stash.stash("only in a")
         assert len(a._prompt_stash) == 1
         assert len(b._prompt_stash) == 0
-
-
-
 
 class TestLayoutSlot:
     def test_layout_includes_stash_panel_when_present(self, cli):
@@ -125,7 +98,6 @@ class TestLayoutSlot:
         )
         assert None not in children
 
-
 class TestRenderStashPanel:
     """Contributor's panel renderer, now measured in display cells."""
 
@@ -135,10 +107,6 @@ class TestRenderStashPanel:
         for i in range(count):
             stash.stash(f"draft number {i}")
         return cli._render_stash_panel(stash.panel_rows(), 0, width)
-
-
-
-
 
     @pytest.mark.parametrize("width", [16, 20, 40, 120])
     def test_no_line_exceeds_terminal_width(self, cli, width):
@@ -179,8 +147,6 @@ class TestRenderStashPanel:
         rows = stash.panel_rows()
         assert cli._render_stash_panel(rows, 0, 100) != cli._render_stash_panel(rows, 1, 100)
 
-
-
 class TestStatusBarIndicator:
 
     def test_indicator_appears_after_stashing(self, cli):
@@ -193,7 +159,6 @@ class TestStatusBarIndicator:
         finally:
             cli._prompt_stash.clear()
 
-
     def test_indicator_clears_after_restore(self, cli):
         cli._prompt_stash.clear()
         cli._status_bar_visible = True
@@ -201,5 +166,3 @@ class TestStatusBarIndicator:
         cli._prompt_stash.pop()
         text = "".join(t for _, t in cli._get_status_bar_fragments())
         assert "📌" not in text
-
-

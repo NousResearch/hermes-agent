@@ -7,6 +7,7 @@ import threading
 import time
 import types
 from types import SimpleNamespace
+from urllib.parse import quote
 
 import pytest
 
@@ -395,6 +396,9 @@ class DelayedProgressAgent:
         }
 
 
+_ACTIVE_ADAPTER: dict = {}  # the adapter of the run in flight, for agents that pace on its sends
+
+
 class ManyProgressLinesAgent:
     """Emits enough tool-progress lines to exceed a single platform bubble."""
 
@@ -409,7 +413,14 @@ class ManyProgressLinesAgent:
         # Let the progress task create the first editable bubble, then enqueue
         # the rest quickly.  The cancellation drain must roll them into fresh
         # editable bubbles instead of trying to edit the first one past limit.
-        time.sleep(0.35)
+        # Wait for the bubble itself, not a fixed interval: on a loaded CI runner
+        # 0.35s is not always enough and every line then lands before the first
+        # send, so nothing is ever edited.
+        adapter = _ACTIVE_ADAPTER.get("adapter")
+        deadline = time.monotonic() + 5.0
+        while adapter is not None and not adapter.sent and time.monotonic() < deadline:
+            time.sleep(0.02)
+        time.sleep(0.05)
         for idx in range(1, 8):
             cb("tool.started", "terminal", f"overflow-line-{idx}-" + "x" * 45, {})
         time.sleep(0.1)
@@ -451,7 +462,6 @@ def _make_runner(adapter):
     runner._fallback_model = None
     runner._session_db = None
     runner._running_agents = {}
-    runner._session_run_generation = {}
     runner.session_store = SimpleNamespace(_entries={}, _save=lambda: None)
     runner.hooks = SimpleNamespace(loaded_hooks=False)
     runner.config = SimpleNamespace(
@@ -460,31 +470,6 @@ def _make_runner(adapter):
         stt_enabled=False,
     )
     return runner
-
-
-def test_tool_progress_mode_reads_profile_scope_not_process_environ(monkeypatch, tmp_path):
-    """HERMES_TOOL_PROGRESS_MODE must resolve through the active profile's secret scope, not
-    process-wide ``os.environ``. Under gateway multiplexing ``os.environ`` carries whichever
-    profile's ``.env`` loaded last, so a raw ``os.getenv`` here would leak that profile's setting
-    into every other profile's turns (#116898)."""
-    from agent import secret_scope
-
-    gateway_run = importlib.import_module("gateway.run")
-    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
-
-    # Simulates a leaked env var from whichever profile's process env loaded last.
-    monkeypatch.setenv("HERMES_TOOL_PROGRESS_MODE", "off")
-    # This profile's OWN scoped value, which must win over the leaked process env.
-    token = secret_scope.set_secret_scope({"HERMES_TOOL_PROGRESS_MODE": "all"})
-    try:
-        adapter = ProgressCaptureAdapter(platform=Platform.SLACK)
-        runner = _make_runner(adapter)
-        source = SessionSource(platform=Platform.SLACK, chat_id="D1", chat_type="dm", thread_id=None)
-        disp = runner._run_agent_display_settings(source)
-    finally:
-        secret_scope.reset_secret_scope(token)
-
-    assert disp.progress_mode == "all"
 
 
 def test_tool_progress_mode_follows_profile_through_the_real_scoping_seam(monkeypatch, tmp_path):
@@ -533,9 +518,9 @@ async def test_run_agent_progress_uses_event_message_id_for_slack_dm(monkeypatch
     # Since PR #8006, Slack's built-in display tier sets tool_progress="off"
     # by default. Override via config so this test still exercises the
     # progress-callback path the Slack DM event_message_id threading depends on.
-    import yaml
+    import hermes_yaml as yaml
     (tmp_path / "config.yaml").write_text(
-        yaml.dump({"display": {"platforms": {"slack": {"tool_progress": "all"}}}}),
+        yaml.safe_dump({"display": {"platforms": {"slack": {"tool_progress": "all"}}}}),
         encoding="utf-8",
     )
 
@@ -625,9 +610,9 @@ async def test_progress_carries_anchor_for_relay_discord_auto_thread(monkeypatch
     SAME auto-thread as the final reply — otherwise the search-status updates
     leak into the parent channel (staging repro 2026-08-02)."""
     monkeypatch.setenv("HERMES_TOOL_PROGRESS_MODE", "all")
-    import yaml
+    import hermes_yaml as yaml
     (tmp_path / "config.yaml").write_text(
-        yaml.dump({"display": {"platforms": {"discord": {"tool_progress": "all"}}}}),
+        yaml.safe_dump({"display": {"platforms": {"discord": {"tool_progress": "all"}}}}),
         encoding="utf-8",
     )
 
@@ -684,9 +669,9 @@ async def test_progress_no_anchor_for_native_discord_thread_event(monkeypatch, t
     auto-thread lane) must NOT get the synthetic prospective anchor — it already
     routes by its real thread. Guards against over-broadening the relay fix."""
     monkeypatch.setenv("HERMES_TOOL_PROGRESS_MODE", "all")
-    import yaml
+    import hermes_yaml as yaml
     (tmp_path / "config.yaml").write_text(
-        yaml.dump({"display": {"platforms": {"discord": {"tool_progress": "all"}}}}),
+        yaml.safe_dump({"display": {"platforms": {"discord": {"tool_progress": "all"}}}}),
         encoding="utf-8",
     )
 
@@ -767,7 +752,7 @@ def _run_long_preview_helper(monkeypatch, tmp_path, preview_length=0):
     that _run_agent reads — so the gateway picks it up the same way production does.
     """
     import asyncio
-    import yaml
+    import hermes_yaml as yaml
 
     monkeypatch.setenv("HERMES_TOOL_PROGRESS_MODE", "all")
 
@@ -781,7 +766,7 @@ def _run_long_preview_helper(monkeypatch, tmp_path, preview_length=0):
 
     # Write config.yaml so _run_agent picks up tool_preview_length
     config = {"display": {"tool_preview_length": preview_length}}
-    (tmp_path / "config.yaml").write_text(yaml.dump(config), encoding="utf-8")
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
 
     adapter = ProgressCaptureAdapter()
     runner = _make_runner(adapter)
@@ -826,7 +811,7 @@ def test_all_mode_respects_custom_preview_length(monkeypatch, tmp_path):
 
 def test_discord_truncated_tool_url_links_to_full_destination(monkeypatch, tmp_path):
     """The real gateway path must retain the URL beyond its visible cap."""
-    import yaml
+    import hermes_yaml as yaml
 
     monkeypatch.setenv("HERMES_TOOL_PROGRESS_MODE", "all")
 
@@ -839,7 +824,7 @@ def test_discord_truncated_tool_url_links_to_full_destination(monkeypatch, tmp_p
     monkeypatch.setitem(sys.modules, "run_agent", fake_run_agent)
 
     (tmp_path / "config.yaml").write_text(
-        yaml.dump({"display": {"tool_preview_length": 0}}),
+        yaml.safe_dump({"display": {"tool_preview_length": 0}}),
         encoding="utf-8",
     )
 
@@ -1076,9 +1061,9 @@ async def _run_with_agent(
     scope_id=None,
 ):
     if config_data:
-        import yaml
+        import hermes_yaml as yaml
 
-        (tmp_path / "config.yaml").write_text(yaml.dump(config_data), encoding="utf-8")
+        (tmp_path / "config.yaml").write_text(yaml.safe_dump(config_data), encoding="utf-8")
 
     fake_dotenv = types.ModuleType("dotenv")
     fake_dotenv.load_dotenv = lambda *args, **kwargs: None
@@ -1089,6 +1074,7 @@ async def _run_with_agent(
     monkeypatch.setitem(sys.modules, "run_agent", fake_run_agent)
 
     adapter = adapter_cls(platform=platform)
+    _ACTIVE_ADAPTER["adapter"] = adapter
     runner = _make_runner(adapter)
     gateway_run = importlib.import_module("gateway.run")
     if config_data and "streaming" in config_data:
@@ -1588,7 +1574,7 @@ async def test_run_agent_queued_message_delivers_first_response_media(monkeypatc
         "image_batches": [
             {
                 "chat_id": "discord-thread",
-                "images": [(media_path.as_uri(), "")],
+                "images": [(f"file://{quote(str(media_path))}", "")],
                 "metadata": {"thread_id": "discord-thread"},
             }
         ],
@@ -1629,7 +1615,7 @@ async def test_run_agent_queued_message_delivers_streamed_first_response_media(
     assert adapter.image_batches == [
         {
             "chat_id": "discord-thread",
-            "images": [(media_path.as_uri(), "")],
+            "images": [(f"file://{quote(str(media_path))}", "")],
             "metadata": {"thread_id": "discord-thread"},
         }
     ]
@@ -1782,8 +1768,8 @@ async def test_base_processing_stops_typing_before_hung_post_delivery_callback(
     adapter._active_sessions[session_key] = asyncio.Event()
     adapter._post_delivery_callbacks[session_key] = _post_delivery_cb
 
-    await asyncio.wait_for(
-        adapter._process_message_background(event, session_key), timeout=1.0
+    await asyncio.wait_for(  # a hang bound, not a latency budget: the ledger's first write builds state.db
+        adapter._process_message_background(event, session_key), timeout=30.0
     )
 
     assert [call["content"] for call in adapter.sent] == ["done"]
@@ -1801,10 +1787,10 @@ async def test_base_processing_stops_typing_before_hung_post_delivery_callback(
 
 @pytest.mark.asyncio
 async def test_run_agent_drops_tool_progress_after_generation_invalidation(monkeypatch, tmp_path):
-    import yaml
+    import hermes_yaml as yaml
 
     (tmp_path / "config.yaml").write_text(
-        yaml.dump({"display": {"tool_progress": "all"}}),
+        yaml.safe_dump({"display": {"tool_progress": "all"}}),
         encoding="utf-8",
     )
 
@@ -1815,7 +1801,7 @@ async def test_run_agent_drops_tool_progress_after_generation_invalidation(monke
     fake_run_agent = types.ModuleType("run_agent")
     fake_run_agent.AIAgent = DelayedProgressAgent
     monkeypatch.setitem(sys.modules, "run_agent", fake_run_agent)
-    import tools.terminal_tool  # noqa: F401 - register terminal tool metadata
+    import tools.terminal_tool
 
     adapter = ProgressCaptureAdapter(platform=Platform.DISCORD)
     runner = _make_runner(adapter)
@@ -1830,7 +1816,7 @@ async def test_run_agent_drops_tool_progress_after_generation_invalidation(monke
         thread_id=None,
     )
     session_key = "agent:main:discord:dm:dm-1"
-    runner._session_run_generation[session_key] = 1
+    runner._session_state(session_key).persistent.run_generation = 1
 
     original_send = adapter.send
     invalidated = {"done": False}
@@ -1863,10 +1849,10 @@ async def test_run_agent_drops_tool_progress_after_generation_invalidation(monke
 
 @pytest.mark.asyncio
 async def test_run_agent_drops_interim_commentary_after_generation_invalidation(monkeypatch, tmp_path):
-    import yaml
+    import hermes_yaml as yaml
 
     (tmp_path / "config.yaml").write_text(
-        yaml.dump({"display": {"tool_progress": "off", "interim_assistant_messages": True}}),
+        yaml.safe_dump({"display": {"tool_progress": "off", "interim_assistant_messages": True}}),
         encoding="utf-8",
     )
 
@@ -1891,7 +1877,7 @@ async def test_run_agent_drops_interim_commentary_after_generation_invalidation(
         thread_id=None,
     )
     session_key = "agent:main:discord:dm:dm-2"
-    runner._session_run_generation[session_key] = 1
+    runner._session_state(session_key).persistent.run_generation = 1
 
     original_send = adapter.send
     invalidated = {"done": False}
@@ -2013,7 +1999,7 @@ async def test_terminal_progress_renders_fenced_code_block(monkeypatch, tmp_path
     fake_run_agent = types.ModuleType("run_agent")
     fake_run_agent.AIAgent = TerminalCommandAgent
     monkeypatch.setitem(sys.modules, "run_agent", fake_run_agent)
-    import tools.terminal_tool  # noqa: F401 - register terminal emoji
+    import tools.terminal_tool
 
     adapter = CodeBlockProgressAdapter(platform=Platform.TELEGRAM)
     runner = _make_runner(adapter)
@@ -2066,7 +2052,7 @@ async def test_terminal_progress_verbose_shows_full_command(monkeypatch, tmp_pat
     fake_run_agent = types.ModuleType("run_agent")
     fake_run_agent.AIAgent = TerminalCommandAgent
     monkeypatch.setitem(sys.modules, "run_agent", fake_run_agent)
-    import tools.terminal_tool  # noqa: F401 - register terminal emoji
+    import tools.terminal_tool
 
     adapter = CodeBlockProgressAdapter(platform=Platform.TELEGRAM)
     runner = _make_runner(adapter)

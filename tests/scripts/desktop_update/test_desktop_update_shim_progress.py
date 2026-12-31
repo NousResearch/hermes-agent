@@ -115,17 +115,14 @@ def test_unreadable_status_still_serves_a_running_state(progress):
 # Stands in for `hermes update`, and reports the stage that was on screen
 # while it ran -- the update child is the only thing that can observe the
 # window's state at the exact moment of the longest wait in the hand-off.
-FAKE_HERMES = """#!/bin/bash
+FAKE_HERMES = """#!/usr/bin/env bash
 # The hand-off probes `update --help` for --keep-stash support before the
 # real update call; answer it without consuming a counted call so the
 # exits.N mapping below still refers to actual update attempts.
 case "$*" in *--help*) echo "--keep-stash"; exit 0 ;; esac
 n="$(cat "$HERMES_TEST_CALLS" 2>/dev/null || echo 0)"; n=$((n + 1))
 printf '%s' "$n" > "$HERMES_TEST_CALLS"
-for f in "$TMPDIR"/hermes-update-status.[0-9]*; do
-  case "$f" in *.tmp) continue ;; esac
-  cp "$f" "$HERMES_TEST_CAPTURE.$n" 2>/dev/null
-done
+cp "$HERMES_UPDATE_STATUS_FILE" "$HERMES_TEST_CAPTURE.$n" 2>/dev/null
 exit "$(cat "$HERMES_TEST_EXITS.$n" 2>/dev/null || echo 0)"
 """
 
@@ -150,6 +147,7 @@ def _run_handoff(tmp_path, exits: dict[int, int]) -> list[dict]:
         "HERMES_TEST_CALLS": str(calls),
         "HERMES_TEST_EXITS": str(tmp_path / "exits"),
     }
+    env.pop("HERMES_HOME", None)  # Exercise the legacy install-parent fallback.
     # The hand-off daemonizes and the launcher exits immediately; the result
     # file is the orchestrator's own completion signal.
     subprocess.run(
@@ -173,7 +171,7 @@ def _run_handoff(tmp_path, exits: dict[int, int]) -> list[dict]:
 
     seen = sorted(tmp_path.glob("seen.*"), key=lambda p: int(p.suffix[1:]))
 
-    return [json.loads(p.read_text()) for p in seen]
+    return [json.loads(p.read_text(encoding="utf-8-sig")) for p in seen]
 
 
 @requires_posix_handoff

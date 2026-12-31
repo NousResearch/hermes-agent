@@ -32,6 +32,13 @@ def test_boot_notice_only_labels_configured_standalone_profiles(standalone_home,
     assert any(r.levelname == "WARNING" and "boot notice failed" in r.message for r in caplog.records)
 
 
+@pytest.fixture(autouse=True)
+def _short_channel_wait(monkeypatch):
+    # Peers that never answer here are silent by design; production waits ATTACH_CHANNEL_WAIT_S
+    # for a booting peer's control socket, which these verdicts do not depend on.
+    monkeypatch.setattr(host_attach, "ATTACH_CHANNEL_WAIT_S", 0.0)
+
+
 @pytest.fixture
 def standalone_home(tmp_path, monkeypatch):
     root = tmp_path / "hermes"
@@ -66,7 +73,7 @@ def test_standalone_attach_requires_known_unserved_profile(standalone_home, monk
     assert requests == [], "an opted-out profile must never ask the host to serve it"
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 @pytest.mark.parametrize("served,known", [(False, True), (True, True), (False, False)])
 def test_standalone_lock_loser_requires_known_unserved_profile(
     standalone_home, monkeypatch, capsys, served, known,
@@ -94,7 +101,7 @@ def test_standalone_lock_loser_requires_known_unserved_profile(
                 assert "rescan-profiles" in capsys.readouterr().out
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 @pytest.mark.parametrize("host_name", ["default", "member"])
 def test_standalone_owner_cannot_hide_a_live_multiplexer(standalone_home, monkeypatch, host_name):
     """A starts first, host starts beside A, then B opts out before the host rescans."""

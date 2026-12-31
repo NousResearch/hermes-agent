@@ -405,7 +405,9 @@ describe.skipIf(process.platform === 'win32')('a clipboard helper that never exi
     const execFileAsync = promisify(execFile)
 
     const run = ((cmd: string, _args: string[], opts: object) =>
-      cmd === 'wl-paste' ? execFileAsync('sleep', ['30'], opts) : execFileAsync('echo', ['from xclip'], opts)) as unknown as typeof execFileAsync
+      cmd === 'wl-paste'
+        ? execFileAsync('sleep', ['30'], opts)
+        : execFileAsync('echo', ['from xclip'], opts)) as unknown as typeof execFileAsync
 
     await expect(readClipboardText('linux', run, wayland, 300)).resolves.toBe('from xclip\n')
   })

@@ -697,9 +697,9 @@ describe('clarify and approvals (#90694)', () => {
     room.turns.touchGroupClarify(prompt, member)
     room.turns.touchGroupClarify(prompt, member)
 
-    await expect.poll(() => room.gateway.rpcFor('clarify.activity').map(call => call.params)).toEqual([
-      { request_id: prompt.requestId, session_id: 'member-chat' }
-    ])
+    await expect
+      .poll(() => room.gateway.rpcFor('clarify.activity').map(call => call.params))
+      .toEqual([{ request_id: prompt.requestId, session_id: 'member-chat' }])
   })
 
   it('locks one batch question per clarify.lock call, in order', async () => {

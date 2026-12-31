@@ -2048,6 +2048,9 @@ delegation:
 # Display
 # =============================================================================
 display:
+  # Ctrl+G external editor: submit on save, or leave the draft for Enter.
+  editor_auto_submit: true
+
   # Use compact banner mode (hides the ASCII-art banner, shows a single line).
   #   true:  Compact single-line banner
   #   false: Full ASCII banner with tool/skill summary (default)

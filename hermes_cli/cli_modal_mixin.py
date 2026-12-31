@@ -301,7 +301,9 @@ class CLIModalMixin:
             # accept_handler, so validate_and_handle can't route through it; chain a done-callback
             # that re-uses the real submit pipeline (TUI Ctrl+G parity: save == send).
             task = target_buffer.open_in_editor(validate_and_handle=False)
-            if task is not None and hasattr(task, "add_done_callback"):
+            auto_submit = ((getattr(self, "config", None) or {}).get("display") or {}).get(
+                "editor_auto_submit", True)
+            if auto_submit and task is not None and hasattr(task, "add_done_callback"):
                 task.add_done_callback(lambda _t, b=target_buffer: self._submit_editor_buffer(b))
             return True
         except Exception as exc:
@@ -309,58 +311,22 @@ class CLIModalMixin:
             return False
 
     def _submit_editor_buffer(self, buffer) -> None:
-        """Submit the draft an external editor left in ``buffer`` (Ctrl+G done-callback), mirroring
-        the `enter` keybinding: empty save ignored, bang/slash dispatched, else queued. Runs on the
-        prompt_toolkit loop, so it must stay cheap/non-blocking."""
-        from cli import _DIM, _RST, _cprint, _looks_like_slash_command
-        try:
-            text = (getattr(buffer, "text", "") or "").strip()
-        except Exception:
-            return
-        if not text:
-            return
+        """Submit an external-editor draft through the same composer path as Enter."""
+        from types import SimpleNamespace
+        from cli import _DIM, _RST, _cprint
 
         app = getattr(self, "_app", None)
-
-        def _done() -> None:
-            self._reset_input_buffer(buffer)
-            if app is not None:
-                app.invalidate()
-
-        # `!<command>` shell mode is checked before slash dispatch, matching the Enter path.
+        # The editor can outlive the composer focus or a modal can open while
+        # it runs. Never submit another buffer or use a draft as a modal answer.
+        if (app is None or app.current_buffer is not buffer or self._command_running
+                or self._sudo_state or self._secret_state or self._approval_state
+                or getattr(self, "_slash_confirm_state", None) or self._clarify_state
+                or self._connection_state):
+            return
         try:
-            if self.handle_bang_shell(text):
-                _done()
-                return
+            self._tui_submit_buffer(SimpleNamespace(app=app), buffer)
         except Exception as exc:
-            _cprint(f"  {_DIM}{t('cli.editor.shell_command_failed', error=exc)}{_RST}")
-            _done()
-            return
-
-        if _looks_like_slash_command(text):
-            try:
-                if not self.process_command(text):
-                    self._should_exit = True
-                    if app is not None and app.is_running:
-                        app.exit()
-            except Exception as exc:
-                _cprint(f"  {_DIM}{t('cli.editor.command_failed', error=exc)}{_RST}")
-            finally:
-                _done()
-            return
-
-        if self._agent_running:
-            # Agent busy → honour the configured busy-input behaviour (interrupt/steer remain
-            # reachable via the normal Enter path).
-            if self.busy_input_mode == "interrupt":
-                self._interrupt_queue.put(text)
-            else:
-                self._pending_input.put(text)
-            preview = text[:80] + ("..." if len(text) > 80 else "")
-            _cprint(f"  {t('cli.editor.queued_next_turn', preview=preview)}")
-        else:
-            self._pending_input.put(text)
-        _done()
+            _cprint(f"  {_DIM}{t('cli.editor.command_failed', error=exc)}{_RST}")
 
     def _inline_pastes(self, buffer) -> None:
         """Replace collapsed ``[Pasted text #N -> file]`` placeholders in ``buffer`` with real text.

@@ -16,7 +16,7 @@ from typing import Any, NamedTuple, Optional
 from hermes_cli.providers import (
     LLAMACPP_ALIASES, ProviderDef, custom_provider_aliases, determine_api_mode, get_label,
     host_mandated_api_mode, is_aggregator, normalize_provider, overlay_profile_id, resolve_provider_full)
-from hermes_cli.model_normalize import normalize_model_for_provider
+from hermes_cli.model_normalize import normalize_model_for_provider, strip_ollama_prefix
 from agent.models_dev import (
     ModelCapabilities, ModelInfo, get_model_capabilities, get_model_info, list_provider_models)
 from utils import base_url_host_matches, base_url_hostname, base_url_origin
@@ -1081,7 +1081,7 @@ def _unknown_provider_message(explicit_provider: str) -> str:
         f"providers, or define it in config.yaml under 'providers:'.")
     try:  # Surface common config issues that cause provider resolution failures
         from hermes_cli.config import validate_config_structure
-        issues = validate_config_structure()
+        issues = validate_config_structure(hooks=False)
         if issues:
             msg += "\n\nRun 'hermes doctor' — config issues detected:" + "".join(f"\n  • {ci.message}" for ci in issues[:3])
     except Exception:
@@ -1656,7 +1656,7 @@ def _validate_switch(st: _Switch) -> Optional[ModelSwitchResult]:
     from hermes_cli.models_local import _get_ollama_request_headers
     from hermes_cli.models_validate import validate_requested_model
     st.new_model = _resolve_named_custom_model_id(st.new_model, st.target_provider, st.custom_providers)
-    st.new_model = normalize_model_for_provider(st.new_model, st.target_provider)
+    st.new_model = normalize_model_for_provider(strip_ollama_prefix(st.new_model, st.base_url), st.target_provider)
 
     from hermes_cli.chat_catalog import is_known_non_chat_model
     if is_known_non_chat_model(st.new_model):

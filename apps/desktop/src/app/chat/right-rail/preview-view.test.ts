@@ -118,6 +118,24 @@ describe('what the user is looking at', () => {
     expect(place('Around\n\nBelow')).toMatchObject({ visible_text: 'Around' })
   })
 
+  it('reports text a component draws as on screen, and as selected, by what the page text tells of it', () => {
+    layOut('<p data-y="0">Shop</p><x-box></x-box>')
+    const root = document.querySelector('x-box')!.attachShadow({ mode: 'open' })
+    root.innerHTML = '<p data-y="-900">Above it</p><p data-y="40" id="t">Terms of the offer</p><p data-y="60" data-secret>s3cret words here</p>'
+    const range = document.createRange()
+    range.selectNodeContents(root.getElementById('t')!)
+    const selection = { getRangeAt: () => range, isCollapsed: false, rangeCount: 1 }
+    Object.assign(root, { getSelection: () => selection })
+
+    // As a page read answers: components after the page, the marked part left out.
+    const text = 'Shop\n\nAbove it\n\nTerms of the offer'
+
+    expect(place(text)).toMatchObject({ selected_text: 'Terms of the offer', visible_text: 'Terms of the offer' })
+
+    range.selectNodeContents(root.lastChild!)
+    expect(place(text).selected_text).toBeUndefined()
+  })
+
   it('still places the visible part when the page text leaves some of it out', () => {
     layOut('<p data-y="0">First line</p><p data-y="40" data-secret>s3cret</p><p data-y="80">Last line</p>')
 

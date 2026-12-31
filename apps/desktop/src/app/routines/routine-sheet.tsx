@@ -243,7 +243,7 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
   const ownsSheet = () => $routineSheet.get() === sheet
 
   async function save(attempt: null | PausedAttempt) {
-    return source.mutate(async isCurrent => {
+    return source.mutate(job?.connection_id, async isCurrent => {
       if (job) {
         return updateCronJob(job.id, updatePayload(draft, job), source.scopeFor(job))
       }
@@ -310,11 +310,11 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
           title: job ? t.cron.updated : t.cron.created
         })
         closeRoutineSheet()
-        selectRoutine(refOf(saved))
+        selectRoutine(refOf({ ...saved, connection_id: job?.connection_id }))
       }
     } catch (err) {
       if (ownsSheet()) {
-        notifyError(err, attempt ? copy.pauseUnconfirmed : t.cron.failedSave)
+        notifyError(err, attempt ? copy.pauseUnconfirmed : t.cron.failedSave, { durationMs: 0 })
       }
     } finally {
       if (ownsSheet()) {
@@ -340,7 +340,9 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
           }}
         >
           {agentChoice && (
-            <AgentField locked={Boolean(job || staged)} onChange={profile => set({ profile })} profile={draft.profile} />
+            <AgentField
+              connectionId={job?.connection_id}
+              locked={Boolean(job || staged)} onChange={profile => set({ profile })} profile={draft.profile} />
           )}
           {!job && <StartFromField onChange={pickStart} value={start} />}
           {choosing && (
@@ -443,7 +445,7 @@ function RoutineFields({ developer, draft, error, job, set, source }: FieldsProp
         </Field>
       )}
       <ScheduleField invalid={error === 'schedule'} onChange={pick => set({ pick })} pick={draft.pick} />
-      <DeliveryField onChange={deliver => set({ deliver })} profile={draft.profile} source={source} value={draft.deliver} />
+      <DeliveryField onChange={deliver => set({ deliver })} profile={draft.profile} scope={job ? source.scopeFor(job) : source.createScope(draft.profile)} value={draft.deliver} />
       <AdvancedFields draft={draft} routineId={developer && job ? job.id : undefined} scriptOnly={scriptOnly} set={set} />
     </>
   )

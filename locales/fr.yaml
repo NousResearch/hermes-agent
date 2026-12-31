@@ -3266,6 +3266,7 @@ cli:
     import:
       usage: "Usage : /backup import <archive.tar.gz> [--name <nom>]"
       imported: "✓ Profil '{name}' importé dans {path}"
+      left_out: "Non copié depuis le config.yaml partagé (à définir vous-même si besoin) : {settings}"
       wrapper_created: "Wrapper créé : {path}"
       use_it: "Utilisez-le : hermes -p {name}"
     stop:
@@ -4208,7 +4209,7 @@ tips:
   t149: "Si une réponse cron commence par [SILENT], la livraison est supprimée — pratique pour les tâches de simple surveillance."
   t150: "Cron accepte les délais relatifs (30m), les intervalles (every 2h), les expressions cron et les horodatages ISO."
   t151: "Les tâches cron s'exécutent dans des sessions d'agent entièrement neuves — les prompts doivent être autonomes."
-  t152: "Le mode vocal fonctionne sans aucune clé API si faster-whisper est installé (reconnaissance vocale locale gratuite)."
+  t152: "Le mode vocal fonctionne sans aucune clé API : la reconnaissance vocale tourne gratuitement sur cette machine."
   t153: "Cinq fournisseurs TTS disponibles : Edge TTS (gratuit), ElevenLabs, OpenAI, NeuTTS (local gratuit), MiniMax."
   t154: "/voice on active le mode vocal dans la CLI. Ctrl+B active ou désactive l'enregistrement en appuyer-pour-parler."
   t155: "Le TTS en streaming lit les phrases au fil de leur génération — pas besoin d'attendre la réponse complète."

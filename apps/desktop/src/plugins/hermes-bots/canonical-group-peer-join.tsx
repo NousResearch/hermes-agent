@@ -131,7 +131,7 @@ function PeerJoinRows({ binding, room, routes, methods, onChanged, onReplaced }:
     const key = registerCanonicalGroup({ connectionId: binding.connectionId, profile: binding.profile }, next.room)
 
     if (next.ended) {endCanonicalGroup(binding)} else {
-      host.notify({ kind: 'error', message: next.unjoined.length
+      host.notify({ kind: 'error', durationMs: 0, message: next.unjoined.length
         ? labels.peerStartWithoutKept.replace('{reason}', next.unjoined.map(({ member, error }) => peerJoinText(error, canonicalMemberName(member), labels)).join(' ') +
           (next.unjoined.some(({ error }) => error instanceof PeerJoinError && error.reason === 'registration_unconfirmed') ? '' : ' ' + labels.peerStartWithoutRetry))
         : next.disbandError instanceof Error ? next.disbandError.message

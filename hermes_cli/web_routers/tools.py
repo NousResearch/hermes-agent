@@ -443,7 +443,7 @@ async def get_toolset_config(name: str, profile: Optional[str] = None):
                 "active_provider": active_provider}
             if name == "stt":
                 # The provider an unset stt.provider actually runs (the transcriber's resolver, in
-                # this profile's scope), so the picker names it instead of assuming Local Whisper.
+                # this profile's scope), so the picker names it instead of assuming Local transcription.
                 # health: allow PLC0415 -- the transcriber pulls the audio stack; only the STT panel asks
                 from speech.transcription.transcriber import auto_stt_provider
                 payload["stt_auto_provider"] = auto_stt_provider(config.get("stt") or {})

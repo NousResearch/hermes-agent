@@ -2993,6 +2993,7 @@ cli:
     import:
       usage: "사용법: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ 프로필 '{name}'을(를) {path}에 가져왔어요"
+      left_out: "공유된 config.yaml에서 복사하지 않은 설정(필요하면 직접 설정하세요): {settings}"
       wrapper_created: "래퍼 생성됨: {path}"
       use_it: "사용하기: hermes -p {name}"
     stop:
@@ -3895,7 +3896,7 @@ tips:
   t149: "크론 응답이 [SILENT]로 시작하면 전달이 억제돼요 — 모니터링 전용 작업에 유용해요."
   t150: "크론은 상대 지연(30m), 간격(every 2h), 크론 표현식, ISO 타임스탬프를 지원해요."
   t151: "크론 작업은 완전히 새로운 에이전트 세션에서 실행돼요 — 프롬프트는 그 자체로 완결되어야 해요."
-  t152: "faster-whisper가 설치되어 있으면 API 키 없이도 음성 모드를 쓸 수 있어요 (무료 로컬 음성 인식)."
+  t152: "API 키 없이도 음성 모드를 쓸 수 있어요. 음성 인식은 이 컴퓨터에서 무료로 실행돼요."
   t153: "음성 합성 제공자는 다섯 가지예요: Edge TTS (무료), ElevenLabs, OpenAI, NeuTTS (무료 로컬), MiniMax."
   t154: "/voice on으로 CLI에서 음성 모드를 켤 수 있어요. Ctrl+B로 푸시 투 토크 녹음을 전환해요."
   t155: "스트리밍 음성 합성은 문장이 생성되는 대로 바로 재생해요 — 전체 응답을 기다릴 필요가 없어요."

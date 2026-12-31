@@ -1001,6 +1001,8 @@ event("cron.changed", ChangeSignalPayload, doc="cron/jobs.json moved; refetch th
 event("sessions.changed", SessionsChangedPayload,
       doc="state.db moved; names affected profile(s) and changed chat ids (empty {} = legacy full refresh).")
 event("platforms.changed", ChangeSignalPayload, doc="gateway_state.json moved; refetch platform status.")
+event("plugins.changed", ChangeSignalPayload,
+      doc="An installed plugin's own page (its desktop half) was added, replaced or removed; refresh the app's copy.")
 event("projects.changed", ProjectsChangedPayload,
       doc="projects.db moved; names affected profile(s) (empty {} = legacy full refresh).")
 event("pairing.changed", ChangeSignalPayload, doc="Pairing state moved; refetch pairing.")

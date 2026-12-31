@@ -3,8 +3,10 @@ import { useEffect, useRef, useState } from 'react'
 
 import { hostHas } from '@/lib/host-capabilities'
 import { closeMeterContext, meterContextsClosed } from '@/lib/mic-meter-context'
+import { openVoiceMicrophone } from '@/lib/voice-input-device'
 import { startVoiceLevelMeter } from '@/lib/voice-level-meter'
 import { createSharedMic, type SharedMic } from '@/lib/voice-shared-mic'
+import { SOUND_GAP_MS, SOUND_LEVEL } from '@/lib/voice-silent-take'
 import { openUncancelled } from '@/lib/voice-talk-over'
 
 type BrowserAudioContext = typeof AudioContext
@@ -46,6 +48,8 @@ export interface MicRecording {
   /** Epoch ms the level meter first heard speech; absent when it never did
    *  (or the meter failed first). */
   speechStartedAt?: number
+  /** How long the level meter heard any sound (short pauses included); absent when it failed. */
+  soundMs?: number
 }
 
 export interface MicRecorderErrorCopy {
@@ -155,9 +159,7 @@ export async function openSharedMic(
   let stream: MediaStream
 
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true }
-    })
+    stream = await openVoiceMicrophone({ echoCancellation: true, noiseSuppression: true })
   } catch (error) {
     checkCurrent()
     throw micError(error, copy)
@@ -243,6 +245,7 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
   const startedAtRef = useRef(0)
   const heardSpeechRef = useRef(false)
   const speechStartedAtRef = useRef<number | undefined>(undefined)
+  const soundRef = useRef<{ lastAt: null | number; ms: number }>({ lastAt: null, ms: 0 })
   const meterFailedRef = useRef(false)
   const silenceTriggeredRef = useRef(false)
   const silenceStartedAtRef = useRef<number | null>(null)
@@ -299,6 +302,13 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
       }
 
       options.onLevel?.(normalized)
+
+      if (normalized >= SOUND_LEVEL) {
+        const sound = soundRef.current
+        const gap = now - (sound.lastAt ?? now)
+        sound.ms += gap <= SOUND_GAP_MS ? gap : 0
+        sound.lastAt = now
+      }
 
       if (!isLive()) {
         return
@@ -467,9 +477,7 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
     let stream: MediaStream
 
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true }
-      })
+      stream = await openVoiceMicrophone({ echoCancellation: true, noiseSuppression: true })
     } catch (error) {
       checkCurrent()
       throw micError(error, copy)
@@ -516,6 +524,7 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
     })
     heardSpeechRef.current = false
     speechStartedAtRef.current = undefined
+    soundRef.current = { lastAt: null, ms: 0 }
     meterFailedRef.current = false
     silenceTriggeredRef.current = false
     silenceStartedAtRef.current = null
@@ -538,6 +547,7 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
       const heardSpeech = heardSpeechRef.current
       const meterFailed = meterFailedRef.current
       const speechStartedAt = speechStartedAtRef.current
+      const soundMs = meterFailed ? undefined : soundRef.current.ms
 
       chunksRef.current = []
       cleanup()
@@ -546,7 +556,14 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
       stopResolverRef.current = null
 
       const take = chunks.length
-        ? { audio: new Blob(chunks, { type: recordingType }), durationMs, heardSpeech, meterFailed, speechStartedAt }
+        ? {
+            audio: new Blob(chunks, { type: recordingType }),
+            durationMs,
+            heardSpeech,
+            meterFailed,
+            soundMs,
+            speechStartedAt
+          }
         : null
 
       if (resolver) {

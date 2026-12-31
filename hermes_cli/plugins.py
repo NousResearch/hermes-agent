@@ -102,7 +102,8 @@ def _install_plugin_debug_handler(force: bool = False) -> None:
         return
     handler = logging.StreamHandler(sys.stderr)
     handler.setLevel(logging.DEBUG)
-    handler.setFormatter(logging.Formatter("[plugins] %(levelname)s %(message)s"))
+    from agent.redact import RedactingFormatter  # only when debugging: plugins.py is on the start path
+    handler.setFormatter(RedactingFormatter("[plugins] %(levelname)s %(message)s"))
     logger.addHandler(handler)
     logger.setLevel(logging.DEBUG)
     logger.propagate = True

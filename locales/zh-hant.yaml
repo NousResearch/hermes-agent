@@ -2993,6 +2993,7 @@ cli:
     import:
       usage: "用法：/backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ 已匯入設定檔「{name}」至 {path}"
+      left_out: "未從共用的 config.yaml 複製（如有需要請自行設定）：{settings}"
       wrapper_created: "已建立包裝腳本：{path}"
       use_it: "使用方式：hermes -p {name}"
     stop:
@@ -3895,7 +3896,7 @@ tips:
   t149: "如果排程回應以 [SILENT] 開頭，就會抑制送達 — 適合僅做監控的任務。"
   t150: "排程支援相對延遲（30m）、間隔（every 2h）、cron 表達式與 ISO 時間戳記。"
   t151: "排程任務會在全新的代理工作階段中執行 — 提示必須自成一體。"
-  t152: "只要安裝了 faster-whisper，語音模式不需任何 API 金鑰即可使用（免費的本機語音轉文字）。"
+  t152: "語音模式不需任何 API 金鑰即可使用：語音轉文字在這台電腦上免費執行。"
   t153: "共有五種 TTS 提供方：Edge TTS（免費）、ElevenLabs、OpenAI、NeuTTS（免費本機）、MiniMax。"
   t154: "/voice on 會在 CLI 中啟用語音模式。Ctrl+B 可切換按住說話錄音。"
   t155: "串流 TTS 會在句子生成的同時播放 — 不必等完整回覆結束。"

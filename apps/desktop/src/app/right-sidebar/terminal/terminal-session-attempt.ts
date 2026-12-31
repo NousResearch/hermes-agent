@@ -29,6 +29,16 @@ const TERMINAL_UNAVAILABLE_KEYS = {
   unresolved: 'rightSidebar.terminalGatewayUnresolvedBody'
 } as const
 
+// Undo what the ended program may have left switched on, before the next shell draws: its
+// full-screen view (which has no scrollback), mouse and focus reports, bracketed paste, then a
+// soft reset (cursor keys, hidden cursor, scroll region, colours). The scrollback stays.
+function leaveEndedProgram(term: Terminal) {
+  // Outside the full-screen view 1049l would still move the cursor back over old output.
+  const leaveFullScreen = term.buffer.active.type === 'alternate' ? '\x1b[?1049l' : ''
+
+  term.write(`${leaveFullScreen}\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1004l\x1b[?2004l\x1b[!p\r\n`)
+}
+
 // True once the page/app is tearing down (Cmd+Q, Alt+F4, window close, reload).
 // App quit kills the PTYs from the main process, which fires onExit in the
 // renderer — but React skips effect cleanups on teardown, so the per-instance
@@ -239,7 +249,20 @@ export function createSessionAttemptController(
               return
             }
 
-            // Only a current process exit removes the persisted tab.
+            // A shell that ended cleanly closes its tab; a failed or killed one keeps its
+            // scrollback (the error is usually the last thing it printed) and Enter starts a new shell.
+            if (exit.code || exit.signal) {
+              resumeOnly = false
+              armRetry(`\r\n${translateNow('rightSidebar.terminalExitedBody', exit.code, exit.signal)}`)
+              // Only on Enter: until then the ended screen stays up to be read.
+              retrySession = () => {
+                leaveEndedProgram(term)
+                startSession()
+              }
+
+              return
+            }
+
             removeExitedTerminal(id)
           })
         )

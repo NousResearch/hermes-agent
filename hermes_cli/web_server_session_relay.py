@@ -132,6 +132,20 @@ def ticket_subject(identity: dict | None) -> str | None:
 #: inside it tells the gateway so (``gateway.runtime_bootstrap.DASHBOARD_LOGIN``). The keeper's dial
 #: and every other caller of ``dial_gateway`` mint a plain ticket.
 _LOGIN_DIAL: contextvars.ContextVar[bool] = contextvars.ContextVar("session_relay_login_dial", default=False)
+#: Beside it, where the relayed client's browser reaches this server (``prefix.browser_base``): the gateway
+#: only sees this process's own loopback dial.
+_BROWSER_BASE: contextvars.ContextVar[str] = contextvars.ContextVar("session_relay_browser_base", default="")
+
+
+def _browser_base_of(ws: Any) -> str:
+    """``prefix.browser_base`` for a client's socket, "" when it cannot be told. Only a card's sign-in
+    needs the address, so failing to work it out never keeps a chat from connecting."""
+    from hermes_cli.dashboard_auth.prefix import browser_base
+    try:
+        return browser_base(ws)
+    except Exception:  # health: allow BLE001 -- see above: no address is a normal answer here
+        _log.debug("session relay: no browser address for this socket", exc_info=True)
+        return ""
 
 
 def signed_in(identity: dict | None) -> bool:
@@ -303,6 +317,7 @@ async def dial_gateway(home: Path, subject: str | None, *, start: bool = True):
     try:
         ticket = await asyncio.to_thread(_session_ticket, gateway_profile_home(home), found.endpoint,
                                          scope="host", subject=subject,
+                                         browser_base=_BROWSER_BASE.get(),
                                          **({"via": DASHBOARD_LOGIN} if _LOGIN_DIAL.get() else {}))
     except (OSError, ValueError) as exc:  # DiscoveryError/GatewayClientError are ValueErrors
         raise GatewayUnavailable("ticket_unavailable", type(exc).__name__) from exc
@@ -418,6 +433,7 @@ class SessionRelay:
                                        "since": time.time()}
         self._keeper: asyncio.Task | None = None
         self._local_sockets = 0
+        self.homes: set[Path] = set()  # whose chats were relayed: a card's OAuth redirect may be for them
         from hermes_cli.web_server_display_relay import DisplayAdmissions
         #: Each display ticket a relayed ``/api/ws`` received: its gateway and browser credential.
         self.display_admissions = DisplayAdmissions()
@@ -566,11 +582,13 @@ class SessionRelay:
             if home is None:
                 raise home_error or GatewayUnavailable("profile_unknown")
             # The dial runs as a task, which copies this context when it is created.
-            login = _LOGIN_DIAL.set(signed_in(identity))
+            self.homes.add(home)
+            login, base = _LOGIN_DIAL.set(signed_in(identity)), _BROWSER_BASE.set(_browser_base_of(ws))
             try:
                 dialed = await _dial_with_client_watch(ws, home, ticket_subject(identity))
             finally:
                 _LOGIN_DIAL.reset(login)
+                _BROWSER_BASE.reset(base)
         except GatewayUnavailable as exc:
             if is_launch:
                 self._note(exc.reason, exc.detail)

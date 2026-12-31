@@ -2993,6 +2993,7 @@ cli:
     import:
       usage: "用法：/backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ 已导入配置档 '{name}' 到 {path}"
+      left_out: "未从共享的 config.yaml 复制（如有需要请自行设置）：{settings}"
       wrapper_created: "已创建包装脚本：{path}"
       use_it: "使用方式：hermes -p {name}"
     stop:
@@ -3895,7 +3896,7 @@ tips:
   t149: "如果定时任务的回复以 [SILENT] 开头，则不会投递——适合仅做监控的任务。"
   t150: "定时任务支持相对延迟（30m）、固定间隔（every 2h）、cron 表达式和 ISO 时间戳。"
   t151: "定时任务在全新的代理会话中运行——提示词必须自成一体。"
-  t152: "若已安装 faster-whisper，语音模式无需任何 API 密钥即可使用（免费的本地语音转文字）。"
+  t152: "语音模式无需任何 API 密钥即可使用：语音转文字在这台电脑上免费运行。"
   t153: "提供五种 TTS 提供方：Edge TTS（免费）、ElevenLabs、OpenAI、NeuTTS（免费本地）、MiniMax。"
   t154: "/voice on 在 CLI 中启用语音模式。Ctrl+B 切换按键说话录音。"
   t155: "流式 TTS 边生成边逐句播放——无需等待完整回复。"

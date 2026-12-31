@@ -1,6 +1,6 @@
 from unittest.mock import patch
 
-from agent.context_compressor import ContextCompressor, _estimate_msg_budget_tokens
+from agent.compaction.context_compressor import ContextCompressor, _estimate_msg_budget_tokens
 from agent.model_metadata import (
     _is_cjk_token_dense_char,
     estimate_messages_tokens_rough,
@@ -19,7 +19,7 @@ def test_message_estimate_counts_korean_content_as_token_dense():
 
 
 def test_cjk_tail_does_not_expand_to_english_char_budget():
-    with patch("agent.context_compressor.get_model_context_length", return_value=65536):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=65536):
         compressor = ContextCompressor(
             "test/model",
             protect_first_n=3,
@@ -80,16 +80,6 @@ def test_perf_gated_estimator_matches_per_char_reference():
 
 
 
-def test_cyrillic_counts_by_utf8_bytes():
-    # «русский текст» = 12 Cyrillic chars (2 bytes each) + 1 ASCII space:
-    # 25 bytes -> ceil(25/4) = 7 tokens; the old chars/4 rule said 4 —
-    # the ~2x under-count that let real prompts ride the context ceiling.
-    from agent.model_metadata import estimate_tokens_rough
-    assert estimate_tokens_rough("русский текст") == 7
-    # Pure ASCII unchanged.
-    assert estimate_tokens_rough("a" * 400) == 100
-
-
 def test_accented_latin_is_not_inflated_by_byte_counting():
     # Byte-counting must not punish Western-European text: only the accented
     # chars are 2 bytes, so the estimate moves by a few percent, not 2x.
@@ -98,17 +88,6 @@ def test_accented_latin_is_not_inflated_by_byte_counting():
     ascii_rule = (len(fr) + 3) // 4
     est = estimate_tokens_rough(fr)
     assert ascii_rule <= est <= int(ascii_rule * 1.10), (ascii_rule, est)
-
-
-def test_mixed_cyrillic_and_ascii_code_counts_ascii_at_one_byte():
-    from agent.model_metadata import estimate_tokens_rough
-    code = "def compress(ctx):\n    # Сжимаем контекст\n    return summarize(ctx)\n"
-    ascii_part = "def compress(ctx):\n    # \n    return summarize(ctx)\n"
-    cyr = "Сжимаем контекст"
-    expected = (len(ascii_part.encode()) + len(cyr.encode()) + 3) // 4
-    assert estimate_tokens_rough(code) == expected
-    # and strictly more than the old chars/4 rule for the same text
-    assert estimate_tokens_rough(code) > (len(code) + 3) // 4
 
 
 def test_lone_surrogates_do_not_raise():

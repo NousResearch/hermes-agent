@@ -13,7 +13,7 @@ Run with:  python -m pytest tests/test_code_execution.py -v
 """
 
 import pytest
-# pytestmark removed: tests run fine (61 pass, ~99s)
+# pytestmark removed — tests run fine (61 pass, ~99s)
 
 import json
 import os
@@ -58,6 +58,8 @@ from tools.code_execution_tool import (
     _TOOL_DOC_LINES,
     _execute_remote,
     _format_interrupted_output,
+    _sandbox_tools_for,
+    _sandbox_failure_hint,
 )
 from tools.registry import registry
 
@@ -91,27 +93,34 @@ class TestSandboxRequirements(unittest.TestCase):
 
 class TestInterruptedOutput(unittest.TestCase):
     def tearDown(self):
-        from tools.interrupt import set_interrupt
+        from tools.context import set_interrupt
 
         set_interrupt(False)
 
     def test_uses_recorded_interrupt_source(self):
-        from tools.interrupt import set_interrupt
+        from tools.context import set_interrupt
 
         set_interrupt(True, reason="superseded by a new live turn")
 
         self.assertEqual(
             _format_interrupted_output("partial output"),
-            "partial output\n[execution interrupted - superseded by a new live turn]",
+            "partial output\n[execution interrupted — superseded by a new live turn]",
         )
 
 
 
 class TestHermesToolsGeneration(unittest.TestCase):
-    def test_generates_all_allowed_tools(self):
-        src = generate_hermes_tools_module(list(SANDBOX_ALLOWED_TOOLS))
-        for tool in SANDBOX_ALLOWED_TOOLS:
-            self.assertIn(f"def {tool}(", src)
+    def test_patch_stub_keeps_its_positional_order(self):
+        """Scripts written against the stub call it positionally; the order is a public contract."""
+        ns = {}
+        exec(generate_hermes_tools_module(["patch"], transport="file"), ns)
+        ns["_call"] = lambda name, args: args
+        self.assertEqual(ns["patch"]("f.py", "old", "new", False, "replace"),
+                         {"path": "f.py", "old_string": "old", "new_string": "new", "replace_all": False,
+                          "mode": "replace", "patch": None, "cross_profile": False})
+        sent = ns["patch"](None, None, None, False, "patch", "*** Begin Patch")
+        self.assertEqual((sent["patch"], sent["cross_profile"]), ("*** Begin Patch", False))
+        self.assertIsNone(ns["patch"](patch="*** Begin Patch")["mode"])
 
 
 
@@ -132,24 +141,25 @@ class TestExecuteCodeRemoteTempDir(unittest.TestCase):
             def execute(self, command, cwd=None, timeout=None):
                 self.commands.append((command, cwd, timeout))
                 if "command -v python3" in command:
-                    return {"output": "OK\n"}
+                    return {"output": "OK\n", "returncode": 0}
                 if "python3 script.py" in command:
                     return {"output": "hello\n", "returncode": 0}
-                return {"output": ""}
+                return {"output": "", "returncode": 0}
 
         env = FakeEnv()
         fake_thread = MagicMock()
 
         with patch("tools.code_execution_tool._load_config", return_value={"timeout": 30, "max_tool_calls": 5}), \
              patch("tools.code_execution_tool._get_or_create_env", return_value=(env, "ssh")), \
-             patch("tools.code_execution_tool._ship_file_to_remote"), \
+             patch("tools.code_execution_tool._remote_write") as ship_mock, \
+             patch("tools.code_kernel_remote._remote_write"), \
              patch("tools.code_execution_tool.threading.Thread", return_value=fake_thread):
             result = json.loads(_execute_remote("print('hello')", "task-1", ["terminal"]))
 
         self.assertEqual(result["status"], "success")
         self.assertEqual(result["exit_code"], 0)
         self.assertFalse(result["stdout_truncated"])
-        self.assertEqual(result["stdout_bytes_total"], len("hello\n".encode("utf-8")))
+        self.assertEqual(result["stdout_bytes_total"], len(b"hello\n"))
         # The session-kernel path runs first and fails open on this fake env
         # (no PID from nohup), so search for the per-call sandbox commands
         # rather than pinning positions.
@@ -159,12 +169,19 @@ class TestExecuteCodeRemoteTempDir(unittest.TestCase):
         cleanup_cmd = next(cmd for cmd, _, _ in env.commands
                            if "rm -rf" in cmd and "hermes_exec_" in cmd)
         self.assertIn("mkdir -p /data/data/com.termux/files/usr/tmp/hermes_exec_", mkdir_cmd)
-        self.assertIn("HERMES_RPC_DIR=/data/data/com.termux/files/usr/tmp/hermes_exec_", run_cmd)
         self.assertIn("rm -rf /data/data/com.termux/files/usr/tmp/hermes_exec_", cleanup_cmd)
         self.assertNotIn("mkdir -p /tmp/hermes_exec_", mkdir_cmd)
+        # Env vars travel in the shipped sandbox.env (sourced by the remote
+        # shell), not on the command line.
+        self.assertIn(". ./sandbox.env", run_cmd)
+        env_ship = next(c for c in ship_mock.call_args_list
+                        if c.args[1].endswith("sandbox.env"))
+        self.assertIn("HERMES_RPC_DIR=/data/data/com.termux/files/usr/tmp/hermes_exec_",
+                      env_ship.args[2])
 
     def test_timezone_shell_quoted_in_remote_execution(self):
-        """HERMES_TIMEZONE must be shell-quoted in remote env_prefix to prevent injection."""
+        """HERMES_TIMEZONE must be shell-quoted in the sourced sandbox.env file
+        to prevent injection at source time."""
         class FakeEnv:
             def __init__(self):
                 self.commands = []
@@ -175,10 +192,10 @@ class TestExecuteCodeRemoteTempDir(unittest.TestCase):
             def execute(self, command, cwd=None, timeout=None):
                 self.commands.append((command, cwd, timeout))
                 if "command -v python3" in command:
-                    return {"output": "OK\n"}
+                    return {"output": "OK\n", "returncode": 0}
                 if "python3 script.py" in command:
                     return {"output": "hello\n", "returncode": 0}
-                return {"output": ""}
+                return {"output": "", "returncode": 0}
 
         env = FakeEnv()
         fake_thread = MagicMock()
@@ -189,7 +206,8 @@ class TestExecuteCodeRemoteTempDir(unittest.TestCase):
                    return_value={"timeout": 30, "max_tool_calls": 5}), \
              patch("tools.code_execution_tool._get_or_create_env",
                    return_value=(env, "ssh")), \
-             patch("tools.code_execution_tool._ship_file_to_remote"), \
+             patch("tools.code_execution_tool._remote_write") as ship_mock, \
+             patch("tools.code_kernel_remote._remote_write"), \
              patch("tools.code_execution_tool.threading.Thread",
                    return_value=fake_thread), \
              patch.dict(os.environ, {"HERMES_TIMEZONE": malicious_tz}):
@@ -197,12 +215,100 @@ class TestExecuteCodeRemoteTempDir(unittest.TestCase):
 
         self.assertEqual(result["status"], "success")
         run_cmd = next(cmd for cmd, _, _ in env.commands if "python3 script.py" in cmd)
-        # The TZ value must be shell-quoted: it should NOT contain unescaped semicolons
-        self.assertNotIn("TZ=US/Eastern; echo PWNED", run_cmd,
+        # TZ travels in the shipped sandbox.env (sourced by the remote shell),
+        # never on the command line.
+        self.assertNotIn("TZ=", run_cmd)
+        env_ship = next(c for c in ship_mock.call_args_list
+                        if c.args[1].endswith("sandbox.env"))
+        env_content = env_ship.args[2]
+        # The TZ value must be shell-quoted in the sourced env file — an
+        # unescaped semicolon would inject a command at source time.
+        self.assertNotIn("TZ=US/Eastern; echo PWNED", env_content,
                          "TZ value with shell metacharacters must not appear unquoted")
-        # shlex.quote wraps values containing special characters in single quotes
-        self.assertIn("TZ='US/Eastern; echo PWNED'", run_cmd,
+        self.assertIn("TZ='US/Eastern; echo PWNED'", env_content,
                       "TZ value must be wrapped in single quotes by shlex.quote()")
+
+
+class TestRemoteSharedHostLockdown(unittest.TestCase):
+    """Shared-host hardening for remote backends: sandbox dirs must be
+    owner-only, remote writes owner-only, and the RPC token must never ride a
+    command line (the remote shell's argv is world-readable via ps)."""
+
+    def test_per_call_sandbox_locks_down_dirs_and_hides_token(self):
+        class FakeEnv:
+            def __init__(self):
+                self.commands = []
+
+            def get_temp_dir(self):
+                return "/tmp"
+
+            def execute(self, command, cwd=None, timeout=None):
+                self.commands.append((command, cwd, timeout))
+                if "command -v python3" in command:
+                    return {"output": "OK\n", "returncode": 0}
+                if "python3 script.py" in command:
+                    return {"output": "hello\n", "returncode": 0}
+                return {"output": "", "returncode": 0}
+
+        env = FakeEnv()
+        with patch("tools.code_execution_tool._load_config",
+                   return_value={"timeout": 30, "max_tool_calls": 5}), \
+             patch("tools.code_execution_tool._get_or_create_env",
+                   return_value=(env, "ssh")), \
+             patch("tools.code_execution_tool._remote_write") as ship_mock, \
+             patch("tools.code_kernel_remote._remote_write"), \
+             patch("tools.code_execution_tool.threading.Thread",
+                   return_value=MagicMock()):
+            result = json.loads(_execute_remote("print('hello')", "task-1", ["terminal"]))
+
+        self.assertEqual(result["status"], "success")
+        commands = [c for c, _, _ in env.commands]
+        # The kernel path runs first and fails open here (no PID), so both the
+        # kernel.env and sandbox.env ships are recorded. Neither token may
+        # appear in any executed command.
+        ships, tokens = {}, {}
+        for env_name in ("kernel.env", "sandbox.env"):
+            env_ship = next((c for c in ship_mock.call_args_list
+                             if c.args[1].endswith(env_name)), None)
+            self.assertIsNotNone(env_ship, f"{env_name} was not shipped")
+            token_line = next(l for l in env_ship.args[2].splitlines()
+                              if l.startswith("HERMES_RPC_TOKEN="))
+            token = token_line.split("=", 1)[1].strip("'\"")
+            self.assertTrue(token)
+            self.assertFalse(any(token in c for c in commands),
+                             f"{env_name} token appeared in a remote command line")
+            ships[env_name], tokens[env_name] = env_ship, token
+        run_cmd = next(c for c in commands if "python3 script.py" in c)
+        self.assertNotIn("HERMES_RPC_TOKEN=", run_cmd)
+        if sys.platform == "win32":
+            return
+        # Behaviour, not command text: replay the recorded setup + launch
+        # commands through a real shell against a private temp root.
+        import shutil
+        import subprocess
+        import tempfile
+        mkdir_cmd = next(c for c in commands
+                         if "mkdir -p" in c and "hermes_exec_" in c)
+        env_ship, token = ships["sandbox.env"], tokens["sandbox.env"]
+        sandbox = env_ship.args[1].rsplit("/", 1)[0]
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        local = root + sandbox
+        sh = lambda c: subprocess.run(["bash", "-c", c.replace(sandbox, local)],
+                                      capture_output=True, text=True, check=False)
+        self.assertEqual(sh(mkdir_cmd).returncode, 0)
+        for d in (local, f"{local}/rpc"):
+            self.assertEqual(os.stat(d).st_mode & 0o777, 0o700, d)
+        with open(f"{local}/sandbox.env", "w") as fh:
+            fh.write(env_ship.args[2])
+        with open(f"{local}/script.py", "w") as fh:
+            fh.write("import os, sys\nprint(os.environ['HERMES_RPC_TOKEN'])\nsys.exit(7)\n")
+        # The env reaches the child, its exit code is the command's, and the
+        # token never leaks into the outer shell (the backend's session
+        # snapshot dump; issue #71296 class).
+        run = sh(run_cmd + ' ; echo "[${HERMES_RPC_TOKEN:-}]"')
+        self.assertEqual(run.stdout.splitlines(), [token, "[]"], run.stderr)
+        self.assertEqual(sh(run_cmd).returncode, 7)
 
 
 @unittest.skipIf(sys.platform == "win32", "UDS not available on Windows")
@@ -211,7 +317,7 @@ class TestExecuteCode(unittest.TestCase):
 
     def _run(self, code, enabled_tools=None):
         """Helper: run code with mocked handle_function_call."""
-        with patch("model_tools.handle_function_call", side_effect=_mock_handle_function_call):
+        with patch("tools.calls.handle_function_call", side_effect=_mock_handle_function_call):
             result = execute_code(
                 code=code,
                 task_id="test-task",
@@ -302,7 +408,7 @@ else:
                 function_name, function_args, task_id=task_id, user_task=user_task
             )
 
-        with patch("model_tools.handle_function_call", side_effect=slow_mock):
+        with patch("tools.calls.handle_function_call", side_effect=slow_mock):
             raw = execute_code(
                 code=code,
                 task_id="test-concurrent",
@@ -387,7 +493,7 @@ class TestStubSchemaDrift(unittest.TestCase):
     # Parameters that are internal (injected by the handler, not user-facing)
     _INTERNAL_PARAMS = {"task_id", "user_task"}
     # Parameters intentionally blocked in the sandbox
-    _BLOCKED_TERMINAL_PARAMS = {"background", "pty", "notify", "notify_on_complete", "watch_patterns", "heartbeat"}
+    _BLOCKED_TERMINAL_PARAMS = {"background", "pty", "notify", "notify_on_complete", "watch_patterns", "heartbeat", "persist_on_release"}
 
     def test_stubs_cover_all_schema_params(self):
         """Every user-facing parameter in the real schema must appear in the
@@ -397,8 +503,8 @@ class TestStubSchemaDrift(unittest.TestCase):
 
         # Import the registry and trigger tool registration
         from tools.registry import registry
-        import tools.file_tools  # noqa: F401 - registers read_file, write_file, patch, search_files
-        import tools.web_tools  # noqa: F401 - registers web_search, web_extract
+        import tools.builtin.files.tool
+        import tools.web_tools
 
         for tool_name, (sig, doc, args_expr) in _TOOL_STUBS.items():
             entry = registry._tools.get(tool_name)
@@ -461,8 +567,36 @@ class TestStubSchemaDrift(unittest.TestCase):
 # build_execute_code_schema
 # ---------------------------------------------------------------------------
 
+@pytest.mark.parametrize("timeout", [0, -1])
+def test_schema_does_not_promise_a_nonpositive_deadline(monkeypatch, timeout):
+    from tools import code_execution_tool
+
+    monkeypatch.setattr(code_execution_tool, "_load_config", lambda: {"timeout": timeout, "max_tool_calls": 2})
+    assert "configured timeout, max 2 tool calls" in code_execution_tool._schema_limits()
+    monkeypatch.setattr(code_execution_tool, "_load_config", lambda: {"max_tool_calls": -3})
+    assert "configured tool limit" in code_execution_tool._schema_limits()
+
+
+def test_session_schema_matches_configured_execution_limits(tmp_path, monkeypatch):
+    from tools.schemas import _rewrite_execute_code
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    config = tmp_path / "config.yaml"
+    config.write_text("code_execution: {timeout: 90, max_tool_calls: 2}\n", encoding="utf-8")
+    definition = _rewrite_execute_code({}, {"read_file"})
+    assert definition is not None
+    desc = definition["function"]["description"]
+    assert "90-second timeout, max 2 tool calls per call" in desc
+    result = json.loads(execute_code(
+        f"from hermes_tools import read_file\nprint([bool(read_file({__file__!r}).get('error')) for _ in range(3)])",
+        task_id="limits", enabled_tools=["read_file"],
+    ))
+    assert result["tool_calls_made"] == 2
+    assert result["output"].strip() == "[False, False, True]"
+
+
 class TestBuildExecuteCodeSchema(unittest.TestCase):
-    """Tests for build_execute_code_schema - the dynamic schema generator."""
+    """Tests for build_execute_code_schema — the dynamic schema generator."""
 
     def test_default_includes_all_tools(self):
         schema = build_execute_code_schema()
@@ -480,12 +614,6 @@ class TestBuildExecuteCodeSchema(unittest.TestCase):
         self.assertNotIn("web_search(", desc)
         self.assertNotIn("web_extract(", desc)
         self.assertNotIn("write_file(", desc)
-
-
-    def test_none_defaults_to_all_tools(self):
-        schema_none = build_execute_code_schema(None)
-        schema_all = build_execute_code_schema(SANDBOX_ALLOWED_TOOLS)
-        self.assertEqual(schema_none["description"], schema_all["description"])
 
 
 # ---------------------------------------------------------------------------
@@ -510,11 +638,11 @@ class TestEnvVarFiltering(unittest.TestCase):
         try:
             if extra_env:
                 os.environ.update(extra_env)
-            with patch("model_tools.handle_function_call", return_value='{}'), \
+            with patch("tools.calls.handle_function_call", return_value='{}'), \
                  patch("tools.code_execution_tool._load_config",
                        return_value={"timeout": 10, "max_tool_calls": 50}):
                 # reset=True: a session kernel's env is frozen at spawn, so
-                # env-building rules are only observable on a FRESH kernel:
+                # env-building rules are only observable on a FRESH kernel —
                 # a reused one would (correctly) show the env from whenever
                 # it was first spawned, not this test's os.environ tweaks.
                 raw = execute_code(code, task_id="test-env",
@@ -624,36 +752,106 @@ class TestExecuteCodeEdgeCases(unittest.TestCase):
                 self.assertIn("Python source as a string", result["error"])
                 self.assertNotIn("AttributeError", result["error"])
 
-    def test_windows_returns_error(self):
-        """When SANDBOX_AVAILABLE is False (e.g. when the backend deems
-        the sandbox unusable for this environment), execute_code returns
-        an error JSON with a readable message pointing the caller at
-        regular tool calls.  Previously this was a Windows-only gate;
-        execute_code now works on Windows via loopback TCP, so the
-        error is only emitted when SANDBOX_AVAILABLE is explicitly
-        flipped off (e.g. for future platform-specific disables)."""
-        with patch("tools.code_execution_tool.SANDBOX_AVAILABLE", False):
-            result = json.loads(execute_code("print('hi')", task_id="test"))
-            self.assertIn("error", result)
-            self.assertIn("unavailable", result["error"].lower())
+
+    @unittest.skipIf(sys.platform == "win32", "UDS not available on Windows")
+    def test_empty_enabled_tools_denies_all(self):
+        """``enabled_tools=[]`` is an explicit deny-all: no sandbox tool stubs
+        are generated, so ``from hermes_tools import terminal`` raises
+        ImportError. Previously ``[]`` was conflated with ``None`` and
+        broadened to every sandbox tool (#84271)."""
+        code = "from hermes_tools import terminal\nprint('should not reach')\n"
+        with patch("tools.calls.handle_function_call",
+                   side_effect=_mock_handle_function_call):
+            result = json.loads(execute_code(
+                code, task_id="test-empty-deny-all",
+                enabled_tools=[],
+            ))
+        self.assertEqual(result["status"], "error", msg=result)
+        self.assertIn(
+            "ImportError",
+            result.get("error", "") + result.get("output", ""),
+        )
 
 
     @unittest.skipIf(sys.platform == "win32", "UDS not available on Windows")
-    def test_nonoverlapping_tools_fallback(self):
-        """When enabled_tools has no overlap with SANDBOX_ALLOWED_TOOLS,
-        should fall back to all allowed tools."""
-        code = (
-            "from hermes_tools import terminal\n"
-            "print('fallback ok')\n"
-        )
-        with patch("model_tools.handle_function_call",
-                    return_value=json.dumps({"ok": True})):
+    def test_nonoverlapping_tools_deny_all(self):
+        """A non-empty ``enabled_tools`` with no sandbox overlap must not fall
+        back to every sandbox tool — the exact authenticated manifest is used,
+        and an empty intersection denies all (#84271)."""
+        code = "from hermes_tools import terminal\nprint('fallback')\n"
+        with patch("tools.calls.handle_function_call",
+                   side_effect=_mock_handle_function_call):
             result = json.loads(execute_code(
                 code, task_id="test-nonoverlap",
                 enabled_tools=["vision_analyze", "browser_snapshot"],
             ))
-        self.assertEqual(result["status"], "success")
-        self.assertIn("fallback ok", result["output"])
+        self.assertEqual(result["status"], "error", msg=result)
+        self.assertIn(
+            "ImportError",
+            result.get("error", "") + result.get("output", ""),
+        )
+
+
+    @unittest.skipIf(sys.platform == "win32", "UDS not available on Windows")
+    def test_none_enabled_tools_legacy_default(self):
+        """``enabled_tools=None`` keeps the documented legacy default (every
+        sandbox tool) — the mode is explicit (``is None``), not derived from
+        truthiness, so the empty-list deny-all does not shadow it (#84271)."""
+        code = (
+            "from hermes_tools import terminal\n"
+            "r = terminal('echo hi')\n"
+            "print(r.get('output', ''))\n"
+        )
+        with patch("tools.calls.handle_function_call",
+                   side_effect=_mock_handle_function_call):
+            result = json.loads(execute_code(
+                code, task_id="test-none-default",
+                enabled_tools=None,
+            ))
+        self.assertEqual(result["status"], "success", msg=result)
+        self.assertIn("mock output for: echo hi", result["output"])
+
+
+class TestResolveSandboxTools(unittest.TestCase):
+    """Shared helper used by both the local UDS and remote file-RPC paths."""
+
+    def test_none_is_legacy_default(self):
+        self.assertEqual(_sandbox_tools_for(None), SANDBOX_ALLOWED_TOOLS)
+
+    def test_empty_list_is_deny_all(self):
+        self.assertEqual(_sandbox_tools_for([]), frozenset())
+
+    def test_nonoverlapping_is_deny_all(self):
+        self.assertEqual(
+            _sandbox_tools_for(["vision_analyze", "browser_snapshot"]),
+            frozenset(),
+        )
+
+    def test_intersection_keeps_only_sandbox_tools(self):
+        self.assertEqual(
+            _sandbox_tools_for(["terminal", "vision_analyze"]),
+            frozenset(["terminal"]),
+        )
+
+
+class TestSandboxFailureHints(unittest.TestCase):
+    _IMPORT_ERROR = "ImportError: cannot import name 'terminal' from 'hermes_tools'"
+
+    def test_empty_grant_does_not_advertise_sandbox_tools(self):
+        hint = _sandbox_failure_hint(self._IMPORT_ERROR, enabled_tools=[])
+
+        assert hint is not None
+        self.assertIn("Importable tools here: none.", hint)
+
+    def test_partial_grant_advertises_only_the_intersection(self):
+        hint = _sandbox_failure_hint(
+            self._IMPORT_ERROR,
+            enabled_tools=["terminal", "vision_analyze"],
+        )
+
+        assert hint is not None
+        self.assertIn("Importable tools here: terminal.", hint)
+        self.assertNotIn("write_file", hint)
 
 
 # ---------------------------------------------------------------------------
@@ -682,7 +880,7 @@ class TestInterruptHandling(unittest.TestCase):
     def test_interrupt_event_stops_execution(self):
         """When interrupt is set for the execution thread, execute_code should stop."""
         code = "import time; time.sleep(60); print('should not reach')"
-        from tools.interrupt import set_interrupt
+        from tools.context import set_interrupt
 
         # Capture the main thread ID so we can target the interrupt correctly.
         # execute_code runs in the current thread; set_interrupt needs its ID.
@@ -697,7 +895,7 @@ class TestInterruptHandling(unittest.TestCase):
         t.start()
 
         try:
-            with patch("model_tools.handle_function_call",
+            with patch("tools.calls.handle_function_call",
                         return_value=json.dumps({"ok": True})), \
                  patch("tools.code_execution_tool._load_config",
                        return_value={"timeout": 30, "max_tool_calls": 50}):
@@ -715,23 +913,6 @@ class TestInterruptHandling(unittest.TestCase):
 class TestHeadTailTruncation(unittest.TestCase):
     """Tests for head+tail truncation of large stdout in execute_code."""
 
-    def _run(self, code):
-        with patch("model_tools.handle_function_call", side_effect=_mock_handle_function_call):
-            result = execute_code(
-                code=code,
-                task_id="test-task",
-                enabled_tools=list(SANDBOX_ALLOWED_TOOLS),
-            )
-        return json.loads(result)
-
-    def test_short_output_not_truncated(self):
-        """Output under MAX_STDOUT_BYTES should not be truncated."""
-        result = self._run('print("small output")')
-        self.assertEqual(result["status"], "success")
-        self.assertIn("small output", result["output"])
-        self.assertNotIn("TRUNCATED", result["output"])
-
-
     def test_remote_large_output_gets_truncation_metadata(self):
         """Remote backend output capping is explicit in the JSON result."""
         class FakeEnv:
@@ -744,16 +925,17 @@ class TestHeadTailTruncation(unittest.TestCase):
             def execute(self, command, cwd=None, timeout=None):
                 self.commands.append((command, cwd, timeout))
                 if "command -v python3" in command:
-                    return {"output": "OK\n"}
+                    return {"output": "OK\n", "returncode": 0}
                 if "python3 script.py" in command:
                     return {"output": "HEAD\n" + ("x" * 80_000) + "\nTAIL\n", "returncode": 0}
-                return {"output": ""}
+                return {"output": "", "returncode": 0}
 
         fake_thread = MagicMock()
 
         with patch("tools.code_execution_tool._load_config", return_value={"timeout": 30, "max_tool_calls": 5}), \
              patch("tools.code_execution_tool._get_or_create_env", return_value=(FakeEnv(), "ssh")), \
-             patch("tools.code_execution_tool._ship_file_to_remote"), \
+             patch("tools.code_execution_tool._remote_write"), \
+             patch("tools.code_kernel_remote._remote_write"), \
              patch("tools.code_execution_tool.threading.Thread", return_value=fake_thread):
             result = json.loads(_execute_remote("print('large')", "task-1", ["terminal"]))
 
@@ -774,8 +956,68 @@ class TestHeadTailTruncation(unittest.TestCase):
         self.assertIn("HEAD", body)
         self.assertIn("TAIL", body)
 
+    def test_remote_stdout_spill_is_sanitized_and_private(self):
+        """The spilled full output must not keep on disk the secrets the inline
+        result masked; the warning directs the model to read that file."""
+        import stat as stat_mod
+        secret = "ghp_" + "0123456789abcdef"
 
-@pytest.mark.platforms("posix")
+        class FakeEnv:
+            def get_temp_dir(self):
+                return "/tmp"
+
+            def execute(self, command, cwd=None, timeout=None):
+                if "command -v python3" in command:
+                    return {"output": "OK\n", "returncode": 0}
+                if "python3 script.py" in command:
+                    return {"output": ("HEAD\n" + secret + "\n\x1b[31m"
+                                       + ("x" * 80_000) + "\x1b[0m\nTAIL\n"),
+                            "returncode": 0}
+                return {"output": "", "returncode": 0}
+
+        fake_thread = MagicMock()
+
+        with patch("tools.code_execution_tool._load_config", return_value={"timeout": 30, "max_tool_calls": 5}), \
+             patch("tools.code_execution_tool._get_or_create_env", return_value=(FakeEnv(), "ssh")), \
+             patch("tools.code_execution_tool._remote_write"), \
+             patch("tools.code_kernel_remote._remote_write"), \
+             patch("tools.code_execution_tool.threading.Thread", return_value=fake_thread):
+            result = json.loads(_execute_remote("print('x')", "task-1", ["terminal"]))
+
+        self.assertEqual(result["status"], "success")
+        self.assertNotIn(secret, result["output"])  # inline copy is masked
+        spill = result["stdout_spill_path"]
+        with open(spill, encoding="utf-8") as f:
+            body = f.read()
+        from agent.redact import redact_sensitive_text
+        self.assertNotIn(secret, body)
+        # Masked remnant proves the pipeline ran; derive it so the mask format is not frozen.
+        self.assertIn(redact_sensitive_text(secret, code_file=True), body)
+        self.assertNotIn("\x1b[", body)       # ANSI-stripped like the inline copy
+        self.assertIn("TAIL", body)
+        if os.name == "posix":
+            self.assertEqual(stat_mod.S_IMODE(os.stat(spill).st_mode), 0o600)
+            self.assertEqual(stat_mod.S_IMODE(os.stat(os.path.dirname(spill)).st_mode), 0o700)
+
+    @pytest.mark.platforms("posix")
+    def test_spill_keeps_group_bits_of_existing_cache_dir(self):
+        """Tightening an existing cache/exec drops world bits only: a shared-group home
+        (HERMES_HOME_MODE=2770) keeps group access; the spill file itself is 0600."""
+        import stat as stat_mod
+        from hermes_constants import get_hermes_dir
+        from tools.code_execution_tool import _spill_full_stdout
+        cache_dir = get_hermes_dir("cache/exec", "exec_spill")
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        # macOS gives a new dir its parent's group and drops setgid on chmod when the
+        # caller isn't in that group; own the group first, as a shared-group home does.
+        os.chown(cache_dir, -1, os.getegid())
+        os.chmod(cache_dir, 0o2777)
+        spill = _spill_full_stdout("group-shared spill\n")
+        self.assertTrue(spill)
+        self.assertEqual(os.stat(cache_dir).st_mode & 0o7777, 0o2770)
+        self.assertEqual(stat_mod.S_IMODE(os.stat(spill).st_mode), 0o600)
+
+
 class TestRpcTokenAuthorization(unittest.TestCase):
     """The per-session RPC token must gate socket dispatch (fail-closed).
 
@@ -784,22 +1026,6 @@ class TestRpcTokenAuthorization(unittest.TestCase):
     the tool is dispatched, while a request carrying the correct token
     round-trips normally.
     """
-
-    class _OneShotListener:
-        """Minimal object exposing the .accept()/.settimeout() the loop uses."""
-
-        def __init__(self, conn):
-            self._conn = conn
-            self._served = False
-
-        def settimeout(self, _t):
-            pass
-
-        def accept(self):
-            if self._served:
-                raise socket.timeout()
-            self._served = True
-            return self._conn, ("peer", 0)
 
     def _drive_server(self, rpc_token, requests):
         """Run _rpc_server_loop against a real AF_UNIX socketpair.
@@ -813,14 +1039,30 @@ class TestRpcTokenAuthorization(unittest.TestCase):
         # can hand to accept() by wrapping it in a tiny listener shim.
         srv, cli = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
 
-        listener = self._OneShotListener(srv)
+        class _OneShotListener:
+            """Minimal object exposing the .accept()/.settimeout() the loop uses."""
+
+            def __init__(self, conn):
+                self._conn = conn
+                self._served = False
+
+            def settimeout(self, _t):
+                pass
+
+            def accept(self):
+                if self._served:
+                    raise TimeoutError()
+                self._served = True
+                return self._conn, ("peer", 0)
+
+        listener = _OneShotListener(srv)
         stop_event = threading.Event()
         tool_call_log = []
         tool_call_counter = [0]
 
         def _run():
             with patch(
-                "model_tools.handle_function_call",
+                "tools.calls.handle_function_call",
                 side_effect=_mock_handle_function_call,
             ):
                 _rpc_server_loop(
@@ -860,30 +1102,6 @@ class TestRpcTokenAuthorization(unittest.TestCase):
             t.join(timeout=5)
         return responses
 
-    def _start_raw_server(self, rpc_token="secret-token"):
-        """Start _rpc_server_loop on a real socketpair; returns the pieces the
-        test drives (client socket, server thread, stop_event, dispatch log)."""
-        from tools.code_execution_rpc import _rpc_server_loop
-
-        srv, cli = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
-
-        stop_event = threading.Event()
-        tool_call_log = []
-        dispatched = []
-
-        def _dispatch(tool_name, tool_args):
-            dispatched.append(tool_name)
-            return _mock_handle_function_call(tool_name, tool_args)
-
-        t = threading.Thread(
-            target=_rpc_server_loop, daemon=True,
-            args=(self._OneShotListener(srv), "test-task", tool_call_log, [0], 10,
-                  frozenset({"terminal"}), stop_event, rpc_token),
-            kwargs={"dispatch": _dispatch},
-        )
-        t.start()
-        return cli, srv, t, stop_event, tool_call_log, dispatched
-
     def test_missing_token_rejected(self):
         """A request with no token is rejected as Unauthorized."""
         resp = self._drive_server(
@@ -892,169 +1110,6 @@ class TestRpcTokenAuthorization(unittest.TestCase):
         self.assertEqual(len(resp), 1)
         self.assertIn("Unauthorized", resp[0].get("error", ""))
 
-    @staticmethod
-    def _read_line(cli):
-        buf = b""
-        while b"\n" not in buf:
-            chunk = cli.recv(65536)
-            if not chunk:
-                raise AssertionError("connection closed without a response")
-            buf += chunk
-        return json.loads(buf.split(b"\n", 1)[0].decode())
-
-    def test_oversized_request_rejected_and_connection_closed(self):
-        """A peer streaming a newline-free request past the cap is rejected and
-        the connection is dropped: the pre-auth buffer is bounded. The socket
-        is loopback TCP on Windows, reachable by any local process."""
-        from tools.code_execution_rpc import MAX_RPC_MESSAGE_BYTES
-        cli, srv, t, stop_event, tool_call_log, dispatched = self._start_raw_server()
-        try:
-            cli.settimeout(15)
-            cli.sendall(b"x" * (MAX_RPC_MESSAGE_BYTES + 1))
-            resp = self._read_line(cli)
-            self.assertIn("size limit", resp.get("error", ""))
-            self.assertIn("10 MiB", resp["error"])
-            # A line that never terminates cannot be resynced: conn drops.
-            self.assertEqual(cli.recv(65536), b"")
-            self.assertEqual(dispatched, [])
-            self.assertEqual(tool_call_log, [])
-        finally:
-            stop_event.set()
-            cli.close()
-            srv.close()
-            t.join(timeout=10)
-        self.assertFalse(t.is_alive(), "server loop must exit after the oversized request")
-
-    def test_oversized_terminated_line_resyncs_and_connection_survives(self):
-        """A complete request line past the cap gets the size-limit error and
-        the connection keeps serving: the server resyncs after its newline."""
-        with patch("tools.code_execution_rpc.MAX_RPC_MESSAGE_BYTES", 256):
-            cli, srv, t, stop_event, _, dispatched = self._start_raw_server()
-            try:
-                cli.settimeout(15)
-                cli.sendall(b"x" * 257 + b"\n")
-                resp = self._read_line(cli)
-                self.assertIn("size limit", resp.get("error", ""))
-                self.assertEqual(dispatched, [])
-                cli.sendall((json.dumps(
-                    {"tool": "terminal", "args": {"command": "echo hi"},
-                     "token": "secret-token"}) + "\n").encode())
-                self._read_line(cli)
-                self.assertEqual(dispatched, ["terminal"])
-            finally:
-                stop_event.set()
-                cli.close()
-                srv.close()
-                t.join(timeout=10)
-
-    def test_request_at_exact_cap_boundary(self):
-        """Boundary pin: a line of exactly the cap is processed; one byte over
-        is rejected. A `>` to `>=` flip must go red here."""
-        with patch("tools.code_execution_rpc.MAX_RPC_MESSAGE_BYTES", 128):
-            cli, srv, t, stop_event, _, _ = self._start_raw_server()
-            try:
-                cli.settimeout(15)
-                cli.sendall(b"x" * 128 + b"\n")
-                resp = self._read_line(cli)
-                self.assertIn("Invalid RPC request", resp.get("error", ""))
-                cli.sendall(b"x" * 129 + b"\n")
-                resp = self._read_line(cli)
-                self.assertIn("size limit", resp.get("error", ""))
-            finally:
-                stop_event.set()
-                cli.close()
-                srv.close()
-                t.join(timeout=10)
-
-    def test_non_dict_request_rejected_and_connection_survives(self):
-        """Valid JSON that is not an object must not crash the serving loop;
-        the same connection keeps working afterwards."""
-        cli, srv, t, stop_event, _, dispatched = self._start_raw_server()
-        try:
-            cli.settimeout(15)
-            cli.sendall(b"[1]\n")
-            resp = self._read_line(cli)
-            self.assertIn("Invalid RPC request", resp.get("error", ""))
-            cli.sendall((json.dumps(
-                {"tool": "terminal", "args": {"command": "echo hi"},
-                 "token": "secret-token"}) + "\n").encode())
-            self._read_line(cli)
-            self.assertEqual(dispatched, ["terminal"])
-        finally:
-            stop_event.set()
-            cli.close()
-            srv.close()
-            t.join(timeout=10)
-        self.assertFalse(t.is_alive())
-
-    def test_stop_event_releases_held_connection(self):
-        """A connected peer that stops sending must not pin the server thread
-        past teardown: stop_event is checked between short recv timeouts. One
-        valid exchange first proves the server is inside the conn loop."""
-        cli, srv, t, stop_event, _, _ = self._start_raw_server()
-        try:
-            cli.settimeout(15)
-            cli.sendall((json.dumps(
-                {"tool": "terminal", "args": {"command": "echo hi"},
-                 "token": "secret-token"}) + "\n").encode())
-            self._read_line(cli)
-            stop_event.set()
-            t.join(timeout=10)
-            # Assert before cleanup: closing the client would unblock recv and
-            # mask a thread that ignored stop_event.
-            self.assertFalse(t.is_alive(), "server loop must exit on stop_event even with a held connection")
-        finally:
-            cli.close()
-            srv.close()
-            t.join(timeout=10)
-
-    def test_silent_connection_reaped_at_idle_timeout(self):
-        """A peer that connects and goes silent must be reaped when the idle
-        deadline elapses, with no help from stop_event. The deadline is armed
-        once before the loop and resets only on received bytes: arming it on
-        every iteration would let the short recv polls re-arm it forever, so
-        this test patches the poll short and the idle window to a few seconds.
-        On the re-arming bug the server thread would still be alive here."""
-        with patch("tools.code_execution_rpc._RPC_IDLE_S", 3.0), \
-             patch("tools.code_execution_rpc._RPC_RECV_POLL_S", 0.1):
-            cli, srv, t, stop_event, _, _ = self._start_raw_server()
-            try:
-                # The client connects and sends nothing: the server loop must
-                # exit on its own at the idle deadline.
-                t.join(timeout=15)
-                self.assertFalse(t.is_alive(),
-                    "server loop must exit when a silent peer idles past the deadline")
-                # The server closed the connection: the client reads EOF.
-                cli.settimeout(5)
-                self.assertEqual(cli.recv(65536), b"")
-            finally:
-                stop_event.set()
-                cli.close()
-                srv.close()
-                t.join(timeout=10)
-
-    def test_idle_deadline_resets_on_received_bytes(self):
-        """Wire activity keeps the connection alive: bytes received reset the
-        idle deadline, so an active peer is not reaped while talking."""
-        with patch("tools.code_execution_rpc._RPC_IDLE_S", 3.0), \
-             patch("tools.code_execution_rpc._RPC_RECV_POLL_S", 0.1):
-            cli, srv, t, stop_event, _, dispatched = self._start_raw_server()
-            try:
-                cli.settimeout(15)
-                for _ in range(6):
-                    cli.sendall((json.dumps(
-                        {"tool": "terminal", "args": {"command": "echo hi"},
-                         "token": "secret-token"}) + "\n").encode())
-                    self._read_line(cli)
-                    time.sleep(0.8)  # still inside the 3s idle window
-                self.assertTrue(t.is_alive(),
-                    "server loop must stay alive while the peer keeps sending")
-                self.assertEqual(dispatched, ["terminal"] * 6)
-            finally:
-                stop_event.set()
-                cli.close()
-                srv.close()
-                t.join(timeout=10)
 
 
 

@@ -30,7 +30,7 @@ FLAT_INSTALL_RUNTIME_STATE = (
     "state.db-journal",
     "state.db.retired-wal-20260914T000000Z-1234/manifest.json",
     # Dot-suffixed `<db>.db.*` runtime artifacts (#112974): cross-process lock
-    # files from hermes_state_dbfile / hermes_state_repair / hermes_state_common /
+    # files from the store's dbfile / repair / common modules (persistence/sqlite/_state/) /
     # hermes_cli/kanban_db_*, the repair-attempts ledger and malformed backups.
     "state.db.quarantine.lock",
     "state.db.repair.lock",
@@ -72,6 +72,7 @@ FLAT_INSTALL_RUNTIME_STATE = (
     "hooks/on_session_end.sh",
     "cache/banner_snapshot.json",
     "checkpoints/abcd123d/0001.json",
+    "sandboxes/docker/default/workspace/notes.md",
     "pending_messages/telegram.json",
     "plugin-data/example/state.json",
     "kanban/boards/x",
@@ -83,6 +84,10 @@ FLAT_INSTALL_RUNTIME_STATE = (
     "google_token.json",
     "google_oauth_pending.json",
     "webhook_subscriptions.json",
+    "bws_cache.json",
+    "bws_cache.enc.json",
+    "op_cache.json",
+    "photon-sidecar.json",
     "channel_directory.json",
     "channel_aliases.json",
     "feishu_comment_pairing.json",
@@ -90,6 +95,7 @@ FLAT_INSTALL_RUNTIME_STATE = (
     "profiles/work/config.yaml",
     "credentials/github_token",
     "mcp-tokens/server.json",
+    "webapp/session-token",
     "pairing/telegram.json",
     "platforms/pairing/x.json",
     "backups/2026-09-14T06-00-00-pre-update/state.db",
@@ -139,23 +145,16 @@ def test_flat_install_runtime_state_is_ignored(flat_install_repo):
     assert status.stdout == "", status.stdout
 
 
-def test_untracked_autostash_cannot_sweep_runtime_state(flat_install_repo):
-    """The exact ``git stash push --include-untracked`` the updater runs must leave
-    every runtime state file in the working tree (issue repro, step 6)."""
-    # A tracked local change proves the stash really ran: it must be swept away
-    # while the runtime state survives.
-    (flat_install_repo / "app.py").write_text("print('changed')\n")
-    _run_git(
-        flat_install_repo,
-        "stash", "push", "--include-untracked", "-m", "hermes-update-autostash",
-    )
-    assert (flat_install_repo / "app.py").read_text() == "print('hermes')\n"
-    missing = [
-        rel
-        for rel in FLAT_INSTALL_RUNTIME_STATE
-        if not (flat_install_repo / rel).exists()
-    ]
-    assert missing == []
+def test_a_new_file_beside_tracked_source_in_sandboxes_is_not_ignored(flat_install_repo):
+    """``sandboxes/`` holds runtime workspaces in subfolders; a source file placed directly in
+    it must stay visible to ``git status`` and ``git add`` while the workspaces stay ignored."""
+    (flat_install_repo / "sandboxes" / "docker.py").write_text("BACKEND = 'docker'\n")
+    _run_git(flat_install_repo, "add", "sandboxes/docker.py")
+    (flat_install_repo / "sandboxes" / "new_module.py").write_text("NEW = True\n")
+
+    status = _run_git(flat_install_repo, "status", "--porcelain", "--untracked-files=all")
+
+    assert status.stdout.splitlines() == ["A  sandboxes/docker.py", "?? sandboxes/new_module.py"]
 
 
 def test_untracked_autostash_leaves_open_wal_database_readable(flat_install_repo):

@@ -311,7 +311,6 @@ import { registerFsIpc } from './fs-ipc'
 import { directoryExists, fileExists, isGitCheckout, resolveVersionRoot } from './fs-probes'
 import { type ConnectionsChange, createDesktopGatewayConnectionsStore, type RegistrySnapshots } from './gateway-connections-store'
 import { createGatewayDownloader, type GatewayFileConnection } from './gateway-download-router'
-import { cloneableError, replyAlways, withTimeout } from './ipc-guards'
 import type {
   GatewayFileSaveContext,
   GatewayFileSaveDeps,
@@ -365,6 +364,7 @@ import { linuxOzoneBackend, resolveHudWindowing } from './hud-windowing'
 import { fetchImageUrl } from './image-fetch'
 import { assertLocalBackendAllowed, INSTALL_STAMP, installShape, isLightVariant } from './install-stamp'
 import type { InstallStamp } from './install-stamp'
+import { cloneableError, replyAlways, withTimeout } from './ipc-guards'
 import { createKeepAwakeController } from './keep-awake-controller'
 import { launchBuildIdentity } from './launch-build-identity'
 import { applyLaunchProfileOverride, parseLaunchProfile } from './launch-profile'
@@ -5145,7 +5145,7 @@ function extensionForMimeType(mimeType) {
   return ''
 }
 
-async function resourceBufferFromUrl(rawUrl) {
+async function resourceBufferFromUrl(rawUrl, signal?: AbortSignal) {
   if (!rawUrl) {
     throw new Error('Missing URL')
   }
@@ -5162,20 +5162,27 @@ async function resourceBufferFromUrl(rawUrl) {
   }
 
   if (/^https?:/i.test(rawUrl)) {
-    return fetchImageUrl(rawUrl)
+    return fetchImageUrl(rawUrl, { signal })
   }
 
   throw new Error('Unsupported image URL: ' + rawUrl)
 }
 
 async function saveImageFromUrl(rawUrl) {
-  // Unbounded otherwise: a dead image host hangs the fetch and the IPC reply
-  // with it. The save-dialog phase stays unbounded (user interaction).
-  const { buffer, mimeType } = (await withTimeout(
-    resourceBufferFromUrl(rawUrl),
-    30_000,
-    'Timed out downloading the image'
-  )) as any
+  // Bound the download phase only: a dead image host would otherwise hang the
+  // fetch for its own 10-minute budget. Aborting the controller destroys the
+  // in-flight request/response, so a slow stream is closed instead of merely
+  // orphaned after the IPC reply. The save dialog is user interaction and
+  // stays unbounded.
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(new Error('Timed out downloading the image')), 30_000)
+  let fetched: any
+  try {
+    fetched = await resourceBufferFromUrl(rawUrl, controller.signal)
+  } finally {
+    clearTimeout(timer)
+  }
+  const { buffer, mimeType } = fetched
   const extension = extensionForMimeType(mimeType) || '.png'
   // Generated-image URLs (fal.media etc.) usually end in an extensionless
   // content hash. Keep the name but always guarantee an extension — without
@@ -6891,7 +6898,10 @@ const downloadFromGateway = createGatewayDownloader<Session>({
 })
 
 const showGatewaySaveDialog = (options: GatewaySaveDialogOptions): Promise<GatewaySaveDialogResult> =>
-  mainWindow ? dialog.showSaveDialog(mainWindow, options) : dialog.showSaveDialog(options)
+  // A destroyed window cannot own a modal sheet; fall back to the unparented
+  // dialog the helper always used when no window exists — never treat that as
+  // the user cancelling the save.
+  mainWindow && !mainWindow.isDestroyed() ? dialog.showSaveDialog(mainWindow, options) : dialog.showSaveDialog(options)
 
 async function saveGatewayFile(payload: GatewayFileSavePayload = {}): Promise<GatewayFileSaveResult> {
   const filePath = gatewayFilePath(payload.path)

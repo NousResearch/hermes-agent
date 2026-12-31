@@ -760,7 +760,7 @@ export async function downloadGatewayMediaFile(
     profile: session?.profile ?? origin.profile ?? conn?.profile
   }
 
-  return window.hermesDesktop.saveGatewayFile({
+  const result = await window.hermesDesktop.saveGatewayFile({
     ...(owner.connectionId ? { connectionId: owner.connectionId } : {}),
     path,
     ...(owner.profile ? { profile: owner.profile } : {}),
@@ -775,6 +775,17 @@ export async function downloadGatewayMediaFile(
         }
       })
   })
+
+  // The main-process bridge normalizes every failure into this plain
+  // {saved: false, error} result (an uncloneable IPC rejection surfaces as the
+  // opaque "reply was never sent"). Reject here with its reason so every
+  // call site — the attachment card's direct call included — toasts the real
+  // cause (401/404/timeout) instead of treating it as a silent no-op.
+  if (!result.saved && !result.canceled && result.error) {
+    throw new Error(result.error)
+  }
+
+  return result
 }
 
 /** A user-initiated gateway file save with the shared feedback: a brief
@@ -786,11 +797,6 @@ export async function downloadGatewayFileWithFeedback(path: string, origin?: Gat
 
     if (result.saved) {
       notify({ durationMs: 1500, kind: 'info', message: translateNow('fileMenu.downloadSaved') })
-    } else if (!result.canceled) {
-      // The IPC bridge normalizes every main-process failure to
-      // {saved: false, error} — surface the real cause (401/404/timeout)
-      // instead of an opaque generic failure.
-      notifyError(new Error(result.error ?? 'Download failed'), translateNow('fileMenu.downloadFailed'))
     }
   } catch (error) {
     notifyError(error, translateNow('fileMenu.downloadFailed'), { durationMs: 0 })

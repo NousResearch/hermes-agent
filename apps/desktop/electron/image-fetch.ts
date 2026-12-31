@@ -17,6 +17,19 @@ export interface ImageFetchOptions {
   timeoutMs?: number
   /** No data for this long ends the download early. */
   idleTimeoutMs?: number
+  /** Cancels the in-flight request and destroys the response stream; the
+   *  fetch rejects with the abort reason (an Error, or a message). */
+  signal?: AbortSignal
+}
+
+function abortFailure(signal: AbortSignal): Error {
+  const reason = signal.reason
+
+  if (reason instanceof Error) {
+    return reason
+  }
+
+  return new Error(typeof reason === 'string' && reason ? reason : 'Image download aborted')
 }
 
 export interface FetchedImage {
@@ -48,16 +61,31 @@ export function fetchImageUrl(rawUrl: string, options: ImageFetchOptions = {}): 
     return Promise.reject(new Error('Unsupported image URL scheme: ' + parsed.protocol))
   }
 
+  const signal = options.signal
+  if (signal?.aborted) {
+    return Promise.reject(abortFailure(signal))
+  }
+
   const client = parsed.protocol === 'https:' ? https : http
 
   return new Promise((resolve, reject) => {
     let settled = false
+    let deadline: ReturnType<typeof setTimeout> | undefined
+    let onAbort: (() => void) | undefined
+
+    const cleanup = () => {
+      clearTimeout(deadline)
+      if (signal && onAbort) {
+        signal.removeEventListener('abort', onAbort)
+      }
+    }
+
     const fail = (error: Error) => {
       if (settled) {
         return
       }
       settled = true
-      clearTimeout(deadline)
+      cleanup()
       reject(error)
     }
 
@@ -94,7 +122,7 @@ export function fetchImageUrl(rawUrl: string, options: ImageFetchOptions = {}): 
           return
         }
         settled = true
-        clearTimeout(deadline)
+        cleanup()
         resolve({
           buffer: Buffer.concat(chunks),
           mimeType: String(res.headers['content-type'] || 'application/octet-stream')
@@ -107,8 +135,19 @@ export function fetchImageUrl(rawUrl: string, options: ImageFetchOptions = {}): 
       req.destroy()
     }
     // Socket inactivity resets with every chunk. Bound the entire transfer.
-    const deadline = setTimeout(() => timeOut(timeoutMs), timeoutMs)
+    deadline = setTimeout(() => timeOut(timeoutMs), timeoutMs)
     req.setTimeout(idleTimeoutMs, () => timeOut(idleTimeoutMs))
     req.on('error', fail)
+
+    if (signal) {
+      // Destroying the request closes the socket (the server sees the stream
+      // end) instead of only abandoning the promise while the body keeps
+      // streaming into memory.
+      onAbort = () => {
+        fail(abortFailure(signal))
+        req.destroy()
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+    }
   })
 }

@@ -7,54 +7,68 @@
  * uncloneable rejection or an unresolved handler produced.
  *
  * Deterministic IPC-level repro inside the running app: the bridge is called
- * with a path that cannot exist on the backend, so the real `hermes serve`
- * answers 404 and the normalized outcome must reach the renderer.
+ * with a path that cannot exist on the backend, so the gateway answers 404
+ * and the normalized outcome must reach the renderer.
  *
  * Prerequisite: `npm run build` must have been run so dist/ exists.
  */
-import { expect, test } from './test'
-import { type MockBackendFixture, setupMockBackend, waitForAppReady } from './fixtures'
+import { expect, test } from '@playwright/test'
 
-let fixture: MockBackendFixture | null = null
-
-test.beforeAll(async () => {
-  fixture = await setupMockBackend()
-  await waitForAppReady(fixture!, 120_000)
-})
-
-test.afterAll(async () => {
-  await fixture?.cleanup()
-  fixture = null
-})
+import { coreAppEnv, createCoreSandbox, launchCoreApp, waitForInteractive, writeProviderHome } from './core/harness'
+import { startScriptedProvider } from './core/provider'
 
 test.describe('gateway file download bridge always replies', () => {
-  test('a missing backend file resolves {saved:false} with a legible 404 cause', async () => {
-    const outcome = await fixture!.page.evaluate(async () => {
-      try {
-        return await window.hermesDesktop.saveGatewayFile({
-          path: '/definitively/missing/informe final ñandú.md',
-          suggestedName: 'informe final ñandú.md'
-        })
-      } catch (error) {
-        // The pre-fix handler rejected non-cloneably; capture that shape so the
-        // assertion failure names the regression instead of a generic timeout.
-        return { canceled: false, error: `REJECTED: ${(error as Error)?.message ?? String(error)}`, saved: false }
+  test('the main-process handler settles with a legible result instead of rejecting', async () => {
+    test.setTimeout(360_000)
+    const provider = await startScriptedProvider()
+    const sandbox = createCoreSandbox('gateway-file-download')
+    writeProviderHome(sandbox.hermesHome, provider.url)
+
+    const { app, page } = await launchCoreApp(coreAppEnv(sandbox))
+
+    try {
+      await waitForInteractive(app, page)
+
+      const settlement = await page.evaluate(async () => {
+        try {
+          return {
+            fulfilled: true as const,
+            outcome: await (window as any).hermesDesktop.saveGatewayFile({
+              path: '/definitively/missing/informe final ñandú.md',
+              suggestedName: 'informe final ñandú.md'
+            })
+          }
+        } catch (error) {
+          return { fulfilled: false as const, rejection: (error as Error)?.message ?? String(error) }
+        }
+      })
+
+      // A rejection is the pre-fix failure mode (uncloneable rejection surfaced
+      // as "reply was never sent"): the bridge must settle with a result object,
+      // so fail on the discriminator instead of letting a rejection match the
+      // assertions below.
+      expect(settlement.fulfilled).toBe(true)
+      if (!settlement.fulfilled) {
+        throw new Error(`window.hermesDesktop.saveGatewayFile rejected: ${settlement.rejection}`)
       }
-    })
 
-    expect(outcome.saved).toBe(false)
-    expect(outcome.canceled).toBeFalsy()
-    const reason = String(outcome.error ?? '')
-    expect(reason.toLowerCase()).not.toContain('reply was never sent')
-    expect(reason.toLowerCase()).toMatch(/404|not found|no file data|missing/)
-  })
+      const outcome = settlement.outcome
+      expect(outcome.saved).toBe(false)
+      expect(outcome.canceled).toBeFalsy()
+      const reason = String(outcome.error ?? '')
+      expect(reason.toLowerCase()).not.toContain('reply was never sent')
+      expect(reason.toLowerCase()).toMatch(/404|not found|no file data|missing/)
 
-  test('a blank path resolves {saved:false, error:"Missing gateway file path"}', async () => {
-    const outcome = await fixture!.page.evaluate(async () =>
-      await window.hermesDesktop.saveGatewayFile({ path: '   ', suggestedName: 'x.md' }))
-
-    expect(outcome.saved).toBe(false)
-    expect(outcome.canceled).toBeFalsy()
-    expect(outcome.error).toBe('Missing gateway file path')
+      const blank: any = await page.evaluate(() =>
+        (window as any).hermesDesktop.saveGatewayFile({ path: '   ', suggestedName: 'x.md' })
+      )
+      expect(blank.saved).toBe(false)
+      expect(blank.canceled).toBeFalsy()
+      expect(blank.error).toBe('Missing gateway file path')
+    } finally {
+      await app.close().catch(() => undefined)
+      await provider.close()
+      sandbox.cleanup()
+    }
   })
 })

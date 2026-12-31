@@ -421,3 +421,35 @@ def test_boundary_resolves_against_physical_rows_and_a_split_group_is_refused(tm
     forked = db.sessions.fork_from_turn(sid, child_session_id=SessionId("seed-merge-child"), through_row_id=first + 1)
     assert forked.copied_rows == 2                                    # the persistent fork stops at row 2
     db.close()
+
+
+def test_a_reused_call_id_cut_before_its_result_is_refused(tmp_path):
+    """F03: on a parent whose second turn reuses the first turn's call id and whose last turn is a U2 tail, the
+    replay merges the reply and the repeated call into one dict; `after_turn=2` keeps that dict without its tool
+    row and is refused (an earlier turn's result never satisfies the later call), while the same dict reached by
+    its last physical row carries its tool row."""
+    db = _store(tmp_path)
+    sid = SessionId("seed-reuse")
+    db.sessions.create(NewSession(session_id=sid, source="cli", model="m", system_prompt="p"))
+    db.messages.append_batch(sid, [
+        NewMessage(role="user", content="one", timestamp=1.0),
+        NewMessage(role="assistant", content="", timestamp=1.5, tool_calls=(_call("c1", "write_file"),)),
+        NewMessage(role="tool", content="{}", tool_call_id="c1", tool_name="write_file", timestamp=2.0),
+        NewMessage(role="assistant", content="reply 1", timestamp=2.5),
+        NewMessage(role="user", content="two", timestamp=3.0),
+        NewMessage(role="assistant", content="reply 2", timestamp=3.5),
+        NewMessage(role="assistant", content="", timestamp=4.0, tool_calls=(_call("c1", "write_file"),)),
+        NewMessage(role="tool", content="{}", tool_call_id="c1", tool_name="write_file", timestamp=4.5),
+    ])
+    rows = _replay(db, sid)
+    merged = rows[-2]
+    assert merged["role"] == "assistant" and merged["tool_calls"][0]["id"] == "c1"   # rows 6 and 7 merged
+    assert len(merged["_row_ids"]) == 2 and rows[-1]["role"] == "tool"
+    parent = _parent(db, sid)
+    with pytest.raises(ValueError) as split:
+        read_fork_seed(parent, after_turn=2)                           # the merged dict without its tool row
+    assert "after_turn=2" in str(split.value) and str(merged["_row_id"]) in str(split.value)
+    answered = read_fork_seed(parent, through_row_id=merged["_row_ids"][-1])   # the same dict by its last physical row
+    assert [m["role"] for m in answered] == ["user", "assistant", "tool", "assistant", "user", "assistant", "tool", "assistant"]
+    assert answered[-2]["tool_call_id"] == "c1" and answered[-1].get("display_kind") == "hidden"   # the tool row, then the closure
+    db.close()

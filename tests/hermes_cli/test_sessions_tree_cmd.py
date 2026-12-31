@@ -106,3 +106,21 @@ def test_an_archived_intermediate_child_appears_between_the_root_and_its_grandch
     assert lines[0].startswith(ROOT)
     assert lines[1].startswith("    " + child) and lines[1].endswith(" (archived)")   # the archived middle, in place
     assert lines[2].startswith("        " + grandchild) and "(archived)" not in lines[2]
+
+
+def test_a_named_tree_target_on_a_fresh_profile_exits_1(tmp_path, monkeypatch, capsys):
+    root = tmp_path / "fresh"
+    root.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    monkeypatch.chdir(tmp_path)
+    assert _run("missing-session") == 1                             # F11: a named target is not "the empty store"
+    assert "No session" in capsys.readouterr().out
+
+
+def test_a_target_less_tree_on_a_fresh_profile_prints_the_empty_store(tmp_path, monkeypatch, capsys):
+    root = tmp_path / "fresh"
+    root.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    monkeypatch.chdir(tmp_path)
+    assert _run() == 0                                              # no target: the empty store, exit 0
+    capsys.readouterr()

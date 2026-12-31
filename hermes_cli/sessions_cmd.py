@@ -970,11 +970,11 @@ def _fork_closure_rows(persistence, session_id, through_row_id):
     from agent.message_sanitization import close_forked_prefix
     from persistence.conversation.messages import NewMessage, TranscriptRead, TranscriptView
     full = list(persistence.messages.read_transcript(session_id, TranscriptRead(view=TranscriptView.ACTIVE)))
-    if not full or (through_row_id is not None and not any(row.id <= through_row_id for row in full)):
-        raise ValueError(f"--through-row {through_row_id} is not a row of session '{session_id}' (it has {len(full)} active rows)")
     rows = full
-    if through_row_id is not None:
-        cut = max(index for index, row in enumerate(full) if row.id <= through_row_id)
+    if through_row_id is not None:                        # validated only when a boundary was supplied, by exact membership
+        if not any(row.id == through_row_id for row in full):
+            raise ValueError(f"--through-row {through_row_id} is not a row of session '{session_id}' (it has {len(full)} active rows)")
+        cut = next(index for index, row in enumerate(full) if row.id == through_row_id)
         rows = [row for row in full[:cut + 1] if row.id <= through_row_id]
         if full[cut].role == "assistant":
             for row in full[cut + 1:]:  # the verb's rule: an assistant boundary pulls in its directly following tool rows
@@ -1720,6 +1720,8 @@ def cmd_sessions(args, sessions_parser=None):
         handles.close()
         # A reader cannot create the store; a reader on a fresh profile reports empty rather than failing.
         if observational and not path.exists():
+            if action == "tree" and getattr(args, "session_id", None):
+                return _not_found(args.session_id)      # a named target is not "the empty store" (F11)
             return _print_empty_store(action, args)
         from storage_user_copy import disk_full_notice, out_of_space
         if out_of_space(e):  # repair needs room too, and nothing is damaged

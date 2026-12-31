@@ -88,3 +88,29 @@ def test_fork_of_a_started_turn_retries_once_without_closure_rows(home, capsys):
     assert [r[0] for r in child_rows] == ["user", "assistant", "user", "assistant"]   # only the pre-turn rows
     assert not [r for r in child_rows if r[2] == "hidden"]        # no closure row in the child
     assert _rows(home, PARENT) == before                          # the parent is unchanged
+
+
+def _empty_session(root):
+    db = open_persistence(profile_scope(home=root))
+    db.sessions.create(NewSession(session_id=SessionId("empty-parent"), source="cli", model="m", system_prompt="p"))
+    db.close()
+
+
+def test_an_empty_session_forks_without_a_boundary(home, capsys):
+    _empty_session(home)
+    assert _fork("empty-parent") == 0                                # F07: no boundary supplied, nothing to validate
+    assert "0 messages copied" in capsys.readouterr().out
+    assert [s for s, parent in _sessions(home) if parent == "empty-parent"]
+
+
+def test_an_absent_or_oversized_through_row_exits_1_with_nothing_written(home, capsys):
+    _seed(home, unfinished_tail=False)
+    before = _rows(home, PARENT)
+    for bad in (424242, 2 ** 64):
+        from hermes_cli.sessions_cmd import cmd_sessions
+        rc = cmd_sessions(Namespace(sessions_action="fork", session_id=PARENT, after_turn=None, through_row=bad,
+                                    title=None, label=None, summary=None)) or 0
+        assert rc == 1, bad
+        assert "could not fork" in capsys.readouterr().out or "not a row" in capsys.readouterr().out
+    assert _rows(home, PARENT) == before
+    assert [s for s, _ in _sessions(home)] == [PARENT]

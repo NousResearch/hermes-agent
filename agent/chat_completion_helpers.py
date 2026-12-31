@@ -34,6 +34,7 @@ from agent.sdk_transform_bypass import bypass_anthropic_sdk_request_transform, b
 from agent.errors import EmptyStreamError
 from agent.chat_completion_local import _streams_llamacpp, stale_giveup
 from agent.chat_completion_headers import _chat_completion_capturing_headers
+from agent.chat_completion_wait_notice import sleep_reconnect_text
 from agent.chat_completion_stream_monitor import ProbeReceiptKey, ReceiptKey, StreamingWaitMonitor, StreamLifetimeExceeded
 from agent.transports.chat_completions import is_router_timeout_shim, router_timeout_shim_may_follow
 from agent.dsml_markup import strip_dsml_markup
@@ -58,6 +59,7 @@ from agent.reasoning_summaries import (append_streamed_reasoning_detail, redact_
     separate_glued_reasoning_blocks, streamed_reasoning_detail_text)
 from agent.local_prompt_progress import prompt_progress, with_prompt_progress
 from agent.repetition_guard import PROVIDER_REPETITION_FINISH_REASONS, RunawayStreamWatch, is_repetition_dominated
+from agent.sleep_clock import WakeGrace, awake_seconds
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current, stream_writer_superseded
 from agent.codex_persistent_turn import apply_codex_persistent_turn, iteration_summary_request, request_reasoning
 from agent.codex_responses_adapter import classify_responses_route, downgrade_persistent_reasoning_for_toolless_request
@@ -881,7 +883,7 @@ class _InlineRequest:
         # property). False = request finished or an interrupt owns the outcome; stay silent.
         if not self.abort("stale_call_kill"):
             return
-        elapsed = time.time() - self.call_start
+        elapsed = awake_seconds() - self.call_start  # like the timer, which stops while the computer sleeps
         _report_stale_nonstream_kill(self.agent, self.api_kwargs, elapsed, self.stale_timeout, inline=True)
         _touch_stale_kill_activity(self.agent, elapsed)
 
@@ -974,7 +976,7 @@ def direct_api_call(agent, api_kwargs: dict):
     agent._touch_activity("waiting for non-streaming API response")
     # Resolve the budget BEFORE the heartbeat starts: the resolver may raise
     # (fail-closed), and a leaked heartbeat thread would mask real stalls forever.
-    call_start = time.time()
+    call_start = awake_seconds()
     stale_timeout = _resolve_direct_stale_timeout(agent, api_kwargs)
     # Never override an explicit per-call timeout; otherwise pin read=stale_timeout so a
     # no-op abort can't leave the read=None socket hanging until TCP dies (#85252).
@@ -998,7 +1000,7 @@ def direct_api_call(agent, api_kwargs: dict):
             # Our own abort caused the transport error: raise a retryable
             # TimeoutError, never InterruptedError ("the user wants to stop").
             raise TimeoutError(
-                f"Non-streaming API call timed out after {int(time.time() - call_start)}s with no response "
+                f"Non-streaming API call timed out after {int(awake_seconds() - call_start)}s with no response "
                 f"(threshold: {int(stale_timeout)}s)") from None
         raise
     else:
@@ -2483,15 +2485,20 @@ class _BedrockStream:
             _join_worker_for_relay_teardown(worker, label="Bedrock streaming")
         raise InterruptedError(message)
 
-    def _on_stale(self, stale_elapsed: float) -> None:
+    def _on_stale(self, stale_elapsed: float, after_sleep: bool = False) -> None:
         """No event past the stale timeout = wedged stream (the worker would
-        block in the event loop forever)."""
+        block in the event loop forever). ``after_sleep``: the connection did not come back after
+        the computer slept, which the breaker does not count against the provider."""
         agent = self.agent
-        logger.warning("Bedrock stream stale for %.0fs (threshold %.0fs) — no events "
-            "received. region=%s model=%s. Aborting call.", stale_elapsed, self.stale_timeout, self.region,
-            self._model())
-        agent._buffer_diagnostic_status(f"⚠️ No events from Bedrock for {int(stale_elapsed)}s (model: {self._model()}). Aborting...")
-        _bump_stale_streak(agent)
+        if after_sleep:
+            logger.warning("Bedrock stream did not resume after the computer slept. model=%s. Aborting call.", self._model())
+            agent._buffer_diagnostic_status(sleep_reconnect_text(self._model()))
+        else:
+            logger.warning("Bedrock stream stale for %.0fs (threshold %.0fs) — no events "
+                "received. region=%s model=%s. Aborting call.", stale_elapsed, self.stale_timeout, self.region,
+                self._model())
+            agent._buffer_diagnostic_status(f"⚠️ No events from Bedrock for {int(stale_elapsed)}s (model: {self._model()}). Aborting...")
+            _bump_stale_streak(agent)
         # Evict the region's cached client so the NEXT call gets a fresh pool.
         # This does NOT abort the in-flight botocore EventStream (no external
         # cancellation exists); the daemon worker keeps reading until its
@@ -2502,6 +2509,9 @@ class _BedrockStream:
         except Exception as _inval_exc:
             logger.debug("bedrock: stale client eviction failed: %s", _inval_exc)
         self.last_event = time.time()
+        if after_sleep:
+            self.result["error"] = TimeoutError("The Bedrock connection did not resume after the computer slept")
+            return
         # Raises RuntimeError past HERMES_STREAM_STALE_GIVEUP; otherwise end
         # THIS call with a TimeoutError and let the streak carry forward.
         _check_stale_giveup(agent)
@@ -2512,12 +2522,17 @@ class _BedrockStream:
     def _poll(self):
         t = threading.Thread(target=_context_thread_target(self._worker), daemon=True)
         t.start()
+        wake = WakeGrace(0.3)
         while t.is_alive():
             t.join(timeout=0.3)
+            if slept := wake.slept():  # not provider silence; an event can land before this write
+                self.started_at += slept
+                self.last_event = min(self.last_event + slept, time.time())
             self._raise_if_interrupted("Agent interrupted during Bedrock API call", worker=t)
-            stale_elapsed = time.time() - self.last_event
-            if stale_elapsed > self.stale_timeout:
-                self._on_stale(stale_elapsed)
+            now = time.time()
+            stale_elapsed = now - self.last_event
+            if stale_elapsed + wake.unanswered(now, self.last_event) > self.stale_timeout:
+                self._on_stale(stale_elapsed, after_sleep=stale_elapsed <= self.stale_timeout)
                 break
         # The Bedrock callback returns a PARTIAL response on interrupt without raising
         # (on_interrupt_check), so the in-loop raise may never fire. Re-check (#59999 area).

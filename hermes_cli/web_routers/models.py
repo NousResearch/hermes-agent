@@ -15,7 +15,8 @@ from fastapi import APIRouter, HTTPException
 
 from hermes_cli.web_deps import LateState, late
 from hermes_cli.web_server_config import (
-    _AUX_TASK_SLOTS, _UNSET, _apply_model_assignment_sync, _aux_task_slots, _dashboard_code_skew_guard,
+    _AUX_TASK_SLOTS, _NOUS_FEATURES_UNAVAILABLE, _UNSET,
+    _apply_model_assignment_sync, _aux_task_slots, _dashboard_code_skew_guard,
     _plugin_aux_tasks, _prepare_main_assignment, _stale_aux_pins,
 )
 from agent.process_transport import is_local_server
@@ -429,14 +430,19 @@ def set_moa_models(body: MoaConfigPayload, profile: Optional[str] = None):
 
 def _nous_features_for_switch(prepared: Any) -> Any:
     """Portal entitlement for a main switch to Nous: ``force_fresh`` is network I/O, so resolve it
-    before the config span lock. The snapshot differs only in the provider the assignment sets."""
+    before the config span lock. Fail-soft like ``_apply_nous_gateway_defaults``: a lookup failure
+    returns the sentinel that skips managed defaults, never retries inside the lock."""
     if prepared is None or str(getattr(prepared[1], "target_provider", "") or "").strip().lower() != "nous":
         return None
     from hermes_cli.nous_subscription import get_nous_subscription_features
 
     snapshot = load_config()
     model_cfg = snapshot.get("model") if isinstance(snapshot.get("model"), dict) else {}
-    return get_nous_subscription_features({**snapshot, "model": {**model_cfg, "provider": "nous"}}, force_fresh=True)
+    try:
+        return get_nous_subscription_features(
+            {**snapshot, "model": {**model_cfg, "provider": "nous"}}, force_fresh=True)
+    except Exception:  # health: allow BLE001 -- a Portal failure must not fail the assignment
+        return _NOUS_FEATURES_UNAVAILABLE
 
 
 @router.post("/api/model/set")

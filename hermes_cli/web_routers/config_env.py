@@ -718,7 +718,8 @@ def _pooled_keys_left_on(old_url: str, new_url: str, pool_keys: tuple[str, ...])
 
 
 def _drop_credentials_on_origin_move(entry: dict[str, Any], existing: dict[str, Any], new_url: str,
-                                     submitted_key: Optional[str], pool_keys: tuple[str, ...] = ()) -> None:
+                                     submitted_key: Optional[str], pool_keys: tuple[str, ...] = (),
+                                     *, bind_pool: bool = True) -> None:
     """Strip *entry*'s stored credentials when the edit changes the endpoint's origin.
 
     Raises 400 when credentials exist (config fields, or ``hermes auth add`` / dashboard pool
@@ -733,8 +734,9 @@ def _drop_credentials_on_origin_move(entry: dict[str, Any], existing: dict[str, 
     if not old_url:
         return
     stored = [field for field in _ORIGIN_BOUND_FIELDS if entry.get(field)]
-    # Always run: it binds unrecorded rows to old_url, which config credentials must not short-circuit.
-    pooled_left = _pooled_keys_left_on(old_url, new_url, pool_keys)
+    # Always run in the real write: it binds unrecorded rows to old_url, which config credentials
+    # must not short-circuit. The pre-lock preview skips the pool binding (a credential-store write).
+    pooled_left = _pooled_keys_left_on(old_url, new_url, pool_keys) if bind_pool else False
     if (stored or pooled_left) and submitted_key is None:
         raise HTTPException(
             status_code=400,
@@ -829,12 +831,47 @@ def _apply_context_pin(cfg: dict[str, Any], endpoint_id: str, model: str, base_u
         model_cfg.pop("context_length", None)
 
 
+def _settle_endpoint_credentials(entry: dict[str, Any], existing: dict[str, Any], body: CustomEndpointUpdate,
+                                endpoint_id: str, base_url: str, name: str, stored_key: Any, *,
+                                side_effects: bool) -> None:
+    """The env / credential-pool half of a custom-endpoint save.
+
+    ``side_effects=False`` is the pre-lock preview of a make-default save: the credential
+    decisions are applied in memory only, so switch_model sees the key that will be saved (never
+    the old host's) while ``.env`` and the credential pool stay untouched until the locked write.
+    """
+    if side_effects:
+        # A stored credential (and hand-written headers, which may carry one) is bound to the
+        # origin it was entered for: an edit that moves the endpoint to another scheme/host/port
+        # must supply that host's key, or an explicit blank for none, rather than ship the old
+        # secret to the new address.
+        from agent.credential_pool import _pool_keys_for_custom_entry, _normalize_custom_pool_name
+        pool_keys = _pool_keys_for_custom_entry(_normalize_custom_pool_name(str(existing.get("name") or name)),
+                                                {"provider_key": endpoint_id})
+        _drop_credentials_on_origin_move(entry, existing, base_url, body.api_key, tuple(pool_keys))
+        # API keys never belong in config.yaml: write to .env and reference it via ``key_env`` —
+        # the indirection built-in providers use and runtime_provider.py resolves at load time.
+        # See #69449.
+        _apply_endpoint_key(entry, body, endpoint_id, base_url, stored_key)
+        return
+    _drop_credentials_on_origin_move(entry, existing, base_url, body.api_key, bind_pool=False)
+    submitted = (body.api_key or "").strip()
+    if submitted and not _ENV_REF_RE.fullmatch(submitted) and not is_redacted_credential_preview(submitted):
+        entry["api_key"] = submitted
+    elif body.api_key is not None:
+        entry.pop("key_env", None)
+        entry.pop("api_key", None)
+
+
 def _write_custom_endpoint(cfg: dict[str, Any], body: CustomEndpointUpdate,
-                           *, default_result: Any = None) -> tuple[str, dict[str, Any], Any]:
-    """Apply *body* to *cfg* in memory (plus the endpoint's ``.env`` key) and return
-    ``(endpoint_id, entry, default_selection)``. ``default_result``: a
-    ``_validated_main_model_selection`` computed before the lock, so the locked pass never
-    calls the endpoint again."""
+                           *, default_result: Any = None,
+                           side_effects: bool = True) -> tuple[str, dict[str, Any], Any]:
+    """Apply *body* to *cfg* and return ``(endpoint_id, entry, default_selection)``.
+
+    ``side_effects=False`` is the pre-lock preview: it leaves ``.env`` and the credential pool
+    untouched (a submitted literal key goes into the in-memory entry so validation can use it),
+    so switch_model can call the endpoint without those writes racing another process.
+    ``default_result``: a validated selection computed before the lock, reused by the locked pass."""
     name = (body.name or "").strip()
     base_url = (body.base_url or "").strip().rstrip("/")
     model = (body.model or "").strip()
@@ -948,20 +985,8 @@ def _write_custom_endpoint(cfg: dict[str, Any], body: CustomEndpointUpdate,
         models_map.setdefault(model, {})
     _apply_context_length(entry, model, body)
 
-    # A stored credential (and hand-written headers, which may carry one) is
-    # bound to the origin it was entered for: an edit that moves the endpoint
-    # to another scheme/host/port must supply that host's key, or an explicit
-    # blank for none, rather than ship the old secret to the new address.
-    from agent.credential_pool import _pool_keys_for_custom_entry, _normalize_custom_pool_name
-    pool_keys = _pool_keys_for_custom_entry(_normalize_custom_pool_name(str(existing.get("name") or name)),
-                                            {"provider_key": endpoint_id})
-    _drop_credentials_on_origin_move(entry, existing, base_url, body.api_key, tuple(pool_keys))
-
-    # API keys never belong in config.yaml: write to .env and reference it via
-    # ``key_env`` — the indirection built-in providers use and that
-    # runtime_provider.py resolves at load time.
-    # See #69449.
-    _apply_endpoint_key(entry, body, endpoint_id, base_url, stored_key)
+    _settle_endpoint_credentials(entry, existing, body, endpoint_id, base_url, name, stored_key,
+                                 side_effects=side_effects)
 
     if stored_key is not None and stored_key != endpoint_id:
         providers.pop(stored_key, None)
@@ -1007,11 +1032,13 @@ def upsert_custom_endpoint(body: CustomEndpointUpdate, profile: Optional[str] = 
         # config_mutation_lock so a concurrent config save (this or another process) cannot
         # drop this write. Making the endpoint default validates its model through
         # switch_model (which may call the endpoint), so that pass runs BEFORE the lock on a
-        # snapshot; the locked pass re-applies the row and reuses that validated selection.
+        # snapshot — with no .env or credential-pool writes — and the locked pass reuses it.
         with _config_profile_scope(profile):
             config_write_allowed_or_409("save custom endpoint")
-            preview = load_config()
-            _preview_id, _preview_entry, default_selection = _write_custom_endpoint(preview, body)
+            default_selection = None
+            if body.make_default:
+                _preview_id, _preview_entry, default_selection = _write_custom_endpoint(
+                    load_config(), body, side_effects=False)
             with config_mutation_lock():
                 cfg = load_config()
                 providers = cfg.get("providers")
@@ -1039,6 +1066,29 @@ def _record_custom_endpoint_setup(home: Any) -> None:
     record_provider_setup_done(web_setup_surface(), "custom", hermes_home=home, background=True)
 
 
+def _activation_target(cfg: dict[str, Any], endpoint_id: str) -> tuple[str, dict[str, Any], str, str]:
+    """``(provider_key, entry, model, base_url)`` for an activation, promoting a legacy
+    ``custom_providers:`` row into ``providers.<key>`` (the v12 shape the migration writes)."""
+    stored_key, entry = _resolve_custom_endpoint_entry(cfg.get("providers"), endpoint_id)
+    if entry is None:
+        provider_key = _custom_endpoint_id(endpoint_id)
+        legacy = _pop_legacy_custom_provider(cfg, provider_key)
+        entry = _custom_provider_entry_to_provider_config(legacy, provider_key=provider_key) if legacy else None
+        if entry is None:
+            raise HTTPException(status_code=404, detail="custom endpoint not found")
+        providers = cfg.get("providers") if isinstance(cfg.get("providers"), dict) else {}
+        providers[provider_key] = entry
+        cfg["providers"] = providers
+    else:
+        provider_key = coerce_provider_id(stored_key)
+    models = _models_from_custom_endpoint_entry(entry)
+    model = str(entry.get("model") or entry.get("default_model") or (models[0] if models else "")).strip()
+    base_url = str(entry.get("base_url") or entry.get("api") or "").strip()
+    if not model or not base_url:
+        raise HTTPException(status_code=400, detail="custom endpoint is incomplete")
+    return provider_key, entry, model, base_url
+
+
 @router.post("/api/providers/custom-endpoints/{endpoint_id}/activate")
 def activate_custom_endpoint(endpoint_id: str, profile: Optional[str] = None):
     """Set a configured custom endpoint as the default model provider."""
@@ -1047,50 +1097,38 @@ def activate_custom_endpoint(endpoint_id: str, profile: Optional[str] = None):
         f"POST /api/providers/custom-endpoints/{endpoint_id}/activate failed", 500,
         detail="Failed to activate custom endpoint",
     ):
-        with _config_profile_scope(profile), config_mutation_lock():  # RMW span
+        with _config_profile_scope(profile):
             config_write_allowed_or_409("activate custom endpoint")
-            cfg = load_config()
-            stored_key, entry = _resolve_custom_endpoint_entry(cfg.get("providers"), endpoint_id)
-            if entry is None:
-                # A legacy ``custom_providers:`` row: the main slot names providers by
-                # key, so promote the entry to ``providers.<key>`` (the v12 shape the
-                # migration would have written) before activating it.
-                provider_key = _custom_endpoint_id(endpoint_id)
-                legacy = _pop_legacy_custom_provider(cfg, provider_key)
-                entry = _custom_provider_entry_to_provider_config(legacy, provider_key=provider_key) if legacy else None
-                if entry is None:
-                    raise HTTPException(status_code=404, detail="custom endpoint not found")
-                providers = cfg.get("providers") if isinstance(cfg.get("providers"), dict) else {}
-                providers[provider_key] = entry
-                cfg["providers"] = providers
-            else:
-                provider_key = coerce_provider_id(stored_key)
-
-            models = _models_from_custom_endpoint_entry(entry)
-            model = str(entry.get("model") or entry.get("default_model") or (models[0] if models else "")).strip()
-            base_url = str(entry.get("base_url") or entry.get("api") or "").strip()
-            if not model or not base_url:
-                raise HTTPException(status_code=400, detail="custom endpoint is incomplete")
-
-            model_cfg = apply_main_model_assignment(
-                cfg.get("model", {}), _validated_main_model_selection(cfg, provider_key, model, base_url))
-            if entry.get("key_env"):
-                model_cfg["key_env"] = entry["key_env"]
-                drop_model_key(model_cfg, "api_key")
-            elif entry.get("api_key"):
-                # `cfg` is env-expanded, so a raw `${VAR}` api_key would land as
-                # plaintext; copy the raw template when that's what's on disk.
-                try:
-                    _raw_key = str(_raw_provider_api_key(provider_key) or "").strip()
-                except Exception:
-                    _raw_key = ""
-                if _raw_key.startswith("${") and _raw_key.endswith("}"):
-                    model_cfg["api_key"] = _raw_key
-                else:
-                    model_cfg["api_key"] = entry["api_key"]
-            cfg["model"] = model_cfg
-            with refusing_locked_omissions(*_ROUTE_SECTIONS):
-                save_config(cfg)
+            # Pre-lock: resolving the endpoint and validating its model can call it (switch_model).
+            preview_cfg = load_config()
+            preview_provider, _preview_entry, preview_model, preview_base_url = _activation_target(
+                preview_cfg, endpoint_id)
+            selection = _validated_main_model_selection(
+                preview_cfg, preview_provider, preview_model, preview_base_url)
+            with config_mutation_lock():
+                cfg = load_config()
+                provider_key, entry, model, base_url = _activation_target(cfg, endpoint_id)
+                if (model, base_url) != (preview_model, preview_base_url):
+                    # Another writer changed the endpoint while this request prepared it.
+                    selection = _validated_main_model_selection(cfg, provider_key, model, base_url)
+                model_cfg = apply_main_model_assignment(cfg.get("model", {}), selection)
+                if entry.get("key_env"):
+                    model_cfg["key_env"] = entry["key_env"]
+                    drop_model_key(model_cfg, "api_key")
+                elif entry.get("api_key"):
+                    # `cfg` is env-expanded, so a raw `${VAR}` api_key would land as
+                    # plaintext; copy the raw template when that's what's on disk.
+                    try:
+                        _raw_key = str(_raw_provider_api_key(provider_key) or "").strip()
+                    except Exception:
+                        _raw_key = ""
+                    if _raw_key.startswith("${") and _raw_key.endswith("}"):
+                        model_cfg["api_key"] = _raw_key
+                    else:
+                        model_cfg["api_key"] = entry["api_key"]
+                cfg["model"] = model_cfg
+                with refusing_locked_omissions(*_ROUTE_SECTIONS):
+                    save_config(cfg)
         return {"ok": True, "provider": provider_key, "model": model}
 
 

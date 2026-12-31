@@ -354,16 +354,19 @@ async def put_plugin_providers(request: Request, body: _PluginProvidersPutBody,
         # whatever home the scope names. Unlike plugin INSTALLATION (host venv, pinned to the
         # serving profile), these two keys are per-profile settings — `memory.provider` is the
         # same key PUT /api/memory/provider scopes — so they follow ``?profile=``.
-        with _config_profile_scope(profile), config_mutation_lock():
+        with _config_profile_scope(profile):
             config_write_allowed_or_409("save plugin provider settings")
+            memory_provider = None
             if body.memory_provider is not None:
+                # Plugin loading and the provider's external-dependency check belong to the
+                # profile scope but never to the config span lock (mirrors /api/memory/providers).
                 memory_provider = _normalize_memory_provider_name(body.memory_provider)
-                # Readiness resolves through load_config(); inside the scope so the answer is
-                # about the profile being written, not the launch profile.
                 _require_memory_provider_ready(memory_provider)
-                _save_memory_provider(memory_provider)
-            if body.context_engine is not None:
-                _save_context_engine(body.context_engine)
+            with config_mutation_lock():
+                if memory_provider is not None:
+                    _save_memory_provider(memory_provider)
+                if body.context_engine is not None:
+                    _save_context_engine(body.context_engine)
         _invalidate_plugins_hub_cache()
         return {"ok": True}
 

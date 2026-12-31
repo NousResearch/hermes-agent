@@ -75,12 +75,13 @@ export interface PreviewUblockPopupWindowOptions {
 
 export interface PreviewUblockPopupManager {
   dispose(): void
-  open(parent: PreviewUblockPopupParent): Promise<void>
+  open(parent: PreviewUblockPopupParent, session?: unknown): Promise<void>
 }
 
 interface PreviewUblockPopupRecord {
   parent: PreviewUblockPopupParent
   ready: Promise<void>
+  session: unknown
   window: PreviewUblockPopupWindow
 }
 
@@ -201,12 +202,19 @@ export function createPreviewUblockPopupManager({
     }
   })
 
-  const open = async (parent: PreviewUblockPopupParent): Promise<void> => {
+  const open = async (parent: PreviewUblockPopupParent, popupSession: unknown = session): Promise<void> => {
     if (disposed || parent.isDestroyed()) {
       throw failedPopupError()
     }
 
-    const existing = records.get(parent)
+    let existing = records.get(parent)
+
+    // Another profile's tab asked: its popup belongs to a different session.
+    if (existing && existing.session !== popupSession) {
+      forget(existing, true)
+      existing = undefined
+    }
+
     if (existing && !existing.window.isDestroyed()) {
       try {
         await existing.ready
@@ -234,7 +242,7 @@ export function createPreviewUblockPopupManager({
         height: POPUP_HEIGHT,
         parent,
         resizable: false,
-        session,
+        session: popupSession,
         show: false,
         width: POPUP_WIDTH,
         x: position.x,
@@ -248,6 +256,7 @@ export function createPreviewUblockPopupManager({
     const record: PreviewUblockPopupRecord = {
       parent,
       ready: Promise.resolve(),
+      session: popupSession,
       window: popup
     }
     records.set(parent, record)

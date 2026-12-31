@@ -10859,9 +10859,12 @@ function installPreviewGuestPreload() {
     }
 
     contents.on('will-attach-webview', (_attachEvent, webPreferences, params) => {
-      applyPreviewGuestAttachPrefs(webPreferences, params.partition, PREVIEW_GUEST_PRELOAD_PATH, p =>
-        installPreviewFileScope(session.fromPartition(p))
-      )
+      applyPreviewGuestAttachPrefs(webPreferences, params.partition, PREVIEW_GUEST_PRELOAD_PATH, p => {
+        const previewSession = installPreviewFileScope(session.fromPartition(p))
+        previewUblockHost.attachSession(previewSession)
+
+        return previewSession
+      })
     })
     contents.on('did-attach-webview', (_attachEvent, guest) => {
       installPreviewGuestPopups(guest, contents, { log: rememberLog, openExternal: openExternalUrl })

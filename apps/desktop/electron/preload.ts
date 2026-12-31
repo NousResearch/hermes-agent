@@ -666,7 +666,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
 
       return () => ipcRenderer.removeListener('hermes:preview-ublock:blocked-request-count', listener)
     },
-    openPopup: () => ipcRenderer.invoke('hermes:preview-ublock:open-popup'),
+    openPopup: (webContentsId: number) => ipcRenderer.invoke('hermes:preview-ublock:open-popup', webContentsId),
     setEnabled: (enabled: boolean) => ipcRenderer.invoke('hermes:preview-ublock:set-enabled', enabled)
   },
   fetchLinkTitle: url => ipcRenderer.invoke('hermes:fetchLinkTitle', url),

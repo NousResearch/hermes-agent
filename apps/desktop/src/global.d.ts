@@ -857,7 +857,7 @@ declare global {
         onBlockedRequestCount?: (
           callback: (update: { blockedRequestCount: number; webContentsId: number }) => void
         ) => () => void
-        openPopup?: () => Promise<{ ok: boolean; error?: string }>
+        openPopup?: (webContentsId: number) => Promise<{ ok: boolean; error?: string }>
         setEnabled: (enabled: boolean) => Promise<PreviewUblockState>
       }
       onClosePreviewRequested?: (callback: () => void) => () => void

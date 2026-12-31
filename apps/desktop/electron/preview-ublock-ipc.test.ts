@@ -1,3 +1,4 @@
+import type { Session } from 'electron'
 import { describe, expect, it, vi } from 'vitest'
 
 import {
@@ -10,6 +11,7 @@ type IpcHandler = Parameters<Parameters<typeof registerPreviewUblockIpc>[0]['ipc
 
 function runtime(): PreviewUblockRuntime {
   return {
+    attachSession: vi.fn(),
     dispose: vi.fn().mockResolvedValue(undefined),
     getBlockedRequestCount: vi.fn().mockReturnValue(0),
     getRequestBlockerBlockedRequestCount: vi.fn().mockReturnValue(0),
@@ -25,21 +27,27 @@ function runtime(): PreviewUblockRuntime {
 }
 
 describe('preview uBlock IPC', () => {
-  it('coerces the enable flag and opens the popup on the calling window', async () => {
+  it('coerces the enable flag and opens the popup in the calling tab session', async () => {
     const handlers = new Map<string, IpcHandler>()
     const runtimeValue = runtime()
     const parent = {} as PreviewUblockBrowserWindow
+    const owner = { id: 7 }
+    const session = {} as Session
     registerPreviewUblockIpc({
       browserWindowFromWebContents: () => parent,
       getRuntime: () => runtimeValue,
-      ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) }
+      ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
+      webContentsFromId: id =>
+        id === 12 ? { getType: () => 'webview', hostWebContents: owner, isDestroyed: () => false, session } : null
     })
 
-    const event = { sender: { id: 7 } }
+    const event = { sender: owner }
+    const open = handlers.get('hermes:preview-ublock:open-popup')!
     await handlers.get('hermes:preview-ublock:set-enabled')!(event, 'yes')
-    await expect(handlers.get('hermes:preview-ublock:open-popup')!(event)).resolves.toEqual({ ok: true })
+    await expect(open(event, 12)).resolves.toEqual({ ok: true })
+    await expect(open({ sender: { id: 8 } }, 12)).rejects.toThrow('could not be opened')
 
     expect(runtimeValue.setEnabled).toHaveBeenCalledWith(false)
-    expect(runtimeValue.openPopup).toHaveBeenCalledWith(parent)
+    expect(runtimeValue.openPopup).toHaveBeenCalledExactlyOnceWith(parent, session)
   })
 })

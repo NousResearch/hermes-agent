@@ -24,17 +24,13 @@ import {
   createPreviewUblockRequestBlocker,
   type PreviewUblockRequestBlocker,
 } from './preview-ublock-request-blocker'
+import { type PreviewUblockBootstrapWindow, reconcilePreviewUblockRulesets } from './preview-ublock-rulesets'
+import { createPreviewUblockSessions } from './preview-ublock-sessions'
 import { readPreviewUblockSettings, writePreviewUblockSettings } from './preview-ublock-settings'
 import {
   broadcastPreviewUblockStateToWindows,
   type PreviewUblockStateWindow
 } from './preview-ublock-state-broadcaster'
-
-export interface PreviewUblockBootstrapWindow {
-  destroy(): void
-  executeJavaScript(code: string): Promise<unknown>
-  loadURL(url: string): Promise<void>
-}
 
 export interface PreviewUblockOwnerWebContents {
   isDestroyed(): boolean
@@ -46,13 +42,16 @@ export interface PreviewUblockRuntimeSession extends PreviewUblockSession {
 }
 
 export interface PreviewUblockRuntime {
+  /** Filter another Preview-family session (a named profile's). Call before its first request. */
+  attachSession(session: Session): void
   dispose(): Promise<void>
   getBlockedRequestCount(webContentsId: number): number
   getRequestBlockerBlockedRequestCount(): number
   getState(): PreviewUblockState
   initialize(): Promise<PreviewUblockState>
   loadRules(extensionPath: string): boolean
-  openPopup(parent: PreviewUblockPopupParent): Promise<void>
+  /** `session` is the tab's own; the default Preview session when omitted. */
+  openPopup(parent: PreviewUblockPopupParent, session?: Session): Promise<void>
   registerGuest(webContentsId: number, ownerWebContentsId: number, guest: PreviewUblockGuest): boolean
   recordBlockedRequest(webContentsId: number, requestId?: number): void
   setEnabled(enabled: boolean): Promise<PreviewUblockState>
@@ -67,7 +66,7 @@ export interface PreviewUblockGuest {
 
 interface PreviewUblockRuntimeDependencies {
   createInstaller?: (userDataPath: string) => Pick<PreviewUblockInstaller, 'resolve'>
-  createBootstrapWindow: () => PreviewUblockBootstrapWindow
+  createBootstrapWindow: (session: Session) => PreviewUblockBootstrapWindow
   createPopupWindow: (options: PreviewUblockPopupWindowOptions) => PreviewUblockPopupWindow
   getPopupWorkArea?: (bounds: { height: number; width: number; x: number; y: number }) => {
     height: number
@@ -103,6 +102,22 @@ export function createPreviewUblockRuntime({
   let requestBlocker: PreviewUblockRequestBlocker | null = null
   let unsubscribe: (() => void) | null = null
   let disposed = false
+  const defaultSession = previewSession as unknown as Session
+
+  const reconcile = (session: Session, extension: PreviewUblockExtension): Promise<boolean> =>
+    reconcilePreviewUblockRulesets(() => createBootstrapWindow(session), extension.url)
+
+  const createBlocker = (session: Session): PreviewUblockRequestBlocker =>
+    createPreviewUblockRequestBlocker({
+      onBlocked: details => {
+        if (typeof details.webContentsId === 'number') {
+          blockCounter?.recordBlockedRequest(details.webContentsId, details.id)
+        }
+      },
+      session
+    })
+
+  const profileSessions = createPreviewUblockSessions({ createBlocker, log, reconcile })
 
   const requireController = (): PreviewUblockController => {
     if (!controller) {
@@ -135,14 +150,7 @@ export function createPreviewUblockRuntime({
       session: previewSession as PreviewUblockBlockCounterSession
     })
 
-    requestBlocker = createPreviewUblockRequestBlocker({
-      onBlocked: details => {
-        if (typeof details.webContentsId === 'number') {
-          blockCounter?.recordBlockedRequest(details.webContentsId, details.id)
-        }
-      },
-      session: previewSession as unknown as Session
-    })
+    requestBlocker = createBlocker(defaultSession)
 
     const nextController = createPreviewUblockController({
       bootstrap: async (extension: PreviewUblockExtension) => {
@@ -150,37 +158,7 @@ export function createPreviewUblockRuntime({
           return false
         }
 
-        const bootstrapWindow = createBootstrapWindow()
-
-        try {
-          await bootstrapWindow.loadURL(`${extension.url}/dashboard.html`)
-
-          return Boolean(
-            await bootstrapWindow.executeJavaScript(
-              `(async () => {
-              const configured = await chrome.runtime.sendMessage({ what: 'getEnabledRulesets' })
-              const enabled = await chrome.declarativeNetRequest.getEnabledRulesets()
-              const staticIds = Array.isArray(configured)
-                ? configured.filter(id => typeof id === 'string' && id.includes('://') === false)
-                : []
-              const missing = staticIds.filter(id => enabled.includes(id) === false)
-              if (missing.length !== 0) {
-                await chrome.declarativeNetRequest.updateEnabledRulesets({ enableRulesetIds: missing })
-              }
-              const after = await chrome.declarativeNetRequest.getEnabledRulesets()
-              if (!staticIds.every(id => after.includes(id))) {
-                return false
-              }
-
-              return true
-            })()`
-            )
-          )
-        } catch {
-          return false
-        } finally {
-          bootstrapWindow.destroy()
-        }
+        return reconcile(defaultSession, extension)
       },
       enabled,
       installer,
@@ -199,6 +177,8 @@ export function createPreviewUblockRuntime({
     unsubscribe = nextController.subscribe(state => {
       const active = state.enabled && state.available && state.rulesetsReady
       requestBlocker?.setActive(active)
+      const extension = active && state.extensionId ? previewSession.extensions.getExtension(state.extensionId) : null
+      profileSessions.sync(extension?.path ?? null)
       blockCounter?.setActive(active)
       publishState(state)
     })
@@ -207,6 +187,11 @@ export function createPreviewUblockRuntime({
   }
 
   return {
+    attachSession(session) {
+      if (!disposed && session !== defaultSession) {
+        profileSessions.attach(session)
+      }
+    },
     async dispose() {
       if (disposed) {
         return
@@ -221,6 +206,7 @@ export function createPreviewUblockRuntime({
       blockCounter = null
       requestBlocker?.dispose()
       requestBlocker = null
+      profileSessions.dispose()
 
       if (controller) {
         await controller.dispose()
@@ -270,12 +256,14 @@ export function createPreviewUblockRuntime({
     loadRules(extensionPath) {
       return requestBlocker?.loadRules(extensionPath) ?? false
     },
-    openPopup(parent) {
+    async openPopup(parent, session = defaultSession) {
+      await profileSessions.ready(session)
+
       if (!popupManager) {
         throw new Error('Preview uBlock popup could not be opened')
       }
 
-      return popupManager.open(parent)
+      await popupManager.open(parent, session)
     },
     recordBlockedRequest(webContentsId, requestId) {
       blockCounter?.recordBlockedRequest(webContentsId, requestId)

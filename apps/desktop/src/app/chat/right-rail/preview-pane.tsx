@@ -1005,16 +1005,16 @@ export function PreviewPane({
   const openUblockPopup = useCallback(async () => {
     const openPopup = window.hermesDesktop?.previewUblock?.openPopup
 
-    if (!openPopup) {
+    if (!openPopup || guestWebContentsId === null) {
       throw new Error('Preview uBlock popup is unavailable')
     }
 
-    const result = await openPopup()
+    const result = await openPopup(guestWebContentsId)
 
     if (!result?.ok) {
       throw new Error('Preview uBlock popup could not be opened')
     }
-  }, [])
+  }, [guestWebContentsId])
 
   const onPaneKeyDown = useCallback((event: React.KeyboardEvent<HTMLElement>) => backOnEscape(event, goBack), [goBack])
 

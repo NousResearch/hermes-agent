@@ -120,31 +120,41 @@ export async function runPreviewUblockSmoke(
     // The webview's first navigation is the blocked page itself: nothing is registered by hand, so
     // this passes only if main.ts filters and counts from the first request.
     const hostDocument = `data:text/html,${encodeURIComponent(
-      `<!doctype html><webview id="preview-guest" partition="persist:hermes-preview" src="${blockedDocument}" style="width:1px;height:1px"></webview>`
+      ['persist:hermes-preview', 'persist:hermes-preview-smoke']
+        .map(
+          (partition, index) =>
+            `<webview id="preview-guest-${index}" partition="${partition}" src="${blockedDocument}" style="width:1px;height:1px"></webview>`
+        )
+        .join('')
     )}`
     await ownerWindow.loadURL(hostDocument)
 
-    for (let attempt = 0; attempt < 100; attempt += 1) {
-      const guestId = await ownerWindow.webContents.executeJavaScript(
-        `(() => { try { return document.querySelector('#preview-guest').getWebContentsId() } catch { return null } })()`
-      )
+    // Index 0 is the default profile's session, index 1 a named profile's.
+    const filteredGuest = async (index: number): Promise<PreviewUblockVerificationGuest> => {
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        const guestId = await ownerWindow!.webContents.executeJavaScript(
+          `(() => { try { return document.querySelector('#preview-guest-${index}').getWebContentsId() } catch { return null } })()`
+        )
+        const found = typeof guestId === 'number' ? getGuest(guestId) : null
 
-      if (typeof guestId === 'number') {
-        previewGuestId = guestId
-
-        if (runtime.getBlockedRequestCount(guestId) > 0) {
-          break
+        if (found && !found.isDestroyed() && runtime.getBlockedRequestCount(found.id) > 0) {
+          return found
         }
+
+        await new Promise(resolve => setTimeout(resolve, 50))
       }
 
-      await new Promise(resolve => setTimeout(resolve, 50))
+      throw new Error(`Preview guest ${index}'s first navigation was not filtered and counted`)
     }
 
-    const guest = previewGuestId === null ? null : getGuest(previewGuestId)
+    const guest = await filteredGuest(0)
+    const profileGuest = await filteredGuest(1)
 
-    if (!guest || guest.isDestroyed() || runtime.getBlockedRequestCount(guest.id) === 0) {
-      throw new Error("the Preview guest's first navigation was not filtered and counted")
+    if (profileGuest.session === guest.session) {
+      throw new Error('the named profile shares the default Preview session')
     }
+
+    previewGuestId = guest.id
 
     await guest.loadURL(clearDocument)
 

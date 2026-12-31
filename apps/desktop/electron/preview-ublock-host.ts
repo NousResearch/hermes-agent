@@ -3,7 +3,7 @@
 
 import path from 'node:path'
 
-import { app, BrowserWindow, webContents as electronWebContents, ipcMain, screen, session, type WebContents } from 'electron'
+import { app, BrowserWindow, webContents as electronWebContents, ipcMain, screen, session, type Session, type WebContents } from 'electron'
 
 import { isPreviewGuestSession, PREVIEW_GUEST_PARTITION } from './preview-guest-throttle'
 import { type PreviewUblockBrowserWindow, registerPreviewUblockIpc } from './preview-ublock-ipc'
@@ -13,6 +13,8 @@ import { runPreviewUblockSmoke } from './preview-ublock-smoke'
 export interface PreviewUblockHost {
   /** Call at `did-attach-webview`: counts a Preview guest's blocked requests from its first one. */
   attachGuest(guest: WebContents, owner: WebContents): void
+  /** Call at `will-attach-webview` with each Preview session, ahead of its first request. */
+  attachSession(session: Session): void
   dispose(): void
   /** Loads a cached release before any window exists. Resolves false when the smoke run exits the app. */
   start(): Promise<boolean>
@@ -31,7 +33,8 @@ export function createPreviewUblockHost({
     browserWindowFromWebContents: sender =>
       BrowserWindow.fromWebContents(sender as Electron.WebContents) as unknown as PreviewUblockBrowserWindow,
     getRuntime: () => runtime,
-    ipcMain
+    ipcMain,
+    webContentsFromId: webContentsId => electronWebContents.fromId(webContentsId) ?? null
   })
 
   const smoke = async (active: PreviewUblockRuntime, previewSession: Electron.Session): Promise<void> => {
@@ -59,6 +62,9 @@ export function createPreviewUblockHost({
         runtime?.registerGuest(guest.id, owner.id, guest)
       }
     },
+    attachSession(previewSession) {
+      runtime?.attachSession(previewSession)
+    },
     dispose() {
       void runtime?.dispose()
     },
@@ -68,8 +74,8 @@ export function createPreviewUblockHost({
       const previewSession = session.fromPartition(PREVIEW_GUEST_PARTITION)
 
       runtime = createPreviewUblockRuntime({
-        createBootstrapWindow: () => {
-          const window = new BrowserWindow({ show: false, webPreferences: { session: previewSession } })
+        createBootstrapWindow: target => {
+          const window = new BrowserWindow({ show: false, webPreferences: { session: target } })
 
           return {
             destroy: () => window.destroy(),

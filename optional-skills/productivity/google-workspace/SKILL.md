@@ -76,6 +76,10 @@ Calendar/Drive/Sheets/Docs?"**
 - **Calendar/Drive/Sheets/Docs only** → Continue with this skill and use a
   narrower `--services` set like `calendar,drive,sheets,docs`.
 
+- **Read-only Workspace access** → Continue with this skill and use
+  `--mode read-only` with the chosen `--services` set. This requests only
+  `.readonly` scopes and does not allow sending or modifying mail.
+
 - **Full Workspace access** → Continue with this skill and use the default
   `all` service set.
 
@@ -128,12 +132,15 @@ Use the service set chosen in Step 1. Examples:
 
 ```bash
 $GSETUP --auth-url --services email,calendar --format json
+$GSETUP --auth-url --services email,calendar --mode read-only --format json
 $GSETUP --auth-url --services calendar,drive,sheets,docs --format json
 $GSETUP --auth-url --services all --format json
 ```
 
 This returns JSON with an `auth_url` field and also saves the exact URL to
-`~/.hermes/google_oauth_last_url.txt`.
+`~/.hermes/google_oauth_last_url.txt`. The pending authorization records the
+selected services, mode, and exact scopes. Use the same service set when
+verifying below.
 
 Agent rules for this step:
 - Extract the `auth_url` field and send that exact URL to the user as a single line.
@@ -152,6 +159,9 @@ later, even on headless systems:
 $GSETUP --auth-code "THE_URL_OR_CODE_THE_USER_PASTED" --format json
 ```
 
+The mode is stored with the pending authorization, so `--auth-code` can infer
+it. Passing a conflicting `--mode` is rejected.
+
 If `--auth-code` fails because the code expired, was already used, or came from
 an older browser tab, it now returns a fresh `fresh_auth_url`. In that case,
 immediately send the new URL to the user and have them retry with the newest
@@ -160,14 +170,22 @@ browser redirect only.
 ### Step 5: Verify
 
 ```bash
-$GSETUP --check --services email,calendar   # the set chosen in Step 1
+$GSETUP --check --services email,calendar
+$GSETUP --check --services email,calendar --mode read-only
 ```
 
-Should print `AUTHENTICATED`. `NOT_GRANTED` lists what the user left unticked: repeat Steps 3-5. Setup is complete — token refreshes automatically from now on.
+Use the same services and mode chosen in Steps 1-3. `AUTHENTICATED` means the
+selected grant is valid. `NOT_GRANTED` lists what the user left unticked:
+repeat Steps 3-5 with that same service set and mode. Setup is complete — token
+refreshes automatically from now on.
 
 ### Notes
 
-- To add a service later, repeat Steps 3-5 with it in `--services`; the link also asks for what is already granted, so nothing is lost. To drop one, run `$GSETUP --revoke` first.
+- To add a service later, repeat Steps 3-5 with it in `--services` and the same
+  mode; the link also asks for what is already granted, so nothing is lost. To
+  drop one, run `$GSETUP --revoke` first. To change from full access to
+  read-only, revoke first as well: read-only mode refuses to inherit broader
+  saved scopes rather than silently retaining write access.
 - Token is stored at `~/.hermes/google_token.json` and auto-refreshes.
 - Pending OAuth session state/verifier are stored temporarily at `~/.hermes/google_oauth_pending.json` until exchange completes.
 - If `gws` is installed, `google_api.py` points it at the same `~/.hermes/google_token.json` credentials file. Users do not need to run a separate `gws auth login` flow.
@@ -334,8 +352,8 @@ All commands return JSON. Parse with `jq` or read directly. Key fields:
 |---------|-----|
 | `NOT_AUTHENTICATED` | Run setup Steps 2-5 above |
 | `REFRESH_FAILED` | Token revoked or expired — redo Steps 3-5 |
-| `HttpError 403: Insufficient Permission` | Missing API scope — `$GSETUP --revoke` then redo Steps 3-5 |
-| `AUTHENTICATED (partial)` or "Token missing scopes" | New write capabilities (Drive write/delete, Docs create/edit) require re-authorization. `$GSETUP --revoke` then redo Steps 3-5 to grant the upgraded scopes. |
+| `HttpError 403: Insufficient Permission` | In full mode, a required API scope is missing. In read-only mode, this may be an intentional blocked write; check the selected read-only services instead of adding write scopes. To change modes, `$GSETUP --revoke` then redo Steps 3-5. |
+| `AUTHENTICATED (partial)` or "Token missing scopes" | In full mode, new write capabilities require re-authorization. In read-only mode, verify the requested `.readonly` services with `--mode read-only`; do not request write scopes just to clear this warning. |
 | `HttpError 403: Access Not Configured` | API not enabled — user needs to enable it in Google Cloud Console |
 | `ModuleNotFoundError` | Run `$GSETUP --install-deps` |
 | Advanced Protection blocks auth | Workspace admin must allowlist the OAuth client ID |

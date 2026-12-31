@@ -62,6 +62,22 @@ def _normalize_authorized_user_payload(payload: dict) -> dict:
     return normalized
 
 
+def _load_token_payload() -> dict:
+    try:
+        return json.loads(TOKEN_PATH.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+
+
+def _preserve_token_metadata(existing: dict, refreshed: dict) -> dict:
+    """Keep setup metadata that google-auth does not serialize on refresh."""
+    merged = dict(refreshed)
+    for key in ("mode", "services", "requested_scopes"):
+        if key in existing and key not in merged:
+            merged[key] = existing[key]
+    return merged
+
+
 def _ensure_authenticated():
     if not TOKEN_PATH.exists():
         print("Not authenticated. Run the setup script first:", file=sys.stderr)
@@ -70,10 +86,7 @@ def _ensure_authenticated():
 
 
 def _stored_token_scopes() -> list[str]:
-    try:
-        data = json.loads(TOKEN_PATH.read_text(encoding="utf-8-sig"))
-    except Exception:
-        return list(SCOPES)
+    data = _load_token_payload()
     scopes = data.get("scopes")
     if isinstance(scopes, list) and scopes:
         return scopes
@@ -269,12 +282,14 @@ def get_credentials():
     from google.oauth2.credentials import Credentials
     from google.auth.transport.requests import Request
 
+    existing_payload = _load_token_payload()
     creds = Credentials.from_authorized_user_file(str(TOKEN_PATH), _stored_token_scopes())
     if creds.expired and creds.refresh_token:
         creds.refresh(Request())
+        refreshed_payload = _normalize_authorized_user_payload(json.loads(creds.to_json()))
         write_private_json(
             TOKEN_PATH,
-            _normalize_authorized_user_payload(json.loads(creds.to_json())),
+            _preserve_token_metadata(existing_payload, refreshed_payload),
         )
     if not creds.valid:
         print("Token is invalid. Re-run setup.", file=sys.stderr)

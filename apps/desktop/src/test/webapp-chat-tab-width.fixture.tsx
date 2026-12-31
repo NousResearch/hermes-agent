@@ -43,13 +43,15 @@ const CHATS = [
 
 const glyph = (name: string) => () => <Codicon name={name} size="0.8125rem" />
 
-const EXTRAS: Record<string, { id: string; tabLead?: () => ReactNode; title: string }> = {
+const EXTRAS: Record<string, { id: string; source?: string; tabLead?: () => ReactNode; title: string }> = {
   browser: { id: 'preview-tile:site', title: 'wiki.invalid' },
-  extension: { id: 'scribe:pane', title: 'Scribe notes' },
+  extension: { id: 'scribe:pane', source: 'plugin:scribe', title: 'Scribe notes' },
   file: { id: 'preview-tile:readme', title: 'README.md' },
   files: { id: 'files', tabLead: glyph('files'), title: 'Files' },
+  logs: { id: 'logs', title: 'Logs' },
+  page: { id: 'route-tile:/artifacts', title: 'Artifacts' },
   plugin: { id: 'plugin-workspace:scribe', title: 'Scribe' },
-  terminal: { id: 'terminal', title: 'Terminal' }
+  terminal: { id: 'terminal', tabLead: glyph('terminal'), title: 'Terminal' }
 }
 
 // As wide as the real working / needs-input mark.
@@ -57,29 +59,34 @@ const mark = () => <span className="inline-block size-[13px] rounded-full bg-cur
 
 const chats = CHATS.slice(0, Number(query.get('chats') ?? 3)).map((title, index) => ({
   id: index ? `session-tile:chat-${index}` : 'workspace',
+  source: undefined,
   tabLead: query.has('marks') ? mark : undefined,
   title,
   uncloseable: false
 }))
 
-const extras = (query.get('extra') ?? '').split(',').filter(Boolean).map(name => ({ tabLead: undefined, ...EXTRAS[name]! }))
+const extras = (query.get('extra') ?? '').split(',').filter(Boolean).map(name => ({ source: undefined, tabLead: undefined, ...EXTRAS[name]! }))
 const tabs = [...chats, ...extras]
 const others = query.has('beside')
   ? [
-      { id: 'session-tile:beside', tabLead: undefined, title: 'Tea' },
-      { id: 'preview-tile:beside', tabLead: undefined, title: 'notes.md' }
+      { id: 'session-tile:beside', source: undefined, tabLead: undefined, title: 'Tea' },
+      { id: 'preview-tile:beside', source: undefined, tabLead: undefined, title: 'notes.md' }
     ]
   : []
 
-for (const { id, tabLead, title } of [...tabs, ...others]) {
+for (const { id, source, tabLead, title } of [...tabs, ...others]) {
   registry.register({
     area: 'panes',
     data: { placement: 'main', tabLead },
     id,
     render: () => <div className="p-6">{title}</div>,
+    source,
     title
   })
 }
+
+// Closing a plugin's only pane switches the plugin off; this one has a second.
+registry.register({ area: 'panes', id: 'scribe:other', render: () => null, source: 'plugin:scribe', title: 'Other' })
 
 provideZoneHeader(usePortalZoneHeader)
 installShellAttribute()

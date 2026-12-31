@@ -19,10 +19,12 @@ import { TabKeyHint } from '../tab-key-hints'
 import { paneChrome } from './track-model'
 import { useTabClipped } from './use-tab-clipped'
 
-/** A tool or plugin tab of the redesign: its × takes the place of the leading icon (portal-shell.css), so it sits at
- *  one spot whichever tab is in front and never covers the name. Chats and pages keep theirs at the end. */
-const hasIconLane = (paneId: string, conversation = false) =>
-  !conversation && paneId !== 'workspace' && !/^(?:session|preview)-tile:/.test(paneId)
+/** The built-in tools: each has an icon of its own (app/contrib/controller.tsx). */
+const TOOL_TABS = new Set(['files', 'review', 'terminal'])
+
+/** A plugin's own tab: a pane it registers, or a workspace it opens (sdk/open-workspace.ts). */
+const isPluginTab = (paneId: string, pane: Contribution | undefined) =>
+  paneId.startsWith('plugin-workspace:') || !!pane?.source?.startsWith('plugin:')
 
 export interface StripTabHandlers {
   onActivate: (paneId: string) => void
@@ -77,7 +79,10 @@ export const StripTab = memo(
   }: StripTabProps) {
     const chrome = paneChrome(pane)
     const [clipped, tabRef] = useTabClipped(portal)
-    const iconLane = portal && closeable && hasIconLane(paneId, chrome.conversation)
+    const plugin = isPluginTab(paneId, pane) && !chrome.conversation
+    // A tool or plugin tab's × takes the place of its leading icon (portal-shell.css), so it sits at one spot
+    // whichever tab is in front and never covers the name. Chats, pages and Logs keep theirs at the end.
+    const iconLane = portal && closeable && (plugin || (TOOL_TABS.has(paneId) && !!chrome.tabLead))
     // A plugin pane that names no icon gets a stand-in, so it has the lane too.
     const icon = chrome.tabLead ? lead : iconLane ? <Codicon name="extensions" size="0.8125rem" /> : null
 

@@ -103,15 +103,18 @@ function middleClickCloses(paneId: string): boolean {
 
 // The × of a tool or plugin tab sits in the lane of its leading icon (portal-shell.css), so the lane belongs to the
 // tab and never to the pane in front, and a plugin pane that names no icon has it too (#172602).
-it('gives tool and plugin tabs an icon lane whichever tab is in front, and chats none', () => {
+it('gives tool and plugin tabs an icon lane whichever tab is in front, and chats, pages and Logs none', () => {
   $shellChoice.set(true)
   disposers.push(
     () => $shellChoice.set(null),
-    registry.register({ area: 'panes', id: 'scribe:pane', render: () => null, title: 'Scribe' }),
-    registry.register({ area: 'panes', data: { conversation: true }, id: 'room', render: () => null, title: 'Room' })
+    registry.register({ area: 'panes', data: { tabLead: () => <i /> }, id: 'files', render: () => null, title: 'Files' }),
+    registry.register({ area: 'panes', id: 'scribe:pane', render: () => null, source: 'plugin:scribe', title: 'Scribe' }),
+    registry.register({ area: 'panes', data: { conversation: true }, id: 'room', render: () => null, title: 'Room' }),
+    registry.register({ area: 'panes', id: 'route-tile:/artifacts', render: () => null, title: 'Artifacts' }),
+    registry.register({ area: 'panes', id: 'logs', render: () => null, title: 'Logs' })
   )
 
-  const ids = ['files', 'scribe:pane', 'session-tile:abc', 'room']
+  const ids = ['files', 'scribe:pane', 'session-tile:abc', 'room', 'route-tile:/artifacts', 'logs']
 
   for (const active of ids) {
     const zone = group(ids, { active, id: 'grp-all' })
@@ -123,7 +126,7 @@ it('gives tool and plugin tabs an icon lane whichever tab is in front, and chats
     )
 
     expect(ids.filter(id => tabEl(id)!.dataset.iconLane), `${active} in front`).toEqual(['files', 'scribe:pane'])
-    expect(tabEl('scribe:pane')!.querySelector('.codicon')).toBeTruthy()
+    expect(ids.filter(id => tabEl(id)!.querySelector('.codicon-extensions'))).toEqual(['scribe:pane'])
     cleanup()
   }
 })

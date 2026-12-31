@@ -63,8 +63,11 @@ const settle = (page: Page) =>
 async function open(width: number, query: Record<string, number | string>) {
   const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { height: 600, width } })
   const search = new URLSearchParams(Object.entries(query).map(([key, value]) => [key, String(value)]))
-  await page.goto(`${url}?${search}`)
-  await expect(page.locator('[data-tree-tab]').first()).toBeAttached()
+  // A network change on the host drops the page's modules (ERR_NETWORK_CHANGED): load it again.
+  await expect(async () => {
+    await page.goto(`${url}?${search}`)
+    await expect(page.locator('[data-tree-tab]').first()).toBeAttached({ timeout: 15_000 })
+  }).toPass()
   await page.evaluate(() => document.fonts.ready)
   await settle(page)
 
@@ -188,6 +191,30 @@ test('the close button of a tool or plugin tab keeps its side and never covers t
 
     await tab(page, 'scribe:pane').locator('[data-slot="pane-tab-close"] button').click()
     await expect(tab(page, 'scribe:pane')).toHaveCount(0)
+    await page.close()
+  }
+})
+
+test('a page and Logs have no plugin icon and close at the end, beside a plugin tab', async () => {
+  for (const [chats, front] of [
+    [0, 'route-tile:/artifacts'],
+    [0, 'logs'],
+    [2, 'scribe:pane'],
+    [2, 'workspace']
+  ] as const) {
+    const page = await open(1200, { chats, extra: 'page,logs,extension', front })
+
+    for (const id of ['route-tile:/artifacts', 'logs']) {
+      const where = `${id} with ${front} in front, ${chats} chats`
+      await tab(page, id).hover()
+      await settle(page)
+      const box = (await tab(page, id).boundingBox())!
+      const close = (await tab(page, id).locator('[data-slot="pane-tab-close"]').boundingBox())!
+      expect(close.x - box.x, where).toBeGreaterThan(box.width / 2)
+      await expect(tab(page, id).locator('.pane-tab-content .codicon'), where).toHaveCount(0)
+    }
+
+    await expect(tab(page, 'scribe:pane').locator('.pane-tab-content .codicon-extensions')).toHaveCount(1)
     await page.close()
   }
 })

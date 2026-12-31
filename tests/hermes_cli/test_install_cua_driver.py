@@ -103,6 +103,67 @@ def test_autostart_uses_selected_binary_and_verifies_registration(tmp_path, monk
     assert all("/XML" in cmd for cmd in calls if cmd[0] == "schtasks.exe")
 
 
+def _autostart_task_xml(command, arguments=None):
+    args = f"<Arguments>{escape(arguments)}</Arguments>" if arguments else ""
+    return ('<?xml version="1.0" encoding="UTF-16"?>'
+            '<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">'
+            f'<Actions><Exec><Command>{escape(command)}</Command>{args}</Exec></Actions></Task>')
+
+
+@pytest.mark.parametrize("binary,command,arguments,registered", [
+    # registered directly: <Command> is the driver itself
+    (r"C:\hermes\tools\cua-driver\cua-driver.exe",
+     r"C:\hermes\tools\cua-driver\cua-driver.exe", None, True),
+    # what `cua-driver autostart enable` actually writes on Windows: the
+    # driver is wrapped in a console host, so it only appears in <Arguments>
+    (r"C:\hermes\tools\cua-driver\cua-driver.exe",
+     r"C:\WINDOWS\System32\conhost.exe",
+     r'--headless "C:\hermes\tools\cua-driver\cua-driver.exe" serve', True),
+    # a task still targeting a previous PM version is not a ready registration
+    (r"C:\hermes\tools\cua-driver-0.76.3\cua-driver.exe",
+     r"C:\WINDOWS\System32\conhost.exe",
+     r'--headless "C:\hermes\tools\cua-driver-0.52.0\cua-driver.exe" serve', False),
+    # similar-but-different file names must not match
+    (r"C:\hermes\tools\cua-driver.exe",
+     r"C:\hermes\tools\cua-driver.exe.bak", None, False),
+])
+def test_autostart_task_matches_direct_and_conhost_wrapped_actions(
+        binary, command, arguments, registered, monkeypatch):
+    """Checking only <Command> called a healthy conhost-wrapped task
+    unregistered and forced every install into a UAC repair prompt."""
+    from hermes_cli import tools_config_cua as cua
+
+    xml = _autostart_task_xml(command, arguments)
+    monkeypatch.setattr(cua.sys, "platform", "win32")
+    monkeypatch.setattr(cua.subprocess, "run",
+                        lambda *a, **kw: SimpleNamespace(returncode=0,
+                                                         stdout=xml.encode("utf-16"),
+                                                         stderr=b""))
+    assert cua._cua_driver_autostart_registered_windows(binary) is registered
+
+
+@pytest.mark.parametrize("encoding,description", [
+    ("ascii", "cua-driver-hello"),
+    ("cp936", "cua-driver-驱动"),
+])
+def test_autostart_task_parses_single_byte_schtasks_output_with_utf16_declaration(
+        encoding, description, monkeypatch):
+    """zh-CN Windows prints single-byte XML while declaring UTF-16; the
+    declaration must not turn a registered task into a parse failure."""
+    from hermes_cli import tools_config_cua as cua
+
+    binary = r"C:\hermes\tools\cua-driver\cua-driver.exe"
+    xml = _autostart_task_xml(
+        r"C:\WINDOWS\System32\conhost.exe",
+        r'--headless "C:\hermes\tools\cua-driver\cua-driver.exe" serve',
+    ).replace("</Task>", f"<Description>{description}</Description></Task>")
+    raw = xml.encode(encoding)  # declaration still says UTF-16
+    monkeypatch.setattr(cua.sys, "platform", "win32")
+    monkeypatch.setattr(cua.subprocess, "run",
+                        lambda *a, **kw: SimpleNamespace(returncode=0, stdout=raw, stderr=b""))
+    assert cua._cua_driver_autostart_registered_windows(binary) is True
+
+
 @pytest.mark.platforms("windows")
 def test_autostart_does_not_claim_success_without_registered_task(monkeypatch):
     from hermes_cli import tools_config_cua as cua

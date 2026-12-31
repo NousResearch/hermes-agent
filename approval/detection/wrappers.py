@@ -7,7 +7,8 @@ projections put a verb that IS run back on that anchor:
   ``timeout 5``, ``command``, ``doas -u x``, a ``busybox`` / ``toybox`` applet selector ...), parsing each wrapper's own option grammar so an
   option operand is never mistaken for the program (``timeout -s KILL 5 reboot``).
 * ``carried_command_variants`` re-scans the LITERAL command string a carrier would run: GNU
-  ``env -S`` / ``--split-string`` and the ``-c`` / ``--command`` argument of ``su`` / ``runuser``,
+  ``env -S`` / ``--split-string``, the ``-c`` / ``--command`` argument of ``su`` / ``runuser``, and the
+  shell alias a ``git -c alias.x=!...`` calls,
   plus wrapper-peeled spellings of ``sh -c`` payloads. Computed strings (``sh -c "$(...)"``,
   ``echo cmd | sh``) and argv grammars such as ``find -exec`` are out of reach for a static scan.
 
@@ -17,6 +18,8 @@ This is heuristic hardening of the in-process approval floor, not a security bou
 import itertools
 import os
 import re
+
+from approval.detection.git_programs import git_program_payloads
 
 # Adapted from Adolanium's wrapper-operand parser in #58643.
 _WRAPPER_WORDS = frozenset({
@@ -331,7 +334,7 @@ def carried_command_variants(command: str, capped: list[str] | None = None):
     for _ in range(_MAX_CARRIER_DEPTH):
         nested = []
         for source in frontier:
-            for payload in _carried_payloads(source):
+            for payload in itertools.chain(_carried_payloads(source), git_program_payloads(source)):
                 if payload in seen:
                     continue
                 seen.add(payload)

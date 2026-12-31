@@ -110,10 +110,15 @@ def _duplicates(copies: Iterable[tuple[str, dict]]) -> list[dict]:
     return out
 
 
+def _judged(repo: Path) -> list[str]:
+    """The tree's Python in scope."""
+    generated = gitio.generated_files(repo, None)
+    return [p for p in gitio.tracked_files(repo, None) if in_scope(p) == "py" and p not in generated]
+
+
 def full_scan(repo: Path) -> dict:
     """Every violation in the working tree's tracked Python."""
-    generated = gitio.generated_files(repo, None)
-    paths = [p for p in gitio.tracked_files(repo, None) if in_scope(p) == "py" and p not in generated]
+    paths = _judged(repo)
     if not paths:
         raise RuntimeError(f"no tracked Python files under {repo}")
     shared = (repo, resolve_ruff(repo), gitio.known_env_names(repo, None), gitio.first_party_names(repo, None))
@@ -150,5 +155,4 @@ def diff_scan(repo: Path, base: str) -> dict:
     if enforcement(repo, tip) != "blocking":  # the maintainers' switch, never read from the tree under test
         for finding in findings:
             finding.blocking = False
-    files = sum(in_scope(p) == "py" for p in gitio.tracked_files(repo, None))
-    return {"files": files, "findings": _records(findings, measures)}
+    return {"files": len(_judged(repo)), "findings": _records(findings, measures)}

@@ -271,6 +271,8 @@ def test_the_maintainers_switch_on_the_base_makes_a_diff_advisory(repo):
 def test_generated_files_are_not_judged(repo):
     block = gitio.GENERATED_BLOCK[0] + "/pkg/a.py linguist-generated\n" + gitio.GENERATED_BLOCK[1]
     _commit(repo, {".gitattributes": block, "pkg/b.py": _SWALLOW})
+    counts = {json.loads(_run(repo, "--json", *args).stdout)["files"] for args in ((), ("--base", "HEAD"))}
+    assert len(counts) == 1
     assert {f["file"] for f in _report(repo)[1] if f["file"].startswith("pkg/")} == {"pkg/b.py"}
 
 
@@ -285,6 +287,7 @@ def test_an_unparseable_file_is_a_new_error(repo):
     ("pkg/b.py", 'D = {"k": 1, "k": 2}\n', "F601", True),
     ("pkg/b.py", "import yaml  # type: ignore\n\nyaml.dump(1)\n", "PGH003", True),
     ("pkg/b.py", "# ruff: noqa\n", "PGH004", True),
+    ("pkg/b.py", "# type: ignore\nX = 1\n", "PGH003", True),
     ("pkg/b.py", "import yaml  # noqa\n\nyaml.dump(1)\n", "PGH004", True),
     ("pkg/b.py", "for x in (1, 2):\n    try:\n        print(x)\n    except Exception:\n        continue\n", "S112", False),
     ("pkg/b.py", "try:\n    print(1)\nexcept OSError:\n    raise ValueError('x')\n", "B904", False),
@@ -305,13 +308,14 @@ def test_prose_about_a_suppression_is_not_one(repo):
     prose = ("# Import it instead of adding # noqa here.\n"
              "# mypy wanted # type: ignore\n"
              "# noqa is validated by the linter\n# type: ignore comments are too\n"
+             "U = 1\n# Written like this:\n# type: ignore\n"
              "X = 1  # better than # type: ignore on every use\n"
              "W = 1  # type: ignore[misc] -- instead of # noqa here\n"
              "V = 1  # noqa: E501 -- instead of # type: ignore here\n")
     (repo / "pkg/b.py").write_text(prose, encoding="utf-8")
     assert _report(repo, "--base", "HEAD") == (0, [])
     (repo / "pkg/b.py").write_text(prose + "Y = 1  # why # noqa\nZ = 1  # type: ignore # why\n", encoding="utf-8")
-    assert [(f["rule"], f["line"]) for f in _report(repo, "--base", "HEAD")[1]] == [("PGH004", 8), ("PGH003", 9)]
+    assert [(f["rule"], f["line"]) for f in _report(repo, "--base", "HEAD")[1]] == [("PGH004", 11), ("PGH003", 12)]
 
 
 def test_only_a_waiver_that_waives_nothing_is_mechanical(repo):
@@ -342,12 +346,13 @@ def test_only_a_waiver_that_waives_nothing_is_mechanical(repo):
     (repo / "pkg/stale.py").write_text("\n".join(lines) + "\n", encoding="utf-8")
     assert _report(repo)[1] == [f for f in standing if f != fix]
 
-    # A line that was not read back exactly cannot be rewritten from the report.
+    # Never rewritable: a file declaring another encoding, or one ruff cannot read (which is not clean either).
     for name, head, text in (("declared", "# coding: latin-1\n", "cafe"), ("undeclared", "", "caf\xe9")):
         source = f'{head}X = "{text}"  {waive.format("BLE001")}\n'
         (repo / f"pkg/latin_{name}.py").write_bytes(source.encode("latin-1"))
     _git(repo, "add", "pkg")
-    assert not [f for f in _report(repo)[1] if "latin" in f["file"]]
+    assert {(f["file"], f["rule"]) for f in _report(repo)[1] if "latin" in f["file"]} == {
+        ("pkg/latin_undeclared.py", "MEASURE")}
 
     # Python does not end a line at U+2028 or a form feed, so neither may the replacement.
     odd = "Y = 1\x0c\nX = 1  " + waive.format("BLE001") + "\u2028reason\n"

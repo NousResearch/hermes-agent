@@ -134,7 +134,11 @@ def _suppresses(fm: FileMeasure, code: str, line: int) -> bool:
     alone = _BLANKET[code] + r"\s*(?:#|-|$)"
     if fm.code_line(line):
         return bool(re.match(_BLANKET[code], comment, re.IGNORECASE) or re.search(alone, comment, re.IGNORECASE))
-    return bool(re.match(alone, comment, re.IGNORECASE)) and (code == "PGH003" or ":" in comment.partition("noqa")[0])
+    if not re.match(alone, comment, re.IGNORECASE):
+        return False
+    if code == "PGH004":
+        return ":" in comment.lower().partition("noqa")[0]
+    return not any(fm.code_line(n) for n in range(1, line))  # type checkers honour it above the first code only
 
 
 _OTHER_ENCODING = re.compile(r"coding[:=]\s*(?!utf-?8)", re.IGNORECASE)
@@ -146,10 +150,10 @@ def redundant_waivers(fm: FileMeasure, applies) -> list[tuple[int, str]]:
     Narrow on purpose, because a tool may fix these unattended. Editing the comment cannot change
     the program, and with no hit in the file no finding loses its waiver. Left alone: a rule that hits
     elsewhere in the file (the comment may only be misplaced), a rule out of scope here, a comment naming
-    several rules, a file not read back exactly as stored (another encoding), a reason that reads as a directive once it stands alone (``noqa``), a size metric, and
+    several rules, a file that declares another encoding, a reason that reads as a directive once it stands alone (``noqa``), a size metric, and
     HX002, whose verdict depends on the base revision's names.
     """
-    if any("\ufffd" in line for line in fm.lines) or any(map(_OTHER_ENCODING.search, fm.lines[:2])):
+    if any(map(_OTHER_ENCODING.search, fm.lines[:2])):
         return []
     hit_rules = {hit.rule for hit in fm.hits}
     named = ((line, waived_rules(comment)[0]) for line, comment in fm.comments.items())

@@ -20,6 +20,8 @@ from pathlib import Path
 
 from scripts.code_health.config import RUFF_CODES
 
+# "This file could not be read": without it selected, ruff only warns on stderr and reports the file clean.
+_UNREADABLE = "E902"
 _CC_MESSAGE = re.compile(r"is too complex \((\d+) >")
 _CHUNK = 400
 
@@ -79,7 +81,7 @@ def run_ruff(ruff: list[str], root: Path, paths: list[str]) -> dict[str, RuffFil
     be waivable from the branch it judges, and a config edit (``ignore``, ``per-file-ignores``, a
     wider ``dummy-variable-rgx``) would switch its rules off the same way ``# noqa`` would."""
     results: dict[str, RuffFile] = {p: RuffFile() for p in paths}
-    select = ",".join(("C901", *RUFF_CODES))
+    select = ",".join(("C901", _UNREADABLE, *RUFF_CODES))
     for start in range(0, len(paths), _CHUNK):
         chunk = paths[start : start + _CHUNK]
         proc = subprocess.run(
@@ -116,7 +118,7 @@ def _record(results: dict[str, RuffFile], root: Path, diag: dict) -> None:
         match = _CC_MESSAGE.search(diag.get("message", ""))
         if match:
             entry.cc_by_line[row] = int(match.group(1))
-    elif code:
+    elif code and code != _UNREADABLE:
         entry.hits.append((code, row))
     else:
         entry.errors.append(f"line {row}: {diag.get('message', 'syntax error')}")

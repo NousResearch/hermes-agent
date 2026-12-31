@@ -10,7 +10,14 @@ from agent.redaction.array_params import mask_array_params
 
 _URL_PASSWORD_RE = re.compile(r"(://[^/\s?#@:\"]*:)[^/\s?#\"]+@")
 _HTTP_USERINFO_RE = re.compile(r"(https?://)[^/\s?#\"]+@", re.IGNORECASE)
-_URL_ARG_LOGIN_RE = re.compile(r"^(\s*(?:[a-z][a-z0-9+.-]*://)?)[^/\s?#\"]+@", re.IGNORECASE)
+# A URL argument up to its login, in the spellings a browser or ``normalize_url_for_request`` repairs (``https:/``, ``//``,
+# ``https:// ``). A browser reads ``\`` as ``/``: a host in front of one stays, and only a ``user:password`` after it goes.
+_HOST_BACKSLASH = r"(?:\[[^\]/\\?#@]*\]|[^/\\?#@:]*)(?::\d*)?\\+"
+_URL_ARG_LOGIN_RE = re.compile(
+    r"^(?!\s*(?:view-source:\s*)?file:(?!//[^/]))"
+    r"((?:(?:[^/\\?#@]*:[\x00-\x20\s]*|[\x00-\x20\s]*[/\\])[/\\][/\\\s]*+)?"
+    rf"(?:{_HOST_BACKSLASH}(?=[^/\\?#@]*:))?)"
+    rf"(?:[^/\\?#]+@|(?!{_HOST_BACKSLASH})[^/?#]+@)", re.IGNORECASE)
 
 
 def _holds_credential(name: str) -> bool:

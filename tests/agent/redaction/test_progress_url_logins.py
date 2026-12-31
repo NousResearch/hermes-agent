@@ -8,6 +8,7 @@ from agent.display import (
     build_status_phrase, build_tool_label, build_tool_preview, get_cute_tool_message, get_tool_row_parts,
     prepare_tool_preview, redact_tool_args_for_display,
 )
+from agent.redaction.url_display import drop_url_logins
 
 SECRET = "hunter2-pass"
 CALLS = [
@@ -18,6 +19,17 @@ CALLS = [
     ("web_extract", {"urls": [f"https://{SECRET}@example.com/path"]}),
     ("web_extract", {"urls": [{"url": f"https://bob:p@{SECRET}@example.com/path"}]}),
     ("web_extract", {"urls": f"https://bob:{SECRET}@example.com/path"}),
+]
+ODD_URLS = [
+    f"https:// bob:{SECRET}@example.com/path", f'https://bob:my"{SECRET}@example.com/path',
+    f"https://bob:my {SECRET}@example.com/path", f"https://bob:my\\{SECRET}@example.com/path",
+    f"//bob:{SECRET}@example.com/path", f"https:/bob:{SECRET}@example.com/path",
+    f"https:///bob:{SECRET}@example.com/path", f"https:\\\\bob:{SECRET}@example.com/path",
+    f"https:bob:{SECRET}@example.com/path", f"\x01https://bob:{SECRET}@example.com/path",
+    f"ht\ttps://bob:{SECRET}@example.com/path", f"file://bob:{SECRET}@example.com/path",
+    f"\x01//bob:{SECRET}@example.com/path", f"https:/\t/bob:{SECRET}@example.com/path",
+    f"https://example.com\\bob:{SECRET}@example.com/path", f"https://example.com\\bob:my\\{SECRET}@example.com/path",
+    f"https://example.com\\\\bob:{SECRET}@example.com/path", f"bob.profile:{SECRET}@example.com/path",
 ]
 SURFACES = {
     "args": redact_tool_args_for_display,
@@ -40,11 +52,27 @@ def test_the_login_is_left_out(name, args, surface):
     assert json.dumps(args) == before  # the tool still gets the login
 
 
+@pytest.mark.parametrize("url", ODD_URLS)
+def test_the_login_is_left_out_of_an_unusual_spelling(url):
+    for name, args in (("browser_navigate", {"url": url}), ("web_extract", {"urls": [url]})):
+        for surface in SURFACES.values():
+            shown = str(surface(name, args))
+            assert SECRET not in shown and "bob" not in shown
+        assert "example.com/path" in str(redact_tool_args_for_display(name, args))
+
+
 @pytest.mark.parametrize("url", ["https://example.com/@user/post", "https://example.com/?q=a@b.c", "example.com/a:b@c",
-                                 "https://example.com:8443/path#x@y"])
+                                 "https://example.com:8443/path#x@y", "file:///srv/a@b", "file:/srv@b", "/srv@b", "view-source:file:/srv@b",
+                                 "https://[::1]\\@user", "https://[::1]:80\\@user", "https://example.com\\user@v1",
+                                 "https://example.com\\@user", "https://example.com:8443\\@user"])
 def test_an_at_sign_after_the_host_stays(url):
     assert build_tool_preview("browser_navigate", {"url": url}) == url
     assert build_tool_preview("web_extract", {"urls": [url]}) == url
+
+
+def test_a_long_argument_is_read_in_linear_time():
+    url = "https://" + " " * 200_000 + "example.com/path"
+    assert drop_url_logins(url) == url  # many minutes with a backtracking pattern
 
 
 def test_an_upper_case_scheme():

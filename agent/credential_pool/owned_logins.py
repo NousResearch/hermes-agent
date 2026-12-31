@@ -5,6 +5,7 @@ default profile is listed and never changed: the default profile owns it, and sa
 stores rotating one grant.
 """
 
+import logging
 import time
 import uuid
 from collections.abc import Callable
@@ -24,6 +25,8 @@ from agent.credential_pool.seeding import load_pool
 from agent.credential_pool_model_cooldowns import model_cooldown_until
 from agent.credential_pool_selection import eligible_pool_entries, pick_pool_entry, sole_credential
 from hermes_sdk.models import OwnedLogin
+
+logger = logging.getLogger(__name__)
 
 # The row key `hermes auth logout --sub` matches by default (``OAuthPKCEConfig.subject_extra_keys``).
 _SUBJECT = "sub"
@@ -73,16 +76,19 @@ class OwnedLoginPool:
                 pool = CredentialPool(self.provider, [])  # save this row alone, never a copy of the lent ones
             replaced = self._replaced_by(pool, subject)
             entry = pool.add_entry(entry)
-            for old in replaced:
-                self._drop(pool, old.id)
+            dropped = [self._drop(pool, old.id) for old in replaced]
             place = priority if priority is not None else replaced[0].priority if replaced else None
             if place is not None:
                 pool.move_entry(entry.id, place)
+        for old in dropped:  # not under the store lock: a package's removal hook may wait for another thread's save
+            self._release(old)
         return next(login for login in self.logins() if login.id == entry.id)
 
     def remove(self, login_id: str) -> bool:
         pool = self._pool_owning(login_id)
-        return pool is not None and self._drop(pool, login_id)
+        removed = self._drop(pool, login_id) if pool is not None else None
+        self._release(removed)
+        return removed is not None
 
     def find_reference(self, reference: str) -> OwnedLogin | None:
         match = next((e.id for e in load_pool(self.provider).entries() if reference and e.access_token == reference), None)
@@ -123,9 +129,17 @@ class OwnedLoginPool:
         return pool if login_id in own else None
 
     @staticmethod
-    def _drop(pool: CredentialPool, login_id: str) -> bool:
+    def _drop(pool: CredentialPool, login_id: str) -> PooledCredential | None:
         index = next((i for i, e in enumerate(pool.entries(), start=1) if e.id == login_id), 0)
-        return pool.remove_index(index) is not None
+        return pool.remove_index(index)
+
+    def _release(self, removed: PooledCredential | None) -> None:
+        """Clean up what seeded the *removed* row, as ``hermes auth remove`` does, so no later load brings it back."""
+        from hermes_cli.auth_commands import release_removed_source
+
+        if removed is not None:
+            for line in release_removed_source(self.provider, removed):
+                logger.info("%s: %s", self.provider, line)
 
     def _view(self, pool: CredentialPool, entry: PooledCredential, current: str | None) -> OwnedLogin:
         now = time.time()

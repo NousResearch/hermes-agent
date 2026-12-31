@@ -27,18 +27,7 @@ import type { DesktopUpdateStatus } from '@/global'
 import { type Translations, useI18n } from '@/i18n'
 import { shouldOfferLocalReveal } from '@/lib/desktop-fs'
 import { statusBarGatewayHealth } from '@/lib/gateway-health-pill'
-import {
-  Activity,
-  AlertCircle,
-  Clock,
-  Command,
-  Globe,
-  Hash,
-  Layers3,
-  Loader2,
-  Terminal,
-  Zap
-} from '@/lib/icons'
+import { Activity, AlertCircle, Clock, Command, Globe, Hash, Layers3, Loader2, Terminal, Zap } from '@/lib/icons'
 import { modelOptionsQueryKey } from '@/lib/model-options'
 import { planGaugeFromPlanUsage } from '@/lib/plan-gauge'
 import { queryClient } from '@/lib/query-client'
@@ -474,12 +463,10 @@ export function useStatusbarItems({
       return JSON.stringify(modelOptionsQueryKey(profile, activeSessionId, owner))
     }
   )
-  const cachedModelOptions = useSyncExternalStore(
-    subscribeQueryCache,
-    () =>
-      focusedStoredSessionId && !activeSessionId
-        ? undefined
-        : queryClient.getQueryData<ModelOptionsResult>(JSON.parse(focusedCatalogKey) as unknown[])
+  const cachedModelOptions = useSyncExternalStore(subscribeQueryCache, () =>
+    focusedStoredSessionId && !activeSessionId
+      ? undefined
+      : queryClient.getQueryData<ModelOptionsResult>(JSON.parse(focusedCatalogKey) as unknown[])
   )
   const accountPlanGauge = useMemo(
     () => planGaugeFromPlanUsage(cachedModelOptions?.providers.find(provider => provider.slug === 'nous')?.plan_usage),
@@ -831,12 +818,7 @@ export function useStatusbarItems({
       },
       {
         // Window plans only: today's allowance (else the one that binds) at a glance; opens Billing.
-        className:
-          planUsed >= 0.8
-            ? 'text-ds-danger'
-            : planUsed >= 0.5
-              ? 'text-ds-warning'
-              : undefined,
+        className: planUsed >= 0.8 ? 'text-ds-danger' : planUsed >= 0.5 ? 'text-ds-warning' : undefined,
         hidden: !planGauge,
         icon: <Activity className="size-3" />,
         id: 'plan-usage',

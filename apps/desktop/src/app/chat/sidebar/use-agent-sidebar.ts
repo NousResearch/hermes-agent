@@ -63,7 +63,12 @@ import {
 } from './portal/portal-session-filter'
 import { openProvisionalChat, useProvisionalChats } from './provisional-chats'
 import { sessionOwnerKey, sessionRowKey, useAmbientOwnerConnectionId } from './simplified-session-identity'
-import { ambiguousSessionIds, onePinnedRowPerChat, searchHitsWithoutCopies, simplifiedPins } from './simplified-session-model'
+import {
+  ambiguousSessionIds,
+  onePinnedRowPerChat,
+  searchHitsWithoutCopies,
+  simplifiedPins
+} from './simplified-session-model'
 import { useIaSearchMetrics } from './use-ia-search-metrics'
 import { useSidebarTurnActivity } from './use-sidebar-turn-activity'
 import {
@@ -554,7 +559,9 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       // while nothing says whose the unloaded ones are (an older backend).
       const known = owner && agentChatPage(pages, owner, agents.owner)?.messaging !== undefined
       const pagePlatforms = () =>
-        Promise.all(props.onLoadMoreMessaging ? pageableMessaging.map(platform => props.onLoadMoreMessaging!(platform)) : [])
+        Promise.all(
+          props.onLoadMoreMessaging ? pageableMessaging.map(platform => props.onLoadMoreMessaging!(platform)) : []
+        )
       await Promise.all([props.onLoadMoreSessions(owner), known ? undefined : pagePlatforms()])
 
       // Without a depth of its own the agent was not read by itself: the shared page grew instead.

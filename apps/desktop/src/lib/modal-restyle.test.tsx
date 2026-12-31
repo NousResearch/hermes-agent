@@ -29,7 +29,15 @@ async function flush() {
 
 function dispatchOutsidePointerDown(target: EventTarget = doc().body) {
   const Ctor = window.PointerEvent ?? window.MouseEvent
-  target.dispatchEvent(new Ctor('pointerdown', { bubbles: true, button: 0, cancelable: true, ctrlKey: false, pointerType: 'mouse' } as PointerEventInit))
+  target.dispatchEvent(
+    new Ctor('pointerdown', {
+      bubbles: true,
+      button: 0,
+      cancelable: true,
+      ctrlKey: false,
+      pointerType: 'mouse'
+    } as PointerEventInit)
+  )
   target.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0, cancelable: true }))
 }
 

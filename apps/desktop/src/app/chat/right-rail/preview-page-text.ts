@@ -65,7 +65,10 @@ export async function readPreviewPageText(guest: PreviewDriveGuest, signal: Abor
 
   // Frames of other sites are read one trip later. If the page moved on in
   // between, their text and the address reported belong to another page.
-  if (parts.some(part => typeof part !== 'string') && (await runPreviewGuestScript(guest, PAGE, signal)) !== top?.page) {
+  if (
+    parts.some(part => typeof part !== 'string') &&
+    (await runPreviewGuestScript(guest, PAGE, signal)) !== top?.page
+  ) {
     throw new Error('The page changed while it was being read. Read it again.')
   }
 

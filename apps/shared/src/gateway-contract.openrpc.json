@@ -29737,6 +29737,18 @@
             "default": null,
             "title": "Usage Free Models"
           },
+          "unreachable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unreachable"
+          },
           "limit": {
             "anyOf": [
               {

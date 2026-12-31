@@ -743,6 +743,8 @@ class ModelOptionProvider(OpenModel):
     usage_basis: str | None = None
     usage_basis_name: str | None = None
     usage_free_models: list[str] | None = None
+    # A server of the user's own (custom endpoint, LM Studio) that was just asked for its models and could not be reached.
+    unreachable: bool | None = None
     limit: ProviderLimit | None = None
     usage: ProviderUsage | None = None
     # Listed model -> the text a client confirms before it stores that model for a NEW chat (a data-training

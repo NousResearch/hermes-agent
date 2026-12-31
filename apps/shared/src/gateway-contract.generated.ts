@@ -967,6 +967,7 @@ export interface ModelOptionProvider {
   usage_basis?: string | null
   usage_basis_name?: string | null
   usage_free_models?: string[] | null
+  unreachable?: boolean | null
   limit?: ProviderLimit | null
   usage?: ProviderUsage | null
   selection_warnings?: Record<string, string> | null

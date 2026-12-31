@@ -861,7 +861,8 @@
     min-width: var(--portal-touch-target);
   }
 
-  html[data-hermes-desktop-host='browser'][data-shell='portal'] [data-key-field] {
+  /* The id step again: a page's and a card's own field height is the longer chain. */
+  html[data-hermes-desktop-host='browser'][data-shell='portal'] :is(#root, body > :not(#root)) [data-key-field] {
     --key-field-eye-room: calc(var(--portal-touch-target) + 0.5rem);
     min-height: var(--portal-touch-target);
   }

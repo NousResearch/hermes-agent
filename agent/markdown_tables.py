@@ -215,7 +215,9 @@ def mark_line_breaks(text: str, newline: str = "\n") -> str:
     fence = ""
     for line in text.split("\n"):
         run = _FENCE_RUN_RE.match(line)
-        if run and not fence:
+        # A backtick fence can't have backticks in its info string. A leading
+        # inline code span can use three or more backticks too.
+        if run and not fence and (run[1].startswith("~") or "`" not in line[run.end():]):
             fence = run[1]
         elif run and run[1].startswith(fence) and not line[run.end():].strip():
             fence = ""  # only a bare run at least as long closes: a shorter one inside is content

@@ -13,6 +13,7 @@ from wcwidth import wcswidth
 from agent.markdown_tables import (
     is_table_divider,
     looks_like_table_row,
+    mark_line_breaks,
     realign_markdown_tables,
     split_table_row,
 )
@@ -220,3 +221,13 @@ def test_multiple_tables_in_one_text():
         assert all(o == offsets[0] for o in offsets), (
             "block did not align:\n" + "\n".join(block)
         )
+
+
+def test_line_breaks_after_leading_inline_code():
+    text = "```use <br>```<br>next\nfirst<br>second"
+    assert mark_line_breaks(text) == "```use <br>```\nnext\nfirst\nsecond"
+
+
+def test_tilde_fence_allows_backticks_in_info_string():
+    text = "~~~example `tag`\nkeep<br>this\n~~~\nfirst<br>second"
+    assert mark_line_breaks(text) == "~~~example `tag`\nkeep<br>this\n~~~\nfirst\nsecond"

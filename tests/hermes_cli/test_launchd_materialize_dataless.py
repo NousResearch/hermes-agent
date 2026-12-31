@@ -103,3 +103,53 @@ def test_a_malformed_installed_plist_does_not_block_regeneration(monkeypatch, tm
     plist = _generate(monkeypatch, tmp_path, installed="<plist><not-well-formed")
     assert "Label" in plist
     assert "MaterializeDatalessFiles" not in plist
+
+
+def _generate_text(monkeypatch, tmp_path, *, config=None, installed=None) -> str:
+    """The generated plist as text — the marker lives in the XML, so the parsed dict cannot show it."""
+    plist_path = tmp_path / "ai.hermes.gateway.plist"
+    monkeypatch.setattr(gateway_cli, "get_launchd_plist_path", lambda: plist_path)
+    _stub_config(monkeypatch, config)
+    if installed is not None:
+        plist_path.write_text(installed, encoding="utf-8")
+    return gateway_cli.generate_launchd_plist()
+
+
+def test_a_config_emitted_key_is_marked_in_the_plist(monkeypatch, tmp_path) -> None:
+    """Provenance is recorded in the artifact itself, so a later generation can tell config from hand edit."""
+    text = _generate_text(monkeypatch, tmp_path, config={"runtime": {"materialize_dataless_files": True}})
+    assert "hermes:config-emitted MaterializeDatalessFiles" in text
+    assert plistlib.loads(text.encode("utf-8"))["MaterializeDatalessFiles"] is True
+
+
+def test_deleting_the_config_setting_drops_the_key_it_emitted(monkeypatch, tmp_path) -> None:
+    """The behaviour the reviewer asked for: a config-emitted key must not survive as an operator edit."""
+    plist_path = tmp_path / "ai.hermes.gateway.plist"
+    monkeypatch.setattr(gateway_cli, "get_launchd_plist_path", lambda: plist_path)
+    _stub_config(monkeypatch, {"runtime": {"materialize_dataless_files": True}})
+    plist_path.write_text(gateway_cli.generate_launchd_plist(), encoding="utf-8")
+
+    _stub_config(monkeypatch, None)  # the setting is deleted from config.yaml
+    regenerated = plistlib.loads(gateway_cli.generate_launchd_plist().encode("utf-8"))
+
+    assert "MaterializeDatalessFiles" not in regenerated
+
+
+def test_deleting_a_false_setting_drops_the_key_too(monkeypatch, tmp_path) -> None:
+    """``false`` is a real setting, not an operator key: deleting it returns the key to "omitted"."""
+    plist_path = tmp_path / "ai.hermes.gateway.plist"
+    monkeypatch.setattr(gateway_cli, "get_launchd_plist_path", lambda: plist_path)
+    _stub_config(monkeypatch, {"runtime": {"materialize_dataless_files": False}})
+    plist_path.write_text(gateway_cli.generate_launchd_plist(), encoding="utf-8")
+
+    _stub_config(monkeypatch, None)
+    regenerated = plistlib.loads(gateway_cli.generate_launchd_plist().encode("utf-8"))
+
+    assert "MaterializeDatalessFiles" not in regenerated
+
+
+def test_a_preserved_operator_value_is_left_unmarked(monkeypatch, tmp_path) -> None:
+    """Preservation must not launder an operator's hand-added key into a config-owned one."""
+    text = _generate_text(monkeypatch, tmp_path, installed=_installed_with_key(True))
+    assert plistlib.loads(text.encode("utf-8"))["MaterializeDatalessFiles"] is True
+    assert "hermes:config-emitted" not in text

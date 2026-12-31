@@ -375,8 +375,14 @@ def service_path_prefix_entries() -> list[str]:
     return list(dict.fromkeys(entries))
 
 
-def _installed_materialize_dataless_files() -> bool | None:
-    """Explicit ``MaterializeDatalessFiles`` in the installed plist, else ``None`` when unset or unreadable."""
+# Marks the key the *config* emitted, so the next generation can tell it apart from an operator's hand
+# edit: deleting ``runtime.materialize_dataless_files`` must drop the key, not preserve it forever.
+# ``plutil -lint`` accepts the comment and launchd ignores it (the marker is only read by us).
+_CONFIG_EMITTED_MARKER = "<!-- hermes:config-emitted MaterializeDatalessFiles -->"
+
+
+def _installed_materialize_dataless_state() -> tuple[bool | None, bool]:
+    """``(value, marked_as_config_emitted)`` from the installed plist, ``(None, False)`` when unset/unreadable."""
     import plistlib
 
     plist_path = _gw().get_launchd_plist_path()
@@ -384,16 +390,23 @@ def _installed_materialize_dataless_files() -> bool | None:
     # raises xml.parsers.expat.ExpatError — not a ValueError — on malformed XML).
     with contextlib.suppress(Exception):
         if not plist_path.exists():
-            return None
+            return None, False
+        text = plist_path.read_text(encoding="utf-8", errors="replace")
         with plist_path.open("rb") as handle:
             parsed = plistlib.load(handle)
         value = parsed.get("MaterializeDatalessFiles") if isinstance(parsed, dict) else None
-        return value if isinstance(value, bool) else None
-    return None
+        if isinstance(value, bool):
+            return value, _CONFIG_EMITTED_MARKER in text
+    return None, False
 
 
-def configured_materialize_dataless_files(config: dict | None = None) -> bool | None:
-    """Resolve ``MaterializeDatalessFiles`` for the generated plist, or ``None`` to omit the key.
+def _installed_materialize_dataless_files() -> bool | None:
+    """Explicit ``MaterializeDatalessFiles`` in the installed plist, else ``None`` when unset or unreadable."""
+    return _installed_materialize_dataless_state()[0]
+
+
+def materialize_dataless_files_decision(config: dict | None = None) -> tuple[bool | None, bool]:
+    """``(value, emitted_from_config)`` for the generated plist; ``value`` is ``None`` to omit the key.
 
     ``launchd.plist(5)``: *"This optional key specifies the dataless file materialization policy…
     See setiopolicy_np(3)"*. It is the service-definition form of the same policy the job needs in
@@ -401,12 +414,15 @@ def configured_materialize_dataless_files(config: dict | None = None) -> bool | 
     Dropbox sync): without it the job inherits the system policy and such a read fails instantly
     with ``EDEADLK`` ("Resource deadlock avoided") rather than fetching the file.
 
-    ``runtime.materialize_dataless_files`` wins when it is set to a bool. Otherwise an explicit value
-    already in the installed plist is **preserved**, because the generator rewrites that plist on
-    every gateway start/restart: an operator-set key would otherwise survive exactly one spawn and be
-    stripped — the same self-revert the RLIMIT_NOFILE floor exists to prevent. When neither is set
-    the key is omitted, leaving the platform policy in charge (and macOS users who hit ``EDEADLK``
-    can opt in with ``runtime.materialize_dataless_files: true``).
+    ``runtime.materialize_dataless_files`` wins when it is set to a bool, and the emitted key carries
+    :data:`_CONFIG_EMITTED_MARKER` so its provenance is recorded. Otherwise an explicit value already
+    in the installed plist is **preserved**, because the generator rewrites that plist on every
+    gateway start/restart: an operator-set key would otherwise survive exactly one spawn and be
+    stripped — the same self-revert the RLIMIT_NOFILE floor exists to prevent. A key that carries the
+    marker is *not* an operator setting: with the config setting deleted, it is dropped rather than
+    preserved, so removing ``runtime.materialize_dataless_files`` really does remove the key. When
+    neither is set the key is omitted, leaving the platform policy in charge (and macOS users who hit
+    ``EDEADLK`` can opt in with ``runtime.materialize_dataless_files: true``).
     """
     try:
         if config is None:
@@ -419,11 +435,23 @@ def configured_materialize_dataless_files(config: dict | None = None) -> bool | 
 
             parsed = RuntimeSection.parse(runtime).materialize_dataless_files
             if isinstance(parsed, bool):
-                return parsed
+                return parsed, True
     except Exception:
         # Fail open: a config read must never block plist generation.
         pass
-    return _installed_materialize_dataless_files()
+    installed_value, marked = _installed_materialize_dataless_state()
+    if installed_value is None or marked:
+        # Marked ⇒ the config put it there and the config no longer asks for it: drop the key.
+        return None, False
+    return installed_value, False
+
+
+def configured_materialize_dataless_files(config: dict | None = None) -> bool | None:
+    """Resolve ``MaterializeDatalessFiles`` for the generated plist, or ``None`` to omit the key.
+
+    Thin wrapper over :func:`materialize_dataless_files_decision`, which documents the precedence.
+    """
+    return materialize_dataless_files_decision(config)[0]
 
 
 def generate_launchd_plist() -> str:
@@ -472,12 +500,15 @@ def generate_launchd_plist() -> str:
 """
 
     # MaterializeDatalessFiles (launchd.plist(5)): the service-definition form of the dataless-file
-    # policy. Omitted unless configured — see configured_materialize_dataless_files().
-    dataless_value = configured_materialize_dataless_files()
+    # policy. Omitted unless configured — see materialize_dataless_files_decision().
+    dataless_value, dataless_from_config = materialize_dataless_files_decision()
     dataless_block = ""
     if dataless_value is not None:
+        # The marker records that the *config* owns this key, so deleting the setting drops it instead of
+        # leaving it behind looking like an operator edit. launchd ignores XML comments; plutil accepts them.
+        dataless_marker = f"    {_CONFIG_EMITTED_MARKER}\n" if dataless_from_config else ""
         dataless_block = (
-            "\n    <key>MaterializeDatalessFiles</key>\n"
+            f"\n{dataless_marker}    <key>MaterializeDatalessFiles</key>\n"
             f"    <{str(dataless_value).lower()}/>\n"
         )
 

@@ -488,6 +488,10 @@ def _runtime_provider_credentials(v: dict, explicit_request_overrides, explicit_
             f"Delegation provider '{configured_provider}' resolved but has no API key. "
             f"Set the appropriate environment variable or run 'hermes auth'{endpoint_hint}."
         )
+    if explicit_api_key and not backup and api_key != explicit_api_key:  # its resolver reads only the saved login
+        raise ValueError(
+            f"Provider '{configured_provider}' does not take a key of its own here and would run on its saved login. "
+            f"Remove the key to use that login, or name a provider or base_url that accepts the key.")
     # A pinned ACP transport command must exist — refuse the spawn loudly rather than letting the child
     # silently fall back to another transport (#80450).
     pinned_command = runtime.get("command")

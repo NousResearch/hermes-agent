@@ -127,6 +127,65 @@ def test_an_alias_route_core_cannot_resolve_is_refused(home: Path, route: dict[s
     assert refused.creds == {} and reason in (refused.error or "")
 
 
+def _aliases(home: Path, **entries: dict[str, str]) -> None:
+    config = yaml.safe_load((home / "config.yaml").read_text())
+    config["model_aliases"].update(entries)
+    (home / "config.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+
+
+@pytest.mark.parametrize("url", [{}, {"base_url": "https://openrouter.ai/api/v1"}, {"base_url": "https://lab.example/v1"}])
+def test_an_alias_whose_own_key_is_not_set_is_refused(home: Path, url: dict[str, str]) -> None:
+    base = {"model": "m", "provider": "openrouter", **url}
+    _aliases(home, env={**base, "key_env": "UNSET_KEY"}, ref={**base, "api_key": "${UNSET_KEY}"},
+             empty={**base, "api_key": "${}"}, keyless=base)
+    for name in ("env", "ref"):
+        error = _route({"model_alias": name}).error or ""
+        assert "reads UNSET_KEY, which is not set" in error and "config set UNSET_KEY" in error
+    assert "names no variable" in (_route({"model_alias": "empty"}).error or "")
+    assert _route({"model_alias": "keyless"}).error is None
+
+
+def test_an_alias_key_its_provider_cannot_use_is_refused(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from hermes_cli import runtime_provider
+    from hermes_cli.auth import AuthError
+
+    def login() -> dict[str, str]:
+        return {"api_key": "saved-login", "base_url": "https://api.x.ai/v1"}
+
+    monkeypatch.setattr(runtime_provider, "resolve_xai_oauth_runtime_credentials", login)
+    _aliases(home, own={"model": "grok", "provider": "xai-oauth", "api_key": "alias-secret"},
+             login={"model": "grok", "provider": "xai-oauth"})
+    error = _route({"model_alias": "own"}).error or ""
+    assert "does not take a key of its own" in error and "secret" not in error and "saved-login" not in error
+    assert _route({"model_alias": "login"}).creds["api_key"] == "saved-login"
+
+    # A configured fallback runs on its own credentials.
+    def signed_out() -> dict[str, str]:
+        raise AuthError("signed out", provider="xai-oauth")
+
+    monkeypatch.setattr(runtime_provider, "resolve_xai_oauth_runtime_credentials", signed_out)
+    backup = _route({"model_alias": "own", "fallback_providers": [{"provider": "openrouter", "model": "backup"}]})
+    assert (backup.error, backup.creds["model"], backup.creds["api_key"]) == (None, "backup", "shared-secret")
+
+
+@pytest.mark.parametrize("quoted", [
+    "HTTPS://user:pw-secret@LAB.example:443/v1/", "HTTPS://user:pw-secret@LAB.example:443/v1",
+    "https://user:pw-secret@lab.example/v1", "https://user:pw-secret@lab.example/v1/",
+])
+def test_an_alias_error_hides_its_urls_credentials_in_every_spelling(
+    home: Path, monkeypatch: pytest.MonkeyPatch, quoted: str,
+) -> None:
+    from agent.subagents import route_alias
+
+    def refuse(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        raise ValueError(f"bad endpoint {quoted} here")
+
+    _aliases(home, trail={"model": "m", "base_url": "HTTPS://user:pw-secret@LAB.example:443/v1/", "api_key": "k"})
+    monkeypatch.setattr(route_alias, "_resolve_delegation_credentials", refuse)
+    error = _route({"model_alias": "trail"}).error or ""
+    assert "bad endpoint https://LAB.example:443/v1" in error and "secret" not in error
+
+
 def test_a_child_keeps_its_alias_key_when_the_provider_has_a_pool(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The parent's pool serves the same provider and endpoint; leasing from it would bill the wrong key."""
     built: dict[str, Any] = {}

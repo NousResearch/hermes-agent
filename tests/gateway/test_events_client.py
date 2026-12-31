@@ -400,6 +400,7 @@ async def test_a_config_that_cannot_be_read_costs_a_retry_and_no_event_and_no_ga
     for name in ("_AFTER_ERROR_SECONDS", "_NOT_NOW_SECONDS"):
         monkeypatch.setattr(events_client, name, 0.02)
     machine.profile("broken")
+    machine.sign_in(machine.profile("work"))
     unreadable = {"broken"}
 
     def fails(name, *times):
@@ -414,19 +415,24 @@ async def test_a_config_that_cannot_be_read_costs_a_retry_and_no_event_and_no_ga
 
     for name in ("has_triggers", "_apps_off", "_asked_times"):
         fails(name, 1)
-    fails("_live_token", 1, 4)  # for a question, and for the connection after two questions
-    read = events_client._saved_token
+    read, live = events_client._saved_token, events_client._live_token
 
     def saved_token():
         if get_hermes_home().name in unreadable:
             raise ConfigBackendUnavailable("no config now")
         return read()
 
+    def live_token(*args):
+        if get_hermes_home() == machine.home:  # the first of two profiles with this agent
+            raise ConfigBackendUnavailable("no config now")
+        return live(*args)
+
     monkeypatch.setattr(events_client, "_saved_token", saved_token)
+    monkeypatch.setattr(events_client, "_live_token", live_token)
     service = Service(event(1))
     async with machine.receiving(service, monkeypatch):
         await async_wait_until(machine.taken, what="the event")
-        unreadable.add(machine.home.name)
+        unreadable.update((machine.home.name, "work"))
         await _several_ticks()
         assert service.open and len(service.hellos) == 1 and machine.runner._app_triggers_wanted, "that is no sign-out"
 

@@ -276,19 +276,19 @@ class _Links:
         """The first usable login of the agent, refreshed when it is about to expire."""
         agent = self._agents[agent_id]
         for home in agent.homes.values():
-            async with _profile_scope(home):
-                token = await asyncio.to_thread(_live_token, agent_id, frozenset(agent.refused))
+            try:
+                async with _profile_scope(home):
+                    token = await asyncio.to_thread(_live_token, agent_id, frozenset(agent.refused))
+            except _ANY_ERROR:
+                logger.exception("a login for app events could not be read; trying the next one")
+                continue
             if token is not None:
                 return home, token
         logger.info("no usable Nous Portal login of the agent that app events are for")
         return None
 
     async def token_of(self, agent_id: str) -> str | None:
-        try:
-            login = await self._login(agent_id)
-        except _ANY_ERROR:
-            logger.exception("the login for app events could not be read; trying again")
-            return None
+        login = await self._login(agent_id)
         return login[1] if login else None
 
     async def _ask(self, agent_id: str, times: int) -> None:

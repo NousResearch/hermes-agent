@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.provider_auth_health import (
     WATCHED_OAUTH_PROVIDERS,
     AuthHealthStatus,
@@ -167,6 +168,8 @@ def _drain_notify_queue() -> None:
                 for cb in listeners:
                     try:
                         cb(health)
+                    except ConfigBackendUnavailable as exc:
+                        logger.warning("Provider auth health listener config unavailable: %s", exc)
                     except Exception:
                         logger.warning("Provider auth health listener failed", exc_info=True)
 
@@ -290,6 +293,8 @@ def notify_auth_surface_failure(error_surface: Optional[dict]) -> None:
 
         label = provider_label_for(provider) or provider
         report_provider_auth_failure(provider, f"{label} rejected the OAuth token. Sign in again.")
+    except ConfigBackendUnavailable as exc:
+        logger.warning("Config unavailable recording OAuth surface failure for %s: %s", provider, exc)
     except Exception:
         logger.warning("Failed to record OAuth surface failure for %s", provider, exc_info=True)
 
@@ -305,6 +310,9 @@ def notify_failed_turn_result(result: object) -> None:
             surface = build_error_surface_from_result(
                 result, provider=str(result.get("provider") or ""), model=str(result.get("model") or "")
             )
+        except ConfigBackendUnavailable as exc:
+            logger.debug("Config unavailable building error surface for auth health: %s", exc)
+            return
         except Exception:
             logger.debug("Failed to build error surface for auth health", exc_info=True)
             return
@@ -339,7 +347,6 @@ def report_provider_auth_restored(provider: str) -> ProviderAuthHealth:
 
 def _evaluate_home_once(home: Path, *, attempt_refresh: bool, changed_providers: Optional[set[str]] = None) -> None:
     from agent.runtime_scope import bind_profile_scope
-    from hermes_cli.config_backend import ConfigBackendUnavailable
 
     try:
         home_key, prof = _home_key_and_profile(home)
@@ -367,6 +374,8 @@ def _evaluate_home_once(home: Path, *, attempt_refresh: bool, changed_providers:
                     continue
                 except Exception:
                     logger.warning("Provider auth monitor check failed for %s", provider, exc_info=True)
+    except ConfigBackendUnavailable as exc:
+        logger.warning("Provider auth monitor config unavailable for %s: %s", home, exc)
     except Exception:
         logger.warning("Provider auth monitor home scope failed for %s", home, exc_info=True)
 
@@ -426,6 +435,9 @@ def _monitor_loop(stop_event: threading.Event) -> None:
                 return
             try:
                 sig = _store_files_signature(home)
+            except ConfigBackendUnavailable as exc:
+                logger.debug("Config unavailable reading credential-file state for %s: %s", home_key, exc)
+                continue
             except Exception:
                 logger.debug("Could not stat credential files for %s", home_key, exc_info=True)
                 continue

@@ -649,3 +649,21 @@ def test_own_to_borrowed_reemits_cached_root_stale(tmp_path, monkeypatch):
         unsub()
 
     assert [(h.profile, h.status) for h in seen] == [("coder", AuthHealthStatus.ABSENT), (None, AuthHealthStatus.STALE)]
+
+
+def test_evaluate_home_once_skips_config_unavailable_home_scope(tmp_path):
+    from contextlib import contextmanager
+
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
+    home = tmp_path / "home"
+    home.mkdir()
+
+    @contextmanager
+    def _unavailable(_home):
+        raise ConfigBackendUnavailable("config backend unavailable")
+        yield
+
+    with patch("agent.runtime_scope.bind_profile_scope", _unavailable):
+        mon._evaluate_home_once(home, attempt_refresh=False, changed_providers={"nous"})
+    assert mon._slots == {}

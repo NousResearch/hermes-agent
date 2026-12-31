@@ -13,16 +13,20 @@ import hermes_yaml as yaml
 
 from hermes_cli.plugins import (
     ENTRY_POINTS_GROUP,
+    LoadedPlugin,
     PluginContext,
     PluginManager,
     PluginManifest,
     _dispatch_pre_tool_call_hooks,
+    _resolve_dependencies,
     get_pre_tool_call_block_message,
     get_pre_verify_continue_message,
     has_middleware,
     resolve_plugin_command_result,
+    resolve_plugin_load_order,
     _portable_data_namespace,
 )
+from hermes_cli.plugins_manifest import _satisfies_version
 from hermes_cli.relay_plugin_cutover import RELAY_PLUGINS_CONFIG_ENV
 from hermes_cli.middleware import (
     apply_llm_request_middleware,
@@ -2581,3 +2585,369 @@ class TestAsyncHookOnCallerLoop:
             results = asyncio.run(mgr.ainvoke_hook("pre_gateway_dispatch", event="e", gateway="g"))
         assert results == [{"seen": "e"}, {"seen_async": "e"}]
         assert "async plugin blew up" in caplog.text
+
+
+# ── Plugin dependency resolution, version ranges, shared-hook teardown ───────
+# Ported from #24580 (plugin registry & distribution) onto the current plugin
+# architecture: dependencies use the manifest v2 ``requires_plugins`` field and
+# hook teardown goes through the ownership ledger.
+
+
+class TestResolveDependenciesRecursive:
+    """Recursive dependency resolution with transitive and cycle detection."""
+
+    @staticmethod
+    def _manifest(name, version="", requires=None, key=None):
+        return PluginManifest(
+            name=name, version=version, key=key or name,
+            requires_plugins=list(requires or []),
+        )
+
+    def test_simple_chain(self):
+        """A -> B -> C resolves transitively."""
+        manifests = {
+            "a": self._manifest("a", requires=[{"id": "b"}]),
+            "b": self._manifest("b", requires=[{"id": "c"}]),
+            "c": self._manifest("c"),
+        }
+        assert _resolve_dependencies(manifests, manifests["a"]) == []
+
+    def test_cycle_a_b_a(self):
+        """A -> B -> A is detected as a cycle instead of looping forever."""
+        manifests = {
+            "a": self._manifest("a", requires=[{"id": "b"}]),
+            "b": self._manifest("b", requires=[{"id": "a"}]),
+        }
+        assert _resolve_dependencies(manifests, manifests["a"]) == []
+
+    def test_missing_transitive(self):
+        """A -> B, B -> C (missing): C is reported, though B itself is present."""
+        manifests = {
+            "a": self._manifest("a", requires=[{"id": "b"}]),
+            "b": self._manifest("b", requires=[{"id": "c"}]),
+        }
+        missing = _resolve_dependencies(manifests, manifests["a"])
+        assert any(m == "c" for m in missing), missing
+
+    def test_version_constraint(self):
+        """A version_range the installed dependency does not satisfy is reported."""
+        manifests = {
+            "a": self._manifest("a", requires=[{"id": "b", "version_range": ">=2.0"}]),
+            "b": self._manifest("b", version="1.5"),
+        }
+        missing = _resolve_dependencies(manifests, manifests["a"])
+        assert any("b" in m and ">=2.0" in m for m in missing), missing
+
+    def test_version_constraint_satisfied(self):
+        manifests = {
+            "a": self._manifest("a", requires=[{"id": "b", "version_range": ">=2.0"}]),
+            "b": self._manifest("b", version="2.1"),
+        }
+        assert _resolve_dependencies(manifests, manifests["a"]) == []
+
+    def test_diamond_no_missing(self):
+        """Diamond dependency: A -> B, A -> C, B -> D, C -> D."""
+        manifests = {
+            "a": self._manifest("a", requires=[{"id": "b"}, {"id": "c"}]),
+            "b": self._manifest("b", requires=[{"id": "d"}]),
+            "c": self._manifest("c", requires=[{"id": "d"}]),
+            "d": self._manifest("d"),
+        }
+        assert _resolve_dependencies(manifests, manifests["a"]) == []
+
+    def test_no_deps(self):
+        manifests = {"a": self._manifest("a")}
+        assert _resolve_dependencies(manifests, manifests["a"]) == []
+
+    def test_matches_dependency_by_manifest_name(self):
+        """A dependency may name a category plugin by manifest name, not only by key."""
+        manifests = {
+            "cat/impl": self._manifest("impl-name", key="cat/impl"),
+            "user": self._manifest("user", requires=[{"id": "impl-name"}]),
+        }
+        assert _resolve_dependencies(manifests, manifests["user"]) == []
+
+    def test_diamond_conflicting_version_range_reported(self):
+        """A -> B, C; B -> D (any); C -> D >=2.0; D=1.0. D is already visited via B
+        when C's edge is checked, but C's stricter constraint must still be validated."""
+        manifests = {
+            "a": self._manifest("a", requires=[{"id": "b"}, {"id": "c"}]),
+            "b": self._manifest("b", requires=[{"id": "d"}]),
+            "c": self._manifest("c", requires=[{"id": "d", "version_range": ">=2.0"}]),
+            "d": self._manifest("d", version="1.0.0"),
+        }
+        missing = _resolve_dependencies(manifests, manifests["a"])
+        assert any("d" in m and ">=2.0" in m and "1.0.0" in m for m in missing), missing
+
+    def test_diamond_conflicting_version_range_reported_either_order(self):
+        """The conflicting constraint is caught regardless of which branch visits D first."""
+        manifests = {
+            "a": self._manifest("a", requires=[{"id": "c"}, {"id": "b"}]),
+            "b": self._manifest("b", requires=[{"id": "d"}]),
+            "c": self._manifest("c", requires=[{"id": "d", "version_range": ">=2.0"}]),
+            "d": self._manifest("d", version="1.0.0"),
+        }
+        missing = _resolve_dependencies(manifests, manifests["a"])
+        assert any("d" in m and ">=2.0" in m for m in missing), missing
+
+    def test_diamond_both_ranges_satisfied(self):
+        manifests = {
+            "a": self._manifest("a", requires=[{"id": "b"}, {"id": "c"}]),
+            "b": self._manifest("b", requires=[{"id": "d", "version_range": ">=1.0"}]),
+            "c": self._manifest("c", requires=[{"id": "d", "version_range": ">=2.0"}]),
+            "d": self._manifest("d", version="2.1.0"),
+        }
+        assert _resolve_dependencies(manifests, manifests["a"]) == []
+
+    def test_unversioned_dependency_with_version_range_reported(self):
+        """An installed dep with no version cannot satisfy a declared range; report explicitly."""
+        manifests = {
+            "a": self._manifest("a", requires=[{"id": "b", "version_range": ">=2.0"}]),
+            "b": self._manifest("b", version=""),
+        }
+        missing = _resolve_dependencies(manifests, manifests["a"])
+        assert any("b" in m and "unversioned" in m and ">=2.0" in m for m in missing), missing
+
+    def test_unversioned_dependency_without_range_ok(self):
+        manifests = {
+            "a": self._manifest("a", requires=[{"id": "b"}]),
+            "b": self._manifest("b", version=""),
+        }
+        assert _resolve_dependencies(manifests, manifests["a"]) == []
+
+    def test_unparseable_dependency_version_reported_unknown_unversioned(self):
+        manifests = {
+            "a": self._manifest("a", requires=[{"id": "b", "version_range": ">=2.0"}]),
+            "b": self._manifest("b", version="banana"),
+        }
+        missing = _resolve_dependencies(manifests, manifests["a"])
+        assert any("b" in m and "unknown/unversioned" in m and ">=2.0" in m for m in missing), missing
+        assert not any("banana" in m for m in missing), missing
+
+    def test_cycle_closing_edge_still_validates_version_range(self):
+        """A v1 -> B -> A >=2 reports the conflict on the cycle-closing edge."""
+        manifests = {
+            "a": self._manifest("a", version="1.0.0"),
+            "b": self._manifest("b", requires=[{"id": "a", "version_range": ">=2.0"}]),
+        }
+        manifests["a"].requires_plugins = [{"id": "b"}]
+        missing = _resolve_dependencies(manifests, manifests["a"])
+        assert any("a" in m and ">=2.0" in m and "1.0.0" in m for m in missing), missing
+
+    def test_cycle_closing_edge_satisfied_range_has_no_false_conflict(self):
+        manifests = {
+            "a": self._manifest("a", version="2.0.0"),
+            "b": self._manifest("b", requires=[{"id": "a", "version_range": ">=2.0"}]),
+        }
+        manifests["a"].requires_plugins = [{"id": "b"}]
+        assert _resolve_dependencies(manifests, manifests["a"]) == []
+
+    def test_version_mismatch_still_walks_installed_dependency(self):
+        """A version mismatch on B must not hide B's own missing dependency C."""
+        manifests = {
+            "a": self._manifest("a", requires=[{"id": "b", "version_range": ">=2.0"}]),
+            "b": self._manifest("b", version="1.0.0", requires=[{"id": "c"}]),
+        }
+        missing = _resolve_dependencies(manifests, manifests["a"])
+        assert any("b" in m and ">=2.0" in m for m in missing), missing
+        assert "c" in missing, missing
+
+    def test_name_index_is_sorted_first_match_like_loader(self):
+        """Name collisions resolve alphabetically by key, not last-insertion order."""
+        manifests = {
+            "a-impl": self._manifest("shared", version="2.0.0", key="a-impl"),
+            "z-impl": self._manifest("shared", version="1.0.0", key="z-impl"),
+        }
+        manifests["user"] = self._manifest(
+            "user", requires=[{"id": "shared", "version_range": ">=2.0"}],
+        )
+        assert _resolve_dependencies(manifests, manifests["user"]) == []
+        order = resolve_plugin_load_order(manifests)
+        assert order.index("a-impl") < order.index("user")
+        assert order.index("a-impl") < order.index("z-impl")
+
+
+class TestSatisfiesVersionConstraint:
+    """``_satisfies_version``: comparators plus npm-style ``^`` / ``~`` ranges."""
+
+    def test_caret_range(self):
+        assert _satisfies_version("1.4.0", "^1.2") is True
+        assert _satisfies_version("2.0.0", "^1.2") is False
+
+    def test_caret_single_component_enforces_upper_bound(self):
+        """^1 is >=1.0.0, <2.0.0 -- it must reject 2.0.0 (reviewer regression)."""
+        assert _satisfies_version("1.9.9", "^1") is True
+        assert _satisfies_version("2.0.0", "^1") is False
+
+    def test_tilde_range(self):
+        assert _satisfies_version("1.2.9", "~1.2.3") is True
+        assert _satisfies_version("1.3.0", "~1.2.3") is False
+        assert _satisfies_version("1.2.5", "~1.2") is True
+        assert _satisfies_version("1.3.0", "~1.2") is False
+
+    def test_tilde_single_component_behaves_like_caret(self):
+        """~1 is >=1.0.0, <2.0.0 -- it must reject 2.0.0 (reviewer regression)."""
+        assert _satisfies_version("1.5.0", "~1") is True
+        assert _satisfies_version("2.0.0", "~1") is False
+
+    def test_comparator_clauses(self):
+        assert _satisfies_version("1.5.0", ">=1.0,<2") is True
+        assert _satisfies_version("2.0", ">=1.0,<2") is False
+
+    def test_empty_constraint_is_permissive(self):
+        assert _satisfies_version("1.0.0", "") is True
+
+    def test_unversioned_installed_does_not_satisfy_range(self):
+        """An empty/unparseable installed version is NOT silently accepted for a range."""
+        assert _satisfies_version("", ">=2.0") is False
+        assert _satisfies_version("", "^1") is False
+        assert _satisfies_version("", "") is True
+
+    def test_caret_zero_x_pins_major(self):
+        """^0.2 follows this tool's rule: >=0.2.0, <1.0.0 (caret always pins the major)."""
+        assert _satisfies_version("0.3.0", "^0.2") is True
+        assert _satisfies_version("0.1.9", "^0.2") is False
+        assert _satisfies_version("1.0.0", "^0.2") is False
+
+
+class TestResolveOrderVersionRange:
+    def test_mismatched_version_range_warns_but_keeps_order(self, caplog):
+        manifests = {
+            "consumer": PluginManifest(
+                name="consumer", key="consumer", version="1.0.0",
+                requires_plugins=[{"id": "base", "version_range": "^2.0"}],
+            ),
+            "base": PluginManifest(name="base", key="base", version="1.2.0"),
+        }
+        with caplog.at_level(logging.WARNING, logger="hermes_cli.plugins"):
+            order = resolve_plugin_load_order(manifests)
+        assert order == ["base", "consumer"]
+        assert "base" in caplog.text and "^2.0" in caplog.text
+
+    def test_satisfied_version_range_does_not_warn(self, caplog):
+        manifests = {
+            "consumer": PluginManifest(
+                name="consumer", key="consumer", version="1.0.0",
+                requires_plugins=[{"id": "base", "version_range": "^1.2"}],
+            ),
+            "base": PluginManifest(name="base", key="base", version="1.4.0"),
+        }
+        with caplog.at_level(logging.WARNING, logger="hermes_cli.plugins"):
+            order = resolve_plugin_load_order(manifests)
+        assert order == ["base", "consumer"]
+        assert "requires plugin" not in caplog.text
+
+
+class TestCheckDependenciesManagerMethod:
+    def test_reports_unsatisfied_loaded_dependency(self):
+        mgr = PluginManager()
+        mgr._plugins["base"] = LoadedPlugin(
+            manifest=PluginManifest(name="base", key="base", version="1.0.0"),
+            enabled=True,
+        )
+        consumer = PluginManifest(
+            name="consumer", key="consumer",
+            requires_plugins=[{"id": "base", "version_range": ">=2.0"}],
+        )
+        missing = mgr.check_dependencies(consumer)
+        assert any("base" in m and ">=2.0" in m for m in missing), missing
+
+    def test_satisfied_dependency_returns_empty(self):
+        mgr = PluginManager()
+        mgr._plugins["base"] = LoadedPlugin(
+            manifest=PluginManifest(name="base", key="base", version="2.5.0"),
+            enabled=True,
+        )
+        consumer = PluginManifest(
+            name="consumer", key="consumer",
+            requires_plugins=[{"id": "base", "version_range": ">=2.0"}],
+        )
+        assert mgr.check_dependencies(consumer) == []
+
+    def test_disabled_placeholder_is_not_a_clean_dependency(self):
+        mgr = PluginManager()
+        mgr._plugins["base"] = LoadedPlugin(
+            manifest=PluginManifest(name="base", key="base", version="2.5.0"),
+            enabled=False,
+        )
+        consumer = PluginManifest(
+            name="consumer", key="consumer",
+            requires_plugins=[{"id": "base", "version_range": ">=2.0"}],
+        )
+        missing = mgr.check_dependencies(consumer)
+        assert any("base" in m for m in missing), missing
+
+    def test_missing_dependency_reported(self):
+        mgr = PluginManager()
+        consumer = PluginManifest(
+            name="consumer", key="consumer",
+            requires_plugins=[{"id": "ghost"}],
+        )
+        assert "ghost" in mgr.check_dependencies(consumer)
+
+
+class TestDoctorDependencyInspection:
+    def test_doctor_reports_missing_requires_plugins_dependency(self, tmp_path, monkeypatch):
+        from hermes_cli.plugin_dev import doctor_plugin
+
+        hermes_home = tmp_path / "doctor-home"
+        bundled = tmp_path / "empty-bundled"
+        bundled.mkdir(parents=True)
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(bundled))
+        plugin = _make_plugin_dir(
+            hermes_home / "plugins", "needy-doctor",
+            manifest_extra={
+                "manifest_version": 2,
+                "requires_plugins": [{"id": "ghost-plugin", "version_range": ">=1.0"}],
+            },
+            auto_enable=False,
+        )
+        report = doctor_plugin(plugin)
+        messages = [finding.message for finding in report.findings]
+        assert any(
+            "ghost-plugin" in message
+            and ">=1.0" in message
+            and "not installed or version-incompatible" in message
+            for message in messages
+        ), messages
+        assert all("disabled" not in message for message in messages), messages
+
+
+class TestOwnershipAwareHookTeardown:
+    """Unloading one plugin must not remove another plugin's callback on a shared hook."""
+
+    def test_unload_keeps_other_plugins_callback_on_shared_hook(self, tmp_path, monkeypatch):
+        hermes_home = tmp_path / "hermes_shared_hook"
+        bundled = tmp_path / "empty-bundled"
+        bundled.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(bundled))
+        plugins_dir = hermes_home / "plugins"
+        _make_plugin_dir(
+            plugins_dir, "hooker-a",
+            register_body='ctx.register_hook("post_tool_call", lambda **kw: "a")',
+        )
+        _make_plugin_dir(
+            plugins_dir, "hooker-b",
+            register_body='ctx.register_hook("post_tool_call", lambda **kw: "b")',
+        )
+        _make_plugin_dir(
+            plugins_dir, "hooker-c",
+            register_body='ctx.register_hook("post_tool_call", lambda **kw: "c")',
+        )
+
+        mgr = PluginManager()
+        mgr.discover_and_load()
+        assert len(mgr._hooks["post_tool_call"]) == 3
+
+        assert mgr.unload("hooker-a")
+        assert "hooker-a" not in mgr._plugins
+        assert len(mgr._hooks["post_tool_call"]) == 2
+        assert mgr.invoke_hook("post_tool_call") == ["b", "c"]
+
+        assert mgr.unload("hooker-b")
+        assert mgr.invoke_hook("post_tool_call") == ["c"]
+
+        assert mgr.unload("hooker-c")
+        assert not mgr._hooks.get("post_tool_call")

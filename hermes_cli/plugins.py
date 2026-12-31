@@ -44,7 +44,8 @@ from hermes_cli.relay_plugin_cutover import RELAY_PLUGINS_CONFIG_ENV, legacy_rel
 # Sibling modules' names are re-exported here (origin) so plugins and tests keep one import path.
 from hermes_cli.plugins_manifest import (
     _CONFIG_SCHEMA_TYPES, SUPPORTED_MANIFEST_VERSION, PluginManifest, _portable_data_namespace,
-    manifest_key, parse_manifest_file, resolve_module_origin, resolve_plugin_load_order, validate_config_schema,
+    _resolve_dependencies, manifest_key, parse_manifest_file, resolve_module_origin,
+    resolve_plugin_load_order, validate_config_schema,
 )
 from hermes_cli.plugins_discovery import (
     ENTRY_POINTS_GROUP, _get_disabled_plugins, _get_enabled_plugins, collect_directory_manifests,
@@ -795,6 +796,25 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
                 "commands": len(p.commands_registered), "error": p.error,
             } for _key, p in sorted(self._plugins.items())
         ]
+
+    def check_dependencies(self, manifest: PluginManifest) -> list[str]:
+        """Return missing/unsatisfied ``requires_plugins`` entries for *manifest*, transitively.
+
+        Walks the snapshot of loaded, enabled plugins depth-first with cycle detection; every
+        incoming edge's ``version_range`` is validated (see
+        :func:`hermes_cli.plugins_manifest._resolve_dependencies`). Disabled placeholders are
+        not available dependencies, matching ``ctx.has_plugin``. An empty list means every
+        direct and transitive dependency is enabled, present and version-compatible.
+        Diagnostic API for doctor/inspection callers: advisory like loading, it never blocks a
+        load.
+        """
+        manifests = {
+            key: loaded.manifest
+            for key, loaded in list(self._plugins.items())
+            if loaded.enabled and loaded.manifest is not None
+        }
+        manifests[manifest.key or manifest.name] = manifest
+        return _resolve_dependencies(manifests, manifest)
 
     def find_plugin_skill(self, qualified_name: str) -> Optional[Path]:
         """Return the ``Path`` to a plugin skill's SKILL.md, or ``None``."""

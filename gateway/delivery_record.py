@@ -14,6 +14,7 @@ import contextlib
 import logging
 import os
 import re
+import sqlite3
 import stat
 import tempfile
 import uuid
@@ -21,6 +22,8 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
+
+from persistence.core.errors import PersistenceError
 
 if TYPE_CHECKING:
     from persistence.core.identity import SessionId
@@ -36,6 +39,7 @@ _STAGED_NAME = re.compile(r"delivery-[A-Za-z0-9_]{1,32}\.txt")
 MAX_TITLE_CHARS = 80  # leaves room for " #N" under the store's own title limit
 _PLATFORM = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 _TITLE_ATTEMPTS = 3
+_STORE_ERRORS = (PersistenceError, OSError, sqlite3.Error)  # their text can name paths: the log only
 
 
 def text_bytes(text: str) -> bytes:
@@ -117,7 +121,6 @@ def _free_title(store: Persistence, title: str) -> str:
 def _set_title(store: Persistence, session_id: SessionId, title: Optional[str]) -> None:
     """Best effort: the transcript is saved, and a title must not cost the caller its id."""
     from persistence.conversation.sessions import TitleConflict, sanitize_title
-    from persistence.core.errors import PersistenceError
     try:
         wanted = sanitize_title((title or "")[:MAX_TITLE_CHARS])
         if wanted is None:
@@ -129,13 +132,30 @@ def _set_title(store: Persistence, session_id: SessionId, title: Optional[str]) 
             except TitleConflict:  # another delivery took the number between the read and the write
                 continue
         store.sessions.set_title(session_id, f"{wanted} ({session_id[-8:]})")
-    except (PersistenceError, ValueError):
+    except (*_STORE_ERRORS, ValueError):
         logger.warning("Delivery session %s was saved without its title", session_id, exc_info=True)
+
+
+def _saved_answer(store: Persistence, session_id: SessionId) -> dict[str, object]:
+    """The answer for a delivery already committed: its row, or that it was saved when the row cannot be read."""
+    from hermes_cli.plugin_sdk.sessions import _info
+    try:
+        record = store.sessions.get(session_id)
+    except _STORE_ERRORS:
+        logger.warning("Delivery session %s was saved but could not be read back", session_id, exc_info=True)
+        record = None
+    if record is None:
+        return {"error": f"its session {session_id} could not be read back", "outcome": "saved"}
+    try:
+        last_active = store.sessions.last_active(session_id)
+    except _STORE_ERRORS:
+        logger.warning("Delivery session %s: its last activity could not be read", session_id, exc_info=True)
+        last_active = None
+    return {"session": _info(record, last_active)}
 
 
 def _write(home: Path, platform: str, text: str, title: Optional[str], scheduled: bool) -> dict[str, object]:
     from gateway.session_ingress_media import native_inputs_root
-    from hermes_cli.plugin_sdk.sessions import _info
     from persistence.conversation.messages import NewMessage
     from persistence.conversation.sessions import NewSession
     from persistence.core.identity import SessionId
@@ -147,21 +167,24 @@ def _write(home: Path, platform: str, text: str, title: Optional[str], scheduled
             store.messages.append(session_id, NewMessage(role="assistant", content=text))
             # Nothing else ends it, and retention prunes only ended sessions. A reply in it reopens it.
             store.sessions.end(session_id, "delivery_complete")
-        except BaseException:
-            store.sessions.discard_unadmitted(session_id, media_root=str(native_inputs_root()))
+        except BaseException as failure:
+            try:
+                store.sessions.discard_unadmitted(session_id, media_root=str(native_inputs_root()))
+            except _STORE_ERRORS:
+                # Append commits before end. If cleanup also failed, a retry could save a second copy.
+                logger.warning("Could not confirm removal of delivery session %s", session_id, exc_info=True)
+                if isinstance(failure, _STORE_ERRORS):
+                    return {"error": f"could not confirm removal of session {session_id}", "outcome": "unconfirmed"}
             raise
         _set_title(store, session_id, title)
-        record = store.sessions.get(session_id)
-        if record is None:
-            raise RuntimeError("the delivery session was removed while it was being saved")
-        return _info(record, store.sessions.last_active(session_id))
+        return _saved_answer(store, session_id)
 
 
 def record_delivery(runner: Any, params: dict) -> dict[str, object]:
-    """``{"session": <row>}``, or ``{"error": <reason>}`` with nothing saved. Any thread; blocks on the store."""
+    """Return a session or an error. An error means nothing was saved unless ``outcome`` is ``saved``
+    or ``unconfirmed``. Any thread; blocks on the store."""
     from gateway.run_platform_reconcile import requested_profile
     from hermes_cli.plugin_sdk.policy import owner_profile_scope
-    from persistence.core.errors import PersistenceError
     home, platform, title = params.get("home"), params.get("platform"), params.get("title")
     if not isinstance(home, str) or not home or requested_profile(runner, params)[1] is not None:
         return {"error": "this gateway does not serve the profile"}
@@ -175,8 +198,8 @@ def record_delivery(runner: Any, params: dict) -> dict[str, object]:
         return {"error": str(exc)}
     try:
         with owner_profile_scope(Path(home)):
-            return {"session": _write(Path(home), platform, text, title, params.get("scheduled") is True)}
-    except PersistenceError as exc:  # its text can name paths: the log only
+            return _write(Path(home), platform, text, title, params.get("scheduled") is True)
+    except _STORE_ERRORS as exc:
         logger.warning("Could not save a %s delivery: %s", platform, exc)
         return {"error": "the profile's session store is unavailable"}
 

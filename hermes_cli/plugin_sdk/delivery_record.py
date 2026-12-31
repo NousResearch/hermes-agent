@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 RECORD_RULE = ("saving deliveries as sessions is accepted only from plugins bundled with Hermes or installed from "
                "the Hermes plugin catalog at tier verified or official")
 _WAIT_SECONDS = 10.0
+_OUTCOMES = {"saved": "The delivery was saved", "unconfirmed": "The save of the delivery is unconfirmed"}
 
 
 def _own_platform(ctx: "PluginContext", wanted: str | None) -> str:
@@ -55,7 +56,8 @@ def _ask_gateway(home: Path, params: dict[str, object], data: bytes) -> dict[str
         return answer
     if not reached:
         return {"error": "no running gateway serves this profile, so nothing was saved"}
-    return {"error": "the gateway did not confirm it; a gateway older than this Hermes needs a restart"}
+    return {"error": "the gateway was reached but did not answer; one older than this Hermes needs a restart",
+            "outcome": "unconfirmed"}
 
 
 def record(ctx: "PluginContext", home: Path, text: str, title: str | None, scheduled: bool,
@@ -78,5 +80,6 @@ def record(ctx: "PluginContext", home: Path, text: str, title: str | None, sched
         answer = _ask_gateway(home, params, data)
     session = answer.get("session")
     if not isinstance(session, dict):
-        raise SessionStoreError(f"The delivery was not saved: {answer.get('error') or 'unexpected gateway answer'}")
+        outcome = _OUTCOMES.get(str(answer.get("outcome")), "The delivery was not saved")
+        raise SessionStoreError(f"{outcome}: {answer.get('error') or 'unexpected gateway answer'}")
     return session

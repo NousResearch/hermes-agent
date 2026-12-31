@@ -940,6 +940,7 @@ gateway:
     auto_reset_context_exhausted: "\n\n🔄 工作階段已自動重設 — 對話超出上下文大小上限，且無法再進一步壓縮。你的下一則訊息將開始新的工作階段。"
     info_model: "◆ 模型：`{model}`"
     info_provider: "◆ 提供方：{provider}"
+    info_provider_unavailable: "◆ 提供方：{provider}（無法使用）"
     info_context: "◆ 上下文：{tokens} tokens（{source}）"
     info_acting_model: "◆ 實際執行模型（本次執行的計費對象）：{provider}:{model}"
     info_endpoint: "◆ 端點：{url}"

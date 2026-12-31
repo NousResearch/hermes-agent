@@ -940,6 +940,7 @@ gateway:
     auto_reset_context_exhausted: "\n\n🔄 Sitzung automatisch zurückgesetzt — die Konversation hat die maximale Kontextgröße überschritten und konnte nicht weiter komprimiert werden. Ihre nächste Nachricht startet eine neue Sitzung."
     info_model: "◆ Modell: `{model}`"
     info_provider: "◆ Anbieter: {provider}"
+    info_provider_unavailable: "◆ Anbieter: {provider} (nicht verfügbar)"
     info_context: "◆ Kontext: {tokens} Tokens ({source})"
     info_acting_model: "◆ Aktives Modell (für den Lauf abgerechnet): {provider}:{model}"
     info_endpoint: "◆ Endpunkt: {url}"

@@ -952,6 +952,7 @@ gateway:
     auto_reset_context_exhausted: "\n\n🔄 A munkamenet automatikusan visszaállt — a beszélgetés túllépte a maximális kontextusméretet, és nem lehetett tovább tömöríteni. A következő üzeneted új munkamenetet indít."
     info_model: "◆ Modell: `{model}`"
     info_provider: "◆ Szolgáltató: {provider}"
+    info_provider_unavailable: "◆ Szolgáltató: {provider} (nem érhető el)"
     info_context: "◆ Kontextus: {tokens} token ({source})"
     info_acting_model: "◆ Végrehajtó modell (a futást ez alapján számlázzák): {provider}:{model}"
     info_endpoint: "◆ Végpont: {url}"

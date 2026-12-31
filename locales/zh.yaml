@@ -940,6 +940,7 @@ gateway:
     auto_reset_context_exhausted: "\n\n🔄 会话已自动重置——对话超出了最大上下文大小，且无法进一步压缩。你的下一条消息将开始一个新会话。"
     info_model: "◆ 模型：`{model}`"
     info_provider: "◆ 提供方：{provider}"
+    info_provider_unavailable: "◆ 提供方：{provider}（不可用）"
     info_context: "◆ 上下文：{tokens} tokens（{source}）"
     info_acting_model: "◆ 实际执行模型（本次运行计费）：{provider}:{model}"
     info_endpoint: "◆ 端点：{url}"

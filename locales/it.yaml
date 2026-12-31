@@ -940,6 +940,7 @@ gateway:
     auto_reset_context_exhausted: "\n\n🔄 Sessione reimpostata automaticamente — la conversazione ha superato la dimensione massima del contesto e non poteva essere compressa ulteriormente. Il tuo prossimo messaggio avvierà una nuova sessione."
     info_model: "◆ Modello: `{model}`"
     info_provider: "◆ Provider: {provider}"
+    info_provider_unavailable: "◆ Provider: {provider} (non disponibile)"
     info_context: "◆ Contesto: {tokens} token ({source})"
     info_acting_model: "◆ Modello attivo (addebitato per l'esecuzione): {provider}:{model}"
     info_endpoint: "◆ Endpoint: {url}"

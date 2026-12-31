@@ -940,6 +940,7 @@ gateway:
     auto_reset_context_exhausted: "\n\n🔄 Oturum otomatik sıfırlandı — konuşma en büyük bağlam boyutunu aştı ve daha fazla sıkıştırılamadı. Bir sonraki mesajınız yeni bir oturum başlatacak."
     info_model: "◆ Model: `{model}`"
     info_provider: "◆ Sağlayıcı: {provider}"
+    info_provider_unavailable: "◆ Sağlayıcı: {provider} (kullanılamıyor)"
     info_context: "◆ Bağlam: {tokens} token ({source})"
     info_acting_model: "◆ Etkin model (çalıştırma için faturalandırılan): {provider}:{model}"
     info_endpoint: "◆ Uç nokta: {url}"

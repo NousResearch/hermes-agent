@@ -940,6 +940,7 @@ gateway:
     auto_reset_context_exhausted: "\n\n🔄 Сеанс автоматически сброшен — разговор превысил максимальный размер контекста, и сжать его дальше не удалось. Ваше следующее сообщение начнёт новый сеанс."
     info_model: "◆ Модель: `{model}`"
     info_provider: "◆ Провайдер: {provider}"
+    info_provider_unavailable: "◆ Провайдер: {provider} (недоступен)"
     info_context: "◆ Контекст: {tokens} токенов ({source})"
     info_acting_model: "◆ Действующая модель (тарифицируется за запуск): {provider}:{model}"
     info_endpoint: "◆ Конечная точка: {url}"

@@ -940,6 +940,7 @@ gateway:
     auto_reset_context_exhausted: "\n\n🔄 セッションを自動リセットしました — 会話が最大コンテキストサイズを超え、これ以上圧縮できませんでした。次のメッセージから新しいセッションが始まります。"
     info_model: "◆ モデル: `{model}`"
     info_provider: "◆ プロバイダー: {provider}"
+    info_provider_unavailable: "◆ プロバイダー: {provider}（利用不可）"
     info_context: "◆ コンテキスト: {tokens} トークン ({source})"
     info_acting_model: "◆ 実行モデル (この実行の請求対象): {provider}:{model}"
     info_endpoint: "◆ エンドポイント: {url}"

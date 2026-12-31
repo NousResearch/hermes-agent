@@ -1084,6 +1084,7 @@ gateway:
       🔄 Session réinitialisée automatiquement — la conversation a dépassé la taille maximale du contexte et n'a pas pu être compressée davantage. Votre prochain message démarrera une nouvelle session.
     info_model: "◆ Modèle : `{model}`"
     info_provider: "◆ Fournisseur : {provider}"
+    info_provider_unavailable: "◆ Fournisseur : {provider} (indisponible)"
     info_context: "◆ Contexte : {tokens} tokens ({source})"
     info_acting_model: "◆ Modèle actif (facturé pour l'exécution) : {provider}:{model}"
     info_endpoint: "◆ Endpoint : {url}"

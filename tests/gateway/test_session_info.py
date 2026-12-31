@@ -168,18 +168,23 @@ class TestChannelOverrideSessionInfo:
         assert "base-model" in info
         assert "override-model" not in info
 
-    def test_override_provider_survives_runtime_failure(self, runner, tmp_path):
-        self._runner_with_override(runner, model="override-model", provider="anthropic")
+    @pytest.mark.parametrize("model", ["override-model", None])
+    def test_override_provider_survives_runtime_failure(self, runner, tmp_path, model):
+        self._runner_with_override(runner, model=model, provider="anthropic")
         p1, p2, p3 = _patch_info(
             tmp_path, "model:\n  default: base-model\n  context_length: 4096\n",
-            "base-model", self._GLOBAL_RUNTIME)
+            "base-model", {"provider": "custom", "base_url": "http://localhost:11434/v1", "api_key": "global"})
         with p1, p2, p3, patch(
             "gateway.run._resolve_runtime_agent_kwargs_for_provider",
             side_effect=RuntimeError("no creds"),
-        ):
+        ), patch("agent.model_metadata.get_model_context_length", return_value=8192) as probe:
             info = runner._format_session_info(self._source())
-        assert "override-model" in info
-        assert "anthropic" in info
+        assert ("override-model" in info) == bool(model)
+        assert "base-model" not in info
+        assert "anthropic (unavailable)" in info
+        assert "localhost:11434" not in info
+        assert "8K" not in info
+        probe.assert_not_called()
 
     def test_reset_notice_helper_uses_channel_override(self, runner, tmp_path):
         """Production path: _reset_notice_session_info(source) must pass source through."""

@@ -940,6 +940,7 @@ gateway:
     auto_reset_context_exhausted: "\n\n🔄 세션 자동 초기화 — 대화가 최대 컨텍스트 크기를 초과했고 더 압축할 수 없었어요. 다음 메시지부터 새 세션이 시작돼요."
     info_model: "◆ 모델: `{model}`"
     info_provider: "◆ 제공자: {provider}"
+    info_provider_unavailable: "◆ 제공자: {provider} (사용 불가)"
     info_context: "◆ 컨텍스트: {tokens} 토큰 ({source})"
     info_acting_model: "◆ 실행 모델 (이 실행의 비용이 청구되는 모델): {provider}:{model}"
     info_endpoint: "◆ 엔드포인트: {url}"

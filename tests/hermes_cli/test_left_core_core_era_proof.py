@@ -69,6 +69,19 @@ def test_the_gateways_record_from_cores_time_installs_the_plugin_once(tmp_path, 
     assert calls == []
 
 
+@pytest.mark.parametrize("ran", ["b:sms", "sms"], ids=["its-own", "the-default-profiles"])
+def test_a_named_profile_is_proven_only_by_its_own_entry(tmp_path, monkeypatch, ran):
+    """One gateway serves every profile and keeps ``<profile>:<platform>`` entries in the root home."""
+    root = tmp_path / "root"
+    home = root / "profiles" / "b"
+    home.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    (home / ".env").write_text(_ON["sms"], encoding="utf-8")
+    (home / "config.yaml").write_text("display:\n  skin: default\n", encoding="utf-8")
+    (root / "gateway_state.json").write_text(json.dumps({"platforms": {ran: CORE}}), encoding="utf-8")
+    assert _migrate(home)[0] == (["sms"] if ran == "b:sms" else [])
+
+
 @pytest.mark.parametrize("newer", [0, 1], ids=["last-core-that-shipped-it", "first-core-without-it"])
 @pytest.mark.parametrize("feature", LABS, ids=_ids(LABS))
 def test_an_entry_that_names_its_writer_is_proof_only_below_the_split(tmp_path, monkeypatch, feature, newer):

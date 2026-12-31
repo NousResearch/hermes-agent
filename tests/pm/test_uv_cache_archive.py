@@ -1,6 +1,7 @@
 """``uv-cache.hpkg`` leaves out what the payload venv holds, and still seeds the original cache."""
 
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
@@ -10,8 +11,10 @@ import pytest
 
 from hermes_constants import get_default_hermes_root
 from pm import packages, paths
+from pm.filesystem import long_root
 from pm.lock import Lockfile
 from pm.store import current_target
+from pm.uv_cache_archive import verify_archive
 from scripts.bundles import native, payload as payload_script
 
 CODE = b"code" * 5000
@@ -116,6 +119,17 @@ def test_a_venv_file_that_no_longer_matches_is_never_offered_to_uv(shipped, dama
     # uv finds a wheel through its pointer, so an incomplete bucket stays invisible and is retried.
     assert not [name for name in _machine_cache() if not name.startswith("archive-v0/")]
     assert packages.uv_cache_full_seed_pending()
+
+
+@pytest.mark.platforms("windows")
+def test_venv_files_past_max_path_are_still_read(shipped, tmp_path):
+    """An installed MSIX puts venv files within a few characters of the 260 limit already."""
+    root, cache = shipped
+    deep = tmp_path / ("d" * 120) / ("e" * 120)
+    long_root(deep).mkdir(parents=True)
+    shutil.move(long_root(root), long_root(deep / "payload"))
+
+    assert verify_archive(deep / "payload" / "uv-cache.hpkg") == len(cache)
 
 
 @pytest.mark.parametrize("damage", ["borrowed", "packed"])

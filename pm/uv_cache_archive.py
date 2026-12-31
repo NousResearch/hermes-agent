@@ -140,8 +140,9 @@ class PayloadCacheArchive:
     """``uv-cache.hpkg`` opened for reading, with the files it borrows from the venv beside it."""
 
     def __init__(self, path: Path):
-        self._payload = path.parent
-        self._zip = zipfile.ZipFile(path, "r")
+        # An installed MSIX already puts venv files near MAX_PATH.
+        self._payload = long_root(path.parent)
+        self._zip = zipfile.ZipFile(self._payload / path.name, "r")
         self._packages: dict[str, zipfile.ZipFile] = {}
 
     def __enter__(self) -> PayloadCacheArchive:

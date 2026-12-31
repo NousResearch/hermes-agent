@@ -14,15 +14,21 @@ export const enPreviewWeb: Translations['preview']['web'] = {
   siteSignInSubmit: 'Sign in',
   siteSignInPopup: 'The window this page opened is asking.',
   leaveTitle: 'Leave this page?',
+  commentsAdded: (count, chat) =>
+    count === 1 ? `Comment added to “${chat}”` : `${count} comments added to “${chat}”`,
   leaveAsk: {
     back: 'Going back can lose what you entered on this page.',
+    chat: 'Deleting this chat closes its page, which can lose what you entered on it.',
     close: 'Closing this tab can lose what you entered on this page.',
     forward: 'Going forward can lose what you entered on this page.',
+    move: 'The page loads again in the other window, which can lose what you entered on it.',
     open: address => `Opening ${address} can lose what you entered on this page.`,
     reload: 'Reloading can lose what you entered on this page.'
   },
   leaveConfirm: 'Leave',
   leaveGone: 'The page you were going to is no longer in this tab’s history, so you are still on this one.',
+  printPart: 'This page prints only a part of itself, which Hermes cannot do. Open it in your browser to print that part.',
+  printFailed: 'Could not print this page',
   leaveStay: 'Stay',
   permissionAsk: {
     camera: 'This site wants to use your camera.',
@@ -72,6 +78,8 @@ export const enPreviewWeb: Translations['preview']['web'] = {
   resetZoom: (percent: number) => `Reset zoom (${percent}%)`,
   goBack: 'Back',
   goForward: 'Forward',
+  expand: 'Fill the workspace',
+  restoreSize: 'Restore size',
   reload: 'Reload page',
   address: 'Address',
   addressPlaceholder: 'Search or enter address',

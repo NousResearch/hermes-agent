@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
-import { useMemo } from 'react'
+import { createElement, useMemo } from 'react'
 
 import { $workspaceIsPage } from '@/app/routes'
 import type { SessionInfo } from '@/hermes'
@@ -38,6 +38,7 @@ import { TILE_PANE_PREFIX } from '@/store/session-focus'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $sessionStates, $sessionTiles, type SessionTile } from '@/store/session-states'
 
+import { DeleteChatDescription } from './delete-chat-description'
 import { sessionRowKey } from './simplified-session-identity'
 
 /** A synthetic identity for the sessionless fresh draft the main tab shows. Real
@@ -353,7 +354,7 @@ export function deleteProvisionalChat(
   void confirm({
     busyLabel: r.deleting,
     confirmLabel: t.common.delete,
-    description: r.deleteDesc(sessionTitle(row)),
+    description: createElement(DeleteChatDescription, { sessionId: row.id, text: r.deleteDesc(sessionTitle(row)) }),
     destructive: true,
     doneLabel: r.deleted,
     onConfirm: async () => {

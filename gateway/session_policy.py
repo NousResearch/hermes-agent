@@ -42,12 +42,20 @@ KEYLESS = 'keyless'
 # the profile. Either wins over the creation request (the launch identity, never rewritten) and the older
 # pick receipts.
 SESSION_PINS = 'session_pins'
+ALIAS_KEY = 'default_alias_key'
 
 
 def session_pinned(config, field, launched):
     """Whether *field* is the session's own choice: its last committed session edit, else *launched*."""
     pins = config.get(SESSION_PINS)
     return pins[field] if isinstance(pins, dict) and isinstance(pins.get(field), bool) else launched
+
+
+def picks_own_route(policy, config, request):
+    """Whether *policy* runs a model, provider, endpoint or key someone chose for it (at creation, or a committed
+    ``/model``), not its config's plain default. Only that default may be read as an alias."""
+    return policy.credential_ref is not None or session_pinned(
+        config, 'model', bool({'model', 'provider', 'base_url'} & set(_without_auto_pick(request))))
 
 
 def pin_reasoning_effort(config, effort, *, session=False):
@@ -251,9 +259,10 @@ class LocalSessionPolicy:
                 target[path[-1]] = value
             disable_dropped_secrets(config, getattr(recovered, 'dropped', ()), getattr(recovered, 'session', None),
                                     getattr(recovered, 'reported_as', None))
-        model = self.model
+        model, request = self.model, json.loads(self.request_json)
+        chose = picks_own_route(self, config, request)
         if live is not None:
-            frozen, request = config.get('model') or {}, json.loads(self.request_json)
+            frozen = config.get('model') or {}
             pick = frozen.get('selection_profile')
             held = pick is not None and pick == list(profile_target(live)) and entry_serves(frozen, live)
             pinned = {'platform_toolsets', 'disabled_toolsets'} if 'toolsets' in request else set()
@@ -268,10 +277,12 @@ class LocalSessionPolicy:
                 else:
                     config.pop(key, None)
             if held:
+                chose = True
                 config['model'] = _held_pick(frozen, config.get('model') or {})
             else:
                 from gateway.run import _resolve_gateway_model
                 model = _resolve_gateway_model(live) or self.model
+                chose = chose and pick is None  # a superseded pick no longer decides the route
             agent, live_agent = config.setdefault('agent', {}), live.get('agent') or {}
             for key in FOLLOW_AGENT_KEYS if self.follows_profile else ():
                 if key in pinned:
@@ -280,6 +291,16 @@ class LocalSessionPolicy:
                     agent[key] = live_agent[key]
                 else:
                     agent.pop(key, None)
+        block = config.get('model') or {}
+        if model and not chose and model == (block.get('default') or block.get('model')):
+            # ``model.default: <alias>``: that alias's whole route, as ``/model <alias>`` gives. Read here, not
+            # frozen at creation, so a chat an older build stored with the bare name runs too.
+            from hermes_cli.model_switch_providers import expand_default_alias
+            if (routed := expand_default_alias(config)) is not config:
+                config, model = routed, routed['model']['default']
+                # Expanded once. ALIAS_KEY: a key the alias itself declares is explicit, as CLI startup sends it.
+                config[SESSION_PINS] = {**(config.get(SESSION_PINS) or {}), 'model': True, ALIAS_KEY: any(
+                    config['model'].get(k) not in (None, block.get(k)) for k in ('key_env', 'api_key_from'))}
         source = (config.get('model') or {}).get('api_key_from') if isinstance(config.get('model'), dict) else None
         if source:
             # ``/model <alias>`` with a literal key: the receipt points at the alias entry's secret.

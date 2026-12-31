@@ -195,7 +195,9 @@ export async function runExportProfileFlow(
   const download = window.hermesDesktop?.profile?.downloadArchive
 
   if (!download) {
-    notifyError(new Error(translateNow('profiles.exportNeedsHost', target)), translateNow('profiles.failedExport'))
+    notifyError(new Error(translateNow('profiles.exportNeedsHost', target)), translateNow('profiles.failedExport'), {
+      durationMs: 0
+    })
 
     return null
   }
@@ -223,7 +225,8 @@ export async function runExportProfileFlow(
   } catch (error) {
     notifyError(
       isUnsupportedDownloadRouteError(error) ? new Error(translateNow('profiles.exportNeedsHost', target)) : error,
-      translateNow('profiles.failedExport')
+      translateNow('profiles.failedExport'),
+      { durationMs: 0 }
     )
 
     return null
@@ -235,19 +238,22 @@ export async function runExportProfileFlow(
 /** Pick an archive and import it as a new profile; lands the user in it on a
  *  fresh chat. Returns the new profile name, or null when cancelled/failed. */
 export async function runImportProfileFlow(): Promise<null | string> {
-  const paths = await window.hermesDesktop?.selectPaths?.({
-    title: translateNow('profiles.importProfile'),
-    multiple: false,
-    filters: ARCHIVE_FILTERS
-  })
-
-  const archive = paths?.[0]
-
-  if (!archive) {
-    return null
-  }
-
+  // In the browser, selectPaths also uploads the picked file: it rejects over the
+  // 16 MiB attachment cap or on a failed upload. The notice is this flow's job,
+  // so the picker sits inside the same catch. Cancelling resolves empty instead.
   try {
+    const paths = await window.hermesDesktop?.selectPaths?.({
+      title: translateNow('profiles.importProfile'),
+      multiple: false,
+      filters: ARCHIVE_FILTERS
+    })
+
+    const archive = paths?.[0]
+
+    if (!archive) {
+      return null
+    }
+
     const { leftOut, name } = await importProfileBundle(archive)
     notify({ kind: 'success', title: translateNow('profiles.imported'), message: name })
     // Same landing as CreateProfileDialog's onCreated: refresh the list, then
@@ -269,7 +275,7 @@ export async function runImportProfileFlow(): Promise<null | string> {
 
     return name
   } catch (error) {
-    notifyError(error, translateNow('profiles.failedImport'))
+    notifyError(error, translateNow('profiles.failedImport'), { durationMs: 0 })
 
     return null
   }

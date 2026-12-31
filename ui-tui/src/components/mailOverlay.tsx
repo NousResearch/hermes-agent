@@ -19,6 +19,7 @@ const COMPOSE_FIELDS = ['to', 'subject', 'body', 'sendAt'] as const
 
 interface PendingDraftRow {
   draftId?: string
+  fingerprint?: string
   preview?: string
   state?: string
   subject?: string
@@ -417,10 +418,17 @@ function handleApprovalsKey(ctx: KeyContext): void {
     setIdx(i => stepIndex(i, pendingDrafts.length, -1))
     return
   }
-  const draftId = pendingDrafts[selectedIdx]?.draftId
-  if ((input === 'a' || input === 'd') && draftId && inbox.inboxId) {
+  const draft = pendingDrafts[selectedIdx]
+  if ((input === 'a' || input === 'd') && draft?.draftId && inbox.inboxId) {
     const kind = input === 'a' ? 'approve' : 'discard'
-    void runAction({ draftId, inboxId: inbox.inboxId, kind }, kind === 'approve' ? 'Draft approved and sent.' : 'Draft discarded.')
+    if (kind === 'approve' && !draft.fingerprint) {
+      return
+    }
+    const payload: Record<string, unknown> = { draftId: draft.draftId, inboxId: inbox.inboxId, kind }
+    if (kind === 'approve') {
+      payload.fingerprint = draft.fingerprint
+    }
+    void runAction(payload, kind === 'approve' ? 'Draft approved and sent.' : 'Draft discarded.')
   }
 }
 

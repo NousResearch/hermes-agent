@@ -162,8 +162,15 @@ def _handle_approvals(console: Console, inbox: dict[str, Any], view: dict[str, A
     if action == "cancel":
         return view
     past_tense = "approved" if action == "approve" else "discarded"
+    payload: dict[str, Any] = {"kind": action, "inboxId": inbox_id, "draftId": draft_id}
+    if action == "approve":
+        fingerprint = str(draft.get("fingerprint") or "")
+        if not fingerprint:
+            console.print("[yellow]Refresh status to load the latest draft version before approving.[/yellow]")
+            return view
+        payload["fingerprint"] = fingerprint
     try:
-        res = control({"kind": action, "inboxId": inbox_id, "draftId": draft_id})
+        res = control(payload)
         console.print(f"[green]Draft {past_tense}.[/green]")
         return res.view or view
     except HermesMailTimeoutError as exc:

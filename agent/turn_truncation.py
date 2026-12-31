@@ -336,8 +336,6 @@ def _prefill_route(agent: Any) -> tuple[str, str]:
 
 
 def supports_open_length_continuation(agent: Any) -> bool:
-    from agent.model_metadata import _is_known_provider_base_url
-
     if agent.api_mode != "chat_completions":
         return False
     provider, url = _prefill_route(agent)
@@ -346,7 +344,6 @@ def supports_open_length_continuation(agent: Any) -> bool:
     return (
         is_local_server(url, provider)
         or provider in {"vllm", "sglang", "llamacpp", "llama.cpp", "llama-cpp", "lmstudio", "lm-studio", "lm_studio"}
-        or (provider in ("", "custom") and bool(url) and not _is_known_provider_base_url(url))
     )
 
 

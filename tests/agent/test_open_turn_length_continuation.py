@@ -25,10 +25,14 @@ def local(loop_agent):
 def _assert_request(call, prefix=None):
     rows = call.kwargs["messages"]
     assert not any(key.startswith("_") for row in rows for key in row)
-    assert bool((call.kwargs.get("extra_body") or {}).get("continue_final_message")) == (prefix is not None)
+    extra = call.kwargs.get("extra_body") or {}
     if prefix is None:
+        assert "continue_final_message" not in extra
+        assert "add_generation_prompt" not in extra
         assert rows[-1]["role"] == "user"
     else:
+        assert extra.get("continue_final_message") is True
+        assert extra.get("add_generation_prompt") is False
         assert [m["role"] for m in rows] == ["system", "user", "assistant"]
         assert rows[-1]["content"] == prefix
 
@@ -85,14 +89,16 @@ def test_only_chat_completions(mode):
     assert not supports_open_length_continuation(SimpleNamespace(api_mode=mode))
 
 
-@pytest.mark.parametrize("provider,host,allowed", [
-    ("custom", "gpu.example.org", True), ("custom", "api.openai.com", False),
-    ("custom", "openrouter.ai", False), ("openai", "api.openai.com", False),
-    ("vllm", "gpu.example.org", True), ("sglang", "gpu.example.org", True),
-    ("llama.cpp", "gpu.example.org", True), ("lmstudio", "gpu.example.org", True),
+@pytest.mark.parametrize("provider,url,allowed", [
+    ("custom", "http://127.0.0.1:8000/v1", True), ("custom", "https://gpu.example.org/v1", False),
+    ("custom", "https://api.together.xyz/v1", False), ("custom", "https://api.mistral.ai/v1", False),
+    ("custom", "https://api.openai.com/v1", False), ("custom", "https://openrouter.ai/v1", False),
+    ("openai", "https://api.openai.com/v1", False),
+    ("vllm", "https://gpu.example.org/v1", True), ("sglang", "https://gpu.example.org/v1", True),
+    ("llama.cpp", "https://gpu.example.org/v1", True), ("lmstudio", "https://gpu.example.org/v1", True),
 ])
-def test_provider(provider, host, allowed):
-    route = SimpleNamespace(api_mode="chat_completions", provider=provider, base_url=f"https://{host}/v1")
+def test_provider(provider, url, allowed):
+    route = SimpleNamespace(api_mode="chat_completions", provider=provider, base_url=url)
     assert supports_open_length_continuation(route) is allowed
 
 

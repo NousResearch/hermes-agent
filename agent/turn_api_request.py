@@ -165,7 +165,11 @@ def build_request_payload(
     one_shot_cap = agent._ephemeral_max_output_tokens is not None  # the build consumes it
     api_kwargs = build_planned_kwargs(agent, api_messages, tools_for_api)
     if prefill:
-        api_kwargs["extra_body"] = {**(api_kwargs.get("extra_body") or {}), "continue_final_message": True}
+        api_kwargs["extra_body"] = {
+            **(api_kwargs.get("extra_body") or {}),
+            "continue_final_message": True,
+            "add_generation_prompt": False,
+        }
     if agent.api_mode == "codex_responses":
         from agent.codex_responses_adapter import drops_replay_item_ids
 

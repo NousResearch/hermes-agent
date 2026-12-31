@@ -62,12 +62,8 @@ from tools.connectors.dispatch_facts import DispatchFacts, collect_dispatch_fact
 from tools.connectors.effects import ApprovalSnapshot, approvals_checked, enforcing
 from tools.context import bound_call_abandoned, bound_tool_progress, hosted_tool_refusal, propagate_context_to_thread
 from tools.context import set_interrupt as _set_interrupt
-from tools.results import (
-    result_environment,
-    maybe_persist_tool_result,
-    enforce_turn_budget,
-    extract_persisted_path,
-)
+from tools.tool_binding import tool_call_scope
+from tools.results import result_environment, maybe_persist_tool_result, enforce_turn_budget, extract_persisted_path
 from tools.results import BudgetConfig, DEFAULT_BUDGET, budget_for_context_window
 from hermes_cli.observability.shared_metrics_efficiency import note_tool_result, record_tool_batch
 
@@ -647,6 +643,7 @@ def _pre_tool_block(agent, ref: _ToolCallRef):
         return None, ref.args
 
 
+@tool_call_scope()
 def _dispatch_authorized_once(
     agent, state: _ManagedToolResult, ref: _ToolCallRef, *,
     execute, scope_block: str | None, display_index: int | None, begin_execution,

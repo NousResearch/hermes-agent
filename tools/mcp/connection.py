@@ -147,6 +147,7 @@ class MCPServerTask:
         # Guard verdicts of the tools/list fetch in progress; published to ``_dropped_tools`` only when
         # that fetch succeeds, so a failed refresh or a keepalive re-list never rewrites the status.
         self._listing_drops: dict[str, str] = {}
+        self._live_handlers: _registration._LiveHandlers | None = None
         self._parked_tool_names: set[str] = set()
         self._adopter_tool_names: dict[str, set[str]] = {}
         self._in_connect_attempt: bool = False
@@ -348,6 +349,7 @@ class MCPServerTask:
                 old_tool_names - {mcp_prefixed_tool_name(self.name, tool.name) for tool in new_mcp_tools}
             )
             self._tools = new_mcp_tools
+            self._list_refresh = True  # taken by _register_server_tools: unchanged tools keep their handlers
             registered_names = _registration._register_server_tools(self.name, self, self._config)
             self._deregister_owned(old_tool_names - set(registered_names))
             self._registered_tool_names = registered_names

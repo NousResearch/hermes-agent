@@ -23,6 +23,7 @@ from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Set, 
 
 from hermes_cli.middleware import OBSERVER_SCHEMA_VERSION
 from hermes_cli.plugin_sdk.delivery import Delivery, SdkCallback, UninspectableEvent, on_event_delivered
+from tools.tool_binding import bind_policy
 
 logger = logging.getLogger("hermes_cli.plugins")
 
@@ -439,6 +440,8 @@ class PluginDispatchMixin:
 
         if safe_worker_enabled():
             return []
+        if hook_name == "pre_tool_call":
+            bind_policy(kwargs.get("tool_name"))
         # Gateway platform events define event-local envelopes; a bus-wide version here would turn
         # unrelated adapter payloads into one monolithic compatibility contract.
         if hook_name != "gateway_platform_event":

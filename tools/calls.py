@@ -29,6 +29,7 @@ from tools.connectors.effects import ApprovalSnapshot, approvals_checked, enforc
 from tools.context import CallIds
 from tools.registry import registry, tool_error
 from tools.results import DEFAULT_RESULT_SIZE_CHARS, _sanitize_tool_error
+from tools.tool_binding import bind_revival, tool_call_scope
 from tools.toolsets import CLIENT_SURFACE_TOOLSETS, _select_tool_names
 from tools.user_device.dispatch import device_dispatch
 
@@ -502,6 +503,8 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
                     return tool_error(f"'{function_name}' is not available in this session.")
                 if (refusal := _policy_refusal(next_args := coerce_tool_args(function_name, next_args))) is not None:
                     return refusal
+        if function_name.startswith("mcp__"):
+            bind_revival(function_name, registry.get_entry(function_name))
         if validate_deferred_after_revival:
             from tools import deferral as ts  # health: allow PLC0415 -- keep deferral lazy on direct calls
             if probe_err := ts.validate_deferred_call_args(function_name, next_args):
@@ -547,6 +550,7 @@ def _elapsed_ms(start: float) -> int:
     return int((time.monotonic() - start) * 1000)
 
 
+@tool_call_scope()
 def handle_function_call(
     function_name: str, function_args: dict[str, Any], task_id: Optional[str] = None,
     tool_call_id: Optional[str] = None, session_id: Optional[str] = None, turn_id: Optional[str] = None,

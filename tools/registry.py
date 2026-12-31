@@ -12,7 +12,7 @@ import logging
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
 from pathlib import Path
@@ -21,6 +21,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Set
 from hermes_constants import hermes_home_key, normalize_scope
 from home_retirement import per_home
 from tools.context import ToolNotStarted, bound_dispatched_call, hosted_tool_refusal, run_async
+from tools.tool_binding import resolve_entry
 
 logger = logging.getLogger(__name__)
 
@@ -184,6 +185,24 @@ class ToolEntry:
     search_hint: str = ""
     strict_args: bool = False
     validate_args: Callable[[dict], None] | None = None
+
+
+def _same_registration(current: ToolEntry, proposed: ToolEntry) -> bool:
+    """Keep pending approvals only for an exact repeat in the same registry slot."""
+    for field in fields(ToolEntry):
+        old, new = getattr(current, field.name), getattr(proposed, field.name)
+        if old is new:
+            continue
+        if callable(old) or callable(new) or old != new:
+            return False
+        # Python equality conflates JSON true and 1, including nested schema constants.
+        if field.name == "schema":
+            try:
+                if json.dumps(old, sort_keys=True) != json.dumps(new, sort_keys=True):
+                    return False
+            except (TypeError, ValueError):
+                return False
+    return True
 
 
 class _PluginOverridePolicy:
@@ -867,7 +886,7 @@ class ToolRegistry:
                         "replacement is intentional, or deregister the existing tool first.",
                         name, toolset, existing.toolset)
                     return
-            target[name] = ToolEntry(
+            proposed = ToolEntry(
                 name=name, toolset=toolset, schema=schema, handler=handler, check_fn=check_fn,
                 requires_env=requires_env or [], is_async=is_async,
                 description=description or schema.get("description", ""), emoji=emoji,
@@ -877,7 +896,10 @@ class ToolRegistry:
                 search_hint=search_hint, deadline_floor=deadline_floor, strict_args=strict_args,
                 validate_args=validate_args,
                 default_platforms=frozenset(map(str, default_platforms)))
-            self._generation += 1
+            # Only an MCP tool-list refresh repeats registrations: a plugin's second one keeps a handle of its own.
+            if not (toolset.startswith("mcp-") and name in target and _same_registration(target[name], proposed)):
+                target[name] = proposed
+            self._generation += 1  # also for a kept entry: its schema dict may have been edited in place
 
     def deregister(self, name: str, *, scope: Optional[str] = None) -> None:
         """Remove a tool; drops the toolset check/aliases if it was the last in its toolset.
@@ -1045,7 +1067,9 @@ class ToolRegistry:
         results normalized, every exception returned as ``{"error": ...}``."""
         if refusal := hosted_tool_refusal(name):  # deny-by-default in a hosted scope, before any handler
             return tool_error(refusal)
-        entry = self.get_entry(name, scope=scope)
+        entry, blocked = resolve_entry(self, name, scope)
+        if blocked is not None:
+            return blocked
         if not entry:
             return tool_error(f"Unknown tool: {name}")
         from tools.arg_validation import check_tool_args, flag_unknown_args

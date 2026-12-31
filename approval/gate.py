@@ -62,6 +62,7 @@ from approval.provenance import allowlisted_result, nearest_saved_rule, preappro
 from approval.prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
 from approval.smart import _smart_verdict
 from gateway.session_finite import hermes_launched_turn, unattended_turn
+from tools.tool_binding import note_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -1462,6 +1463,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
             data.update(rule_proposal_field(pattern_keys, allow_permanent=allow_permanent, kind=spec.noun))
             # Neither a once-only answer nor a card read from another account record shares a parallel call's prompt;
             # nor does a job card (two cards naming one job can list different jobs: a follower would adopt the other's ticks).
+            note_prompt()  # the card goes to a person, whatever CLI callback this thread carries
             decision = _await_gateway_decision(session_key, notify_cb, data, surface="gateway",
                                                coalesce=not once_only and kind == "command",
                                                identity=command + (effect.decision_scope() if effect else ""))
@@ -1510,6 +1512,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     hook_kwargs = dict(command=prompt_command, description=prompt_description, pattern_key=pattern_key,
                        pattern_keys=list(pattern_keys), session_key=session_key, surface="cli")
     approval_context._fire_approval_hook("pre_approval_request", **hook_kwargs)
+    note_prompt(approval_callback)
     choice = prompt_dangerous_approval(prompt_command, prompt_description, allow_permanent=allow_permanent,
                                        allow_session=not one_shot, smart_denied=smart_denied, kind=kind, jobs=jobs,
                                        approval_callback=approval_callback, why=why_text, pattern_key=pattern_key,

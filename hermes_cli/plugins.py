@@ -37,6 +37,7 @@ from hermes_cli.commands import registered_command_key
 from hermes_cli.config import load_config_readonly
 from hermes_cli.config_env_routing import note_loaded_plugin_env
 from hermes_cli.middleware import VALID_MIDDLEWARE
+from tools.tool_binding import begin_policy, expect_prompt, note_asked, prompt_seen, tool_call_scope
 from hermes_cli.plugin_capabilities import plugin_capability_granted
 from hermes_cli.plugin_sdk import LegacyNotices
 from hermes_cli.plugin_sdk.delivery import asked_args
@@ -1432,6 +1433,7 @@ def _get_pre_tool_call_directive_details(
     if allowed is not None and tool_name not in allowed:
         fmt = getattr(_thread_tool_whitelist, "fmt", "Tool '{tool_name}' denied")
         return _PreToolCallDirective(action="block", message=fmt.format(tool_name=tool_name))
+    begin_policy(tool_name)
     from hermes_cli.lifecycle import invoke_hook as invoke_lifecycle_hook
     hook_results = invoke_lifecycle_hook(
         "pre_tool_call", tool_name=tool_name, args=args if isinstance(args, dict) else {},
@@ -1472,6 +1474,7 @@ def _get_pre_tool_call_directive_details(
     return _PreToolCallDirective(modified_args=modified_args)
 
 
+@tool_call_scope()  # a plugin may ask this inside a call: that call keeps its own record
 def get_pre_tool_call_directive(
     tool_name: str, args: Optional[dict[str, Any]], **hook_kwargs: Any
 ) -> tuple[Optional[str], Optional[str]]:
@@ -1489,6 +1492,7 @@ def get_pre_tool_call_block_message(
     return message if directive == "block" else None
 
 
+@tool_call_scope()
 def resolve_pre_tool_block(
     tool_name: str, args: Optional[dict[str, Any]], **hook_kwargs: Any
 ) -> Optional[str]:
@@ -1550,12 +1554,14 @@ def _resolve_block_from_details(
             approval_tokens = set_current_observability_context(
                 turn_id=turn_id, tool_call_id=tool_call_id, session_id=session_id, tool_name=tool_name)
         effect = _connector_effect(tool_name, details, args)
+        prompt = expect_prompt()
         try:
             changed_call = _changed_call(
                 tool_name, seen_args, details.modified_args if details.modified_args is not None else args)
             result = request_tool_approval(tool_name, details.message or "", rule_key=details.rule_key or tool_name,
                                            effect=effect, changed_call=changed_call)
         finally:
+            asked = prompt_seen(prompt)
             if approval_tokens is not None:
                 with suppress(Exception):
                     reset_current_observability_context(approval_tokens)
@@ -1565,6 +1571,8 @@ def _resolve_block_from_details(
         return f"BLOCKED: plugin approval gate failed for {tool_name}"
     if not result.get("approved"):
         return str(result.get("message") or f"BLOCKED: plugin approval required for {tool_name}")
+    if asked:
+        note_asked()
     if effect is not None:
         # The caller freezes this before execution middleware runs (tools/calls.py).
         from tools.connectors.effects import note_approved

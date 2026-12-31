@@ -497,21 +497,21 @@ function renderMenu(current: Partial<ModelMenuController['current']> = {}, host:
 }
 
 describe('a remembered picker filter (#169504)', () => {
-  const remember = (providerId: string) =>
-    window.localStorage.setItem('hermes.desktop.modelPicker.filters.v1', JSON.stringify({ providerId }))
+  const KEY = 'hermes.desktop.modelPicker.filters.v1'
+  const remember = (filters: object) => window.localStorage.setItem(KEY, JSON.stringify(filters))
+  const saved = () => JSON.parse(window.localStorage.getItem(KEY) ?? 'null')
+  const google = { models: ['gemini-3.1-pro'], name: 'Google', slug: 'google' }
+  const added = { models: ['glm-5.3'], name: 'Newly Added', slug: 'newly-added' }
 
   beforeEach(() => {
     $shellChoice.set(true)
-    getGlobalModelOptions.mockResolvedValue({
-      providers: [
-        { models: ['gemini-3.1-pro'], name: 'Google', slug: 'google' },
-        { models: ['glm-5.3'], name: 'Newly Added', slug: 'newly-added' }
-      ]
-    })
+    getGlobalModelOptions.mockResolvedValue({ providers: [google, added] })
   })
 
+  afterEach(() => window.localStorage.removeItem(KEY))
+
   it('says which filter hides models and shows them all in one click, for good', async () => {
-    remember('google')
+    remember({ providerId: 'google' })
     renderMenu()
 
     const row = await screen.findByRole('menuitem', { name: /Provider filter: Google.*Show all/ })
@@ -529,13 +529,44 @@ describe('a remembered picker filter (#169504)', () => {
     expect(await screen.findByText('GLM 5.3')).toBeTruthy()
   })
 
-  it('shows every model when the remembered provider is gone', async () => {
-    remember('removed-provider')
+  it.each([
+    ['a provider that is gone', { favoritesOnly: false, providerId: 'removed' }, [google, added]],
+    ['no favorite here', { favoritesOnly: true, providerId: null }, [google, added]],
+    ['no favorite here and a provider that is gone', { favoritesOnly: true, providerId: 'removed' }, [google, added]],
+    [
+      'a signed-out provider',
+      { favoritesOnly: false, providerId: 'google' },
+      [{ ...google, reauth_required: true }, added]
+    ]
+  ])('shows every model for %s and keeps the saved choice', async (_case, filters, providers) => {
+    getGlobalModelOptions.mockResolvedValue({ providers })
+    remember(filters)
     renderMenu()
 
     expect(await screen.findByText('GLM 5.3')).toBeTruthy()
-    expect(screen.getByText('Gemini 3.1 Pro')).toBeTruthy()
-    expect(screen.queryByText('Show all')).toBeNull()
+    expect(screen.queryByText('No models found')).toBeNull()
+
+    // Another sort is no word about the filter.
+    fireEvent.click(screen.getByRole('button', { name: 'Filter' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Most recently used' }))
+
+    expect(screen.getByText('GLM 5.3')).toBeTruthy()
+    expect(saved()).toEqual(filters)
+  })
+
+  it.each(['glm', 'glm-5.3'])('finds "%s" at its real provider when the remembered filter hides it', async query => {
+    remember({ providerId: 'google' })
+    const select = renderMenu()
+    const input = await screen.findByRole('textbox')
+
+    await screen.findByText('Gemini 3.1 Pro')
+    fireEvent.change(input, { target: { value: query } })
+    await screen.findByRole('menuitem', { name: /GLM 5\.3/ })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await waitFor(() => expect(select).toHaveBeenCalled())
+    expect(select.mock.calls[0].slice(0, 2)).toEqual(['glm-5.3', 'newly-added'])
+    expect(saved()).toEqual({ providerId: 'google' })
   })
 })
 

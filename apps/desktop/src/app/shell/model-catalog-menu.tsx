@@ -16,6 +16,7 @@ import {
   type KeyboardEvent,
   type ReactElement,
   type ReactNode,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -433,19 +434,6 @@ export function ModelCatalogMenu({
 
   // MoA presets arrive as the virtual `moa` provider row and list like any other provider.
   const pickerProviders = usePickerProviders({ customModels, includeMoa, localModelsShown, providers })
-  const { changeFilterState, filterState, pickerCopy, pickerOpenId, searchRef, trackSelection } = useModelPickerFilterState(portal, search, pickerProviders, Boolean(providers))
-
-  const current = controller.current
-
-  const q = normalize(search)
-
-  // In-flight downloads render inside the Local provider group when it
-  // exists, else as their own trailing 'Local' group (first download —
-  // nothing staged yet, so the catalog has no local provider row).
-  const localProviderVisible = filterState.providerId === null || filterState.providerId === LOCAL_PROVIDER_SLUG
-  const shownDownloads = localProviderVisible ? (q ? downloads.filter(job => foldIncludes(job.target || '', q)) : downloads) : []
-  const hasLocalGroup =
-    localProviderVisible && pickerProviders.some(provider => provider.slug === LOCAL_PROVIDER_SLUG)
 
   // Resolve visibility HERE, against the catalog we actually fetched: an empty
   // provider list would otherwise resolve to an empty key set that reads as
@@ -467,6 +455,26 @@ export function ModelCatalogMenu({
   // Favorite models, same reasoning as the shortlist above: one global preference owned by the catalog,
   // so the composer pill, session tiles and the kanban override all show the same Favorites section.
   const favoriteKeys = useFavoriteKeys(pickerProviders)
+
+  const hasRows = useCallback(
+    (list: readonly ModelOptionProvider[]) => paintsModelRows(list, search, shownKeys, favoriteKeys),
+    [search, shownKeys, favoriteKeys]
+  )
+
+  const { changeFilterState, filterState, pickerCopy, pickerOpenId, searchRef, trackSelection } =
+    useModelPickerFilterState(portal, search, pickerProviders, Boolean(providers), favoriteKeys, hasRows)
+
+  const current = controller.current
+
+  const q = normalize(search)
+
+  // In-flight downloads render inside the Local provider group when it
+  // exists, else as their own trailing 'Local' group (first download —
+  // nothing staged yet, so the catalog has no local provider row).
+  const localProviderVisible = filterState.providerId === null || filterState.providerId === LOCAL_PROVIDER_SLUG
+  const shownDownloads = localProviderVisible ? (q ? downloads.filter(job => foldIncludes(job.target || '', q)) : downloads) : []
+  const hasLocalGroup =
+    localProviderVisible && pickerProviders.some(provider => provider.slug === LOCAL_PROVIDER_SLUG)
 
   // Portal only. Classic renders the full catalog exactly as before.
   const filteredProviders = useFilteredPickerProviders({ favoriteKeys, portal, providers: pickerProviders, state: filterState })
@@ -1032,6 +1040,21 @@ function resolveFavoriteRows(
   }
 
   return [...byProvider.values()].flat()
+}
+
+/** Whether these providers paint a model to pick; a sign-in row is none. */
+function paintsModelRows(
+  providers: readonly ModelOptionProvider[],
+  search: string,
+  visible: Set<string>,
+  favoriteKeys: readonly string[]
+): boolean {
+  const { available } = splitExpiredProviders(providers, '')
+
+  return (
+    groupModels(available, search, { model: '', provider: '' }, visible, null).some(group => group.families.length > 0) ||
+    (!normalize(search) && resolveFavoriteRows(available, favoriteKeys).length > 0)
+  )
 }
 
 interface ModelFamilyRowProps {

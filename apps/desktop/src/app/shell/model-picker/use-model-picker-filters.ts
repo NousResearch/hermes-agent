@@ -17,7 +17,7 @@ import {
   type ModelPickerFilterState,
   recordRecentModel,
   rememberModelPickerFilters,
-  withoutUnlistedProvider
+  usableFilterState
 } from './filter-state'
 import {
   cancelModelPickerSearchCompleted,
@@ -52,7 +52,9 @@ export function useModelPickerFilterState(
   portal: boolean,
   search: string,
   providers: readonly ModelOptionProvider[],
-  ready: boolean
+  ready: boolean,
+  favoriteKeys: readonly string[],
+  hasRows: (providers: readonly ModelOptionProvider[]) => boolean
 ): ModelPickerFilterController {
   const { locale } = useI18n()
   const [pickerOpenId] = useState(() => `model-picker-${randomUuid()}`)
@@ -60,10 +62,12 @@ export function useModelPickerFilterState(
   const hadSearchRef = useRef(false)
   const connectedProviderCount = providers.length
   const [chosen, setFilterState] = useState<ModelPickerFilterState>(initialModelPickerFilterState)
+  // A filter set in this opening does what it says, even when it leaves nothing.
+  const [remembered, setRemembered] = useState(true)
 
   const filterState = useMemo(
-    () => (ready ? withoutUnlistedProvider(chosen, providers) : chosen),
-    [chosen, providers, ready]
+    () => (ready && remembered ? usableFilterState(chosen, { favoriteKeys, hasRows, providers, search }) : chosen),
+    [chosen, favoriteKeys, hasRows, providers, ready, remembered, search]
   )
 
   const filterStateRef = useRef(filterState)
@@ -81,12 +85,17 @@ export function useModelPickerFilterState(
         return
       }
 
+      // A new sort leaves a remembered filter as it was saved, also while this opening ignores it.
+      const sortOnly = next.providerId === previous.providerId && next.favoritesOnly === previous.favoritesOnly
+      const saved = sortOnly ? { ...chosen, sort: next.sort } : next
+
       filterStateRef.current = next
-      setFilterState(next)
-      rememberModelPickerFilters(next)
+      setFilterState(saved)
+      setRemembered(current => current && sortOnly)
+      rememberModelPickerFilters(saved)
       trackModelPickerFilterChanged({ inputMethod, next, pickerOpenId, previous })
     },
-    [pickerOpenId]
+    [chosen, pickerOpenId]
   )
 
   const trackSelection = useCallback(

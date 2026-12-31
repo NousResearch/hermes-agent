@@ -58,14 +58,29 @@ export function initialModelPickerFilterState(): ModelPickerFilterState {
   }
 }
 
-/** A remembered provider this catalog does not list hides nothing. The saved choice stays: another agent may list it. */
-export function withoutUnlistedProvider(
+/**
+ * The filter this opening uses. A remembered one that leaves no model to pick, or that hides every match of a
+ * search, is ignored as long as the catalog has some. The saved choice stays: it fits another agent, or this one
+ * once the provider is signed in again. `hasRows` says whether a list paints any model row.
+ */
+export function usableFilterState(
   state: ModelPickerFilterState,
-  providers: readonly Pick<ModelOptionProvider, 'slug'>[]
+  { favoriteKeys, hasRows, providers, search }: {
+    favoriteKeys: readonly string[]
+    hasRows: (providers: readonly ModelOptionProvider[]) => boolean
+    providers: readonly ModelOptionProvider[]
+    search: string
+  }
 ): ModelPickerFilterState {
-  return state.providerId === null || providers.some(provider => provider.slug === state.providerId)
-    ? state
-    : { ...state, providerId: null }
+  const everyProvider = { ...state, providerId: null }
+  const everyModel = { ...everyProvider, favoritesOnly: false }
+  const wider = search.trim() ? [everyModel] : [everyProvider, everyModel]
+
+  return (
+    [state, ...wider].find(candidate =>
+      hasRows(applyModelPickerFilters({ favoriteKeys, providers, state: candidate }))
+    ) ?? state
+  )
 }
 
 export function rememberModelPickerFilters({ favoritesOnly, providerId, sort }: ModelPickerFilterState): void {

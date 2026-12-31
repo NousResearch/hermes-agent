@@ -248,9 +248,9 @@ def command_verdict(name, arg=''):
 # the client submits): only these take ``attachments``, and their result always says whether that agent
 # took what the command carried (``attachments_used``: its files, or its expanded ``@`` references).
 # /review hands images to the reviewer natively; /refine's fork takes images, audio and video natively (it
-# has no tools to inspect them) and reads other files as path notes. A client that cannot see what a quick
+# has no tools to inspect them) and reads other files as path notes. /loop keeps them for its runs. A client that cannot see what a quick
 # alias resolves to sends its files anyway: any other command refuses them before anything runs.
-_ATTACHMENT_COMMANDS = frozenset({'review', 'refine'})
+_ATTACHMENT_COMMANDS = frozenset({'review', 'refine', 'loop'})
 
 
 def _parse(params, dispatch):
@@ -784,7 +784,8 @@ async def execute_command(connection, ref, params, *, dispatch=False):
         return {'type': 'send', 'message': prompt, 'display': sink.display or typed,
                 **({'goal_resume': sink.goal_resume} if sink.goal_resume else {}),
                 **({'notice': notice} if notice else {})}
-    used = {'attachments_used': sink.attachments_used} if canonical in _ATTACHMENT_COMMANDS else {}
+    asked = canonical in _ATTACHMENT_COMMANDS and (canonical != 'loop' or params.get('attachments') is not None)
+    used = {'attachments_used': sink.attachments_used} if asked else {}
     text = '\n'.join(filter(None, [*sink.notices, _text(output)]))
     if styles is None:
         return {'type': 'exec', 'output': text, **used}

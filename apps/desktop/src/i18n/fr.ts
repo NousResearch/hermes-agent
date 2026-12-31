@@ -4452,6 +4452,7 @@ export const frOverrides = {
     removeAttachment: label => `Supprimer ${label}`,
     dictating: 'Dictée',
     preparingAudio: "Préparation de l'audio",
+    tapToHearReply: 'Touchez pour écouter la réponse',
     speakingResponse: 'Lecture de la réponse',
     readingAloud: 'Lecture à haute voix',
     themeSuggestions: 'Suggestions de thème du bureau',

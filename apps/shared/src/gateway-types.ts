@@ -125,6 +125,7 @@ export interface CompletionResponse {
 }
 
 export interface SlashExecResponse {
+  attachments_used?: boolean | null
   output?: string
   warning?: string
 }

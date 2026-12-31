@@ -155,6 +155,8 @@ function TooltipTrigger({ onFocus, ...props }: React.ComponentProps<typeof Toolt
 
 interface TooltipContentProps extends React.ComponentProps<typeof TooltipPrimitive.Content> {
   placement?: TooltipPlacement
+  /** Keep the trigger on the truncated text but clear the enclosing row's actions. */
+  rowSelector?: string
   /** Row descriptions may extend beyond a pane; local controls stay inside. */
   boundary?: 'pane' | 'viewport'
 }
@@ -205,7 +207,8 @@ function PaneClippedContent({
   collisionBoundary,
   collisionPadding = 12,
   hideWhenDetached,
-  placement = 'control',
+  rowSelector,
+  placement = rowSelector ? 'row' : 'control',
   boundary = placement === 'control' || placement === 'toolbar' ? 'pane' : 'viewport',
   side,
   sideOffset = 5,
@@ -214,6 +217,15 @@ function PaneClippedContent({
   const preferred = TOOLTIP_PLACEMENTS[placement]
   const anchor = React.useContext(TooltipAnchor)
   const [pane, setPane] = React.useState<Element | null>(null)
+  const [rowOffset, setRowOffset] = React.useState(0)
+
+  React.useLayoutEffect(() => {
+    const trigger = anchor?.current
+    const row = rowSelector && trigger?.closest(rowSelector)
+    if (trigger && row) {
+      setRowOffset(Math.max(0, row.getBoundingClientRect().right - trigger.getBoundingClientRect().right))
+    }
+  }, [anchor, rowSelector])
 
   React.useLayoutEffect(() => {
     if (boundary !== 'pane') {
@@ -259,7 +271,7 @@ function PaneClippedContent({
       // there; leave it to triggers that stay put inside scrolling lists.
       hideWhenDetached={hideWhenDetached ?? (placement !== 'left-rail' && placement !== 'right-rail')}
       side={side ?? preferred.side}
-      sideOffset={sideOffset}
+      sideOffset={sideOffset + rowOffset}
       {...props}
       onAuxClick={composeTipHandler(props.onAuxClick)}
       onClick={composeTipHandler(props.onClick)}

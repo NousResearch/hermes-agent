@@ -999,7 +999,13 @@ function StoredSessionRow({
         }}
       >
         <BranchArrow branchParent={branchParent} />
-        {popoverEligible ? titleSpan : <OverflowTip label={title}>{titleSpan}</OverflowTip>}
+        {popoverEligible ? (
+          titleSpan
+        ) : (
+          <OverflowTip label={title} rowSelector=".portal-session-item">
+            {titleSpan}
+          </OverflowTip>
+        )}
       </RowButton>
       {branchTag && (
         <Tip

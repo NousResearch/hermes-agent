@@ -1919,6 +1919,8 @@ button.portal-section-title:hover {
     opacity: 0;
   }
 
+  /* Keep the name's width steady when the pointer leaves the row for its tooltip. */
+  :root[data-portal-sidebar] .portal-sidebar .portal-agent-text:has(> .portal-agent-name[aria-describedby]),
   :root[data-portal-sidebar]
     .portal-sidebar
     [data-slot='agent-heading']:is(:hover, :has(:focus-visible), :has(.portal-agent-menu-trigger[data-state='open']))

@@ -49,6 +49,7 @@ from agent.tool_dispatch_helpers import (
     _plan_tool_batch_segments,
     make_tool_result_message,
 )
+from agent.tool_error_status import error_status_suffix
 from tools.terminal_tool_lifecycle import get_active_env
 from tools.thread_context import propagate_context_to_thread
 from tools.tool_result_storage import (
@@ -1047,52 +1048,6 @@ def _emit_tool_complete_and_risk(agent, ref: _ToolCallRef, result, risk_metadata
         )
 
 
-_STATUS_PREVIEW_FIELDS = ("exit_code", "error")
-
-# The whole point of the suffix is classification (#125238): ``exit_code`` must land intact,
-# but ``error`` re-appended verbatim can dwarf the 200-char preview it annotates (a 200 KiB
-# stderr dump produced a ~200 KB line — worse than base, which caps at 200). Cap it.
-_ERROR_VALUE_MAX_CHARS = 200
-
-
-def _error_status_suffix(result: Any) -> str:
-    """Small status fields (``exit_code``, ``error``) extracted from a JSON-object
-    tool result, for appending to the truncated error-preview log line.
-
-    The preview keeps only the first ~200 chars of the serialized result; terminal
-    results serialize ``output`` first, so any real failure output pushes the status
-    fields past the cut and the log line can no longer be classified (#125238).
-    Non-JSON-object results contribute nothing. ``exit_code`` is short by nature and
-    is appended untruncated; the ``error`` value is bounded to
-    ``_ERROR_VALUE_MAX_CHARS`` with an elision marker so the suffix cannot
-    re-inflate the line the preview exists to bound.
-    """
-    if not isinstance(result, (str, dict)):
-        return ""
-    try:
-        payload = json.loads(result) if isinstance(result, str) else result
-    except ValueError:
-        return ""
-    if not isinstance(payload, dict):
-        return ""
-    fields = []
-    for key in _STATUS_PREVIEW_FIELDS:
-        if key not in payload:
-            continue
-        value = payload[key]
-        if key == "error":
-            value_repr = repr(value)
-            if len(value_repr) > _ERROR_VALUE_MAX_CHARS:
-                value_repr = value_repr[:_ERROR_VALUE_MAX_CHARS] + \
-                    f"... (+{len(value_repr) - _ERROR_VALUE_MAX_CHARS} chars elided)"
-                if value_repr[0] in "\"'":  # keep the repr's quote balanced after slicing
-                    value_repr += value_repr[0]
-        else:
-            value_repr = repr(value)
-        fields.append(f"{key}={value_repr}")
-    return (" " + " ".join(fields)) if fields else ""
-
-
 def _commit_tool_result(
     agent,
     messages: list,
@@ -1106,6 +1061,7 @@ def _commit_tool_result(
     effect_disposition,
     observed: bool = False,
     error_preview: Callable[[Any], Any] = lambda result: result,
+    error_full_text: Callable[[Any], Any] = lambda result: None,
     success_log_chars: Optional[int] = None,
     verbose_text: Callable[[Any], Any] = lambda result: result,
 ):
@@ -1114,6 +1070,9 @@ def _commit_tool_result(
 
     Blocked calls never ran, so they are neither guardrail-observed nor fed to the file-
     mutation verifier; ``success_log_chars`` (sequential path) also logs the completion line.
+    ``error_full_text`` maps the raw result to the untruncated text its ``error_preview``
+    was sliced from, so the error log line carries the status suffix only when the preview
+    actually truncated the status fields away (``agent.tool_error_status.error_status_suffix``).
     Returns ``(persisted_result, display_result, risk_metadata)`` (``display_result`` =
     pre-persist content for UI previews) or ``None`` when the flush failed (stop the batch).
     """
@@ -1124,9 +1083,11 @@ def _commit_tool_result(
                 function_name, function_args, function_result, failed=is_error, tool_call_id=tool_call_id,
             )
         if is_error:
+            _error_preview = error_preview(function_result)
             logger.warning(
                 "Tool %s returned error (%.2fs): %s%s",
-                function_name, tool_duration, error_preview(function_result), _error_status_suffix(function_result),
+                function_name, tool_duration, _error_preview,
+                error_status_suffix(function_result, _error_preview, error_full_text(function_result)),
             )
         elif success_log_chars is not None:
             logger.info("tool %s completed (%.2fs, %d chars)", function_name, tool_duration, success_log_chars)
@@ -1395,7 +1356,11 @@ class _ConcurrentBatch:
             ref.emit_post(agent, result, duration_ms=int(duration * 1000))
         is_error, _ = _detect_tool_failure(ref.name, result)
         if is_error:
-            logger.info("tool %s failed (%.2fs): %s", ref.name, duration, str(result)[:200])
+            _failed_preview = str(result)[:200]
+            logger.info(
+                "tool %s failed (%.2fs): %s%s",
+                ref.name, duration, _failed_preview, error_status_suffix(result, _failed_preview, str(result)),
+            )
         else:
             result_chars = len(result) if isinstance(result, str) else len(str(result))
             logger.info(
@@ -1572,6 +1537,7 @@ def _append_batch_results(agent, messages: list, effective_task_id: str, batch: 
             budget=budget, tool_duration=tool_duration, is_error=is_error, blocked=blocked,
             effect_disposition=effect_disposition, observed=r is not None,
             error_preview=lambda res: _multimodal_text_summary(res)[:200],
+            error_full_text=_multimodal_text_summary,
         )
         if committed is None:
             return False
@@ -1843,6 +1809,7 @@ def _publish_sequential_result(agent, messages: list, ref: _ToolCallRef, managed
         budget=budget, tool_duration=tool_duration, is_error=_is_error_result, blocked=managed.blocked,
         effect_disposition="unknown" if _execution_timed_out else None, observed=True,
         error_preview=lambda res: res[:200] if isinstance(res, str) and not agent.verbose_logging else res,
+        error_full_text=lambda res: res if isinstance(res, str) else None,
         success_log_chars=_result_len,
         verbose_text=_multimodal_text_summary,
     )

@@ -8,12 +8,25 @@
  * Hover is not tracked here — the reader treats the pointer as a live look.
  */
 
+import { atom } from 'nanostores'
+
 import { findGroupOfPane } from '@/components/pane-shell/tree/model'
-import { $activeTreeGroup, $layoutTree } from '@/components/pane-shell/tree/store'
+import { $activeTreeGroup, $dismissedPanes, $hiddenTreePanes, $layoutTree } from '@/components/pane-shell/tree/store'
 import type { RightRailTabId } from '@/store/layout'
 
 /** Pane id prefix for a preview tab. Must match `preview-tile.tsx`. */
 export const PREVIEW_TILE_PREFIX = 'preview-tile'
+
+/** Set just BEFORE an open the user or an agent asked for changes the tabs: the last moment the layout
+ *  can be seen as it was without the page (preview-put-away.ts). */
+export const $previewOpening = atom<null | { browser: boolean; tabId: string }>(null)
+
+/** Hidden or dismissed: the rail must not front this tab by itself. */
+export function previewPaneAway(tabId: string): boolean {
+  const paneId = `${PREVIEW_TILE_PREFIX}:${tabId}`
+
+  return $hiddenTreePanes.get().has(paneId) || $dismissedPanes.get().has(paneId)
+}
 
 type ExplicitOpen = {
   tabId: RightRailTabId

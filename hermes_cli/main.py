@@ -45,6 +45,7 @@ _bootstrap_root = os.path.realpath(os.path.join(os.path.dirname(__file__), os.pa
 if _bootstrap_root not in sys.path:
     sys.path.insert(0, _bootstrap_root)
 from hermes_cli import _startup_fast
+from hermes_cli.stdio import tolerate_closed_stdout
 import itertools
 
 # A literal ``~``/``$VAR`` in HERMES_HOME (fish, or any quoted value) must become absolute
@@ -1878,12 +1879,12 @@ def cmd_approvals(args):
 def cmd_config(args):
     """Configuration management."""
     from hermes_cli.config import config_command
-
+    from hermes_cli.config_key_notices import print_chat_setting_notice
     try:
         config_command(args)
+        print_chat_setting_notice(args)
     except RuntimeError as exc:
-        # Fail-closed config write guard (require_readable_config_before_write);
-        # covers migrate and future write subcommands so none end in a traceback.
+        # Fail-closed write guard (require_readable_config_before_write): no write subcommand ends in a traceback.
         print(f"✗ {exc}", file=sys.stderr)
         sys.exit(1)
 
@@ -3015,6 +3016,7 @@ def _default_to_chat(args) -> None:
     cmd_chat(args)
 
 
+@tolerate_closed_stdout
 @survives_full_disk
 def main():
     """Main entry point for hermes CLI."""
@@ -3038,7 +3040,6 @@ def main():
     # One TLS authority: trust the OS store before any outbound call resolves a
     # CA bundle (agent/ssl_verify.py). Never raises; False just means OpenSSL's paths.
     from agent.ssl_verify import install_truststore
-
     install_truststore()
 
     # Sweep stale ``hermes.exe.old.*`` quarantine files from previous Windows
@@ -3069,7 +3070,6 @@ def main():
             print(f"⚠ {problem}", file=sys.stderr)
     except Exception:
         import logging
-
         logging.getLogger(__name__).debug("pm startup check failed", exc_info=True)
 
     # NixOS container mode routes ALL invocations into the managed container. MUST run before

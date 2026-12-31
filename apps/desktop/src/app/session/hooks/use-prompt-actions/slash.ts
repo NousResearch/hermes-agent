@@ -344,7 +344,7 @@ function invocationFiles(options: SlashCommandOptions | undefined, syncAttachmen
       if (options?.onAttachmentsUnconsumed) {
         options.onAttachmentsUnconsumed(files, { prefill: attachmentState.prefill, ...(text && { text }) })
       } else if (text && !files.length) {
-        notify({ kind: 'warning', title: copy.slashCommandIgnoredTitle, message: text })
+        notify({ kind: 'warning', durationMs: 0, title: copy.slashCommandIgnoredTitle, message: text })
       } else {
         notify({ kind: 'warning', title: copy.slashCommandIgnoredTitle, message: copy.slashCommandIgnoredBody })
       }
@@ -532,7 +532,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         const sessionId = await ensureSessionId(ctx.sessionHint, ctx.command)
 
         if (!sessionId) {
-          notify({ kind: 'error', title: copy.sessionUnavailable, message: copy.createSessionFailed })
+          notify({ askHermes: false, kind: 'error', title: copy.sessionUnavailable, message: copy.createSessionFailed })
 
           return null
         }
@@ -1499,7 +1499,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           const sid = sessionHint || activeSessionIdRef.current
 
           if (!sid) {
-            notify({ kind: 'error', title: copy.sessionUnavailable, message: copy.createSessionFailed })
+            notify({ askHermes: false, kind: 'error', title: copy.sessionUnavailable, message: copy.createSessionFailed })
 
             return
           }

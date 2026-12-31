@@ -273,7 +273,7 @@ class GatewayHeartbeatManager(_Remote):
         return bool(self._rpc("abandon_fire"))
 
 
-def dispatch_goal_command(mgr, arg, *, authorize_gate, last_user_message=None, progress=None):
+def dispatch_goal_command(mgr, arg, *, authorize_gate, last_user_message=None, progress=None, expand=None):
     """``goal_command.dispatch_goal_command`` for the classic CLI: on a gateway manager ``/goal draft``
     (its contract drafter is an auxiliary-model call) runs whole on the gateway; every other form is
     main's dispatcher over the proxy, so its output strings stay main's."""
@@ -283,7 +283,7 @@ def dispatch_goal_command(mgr, arg, *, authorize_gate, last_user_message=None, p
             progress("Drafting completion contract…")
         return mgr.command(arg, last_user_message)
     return goal_command.dispatch_goal_command(mgr, arg, authorize_gate=authorize_gate,
-                                              last_user_message=last_user_message, progress=progress)
+                                              last_user_message=last_user_message, progress=progress, expand=expand)
 
 
 def gateway_connection(cli):

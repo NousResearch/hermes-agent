@@ -235,8 +235,8 @@ function CountProbe({ enabled = true, open }: { enabled?: boolean; open: boolean
   ) : null
 }
 
-function OutlineProbe({ deviceOpen, open }: { deviceOpen: boolean; open: boolean }) {
-  const ref = useAgentOutline(open, deviceOpen)
+function OutlineProbe({ deviceOpen, selected }: { deviceOpen: boolean; selected: boolean }) {
+  const ref = useAgentOutline(selected, deviceOpen)
 
   return (
     <div data-slot="agent-heading">
@@ -270,8 +270,8 @@ describe('HADESK-436 sidebar motion hooks', () => {
     expect(back.keyframes.at(-1)).toEqual({ opacity: '1' })
   })
 
-  it('settles an initially open outline at its final state without an entry draw', () => {
-    const { getByTestId } = render(<OutlineProbe deviceOpen open />)
+  it('settles the outline of the chat on screen at its final state without an entry draw', () => {
+    const { getByTestId } = render(<OutlineProbe deviceOpen selected />)
     const rect = getByTestId('outline')
 
     expect(fake.calls).toHaveLength(0)
@@ -280,11 +280,11 @@ describe('HADESK-436 sidebar motion hooks', () => {
     expect(rect.closest('[data-slot="agent-heading"]')?.hasAttribute('data-outline-visible')).toBe(true)
   })
 
-  it('draws the outline when the agent opens and keeps it through a chat close', async () => {
-    const { getByTestId, rerender } = render(<OutlineProbe deviceOpen open={false} />)
+  it('draws the outline when the chat comes on screen and drops it when another agent takes over', async () => {
+    const { getByTestId, rerender } = render(<OutlineProbe deviceOpen selected={false} />)
     const rect = getByTestId('outline')
 
-    rerender(<OutlineProbe deviceOpen open />)
+    rerender(<OutlineProbe deviceOpen selected />)
 
     const draw = fake.calls.at(-1)!
     expect(draw.keyframes[0]).toMatchObject({ opacity: '0', strokeDashoffset: '1' })
@@ -295,52 +295,51 @@ describe('HADESK-436 sidebar motion hooks', () => {
       fake.finishAll()
     })
 
-    const calls = fake.calls.length
-
-    rerender(<OutlineProbe deviceOpen open={false} />)
-
-    expect(fake.calls).toHaveLength(calls)
-    expect(rect.style.opacity).toBe('0.6')
-  })
-
-  it('fades the outline out without retracing it when the device hides', async () => {
-    const { rerender } = render(<OutlineProbe deviceOpen open={false} />)
-
-    rerender(<OutlineProbe deviceOpen open />)
+    rerender(<OutlineProbe deviceOpen selected={false} />)
     await act(async () => {
       fake.finishAll()
     })
 
-    rerender(<OutlineProbe deviceOpen={false} open />)
+    expect(rect.style.opacity).toBe('0')
+    expect(rect.closest('[data-slot="agent-heading"]')?.hasAttribute('data-outline-visible')).toBe(false)
+  })
+
+  it('fades the outline out without retracing it when the device hides', async () => {
+    const { rerender } = render(<OutlineProbe deviceOpen selected={false} />)
+
+    rerender(<OutlineProbe deviceOpen selected />)
+    await act(async () => {
+      fake.finishAll()
+    })
+
+    rerender(<OutlineProbe deviceOpen={false} selected />)
 
     const fade = fake.calls.at(-1)!
     expect(fade.keyframes[1]).toMatchObject({ opacity: '0', strokeDashoffset: '0' })
     expect(fade.keyframes[1]!.strokeDashoffset).toBe(fade.keyframes[0]!.strokeDashoffset)
   })
 
-  it('keeps a chat-collapsed outline visible when the pause flag lands', async () => {
-    const { getByTestId, rerender } = render(<OutlineProbe deviceOpen open={false} />)
+  it('leaves no outline behind when the pause flag lands while it fades', async () => {
+    const { getByTestId, rerender } = render(<OutlineProbe deviceOpen selected={false} />)
     const rect = getByTestId('outline')
 
-    rerender(<OutlineProbe deviceOpen open />)
-    rerender(<OutlineProbe deviceOpen open={false} />)
-
-    expect(rect.style.opacity).toBe('0.6')
+    rerender(<OutlineProbe deviceOpen selected />)
+    rerender(<OutlineProbe deviceOpen selected={false} />)
 
     await act(async () => {
       window.document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
       await Promise.resolve()
     })
 
-    expect(rect.style.opacity).toBe('0.6')
-    expect(rect.closest('[data-slot="agent-heading"]')?.hasAttribute('data-outline-visible')).toBe(true)
+    expect(rect.style.opacity).toBe('0')
+    expect(rect.closest('[data-slot="agent-heading"]')?.hasAttribute('data-outline-visible')).toBe(false)
   })
 
   it('never replays a draw when the pause flag clears after settling', async () => {
-    const { getByTestId, rerender } = render(<OutlineProbe deviceOpen open={false} />)
+    const { getByTestId, rerender } = render(<OutlineProbe deviceOpen selected={false} />)
     const rect = getByTestId('outline')
 
-    rerender(<OutlineProbe deviceOpen open />)
+    rerender(<OutlineProbe deviceOpen selected />)
     const draw = fake.calls.at(-1)!
 
     await act(async () => {
@@ -366,13 +365,13 @@ describe('HADESK-436 sidebar motion hooks', () => {
     const { getByTestId, rerender } = render(<>
       <CaretProbe open={false} />
       <CountProbe open={false} />
-      <OutlineProbe deviceOpen open />
+      <OutlineProbe deviceOpen selected />
     </>)
 
     rerender(<>
       <CaretProbe open />
       <CountProbe open={false} />
-      <OutlineProbe deviceOpen open />
+      <OutlineProbe deviceOpen selected />
     </>)
 
     await act(async () => {
@@ -518,13 +517,13 @@ describe('HADESK-436 rapid reversal sampling', () => {
       const { getByTestId, queryByTestId, rerender } = render(<>
         <CaretProbe open={false} />
         <CountProbe open={false} />
-        <OutlineProbe deviceOpen open />
+        <OutlineProbe deviceOpen selected />
       </>)
 
       rerender(<>
         <CaretProbe open />
         <CountProbe open />
-        <OutlineProbe deviceOpen open />
+        <OutlineProbe deviceOpen selected />
       </>)
 
       expect(fake.calls).toHaveLength(0)

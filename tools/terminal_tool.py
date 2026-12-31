@@ -205,6 +205,7 @@ _creation_locks_lock = threading.Lock()  # Protects _creation_locks dict itself
 _calls_in_flight: dict[str, int] = {}  # Foreground calls running per env key; the reaper skips these
 _cleanup_thread = None
 _cleanup_running = False
+_cleanup_stop = threading.Event()  # ends the worker's wait at once
 
 # Once-per-process guard for the docker orphan reaper.
 _docker_orphan_reaper_ran = False
@@ -1060,10 +1061,7 @@ def _cleanup_thread_worker():
     while _cleanup_running:
         with _quiet("Error in cleanup thread", level=logging.WARNING):
             _cleanup_inactive_envs(_get_env_config()["lifetime_seconds"])
-        for _ in range(60):
-            if not _cleanup_running:
-                break
-            time.sleep(1)
+        _cleanup_stop.wait(60)
 
 
 def _start_cleanup_thread():
@@ -1073,6 +1071,7 @@ def _start_cleanup_thread():
     with _env_lock:
         if _cleanup_thread is None or not _cleanup_thread.is_alive():
             _cleanup_running = True
+            _cleanup_stop.clear()
             _cleanup_thread = threading.Thread(target=_cleanup_thread_worker, daemon=True)
             _cleanup_thread.start()
 
@@ -1081,6 +1080,7 @@ def _stop_cleanup_thread():
     """Stop the background cleanup thread."""
     global _cleanup_running
     _cleanup_running = False
+    _cleanup_stop.set()
     if _cleanup_thread is not None:
         try:
             _cleanup_thread.join(timeout=5)
@@ -1119,7 +1119,8 @@ def _command_requires_pipe_stdin(command: str) -> bool:
 
 from tools.terminal_tool_guards import (
     _foreground_background_guidance, _safe_command_preview, _validate_workdir,
-    gateway_lifecycle_block, locked_skill_block, self_repo_block, trailing_amp_background_command,
+    gateway_lifecycle_block, locked_skill_block, malformed_command_error, self_repo_block,
+    trailing_amp_background_command,
 )
 from tools.terminal_tool_background import _YIELDED_NOTE, spawn_background_process, yield_to_background_handler
 from tools.terminal_tool_result import (
@@ -1374,11 +1375,9 @@ def _plan_execution(
     command, non-positive or over-cap timeout, a foreground command that must
     run in the background).
     """
-    if not isinstance(command, str):
-        logger.warning("Rejected invalid terminal command value: %s", type(command).__name__)
-        raise _Rejected(_error_json(
-            f"Invalid command: expected string, got {type(command).__name__}", status="error",
-        ))
+    if malformed := malformed_command_error(command):
+        logger.warning("Rejected terminal call: %s", malformed)
+        raise _Rejected(_error_json(malformed, status="error"))
 
     config = _get_env_config()
     # Per-task overrides (RL/benchmark envs, ACP workspace cwd, a device task's bound backend) win

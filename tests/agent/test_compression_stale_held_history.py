@@ -6,11 +6,16 @@ first one's sources (the reported 352 -> 48, then 368 -> 64). Real AIAgent, real
 call is stubbed.
 """
 
-from unittest.mock import patch
+from contextlib import nullcontext
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import pytest
 
+from agent.compaction.persistence.store import commit_compaction
+from gateway.run import _build_gateway_agent_history, _wrap_current_message_with_observed_context
 from persistence.conversation.messages import ConversationRequest
+from persistence.core.errors import StoreContention
 from tests.fixtures.storage_read import conversation, transcript_rows
 from tests.fixtures.storage_seed import seed_messages, seed_session
 from tests.gateway.fixtures.storage_handles import storage_handle
@@ -190,3 +195,170 @@ def test_history_from_the_gateway_loader_is_checked_too(tmp_path, monkeypatch):
 
     assert summary.call_count == 0
     assert current.call_count == 1
+
+
+def _refusal(status, message):
+    error = Exception(message)
+    error.status_code = status
+    return error
+
+
+def _turn_overtaken_by_a_commit(tmp_path, monkeypatch, refusal, *, separate=None):
+    """One turn whose first request is refused; another holder's compaction commits while it is in flight.
+    Returns ``(result, request bodies, live rows, summary calls of the turn)``."""
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    store = storage_handle(tmp_path)
+    sid = "overtaken-session"
+    seed_session(store, sid, "telegram", model="test/model")
+    seed_messages(store, sid, *(
+        {"role": role, "content": f"{role} message {i} {FILLER}"}
+        for i in range(10) for role in ("user", "assistant")))
+    winner, agent = _agent(store, sid), _agent(store, sid)
+    if separate is not None:
+        seed_messages(store, sid, {"role": "user", "content": "[Alex] lunch at noon", "observed": True})
+        if not separate:
+            seed_messages(store, sid, {"role": "assistant", "content": "noted"})
+        winner.context_compressor.protect_last_n = 6
+    before = history = _loaded(store, sid)
+    question = "the new question"
+    if separate is not None:
+        prompt = "observed Telegram group context may be provided in a separate context-only block"
+        history, context = _build_gateway_agent_history(before, channel_prompt=prompt if separate else None)
+        question = _wrap_current_message_with_observed_context(question, context)
+    bodies = []
+
+    def provider(**request):
+        bodies.append([str(m.get("content")) for m in request["messages"]])
+        if len(bodies) == 1:
+            with patch.object(winner.context_compressor, "_generate_summary", return_value="FIRST SUMMARY"):
+                winner._compress_context(before, "sys", approx_tokens=80_000, trigger="gateway_hygiene")
+            raise refusal
+        message = SimpleNamespace(role="assistant", content="done", tool_calls=None, reasoning=None,
+                                  reasoning_content=None, reasoning_details=None)
+        return SimpleNamespace(id="r", model="test/model", usage=None,
+                               choices=[SimpleNamespace(index=0, finish_reason="stop", message=message)])
+
+    agent.client = MagicMock()
+    agent.client.chat.completions.create.side_effect = provider
+    agent._disable_streaming = agent.compression_enabled = True
+    agent.context_compressor.threshold_tokens = 10 ** 9
+    try:
+        with patch.object(agent.context_compressor, "_generate_summary", return_value="SECOND SUMMARY") as summary, \
+                patch("agent.model_metadata.fetch_model_metadata", return_value={}), \
+                patch("agent.model_metadata.fetch_endpoint_model_metadata", return_value={}), \
+                patch("agent.title_generator.maybe_auto_title", return_value=None), \
+                patch.object(agent, "_cleanup_task_resources"), \
+                patch("agent.turn_interrupt_exit.COMPRESSION_RETRY_PAUSE_S", 0):
+            result = agent.run_conversation(question, conversation_history=history)
+        rows = [str(row["content"]) for row in transcript_rows(store, sid)]
+    finally:
+        winner.close()
+        agent.close()
+    return result, bodies, rows, summary.call_count
+
+
+@pytest.mark.parametrize("separate", [True, False])
+def test_adoption_preserves_observed_context(tmp_path, monkeypatch, separate):
+    refusal = _refusal(400, "prompt is too long: 1200000 tokens > 1000000 maximum")
+    result, bodies, _, _ = _turn_overtaken_by_a_commit(tmp_path, monkeypatch, refusal, separate=separate)
+    assert result["completed"] and len(bodies) == 2
+    assert any("FIRST SUMMARY" in text for text in bodies[1])
+    for body in bodies:
+        text = "\n".join(body)
+        assert text.count("[Alex] lunch at noon") == 1
+        if separate:
+            assert text.index("[Observed Telegram group context") < text.index("[Alex] lunch at noon")
+
+
+@pytest.mark.parametrize("refusal", [
+    pytest.param(_refusal(400, "prompt is too long: 1200000 tokens > 1000000 maximum"), id="context-overflow"),
+    pytest.param(_refusal(429, "Extra usage is required for long context requests."), id="long-context-tier"),
+])
+def test_a_turn_overtaken_by_a_commit_retries_on_the_committed_history(tmp_path, monkeypatch, refusal):
+    """The session was already shortened: the turn sends that history plus its own rows, once, instead of ending as
+    ``compression_exhausted`` (the gateway then resets the chat) or sending the refused history again."""
+    result, bodies, rows, summaries = _turn_overtaken_by_a_commit(tmp_path, monkeypatch, refusal)
+
+    assert result["completed"] is True and not result.get("compression_exhausted")
+    assert len(bodies) == 2 and len(bodies[1]) < len(bodies[0])
+    assert any("FIRST SUMMARY" in text for text in bodies[1]) and "the new question" in bodies[1][-1]
+    assert summaries == 0  # the committed summary is used as it is, not summarized again
+    assert [text for text in rows if text in ("the new question", "done")] == ["the new question", "done"]
+    assert sum("FIRST SUMMARY" in text for text in rows) == 1
+
+
+@pytest.mark.parametrize("case", [
+    "accounted-for", "unsaved-row", "another-writers-row", "merged-summary", "unreadable-store", "no-turn"])
+def test_the_committed_history_is_taken_only_when_every_row_of_the_turn_is_in_it(tmp_path, monkeypatch, case):
+    """Otherwise the input comes back as before, so no row of the turn, and no summary, is dropped or passed over."""
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    store = storage_handle(tmp_path)
+    sid = "turn-rows-session"
+    seed_session(store, sid, "telegram", model="test/model")
+    seed_messages(store, sid, *(
+        {"role": role, "content": f"{role} message {i} {FILLER}"}
+        for i in range(10) for role in ("user", "assistant")))
+    winner, agent = _agent(store, sid), _agent(store, sid)
+    before = _loaded(store, sid)
+    seed_messages(store, sid, {"role": "user", "content": "the new question"})
+    if case == "merged-summary":  # a commit during the turn, whose whole tail is the turn, with no head to alternate
+        seed_messages(store, sid, *({"role": r, "content": f"{r} step"} for r in ("assistant", "user", "assistant")))
+        winner.context_compressor.protect_first_n, winner.context_compressor.protect_last_n = 0, 4
+        before = _loaded(store, sid)
+    held = _loaded(store, sid)
+    held[20]["content"] = [{"type": "text", "text": "the new question"}]  # the live dict still has its parts
+    try:
+        with patch.object(winner.context_compressor, "_generate_summary", return_value="FIRST SUMMARY"):
+            winner._compress_context(before, "sys", approx_tokens=80_000, trigger="gateway_hygiene")
+        agent._current_turn_message_uid = held[20]["message_uid"]
+        agent._active_session_turn_lease_holder = None if case == "no-turn" else "this-turn"
+        if case == "unsaved-row":
+            held.append({"role": "assistant", "content": "not saved yet"})
+        elif case == "another-writers-row":
+            seed_messages(store, sid, {"role": "assistant", "content": "a mirrored delivery"})
+        refused = StoreContention("busy") if case == "unreadable-store" else None
+        with patch.object(type(store.messages), "read_conversation", side_effect=refused) if refused else nullcontext(), \
+                patch("agent.compaction.conversation_compression._reset_read_dedup_caches") as forget_reads:
+            returned, _ = agent._compress_context(held, "sys", approx_tokens=80_000, trigger="post_tool")
+        lock = store.coordination.get_compression_lock_holder(session_id=sid)
+        [summary_uid] = [row["message_uid"] for row in transcript_rows(store, sid) if row.get("_compressed_summary")]
+    finally:
+        winner.close()
+        agent.close()
+
+    assert lock is None and (summary_uid == held[20]["message_uid"]) is (case == "merged-summary")
+    if case != "accounted-for":
+        assert returned is held and not forget_reads.called
+        return
+    # The reads the commit summarized away are gone from the history: a reread must return the content again.
+    assert forget_reads.call_count == 1 and forget_reads.call_args.kwargs["messages"] is returned
+    assert len(returned) < len(held) and any("FIRST SUMMARY" in str(m["content"]) for m in returned)
+    assert returned[-1]["content"] == held[-1]["content"]
+    assert returned[-1]["_row_id"] == transcript_rows(store, sid)[-1]["id"]
+
+
+def test_a_commit_that_keeps_the_row_count_is_taken_too(tmp_path, monkeypatch):
+    """One huge early reply becomes one summary row: the turn's rows stay where they were, the chat is far smaller."""
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    store = storage_handle(tmp_path)
+    sid = "same-count-session"
+    seed_session(store, sid, "telegram", model="test/model")
+    seed_messages(store, sid, {"role": "user", "content": "first"}, {"role": "assistant", "content": FILLER * 40},
+                  *({"role": role, "content": f"{role} {i}"} for i in range(3) for role in ("user", "assistant")),
+                  {"role": "user", "content": "the new question"})
+    agent = _agent(store, sid)
+    held = _loaded(store, sid)
+    summary = {"role": "assistant", "content": "FIRST SUMMARY", "_compressed_summary": True}
+    commit_compaction(None, store, sid, [dict(held[0]), summary, *map(dict, held[2:])],
+                      watermark=held[-1]["_row_id"], tail_count=len(held) - 2)
+    agent._current_turn_message_uid = held[-1]["message_uid"]
+    agent._active_session_turn_lease_holder = "this-turn"
+    try:
+        with patch.object(agent.context_compressor, "_generate_summary", return_value="SECOND SUMMARY") as again:
+            returned, _ = agent._compress_context(held, "sys", approx_tokens=80_000, trigger="overflow")
+    finally:
+        agent.close()
+
+    assert again.call_count == 0 and len(returned) == len(held)
+    assert [m["content"] for m in returned[:3]] == ["first", "FIRST SUMMARY", "user 0"]
+    assert returned[-1]["content"] == "the new question"

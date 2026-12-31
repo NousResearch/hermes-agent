@@ -157,3 +157,19 @@ async def test_mp3_player_fields_reach_send_audio_and_the_cover_is_removed(tmp_p
     kwargs = adapter._bot.send_audio.await_args.kwargs
     assert (kwargs["performer"], kwargs["title"], kwargs["thumbnail"]) == ("Hermes Band", "Probe Song", str(cover))
     assert not cover.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("codec, sent_as", [(b"OpusHead", "send_voice"), (b"\x01vorbis", "send_document")])
+async def test_only_real_opus_is_sent_as_a_voice_note(tmp_path, monkeypatch, codec, sent_as):
+    """An ``.ogg`` can hold Vorbis, which a voice bubble cannot play: unconverted, it goes out as the file it is."""
+    monkeypatch.setattr("gateway.platforms.base.transcode_to_ogg_opus", lambda *a, **kw: None)
+    ogg = tmp_path / "reply.ogg"
+    ogg.write_bytes(b"OggS" + bytes(22) + b"\x01\x1e" + codec + bytes(40))
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token="***"))
+    adapter._bot = MagicMock()
+    for method in ("send_voice", "send_document"):
+        setattr(adapter._bot, method, AsyncMock(return_value=MagicMock(message_id=2)))
+
+    assert (await adapter.send_voice("123", str(ogg), is_voice=True)).success
+    assert [m for m in ("send_voice", "send_document") if getattr(adapter._bot, m).await_count] == [sent_as]

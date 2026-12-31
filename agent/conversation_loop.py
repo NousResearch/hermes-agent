@@ -47,7 +47,7 @@ from agent.turn_api_call import handle_api_interrupt, nous_rate_limit_guard, per
 from agent.turn_api_error import handle_api_error
 from agent.turn_api_request import build_api_request
 from agent.turn_failure_copy import failed_turn_notice, site_copy
-from agent.turn_final_response import finish_text_response
+from agent.turn_final_response import drain_terminal_webui_steer, finish_text_response
 from agent.turn_finalizer import finalize_turn
 from agent.turn_iteration_prep import (
     announce_api_call,
@@ -1789,6 +1789,15 @@ def _run_conversation_turn(
             if _v.action == "return":
                 return _v.result
             if _v.action == "break":
+                # A steer can arrive after finish_text_response's first queue check
+                # but before the turn is finalized. Recheck at the terminal boundary
+                # so that late arrival still gets its own response instead of being
+                # handed back as an unprocessed leftover.
+                if not getattr(s.assistant_message, "tool_calls", None) and drain_terminal_webui_steer(
+                    agent, s.messages, s.api_call_count
+                ):
+                    s.final_response = None
+                    continue
                 break
             if _v.action == "continue":
                 continue

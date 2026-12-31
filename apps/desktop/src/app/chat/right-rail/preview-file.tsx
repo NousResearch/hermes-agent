@@ -1217,10 +1217,15 @@ export function MediaFilePreview({
   sessionId?: string
   target: PreviewTarget
 }) {
+  const filePath = filePathForTarget(target)
+
   return (
-    <div className="flex h-full w-full items-center justify-center overflow-auto bg-transparent p-4">
+    <div className="relative flex h-full w-full items-center justify-center overflow-auto bg-transparent p-4">
+      <div className="absolute right-3 top-3 z-10 flex gap-1 [&>button]:size-7 [&>button]:bg-background/80 [&>button]:backdrop-blur">
+        <PreviewFileActions filePath={filePath} sessionId={sessionId} />
+      </div>
       <MediaPreviewPlayer
-        filePath={filePathForTarget(target)}
+        filePath={filePath}
         key={reloadKey}
         kind={kind}
         label={target.label}

@@ -159,14 +159,15 @@ class TestLightpandaEngineStatus:
         used, reason = lp.lightpanda_engine_status()
         assert used is False and "Browser Use cloud" in reason
 
-    def test_shadowed_by_real_profile(self, monkeypatch):
+    def test_real_profile_does_not_shadow_lightpanda(self, monkeypatch):
         self._gates(monkeypatch, use_real_profile=lambda: True)
         used, reason = lp.lightpanda_engine_status()
-        assert used is False and "use_real_profile" in reason
+        assert used is True
+        assert "use_real_profile has no effect" in reason
 
-    def test_real_profile_wins_over_cloud_provider(self, monkeypatch):
-        """browser_exec resolves real-profile before the backend, so with
-        both set the real-profile toggle is the actual shadow."""
+    def test_cloud_provider_wins_over_real_profile(self, monkeypatch):
+        """A cloud provider claims the session before the real-profile toggle:
+        real-profile only upgrades local attaches unless local=true is requested."""
         provider = MagicMock()
         provider.display_name = "Browserbase"
         self._gates(
@@ -175,7 +176,8 @@ class TestLightpandaEngineStatus:
             get_cloud_provider=lambda: provider,
         )
         used, reason = lp.lightpanda_engine_status()
-        assert used is False and "use_real_profile" in reason
+        assert used is False and "Browserbase" in reason
+        assert "use_real_profile" not in reason
 
 
 # ---------------------------------------------------------------------------

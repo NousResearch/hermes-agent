@@ -1,4 +1,4 @@
-"""`/browser status` reports the effective local engine when Lightpanda is shadowed."""
+"""`/browser status` reports Lightpanda and its no-effect reason when a real profile is enabled."""
 
 from hermes_cli.cli_commands_mixin import _browser_status, _t
 
@@ -19,20 +19,17 @@ def _local_lightpanda_status(monkeypatch, *, use_real_profile):
     )
 
 
-def test_shadowed_lightpanda_shows_effective_local_mode_and_reason(monkeypatch, capsys):
+def test_real_profile_does_not_shadow_lightpanda(monkeypatch, capsys):
     _local_lightpanda_status(monkeypatch, use_real_profile=True)
 
     _browser_status()
 
     out = capsys.readouterr().out
-    headline = _t("browser.status_auto")
-    reason = "browser.use_real_profile is on (Lightpanda cannot load a Chromium profile)"
-    warning = _t("browser.engine_not_in_use", reason=reason)
-    assert headline in out
-    assert _t("browser.status_lightpanda") not in out
-    assert _t("browser.status_lightpanda_note") not in out
-    assert warning in out
-    assert out.index(headline) < out.index(warning)
+    assert _t("browser.status_lightpanda") in out
+    assert _t("browser.status_lightpanda_note") in out
+    assert "browser.use_real_profile has no effect (Lightpanda cannot load a Chromium profile)" in out
+    assert _t("browser.status_auto") not in out
+    assert "NOT in use" not in out
 
 
 def test_unshadowed_lightpanda_keeps_headline_and_note(monkeypatch, capsys):

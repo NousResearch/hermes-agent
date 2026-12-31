@@ -253,7 +253,7 @@ Hermes 会自己启动 `lightpanda serve --host 127.0.0.1 --port <free>`——�
 
 Lightpanda 没有图形渲染器，因此 `capture_screenshot()` 不可用，工具描述会让模型以文本为主；它每个会话只保持一个页面，因此模型会被告知只调用一次 `new_tab()`，之后使用 `goto_url()`（上游跟踪：[lightpanda-io/browser#1962](https://github.com/lightpanda-io/browser/issues/1962)）。
 
-**引擎何时被忽略。** `browser.engine` 是优先级最低的浏览器设置：云端提供商（包括 Nous 订阅浏览器）、`browser.cdp_url` / `/browser connect` 覆盖，或 `browser.use_real_profile` 都优先于它。`/browser status` 和 `hermes doctor` 会报告引擎已配置但被覆盖的情况，以及被什么覆盖。
+**引擎何时被忽略。** `browser.engine` 是优先级最低的浏览器设置：云端提供商（包括 Nous 订阅浏览器）或 `browser.cdp_url` / `/browser connect` 覆盖会优先于它。`/browser status` 和 `hermes doctor` 会报告引擎已配置但被覆盖的情况，以及被什么覆盖。`browser.use_real_profile` 对 Lightpanda 无效：Lightpanda 无法加载 Chromium profile，因此真实 profile 请求会被拒绝，会话会回退到 Lightpanda。
 
 ## 通过 CDP 连接你自己的浏览器（`/browser connect`）
 

@@ -1281,11 +1281,11 @@ class MessageRepository(Protocol):
         ...
 
     def record_compression_cooldown(self, session_id: SessionId, until: float, error: Optional[str] = None) -> None:
-        """Record a compression-failure cooldown: the deadline keeps the later of the stored and given one, the error takes the latest. Store failures are logged, never raised."""
+        """Record a compression-failure cooldown: the deadline keeps the later of the stored and given one, the error takes the latest. A store failure raises, so the caller knows the row was not written."""
         ...
 
     def clear_compression_cooldown(self, session_id: SessionId) -> None:
-        """Clear the cooldown deadline and error. Store failures are logged, never raised."""
+        """Clear the cooldown deadline and error. A store failure raises."""
         ...
 
     def restore_compression_cooldown(self, session_id: SessionId, snapshot: CooldownSnapshot) -> None:

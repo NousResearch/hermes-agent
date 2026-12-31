@@ -158,8 +158,14 @@ def _route_identity(provider, requested, base_url, model: str) -> str:
     name = _clean_str(provider)
     if name.lower() != "custom":
         return name
+    from hermes_cli.config_backend import ConfigBackendUnavailable
     from hermes_cli.runtime_provider_custom import session_provider_identity
-    return _quiet_sync(lambda: session_provider_identity(name, requested, base_url, model), name) or name
+    try:
+        return session_provider_identity(name, requested, base_url, model) or name
+    except ConfigBackendUnavailable:  # a SystemExit: a config backend outage must not abort /status
+        return name
+    except Exception:  # health: allow BLE001 -- /status is fail-open; the raw provider stays
+        return name
 
 
 def _status_model_route(
@@ -214,21 +220,30 @@ def _status_model_route(
     return model_name, provider_name, context_used, context_total, {"provider": provider_name, **route}
 
 
-def _routes_for_default(default_route: tuple[str, str], persisted_route: dict, session_row: dict):
+def _routes_for_default(default_route: tuple[str, str, str], persisted_route: dict, session_row: dict):
     """``(persisted_route, session_row)`` with any recorded route that disagrees with the chat's
-    default ``(model, provider)`` replaced by that default (#130572). A recorded route agrees when
-    the model matches and so does the provider (when the default names one)."""
-    model, provider = default_route
+    default ``(model, provider, base_url)`` replaced by that default (#130572). A recorded route
+    agrees when the model matches and so does the provider (when the default names one) — and, for a
+    bare ``custom``, the endpoint too: every unnamed endpoint reports that same provider string, so
+    only the URL tells two of them apart."""
+    model, provider, base_url = default_route
     if not model:
         return persisted_route, session_row
+    from hermes_cli.route_identity import normalize_route_base_url
+    endpoint = normalize_route_base_url(base_url)
 
-    def _agrees(row_model, row_provider) -> bool:
-        return _clean_str(row_model) == model and (not provider or _clean_str(row_provider) == provider)
+    def _agrees(row_model, row_provider, row_base_url) -> bool:
+        if _clean_str(row_model) != model or (provider and _clean_str(row_provider) != provider):
+            return False
+        return provider != "custom" or normalize_route_base_url(row_base_url) == endpoint
 
-    if not _agrees(persisted_route.get("model"), persisted_route.get("billing_provider")):
+    if not _agrees(persisted_route.get("model"), persisted_route.get("billing_provider"),
+                   persisted_route.get("billing_base_url")):
         persisted_route = {}
-    if not _agrees(session_row.get("model"), session_row.get("billing_provider")):
-        session_row = {**session_row, "model": model, "billing_provider": provider}
+    if not _agrees(session_row.get("model"), session_row.get("billing_provider"),
+                   session_row.get("billing_base_url")):
+        # The endpoint moves with the provider: a replaced row must not hand the old entry's URL on.
+        session_row = {**session_row, "model": model, "billing_provider": provider, "billing_base_url": base_url}
     return persisted_route, session_row
 
 
@@ -361,8 +376,9 @@ class GatewayStatusCommandsMixin:
             default_route = await asyncio.to_thread(self._status_next_turn_route, source, session_key)
             persisted_route, session_row = _routes_for_default(default_route, persisted_route, session_row)
         snapshot = _live_snapshot(status_agent)
-        model_name, provider_name, context_used, context_total, route = _status_model_route(
-            status_agent, active_override, persisted_route, session_row, session_entry, snapshot
+        model_name, provider_name, context_used, context_total, route = await asyncio.to_thread(
+            self._status_model_route_scoped, source, status_agent, active_override, persisted_route,
+            session_row, session_entry, snapshot
         )
         if not context_total and model_name:
             # Same resolver /context uses (off-loop: it can probe /models). A window the resolver only
@@ -496,24 +512,31 @@ class GatewayStatusCommandsMixin:
         with self._profile_scope_for_source(source):
             return format_status_text()
 
-    def _status_next_turn_route(self, source, session_key) -> tuple[str, str]:
-        """``(model, provider)`` the next turn resolves for this session, from the turn's own resolver
-        (``_resolve_session_agent_runtime``: a LOCAL session's frozen launch policy, channel_overrides
-        incl. provider-only ones, then the profile's config) inside the owning profile's scope, which
-        slash dispatch does not bind on a multiplexed runner. ``("", "")`` when it cannot resolve: the
-        recorded route is then left as is rather than replaced by a guess."""
+    def _status_model_route_scoped(self, source, *args):
+        """``_status_model_route`` inside the owning profile's scope, on a worker thread: a secondary
+        profile's ``custom:<name>`` entries come from ITS config, and the read never blocks the loop."""
+        with self._profile_scope_for_source(source):
+            return _status_model_route(*args)
+
+    def _status_next_turn_route(self, source, session_key) -> tuple[str, str, str]:
+        """``(model, provider, base_url)`` the next turn resolves for this session, from the turn's own
+        resolver (``_resolve_session_agent_runtime``: a LOCAL session's frozen launch policy,
+        channel_overrides incl. provider-only ones, then the profile's config) inside the owning
+        profile's scope, which slash dispatch does not bind on a multiplexed runner. ``("", "", "")``
+        when it cannot resolve: the recorded route is then left as is rather than replaced by a guess."""
         try:
             with self._profile_scope_for_source(source):
                 # record_notice=False: the runner's fallback notice is another turn's one-shot slot.
                 model, runtime = self._resolve_session_agent_runtime(
                     source=source, session_key=session_key, fallback=False, record_notice=False)
+                # Under the profile's own config: a secondary profile names its own ``custom:<name>``
+                # entry, never the ambient default profile's (#179686).
+                provider = _route_identity(runtime.get("provider"), runtime.get("requested_provider"),
+                                           runtime.get("base_url"), _clean_str(model))
         except Exception:  # health: allow BLE001 -- /status is fail-open; the turn reports the error
             logger.debug("/status could not resolve the next turn's route", exc_info=True)
-            return "", ""
-        # The agent records its runtime provider as the usage row's billing_provider, so name the
-        # configured ``custom:<name>`` entry rather than the shared class (#179686).
-        return _clean_str(model), _route_identity(runtime.get("provider"), runtime.get("requested_provider"),
-                                                  runtime.get("base_url"), _clean_str(model))
+            return "", "", ""
+        return _clean_str(model), provider, _clean_str(runtime.get("base_url"))
 
     async def _status_session_db_facts(self, session_id: str):
         """``(title, session_row, db_total_tokens, persisted_route)`` for /status; each fail-open.

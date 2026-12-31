@@ -15,6 +15,7 @@ import pytest
 
 from agent.subagents.child_run import _ChildRun
 from agent.subagents.spawn import _register_subagent, _unregister_subagent
+from hermes_state import SessionDB
 from tools.process_manage_tool import _handle_process
 from terminal_backends.process_registry import ProcessRegistry, process_registry
 from agent.completion_notices.rendering import _process_accounting_lines, format_process_notification
@@ -140,6 +141,7 @@ def test_handoff_result_masks_and_bounds_the_launch_command(clean_queue):
     """``handoff`` returns early in the handler; its echoed command is redacted and bounded like the other actions."""
     sid, secret = "sa-0-handoff02", "ghp_" + "Ab3dE6gH9jK2mN5pQ8sT" * 2
     command = f"sleep 30 # {secret} " + "x" * 1000
+    SessionDB().close()  # the ownership check reads session lineage, as in any real run
     child = _Child(parent := _Parent())
     _register(sid, child)
     try:
@@ -148,6 +150,9 @@ def test_handoff_result_masks_and_bounds_the_launch_command(clean_queue):
             {"action": "handoff", "session_id": session.id, "data": "watcher"}, task_id=sid))
         assert out["status"] == "handed_off" and parent._current_task_id == session.owner_task_id
         assert secret not in out["command"] and len(out["command"]) < len(command) / 2
+        # The caller no longer owns the process, so the marker must not send it to ``log``.
+        refused = json.loads(_handle_process({"action": "log", "session_id": session.id}, task_id=sid))
+        assert refused["status"] == "not_found" and "action='log'" not in out["command"]
     finally:
         _unregister_subagent(sid)
         process_registry.kill_all(source="test")

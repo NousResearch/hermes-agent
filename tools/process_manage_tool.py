@@ -87,12 +87,14 @@ _SESSION_ACTIONS = {
 
 def _bound_command_echo(action: str, result: dict) -> dict:
     """Shorten the launch command a status result repeats: the caller sent it, and every copy stays
-    in history. ``log`` keeps it whole, for a caller that no longer has the launch call in context.
+    in history. ``log`` keeps it whole, for a caller that no longer has the launch call in context;
+    after ``handoff`` the caller no longer owns the process, so its marker does not point there.
     Runs on the redacted result, so the output hook and redaction still see the full command."""
     command = result.get("command")
     if action != "log" and isinstance(command, str):
         head = command[:clean_cut(command, 200, secret_hider(None), keep="head")]
-        marked = f"{head}... [{len(command) - len(head)} more chars; action='log' shows the full command]"
+        hint = "" if action == "handoff" else "; action='log' shows the full command"
+        marked = f"{head}... [{len(command) - len(head)} more chars{hint}]"
         if len(marked) < len(command):
             result["command"] = marked
     return result

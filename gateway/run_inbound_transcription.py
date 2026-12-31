@@ -58,16 +58,22 @@ _APP_VOICE_NOTE = re.compile(
     r"(?:@file:[^\n]+\n)?\n" + re.escape(_APP_UNTRANSCRIBED_NOTE) + r"(?=\n\n|\s*\Z)")
 
 
-def _app_voice_clip(path: str, cwd) -> Path | None:
-    """The recording an app voice message names: a file a client uploaded into the profile's or the session
-    workspace's ``attachments/``, never another path."""
+def is_app_voice_note(text: str) -> bool:
+    return _APP_UNTRANSCRIBED_NOTE in text and _APP_VOICE_NOTE.search(text) is not None
+
+
+def _app_voice_clip(path: str, cwd, confined: bool) -> Path | None:
+    """The recording an app voice message names: a file in the profile's ``attachments/`` or where the upload
+    code itself would put one for this session, never another path."""
     from hermes_constants import get_hermes_home
+    from tui_gateway import server  # the staging helpers are bound onto its globals
+    home = Path(get_hermes_home())
+    session = {"cwd": cwd, "profile_home": str(home), **({"attachment_own_home": home} if confined else {})}
     try:
         clip = Path(path).resolve()
-        stores = [Path(get_hermes_home()) / "attachments"]
-        if cwd:
-            stores.append(Path(cwd).expanduser() / ".hermes" / "attachments")
-        return clip if clip.is_file() and any(clip.parent == store.resolve() for store in stores) else None
+        store = server._session_home_dir(session, "attachments")  # ty: ignore[missing-attribute]  # bound at load
+        stores = (home / "attachments", store)
+        return clip if clip.is_file() and any(clip.parent == folder.resolve() for folder in stores) else None
     except (OSError, RuntimeError, ValueError):
         return None
 
@@ -384,15 +390,22 @@ class GatewayInboundTranscriptionMixin:
         paths = [match["path"] for match in _APP_VOICE_NOTE.finditer(sent)]
         if not paths:
             return message_text
+        from gateway.config import Platform
         from gateway.session_context_refs import _inbound_cwd
+        from gateway.session_ingress import viewer_turn
+        from gateway.session_policy import policy_for_source
         from speech.transcription.transcriber import is_stt_enabled
+        from tools.session_search_tool import _cross_profile_reads_confined
+        # The app may also be writing into a messaging chat; someone typing this text in that chat is not the app.
+        if source.platform != Platform.LOCAL and viewer_turn.get() is None:
+            return message_text
         try:
             if not (stt_enabled_for_turn(self) and await asyncio.to_thread(is_stt_enabled)):
                 logger.info("Phone voice message not transcribed: speech-to-text is off")
                 return message_text
-            cwd = _inbound_cwd(self, source)
+            cwd, confined = _inbound_cwd(self, source), _cross_profile_reads_confined(policy_for_source(self, source))
             for path in paths:
-                if (clip := await asyncio.to_thread(_app_voice_clip, path, cwd)) is None:
+                if (clip := await asyncio.to_thread(_app_voice_clip, path, cwd, confined)) is None:
                     continue
                 transcript, _note = await transcribe_one_clip(str(clip))
                 before, media, after = message_text.partition(f"MEDIA:{path}\n")

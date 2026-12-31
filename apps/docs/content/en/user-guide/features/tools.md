@@ -278,13 +278,16 @@ guidance, because Hermes cannot safely tell which part should keep running.
 
 Start your predefined test runner as one background command on the Windows host.
 If Hermes prompts for approval, approve that invocation. Keep the returned
-`session_id`. Use `process_manage` with `wait` to get the runner's exit status or
-`kill` to cancel it. A `wait` timeout leaves the run active.
+`session_id`. Use `process_manage` with `wait` to get the runner's exit status.
+A `wait` timeout leaves the run active. To cancel, use the test runner's graceful
+cancellation mechanism when available. Use `process_manage` with `kill` when
+you need to force termination.
 
 If the suite starts detached workers, use a test runner that manages their
-lifetime. The Hermes exit status describes the tracked runner. Start another run
-after your test runner confirms that its workers have exited, including after
-cancellation.
+lifetime. The Hermes exit status describes the tracked runner. After normal
+completion or graceful cancellation, wait for the runner to confirm that its
+workers have exited. After forced termination, check the workers independently
+or ask a surviving supervisor to confirm their exit before starting another run.
 
 ### Repeated waits on a quiet process
 

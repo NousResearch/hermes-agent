@@ -22,6 +22,26 @@ describe('MEDIA tag capture validity', () => {
     expect(renderMediaTags('MEDIA:"/tmp/a b.md." x')).toBe(`${card('/tmp/a b.md.')} x`)
   })
 
+  it('keeps two same-line MEDIA tags as two deliverables (#181059)', () => {
+    expect(mediaTagValues('MEDIA:/tmp/a.pdf MEDIA:/tmp/out.png')).toEqual(['/tmp/a.pdf', '/tmp/out.png'])
+    expect(renderMediaTags('MEDIA:/tmp/a.pdf MEDIA:/tmp/out.png')).toBe(
+      `${card('/tmp/a.pdf')} ${card('/tmp/out.png').replace('[File:', '[Image:')}`
+    )
+    // Unknown first extension: the spaced-path branch must not reach
+    // through the second marker to a known extension either.
+    expect(mediaTagValues('MEDIA:/tmp/run.py MEDIA:/tmp/out.png')).toEqual(['/tmp/run.py', '/tmp/out.png'])
+    expect(renderMediaTags('MEDIA:/tmp/run.py MEDIA:/tmp/out.png')).toContain('#media:%2Ftmp%2Frun.py')
+    // Spaced filenames still work when no second marker follows.
+    expect(mediaTagValues('MEDIA:/tmp/My Report.pdf')).toEqual(['/tmp/My Report.pdf'])
+    expect(renderMediaTags('MEDIA:/tmp/My Report.pdf')).toBe(card('/tmp/My Report.pdf'))
+  })
+
+  it('keeps a quoted capture intact when the filename ends in punctuation (#181060)', () => {
+    expect(mediaTagValues("MEDIA:'/tmp/stop!'")).toEqual(["'/tmp/stop!'"])
+    expect(mediaTagValues('MEDIA:"/tmp/report.pdf!"')).toEqual(['"/tmp/report.pdf!"'])
+    expect(renderMediaTags("MEDIA:'/tmp/stop!'")).toBe(card('/tmp/stop!'))
+  })
+
   it('leaves degenerate captures as plain text instead of a dead link', () => {
     // A lone apostrophe, ellipsis, or bare word: neither a path separator nor
     // a file extension — not a deliverable the app can open.

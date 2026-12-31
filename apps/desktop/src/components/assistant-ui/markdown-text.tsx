@@ -77,6 +77,7 @@ import { LinearIssueLink } from './linear-issue-link'
 import { ResizableMarkdownTable, ResizableMarkdownTh } from './markdown-table'
 import { ToolMediaSlot } from './tool-media-slot'
 import { paragraphPlainText, TranscriptDirectiveLeaf, useResolvedParagraph } from './transcript-directive'
+import { type TranscriptOwner, TranscriptOwnerContext } from './transcript-owner-context'
 
 // Math rendering plugin (KaTeX). Configured once at module scope — the
 // plugin is stateless beyond its internal cache so re-creating per-render
@@ -531,7 +532,14 @@ function MarkdownImageContent({
   const framed = Boolean(image.frameStyle)
 
   return (
-    <span className="relative my-2 block max-w-full" data-slot="aui_markdown-image" style={image.frameStyle}>
+    // A wide picture leaves the bottom of its frame empty. The frame takes no
+    // clicks, so that part opens nothing (#170030); the picture and the buttons
+    // on it take theirs back.
+    <span
+      className={cn('relative my-2 block max-w-full', framed && 'pointer-events-none')}
+      data-slot="aui_markdown-image"
+      style={image.frameStyle}
+    >
       {image.src ? (
         <ZoomableImage
           {...props}
@@ -539,7 +547,7 @@ function MarkdownImageContent({
           buttonClassName={framed ? 'flex h-full items-start' : undefined}
           className={cn(
             'm-0 block h-auto w-auto max-w-full rounded-lg object-scale-down shadow-[0_0.0625rem_0.125rem_color-mix(in_srgb,#000_4%,transparent),0_0.625rem_1.5rem_color-mix(in_srgb,#000_5%,transparent)]',
-            framed ? 'max-h-full' : 'max-h-(--image-preview-height)',
+            framed ? 'max-h-full pointer-events-auto' : 'max-h-(--image-preview-height)',
             className
           )}
           containerClassName={
@@ -1078,21 +1086,30 @@ interface MarkdownTextContentProps extends MarkdownTextSurfaceProps {
  * history also passes `previewOnly`: Markdown images, file links, live
  * directive cards and rich fences (```svg, ```mermaid, ```listing, shown as
  * their source) stay inert, and only an explicit web link to a public host
- * opens, on a click. */
+ * opens, on a click.
+ * `owner` is the machine and profile of the agent that wrote the text, when that is certain: a
+ * `::setting` row acts on it. Without one the row is a link, never the main chat's setting. */
 export function MessageTextContent({
   decorateText,
   media = true,
+  owner = null,
   previewOnly = false,
   text
-}: Pick<MarkdownTextSurfaceProps, 'decorateText' | 'previewOnly'> & { media?: boolean; text: string }) {
+}: Pick<MarkdownTextSurfaceProps, 'decorateText' | 'previewOnly'> & {
+  media?: boolean
+  owner?: null | TranscriptOwner
+  text: string
+}) {
   return (
-    <MarkdownTextContent
-      decorateText={decorateText}
-      disableArtifacts
-      isRunning={false}
-      previewOnly={previewOnly}
-      text={media ? renderMediaTags(text) : text}
-    />
+    <TranscriptOwnerContext value={owner}>
+      <MarkdownTextContent
+        decorateText={decorateText}
+        disableArtifacts
+        isRunning={false}
+        previewOnly={previewOnly}
+        text={media ? renderMediaTags(text) : text}
+      />
+    </TranscriptOwnerContext>
   )
 }
 

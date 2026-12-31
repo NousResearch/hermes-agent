@@ -13,7 +13,7 @@
 import { isElementInHiddenPane, queryAllVisible, queryVisible } from '@/components/pane-shell/pane-visibility'
 import { $hoveredTreeGroup } from '@/components/pane-shell/tree/store'
 import { isEditableTarget, overlayHoldsFocusFrom } from '@/lib/keybinds/combo'
-import { subscribePreviewAnnotateHandoff } from '@/lib/preview-annotate/handoff'
+import { composerForDestination, subscribePreviewAnnotateHandoff } from '@/lib/preview-annotate/handoff'
 import { dataUrlToBlob } from '@/lib/preview-annotate/pack'
 import { newSessionDraftAnnouncedFor, pendingNewSessionDraftKey } from '@/store/composer'
 
@@ -63,6 +63,12 @@ interface AttachImagesDetail {
   target: ComposerTarget
 }
 
+interface AttachTextDetail {
+  handled: boolean
+  target: ComposerTarget
+  text: string
+}
+
 interface FilePasteDetail {
   files: DroppedFile[]
   handled: boolean
@@ -74,6 +80,7 @@ const FILE_PASTE_EVENT = 'hermes:composer-file-paste'
 const INSERT_EVENT = 'hermes:composer-insert'
 const INSERT_REPLY_EVENT = 'hermes:composer-insert-reply'
 const ATTACH_IMAGES_EVENT = 'hermes:composer-attach-images'
+const ATTACH_TEXT_EVENT = 'hermes:composer-attach-text'
 const INSERT_REFS_EVENT = 'hermes:composer-insert-refs'
 const SUBMIT_EVENT = 'hermes:composer-submit'
 const VOICE_TOGGLE_EVENT = 'hermes:composer-voice-toggle'
@@ -517,6 +524,18 @@ export const requestComposerAttachImages = (
 export const onComposerAttachImagesRequest = (handler: (detail: AttachImagesDetail) => void) =>
   subscribe<AttachImagesDetail>(ATTACH_IMAGES_EVENT, handler)
 
+/** Hand long text to a composer as the attachment a long paste becomes. False when
+ *  no composer on the target takes it; the caller then inserts it as text. */
+export function requestComposerAttachText(text: string): boolean {
+  const detail: AttachTextDetail = { handled: false, target: resolveActive('insert'), text }
+  dispatchNow<AttachTextDetail>(ATTACH_TEXT_EVENT, detail)
+
+  return detail.handled
+}
+
+export const onComposerAttachTextRequest = (handler: (detail: AttachTextDetail) => void) =>
+  subscribe<AttachTextDetail>(ATTACH_TEXT_EVENT, handler)
+
 /** Pin the visible editor before a tab or session change can redirect the batch. */
 export function requestComposerFilePaste(
   files: DroppedFile[],
@@ -791,18 +810,16 @@ export const requestComposerSubmit = (
 
 // A popped-out Browser is a separate renderer, so its Comment Mode cannot use
 // this file's window-local CustomEvent bus directly. The source renderer pins
-// an exact target + surface id before opening the pop-out; accept the batch only
-// while that exact surface is still visible. Never fall through to `active`.
+// the exact chat before opening the pop-out; accept the batch only while that chat
+// is on screen, in whichever pane. Never fall through to `active`.
 subscribePreviewAnnotateHandoff(async request => {
   if (request.destination.kind !== 'composer') {
     return null
   }
 
-  const { surfaceId, target } = request.destination
-  const typedTarget = target as ComposerTarget
-  const surface = queryVisible<HTMLElement>(`[data-composer-target="${cssEscape(typedTarget)}"]`)
+  const typedTarget = composerForDestination(request.destination) as ComposerTarget | null
 
-  if (!surface || surface.dataset.composerSurfaceId !== surfaceId) {
+  if (!typedTarget) {
     return { error: 'The original chat composer is no longer visible.', ok: false }
   }
 
@@ -980,6 +997,11 @@ export const focusComposerInput = (el: HTMLElement | null) => {
   window.requestAnimationFrame(retry)
   window.setTimeout(retry, 0)
 }
+
+/** *target* is a chat's message box. The editor of an earlier message shares its input slot, not its root. */
+export const isMessageBoxInput = (target: EventTarget | null) =>
+  target instanceof HTMLElement &&
+  Boolean(target.closest(`[data-slot="composer-root"] [data-slot="${RICH_INPUT_SLOT}"]`))
 
 /** Take focus off a composer editor on purpose (another surface takes the keyboard): retries queued by
  *  an earlier {@link focusComposerInput} must not hand it back. */

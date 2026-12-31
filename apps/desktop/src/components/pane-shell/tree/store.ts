@@ -21,6 +21,7 @@ import { isBrowserWindow, isSecondaryWindow } from '@/store/windows'
 import { $workspaceMode, $workspaceOwnerKey, workspaceScopeKey } from '../workspace-scope'
 
 import { adoptMissingPanesFromSource, type AdoptPaneHint, resolveAdoptTarget } from './adopt-missing'
+import { previewSourceLayout } from './link-preview'
 import {
   allPaneIds,
   anchorsFirst,
@@ -60,13 +61,22 @@ import {
 import { isTreePaneParked } from './parked-panes'
 import { FLOATING_PLACEMENT } from './renderer/floating-rect'
 import { resolveDisplayedGroupPanes, tabStripVisibleForZone } from './renderer/strip-visibility'
+import { showsInSheet } from './shows-in-sheet'
 import { isNarrowViewport } from './store-narrow-viewport'
 import { $routeCollapsedPanes, toggledSet } from './store-route-collapse'
 import { findSplitWeights, keptAsViewSplit } from './store-view-splits'
+import { $activeTreeGroup, $hoveredTreeGroup } from './store/group-focus'
 import { followTabOpeners } from './tab-opener'
 
 export { $panesWithCloser, registerPaneCloser, registerPaneIntent, registerPaneOpener }
 export { $narrowViewport, isNarrowViewport, narrowViewportFor } from './store-narrow-viewport'
+export {
+  $activeTreeGroup,
+  $hoveredTreeGroup,
+  noteActiveTreeGroup,
+  noteHoveredTreeGroup,
+  trackActiveTreeGroup
+} from './store/group-focus'
 
 // v2: v1 trees were saved against placeholder panes with index-order zone
 // assignment (chat could land in a corner cell). Retire them wholesale.
@@ -452,31 +462,6 @@ export function registerLayoutResetHandler(fn: () => void): () => void {
   }
 }
 
-/** The zone the user last interacted with (clicked / focused into) — the ⌘W
- *  target when nothing is DOM-focused (activeElement is often `body` after a
- *  click lands on a non-focusable surface). Tracked by trackActiveTreeGroup. */
-export const $activeTreeGroup = atom<null | string>(null)
-
-/** Record the interacted zone (pointerdown / focusin). Idempotent. */
-export function noteActiveTreeGroup(groupId: null | string) {
-  if (groupId !== $activeTreeGroup.get()) {
-    $activeTreeGroup.set(groupId)
-  }
-}
-
-/** The zone the pointer is currently over, or null off every zone. Transient —
- *  it only OVERRIDES the focused zone while the mouse actually sits in one, so
- *  moving the pointer away reverts the tab verbs to real focus rather than
- *  stranding them on whatever the mouse last brushed past. */
-export const $hoveredTreeGroup = atom<null | string>(null)
-
-/** Record the hovered zone (pointerover / pointer leaving the window). Idempotent. */
-export function noteHoveredTreeGroup(groupId: null | string) {
-  if (groupId !== $hoveredTreeGroup.get()) {
-    $hoveredTreeGroup.set(groupId)
-  }
-}
-
 /** The zone every keyboard tab verb acts on, as an ELIGIBILITY LADDER: the
  *  hovered zone, else the focused one, else the workspace's. Each rung must
  *  satisfy `eligible` to claim the keys, so a pointer parked somewhere that
@@ -504,46 +489,6 @@ export function tabTargetGroup(eligible: (group: GroupNode) => boolean): GroupNo
   const main = findGroupOfPane(tree, 'workspace')
 
   return main && eligible(main) ? main : null
-}
-
-const treeGroupOfEvent = (event: Event): null | string => {
-  const el = event.target instanceof HTMLElement ? event.target : null
-
-  return el?.closest<HTMLElement>('[data-tree-group]')?.dataset.treeGroup ?? null
-}
-
-/** Install the zone trackers (call once from the tree root). Records the
- *  `[data-tree-group]` under each pointerdown / focusin so ⌘W knows which
- *  zone's tab to close even when nothing is DOM-focused, and the one under the
- *  pointer so the tab verbs follow the mouse. */
-export function trackActiveTreeGroup(): () => void {
-  const trackActive = (event: Event) => {
-    const groupId = treeGroupOfEvent(event)
-
-    if (groupId) {
-      noteActiveTreeGroup(groupId)
-    }
-  }
-
-  // `pointerover` fires on every element boundary crossing (not every mouse
-  // move), so leaving the panes for the titlebar reports null and the override
-  // lifts on its own.
-  const trackHover = (event: Event) => noteHoveredTreeGroup(treeGroupOfEvent(event))
-  const clearHover = () => noteHoveredTreeGroup(null)
-
-  window.addEventListener('pointerdown', trackActive, true)
-  window.addEventListener('focusin', trackActive, true)
-  window.addEventListener('pointerover', trackHover, true)
-  document.documentElement.addEventListener('pointerleave', clearHover)
-  window.addEventListener('blur', clearHover)
-
-  return () => {
-    window.removeEventListener('pointerdown', trackActive, true)
-    window.removeEventListener('focusin', trackActive, true)
-    window.removeEventListener('pointerover', trackHover, true)
-    document.documentElement.removeEventListener('pointerleave', clearHover)
-    window.removeEventListener('blur', clearHover)
-  }
 }
 
 const isUncloseablePane = (paneId: string): boolean =>
@@ -1085,15 +1030,11 @@ export function revealTreePane(paneId: string, preferredGroupId?: string) {
     adoptContributedPanes()
   }
 
-  // Reuse a visible destination in place. A minimized group keeps its
-  // active tab, so check visibility before reveal can restore the group.
-  const current = $layoutTree.get()
-  if (preferredGroupId && current) {
-    const from = findGroupOfPane(current, paneId)
-
-    if (from && from.id !== preferredGroupId && !isPaneVisible(paneId)) {
-      commit(movePaneOp(current, paneId, { groupId: preferredGroupId, pos: 'center' }))
-    }
+  // A link can finish after the layout changed. The sheet owns its own
+  // selection and must leave the saved split and its minimized tabs intact.
+  const moved = previewSourceLayout($layoutTree.get(), paneId, preferredGroupId, isPaneVisible(paneId))
+  if (moved) {
+    commit(moved)
   }
 
   // Reveal beats a hide too: clear the persisted hide-only record, or the
@@ -1103,8 +1044,9 @@ export function revealTreePane(paneId: string, preferredGroupId?: string) {
   }
 
   const side = treeSideOfPane(paneId)
+  const inSheet = showsInSheet(paneId)
 
-  if (side && $collapsedTreeSides.get().has(side)) {
+  if (side && !inSheet && $collapsedTreeSides.get().has(side)) {
     // Un-collapse the COLUMN, never the side's bound store: on the right that
     // store is ⌘J / $fileBrowserOpen, i.e. the file tree's own toggle. Routing
     // a reveal through it dragged the tree open behind every neighbour that
@@ -1123,13 +1065,13 @@ export function revealTreePane(paneId: string, preferredGroupId?: string) {
   const group = tree ? findGroupOfPane(tree, paneId) : null
 
   if (tree && group) {
-    // A minimized zone must be restored — "reveal" means show the pane, not
-    // just front its tab behind a collapsed rail. Without this, a tool panel
-    // (terminal/logs) in a shared zone stays minimized after its toggle opens
-    // it: setPaneCollapsed's shared-zone branch calls revealTreePane instead
-    // of setTreeGroupMinimized, so the zone never un-minimizes and the
-    // pane appears to "close but not open" on ctrl-` / tab click.
-    let next = group.minimized ? setGroupMinimized(tree, group.id, false) : tree
+    // A minimized zone must be restored: "reveal" means show the pane, not just front its tab
+    // behind a collapsed rail (setPaneCollapsed's shared-zone branch relies on it).
+    let next = tree
+
+    if (group.minimized && !inSheet) {
+      next = setGroupMinimized(next, group.id, false)
+    }
 
     if (group.active !== paneId) {
       next = setActivePaneOp(next, group.id, paneId)

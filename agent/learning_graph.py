@@ -19,6 +19,7 @@ from typing import Any, Optional
 
 from agent.skill_utils import EXCLUDED_SKILL_DIRS
 from hermes_constants import get_hermes_home
+from utils.files import read_regular_text
 
 _USAGE_TS_KEYS = ("last_activity_at", "last_used_at", "last_viewed_at", "last_patched_at", "created_at")
 
@@ -98,7 +99,7 @@ def build_skill_nodes(skill_roots: list[tuple[str, Path]]) -> dict[str, SkillNod
             try:
                 # errors="replace": the skill readers accept stray non-UTF-8 bytes, and a strict read
                 # raises UnicodeDecodeError (a ValueError), losing the whole graph over one file.
-                text = skill_md.read_text(encoding="utf-8-sig", errors="replace")[:4000]
+                text = read_regular_text(skill_md, errors="replace")[:4000]
             except OSError:
                 continue
             try:

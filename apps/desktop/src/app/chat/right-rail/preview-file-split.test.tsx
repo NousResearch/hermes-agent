@@ -212,6 +212,19 @@ describe('Markdown links in classic splits', () => {
     expect(scroll).not.toHaveBeenCalled()
   })
 
+  it('allows a fresh jump after the user restores the source split', async () => {
+    const { finish } = await start('ab')
+    act(() => setTreeGroupMinimized('a', true))
+    await finish()
+    expect(tabFor('target.md')).toBeUndefined()
+
+    act(() => setTreeGroupMinimized('a', false))
+    fireEvent.click(screen.getByRole('link', { name: 'go' }))
+    await waitFor(() => expect(tabFor('target.md')).toBeDefined())
+    expect(active('a')).toBe(pane('target.md'))
+    await checkHeading()
+  })
+
   it.each(['before', 'during'])('reuses a tab from a group minimized %s lookup in the source group', async timing => {
     const { finish, other } = await start('ab', timing === 'before' ? 'minimized' : 'target')
     const target = pane('target.md')

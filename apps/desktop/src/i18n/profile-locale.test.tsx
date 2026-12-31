@@ -8,7 +8,7 @@ import { $gateway } from '@/store/gateway'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection, $gatewayState } from '@/store/session'
 
-import { TRANSLATIONS } from './catalog'
+import { TEST_CATALOGS } from './catalogs.test-util'
 import { useI18n } from './context'
 import { ProfileI18nProvider as I18nProvider } from './profile-provider'
 import { resetAppLocaleRegistry } from './registry'
@@ -302,5 +302,5 @@ it('re-renders nothing on a profile switch that keeps the language and packs', a
   expect(screen.getByTestId('save').textContent).toBe('저장')
 
   act(() => route('writer'))
-  await waitFor(() => expect(screen.getByTestId('save').textContent).toBe(TRANSLATIONS.zh.common.save))
+  await waitFor(() => expect(screen.getByTestId('save').textContent).toBe(TEST_CATALOGS.zh.common.save))
 })

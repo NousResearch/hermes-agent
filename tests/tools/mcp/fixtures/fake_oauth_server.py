@@ -15,6 +15,7 @@ class OAuthServerConfig:
     access_token: str = "tok-initial-1"
     refreshed_token: str = "tok-refreshed-2"
     refresh_token: str = "rt-initial-1"
+    granted_scope: str | None = None  # the scope an approval grants; None: not stated, so all that was requested
     expires_in: int = 3600
     dcr_status: int = 201
     dcr_error_page: str = ""
@@ -26,7 +27,11 @@ class OAuthServerConfig:
     include_iss_in_redirect: bool = True
     override_redirect_iss: str | None = None
     advertise_device_endpoint: bool = True
+    scopes_supported: list[str] | None = None  # the authorization server's own list, not the resource's
+    refused_scopes: tuple[tuple[str, str], ...] = ()  # (path, scope) answered with invalid_scope
+    refresh_grant: bool = True  # list the refresh_token grant in the server metadata
     form_encoded_by_default: bool = False  # as GitHub: JSON only for a request that accepts application/json
+    serve_metadata: bool = True  # answer the authorization-server metadata URLs, else 404
     requests: list[dict[str, Any]] = field(default_factory=list)
     _device_poll_count: int = 0
     _refresh_count: int = 0
@@ -86,7 +91,8 @@ class RunningFakeOAuthServer:
                     })
                     return
 
-                if path in ("/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"):
+                if parent.config.serve_metadata and path in (
+                        "/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"):
                     doc: dict[str, Any] = {
                         "issuer": parent.issuer,
                         "authorization_endpoint": f"{parent.issuer}/authorize",
@@ -101,6 +107,10 @@ class RunningFakeOAuthServer:
                         "code_challenge_methods_supported": ["S256"],
                         "authorization_response_iss_parameter_supported": True,
                     }
+                    if not parent.config.refresh_grant:
+                        doc["grant_types_supported"].remove("refresh_token")
+                    if parent.config.scopes_supported is not None:
+                        doc["scopes_supported"] = parent.config.scopes_supported
                     if parent.config.advertise_device_endpoint:
                         doc["device_authorization_endpoint"] = f"{parent.issuer}/device/code"
                     self._send(200, doc)
@@ -139,6 +149,10 @@ class RunningFakeOAuthServer:
                 else:
                     parsed = {}
                 self._record("POST", path, parsed)
+                if any(p == path and scope in (parsed.get("scope") or "").split()
+                       for p, scope in parent.config.refused_scopes):
+                    self._send(400, {"error": "invalid_scope"})
+                    return
 
                 if path == "/register":
                     if parent.config.dcr_error_page:
@@ -171,7 +185,9 @@ class RunningFakeOAuthServer:
                 if path == "/token":
                     grant = parsed.get("grant_type", "")
                     if grant == "authorization_code":
+                        granted = parent.config.granted_scope
                         self._send(200, {
+                            **({} if granted is None else {"scope": granted}),
                             "access_token": parent.config.access_token,
                             "token_type": "Bearer",
                             "expires_in": parent.config.expires_in,

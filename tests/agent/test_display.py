@@ -190,7 +190,7 @@ class TestBuildToolPreview:
         assert secret not in preview and preview.startswith("repo: x/y, token: ")
         # A short password has no shape to recognise: the field's name decides, nested ones included.
         login = {"body": {"user": "ada", "password": "demoPass42"}, "headers": [["Authorization", "Basic x1"]],
-                 "raw": '{"password": "demoPass42"}'}
+                 "raw": '{"password": "demoPass42"}', "conf": "user: ada\npassword: demoPass42"}
         preview = build_tool_preview("mcp__http__post", login, max_len=0)
         assert "user: ada" in preview and "demoPass42" not in preview and "x1" not in preview
         assert len(build_tool_preview("mcp__gh__auth", {"repo": "x" * 80}, max_len=12)) <= 12

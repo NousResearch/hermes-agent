@@ -372,8 +372,8 @@ _SIGNATURE_PAIR_LEN = 80
 
 
 def _format_arg_value(value: Any) -> str:
-    if isinstance(value, str):
-        return _oneline(value)
+    if isinstance(value, str):  # masked while its lines are intact: some rules read a field per line
+        return _oneline(redact_sensitive_text(value, force=True))
     if isinstance(value, (list, tuple)):
         return "[" + ", ".join(_format_arg_value(v) for v in value) + "]"
     if isinstance(value, dict):

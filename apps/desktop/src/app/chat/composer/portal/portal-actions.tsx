@@ -2,6 +2,7 @@ import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, 
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
+import { HERMES_CONTEXT_MENU_TRIGGER_ATTR } from '@/components/ui/context-menu'
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { hostHas } from '@/lib/host-capabilities'
@@ -9,7 +10,7 @@ import { AudioLines, iconSize, Layers3, Square } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { recordAction } from '@/store/desktop-metrics'
 
-import { type ComposerBusyAction, composerSendLabel } from '../busy-submit-state'
+import { composerSendLabel } from '../busy-submit-state'
 import { GHOST_ICON_BTN, PRIMARY_ICON_BTN } from '../control-classes'
 import { useVoiceLivePrewarm } from '../hooks/use-voice-live-prewarm'
 import { sendButtonDisabled } from '../paused-reply'
@@ -18,6 +19,7 @@ import { usePaneGatedMenu } from '../use-pane-gated-menu'
 
 import { PortalSendMenu, useHoldPress } from './portal-send-menu'
 import { PORTAL_TIP_DELAY } from './tip'
+import type { PortalBusyAction } from './turn-controls'
 
 /** Browser-hosted Desktop keeps the editor focused through a press (an iOS tap would drop the
  *  on-screen keyboard); native keeps the press's blur, which closes an open completion list. */
@@ -30,7 +32,7 @@ function keepEditorFocus(event: { preventDefault: () => void }) {
 interface PortalPrimaryActionsProps {
   busy: boolean
   /** What Enter does to the running turn (the busy-input setting); Send does the same. */
-  busyAction?: ComposerBusyAction
+  busyAction?: PortalBusyAction
   canSteer: boolean
   canSubmit: boolean
   cardWaiting: boolean
@@ -93,7 +95,10 @@ export function PortalPrimaryActions({
 
   const touchPress = {
     onPointerCancel: touchSend.onPointerCancel,
-    onPointerDown: touchSend.onPointerDown,
+    onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => {
+      hold.forget()
+      touchSend.onPointerDown(event)
+    },
     onPointerUp: touchSend.onPointerUp
   }
 
@@ -139,7 +144,7 @@ export function PortalPrimaryActions({
           disabled: sendButtonDisabled(disabled, canSubmit),
           hold,
           holdHint: c.holdForOptions,
-          label: composerSendLabel(busy && !cardWaiting, busyAction, c),
+          label: busyAction === 'send' || cardWaiting ? c.send : composerSendLabel(busy, busyAction, c),
           onClick: event => primaryClick(event, () => recordAction('composer.send', 'click')),
           onOpenMenu: sendsIntoTurn ? () => menu.setOpen(true) : undefined,
           touchPress
@@ -238,7 +243,9 @@ function renderSendButton({ disabled, hold, holdHint, label, onClick, onOpenMenu
         onContextMenu={event => {
           if (onOpenMenu) {
             event.preventDefault()
-            hold.cancel()
+            // This press opened the menu, so letting go must not send.
+            hold.claim()
+            touchPress.onPointerCancel()
             onOpenMenu()
           }
         }}
@@ -262,6 +269,8 @@ function renderSendButton({ disabled, hold, holdHint, label, onClick, onOpenMenu
           touchPress.onPointerUp(event)
         }}
         type="submit"
+        // The app's own right-click menu stands aside, also while the composer floats.
+        {...(onOpenMenu ? { [HERMES_CONTEXT_MENU_TRIGGER_ATTR]: '' } : {})}
       >
         <Codicon name="arrow-up" size="1rem" />
       </Button>

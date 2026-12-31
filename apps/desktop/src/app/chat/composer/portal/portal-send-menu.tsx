@@ -42,6 +42,15 @@ export function useHoldPress(enabled: boolean, onHold: () => void) {
 
   return {
     cancel,
+    /** The menu opened from this press by another route (a long press's own `contextmenu`). */
+    claim: () => {
+      cancel()
+      held.current = true
+    },
+    /** Any new press on the slot ends the last hold, whose release may never have clicked. */
+    forget: () => {
+      held.current = false
+    },
     onPointerDown: (event: ReactPointerEvent) => {
       cancel()
       held.current = false

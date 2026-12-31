@@ -4,9 +4,10 @@ import type { ReactNode, RefObject } from 'react'
 import type { ComposerAttachment } from '@/store/composer'
 import type { QueuedPromptEntry } from '@/store/composer-queue'
 
-import type { ComposerBusyAction } from '../busy-submit-state'
 import type { ConversationStatus } from '../hooks/use-voice-conversation'
 import type { ChatBarState, VoiceActivityState, VoiceStatus } from '../types'
+
+import type { PortalBusyAction } from './turn-controls'
 
 /** The redesign composer's whole surface. Classic keeps its own tree and never reads this. */
 export interface PortalComposerProps {
@@ -14,7 +15,7 @@ export interface PortalComposerProps {
   attachments: ComposerAttachment[]
   autoSpeak: boolean
   busy: boolean
-  busyAction?: ComposerBusyAction
+  busyAction?: PortalBusyAction
   canSteer: boolean
   canSubmit: boolean
   cardWaiting?: boolean

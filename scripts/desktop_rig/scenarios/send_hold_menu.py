@@ -181,6 +181,17 @@ def run(leg) -> None:
     leg.shot("5-steered")
     leg.record("steer_landed", _where(leg, "Check the release notes for mistakes", "Also check the dates"))
 
+    # The first press on Stop after a hold and Steer stops the turn; a command reads Send, not Queue.
+    _start_turn(leg, "Check the glossary for mistakes")
+    _type(leg, "/status")
+    leg.record("slash_button", _label(leg))
+    _type(leg, "Also check the spelling")
+    _press(leg, 0.7)
+    _pick(leg, "Steer the current run")
+    leg.record("button_after_steer", _label(leg))
+    _press(leg, 0.05)
+    leg.record("first_stop_worked", _wait(lambda: not _busy(leg), 4))
+
     # Queue by a touch hold: parked for the next turn, the current one keeps going.
     _start_turn(leg, "Check the upgrade guide for mistakes")
     _type(leg, "Then draft the announcement")

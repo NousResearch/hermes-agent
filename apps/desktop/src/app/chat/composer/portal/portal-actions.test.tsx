@@ -82,4 +82,44 @@ describe('PortalPrimaryActions', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Steer the current run' }))
     expect(onSteer).toHaveBeenCalledTimes(1)
   })
+
+  it('a hold whose release never clicks leaves the next Stop working, and a contextmenu press never sends', () => {
+    vi.useFakeTimers()
+
+    const onStop = vi.fn()
+    const onSubmit = vi.fn((event: React.FormEvent) => event.preventDefault())
+    const press = { button: 0, isPrimary: true, pointerType: 'touch' }
+
+    const slot = (hasComposerPayload: boolean) => (
+      <MemoryRouter>
+        <I18nProvider configClient={null} initialLocale="en">
+          <form onSubmit={onSubmit}>
+            <PortalPrimaryActions {...base} busy hasComposerPayload={hasComposerPayload} onStop={onStop} />
+          </form>
+        </I18nProvider>
+      </MemoryRouter>
+    )
+
+    const { container, rerender } = render(slot(true))
+    const send = () => container.querySelector('.portal-composer-send')!
+
+    fireEvent.pointerDown(send(), press)
+    fireEvent.contextMenu(send())
+    fireEvent.pointerUp(send(), press)
+    fireEvent.click(send(), { detail: 1 })
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    fireEvent.pointerDown(send(), press)
+    act(() => void vi.advanceTimersByTime(500))
+    vi.useRealTimers()
+
+    // The open menu took the release, then its choice emptied the box: the slot is Stop now.
+    rerender(slot(false))
+    const stop = container.querySelector('.portal-composer-stop')!
+
+    fireEvent.pointerDown(stop, press)
+    fireEvent.pointerUp(stop, press)
+    fireEvent.click(stop, { detail: 1 })
+    expect(onStop).toHaveBeenCalledTimes(1)
+  })
 })

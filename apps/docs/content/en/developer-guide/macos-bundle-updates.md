@@ -85,6 +85,11 @@ into memory and crashes downloading one that size
 ([electron/electron#55089](https://github.com/electron/electron/issues/55089)).
 The Darwin publish job waits for the arm64 build and its smoke, and serializes channel writes.
 
+Content dates reduce a download only when both the installed ZIP and the new one
+have them, so the first update from a build without them saves nothing extra. An
+app installed from the DMG has no cached ZIP to compare with: its first update
+downloads the whole ZIP and caches it for the next one.
+
 ## Verification limits
 
 Helper tests exercise the strategy, native-event ordering, feed validation,

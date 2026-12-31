@@ -96,6 +96,29 @@ class TestMultiSelectRender:
         assert "Select one or more" not in adapter._bot.send_message.call_args[1]["text"]
 
 
+    @pytest.mark.asyncio
+    async def test_captions_stay_numbered_and_marked_across_a_refresh(self):
+        from approval import clarify_gateway as cm
+        from plugins.platforms.telegram import adapter as tg
+        adapter = _make_adapter()
+        adapter._bot.send_message = AsyncMock(return_value=MagicMock(message_id=102))
+        choices = ["x" * 80 + " staging", "x" * 80 + " production"]
+        cm.register("cidP", "sk-multi", "Pick", choices, multi_select=True)
+
+        with patch.object(tg, "InlineKeyboardButton", lambda text, callback_data: (text, callback_data)), \
+                patch.object(tg, "InlineKeyboardMarkup", lambda rows: rows):
+            await adapter.send_clarify("12345", "Pick", choices, "cidP", "sk-multi")
+            sent = adapter._bot.send_message.call_args[1]["reply_markup"]
+            query = await _tap(adapter, _prompt(adapter, "cidP"), "cl:cidP:t1")
+        refreshed = query.edit_message_reply_markup.call_args.kwargs["reply_markup"]
+
+        for rows, second_marker in ((sent, "☐"), (refreshed, "☑")):
+            assert [row[0] for row in rows[:2]] == [
+                ("☐ 1. " + "x" * 54 + "…", "cl:cidP:t0"),
+                (second_marker + " 2. " + "x" * 54 + "…", "cl:cidP:t1"),
+            ]
+
+
 class TestMultiSelectCallbacks:
     def setup_method(self):
         _clear()
@@ -273,7 +296,7 @@ async def _retap_after_lost_edit(pre_ticked, expected):
     cm.register("cidLost", "sk-multi", "Pick", ["red", "green"], multi_select=True)
     if pre_ticked:
         await _tap(adapter, msg, "cl:cidLost:t0")
-    card = _Card(multi_keyboard(adapter, "cidLost", 2, {0} if pre_ticked else set()))
+    card = _Card(multi_keyboard(adapter, "cidLost", ["red", "green"], {0} if pre_ticked else set()))
 
     for _ in range(2):  # the lost edit, then the user's corrective re-tap
         query = AsyncMock(data="cl:cidLost:t0", message=msg, from_user=MagicMock(id="777", first_name="T"))

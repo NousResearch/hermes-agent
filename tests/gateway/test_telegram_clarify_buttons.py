@@ -25,6 +25,7 @@ if _repo not in sys.path:
 # Minimal Telegram mock so TelegramAdapter can be imported (mirrors
 # test_telegram_approval_buttons.py)
 # ---------------------------------------------------------------------------
+from plugins.platforms.telegram import adapter as tg
 from plugins.platforms.telegram.adapter import TelegramAdapter
 from plugins.platforms.telegram.telegram_clarify_binding import ClarifyPrompt as _ClarifyPrompt
 from gateway.config import PlatformConfig
@@ -97,6 +98,27 @@ class TestTelegramSendClarify:
         # The button label should be short ("1"), not the long choice
         # (we can't inspect mock button labels directly, but the send
         # succeeded — old truncation code could raise on edge cases)
+
+    @pytest.mark.asyncio
+    async def test_shared_prefix_choices_get_distinct_numbered_captions(self):
+        adapter = _make_adapter()
+        adapter._bot.send_message = AsyncMock(return_value=MagicMock(message_id=102))
+        choices = ["x" * 80 + " staging", "x" * 80 + " production", "short"]
+
+        with patch.object(tg, "InlineKeyboardButton", lambda text, callback_data: (text, callback_data)), \
+                patch.object(tg, "InlineKeyboardMarkup", lambda rows: rows):
+            await adapter.send_clarify("12345", "Which?", choices, "cidP", "sk-p")
+
+        kwargs = adapter._bot.send_message.call_args[1]
+        buttons = [row[0] for row in kwargs["reply_markup"]]
+        assert buttons[:3] == [
+            ("1. " + "x" * 56 + "…", "cl:cidP:0"),
+            ("2. " + "x" * 56 + "…", "cl:cidP:1"),
+            ("3. short", "cl:cidP:2"),
+        ]
+        assert buttons[3][1] == "cl:cidP:other"
+        for number, choice in enumerate(choices, 1):
+            assert f"{number}. {choice}" in kwargs["text"]
 
     @pytest.mark.asyncio
     async def test_html_escapes_question(self):

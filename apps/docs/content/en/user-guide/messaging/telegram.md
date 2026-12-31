@@ -1620,8 +1620,14 @@ When the agent calls the `clarify` tool — to ask which approach you prefer, ge
 
 > ❓ Which framework should I use for the dashboard?
 >
+> 1. Next.js
+> 2. Remix
+> 3. Astro
+>
 > [1. Next.js] [2. Remix] [3. Astro]
 > [✏️ Other (type answer)]
+
+Each button caption is the choice's number and text, cut to 60 characters. The cap keeps captions short but does not guarantee a client shows them whole, so the full numbered list stays in the message body and the number maps each button to it. Multi-select prompts use the same captions, with a ☐/☑ marker in front.
 
 Tap a button to answer, or tap **Other** to type a free-form response (the next message you send becomes the answer). Open-ended `clarify` calls (no preset choices) skip the buttons and just capture your next message.
 

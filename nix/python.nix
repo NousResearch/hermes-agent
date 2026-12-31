@@ -84,7 +84,16 @@ let
 
   pythonPackageOverrides =
     final: _prev:
-    if isAarch64Darwin then
+    # The Linux sounddevice wheel is py3-none-any and dlopens the system
+    # PortAudio at import time; the sealed venv has no system library to
+    # find. The nixpkgs build dlopens its own PortAudio by store path.
+    lib.optionalAttrs stdenv.hostPlatform.isLinux {
+      sounddevice = mkPrebuiltOverride final pythonPackages.sounddevice {
+        cffi = [ ];
+      };
+    }
+    // (
+      if isAarch64Darwin then
       {
         numpy = mkPrebuiltOverride final pythonPackages.numpy { };
 
@@ -118,8 +127,9 @@ let
           tqdm = [ ];
         };
       }
-    else
-      { };
+      else
+        { }
+    );
 
   pythonSet =
     (callPackage pyproject-nix.build.packages {

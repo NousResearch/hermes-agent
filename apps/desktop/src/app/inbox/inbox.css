@@ -20,10 +20,70 @@
   padding-block: var(--portal-page-top) var(--portal-page-end-space);
 }
 
+/* The header stays put and the list scrolls, so the stage hands its column to them (portal-pages.css):
+   the list's scrollbar sits at the page's edge, and every row lines up with the title. */
+:root[data-shell='portal'] .inbox-page > .inbox-stage.page-stage {
+  --page-stage-scrollbar: var(--portal-page-scrollbar-gutter);
+
+  padding-inline: 0;
+}
+
+.inbox-stage > :not(.inbox-body),
+.inbox-body > :not(.inbox-list) {
+  padding-inline: var(--page-stage-gutter);
+}
+
+:where(:root[data-shell='portal']) .inbox-list {
+  padding-inline: var(--page-stage-pad-start) var(--page-stage-pad-end);
+  scrollbar-gutter: stable both-edges;
+}
+
+/* As every page card (page-section.css): the fill bleeds over the page inset, the text sits on the column. */
+:where(:root[data-shell='portal']) .inbox-list > ul {
+  max-width: none;
+  margin-inline: calc(-1 * var(--page-content-inset));
+  padding-inline: 0;
+}
+
+:where(:root[data-shell='portal']) .inbox-list [data-slot='row-button'] {
+  padding-inline: var(--page-content-inset);
+}
+
+/* The empty card sits under the header, as on Routines. */
+.inbox-body > [data-page-surface] {
+  place-items: start stretch;
+}
+
+/* One icon needs no row of its own: it stays beside the title when a narrow pane stacks the header. */
+.inbox-stage .portal-page-header-title {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'title actions'
+    'description description';
+}
+
+.inbox-stage .portal-page-header-actions {
+  flex-wrap: nowrap;
+  margin-top: 0;
+}
+
 /* Compact Inbox follows the zone's 48px navigation row: 8 to the title, matching Library. */
 @media (max-width: 639.98px) {
   .inbox-stage {
     padding-block-start: 0.5rem;
+  }
+
+  :root[data-shell='portal'] .inbox-page > .inbox-stage.page-stage {
+    --page-stage-scrollbar: 0px;
+  }
+
+  :where(:root[data-shell='portal']) .inbox-list {
+    scrollbar-gutter: auto;
+  }
+
+  /* The card reaches the window's edge, which would cut off a ring drawn around it. */
+  :where(:root[data-shell='portal']) .inbox-list [data-slot='row-button'] {
+    --tw-ring-inset: inset;
   }
 }
 

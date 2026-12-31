@@ -82,7 +82,7 @@ export function InboxScroller({ children }: { children: ReactNode }) {
   }, [inSplit])
 
   return (
-    <div className="h-full overflow-y-auto [scrollbar-gutter:stable]" ref={ref}>
+    <div className="inbox-list h-full overflow-y-auto [scrollbar-gutter:stable]" ref={ref}>
       {children}
     </div>
   )

@@ -14,6 +14,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { MINUTE, relativeTime } from '@/lib/time'
 import { cn } from '@/lib/utils'
+import { $onlyAgent } from '@/store/ask-hermes'
 import {
   $inboxItems,
   $inboxLoaded,
@@ -84,6 +85,7 @@ export function InboxView(props: InboxViewProps) {
   const loaded = useStore($inboxLoaded)
   const loadError = useStore($inboxLoadError)
   const unsupported = useStore($inboxUnsupported)
+  const onlyAgent = useStore($onlyAgent)
   const labels = new Map(useStore($profiles).map(profile => [profile.name, profileLabel(profile)]))
   const now = useMinuteClock()
   const [refreshing, setRefreshing] = useState(false)
@@ -129,6 +131,8 @@ export function InboxView(props: InboxViewProps) {
   }
 
   const portal = usePortalShell()
+  // The name says nothing once it is known to be the only agent on any machine. Classic always keeps it.
+  const showAgent = !portal || !onlyAgent
 
   const refreshControl = (
     <Tip label={refreshing ? copy.refreshing : copy.refresh}>
@@ -176,7 +180,7 @@ export function InboxView(props: InboxViewProps) {
             <li data-inbox-key={item.key} key={item.key}>
               <InboxRowCard
                 age={relativeTime(item.delivered_at * 1000, now, locale)}
-                agentLabel={labels.get(item.profile) ?? profileLabel({ name: item.profile })}
+                agentLabel={showAgent ? (labels.get(item.profile) ?? profileLabel({ name: item.profile })) : undefined}
                 item={item}
                 onOpen={open}
               />
@@ -194,7 +198,7 @@ export function InboxView(props: InboxViewProps) {
         <div className="inbox-stage page-stage">
           <PageHeader
             actions={refreshControl}
-            description={items.length === 0 ? undefined : copy.emptyDesc}
+            description={items.length === 0 ? undefined : t.pageDescriptions.inbox}
             title={copy.title}
           />
           <div className="inbox-body">{body}</div>

@@ -3,8 +3,9 @@ import { atom } from 'nanostores'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
 
-import type { HermesConnection } from '@/global'
+import type { DesktopConnectionsRegistry, HermesConnection } from '@/global'
 import { I18nProvider } from '@/i18n'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import * as Gateway from '@/store/gateway'
 import { _resetInboxForTests, refreshInbox } from '@/store/inbox'
 import { $profiles, $showAllProfiles } from '@/store/profile'
@@ -21,6 +22,7 @@ import { $shellChoice } from '@/store/shell-variant'
 import type { ProfileInfo } from '@/types/hermes'
 
 import { InboxNavBadge } from '../chat/sidebar/inbox-nav-badge'
+import { ErrorToasts } from '../contrib/error-toasts'
 import { RouteTileContext } from '../overlays/overlay-view'
 import { CRON_ROUTE } from '../routes'
 
@@ -446,5 +448,37 @@ it('holds the place when the page gets its full width right after it is back', a
   } finally {
     vi.unstubAllGlobals()
     undoLayout()
+  }
+})
+
+it.each<[string, boolean, null | string[], string[], boolean]>([
+  ['the only agent', true, ['local'], ['default'], false],
+  ['two agents here', true, ['local'], ['default', 'work'], true],
+  ['one agent here, a second machine saved', true, ['local', 'lab'], ['default'], true],
+  ['machines still loading', true, null, ['default'], true],
+  ['agents still loading', true, ['local'], [], true],
+  ['the only agent, classic', false, ['local'], ['default'], true]
+])("leaves out the row's agent only when it is known to be the only one (%s)", async (...row) => {
+  const [, redesign, machines, agents, named] = row
+  $connection.set({ connectionId: 'local', mode: 'local' } as HermesConnection)
+  $connectionsRegistry.set(machines && ({ connections: machines.map(id => ({ id })) } as DesktopConnectionsRegistry))
+  $profiles.set(agents.map(name => ({ display_name: name === 'default' ? 'Atlas' : name, name })) as ProfileInfo[])
+  vi.mocked(Gateway.requestGatewayForAgent).mockResolvedValue({
+    items: [
+      { delivered_at: 10, job_id: 'job', job_name: 'Digest', preview: 'Done', running: false, session_id: 'run', unread: false }
+    ],
+    unread_count: 0
+  })
+
+  try {
+    // Works out the only agent from the lists above, as in the app.
+    render(<ErrorToasts />, { wrapper: MemoryRouter })
+    await renderInbox(redesign)
+    const name = agents.length ? 'Atlas' : 'Hermes'
+    expect(screen.getAllByRole('button', { name: /^Digest/ })[0].textContent?.includes(name)).toBe(named)
+  } finally {
+    $profiles.set([])
+    $connectionsRegistry.set(null)
+    $connection.set(null)
   }
 })

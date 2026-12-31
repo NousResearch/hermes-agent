@@ -5,6 +5,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import { Worker } from 'node:worker_threads'
 
 import { afterEach, test, vi } from 'vitest'
 
@@ -297,6 +298,87 @@ test('a detach during a registry read cannot stamp the old credentials with the 
   assert.deepEqual(await lookup(url), { access: '' })
 })
 
+test('a single sharing error retries both observations before using browser credentials', async () => {
+  const { registry, lookup } = browserRoutes()
+  const url = 'https://work.example'
+  const stat = vi.spyOn(fs.promises, 'stat').mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EPERM' }))
+  try {
+    assert.deepEqual(await lookup(url), { mode: 'local', route: '' })
+  } finally {
+    stat.mockRestore()
+  }
+
+  const doc = readJson(registry.file)
+  doc.connections.push({ id: 'work', kind: 'remote', label: 'Work', url })
+  doc.revision++
+  writeJson(registry.file, doc)
+  const read = vi.spyOn(fs, 'readFileSync').mockImplementationOnce(() => {
+    throw Object.assign(new Error('replacing'), { code: 'EBUSY' })
+  })
+  try {
+    assert.deepEqual(await lookup(url), { mode: 'local', route: url })
+    assert.equal(read.mock.calls[0][0], registry.file)
+  } finally {
+    read.mockRestore()
+  }
+})
+
+test('a sharing error during strict config reload cannot preserve the previous mode', async () => {
+  const { config, lookup } = browserRoutes()
+  writeJson(config.file, { mode: 'remote', remote: { url: 'https://work.example' }, profiles: {} })
+  const read = vi.spyOn(fs, 'readFileSync').mockImplementationOnce(() => {
+    throw Object.assign(new Error('locked'), { code: 'EBUSY' })
+  })
+  try {
+    assert.equal((await lookup('https://work.example')).mode, 'remote')
+    assert.equal(read.mock.calls[0][0], config.file)
+  } finally {
+    read.mockRestore()
+  }
+})
+
+test('a stuck worker cannot prevent two fresh samples after the async pool recovers', async () => {
+  const { config, registry, lookup } = browserRoutes()
+  const url = 'https://work.example'
+  const hold = Promise.withResolvers<fs.Stats>()
+  const stat = vi.spyOn(fs.promises, 'stat').mockReturnValue(hold.promise)
+  const post = vi.spyOn(Worker.prototype, 'postMessage').mockImplementation(() => {})
+  vi.useFakeTimers()
+  try {
+    const first = assert.rejects(lookup(url), /timed out/)
+    await vi.advanceTimersByTimeAsync(2100)
+    await first
+    await assert.rejects(lookup(url), /still unavailable/)
+    assert.equal(stat.mock.calls.length, 2)
+    assert.equal(post.mock.calls.length, 1)
+    hold.resolve(fs.statSync(registry.file))
+    await vi.advanceTimersByTimeAsync(0)
+    vi.useRealTimers()
+    stat.mockRestore()
+
+    const reads = vi.spyOn(fs.promises, 'stat')
+    try {
+      const headers = { mode: 'local', route: '' }
+      assert.deepEqual(await Promise.all([lookup(url), lookup(url)]), [headers, headers])
+      assert.deepEqual(
+        reads.mock.calls.map(([file]) => file),
+        [config.file, registry.file, config.file, registry.file]
+      )
+      assert.equal(post.mock.calls.length, 1)
+    } finally {
+      reads.mockRestore()
+    }
+  } finally {
+    vi.useRealTimers()
+    stat.mockRestore()
+    const worker = post.mock.contexts[0]
+    post.mockRestore()
+    if (worker instanceof Worker) {
+      await worker.terminate()
+    }
+  }
+})
+
 test('a failed registry read cannot send cached browser credentials after a detach', async () => {
   const { config, registry } = browserRoutes()
   const doc = readJson(registry.file)
@@ -313,12 +395,16 @@ test('a failed registry read cannot send cached browser credentials after a deta
   doc.connections.pop()
   doc.revision++
   writeJson(registry.file, doc)
-  const read = vi.spyOn(fs, 'readFileSync').mockImplementationOnce(() => {
+  const deny = () => {
     throw Object.assign(new Error('access denied'), { code: 'EACCES' })
-  })
+  }
+  const read = vi.spyOn(fs, 'readFileSync').mockImplementationOnce(deny).mockImplementationOnce(deny)
   try {
     await assert.rejects(lookup(url), /access denied/)
-    assert.equal(read.mock.calls[0][0], registry.file)
+    assert.deepEqual(
+      read.mock.calls.map(([file]) => file),
+      [registry.file, registry.file]
+    )
   } finally {
     read.mockRestore()
   }

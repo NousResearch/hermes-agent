@@ -144,7 +144,7 @@ class StoreReadError extends Error {
     readonly file: string,
     cause: unknown
   ) {
-    super(`gateway connections store is unreadable: ${(cause as Error).message}`)
+    super(`gateway connections store is unreadable: ${(cause as Error).message}`, { cause })
   }
 }
 

@@ -29,7 +29,8 @@ const STAT_WORKER = `
     try {
       parentPort.postMessage(workerData.map(file => fs.statSync(file, { throwIfNoEntry: false })))
     } catch (error) {
-      parentPort.postMessage(error)
+      // Structured cloning an Error drops the Node-specific error code.
+      parentPort.postMessage({ error, code: error.code })
     }
   })
 `
@@ -37,6 +38,7 @@ const STAT_WORKER = `
 export function createConnectionFileObserver(config: string, registry: string) {
   let sampling: Promise<Stamps> | undefined
   let worker: Worker | undefined
+  let polling = false
   let pending: PromiseWithResolvers<FileStats> | undefined
 
   async function dedicated(): Promise<Stamps> {
@@ -48,9 +50,9 @@ export function createConnectionFileObserver(config: string, registry: string) {
 
     if (!worker) {
       worker = new Worker(STAT_WORKER, { eval: true, workerData: [config, registry] })
-      worker.on('message', (result: Error | FileStats) => {
-        if (result instanceof Error) {
-          pending?.reject(result)
+      worker.on('message', (result: { error: Error; code?: string } | FileStats) => {
+        if ('error' in result) {
+          pending?.reject(Object.assign(result.error, { code: result.code }))
         } else {
           pending?.resolve(result)
         }
@@ -80,7 +82,9 @@ export function createConnectionFileObserver(config: string, registry: string) {
   }
 
   async function sample(): Promise<Stamps> {
-    if (worker) {
+    // Never queue a second pair on a blocked pool. If the worker itself
+    // timed out, let the pool take over as soon as both old stats settle.
+    if (polling || (worker && !pending)) {
       return dedicated()
     }
 
@@ -89,9 +93,13 @@ export function createConnectionFileObserver(config: string, registry: string) {
     const deadline = Promise.withResolvers<null>()
     const timer = setTimeout(() => deadline.resolve(null), 100)
     try {
-      const pair = Promise.all([metadata(config), metadata(registry)])
+      const stats = [metadata(config), metadata(registry)] as const
+      polling = true
+      void Promise.allSettled(stats).then(() => {
+        polling = false
+      })
 
-      return (await Promise.race([pair, deadline.promise])) ?? dedicated()
+      return (await Promise.race([Promise.all(stats), deadline.promise])) ?? dedicated()
     } finally {
       clearTimeout(timer)
     }

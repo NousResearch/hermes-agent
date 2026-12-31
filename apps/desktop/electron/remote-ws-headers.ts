@@ -131,7 +131,7 @@ export function createBrowserHeaderLookup<C, R>(
 ) {
   const observe = createConnectionFileObserver(config.file, registry.file)
 
-  return async (url: string) => {
+  async function snapshot(): Promise<[C, R]> {
     // An external writer can replace either file while the other stat waits.
     // Two matching samples bracket a common snapshot. On churn reload both
     // strictly once, rather than applying a mixed pair or retrying indefinitely.
@@ -139,11 +139,24 @@ export function createBrowserHeaderLookup<C, R>(
     const [configAfter, registryAfter] = await observe()
     const stable = configBefore === configAfter && registryBefore === registryAfter
 
-    return resolve(
-      url,
-      config.readObserved(stable ? configAfter : null),
-      registry.readObserved(stable ? registryAfter : null)
-    )
+    return [config.readObserved(stable ? configAfter : null), registry.readObserved(stable ? registryAfter : null)]
+  }
+
+  return async (url: string) => {
+    const [current, saved] = await snapshot().catch(async (error: NodeJS.ErrnoException) => {
+      const code = error?.code ?? (error?.cause as NodeJS.ErrnoException | undefined)?.code
+      if (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY') {
+        throw error
+      }
+
+      // A file replacement can briefly deny access. Retry the complete
+      // snapshot once, never the request itself or an unchecked old token.
+      await new Promise<void>(resume => setTimeout(resume, 25))
+
+      return snapshot()
+    })
+
+    return resolve(url, current, saved)
   }
 }
 

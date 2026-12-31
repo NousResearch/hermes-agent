@@ -917,12 +917,17 @@ class GatewayGoalsMixin(GatewayGoalsWakeupMixin):
             # Warm once per scan: the scan reads every persisted loop and goal, and a cold cache
             # would run the state.db init on the loop thread before the first read.
             await self._warm_goals_session_db("idle wakeup")
-            # Goals first: one that resumes stops deferring this session's /loop tick.
-            await self._parked_goal_wakeup(profile_name, warned_no_route)
+            # Goals first: one that resumes stops deferring this session's /loop tick. A goal whose wake
+            # could not be delivered keeps its wait, so its loop waits too: asking the loop's boundary
+            # question (goal_blocks_loop_tick) settles a satisfied barrier, and this scan deliberately
+            # kept it for the retry.
+            deferred_goals = await self._parked_goal_wakeup(profile_name, warned_no_route)
             # Off-loop too: the read is lock-free under WAL but convoys on the writer lock without it.
             active_loops = await self._run_in_executor_with_context(list_active_loops)
             now = time.time()
             for sid, state in active_loops:
+                if sid in deferred_goals:
+                    continue
                 await self._loop_wakeup_fire_one(sid, state, now, warned_no_route, profile_name)
 
         while self._running:

@@ -60,40 +60,36 @@ class GatewayGoalsWakeupMixin:
             source.profile = profile  # the injected turn's runtime scope, as ``_loop_route_source`` pins it
         return source, entry.session_key
 
-    async def _parked_goal_wakeup(self, profile: str | None, warned_no_route: set) -> None:
-        """Resume every gateway-owned parked goal whose barrier has lifted, in this store."""
+    async def _parked_goal_wakeup(self, profile: str | None, warned_no_route: set) -> set[str]:
+        """Resume every gateway-owned parked goal whose barrier has lifted, in this store.
+
+        Returns the session ids whose wake was due but could not be delivered on this tick (refused,
+        declined, busy). Their ``/loop`` tick is skipped: asking ``goal_blocks_loop_tick`` settles a
+        satisfied barrier, and this scan has deliberately kept it for the retry."""
         from hermes_cli.goals import list_parked_goals
 
+        deferred: set[str] = set()
         hits = await self._run_in_executor_with_context(list_parked_goals)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         for sid, _state in hits:
             try:
-                await self._parked_goal_wake_one(sid, profile, warned_no_route)
+                deferred_here = await self._parked_goal_wake_one(sid, profile, warned_no_route)
             except Exception as exc:  # health: allow BLE001 -- one unreadable goal must not stop the scan
                 logger.debug("goal wakeup for %s failed: %s", sid, exc)
+                deferred_here = True
+            if deferred_here:
+                deferred.add(sid)
+        return deferred
 
-    async def _parked_goal_wake_one(self, sid: str, profile: str | None, warned_no_route: set) -> None:
+    async def _parked_goal_wake_one(self, sid: str, profile: str | None, warned_no_route: set) -> bool:
         """Wake ``sid``'s parked goal once its barrier has lifted; settle the barrier only after the wake.
 
         The barrier is read, never cleared, until a turn is actually committed: a refused admission or a
-        route that cannot start a turn leaves it in place, so the next idle tick retries the wake."""
+        route that cannot start a turn leaves it in place, so the next idle tick retries the wake. True
+        reports exactly that deferral (a due wake this tick did not deliver)."""
         source, session_key = await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             self._unattended_source, sid, profile)
         if source is None:
-            return
-        adapter = self._delivery_adapter_for(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-        if adapter is None:
-            if ("goal", sid) not in warned_no_route:
-                warned_no_route.add(("goal", sid))
-                logger.debug("goal wakeup: no adapter for platform %r (session %s, profile %s)",
-                             getattr(source.platform, "value", source.platform), sid, profile)
-            return
-        if self._wake_busy(session_key, adapter):
-            return  # a turn is in flight: its own post-turn judgment picks the goal up
-        from agent.estop import check_paused
-
-        # The wake's turn bypasses the inbound estop gate; leaving the barrier set keeps it parked.
-        if check_paused("goal", logger):
-            return
+            return False  # not this gateway's to wake: the loop scan decides for itself
 
         def due():
             """``(prompt, state)`` once the wait has lifted, else None. Off-loop, and READ-ONLY: settling the
@@ -108,16 +104,31 @@ class GatewayGoalsWakeupMixin:
 
         wake = await self._run_in_executor_with_context(due)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if wake is None or not wake[0]:
-            return
+            return False  # nothing is due: the wait may be spent by whoever asks next
         prompt, state = wake
+        adapter = self._delivery_adapter_for(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if adapter is None:
+            if ("goal", sid) not in warned_no_route:
+                warned_no_route.add(("goal", sid))
+                logger.debug("goal wakeup: no adapter for platform %r (session %s, profile %s)",
+                             getattr(source.platform, "value", source.platform), sid, profile)
+            return True
+        if self._wake_busy(session_key, adapter):
+            return True  # a turn is in flight: its own post-turn judgment picks the goal up
+        from agent.estop import check_paused
+
+        # The wake's turn bypasses the inbound estop gate; leaving the barrier set keeps it parked.
+        if check_paused("goal", logger):
+            return True
         # A restarted gateway's egress routing is cold: warm it like every other revived wake.
         self._prime_revived_route(adapter, source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if not await self._dispatch_goal_wake(source, adapter, prompt, state, session_key, sid):
-            return  # nothing ran, so the barrier still stands and the next tick tries again
+            return True  # nothing ran, so the barrier still stands and the next tick tries again
         logger.info("goal wakeup — resuming %s after its wait lifted", sid)
         waited = _barrier_fields(state)
         await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             self._settle_goal_wait, sid, waited)
+        return False
 
     def _wake_busy(self, session_key: str | None, adapter) -> bool:
         """Whether a turn (queued or running) already owns this chat's idle boundary."""

@@ -381,6 +381,23 @@ def _admissions(monkeypatch, *, admit=True, refuses=""):
     return calls
 
 
+async def _run_one_tick(runner, monkeypatch):
+    """One idle wakeup scan: the start-up grace, then exactly one store scan (goal scan, then loops)."""
+    original_sleep = asyncio.sleep
+    passes = {"n": 0}
+
+    async def one_pass(delay):
+        passes["n"] += 1
+        if passes["n"] >= 2:
+            runner._running = False
+        return await original_sleep(0)
+
+    runner._running = True
+    with monkeypatch.context() as mp:
+        mp.setattr(asyncio, "sleep", one_pass)
+        await GatewayRunner._loop_wakeup_watcher(runner, interval=0)
+
+
 class TestIdleParkedGoalWake:
     @pytest.mark.asyncio
     async def test_the_idle_wakeup_watcher_admits_one_continuation_for_an_expired_wait(self, wait_env, monkeypatch):
@@ -470,27 +487,26 @@ class TestIdleParkedGoalWake:
         assert _goal_state().waiting_until == 0.0
 
     @pytest.mark.asyncio
-    async def test_the_loop_scans_boundary_question_never_clears_an_unaccepted_goal_wait(
-            self, wait_env, monkeypatch):
-        from hermes_cli.loops import goal_blocks_loop_tick
+    async def test_a_deferred_goal_wake_holds_its_due_loop_and_its_wait(self, wait_env, monkeypatch):
+        from hermes_cli import loops as loop_state
 
-        runner, _adapter = _wait_runner()
+        runner, adapter = _wait_runner()
         _park_goal(time.time() - 1)
+        loop_state.LoopManager(session_id=_WAIT_SID).set("poll CI", interval_seconds=60)  # due now
         _admissions(monkeypatch, refuses="storage_unavailable")
 
-        await GatewayRunner._parked_goal_wakeup(runner, None, set())
+        await _run_one_tick(runner, monkeypatch)
         deadline = _goal_state().waiting_until
-        assert deadline  # refused: the wait stays parked for its retry
-
-        # The same tick's loop scan asks the goal whether it owns the idle boundary. Reading that answer
-        # used to settle the expired barrier, dropping the wake the goal scan had just kept for a retry.
-        assert goal_blocks_loop_tick(_WAIT_SID) is True
-        assert _goal_state().waiting_until == deadline
+        assert deadline  # the goal wake was refused: the wait stays parked for its retry
+        assert loop_state.load_loop(_WAIT_SID).ticks_fired == 0  # the loop after it in the tick must not fire
 
         calls = _admissions(monkeypatch)
-        await GatewayRunner._parked_goal_wakeup(runner, None, set())
-        assert len(calls) == 1
-        assert _goal_state().waiting_until == 0.0  # the retry settled it
+        await _run_one_tick(runner, monkeypatch)
+
+        assert [producer for producer, *_ in calls] == ["goal-continuation"]
+        assert _goal_state().waiting_until == 0.0  # the retry admitted and settled it
+        assert loop_state.load_loop(_WAIT_SID).ticks_fired == 0  # the running goal owns the boundary
+        assert adapter._pending_messages == {}
 
     @pytest.mark.asyncio
     async def test_a_wait_that_has_not_expired_is_left_parked(self, wait_env, monkeypatch):

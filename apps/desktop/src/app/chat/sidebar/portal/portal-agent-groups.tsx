@@ -56,9 +56,16 @@ import {
 } from '@/store/portal-projects'
 import { $portalSidebarStyle, isCondensedSidebarStyle } from '@/store/portal-sidebar-style'
 import { $activeGatewayProfile } from '@/store/profile'
-import { $sessionProfilesTruncated, $sessionProfilesUsage, knownSessionOwner } from '@/store/session'
+import {
+  $sessionOwnerHintsVersion,
+  $sessionProfilesTruncated,
+  $sessionProfilesUsage,
+  knownSessionOwner
+} from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
+import type { SessionOwnerScope } from '@/store/session-request-router'
 import { $sessionTiles } from '@/store/session-states'
+import { $groupChatInFront } from '@/store/workspace-focus'
 
 import { type NewSessionSplitHandler, startNewSessionDrag } from '../../new-session-drag'
 import { $pendingNewSessionTabs, newSessionTabKey } from '../../new-session-tab'
@@ -66,7 +73,8 @@ import { tileOwnerRoute } from '../../session-tile-owner'
 import { useAgentSections } from '../agent-sections'
 import { ProfileGroupHeaderSlot } from '../gateway-groups'
 import { useHiddenAgentCopy } from '../hidden-agent-copy'
-import { SimplifiedBotChatRow, useBotModeLoaded } from '../simplified-bot-chat-row'
+import { mainChatOwner, mainChatOwnerStores } from '../provisional-chats'
+import { SimplifiedBotChatRow, useAgentBotChat, useBotModeLoaded } from '../simplified-bot-chat-row'
 import { SimplifiedGatewayHeader } from '../simplified-gateway-header'
 import {
   newChatOpensNewTab,
@@ -87,7 +95,7 @@ import type { NewAgentOffer } from './new-agent-offers'
 import { SearchHeldTip } from './portal-agent-collapse-tip'
 import { PortalAgentContextMenu, PortalAgentMenu } from './portal-agent-menu'
 import { AgentScreenRow } from './portal-agent-screen'
-import { formatCollapsedRollupSpoken, PortalCollapsedRollup } from './portal-collapsed-rollup'
+import { formatCollapsedRollupSpoken, PortalCollapsedRollup, RollupLine } from './portal-collapsed-rollup'
 import { PortalDisclosure } from './portal-disclosure'
 import { resetPortalSidebarFilters } from './portal-filter-menu'
 import { PortalHiddenAgents } from './portal-hidden-agents'
@@ -268,6 +276,28 @@ interface AgentCardHeadingProps extends Pick<
   verbs: AgentHeadingVerbs
 }
 
+/** What a card says instead of its chat count: the live work it speaks for, else that its Bot Chat holds
+ *  a reply nobody read. */
+function useAgentCardRollup(agent: SimplifiedAgent, open: boolean, collapsedSessions: readonly SessionInfo[]) {
+  const { t } = useI18n()
+  const c = useHiddenAgentCopy()
+  const botChat = useAgentBotChat(agent)
+  const { summary, workingAttr } = useCollapsedLiveSummary(open, collapsedSessions, botChat)
+  const look = { align: 'start', className: 'portal-collapsed-rollup--agent', slotKey: `agent:${agentKey(agent)}` } as const
+
+  if (!summary.dominant && botChat.state === 'unread') {
+    const line = <RollupLine {...look} segments={[{ text: c.unread, tone: 'muted' }]} state="unread" />
+
+    return { line, spoken: c.unread, workingAttr }
+  }
+
+  return {
+    line: summary.dominant ? <PortalCollapsedRollup {...look} summary={summary} /> : undefined,
+    spoken: formatCollapsedRollupSpoken(summary, t.sidebar.row),
+    workingAttr
+  }
+}
+
 /** The agent's own row: tile, name, menus, New chat and disclosure. The list above it renders for
  *  every chat that starts, moves or ends; this draws again only when its own agent changes. */
 const AgentCardHeading = memo(function AgentCardHeading({
@@ -293,23 +323,14 @@ const AgentCardHeading = memo(function AgentCardHeading({
   const { t } = useI18n()
   const c = useHiddenAgentCopy()
   const caretRef = useCaretFlip(open)
-  const outlineRef = useAgentOutline(open, deviceOpen)
+  const outlineRef = useAgentOutline(selected, deviceOpen)
   const headingRef = useRevealWhenSelected<HTMLDivElement>(selected)
   const connectionHydrating = useStoreSelector($hydratingSecondaryConnections, connections =>
     Boolean(agent.connectionId && connections.has(agent.connectionId))
   )
   const toggleLabel = `${open ? t.common.collapse : t.common.expand}: ${agent.label}`
   const hydrating = chats.value === 0 && !chats.more && connectionHydrating
-  const collapsedLive = useCollapsedLiveSummary(open, collapsedSessions)
-  const rollupSpoken = formatCollapsedRollupSpoken(collapsedLive.summary, t.sidebar.row)
-  const collapsedRollup = collapsedLive.summary.dominant ? (
-    <PortalCollapsedRollup
-      align="start"
-      className="portal-collapsed-rollup--agent"
-      slotKey={`agent:${agentKey(agent)}`}
-      summary={collapsedLive.summary}
-    />
-  ) : undefined
+  const rollup = useAgentCardRollup(agent, open, collapsedSessions)
 
   const chatSummary = chats.more
     ? t.simplifiedAgents.chatCountAtLeast(chats.value)
@@ -341,7 +362,7 @@ const AgentCardHeading = memo(function AgentCardHeading({
         data-active-agent={selected ? '' : undefined}
         data-drop-hover={dragOver ? 'true' : undefined}
         data-slot="agent-heading"
-        data-working={collapsedLive.workingAttr}
+        data-working={rollup.workingAttr}
         draggable
         onContextMenu={event => event.stopPropagation()}
         onDragEnd={verbs.onDragEnd}
@@ -357,10 +378,10 @@ const AgentCardHeading = memo(function AgentCardHeading({
         </svg>
         <SimplifiedBotChatRow
           agent={agent}
-          ariaLabel={rollupSpoken ? `${agent.label}, ${rollupSpoken}` : undefined}
+          ariaLabel={rollup.spoken ? `${agent.label}, ${rollup.spoken}` : undefined}
           count={bareCount}
           fallbackSummary={summary}
-          summary={collapsedRollup}
+          summary={rollup.line}
         />
         <PortalAgentMenu
           agent={agent}
@@ -542,29 +563,28 @@ const AgentCard = memo(function AgentCard({
   )
 }, samePropsBy<AgentCardProps>({ agent: sameShallow, chats: sameShallow, children: sameNode, collapsedSessions: sameList, run: sameRun }))
 
-/** The agent the focused chat belongs to: its tile's owner, else its row's, else the active one. */
-function viewedAgentKey(input: {
+/** The one listed agent the chat on screen belongs to. Two rows can stand for the same backend agent; the one the chat was opened under is lit. */
+function viewedAgentRow(input: {
   activeConnection: ReturnType<typeof $activeConnectionId.get>
-  activeProfile: ReturnType<typeof $activeGatewayProfile.get>
-  allSessions: SessionInfo[]
-  focused: null | string
+  agents: readonly SimplifiedAgent[]
   owner: null | string
-  tiles: ReturnType<typeof $sessionTiles.get>
+  viewedOwner: NonNullable<SessionOwnerScope>
 }): string {
-  const { focused } = input
-  const viewedOwner = focused
-    ? (tileOwnerRoute(input.tiles, input.allSessions, focused) ?? knownSessionOwner(input.allSessions, focused))
-    : undefined
-
+  const { viewedOwner } = input
   const viewedProfile =
-    typeof viewedOwner === 'string'
-      ? viewedOwner
-      : viewedOwner?.targetProfile || viewedOwner?.profile || input.activeProfile
+    typeof viewedOwner === 'string' ? viewedOwner : viewedOwner.targetProfile || viewedOwner.profile
 
   const viewedConnection =
-    viewedOwner && typeof viewedOwner === 'object' ? viewedOwner.connectionId : (input.activeConnection ?? input.owner)
+    typeof viewedOwner === 'object' ? viewedOwner.connectionId : (input.activeConnection ?? input.owner)
 
-  return agentSidebarKey({ connectionId: viewedConnection, profile: viewedProfile })
+  const key = agentSidebarKey({ connectionId: viewedConnection, profile: viewedProfile })
+  const rows = input.agents.filter(agent => agentKey(agent) === key)
+  const openedAs = typeof viewedOwner === 'object' ? viewedOwner.profile : viewedProfile
+
+  const row =
+    rows.find(agent => agent.profile === openedAs) ?? rows.find(agent => agent.profile === viewedProfile) ?? rows[0]
+
+  return row ? agentRowKey(row) : ''
 }
 
 /** Listed agents per machine: hidden agents are not listed, so they do not count (HADESK-435). */
@@ -745,15 +765,27 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
 
   // Read once for the list, as the one key it comes to: a click inside the same agent draws nothing
   // here, and one that changes agents draws the card it leaves and the card it lands on.
-  const viewedKey = useStoresSelector([$focusedStoredSessionId, $sessionTiles], () =>
-    viewedAgentKey({
-      activeConnection,
-      activeProfile,
-      allSessions: props.allSessions,
-      focused: $focusedStoredSessionId.get(),
-      owner,
-      tiles: $sessionTiles.get()
-    })
+  // As the chat's own row: an unsent chat lights the agent it will be sent to, until its row goes (behind a page).
+  // A group chat in front is nobody's own, so no card is lit.
+  const viewedRow = useStoresSelector(
+    [$focusedStoredSessionId, $groupChatInFront, $sessionOwnerHintsVersion, $sessionTiles, ...mainChatOwnerStores],
+    () => {
+      const focused = $focusedStoredSessionId.get()
+      const viewedOwner = focused
+        ? (tileOwnerRoute($sessionTiles.get(), props.allSessions, focused) ??
+          knownSessionOwner(props.allSessions, focused) ??
+          activeProfile)
+        : mainChatOwner()
+
+      return !viewedOwner || $groupChatInFront.get()
+        ? ''
+        : viewedAgentRow({
+            activeConnection,
+            agents,
+            owner,
+            viewedOwner
+          })
+    }
   )
 
   const isHidden = (agent: SimplifiedAgent) => hidden.has(agentKey(agent))
@@ -898,7 +930,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
         projectCount={projectCount}
         run={run}
         screen={botMode && machineOrderKey(agent.connectionId) === machineOrderKey(owner)}
-        selected={viewedKey === key}
+        selected={viewedRow === agentRowKey(agent)}
         splittable={Boolean(props.onNewSessionSplit)}
         verbs={verbs}
       >

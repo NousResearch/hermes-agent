@@ -39,13 +39,26 @@ function decodeSummary(encoded: string): CollapsedLiveSummary {
   }
 }
 
+/** The live work a header speaks for: its folded chats, plus the one no list shows (`unlisted`, an
+ *  agent's Bot Chat), which counts while the list is open too. */
 export function useCollapsedLiveSummary(
   open: boolean,
-  sessions: readonly { id: string }[]
+  sessions: readonly { id: string }[],
+  unlisted?: { id: null | string; state: SessionDotState }
 ): { summary: CollapsedLiveSummary; workingAttr: 'true' | undefined } {
-  const encoded = useStoreSelector($sessionDotStateById, states =>
-    open ? '' : encodeSummary(summarizeLiveDotStates(sessions, states))
-  )
+  const encoded = useStoreSelector($sessionDotStateById, states => {
+    const folded = open ? [] : sessions
+
+    if (!unlisted?.id) {
+      return encodeSummary(summarizeLiveDotStates(folded, states))
+    }
+
+    const { id, state } = unlisted
+
+    return encodeSummary(
+      summarizeLiveDotStates([...folded.filter(session => session.id !== id), { id }], { ...states, [id]: state })
+    )
+  })
 
   const summary = useMemo(() => decodeSummary(encoded), [encoded])
 

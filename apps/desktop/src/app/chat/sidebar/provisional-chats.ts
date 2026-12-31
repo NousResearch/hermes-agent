@@ -36,6 +36,8 @@ import {
 } from '@/store/session'
 import { TILE_PANE_PREFIX } from '@/store/session-focus'
 import { $removedSessionIds } from '@/store/session-removal'
+import type { SessionOwnerScope } from '@/store/session-request-router'
+import { runtimeSessionOwner } from '@/store/session-runtime-owners'
 import { $sessionStates, $sessionTiles, type SessionTile } from '@/store/session-states'
 
 import { DeleteChatDescription } from './delete-chat-description'
@@ -183,6 +185,31 @@ export function mainDraftOwner(): MainDraft | null {
   const route = resolveNewChatOwnerRoute()
 
   return { ...ownerFromRoute(route, $newChatProfile.get() || $activeGatewayProfile.get()), cwd: resolveFreshDraftCwd() }
+}
+
+/** Everything `mainChatOwner` reads, for a listener. */
+export const mainChatOwnerStores = [
+  $activeSessionId,
+  $dismissedMainDraftKey,
+  $freshDraftKey,
+  $newChatConnectionId,
+  $newChatProfile,
+  $newChatRoute,
+  $newChatShown,
+  $selectedStoredSessionId,
+  $workspaceIsPage
+] as const
+
+/** Who answers the unsent chat on screen in main: the owner its row stands for, as the route Send uses. While
+ *  its first message creates the session, the session's own. Null when main shows no chat. */
+export function mainChatOwner(): SessionOwnerScope {
+  const draft = mainDraftOwner()
+
+  if (draft) {
+    return resolveNewChatOwnerRoute() ?? draft.profile
+  }
+
+  return $workspaceIsPage.get() ? null : (runtimeSessionOwner($activeSessionId.get()) ?? null)
 }
 
 /** Live store snapshot for non-React callers and tests. */

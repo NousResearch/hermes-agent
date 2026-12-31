@@ -68,3 +68,22 @@ def test_rollback_works_inside_a_repository_that_ignores_the_project(tmp_path, m
     result = mgr.restore(str(proj), mgr.list_checkpoints(str(proj))[0]["hash"], safe=ledger)
     assert result["success"], result
     assert (proj / "app.py").read_text() == expected
+
+
+def test_a_subfolder_rollback_stays_in_the_subfolder_and_keeps_ignored_files(tmp_path, monkeypatch):
+    repo, pkg = tmp_path / "repo", tmp_path / "repo" / "pkg"
+    pkg.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / ".git" / "info" / "exclude").write_text("*.local\n")
+    files = [repo / "top.py", pkg / "app.py", pkg / "notes.local"]
+    for file in files:
+        file.write_text("old")
+    mgr = CheckpointManager(enabled=True)
+    mgr.new_turn()
+    assert mgr.ensure_checkpoint(str(repo))
+    for file in files:
+        file.write_text("new")
+    result = mgr.restore(str(pkg), mgr.list_checkpoints(str(repo))[0]["hash"], safe=True)
+    assert result["success"], result
+    assert [file.read_text() for file in files] == ["new", "old", "new"]

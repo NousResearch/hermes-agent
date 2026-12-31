@@ -233,7 +233,8 @@ function PinnedResizeHandle({ label, sectionId, sectionRef }: ResizeHandleProps)
           handle.releasePointerCapture(pointerId)
         }
 
-        if (commit && latest !== null) {
+        // A press that ends where it began, a shaky click included, sizes nothing.
+        if (commit && latest !== null && latest !== range.now) {
           $portalPinnedSectionHeight.set(latest)
         } else {
           section.style.maxHeight = startCap

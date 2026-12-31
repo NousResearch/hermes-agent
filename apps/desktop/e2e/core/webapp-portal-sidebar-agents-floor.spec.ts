@@ -274,12 +274,23 @@ test('every way out of a drag lets Group chats go', async () => {
     Escape: () => page.keyboard.press('Escape'),
     blur: () => page.evaluate(() => window.dispatchEvent(new Event('blur'))),
     cancel: () => page.evaluate(() => window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 1 }))),
-    // The browser reports the loss with the next pointer event.
+    // The browser reports a capture, and its loss, with the next pointer event; one lost before it
+    // was reported is never reported at all.
     'lost capture': async at => {
+      await page.mouse.move(at.x, at.y)
       await page.locator(STRIP).evaluate(strip => strip.releasePointerCapture(1))
       await page.mouse.move(at.x, at.y)
     },
     'pointer up': () => page.mouse.up(),
+    'pointer up after a shaky click': async at => {
+      await page.mouse.move(at.x + 1, at.y)
+      await page.mouse.up()
+    },
+    'pointer up back at the start': async at => {
+      await page.mouse.move(at.x, at.y + 20)
+      await page.mouse.move(at.x, at.y)
+      await page.mouse.up()
+    },
     unmount: () => setPins(page, 0)
   }
 
@@ -292,9 +303,11 @@ test('every way out of a drag lets Group chats go', async () => {
         expectSame(await heights(page), before, `${pins} pinned, before ${name}`)
         await leave(await press(page))
         const after = await heights(page)
+        await expect(page.locator('[data-resizing]'), `${pins} pinned, ${name}: the drag is over`).toHaveCount(0)
         await page.mouse.up()
 
-        // Nothing moved, so nothing was sized: the lists are back as they were.
+        // The edge is where it was, so nothing was sized: the lists are back as they were.
+        expect(after.saved, `${pins} pinned, ${name}`).toBeNull()
         expectSame(after, name === 'unmount' ? without : before, `${pins} pinned, ${name}`)
         await setPins(page, 0)
         expectSame(await heights(page), without, `${pins} pinned, after ${name}`)

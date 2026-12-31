@@ -755,7 +755,7 @@ async def test_context_full_view_reads_every_compaction_figure_off_the_snapshot(
         result = await runner._handle_context_command(_make_event("/context"))
 
     assert f"In use: 47,231 / 200,000 ({snapshot.percent}%)" in result
-    assert (f"Auto-compresses at: {snapshot.threshold_tokens:,} ({snapshot.threshold_percent * 100:.0f}%) "
+    assert (f"Auto-compresses at: {snapshot.threshold_tokens:,} ({snapshot.threshold_tokens / 200_000 * 100:.0f}%) "
             f"— {snapshot.headroom_tokens:,} to go") in result
     assert "Compressions this session: 2" in result
     assert "Last compression freed: 63% of context" in result

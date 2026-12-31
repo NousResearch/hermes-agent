@@ -875,6 +875,27 @@ function resolveRepoPageTail(
   return options.hasMore ? computeProjectPageTail({ repos: [repo] }) : null
 }
 
+function matchingCheckout(lanes: SidebarSessionGroup[], repoRootKey: string, sessionPath: string) {
+  const sessionKey = checkoutKey(sessionPath)
+  let match: SidebarSessionGroup | undefined
+  let longest = 0
+
+  for (const lane of lanes) {
+    const key = checkoutKey(lane.path)
+
+    if (key.length <= longest || key === repoRootKey) {
+      continue
+    }
+
+    if (sessionKey === key || sessionKey.startsWith(key + '/')) {
+      longest = key.length
+      match = lane
+    }
+  }
+
+  return match
+}
+
 export function overlayRepoLanes(
   repo: SidebarWorkspaceTree,
   live: SessionInfo[],
@@ -922,28 +943,7 @@ export function overlayRepoLanes(
     // under the repo root isn't reliable — but the lane carries its real dir.
     // Longest match wins; skip the root lane so an in-tree `.worktrees/<slug>`
     // session isn't swallowed by main.
-    let lane: SidebarSessionGroup | undefined
-    let bestLen = -1
-    const sessionKey = checkoutKey(sessionPath)
-
-    for (const g of lanes) {
-      const lanePath = checkoutKey(g.path)
-
-      if (
-        !lanePath ||
-        lanePath === repoRootKey ||
-        (sessionKey !== lanePath && !sessionKey.startsWith(lanePath + '/'))
-      ) {
-        continue
-      }
-
-      const len = segments(lanePath).length
-
-      if (len > bestLen) {
-        bestLen = len
-        lane = g
-      }
-    }
+    let lane = matchingCheckout(lanes, repoRootKey, sessionPath)
 
     // (2) Else place under the repo root via a computed lane (main / branch /
     // in-tree `.worktrees` / kanban). Match by id, then path (the backend may

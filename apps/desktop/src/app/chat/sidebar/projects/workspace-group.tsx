@@ -62,6 +62,13 @@ async function switchMainLaneToLabel(group: SidebarSessionGroup, owner?: AgentPr
   }
 }
 
+// A legacy workspace has a usable folder even when Git has not verified a worktree.
+function folderActionPath(group: SidebarSessionGroup, onRemove?: () => void) {
+  const unverified = !group.isMain && !group.isKanban && group.isGit === false
+
+  return onRemove || unverified ? group.path : null
+}
+
 function laneEmptyPlaceholder(totalCount: number | undefined, label: string) {
   if (totalCount && totalCount > 0) {
     return null
@@ -81,7 +88,7 @@ export function SidebarWorkspaceGroup({
   const { t } = useI18n()
   const s = t.sidebar
   const isProfileGroup = group.mode === 'profile'
-  const showActions = Boolean(onRemove || (!group.isMain && !group.isKanban && group.isGit === false && group.path))
+  const actionPath = folderActionPath(group, onRemove)
   // Totals for the whole profile, not the loaded page — a selector so a refresh
   // that leaves this profile's spend unchanged doesn't repaint its header.
   const usage = useStoreSelector($sessionProfilesUsage, all => all[group.id])
@@ -235,13 +242,13 @@ export function SidebarWorkspaceGroup({
           totals={{ tokens: usage?.tokens ?? 0 }}
         />
       ) : (
-        <WorkspaceContextMenu onRemove={onRemove} path={showActions ? group.path : null}>
+        <WorkspaceContextMenu onRemove={onRemove} path={actionPath}>
           <WorkspaceHeader
             action={
-              (onNewSession || showActions) && (
+              (onNewSession || actionPath) && (
                 <div className="flex items-center">
                   {addButton}
-                  {showActions && <WorkspaceMenu onRemove={onRemove} path={group.path} />}
+                  {actionPath && <WorkspaceMenu onRemove={onRemove} path={actionPath} />}
                 </div>
               )
             }

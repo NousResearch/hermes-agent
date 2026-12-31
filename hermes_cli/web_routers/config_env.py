@@ -211,6 +211,14 @@ def _require_removals(paths: list[list[str]]):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+def _disk_model_route(config: dict[str, Any]) -> tuple[str, str]:
+    """``(default, provider)`` of an on-disk ``model`` block; the route a web save was prepared for."""
+    model = config.get("model")
+    if isinstance(model, dict):
+        return str(model.get("default") or "").strip(), str(model.get("provider") or "").strip()
+    return (str(model).strip() if isinstance(model, str) else "", "")
+
+
 @router.put("/api/config")
 async def update_config(
     body: ConfigUpdate, profile: Optional[str] = None, preserve_language: bool = False
@@ -225,28 +233,40 @@ async def update_config(
             # schema (``custom_providers``, ``agent.personalities``, ...) are not
             # in the PUT body, so deep-merge incoming over disk rather than
             # full-replace — the frontend can only overwrite what it sends.
-            with config_mutation_lock():
-                # Strict read: the merge below builds a new dict, so a swallowed read error here
-                # would save the PUT body alone over the whole file.
-                existing = require_readable_config_before_write()
+            body_changes_model = isinstance(body.config.get("model"), str) or "model_context_length" in body.config
+            for attempt in range(2):
+                # A model change can fetch a provider catalog on a cold cache (switch_model), so the
+                # denormalized body is prepared BEFORE the span lock; the route it was prepared for
+                # is then verified against the locked disk read (mismatch rebuilds it outside).
                 incoming = _denormalize_config_from_web(body.config)
-                # One layout on both sides: the form's model block has ``api_base``/root ``base_url`` moved already.
-                merged = _normalize_root_model_keys(_deep_merge(_without_paths(existing, body.unset), incoming))
-                _drop_carried_route_state(_normalize_root_model_keys(existing), merged)
-                # Compare normalized approvals.mode across the in-memory
-                # documents, not config blocks and not cache re-reads: the page
-                # PUTs the defaulted GET record while disk holds sparse YAML (a
-                # block compare is always-unequal), and a post-save reload can
-                # serve the pre-save cache on an (mtime_ns, size) collision.
-                # Only approvals.mode feeds session.info, so it is the trigger.
-                approvals_mode_changed = _approval_mode_of(merged) != _approval_mode_of(existing)
-                # Explicit English must survive default stripping: an absent
-                # language lets the desktop follow the OS on its next launch.
-                # Ordinary settings saves include merged defaults, not a choice.
-                with _require_removals(body.unset) if body.unset else contextlib.nullcontext():
-                    save_config(
-                        merged, preserve_keys={("display", "language")} if preserve_language else None
-                    )
+                prepared_route = _disk_model_route(require_readable_config_before_write()) if body_changes_model else None
+                with config_mutation_lock():
+                    # Strict read: the merge below builds a new dict, so a swallowed read error here
+                    # would save the PUT body alone over the whole file.
+                    existing = require_readable_config_before_write()
+                    if prepared_route is not None and _disk_model_route(existing) != prepared_route:
+                        continue  # another writer changed the model route: rebuild it outside once
+                    # One layout on both sides: the form's model block has ``api_base``/root ``base_url`` moved already.
+                    merged = _normalize_root_model_keys(_deep_merge(_without_paths(existing, body.unset), incoming))
+                    _drop_carried_route_state(_normalize_root_model_keys(existing), merged)
+                    # Compare normalized approvals.mode across the in-memory
+                    # documents, not config blocks and not cache re-reads: the page
+                    # PUTs the defaulted GET record while disk holds sparse YAML (a
+                    # block compare is always-unequal), and a post-save reload can
+                    # serve the pre-save cache on an (mtime_ns, size) collision.
+                    # Only approvals.mode feeds session.info, so it is the trigger.
+                    approvals_mode_changed = _approval_mode_of(merged) != _approval_mode_of(existing)
+                    # Explicit English must survive default stripping: an absent
+                    # language lets the desktop follow the OS on its next launch.
+                    # Ordinary settings saves include merged defaults, not a choice.
+                    with _require_removals(body.unset) if body.unset else contextlib.nullcontext():
+                        save_config(
+                            merged, preserve_keys={("display", "language")} if preserve_language else None
+                        )
+                    break
+            else:
+                raise HTTPException(
+                    status_code=409, detail="The model route changed while saving; retry the save.")
         _invalidate_plugins_hub_cache()
         # REST saves bypass the config.set RPC (which re-emits itself), so
         # refresh live sessions' cached approval/YOLO indicators after a mode
@@ -1102,37 +1122,39 @@ def activate_custom_endpoint(endpoint_id: str, profile: Optional[str] = None):
     ):
         with _config_profile_scope(profile):
             config_write_allowed_or_409("activate custom endpoint")
-            # Pre-lock: resolving the endpoint and validating its model can call it (switch_model).
-            preview_cfg = load_config()
-            preview_provider, _preview_entry, preview_model, preview_base_url = _activation_target(
-                preview_cfg, endpoint_id)
-            selection = _validated_main_model_selection(
-                preview_cfg, preview_provider, preview_model, preview_base_url)
-            with config_mutation_lock():
-                cfg = load_config()
-                provider_key, entry, model, base_url = _activation_target(cfg, endpoint_id)
-                if (model, base_url) != (preview_model, preview_base_url):
-                    # Another writer changed the endpoint while this request prepared it.
-                    selection = _validated_main_model_selection(cfg, provider_key, model, base_url)
-                model_cfg = apply_main_model_assignment(cfg.get("model", {}), selection)
-                if entry.get("key_env"):
-                    model_cfg["key_env"] = entry["key_env"]
-                    drop_model_key(model_cfg, "api_key")
-                elif entry.get("api_key"):
-                    # `cfg` is env-expanded, so a raw `${VAR}` api_key would land as
-                    # plaintext; copy the raw template when that's what's on disk.
-                    try:
-                        _raw_key = str(_raw_provider_api_key(provider_key) or "").strip()
-                    except Exception:
-                        _raw_key = ""
-                    if _raw_key.startswith("${") and _raw_key.endswith("}"):
-                        model_cfg["api_key"] = _raw_key
-                    else:
-                        model_cfg["api_key"] = entry["api_key"]
-                cfg["model"] = model_cfg
-                with refusing_locked_omissions(*_ROUTE_SECTIONS):
-                    save_config(cfg)
-        return {"ok": True, "provider": provider_key, "model": model}
+            for attempt in range(2):
+                # Pre-lock: resolving the endpoint and validating its model can call it (switch_model).
+                preview_cfg = load_config()
+                preview_provider, _preview_entry, preview_model, preview_base_url = _activation_target(
+                    preview_cfg, endpoint_id)
+                selection = _validated_main_model_selection(
+                    preview_cfg, preview_provider, preview_model, preview_base_url)
+                with config_mutation_lock():
+                    cfg = load_config()
+                    provider_key, entry, model, base_url = _activation_target(cfg, endpoint_id)
+                    if (model, base_url) != (preview_model, preview_base_url):
+                        continue  # changed under us: re-resolve and validate outside the lock
+                    model_cfg = apply_main_model_assignment(cfg.get("model", {}), selection)
+                    if entry.get("key_env"):
+                        model_cfg["key_env"] = entry["key_env"]
+                        drop_model_key(model_cfg, "api_key")
+                    elif entry.get("api_key"):
+                        # `cfg` is env-expanded, so a raw `${VAR}` api_key would land as
+                        # plaintext; copy the raw template when that's what's on disk.
+                        try:
+                            _raw_key = str(_raw_provider_api_key(provider_key) or "").strip()
+                        except Exception:
+                            _raw_key = ""
+                        if _raw_key.startswith("${") and _raw_key.endswith("}"):
+                            model_cfg["api_key"] = _raw_key
+                        else:
+                            model_cfg["api_key"] = entry["api_key"]
+                    cfg["model"] = model_cfg
+                    with refusing_locked_omissions(*_ROUTE_SECTIONS):
+                        save_config(cfg)
+                    return {"ok": True, "provider": provider_key, "model": model}
+            raise HTTPException(
+                status_code=409, detail="The custom endpoint changed while activating it; retry.")
 
 
 @router.delete("/api/providers/custom-endpoints/{endpoint_id}")

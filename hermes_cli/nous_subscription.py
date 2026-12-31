@@ -466,7 +466,7 @@ def get_nous_subscription_features(
     # Features without a config selection field (modal) have no pin and read as unselected.
     managed = {
         key: (
-            managed_tools_flag and is_managed_tool_gateway_ready(spec.gateway)
+            managed_tools_flag and is_managed_tool_gateway_ready(spec.gateway, account_info=account)
             and account.tool_gateway_entitled_for(spec.coverage)
             and (selected.get(key) is None or use_gateway.get(key, False))
         )

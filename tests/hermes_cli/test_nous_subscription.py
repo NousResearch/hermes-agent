@@ -132,7 +132,7 @@ def _stub_browser_probes(monkeypatch, *, harness, chromium):
     monkeypatch.setattr("tools.browser_use_cli._find_cli", lambda: ["harness"] if harness else None)
     monkeypatch.setattr(ns, "resolve_openai_audio_api_key", lambda: "")
     monkeypatch.setattr(ns, "has_direct_modal_credentials", lambda: False)
-    monkeypatch.setattr(ns, "is_managed_tool_gateway_ready", lambda vendor: False)
+    monkeypatch.setattr(ns, "is_managed_tool_gateway_ready", lambda vendor, **_kwargs: False)
     monkeypatch.setattr(
         "hermes_cli.browser_runtime.chromium_executable", lambda **_kw: "/pm/chromium/chrome" if chromium else None
     )
@@ -198,7 +198,7 @@ def test_logged_in_entitled_account_yields_a_state_for_every_feature(monkeypatch
     table indexed the selection map by every feature key and raised KeyError('modal'),
     crashing `hermes status`, `hermes tools`, and the dashboard toolsets API."""
     monkeypatch.setattr(ns, "get_nous_portal_account_info", lambda **kw: _pool_account())
-    monkeypatch.setattr(ns, "is_managed_tool_gateway_ready", lambda gateway: True)
+    monkeypatch.setattr(ns, "is_managed_tool_gateway_ready", lambda gateway, **_kwargs: True)
     monkeypatch.setattr(ns, "get_env_value", lambda name: "")
     monkeypatch.setattr(ns, "_has_browser_harness", lambda: False)
     monkeypatch.setattr(ns, "resolve_openai_audio_api_key", lambda: "")
@@ -472,3 +472,37 @@ def test_configured_image_section_is_left_alone(monkeypatch):
 # ---------------------------------------------------------------------------
 # ensure_nous_portal_access — inline login gate for `hermes tools`
 # ---------------------------------------------------------------------------
+
+
+def test_gateway_readiness_receives_the_prefetched_account(monkeypatch):
+    """``get_nous_subscription_features(account_info=...)`` passes that snapshot to the managed
+    gateway gate (which now forwards it to ``managed_nous_tools_enabled``) instead of refetching."""
+    account = _account(logged_in=True, paid=True)
+    seen: list[object] = []
+
+    def _ready(_vendor, **kwargs):
+        seen.append(kwargs.get("account_info"))
+        return False
+
+    monkeypatch.setattr(ns, "is_managed_tool_gateway_ready", _ready)
+    monkeypatch.setattr(ns, "_account_info_or_none",
+                        lambda **_kw: (_ for _ in ()).throw(AssertionError("Portal account refetched")))
+    monkeypatch.setattr(ns, "resolve_openai_audio_api_key", lambda: "")
+    monkeypatch.setattr(ns, "has_direct_modal_credentials", lambda: False)
+    monkeypatch.setattr(ns, "get_env_value", lambda _name: "")
+
+    ns.get_nous_subscription_features({}, account_info=account)
+
+    assert seen and all(snapshot is account for snapshot in seen)
+
+
+def test_managed_gate_accepts_a_prefetched_account_without_the_portal(monkeypatch):
+    """A prefetched account (``None`` = signed out) answers the coarse gate with no Portal call."""
+    monkeypatch.setattr(
+        "hermes_cli.nous_account.get_nous_portal_account_info",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("Portal account refetched")),
+    )
+
+    assert tool_backend_helpers.managed_nous_tools_enabled(
+        account_info=_account(logged_in=True, paid=True)) is True
+    assert tool_backend_helpers.managed_nous_tools_enabled(account_info=None) is False

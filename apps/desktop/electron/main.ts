@@ -308,7 +308,7 @@ import {
 } from './find-in-page'
 import { createFirstRunSetupGate, type LocalSetupKind, reachesEveryWindow } from './first-run-setup-gate'
 import { registerFsIpc } from './fs-ipc'
-import { directoryExists, fileExists, isGitCheckout, resolveVersionRoot } from './fs-probes'
+import { directoryExists, fileExists, isGitCheckout, pathKind, resolveVersionRoot } from './fs-probes'
 import { type ConnectionsChange, createDesktopGatewayConnectionsStore, type RegistrySnapshots } from './gateway-connections-store'
 import { createGatewayDownloader, type GatewayFileConnection } from './gateway-download-router'
 import type {
@@ -491,6 +491,7 @@ import { readPreUpdateBackupEnabled } from './pre-update-backup-config'
 import { pendingSubmissionWrites, registerPreparedSubmissions } from './prepared-submissions'
 import { attachPresenceSource, sendToEveryWindow } from './presence'
 import { capturePreviewContents } from './preview-capture'
+import { previewFileMetadata, TEXT_PREVIEW_MAX_BYTES } from './preview-file-metadata'
 import { installPreviewFileScope } from './preview-file-scope'
 import { onPreviewWatchOwnerDestroyed, sendPreviewFileChangedToOwner } from './preview-file-watch'
 import { guestHoldsScreen, handBackScreen, previewGuestInputAction, trackGuestFullscreen } from './preview-guest-escape'
@@ -1725,7 +1726,6 @@ const MEDIA_MIME_TYPES = {
 const PREVIEW_HTML_EXTENSIONS = new Set(['.html', '.htm'])
 const PREVIEW_PDF_EXTENSIONS = new Set(['.pdf'])
 const PREVIEW_WATCH_DEBOUNCE_MS = 120
-const TEXT_PREVIEW_MAX_BYTES = 8 * 1024 * 1024
 
 const PREVIEW_LANGUAGE_BY_EXT = {
   '.c': 'c',
@@ -1760,36 +1760,6 @@ const PREVIEW_LANGUAGE_BY_EXT = {
   '.yaml': 'yaml',
   '.yml': 'yaml',
   '.zsh': 'shell'
-}
-
-function previewFileMetadata(filePath, mimeType, metadataOnly: boolean) {
-  let byteSize = 0
-  let binary = false
-
-  try {
-    const stat = fs.statSync(filePath)
-    byteSize = stat.size
-
-    if (!metadataOnly && !mimeType.startsWith('image/')) {
-      const fd = fs.openSync(filePath, 'r')
-
-      try {
-        const sample = Buffer.alloc(Math.min(byteSize, 4096))
-        const bytesRead = fs.readSync(fd, sample, 0, sample.length, 0)
-        binary = looksBinary(sample.subarray(0, bytesRead))
-      } finally {
-        fs.closeSync(fd)
-      }
-    }
-  } catch {
-    // Metadata is best-effort; the read handlers surface hard errors later.
-  }
-
-  return {
-    binary,
-    byteSize,
-    large: byteSize > TEXT_PREVIEW_MAX_BYTES
-  }
 }
 
 app.setName(APP_NAME)
@@ -5250,7 +5220,7 @@ async function previewFileTarget(rawTarget: string, baseDir: string, automatic: 
   // A plain backend target is a WSL/POSIX path; bridge it to a Windows-
   // accessible form before resolving so the existence checks below (and the
   // final read) hit the real file rather than a drive-relative C:\home\... miss.
-  let resolved = resolvePreviewFilePath(
+  let resolved = await resolvePreviewFilePath(
     raw,
     await resolvePreviewTargetPath(raw, expandUserPath),
     base,
@@ -5265,7 +5235,9 @@ async function previewFileTarget(rawTarget: string, baseDir: string, automatic: 
   // Answer with a typed non-previewable result so the card can offer the
   // native folder action, and a typed `missing` result so a dead link reports
   // instead of previewing.
-  if (directoryExists(resolved)) {
+  const target = await pathKind(resolved)
+
+  if (target === 'directory') {
     return {
       kind: 'file',
       label: path.basename(resolved) || resolved,
@@ -5276,7 +5248,7 @@ async function previewFileTarget(rawTarget: string, baseDir: string, automatic: 
     }
   }
 
-  if (!fileExists(resolved)) {
+  if (target !== 'file') {
     return {
       kind: 'file',
       label: path.basename(resolved) || raw,
@@ -5292,7 +5264,7 @@ async function previewFileTarget(rawTarget: string, baseDir: string, automatic: 
   ;({ resolvedPath: resolved } = await resolveReadableFileForIpc(resolved, { purpose: 'Preview target' }))
 
   const mimeType = mimeTypeForPath(resolved)
-  const metadata = previewFileMetadata(resolved, mimeType, automatic)
+  const metadata = await previewFileMetadata(resolved, mimeType, automatic)
   const isHtml = PREVIEW_HTML_EXTENSIONS.has(ext)
   const isImage = mimeType.startsWith('image/')
   const isPdf = PREVIEW_PDF_EXTENSIONS.has(ext) || mimeType === 'application/pdf'
@@ -5363,8 +5335,8 @@ async function watchPreviewFile(owner, rawUrl) {
   // it by whole quit-cycles waiting on a change event that never comes.
   const offOwnerDestroyed = onPreviewWatchOwnerDestroyed(owner, () => stopPreviewFileWatch(id))
 
-  const emit = () => {
-    if (!fileExists(filePath)) {
+  const emit = async () => {
+    if ((await pathKind(filePath)) !== 'file') {
       return
     }
 
@@ -5390,7 +5362,7 @@ async function watchPreviewFile(owner, rawUrl) {
 
       timer = setTimeout(() => {
         timer = null
-        emit()
+        void emit()
       }, PREVIEW_WATCH_DEBOUNCE_MS)
     },
     snapshot: () => fileWatchSnapshot(filePath),

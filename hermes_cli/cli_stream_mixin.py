@@ -73,10 +73,30 @@ def _pop_call_entry(entries_by_name: dict, name, call_id):
 COMPOSER_PASTES: set[str] = set()  # the placeholders this process's composer made
 
 
-def expand_paste_references(text: str | None, *, composer_only: bool = True) -> str:
+def save_composer_paste(composer, text: str, line_count: int, fallback: bool) -> str:
+    from tempfile import NamedTemporaryFile
+    from cli import _hermes_home, logger
+
+    composer._tui_paste_counter += 1
+    number = composer._tui_paste_counter
+    directory = _hermes_home / 'pastes'
+    directory.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(mode='w', encoding='utf-8', dir=directory, prefix=f'paste_{number}_',
+                            suffix='.txt', delete=False) as saved:
+        saved.write(text)
+    logger.info('Collapsed paste #%d: %d lines, %d chars -> %s%s', number, line_count + 1,
+                len(text), saved.name, ' (fallback)' if fallback else '')
+    placeholder = f'[Pasted text #{number}: {line_count + 1} lines → {saved.name}]'
+    COMPOSER_PASTES.add(placeholder)
+    owner = getattr(composer, 'session_id', None)
+    composer.__dict__.setdefault('_owned_pastes', set()).add((owner, placeholder))
+    return placeholder
+
+
+def expand_paste_references(text: str | None, *, composer=None, composer_only: bool = True) -> str:
     """Expand [Pasted text #N -> file] placeholders into file contents. ``composer_only`` leaves text that
     merely looks like one (a copied transcript, a typed path) as it is."""
-    from cli import logger
+    from cli import _hermes_home, logger
     if not isinstance(text, str) or "[Pasted text #" not in text:
         return text or ""
     paste_ref_re = re.compile(r'\[Pasted text #\d+: \d+ lines \u2192 (.+?)\]')
@@ -88,6 +108,12 @@ def expand_paste_references(text: str | None, *, composer_only: bool = True) -> 
         # try/except rather than path.exists(): the paste file may be deleted between
         # check and read (TOCTOU), silently dropping the input.
         try:
+            # Queue and editor callers also accept external files. Managed pastes
+            # belong to one composer and one session, even after /new.
+            if path.resolve().is_relative_to((_hermes_home / 'pastes').resolve()):
+                owner = getattr(composer, 'session_id', None)
+                if (owner, match.group(0)) not in getattr(composer, '_owned_pastes', ()):
+                    return match.group(0)
             # See #17666.
             return path.read_text(encoding="utf-8-sig")
         except OSError:
@@ -263,7 +289,7 @@ class CLIStreamMixin:
         return "\n".join(preview_lines)
 
     def _expand_paste_references(self, text: str | None) -> str:
-        return expand_paste_references(text, composer_only=False)
+        return expand_paste_references(text, composer=self, composer_only=False)
 
     def _print_user_message_preview(self, user_input: str) -> None:
         """Render a user message using the normal chat scrollback style."""

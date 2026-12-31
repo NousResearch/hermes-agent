@@ -2,7 +2,9 @@
 
 Element's default ``.m.rule.suppress_notices`` push rule keeps ``m.notice`` events from
 notifying, so gateway lifecycle/progress sends (flagged ``metadata["non_conversational"]``)
-go out as notices while final replies and approval prompts stay ``m.text``. An edit is its own
+go out as notices while final replies and prompts stay ``m.text``: a send that asks the user to act
+(``metadata["is_approval_prompt"]``, the flag Telegram's notification mode already honours) keeps
+``m.text`` even when it is also flagged non-conversational. An edit is its own
 event, so it must repeat the original message's msgtype or the bubble would notify again; the
 adapter remembers which events it sent as notices.
 """
@@ -15,13 +17,15 @@ from typing import Any, Mapping, Optional
 MSGTYPE_TEXT = "m.text"
 MSGTYPE_NOTICE = "m.notice"
 NON_CONVERSATIONAL_KEY = "non_conversational"
+NEEDS_ACTION_KEY = "is_approval_prompt"
 # Progress bubbles are edited while a turn runs; far fewer than this are ever live at once.
 MAX_TRACKED_NOTICES = 200
 
 
 def msgtype_for_send(metadata: Optional[Mapping[str, Any]]) -> str:
-    """``m.notice`` for a non-conversational send, ``m.text`` otherwise."""
-    return MSGTYPE_NOTICE if (metadata or {}).get(NON_CONVERSATIONAL_KEY) else MSGTYPE_TEXT
+    """``m.notice`` for a non-conversational send that needs no action, ``m.text`` otherwise."""
+    md = metadata or {}
+    return MSGTYPE_NOTICE if md.get(NON_CONVERSATIONAL_KEY) and not md.get(NEEDS_ACTION_KEY) else MSGTYPE_TEXT
 
 
 def without_notice_flag(metadata: Optional[Mapping[str, Any]]) -> Optional[dict[str, Any]]:

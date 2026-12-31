@@ -45,6 +45,17 @@ async def test_flagged_send_is_a_notice_and_plain_send_is_text():
 
 
 @pytest.mark.asyncio
+async def test_flagged_send_that_needs_action_stays_text():
+    """``is_approval_prompt`` (a question for the user) overrides the notice flag."""
+    adapter = _adapter()
+
+    sent = await adapter.send(ROOM, "Reply /approve or /deny", metadata={**NON_CONVERSATIONAL, "is_approval_prompt": True})
+
+    assert _sent(adapter)[0]["msgtype"] == "m.text"
+    assert adapter._notices.msgtype_for_edit(sent.message_id) == "m.text"
+
+
+@pytest.mark.asyncio
 async def test_flagged_send_keeps_thread_relation_and_formatting():
     adapter = _adapter()
 

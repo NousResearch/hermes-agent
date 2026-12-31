@@ -910,12 +910,17 @@ class GatewayBusySessionMixin:
         adapter = self._delivery_adapter_for(event.source)
         if not adapter:
             return
+        message, queued = self._drain_outcome(session_key, event, effective_mode)
+        await self._send_busy_reply(event, adapter, message, status=queued)
+
+    def _drain_outcome(self, session_key: str, event: MessageEvent, effective_mode: str) -> tuple[str, bool]:
+        """While draining, queue *event* if the mode allows; return ``(notice, queued)``. Only a queued
+        turn's notice is a passive status: a rejected turn is dropped, so the user must see it and retry."""
+        action = self._status_action_gerund()  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if self._queue_during_drain_enabled(effective_mode):
             self._queue_or_replace_pending_event(session_key, event)
-            message = t("gateway.busy.drain_queued", action=self._status_action_gerund())
-        else:
-            message = t("gateway.busy.drain_rejected", action=self._status_action_gerund())
-        await self._send_busy_reply(event, adapter, message, status=True)
+            return t("gateway.busy.drain_queued", action=action), True
+        return t("gateway.busy.drain_rejected", action=action), False
 
     # Bare-word approval replies → (verb, args) for the synthesized slash command. English words
     # (and the thumbs) always match; ``approval.inputs.*`` adds the active language's synonyms.

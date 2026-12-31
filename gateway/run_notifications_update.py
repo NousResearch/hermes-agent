@@ -86,8 +86,13 @@ class GatewayUpdateNotificationsMixin:
             from gateway.run import _non_conversational_metadata
             return _non_conversational_metadata(self.metadata, platform=self.platform)
 
-        async def send(self, text: str):
-            return await self.adapter.send(self.chat_id, text, metadata=self.send_metadata())
+        async def send(self, text: str, *, needs_reply: bool = False):
+            """``needs_reply``: a question for the user, so it must notify (Matrix ``m.text``, Telegram
+            alert) even though it stays a lifecycle message (out of Discord history)."""
+            metadata = self.send_metadata()
+            if needs_reply:
+                metadata = {**(metadata or {}), "is_approval_prompt": True}
+            return await self.adapter.send(self.chat_id, text, metadata=metadata)
 
     def _schedule_update_notification_watch(self) -> None:
         """Ensure a background task is watching for update completion."""
@@ -253,7 +258,8 @@ class GatewayUpdateNotificationsMixin:
         if not sent_buttons:
             default_hint = t("gateway.update.prompt_default", default=default) if default else ""
             _p = getattr(adapter, "typed_command_prefix", "/")
-            await target.send(t("gateway.update.prompt", prompt=prompt_text, default_hint=default_hint, prefix=_p))
+            await target.send(t("gateway.update.prompt", prompt=prompt_text, default_hint=default_hint, prefix=_p),
+                              needs_reply=True)
         # Keep the prompt marker on disk until answered so a restarted watcher can re-forward it.
         self._session_state(target.session_key).persistent.update_prompt_pending = True
         logger.info("Forwarded update prompt to %s (%d chars)", target.session_key, len(prompt_text))

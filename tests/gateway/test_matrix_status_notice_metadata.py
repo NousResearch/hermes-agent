@@ -3,6 +3,8 @@
 The Matrix adapter turns ``metadata["non_conversational"]`` into a silent ``m.notice`` (see
 ``tests/plugins/platforms/matrix/test_notices.py``); these tests pin the gateway side: every
 lifecycle emitter marks Matrix sends, answers are never marked, and other platforms are untouched.
+The update-prompt and drain tests run the gateway path into a real ``MatrixAdapter`` and assert the
+msgtype at its ``send_message_event`` boundary: anything the user must act on stays ``m.text``.
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 import gateway.run as gateway_run
+from agent.i18n import t
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
@@ -270,7 +273,8 @@ async def test_busy_ack_is_not_flagged_on_telegram():
 async def test_busy_drain_and_queued_acks_are_flagged_on_matrix():
     runner = _busy_runner()
     runner._delivery_adapter_for = lambda source: adapter
-    runner._queue_during_drain_enabled = lambda mode: False
+    runner._queue_during_drain_enabled = lambda mode: True
+    runner._queue_or_replace_pending_event = lambda key, event: None
     runner._status_action_gerund = lambda: "restarting"
     adapter = MagicMock()
     adapter._send_with_retry = AsyncMock()
@@ -293,3 +297,108 @@ async def test_busy_answer_replies_stay_conversational_on_matrix():
     await _busy_runner()._send_busy_reply(_busy_event(Platform.MATRIX), adapter, "✅ Approved")
 
     assert not _flag(adapter._send_with_retry.await_args.kwargs["metadata"])
+
+
+# --- real Matrix adapter: what the user must act on still notifies -----------------------------------
+
+def _matrix_adapter():
+    """A real ``MatrixAdapter`` whose transport records every outbound ``m.room.message`` content."""
+    from plugins.platforms.matrix.adapter import MatrixAdapter
+
+    adapter = MatrixAdapter(PlatformConfig(enabled=True, token="syt_test_token", extra={
+        "homeserver": "https://matrix.example.org", "user_id": "@bot:example.org"}))
+    event_ids = iter(f"$evt{n}" for n in range(1, 100))
+    adapter._client = MagicMock()
+    adapter._client.send_message_event = AsyncMock(side_effect=lambda *a, **k: next(event_ids))
+    return adapter
+
+
+def _msgtypes(adapter):
+    return [call.args[2]["msgtype"] for call in adapter._client.send_message_event.await_args_list]
+
+
+def _update_target(adapter):
+    return gateway_run.GatewayRunner._UpdateTarget(
+        pinned_adapter=adapter, chat_id="!room:example.org", session_key=SESSION_KEY,
+        metadata={"thread_id": "$root"}, platform=Platform.MATRIX)
+
+
+@pytest.mark.asyncio
+async def test_update_text_prompt_notifies_while_update_output_is_a_notice():
+    """Matrix has no update buttons: the typed-answer prompt falls back to text and must notify."""
+    adapter = _matrix_adapter()
+    runner = object.__new__(gateway_run.GatewayRunner)
+    state = SimpleNamespace(persistent=SimpleNamespace(update_prompt_pending=False))
+    runner._session_state = lambda key: state
+    target = _update_target(adapter)
+
+    await runner._send_update_output(target, "Pulling latest changes...")
+    await runner._forward_update_prompt(target, "Overwrite local config?", "n")
+
+    assert _msgtypes(adapter) == ["m.notice", "m.text"]
+    prompt = adapter._client.send_message_event.await_args_list[1].args[2]
+    assert "Overwrite local config?" in prompt["body"]
+    assert prompt["m.relates_to"]["event_id"] == "$root"  # still in the update's thread
+    assert state.persistent.update_prompt_pending is True
+
+
+def _drain_runner(adapter, *, queue: bool):
+    runner = _busy_runner()
+    runner._draining = True
+    runner._delivery_adapter_for = lambda source: adapter
+    runner._queue_during_drain_enabled = lambda mode: queue
+    runner._status_action_gerund = lambda: "restarting"
+    runner.queued = []
+    runner._queue_or_replace_pending_event = lambda key, event: runner.queued.append(key)
+    return runner
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("queue", "msgtype"), [(True, "m.notice"), (False, "m.text")])
+async def test_busy_drain_notice_is_silent_only_when_the_turn_was_queued(queue, msgtype):
+    """A rejected turn is dropped: the user has to see it and retry, so it notifies."""
+    adapter = _matrix_adapter()
+    runner = _drain_runner(adapter, queue=queue)
+
+    await runner._send_busy_drain_notice(_busy_event(Platform.MATRIX), SESSION_KEY, "interrupt")
+
+    assert _msgtypes(adapter) == [msgtype]
+    assert runner.queued == ([SESSION_KEY] if queue else [])
+
+
+async def _running_session_drain(adapter, *, queue: bool):
+    """Drive the runner-level busy path (``_hm_handle_running_session_message``) during a drain."""
+    runner = _drain_runner(adapter, queue=queue)
+    runner._hm_busy_slash_or_photo = AsyncMock(return_value=(False, None))
+    runner._busy_skill_turn = AsyncMock(return_value=(False, None))
+    runner._clarify_takeover = lambda event, key: False
+    runner._effective_busy_input_mode = lambda source: "interrupt"
+    runner._hm_busy_telegram_grace_queue = lambda *a, **k: False
+    runner._peek_session_state = lambda key: SimpleNamespace(turn=SimpleNamespace(agent=object()))
+    event = _busy_event(Platform.MATRIX)
+    result = await gateway_run.GatewayRunner._hm_handle_running_session_message(
+        runner, event, event.source, SESSION_KEY)
+    return runner, result
+
+
+@pytest.mark.asyncio
+async def test_running_session_drain_queued_ack_is_a_notice():
+    adapter = _matrix_adapter()
+
+    runner, result = await _running_session_drain(adapter, queue=True)
+
+    assert result is None, "the queued ack is sent directly, not as the turn's reply"
+    assert _msgtypes(adapter) == ["m.notice"]
+    assert runner.queued == [SESSION_KEY]
+
+
+@pytest.mark.asyncio
+async def test_running_session_drain_rejection_is_returned_as_a_notifying_reply():
+    adapter = _matrix_adapter()
+
+    runner, result = await _running_session_drain(adapter, queue=False)
+
+    # Returned as the handler's reply: the reply path sends it unflagged, as m.text.
+    assert result == t("gateway.busy.drain_rejected", action="restarting")
+    assert _msgtypes(adapter) == []
+    assert runner.queued == []

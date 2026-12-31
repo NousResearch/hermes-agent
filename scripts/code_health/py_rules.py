@@ -911,25 +911,26 @@ def legacy_profile_setter(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
 _LEAVES = (ast.Return, ast.Raise, ast.Break, ast.Continue)
 
 
-def unreachable_statement(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
-    """The first statement after a return/raise/break/continue in the same block. A lone bare `yield`,
-    or a block holding every `yield` its function has, is how a function is made a generator: it passes."""
-    def yields(body: list[ast.stmt]) -> list[int]:
-        return [id(n) for stmt in body for n in _eager(stmt) if isinstance(n, (ast.Yield, ast.YieldFrom))]
+def _generator_marker(dead: list[ast.stmt]) -> bool:
+    """A lone `yield` of nothing (bare, `None`, `""`), kept after a return or raise to make the function a generator."""
+    if len(dead) != 1 or not isinstance(dead[0], ast.Expr) or not isinstance(dead[0].value, ast.Yield):
+        return False
+    value = dead[0].value.value
+    return value is None or isinstance(value, ast.Constant) and not value.value
 
-    generators = [set(found) for n in ast.walk(tree) if isinstance(n, _FUNCS) and (found := yields(n.body))]
+
+def unreachable_statement(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
+    """Every statement after a return/raise/break/continue in the same block, so that new dead code
+    cannot hide behind old."""
     for node in ast.walk(tree):
         for name in ("body", "orelse", "finalbody"):
             block = getattr(node, name, None)
             if not isinstance(block, list):  # a lambda's or conditional expression's single node
                 continue
-            leaves = next((i for i, stmt in enumerate(block[:-1]) if isinstance(stmt, _LEAVES)), None)
-            if leaves is None:
-                continue
+            leaves = next((i for i, stmt in enumerate(block) if isinstance(stmt, _LEAVES)), len(block))
             dead = block[leaves + 1:]
-            marker = len(dead) == 1 and ast.unparse(dead[0]).strip("()") == "yield"
-            if not marker and set(yields(dead)) not in generators:
-                yield dead[0].lineno
+            if not _generator_marker(dead):
+                yield from (stmt.lineno for stmt in dead)
 
 
 CHECKERS: dict[str, Callable[[ast.Module, Ctx], Iterable[int]]] = {

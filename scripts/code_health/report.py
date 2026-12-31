@@ -28,8 +28,8 @@ def without_waiver(comment: str) -> str | None:
     match = _ALLOW.search(comment)
     if match is None or _DIRECTIVE.search(match.group(2)):
         return None
-    before = comment[: match.start()]
-    return before + match.group(2) if before.rstrip().endswith("#") else None
+    before = comment[: match.start()].rstrip()
+    return f"{before} {match.group(2)}" if before.endswith("#") else None
 
 
 def _allow_lines(finding: Finding, fm: FileMeasure) -> list[int]:

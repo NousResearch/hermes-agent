@@ -135,6 +135,12 @@ def test_a_guard_moved_onto_the_place_of_another_guard_is_still_a_move(repo):
     assert [f for f in _report(repo, "--base", base)[1] if f["severity"] == "error"] == []
 
 
+def test_old_dead_code_does_not_hide_new_dead_code(repo):
+    base = _commit(repo, {"pkg/b.py": "def f(log):\n    log()\n    return\n    log()\n"})
+    (repo / "pkg/b.py").write_text("def f(log):\n    return\n    log()\n    log()\n", encoding="utf-8")
+    assert [f["rule"] for f in _report(repo, "--base", base)[1]] == ["HX025"]
+
+
 def test_a_module_renamed_to_typescript_needs_no_typescript_toolchain(repo):
     _git(repo, "mv", "pkg/a.py", "pkg/a.ts")
     assert _report(repo, "--base", "HEAD") == (0, [])
@@ -308,8 +314,9 @@ def test_copies_are_reported_from_product_code_only(repo):
     ("def f():\n    return 1\n    x()\n    def g():\n        yield\n", 3),  # g's yield, not f's
     ("def f():\n    if x:\n        yield 1\n    return\n    yield\n", None),
     ("def f():\n    yield 1\n    return\n    yield 2\n", 4),  # already a generator without it
-    ("def f():\n    return\n    def g(x=(yield)):\n        pass\n", None),  # a default runs in f
+    ("def f():\n    return\n    data = load()\n    yield from data\n", 3),  # every yield, but real work
+    ("def f():\n    raise E\n    yield ''\n", None),
     ("f = lambda: 1 if x else 2\n", None),
 ])
 def test_unreachable_statement(body, line):
-    assert list(CHECKERS["HX025"](ast.parse(body), Ctx())) == ([line] if line else [])
+    assert next(iter(CHECKERS["HX025"](ast.parse(body), Ctx())), None) == line

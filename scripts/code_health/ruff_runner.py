@@ -99,7 +99,7 @@ def run_ruff(ruff: list[str], root: Path, paths: list[str]) -> dict[str, RuffFil
         if not isinstance(diagnostics, list):
             raise RuntimeError(f"ruff's JSON report is not a list: {proc.stdout[:200]!r}")
         for diag in diagnostics:
-            _record(results, root, diag)
+            _record({path: results[path] for path in chunk}, root, diag)
     return results
 
 

@@ -567,3 +567,43 @@ async def test_a_run_session_that_cannot_be_closed_never_stops_the_settlement(ow
         assert await settle_unattended_unknown(owner, SessionRef(owner.profile_id, first)) is True
     assert not store.admissions.list(session_id=first)
     assert 'was not closed' in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_stored_markdown_previews_list_as_plain_text_and_notices_stay_verbatim(owner, tmp_path):
+    """Results filed before previews were cleaned hold collapsed Markdown cut at 280 characters."""
+    from cron.inbox import INBOX_MARKER, PREVIEW_CHARS
+    from cron.scheduler_failure_copy import generic_failure_notice
+    from gateway.session_inbox import list_items
+    sid = _filed_run(owner, tmp_path)
+
+    async def listed(preview, **marker):
+        owner.persistence.sessions.patch_model_config(sid, {INBOX_MARKER: {
+            'job_id': 'job-1', 'job_name': 'standup', 'delivered_at': 1.0, 'preview': preview, **marker}})
+        return (await list_items(_connection(owner), None, {}))['items'][0]['preview']
+
+    assert await listed('## Summary **3 pull requests** need you: - **Retry** ([#412](https://e.com/412)) is ready') == (
+        'Summary 3 pull requests need you: Retry (#412) is ready')
+    lead = 'All quiet. ' * 24
+    assert await listed((lead + '**Next steps are listed below**')[:PREVIEW_CHARS]) == lead + 'Next steps are'[:14]
+    assert await listed('Pass **kw** on', preview_plain=True) == 'Pass **kw** on'  # cleaned when filed: never twice
+    notice = generic_failure_notice('standup', 'job-1', 'Operation interrupted')
+    assert await listed(notice) == notice
+
+
+@pytest.mark.asyncio
+async def test_a_continued_failure_previews_its_reply_as_plain_text(owner, tmp_path, monkeypatch):
+    from cron.inbox import INBOX_MARKER
+    from cron.scheduler_failure_copy import generic_failure_notice
+    from gateway.session_contract import SessionRef
+    from gateway.session_inbox import continue_if_inbox, list_items
+    import gateway.session_policy_refresh as refresh
+    from persistence.conversation.messages import NewMessage
+    monkeypatch.setattr(refresh, '_publish', lambda authority, ref, moved=False: None)
+    sid = _filed_run(owner, tmp_path)
+    owner.persistence.sessions.patch_model_config(sid, {INBOX_MARKER: {
+        'job_id': 'job-1', 'job_name': 'standup', 'delivered_at': 1.0,
+        'preview': generic_failure_notice('standup', 'job-1', 'Operation interrupted')}})
+    await continue_if_inbox(_connection(owner), SessionRef(owner.profile_id, sid))
+    owner.persistence.messages.append(sid, NewMessage(role='assistant', content='**Report** sent.', timestamp=4e9))
+    assert (await list_items(_connection(owner), None, {}))['items'][0]['preview'] == 'Report sent.'

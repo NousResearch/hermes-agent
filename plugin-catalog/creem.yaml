@@ -3,7 +3,21 @@ title: CREEM
 repo: https://github.com/armitage-labs/creem
 sha: 588b44d37300a493f5f0d40924def2894fc07297
 subdir: packages/integrations/hermes
-description: "Run your CREEM store from Hermes: products, checkout links, customers, subscriptions and refunds. After installing, open Connections, choose CREEM and sign in. Uses CREEM's official hosted MCP server (Streamable HTTP at https://mcp.creem.io/mcp, OAuth sign-in, no API key), which also covers discounts, transactions, license keys and webhooks. Portable Agent Plugins v1 package (plugin.json + mcp.json), configuration only. Disclosure — tool calls act on the store picked at sign-in, and Live mode is preselected there; live calls use real data and can move money, including refunds, plan changes and cancellations. These run through one execute tool that CREEM does not confirm itself, so the package marks the server untrusted: Hermes shows each call for approval and refuses it when nobody can answer; approving execute for the session or always removes that check for later calls. Customer and transaction data returned by tools reaches the model provider. CREEM logs tool calls and records usage analytics, including the short reason the assistant gives for a call. The tool set is served by the remote server at runtime and is not covered by the pinned sha. Hermes stores OAuth tokens locally for CREEM sign-in. Prefer one-time approval for execute: reads and refunds share that tool."
+description: |-
+  Run your CREEM store from Hermes: products, checkouts, customers and refunds. After installing, sign in under Connections.
+
+  You can also manage subscriptions, discounts, license keys and webhooks, and look up transactions. You don't need an API key: you sign in through your browser and pick the store, mode and permissions.
+
+  Disclosure: Live mode is preselected at sign-in, and live calls use real data and can move money, including refunds, plan changes and cancellations.
+  - Pick Test mode to try things out first.
+  - Hermes asks before each CREEM call and refuses it when nobody can answer. CREEM doesn't ask again.
+  - Approve execute one call at a time. Lookups and refunds share that tool, so approving it for the session or always lets later refunds run without asking.
+  - Customer and transaction data goes to your model provider.
+  - CREEM logs tool calls and usage analytics, including the short reason the assistant gives for a call.
+  - Hermes stores the sign-in tokens on your computer.
+  - CREEM serves the tools at run time, so the pinned commit doesn't cover them.
+
+  Technical details: official CREEM MCP server at https://mcp.creem.io/mcp (Streamable HTTP, OAuth). Portable Agent Plugins v1 package (plugin.json + mcp.json), configuration only.
 maintainer: CREEM
 tier: community
 category: tools

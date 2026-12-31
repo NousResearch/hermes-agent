@@ -11,9 +11,10 @@ SKILL_DIR = ROOT / "optional-skills" / "autonomous-ai-agents" / "git-as-memory"
 GAM_SUBCOMMANDS = {"init", "write", "list", "glob", "read", "show", "search", "history", "delete", "purge"}
 
 
-def _code_lines(text):
-    for block in re.findall(r"```bash\n(.*?)```", text, re.DOTALL):
-        yield from (line for line in block.splitlines() if line.strip())
+def _code_lines(text, *langs):
+    for lang, block in re.findall(r"```(\w+)\n(.*?)```", text, re.DOTALL):
+        if lang in langs:
+            yield from (line for line in block.splitlines() if line.strip())
 
 
 def test_optional_catalog_fetch_yields_a_loadable_skill(tmp_path, monkeypatch):
@@ -40,18 +41,28 @@ def test_skill_is_not_also_in_the_default_bundle():
     assert not list((ROOT / "skills").glob("*/git-as-memory/SKILL.md"))
 
 
-def test_command_examples_are_single_line_and_use_real_subcommands():
-    """Windows is declared, so examples must not rely on Bash line continuations or printf,
-    and every `gam` invocation must name a subcommand the CLI actually has."""
+def test_windows_examples_avoid_constructs_that_break_on_windows():
+    """Windows is declared, so its examples must not rely on Bash continuations or heredocs, and
+    PowerShell must not pipe into gam (Windows PowerShell 5.1 stores non-ASCII text as '?')."""
     text = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
     assert re.search(r"^platforms:.*windows", text, re.MULTILINE)
-    lines = list(_code_lines(text))
-    assert lines
-    for line in lines:
-        assert not line.rstrip().endswith("\\"), line
-        assert "printf" not in line, line
-        if line.startswith("gam "):
-            assert line.split()[1] in GAM_SUBCOMMANDS, line
+    windows_lines = list(_code_lines(text, "bat", "powershell"))
+    assert windows_lines, "a declared Windows platform needs Windows-specific write examples"
+    for line in windows_lines:
+        assert not line.rstrip().endswith(("\\", "`", "^")), line
+        assert "<<" not in line and "printf" not in line, line
+        assert not re.search(r"\|\s*gam(\.cmd)?\s", line), line
+
+
+def test_every_gam_example_names_a_real_subcommand():
+    text = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+    invocations = [
+        re.split(r"\s+", line.split("gam", 1)[1].strip(" '\""), 1)[0]
+        for line in _code_lines(text, "bash", "bat", "powershell")
+        if re.match(r"^(cmd /c ')?gam ", line)
+    ]
+    assert invocations
+    assert set(invocations) <= GAM_SUBCOMMANDS, set(invocations) - GAM_SUBCOMMANDS
 
 
 def test_every_non_global_entry_point_is_documented_with_its_requirement():

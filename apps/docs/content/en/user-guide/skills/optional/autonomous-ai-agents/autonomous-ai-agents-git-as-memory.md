@@ -71,7 +71,9 @@ The rest of this skill writes `gam`. If neither package is installed globally, p
 | `npx git-as-memory` | Node.js with `npx`; nothing installed | `npx git-as-memory list --repo .` |
 | `python -m git_as_memory.cli` | `pip install git-as-memory` in the active Python environment (for example a project venv) | `python -m git_as_memory.cli list --repo .` |
 
-Every example below is a single line with no shell-specific syntax, so it runs the same in Bash, zsh, PowerShell, and `cmd.exe`. The only exception is the stdin redirect noted under Write Memory.
+Every example below is a single line with no shell-specific syntax, so it runs the same in Bash, zsh, PowerShell, and `cmd.exe`. The only exception is multi-line writes, which have separate macOS/Linux and Windows commands under Write Memory.
+
+In PowerShell, call the npm install as `gam.cmd`, not `gam`. Plain `gam` resolves to npm's `gam.ps1` shim, which the default `Restricted` execution policy on Windows 10/11 refuses to run. The pip install provides `gam.exe`, which is not affected.
 
 Default memory ref:
 
@@ -179,13 +181,30 @@ Short content goes in as a quoted argument:
 gam write "User prefers concise technical answers with concrete commands." --repo /path/to/repo --type entity --id user-preference-concise-answers --tag user --tag preference --source "User corrected the agent for over-explaining and asked for practical output."
 ```
 
-For multi-line content, first save the text with `write_file` to a file outside the repo, such as `memory-note.md` in the system temp directory, so the working tree stays clean. Then feed that file to `--stdin`:
+For multi-line content, feed the text to `--stdin`. The command depends on the platform.
+
+macOS and Linux (Bash, zsh): pass the text in a quoted heredoc. The quoted `'EOF'` delimiter keeps `$`, backticks, and quotes literal:
 
 ```bash
-gam write --stdin --repo /path/to/repo --type semantic --id project-decision-example --source "Summarized from the current implementation session." < memory-note.md
+gam write --stdin --repo /path/to/repo --type semantic --id project-decision-example --source "Summarized from the current implementation session." <<'EOF'
+Decision: keep memory in refs/git-as-memory/memory/v1.
+Reason: it never touches the working tree.
+EOF
 ```
 
-The `<` redirect works in Bash, zsh, and `cmd.exe`. PowerShell has no `<` operator, so pipe the file in there instead: `Get-Content memory-note.md | gam write --stdin --repo /path/to/repo --type semantic --id project-decision-example --source "..."`.
+Windows: neither shell has a safe inline form. `cmd.exe` has no multi-line string syntax. Windows PowerShell 5.1 turns non-ASCII text into `?` when piping to a native command, and it strips double quotes from arguments. npm's `gam.cmd` cuts the command line at the first newline in an argument, which drops the rest of the text and every option after it, including `--repo`. Instead, first save the text with `write_file` to a file outside the repo, such as `memory-note.md` in the system temp directory, so the working tree stays clean. Then redirect that file into `gam`.
+
+In `cmd.exe`:
+
+```bat
+gam write --stdin --repo C:\path\to\repo --type semantic --id project-decision-example --source "Summarized from the current implementation session." < memory-note.md
+```
+
+In PowerShell (5.1 and 7), which has no `<` operator, let `cmd` do the redirect:
+
+```powershell
+cmd /c 'gam write --stdin --repo C:\path\to\repo --type semantic --id project-decision-example --source "Summarized from the current implementation session." < memory-note.md'
+```
 
 After writing, report the memory key:
 
@@ -235,6 +254,7 @@ git -C /path/to/repo ls-tree -r --name-only refs/git-as-memory/memory/v1
 - Duplicating entries. Search first and update a stable id when possible.
 - Treating hypotheses as facts. Use `--type hypothesis` and confirm before relying on them.
 - Bulk-loading memory at task start. Search narrowly and read only relevant entries.
+- Piping into `gam` from Windows PowerShell 5.1 (`Get-Content note.md | gam write --stdin`). Non-ASCII text is stored as `?`. Use the `cmd /c '... < file'` form instead.
 - Using `purge` casually. Prefer `delete`; reserve `purge` for explicit requests to remove current visible files.
 
 ## Verification

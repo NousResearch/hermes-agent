@@ -485,7 +485,7 @@ draft key, not the routine's name, instructions, or schedule.
 To make a routine by typing, open **Routines** and write what should happen and when
 in the field at the top, for example `every weekday at 8, summarize my unread mail`.
 Enter opens a new chat with the agent you are using and sends the request. Hermes asks
-only for what is missing, and the usual cards apply. **Open routine** under its reply
+for what is missing or suggests it on a card, and the usual cards apply. **Open routine** under its reply
 goes to the new routine's page. Without a connected model or machine nothing is sent,
 and the text stays in the field. **New routine** opens the form.
 

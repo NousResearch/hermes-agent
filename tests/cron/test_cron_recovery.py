@@ -89,7 +89,7 @@ def test_recovered_receipt_settles_the_departed_firers_execution_row(tmp_path, m
     import subprocess
     import sys
     from cron import scheduler_authority, executions
-    with jobs.use_cron_store(tmp_path / 'cron'):
+    with jobs.use_cron_store(tmp_path):
         job = jobs.create_job(prompt='original', schedule='every 1h', deliver='local')
         authority, db = _owner(tmp_path, monkeypatch)
         firer = subprocess.run([sys.executable, '-c', (

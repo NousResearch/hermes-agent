@@ -21,7 +21,6 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
 from cron import executions as _executions
-from hermes_constants import get_hermes_home
 from hermes_time import now as _hermes_now
 
 # Optional test override (mirrors ``cron.executions.EXECUTIONS_FILE``).
@@ -53,11 +52,11 @@ _lock = threading.RLock()
 def _db_path() -> Path:
     """Shared cron DB path. The ``cron.executions`` override wins when installed so redirecting the
     executions ledger also redirects the incident table (they must stay in the SAME database); then
-    this module's own override, then the canonical profile home."""
+    this module's own override, then the active cron store."""
     for override in (_executions.EXECUTIONS_FILE, EXECUTIONS_FILE):
         if override is not None:
             return Path(override)
-    return get_hermes_home().resolve() / "cron" / "executions.db"
+    return _executions._store_ledger_path()
 
 
 def _connect() -> sqlite3.Connection:

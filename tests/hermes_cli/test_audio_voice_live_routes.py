@@ -101,6 +101,30 @@ def test_session_route_rejects_an_unknown_engine(client):
     assert client.post("/api/audio/voice-live/session", json={"engine": "carrier-pigeon"}).status_code == 400
 
 
+def test_an_unreadable_vendor_answer_is_a_bad_gateway_not_a_bad_request(client, two_profiles, monkeypatch):
+    """Regression for #180657: a 200 whose body is not JSON raised JSONDecodeError, a ``ValueError``
+    the route answered 400 — blaming the renderer's request for the vendor's garbage. It is the
+    vendor's failure: 502, with the engine's own sentence."""
+    from speech.voice import grok_live
+
+    class _Unreadable:
+        def read(self, *_a):
+            return b"{bad"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+    monkeypatch.setattr(grok_live, "open_credentialed_url", lambda *a, **k: _Unreadable())
+
+    resp = client.post("/api/audio/voice-live/session?profile=b", json={"engine": "grok-live"})
+
+    assert resp.status_code == 502
+    assert resp.json()["detail"].startswith("xAI sent a response that is not readable JSON")
+
+
 def test_release_route_runs_under_the_talked_to_profile(client, two_profiles, monkeypatch):
     """Hang-up releases a Nous-managed GPT-Live session with the talked-to profile's Nous login."""
     from hermes_constants import get_hermes_home

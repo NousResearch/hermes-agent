@@ -415,6 +415,7 @@ export const deOverrides = {
     send: 'Senden',
     set: 'Setzen',
     skip: 'Überspringen',
+    suggestions: 'Vorschläge',
     update: 'Aktualisieren',
     tryHint: term => `Versuchen Sie „${term}“`,
     on: 'An',

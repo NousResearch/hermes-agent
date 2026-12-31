@@ -7,6 +7,7 @@ import * as React from 'react'
 
 import { Codicon } from '@/components/ui/codicon'
 import { DialogPortalContainerContext } from '@/components/ui/dialog-portal-context'
+import { FieldLabelProvider } from '@/components/ui/field-label'
 import {
   canAnimateSheet,
   type CloseIconElements,
@@ -66,7 +67,9 @@ function Sheet({
 
   return (
     <SheetOpenContext.Provider value={openContext}>
-      <SheetPrimitive.Root data-slot="sheet" onOpenChange={handleOpenChange} open={open} {...props} />
+      <FieldLabelProvider value={undefined}>
+        <SheetPrimitive.Root data-slot="sheet" onOpenChange={handleOpenChange} open={open} {...props} />
+      </FieldLabelProvider>
     </SheetOpenContext.Provider>
   )
 }

@@ -95,11 +95,13 @@ class OwnedLoginPool:
         return next((login for login in self.logins() if login.id == match), None)
 
     def sign_out(self, login_id: str, message: str) -> bool:
-        pool = self._pool_owning(login_id)
-        if pool is None:
-            return False
-        # This is an administrative change, not a retry that consumes the next login's turn.
-        with pool._lock, pool._store_synced():
+        from hermes_cli.auth import _auth_store_lock
+
+        with _auth_store_lock():  # read after a refresh under way saved its pair, or that newer pair voids the sign-out
+            pool = self._pool_owning(login_id)
+            if pool is None:
+                return False
+            # This is an administrative change, not a retry that consumes the next login's turn.
             entry = pool._find(lambda row: row.id == login_id)
             if entry is None:
                 return False

@@ -621,6 +621,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         persist: bool = True,
         failure_reason: Optional[str] = None, bench: bool = False,
     ) -> PooledCredential:
+        entry = self._unless_reinstated(entry)
         normalized_error = _normalize_error_context(error_context, (entry.access_token, entry.refresh_token, entry.agent_key))
         # Permanent OAuth failures become STATUS_DEAD, not STATUS_EXHAUSTED: otherwise a revoked credential re-enters
         # rotation every hour and fails immediately until the user removes it (#32849); a row whose refresh grant just
@@ -978,6 +979,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 if synced is not entry and not force and not self._entry_needs_refresh(synced):
                     return synced
                 return self._refresh_entry_impl(synced, force=force) if allow_post else None
+            entry = self._unless_reinstated(entry)
             synced = self._sync_entry_from_pool_store(entry)
             # claude_code grants live in one ~/.claude/.credentials.json (or Keychain) every profile reads: take its
             # lock (inner, per ``_auth_store_lock``'s order) and re-read it; a POST a CLI rotation fails is retried once.
@@ -1476,6 +1478,10 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         if self.provider == "nous":
             return self._sync_nous_entry_from_auth_store(entry)
         return self._sync_entry_from_auth_store(entry)
+
+    def _unless_reinstated(self, entry: PooledCredential) -> PooledCredential:
+        """*entry*, without a sign-out its owner took back after this pool saw it."""
+        return self._resync_stale_entry(entry) if _signed_out_on_request(entry) else entry
 
     def _maybe_hydrate_claude_code_row(self, new_selection: bool) -> None:
         if not (new_selection and self.provider == "anthropic" and self._store_seen is not None):

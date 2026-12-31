@@ -244,7 +244,8 @@ export function installGuestPasswords(top: Window): void {
     }
 
     // Typing does not reveal a box, and must not wait for a walk of a large page.
-    const typing = key && key !== 'Enter' && (repeat || isPasswordBox(field) || isTextField(field) || field.isContentEditable)
+    const typing =
+      key && key !== 'Enter' && (repeat || isPasswordBox(field) || isTextField(field) || field.isContentEditable)
 
     if (!typing && event.type !== 'focusout') {
       attendAll()

@@ -38,10 +38,7 @@ async function migrateRenamedProfileState(
   target: { local: boolean; owner?: ProfileOwnerRoute; scope?: ProfileScope }
 ): Promise<void> {
   const scoped = target.owner ?? (typeof target.scope === 'object' ? target.scope : null)
-  moveRecentPages(
-    recentPagesOwner(currentName, scoped?.connectionId),
-    recentPagesOwner(nextName, scoped?.connectionId)
-  )
+  moveRecentPages(recentPagesOwner(currentName, scoped?.connectionId), recentPagesOwner(nextName, scoped?.connectionId))
   announceAgentChange(scoped?.connectionId, currentName, nextName)
 
   if (target.local) {

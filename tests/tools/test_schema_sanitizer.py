@@ -42,6 +42,47 @@ def test_nested_object_without_properties_gets_empty_properties():
     assert args["type"] == "object"
     assert args["properties"] == {}
     assert args["description"] == "free-form"
+    assert args["additionalProperties"] is True
+
+
+def test_declared_properties_are_not_reopened():
+    tools = [_tool("t", {
+        "type": "object",
+        "properties": {"opts": {"type": "object", "properties": {"a": {"type": "string"}}}},
+    })]
+    out = sanitize_tool_schemas(tools)
+    opts = out[0]["function"]["parameters"]["properties"]["opts"]
+    assert "additionalProperties" not in opts
+
+
+def test_shaped_or_closed_object_is_not_reopened():
+    """Stamping ``additionalProperties: true`` over a shaped object is not neutral: it would
+    stop ``allOf`` + ``unevaluatedProperties: false`` from rejecting extra keys. An explicit
+    ``false`` stays false too."""
+    closed = {"type": "object", "allOf": [{"properties": {"a": {"type": "string"}}}],
+              "unevaluatedProperties": False}
+    explicit = {"type": "object", "additionalProperties": False}
+    tools = [_tool("t", {"type": "object",
+                         "properties": {"closed": closed, "explicit": explicit}})]
+    out = sanitize_tool_schemas(tools)
+    props = out[0]["function"]["parameters"]["properties"]
+    assert "additionalProperties" not in props["closed"]
+    assert props["explicit"]["additionalProperties"] is False
+
+
+def test_kanban_complete_metadata_schema_stays_open():
+    """The free-form ``metadata`` on both kanban handoff tools must reach the model open;
+    qwen via DashScope emitted ``metadata: {}`` for the sanitized empty-properties shape."""
+    from tools.kanban_tools_schemas import (KANBAN_COMPLETE_SCHEMA,
+                                            KANBAN_REQUEST_REVIEW_SCHEMA)
+
+    tools = [{"type": "function", "function": copy.deepcopy(schema)}
+             for schema in (KANBAN_COMPLETE_SCHEMA, KANBAN_REQUEST_REVIEW_SCHEMA)]
+    out = sanitize_tool_schemas(tools)
+    for served in out:
+        meta = served["function"]["parameters"]["properties"]["metadata"]
+        assert meta["properties"] == {}
+        assert meta["additionalProperties"] is True
 
 
 def test_bare_string_object_value_replaced_with_schema_dict():
@@ -603,6 +644,20 @@ def test_normalize_mcp_input_schema_still_repairs_declared_objects():
     assert out["properties"]["opts"] == {"type": "object", "properties": {"x": {"type": "string"}}, "required": []}
     bare = _normalize_mcp_input_schema({"type": "object", "required": ["a"]})
     assert bare["properties"] == {} and bare["required"] == []
+
+
+def test_mcp_freeform_param_stays_open():
+    """MCP free-form object parameters are repaired before sanitization, so the marker has
+    to be added here too — the sanitizer only sees the injected ``properties: {}``."""
+    from tools.mcp.schema import _normalize_mcp_input_schema
+
+    out = _normalize_mcp_input_schema({
+        "type": "object",
+        "properties": {"opts": {"type": "object", "description": "free-form"},
+                       "shaped": {"type": "object", "properties": {"x": {"type": "string"}}}},
+    })
+    assert out["properties"]["opts"]["additionalProperties"] is True
+    assert "additionalProperties" not in out["properties"]["shaped"]
 
 
 

@@ -6,7 +6,6 @@ error), and #108349 (a vision fallback never lands on a text-only main model; an
 never benches the credential pool).
 """
 import asyncio
-import contextlib
 import json
 import logging
 
@@ -61,6 +60,14 @@ def test_image_fallback_skips_text_only_main_model(monkeypatch, task):
     assert ac._try_main_agent_model_fallback("nous", task, reason="rate limit") == (None, None, "")
 
 
+def _mock_ocr_transport(monkeypatch, handle):
+    def wire(base_url, *, async_mode=False):
+        client = httpx.AsyncClient if async_mode else httpx.Client
+        return {"http_client": client(transport=httpx.MockTransport(handle))}
+
+    monkeypatch.setattr(ac, "_openai_http_client_kwargs", wire)
+
+
 @pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
 @pytest.mark.parametrize("primary", ["runtime-error", "missing-credentials", "text-only-main"])
 def test_ocr_uses_configured_image_fallback(monkeypatch, is_async, primary):
@@ -72,7 +79,9 @@ def test_ocr_uses_configured_image_fallback(monkeypatch, is_async, primary):
         ocr.update(provider="custom", base_url="https://primary.example/v1", api_key="test-primary")
     elif primary == "missing-credentials":
         ocr.update(provider="openrouter")
-    get_config_path().write_text(json.dumps({"model": main, "auxiliary": {"ocr": ocr}}))
+    get_config_path().write_text(json.dumps({"model": main, "auxiliary": {
+        "ocr": ocr, "stream_only_base_urls": ["fallback.example"] if primary == "runtime-error" else [],
+    }}))
     monkeypatch.setattr(ac, "_main_model_supports_vision", lambda provider, model: model == "fallback-ocr")
     fallback_builds = []
 
@@ -93,7 +102,8 @@ def test_ocr_uses_configured_image_fallback(monkeypatch, is_async, primary):
         assert body["messages"][0]["content"][-1] == image
         if request.url.host != "fallback.example":
             return httpx.Response(402, json={"error": {"message": "Payment Required"}})
-        if body.get("stream"):
+        if primary == "runtime-error":
+            assert body.get("stream") is True
             chunk = {"id": "ocr", "object": "chat.completion.chunk", "created": 0, "model": "fallback-ocr",
                      "choices": [{"index": 0, "finish_reason": "stop", "delta": {"content": [
                          {"type": "thinking", "text": "Private reasoning"},
@@ -108,18 +118,12 @@ def test_ocr_uses_configured_image_fallback(monkeypatch, is_async, primary):
             }}],
         })
 
-    def wire(base_url, *, async_mode=False):
-        client = httpx.AsyncClient if async_mode else httpx.Client
-        return {"http_client": client(transport=httpx.MockTransport(handle))}
-
-    monkeypatch.setattr(ac, "_openai_http_client_kwargs", wire)
+    _mock_ocr_transport(monkeypatch, handle)
     assert ac.check_ocr_auxiliary_available()
     assert sent == []
     route = {}
     kwargs = {"task": "ocr", "messages": messages, "route_info": route}
-    progress = ac.aux_progress_hook(lambda: None) if primary == "runtime-error" else contextlib.nullcontext()
-    with progress:
-        response = asyncio.run(ac.async_call_llm(**kwargs)) if is_async else ac.call_llm(**kwargs)
+    response = asyncio.run(ac.async_call_llm(**kwargs)) if is_async else ac.call_llm(**kwargs)
 
     expected = [("primary.example", "primary-ocr", "true")] if primary == "runtime-error" else []
     assert sent == [*expected, ("fallback.example", "fallback-ocr", "true")]
@@ -128,6 +132,40 @@ def test_ocr_uses_configured_image_fallback(monkeypatch, is_async, primary):
     if primary == "runtime-error":
         assert response.choices[0].message.reasoning == "Private reasoning"
     assert route["model"] == "fallback-ocr"
+
+
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("fallback", [False, True], ids=["primary", "fallback"])
+def test_ocr_rejects_xai_reasoning_channel_answer(monkeypatch, is_async, fallback):
+    xai = {"provider": "custom", "base_url": "https://api.x.ai/v1", "api_key": "test",
+           "model": "grok-4.20", "api_mode": "codex_responses"}
+    ocr = {"provider": "custom", "base_url": "https://primary.example/v1", "api_key": "test",
+           "model": "primary-ocr", "fallback_chain": [xai]} if fallback else xai
+    get_config_path().write_text(json.dumps({"auxiliary": {"ocr": ocr}}))
+    monkeypatch.setattr(ac, "_main_model_supports_vision", lambda provider, model: model == "grok-4.20")
+    sent = []
+
+    def handle(request):
+        sent.append(request.url.host)
+        if request.url.host == "primary.example":
+            return httpx.Response(402, json={"error": {"message": "Payment Required"}})
+        assert request.url.path == "/v1/responses"
+        item = {"type": "reasoning", "id": "rs_1", "summary": [
+            {"type": "summary_text", "text": "private <response>invented transcript</response>"},
+        ]}
+        events = [
+            {"type": "response.output_item.done", "output_index": 0, "item": item},
+            {"type": "response.completed", "response": {"status": "completed", "output": [item]}},
+        ]
+        return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                              content="".join(f"data: {json.dumps(event)}\n\n" for event in events))
+
+    _mock_ocr_transport(monkeypatch, handle)
+    kwargs = {"task": "ocr", "messages": [{"role": "user", "content": "Transcribe"}]}
+    response = asyncio.run(ac.async_call_llm(**kwargs)) if is_async else ac.call_llm(**kwargs)
+    assert sent == (["primary.example", "api.x.ai"] if fallback else ["api.x.ai"])
+    assert ac.extract_visible_content(response) == ""
+    assert response.choices[0].finish_reason == "length"
 
 
 @pytest.mark.parametrize("provider", [None, "auto", "main", "custom"])
@@ -160,11 +198,7 @@ def test_ocr_routes_to_local_configured_endpoint(monkeypatch, provider):
             }}],
         })
 
-    def wire(base_url, *, async_mode=False):
-        client = httpx.AsyncClient if async_mode else httpx.Client
-        return {"http_client": client(transport=httpx.MockTransport(handle))}
-
-    monkeypatch.setattr(ac, "_openai_http_client_kwargs", wire)
+    _mock_ocr_transport(monkeypatch, handle)
     available = ac.check_ocr_auxiliary_available()
     assert sent == []
     image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,aW1hZ2U="}}

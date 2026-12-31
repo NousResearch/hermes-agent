@@ -1513,6 +1513,7 @@ class _CodexCompletionsAdapter:
 
             text_parts, tool_calls_raw, usage, finish_reason = _parse_codex_final_response(
                 final, issuer_kind=issuer_kind, issuer_model=issuer_model,
+                visible_only=(_RELAY_AUX_CALL_CONTEXT.get() or {}).get("task") == "ocr",
             )
             # Undo only the aliases THIS request emitted, before the call reaches Hermes dispatch.
             for tc in tool_calls_raw or ():
@@ -3909,8 +3910,13 @@ async def _call_fallback_candidate_async(
         import asyncio
         return await asyncio.to_thread(
             _validate_llm_response,
-            await _relay_async_completion(client, request_kwargs, provider=dest.provider, api_mode=dest.api_mode,
-                                          create=lambda req: _acreate_with_progress(client, req, task, provider=provider)),
+            await _relay_async_completion(
+                client, request_kwargs, provider=dest.provider, api_mode=dest.api_mode,
+                create=lambda request: _acreate_with_progress(
+                    client, request, task, provider=provider,
+                    force_stream=_provider_requires_stream(dest.provider, dest.base_url),
+                ),
+            ),
             task,
         )
     from agent.auxiliary_fallback_recovery import candidate_ladder, send_with_parameter_rungs_async

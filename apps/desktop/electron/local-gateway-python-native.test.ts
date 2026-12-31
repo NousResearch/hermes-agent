@@ -15,7 +15,8 @@ import {
   createGatewayTicketResolver,
   holdGatewayTicketBridges,
   mintGatewayTicketWithPython,
-  releaseGatewayTicketBridges
+  releaseGatewayTicketBridges,
+  ticketRuntimeFor
 } from './local-gateway-python'
 
 const observed = vi.hoisted(() => ({ helpers: 0 }))
@@ -167,4 +168,45 @@ with Path(__file__).with_name('helpers').open('a') as output:
     }
   },
   60_000
+)
+
+test.runIf(process.platform === 'win32')(
+  'an overflowing cmd launcher cannot keep an update waiting on its child',
+  async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'ticket launcher '))
+    const launcher = path.join(root, 'launch.cmd')
+    const pidPath = path.join(root, 'pid')
+    await fs.writeFile(launcher, '@echo off\r\n"%TICKET_TEST_NODE%" hang.cjs\r\n')
+    await fs.writeFile(
+      path.join(root, 'hang.cjs'),
+      [
+        "require('node:fs').writeFileSync('pid', String(process.pid))",
+        "process.stdout.write('x'.repeat(65537))",
+        'setTimeout(() => process.exit(1), 20000)'
+      ].join('\n')
+    )
+    try {
+      const result = ticketRuntimeFor({
+        command: launcher,
+        shell: true,
+        root,
+        kind: 'command',
+        env: { TICKET_TEST_NODE: process.execPath }
+      })
+      const done = result.catch((error: unknown) => error)
+      await vi.waitFor(async () => expect(Number(await fs.readFile(pidPath, 'utf8'))).toBeGreaterThan(0), {
+        timeout: 8000
+      })
+      const pid = Number(await fs.readFile(pidPath, 'utf8'))
+      await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' })), {
+        timeout: 8000
+      })
+      expect(await done).toMatchObject({ message: expect.stringContaining('launcher') })
+      await holdGatewayTicketBridges()
+    } finally {
+      releaseGatewayTicketBridges()
+      await fs.rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 2500 })
+    }
+  },
+  25000
 )

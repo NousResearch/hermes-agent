@@ -1,4 +1,4 @@
-import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
+import { type ChildProcess, type ChildProcessWithoutNullStreams, execFile, spawn } from 'node:child_process'
 import { Worker } from 'node:worker_threads'
 
 import { hiddenWindowsChildOptions } from './windows-child-options'
@@ -21,6 +21,32 @@ export interface TicketPipe {
 
 type Receive = (line: string) => void
 
+/** A launcher can exit while a descendant holds its pipes. Keep tracking
+ * the actual child close, but never wait on inherited output after abort. */
+export function ticketStopper(child: ChildProcess) {
+  let stopping = false
+  const finish = () => {
+    if (!child.killed && child.exitCode == null && child.signalCode == null) {
+      child.kill('SIGKILL')
+    }
+    child.stdout?.destroy()
+    child.stderr?.destroy()
+  }
+
+  return () => {
+    if (stopping) {
+      return
+    }
+    stopping = true
+    if (process.platform === 'win32' && child.pid && child.exitCode == null && child.signalCode == null) {
+      // Kill only the live launcher tree. If that fails, finish still stops the root and releases our pipes.
+      execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 5000 }, finish)
+    } else {
+      finish()
+    }
+  }
+}
+
 /** The launcher and the protocol are identical whichever thread owns the pipes. */
 export function startTicketChild(
   { command, cwd, env, script }: TicketLaunch,
@@ -38,11 +64,7 @@ export function startTicketChild(
       stdio: ['pipe', 'pipe', 'pipe']
     })
   ) as ChildProcessWithoutNullStreams
-  const stop = () => {
-    if (!child.killed && child.exitCode === null && child.signalCode === null) {
-      child.kill('SIGKILL')
-    }
-  }
+  const stop = ticketStopper(child)
   child.stderr.resume()
   child.stdout.setEncoding('utf8')
   child.stdout.on('data', data => receive(String(data)))

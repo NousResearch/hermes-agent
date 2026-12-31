@@ -479,3 +479,22 @@ test('host script forwards git argv unchanged and sets CREATE_NO_WINDOW', () => 
     fs.rmSync(dir, { force: true, recursive: true })
   }
 })
+
+test.runIf(process.platform === 'win32')(
+  'a git request at quit still reaches the promise rejection handler',
+  async () => {
+    const git = await import('./no-console-git')
+    vi.stubGlobal('__HERMES_GIT_WORKER__', workerSource)
+    try {
+      await git.stopGitWorkerForQuit()
+      await expect(
+        git.execGit('git', ['status']).then(
+          () => 'ok',
+          () => 'fallback'
+        )
+      ).resolves.toBe('fallback')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  }
+)

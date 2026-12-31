@@ -380,7 +380,7 @@ export function killTimedGitChildren(workerChildren?: Iterable<ChildProcess>): v
   }
 }
 
-export function execGit(
+export async function execGit(
   gitBin: string,
   args: string[],
   options: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; maxOutputBytes?: number } = {}

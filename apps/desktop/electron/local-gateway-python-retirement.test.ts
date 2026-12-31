@@ -96,3 +96,17 @@ test('an unresponsive launcher blocks the update only until the shutdown deadlin
     await pending
   }
 })
+
+test('a timed out launcher cannot return an earlier valid command on a late clean exit', async () => {
+  vi.useFakeTimers()
+  const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), kill: vi.fn() })
+  spawn.mockReturnValue(child)
+  const pending = expect(ticketRuntimeFor(command)).rejects.toThrow('launcher')
+  child.stdout.write(JSON.stringify([process.execPath]))
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(child.stdout.destroyed).toBe(true)
+  child.emit('close', 0)
+  await pending
+  await holdGatewayTicketBridges()
+  expect(hasTicketWorkers()).toBe(false)
+})

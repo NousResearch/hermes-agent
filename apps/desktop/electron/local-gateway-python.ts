@@ -2,7 +2,13 @@ import { spawn } from 'node:child_process'
 import { statSync } from 'node:fs'
 import path from 'node:path'
 
-import { openTicketPipe, type TicketPipe, ticketWorkerActive, waitForTicketWorkers } from './gateway-ticket-pipe'
+import {
+  openTicketPipe,
+  type TicketPipe,
+  ticketStopper,
+  ticketWorkerActive,
+  waitForTicketWorkers
+} from './gateway-ticket-pipe'
 import { type GatewayTicketPurpose, TICKET_RUNTIME_UNAVAILABLE } from './local-gateway'
 import { hiddenWindowsChildOptions, windowsShellCommand } from './windows-child-options'
 import { waitForWorkerExit, WORKER_LAUNCH_TIMEOUT_MS } from './worker-exit'
@@ -267,33 +273,52 @@ function launcherRuntimePython(backend: ResolvedTicketBackend & { root: string }
     })
 
     let output = ''
-    const timer = setTimeout(() => child.kill('SIGKILL'), RUNTIME_COMMAND_TIMEOUT_MS)
+    const stop = ticketStopper(child)
+    let aborted = false
+    const abort = () => {
+      aborted = true
+      stop()
+    }
+    const timer = setTimeout(abort, RUNTIME_COMMAND_TIMEOUT_MS)
     child.stdout!.setEncoding('utf8')
     child.stdout!.on('data', data => {
+      if (aborted) {
+        return
+      }
       output += String(data)
-
-      if (output.length > 65536) { child.kill('SIGKILL') }
+      if (output.length > 65536) {
+        abort()
+      }
     })
-    child.on('error', error => { clearTimeout(timer); fail(error.message) })
+    child.on('error', error => {
+      clearTimeout(timer)
+      fail(error.message)
+    })
     child.on('close', code => {
       clearTimeout(timer)
 
-      if (code !== 0) { fail(`launcher exited ${code ?? 'without a code'}; refresh this installation's launcher`);
+      if (aborted || code !== 0) {
+        fail(`launcher exited ${code ?? 'without a code'}; refresh this installation's launcher`)
 
- return }
+        return
+      }
 
       let command: unknown
 
-      try { command = JSON.parse(output) } catch { fail('launcher did not report a runtime command');
+      try {
+        command = JSON.parse(output)
+      } catch {
+        fail('launcher did not report a runtime command')
 
- return }
+        return
+      }
 
       const python = Array.isArray(command) ? command[0] : undefined
 
       if (typeof python !== 'string' || !path.isAbsolute(python) || python.includes('\0') || !isFile(python)) {
-        fail('launcher reported an invalid runtime command');
+        fail('launcher reported an invalid runtime command')
 
- return
+        return
       }
 
       resolve(python)

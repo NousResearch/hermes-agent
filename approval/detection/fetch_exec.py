@@ -12,7 +12,8 @@ from __future__ import annotations
 import re
 
 from approval.detection.pipe_launchers import _PIPE_LAUNCHER_VALUE_FLAGS, _PIPE_PATH_PREFIX_RE, _PIPE_WRAPPERS_RE, _pipe_launcher_re
-from approval.detection.shell_heredoc import mask_heredoc_bodies_for_shell_scan
+from approval.detection.quoted_newlines import heredoc_bodies_in_code
+from approval.detection.shell_heredoc import _replace_ranges, mask_heredoc_bodies_for_shell_scan
 
 _FETCH_RE = re.compile(r"\b(?:curl|wget)\b", re.IGNORECASE)
 _SEGMENT_END_RE = re.compile(r"[\n;&|]")
@@ -193,13 +194,19 @@ def heredoc_scan_sources(command: str, shell_names_re: str, *, floors: bool = Fa
     body as main does. What can execute a file written earlier in the string has no end (`mv` then
     run, a variable, `make`, git hooks, a bin dir, rc files), so recognizing runs cannot keep a body
     off the floors; only the dangerous-prompt layer, where a miss costs a prompt, drops it. The
-    dropped copies still expose a command after the terminator that a body quote hid (#140704)."""
+    dropped copies still expose a command after the terminator that a body quote hid (#140704). One more copy
+    drops every body, whoever reads it (`mysql <<EOF`, an unquoted delimiter), when a body holds a quote or `)`;
+    two when bash and sh find different bodies.
+    """
     data_dropped = mask_heredoc_bodies_for_shell_scan(command, code_consumers=False)
+    quoteless = tuple(_replace_ranges(command, bodies, keep_newlines=False)
+                      for bodies in (heredoc_bodies_in_code(command, bash=bash) for bash in (True, False))
+                      if any(quote in command[start:end] for start, end in bodies for quote in "'\")"))
     if floors:
         code_dropped = mask_heredoc_bodies_for_shell_scan(command, code_consumers=True)
-        return tuple(dict.fromkeys((data_dropped, code_dropped, command)))
+        return tuple(dict.fromkeys((data_dropped, code_dropped, *quoteless, command)))
     if shell_names_re not in _CAT_WRITERS:
         _CAT_WRITERS[shell_names_re] = DownloadThenRunMatcher(shell_names_re, writer_re=re.compile(r"\bcat\b"))
     runs_written = data_dropped != command and _CAT_WRITERS[shell_names_re].search(data_dropped)
     code_dropped = mask_heredoc_bodies_for_shell_scan(command, code_consumers=True)
-    return tuple(dict.fromkeys((data_dropped, code_dropped, *((command,) if runs_written else ()))))
+    return tuple(dict.fromkeys((data_dropped, code_dropped, *quoteless, *((command,) if runs_written else ()))))

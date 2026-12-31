@@ -7,9 +7,10 @@ projections put a verb that IS run back on that anchor:
   ``timeout 5``, ``command``, ``doas -u x``, a ``busybox`` / ``toybox`` applet selector ...), parsing each wrapper's own option grammar so an
   option operand is never mistaken for the program (``timeout -s KILL 5 reboot``).
 * ``carried_command_variants`` re-scans the LITERAL command string a carrier would run: GNU
-  ``env -S`` / ``--split-string`` and the ``-c`` / ``--command`` argument of ``su`` / ``runuser``,
-  plus wrapper-peeled spellings of ``sh -c`` payloads. Computed strings (``sh -c "$(...)"``,
-  ``echo cmd | sh``) and argv grammars such as ``find -exec`` are out of reach for a static scan.
+  ``env -S`` / ``--split-string``, the ``-c`` / ``--command`` argument of ``su`` / ``runuser`` / ``flock`` and the
+  other ``_CARRIERS``, the ``-c`` script of a shell among a launcher's arguments (``find -exec sh -c``), plus
+  wrapper-peeled spellings of ``sh -c`` payloads. Computed strings (``sh -c "$(...)"``) and scripts read
+  from stdin (``echo cmd | sh``) are out of reach for a static scan.
 
 This is heuristic hardening of the in-process approval floor, not a security boundary.
 """
@@ -17,6 +18,7 @@ This is heuristic hardening of the in-process approval floor, not a security bou
 import itertools
 import os
 import re
+import shlex
 
 # Adapted from Adolanium's wrapper-operand parser in #58643.
 _WRAPPER_WORDS = frozenset({
@@ -28,6 +30,7 @@ _WRAPPER_WORDS = frozenset({
 
 # Positional words a wrapper reads before the program: `flock /tmp/x.lock reboot` locks the file first.
 _WRAPPER_LEADING_POSITIONALS = {"flock": 1}
+_FLOCK_COMMAND_OPTIONS = frozenset({"-c", "--command"})
 
 _MULTI_CALL_WORDS = frozenset({"busybox", "toybox"})
 
@@ -92,6 +95,27 @@ _WRAPPER_NUMBER_RE = re.compile(r"[+-]?\d+")
 _SU_VALUE_SHORT = frozenset("sgGwu")
 _SU_VALUE_LONG = frozenset({"--shell", "--group", "--supp-group", "--whitelist-environment", "--user"})
 _SU_COMMAND_LONG = frozenset({"--command", "--session-command"})
+
+# script (util-linux): the same, for its own options (`script -O log -c "…"`).
+_SCRIPT_VALUE_SHORT = frozenset("IOBTmEo")
+_SCRIPT_VALUE_LONG = frozenset({"--log-in", "--log-out", "--log-io", "--log-timing", "--logging-format", "--echo", "--output-limit"})
+
+# watch (procps): options that take a separate value, also as the last letter of a bundle (`-dn 5`).
+_WATCH_VALUE_OPTION_RE = re.compile(r"-[A-Za-z]*[nqs]|--(?:interval|equexit|shotsdir)")
+# `-x` runs the words as they are, without a shell. What follows n, q, s or d in a bundle is that option's value.
+_WATCH_EXEC_OPTION_RE = re.compile(r"-[A-Zabce-moprt-z]*x.*|--exec")
+
+# Programs that run a shell named among their own arguments on this host (`find . -exec sh -c "…" \\;`).
+_SHELL_LAUNCHERS = frozenset({
+    "systemd-run", "runuser", "nsenter", "pkexec", "strace", "ltrace", "unshare", "setpriv", "find", "entr", "parallel",
+    "fd", "bwrap", "numactl", "setarch", "dbus-run-session",
+})
+# The options of find and fd that a command follows.
+_EXEC_ACTION_RES = {"find": re.compile(r"-(?:exec|ok)(?:dir)?"), "fd": re.compile(r"-[A-Za-z]*[xX]|--exec(?:-batch)?")}
+# Programs with words of their own before the one they start that no option announces (`bwrap --bind A B`, `chroot DIR`).
+_LOOSE_LAUNCHERS = frozenset({"bwrap", "setarch", "chroot", "taskset", "chrt"})
+# Shells the structural -c scan of the shared detector leaves out.
+_OTHER_SHELLS = frozenset({"ash", "rbash", "fish", "csh", "tcsh"})
 
 _MAX_CARRIER_DEPTH = 3
 
@@ -173,6 +197,14 @@ def _program_after_double_dash(command: str, base: str, pos: int, positionals: i
     return pos
 
 
+def _is_wrapper_option(base: str, word: str, remaining: int) -> bool:
+    """Whether *word* is an option the peel may drop. The ``-c`` after flock's lock file (*remaining* positionals
+    read) stays with its script: carried_command_variants scans that."""
+    if base == "flock" and not remaining and word in _FLOCK_COMMAND_OPTIONS:
+        return False
+    return word.startswith("-") and word != "-"
+
+
 def _is_leading_positional(base: str, word: str, remaining: int) -> bool:
     """Whether *word* is a positional the wrapper reads before its program: timeout's duration,
     flock's lock file (*remaining* counts those still unread)."""
@@ -221,7 +253,7 @@ def _wrapper_prefix_end(command: str, start: int, wrappers: list[int] | None = N
             if ows == owe or oword == "--":
                 pos = _program_after_double_dash(command, base, owe, positionals, _read_shell_word) if ows != owe else owe
                 break
-            if oword.startswith("-") and oword != "-":
+            if _is_wrapper_option(base, oword, positionals):
                 if _is_query_option(base, oword):
                     return start
                 if _is_env_split_option(base, oword):
@@ -270,8 +302,100 @@ def strip_wrapper_prefixes(command: str) -> str:
     return _splice(command, edits)
 
 
-def _su_command_payload(args: list[str]) -> str | None:
-    """The ``-c`` / ``--command`` string of a ``su`` / ``runuser`` argv (getopt permutes, so it may
+def _watch_command_payload(args: list[str]) -> str | None:
+    """What ``watch`` runs: its words from the first non-option on, joined by spaces for ``sh -c``, or kept
+    apart with ``-x``."""
+    index, join = 0, " ".join
+    while index < len(args) and args[index].startswith("-"):
+        if args[index] == "--":
+            index += 1
+            break
+        if _WATCH_EXEC_OPTION_RE.fullmatch(args[index]):
+            join = shlex.join
+        index += 2 if _WATCH_VALUE_OPTION_RE.fullmatch(args[index]) else 1
+    return join(args[index:]) or None
+
+
+def _program_name(word: str) -> str:
+    return re.split(r"[\\/]", word)[-1].lower()
+
+
+def _launcher_words(command: str) -> list[str]:
+    """The words of the launcher *command*, redirections left out and an unquoted ``$(pidof web)`` in one piece."""
+    from approval.detection.patterns import _read_shell_word, _shell_segment_tokens  # health: allow PLC0415 -- patterns and this module use each other
+
+    words: list[str] = []
+    end = 0
+    while True:
+        start, end, word = _read_shell_word(command, _skip_redirects(command, end))
+        if start == end:
+            return words
+        tokens = _shell_segment_tokens(word, 0, script=True)
+        words.append(tokens[0] if tokens and len(tokens) == 1 else word)
+
+
+def _launched_commands(name: str, args: list[str]):
+    """The word lists that may be the command the launcher *name* starts. A word right after an option may be
+    that option's value, so the next one counts too (``strace -o trace sh``, ``strace -f sh``)."""
+    if action := _EXEC_ACTION_RES.get(name):
+        for index, word in enumerate(args):
+            if action.fullmatch(word):
+                yield from _launched_commands("", args[index + 1:])
+        return
+    after_option = False
+    for index, word in enumerate(args):
+        if word == "--":
+            yield from _launched_commands("", args[index + 1:])
+            return
+        if word.startswith("-"):
+            after_option = "=" not in word
+            continue
+        yield args[index:]
+        if _program_name(word) in _LOOSE_LAUNCHERS:
+            name = _program_name(word)
+        elif not after_option and name not in _LOOSE_LAUNCHERS:
+            return
+        after_option = False
+
+
+def _shell_script(words: list[str]) -> str | None:
+    """The ``-c`` script of the shell command *words*. Another launcher or wrapper comes back whole, to be read
+    as a command of its own (``find -exec sudo sh -c``); any other program's arguments are its data."""
+    from approval.detection.patterns import _SHELL_NAMES, _bash_exec_payload  # health: allow PLC0415 -- patterns and this module use each other; the parser imports of its other functions are lazy too
+
+    program, args = _program_name(words[0]) if words else "", words[1:]
+    if program == "fish":  # only fish spells -c out, as `--command X` or `--command=X`
+        args = [part for option in args for part in (
+            ("-c", option.partition("=")[2]) if option.startswith("--command=")
+            else ("-c",) if option == "--command" else (option,))]
+    if program in _OTHER_SHELLS or program in _SHELL_NAMES:
+        return _bash_exec_payload(args)[1]
+    return shlex.join(words) if program in _CARRIERS or program in _WRAPPER_WORDS or program in _MULTI_CALL_WORDS else None
+
+
+def _carried_payload(name: str, args: list[str]) -> str | None:
+    """The command string the carrier *name* reads from its own *args* and hands to a shell, or None."""
+    if name == "watch":
+        return _watch_command_payload(args)
+    if name == "sg":  # sg [-] GROUP [[-c] COMMAND]
+        words = [word for word in args if word not in ("-", "-c")]
+        return words[1] if len(words) > 1 else None
+    if name in _FLOCK_COMMAND_OPTIONS:  # what is left of `flock FILE -c COMMAND` once flock and its file are peeled
+        return args[0] if args else None
+    if name == "trap":
+        words = args[1:] if args[:1] == ["--"] else args
+        return words[0] if words else None
+    if name == "script":
+        return _su_command_payload(args, _SCRIPT_VALUE_SHORT, _SCRIPT_VALUE_LONG)
+    return _su_command_payload(args) if name in ("su", "runuser") else None
+
+
+_CARRIERS = _SHELL_LAUNCHERS | _OTHER_SHELLS | _FLOCK_COMMAND_OPTIONS | {"env", "su", "script", "sg", "watch", "trap"}
+
+
+def _su_command_payload(
+        args: list[str], value_short: frozenset[str] = _SU_VALUE_SHORT, value_long: frozenset[str] = _SU_VALUE_LONG) -> str | None:
+    """The ``-c`` / ``--command`` string of a ``su`` / ``runuser`` / ``script`` argv (getopt permutes, so it may
     follow the user name), or None."""
     index = 0
     while index < len(args):
@@ -282,7 +406,7 @@ def _su_command_payload(args: list[str]) -> str | None:
         option, equals, value = token.partition("=")
         if option in _SU_COMMAND_LONG:
             return value if equals else (args[index] if index < len(args) else None)
-        if option in _SU_VALUE_LONG:
+        if option in value_long:
             index += 0 if equals else 1
             continue
         if not re.fullmatch(r"-[a-zA-Z].*", token):
@@ -290,36 +414,41 @@ def _su_command_payload(args: list[str]) -> str | None:
         for offset, char in enumerate(token[1:], start=2):
             if char == "c":
                 return token[offset:] or (args[index] if index < len(args) else None)
-            if char in _SU_VALUE_SHORT:
+            if char in value_short:
                 index += 0 if token[offset:] else 1
                 break
     return None
 
 
 def _carried_payloads(command: str):
-    """Literal command strings that env -S, su -c, runuser -c or a shell -c would run."""
+    """Literal command strings that a shell -c or one of the _CARRIERS (env -S, su -c, watch …) would run."""
     from approval.detection.patterns import (
         _deobfuscate_shell_word_for_detection, _env_split_payload, _execution_flag_findings,
         _iter_shell_command_word_spans, _iter_top_level_shell_segments, _shell_command_segment,
         _shell_segment_tokens,
     )
 
-    for _, payload in _execution_flag_findings(command):
+    for _, payload in _execution_flag_findings(command, faithful=True):
         if payload:
             yield payload
-    for segment in _iter_top_level_shell_segments(command):
+    for segment in _iter_top_level_shell_segments(command, subst="q"):
         for start, _, word in _iter_shell_command_word_spans(segment):
             name = re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(word))[-1].lower()
-            if name not in ("env", "su", "runuser"):
+            if name not in _CARRIERS:
                 continue
             # Bound the carrier at its own command's end: in `echo "$(su -c 'x')"` the `)"` closing
             # the substitution is not su's argv and would leave the tokenizer an unmatched quote.
-            tokens = _shell_segment_tokens(_shell_command_segment(segment, start), 0)
+            # env -S reads its string itself: an escaped `$` is an error to it, not a substitution.
+            own = _shell_command_segment(segment, start)
+            tokens = _launcher_words(own) if name in _SHELL_LAUNCHERS else _shell_segment_tokens(own, 0, script=name != "env")
             if not tokens:
                 continue
-            payload = _env_split_payload(tokens) if name == "env" else _su_command_payload(tokens[1:])
-            if payload:
-                yield payload
+            payloads = [_env_split_payload(tokens) if name == "env" else _carried_payload(name, tokens[1:])]
+            if name in _OTHER_SHELLS:
+                payloads.append(_shell_script(tokens))
+            elif name in _SHELL_LAUNCHERS:
+                payloads += map(_shell_script, _launched_commands(name, tokens[1:]))
+            yield from filter(None, payloads)
 
 
 def carried_command_variants(command: str, capped: list[str] | None = None):

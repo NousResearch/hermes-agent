@@ -4,6 +4,7 @@ import re
 from bisect import bisect_left
 from collections.abc import Iterable, Iterator
 
+from approval.detection.ansi_c import _is_shell_comment_start
 from approval.detection.parser_budget import _scan_shell
 
 
@@ -81,7 +82,7 @@ def _clobber_as_plain_redirect(command: str) -> str:
     return "".join(pieces) + command[cursor:]
 
 
-_HEREDOC_OPENER_RE = re.compile(r"(?<!<)<<(-?)[ \t]*(?:\\?([\w.-]+)|'([^'\n]+)'|\"([^\"\n]+)\")")
+_HEREDOC_OPENER_RE = re.compile(r"(?<!<)<<(-?)[ \t]*(?:\\?([\w.!-]++)(?![]}])|'([^'\n]+)'|\"([^\"\n]+)\")")
 
 
 def _heredoc_bodies(command: str) -> list[tuple[int, int]]:
@@ -89,13 +90,7 @@ def _heredoc_bodies(command: str) -> list[tuple[int, int]]:
     ``"$(cat <<'EOF'`` too, which a quote-aware scan cannot reach past a body holding a quote."""
     if "<<" not in command:
         return []
-    starts: dict[str, list[int]] = {}
-    at = 0
-    for line in command.split("\n"):
-        starts.setdefault(line, []).append(at)
-        if line.startswith("\t"):
-            starts.setdefault("\t" + line.lstrip("\t"), []).append(at)
-        at += len(line) + 1
+    starts = _line_starts(command)
     bodies: list[tuple[int, int]] = []
     header_end = resume = -1
     for opener in _HEREDOC_OPENER_RE.finditer(command):
@@ -106,12 +101,112 @@ def _heredoc_bodies(command: str) -> list[tuple[int, int]]:
             if header_end < 0:
                 break
             resume = header_end + 1
-        word = opener[2] or opener[3] or opener[4]
-        closers = [starts.get(word, [])] + ([starts.get("\t" + word, [])] if opener[1] else [])
-        found = [c[k] for c in closers if (k := bisect_left(c, resume)) < len(c)]
-        if found:
-            bodies.append((resume, min(found)))
-            resume = min(found) + 1
+        if (end := _heredoc_end(starts, opener, resume)) is not None:
+            bodies.append((resume, end))
+            resume = end + 1
+    return bodies
+
+
+def _line_starts(command: str) -> dict[str, list[int]]:
+    """Where each line of *command* starts, by its text; a tab-indented one also under one tab, for ``<<-``."""
+    starts: dict[str, list[int]] = {}
+    at = 0
+    for line in command.split("\n"):
+        starts.setdefault(line, []).append(at)
+        if line.startswith("\t"):
+            starts.setdefault("\t" + line.lstrip("\t"), []).append(at)
+        at += len(line) + 1
+    return starts
+
+
+def _heredoc_end(starts: dict[str, list[int]], opener: re.Match, body: int) -> int | None:
+    """Where the terminator line of *opener*'s heredoc, whose body starts at *body*, begins."""
+    word = opener[2] or opener[3] or opener[4]
+    closers = [starts.get(word, [])] + ([starts.get("\t" + word, [])] if opener[1] else [])
+    return min((c[k] for c in closers if (k := bisect_left(c, body)) < len(c)), default=None)
+
+
+# `$$` is the shell's pid, so a brace or quote after it opens no expansion. `${ cmd; }` runs its text as commands.
+_CODE_TOKEN_RE = re.compile(
+    _HEREDOC_OPENER_RE.pattern
+    + r"""|\\[\s\S]|\$\$|\$'(?:\\[\s\S]|[^'\\])*+'|\$?\(\(?|\$\{(?![\s|])|\$\[|(?<=\w)\[(?=[^\n]{0,200}\])|[]})'"`#\n]"""
+)
+# What can be open: a string, commands in parentheses, arithmetic, `${...}` outside and inside a string, and
+# `$[...]` or the subscript of `a[...]`. In all but the two in parentheses, `#`, `(` and `<<` are plain text.
+_CLOSER = {'"': '"', "(": ")", "+": ")", "{": "}", '"{': "}", "[": "]"}
+_PLAIN_INSIDE = frozenset({'"', "{", '"{', "["})
+# `a[` opens a subscript only where a command can start; in `echo a["k]=v"` the bracket is plain text.
+# One with no `]` on its line, as in the `case` pattern `item[*)`, opens nothing.
+_COMMAND_NAME_RE = re.compile(
+    r"(?:\A|(?<!\\)[\n;&|]|(?<![\\=])\(|(?<![^\s;&|(])(?:[{!]|do|then|else|elif|if|while|until|time)[ \t])[ \t]*[A-Za-z_]\w*\Z"
+)
+
+
+def _is_plain_bracket(command: str, at: int, top: str) -> bool:
+    """Whether the ``[`` at *at* opens nothing. Inside ``$[...]`` or a subscript every one has its own ``]``."""
+    return top != "[" and not _COMMAND_NAME_RE.search(command, max(0, at - 200), at)
+
+
+def _opened_by(token: str, top: str) -> list[str]:
+    """What *token* opens inside *top*, the innermost open construct; nothing when it is plain text there."""
+    if token == '"':
+        return ['"']
+    if token == "${":
+        return ['"{' if top in ('"', '"{') else "{"]
+    if token.endswith("["):
+        return [] if top in _PLAIN_INSIDE - {"["} else ["["]  # `${s#a[}` ends at its brace
+    if not token.endswith("(") or (token[0] == "(" and top in _PLAIN_INSIDE):
+        return []
+    return ["+", "+"] if token.endswith("((") else ["+" if top == "+" and token == "(" else "("]
+
+
+def heredoc_bodies_in_code(command: str, *, bash: bool) -> list[tuple[int, int]]:
+    """The :func:`_heredoc_bodies` whose ``<<`` the shell acts on: not one in quotes, a comment or ``${...}``, an
+    escaped one or the shift of ``$((1<<n))``. Dropping the lines after those would cut quoted text open. The walk
+    skips each body it finds, so a quote in one does not change how the rest is read. The ``'`` of
+    ``"${v:-it's}"`` opens a string in *bash* and is an apostrophe in sh and zsh."""
+    if "<<" not in command:
+        return []
+    starts = _line_starts(command)
+    bodies: list[tuple[int, int]] = []
+    pending: list[re.Match] = []
+    inside: list[str] = []  # what is open, innermost last: a backtick or a key of _CLOSER
+    backtick = -1  # where in *inside* the open backtick is
+    pos = 0
+    while token := _CODE_TOKEN_RE.search(command, pos):
+        at, pos, text = token.start(), token.end(), token[0]
+        top = inside[-1] if inside else ""
+        # `$'it\'s'` ends at its last quote
+        if text[0] == "\\" or text == "$$" or (text.startswith("$'") and top != '"'):
+            continue
+        if text == "[" and _is_plain_bracket(command, at, top):
+            continue
+        if text == "`" and backtick >= 0:
+            del inside[backtick:]
+            backtick = -1
+        elif text == "`":
+            backtick = len(inside)
+            inside.append(text)
+        elif text == _CLOSER.get(top):
+            inside.pop()
+        elif opened := _opened_by(text, top):
+            inside += opened
+        elif text == "'" and top != '"' and (bash or top != '"{'):
+            pos = command.find("'", pos) + 1 or len(command)
+        elif top in _PLAIN_INSIDE:
+            pos = at + 1
+        elif text == "#":
+            if _is_shell_comment_start(command, at):
+                comment = re.compile(r"[^\n`]*" if backtick >= 0 else r"[^\n]*").match(command, at)
+                pos = comment.end() if comment else pos
+        elif text == "\n":
+            for opener in pending:
+                if (end := _heredoc_end(starts, opener, pos)) is not None:
+                    bodies.append((pos, end))
+                    pos = command.find("\n", end) + 1 or len(command)
+            pending = []
+        elif text.startswith("<<") and top != "+":
+            pending.append(token)
     return bodies
 
 

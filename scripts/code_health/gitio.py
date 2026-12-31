@@ -191,7 +191,7 @@ def _decode(raw: bytes) -> tuple[str, str | None]:
     """(text, why Python could not read it): in the encoding the source declares, else UTF-8."""
     try:
         return raw.decode(tokenize.detect_encoding(io.BytesIO(raw).readline)[0]), None
-    except (SyntaxError, UnicodeDecodeError) as exc:
+    except (SyntaxError, UnicodeDecodeError, LookupError) as exc:  # LookupError: a codec that is not for text
         return raw.decode("utf-8-sig", errors="replace"), str(exc)
 
 
@@ -217,6 +217,8 @@ def read_source(repo: Path, tree: str | None, path: str) -> tuple[str, str | Non
         check=False,
     )
     if proc.returncode != 0:
+        if git(repo, "ls-tree", "--name-only", "-z", tree, "--", path):  # there, but unreadable: not an absent file
+            raise RuntimeError(f"git show {tree}:{path} failed: {proc.stderr.decode('utf-8', 'replace').strip()}")
         return None
     # Same decoding as the working-tree read: a BOM must not make the two sides disagree.
     return _decode(proc.stdout)

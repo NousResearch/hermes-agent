@@ -126,7 +126,7 @@ def _executable_lines(text: str, tree: ast.Module) -> list[str]:
 # Each rule's own directive, naming no code: beside code, and the forms that cover a whole file from a line
 # of their own. The other way round (`# noqa` alone on a line, `# ruff: noqa` beside code) suppresses nothing.
 _NO_CODE = r"(?=\s*$|\s+[^\s:\[])"  # `noqa : F401` and `ignore [rule]` name one, `noqa-like` is a word
-_BLANKET = {"PGH003": r"#\s*(?:type|pyright|ty):\s*ignore" + _NO_CODE, "PGH004": r"#\s*(?i:noqa)" + _NO_CODE}
+_BLANKET = {"PGH003": r"#\s*(?:type:|pyright:|ty\s*:)\s*ignore" + _NO_CODE, "PGH004": r"#\s*(?i:noqa)" + _NO_CODE}
 _BLANKET_FILE = {"PGH003": r"#\s*type:\s*ignore(?:\s*$|\s+[#-])", "PGH004": r"#\s*(?:ruff|flake8):\s*(?i:noqa)" + _NO_CODE}
 # What may stand before it: the other kind of suppression, with nothing else said. A second one of the same kind
 # is prose, because the tool has already taken the first.

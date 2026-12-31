@@ -243,6 +243,15 @@ def test_a_tool_that_fails_quietly_is_not_a_clean_scan(repo, tmp_path, monkeypat
     assert (proc.returncode, proc.stdout) == (2, ""), proc.stderr
 
 
+def test_a_base_file_git_cannot_read_is_not_an_absent_one(repo):
+    blob = _git(repo, "rev-parse", "HEAD:scripts/code_health/config.py")
+    stored = repo / ".git/objects" / blob[:2] / blob[2:]
+    stored.chmod(0o644)
+    stored.unlink()
+    proc = _run(repo, "--json", "--base", "HEAD")
+    assert (proc.returncode, proc.stdout) == (2, ""), proc.stderr
+
+
 def test_a_broken_engine_exits_2(repo):
     (repo / "scripts/code_health/quality.py").unlink()
     assert _run(repo, "--json").returncode == 2
@@ -284,7 +293,8 @@ def test_a_file_in_a_declared_encoding_is_measured(repo):
     path.write_bytes("# coding: utf8\nX = '\ufffd'\n".encode())
     assert _report(repo, "--base", base) == (0, [])
     # Declared, but not what the bytes are: Python rejects these, so they are not clean.
-    for declared, text in (("utf-8", b"\xe9"), ("ascii", b"\xe9"), ("ascii", b"\xc3\xa9"), ("no-such-codec", b"e")):
+    for declared, text in (("utf-8", b"\xe9"), ("ascii", b"\xe9"), ("ascii", b"\xc3\xa9"), ("no-such-codec", b"e"),
+                           ("base64_codec", b"e")):
         path.write_bytes(b"# coding: " + declared.encode() + b"\nX = '" + text + b"'\n")
         assert _pkg_rules(_report(repo, "--base", base)[1]) == {("pkg/latin.py", "MEASURE")}, declared
 
@@ -310,7 +320,7 @@ def test_an_unparseable_file_is_a_new_error(repo):
     ("pkg/b.py", "import yaml  # type: ignore\n\nyaml.dump(1)\n", "PGH003", True),
     ("pkg/b.py", "# ruff: noqa because it is generated\n", "PGH004", True),
     ("pkg/b.py", "# type: ignore\nX = 1\n", "PGH003", True),
-    ("pkg/b.py", "X = 1  # ty: ignore\n", "PGH003", True),
+    ("pkg/b.py", "X = 1  # ty : ignore\n", "PGH003", True),
     ("pkg/b.py", "import yaml  # noqa\n\nyaml.dump(1)\n", "PGH004", True),
     ("pkg/b.py", "for x in (1, 2):\n    try:\n        print(x)\n    except Exception:\n        continue\n", "S112", False),
     ("pkg/b.py", "try:\n    print(1)\nexcept OSError:\n    raise ValueError('x')\n", "B904", False),

@@ -434,7 +434,9 @@ def _build_child_agent(
     bind_child_root(child, parent_agent)
     # A Desktop worker inherits the chat's preview tools, so it gets the chat's bridge to the in-app Browser too. The
     # bridge is bound to the session, not the turn: a background worker still reaches the pane after the turn ends.
-    share_preview_bridge(parent_agent, child)
+    # Not in another profile: saved logins the chat filled are hidden from page reads per profile.
+    if not leaves_profile(profile_home):
+        share_preview_bridge(parent_agent, child)
     child._delegate_profile_home = profile_home  # _ChildRun.await_child runs the conversation in this scope
     child._delegate_resume = {  # for action='continue'
         "goal": goal, "context": context, "toolsets": list(child_toolsets), "sender_id": sender,

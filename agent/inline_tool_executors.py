@@ -180,7 +180,7 @@ def _gui_callback(agent, callback_attr: str):
     callback = getattr(agent, callback_attr, None)
     if callback is None or callback_attr not in _PREVIEW_CALLBACKS:
         return callback
-    from tools.context import call_abandoned, is_interrupted
+    from tools.context import browser_caller_stopped, call_abandoned, is_interrupted
 
     def stopped() -> bool:
         abandoned = call_abandoned.get()
@@ -193,9 +193,11 @@ def _gui_callback(agent, callback_attr: str):
         while not lock.acquire(timeout=0.1):
             if stopped():
                 return _PREVIEW_STOPPED
+        token = browser_caller_stopped.set(stopped)
         try:
             return _PREVIEW_STOPPED if stopped() else callback(*args, **kwargs)
         finally:
+            browser_caller_stopped.reset(token)
             lock.release()
     return one_at_a_time
 

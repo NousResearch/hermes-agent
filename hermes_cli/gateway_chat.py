@@ -192,6 +192,7 @@ async def move_attached(args):
             if str(exc) in RESUME_REFUSALS:
                 return  # the TUI reports the missing session itself
             raise
+        check_resume_policy(args, snapshot)
         await move_resumed(client, args, snapshot)
 
 

@@ -532,7 +532,7 @@ async def _project_result(authority, ref, live, params, result, editor_servers, 
             # so no turn starts on the old environment.
             from gateway.session_policy_refresh import drop_session_terminal
             try:
-                await asyncio.to_thread(drop_session_terminal, authority, ref)
+                await asyncio.to_thread(drop_session_terminal, authority, ref, workspace_move=True)
             except Exception:  # health: allow BLE001 -- the move is committed: it must still publish
                 logger.warning('Session %s moved without dropping its terminal environment', ref.session_id,
                                exc_info=True)

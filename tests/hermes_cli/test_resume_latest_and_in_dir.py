@@ -348,3 +348,24 @@ def test_in_dir_with_create_if_missing_leaves_an_existing_session_alone(tmp_path
     from hermes_cli.gateway_chat import resume_target
     assert resume_target(_args(in_dir=str(tmp_path), continue_last="Bot Chat", create_if_missing=True)) is None
     assert resume_target(_args(in_dir=str(tmp_path), continue_last="Bot Chat")) == str(tmp_path.resolve())
+
+
+def test_tui_resume_refuses_a_changed_flag_before_it_moves_the_session(monkeypatch, tmp_path):
+    import asyncio
+    import contextlib
+    import types
+    from hermes_cli import gateway_chat
+    from hermes_cli.gateway_client import GatewayClientError
+    calls = []
+
+    async def rpc(method, **params):
+        calls.append(method)
+        return _snapshot("/old")
+
+    @contextlib.asynccontextmanager
+    async def connect():
+        yield types.SimpleNamespace(rpc=rpc)
+    monkeypatch.setattr(gateway_chat, "connect_gateway", connect)
+    with pytest.raises(GatewayClientError, match="--max-turns differs"):
+        asyncio.run(gateway_chat.move_attached(_args(resume="s", in_dir=str(tmp_path), max_turns=1)))
+    assert "session.mutate" not in calls

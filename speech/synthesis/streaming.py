@@ -255,7 +255,7 @@ class ElevenLabsStreamer(StreamingTTSProvider):
         model_id = self.section.get("streaming_model_id",
                                     self.section.get("model_id", DEFAULT_ELEVENLABS_STREAMING_MODEL_ID))
         try:
-            yield from client.text_to_speech.convert(
+            yield from client.text_to_speech.convert_as_stream(
                 text=text, voice_id=self.section.get("voice_id", DEFAULT_ELEVENLABS_VOICE_ID),
                 model_id=model_id, **elevenlabs_context(model_id, self.previous_text), output_format="pcm_24000")
         except Exception as exc:

@@ -226,6 +226,12 @@ _PLUGIN_NEEDS_PACKAGE = ("This plugin needs the Python package {module}, which i
 _PLUGIN_NOT_LOADED = "This plugin could not be loaded. See the gateway log for the cause."
 
 
+def _reported_state(runtime: dict[str, Any], reported: dict[str, Any]) -> Optional[str]:
+    """The state in a platform's entry when the gateway that owns *runtime* wrote it: entries survive a restart."""
+    writer = tuple(reported.get(f"writer_{key}", runtime.get(key)) for key in ("pid", "start_time"))
+    return reported.get("state") if writer == (runtime.get("pid"), runtime.get("start_time")) else None
+
+
 def _unloaded_platform_status(
     entry: dict[str, Any], runtime: dict[str, Any], reported: dict[str, Any], *, credentials: bool, by_relay: bool,
 ) -> dict[str, Any]:
@@ -239,10 +245,8 @@ def _unloaded_platform_status(
     default = not entry["bundled"] or credentials
     if by_relay or not gateway_config_module._gateway_bool(saved.get("enabled"), default):
         return {"enabled": False, "state": "disabled", "error_code": None, "error_message": None}
-    # Entries survive a gateway restart: only one the running process wrote is its report.
-    writer = tuple(reported.get(f"writer_{key}", runtime.get(key)) for key in ("pid", "start_time"))
-    if reported.get("state") not in (None, "disabled") and writer == (runtime.get("pid"), runtime.get("start_time")):
-        return {"enabled": True, "configured": True, "state": reported["state"]}
+    if (state := _reported_state(runtime, reported)) not in (None, "disabled"):
+        return {"enabled": True, "configured": True, "state": state}
     return {"enabled": True, "state": "fatal", "error_code": "plugin_load_failed", "missing_module": missing or None,
             "error_message": _PLUGIN_NEEDS_PACKAGE.format(module=missing) if missing else _PLUGIN_NOT_LOADED}
 
@@ -288,6 +292,8 @@ def _messaging_platform_payload(
         enabled, configured = True, True
     elif runtime_platform.get("mirrored_from") and not (enabled and configured):
         runtime_platform = {}  # the default's Relay is not this profile's channel: none of its errors either
+    elif enabled and not entry["required_env"] and _reported_state(rt, runtime_platform) == "connected":
+        configured = True  # no declared credentials to judge by: the running gateway's word counts
 
     state = runtime_platform.get("state")
     if not enabled:

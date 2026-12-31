@@ -452,6 +452,19 @@ def test_the_running_gateways_word_outranks_a_load_failure_in_this_process(monke
     assert _failure(card) == _BROKEN and answer["ok"] is False
 
 
+def test_a_connected_plugin_without_declared_credentials_does_not_ask_for_setup(monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    from hermes_cli.web_routers import messaging
+    monkeypatch.setattr(messaging, "resolve_gateway_liveness", lambda **_: SimpleNamespace(running=True))
+    for home, profile in _both_agents(lambda home: _put_brokenchat(home, _WORKS)):
+        (home / "gateway_state.json").write_text(json.dumps(
+            {"kind": "gateway", "pid": 41, "platforms": {"brokenchat": {"state": "connected", "writer_pid": 41}}}), encoding="utf-8")
+        card, answer = _card_and_test_answer(profile)
+        assert (card["configured"], card["state"], answer["ok"]) == (True, "connected", True)
+
+
 def test_test_names_the_missing_package_before_setup_and_a_stopped_gateway():
     for _home, profile in _both_agents(lambda home: _put_brokenchat(home, _NEEDS_SDK)):
         card, answer = _card_and_test_answer(profile)

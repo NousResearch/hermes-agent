@@ -678,7 +678,7 @@ describe.each([null, 'ana'])('a messaging plugin that cannot load (agent %s)', a
     const row = rowFor('Broken Chat')
     expect((row.closest('section') as HTMLElement).querySelector('h2')?.textContent).toBe('Set up')
     expect(row.querySelector('.msg-chip')?.getAttribute('data-tone')).toBe('danger')
-    const sheet = within(document.querySelector<HTMLElement>('[data-slot="platform-sheet"]')!)
+    const sheet = within(screen.getByRole('dialog', { name: 'Broken Chat' }))
     expect(sheet.getByText(/Python package an_sdk_that_is_gone/)).toBeTruthy()
     expect(sheet.queryByText('Needs setup')).toBeNull()
     expect(sheet.queryByText(/to connect\.$/)).toBeNull() // starting the gateway would not help

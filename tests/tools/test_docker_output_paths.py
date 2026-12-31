@@ -38,6 +38,7 @@ def test_binary_resource(backend, tmp_path, monkeypatch, flow):
         monkeypatch.setattr(handlers, '_dispatch', lambda name, sv, op, call, *a, **kw: asyncio.run(call()))
         monkeypatch.setattr(handlers, '_check_call_admission', lambda *a: None)
         text = handlers._make_read_resource_handler('demo', 10)({'uri': block.uri})
+    text = json.loads(text)['result']
     path, = tmp_path.rglob('*report.pdf')
     assert path.read_bytes() == data and 'application/pdf' in text
     if backend == 'session':

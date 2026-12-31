@@ -265,6 +265,7 @@ export const jaOverrides = {
       ackWeb: '今確認します。',
       promptApproval: what => `Hermesが次を実行しようとしています: ${what}。進めてよいですか？「はい」か「いいえ」で答えてください。`,
       promptChoices: list => `選択肢: ${list}。`,
+      promptNotChosen: 'まだ何も選んでいません。',
       fullAnswerInChat: '詳しい回答はチャットにあります。',
       progressCode: 'まだ作業中です。細かいところを確認しています。',
       progressCodeLater: 'まだ作業中です。全体をまとめています。',

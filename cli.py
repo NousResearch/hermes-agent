@@ -35,7 +35,7 @@ from agent.turn_lineage import launched_by_hermes_turn
 from hermes_cli.cli_agent_setup_mixin import CLIAgentSetupMixin
 from hermes_cli.cli_commands_mixin import CLICommandsMixin
 from hermes_cli.cli_billing_mixin import CLIBillingMixin
-from hermes_cli.cli_loops_mixin import CLILoopsMixin, preserve_slash_origin, queued_text
+from hermes_cli.cli_loops_mixin import CLILoopsMixin, preserve_slash_origin, queue_slash_turn, queued_text
 from hermes_cli.cli_info_mixin import CLIInfoMixin
 from hermes_cli.cli_terminal_mixin import CLITerminalMixin
 from hermes_cli.cli_modal_mixin import CLIModalMixin
@@ -1320,7 +1320,7 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
 
     def _queue_skill_message(self, msg) -> None:
         if hasattr(self, '_pending_input'):
-            self._pending_input.put(queued_text(msg))  # a /loop tick's skill stays the loop's, not the person's
+            queue_slash_turn(self, queued_text(msg))  # a /loop tick's skill stays the loop's, not the person's
 
     def _run_skill_bundle_command(self, base_cmd: str, bundle_info: dict, user_instruction: str) -> None:
         """``/<bundle>`` loads several skills at once (bundles win over same-named skills)."""

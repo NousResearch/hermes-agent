@@ -509,6 +509,7 @@ export const en: Translations = {
       ackWeb: 'Checking that now.',
       promptApproval: what => `Hermes wants to ${what}. Should it go ahead? Say yes or no.`,
       promptChoices: list => `Your options: ${list}.`,
+      promptNotChosen: 'I have not chosen anything.',
       fullAnswerInChat: 'The full answer is in the chat.',
       progressCode: 'Still on it, working through the details now.',
       progressCodeLater: 'Still working, putting it all together.',

@@ -59,9 +59,10 @@ def _per_user_threads(t: Any) -> bool:
     """``thread_sessions_per_user`` as the session store keys it. On a gateway serving several
     profiles that is the launch profile's value, not the job profile's."""
     store_config = getattr(getattr(t.runtime_adapter, "_session_store", None), "config", None)
-    value = getattr(store_config, "thread_sessions_per_user", None)
-    if isinstance(value, bool):
-        return value
+    if isinstance(getattr(store_config, "thread_sessions_per_user", None), bool):
+        from gateway.config import Platform
+        from gateway.session import session_isolation
+        return bool(session_isolation(store_config, Platform(str(t.platform_name).lower()))["thread_sessions_per_user"])
     extra = getattr(t.pconfig, "extra", None) or {}
     # The top-level setting reaches platform extras only on adapters the runner starts, not on this config.
     return bool(extra.get("thread_sessions_per_user") or getattr(t.config, "thread_sessions_per_user", False))

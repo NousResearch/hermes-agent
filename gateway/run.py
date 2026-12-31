@@ -1928,7 +1928,7 @@ from gateway.cwd_placeholder import CWD_PLACEHOLDERS, resolve_placeholder_termin
 from gateway.config import (
     ChannelOverride, Platform, GatewayConfig, PlatformConfig, _getenv, load_gateway_config)
 from gateway.session import (
-    AsyncSessionStore, SessionStore, SessionSource, SessionContext, build_session_key)
+    AsyncSessionStore, SessionStore, SessionSource, SessionContext, build_session_key, session_isolation)
 # Telegram topic routing (#22773, regression fixed #52060): a
 # ``telegram:<positive_chat_id>:<numeric_thread_id>`` cron target is ambiguous — a forum-style topic in a
 # private chat and a genuine Bot API channel Direct-Messages topic share the same shape and need OPPOSITE
@@ -3291,7 +3291,7 @@ class GatewayRunner(
                     _profile = None
         from gateway.session_dm_threads import dm_thread_key_source, telegram_extra_for
         return conversation_key(dm_thread_key_source(source, telegram_extra_for(source, config), self._sync_session_db), (), lambda src: build_session_key(
-            src, getattr(config, "group_sessions_per_user", True), getattr(config, "thread_sessions_per_user", False), _profile))
+            src, **session_isolation(config, source.platform), profile=_profile))
 
     # Telegram General topic in forum-enabled private chats: clients omit message_thread_id or send "1"; both = root.
     _TELEGRAM_GENERAL_TOPIC_IDS = frozenset({"", "1"})

@@ -727,8 +727,13 @@ def _enter_code_on_page(backend: Any, handle: str, meta: Any, origin: str, effec
         return json.dumps({"success": False, "error_type": "prompt_unavailable",
                            "error": (f"{site} asks for a one-time code and this session cannot ask the user (headless/cron/API). "
                                      "Save an authenticator key for this login so codes can be generated automatically.")})
+    # health: allow PLC0415 -- the lifecycle module is heavy and only a blocking prompt needs the pin
+    from browser.session_lifecycle import pin_session_activity
     try:
-        code = (prompt(site, "") or "").strip().replace(" ", "").replace("-", "")
+        # A user can take minutes to find the code: hold the standalone supervisor out of the idle reaper
+        # while this waits, and restart its clock when the prompt returns.
+        with pin_session_activity(effective_task_id):
+            code = (prompt(site, "") or "").strip().replace(" ", "").replace("-", "")
     except VaultPromptUnavailable:
         return _prompt_unavailable("one-time-code", "enter the code on the page themselves, or save an "
                                                     "authenticator key for this login")

@@ -105,6 +105,63 @@ class TestBrowserCleanup:
         mock_stop.assert_called_once_with("task-1")
 
 
+    def test_enter_code_prompt_pins_the_standalone_supervisor(self, monkeypatch):
+        """A user can take 150 s to find a code while the janitor runs: the pin keeps the bare task's
+        supervisor out of the sweep, and the idle clock restarts from the prompt's release."""
+        import json
+
+        from agent.vault_backends import unlock as unlock_mod
+        from browser.supervisor import SUPERVISOR_REGISTRY
+        from tools import browser_vault_tool
+
+        class _Clock:
+            now = 1_000.0
+
+            def time(self) -> float:
+                return self.now
+
+        clock = _Clock()
+        monkeypatch.setattr(lifecycle, "time", clock)
+        monkeypatch.setattr(bs, "BROWSER_SESSION_INACTIVITY_TIMEOUT", 120)
+        monkeypatch.setattr(lifecycle, "_stop_idle_named_daemons", lambda: None)
+        monkeypatch.setattr(bs, "_active_sessions", {})
+        monkeypatch.setattr(bs, "_session_last_activity", {"t": 1_000.0})
+        monkeypatch.setattr(bs, "_session_owner_homes", {})
+        monkeypatch.setattr(bs, "_cleanup_failures", {})
+        monkeypatch.setattr(bs, "_pinned_activity_tasks", {})
+        stopped: list[bool] = []
+        sup = SimpleNamespace(stop=lambda: stopped.append(True), current_page_session=lambda: "S1")
+        monkeypatch.setattr(SUPERVISOR_REGISTRY, "_by_task", {"t": sup})
+        monkeypatch.setattr(SUPERVISOR_REGISTRY, "_home_by_task", {})
+        during: dict[str, bool] = {}
+
+        def prompt(site, hint):
+            clock.now += 150  # the user searches for the code while the janitor runs
+            lifecycle.cleanup_inactive_sessions()
+            during["alive"] = SUPERVISOR_REGISTRY.get("t") is sup
+            return "246810"
+
+        controls = [{"index": 0, "type": "text", "name": "otp", "label": "Code", "autocomplete": "one-time-code"}]
+        fake_eval = lambda t, e: {"success": True,
+                                  "result": json.dumps(controls) if "querySelectorAll" in e else "https://acme.test/2fa"}
+        fake_secret = lambda t, e: {"success": True, "result": json.dumps({"filled": 1})}
+        unlock_mod.set_code_prompt_callback(prompt)
+        try:
+            with patch("agent.vault_backends.unlock.can_prompt_here", return_value=True), \
+                 patch.object(browser_vault_tool, "_focus_bound_origin", lambda *a, **k: None), \
+                 patch.object(browser_vault_tool, "_eval_js", side_effect=fake_eval), \
+                 patch.object(browser_vault_tool, "_eval_js_secret", side_effect=fake_secret):
+                out = json.loads(browser_vault_tool.browser_vault_enter_code(task_id="t"))
+        finally:
+            unlock_mod.set_code_prompt_callback(None)
+
+        assert out["success"] and during["alive"], out
+        bs._session_owner_homes.pop("t", None)  # the final sweep must not re-enter a profile scope
+        clock.now += 121  # idle past the timeout counted from the prompt's release
+        lifecycle.cleanup_inactive_sessions()
+        assert stopped == [True]
+        assert "t" not in bs._session_last_activity
+
     def test_emergency_cleanup_clears_all_tracking_state(self):
         bs._cleanup_done = False
         bs._active_sessions["task-1"] = {"session_name": "sess-1"}

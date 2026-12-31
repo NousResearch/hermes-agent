@@ -124,6 +124,26 @@ def update_session_activity(cache_key: str) -> None:
 
 
 @contextlib.contextmanager
+def pin_session_activity(cache_key: str):
+    """Hold ``cache_key`` out of the idle reaper while a prompt blocks on the user (ref-counted, so nested
+    pins release only on the last exit). The clock restarts on exit: genuine idle expiry resumes from when
+    the prompt finished, never from when it began."""
+    bs = _bs()
+    with bs._cleanup_lock:
+        bs._pinned_activity_tasks[cache_key] = bs._pinned_activity_tasks.get(cache_key, 0) + 1
+    try:
+        yield
+    finally:
+        with bs._cleanup_lock:
+            remaining = bs._pinned_activity_tasks.get(cache_key, 0) - 1
+            if remaining > 0:
+                bs._pinned_activity_tasks[cache_key] = remaining
+            else:
+                bs._pinned_activity_tasks.pop(cache_key, None)
+        update_session_activity(cache_key)
+
+
+@contextlib.contextmanager
 def _session_owner_scope(cache_key: Optional[str], *, home: Optional[str] = None):
     """Run under the Hermes home + secret scope owning ``cache_key``'s session (no-op when unrecorded), or
     ``home``'s when ``cache_key`` is None (a daemon's own profile); the janitor is process-global, so each
@@ -682,6 +702,7 @@ def emergency_cleanup_all_sessions() -> None:
         bs._session_last_activity.clear()
         bs._session_owner_homes.clear()
         bs._cleanup_failures.clear()
+        bs._pinned_activity_tasks.clear()
     with _tab_state_lock:
         _shared_tab_activity.clear()
         _session_targets.clear()
@@ -761,7 +782,7 @@ def cleanup_inactive_sessions() -> None:
     now = time.time()
     with bs._cleanup_lock:
         idle = [(key, int(now - last)) for key, last in bs._session_last_activity.items()
-                if now - last > bs.BROWSER_SESSION_INACTIVITY_TIMEOUT]
+                if key not in bs._pinned_activity_tasks and now - last > bs.BROWSER_SESSION_INACTIVITY_TIMEOUT]
     for key, elapsed in idle:
         with _session_owner_scope(key):
             if _human_holds_shared_browser(key):

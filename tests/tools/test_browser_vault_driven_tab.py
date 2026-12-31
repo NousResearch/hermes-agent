@@ -124,6 +124,52 @@ def test_the_driven_tab_wins_across_every_saved_origin_of_the_item(supervisor):
     assert cdp.attached == ["T-own"]
 
 
+def test_idle_time_starts_when_browser_exec_records_its_tab(monkeypatch):
+    """browser_exec attaches at launch, can run long, then records the tab it drove
+    (``set_driven_target``): the idle clock must restart at that record. The sweep 60 s later keeps the
+    tab; once the recorded moment itself is idle past the timeout, the supervisor is reaped."""
+    from browser import session as bs
+    from browser import session_lifecycle as lifecycle
+    from browser.supervisor import CDPSupervisor, SUPERVISOR_REGISTRY
+
+    class _Clock:
+        now = 0.0
+
+        def time(self) -> float:
+            return self.now
+
+    clock = _Clock()
+    monkeypatch.setattr(lifecycle, "time", clock)
+    monkeypatch.setattr(bs, "BROWSER_SESSION_INACTIVITY_TIMEOUT", 120)
+    monkeypatch.setattr(lifecycle, "_stop_idle_named_daemons", lambda: None)
+    # Isolate the process-global tracking the fake clock is relative to.
+    monkeypatch.setattr(bs, "_active_sessions", {})
+    monkeypatch.setattr(bs, "_session_last_activity", {})
+    monkeypatch.setattr(bs, "_session_owner_homes", {})
+    monkeypatch.setattr(bs, "_cleanup_failures", {})
+    monkeypatch.setattr(bs, "_pinned_activity_tasks", {})
+    sup = CDPSupervisor(task_id="drive-task", cdp_url="http://127.0.0.1:1")
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "_by_task", {"drive-task": sup})
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "_home_by_task", {})
+
+    lifecycle.update_session_activity("drive-task")  # t=0: browser_exec attaches (get_or_start)
+    clock.now = 90.0
+    sup.set_driven_target("T-own")  # browser_exec completes at t=90
+    assert bs._session_last_activity["drive-task"] == 90.0
+    bs._session_owner_homes.pop("drive-task", None)  # the sweep must not re-enter a profile scope
+
+    clock.now = 150.0  # 60 s after the record: still in use
+    lifecycle.cleanup_inactive_sessions()
+    assert SUPERVISOR_REGISTRY.get("drive-task") is sup
+    assert lifecycle._supervisor_driven_target("drive-task", {}) == "T-own"
+    assert bs._session_last_activity["drive-task"] == 90.0
+
+    clock.now = 300.0  # 210 s after the recorded tab: genuinely idle now
+    lifecycle.cleanup_inactive_sessions()
+    assert SUPERVISOR_REGISTRY.get("drive-task") is None
+    assert "drive-task" not in bs._session_last_activity
+
+
 @pytest.mark.platforms("linux", "macos")
 @pytest.mark.parametrize(("owners", "expected"), [
     ({"BH_OWNER": "selected", "CLAUDE_CODE_SESSION_ID": "parent"}, "selected"),

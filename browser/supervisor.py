@@ -389,9 +389,12 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         return {"ok": True}
 
     def set_driven_target(self, target_id: Optional[str]) -> None:
-        """Record the CDP target the task's browser_exec session drives (None: unknown)."""
+        """Record the CDP target the task's browser_exec session drives (None: unknown) and mark the task
+        active: this is browser_exec COMPLETING, so its idle clock restarts here, not at launch. Only
+        browser_exec calls it (never a janitor/sweep)."""
         with self._state_lock:
             self._driven_target_id = target_id
+        _touch_activity(self.task_id)
 
     def focus_page(self, origin: str | tuple[str, ...], *, accept: Optional[str] = None,
                    timeout: float = 10.0) -> dict[str, Any]:

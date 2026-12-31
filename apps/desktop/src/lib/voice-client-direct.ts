@@ -32,7 +32,9 @@ export interface DirectSttConfig {
   timeout_s?: null | number
   /** Silence-hallucination contract the relay path applies (`is_whisper_hallucination`);
    *  absent on older backends — a matching transcript is still returned as-is then. */
-  hallucination_filter?: null | { phrases: string[]; repeat_regex: string }
+  hallucination_filter?: null | { keep?: string[]; phrases: string[]; repeat_regex: string }
+  /** Form fields the relay sends for the same settings, sent as they are; absent on older backends. */
+  extra_fields?: Record<string, string>
   /** The provider's display name for errors, the same one the relay path uses; absent on older backends. */
   label?: string
 }
@@ -346,6 +348,11 @@ export function isSttSilenceHallucination(
     return true
   }
 
+  // A configured `voice.stop_phrases` entry, matched like the relay's `is_voice_stop_phrase`.
+  if (filter.keep?.includes(cleaned.replace(/^[.,!?;:\s"']+|[.,!?;:\s"']+$/g, ''))) {
+    return false
+  }
+
   // Trailing `.!` and emoji only, like the relay's `_TRAILING_MARKS_RE`, so an
   // internal period (`thank. you`) stays internal and the transcript stays
   // a real turn on both paths, never just one.
@@ -392,20 +399,28 @@ async function sttFetch(stt: DirectSttConfig, url: string, init: RequestInit): P
   }
 }
 
+function setExtraFields(form: FormData, fields: DirectSttConfig['extra_fields']): void {
+  for (const [name, value] of Object.entries(fields ?? {})) {
+    form.set(name, value)
+  }
+}
+
 /** Multipart body for xAI `POST /v1/stt`. */
 function xaiSttForm(audio: Blob, stt: DirectSttConfig): FormData {
   const form = new FormData()
-  form.set('file', audio, sttFileName(audio))
 
   if (stt.model) {
     form.set('model', stt.model)
   }
 
-  // xAI rejects format=true without a language (HTTP 400), so auto-detect drops the flag.
   if (stt.language) {
     form.set('language', stt.language)
-    form.set('format', 'true')
   }
+
+  // Older backends: xAI rejects format=true without a language (HTTP 400), so auto-detect drops the flag.
+  setExtraFields(form, stt.extra_fields ?? (stt.language ? { format: 'true' } : {}))
+  // xAI's API reference: the file "must be the last field in the multipart form".
+  form.set('file', audio, sttFileName(audio))
 
   return form
 }
@@ -461,6 +476,8 @@ async function transcribeWithProvider(audio: Blob, stt: DirectSttConfig): Promis
       form.set('language', stt.language)
     }
 
+    setExtraFields(form, stt.extra_fields)
+
     const body = await sttFetch(stt, `${stt.base_url.replace(/\/+$/, '')}/audio/transcriptions`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${stt.api_key}` },
@@ -498,6 +515,9 @@ async function transcribeWithProvider(audio: Blob, stt: DirectSttConfig): Promis
     if (stt.language) {
       form.set('language_code', stt.language)
     }
+
+    // Without the field ElevenLabs labels noises ("[clicking]") in the words: off, as on the relay.
+    setExtraFields(form, { tag_audio_events: 'false', ...stt.extra_fields })
 
     const body = await sttFetch(stt, `${stt.base_url.replace(/\/+$/, '')}/speech-to-text`, {
       method: 'POST',
@@ -634,7 +654,9 @@ async function ttsFetch(tts: DirectTtsConfig, text: string, format: TtsFormat, s
     })
   } catch (error) {
     if (deadline.signal.aborted && !signal?.aborted) {
-      throw new Error(`Speech synthesis timed out after ${TTS_RESPONSE_TIMEOUT_MS / 1000}s (${tts.provider} did not answer)`)
+      throw new Error(
+        `Speech synthesis timed out after ${TTS_RESPONSE_TIMEOUT_MS / 1000}s (${tts.provider} did not answer)`
+      )
     }
 
     throw error

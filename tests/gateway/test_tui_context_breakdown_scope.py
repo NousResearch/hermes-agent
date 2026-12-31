@@ -318,14 +318,14 @@ async def test_an_idle_meter_reads_the_window_of_the_endpoint_the_session_switch
     with _CountingEndpoint() as default, _CountingEndpoint() as alternate:
         (owner.home / 'config.yaml').write_text(json.dumps({
             'model': {'default': 'fake-model', 'provider': 'custom', 'base_url': default.url, 'context_length': 200000},
-            'providers': {'alt': {'base_url': alternate.url, 'models': {'fake-model': {'context_length': 8192}}}}}))
+            'providers': {'alt': {'base_url': alternate.url, 'models': {'fake-model': {'context_length': 65536}}}}}))
         sid, _ = await _agentless_session(owner, 'switch', {'version': 'v', 'tools': []})
         snap = session_row(owner.authority.persistence, sid)
         await owner.call('session.mutate', session_id=sid, request_id='pick', operation='model',
                          payload={'model': 'fake-model', 'provider': 'alt'},
                          expected_revision=snap['runtime_revision'], expected_generation=snap['runtime_generation'])
         payload = await owner.call('session.context_breakdown', session_id=sid)
-    assert payload['context_max'] == 8192, payload
+    assert payload['context_max'] == 65536, payload
 
 
 def test_the_idle_window_is_the_resolver_offline_for_every_route(tmp_path, monkeypatch):

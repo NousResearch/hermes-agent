@@ -30,7 +30,7 @@ import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { parseArgs } from 'node:util';
 import { prepareWindowForInput } from './window-input.cjs';
-import { assertStagedBranch, pickAppWindow, openAbout, readManualUpdateCommand, waitForUpdate } from './update-ui.cjs';
+import { assertStagedBranch, clickUpdate, pickAppWindow, openAbout, readManualUpdateCommand, waitForUpdate } from './update-ui.cjs';
 import { installSourceBranchProbe, prepareSourceBranchEnvironment } from './source-branch-probe.cjs';
 import { observeSourceUpdate } from './source-update-observer.mjs';
 import { runUpdateWindowChat } from './update-window-chat.mjs';
@@ -201,7 +201,7 @@ async function main() {
       aria: el.getAttribute?.('aria-label') || null,
       z: (() => { try { return getComputedStyle(el).zIndex } catch { return null } })(),
     } : null
-    const settings = document.querySelector('button[aria-label="Open settings"]')
+    const settings = document.querySelector('button[aria-label="Open settings"], button[aria-label="Settings"]')
     const r = settings?.getBoundingClientRect()
     const cluster = settings?.closest('div[class*="fixed"]')
     const bar = document.querySelector('div[class*="h-[34px]"]')
@@ -232,7 +232,7 @@ async function main() {
     resultPath: values.result,
     expectSha: values['expect-sha'],
   });
-  await updateNow.click();
+  await clickUpdate(window, updateNow, ui);
   phase('update-poll');
   log('clicked Update now; polling for result file');
 

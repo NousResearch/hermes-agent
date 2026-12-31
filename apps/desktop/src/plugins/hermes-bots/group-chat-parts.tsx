@@ -16,7 +16,7 @@ import { $imagenAvailable, normalizeAvatarImage, pickImageFromDevice, probeImage
 import { $botMeta, botHandle, botMentionTag } from './data'
 import { appendGroupChatEntry } from './group-chat'
 import { groupMemberKey } from './group-membership'
-import { answerGroupClarify } from './group-turns'
+import { answerGroupClarify, touchGroupClarify } from './group-turns'
 import { useBots } from './i18n'
 import { displayName } from './labels'
 import { botRosterMeta } from './routing'
@@ -277,7 +277,7 @@ export function GroupMentionInput({ handleFor, members, onChange, onSubmitDraft,
   return (
     <div className="relative min-w-0 flex-1">
       {open ? (
-        <div className="absolute bottom-full left-0 z-50 mb-1 max-h-48 w-64 overflow-y-auto rounded-md border border-(--ui-stroke-secondary) bg-(--ui-bg-elevated) py-1 shadow-lg">
+        <div className="absolute bottom-full left-0 z-50 mb-1 max-h-48 w-64 overflow-y-auto rounded-md border border-(--ui-stroke-secondary) bg-(--ui-bg-elevated) py-1 shadow-lg" data-room-mention-popover="">
           {options.map((option, index) => (
             <RowButton
               className={cn(
@@ -536,6 +536,7 @@ export function GroupClarifyCard({ entry, members }: GroupClarifyCardProps) {
                         return
                       }
 
+                      touchGroupClarify(entry, member)
                       setDrafts(prev => ({
                         ...prev,
                         [q.qid]: ''
@@ -574,6 +575,7 @@ export function GroupClarifyCard({ entry, members }: GroupClarifyCardProps) {
               key={`input:${q.qid}`}
               onChange={event => {
                 const value = event.target.value
+                touchGroupClarify(entry, member)
                 setPicked(prev => ({
                   ...prev,
                   [q.qid]: []

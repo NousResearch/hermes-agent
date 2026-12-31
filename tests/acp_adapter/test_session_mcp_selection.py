@@ -1,4 +1,6 @@
 """Which editor MCP servers a session freezes, and under which names (#134889 ACP-8, ACP-9)."""
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
 import json
 import sys
 import time
@@ -21,7 +23,7 @@ def _editor_tools():
 
 def test_a_broken_editor_server_is_left_out_of_the_session(server_spec, tmp_path):
     from tools.registry import registry
-    from tools.mcp_tool import _servers
+    _servers = _mcp_store.servers
     silent = {'name': 'silent', 'command': sys.executable, 'args': ['-c', 'import time; time.sleep(120)'], 'env': []}
     authority = owner()
     started = time.monotonic()
@@ -34,6 +36,20 @@ def test_a_broken_editor_server_is_left_out_of_the_session(server_spec, tmp_path
     # The execution never respawned the broken server (that alone would cost its connect timeout).
     assert time.monotonic() - started < 4
     assert not any(key[-1].startswith('editor_') for key in _servers)
+
+
+def test_an_editor_server_slower_than_five_seconds_to_start_still_serves(server_spec, tmp_path):
+    """A cold `npx <server>` takes ~6s before it answers: the freeze keeps it and every turn
+    (which respawns it once the freeze's connection closed) connects instead of refusing (#166580)."""
+    from tools.registry import registry
+    slow = tmp_path / 'slow_mcp.py'
+    slow.write_text(f"import runpy, time\ntime.sleep(6)\nrunpy.run_path({server_spec['args'][0]!r})\n")
+    authority = owner()
+    p = _policy(authority, 'cold', [dict(server_spec, args=[str(slow)])], tmp_path)
+    assert len(json.loads(p.editor_mcp_json)['schemas']) == 1
+    with policy_scope(p, authority=authority):
+        (name,) = _editor_tools()
+        assert 'PRIVATE_A' in registry.dispatch(name, {})
 
 
 def test_editor_tool_names_keep_the_server_name(server_spec, tmp_path, monkeypatch):

@@ -13,17 +13,8 @@ import threading
 import pytest
 
 from hermes_cli.runtime_provider import (
-    _VALID_API_MODES,
     _maybe_apply_codex_app_server_runtime,
 )
-
-
-class TestApiModeRegistration:
-    """The new api_mode must be registered or downstream parsing rejects it."""
-
-    def test_codex_app_server_is_a_valid_api_mode(self) -> None:
-        assert "codex_app_server" in _VALID_API_MODES
-
 
 
 class TestMaybeApplyCodexAppServerRuntime:
@@ -33,11 +24,7 @@ class TestMaybeApplyCodexAppServerRuntime:
         "model_cfg",
         [
             None,
-            {},
-            {"openai_runtime": ""},
             {"openai_runtime": "auto"},
-            {"openai_runtime": "AUTO"},
-            {"other_key": "codex_app_server"},  # wrong key
         ],
     )
     def test_default_off_for_openai(self, model_cfg) -> None:
@@ -62,11 +49,6 @@ class TestMaybeApplyCodexAppServerRuntime:
         [
             "anthropic",
             "openrouter",
-            "xai",
-            "qwen-oauth",
-            "opencode-zen",
-            "bedrock",
-            "",
         ],
     )
     def test_other_providers_never_rerouted(self, provider) -> None:

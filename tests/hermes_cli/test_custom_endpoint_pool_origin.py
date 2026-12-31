@@ -63,7 +63,7 @@ def _aux_key(provider="custom:myep"):
 def _child_pool_keys(base_url, requested="custom:myep"):
     from types import SimpleNamespace
 
-    from tools.delegate_tool_config import _resolve_child_credential_pool
+    from agent.subagents.config import _resolve_child_credential_pool
     parent = SimpleNamespace(provider="openrouter", requested_provider="openrouter", base_url="", _credential_pool=None)
     pool = _resolve_child_credential_pool("custom", parent, base_url, requested)
     return {e.access_token for e in pool.entries()} if pool is not None else set()
@@ -247,7 +247,7 @@ def test_bare_slug_fallback_switch_and_cron_pools_drop_the_old_origin_row(client
     assert _load_credential_pool({"provider": "myep", "base_url": NEW, "requested_provider": "myep"}, "job") is None
     assert pool_for_aux_provider("myep", "myep", load_pool) is None
     # A delegated child on ``delegation.provider: myep`` (provider id kept as the bare slug).
-    from tools.delegate_tool_config import _resolve_child_credential_pool
+    from agent.subagents.config import _resolve_child_credential_pool
     parent = SimpleNamespace(provider="openrouter", requested_provider="openrouter", base_url="", _credential_pool=None)
     child = _resolve_child_credential_pool("myep", parent, NEW, "myep")
     assert child is None or POOLED not in {e.access_token for e in child.entries()}
@@ -319,8 +319,8 @@ def test_delegated_child_on_a_builtin_named_entry_leases_no_builtin_key(_isolate
     from types import SimpleNamespace
 
     from hermes_constants import get_hermes_home
-    from tools.delegate_tool_child_run import _lease_child_credential
-    from tools.delegate_tool_config import _resolve_child_credential_pool, _resolve_delegation_credentials
+    from agent.subagents.child_run import _lease_child_credential
+    from agent.subagents.config import _resolve_child_credential_pool, _resolve_delegation_credentials
     proxy = "https://proxy.example/v1"
     monkeypatch.setenv("DEEPSEEK_API_KEY", BUILTIN)
     monkeypatch.setenv("ENTRY_KEY_VAR", "sk-entry-0123456789")

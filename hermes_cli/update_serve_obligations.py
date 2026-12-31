@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any
 
 from hermes_constants import get_hermes_home
 
@@ -130,7 +131,8 @@ def warn_pending_manual_serves(*, startup: bool = False, pending_manual: list[di
     for row in pending_manual:
         unit_row = is_unit_serve_row(row)
         print(f"  ⚠ {row['kind']} [{row.get('profile', 'unknown')}] pid {row.get('pid', 'unknown')}: {'unit' if unit_row else 'manual'} restart reminder could not be saved; restart remains pending in the update receipt.", file=stream)
-        detail = row.get("detail") if isinstance(row.get("detail"), dict) else {}
+        raw_detail = row.get("detail")
+        detail: dict[str, Any] = raw_detail if isinstance(raw_detail, dict) else {}
         if unit_row:
             commands = _systemd_restart_commands(str(detail["systemd_unit"]), detail.get("systemd_scope"))
             print(f"    Restart its unit: {_format_restart_commands(commands)}", file=stream)

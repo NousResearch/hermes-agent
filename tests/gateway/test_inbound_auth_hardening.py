@@ -1,14 +1,10 @@
 """Inbound webhook/callback auth: every remote-supplied secret or signature goes through a
-timing-safe compare that fails closed on hostile input, and a signed timestamp outside the
-replay window is refused even when the signature is valid."""
+timing-safe compare that fails closed on hostile input. (The signed-timestamp replay-window cases left
+core with the Feishu and WeCom adapters; their plugins test them.)"""
 
 import asyncio
-import hashlib
 import hmac
 import json
-import os
-import time
-from unittest.mock import patch
 
 import pytest
 
@@ -20,24 +16,8 @@ SECRET = "s3cret"
 _HOSTILE = "tök\udcff"
 
 
-def _feishu_accepts(timestamp: str) -> bool:
-    from plugins.platforms.feishu.adapter import FeishuAdapter
-    env = {"FEISHU_APP_ID": "cli", "FEISHU_APP_SECRET": "sec", "FEISHU_ENCRYPT_KEY": SECRET,
-           "HERMES_HOME": os.environ["HERMES_HOME"]}
-    with patch.dict(os.environ, env, clear=True):
-        adapter = FeishuAdapter(PlatformConfig())
-    body = b'{"type":"event"}'
-    sig = hashlib.sha256(f"{timestamp}n{SECRET}".encode() + body).hexdigest()
-    headers = {"x-lark-request-timestamp": timestamp, "x-lark-request-nonce": "n", "x-lark-signature": sig}
-    return adapter._is_webhook_signature_valid(headers, body)
-
-
-@pytest.mark.parametrize("accepts", [_feishu_accepts], ids=["feishu"])
-def test_validly_signed_request_outside_replay_window_is_refused(accepts):
-    now = int(time.time())
-    assert accepts(str(now))
-    assert not accepts(str(now - 600))
-    assert not accepts(str(now + 600))
+def _callback_token(password: str) -> str:
+    return hmac.digest(password.encode(), b"bluebubbles-webhook", "sha256").hex()
 
 
 def _bluebubbles(presented: str) -> bool:
@@ -70,15 +50,16 @@ def test_presented_secret_is_compared_timing_safe_and_fails_closed(accepts, monk
     real = hmac.compare_digest
     monkeypatch.setattr(hmac, "compare_digest", lambda a, b: calls.append(1) or real(a, b))
 
-    assert accepts(SECRET)
+    credential = _callback_token(SECRET) if accepts is _bluebubbles else SECRET
+    assert accepts(credential)
     assert calls, "the secret was not compared with hmac.compare_digest"
-    assert not accepts(SECRET + "x")
+    assert not accepts(credential + "x")
     assert not accepts(_HOSTILE)
 
 
 def test_bluebubbles_password_with_edge_spaces_is_kept_byte_exact():
     """Only a whitespace-only password is "unset"; any other value is the server's own password and is
-    both sent to the server and compared on the webhook exactly as configured."""
+    used exactly as configured for both REST calls and callback token derivation."""
     pytest.importorskip("aiohttp")
     from plugins.platforms.bluebubbles.adapter import BlueBubblesAdapter
     spaced = " " + SECRET + " "
@@ -95,8 +76,9 @@ def test_bluebubbles_password_with_edge_spaces_is_kept_byte_exact():
         return asyncio.run(adapter._handle_webhook(_Request())).status
 
     assert adapter.password == spaced
-    assert status(spaced) != 401
-    assert status(SECRET) == 401
+    assert status(_callback_token(spaced)) != 401
+    assert status(_callback_token(SECRET)) == 401
+    assert status(spaced) == 401
 
 
 def test_signal_reaction_forwards_is_bot_to_the_gateway_check(monkeypatch):

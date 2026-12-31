@@ -378,3 +378,99 @@ def test_catalog_platforms_makes_no_network_fetch_when_lazy_installs_off(tmp_pat
     installed = catalog_platforms.recover_in(home, report=notices.append)
     assert installed == []
     assert any("fluxer-platform" in msg and "hermes plugins install" in msg for msg in notices), notices
+
+
+# A real default-plugins pass over one platform default (argv: name, signals dir): its install holds until
+# the test releases it, then places the tree, as the background install a Docker/Desktop start leaves does.
+_BACKGROUND_DEFAULT = textwrap.dedent("""
+    import sys
+    from pathlib import Path
+    from tests.waiting import wait_until
+    import hermes_cli.plugin_catalog as catalog
+    from hermes_cli import default_plugins
+    from hermes_cli.left_core_migration import migrate as lcm_migrate
+    from hermes_cli.plugin_catalog import entry_from_mapping
+
+    name, signals = sys.argv[1], Path(sys.argv[2])
+    entry = entry_from_mapping({"name": name, "repo": "https://github.com/example/x", "sha": "a" * 40,
+                                "tier": "official", "default": True, "category": "platform",
+                                "capabilities": {"requires_env": [f"{name.upper()}_TOKEN"]}}, name)
+    default_plugins.default_entries = lambda: [entry]
+    catalog.fetch_live_catalog = lambda **kwargs: {"entries": [{}]}
+
+    def install_into(home, consent=None):
+        def install(plugin, discard=None):
+            (signals / "installing").touch()
+            wait_until(lambda: (signals / "release").exists(), timeout=120, what="the test to release the install")
+            (home / "plugins" / plugin).mkdir(parents=True)
+            return {"ok": True}
+        return install
+    lcm_migrate._install_into = install_into
+    default_plugins.install_defaults_all_homes(say=lambda m: None, wait=30)
+""")
+
+
+def _start_busy_installer(tmp_path, home, name, *, default_pass):
+    """Another process holding the installer lock: the background default pass installing *name*, or an
+    installer that is not installing it (the left-core migrator of another start, an update tail)."""
+    from tests.waiting import wait_until
+    signals = tmp_path / "signals"
+    signals.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("HERMES_", "PYTHONPATH"))}
+    env.update(HOME=str(tmp_path), HERMES_HOME=str(home), PYTHONPATH=str(Path(lcm.__file__).parents[2]),
+               HERMES_DISABLE_LAZY_INSTALLS="0")
+    argv = ([sys.executable, "-c", _BACKGROUND_DEFAULT, name, str(signals)] if default_pass
+            else [sys.executable, "-c", _HOLDER, str(signals / "installing")])
+    holder = subprocess.Popen(argv, env=env)
+    wait_until(lambda: (signals / "installing").exists() or holder.poll() is not None, timeout=60,
+               what="the other installer to hold the lock")
+    assert holder.poll() is None, "the other installer exited before holding the lock"
+    return holder, signals
+
+
+def _gateway_start_notices(path, home, monkeypatch) -> list[str]:
+    """What a gateway start beside that installer tells the user about the platform it could not install."""
+    monkeypatch.setattr(lcm_locks, "_GATEWAY_START_LOCK_WAIT", 1.0, raising=False)
+    if path == "left_core":
+        assert lcm.recover_at_startup(gateway_start=True) == []
+        return lcm.claim_kept_notices()
+    from hermes_cli import catalog_platforms
+    said: list[str] = []
+    assert catalog_platforms.recover_in(home, report=said.append) == []
+    return said
+
+
+@pytest.mark.parametrize("path", ["catalog", "left_core"])
+@pytest.mark.parametrize("default_pass", [True, False], ids=["background-default-pass", "other-installer"])
+def test_a_start_beside_the_background_default_install_says_it_connects_without_a_restart(
+        standin, tmp_path, monkeypatch, path, default_pass):
+    """Docker/Desktop starts the gateway while the platform defaults still install in the background, and the
+    running gateway serves each one as it lands. A start whose profile already has that platform's credentials
+    waited out the installer lock and then said the platform 'retries at the next gateway start': a restart
+    the user did not need. Only an installer that is not installing it keeps that wording."""
+    import hermes_cli.plugin_catalog as catalog
+    from hermes_cli import catalog_platforms, default_plugins
+    from hermes_cli.plugin_catalog import entry_from_mapping
+    home, calls, _ = standin
+    name = "standin" if path == "left_core" else "chatone"
+    (home / ".env").write_text(f"{name.upper()}_TOKEN=t\n", encoding="utf-8")
+    entry = entry_from_mapping({"name": name, "repo": "https://github.com/example/x", "sha": "a" * 40,
+                                "tier": "official", "default": True, "category": "platform",
+                                "capabilities": {"requires_env": [f"{name.upper()}_TOKEN"]}}, name)
+    monkeypatch.setattr(catalog, "load_catalog_live", lambda: [entry])
+    monkeypatch.setattr(default_plugins, "default_entries", lambda: [entry])
+    monkeypatch.setattr(catalog_platforms, "_attempted", {})
+    holder, signals = _start_busy_installer(tmp_path, home, name, default_pass=default_pass)
+    try:
+        notices = [n for n in _gateway_start_notices(path, home, monkeypatch) if name in n]
+    finally:
+        (signals / "release").touch()
+        if not default_pass:
+            holder.kill()
+        holder.wait(timeout=120)
+    assert calls == [] and len(notices) == 1, notices
+    if default_pass:
+        assert "installed in the background now" in notices[0] and "no restart" in notices[0], notices
+        assert "next" not in notices[0], notices
+    else:
+        assert "still installing plugins" in notices[0] and "next" in notices[0], notices

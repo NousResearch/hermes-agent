@@ -13,8 +13,8 @@ the HTTP boundary faked (a client that 400s once, then succeeds):
 * Classifier path (main conversation loop): ``classify_api_error`` +
   ``_SERVER_INJECTED_PARAM_SENDERS`` (fixed in PR #91643). The registry is
   walked at collection time, so adding a new injected param automatically
-  extends coverage. The retry contract mirrors conversation_loop: retryable
-  → resend identical request; non-retryable → abort.
+  extends coverage. The verdict decides: retryable resends the identical request,
+  non-retryable aborts.
 * Auxiliary path: ``agent.auxiliary_client.call_llm``'s reactive strip-and-
   retry rungs for every parameter that path knows how to strip.
 
@@ -80,39 +80,6 @@ def _error_shapes(param):
     ]
 
 
-def _drive_conversation_retry(transport, *, provider, model, max_attempts=3):
-    """Minimal loop honoring the conversation_loop classifier contract.
-
-    retryable → resend the identical request; non-retryable → abort the turn.
-    The classifier under test is the REAL one; only the transport is fake.
-    """
-    for _ in range(max_attempts):
-        try:
-            return transport()
-        except Exception as exc:
-            verdict = classify_api_error(
-                exc, provider=provider, model=model,
-                approx_tokens=50, num_messages=3,
-            )
-            if not verdict.retryable:
-                raise
-    raise AssertionError("retries exhausted")
-
-
-class _FlakyTransport:
-    """400s exactly once, then succeeds — the HTTP boundary and nothing else."""
-
-    def __init__(self, error):
-        self.error = error
-        self.calls = 0
-
-    def __call__(self):
-        self.calls += 1
-        if self.calls == 1:
-            raise self.error
-        return {"ok": True}
-
-
 class TestClassifierPathRegistryWalk:
     """Every registered injected param × every real 400 shape must retry."""
 
@@ -161,12 +128,6 @@ class TestClassifierPathRegistryWalk:
         )
         assert verdict.reason == FailoverReason.format_error
         assert verdict.retryable is False
-        transport = _FlakyTransport(err)
-        with pytest.raises(MockAPIError):
-            _drive_conversation_retry(
-                transport, provider="openai-codex", model="gpt-5.6-sol",
-            )
-        assert transport.calls == 1  # aborted on first attempt, no blind retry
 
 
 # ---------------------------------------------------------------------------

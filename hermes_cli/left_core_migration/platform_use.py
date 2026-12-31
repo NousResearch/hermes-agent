@@ -9,9 +9,10 @@ from typing import Callable
 
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.left_core_migration.homes import (
-    _block_on, _home_env, _merged_platform_block, _platform_config, _plugins_listed, _read_config, _toolset_listed,
-    platform_configured_on, plugin_present,
+    _block_on, _home_env, _layered_config, _merged_platform_block, _platform_config, _plugins_listed, _read_config,
+    _toolset_listed, platform_configured_on, plugin_present,
 )
+from hermes_cli.profile_env import load_env_file
 
 
 def homeassistant_in_use(home: Path, *, process_env: bool = False) -> bool:
@@ -20,7 +21,6 @@ def homeassistant_in_use(home: Path, *, process_env: bool = False) -> bool:
     (:func:`platform_configured_on`), or the ``homeassistant`` / ``hermes-homeassistant`` toolset selected for
     another platform or in the top-level ``toolsets`` list. *process_env* (the active home at startup only)
     also counts a ``HASS_TOKEN`` the process received from its environment (systemd unit, Docker, shell export)."""
-    from agent.secret_scope import load_env_file
     if (load_env_file(home / ".env").get("HASS_TOKEN") or "").strip():
         return True
     if process_env:
@@ -136,6 +136,15 @@ def _weixin_notice(home: Path, *, process_env: bool = False) -> str:
     return ""
 
 
+# QQ Bot: core's is_connected took app_id + client_secret from the block's extra, else QQ_APP_ID + QQ_CLIENT_SECRET.
+# ``hermes-qqbot`` carried only core tools; selected for another platform it is still use, as hermes-homeassistant
+# was: it resolves again once the plugin registers the platform.
+qqbot_in_use = platform_in_use(
+    "qqbot", plugin_keys=("platforms/qqbot", "qqbot-platform"),
+    cred_sets=((("app_id", "QQ_APP_ID"), ("client_secret", "QQ_CLIENT_SECRET")),),
+    toolsets=("hermes-qqbot",))
+
+
 # DingTalk: core's ``_is_connected`` / env gate needed Client ID + Client Secret (block ``extra`` or env). Its
 # ``hermes-dingtalk`` bundle carried only core tools; a platform that selected it keeps resolving it once the
 # plugin registers the platform. A bare ``dingtalk`` in plugins.disabled did not stop core's adapter. The
@@ -173,14 +182,16 @@ wecom_callback_in_use = platform_in_use(
                (("corp_id", "WECOM_CALLBACK_CORP_ID"), ("corp_secret", "WECOM_CALLBACK_CORP_SECRET"))))
 
 
-_WECOM_NOTICE = ("WeCom is now a Hermes Labs plugin: built by Nous Research, not supported, and likely not "
-                 "maintained going forward. Fixes from the community are welcome.")
+def labs_notice(label: str) -> Callable[..., str]:
+    """The ``notice`` of a row whose plugin is a Hermes Labs one: the placement sentence for *label*. A bare
+    plugin name in plugins.disabled (which core's adapter ignored) is kept by the automatic install, and the
+    kept-off notice (``_install_locked``) names the enable command."""
+    text = (f"{label} is now a Hermes Labs plugin: built by Nous Research, not supported, and likely not "
+            "maintained going forward. Fixes from the community are welcome.")
 
-
-def _wecom_notice(home: Path, *, process_env: bool = False) -> str:
-    # As for Yuanbao: the automatic install keeps a bare ``wecom`` in plugins.disabled (which core's adapter
-    # ignored), and its kept-off notice (_install_locked) names the enable command.
-    return _WECOM_NOTICE
+    def notice(home: Path, *, process_env: bool = False) -> str:
+        return text
+    return notice
 
 
 # ``gateway.config.Platform`` members in neither table above. Named, not imported: gateway.config imports
@@ -202,21 +213,46 @@ def _core_platforms_except(platform: str, *others: str) -> tuple[str, ...]:
     return tuple(sorted({*PLATFORMS, *bundled, *_GATEWAY_ONLY_PLATFORMS, "acp", *others} - {platform}))
 
 
-_YUANBAO_NOTICE = ("Yuanbao is now a Hermes Labs plugin: built by Nous Research, not supported, and likely not "
-                   "maintained going forward. Fixes from the community are welcome.")
+def _qqbot_notice(home: Path, *, process_env: bool = False) -> str:
+    """An official plugin like the other official rows: no placement sentence, only what changed for *home*.
+    A bare ``qqbot`` in plugins.disabled (core's adapter ignored it) is said by the kept-off sentence."""
+    from hermes_cli.plugin_isolation import ISOLATION_HOST, isolation_mode
+    # The bundled adapter was exempt from host isolation; a catalog platform adapter cannot run in the host.
+    if isolation_mode(_layered_config(home)) == ISOLATION_HOST:  # an administrator's pin counts
+        return ("This profile sets plugins.isolation: host, where platform adapters cannot load: QQ Bot "
+                "stays off until the profile loads plugins in-process.")
+    return ""
 
 
-def _yuanbao_notice(home: Path, *, process_env: bool = False) -> str:
-    # Core's adapter ignored a bare ``yuanbao`` in plugins.disabled; the catalog plugin does not, and the
-    # automatic install keeps the entry: its kept-off notice (_install_locked) names the enable command.
-    return _YUANBAO_NOTICE
+# Feishu: core ran the adapter on FEISHU_APP_ID + FEISHU_APP_SECRET in env (its EnvCred row), or on a
+# ``platforms.feishu`` block whose extra carried ``app_id`` (its ``is_connected``). The feishu_doc /
+# feishu_drive tools are use wherever they were selected outside Feishu's own row.
+# The non-secret FEISHU_* names core's blocklist held (its manifest's optional_env + the enable pair).
+FEISHU_PRIVATE_ENV = ("FEISHU_APP_ID", "FEISHU_DOMAIN", "FEISHU_ALLOWED_USERS", "FEISHU_ALLOW_ALL_USERS",
+                      "FEISHU_HOME_CHANNEL", "FEISHU_HOME_CHANNEL_NAME")
+
+feishu_in_use = platform_in_use(
+    "feishu", plugin_keys=("platforms/feishu", "feishu-platform"),
+    cred_sets=((("", "FEISHU_APP_ID"), ("", "FEISHU_APP_SECRET")), (("app_id",),)),
+    toolsets=("feishu_doc", "feishu_drive", "hermes-feishu"))
 
 
-_DINGTALK_NOTICE = ("DingTalk is now a Hermes Labs plugin: built by Nous Research, not supported, and likely not "
-                    "maintained going forward. Fixes from the community are welcome.")
+def _feishu_notice(home: Path, *, process_env: bool = False) -> str:
+    """An official plugin like the other official rows: no placement sentence, only what changed for *home*.
+    A bare ``feishu`` in plugins.disabled (core's adapter ignored it) is said by the kept-off sentence."""
+    from hermes_cli.plugin_isolation import ISOLATION_HOST, isolation_mode
+    # The bundled adapter was exempt from host isolation; a catalog platform adapter cannot run in the host.
+    if isolation_mode(_layered_config(home)) == ISOLATION_HOST:  # an administrator's pin counts
+        return ("This profile sets plugins.isolation: host, where platform adapters cannot load: Feishu "
+                "stays off until the profile loads plugins in-process.")
+    return ""
 
 
-def _dingtalk_notice(home: Path, *, process_env: bool = False) -> str:
-    # As for Yuanbao: the automatic install keeps a bare ``dingtalk`` in plugins.disabled (which core's adapter
-    # ignored), and its kept-off notice (_install_locked) names the enable command.
-    return _DINGTALK_NOTICE
+def _feishu_override_notice(home: Path, *, process_env: bool = False) -> str:
+    """The community ``hermes-tag`` plugin overrides Feishu by importing core's bundled adapter, gone here."""
+    if not plugin_present("hermes-tag", home):
+        return ""
+    return ("The community 'hermes-tag' plugin in this profile extends the Feishu adapter Hermes core no longer "
+            "ships, so its Feishu override cannot load. The replacement is the official 'feishu' plugin, which uses the "
+            "same FEISHU_* settings. Update hermes-tag once it supports the feishu plugin, or remove it "
+            "(`hermes plugins remove hermes-tag`).")

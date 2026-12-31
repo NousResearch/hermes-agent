@@ -54,6 +54,17 @@ def _read_config(home: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def _layered_config(home: Path) -> dict:
+    """*home*'s config.yaml with the managed overlay applied, as the plugin loader reads it; ``{}`` when the
+    user file is malformed (the loader's own read then fails open too)."""
+    from gateway import config_loader
+    try:
+        return config_loader.read_yaml_layers(home)
+    except Exception:  # health: allow BLE001 -- malformed config.yaml: nothing the loader honours either
+        logger.debug("left-core: unreadable config for %s", home, exc_info=True)
+        return {}
+
+
 def _merged_platform_block(home: Path, name: str) -> Optional[dict]:
     """Platform *name*'s block as the gateway loader builds it for *home* (``config_loader.platform_blocks``,
     the one normalized view: key case and aliases, every layer, the malformed-layer fallback); ``None`` when no
@@ -162,6 +173,21 @@ def _home_env(home: Path, name: str, *, process_env: bool) -> str:
     return value
 
 
+def gateway_ran_platform(home: Path, platform: str) -> bool:
+    """A gateway serving *home* ran *platform*, by the record every gateway keeps of the platforms it started
+    (``gateway_state.json``: *home*'s own, or the multiplexer's ``<profile>:<platform>`` entry in the root home,
+    or in *home* itself when its profile launched the multiplexer; the bare names there are the default's).
+    It sees what this process cannot: credentials only the gateway service's environment holds. Profile clones
+    and backup imports leave the file out, so an entry is this home's own."""
+    from gateway.status import profile_platforms_from_multiplexer, read_runtime_status
+    from hermes_constants import get_default_hermes_root, profile_name_for_home
+    profile = profile_name_for_home(home) or ""
+    own = read_runtime_status(home / "gateway_state.json") or {}
+    host = read_runtime_status(get_default_hermes_root(home=home) / "gateway_state.json")
+    ran = profile_platforms_from_multiplexer(own, profile) if own.get("served_profiles") else own.get("platforms") or {}
+    return platform in ran or platform in profile_platforms_from_multiplexer(host, profile)
+
+
 def plugin_present(plugin: str, home: Path) -> bool:
     """Installed in *home* (enabled or not: a user who disabled it chose to). Read-only."""
     return (home / "plugins" / plugin).is_dir()
@@ -180,6 +206,18 @@ def _placed_copy_removed(home: Path, plugin: str) -> bool:
     return not plugin_present(plugin, home) and (_placed(home, plugin).exists() or placed_marker(home, plugin).exists())
 
 
+def _installing(home: Path, plugin: str) -> Path:
+    """Present while this migrator's install of *plugin* runs: written before it starts, removed once its outcome
+    is handled. One left behind marks an interrupted install (the tree may be on disk, never enabled)."""
+    return home / "cache" / f"left-core.installing-{plugin}"
+
+
+def left_core_unfinished(home: Path, plugin: str) -> bool:
+    """This migrator's automatic install of *plugin* in *home* did not finish: its enable was refused (placed
+    marker) or it was interrupted (installing marker). Its tree is owed, not the home's."""
+    return _placed(home, plugin).exists() or _installing(home, plugin).exists()
+
+
 def _installed_for_good(home: Path, plugin: str) -> bool:
     """*plugin* is in *home* to stay: on disk, and not just the tree a refused or interrupted automatic install
     (this migrator's or ``default_plugins``') left that nobody enabled or disabled since (that one is owed, and
@@ -187,5 +225,5 @@ def _installed_for_good(home: Path, plugin: str) -> bool:
     from hermes_cli.default_plugins import left_unfinished
     if not plugin_present(plugin, home):
         return False
-    owed = _placed(home, plugin).exists() or left_unfinished(home, plugin)
+    owed = left_core_unfinished(home, plugin) or left_unfinished(home, plugin)
     return not owed or any(_tree_lists(home, plugin))

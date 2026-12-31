@@ -9,7 +9,7 @@ Nor does an injected turn supersede the session's running background review and 
 way a person's turn does: it lets them finish first, for a bounded wait an interrupt ends early.
 
 Real plugin discovery, fork worker (``start_session_fork``), tool dispatch
-(``model_tools.handle_function_call``), plugin injection API, GatewayRunner, DiscordAdapter and
+(``tools.calls.handle_function_call``), plugin injection API, GatewayRunner, DiscordAdapter and
 SessionAuthority FIFO; the fork's model turn and the Discord transport are scripted.
 """
 from __future__ import annotations
@@ -105,7 +105,7 @@ class _ScriptedFork:
         pass
 
     def run_conversation(self, user_message, conversation_history=None):
-        from model_tools import handle_function_call
+        from tools.calls import handle_function_call
 
         handle_function_call("cw_offer", {}, task_id="fork", session_id="sess")
         return {"final_response": "Offered.", "messages": []}
@@ -116,7 +116,7 @@ def probe(monkeypatch):
     from agent import background_review, side_question_lease
 
     monkeypatch.setattr(background_review, "build_cache_parity_fork",
-                        lambda parent, task_cfg, *, max_iterations, write_origin: (_ScriptedFork(), {}, False))
+                        lambda parent, task_cfg, *, max_iterations, write_origin, cache_fork_tag=None: (_ScriptedFork(), {}, False))
     monkeypatch.setattr(background_review, "release_cache_parity_fork",
                         lambda parent, fork, *, task, session_id=None: {})
     state = SimpleNamespace(calls=[], injected=[], live=[], turns=[], prompt=PROMPT, session_key=None,
@@ -129,7 +129,7 @@ def probe(monkeypatch):
 
 def _live_turn_dispatch(probe):
     """A live turn's tool round: the plugin's tool dispatched on a turn worker thread."""
-    from model_tools import handle_function_call
+    from tools.calls import handle_function_call
 
     seen_before = len(probe.calls)
     handle_function_call("cw_offer", {}, task_id="live", session_id="sess")
@@ -297,7 +297,7 @@ async def _start_background_work(monkeypatch, probe):
 
     fork = _Interruptible()
     monkeypatch.setattr(background_review, "build_cache_parity_fork",
-                        lambda parent, task_cfg, *, max_iterations, write_origin: (fork, {}, False))
+                        lambda parent, task_cfg, *, max_iterations, write_origin, cache_fork_tag=None: (fork, {}, False))
     parent, token = contextvars.copy_context().run(_issue_lease_in_a_turn_scope)
     parent._interrupt_requested = False
     handle = probe.ctx.fork_session(token, "Worth sharing?", tools=["cw_offer"])

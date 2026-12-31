@@ -12,7 +12,7 @@ def apply_in_dir(args) -> None:
         return
     # Git Bash / MSYS hands us POSIX-style paths (`--in ~` → `/c/Users/x`);
     # translate drive-root spellings to native Windows form. No-op elsewhere.
-    from tools.environments.local import _msys_to_windows_path
+    from terminal_backends.local import _msys_to_windows_path
 
     _target_dir = os.path.abspath(os.path.expanduser(_msys_to_windows_path(in_dir)))
     if not os.path.isdir(_target_dir):
@@ -31,7 +31,8 @@ def apply_in_dir(args) -> None:
     # process cwd (local exports it at cli import, docker mounts it, ssh and
     # container backends keep their own remote/sandbox default).
     if os.environ.get("TERMINAL_CWD", "").strip():
-        os.environ["TERMINAL_CWD"] = _target_dir
+        from hermes_cli.terminal_env import claim_session_cwd
+        claim_session_cwd(_target_dir)
     args.no_restore_cwd = True
 
 

@@ -14,7 +14,7 @@ from pm.package import InstallError, Package, StatePackage
 _packages: dict[str, Package] = {}
 
 
-_BUILTIN_MODULES = ("pm.packages", "pm.security_packages")
+_BUILTIN_MODULES = ("pm.packages", "pm.security_packages", "pm.speech_packages")
 
 
 def _builtins_loaded() -> dict[str, Package]:
@@ -77,7 +77,7 @@ def package_definitions(names: list[str] | None = None) -> list[dict[str, Any]]:
         cls = type(package)
         if cls.__module__ == "pm.packages":
             continue
-        definition = {"name": package.name, "module": cls.__module__, "qualname": cls.__qualname__}
+        definition: dict[str, Any] = {"name": package.name, "module": cls.__module__, "qualname": cls.__qualname__}
         module = sys.modules.get(cls.__module__)
         resolved = module
         for part in cls.__qualname__.split("."):

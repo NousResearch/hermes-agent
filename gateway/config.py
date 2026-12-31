@@ -20,28 +20,12 @@ from gateway.shutdown_watchdog import (
     DEFAULT_LOOP_WATCHDOG_MAX_STRIKES,
     DEFAULT_LOOP_WATCHDOG_TIMEOUT_S,
 )
-from utils import fast_safe_load, is_truthy_value
+from utils import fast_safe_load
+from utils.booleans import FALSY_STRINGS, parse_bool
+from utils.booleans import parse_bool_token as _bool_token
+from utils.env import TRUTHY_STRINGS
 
 logger = logging.getLogger(__name__)
-
-_TRUTHY_STRINGS = frozenset({"1", "true", "yes", "on"})
-_FALSY_STRINGS = frozenset({"0", "false", "no", "off"})
-
-
-def _bool_token(value: Any) -> Optional[bool]:
-    """True/False for a recognized truthy/falsy token, else None."""
-    token = str(value).strip().lower()
-    return True if token in _TRUTHY_STRINGS else False if token in _FALSY_STRINGS else None
-
-
-def _coerce_bool(value: Any, default: bool = True) -> bool:
-    """Coerce bool-ish config values, preserving a caller-provided default."""
-    if value is None:
-        return default
-    if isinstance(value, str):
-        parsed = _bool_token(value)
-        return default if parsed is None else parsed
-    return is_truthy_value(value, default=default)
 
 
 def _env_multiplex_profiles_override() -> bool | None:
@@ -53,14 +37,14 @@ def _env_multiplex_profiles_override() -> bool | None:
     a config.yaml opt-in.
     """
     raw = os.getenv("GATEWAY_MULTIPLEX_PROFILES")
-    if not (raw or "").strip():
+    if raw is None or not raw.strip():
         return None
     parsed = _bool_token(raw)
     if parsed is None:
         logger.warning(
             "Ignoring unrecognized GATEWAY_MULTIPLEX_PROFILES=%r "
             "(expected one of %s or %s); falling back to config.yaml.",
-            raw, sorted(_TRUTHY_STRINGS), sorted(_FALSY_STRINGS),
+            raw, sorted(TRUTHY_STRINGS), sorted(FALSY_STRINGS),
         )
     return parsed
 
@@ -169,10 +153,17 @@ DEFAULT_UNAUTHORIZED_DM_DECLINE_MESSAGE = (
 )
 
 
+def _gateway_bool(value: Any, default: bool) -> bool:
+    """Preserve gateway YAML truthiness for non-null, non-string values."""
+    if value is not None and not isinstance(value, str):
+        return bool(value)
+    return parse_bool(value, default)
+
+
 def _normalize_choice(value: Any, choices: set, default: str) -> str:
     """Lower-cased *value* when it is one of *choices*, else *default*."""
     normalized = value.strip().lower() if isinstance(value, str) else None
-    return normalized if normalized in choices else default
+    return normalized if normalized is not None and normalized in choices else default
 
 
 _REPLY_TO_MODES = frozenset({"off", "first", "all"})
@@ -257,13 +248,10 @@ class Platform(Enum):
     MATTERMOST = "mattermost"
     MATRIX = "matrix"
     EMAIL = "email"
-    SMS = "sms"
     API_SERVER = "api_server"
     WEBHOOK = "webhook"
     MSGRAPH_WEBHOOK = "msgraph_webhook"
-    FEISHU = "feishu"
     BLUEBUBBLES = "bluebubbles"
-    QQBOT = "qqbot"
     RELAY = "relay"  # generic relay adapter fronted by the connector (EXPERIMENTAL)
 
     @classmethod
@@ -298,7 +286,7 @@ class Platform(Enum):
     def _bundled_plugin_platforms(cls) -> tuple[set, dict]:
         """:meth:`_scan_bundled_plugin_platforms`, scanned once per process."""
         global _Platform__bundled_plugin_names, _Platform__bundled_plugin_aliases
-        if _Platform__bundled_plugin_names is None:
+        if _Platform__bundled_plugin_names is None or _Platform__bundled_plugin_aliases is None:
             _Platform__bundled_plugin_names, _Platform__bundled_plugin_aliases = cls._scan_bundled_plugin_platforms()
         return _Platform__bundled_plugin_names, _Platform__bundled_plugin_aliases
 
@@ -351,15 +339,17 @@ def platform_value(key: Any) -> str:
 # Built-in values snapshotted before any dynamic _missing_ lookup.
 _BUILTIN_PLATFORM_VALUES = frozenset(m.value for m in Platform.__members__.values())
 
+# Relay exclusivity and scale-to-zero care about inbound messaging. Push is send-only;
+# use platform values because plugin platforms need not be registered at import time.
+PLATFORMS_WITHOUT_MESSAGING_INGRESS = frozenset({"local", "api_server", "webhook", "push"})
+
 # Platforms that bind a host TCP port. In a multiplexer only the default profile binds: a SECONDARY
 # profile's port-binder is built in shared-listener mode and served at /p/<profile>/<path> on the
 # default's listener (gateway/platforms/shared_ingress.py); api_server/webhook are mirrored there.
 PORT_BINDING_PLATFORM_VALUES = frozenset({
-    "webhook", "api_server", "msgraph_webhook", "feishu",
-    "bluebubbles", "sms", "whatsapp_cloud", "line", "teams",
+    "webhook", "api_server", "msgraph_webhook",
+    "bluebubbles", "whatsapp_cloud", "line", "teams",
 })
-# Platforms that only bind in one connection mode (Feishu's default websocket mode is outbound).
-PORT_BINDING_CONDITIONAL_MODES: dict[str, str] = {"feishu": "webhook"}
 # Port-binders whose /p/<profile>/ surface is a MIRROR served by the default's own adapter; a secondary
 # never gets an instance of these (api_server: /p/<profile>/v1/..., webhook: profile-bound routes).
 SHARED_LISTENER_MIRROR_PLATFORMS = frozenset({"api_server", "webhook"})
@@ -370,41 +360,57 @@ SERVED_PROFILE_MIRROR_PLATFORMS = SHARED_LISTENER_MIRROR_PLATFORMS | frozenset({
 SHARED_LISTENER_MIRROR_PATHS: dict[str, str] = {"api_server": "/v1", "webhook": "/webhooks/<route>"}
 
 
-def plugin_listen_port(platform_value: str, home: Optional[Path] = None, *, discover: bool = False) -> tuple:
-    """``PlatformEntry.listen_port`` (``(extra key, default port)``) of a registered plugin platform,
-    else ``()``. Plugins register per profile home, so a caller outside the owning profile's scope
-    (a multiplexed secondary, another profile's dashboard row) passes *home*: the lookup then runs
-    in that home's registry scope. *discover* also runs that home's plugin discovery first (a
-    migration preflight that may never have loaded it); never for a parked profile, whose plugins must not
-    run in this process. A lookup by name imports a deferred adapter, as every registry read does."""
+def _plugin_platform_trait(platform_value: str, home: Optional[Path], discover: bool, read: Callable) -> Any:
+    """*read(entry)* of the registered plugin ``PlatformEntry`` for *platform_value*, else ``read(None)``.
+    Plugins register per profile home, so a caller outside the owning profile's scope (a multiplexed
+    secondary, another profile's dashboard row) passes *home*: the lookup then runs in that home's registry
+    scope, and only there. *discover* also runs that home's plugin discovery first (a migration preflight that may never
+    have loaded it); never for a parked profile, whose plugins must not run in this process. A lookup by
+    name imports a deferred adapter, as every registry read does."""
     from agent.runtime_scope import bind_profile_scope
 
-    def lookup() -> tuple:
+    def lookup() -> Any:
         from hermes_cli.plugins import discover_plugins
         from gateway.platform_registry import platform_registry
         if discover:
             discover_plugins()  # idempotent per profile scope
-        port = tuple(getattr(platform_registry.get(platform_value), "listen_port", ()) or ())
-        return port if len(port) == 2 else ()
+        entry = platform_registry.get(platform_value)
+        if entry is None and home is None:
+            # No owner named: the trait describes the adapter, so an entry another profile loaded answers
+            # (a plugin only a secondary installed, read while wiring that secondary from the launch scope).
+            entry = platform_registry.loaded_entry_any_scope(platform_value)
+        return read(entry)
     try:
         if home is None:
             return lookup()
         with bind_profile_scope(home, hydrate_secrets=False):
             return lookup()
     except Exception:
-        logger.debug("listen_port lookup failed for %s", platform_value, exc_info=True)
-        return ()
+        logger.debug("platform entry lookup failed for %s", platform_value, exc_info=True)
+        return read(None)
 
 
 def platform_binds_port(platform_value: str, extra: Optional[dict] = None, *, home: Optional[Path] = None,
                         discover: bool = False) -> bool:
-    """True when *platform_value* actually binds a port for *extra* config: a row above, or a plugin
-    platform that declares ``PlatformEntry.listen_port`` in *home*'s plugin scope (the ambient one
-    when None; *discover* as for :func:`plugin_listen_port`)."""
-    if platform_value not in PORT_BINDING_PLATFORM_VALUES:
-        return bool(plugin_listen_port(platform_value, home, discover=discover))
-    expected_mode = PORT_BINDING_CONDITIONAL_MODES.get(platform_value)
-    return expected_mode is None or str((extra or {}).get("connection_mode", "websocket")).strip().lower() == expected_mode
+    """True when *platform_value* actually binds a port for *extra* config: a core port-binder above, or a
+    plugin platform in *home*'s plugin scope (the ambient one when None; *discover* as for
+    :func:`_plugin_platform_trait`) whose ``PlatformEntry.binds_port_fn`` says so for *extra* (e.g. only in its
+    webhook connection mode), else that declares a ``listen_port``."""
+    if platform_value in PORT_BINDING_PLATFORM_VALUES:
+        return True
+
+    def read(entry) -> bool:
+        binds = getattr(entry, "binds_port_fn", None)
+        if binds is None:
+            port = tuple(getattr(entry, "listen_port", ()) or ())
+            return len(port) == 2
+        try:
+            return bool(binds(extra or {}))
+        except Exception:  # plugin code: a broken check must not stop the other adapters' startup
+            logger.warning("binds_port_fn for %s raised; treating it as not binding a port", platform_value,
+                           exc_info=True)
+            return False
+    return bool(_plugin_platform_trait(platform_value, home, discover, read))
 
 _DISCORD_CHANNEL_LINK_RE = re.compile(
     r"https://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/channels/(?:[0-9]+|@me)/([0-9]+)/?")
@@ -560,13 +566,13 @@ class PlatformConfig:
         } if isinstance(raw_overrides, dict) else {}
 
         return cls(
-            enabled=_coerce_bool(data.get("enabled"), False),
+            enabled=_gateway_bool(data.get("enabled"), False),
             token=data.get("token"),
             api_key=data.get("api_key"),
             home_channel=HomeChannel.from_dict(home) if isinstance(home, dict) else None,
             reply_to_mode=_reply_to_mode_choice(data.get("reply_to_mode")),
-            gateway_restart_notification=_coerce_bool(toplevel_or_extra("gateway_restart_notification"), True),
-            typing_indicator=_coerce_bool(toplevel_or_extra("typing_indicator"), True),
+            gateway_restart_notification=_gateway_bool(toplevel_or_extra("gateway_restart_notification"), True),
+            typing_indicator=_gateway_bool(toplevel_or_extra("typing_indicator"), True),
             typing_status_text=toplevel_or_extra("typing_status_text"),  # string passthrough, no coercion
             channel_overrides=channel_overrides,
             extra=extra,
@@ -625,7 +631,7 @@ class StreamingConfig:
         raw_transport = data.get("transport")
         raw_mode = data.get("mode")
         if "enabled" in data:
-            enabled = _coerce_bool(data.get("enabled"), False)
+            enabled = _gateway_bool(data.get("enabled"), False)
         else:
             enabled = raw_mode is not None and _normalize_transport_token(raw_mode) != "off"
         return cls(
@@ -883,13 +889,13 @@ class GatewayConfig:
             reset_triggers=data.get("reset_triggers", ["/new", "/reset"]),
             quick_commands=_coerce_dict(data.get("quick_commands", {})),
             sessions_dir=Path(data["sessions_dir"]) if "sessions_dir" in data else get_hermes_home() / "sessions",
-            **{name: _coerce_bool(data.get(name), default) for name, default in _TOPLEVEL_BOOL_DEFAULTS.items()},
-            stt_enabled=_coerce_bool(stt_setting("stt_enabled", "enabled"), True),
-            stt_echo_transcripts=_coerce_bool(stt_setting("stt_echo_transcripts", "echo_transcripts"), True),
-            multiplex_profiles=None if multiplex_profiles is None else _coerce_bool(multiplex_profiles, True),
+            **{name: _gateway_bool(data.get(name), default) for name, default in _TOPLEVEL_BOOL_DEFAULTS.items()},
+            stt_enabled=_gateway_bool(stt_setting("stt_enabled", "enabled"), True),
+            stt_echo_transcripts=_gateway_bool(stt_setting("stt_echo_transcripts", "echo_transcripts"), True),
+            multiplex_profiles=None if multiplex_profiles is None else _gateway_bool(multiplex_profiles, True),
             room_link_url=room_link_url if isinstance(room_link_url, str) else None,
             systemd_watchdog_seconds=systemd_watchdog_seconds,
-            loop_watchdog=_coerce_bool(pick("loop_watchdog"), True),
+            loop_watchdog=_gateway_bool(pick("loop_watchdog"), True),
             loop_watchdog_probe_interval_s=bounded_float("loop_watchdog_probe_interval_s", DEFAULT_LOOP_WATCHDOG_INTERVAL_S, 1.0, 3600.0),
             loop_watchdog_probe_timeout_s=bounded_float("loop_watchdog_probe_timeout_s", DEFAULT_LOOP_WATCHDOG_TIMEOUT_S, 1.0, 600.0),
             loop_watchdog_max_strikes=max_strikes,
@@ -989,10 +995,10 @@ def _validate_gateway_config(config: GatewayConfig) -> None:
         token = pconfig.token
         if token.strip() and not has_usable_secret(token, min_length=4):
             logger.error(
-                "%s is enabled but %s is set to a placeholder value ('%s'). "
+                "%s is enabled but %s is set to a placeholder value. "
                 "Set a real bot token before starting the gateway. "
                 "The adapter will NOT be started.",
-                platform.value, env_name, token.strip()[:6] + "...",
+                platform.value, env_name,
             )
             pconfig.enabled = False
 

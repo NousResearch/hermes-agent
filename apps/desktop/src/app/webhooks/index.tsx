@@ -38,6 +38,7 @@ import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { runGatewayRestart } from '@/store/system-actions'
 
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
+import { usePageFrameCopy } from '../overlays/page-frame-copy'
 import {
   Panel,
   PanelAddButton,
@@ -97,6 +98,7 @@ export function WebhooksView({ onClose }: WebhooksViewProps) {
 function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebhooksViewProps) {
   const { t } = useI18n()
   const w = t.webhooks
+  const frame = usePageFrameCopy()
   const queryClient = useQueryClient()
   const queryKey = useMemo(() => ['webhooks', backendProfile] as const, [backendProfile])
   const ownerActive = useRef(true)
@@ -105,7 +107,7 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
   // flag in setup (not only clearing it in cleanup) keeps ordinary completions
   // working after the rehearsal. The guard drops late completions from an
   // already-unmounted profile owner.
-  // eslint-disable-next-line no-restricted-syntax -- lifecycle ownership flag, not an atom mirror
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- lifecycle ownership flag, not an atom mirror
   useEffect(() => {
     ownerActive.current = true
 
@@ -430,6 +432,13 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
 
   return (
     <Panel onClose={onClose}>
+      <PanelHeader
+        hideInClassic={loading || !subscriptions.length}
+        // The redesign names the page, not a count ("Subscriptions (0)"); the list shows what exists.
+        simplifiedTitle={frame.webhooksTitle}
+        subtitle={w.hint}
+        title={w.subscriptions(subscriptions.length)}
+      />
       {loading ? (
         <PageLoader label={w.loading} />
       ) : subscriptions.length === 0 ? (
@@ -455,7 +464,6 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
         </>
       ) : (
         <>
-          <PanelHeader subtitle={w.hint} title={w.subscriptions(subscriptions.length)} />
           {banners}
           <PanelBody>
             <PanelList
@@ -467,7 +475,7 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
               {visible.map(sub => (
                 <PanelListRow
                   active={selectedSub?.name === sub.name}
-                  dotClassName={sub.enabled ? 'bg-emerald-500' : 'bg-muted-foreground/50'}
+                  dotClassName={sub.enabled ? 'bg-ds-success' : 'bg-muted-foreground/50'}
                   key={sub.name}
                   menuItems={[
                     {

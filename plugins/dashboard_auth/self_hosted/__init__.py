@@ -133,6 +133,10 @@ class SelfHostedOIDCProvider(JwtOAuthProvider):
         endpoint = str(disco.get("revocation_endpoint") or "").strip()
         if not endpoint:
             return
+        try:
+            endpoint = _require_https_or_loopback(endpoint, field="revocation_endpoint")
+        except (ProviderError, ValueError):
+            return
         # Confidential clients must authenticate on revocation too (RFC 7009 §2.1).
         extra_data, extra_headers = self._token_endpoint_auth(disco)
         data = {"token": refresh_token, "token_type_hint": "refresh_token", "client_id": self._client_id, **extra_data}
@@ -306,8 +310,8 @@ def _settings() -> dict:
             "Self-hosted OIDC dashboard auth is not configured. Set both an issuer and "
             "a client_id — either as env vars (HERMES_DASHBOARD_OIDC_ISSUER + "
             "HERMES_DASHBOARD_OIDC_CLIENT_ID) or under "
-            "dashboard.oauth.self_hosted.{issuer,client_id} in config.yaml — or pass "
-            f"--insecure to skip the OAuth gate entirely. (issuer set: {bool(issuer)}; client_id set: {bool(client_id)})")
+            "dashboard.oauth.self_hosted.{issuer,client_id} in config.yaml. "
+            f"(issuer set: {bool(issuer)}; client_id set: {bool(client_id)})")
     return {
         "issuer": issuer, "client_id": client_id,
         "scopes": setting("HERMES_DASHBOARD_OIDC_SCOPES", "scopes") or _DEFAULT_SCOPES,

@@ -11,9 +11,7 @@ from pathlib import Path
 import pytest
 
 import hermes_cli.left_core_migration as lcm
-from hermes_cli.left_core_migration import homes as lcm_homes
 from hermes_cli.left_core_migration import migrate as lcm_migrate
-from hermes_cli.left_core_migration import platform_use as lcm_platform_use
 
 
 @pytest.fixture(autouse=True)
@@ -230,11 +228,29 @@ def test_a_disabled_hermes_yuanbao_bundle_keeps_the_yb_tools_disabled(tmp_path, 
         bundle, "memory", "yuanbao"]
 
 
-def test_one_yuanbao_check_merges_the_home_s_platform_block_once(tmp_path, monkeypatch):
-    # Split credentials take the shared platform_in_use predicate past its on/off check to the per-field read:
-    # the whole check still merges gateway.json + config.yaml for the platform one time, not once per step.
-    home = _home(tmp_path, env="YUANBAO_APP_SECRET=s\n", config="platforms:\n  yuanbao:\n    extra: {app_id: a}\n")
-    merges, real = [], lcm_homes._merged_platform_block
-    monkeypatch.setattr(lcm_platform_use, "_merged_platform_block", lambda *a, **k: merges.append(a) or real(*a, **k))
-    assert lcm.yuanbao_in_use(home) is True
-    assert len(merges) == 1
+def test_a_failed_config_write_reports_one_outcome_once(tmp_path, monkeypatch):
+    """Greptile #159640: the config write that marks the row fails on a readable config. The start says one
+    line (the scope could not be kept, and the disable that keeps the plugin off), and the next start, whose
+    write fails again, says nothing new."""
+    import hermes_cli.config as config_mod
+    home = _home(tmp_path, env="YUANBAO_APP_ID=a\nYUANBAO_APP_SECRET=s\n", config="plugins:\n  disabled: [yuanbao]\n")
+    (home / "plugins" / "yuanbao").mkdir(parents=True)
+
+    def refuse(*_a, **_k):
+        raise OSError("read-only file system")
+
+    monkeypatch.setattr(config_mod, "atomic_config_write", refuse)
+    starts = []
+    for _ in range(2):
+        said = []
+        lcm.migrate_home(home, install=lambda name: {"ok": True}, say=said.append)
+        starts.append([line for line in said if "'yuanbao' plugin" in line])
+    assert len(starts[0]) == 1 and "could not be kept" in starts[0][0], starts
+    assert "plugins.disabled lists 'yuanbao'" in starts[0][0]
+    assert starts[1] == []
+    # The operator removes the plugin while the write still fails: the new state's remedy is said (greptile #159651).
+    (home / "plugins" / "yuanbao").rmdir()
+    said = []
+    lcm.migrate_home(home, install=lambda name: {"ok": True}, say=said.append)
+    told = [line for line in said if "could not be kept" in line]
+    assert len(told) == 1 and "`hermes plugins install yuanbao`" in told[0], said

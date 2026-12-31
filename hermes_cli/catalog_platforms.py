@@ -18,12 +18,15 @@ left-core migration, so credentials added to a served profile after boot are pic
 
 from __future__ import annotations
 
+import functools
 import logging
+import re
 from pathlib import Path
 from typing import Callable
 
 logger = logging.getLogger(__name__)
 
+_PLATFORM_CATEGORY = re.compile(rb"""^category:\s*["']?platform\b""", re.MULTILINE)
 _attempted: dict[str, str] = {}  # home key -> settings fingerprint last tried
 
 
@@ -65,12 +68,23 @@ def _catalog_entries(*, allow_network: bool) -> list:
     return cached if cached is not None else load_catalog()
 
 
+def _left_core_env() -> set[str]:
+    """Credentials of the platforms that left core. They are that platform's whether *home* runs it or
+    turned it off under any of its names: its plugin serves them once installed (the left-core migration
+    installs it and reports how that went), and a disable is the user's choice about that platform, not a
+    request for another plugin that reads the same env."""
+    from hermes_cli.left_core_migration import LEFT_CORE
+    return {name for feature in LEFT_CORE if feature.platform for name in feature.enable_env}
+
+
 def pending_entries(home: Path, *, _catalog: list | None = None) -> list:
     """Platform entries *home* has the credentials for and has never had installed. Read-only.
 
     An entry whose required env a platform plugin *home* already has also requires is not pending: those
     credentials are served (``hermes-tag`` overrides Feishu with the same ``FEISHU_*``), so naming it would
-    tell a working Feishu user on every start that a plugin they do not need is missing."""
+    tell a working Feishu user on every start that a plugin they do not need is missing. A platform that
+    left core claims its credentials too, while its plugin is not there yet or *home* disables it
+    (:func:`_left_core_env`)."""
     from hermes_cli.default_plugins import _installed_dir, _recorded, fetch_allowed
     from hermes_cli.left_core_migration import LEFT_CORE
     from hermes_cli.left_core_migration.homes import _plugins_listed
@@ -82,8 +96,46 @@ def pending_entries(home: Path, *, _catalog: list | None = None) -> list:
                   if entry.category == "platform" and entry.name not in owned and entry.name not in done
                   and _configured(entry, home) and _installed_dir(home, entry) is None
                   and not _plugins_listed(home, plugin_identity(entry.name))[1]]
-    served = _served_env(home) if candidates else set()
+    served = _served_env(home) | _left_core_env() if candidates else set()
     return [entry for entry in candidates if not set(entry.capabilities.requires_env) <= served]
+
+
+@functools.lru_cache(maxsize=1)
+def _shipped_platforms() -> tuple:
+    """The shipped catalog's platform entries. Only files that say so are parsed: the whole catalog is
+    thousands of YAML files, seconds on the first start after an update. The checkout under a running
+    gateway is the one it booted from, so one read serves every home."""
+    from hermes_cli.plugin_catalog import _read_yaml, entry_from_mapping, get_catalog_dir
+    entries = []
+    for path in sorted(get_catalog_dir().glob("*.yaml")):
+        try:
+            if not _PLATFORM_CATEGORY.search(path.read_bytes()):
+                continue
+        except OSError:
+            continue
+        data = _read_yaml(path)
+        entry = entry_from_mapping(data, str(path)) if data is not None else None
+        if entry is not None and entry.category == "platform":
+            entries.append(entry)
+    return tuple(entries)
+
+
+def install_due_on_disk(home: Path) -> bool:
+    """Whether the catalog already on disk (shipped, or *home*'s last download while it may still be served)
+    names a platform plugin Hermes would install for *home* now. Never opens a connection: a gateway start
+    asks this before READY and leaves the published catalog for after it. Either copy naming one is enough:
+    the install itself re-reads the live catalog. An error answers True, so the full recovery reports it."""
+    from hermes_cli.default_plugins import _filter_defaults, fetch_allowed
+    from hermes_cli.plugin_catalog import cached_raw_entries, entry_from_mapping
+    try:
+        if not fetch_allowed(home):
+            return False
+        cached = [entry for raw in cached_raw_entries() if raw.get("category") == "platform"
+                  if (entry := entry_from_mapping(raw, "cached catalog")) is not None]
+        return bool(_filter_defaults(pending_entries(home, _catalog=[*_shipped_platforms(), *cached])))
+    except Exception:  # health: allow BLE001 -- the full recovery has its own reporting
+        logger.debug("on-disk catalog check failed for %s", home, exc_info=True)
+        return True
 
 
 def recover_in(home: Path, *, report: Callable[[str], None]) -> list[str]:
@@ -107,7 +159,9 @@ def recover_in(home: Path, *, report: Callable[[str], None]) -> list[str]:
 
 def _recover(home: Path, *, report: Callable[[str], None], seen: set[str]) -> list[str]:
     """One pass over the pending entries not in *seen* (which it extends): a re-pass never repeats one."""
-    from hermes_cli.default_plugins import _filter_defaults, fetch_allowed, install_defaults, installer_lock
+    from hermes_cli.default_plugins import (
+        _filter_defaults, fetch_allowed, install_defaults, installer_lock, installing_in_background,
+    )
     from hermes_cli.left_core_migration import startup_lock_wait
     from hermes_cli.memory_provider_migration import _install_command
     try:
@@ -138,9 +192,14 @@ def _recover(home: Path, *, report: Callable[[str], None], seen: set[str]) -> li
             with installer_lock(startup_lock_wait(gateway_start=True)):
                 outcome = install_defaults(home, say=lambda message: report(message.strip()), entries=unattended)
         except TimeoutError:
-            report(f"⚠ Another Hermes process is still installing plugins, so "
-                   f"{', '.join(repr(e.name) for e in unattended)} was not installed now; Hermes retries at the "
-                   "next gateway start.")
+            landing = [entry.name for entry in unattended if installing_in_background(home, entry.name)]
+            if landing:
+                report(f"ℹ {', '.join(map(repr, landing))} is being installed in the background now; the running "
+                       "gateway connects it once it is ready (no restart needed).")
+            waiting = [entry.name for entry in unattended if entry.name not in landing]
+            if waiting:
+                report(f"⚠ Another Hermes process is still installing plugins, so {', '.join(map(repr, waiting))} "
+                       "was not installed now; Hermes retries at the next gateway start.")
             return []
         return list(outcome["installed"])
     except Exception as exc:  # health: allow BLE001 -- never take a gateway start down

@@ -1,4 +1,7 @@
 """Expected title conflicts are committed outcomes, not failed persistence."""
+
+import json
+
 import pytest
 
 from agent.title_generator import _persist_session_title
@@ -11,26 +14,37 @@ from persistence.sqlite.workers._receipt import mutate_worker_execution
 from tests.persistence_sqlite.workers._runtime_worker import setup_store
 
 
-
-def test_worker_next_title_ignores_corrupt_running_receipt_json(backend, scope_a, tmp_path):
+def test_worker_next_title_handles_corrupt_receipt_without_hiding_valid_candidate(
+    backend, scope_a, tmp_path
+):
     holder, store, _scope = setup_store(backend.open(scope_a), tmp_path)
     try:
-        def seed_corrupt_receipt(conn):
+        def seed_receipts(conn):
             conn.execute(
                 "UPDATE worker_executions SET status='running' WHERE execution_id=?",
                 ('worker',))
-            conn.execute(
+            conn.executemany(
                 "INSERT INTO worker_receipts (execution_id, sequence, payload_digest, result_json) "
                 "VALUES (?, ?, ?, ?)",
-                ('worker', 1, 'test-digest', '{bad'))
+                [
+                    ('worker', 1, 'corrupt-test-digest', '{bad'),
+                    ('worker', 2, 'valid-test-digest',
+                     json.dumps({'title_candidate': 'legitimate-title'})),
+                ])
 
-        holder._execute_write(seed_corrupt_receipt)
+        holder._execute_write(seed_receipts)
 
-        # A corrupt receipt is not evidence that this worker attempted the title.
-        # The operation should reach the normal authority refusal, not fail in SQLite's JSON parser.
+        # A corrupt receipt is not evidence that this worker attempted an unrelated title.
+        # It must reach the normal authority refusal, not fail in SQLite's JSON parser.
         with pytest.raises(AuthorityRefusal, match='permission_denied'):
             holder._execute_write(lambda conn: worker_next_title(
                 holder, conn, 'owned', {'base_title': 'unrelated'}))
+
+        # The corrupt earlier row must not hide a valid same-session title attempt.
+        assert holder._execute_write(lambda conn: worker_next_title(
+            holder, conn, 'owned', {'base_title': 'legitimate-title'})) == {
+                'value': 'legitimate-title'
+            }
     finally:
         store.close()
 

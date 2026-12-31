@@ -1,0 +1,20 @@
+name: peeve
+title: Peeve
+repo: https://github.com/peeveai/peeve-mcp
+sha: 071878da2827698b760a481c5e5e740921fc0bb1
+subdir: ""
+version: "1.0.1"
+description: "Run a Peeve customer-support workspace through Peeve's official MCP server (Streamable HTTP at https://mcp.peeve.ai, OAuth sign-in with your Peeve account, no keys in config): the hand-off inbox and the conversation behind each hand-off, replies to customers, sessions, contacts, leads, meetings, analytics, usage, team and workspace settings. Agent Plugins v1 package (plugin.json + mcp.json), configuration only. Disclosure: hosted-only connector with no local code; every tool call goes to mcp.peeve.ai, which records it in the workspace's activity log and counts tool calls per workspace for product analytics, never per person and never with their contents. The agent acts as the signed-in person with their workspace role; at sign-in the person chooses read only or read and make changes. Write tools can send messages to customers and teammates, delete conversations, erase a contact, and change who has access (all listed in the README); no tool moves money. The package marks the server untrusted, so Hermes asks before every call that can change data and refuses them in unattended runs. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: Peeve
+tier: community
+category: tools
+docs_url: https://docs.peeve.ai/mcp/overview
+requires_hermes: ">=0.21.6"
+image: https://raw.githubusercontent.com/peeveai/peeve-mcp/071878da2827698b760a481c5e5e740921fc0bb1/assets/banner.png
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

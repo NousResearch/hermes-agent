@@ -4,7 +4,7 @@ import types
 
 import pytest
 
-from agent.review_evidence import learnable_evidence
+from agent.review_evidence import learnable_evidence, user_lines
 from agent.review_signals import memory_joins_skill_review, skill_review_due
 from hermes_cli.goals import CONTINUATION_PROMPT_TEMPLATE
 from session_rules.turns import SUMMARY_PREFIX
@@ -88,6 +88,21 @@ def test_only_a_reply_without_a_sign_in_a_short_chat_asks_a_model_before_the_rev
     assert _need(10, redo) == _need(10, answered) == _need(10, filler + redo) == (True, False)
     assert _need(5, answered + recovered) == _need(1, redo + recovered) == (True, False)
     assert _need(1, answered) == (False, False)
+
+
+def test_the_question_is_only_asked_about_everything_the_user_said():
+    chat = [_user("write it"), *WRITE, _user("thanks")]
+    skill = _user("[Tue 2026-12-29 14:00:00 PST] write it")
+    assert user_lines(chat) == user_lines([skill, *chat[1:]]) == "- write it\n- thanks"
+    hidden = {
+        "answered a question": _call("clarify", questions=[{"question": "Which order?"}]),
+        "refused, and why": [{"role": "tool", "tool_call_id": "x", "content": 'Denied. Reason given by the user: "never on Sundays".'}],
+        "after a long paste": [_user("log line\n" * 200 + "always skip the header")],
+        "in a picture": [{"role": "user", "content": [{"type": "text", "text": "see"}, {"type": "image_url", "image_url": {"url": "x"}}]}],
+        "before a compaction": [{"role": "user", "content": SUMMARY_PREFIX + "\nEarlier work."}],
+        "too many": [_user("next")] * 20,
+    }
+    assert {why: user_lines([*rows, *chat]) for why, rows in hidden.items()} == dict.fromkeys(hidden, "")
 
 
 def test_only_a_short_chat_takes_memory_along_in_its_skill_review():

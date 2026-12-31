@@ -113,7 +113,7 @@ def test_a_review_cut_off_after_a_model_reply_is_not_replayed(monkeypatch):
 def test_the_users_messages_decide_whether_the_review_runs(monkeypatch, answer, turns, prompt, owed_if_cancelled):
     """Only a clear no skips it, and a skipped review counts as done: a turn that starts right after owes nothing."""
     from agent import background_review as br
-    asked, reviewed = [], []
+    asked, reviewed, prefs, overrides = [], [], {}, {}
 
     def call_llm(**kwargs):
         asked.append(kwargs)
@@ -132,7 +132,9 @@ def test_the_users_messages_decide_whether_the_review_runs(monkeypatch, answer, 
         _strip_think_blocks=lambda text: text, memory_notifications="off")
     monkeypatch.setattr("agent.auxiliary_client.call_llm", call_llm)
     monkeypatch.setattr(br, "_parent_can_emit_tool_calls", lambda _agent: True)
-    monkeypatch.setattr(br, "_resolve_review_runtime", lambda *_: dict.fromkeys(("provider", "model", "base_url", "api_key", "api_mode"), "x"))
+    monkeypatch.setattr(br, "_resolve_review_runtime", lambda *_: {**dict.fromkeys(("provider", "model", "base_url", "api_key", "api_mode"), "x"),
+                                                                  "request_overrides": overrides, "routed": False})
+    monkeypatch.setattr("agent.chat_completion_helpers._provider_preferences_for_agent", lambda _agent: prefs)
     monkeypatch.setattr(br, "_run_review_fork", review)
     messages = [{"role": "user", "content": "write it"}, {"role": "assistant", "content": "SECRET WORK"}, {"role": "user", "content": "thanks"}]
     for ask_first in (True, False):
@@ -146,3 +148,9 @@ def test_the_users_messages_decide_whether_the_review_runs(monkeypatch, answer, 
             assert with_owed_background_review(agent, False, False) == owed_if_cancelled
     assert len(asked) == 1 and len(reviewed) == (2 if prompt else 1)  # a review that is due anyway asks nothing
     assert asked[0]["messages"][0]["content"].endswith("\n\n- write it\n- thanks")
+    # Limits the user set for their requests do not reach this call, so it is not made and the review runs.
+    for limits in (prefs, overrides):
+        limits["data_collection"] = "deny"
+        assert not br._user_taught_nothing(agent, messages, {}, None, None)
+        limits.clear()
+    assert len(asked) == 1

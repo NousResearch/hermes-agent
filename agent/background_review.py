@@ -1515,10 +1515,14 @@ def _user_taught_nothing(
     """One small call on the review's own route: did the user's messages hold nothing to keep? Any answer but a
     no, an error or a cancel reads as False."""
     from agent.auxiliary_client import AuxiliaryExplicitCancellation, aux_interrupt_protection, call_llm
+    from agent.chat_completion_helpers import _provider_preferences_for_agent
     from agent.message_metadata import data_use_requirement
 
     said, rt = user_lines(messages_snapshot), _resolve_review_runtime(agent, task_cfg)
     if not said or not rt["base_url"]:  # without its endpoint the call could resolve to another provider
+        return False
+    # Limits the user set for their requests (OpenRouter's data_collection, extra headers) reach the review, not this call.
+    if rt["request_overrides"] or (not rt["routed"] and _provider_preferences_for_agent(agent)):
         return False
     accounting = set_accounting_context(agent._session_db, agent.session_id, persistence=store)
     try:

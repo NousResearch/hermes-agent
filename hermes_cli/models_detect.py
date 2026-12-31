@@ -125,12 +125,20 @@ def provider_has_credentials(provider: str) -> bool:
         return False
 
 
+def _live_pool_rows(provider: str) -> list[dict]:
+    """*provider*'s stored credential rows, without those its service refused for good (``STATUS_DEAD``)."""
+    from agent.credential_pool import STATUS_DEAD
+    from hermes_cli.auth import read_credential_pool
+
+    return [row for row in read_credential_pool(provider) if isinstance(row, dict) and row.get("last_status") != STATUS_DEAD]
+
+
 def has_stored_login(provider: str) -> bool:
     """Whether *provider* has a renewable login on disk, expired or not. Nothing is renewed or written."""
-    from hermes_cli.auth import get_provider_auth_state, read_credential_pool
+    from hermes_cli.auth import get_provider_auth_state
 
     state = get_provider_auth_state(provider) or {}
-    logins = [state, state.get("tokens"), *read_credential_pool(provider)]
+    logins = [state, state.get("tokens"), *_live_pool_rows(provider)]
     return any(isinstance(login, dict) and login.get("refresh_token") for login in logins)
 
 
@@ -147,6 +155,13 @@ def _is_custom_alias(pid: str) -> bool:
     from hermes_cli.runtime_provider import _resolves_to_custom
 
     return pid == "custom" or (pid not in LLAMACPP_ALIASES and _resolves_to_custom(pid))
+
+
+def is_custom_endpoint(provider: str) -> bool:
+    """A server the user configured (bare ``custom``, a local server's name or a named entry), not a built-in."""
+    from hermes_cli.runtime_provider_custom import has_named_custom_provider
+
+    return _is_custom_alias((provider or "").strip().lower()) or has_named_custom_provider(provider)
 
 
 def configured_route(provider: str, target_model: Optional[str] = None) -> dict:
@@ -185,9 +200,11 @@ def saved_provider_is_gone(provider: str, base_url: Optional[str] = None) -> boo
         return False  # a configured endpoint, or a login only its own tool can judge
     if has_stored_login(pid):
         return False
+    if pid in ("anthropic", "minimax-oauth", "qwen-oauth") and any(row.get("access_token") for row in _live_pool_rows(pid)):
+        return False  # a long-lived token or a pasted key
     if pid == "anthropic":
-        from hermes_cli.inventory import _anthropic_oauth_credentials_present
-        if _anthropic_oauth_credentials_present():
+        from agent.anthropic_credentials import read_claude_code_credentials, read_hermes_oauth_credentials
+        if any((read() or {}).get("accessToken") for read in (read_hermes_oauth_credentials, read_claude_code_credentials)):
             return False
     from hermes_cli.doctor_config import _provider_credential_present
     if _provider_credential_present(pid):

@@ -8,8 +8,8 @@ import { resolveDesktopHermesHome } from './data-paths'
 import { releasePackagedWorkingDirectory } from './packaged-working-directory'
 import { readDesktopLaunchConfig } from './renderer-heap-flags'
 import { restoreUserProxyEnv } from './updater/system-proxy-env'
-import { hasNvidiaProprietaryDriver, wslgLaunchArgs } from './wslg-launch'
-import { spawnWslgLaunch } from './wslg-launch-process'
+import { hasNvidiaProprietaryDriver, ozoneLaunchArgs } from './wslg-launch'
+import { spawnWslgLaunch, takeWslgLaunched } from './wslg-launch-process'
 
 // Resolve minified dev stack traces back to TypeScript source locations.
 // Packaged builds rely on keepNames without shipping 2+ MB of .map files.
@@ -32,6 +32,25 @@ if (process.argv.includes('--hermes-sandbox-probe')) {
 // Closing Hermes cannot release a CWD inherited by an out-of-tree process.
 releasePackagedWorkingDirectory(app.isPackaged || Boolean(process.env.HERMES_DESKTOP_IS_PACKAGED))
 
+const readText = (...file: string[]) => {
+  try {
+    return readFileSync(path.join(...file), 'utf8')
+  } catch {
+    return ''
+  }
+}
+
+const readConfig = (dir: string) => readDesktopLaunchConfig(readText(dir, 'config.yaml'))
+
+/** The hint `hermes desktop` would resolve: the administrator's, else that of the profile this launch runs as. */
+function configuredOzoneHint(root: string, env: NodeJS.ProcessEnv) {
+  const named = env.HERMES_HOME && path.resolve(env.HERMES_HOME) !== root ? path.basename(env.HERMES_HOME) : ''
+  const profile = named || readText(root, 'active_profile').trim()
+  const home = profile && profile !== 'default' ? path.join(root, 'profiles', path.basename(profile)) : root
+
+  return readConfig(env.HERMES_MANAGED_DIR?.trim() || '/etc/hermes').ozonePlatformHint ?? readConfig(home).ozonePlatformHint
+}
+
 function configuredLaunch(env: NodeJS.ProcessEnv) {
   // Resolve the home exactly like main.ts does, through the shared resolver:
   // HERMES_DATA_DIR_SUFFIX channel installs and profiles/-rooted HERMES_HOME
@@ -46,29 +65,27 @@ function configuredLaunch(env: NodeJS.ProcessEnv) {
     readWindowsHome: () => null
   })
 
-  try {
-    return readDesktopLaunchConfig(readFileSync(path.join(home, 'config.yaml'), 'utf8'))
-  } catch {
-    return undefined
-  }
+  return { electronFlags: readConfig(home).electronFlags, ozonePlatformHint: configuredOzoneHint(home, env) }
 }
 
-const linux = process.platform === 'linux'
-const launchConfig = linux ? configuredLaunch(process.env) : undefined
+const launchConfig =
+  process.platform === 'linux' && !takeWslgLaunched(process.env) ? configuredLaunch(process.env) : undefined
 
-const args = wslgLaunchArgs(
-  process.argv.slice(1),
-  process.env,
-  process.platform,
-  launchConfig?.electronFlags,
-  hasNvidiaProprietaryDriver(),
-  launchConfig?.ozonePlatformHint
-)
+const args =
+  launchConfig &&
+  ozoneLaunchArgs(
+    process.argv.slice(1),
+    process.env,
+    process.platform,
+    launchConfig.electronFlags,
+    hasNvidiaProprietaryDriver(),
+    launchConfig.ozonePlatformHint
+  )
 
 if (args) {
   // Keep the launcher alive until the child exits: the dev script's concurrently must not
   // tear down Vite during this handoff. No backend, windows or single-instance
-  // lock are created in this parent. The child has an explicit platform flag,
+  // lock are created in this parent. The child knows it was launched here,
   // so it goes straight into main on its first pass.
   const child = spawnWslgLaunch(args)
 

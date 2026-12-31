@@ -10,7 +10,7 @@ export function wslgLaunchArgs(
   platform: NodeJS.Platform,
   electronFlags: readonly string[] = [],
   nvidiaProprietaryDriver = false,
-  configuredHint?: 'x11' | 'wayland'
+  configuredHint?: string
 ): string[] | null {
   const displayEnv = { ...env, HERMES_DESKTOP_DISABLE_GPU: undefined }
 
@@ -38,10 +38,38 @@ export function wslgLaunchArgs(
   }
 
   const hintArg = findOzoneHint(argv) ?? findOzoneHint(electronFlags)
-  // Packaged launches bypass the Python launcher that normally sets the env hint.
   const hint = hintArg ?? env.ELECTRON_OZONE_PLATFORM_HINT ?? configuredHint
+  // Without an X server X11 cannot open a window. Only an explicit --ozone-platform may still ask for it.
+  const backend = env.DISPLAY ? defaultBackend(hint, nvidiaProprietaryDriver) : 'wayland'
 
-  return [...argv, `--ozone-platform=${defaultBackend(hint, nvidiaProprietaryDriver)}`]
+  return [...argv, `--ozone-platform=${backend}`]
+}
+
+const SELECTED_OZONE = '--hermes-selected-ozone='
+
+/**
+ * `wslgLaunchArgs` for every way the app starts. In-app restarts and updates replay argv, so a platform picked
+ * here travels with a marker: the next start drops the pair and picks again from the current settings. A platform
+ * without the marker is the user's and stays.
+ */
+export function ozoneLaunchArgs(
+  argv: readonly string[],
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+  electronFlags: readonly string[] | undefined,
+  nvidiaProprietaryDriver: boolean,
+  configuredHint: string | undefined
+): string[] | null {
+  const marker = argv.find(arg => arg.startsWith(SELECTED_OZONE))
+  const previous = marker && `--ozone-platform=${marker.slice(SELECTED_OZONE.length)}`
+  const replayed = previous && argv.includes(previous)
+  const own = replayed ? argv.filter(arg => arg !== marker && arg !== previous) : argv
+  const args = wslgLaunchArgs(own, env, platform, electronFlags, nvidiaProprietaryDriver, configuredHint)
+  const selected = args?.at(-1)
+
+  return args && selected && !(replayed && selected === previous)
+    ? [...args, SELECTED_OZONE + selected.slice('--ozone-platform='.length)]
+    : null
 }
 
 // An explicit x11/wayland hint always wins. Without one, the NVIDIA proprietary

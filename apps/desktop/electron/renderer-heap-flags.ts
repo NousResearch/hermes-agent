@@ -10,8 +10,8 @@
 
 export interface DesktopLaunchConfig {
   electronFlags: string[]
-  /** `desktop.ozone_platform_hint`; unset for `auto`, absent or unknown values. */
-  ozonePlatformHint?: 'x11' | 'wayland'
+  /** `desktop.ozone_platform_hint`; `auto` for unknown values, unset when the key is absent. */
+  ozonePlatformHint?: 'auto' | 'wayland' | 'x11'
   rendererMaxOldSpaceMb: number
   /** `desktop.renderer_accessibility`; unset when the key is absent or unreadable. */
   rendererAccessibility?: boolean
@@ -137,9 +137,7 @@ export function readDesktopLaunchConfig(yamlText: string): DesktopLaunchConfig {
     } else if (key === 'ozone_platform_hint') {
       const hint = unquote(value).toLowerCase()
 
-      if (hint === 'x11' || hint === 'wayland') {
-        out.ozonePlatformHint = hint
-      }
+      out.ozonePlatformHint = hint === 'x11' || hint === 'wayland' ? hint : 'auto'
     } else if (key === 'renderer_accessibility') {
       const word = unquote(value).toLowerCase()
 

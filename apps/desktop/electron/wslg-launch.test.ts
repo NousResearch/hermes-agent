@@ -20,6 +20,17 @@ describe('WSLg launch arguments', () => {
     ])
   })
 
+  it('never forces X11 on a session without an X server unless the platform flag says so', () => {
+    const noX = { XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-0' }
+    const wayland = ['--ozone-platform=wayland']
+
+    expect(wslgLaunchArgs([], noX, 'linux', [], false, 'x11')).toEqual(wayland)
+    expect(wslgLaunchArgs([], { ...noX, ELECTRON_OZONE_PLATFORM_HINT: 'x11' }, 'linux')).toEqual(wayland)
+    expect(wslgLaunchArgs([], noX, 'linux', [], true)).toEqual(wayland)
+    expect(wslgLaunchArgs([], noX, 'linux', ['--ozone-platform=x11'])).toEqual(['--ozone-platform=x11'])
+    expect(wslgLaunchArgs(['--ozone-platform=x11'], noX, 'linux')).toBeNull()
+  })
+
   it('keeps the driver default for auto or invalid hints and accepts a Wayland override', () => {
     for (const value of ['auto', 'invalid', 'wayland']) {
       const config = readDesktopLaunchConfig(`desktop:\n  ozone_platform_hint: ${value}`)

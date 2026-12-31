@@ -58,6 +58,19 @@ def _add_refresh_prompts(sessions_subparsers) -> None:
 _ALL_HELP = "Show every source (cron, webhook, push, kanban, tool, one-shot) and sessions with no messages"
 
 
+def _add_fork(sessions_subparsers) -> None:
+    """``hermes sessions fork <id> [--after-turn N | --through-row ROW_ID]``: a new branch child carrying the
+    session's rows through a completed turn (the whole transcript by default); the parent stays open."""
+    fork = sessions_subparsers.add_parser(
+        "fork", help="Fork a session through a completed turn into a new branch child (the parent stays open)")
+    fork.add_argument("session_id", help="Session ID (or unique prefix) of the session to fork")
+    boundary = fork.add_mutually_exclusive_group()
+    boundary.add_argument("--after-turn", type=int, metavar="N",
+                          help="Copy through the end of turn N (1-based over the session's prompts); default: the whole transcript")
+    boundary.add_argument("--through-row", type=int, metavar="ROW_ID", help="Copy through this message row id")
+    fork.add_argument("--title", help="Title for the child (default: the next title in the parent's lineage)")
+
+
 def _add_browse(sessions_subparsers) -> None:
     browse = sessions_subparsers.add_parser(
         "browse", help="Interactive session picker — browse, search, and resume sessions")
@@ -349,6 +362,7 @@ def build_sessions_parser(subparsers, *, cmd_sessions: Callable) -> None:
         "--limit", type=int, default=200, help="Maximum sessions to examine (default: 200)")
 
     _add_browse(sessions_subparsers)
+    _add_fork(sessions_subparsers)
 
     sessions_import = sessions_subparsers.add_parser(
         "import", help="Import a Claude Code or Codex CLI session into Hermes",

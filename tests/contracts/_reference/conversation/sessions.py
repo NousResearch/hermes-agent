@@ -28,12 +28,14 @@ from persistence.conversation.sessions import (
     ACTIVITY_PROVENANCE_UNKNOWN,
     END_REASON_COMPRESSION,
     END_REASON_SESSION_RESET,
+    ForkResult,
     RECOVERABLE_END_REASONS,
     DeclaredScopeIdentity,
     NewSession,
     SessionExists,
     SessionLineageKind,
     SessionRecord,
+    TitleSource,
     bound_activity_description,
     is_corrupt_model_config,
     is_explicit_close_reason,
@@ -272,6 +274,10 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
             lineage_kind=row["lineage_kind"],
             reset_from=_marker(config, "_reset_from"),
             branched_from=_marker(config, "_branched_from"),
+            # The child-space boundary marker, validated as the SQLite record validates it.
+            fork_after_row_id=(
+                fid if isinstance(fid := config.get("_fork_after_row_id"), int) and not isinstance(fid, bool) and fid >= 0
+                else None),
             started_at=epoch(stored_instant(row["started_at"], session_id=row["session_id"], field="started_at") or UNTRUSTED_INSTANT),
             ended_at=_instant(row, "ended_at"),
             end_reason=row["end_reason"],
@@ -452,6 +458,49 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
         table[spec.session_id] = row
         self._backend.lineage._stamp_ancestors(scope, table, spec.session_id)
         return SessionId(spec.session_id)
+
+    def fork_from_turn(self, session_id: SessionId, *, child_session_id: SessionId,
+                       through_row_id: Optional[int] = None, title: Optional[str] = None) -> ForkResult:
+        """``SessionRepository.fork_from_turn``: the child row through ``create`` as a branch child (marker, the
+        retired-thinking inheritance, the parent's prompt and cwd), then the parent's active rows through the
+        boundary cloned into it (``clone_rows``: payload byte-exact, fresh child-space ids), then the
+        ``_fork_after_row_id`` marker. An assistant boundary pulls in the tool results that directly follow it;
+        the counters follow the child's transcript, as every reference read derives them."""
+        from persistence.core.errors import AuthorityRefusal, NotFound
+        from .transcript_store import _Transcript, _messages_namespace, clone_rows, transcripts_of
+        scope = self._backend.scope
+        table = self._table(scope)
+        parent = table.get(session_id)
+        if parent is None:
+            raise NotFound("session", session_id)
+        if child_session_id in table:
+            raise AuthorityRefusal("invalid_params", field="child_session_id", detail="a session with this id already exists")
+        active = transcripts_of(self._backend, scope).get(session_id, _Transcript()).active()
+        if through_row_id is not None:
+            if through_row_id not in {row.id for row in active}:
+                raise AuthorityRefusal("invalid_params", field="through_row_id")
+            shared = [row for row in active if row.id <= through_row_id]
+            if shared[-1].message.role == "assistant":
+                for later in active:
+                    if later.id <= through_row_id:
+                        continue
+                    if later.message.role != "tool":
+                        break
+                    shared.append(later)
+        else:
+            shared = list(active)
+        self.create(NewSession(session_id=child_session_id, source=parent["source"], model=parent.get("model"),
+                               system_prompt=parent.get("system_prompt"), parent_session_id=session_id,
+                               lineage_kind=SessionLineageKind.BRANCH, cwd=parent.get("cwd"),
+                               profile_name=parent.get("profile_name")))
+        namespace = _messages_namespace(self._backend, scope)
+        clones = clone_rows(namespace, namespace["transcripts"].setdefault(child_session_id, _Transcript()), shared)
+        self.patch_model_config(child_session_id, {"_fork_after_row_id": clones[-1].id if clones else 0})
+        if title:
+            self.set_title(child_session_id, title)
+        else:
+            self.set_auto_title(child_session_id, self.next_title_in_lineage(parent.get("title") or "branch"), source=TitleSource.DERIVED)
+        return ForkResult(SessionId(child_session_id), len(clones), clones[-1].id if clones else 0)
 
     @staticmethod
     def _upsert(row: dict[str, Any], spec: NewSession, config: dict[str, Any], owner: Optional[str]) -> None:

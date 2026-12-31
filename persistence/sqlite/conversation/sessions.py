@@ -16,7 +16,7 @@ from persistence.authority.vocabulary import OwnerRule
 from persistence.core.conventions import UNTRUSTED_INSTANT, stored_instant
 from persistence.conversation.sessions import (
     END_REASON_SESSION_RESET, ArchiveChange, BotChatHead, CanonicalTitleLocked, CronRunEntry, CronRunIdentity, DeclaredScopeIdentity, DeleteManyOutcome,
-    ONBOARDING_RUN_KEY, LiveListingFacts, LiveListingRow, NewSession, OnboardingAdvance, PendingAdmissionRef, PickerFacts,
+    ONBOARDING_RUN_KEY, ForkResult, LiveListingFacts, LiveListingRow, NewSession, OnboardingAdvance, PendingAdmissionRef, PickerFacts,
     PickerRoot, PickerSegment, RecentBrowseQuery, RecentBrowseTimeout,
     RecentSessionEntry, ReplaceSessionConfig, RosterSession, RosterSessions, RosterWorker, RuntimeLock,
     SessionCountQuery, SessionCwdUsage, SessionEdge, SessionExists, SessionFacetEntry, SessionLifecycleStatus,
@@ -418,6 +418,14 @@ class SQLiteSessionRepository:
         holder = self._store.holder()
         with refusals(holder, session_id), _title_refusals(session_id):
             return bool(set_auto_title(holder, session_id, title, source=source.value))
+
+    def fork_from_turn(self, session_id: SessionId, *, child_session_id: SessionId,
+                       through_row_id: Optional[int] = None, title: Optional[str] = None) -> ForkResult:
+        holder = self._store.holder()
+        from ..authority._mutation_publish import fork_from_turn_in_transaction
+        with refusals(holder, session_id):
+            return holder._execute_write(lambda conn: fork_from_turn_in_transaction(
+                holder, conn, str(session_id), str(child_session_id), through_row_id=through_row_id, title=title))
 
     def delete(
         self,

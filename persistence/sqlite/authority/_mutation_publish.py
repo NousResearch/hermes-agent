@@ -190,26 +190,12 @@ def branch_in_transaction(holder, conn, session_id, payload, prepared=None):
         cwd=policy['cwd'], profile_name=parent['profile_name'])
     conn.execute('UPDATE sessions SET session_key=?,chat_id=?,origin_json=?,system_prompt_hash=? WHERE id=?',
                  (route, child, _json(source.to_dict()), parent['system_prompt_hash'], child))
-    from ..conversation._store.compaction_display import joined_replies
-    from ..conversation._store.messages import _clone_message_rows, _tail_rows_after_watermark
-    # The child gets the separate replies themselves: display skips the join, and its own replay joins them again.
-    joins = joined_replies(conn, target)
-    replies = [reply for ids in joins.values() for reply in ids]
-    ids, tools = _tail_rows_after_watermark(holder, conn,
-        'SELECT id,tool_calls FROM messages WHERE session_id=? AND id<=? '
-        'AND (active=1 OR id IN (SELECT value FROM json_each(?))) '
-        'AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY id',
-        [target, _branch_boundary(conn, target, payload.get('through_message_id'), replies=replies,
-                                  rollback_active_turn=rollback_active_turn, watermark=watermark),
-         json.dumps(replies), json.dumps(list(joins))])
-    _clone_message_rows(holder, conn, ids, session_id=child)
-    max_copied = conn.execute('SELECT MAX(id) FROM messages WHERE session_id=?', (child,)).fetchone()
-    fork_after_row_id = int(max_copied[0]) if (max_copied and max_copied[0] is not None) else 0
-    # Keeps what the child row was published with (the marker and the parent's inherited keys).
-    conn.execute("UPDATE sessions SET message_count=?,tool_call_count=?,"
-                 "model_config=json_set(COALESCE(model_config,'{}'),'$._fork_after_row_id',?) WHERE id=?",
-                 (len(ids), tools, fork_after_row_id, child))
     from ..conversation._store.titles import _set_session_title_in_transaction
+    # The branch mutation's row copy (boundary, clone, counters, child-space marker) is shared with
+    # fork_from_turn_in_transaction below.
+    ids, _tools, _fork_after_row_id = copy_branch_prefix(
+        holder, conn, target=target, child=child, through=payload.get('through_message_id'),
+        rollback_active_turn=rollback_active_turn, watermark=watermark)
     if payload.get('title'):
         _set_session_title_in_transaction(holder, conn, child, payload['title'], source=TITLE_SOURCE_USER)
     else:
@@ -228,6 +214,69 @@ def branch_in_transaction(holder, conn, session_id, payload, prepared=None):
                  (route, _json(entry.to_dict()), now.timestamp()))
     conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?)', (POLICY_PREFIX + child, _sqlite_payload_json(receipt)))
     return {session_id}, {'branched_session_id': child, 'copied_messages': len(ids)}
+
+
+def copy_branch_prefix(holder, conn, *, target, child, through, rollback_active_turn=False, watermark=None):
+    """The row copy of a branch child, shared by the authority ``branch`` mutation and
+    ``fork_from_turn_in_transaction``: the boundary, the column clone, and the child's counters with its
+    child-space ``_fork_after_row_id`` marker. Returns ``(copied parent row ids, tool calls, fork_after_row_id)``."""
+    from ..conversation._store.compaction_display import joined_replies
+    from ..conversation._store.messages import _clone_message_rows, _tail_rows_after_watermark
+    # The child gets the separate replies themselves: display skips the join, and its own replay joins them again.
+    joins = joined_replies(conn, target)
+    replies = [reply for ids in joins.values() for reply in ids]
+    ids, tools = _tail_rows_after_watermark(holder, conn,
+        'SELECT id,tool_calls FROM messages WHERE session_id=? AND id<=? '
+        'AND (active=1 OR id IN (SELECT value FROM json_each(?))) '
+        'AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY id',
+        [target, _branch_boundary(conn, target, through, replies=replies,
+                                  rollback_active_turn=rollback_active_turn, watermark=watermark),
+         json.dumps(replies), json.dumps(list(joins))])
+    _clone_message_rows(holder, conn, ids, session_id=child)
+    max_copied = conn.execute('SELECT MAX(id) FROM messages WHERE session_id=?', (child,)).fetchone()
+    fork_after_row_id = int(max_copied[0]) if (max_copied and max_copied[0] is not None) else 0
+    # Keeps what the child row was published with (the marker and the parent's inherited keys).
+    conn.execute("UPDATE sessions SET message_count=?,tool_call_count=?,"
+                 "model_config=json_set(COALESCE(model_config,'{}'),'$._fork_after_row_id',?) WHERE id=?",
+                 (len(ids), tools, fork_after_row_id, child))
+    return ids, tools, fork_after_row_id
+
+
+def fork_from_turn_in_transaction(holder, conn, session_id, child_session_id, *, through_row_id=None, title=None):
+    """``SessionRepository.fork_from_turn``: the authority ``branch`` mutation's child row and row copy for a
+    caller with no gateway runtime policy (``hermes sessions fork``). No routing entry or receipt is published;
+    the child inherits the parent's routing and origin columns the way a compression child does, and keeps the
+    parent's tools pin and prompt so its first turn replays the same request prefix."""
+    from persistence import SessionId
+    from persistence.conversation.sessions import ForkResult
+    from persistence.core.errors import NotFound
+    require_branchable(holder, conn, [session_id])
+    parent = conn.execute('SELECT * FROM sessions WHERE id=?', (session_id,)).fetchone()
+    if parent is None:
+        raise NotFound('session', session_id)
+    if conn.execute('SELECT 1 FROM sessions WHERE id=?', (child_session_id,)).fetchone() is not None:
+        raise AuthorityRefusal('invalid_params', field='child_session_id', detail='a session with this id already exists')
+    rollback_active_turn = has_active_branch_turn(holder, conn, [session_id])
+    watermark = active_turn_transcript_mark(conn, [session_id]) if rollback_active_turn else None
+    from ..conversation._store.compression import _publish_child_session_row
+    _publish_child_session_row(holder, conn, parent, parent_session_id=session_id, child_session_id=child_session_id,
+        source=parent['source'], model=parent['model'], model_config={'_branched_from': session_id},
+        system_prompt=parent['system_prompt'], cwd=parent['cwd'], profile_name=parent['profile_name'])
+    if parent['system_prompt_hash']:
+        conn.execute('UPDATE sessions SET system_prompt_hash=? WHERE id=? AND system_prompt_hash IS NULL',
+                     (parent['system_prompt_hash'], child_session_id))
+    ids, _tools, fork_after_row_id = copy_branch_prefix(
+        holder, conn, target=session_id, child=child_session_id, through=through_row_id,
+        rollback_active_turn=rollback_active_turn, watermark=watermark)
+    from ..conversation._store.titles import _set_session_title_in_transaction
+    if title:
+        _set_session_title_in_transaction(holder, conn, child_session_id, title, source=TITLE_SOURCE_USER)
+    else:
+        from .._schema import next_title_in_lineage
+        # Untitled fork: the next name in the parent's lineage, the authority branch's rule.
+        _set_session_title_in_transaction(holder, conn, child_session_id,
+            next_title_in_lineage(conn, parent['title'] or 'branch'), source=TITLE_SOURCE_DERIVED)
+    return ForkResult(SessionId(child_session_id), len(ids), fork_after_row_id)
 
 
 def reset_in_transaction(holder, conn, session_id, payload):

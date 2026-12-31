@@ -734,6 +734,17 @@ class SessionEdge:
 
 
 @dataclass(frozen=True, slots=True)
+class ForkResult:
+    """What :meth:`SessionRepository.fork_from_turn` wrote: the child, how many of the parent's rows it
+    carries, and the child's own last shared row id (the ``_fork_after_row_id`` marker: child-space,
+    computed from the child's copied rows exactly as a branch child of the authority ``branch`` mutation)."""
+
+    child_session_id: SessionId
+    copied_rows: int
+    fork_after_row_id: int
+
+
+@dataclass(frozen=True, slots=True)
 class BotChatHead:
     """The FIFO that owns the turn and the physical transcript producers pin.
 
@@ -1042,6 +1053,19 @@ class SessionRepository(Protocol):
 
     def set_title_source(self, session_id: SessionId, source: TitleSource) -> bool:
         """Rewrite the provenance of a titled row; False when untitled or missing."""
+        ...
+
+    def fork_from_turn(self, session_id: SessionId, *, child_session_id: SessionId,
+                       through_row_id: Optional[int] = None, title: Optional[str] = None) -> ForkResult:
+        """Fork the session into a new branch child that carries exactly the parent's active rows through
+        ``through_row_id`` (the whole active transcript when ``None``); an assistant boundary row pulls in the
+        tool results that directly follow it, and a boundary inside the parent's running turn is
+        ``AuthorityRefusal('session_busy')``. The child row is a branch child (``_branched_from`` and
+        ``parent_session_id`` set, the parent's tools pin and prompt kept) with ``message_count`` and the
+        child-space ``_fork_after_row_id`` marker in step with the copy; an untitled fork takes the next title
+        in the parent's lineage. The parent's rows and session row are not written. A ``through_row_id`` that
+        is not an active row of the session is ``AuthorityRefusal('invalid_params')``; a child id that already
+        exists is refused the same way; a missing parent raises :class:`NotFound`. Nothing is written on a refusal."""
         ...
 
     def retitle_canonical_bot_chat(self, session_id: SessionId, title: str) -> bool:

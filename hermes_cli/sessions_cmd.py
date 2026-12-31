@@ -946,6 +946,48 @@ def _cmd_rename(args, *, persistence=None):
     print(f"Session '{resolved_session_id}' renamed to: {title}")
 
 
+def _turn_boundary_row(persistence, session_id, turn: int):
+    """The last active row id of the session's ``turn``-th turn (1-based over its active user rows): the turn
+    ends before the next user row. None when that turn does not exist."""
+    from persistence.conversation.messages import TranscriptRead, TranscriptView
+    rows = persistence.messages.read_transcript(session_id, TranscriptRead(view=TranscriptView.ACTIVE))
+    user_rows = [row.id for row in rows if row.role == "user"]
+    if turn < 1 or turn > len(user_rows):
+        return None
+    start = user_rows[turn - 1]
+    end = user_rows[turn] if turn < len(user_rows) else None
+    return max(row.id for row in rows if row.id >= start and (end is None or row.id < end))
+
+
+def _cmd_fork(args, *, persistence=None):
+    """``hermes sessions fork``: a branch child through the store verb, which copies the parent's rows through
+    the boundary and never writes the parent (unlike /branch, the parent stays open)."""
+    from datetime import datetime
+    from persistence.core.errors import NotFound
+    from session_rules.session_ids import new_session_id
+    resolved_session_id = persistence.sessions.resolve_id(args.session_id)
+    if not resolved_session_id:
+        return _not_found(args.session_id)
+    through_row_id = getattr(args, "through_row", None)
+    after_turn = getattr(args, "after_turn", None)
+    if after_turn is not None:
+        through_row_id = _turn_boundary_row(persistence, resolved_session_id, after_turn)
+        if through_row_id is None:
+            print(f"Error: turn {after_turn} does not exist in session '{resolved_session_id}'.")
+            return 1
+    try:
+        result = persistence.sessions.fork_from_turn(
+            resolved_session_id, child_session_id=new_session_id(datetime.now()),
+            through_row_id=through_row_id, title=getattr(args, "title", None))
+    except NotFound:
+        return _not_found(args.session_id)
+    except AuthorityRefusal as exc:
+        print(f"Error: could not fork '{resolved_session_id}': {exc.reason}" + (f" ({exc.detail})" if exc.detail else ""))
+        return 1
+    print(f"Forked '{resolved_session_id}' into '{result.child_session_id}' ({result.copied_rows} messages copied).")
+    return 0
+
+
 def _cmd_pin(args, pinning, *, persistence=None):
     """Durable "keep" flag (exempt from sessions.auto_archive, always listed); every surface shares the store."""
     failures = 0
@@ -1463,7 +1505,8 @@ _PRE_DB_HANDLERS = {
 }
 _OBSERVATIONAL_DB_ACTIONS = frozenset({"list", "stats", "pinned"})
 _DB_HANDLERS = {
-    "list": _cmd_list, "export": _cmd_export, "delete": _cmd_delete, "rename": _cmd_rename, "pinned": _cmd_pinned,
+    "list": _cmd_list, "export": _cmd_export, "delete": _cmd_delete, "rename": _cmd_rename, "fork": _cmd_fork,
+    "pinned": _cmd_pinned,
     "prune": partial(_cmd_prune_or_archive, action="prune"), "pin": partial(_cmd_pin, pinning=True),
     "archive": partial(_cmd_prune_or_archive, action="archive"), "unpin": partial(_cmd_pin, pinning=False),
     "retitle-skills": _cmd_retitle_skills, "browse": _cmd_browse, "optimize": _cmd_optimize,

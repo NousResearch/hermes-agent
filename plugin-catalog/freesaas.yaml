@@ -1,0 +1,18 @@
+name: freesaas
+title: FreeSaaS
+repo: https://github.com/FreeSaaSProject/hermes-plugin-freesaas
+sha: 5a1175fd76bfec9dbab9657d39fd1cdbbe46fa90
+version: "0.1.0"
+description: "Connect Hermes to the staff MCP of the operator's own FreeSaaS instance. Instructions only: plugin.json plus a connect skill. The skill tells the operator to run hermes mcp add with https://HOST/llm/mcp and OAuth. The package does not ship a Hermes runtime and does not copy the FreeSaaS digital-employee bridge agent_host. Disclosure: the plugin itself makes no network calls and stores no credentials. After the operator adds the MCP server, tool calls go to the configured FreeSaaS host and run as the signed-in staff user. Public demo stands keep staff MCP off."
+maintainer: FreeSaaSProject
+tier: community
+category: tools
+requires_hermes: ">=1.0.7"
+docs_url: https://github.com/FreeSaaSProject/freesaas/blob/main/docs/agents/connect-mcp.md
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

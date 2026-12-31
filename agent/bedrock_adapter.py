@@ -1403,6 +1403,14 @@ def normalize_converse_stream_events(event_stream) -> SimpleNamespace:
     return stream_converse_with_callbacks(event_stream)
 
 
+def _stream_usage(metadata: dict[str, Any], on_usage) -> dict[str, int]:
+    """Report usage as soon as metadata arrives and retain it for the final response."""
+    usage = dict(metadata.get("usage", {}))
+    if on_usage is not None:
+        on_usage(_converse_usage(usage))
+    return usage
+
+
 def stream_converse_with_callbacks(
     event_stream, on_text_delta=None, on_tool_start=None, on_reasoning_delta=None,
     on_interrupt_check=None, on_event=None, on_usage=None,
@@ -1493,9 +1501,7 @@ def stream_converse_with_callbacks(
         elif "messageStop" in event:
             stop_reason = event["messageStop"].get("stopReason", "end_turn")
         elif "metadata" in event:
-            usage_data = dict(event["metadata"].get("usage", {}))
-            if on_usage is not None:
-                on_usage(_converse_usage(usage_data))
+            usage_data = _stream_usage(event["metadata"], on_usage)
     if stop_reason is None and not interrupted:
         raise EmptyStreamError("Bedrock Converse stream ended before messageStop; response is incomplete")
     flush_text()

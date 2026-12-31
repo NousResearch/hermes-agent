@@ -12,7 +12,7 @@ from agent.api_error_summary import ReportedCauseError
 from agent.credential_pool_errors import redact_error_text
 from agent.error_classifier import FailoverReason
 from agent.fallback_notice import fallback_trigger_text
-from agent.turn_recovery import _print_nous_401_diagnostics
+from agent.turn_recovery import _guardrail_matched_patterns, _print_nous_401_diagnostics
 from run_agent import AIAgent
 from tests.agent.test_nonretryable_error_html_summary import _make_agent
 
@@ -148,3 +148,9 @@ def test_the_error_a_credential_row_keeps():
     kept = redact_error_text(f"key my-own-row-key {QUOTE}", ["my-own-row-key"])
     assert kept.startswith("key *** refused") and "see the billing page" in kept
     assert VALUE not in kept
+
+
+def test_the_patterns_a_guardrail_matched():
+    body = {"error": {"message": "Request blocked", "metadata": {"patterns": ["role_tag", f"https://x.example/?api_key={VALUE}"]}}}
+    shown = _guardrail_matched_patterns(_error(f"Error code: 403 - {body}", status_code=403))
+    assert "role_tag" in shown and VALUE not in shown

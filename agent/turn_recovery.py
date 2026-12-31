@@ -1085,7 +1085,7 @@ def _guardrail_matched_patterns(api_error: Any) -> str:
     # Bodies arrive both as raw JSON ("patterns": [...]) and as the SDK's Python repr
     # of it ('patterns': [...]) — match either quote style.
     match = re.search(r"['\"]patterns['\"]\s*:\s*\[([^\]]*)\]", str(api_error))
-    return match.group(1).strip() if match else ""
+    return mask_exception_text(match.group(1).strip()) if match else ""
 
 
 def _dump_failed_request(agent, api_kwargs: Any, reason: str, error: Any) -> None:

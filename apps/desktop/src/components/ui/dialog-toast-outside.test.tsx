@@ -64,6 +64,26 @@ it('stays open when the press lands on a toast above it', async () => {
   expect(onOpenChange).not.toHaveBeenCalledWith(false)
 })
 
+it('stays open when the press lands beside a toast’s button, and closes on the button', async () => {
+  const onClick = vi.fn()
+  notify({ action: { label: 'Open logs', onClick }, durationMs: 0, id: 'only', message: 'Connector failed' })
+  const onOpenChange = vi.fn()
+
+  await renderUnderToasts(
+    <Dialog onOpenChange={onOpenChange} open>
+      <DialogContent>
+        <DialogTitle>Connection</DialogTitle>
+      </DialogContent>
+    </Dialog>
+  )
+
+  const button = screen.getByText('Open logs')
+  await press(button.parentElement!)
+  expect(onOpenChange).not.toHaveBeenCalledWith(false)
+  await press(button)
+  expect(onOpenChange).toHaveBeenCalledWith(false)
+})
+
 it.each(STACKS)('keeps a sheet open when a toast is closed on the %s stack', async (_name, redesign, placement) => {
   $shellChoice.set(redesign)
   notify({ durationMs: 0, id: 'only', message: 'Connector failed', placement })
